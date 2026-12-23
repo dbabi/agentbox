@@ -52,13 +52,14 @@
 #          78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed; without
 #          the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
 #          watched; a rootd crash during an app.restart leaves the op settled and the app's row, units and run dirs in
-#          agreement; its user manager killed is one ALERT app_failed, and app.start runs it again.
+#          agreement; one between an approved app.stop's INTENT and its first step (AGENTBOX_TEST_CRASH) ends it failed,
+#          and web runs on; its user manager killed is one ALERT app_failed, and app.start runs it again.
 # ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
 #          agentbox-proxy get the firewall's reset; the ingress instance of app M sees only M's in/, so it can't reach
-#          app M+1's socket; agent remove of a third agent takes its running app down, with no app_failed. Makes
-#          runtime's setup if missing.
+#          app M+1's socket; agent remove of a third agent, whose task restarts its app again and again, takes the app
+#          down, with no app_failed and no failed unit. Makes runtime's setup if missing.
 # full     2/0 filled to 95% of its limit (a file in data/images) alerts once over two qgroup checks: one ALERT
 #          shared_stores_full.
 # reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
@@ -548,6 +549,18 @@ for x in 0.3 0.9 1.8; do t=$(tnew ra) && [ -n "$t" ] && p0=$(systemctl show -P M
   t=$(tnew ra) && op ra $t app.start '{"app":"web"}' > /dev/null && grep -q '"ok":true' $G/rep || { cat $G/rep; exit 1; }; done
 [ "$(alerts app_failed)" = "$a0" ] && [ "$(app ra web state)" = running ]
 EOF
+  vcheck "runtime: ra's app.stop asks, as Cedar's review makes it, and rootd will die between its INTENT and its first step" <<'EOF'
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLAIM_HOLD=%s AGENTBOX_TEST_CRASH=pending.intent:%s\n' $G/hold $CM-intent > $RS/agentbox-rootd.service.d/60-app-cut.conf &&
+  rm -f $CM-intent && touch $G/hold && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service &&
+  t=$(tnew ra) && op ra $t app.stop '{"app":"web"}' $G/rep ask && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/cut.id
+EOF
+  approve "  ... a human approves it" "$(rowid cut)"
+  vcheck "  ... rootd dies there; back, it starts web again before it settles the op, which is failed, since the stop never began, and web runs on, its row running" <<'EOF'
+id=$(cat $G/cut.id) && rm -f $G/hold && i=0; until [ -e $CM-intent ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done
+f=$(final $id 120); echo "$f $(rsn $id), row $(app ra web state), units $(units ra web)"
+[ "$f" = failed ] && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]; r=$?
+rm -f $RS/agentbox-rootd.service.d/60-app-cut.conf $CM-intent; systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && exit $r
+EOF
   vcheck "runtime: the app's user manager killed takes its pod down: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
 m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
 i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "row $(app ra web state)"; exit 1; }; sleep 1; done
@@ -603,10 +616,13 @@ EOF
 [ "$(sq "select count(*) from ids where kind='agent' and name='rc' and state='active'")" = 1 ] || $B agent add --name rc > /dev/null
 EOF
   rdeploy rc three
-  vcheck "ingress: agent remove rc takes its running app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, and no failed unit" <<'EOF'
-m=$(app rc three m) u=$(auid rc three) a0=$(alerts app_failed) && [ -e /run/agentbox-apps/$m/in/in.sock ] && $B agent remove --name rc > /dev/null && ! pgrep -U $u && ! getent passwd app-$m &&
-  [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
+  vcheck "ingress: agent remove rc, while its task restarts its app again and again, takes the app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, and no failed unit" <<'EOF'
+m=$(app rc three m) u=$(auid rc three) a0=$(alerts app_failed) t=$(tnew rc) && [ -n "$t" ] && [ -e /run/agentbox-apps/$m/in/in.sock ] && touch $G/spin || exit 1
+{ while [ -e $G/spin ]; do op rc $t app.restart '{"app":"three"}' $G/spin.rep; done & }
+sleep 5; $B agent remove --name rc > /dev/null; r=$?; rm -f $G/spin; wait
+[ $r = 0 ] && ! pgrep -U $u && ! getent passwd app-$m && [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
 i=0; while [ -e /run/agentbox-apps/$m ]; do i=$((i+1)); [ $i -lt 15 ] || { ls -la /run/agentbox-apps/$m; exit 1; }; sleep 1; done
+echo "$(( $(alerts app_failed) - a0 )) ALERT app_failed; failed units: $(systemctl --failed --no-legend --plain | xargs)"
 [ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
 EOF
   failed && exit 1
