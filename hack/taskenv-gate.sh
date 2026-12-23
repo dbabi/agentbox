@@ -201,7 +201,7 @@ check "the task container runs the gate's image, with taskrun's forwarders on 12
 # #218: a crash restarts rootd alone (RestartMode=direct). In the default mode, systemd's automatic restart also
 # restarts every user@ that Requires= rootd, which ends the agent's task. NRestarts counts only automatic restarts.
 # It runs early: the explicit restart near the end restarts the user managers mid-task, and after it the agent's next
-# launch failed with "task image: exit status 1".
+# launch failed with "task image: exit status 1". #851 repairs that now.
 rm -f $WS/ga/wready $WS/ga/wgo $G/last
 task ga "touch /workspace/wready; while [ ! -e /workspace/wgo ]; do sleep 0.1; done; echo outlived" > $G/r7 2>&1 &
 wt=$!

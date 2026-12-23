@@ -398,7 +398,7 @@ func Run(cfg Config) error {
 	}
 	boot, _ := fw.Clock()
 	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
-		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded}
+		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset}
 	if ob != nil {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
@@ -409,13 +409,7 @@ func Run(cfg Config) error {
 	s.tasks.sweepSnapshots()
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
-		s.cfg.Attach = attach.Podman{Seccomp: t.Seccomp, Image: t.Image, HostUsr: t.HostUsr, Ensure: func(agent string) error {
-			a, err := t.Accounts.Lookup(agent)
-			if err != nil {
-				return err
-			}
-			return s.tasks.ensurePodman(a)
-		}}
+		s.cfg.Attach = attach.Podman{Seccomp: t.Seccomp, Image: t.Image, HostUsr: t.HostUsr, Ensure: s.tasks.ensureAttach}
 	}
 	s.sweepSessions() // after the Runner: it stops the sessions an earlier rootd left
 	s.startQuota()
