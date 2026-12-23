@@ -60,8 +60,15 @@ func base(ctx context.Context, dir, exe string) (out, cfg string, err error) {
 	}
 	out = filepath.Join(dir, "base-"+r.Hex()+".tar")
 	if _, err := os.Lstat(out); errors.Is(err, os.ErrNotExist) {
-		if err := pullBase(ctx, r, dir, exe, out); err != nil {
-			return "", "", err
+		// Docker Hub limits the pulls of an address without a login, and the runners share theirs (#886): Google's mirror
+		// first, as hack/docker-mirror.conf has podman do. The digest pins the bytes, whoever serves them.
+		m := r
+		m.Registry = "mirror.gcr.io"
+		if err := pullBase(ctx, m, dir, exe, out); err != nil {
+			log.Printf("the base from %s: %v: from %s next", m.Registry, err, r.Registry)
+			if err := pullBase(ctx, r, dir, exe, out); err != nil {
+				return "", "", err
+			}
 		}
 	}
 	if cfg, err = image.ArchiveCheck(out); err == nil {

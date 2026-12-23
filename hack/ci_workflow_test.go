@@ -239,6 +239,106 @@ func TestWikiSyncMain(t *testing.T) {
 	}
 }
 
+// TestDockerMirror (#886): Docker Hub limits the pulls of an address without a login, and the runners share theirs. So
+// each workflow job that uses podman, or a script that does, has it ask Google's mirror first, over TLS. The runners
+// have a podman of their own, so a job that installs none counts too. A job that only installs it, as release.yml's does
+// for a test, pulls no image.
+func TestDockerMirror(t *testing.T) {
+	conf, err := os.ReadFile("docker-mirror.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "[[registry]]\nlocation = \"docker.io\"\n[[registry.mirror]]\nlocation = \"mirror.gcr.io\"\n"
+	if got := regexp.MustCompile(`(?m)^#.*\n`).ReplaceAllString(string(conf), ""); got != want {
+		t.Errorf("docker-mirror.conf sets\n%swant\n%s", got, want)
+	}
+	const mirror = " sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf\n"
+	skip := regexp.MustCompile(`(?m)(^| +)#.*|^      - run: hack/ci-apt\.sh .*`) // comments, and what a job installs
+	uses := regexp.MustCompile(`\bpodman\b|\btang\b|hack/(powercut|apply-gate)\.sh`)
+	fs, err := filepath.Glob("../.github/workflows/*.y*ml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, f := range fs {
+		y, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, jobs, _ := strings.Cut(skip.ReplaceAllString(string(y), ""), "\njobs:\n")
+		for _, job := range regexp.MustCompile(`(?m)^  [\w-]+:$`).Split(jobs, -1) {
+			if !uses.MatchString(job) {
+				continue
+			}
+			if n++; !strings.Contains(job, mirror) {
+				t.Errorf("%s: a job uses podman and lacks%s", filepath.Base(f), mirror)
+			}
+		}
+	}
+	if n < 4 { // unit and bios in ci.yml, fidelity and cuts in powercut.yml
+		t.Errorf("%d jobs use podman, want 4 or more", n)
+	}
+}
+
+// TestImagePackages (#890): while Ubuntu's archive syncs, its package lists don't match its release file, and apt-get
+// update fails. The same servers answer for archive.ubuntu.com and security.ubuntu.com, so either can fail, and so can a
+// package's download. The images that CI's jobs build then take all their packages from a second mirror.
+func TestImagePackages(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	bin := t.TempDir() // an apt-get that prints its command and its mirrors; $FAIL fails while $BAD is one of them
+	apt := `#!/bin/sh
+echo "$1 $2 from" $(grep -o '//[a-z.]*' "$SRC")
+[ "$1" != "$FAIL" ] || ! grep -qE "//($BAD)\." "$SRC"
+`
+	if err := os.WriteFile(filepath.Join(bin, "apt-get"), []byte(apt), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := filepath.Glob("*/Containerfile")
+	if err != nil || len(fs) < 3 {
+		t.Fatal(fs, err)
+	}
+	const lists, files = "update --error-on=any from ", "install -y from "
+	const first, second = "//archive.ubuntu.com //security.ubuntu.com\n", "//azure.archive.ubuntu.com //azure.archive.ubuntu.com\n"
+	for _, f := range fs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "\nCOPY ubuntu.sources ") {
+			continue // hack/gate-image: a dated snapshot of the archive, which never syncs
+		}
+		m := regexp.MustCompile(`(?ms)^RUN (get\(\) \{ apt-get update .*?&& get; \}) \\$`).FindSubmatch(b)
+		if m == nil {
+			t.Errorf("%s: no packages from a second mirror", f)
+			continue
+		}
+		for _, c := range []struct {
+			name, fail, bad, want string
+			ok                    bool
+		}{
+			{"good mirrors", "", "", lists + first + files + first, true},
+			{"archive.ubuntu.com in a sync", "update", "archive", lists + first + lists + second + files + second, true},
+			{"security.ubuntu.com in a sync", "update", "security", lists + first + lists + second + files + second, true},
+			{"a package is missing", "install", "archive", lists + first + files + first + lists + second + files + second, true},
+			{"the second mirror fails too", "update", "archive|azure", lists + first + lists + second, false},
+		} {
+			src := filepath.Join(t.TempDir(), "ubuntu.sources")
+			if err := os.WriteFile(src, []byte("URIs: http://archive.ubuntu.com/ubuntu/\nURIs: http://security.ubuntu.com/ubuntu/\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// macOS's sed wants a suffix after -i
+			cmd := exec.Command(dash, "-c", strings.NewReplacer("/etc/apt/sources.list.d/ubuntu.sources", src, "sed -i ", "sed -i.bak ").Replace(string(m[1])))
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SRC="+src, "FAIL="+c.fail, "BAD="+c.bad)
+			if out, err := cmd.CombinedOutput(); (err == nil) != c.ok || string(out) != c.want {
+				t.Errorf("%s, %s: %v\n%swant\n%s", f, c.name, err, out, c.want)
+			}
+		}
+	}
+}
+
 // TestPowercutWorkflow: TestPowercutCheck needs root, so the unprivileged run skips it and ci-skips.txt allows that.
 // ci.yml's root step then builds the image and fails unless the test passed, so the skip never hides it (#127).
 // powercut.yml runs both power-cut suites under KVM: vm.sh cut needs nc, and powercut.sh writes needs Go.
@@ -371,7 +471,8 @@ func needsJob(test []byte, job string) bool {
 
 // TestDepsJob: ci.yml's deps job checks the module set from scratch (#361): setup-go with no cache, so the module
 // cache starts empty; every module fetched from its own repository (GOPROXY=direct); go mod verify; and go mod tidy
-// -diff, which fails on an untidy go.mod or go.sum. test needs the job and checks its result.
+// -diff, which fails on an untidy go.mod or go.sum. test needs the job and checks its result. When a try fails, as when
+// a module's host answers with an error once, the job tries all three again, twice at most (#893).
 func TestDepsJob(t *testing.T) {
 	ci, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -379,14 +480,44 @@ func TestDepsJob(t *testing.T) {
 	}
 	job := regexp.MustCompile(`(?m)^  deps:\n(?:(?:    .*)?\n)*`).Find(ci)
 	test := regexp.MustCompile(`(?m)^  test:\n(?:(?:    .*)?\n)*`).Find(ci)
-	for _, want := range []string{"        with: {go-version-file: go.mod, cache: false}\n",
-		"      - run: go mod download && go mod verify && go mod tidy -diff\n        env: {GOPROXY: direct}\n"} {
-		if !strings.Contains(string(job), want) {
-			t.Errorf("the deps job lacks %q:\n%s", strings.TrimSpace(want), job)
-		}
+	if want := "        with: {go-version-file: go.mod, cache: false}\n"; !strings.Contains(string(job), want) {
+		t.Errorf("the deps job lacks %q:\n%s", strings.TrimSpace(want), job)
 	}
 	if !needsJob(test, "deps") {
 		t.Errorf("the test job does not need the deps job and check its result:\n%s", test)
+	}
+	step := regexp.MustCompile(`(?m)^      - run: (.*go mod .*)\n        env: \{GOPROXY: direct\}\n`).FindSubmatch(job)
+	if step == nil {
+		t.Fatalf("the deps job has no go mod step with GOPROXY=direct:\n%s", job)
+	}
+	bin := t.TempDir()
+	for name, sh := range map[string]string{
+		"go":    `echo "$*" >> "$CALLS"; [ "$(grep -cxF "$*" "$CALLS")" -gt "$FAILS" ] || [ "$2" != "$BAD" ]`,
+		"sleep": `echo "sleep $*" >> "$CALLS"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const whole = "mod download\nmod verify\nmod tidy -diff\n"
+	for _, c := range []struct {
+		bad, fails string // the go mod command that fails, and how many times
+		want       string
+		pass       bool
+	}{
+		{"", "0", whole, true},
+		{"tidy", "1", whole + "sleep 30\n" + whole, true},
+		{"download", "2", "mod download\nsleep 30\nmod download\nsleep 30\n" + whole, true},
+		{"tidy", "9", strings.Repeat(whole+"sleep 30\n", 3), false},
+		{"verify", "9", strings.Repeat("mod download\nmod verify\nsleep 30\n", 3), false},
+	} {
+		calls := filepath.Join(t.TempDir(), "calls")
+		cmd := exec.Command("bash", "-e", "-c", string(step[1])) // as GitHub runs it
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+calls, "BAD="+c.bad, "FAILS="+c.fails)
+		out, err := cmd.CombinedOutput()
+		if got, _ := os.ReadFile(calls); (err == nil) != c.pass || string(got) != c.want {
+			t.Errorf("go mod %s fails %s times: %v %s\n%swant pass %v,\n%s", c.bad, c.fails, err, out, got, c.pass, c.want)
+		}
 	}
 }
 

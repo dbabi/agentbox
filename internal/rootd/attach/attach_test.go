@@ -240,6 +240,21 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// a loose object's path: "objects", 2 hex digits, and the 38 (SHA-1) to 62 (SHA-256) after them, in any dir
+func TestLooseObject(t *testing.T) {
+	h := strings.Repeat("0f", 31)
+	for rel, want := range map[string]bool{
+		"objects/ab/" + h[:38]: true, ".git/objects/ab/" + h: true, "a/b/objects/00/" + h[:39]: true,
+		"objects/ab/" + h[:37]: false, "objects/ab/" + h + "0": false, "objects/a/" + h[:38]: false, "objects/abc/" + h[:38]: false,
+		"xobjects/ab/" + h[:38]: false, "objects/ab/cd/" + h[:38]: false, "ab/" + h[:38]: false, h[:38]: false, "": false,
+		"objects/AB/" + h[:38]: false, "objects/ab/" + h[:38] + "g": false, "objects/ab/" + h[:38] + "\n": false,
+	} {
+		if got := looseObject(rel); got != want {
+			t.Errorf("%q: %v, want %v", rel, got, want)
+		}
+	}
+}
+
 // #210: ctime comes from the wall clock, so after it went back during a session a file the session changed can be dated
 // before the session's start. The scan then reads the whole workspace; a step forward changes nothing.
 func TestScanClockStep(t *testing.T) {
@@ -805,7 +820,8 @@ func TestInPackBudget(t *testing.T) {
 		}
 	})
 
-	// however many files and objects there are, they share one set of buffers: each took 1 MiB and more before #760
+	// however many files and objects there are, they share one set of buffers: each took 1 MiB and more before #760, and
+	// under the race detector, whose pools lose a quarter of what they get back, one in four took 32 KiB before #885
 	t.Run("small files and objects", func(t *testing.T) {
 		ws := t.TempDir()
 		objs := make([]packObj, 2000)
@@ -819,8 +835,8 @@ func TestInPackBudget(t *testing.T) {
 		}
 		var hits []Hit
 		var err error
-		if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || len(hits) != 1 || n > 4<<20 {
-			t.Fatalf("2,000 objects in a pack, 200 loose ones and 200 files: %v %v, %d KiB allocated, want the pack within 4 MiB", hits, err, n>>10)
+		if n := allocated(func() { hits, err = Scan(ws, time.Time{}, []string{access}) }); err != nil || len(hits) != 1 || n > 3<<20 {
+			t.Fatalf("2,000 objects in a pack, 200 loose ones and 200 files: %v %v, %d KiB allocated, want the pack within 3 MiB", hits, err, n>>10)
 		}
 	})
 

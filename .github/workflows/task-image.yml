@@ -33,6 +33,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
       - run: hack/ci-apt.sh podman uidmap gpgv
+      - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
       # the inputs, podman's stores and the archive take about 15 GB
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /var/tmp
       - name: what a build reads of a release, the user its pulls run as, and the dirs of a box that they hide
