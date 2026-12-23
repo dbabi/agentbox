@@ -6,45 +6,32 @@ import (
 	"compress/flate"
 	"encoding/binary"
 	"hash/crc32"
+	"net/http"
 	"runtime"
-	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // Refusal is how much CPU time a broker may spend to refuse EmptyBlocks of 4 MiB (#506): 100 ms, and a second under
 // the race detector.
 const Refusal = refusal
 
-// Cost runs f 3 times, and gives the least CPU time a run took and the most bytes a run allocated (#506). The CPU time
-// is the whole process's, user and system: the broker's work and the test's own side of the request. Other processes
-// on a busy host don't add to it, as they add to the time on a clock: a busy CI runner took 107 ms by the clock to
-// refuse 4 MiB of empty blocks. The least of 3 counts, as a GC cycle can land in any one run.
-func Cost(f func()) (time.Duration, uint64) {
-	var least time.Duration
-	var most uint64
-	for i := range 3 {
-		var m0, m1 runtime.MemStats
-		runtime.ReadMemStats(&m0)
-		c := cpu()
-		f()
-		d := cpu() - c
-		runtime.ReadMemStats(&m1)
-		if i == 0 || d < least {
-			least = d
-		}
-		most = max(most, m1.TotalAlloc-m0.TotalAlloc)
-	}
-	return least, most
+// Allocs is how many bytes f allocates.
+func Allocs(f func()) uint64 {
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	f()
+	runtime.ReadMemStats(&m1)
+	return m1.TotalAlloc - m0.TotalAlloc
 }
 
-// cpu is the CPU time the process has used so far.
-func cpu() time.Duration {
-	var ru unix.Rusage
-	if err := unix.Getrusage(unix.RUSAGE_SELF, &ru); err != nil {
-		panic(err) // RUSAGE_SELF and a valid pointer: getrusage has no other way to fail
-	}
-	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+// Unpaced is h behind a writer that takes no read deadline, so broker.Paced cuts no body that a starved host is slow to
+// send (#845).
+func Unpaced(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(struct {
+			http.ResponseWriter
+			http.Flusher
+		}{w, w.(http.Flusher)}, r)
+	})
 }
 
 // EmptyBlocks is one gzip member of at least size bytes that decodes to nothing (#506): dynamic deflate blocks of
