@@ -17,6 +17,7 @@
 # distinct IDs and separate checkouts.
 # SEED_SSH_FROM: space-separated prefixes for the seed's --ssh-from (hack/fw-gate.sh); unset, the box takes fw's default.
 # SEED_SSH_KEY: one more OpenSSH public key line for the seed's --ssh-key (hack/cli-gate.sh's identity canary, #137).
+# SEED_EDIT: a sed script for the finished seed's user-data (hack/archive-gate.sh, #891).
 # Test seeds only: the admin password is "x"; the recovery and release-signing keys live in .vm/keys. Never use them for a real box.
 # RELEASE_TAG=<tag> (#99): the published GitHub release <tag> instead of test releases, from a checkout of <tag>: seed,
 # checks and release come from one commit, because firstboot starts the units its own commit's release ships. No make
@@ -156,6 +157,10 @@ if [ "$ENC" = tpm2+tang ]; then
   set -- "$@" --tang-url "$TANG_URL" --tang-thp "$THP"
 fi
 ./bin/agentbox seed "$@" >/dev/null 2>&1 || ./bin/agentbox seed "$@"
+if [ -n "${SEED_EDIT:-}" ]; then
+  UD=$(cat "$SEED/user-data"); printf '%s\n' "$UD" | sed "$SEED_EDIT" > "$SEED/user-data"
+  [ "$(cat "$SEED/user-data")" != "$UD" ] || die "SEED_EDIT changed nothing in $SEED/user-data"
+fi
 
 hack/vm.sh reset >/dev/null
 if [ "$MODE" = dup-serial ]; then
@@ -171,6 +176,9 @@ if [ "$MODE" = dup-serial ]; then
   verdict 1; exit 0
 fi
 hack/vm.sh install "$SEED"
+: > "$OUT"
+[ ! -f "$VM/gate-first-install.log" ] || # vm.sh installs once more after a failed package download
+  echo "NOTE a package download stopped the first install; the results below are the second's (first console: $VM/gate-first-install.log)" | tee "$OUT"
 hack/vm.sh boot &
 QEMU=$!
 # booted <boot_id>: wait until SSH answers from any other boot, then print its boot_id
@@ -184,7 +192,7 @@ reboot_vm() { echo 'systemctl reboot' | vmroot >/dev/null 2>&1 || :; BID=$(boote
 BID=$(booted none)
 
 # Every check prints PASS/FAIL; the script exits 1 if any fails.
-{ cat <<EOF; } | vmroot | tee "$OUT"
+{ cat <<EOF; } | vmroot | tee -a "$OUT"
 fails=0
 # subshell: a check that calls exit must not end the run
 check() { if (eval "\$2") >/dev/null 2>&1; then echo "PASS \$1"; else echo "FAIL \$1"; fails=\$((fails+1)); fi; }
