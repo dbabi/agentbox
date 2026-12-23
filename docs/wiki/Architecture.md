@@ -253,7 +253,7 @@ They are not on the disk, where they would sit outside every quota.
 
 ## The services
 
-**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. So are the two local-model instances (milestone 7), though nothing calls the decide instance yet. You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
+**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. So are the two local-model instances (milestone 7). You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
 
 In the design, rootd, agentboxd, auditd, approvald and the three brokers are all subcommands of the one `agentbox` binary.
 The local-model units run llama-server, and ntfy and tailscaled come from their own packages.
@@ -695,6 +695,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Reviewers see them last, under a heading that marks them as untrusted.
 - For a clean task's side-effect operation other than a batch, `agentboxd` asks decide how risky it looks.
   A high risk turns a run into an ask.
+  No answer in time counts as high risk. So does a request longer than decide takes: 512 bytes, with each free text cut to 256.
   A tainted task's operations never reach decide.
 
 ### Today's stand-in
