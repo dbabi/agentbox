@@ -53,9 +53,9 @@ type Server struct {
 	// Peer is a connection's SO_PEERCRED uid; nil: peerUID (Linux).
 	Peer func(net.Conn) (uint32, error)
 	Now  func() time.Time
-	// Deny records one of the task sockets' admission refusals (#115) as a DENY (audit.Coalescer.Deny, §9, #457) and
-	// returns the id its reply carries; Revoked runs at each task's revoke, and ends its records (Coalescer.Flush).
-	// nil: none.
+	// Deny records one of git's own refusals (#428), or of its task sockets' admission (#115, #457), as a DENY
+	// (audit.Coalescer.Deny, §9) and returns the id its reply carries: a repeat's is the first one's. Revoked runs at
+	// each task's revoke, and ends its records (Coalescer.Flush). nil: the journal line only.
 	Deny    func(r ops.DenyRecord) string
 	Revoked func(task string)
 
@@ -64,19 +64,11 @@ type Server struct {
 	mu     sync.Mutex
 	tasks  map[string]*task
 	spools map[string]chan struct{} // AgentSpools per agent
-	denyMu sync.Mutex
-	denied map[string]denyWin // task, code and what: the record of this minute's first refusal, so a loop sends one a minute
 
 	opMu    sync.Mutex
 	running map[string]bool        // the effect ops exec runs now
 	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
 	cleared map[string]*sync.Once  // each repo's clearLocks, before its first push or merge since Open
-}
-
-// denyWin is a DENY record that went out: when, and its id, which a repeat in its minute carries.
-type denyWin struct {
-	at int64
-	id string
 }
 
 // AgentSpools is how many chunked request bodies one agent's tasks spool into git/ at once; another waits. With the
@@ -124,7 +116,6 @@ func (s *Server) Open() error {
 	s.store = db
 	s.tasks = map[string]*task{}
 	s.spools = map[string]chan struct{}{}
-	s.denied = map[string]denyWin{}
 	s.running, s.merges, s.cleared = map[string]bool{}, map[string]*sync.Mutex{}, map[string]*sync.Once{}
 	s.adm = &broker.Server{By: "git", Peer: s.Peer, Deny: s.Deny, Format: func(h http.Header, d ops.Denial, _ int) []byte {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
@@ -430,13 +421,6 @@ func (s *Server) revoke(id string) bool {
 	}
 	os.Remove(t.path)
 	t.srv.Close()
-	s.denyMu.Lock()
-	for k := range s.denied {
-		if strings.HasPrefix(k, id+" ") {
-			delete(s.denied, k)
-		}
-	}
-	s.denyMu.Unlock()
 	if s.Revoked != nil {
 		s.Revoked(id)
 	}
@@ -515,23 +499,13 @@ func (s *Server) Rebind() error {
 	return nil
 }
 
-// denyOnce sends a DENY record for d unless one for the same task and code went out in the last minute (§9). It
-// returns d as the reply carries it: a repeat in that minute gets the record's id, so every id a task sees has one.
-// shortcut: repeats in the window are not counted (#428 moves this onto audit.Coalescer).
-func (s *Server) denyOnce(d ops.Denial, t *task, detail string) ops.Denial {
-	k, now := t.id+" "+d.Code+" "+d.What, s.Now().UnixMilli()
-	s.denyMu.Lock()
-	w, seen := s.denied[k]
-	fresh := !seen || now-w.at >= time.Minute.Milliseconds()
-	if fresh {
-		s.denied[k] = denyWin{now, d.ID}
-	} else {
-		d.ID = w.id
+// deny records d, a refusal of t's request, as a DENY and logs it. It returns d as its reply carries it: under the id of
+// the record that a repeat in its minute shares (§9). detail is for humans only.
+func (s *Server) deny(d ops.Denial, t *task, detail string) ops.Denial {
+	if s.Deny != nil {
+		d.ID = s.Deny(d.Record(t.id, t.agent, detail))
 	}
-	s.denyMu.Unlock()
-	if fresh {
-		go s.Audit.Deny(d, t.id, t.agent, detail)
-	}
+	log.Printf("DENY by=git task=%s code=%s what=%s id=%s", t.id, d.Code, d.What, d.ID)
 	return d
 }
 
@@ -555,7 +529,7 @@ func writeStatus(w http.ResponseWriter, d ops.Denial, status int) {
 // readTimedOut is a request body that fell below broker.Paced's pace: CAP_REACHED{read_timeout}, as keys answers it.
 func (s *Server) readTimedOut(w http.ResponseWriter, t *task) {
 	d, st := broker.Cap("git", "read_timeout", 0)
-	writeStatus(w, s.denyOnce(d, t, ""), st)
+	writeStatus(w, s.deny(d, t, ""), st)
 }
 
 // spoolSlot waits for one of agent's AgentSpools; release gives it back. ok is false when the client went away.
@@ -586,7 +560,7 @@ func (s *Server) handler(t *task) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receipt := time.Now()
 		if !s.live(t) {
-			writeDenial(w, ops.Deny(ops.TaskEnded, "", ops.Slots{By: "git"}))
+			writeDenial(w, s.deny(ops.Deny(ops.TaskEnded, "", ops.Slots{By: "git"}), t, ""))
 			return
 		}
 		m := rePath.FindStringSubmatch(r.URL.Path)
@@ -599,7 +573,7 @@ func (s *Server) handler(t *task) http.Handler {
 		okReq := m != nil && Exists(s.Root, t.agent, project) && (m[2] == "info/refs" && r.Method == http.MethodGet &&
 			(svc == "git-upload-pack" || svc == "git-receive-pack") || m[2] != "info/refs" && r.Method == http.MethodPost)
 		if !okReq {
-			d := s.denyOnce(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "git"}), t, "")
+			d := s.deny(ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "repo.push", By: "git"}), t, "")
 			alarm.Sleep(time.Until(receipt.Add(notFoundDelay))) // on time through a GC cycle too (#659)
 			writeDenial(w, d)
 			return
@@ -653,7 +627,7 @@ func (s *Server) handler(t *task) http.Handler {
 			var hc *headCap
 			if errors.As(err, &hc) {
 				d := ops.Deny(ops.CapReached, hc.what, ops.Slots{Op: "repo.push", By: "git", Limit: &hc.limit})
-				writeStatus(w, s.denyOnce(d, t, hc.detail), ops.Status(d))
+				writeStatus(w, s.deny(d, t, hc.detail), ops.Status(d))
 				return
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
@@ -674,12 +648,12 @@ func (s *Server) handler(t *task) http.Handler {
 					what = "decoded_bytes"
 				}
 				d, st := broker.Cap("git", what, limit)
-				writeStatus(w, s.denyOnce(d, t, ""), st)
+				writeStatus(w, s.deny(d, t, ""), st)
 				return
 			}
 		}
 		auditDown := func(err error) { // no read taint, so none of the reply goes out
-			writeDenial(w, s.denyOnce(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"}), t, "read taint: "+err.Error()))
+			writeDenial(w, s.deny(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"}), t, "read taint: "+err.Error()))
 		}
 		switch {
 		case m[2] == "git-receive-pack":

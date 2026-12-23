@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
@@ -57,6 +59,11 @@ func newHTTPBox(t *testing.T) *httpBox {
 	})
 	b.s = &Server{Root: t.TempDir(), TaskDir: shortDir(t), Hooks: hooksDir(t), Backend: backend(t), Audit: Auditor{b.audit.path},
 		Rootd: Rootd{b.rd.path}, Budgets: filepath.Join(t.TempDir(), "budgets.toml"), Peer: func(net.Conn) (uint32, error) { return 0, nil }}
+	deny := &audit.Coalescer{Send: b.s.Audit.Send} // as cmd/agentbox wires it
+	b.s.Deny, b.s.Revoked = deny.Deny, deny.Flush
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go deny.Run(ctx)
 	if err := b.s.Open(); err != nil {
 		t.Fatal(err)
 	}
@@ -143,26 +150,51 @@ func TestServe404Floor(t *testing.T) {
 	}
 }
 
-// The service sends one DENY record a minute for each task, code and what (F1.62). A repeat in that minute carries the
-// record's id, so every denial id a task sees names a record auditd holds.
+// denies waits up to 5 s for auditd's nth DENY record, then returns all it has.
+func denies(t *testing.T, b *httpBox, n int) []map[string]any {
+	t.Helper()
+	for i := 0; ; i++ {
+		if recs := b.audit.seen("type", "DENY"); len(recs) >= n || i == 250 {
+			if len(recs) != n {
+				t.Fatalf("auditd has %d DENY records, want %d: %v", len(recs), n, recs)
+			}
+			return recs
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// git's refusals follow §9's DENY rule (F1.62, #428). A repeat in the minute carries the first one's id, so every denial
+// id a task sees names a record auditd holds, and the record names the task. The task's revoke sends the count. A
+// request that is still in flight then gets TASK_ENDED, with a record too.
 func TestDenyRepeatID(t *testing.T) {
 	b := newHTTPBox(t)
-	var got []string
-	for range 3 {
+	b.t.srv = &http.Server{} // for revoke
+	get := func(code string) string {
+		t.Helper()
 		r, err := httpGet(b.url + "/nosuch/info/refs?service=git-upload-pack")
-		if err != nil || r.status != 404 {
-			t.Fatalf("%v %d", err, r.status)
+		if err != nil || !strings.HasPrefix(r.body, "agentbox "+code+": ") {
+			t.Fatalf("%v %d %s, want %s", err, r.status, r.body, code)
 		}
-		got = append(got, reID.FindString(r.body))
+		return reID.FindString(r.body)
 	}
-	for i := 0; i < 100 && len(b.audit.seen("type", "DENY")) == 0; i++ {
-		time.Sleep(20 * time.Millisecond) // the record goes out on its own goroutine
+	id := get("NOT_FOUND_OR_NOT_OWNED")
+	for range 2 {
+		if got := get("NOT_FOUND_OR_NOT_OWNED"); got != id {
+			t.Fatalf("a repeat in the minute carries %s, not the first one's %s", got, id)
+		}
 	}
-	time.Sleep(100 * time.Millisecond)
-	recs := b.audit.seen("type", "DENY")
-	if got[0] == "" || got[1] != got[0] || got[2] != got[0] || len(recs) != 1 || recs[0]["id"] != got[0] {
-		t.Fatalf("three 404s in a minute carry ids %v; auditd has %d DENY records: %v", got, len(recs), recs)
+	check := func(r map[string]any, id string, count float64) {
+		t.Helper()
+		if r["id"] != id || r["count"] != count || r["by"] != "git" || r["task"] != b.t.id || r["agent"] != "claude" {
+			t.Fatalf("record %v, want %s with a count of %v, by git for the task", r, id, count)
+		}
 	}
+	check(denies(t, b, 1)[0], id, 1)
+	b.s.revoke(b.t.id)
+	check(denies(t, b, 2)[1], id, 3)
+	ended := get("TASK_ENDED")
+	check(denies(t, b, 3)[2], ended, 1)
 }
 
 // repo.check answers for the one repo it names (F2.19): a commit pushed to the agent's project app is in no branch of

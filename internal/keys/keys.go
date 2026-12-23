@@ -47,6 +47,9 @@ type Server struct {
 	Key       func(string) string // vendor -> the key to inject, "" if none is set (secret.set, #108)
 	// Audit sends one record on keys' auditd producer socket and returns nil only on its ACK (audit.Send)
 	Audit func(map[string]any) error
+	// Deny records one of keys' own denials as a DENY (audit.Coalescer.Deny, §9, #428) and returns the id its reply
+	// carries: a repeat's is the first one's. nil: the journal line only
+	Deny func(r ops.DenyRecord) string
 	// Limits are the caps for one request of agent: its day share, the trace budget and the box backstop
 	Limits func(agent string) (Limits, error)
 	// ServerTools are the server-tool families the policy allows (web_search, ...); each taints the task. nil: none.
@@ -143,14 +146,27 @@ func errorType(status int) string {
 	return "api_error"
 }
 
-// refuse writes d. detail is grammar-checked request bytes or a fixed string only (§5.6 leak rule 1): the vendor's
-// wording for a field, or capability_rejected: beta_header:<value>, which Claude Code's retry matches (#18).
-func (s *Server) refuse(w http.ResponseWriter, t *broker.Task, d ops.Denial, status int, detail string) {
+// deny records d, keys' answer to t, as a DENY and logs it. It returns d as the reply carries it: under the id of its
+// record (§9). detail holds grammar-checked request bytes or a fixed string, never a value or a vendor's byte.
+func (s *Server) deny(t *broker.Task, d ops.Denial, detail string) ops.Denial {
+	if s.Deny != nil {
+		d.ID = s.Deny(d.Record(t.ID, t.Agent, detail))
+	}
 	ptr := ""
 	if d.Subject != nil && d.Subject.Pointer != "" {
 		ptr = " ptr=" + d.Subject.Pointer // the caller's own field, grammar-checked: never a value
 	}
-	log.Printf("DENY by=keys task=%s code=%s what=%s id=%s%s", t.ID, d.Code, d.What, d.ID, ptr)
+	log.Printf("DENY by=keys task=%s code=%s what=%s id=%s%s detail=%q", t.ID, d.Code, d.What, d.ID, ptr, detail)
+	return d
+}
+
+// refuse records d and writes it. detail is grammar-checked request bytes or a fixed string only (§5.6 leak rule 1):
+// the vendor's wording for a field, or capability_rejected: beta_header:<value>, which Claude Code's retry matches (#18).
+func (s *Server) refuse(w http.ResponseWriter, t *broker.Task, d ops.Denial, status int, detail string) {
+	s.write(w, s.deny(t, d, detail), status, detail)
+}
+
+func (s *Server) write(w http.ResponseWriter, d ops.Denial, status int, detail string) {
 	h := w.Header()
 	ops.KeysHeaders(h, d, s.now())
 	body := ops.KeysError(d, errorType(status), detail)
@@ -178,9 +194,10 @@ func (s *Server) reject(w http.ResponseWriter, t *broker.Task, r *rej) {
 	s.refuse(w, t, d, status, r.wording)
 }
 
-func (s *Server) upstreamFail(w http.ResponseWriter, t *broker.Task, what string) {
-	d := ops.Deny(ops.KeysUpstream, what, ops.Slots{By: "keys"})
-	s.refuse(w, t, d, ops.Status(d), "")
+// upstreamFail is a KEYS_UPSTREAM. detail goes to its record only: the reply says nothing of what the vendor sent.
+func (s *Server) upstreamFail(w http.ResponseWriter, t *broker.Task, what, detail string) {
+	d := s.deny(t, ops.Deny(ops.KeysUpstream, what, ops.Slots{By: "keys"}), detail)
+	s.write(w, d, ops.Status(d), "")
 }
 
 func (s *Server) auditDown(w http.ResponseWriter, t *broker.Task) {
@@ -270,7 +287,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	}
 	key := s.Key(ep.vendor)
 	if key == "" {
-		s.upstreamFail(w, t, "auth") // no key for this vendor yet: a human runs agentbox secret set
+		s.upstreamFail(w, t, "auth", "no key is set") // a human runs agentbox secret set
 		return
 	}
 	id := ids.New(ids.Denial)[3:] // a ULID for the ledger row, never shown to the task
@@ -335,7 +352,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 			settle(0) // the vendor turned the request away unprocessed, and its body is gone: it ran nothing (#527)
 		}
 		if r.Context().Err() == nil {
-			s.upstreamFail(w, t, what)
+			s.upstreamFail(w, t, what, "")
 		}
 		return
 	}
@@ -592,7 +609,7 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Pro
 func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c checked, key string, resp *http.Response, reserved int64) int64 {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		log.Printf("task %s: %s %s: upstream %d: the key was refused", t.ID, ep.vendor, ep.path, resp.StatusCode)
-		s.upstreamFail(w, t, "auth")
+		s.upstreamFail(w, t, "auth", fmt.Sprintf("upstream %d", resp.StatusCode))
 		return 0
 	}
 	m := newMatcher(key)
@@ -605,14 +622,14 @@ func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c che
 	for k, vs := range resp.Header {
 		for _, v := range vs {
 			if m.contains(v) {
-				s.upstreamFail(w, t, "reflect")
+				s.upstreamFail(w, t, "reflect", "")
 				return reflected("header " + strings.ToLower(k))
 			}
 		}
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 		log.Printf("task %s: %s %s: upstream sent Content-Encoding %q", t.ID, ep.vendor, ep.path, enc)
-		s.upstreamFail(w, t, "unreachable") // keys asked for identity, and can't scan other bytes
+		s.upstreamFail(w, t, "unreachable", "") // keys asked for identity, and can't scan other bytes
 		return reserved
 	}
 	h := w.Header()
@@ -628,14 +645,14 @@ func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c che
 			for k := range h {
 				delete(h, k)
 			}
-			s.upstreamFail(w, t, "unreachable")
+			s.upstreamFail(w, t, "unreachable", "")
 			return reserved
 		}
 		if out, found := m.feed(b); found || m.contains(string(out)) {
 			for k := range h {
 				delete(h, k)
 			}
-			s.upstreamFail(w, t, "reflect")
+			s.upstreamFail(w, t, "reflect", "")
 			return reflected("body")
 		}
 		if resp.StatusCode/100 != 2 {

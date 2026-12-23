@@ -17,7 +17,7 @@ import (
 const (
 	denyWindow = time.Minute // one record per refusal per window; a repeat in it gets the first one's id
 	denyCap    = 500         // records per group; past it, only DENY_FLOOD's count
-	denyQueue  = 1024        // records waiting for Run, a whole group's window ends among them; more are dropped
+	denyQueue  = 16 << 10    // records waiting for Run: 16 groups' 500, each with its count and a DENY_FLOOD; more are dropped
 )
 
 // Coalescer is a producer's DENY sender (ARCHITECTURE.md §9, #284). It sends one record per refusal per minute: a
@@ -57,7 +57,10 @@ type denyGroup struct {
 	alert    bool
 }
 
-type denyCount struct{ sent, skipped int }
+type denyCount struct {
+	sent, skipped int
+	last          string // the id of the group's last record, which each refusal past the cap gets
+}
 
 type denyWin struct {
 	r           ops.DenyRecord // a DENY's fields; an ALERT's window keeps only its count here
@@ -95,7 +98,8 @@ func (c *Coalescer) Alert(what string, rec map[string]any) {
 }
 
 // add is one refusal (or alert) of window k in group g: a repeat of k's open window counts in it and gets its id;
-// otherwise w opens k's window and its record goes out, unless g already sent denyCap.
+// otherwise w opens k's window and its record goes out, unless g already sent denyCap: then it gets the id of g's last
+// record.
 func (c *Coalescer) add(k denyKey, g denyGroup, w *denyWin) string {
 	now := c.now()
 	if o := c.wins[k]; o != nil {
@@ -111,11 +115,18 @@ func (c *Coalescer) add(k denyKey, g denyGroup, w *denyWin) string {
 		n = &denyCount{}
 		c.groups[g] = n
 	}
+	ask := k.pending != "" // its id is what the task waits on, so no other refusal's id stands in for it, nor it for theirs
 	if n.sent >= denyCap {
 		n.skipped++
-		return w.r.ID
+		if ask || n.last == "" {
+			return w.r.ID
+		}
+		return n.last // an id with a record: this refusal has none (#428)
 	}
 	n.sent++
+	if !ask {
+		n.last = w.r.ID
+	}
 	w.r.Count, w.r.Detail, w.first, w.last = 1, cut(w.r.Detail, 1024), now, now
 	c.wins[k] = w
 	c.queue(w.record())

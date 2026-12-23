@@ -122,7 +122,7 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, ou
 		if errors.Is(err, ErrAuditUnavailable) {
 			s.auditDown(w, t)
 		} else {
-			s.upstreamFail(w, t, "unreachable")
+			s.upstreamFail(w, t, "unreachable", "")
 		}
 		return
 	}
@@ -130,7 +130,7 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, ou
 	if err := l.acquire(r.Context(), t.Agent, tainted); err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("task %s: local LLM: %v", t.ID, err)
-			s.upstreamFail(w, t, "unreachable")
+			s.upstreamFail(w, t, "unreachable", "")
 		}
 		return
 	}
@@ -148,22 +148,22 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, ou
 	resp, err := l.client().RoundTrip(req)
 	if err != nil {
 		log.Printf("task %s: local LLM: %v", t.ID, err)
-		s.upstreamFail(w, t, "unreachable")
+		s.upstreamFail(w, t, "unreachable", "")
 		return
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxReply))
 	if err != nil {
-		s.upstreamFail(w, t, "unreachable")
+		s.upstreamFail(w, t, "unreachable", "")
 		return
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	if len(dropped) > 0 {
-		d := ops.Deny(ops.KeysRequestRejected, "dropped_field", ops.Slots{By: "keys"})
+		names := strings.Join(dropped, ",")
+		d := s.deny(t, ops.Deny(ops.KeysRequestRejected, "dropped_field", ops.Slots{By: "keys"}), names)
 		h.Set(ops.DenialHeaderName, ops.DenialHeader(d))
-		h.Set("Agentbox-Dropped-Fields", strings.Join(dropped, ","))
-		log.Printf("DENY by=keys task=%s code=%s what=dropped_field id=%s fields=%s", t.ID, d.Code, d.ID, strings.Join(dropped, ","))
+		h.Set("Agentbox-Dropped-Fields", names)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(b)))
 	w.WriteHeader(resp.StatusCode)
