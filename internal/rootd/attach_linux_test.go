@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
@@ -276,6 +277,35 @@ func TestAttach(t *testing.T) {
 	os.Rename(cred+".real", cred)
 	if rep := s.rescan("at", false); rep["blocked"] != false {
 		t.Fatalf("rescan once it is regular: %v", rep)
+	}
+
+	// #760: so does a git object that the scan can't read to its end, which may hold a token: attach status and rescan
+	// name it, until it is gone
+	const objRel = ".git/objects/ab/cdef0123456789abcdef0123456789abcdef01"
+	obj := filepath.Join(p.Workspace, objRel)
+	os.MkdirAll(filepath.Dir(obj), 0o755)
+	alerts = nil
+	fr.run = func(attach.Session) error {
+		return os.WriteFile(obj, brokertest.Zlib(brokertest.EmptyBlocks(1<<20), nil), 0o444)
+	}
+	cli, srv = pair(t)
+	done = make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	out, _ = io.ReadAll(cli)
+	cli.CloseWrite()
+	<-done
+	if !strings.Contains(string(out), "1 workspace file(s) hold a session-home token, or a git object the scan can't read to its end: tasks blocked") {
+		t.Fatalf("a session that left an object of empty deflate blocks: %q", out)
+	}
+	if b, ok, _ := attach.Blocked(db, "at"); !ok || b.Detail != `"`+objRel+`" (not read to its end)` || len(alerts) != 1 {
+		t.Fatalf("after it: block %+v %v, alerts %q", b, ok, alerts)
+	}
+	if rep := s.rescan("at", false); rep["blocked"] != true || !slices.Equal(rep["hits"].([]attach.Hit), []attach.Hit{{Path: objRel, Unread: true}}) {
+		t.Fatalf("rescan with the object: %v", rep)
+	}
+	os.Remove(obj)
+	if rep := s.rescan("at", false); rep["blocked"] != false {
+		t.Fatalf("rescan once it is gone: %v", rep)
 	}
 
 	// auditd down: no session, no block left behind, and (#210) an ack the INTENT never recorded accepts nothing

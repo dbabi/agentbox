@@ -1,0 +1,7 @@
+# agentbox's apt sources on arm64 (ARCHITECTURE.md §3.3), under the release's SHA256SUMS: install.sh installs this file
+# as apt/sources.list on an arm64 box. The three Ubuntu pockets and Tailscale's stable repository for resolute, each
+# signed by the one key ops.Origins names for it. apt/preferences takes only tailscale from Tailscale's.
+deb [signed-by=F6ECB3762474EDA9D21B7022871920D1991BC93C] http://ports.ubuntu.com/ubuntu-ports resolute main restricted universe multiverse
+deb [signed-by=F6ECB3762474EDA9D21B7022871920D1991BC93C] http://ports.ubuntu.com/ubuntu-ports resolute-updates main restricted universe multiverse
+deb [signed-by=F6ECB3762474EDA9D21B7022871920D1991BC93C] http://ports.ubuntu.com/ubuntu-ports resolute-security main restricted universe multiverse
+deb [signed-by=2596A99EAAB33821893C0A79458CA832957F5868] https://pkgs.tailscale.com/stable/ubuntu resolute main

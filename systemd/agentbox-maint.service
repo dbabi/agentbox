@@ -1,0 +1,12 @@
+# The nightly maintenance run (ARCHITECTURE.md §3.3 Updates, #739): a root oneshot that sends maint.run as uid 0 on
+# rootd-admin.sock. Its first step refreshes the apt lists snapshot in an osbuild-fetch@ unit; an unreachable mirror
+# fails no unit. No [Install]: agentbox-maint.timer starts it.
+[Unit]
+Description=agentbox nightly maintenance
+Requires=agentbox-rootd.service
+After=agentbox-rootd.service
+
+[Service]
+Type=oneshot
+ExecStart=/var/lib/agentbox/current/bin/agentbox maint
+TimeoutStartSec=35min

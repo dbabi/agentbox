@@ -243,7 +243,7 @@ The week-2 extras also passed: `secureboot-off-direct-kernel-none` and `zero-tou
 - Power-cut replay of encrypted disks: not built. `powercut.sh check` needs a plain btrfs partition.
 - `os.apply` on BIOS: one pre-merge run, fails=0, on the `wk/fix-harness` tip at the time (`e17a778`, going by the start time: meta.txt records no commit; `fix-harness/os-apply-bios-tpm2/`). No regression suite; not rerun after the fixes.
 - Tang `/adv` probe in `early-commands`: not built. A wrong Tang URL or thp, or a Tang that is down, fails the install at `clevis luks bind` after the disk is wiped (ARCHITECTURE Appendix A).
-- `osbuild-fetch@`: not built. Today `agentbox os plan` runs apt as root on the host. Later weeks (11–12) build the unit.
+- `osbuild-fetch@`: built in weeks 11–12 (#739). Until then `agentbox os plan` ran apt as root on the host.
 
 ## Milestones (each gate must pass before moving on)
 | Weeks | Build | Gate |

@@ -897,6 +897,10 @@ func TestUnsignedSet(t *testing.T) {
 	ws := g.withSnapshots(t).ws
 	other := testApp(t, g.s.db, "claude", "other") // a deploy of web is then a new app's, which asks (#747)
 	g.withDeploy(t, ws)
+	withPlanner(t, g.s, g.dir) // on withDeploy's content store, which the os.pkg binders share (#739)
+	if err := g.s.refreshLists(); err != nil {
+		t.Fatal(err)
+	}
 	g.s.cfg.SrvDir = filepath.Join(g.dir, "srv") // other's store, which file.write writes (#28)
 	os.MkdirAll(filepath.Join(g.s.cfg.SrvDir, other.User()), 0o700)
 	if os.Geteuid() != 0 {
@@ -922,14 +926,16 @@ func TestUnsignedSet(t *testing.T) {
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
 		"app.deploy": {"app": "web", "context": "ctx"}, "file.write": {"path": "/srv/other/x", "content": "c"},
-		"ask.batch": {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}}}
+		"ask.batch":      {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
+		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}}}
 	unsigned := func() string {
 		var ran []string
 		for _, o := range ops.Registry {
 			if !o.AgentCallable() || g.s.executor(o.Name) == nil {
 				continue
 			}
-			g.task, g.c = g.liveWriter(t) // a clean task for each: its asks stay under every cap
+			g.task, g.c = g.liveWriter(t)               // a clean task for each: its asks stay under every cap
+			g.s.db.Exec(`DELETE FROM cas_reservations`) // and no earlier case's ask holds claude's CAS slot (#738)
 			a, ok := args[o.Name]
 			if !ok {
 				t.Fatalf("%s has an effect and no args here", o.Name)

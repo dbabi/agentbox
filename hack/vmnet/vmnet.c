@@ -192,7 +192,12 @@ int main(int argc, char **argv) {
   if (!s) { fprintf(stderr, "vmnet: slirp_new failed\n"); return 1; }
   struct in_addr lo = {htonl(INADDR_LOOPBACK)}, any = {0}, fwd;
   inet_pton(AF_INET, "10.0.2.2", &fwd);
-  if (slirp_add_hostfwd(s, 0, lo, port(argv[1]), any, 22) < 0) die("forward 127.0.0.1:SSH_PORT (port in use?)");
+  // The previous boot's network child holds the port until its QEMU's exit closes their socket pair, a moment after
+  // QEMU has removed its pidfile. A gate that boots again at once waits here, for up to 15 s.
+  for (int i = 0; slirp_add_hostfwd(s, 0, lo, port(argv[1]), any, 22) < 0; i++) {
+    if (errno != EADDRINUSE || i == 150) die("forward 127.0.0.1:SSH_PORT (port in use?)");
+    usleep(100 * 1000);
+  }
   char *self = g_shell_quote(argv[0]);
   for (int i = 2; i < sep; i++) {
     char *cmd = g_strdup_printf("%s relay %d", self, port(argv[i]));

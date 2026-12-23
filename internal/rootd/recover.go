@@ -15,7 +15,7 @@ import (
 	"agentbox/internal/policy"
 )
 
-// query is one query on auditd's rootd socket (op.get, audit.head).
+// query is one line on auditd's rootd socket whose reply the caller reads (op.get, audit.head, a push's TAINT).
 func (s *server) query(r map[string]any) (map[string]any, error) {
 	if s.auditQ != nil {
 		return s.auditQ(r)

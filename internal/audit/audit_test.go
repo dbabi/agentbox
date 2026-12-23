@@ -408,6 +408,35 @@ func TestTaintWriteRules(t *testing.T) {
 	if _, err := b.s.db.Exec("DELETE FROM taint"); err == nil {
 		t.Fatal("taint rows must never be deleted")
 	}
+
+	// #770: a TAINT of a ref that is tainted already changes nothing, so auditd ACKs it with no seq and no record, from any
+	// producer. A clear whose INTENT came before a repeat applies, as when a repeat had its record: neither moves the epoch.
+	// The first TAINT after the clear taints the ref again, at a new epoch, with its record. A task's repeat keeps its
+	// record: the proxy's say where the task connected
+	const ref = "ref:claude/app:refs/heads/agent/claude/x"
+	for i := int64(0); i < 3; i++ {
+		n0 := len(b.reasons("TAINT"))
+		taint := func(p, source string) uint64 {
+			return b.ok(p, `{"type":"TAINT","subject":"`+ref+`","source":"`+source+`"}`).Seq
+		}
+		if seq, r := taint(rootdProducer, "push:task:T1"), b.taint(ref); seq == 0 || !r.Tainted || r.Epoch != 2*i+1 {
+			t.Fatalf("the ref's first TAINT after %d clears: seq %d, %+v", i, seq, r)
+		}
+		b.ok(rootdProducer, fmt.Sprintf(`{"type":"INTENT","opId":"op-ref%d","name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":%q,"contentId":"c"},"taintEpochs":{%q:%d}}`,
+			i, ref, ref, 2*i+1))
+		for range 5 {
+			if a, b := taint(rootdProducer, "push:task:T2"), taint("git", "merge"); a != 0 || b != 0 {
+				t.Fatalf("repeats have seq %d and %d, want none", a, b)
+			}
+			b.ok("proxy", `{"type":"TAINT","subject":"task:T1","source":"proxy:h:443"}`)
+		}
+		if n, r := len(b.reasons("TAINT"))-n0, b.taint(ref); n != 1+5 || !r.Tainted || r.Epoch != 2*i+1 {
+			t.Fatalf("%d TAINT records for one ref's first, its 10 repeats and 5 of a task's; the ref %+v", n, r)
+		}
+		if rep := b.ok(rootdProducer, fmt.Sprintf(`{"type":"RESULT","opId":"op-ref%d","status":"executed"}`, i)); rep.Applied == nil || !*rep.Applied || b.taint(ref).Tainted {
+			t.Fatalf("the ref's clear: %+v, %+v", rep, b.taint(ref))
+		}
+	}
 	b.verify()
 }
 
