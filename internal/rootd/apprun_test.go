@@ -61,6 +61,16 @@ func withRuntime(t *testing.T, s *server, dir string) *fakeRuntime {
 			if err := os.Mkdir(p, 0o700); err != nil {
 				return err
 			}
+			if os.Geteuid() == 0 { // dirAs then reads the owner too
+				uid, _ := lookupUID(owner)
+				if m, ok := strings.CutPrefix(owner, "app-"); ok {
+					n, _ := strconv.Atoi(m)
+					uid = uint32(accounts.App{M: n}.UID())
+				}
+				if err := os.Chown(p, int(uid), int(gid)); err != nil {
+					return err
+				}
+			}
 			return os.Chmod(p, 0o750|os.ModeSetgid)
 		}
 	}

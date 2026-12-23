@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ const aList = "[api.example.com:443 cdn.example.com:8443]"
 // egressProxy gives g's rootd an egress dir in a temp dir and a proxy that answers {"ok":true}, or what the returned
 // func sets. Each call to the proxy lands among f's calls with what is true at that moment: the app's row, its list and
 // whether its egress dir is there as the proxy wants it.
-func egressProxy(t *testing.T, g *gitRig, f *fakeRuntime) func(map[string]any, error) {
+func egressProxy(t *testing.T, g *gitRig, f *fakeRuntime) (answer func(func() (map[string]any, error))) {
 	t.Helper()
 	g.s.cfg.EgressDir = filepath.Join(g.dir, "egress")
 	uid := lookupUID
@@ -39,7 +40,8 @@ func egressProxy(t *testing.T, g *gitRig, f *fakeRuntime) func(map[string]any, e
 		return uid(n)
 	}
 	t.Cleanup(func() { lookupUID = uid })
-	answer, aerr := map[string]any{"ok": true}, error(nil)
+	var mu sync.Mutex
+	say := func() (map[string]any, error) { return map[string]any{"ok": true}, nil }
 	g.s.tasks.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(req)
 		m, _ := req["app"].(int)
@@ -51,9 +53,12 @@ func egressProxy(t *testing.T, g *gitRig, f *fakeRuntime) func(map[string]any, e
 		}
 		dir := dirAs(filepath.Join(g.s.appRun(), strconv.Itoa(m), "egress"), 991, 0o750|fs.ModeSetgid)
 		f.call(fmt.Sprintf("%s %s row=%s list=%s dir=%v", svc, b, state, list, dir))
-		return answer, aerr
+		mu.Lock()
+		reply := say
+		mu.Unlock()
+		return reply()
 	}
-	return func(r map[string]any, err error) { answer, aerr = r, err }
+	return func(f func() (map[string]any, error)) { mu.Lock(); say = f; mu.Unlock() }
 }
 
 // registers and revokes are the fake proxy's lines of claude's app a's register and revoke, with the app's row, list
@@ -72,7 +77,7 @@ func proxyCalls(calls []string) []string {
 }
 
 // egressApps is a rig whose app a is deployed with a signed egress list, aList, beside a fake proxy (egressProxy).
-func egressApps(t *testing.T, g *gitRig, f *fakeRuntime) (a accounts.App, answer func(map[string]any, error)) {
+func egressApps(t *testing.T, g *gitRig, f *fakeRuntime) (a accounts.App, answer func(func() (map[string]any, error))) {
 	t.Helper()
 	answer = egressProxy(t, g, f)
 	g.s.applyOS = func() error { return nil }
@@ -246,24 +251,20 @@ func TestAppEgressRegisterFails(t *testing.T) {
 	wait := sessionSvcWait
 	sessionSvcWait = 50 * time.Millisecond
 	t.Cleanup(func() { sessionSvcWait = wait })
-	up := g.s.tasks.cfg.Svc
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
-	for name, down := range map[string]func(){
-		"refused":       func() { answer(map[string]any{"ok": false, "error": "want a dir"}, nil) },
-		"not installed": func() { answer(nil, ErrNoSvc) },
-		"no answer": func() {
-			g.s.tasks.cfg.Svc = func(string, map[string]any) (map[string]any, error) { <-hang; return nil, errors.New("late") }
-		},
+	for name, down := range map[string]func() (map[string]any, error){
+		"refused":       func() (map[string]any, error) { return map[string]any{"ok": false, "error": "want a dir"}, nil },
+		"not installed": func() (map[string]any, error) { return nil, ErrNoSvc },
+		"no answer":     func() (map[string]any, error) { <-hang; return nil, errors.New("late") },
 	} {
-		down()
+		answer(down)
 		rep := g.op("app.start", map[string]any{"app": "a"})
 		cur, _ := accounts.LookupApp(g.s.db, 1, "a")
 		if rep["ok"] != true || cur.State != "running" || !strings.Contains(liveApps(t, g.s), `"app":`+strconv.Itoa(a.M)) {
 			t.Errorf("%s: %v, row %s, list_live %s", name, rep, cur.State, liveApps(t, g.s))
 		}
-		g.s.tasks.cfg.Svc = up
-		answer(map[string]any{"ok": true}, nil)
+		answer(func() (map[string]any, error) { return map[string]any{"ok": true}, nil })
 		if rep := g.op("app.stop", map[string]any{"app": "a"}); rep["ok"] != true {
 			t.Fatal(rep)
 		}

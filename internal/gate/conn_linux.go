@@ -139,12 +139,11 @@ var refusing = make(chan struct{}, 64)
 // request, so its write doesn't fail before it reads the answer (at most 1 s or MaxAskRequest bytes).
 func (s *Server) busy(t *task, c *net.UnixConn, limit int64) {
 	defer c.Close()
-	if !t.hold(c) {
-		return
-	}
-	defer t.drop(c)
 	if t.app != 0 {
-		s.Apps.Busy(t.app, &fdFree{UnixConn: c}, limit)
+		if t.hold(c) { // an app's revoke ends the refused ones too
+			defer t.drop(c)
+			s.Apps.Busy(t.app, &fdFree{UnixConn: c}, limit)
+		}
 		return
 	}
 	if s.Busy != nil {
