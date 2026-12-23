@@ -591,12 +591,13 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 - Every device your tailnet's policy file allows can open an exposed app. agentbox checks no visitor, so the app must authenticate its users itself.
 - You need Tailscale on the box, with MagicDNS and HTTPS certificates on, as for the phone ([Phone](Phone.md#before-you-start)). You don't need the phone path.
 - A Service needs a tagged box, and an admin of the tailnet approves the box as its host in the Tailscale admin console. On a box with no tag the deploy fails, the app stays as it was, and rootd's journal says why.
-- The agent never learns the address. rootd's journal names it: `journalctl -u agentbox-rootd | grep 'is served at'`.
+- rootd's journal names the address: `journalctl -u agentbox-rootd | grep 'is served at'`. No reply to the agent holds it, but each visitor's request tells the app, and the agent can read what the app shows.
 - The entry follows the exposure you signed, not the app: it stays while the app is stopped, and leads nowhere then.
 - A redeploy that drops an address removes it before the new version starts. If it can't, because `tailscaled` is stopped, say, the app stays down and you get an alert. Start Tailscale, then have the agent start the app.
 - Tailnet grants follow a Service's name. When another agent of the same name had it before, the approval says SERVICE REUSED, and you type the name too.
 - Two boxes on one tailnet whose agents and apps have the same names would host the same Service. Approve only one of them in the admin console.
 - No app is ever served on port 443 of the box's name. That is the approval page's, and a passkey's answer from any other address approves nothing.
+- For an app whose pages you don't trust, sign `service` rather than `tailnet`. An app on the box's name can ask for the passkey you approve with. Once you give it an answer, its page can make the browser drop the passkey, and you have to register a new one. A Service has a name of its own, so its page can't ask.
 
 ## Control plane and approvals
 
