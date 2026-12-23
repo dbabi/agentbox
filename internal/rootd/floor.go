@@ -677,7 +677,7 @@ type executor interface {
 }
 
 // executors are the ops rootd binds and runs, by name. Each has a registry template, so a P for any of them is one a
-// human can read and sign. file.write joins them only with AGENTBOX_TEST_GATE_EFFECT (Config.TestWrite).
+// human can read and sign. AGENTBOX_TEST_GATE_EFFECT (Config.TestWrite) swaps file.write's for a test effect.
 var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
@@ -689,6 +689,7 @@ var executors = map[string]executor{
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},
+	"file.write": fileWrite{}, // an agent's own app's file, and agentbox file revert's human-started P (#28)
 }
 
 func (s *server) executor(name string) executor {

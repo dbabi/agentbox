@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, workspace snapshots and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, file writes, workspace snapshots and restores, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -554,7 +554,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Built in part (milestone 7): deploys, builds and pods. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
+*Built in part (milestone 7): deploys, builds and pods, and an agent's writes to its app's files. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
@@ -567,10 +567,18 @@ Each service runs as its own Linux user, with only the access it needs.
 - A build starts from a base on an allowlist that only a human edits, `agentbox app base add|remove|list`.
   Each base is pinned by digest. rootd fetches it, checks every blob, the manifest, the config and its labels, and only then keeps it.
   The box starts with one base, the task image's `ubuntu:26.04`, and `system.info` tells an agent which bases are ready.
+- An agent writes a text file of up to 64 KiB in its own app's data with `file.write`, at `/srv/<app>/<path>`.
+  A clean task's write runs at once. A tainted task's write asks, and the approval shows a line diff from the file it replaces.
+- rootd opens the path from the app's own directory, never through a link, and refuses a FIFO, a directory or a file with a second name.
+  It writes a temp file beside the target and renames it over, so the file changes whole or not at all.
+- rootd turns file leases off for the whole box (`fs.leases-enable = 0`). With a lease on its own files, an app could hold up a write for as long as it likes.
+- A write that replaces a file keeps the old bytes, up to 1,024 copies per app, oldest first out.
+  On the box, `agentbox file revert pnd_<id>`, with the id in the write's audit records, makes a write that puts the old bytes back. An approver signs it on the laptop.
+- A write that makes a new file keeps nothing to revert to, so only the laptop can approve it.
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. The rest of milestone 7, such as OS operations and file writes, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. The rest of milestone 7, such as the OS operations, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -647,11 +655,11 @@ Each service runs as its own Linux user, with only the access it needs.
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
 
-**On your phone (four reversible operations only).** None of the four runs on a box yet, so today every approval comes from the laptop.
+**On your phone (four reversible operations only).** Of the four, a box runs `workspace.restore` and `file.write` so far. Memory comes in milestone 8.
 
 - Phone approvals cover only four operations whose data changes can be reverted.
   A revert does not undo what happened before it, such as an app serving a file that a phone approval wrote.
-  They are `memory.write`, `memory.forget`, `file.write`, and `workspace.restore` of an untainted snapshot.
+  They are `memory.write`, `memory.forget`, `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
 - ntfy sends a link with fixed text: the operation name, the agent and the op ID.
 - The link opens approvald's page on your tailnet, through `tailscale serve`.
   It is never exposed with `tailscale funnel`.
@@ -1139,7 +1147,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention | Built |
-| `internal/rootd/cas` | The content store: objects keyed by kind and digest, the holders that keep them, the admission of bindings that store in it, and its cleanup | Built (milestone 7); no operation stores in it yet |
+| `internal/rootd/cas` | The content store: objects keyed by kind and digest, the holders that keep them, the admission of bindings that store in it, and its cleanup | Built (milestone 7) |
 | `internal/rootd`, `internal/rootd/{resolve,quota,nl}` | The rootd skeleton: sockets, the resolver, quota groups, netlink (nftables sets and conntrack) | Built (milestone 2) |
 | `internal/fw` | The nftables ruleset, `fw load` and `fwcheck` | Built (milestone 2) |
 | `internal/audit` | auditd: segments, the hash chain, the taint database, sealing, `audit verify` | Built (milestone 2) |
@@ -1150,6 +1158,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
+| `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |

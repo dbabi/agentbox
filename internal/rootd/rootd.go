@@ -56,7 +56,7 @@ type Config struct {
 	GenDir         string        // the release's gen/: the files generated from the op registry (ops.Check)
 	UnitsDir       string        // the release's systemd/: the units unit.failed may name (#755); "" is beside GenDir
 	SealCrash      func(string)  // AGENTBOX_TEST_CRASH: audit.Files' seal points and the pending points (#351); nil in production
-	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: file.write's effect on a test box, its one executor; nil in production
+	TestWrite      Effect        // AGENTBOX_TEST_GATE_EFFECT: a test effect in place of file.write's own executor (#28); nil in production
 	TestApps       []string      // AGENTBOX_TEST_APPS: the <agent>/<app> pairs rootd makes apps of on a test box (#746); none in production
 	RawAudit       bool          // AGENTBOX_TEST_AUDIT_RAW: INTENT args without their audit classes (test VMs only)
 	Tasks          TaskConfig    // task.start and task.stop (§4.2)
@@ -112,6 +112,8 @@ type Config struct {
 	DecideSock string
 	// AppImages holds each app's image store, app-<M>, where its builds run (#748); "" is accounts.App.Images's dir
 	AppImages string
+	// SrvDir holds each app's data store, app-<M>, which file.write writes (#28); "" is accounts.Srv
+	SrvDir string
 	// AppRun holds the apps' run dirs, <M>/in ("" is apprun.RunDir), and AppUnits each app's Quadlet dir, app-<M>, and
 	// the shim root ("" is the app's XDG config dir and apprun.ShimRoot): tests set them
 	AppRun, AppUnits string
@@ -149,7 +151,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema} {
+		onfailureSchema, fileSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -170,7 +172,7 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(pendingMoves + pendingCAS); err != nil { // after the columns and the tables they read (#350, #738)
+	if _, err := db.Exec(pendingMoves + pendingCAS + pendingAsks); err != nil { // after the columns and the tables they read (#350, #738)
 		db.Close()
 		return nil, err
 	}
@@ -422,6 +424,7 @@ func Run(cfg Config) error {
 	if err := s.denyUnsigned(); err != nil { // before recovery: no admin's approval of an earlier release runs (#24)
 		return fmt.Errorf("pending rows approved unsigned: %v", err)
 	}
+	noLeases()             // before recovery's unlink of a write's temp: no app can hold it up (#28)
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	s.reconcileApps()      // every live app's units from its row as recovery left it, before any user manager starts
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
@@ -973,6 +976,12 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
+	case "file.revert":
+		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
+		if err != nil { // the name goes into the revert's P (#222)
+			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
+		}
+		return s.fileRevert(r.ID, u.Username)
 	case "apps.base.add":
 		return s.baseAdd(r)
 	case "apps.base.remove":
