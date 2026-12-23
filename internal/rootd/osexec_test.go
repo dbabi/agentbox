@@ -93,7 +93,8 @@ func newOSSim(t *testing.T) *osSim {
 			if m.onFlock != nil {
 				m.onFlock()
 			}
-			return func() {}, nil
+			m.flocked = true
+			return func() { m.mu.Lock(); m.flocked = false; m.mu.Unlock() }, nil
 		},
 		free: func() (uint64, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.free, nil },
 		boot: func(string) (uint64, uint64, error) {
@@ -139,6 +140,9 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.flocked {
+		return errors.New("gens' flock is held: the unit would wait for it")
+	}
 	n, _ := gens.GenNum(u.Gen)
 	switch u.Mode {
 	case gens.ApplyBuild:
@@ -154,6 +158,9 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 			if _, err := os.Stat(filepath.Join(u.Debs, d.File)); err != nil {
 				return err
 			}
+		}
+		if u.Reserve != 2<<30 {
+			return fmt.Errorf("the build stops at %d bytes free, not at disk.reserve_bytes", u.Reserve)
 		}
 		if m.noResult {
 			return errors.New("the unit was killed")
@@ -437,6 +444,7 @@ func TestOSRecheck(t *testing.T) {
 		{"no room on another base", func(m *osSim) { m.free, m.gen = 0, "gen-2" }, "BUSY"},
 		{"a budgets.toml that does not parse", func(m *osSim) { os.WriteFile(m.s.cfg.Budgets, []byte("x"), 0o644) }, "BUSY"},
 		{"the booted generation is not committed", func(m *osSim) { m.committed = gens.Entry("gen-2", genKernel) }, "STALE:stale_base"},
+		{"the booted kernel is not the committed one", func(m *osSim) { m.committed = gens.Entry("gen-3", "7.0.0-42-generic") }, "STALE:stale_base"},
 		{"another generation is committed and booted", func(m *osSim) { m.gen, m.committed = "gen-2", gens.Entry("gen-2", genKernel) }, "STALE:stale_base"},
 		{"apt-mark hold changed the dpkg status", func(m *osSim) {
 			b, _ := os.ReadFile(m.s.osp.status)
