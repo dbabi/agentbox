@@ -345,6 +345,20 @@ func TestReleaseWorkflow(t *testing.T) {
 	if regexp.MustCompile(`actions/checkout|setup-go|(?m)^ +go `).MatchString(publish) {
 		t.Error("publish checks out the repo or runs Go")
 	}
+	// GitHub sets CI=true, so a test whose tool is missing fails, not skips: build installs what ci.yml's first job, unit,
+	// does for the same tests (#856)
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apt := regexp.MustCompile(`(?m)^ +- run: sudo apt-get update && sudo apt-get install [^#\n]*[^#\s]`)
+	if unit, rel := apt.FindString(string(ci)), apt.FindString(build); unit == "" || rel != unit {
+		t.Errorf("build installs other packages than ci.yml's unit job:\n%s\n%s", rel, unit)
+	}
+	// sign-release.sh wants a push run of ci at the tag's commit, which may be on a release branch only
+	if !strings.Contains(string(ci), "\n  push:\n    branches: [main, 'release/**']") {
+		t.Error("ci.yml does not run on pushes to main and to release branches")
+	}
 	m := regexp.MustCompile(`(?m)^      - name: check build's files\n        run: \|\n((?:          .*\n)+)`).FindStringSubmatch(publish)
 	if m == nil {
 		t.Fatal("publish has no \"check build's files\" step")
