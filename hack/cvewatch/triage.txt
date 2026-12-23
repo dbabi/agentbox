@@ -107,6 +107,7 @@ CVE-2026-137057 llama.cpp gate internal/keys/local_test.go:TestLocal keys drops 
 CVE-2026-137567 llama.cpp n/a the ggml RPC server, from b11450, after 8681: agentbox runs no rpc-server
 CVE-2026-138092 llama.cpp n/a ggml_roll's arguments come from the model's graph: the only model is the pinned one (#287)
 CVE-2026-138094 llama.cpp n/a ggml_acc's arguments come from the model's graph: the only model is the pinned one (#287)
+CVE-2026-155920 llama.cpp n/a the ggml RPC server, from b12658, after 8681: agentbox runs no rpc-server
 
 # ggml
 CVE-2026-132615 ggml n/a the ggml RPC server: agentbox runs no rpc-server
