@@ -34,7 +34,9 @@
 #          tasks blocked with an ntfy alert, a second attach is refused, and rescan lifts the block only once the token
 #          is gone; after a rootd restart a clean rescan keeps it until --ack-restart. attach exits 0 only when
 #          rootd's end line says the session exited 0 and the scan was clean: that session, or one that exits 3, makes
-#          it exit 1, and so does a rescan that leaves the block (#213). A session that leaves its
+#          it exit 1, and so does a rescan that leaves the block (#213). A session that leaves a git object of 4 MiB of
+#          empty deflate blocks and then the token keeps tasks blocked: the object is not read to its end. A rescan
+#          answers within 5 s, and lifts the block once the object is gone (#760). A session that leaves its
 #          credential file a symlink fails the token scan (tasks stay blocked, an alert), and rescan keeps the block
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
 #          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
@@ -287,6 +289,27 @@ check "#224 a session that leaves its credential file a symlink fails the token 
 check "  ... rescan keeps the block while it is a link, naming it, and lifts it once it is a regular file again" '
   $B attach rescan --agent at > /tmp/gate-rs5; r=$?; cat /tmp/gate-rs5; [ $r = 1 ] && grep -q "\"blocked\":true" /tmp/gate-rs5 && grep -qF ".claude/.credentials.json" /tmp/gate-rs5 &&
   mv -f $H/.claude/c2.json $H/.claude/.credentials.json && $B attach rescan --agent at | grep -q "\"blocked\":false"'
+# #760: a loose git object of 4 MiB of deflate blocks that hold nothing, then a session-home token. git takes any number
+# of blocks, so it gives a task the token. The scan stops at its bound on them, and must not call the workspace clean
+cat > /tmp/gate-blocks.py <<'PY'
+import hashlib, sys, zlib
+body = sys.argv[1].encode() + b"\n"
+data = b"blob %d\0" % len(body) + body
+c = zlib.compressobj(9, zlib.DEFLATED, -15)
+empty = b"\x02\x08\x20\x80\x00" * ((4 << 20) // 5)  # four blocks, each a fixed code's end-of-block alone, take 5 bytes
+open(sys.argv[2], "wb").write(b"\x78\x9c" + empty + c.compress(data) + c.flush() + zlib.adler32(data).to_bytes(4, "big"))
+print(hashlib.sha1(data).hexdigest())
+PY
+BO=$(python3 /tmp/gate-blocks.py $NEW $W/blocks.tmp) && chown ag-at:ag-at $W/blocks.tmp
+BP=.git/objects/$(echo $BO | cut -c1-2)/$(echo $BO | cut -c3-)
+printf 'cd /workspace && mkdir -p "$(dirname %s)" && cp blocks.tmp %s && rm blocks.tmp; echo "object=$?"\nexit\n' $BP $BP > /tmp/gate-in76
+check "#760 a session leaves a git object of 4 MiB of empty deflate blocks, then the token: git gives the token to the agent, and the scan, which stops before it, keeps tasks blocked and says why" '
+  typed /tmp/gate-in76 | attach --cli bash >/tmp/gate-a76 2>&1; cat -v /tmp/gate-a76; grep -q "object=0" /tmp/gate-a76 && as git -C $W cat-file -p $BO | grep -qF "$NEW" &&
+  grep -qF "1 workspace file(s) hold a session-home token, or a git object the scan can'"'"'t read to its end: tasks blocked (agentbox attach status)" /tmp/gate-a76 &&
+  B=$B sh /tmp/gate-blocked.sh token_in_workspace && grep -qF "$BP" /tmp/gate-st && grep -qF "(not read to its end)" /tmp/gate-st'
+check "  ... rescan of the whole workspace answers within 5 s, names the object as unread and keeps the block, and lifts it once the object is gone" '
+  t=$(date +%s); $B attach rescan --agent at > /tmp/gate-rs76; r=$?; e=$(( $(date +%s) - t )); echo "rescan took $e s"; cat /tmp/gate-rs76;
+  [ $r = 1 ] && [ $e -le 5 ] && grep -qF "\"Path\":\"$BP\",\"Unread\":true" /tmp/gate-rs76 && as rm -f $W/$BP && $B attach rescan --agent at | grep -q "\"blocked\":false"'
 # #210: systemd-run's exit proves nothing about the session, and neither does a crashed rootd: rootd stops the unit and
 # checks its cgroup. Each session here ignores the hangup of its terminal, so it outlives the PTY rootd holds.
 AS=/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice

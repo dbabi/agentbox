@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -269,7 +270,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
 		s.alert(r.Name, "token scan failed after an attach; tasks stay blocked")
 	case len(hits) > 0:
-		status = fmt.Sprintf("%d workspace file(s) hold a session-home token: tasks blocked (agentbox attach status)", len(hits))
+		what := "hold a session-home token"
+		if slices.ContainsFunc(hits, func(h attach.Hit) bool { return h.Unread }) {
+			what += ", or a git object the scan can't read to its end"
+		}
+		status = fmt.Sprintf("%d workspace file(s) %s: tasks blocked (agentbox attach status)", len(hits), what)
 		log.Printf("agent.attach %s %s: token scan hit: %v", r.Name, id, hits)
 		s.alert(r.Name, status)
 		fallthrough

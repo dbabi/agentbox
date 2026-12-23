@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"agentbox/internal/git"
@@ -56,11 +57,12 @@ func auditCall(sock string, rec map[string]any) (map[string]any, error) {
 }
 
 // pushReport is the hook's push.report on resolve-git.sock (§6.3 Ref and commit taint): a push from a task whose
-// effective taint is set taints every ref it updates, ACKed by auditd before the hook lets git update them. Credential
-// patterns the hook found (gitleaks rules) raise an alert; the push still lands, since the hook refuses only the
-// canary, the one sure sign. A match shaped like a canary whose SHA-256 is one of the canaries the agent's tasks were
-// given is no credential, as for the workspace scan (#289, #420): only the others alert. The push's new commits count
-// for the task's end alert (#136).
+// effective taint is set taints every ref it updates, ACKed by auditd before the hook lets git update them. auditd writes
+// no record for a ref that is tainted already. Each other ref is a record, so one task's pushes taint at most
+// git.MaxRefTaints of them, then are refused (#770). Credential patterns the hook found (gitleaks rules) raise an alert;
+// the push still lands, since the hook refuses only the canary, the one sure sign. A match shaped like a canary whose
+// SHA-256 is one of the canaries the agent's tasks were given is no credential, as for the workspace scan (#289, #420):
+// only the others alert. The push's new commits count for the task's end alert (#136).
 // shortcut: a push that is still refused after this report counts too (a full day cap that another push reached first, a
 // ref that git can't update); count at the end of receive-pack if the number must be exact.
 func (s *server) pushReport(r request) reply {
@@ -75,13 +77,25 @@ func (s *server) pushReport(r request) reply {
 		return fail("unavailable")
 	}
 	if tainted {
+		v, _ := s.refTaints.LoadOrStore(r.Task, new(atomic.Int64))
+		n := v.(*atomic.Int64)
 		for _, ref := range r.Refs {
 			if !git.InNamespace(agent, ref) {
 				return fail("bad_request")
 			}
-			if err := s.audit(map[string]any{"type": "TAINT", "subject": git.RefSubject(agent, project, ref), "source": "push:task:" + r.Task}); err != nil {
+			if n.Load() >= git.MaxRefTaints {
+				return fail("ref_taints")
+			}
+			rep, err := s.query(map[string]any{"type": "TAINT", "subject": git.RefSubject(agent, project, ref), "source": "push:task:" + r.Task})
+			if err == nil && rep["ok"] != true {
+				err = fmt.Errorf("NACK %v", rep["code"])
+			}
+			if err != nil {
 				log.Printf("push.report task %s: TAINT %s: %v", r.Task, ref, err)
 				return fail("unavailable")
+			}
+			if rep["seq"] != nil { // auditd wrote a record: the ref was clean
+				n.Add(1)
 			}
 		}
 	}
