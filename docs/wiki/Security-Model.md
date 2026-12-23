@@ -157,10 +157,10 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 
 ### OS changes
 
-`os plan` and `os apply` change packages without changing the running generation. Both run as root on the box. [Generations and Updates](Generations-and-Updates.md) has the details.
+`os plan` and `os apply` change packages without changing the running generation. Both run as root on the box. An agent's package change goes the same way, once an approver has signed it. [Generations and Updates](Generations-and-Updates.md) has the details.
 
 1. `os plan` resolves the change against a copy of the running generation's package state. It downloads every `.deb` and checks it against package lists signed by the keys the release names. It prints every action and every `.deb` SHA-256. It installs nothing.
-2. The plan's SHA-256 is the approval. `os apply --approve <plan sha256>` builds exactly that plan. It refuses if the installed packages changed since the plan.
+2. For root, the plan's SHA-256 is the approval. `os apply --approve <plan sha256>` builds exactly that plan. For an agent's change, the approval is a signature over the plan rootd stored. Both refuse if the installed packages changed since the plan.
 3. The build clones the running generation. It runs apt inside `systemd-nspawn`, with a private user-ID range and no network. apt sees only the approved `.deb` files, checked again by SHA-256. Service starts and GRUB writes are blocked.
 4. Every new initrd must hold the modules that unlock and mount the root file system. If one does not, the build is discarded.
 5. The new generation boots once. It becomes the committed generation only after a health check passes. Otherwise the box falls back to the committed generation, with no console input.
@@ -201,8 +201,8 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 |---|---|---|
 | 1 | Tasks have no network. | **Built** and gate-proven for task containers (milestone 4) and for the proxy, the keys broker and the git service (milestone 5). The firewall that confines the brokers is built (milestone 2). |
 | 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
-| 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | The generation mechanism is **built** and gate-proven. Agents and their path to it are designed. |
-| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6). OS changes are still approved by root, who passes the plan's SHA-256 to `os apply` (milestone 7). |
+| 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes. Agents' other OS operations are designed. |
+| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), and for agents' package changes (milestone 7). Root approves its own OS changes by passing the plan's SHA-256 to `os apply`. |
 | 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). The rest of what sets taint is designed. |
 | 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7 | The seed and logs contain no plaintext secrets. | **Built** and gate-proven. The seed holds the password hash, so keep it private. |
@@ -250,7 +250,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Updates**
 
-- There are no automatic security updates. The seed masks apt's daily timers. Packages do not change on their own. Change them only with `os plan` and `os apply`. A direct `apt` run changes the running generation in place, outside A/B, and makes an existing plan fail with `stale_base`. The nightly `os.update` is planned for milestone 7.
+- There are no automatic security updates. The seed masks apt's daily timers. Packages do not change on their own. Change them only with `os plan` and `os apply`, or by approving an agent's ask. A direct `apt` run changes the running generation in place, outside A/B, and makes an existing plan fail with `stale_base`. The nightly `os.update` is planned for milestone 7.
 - agentbox itself has no update path on an installed box. A fix to agentbox needs a reinstall. Do not run `install.sh` by hand: that skips the SHA-256 pin and the signature check. A release-update path is out of scope for v1.
 - `os apply` regenerates `grub.cfg`, but it never runs `grub-install` and never writes the EFI system partition. So shim and GRUB package updates do not reach the boot loader. The design adds a boot-chain step after a commit that changes boot packages, outside A/B. It is not built.
 - Firmware and Secure Boot revocation (dbx) updates do not run on their own. `secureboot-db.service` is masked, and `fwupd` only refreshes its metadata.
@@ -260,7 +260,8 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - A signed but malicious package in an approved plan runs as root at the trial boot. It can read the LUKS key and rewrite `/bootpart` and the EFI system partition. A/B fallback covers crashes, not hostile code. The v2 plan is a measured trial boot.
 - The protected-package floor holds for agents' requests, not yet for root's own `os plan`. rootd refuses an agent's request that would change a package the box needs, such as `nftables` or `openssh-server`, that would downgrade any package, or that would remove one Ubuntu marks as essential. Nothing stops root's plan from removing one, so read every line of a plan before you approve it. Root's plans move to the same floor later in milestone 7.
 - Every build of a generation, root's too, is discarded if a package's install script changes what enables, disables or masks a unit that guards the box. The check doesn't read a unit file or a drop-in, so a script that edits one passes.
-- An OS change is still approved in one step by root: pass the plan's SHA-256 to `os apply`. Signed OS changes are planned for milestone 7.
+- Root approves its own OS change in one step: it passes the plan's SHA-256 to `os apply`. Only an agent's package change needs an approver's signature.
+- An approved package change reboots the box as soon as it is built, which stops every task, session and app. `agentbox approve` says so before you sign.
 - A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. Being logged in as the admin is not enough. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
 
 **Policy and approvals**
@@ -296,7 +297,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Test coverage**
 
 - agentbox has run only in QEMU VMs. The encrypted modes used a software TPM (swtpm). No real hardware has run agentbox.
-- amd64 UEFI has not run anywhere. Secure Boot has run only in an arm64 VM.
+- Secure Boot has run only in VMs. On amd64 it ran only on a test branch, with an unencrypted install.
 - No external review has happened. An external review of the threat model is planned for milestone 9.
 - The QEMU test VM reaches the host's `127.0.0.1` only on the Tang and release-serve ports. It can still reach the host's LAN.
 - `--dev` seeds are for the QEMU VM only. They also accept a plain `http://10.0.2.2:PORT` release URL. Firstboot still checks the pin and the signature.

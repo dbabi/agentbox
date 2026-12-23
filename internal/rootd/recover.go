@@ -155,7 +155,8 @@ func (s *server) sweepLoop(ctx context.Context) {
 // sweep is one pass of recovery's sweep: each approved row inside its window, not a batch row or member, goes to the
 // runner, the one path that runs a row a crash left approved (#350); then each executing row this process isn't
 // running goes through its executor's Reconcile, once, each batch row after its members. A row whose look fails, a
-// broker down, stays executing for the next sweep, and holds up no other (F3.16).
+// broker down, stays executing for the next sweep, and holds up no other (F3.16). Last, the daily alert of a trial that
+// waits for its reboot with no row (armedAlert).
 func (s *server) sweep() {
 	now := s.clock().UnixMilli()
 	for _, id := range s.pendingIDs(`state='approved' AND approved_at > ? AND batch IS NULL AND json_extract(op, '$.name') != 'ask.batch'`,
@@ -169,6 +170,7 @@ func (s *server) sweep() {
 			}
 		}
 	}
+	s.armedAlert()
 }
 
 // reconcileRow inspects one executing row, unless this process is running or settling it right now: then it answers

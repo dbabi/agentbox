@@ -2,7 +2,6 @@ package gens
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -100,12 +99,12 @@ apt-get -o Dir::Etc=` + AptDir + `/ install -y --no-download -o APT::Get::Automa
 // nspawnArgs runs script in gen's subvolume: fixed user-namespace range with id-mapped ownership, no network, only
 // the generation's own /boot, the approved .debs, the plan's package lists and its apt config, all but /boot
 // read-only.
-func nspawnArgs(root, boot, planDir string, env []string, script string, args []string) []string {
+func nspawnArgs(root, boot string, j Job, env []string, script string, args []string) []string {
 	a := []string{"--quiet", "--register=no", "--as-pid2", "--console=pipe", "--resolv-conf=off", "--timezone=off",
 		"--link-journal=no", nspawnUsers, "--private-users-ownership=map", "--private-network",
 		"-D", root, "--bind=" + boot + ":/boot:rootidmap", "--tmpfs=/var/log",
-		"--bind-ro=" + planDir + "/debs:/var/cache/apt/archives", "--bind-ro=" + planDir + "/state/lists:/var/lib/apt/lists",
-		"--bind-ro=" + planDir + "/etc:" + AptDir, "--setenv=APT_CONFIG=" + AptDir + "/apt.conf",
+		"--bind-ro=" + j.DebsDir + ":/var/cache/apt/archives", "--bind-ro=" + j.ListsDir + ":/var/lib/apt/lists",
+		"--bind-ro=" + j.EtcDir + ":" + AptDir, "--setenv=APT_CONFIG=" + AptDir + "/apt.conf",
 		"--setenv=LC_ALL=C", "--setenv=DEBIAN_FRONTEND=noninteractive"}
 	for _, e := range env {
 		a = append(a, "--setenv="+e)
@@ -113,261 +112,287 @@ func nspawnArgs(root, boot, planDir string, env []string, script string, args []
 	return append(append(a, "/bin/sh", "-c", script, "sh"), args...)
 }
 
-// Build turns the approved plan into gen-M and sets it up for one trial boot (§3.3 steps 3-5). Any failure after
-// the clone discards gen-M, except a next_entry write that may have landed: then it returns the trial, still pending,
-// with the error. top is the mounted btrfs top level.
-func Build(hash, top string) (*Pending, error) {
-	if p, err := Settle(); err != nil {
-		return nil, err
-	} else if p != nil {
-		return nil, fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
-	}
-	planDir := filepath.Join(PlansDir, hash)
-	b, err := os.ReadFile(filepath.Join(planDir, "plan.json"))
+// Job is one build (§3.3 step 3): its closure and base, and where its .debs, package lists and apt config lie. PlanJob
+// makes it of root's own plan, osplan.Bound's Job of the closure a row binds (#29).
+type Job struct {
+	Take                      func(last int) (string, error) // names gen-M, given the highest number on disk
+	BaseGen, BaseDpkg         string
+	Actions                   []Action
+	Debs                      []DebSum
+	End                       func(end []string) bool // whether the installed set after the build is the closure's end state
+	DebsDir, ListsDir, EtcDir string
+	Stop                      func() error // while the build's nspawn runs: an error ends it, such as pool free space below the reserve; nil: never
+}
+
+// DebSum is one .deb of a job: its file name and the hash its plan bound, with apt's name for the algorithm.
+type DebSum struct{ File, Algo, Hash string }
+
+// PlanJob is the job of root's plan with hash, from os/plans/<hash>/ (#739).
+func PlanJob(hash string) (Job, error) {
+	dir := filepath.Join(PlansDir, hash)
+	b, err := os.ReadFile(filepath.Join(dir, "plan.json"))
 	if err != nil {
-		return nil, fmt.Errorf("no plan %s: %v", hash, err)
+		return Job{}, fmt.Errorf("no plan %s: %v", hash, err)
 	}
 	p, err := LoadPlan(b, hash)
 	if err != nil {
-		return nil, err
+		return Job{}, err
+	}
+	j := Job{BaseGen: p.BaseGen, BaseDpkg: p.BaseDpkg, Actions: p.Actions, End: func(end []string) bool { return slices.Equal(end, p.EndState) },
+		DebsDir: filepath.Join(dir, "debs"), ListsDir: filepath.Join(dir, "state/lists"), EtcDir: filepath.Join(dir, "etc")}
+	for _, d := range p.Debs {
+		j.Debs = append(j.Debs, DebSum{File: d.File, Algo: "SHA256", Hash: d.SHA256})
+	}
+	return j, nil
+}
+
+// Built is a generation that Build made: Arm sets it up for its trial.
+type Built struct{ Gen, Kernel, Entry string }
+
+// Build turns job j into gen-M (§3.3 steps 3 and 4), which nothing boots: Arm sets it up for its trial, as the last step
+// before the reboot. It writes nothing under /bootpart/grub, unless retention finds a leftover that grub.cfg lists. Any
+// failure after the clone discards gen-M. top is the mounted btrfs top level.
+func Build(j Job, top string) (Built, error) {
+	if p, err := Settle(); err != nil {
+		return Built{}, err
+	} else if p != nil {
+		return Built{}, fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
 	}
 	logf("base check")
-	cur, k, err := Booted()
+	cur, _, err := onCommitted()
 	if err != nil {
-		return nil, err
-	}
-	c, err := CommittedEntry()
-	if err != nil || c != Entry(cur, k) {
-		return nil, fmt.Errorf("booted %s is not the committed generation (%q, %v)", Entry(cur, k), c, err)
-	}
-	// 09_agentbox's one-shot fallback is the saved_entry; an emptied grubenv booted through the committed file has none
-	if env, err := ReadGrubEnv(); err != nil {
-		return nil, err
-	} else if env["saved_entry"] != c {
-		if err := SetGrubEnv("saved_entry", c); err != nil {
-			return nil, err
-		}
+		return Built{}, err
 	}
 	status, err := os.ReadFile("/var/lib/dpkg/status")
 	if err != nil {
-		return nil, err
+		return Built{}, err
 	}
-	if cur != p.BaseGen || Hash(status) != p.BaseDpkg {
-		return nil, fmt.Errorf("stale_base: the plan is for %s with dpkg status %.12s, the box runs %s with %.12s", p.BaseGen, p.BaseDpkg, cur, Hash(status))
+	if cur != j.BaseGen || Hash(status) != j.BaseDpkg {
+		return Built{}, fmt.Errorf("stale_base: the plan is for %s with dpkg status %.12s, the box runs %s with %.12s", j.BaseGen, j.BaseDpkg, cur, Hash(status))
 	}
 	var sums []string
-	for _, d := range p.Debs {
-		s, _, _, err := HashFile(filepath.Join(planDir, "debs", d.File), "")
-		if err != nil || s != d.SHA256 {
-			return nil, fmt.Errorf("%s does not match the approved sha256 (%v)", d.File, err)
+	for _, d := range j.Debs {
+		s256, sum, _, err := HashFile(filepath.Join(j.DebsDir, d.File), d.Algo)
+		if err != nil || sum != d.Hash {
+			return Built{}, fmt.Errorf("%s does not match the approved %s (%v)", d.File, strings.ToLower(d.Algo), err)
 		}
-		sums = append(sums, d.SHA256+"  "+d.File)
+		sums = append(sums, s256+"  "+d.File)
 	}
 	all, err := Generations(top) // before pruning, so leftovers keep their numbers
 	if err != nil {
-		return nil, err
+		return Built{}, err
 	}
 	failed, _ := filepath.Glob(filepath.Join(StateDir, "failed", "gen-*.json"))
-	m := NextGen(all, failed)
+	m, err := j.Take(LastGen(all, failed))
+	if err != nil {
+		return Built{}, err
+	}
+	if n, ok := GenNum(m); !ok || slices.Contains(all, n) {
+		return Built{}, fmt.Errorf("%q is no new generation", m)
+	}
 	if err := PruneGens(top); err != nil { // failed trials and interrupted builds go before a new one starts
-		return nil, err
+		return Built{}, err
 	}
 	root, boot := filepath.Join(top, "@"+m), filepath.Join(GensDir, m)
 
 	logf("clone %s -> %s", cur, m)
 	if _, err := run("btrfs", "subvolume", "snapshot", filepath.Join(top, "@"+cur), root); err != nil {
-		return nil, err
+		return Built{}, err
 	}
-	pend, err := build(p, hash, root, boot, m, sums)
-	if err != nil && pend == nil {
-		fmt.Fprintf(os.Stderr, "agentbox: ALERT: build %s discarded: %v\n", m, err)
-		alert("", "agentbox: os apply", "os apply discarded the generation it was building: the box keeps running the committed one")
-		id, derr := discard(top, m)
-		if derr != nil {
-			return nil, fmt.Errorf("%v; discarding %s failed too: %v", err, m, derr)
-		}
-		if cfg, _ := os.ReadFile(filepath.Join(GrubDir, "grub.cfg")); bytes.Contains(cfg, []byte("'agentbox-"+m+"-")) {
-			if uerr := UpdateGrub(); uerr != nil {
-				err = fmt.Errorf("%v; update-grub after the discard failed: %v", err, uerr)
-			}
-		}
-		return nil, errors.Join(err, afterDelete(id))
+	k, err := build(j, root, boot, sums)
+	if err != nil {
+		return Built{}, discardBuild(top, m, err)
 	}
-	return pend, err
+	syscall.Sync() // gen-M is complete on disk before anything says it is built, or can boot it
+	return Built{Gen: m, Kernel: k, Entry: Entry(m, k)}, nil
 }
 
-func build(p *Plan, hash, root, boot, m string, sums []string) (*Pending, error) {
-	planDir := filepath.Join(PlansDir, hash)
+// onCommitted is the running generation and its entry, which must be the committed one: a trial is built on it, and
+// GRUB's one-shot fallback and a failed trial's settle go back to it.
+func onCommitted() (gen, entry string, err error) {
+	cur, k, err := Booted()
+	if err != nil {
+		return "", "", err
+	}
+	c, err := CommittedEntry()
+	if err != nil || c != Entry(cur, k) {
+		return "", "", fmt.Errorf("booted %s is not the committed generation (%q, %v)", Entry(cur, k), c, err)
+	}
+	return cur, c, nil
+}
+
+// discardBuild is the end of a build, or of an arm that armed nothing, that failed for err: one ALERT, and gen-M is
+// gone from the pool, /bootpart and grub.cfg.
+func discardBuild(top, m string, err error) error {
+	fmt.Fprintf(os.Stderr, "agentbox: ALERT: build %s discarded: %v\n", m, err)
+	alert("", "agentbox: os apply", "os apply discarded the generation it was building: the box keeps running the committed one")
+	return errors.Join(err, drop(top, m))
+}
+
+// drop deletes generation m, its boot dir, subvolume and grub.cfg entries, and has rootd check qgroups. What a failure
+// leaves, the next build's prune deletes, and health's FixGrub takes a dead entry out of grub.cfg. A pending trial's
+// generation stays: the next boot may try it.
+func drop(top, m string) error {
+	if p, err := ReadPending(); err != nil || p != nil && p.Gen == m {
+		return errors.Join(err, fmt.Errorf("%s is not discarded: its trial may be pending", m))
+	}
+	id, err := discard(top, m)
+	if err != nil {
+		return fmt.Errorf("discarding %s failed too: %v", m, err)
+	}
+	if cfg, _ := os.ReadFile(filepath.Join(GrubDir, "grub.cfg")); bytes.Contains(cfg, []byte("'agentbox-"+m+"-")) {
+		if uerr := UpdateGrub(); uerr != nil {
+			err = fmt.Errorf("update-grub after the discard failed: %v", uerr)
+		}
+	}
+	return errors.Join(err, afterDelete(id))
+}
+
+// build is Build's steps on the clone at root, with boot its boot dir, and returns gen-M's newest kernel.
+func build(j Job, root, boot string, sums []string) (string, error) {
 	st, err := os.ReadFile(filepath.Join(root, "var/lib/dpkg/status"))
-	if err != nil || Hash(st) != p.BaseDpkg {
-		return nil, fmt.Errorf("stale_base: the clone's dpkg status changed (%v)", err)
+	if err != nil || Hash(st) != j.BaseDpkg {
+		return "", fmt.Errorf("stale_base: the clone's dpkg status changed (%v)", err)
 	}
 	if err := os.Mkdir(boot, 0o755); err != nil {
-		return nil, err
+		return "", err
 	}
-	cur := p.BaseGen
+	cur := j.BaseGen
 	// from the per-generation dir, never /boot: /boot has the /boot/grub and /boot/efi binds inside it
 	if _, err := run("cp", "-a", "--one-file-system", filepath.Join(GensDir, cur)+"/.", boot+"/"); err != nil {
-		return nil, err
+		return "", err
 	}
 	logf("fstab: /boot -> %s", boot)
 	fstab, err := os.ReadFile(filepath.Join(root, "etc/fstab"))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if fstab, err = RewriteBoot(fstab, boot); err != nil {
-		return nil, err
+		return "", err
 	}
 	if err := WriteAtomic(filepath.Join(root, "etc/fstab"), fstab, 0o644); err != nil {
-		return nil, err
+		return "", err
 	}
 	guards, err := units.Read(root) // the clone's protected and masked units, before apt runs any script in it
 	if err != nil {
-		return nil, fmt.Errorf("unit check: %v", err)
+		return "", fmt.Errorf("unit check: %v", err)
 	}
 
 	logf("nspawn: apt-get -s")
-	sim, err := run("systemd-nspawn", nspawnArgs(root, boot, planDir, nil, simScript, p.AptArgs())...)
+	sim, err := run("systemd-nspawn", nspawnArgs(root, boot, j, nil, simScript, AptArgs(j.Actions))...)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	acts, err := ParseSim(sim)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if !SameActions(acts, p.Actions) {
-		return nil, fmt.Errorf("apt-get -s in the build differs from the approved closure:\n%s", sim)
+	if !SameActions(acts, j.Actions) {
+		return "", fmt.Errorf("apt-get -s in the build differs from the approved closure:\n%s", sim)
 	}
 	logf("nspawn: apt-get install")
-	if err := stream("systemd-nspawn", nspawnArgs(root, boot, planDir, []string{"AGENTBOX_SUMS=" + strings.Join(sums, "\n")}, installScript, p.AptArgs())...); err != nil {
-		return nil, err
+	if err := stream(j.Stop, "systemd-nspawn", nspawnArgs(root, boot, j, []string{"AGENTBOX_SUMS=" + strings.Join(sums, "\n")}, installScript, AptArgs(j.Actions))...); err != nil {
+		return "", err
 	}
 
 	logf("scaffolding check")
 	for _, f := range []string{"/usr/sbin/update-grub", "/usr/sbin/grub-install"} {
 		out, err := run("dpkg-divert", "--root="+root, "--list", f)
 		if err != nil || len(bytes.TrimSpace(out)) > 0 {
-			return nil, fmt.Errorf("scaffolding left a diversion of %s: %q %v", f, out, err)
+			return "", fmt.Errorf("scaffolding left a diversion of %s: %q %v", f, out, err)
 		}
 	}
 	if out, err := run("dpkg", "--root="+root, "--verify", "grub2-common"); err != nil || len(bytes.TrimSpace(out)) > 0 {
-		return nil, fmt.Errorf("dpkg --verify grub2-common: %q %v", out, err)
+		return "", fmt.Errorf("dpkg --verify grub2-common: %q %v", out, err)
 	}
 	if _, err := os.Lstat(filepath.Join(root, "usr/sbin/policy-rc.d")); !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("scaffolding left /usr/sbin/policy-rc.d (%v)", err)
+		return "", fmt.Errorf("scaffolding left /usr/sbin/policy-rc.d (%v)", err)
 	}
 	st, err = os.ReadFile(filepath.Join(root, "var/lib/dpkg/status"))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	inst, err := Installed(st)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	end, _ := EndState(inst, nil, "")
-	if !slices.Equal(end, p.EndState) {
-		return nil, fmt.Errorf("installed set differs from the approved end state")
+	if !j.End(end) {
+		return "", fmt.Errorf("installed set differs from the approved end state")
 	}
 
 	// a maintainer script may have enabled, disabled, masked or unmasked a unit that guards the box (§5.3, #126)
 	logf("unit check")
 	if us, err := units.Read(root); err != nil {
-		return nil, fmt.Errorf("unit check: %v", err)
+		return "", fmt.Errorf("unit check: %v", err)
 	} else if diffs := units.Same(guards, us); len(diffs) > 0 {
-		return nil, fmt.Errorf("unit check: %s", strings.Join(diffs, "; "))
+		return "", fmt.Errorf("unit check: %s", strings.Join(diffs, "; "))
 	}
 
 	logf("GRUB writer check")
 	if ws, err := GrubWriters(root); err != nil {
-		return nil, fmt.Errorf("GRUB writer check: %v", err)
+		return "", fmt.Errorf("GRUB writer check: %v", err)
 	} else if len(ws) > 0 {
-		return nil, grubWritersError(ws)
+		return "", grubWritersError(ws)
 	}
 
 	logf("name check")
 	rel, err := relPaths(boot)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if bad := BadNames(rel); len(bad) > 0 {
-		return nil, fmt.Errorf("%s has file names outside [0-9A-Za-z.+~_-]: %q", boot, bad)
+		return "", fmt.Errorf("%s has file names outside [0-9A-Za-z.+~_-]: %q", boot, bad)
 	}
 
 	logf("initrd gate")
 	names, err := dirNames(boot)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	ks := Kernels(names)
 	if len(ks) == 0 {
-		return nil, fmt.Errorf("%s has no kernel", boot)
+		return "", fmt.Errorf("%s has no kernel", boot)
 	}
 	mode, err := bootMode()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	conf, err := os.ReadFile(filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf")) // every generation inherits gen-1's
 	if err != nil {
-		return nil, fmt.Errorf("initrd gate: %v", err)
+		return "", fmt.Errorf("initrd gate: %v", err)
 	}
 	for _, k := range ks {
 		initrd := filepath.Join(boot, "initrd.img-"+k)
 		if _, err := os.Stat(initrd); err != nil {
-			return nil, fmt.Errorf("initrd gate: %v", err)
+			return "", fmt.Errorf("initrd gate: %v", err)
 		}
 		list, err := run("lsinitrd", initrd)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		var crypttab []byte
 		if mode.Encrypted {
 			if crypttab, err = run("lsinitrd", "-f", "etc/crypttab", initrd); err != nil {
-				return nil, err
+				return "", err
 			}
 		}
 		dep, err := os.ReadFile(filepath.Join(root, "usr/lib/modules", k, "modules.dep"))
 		if err != nil {
-			return nil, fmt.Errorf("initrd gate: %v", err)
+			return "", fmt.Errorf("initrd gate: %v", err)
 		}
 		builtin, err := os.ReadFile(filepath.Join(root, "usr/lib/modules", k, "modules.builtin")) // shipped in linux-modules-K
 		if err != nil {
-			return nil, fmt.Errorf("initrd gate: %v", err)
+			return "", fmt.Errorf("initrd gate: %v", err)
 		}
 		km := mode
 		km.Drivers = RecordedDrivers(string(conf), string(dep), string(builtin))
 		if miss := InitrdProblems(string(list), string(crypttab), km); len(miss) > 0 {
-			return nil, fmt.Errorf("initrd gate: initrd.img-%s: %s", k, strings.Join(miss, "; "))
+			return "", fmt.Errorf("initrd gate: initrd.img-%s: %s", k, strings.Join(miss, "; "))
 		}
 	}
 
-	entry := Entry(m, ks[0])
-	logf("update-grub")
-	if err := UpdateGrub(); err != nil {
-		return nil, err
-	}
-	if err := GrubHasEntry(entry); err != nil {
-		return nil, err
-	}
-	logf("boot once: %s", entry)
-	syscall.Sync() // gen-M is complete on disk before anything can boot it
-	bid, err := bootID()
-	if err != nil {
-		return nil, err
-	}
-	pend := &Pending{Gen: m, Kernel: ks[0], Entry: entry, Plan: hash, BootID: bid}
-	pb, _ := json.Marshal(pend)
-	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
-		return nil, err
-	}
-	if err := SetGrubEnv("next_entry", entry); err != nil {
-		// past the rename GRUB may boot gen-M: keep it pending, the state a power cut here leaves; Settle ends it
-		if env, rerr := ReadGrubEnv(); rerr != nil || env["next_entry"] == entry {
-			return pend, fmt.Errorf("%v; %s stays pending: the next boot tries it once or falls back", err, entry)
-		}
-		os.Remove(filepath.Join(StateDir, "pending.json"))
-		return nil, err
-	}
-	return pend, nil
+	return ks[0], nil
 }
 
 // crootDev exists while the LUKS root is open; a variable so the tests can take it off the box.

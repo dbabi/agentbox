@@ -232,13 +232,13 @@ func TestPlanHash(t *testing.T) {
 			t.Errorf("LoadPlan accepted a non-canonical plan:\n%s", bad)
 		}
 	}
-	args := q.AptArgs()
+	args := AptArgs(q.Actions)
 	if args[0] != "--reinstall" || !slices.Contains(args, "systemd=259.9-0ubuntu0.1") || !slices.Contains(args, "linux-image-unsigned-7.0.0-30-generic-") ||
 		!slices.Contains(args, "libaudit1=1:4.1.2-1ubuntu0.1") || len(args) != len(acts)+1 {
 		t.Fatalf("AptArgs = %v", args)
 	}
 	p.Actions = acts[:2]
-	if (&Plan{Actions: acts[:2]}).AptArgs()[0] == "--reinstall" {
+	if AptArgs(acts[:2])[0] == "--reinstall" {
 		t.Error("--reinstall without a reinstall")
 	}
 	inner := slices.Clone(acts)

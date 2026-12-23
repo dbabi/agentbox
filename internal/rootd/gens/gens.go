@@ -140,17 +140,20 @@ func GrubEnv(b []byte) map[string]string {
 	return env
 }
 
-// NextGen numbers a new generation above every one on disk and every trial with a failed/ record (it outlives the prune).
-// shortcut: a build discarded before its trial can reuse its own number (it leaves no record); week 3's rootd.db can
-// keep a counter that only grows.
-func NextGen(all []int, failed []string) string {
-	hi := slices.Max(all)
+// LastGen is the highest generation number on disk: of a subvolume or boot dir (all), or of a trial with a failed/
+// record, which outlives the prune. A new generation is one above it and above rootd.db's gen_counter, which also
+// remembers the builds that left nothing on disk (#29).
+func LastGen(all []int, failed []string) int {
+	hi := 0
+	for _, n := range all {
+		hi = max(hi, n)
+	}
 	for _, f := range failed {
 		if n, ok := GenNum(strings.TrimSuffix(path.Base(f), ".json")); ok {
 			hi = max(hi, n)
 		}
 	}
-	return Gen(hi + 1)
+	return hi
 }
 
 var reMenuID = regexp.MustCompile(`(?m)^menuentry .* --id '([^']*)' \{$`)
