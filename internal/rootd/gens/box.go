@@ -23,20 +23,24 @@ import (
 	"unsafe"
 )
 
-// Paths on the box (ARCHITECTURE.md §3.1, §12).
-const (
+// Paths on the box (ARCHITECTURE.md §3.1, §12). Vars, so the tests can move them off the box.
+var (
 	GensDir   = "/bootpart/agentbox/gens"
 	Committed = "/bootpart/agentbox/committed"
 	GrubDir   = "/bootpart/grub"
-	// StateDir stands in for rootd.db until week 3: pending.json is the os_lock row held across the trial boot,
-	// failed/ records trials that another generation booted instead.
+	// StateDir holds the trial's own records, which the units write under Lock (§3.3): pending.json is the armed trial,
+	// failed/ the trials that another generation booted instead, result/ how each build ended. rootd.db's os_lock says
+	// which row, if any, holds the OS (#29).
 	StateDir = "/var/lib/agentbox/os"
 	CASDir   = "/var/lib/agentbox/cas"
-	// PlansDir holds the root CLI's plans, each with its .debs, lists and apt config, out of CAS (#739)
+	// PlansDir holds the root CLI's plans, each with its .debs, lists and apt config, out of CAS (#739), and the closure
+	// a row's build reads (#29)
 	PlansDir = StateDir + "/plans"
-	// The build's fixed user-namespace range: outside nspawn's automatic pool and every agent or app sub-id block (§2, §4.1).
-	nspawnUsers = "--private-users=2130706432:65536" // 0x7F000000
+	procDir  = "/proc"
 )
+
+// The build's fixed user-namespace range: outside nspawn's automatic pool and every agent or app sub-id block (§2, §4.1).
+const nspawnUsers = "--private-users=2130706432:65536" // 0x7F000000
 
 // logf prints a progress line; hack/apply-gate.sh power-cuts the VM on them.
 func logf(format string, a ...any) { fmt.Fprintf(os.Stderr, "os: "+format+"\n", a...) }
@@ -57,15 +61,43 @@ func run(name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// stream runs a command with its output on stderr (apt and dpkg progress).
-func stream(name string, args ...string) error {
+// stopEvery is how often stream asks its stop.
+const stopEvery = 100 * time.Millisecond
+
+// stream runs a command with its output on stderr (apt and dpkg progress), and kills it at stop's first error, once
+// more asked when the command ends: a nil stop never ends it. A killed systemd-nspawn takes its container with it.
+func stream(stop func() error, name string, args ...string) error {
 	c := exec.Command(name, args...)
 	c.Env = append(os.Environ(), "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", noImageLock)
 	c.Stdout, c.Stderr = os.Stderr, os.Stderr
-	if err := c.Run(); err != nil {
+	if stop == nil {
+		stop = func() error { return nil }
+	}
+	if err := c.Start(); err != nil {
 		return fmt.Errorf("%s: %v", name, err)
 	}
-	return nil
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	t := time.NewTicker(stopEvery)
+	defer t.Stop()
+	for {
+		select {
+		case err := <-done:
+			if serr := stop(); serr != nil {
+				return serr
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %v", name, err)
+			}
+			return nil
+		case <-t.C:
+			if err := stop(); err != nil {
+				c.Process.Kill()
+				<-done
+				return err
+			}
+		}
+	}
 }
 
 func readTrim(p string) (string, error) {
@@ -111,14 +143,14 @@ func SyncDir(d string) error {
 
 // Booted returns the running generation and kernel.
 func Booted() (gen, k string, err error) {
-	cmdline, err := readTrim("/proc/cmdline")
+	cmdline, err := readTrim(filepath.Join(procDir, "cmdline"))
 	if err != nil {
 		return "", "", err
 	}
 	if gen, err = CmdlineGen(cmdline); err != nil {
 		return "", "", err
 	}
-	k, err = readTrim("/proc/sys/kernel/osrelease")
+	k, err = readTrim(filepath.Join(procDir, "sys/kernel/osrelease"))
 	return gen, k, err
 }
 
@@ -260,13 +292,16 @@ func GrubHasEntry(id string) error {
 }
 
 // Pending is the trial in flight: written before next_entry is set, removed at commit or when the box booted
-// something else. BootID tells the boot that ran the build from the trial boot.
+// something else. BootID tells the boot that armed it from the trial boot. Op is the pending id of the row that holds
+// rootd's os_lock, "" for root's own apply, and Replaces the generation that ran when it was armed (#29).
 type Pending struct {
-	Gen    string `json:"gen"`
-	Kernel string `json:"kernel"`
-	Entry  string `json:"entry"`
-	Plan   string `json:"plan"`
-	BootID string `json:"bootId"`
+	Gen      string `json:"gen"`
+	Kernel   string `json:"kernel"`
+	Entry    string `json:"entry"`
+	Plan     string `json:"plan"`
+	BootID   string `json:"bootId"`
+	Op       string `json:"op,omitempty"`
+	Replaces string `json:"replaces,omitempty"`
 }
 
 func ReadPending() (*Pending, error) {
@@ -284,9 +319,10 @@ func ReadPending() (*Pending, error) {
 	return &p, nil
 }
 
-func bootID() (string, error) { return readTrim("/proc/sys/kernel/random/boot_id") }
+// BootID is this boot's id.
+func BootID() (string, error) { return readTrim(filepath.Join(procDir, "sys/kernel/random/boot_id")) }
 
-// lockPath is the flock that Lock takes; a variable so the tests can take it off the box.
+// lockPath is the flock that Lock takes.
 var lockPath = filepath.Join(StateDir, "lock")
 
 // ErrLocked is Lock's error with wait=false while another os command holds the lock.
@@ -327,46 +363,19 @@ func Settle() (*Pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := bootID()
+	id, err := BootID()
 	if err != nil {
 		return nil, err
 	}
 	if id == p.BootID || (gen == p.Gen && k == p.Kernel) {
 		return p, nil
 	}
-	// GRUB reads /bootpart without replaying its journal: a cut inside SetGrubEnv can boot the old grubenv while the
-	// one Linux reads still arms the trial (next_entry) or makes it the default (saved_entry). This runs before
-	// failed/ and pending.json change, so a cut in here either boots the trial, still pending, or runs this again.
-	env, err := ReadGrubEnv()
-	if err != nil {
-		return nil, err
-	}
-	if env["next_entry"] == p.Entry {
-		if err := SetGrubEnv("next_entry", ""); err != nil {
-			return nil, err
-		}
-	}
-	if env["saved_entry"] == p.Entry {
-		c, err := CommittedEntry()
-		if err != nil {
-			return nil, err
-		}
-		if err := SetGrubEnv("saved_entry", c); err != nil {
-			return nil, err
-		}
-	}
-	rec, _ := json.Marshal(map[string]string{"entry": p.Entry, "plan": p.Plan, "booted": Entry(gen, k), "at": time.Now().UTC().Format(time.RFC3339)})
-	if err := os.MkdirAll(filepath.Join(StateDir, "failed"), 0o700); err != nil {
-		return nil, err
-	}
-	if err := WriteAtomic(filepath.Join(StateDir, "failed", p.Gen+".json"), append(rec, '\n'), 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Remove(filepath.Join(StateDir, "pending.json")); err != nil {
+	if err := endTrial(p, Entry(gen, k)); err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s failed: the box booted %s instead; it stays uncommitted\n", p.Entry, Entry(gen, k))
 	alert("", "agentbox: os apply", "an os apply trial failed: the box booted another entry, and the trial stays uncommitted")
+	settled(p.Gen)
 	return nil, nil
 }
 
@@ -448,6 +457,16 @@ var Alert func(key, title, msg string)
 func alert(key, title, msg string) {
 	if Alert != nil {
 		Alert(key, title, msg)
+	}
+}
+
+// Settled, if set, is told the generation of each trial that ended, committed or failed, once pending.json is gone:
+// agentbox os tells rootd, whose row waits for it (#29). Nil, as in tests, tells nothing.
+var Settled func(gen string)
+
+func settled(gen string) {
+	if Settled != nil {
+		Settled(gen)
 	}
 }
 
@@ -628,7 +647,7 @@ func Commit(p *Pending, top string) error {
 	if err != nil {
 		return err
 	}
-	cmdline, err := readTrim("/proc/cmdline")
+	cmdline, err := readTrim(filepath.Join(procDir, "cmdline"))
 	if err != nil {
 		return err
 	}
@@ -652,6 +671,7 @@ func Commit(p *Pending, top string) error {
 		return err
 	}
 	logf("committed %s", p.Entry)
+	settled(p.Gen)
 	return PruneGens(top)
 }
 

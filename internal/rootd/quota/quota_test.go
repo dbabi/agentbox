@@ -346,3 +346,25 @@ func TestSyncDropsBounded(t *testing.T) {
 		t.Fatalf("a sync that fails: %v", err)
 	}
 }
+
+// TestWaiting: what writers wait to take of the pool's data space is btrfs's own two counts, and a count it can't read
+// is an error, never no bytes (#29).
+func TestWaiting(t *testing.T) {
+	d := t.TempDir()
+	if n, err := waiting(d); err == nil {
+		t.Errorf("no counts: %d", n)
+	}
+	os.WriteFile(filepath.Join(d, "bytes_may_use"), []byte("4096\n"), 0o644)
+	if n, err := waiting(d); err == nil {
+		t.Errorf("one count: %d", n)
+	}
+	os.WriteFile(filepath.Join(d, "bytes_reserved"), []byte("8192\n"), 0o644)
+	os.WriteFile(filepath.Join(d, "bytes_used"), []byte("1\n"), 0o644)
+	if n, err := waiting(d); err != nil || n != 12288 {
+		t.Errorf("waiting = %d, %v", n, err)
+	}
+	os.WriteFile(filepath.Join(d, "bytes_reserved"), []byte("x"), 0o644)
+	if n, err := waiting(d); err == nil {
+		t.Errorf("a count that is no number: %d", n)
+	}
+}

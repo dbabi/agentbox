@@ -67,6 +67,7 @@ type Config struct {
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
+	OSHold         string        // AGENTBOX_TEST_OS_HOLD: while <dir>/<step> exists, an os row waits before that step (osStep; test VMs only)
 	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep and the CAS sweep (§4.1, §5.2: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
@@ -173,7 +174,7 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(pendingMoves + pendingCAS); err != nil { // after the columns and the tables they read (#350, #738)
+	if _, err := db.Exec(pendingMoves + pendingCAS + osSchema); err != nil { // after the columns and the tables they read (#350, #738, #29)
 		db.Close()
 		return nil, err
 	}
@@ -440,6 +441,7 @@ func Run(cfg Config) error {
 		return err
 	}
 	go s.checkCreds()              // after READY=1: a TPM unseal takes a while, and no start waits on the check
+	go s.settleOS()                // after READY=1: the os row an earlier rootd or boot left, whose units ask rootd's quota.check (#29)
 	go s.appsUp()                  // after READY=1: the app user managers order after rootd
 	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
@@ -585,6 +587,10 @@ type server struct {
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner
+	// the OS executor (osexec.go, #29): what it reads and runs on the box (nil: hostOS, tests replace it), and when the
+	// sweep last alerted that a trial waits for its reboot
+	osb     *osBox
+	armedAt time.Time
 	// the image bases (bases.go, #173): baseMu runs one pull or bases.list change at a time; basePull runs a pull unit
 	// and stopPulls stops an earlier rootd's (nil: pull.RunUnit and systemctl, tests replace them); bases is what
 	// apps.base.list shows of the pulls
@@ -815,6 +821,8 @@ type request struct {
 	// rootd.sock onfailure.wait: how long to wait for a queued failure
 	Struct json.RawMessage `json:"struct,omitempty"`
 	WaitMs *int64          `json:"waitMs,omitempty"`
+	// rootd-admin.sock os.settled (#29): the generation whose trial ended, which rootd doesn't read
+	Gen string `json:"gen,omitempty"`
 }
 
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.
@@ -967,9 +975,9 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// the triage agent (#755), the local LLM's model and instances (#287), and decide's socket (#31)
+		// the triage agent (#755), the OS lock (#29), the local LLM's model and instances (#287), and decide's socket (#31)
 		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"model": s.modelStatus(), "decide": s.decideStatus()}
+			"os": s.osStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
@@ -1002,6 +1010,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.refill(r)
 	case "maint.run":
 		return s.maintRun(p)
+	case "os.settled":
+		return s.osSettled(p)
 	case "quota.check":
 		fenced, err := s.checkQuota()
 		if err != nil {

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/approval"
 	"agentbox/internal/budgets"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/cas"
@@ -322,11 +321,6 @@ func TestOSPkgBind(t *testing.T) {
 	}
 	if r.n(t, `SELECT count(*) FROM cas_reservations WHERE agent LIKE 'codex#%'`) != 0 {
 		t.Error("a refused closure kept its reservation")
-	}
-	// os.pkg.* run nothing until #29: execute's re-check refuses EFFECT_FAILED, with no INTENT
-	rc := osPkg{"os.pkg.install"}.Recheck(r.s, d.ID, pendingP{P: approval.P{Name: "os.pkg.install"}}, json.RawMessage(bound))
-	if rc["reason"] != "EFFECT_FAILED" || rc["state"] != "refused" || r.intents(d.ID) != 0 {
-		t.Errorf("Recheck = %v, %d INTENTs", rc, r.intents(d.ID))
 	}
 	// a stale snapshot: BUSY, and a refresh once in 5 min, whose lists unit waits until the asks are done
 	r.s.osp.mu.Lock()

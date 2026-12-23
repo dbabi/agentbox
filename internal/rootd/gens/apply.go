@@ -1,0 +1,154 @@
+package gens
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"time"
+)
+
+// The modes of `agentbox osbuild apply`, which only an osbuild-apply@<gen-M> unit runs (§2, #29): rootd's sandbox keeps
+// /bootpart read-only, so root in a transient unit builds gen-M, arms its trial and disarms it, each under Lock and on
+// Mounts' view of the box.
+const (
+	ApplyBuild  = "build"
+	ApplyArm    = "arm"
+	ApplyDisarm = "disarm"
+)
+
+// applyTimeouts are each mode's RuntimeMaxSec. A build installs a closure of up to 1024 packages and remakes the initrds;
+// each mode may first wait for a health run's lock, and a disarm waits for Linux to drop the subvolume it deleted.
+var applyTimeouts = map[string]time.Duration{ApplyBuild: 2 * time.Hour, ApplyArm: 30 * time.Minute, ApplyDisarm: 30 * time.Minute}
+
+// ApplyUnit is one osbuild-apply@<Gen> run for row Op. One unit name for every mode of a generation: no two run at once.
+type ApplyUnit struct {
+	Mode, Gen, Op string
+	Exe           string // the agentbox binary: the running release's
+	Closure       string // build, arm: the closure hash os/plans/<op>.json must have, which pending.json names as the plan
+	Debs          string // build: the row's .debs, cas/debs/<digest>
+	Reserve       int64  // build: disk.reserve_bytes, the pool free space the build stops at
+	Entry         string // arm: the boot entry the build's result names
+}
+
+var (
+	reApplyOp   = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	reApplyHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reApplyPath = regexp.MustCompile(`^(/[A-Za-z0-9._+~-]+)+$`)
+)
+
+// UnitName is the unit that runs gen's builds, arm and disarm.
+func UnitName(gen string) string { return "osbuild-apply@" + gen + ".service" }
+
+// Args are the words after `agentbox osbuild apply`, each checked: rootd's for the unit, and the unit's own again.
+func (u ApplyUnit) Args() ([]string, error) {
+	_, okGen := GenNum(u.Gen)
+	if !okGen || applyTimeouts[u.Mode] == 0 || !reApplyOp.MatchString(u.Op) {
+		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q", u.Mode, u.Gen, u.Op)
+	}
+	a := []string{"--gen", u.Gen, "--op", u.Op}
+	switch u.Mode {
+	case ApplyBuild:
+		if !reApplyHash.MatchString(u.Closure) || !reApplyPath.MatchString(u.Debs) || u.Reserve < 0 {
+			return nil, fmt.Errorf("osbuild-apply build: bad closure %q, .debs %q or reserve %d", u.Closure, u.Debs, u.Reserve)
+		}
+		return append(a, "--closure", u.Closure, "--debs", u.Debs, "--reserve", strconv.FormatInt(u.Reserve, 10)), nil
+	case ApplyArm:
+		if g, _, ok := ParseEntry(u.Entry); !ok || g != u.Gen || !reApplyHash.MatchString(u.Closure) {
+			return nil, fmt.Errorf("osbuild-apply arm: bad entry %q or closure %q", u.Entry, u.Closure)
+		}
+		return append(a, "--arm", "--closure", u.Closure, "--entry", u.Entry), nil
+	}
+	return append(a, "--disarm"), nil
+}
+
+// Argv is the unit's systemd-run. PrivateMounts is what Mounts needs: none of its mounts, nor the nspawn's, shows on the
+// host. The network is private: an approved closure is on the box already, and no maintainer script's host helper needs
+// one. There is no --pipe: apt's and dpkg's output goes only to the unit's journal.
+func (u ApplyUnit) Argv() ([]string, error) {
+	args, err := u.Args()
+	if err != nil {
+		return nil, err
+	}
+	if !reApplyPath.MatchString(u.Exe) {
+		return nil, fmt.Errorf("osbuild-apply: bad path %q", u.Exe)
+	}
+	a := []string{"systemd-run", "--unit=" + UnitName(u.Gen), "--quiet", "--wait", "--collect", "--service-type=exec",
+		"-p", "PrivateMounts=yes", "-p", "PrivateNetwork=yes", "-p", "Delegate=yes", // systemd-nspawn makes its own cgroups
+		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(applyTimeouts[u.Mode].Seconds())), u.Exe, "osbuild", "apply"}
+	return append(a, args...), nil
+}
+
+// RunApply runs u and waits for it. Its error holds systemd-run's words alone: what the build says is in its Result and
+// the unit's journal.
+func RunApply(u ApplyUnit) error {
+	argv, err := u.Argv()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), applyTimeouts[u.Mode]+time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s (%s): %v: %.1024q", UnitName(u.Gen), u.Mode, err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// ErrHostMounts is CheckPrivate's error in the host's own mount namespace.
+var ErrHostMounts = errors.New("this runs only in a private mount namespace, as its osbuild-apply@ unit has: its mounts would show on the host")
+
+// CheckPrivate is every mode's first check: the process is not in PID 1's mount namespace. Mounts' bind of /bootpart hides
+// the booted /boot/grub and ESP from deletes under gens/, and on the host's own view it would stay there after the
+// command.
+func CheckPrivate() error {
+	self, err := os.Readlink(filepath.Join(procDir, "self/ns/mnt"))
+	if err != nil {
+		return err
+	}
+	init, err := os.Readlink(filepath.Join(procDir, "1/ns/mnt"))
+	if err != nil {
+		return err
+	}
+	if self == init {
+		return ErrHostMounts
+	}
+	return nil
+}
+
+// Result is os/result/<op>.json, how a build ended: rootd reads it by its row's id, also after a restart.
+type Result struct {
+	OK    bool   `json:"ok"`
+	Entry string `json:"entry"`
+	Error string `json:"error"`
+}
+
+// maxResult bounds a result's error text, which can quote apt's whole simulation.
+const maxResult = 4096
+
+// ResultFile is where the build of row op writes its Result, and JobFile the closure it builds, P's bound inputs as
+// rootd.db keeps them, which rootd writes for it: names under StateDir.
+func ResultFile(op string) string { return filepath.Join("result", op+".json") }
+func JobFile(op string) string    { return filepath.Join("plans", op+".json") }
+
+// WriteResult writes row op's result: b, or err's text.
+func WriteResult(op string, b Built, err error) error {
+	r := Result{OK: err == nil, Entry: b.Entry}
+	if err != nil {
+		if r.Error = err.Error(); len(r.Error) > maxResult {
+			r.Error = r.Error[:maxResult]
+		}
+	}
+	j, _ := json.Marshal(r)
+	p := filepath.Join(StateDir, ResultFile(op))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return WriteAtomic(p, append(j, '\n'), 0o600)
+}

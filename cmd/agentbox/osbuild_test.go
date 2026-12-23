@@ -1,0 +1,127 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"agentbox/internal/rootd/gens"
+)
+
+// TestOsbuildApply: each mode of agentbox osbuild apply first checks that it runs in a private mount namespace, then has
+// gens.Mounts' view of the box, then gens' flock, and only then works (#29): in the host's namespace it mounts nothing.
+// Words rootd would not send are refused before any of it.
+func TestOsbuildApply(t *testing.T) {
+	saved := applyBox
+	defer func() { applyBox = saved }()
+	ad, al, st := gens.AfterDelete, gens.Alert, gens.Settled
+	defer func() { gens.AfterDelete, gens.Alert, gens.Settled = ad, al, st }()
+	var steps []string
+	step := func(s string) { steps = append(steps, s) }
+	var private, mount, lock, work error
+	applyBox.private = func() error { step("private"); return private }
+	applyBox.mount = func() (string, error) { step("mount"); return "/top", mount }
+	applyBox.lock = func(wait bool) (func(), error) {
+		if !wait {
+			t.Error("a health run's lock would fail the unit")
+		}
+		step("lock")
+		return func() { step("unlock") }, lock
+	}
+	applyBox.build = func(u gens.ApplyUnit, top string) error { step("build " + u.Gen + " " + u.Op + " " + top); return work }
+	applyBox.arm = func(b gens.Built, op, plan, top string) (*gens.Pending, error) {
+		step("arm " + b.Gen + " " + b.Kernel + " " + b.Entry + " " + op + " " + plan[:2] + " " + top)
+		return nil, work
+	}
+	applyBox.disarm = func(gen, op, top string) error { step("disarm " + gen + " " + op + " " + top); return work }
+	h := strings.Repeat("ab", 32)
+	id := []string{"osbuild", "apply", "--gen", "gen-4", "--op", "pnd_1"}
+	build := append(id[:6:6], "--closure", h, "--debs", "/cas/debs/"+h, "--reserve", "5")
+	arm := append(id[:6:6], "--arm", "--closure", h, "--entry", "agentbox-gen-4-7.0-1")
+	disarm := append(id[:6:6], "--disarm")
+	for _, tc := range []struct {
+		name string
+		args []string
+		set  func()
+		want string
+	}{
+		{"build", build, nil, "private, mount, lock, build gen-4 pnd_1 /top, unlock"},
+		{"arm", arm, nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab /top, unlock"},
+		{"disarm", disarm, nil, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
+		{"build in the host's namespace", build, func() { private = gens.ErrHostMounts }, "private"},
+		{"arm in the host's namespace", arm, func() { private = gens.ErrHostMounts }, "private"},
+		{"disarm in the host's namespace", disarm, func() { private = gens.ErrHostMounts }, "private"},
+		{"no mounts", build, func() { mount = errors.New("x") }, "private, mount"},
+		{"no lock", build, func() { lock = errors.New("x") }, "private, mount, lock"},
+		{"the work fails", disarm, func() { work = errors.New("x") }, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
+		{"both modes", append(arm[:len(arm):len(arm)], "--disarm"), nil, ""},
+		{"no words", id[:2], nil, ""},
+		{"a build with no closure", id, nil, ""},
+		{"another generation's entry", append(id[:6:6], "--arm", "--closure", h, "--entry", "agentbox-gen-5-7.0-1"), nil, ""},
+		{"a stray word", append(disarm[:len(disarm):len(disarm)], "x"), nil, ""},
+	} {
+		steps, private, mount, lock, work = nil, nil, nil, nil, nil
+		if tc.set != nil {
+			tc.set()
+		}
+		err := run(tc.args)
+		ok := tc.set == nil && tc.want != ""
+		if got := strings.Join(steps, ", "); got != tc.want || (err == nil) != ok {
+			t.Errorf("%s: %v, steps %q; want %q", tc.name, err, got, tc.want)
+		}
+	}
+	if gens.AfterDelete == nil || gens.Alert == nil || gens.Settled == nil {
+		t.Error("the modes tell rootd of no delete, alert or settled trial")
+	}
+}
+
+// TestNoGrubReboot: nothing agentbox runs, on the box or in its gates, is grub-reboot or grub-set-default, which rewrite
+// grubenv in place, so a power cut could leave it empty (§3.3 step 8, #29). The words may stand in comments, in docs and
+// in the list of the GRUB writers that a build looks for.
+func TestNoGrubReboot(t *testing.T) {
+	word := regexp.MustCompile(`grub-reboot|grub-set-default`)
+	root := "../.."
+	n := 0
+	for _, dir := range []string{"cmd", "internal", "systemd", "install", "hack", "image", "apt", ".github"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(p, "_test.go") || strings.Contains(p, "testdata") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			n++
+			for i, l := range strings.Split(string(b), "\n") {
+				if !word.MatchString(l) {
+					continue
+				}
+				comment := "#"
+				if strings.HasSuffix(p, ".go") {
+					comment = "//"
+				}
+				code, _, _ := strings.Cut(l, comment)
+				if !word.MatchString(code) {
+					continue
+				}
+				if rel, _ := filepath.Rel(root, p); rel == "internal/rootd/gens/units.go" { // the build's list of GRUB writers: data, and no exec
+					if strings.Contains(string(b), "exec.Command") || strings.Contains(string(b), "run(") {
+						t.Errorf("%s runs commands beside its list of GRUB writers", rel)
+					}
+					continue
+				}
+				t.Errorf("%s:%d: %s", p, i+1, strings.TrimSpace(l))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n < 300 {
+		t.Errorf("only %d files read", n)
+	}
+}
