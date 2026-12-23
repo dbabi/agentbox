@@ -77,6 +77,7 @@ func (s *server) agentOp(r request) reply {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
 	var a accounts.Agent
+	var apps []accounts.App
 	var err error
 	if r.Op == "agent.add" {
 		if err = s.leftovers(name); err == nil {
@@ -87,15 +88,17 @@ func (s *server) agentOp(r request) reply {
 				}
 			}
 		}
-	} else if a, err = s.retire(name); err == nil {
+	} else if a, apps, err = s.retire(name); err == nil {
 		s.forget(name)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
 		if _, perr := s.proxyPurge(name); perr != nil {
 			log.Printf("agent.remove %s: %v; its cache is deleted anyway", name, perr)
 		}
-		s.serveRetire(a) // no name on the tailnet leads to a removed agent's app (#749)
 		lerr := s.archiveLists(a)
-		oerr := s.applyOS()
+		oerr, terr := s.teardown(apps) // its apps' with it (#752): their own failures don't fail the agent's removal
+		if terr != nil {
+			log.Printf("agent.remove %s: its apps' teardown: %s; rootd's next start runs it again", name, escaped(terr.Error()))
+		}
 		if oerr != nil {
 			oerr = fmt.Errorf("%v; the agent is retired, so agent remove can't retry the teardown: systemctl start %s, any later agent add or remove, or a reboot redoes it",
 				oerr, accounts.Unit)
@@ -128,43 +131,27 @@ func (s *server) agentOp(r request) reply {
 	return rep
 }
 
-// retire is agent.remove's transaction, which retires the agent's apps with it (#746), once each one's egress is off
-// (§2.1 Revocation, #750). A retire that fails puts the egress of those that run back.
-func (s *server) retire(name string) (accounts.Agent, error) {
-	apps, err := accounts.ListApps(s.db)
-	if err != nil {
-		return accounts.Agent{}, err
+// retire is agent.remove's transaction, which retires the agent's live apps with it (#746) and queues their teardowns
+// (retireApps, #752). It returns those apps too.
+func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, err error) {
+	if apps, err = accounts.ListApps(s.db); err != nil {
+		return ag, nil, err
 	}
 	apps = slices.DeleteFunc(apps, func(a accounts.App) bool { return a.Owner != name || !a.Live() })
-	for _, a := range apps {
-		s.egressOff(a)
-	}
-	ag, err := accounts.Retire(s.db, name, time.Now(), retireRows(name))
-	if err == nil {
-		return ag, nil
-	}
-	for _, a := range apps {
-		if a.State != "running" {
-			continue
-		}
-		if oerr := s.egressOn(a); oerr != nil {
-			log.Printf("agent.remove %s: %s's egress: %v", name, a.User(), oerr)
-		}
-	}
-	return ag, err
+	err = s.retireApps(apps, func() (err error) {
+		ag, err = accounts.Retire(s.db, name, time.Now(), retireRows(name))
+		return err
+	})
+	return ag, apps, err
 }
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
 // policies go, and so does its cache alert window (#471), the triage setting that names it with the triage rows no
-// task started yet (#755), what its apps kept in CAS, the deployed and the previous context (#748) and the files its
-// writes replaced (#28), and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
+// task started yet (#755) and what rootd.db holds of its apps (dropApps), and its open asks end denied, as a task's do
+// when it ends other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM cas_refs WHERE holder IN (SELECT 'app:' || m FROM apps WHERE owner=?1
-			UNION SELECT 'app:' || m || ':prev' FROM apps WHERE owner=?1)`, name); err != nil {
-			return err
-		}
-		if err := dropKept(tx, name); err != nil { // #28
+		if err := dropApps(tx, `owner=?1`, name); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM push_policies WHERE remote IN (SELECT id FROM remotes WHERE owner=?)`, name); err != nil {

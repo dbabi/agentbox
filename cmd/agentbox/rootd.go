@@ -60,6 +60,7 @@ func cmdRootd(args []string) error {
 	cfg.ClaimHold = os.Getenv("AGENTBOX_TEST_CLAIM_HOLD") // hack/pending-gate.sh holds the runner before each claim; test VMs only
 	cfg.BatchHold = os.Getenv("AGENTBOX_TEST_BATCH_HOLD") // hack/git-gate.sh holds the runner between a batch's members; test VMs only
 	cfg.OSHold = os.Getenv("AGENTBOX_TEST_OS_HOLD")       // hack/osexec-gate.sh holds an os row before a step of its build (#29); test VMs only
+	cfg.AppHold = os.Getenv("AGENTBOX_TEST_APP_HOLD")     // hack/app-gate.sh holds an app op in its app's lock (#752); test VMs only
 	cfg.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG")       // hack/v53-gate.sh times every padded reply (C-G7); test VMs only
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1"  // a gate drives a task's sockets with no task behind them; test VMs only

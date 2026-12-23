@@ -3,6 +3,7 @@ package accounts
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,70 @@ func TestRetireApps(t *testing.T) {
 		return RetireApps(tx, b.N, now)
 	}(); err != nil {
 		t.Errorf("retiring retired apps again: %v", err)
+	}
+}
+
+// #752: app.remove retires one app, its ids row with it, and queues its teardown in the same transaction; its owner's
+// other app stays, and a new app of the name gets the next M. An app that is retired or was never there is ErrNoApp, by
+// its number too, and queues nothing. agent.remove's retire queues each app it retires, and none it retired before.
+func TestRetireApp(t *testing.T) {
+	db := openDB(t)
+	now := time.Now()
+	a, _ := Add(db, "claude", 0, now)
+	alloc(t, db, a.N, "claude", "web")
+	alloc(t, db, a.N, "claude", "api")
+	retire := func(m int, commit bool) error {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := RetireApp(tx, m, now); err != nil || !commit {
+			return err
+		}
+		return tx.Commit()
+	}
+	queued := func() (ms []int) {
+		as, err := Teardowns(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range as {
+			if a.Live() {
+				t.Errorf("a live app is queued: %+v", a)
+			}
+			ms = append(ms, a.M)
+		}
+		return ms
+	}
+	if err := retire(1, false); err != nil || len(queued()) != 0 {
+		t.Fatalf("a rolled back removal: %v, queue %v", err, queued())
+	}
+	if got, err := AppByM(db, 1); err != nil || got.Name != "web" || got.OwnerN != a.N {
+		t.Fatalf("app 1: %+v %v", got, err)
+	}
+	if err := retire(1, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []int{1, 9} {
+		if err := retire(m, true); err != ErrNoApp {
+			t.Errorf("retiring app %d, which is not live: %v", m, err)
+		}
+		if _, err := AppByM(db, m); err != ErrNoApp {
+			t.Errorf("app %d, which is not live: %v", m, err)
+		}
+	}
+	if got := idsRow(t, db, 1) + ", " + idsRow(t, db, 2); got != "claude/web retired, claude/api active" || !slices.Equal(queued(), []int{1}) {
+		t.Errorf("ids rows: %s, queue %v", got, queued())
+	}
+	if w, err := alloc(t, db, a.N, "claude", "web"); err != nil || w.M != 3 {
+		t.Errorf("claude's new web: %+v %v", w, err)
+	}
+	if _, err := db.Exec(`DELETE FROM app_teardown WHERE m=1`); err != nil { // its teardown is done
+		t.Fatal(err)
+	}
+	if _, err := Retire(db, "claude", now, nil); err != nil || !slices.Equal(queued(), []int{2, 3}) {
+		t.Errorf("claude's removal: %v, queue %v", err, queued())
 	}
 }
 

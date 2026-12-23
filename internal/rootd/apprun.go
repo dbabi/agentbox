@@ -40,9 +40,6 @@ const appStopWait = 30 * time.Second // after a stop, the wait for the pod's cgr
 // often appsUp looks whether the quota fence is down. Vars, so tests shorten them.
 var appWait, fencePoll = 10 * time.Second, time.Second
 
-// appRunOps are the ops appRunExec runs.
-var appRunOps = map[string]bool{"app.start": true, "app.stop": true, "app.restart": true}
-
 // appRunExec is app.start's, app.stop's and app.restart's executor (§5.3): Safe, so a clean or a tainted task's runs
 // unsigned, on the app the resolver found in its own namespace (a miss is NOT_FOUND_OR_NOT_OWNED). P binds the app's M,
 // which no reply carries. The op holds its app's lock from before its run row through RESULT: during a build that is
@@ -84,13 +81,11 @@ func (appRunExec) Effect(s *server, _ string, p pendingP, _ json.RawMessage) eff
 	return effectOf(p.Name, nil, err)
 }
 
-// Reconcile settles an app op whose INTENT has no RESULT, under its app's lock, since appsUp may stop or start the pod
-// meanwhile, and never runs it again. A stop or restart moves the app's row first, so with that row older than the op,
-// or than its approval, it never began, and failed. A stop that began is executed: its row says stopped, and appsUp
-// stops what still runs. A start or restart is executed when the app container runs, the row then moved to running and
-// the pod watched, else failed.
+// Reconcile settles an app op whose INTENT has no RESULT, and never runs it again. A stop or restart moves the app's row
+// first, so with that row older than the op, or than its approval, it never began, and failed. A stop that began is
+// executed: its row says stopped, and appsUp stops what still runs. A start or restart is executed when the app
+// container runs, the row then moved to running and the pod watched, else failed.
 func (appRunExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	defer s.deployHold(p)()
 	a, err := s.boundApp(p)
 	var began bool
 	if err == nil {
@@ -115,34 +110,72 @@ func (appRunExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	return s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
 }
 
-// boundApp is the app P binds: the task's owner's live app of the name, with the M P binds.
+// boundApp is the live app P binds: by its M, which no other app ever gets, and P's agent's, with the name P has. A human's
+// P has no task, so nothing here asks for one. An app that is gone is accounts.ErrNoApp.
 func (s *server) boundApp(p pendingP) (accounts.App, error) {
-	n, err := s.taskOwner(p.Task)
-	if err != nil {
-		return accounts.App{}, err
-	}
-	a, err := accounts.LookupApp(s.db, n, str(p.args, "app"))
-	if err == nil && int64(a.M) != num(p.bound, "appId") {
-		err = errors.New("another app has its name now")
+	name := appOf(p.Name, p.args, p.bound)
+	a, err := accounts.AppByM(s.db, int(num(p.bound, "appId")))
+	if err == nil && (a.Owner != p.Agent || a.Name != name) {
+		err = accounts.ErrNoApp
 	}
 	if err != nil {
-		return a, fmt.Errorf("app %s: not the app P binds (%v)", str(p.args, "app"), err)
+		return a, fmt.Errorf("app %s: not the app P binds (%w)", name, err)
 	}
 	return a, nil
 }
 
-// appLockKey is an app's lock (appLocks): its owner's name and its own, the key a deploy takes before the app has an
-// M (deployHold).
+// appOf is the app that an op moves or writes to, by its name, or "" for any other op: the op holds that app's lock.
+func appOf(op string, args, bound map[string]any) string {
+	switch op {
+	case "app.deploy", "app.start", "app.stop", "app.restart", "app.rollback", "app.remove":
+		return str(args, "app")
+	case "file.write":
+		return str(bound, "app") // its path's app; a test box's test effect has none
+	}
+	return ""
+}
+
+// appLockKey is an app's lock (appLocks): its owner's name and its own, so a deploy has it before the app has an M.
+//
+// One lock per app (§5.2, #752): a deploy, rollback, removal, start, stop, restart or file.write of it holds the lock from
+// before its re-check through its RESULT, so none sees another's half. It is taken in executeRow (appHold), for a run op
+// (appRunHold), and where a sweep or a start of rootd's settles one (reconcileRow). No executor takes it: a Reconcile also
+// runs for an effect that ended unknown, in the lock its op still holds. It comes before agentMu, so agent.remove,
+// which holds that throughout, waits for no app.
 func appLockKey(agent, app string) string { return agent + "/" + app }
 
-// appRunHold is a run app op's lock, from before its run row through RESULT, waited for up to appWait: past it the op
-// is BUSY, with no row and no INTENT, and the task sends it again (§5.2). A build holds the lock from its re-check to
-// its RESULT.
-func (s *server) appRunHold(op, agent, app string) (func(), reply) {
-	if unlock := s.appLocks.lockWithin(appLockKey(agent, app), appWait); unlock != nil {
-		return unlock, nil
+// appHold is an approved app op's lock. It waits for as long as the op that has it runs.
+func (s *server) appHold(p pendingP) (unlock func()) {
+	app := appOf(p.Name, p.args, p.bound)
+	if app == "" {
+		return func() {}
 	}
-	return nil, denyBecause(floor(ops.Busy, "", op), "floor.app_lock", "the app's build or another op on it runs")
+	unlock = s.appLocks.lock(appLockKey(p.Agent, app))
+	s.testAppHold(p.Name)
+	return unlock
+}
+
+// appRunHold is a run app op's lock, waited for up to appWait: past it the op is BUSY, with no row and no INTENT, and the
+// task sends it again (§5.2). A deploy runs unsigned only while its context is the one that the app's row records: when
+// what it waited for was a signed deploy or a rollback, it would build what no human signed since, and is BUSY too.
+func (s *server) appRunHold(op string, c *bindCtx, b binding) (unlock func(), rep reply) {
+	unlock = s.appLocks.lockWithin(appLockKey(c.row.agent, appOf(op, b.args, b.bound)), appWait)
+	if unlock == nil {
+		return nil, denyBecause(floor(ops.Busy, "", op), "floor.app_lock", "the app's build or another op on it runs")
+	}
+	s.testAppHold(op)
+	if op == "app.deploy" {
+		if row, err := s.deployedRow(c.res.app.M); err != nil || row.ctx != str(b.bound, "casDigest") {
+			unlock()
+			return nil, denyBecause(floor(ops.Busy, "", op), "floor.app_moved", fmt.Sprintf("the app's context is %s now (%v)", row.ctx, err))
+		}
+	}
+	return unlock, nil
+}
+
+// testAppHold is AGENTBOX_TEST_APP_HOLD: while its file exists, an app op waits once it has its app's lock (test VMs only).
+func (s *server) testAppHold(op string) {
+	holdWhile(s.cfg.AppHold, op+" holds its app's lock (AGENTBOX_TEST_APP_HOLD)")
 }
 
 // appGen counts each app's starts and stops in this rootd: a watch that sees its pod go down acts only if no start or
@@ -426,14 +459,7 @@ func (s *server) appNotUp(a accounts.App, cause error) error {
 // drops its open connections.
 func (s *server) appUp(a accounts.App) error {
 	gen := s.appGen(a.M, true)
-	err := s.appUserStart(a)
-	if err == nil {
-		err = s.appPause(a)
-	}
-	var argv string
-	if err == nil {
-		argv, err = s.readArgv(a, true)
-	}
+	argv, err := s.appArgv(a)
 	if err == nil {
 		err = s.writeUnits(a, argv, true)
 	}
@@ -469,6 +495,19 @@ func (s *server) appUp(a accounts.App) error {
 	log.Printf("%s's app %s (%s) runs image %s", a.Owner, a.Name, a.User(), a.Image)
 	s.watchApp(a, gen)
 	return nil
+}
+
+// appArgv is the command of app a's image as podman, which must have the image, reports it to the app: its user manager
+// started and the pause check made first, as before any podman call of an app's.
+func (s *server) appArgv(a accounts.App) (string, error) {
+	err := s.appUserStart(a)
+	if err == nil {
+		err = s.appPause(a)
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.readArgv(a, true)
 }
 
 // setRunning moves app a's row to running. A row that says so already keeps its updated_at, when the app last moved:
@@ -644,13 +683,19 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 	}()
 }
 
-// appsUp is rootd's app step after READY=1, in the background: each live app in turn, under its lock, its pod
-// started (appUp) when its row says running, and stopped (appDown) when it doesn't and its app container still runs. A
-// serve entry that a crash in a deploy left goes first, as in appStart.
+// appsUp is rootd's app step after READY=1, in the background: the teardowns that a removal left in the queue (#752), then
+// each live app in turn, under its lock, its pod started (appUp) when its row says running, and stopped (appDown) when it
+// doesn't and its app container still runs. A serve entry that a crash in a deploy left goes first, as in appStart.
 // At boot a running app's [Install] has started its pod as its user manager came up, and the start finds it running.
 // While the quota fence is up it waits: the fence freezes the app slices, and a start that got no answer from a frozen
 // user manager would fail an app that runs.
 func (s *server) appsUp() {
+	for s.fenced.Load() {
+		time.Sleep(fencePoll)
+	}
+	if err := s.teardownQueued(); err != nil {
+		log.Printf("apps at start: a removed app's teardown: %s; rootd's next start runs it again", escaped(err.Error()))
+	}
 	apps, err := accounts.ListApps(s.db)
 	if err != nil {
 		log.Printf("apps at start: %v", err)

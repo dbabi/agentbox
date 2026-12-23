@@ -214,14 +214,6 @@ func readFileP(p pendingP) (fileP, error) {
 	return f, nil
 }
 
-// writeApp is app m of agent, live and named name, as a write's execution finds it: sql.ErrNoRows once it is retired.
-func (s *server) writeApp(m int, name, agent string) (accounts.App, error) {
-	a := accounts.App{M: m}
-	err := s.db.QueryRow(`SELECT owner, owner_n, name, state FROM apps WHERE m=? AND name=? AND owner=? AND state!='retired'`, m, name, agent).
-		Scan(&a.Owner, &a.OwnerN, &a.Name, &a.State)
-	return a, err
-}
-
 // Recheck is the write's re-check, before its INTENT (§5.2): the app is the agent's, live, and the one P names
 // (NOT_FOUND_OR_NOT_OWNED); the replaced copy is in CAS, and the file the path names hashes to previousSha256, absent
 // for a creation (STALE{cas_changed}).
@@ -230,8 +222,8 @@ func (fileWrite) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), err.Error())
 	}
-	a, err := s.writeApp(f.m, f.app, p.Agent)
-	if errors.Is(err, sql.ErrNoRows) {
+	a, err := s.boundApp(p)
+	if errors.Is(err, accounts.ErrNoApp) {
 		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", p.Name), "app "+f.app+" of "+p.Agent+" is gone")
 	}
 	if err != nil {
@@ -258,22 +250,21 @@ func (fileWrite) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	return nil
 }
 
-// Effect writes the file once its INTENT is ACKed (§5.2), under the app's write lock: wsfs.WriteFile, which re-reads
-// it against previousSha256, records the temp's inode number before writing it (madeTemp), and renames it over.
+// Effect writes the file once its INTENT is ACKed (§5.2), in the app's lock: wsfs.WriteFile, which re-reads it
+// against previousSha256, records the temp's inode number before writing it (madeTemp), and renames it over.
 // writeFailed says how its error ends the write. A write that landed keeps its replaced copy (keepCopy).
 func (fileWrite) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	f, err := readFileP(p)
 	if err != nil {
 		return effectOf(p.Name, nil, err)
 	}
-	a, err := s.writeApp(f.m, f.app, p.Agent)
-	if errors.Is(err, sql.ErrNoRows) {
+	a, err := s.boundApp(p)
+	if errors.Is(err, accounts.ErrNoApp) {
 		return effectOut{d: floor(ops.NotFoundOrNotOwned, "", p.Name), detail: "the app is gone", err: err}
 	}
 	if err != nil {
 		return effectOf(p.Name, nil, err)
 	}
-	defer s.appLocks.lock("file:" + strconv.Itoa(a.M))()
 	uid, gid := writeOwner(a)
 	err = wsfs.WriteFile(s.srv(a), f.rel, id, []byte(f.content), f.prev, uid, gid, wsfs.Hooks{
 		Made:    func(ino uint64) error { return s.madeTemp(id, f, ino) },
@@ -326,7 +317,7 @@ func (s *server) dropWrite(id string) {
 }
 
 // keepCopy is a landed write's keep (#28), in one transaction: a creation's row goes, it keeps nothing, and so does the
-// row of an app that agent.remove retired while the write ran, whose copies its transaction dropped (dropKept); else the
+// row of an app that agent.remove retired while the write ran, whose copies its transaction dropped (dropApps); else the
 // row is kept and its replaced copy held by file:<M>:<sha256 of path>, then the app's kept copies past keptMax go,
 // oldest first, each copy's hold with the last row that names it. The pending row's own hold ends at its final move, so
 // the copy stays in CAS only through this one.
@@ -400,24 +391,23 @@ func trimKept(tx *sql.Tx, m int) error {
 	return nil
 }
 
-// Reconcile settles a write whose INTENT has no RESULT by the file's hash (§5.2 recovery), under the app's write lock:
-// first a leftover temp goes, but only the file the write recorded (madeTemp), never one planted under its name; then
-// the content's hash is executed, and the write's replaced copy kept; the bound previous file's (or none, for a
+// Reconcile settles a write whose INTENT has no RESULT by the file's hash (§5.2 recovery), in the app's lock: first a
+// leftover temp goes, but only the file the write recorded (madeTemp), never one planted under its name; then the
+// content's hash is executed, and the write's replaced copy kept; the bound previous file's (or none, for a
 // creation), failed, the rename never ran; any other, indeterminate, for op resolve. It never writes the file again.
 func (fileWrite) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	f, err := readFileP(p)
 	if err != nil {
 		return s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, err.Error())
 	}
-	a, err := s.writeApp(f.m, f.app, p.Agent)
-	if errors.Is(err, sql.ErrNoRows) {
+	a, err := s.boundApp(p)
+	if errors.Is(err, accounts.ErrNoApp) {
 		s.dropWrite(row.ID)
 		return s.result(row.ID, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the app is gone, so its file can't be read")
 	}
 	if err != nil {
 		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the apps table: " + err.Error()}
 	}
-	defer s.appLocks.lock("file:" + strconv.Itoa(a.M))()
 	root := s.srv(a)
 	var ino sql.NullInt64
 	if err := s.db.QueryRow(`SELECT ino FROM file_writes WHERE id=?`, row.ID).Scan(&ino); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -517,34 +507,4 @@ func (s *server) fileRevert(id, user string) reply {
 	bound := map[string]any{"path": p, "app": a.Name, "appId": int64(a.M), "contentSha256": prev, "contentLen": int64(len(content)),
 		"previousSha256": digest, "previousLen": int64(len(cur)), "diff": linediff.Diff(string(cur), string(content))}
 	return s.humanPRow(pid, t, o, user, a.Owner, map[string]any{"path": p, "content": string(content)}, bound, nil, 0)
-}
-
-// dropKept drops, in agent.remove's retire transaction, what the agent's apps' writes kept: each copy's hold and each
-// row. The next collect deletes a copy no other holder keeps.
-func dropKept(tx *sql.Tx, agent string) error {
-	rows, err := tx.Query(`SELECT DISTINCT m, path FROM file_writes WHERE m IN (SELECT m FROM apps WHERE owner=?)`, agent)
-	if err != nil {
-		return err
-	}
-	var holders []string
-	for rows.Next() {
-		var m int
-		var p string
-		if err := rows.Scan(&m, &p); err != nil {
-			rows.Close()
-			return err
-		}
-		holders = append(holders, keptHolder(m, p))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, h := range holders {
-		if _, err := tx.Exec(`DELETE FROM cas_refs WHERE kind='file' AND holder=?`, h); err != nil {
-			return err
-		}
-	}
-	_, err = tx.Exec(`DELETE FROM file_writes WHERE m IN (SELECT m FROM apps WHERE owner=?)`, agent)
-	return err
 }
