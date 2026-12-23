@@ -17,17 +17,45 @@ app.deploy NOT_FOUND_OR_NOT_OWNED cedar
 app.deploy POLICY_ERROR cedar
 app.deploy ok result{digest}
 app.remove FLOOR_NEVER{never_available} floor
-app.restart FLOOR_NEVER{never_available} floor
+app.restart ASK_CAP{task_budget} floor
+app.restart ASK_DENIED floor
+app.restart DENIED_POLICY cedar
+app.restart EFFECT_FAILED floor
+app.restart INDETERMINATE floor
+app.restart NEEDS_SIGNATURE floor
+app.restart NOT_FOUND_OR_NOT_OWNED cedar
+app.restart NOT_FOUND_OR_NOT_OWNED floor
+app.restart POLICY_ERROR cedar
+app.restart ok
 app.rollback FLOOR_NEVER{never_available} floor
+app.start ASK_CAP{task_budget} floor
+app.start ASK_DENIED floor
 app.start BUSY floor
-app.start FLOOR_NEVER{never_available} floor
+app.start DENIED_POLICY cedar
+app.start EFFECT_FAILED floor
+app.start INDETERMINATE floor
+app.start NEEDS_SIGNATURE floor
+app.start NOT_FOUND_OR_NOT_OWNED cedar
+app.start NOT_FOUND_OR_NOT_OWNED floor
+app.start POLICY_ERROR cedar
+app.start ok
 app.status BUSY floor
 app.status DENIED_POLICY cedar
 app.status FLOOR_NEVER{never_available} floor
 app.status NOT_FOUND_OR_NOT_OWNED floor
 app.status ok result{context,deployedAt,exposure,image,previous,state,updatedAt}
+app.status ok result{deployedAt,exposure,image,state,updatedAt}
 app.status ok result{exposure,state,updatedAt}
-app.stop FLOOR_NEVER{never_available} floor
+app.stop ASK_CAP{task_budget} floor
+app.stop ASK_DENIED floor
+app.stop DENIED_POLICY cedar
+app.stop EFFECT_FAILED floor
+app.stop INDETERMINATE floor
+app.stop NEEDS_SIGNATURE floor
+app.stop NOT_FOUND_OR_NOT_OWNED cedar
+app.stop NOT_FOUND_OR_NOT_OWNED floor
+app.stop POLICY_ERROR cedar
+app.stop ok
 ask.batch ADMISSION_REJECTED{batch_member_open} floor
 ask.batch ADMISSION_REJECTED{batch_open} floor
 ask.batch ADMISSION_REJECTED{batch_remote_not_private} floor
@@ -75,10 +103,40 @@ ask.quote item app.deploy deny DENIED_POLICY
 ask.quote item app.deploy deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item app.deploy deny POLICY_ERROR
 ask.quote item app.remove deny FLOOR_NEVER
-ask.quote item app.restart deny FLOOR_NEVER
+ask.quote item app.restart ask_cli signed
+ask.quote item app.restart ask_cli tainted
+ask.quote item app.restart ask_cli unchecked
+ask.quote item app.restart deny ASK_CAP
+ask.quote item app.restart deny ASK_DENIED
+ask.quote item app.restart deny DENIED_POLICY
+ask.quote item app.restart deny EFFECT_FAILED
+ask.quote item app.restart deny INDETERMINATE
+ask.quote item app.restart deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.restart deny POLICY_ERROR
+ask.quote item app.restart run
 ask.quote item app.rollback deny FLOOR_NEVER
-ask.quote item app.start deny FLOOR_NEVER
-ask.quote item app.stop deny FLOOR_NEVER
+ask.quote item app.start ask_cli signed
+ask.quote item app.start ask_cli tainted
+ask.quote item app.start ask_cli unchecked
+ask.quote item app.start deny ASK_CAP
+ask.quote item app.start deny ASK_DENIED
+ask.quote item app.start deny DENIED_POLICY
+ask.quote item app.start deny EFFECT_FAILED
+ask.quote item app.start deny INDETERMINATE
+ask.quote item app.start deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.start deny POLICY_ERROR
+ask.quote item app.start run
+ask.quote item app.stop ask_cli signed
+ask.quote item app.stop ask_cli tainted
+ask.quote item app.stop ask_cli unchecked
+ask.quote item app.stop deny ASK_CAP
+ask.quote item app.stop deny ASK_DENIED
+ask.quote item app.stop deny DENIED_POLICY
+ask.quote item app.stop deny EFFECT_FAILED
+ask.quote item app.stop deny INDETERMINATE
+ask.quote item app.stop deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.stop deny POLICY_ERROR
+ask.quote item app.stop run
 ask.quote item file.write ask_phone signed
 ask.quote item file.write ask_phone tainted
 ask.quote item file.write ask_phone unchecked
@@ -388,7 +446,6 @@ system.info FLOOR_NEVER{never_available} floor
 system.info ok result{appBases,arch,release}
 workbench.add_package FLOOR_NEVER{never_available} floor
 workspace.restore ASK_CAP{task_budget} floor
-workspace.restore ASK_CAP{task_open} floor
 workspace.restore ASK_DENIED floor
 workspace.restore DENIED_POLICY cedar
 workspace.restore NEEDS_SIGNATURE floor
@@ -397,6 +454,7 @@ workspace.restore NOT_FOUND_OR_NOT_OWNED cedar
 workspace.restore NOT_FOUND_OR_NOT_OWNED floor
 workspace.restore POLICY_ERROR cedar
 workspace.snapshot ASK_CAP{task_budget} floor
+workspace.snapshot ASK_CAP{task_open} floor
 workspace.snapshot BUSY floor
 workspace.snapshot CAP_REACHED{snapshots_task} floor
 workspace.snapshot DENIED_POLICY cedar

@@ -1,7 +1,8 @@
 #!/bin/sh
-# App gate (PLAN.md row 11-12; ARCHITECTURE.md §4.2, §5.2, §5.3, §5.4; issues #747, #748) on the local arm64 QEMU VM,
-# none mode, through the real rootd, auditd and podman, with a fake agentboxd: app.deploy's bind, then its build.
-#   hack/app-gate.sh [install|release|deploy|build|recover ...]   default: install deploy
+# App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §4.1, §4.2, §5.2, §5.3, §5.4, §11; issues #747, #748) on the local
+# arm64 QEMU VM, none mode, through the real rootd, auditd and podman, with a fake agentboxd: app.deploy's bind, then its
+# build, then the app's pod, shim and ingress.
+#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot ...]   default: install deploy
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
@@ -38,6 +39,31 @@
 # recover  rootd dies (AGENTBOX_TEST_CRASH) at app.deploy.building, with the build unit running, and at
 #          app.deploy.recorded: at its restart each row settles failed and executed, with one build each, the unit
 #          stopped, and a new app's row failed with its M kept. Needs build's setup.
+# runtime  rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra and rb; the release's own base
+#          (needs the internet) and the probe as the app's command, serving HTTP on its port 8000 and its file in /srv.
+#          ra's first deploy of web, which a human approves, builds and runs it. Covers: the app runs as uid 71000+M
+#          with no capabilities, no new privileges and the seccomp filter; inside, /sys/class/net lists only lo, public
+#          connects give ENETUNREACH and a btrfs subvolume ioctl EOPNOTSUPP; rb's app.start, app.stop, app.restart and
+#          app.status of web are NOT_FOUND_OR_NOT_OWNED, as a missing app's are; ra's app.stop and app.start, and a
+#          tainted task's app.restart, run unsigned, the run dirs gone at the stop and remade at the start; eight
+#          starts in a row, with a client after each, run; a pod that can't start is started again by systemd only to
+#          its limit, and app.start then runs the app; agents an admin adds and removes while an app starts again and
+#          again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit) exits
+#          78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed; without
+#          the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
+#          watched; a rootd crash during an app.restart leaves the op settled and the app's row, units and run dirs in
+#          agreement; its user manager killed is one ALERT app_failed, and app.start runs it again.
+# ingress  rb's first deploy of two reaches its port 127.0.0.1:45000+M with no reboot. Only PID 1 listens on each app's
+#          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
+#          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
+#          agentbox-proxy get the firewall's reset; the ingress instance of app M sees only M's in/, so it can't reach
+#          app M+1's socket; agent remove of a third agent takes its running app down, with no app_failed. Makes
+#          runtime's setup if missing.
+# full     2/0 filled to 95% of its limit (a file in data/images) alerts once over two qgroup checks: one ALERT
+#          shared_stores_full.
+# reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
+#          --install base-files, os apply, the trial boot health commits) and one more reboot: after each, web runs
+#          again with its file, and two stays stopped. Needs the internet; makes runtime's setup if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -74,6 +100,40 @@ approve() { sig=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-ke
   if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS $1"; else log "FAIL $1"; fi; }
 # rowid NAME: the pending id a check stored as $G/NAME.id
 rowid() { box "cat \$G/$1.id"; }
+# probe: hack/app-gate/probe, built for the guest, at /tmp/app-probe on the VM
+probe() { GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
+  hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"; }
+reboot_vm() { old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :; wait_boot "$old" 900 || die "no SSH after the reboot"; settle; }
+# rsetup: the runtime stages' box, once a boot: rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra
+# and rb, 100 asks and 200 ops a day; the probe; the release's own base, pulled from Docker Hub, ready
+rsetup() {
+  [ "$(box '[ -e $G/rsetup ] && echo set')" = set ] && return 0
+  probe
+  vcheck "setup: rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra and rb, 100 asks and 200 ops a day; the probe; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-app-runtime.conf &&
+  printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  budget ask.agent_24h=100 ask.agent_ops_24h=200 && for a in ra rb; do [ "$(sq "select count(*) from ids where kind='agent' and name=? and state='active'" $a)" = 1 ] ||
+    $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe || exit 1
+i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase && touch $G/rsetup
+EOF
+  ! failed || die "the box setup failed; see $OUT and $LOG" # the function's status: set -e ends the gate on a 1
+}
+# rdeploy AGENT APP: AGENT's first deploy of APP from a context whose command is the probe's serve, which a human
+# approves; then it builds and runs
+rdeploy() {
+  vcheck "$1's first deploy of $2 asks" <<EOF
+pctx $1 $2 && deploy $1 $2 $2 && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$2.id
+EOF
+  approve "  ... a human approves it" "$(rowid "$2")"
+  vcheck "  ... then it builds and runs: the row says running, its pod, app and shim units are active, and the probe serves in it" <<EOF
+id=\$(cat \$G/$2.id) && waitst \$id executed 900 && [ "\$(app $1 $2 state)" = running ] && [ "\$(units $1 $2)" = "active active active " ] || {
+  echo "row \$(app $1 $2 state), units \$(units $1 $2)"; journalctl -b -u agentbox-rootd.service -o cat --no-pager | tail -30
+  journalctl -b _UID=\$(auid $1 $2) -o cat --no-pager | tail -40; exit 1; }
+i=0; until alog $1 $2 | grep -qx 'probe serve 127.0.0.1:8000'; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 1; done
+EOF
+}
 
 for s; do case $s in
 install)
@@ -212,8 +272,7 @@ EOF
 build)
   up
   copylib
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
-  hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"
+  probe
   # ask.agent_24h and ask.agent_ops_24h count a name's asks, a removed agent's too: a rerun on the same box re-adds ba and bb
   vcheck "setup: rootd starts tasks with no launch and holds its runner while \$G/hold exists, agentboxd takes the sh CLI; agents ba and bb, 100 asks and 200 ops a day; the release's own base, pulled from Docker Hub, is ready" <<'EOF'
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
@@ -237,12 +296,12 @@ bctx ba web "Containerfile=$(cf 'COPY . /app' 'RUN /app/probe' 'RUN cat /app/mar
   [ -n "$id" ] && echo $id > $G/web1.id && sleep 3 && [ -z "$(app ba web m)" ] && ! getent passwd | grep -q '^app-' && [ "$(built $id)" = 0 ]
 EOF
   approve "  ... a human approves it" "$(rowid web1)"
-  vcheck "  ... then the build runs once, as app-<M>: the row records the image, the context, manifest, Containerfile and base digests and deployed_at, CAS holds the context for app:<M>, logs/build.log has the build's output, and build/ and the saved archive are gone" <<'EOF'
+  vcheck "  ... then the build runs once, as app-<M>, and its app runs: the row records the image, the context, manifest, Containerfile and base digests and deployed_at, CAS holds the context for app:<M>, logs/build.log has the build's output, and build/ and the saved archive are gone" <<'EOF'
 id=$(cat $G/web1.id) && waitst $id executed 900 && m=$(app ba web m) && img=$(app ba web image_digest) && echo "app-$m image $img" && echo $img > $G/web.img1 &&
   [ -n "$img" ] && [ "$(sq "select json_extract(result, '\$.digest') from pending where id=?" $id)" = "$img" ] && [ "$(built $id)" = 1 ] &&
   [ "$(app ba web ctx_digest)" = "$(bnd $id casDigest)" ] && [ "$(app ba web containerfile_digest)" = "$(bnd $id containerfileDigest)" ] &&
   [ "$(app ba web base_digest)" = "$(bnd $id baseDigest)" ] && [ "$(app ba web manifest_hash)" = "$(bnd $id manifestHash)" ] &&
-  [ "$(app ba web state)" = stopped ] && [ "$(app ba web 'deployed_at > 0')" = 1 ] && [ -z "$(app ba web prev_image_digest)" ] &&
+  [ "$(app ba web state)" = running ] && [ "$(app ba web 'deployed_at > 0')" = 1 ] && [ -z "$(app ba web prev_image_digest)" ] &&
   [ "$(sq "select group_concat(holder) from cas_refs where kind='ctx' and digest=?" "$(bnd $id casDigest)")" = "app:$m" ] &&
   images ba web | grep -qx "$img" && [ -s $(ad ba web)/logs/build.log ] && [ ! -e $(ad ba web)/build ] && [ ! -e $(ad ba web)/image.tar ]
 EOF
@@ -391,5 +450,224 @@ rm -f $RS/agentbox-rootd.service.d/50-app-build.conf && systemctl daemon-reload 
 EOF
   failed && exit 1
   log "app gate recover: all checks passed" ;;
+runtime)
+  up
+  copylib
+  rsetup
+  rdeploy ra web
+  vcheck "runtime: the app runs as uid 71000+M with no capabilities, no new privileges and the seccomp filter: its process as the host reads it, and the app's own status lines" <<'EOF'
+u=$(auid ra web) && p=$(pgrep -u $u -f '^/app/probe serve' | head -1) && [ -n "$p" ] && grep -E '^(Uid|Gid|Cap|NoNewPrivs|Seccomp)' /proc/$p/status || exit 1
+[ "$(awk '/^Uid:/ {print $2, $3, $4, $5}' /proc/$p/status)" = "$u $u $u $u" ] && [ "$(awk '/^Gid:/ {print $2, $3, $4, $5}' /proc/$p/status)" = "$u $u $u $u" ] &&
+  [ "$(awk '/^Cap(Inh|Prm|Eff|Bnd|Amb):/ {print $2}' /proc/$p/status | sort -u)" = 0000000000000000 ] &&
+  [ "$(awk '/^NoNewPrivs:/ {print $2}' /proc/$p/status)" = 1 ] && [ "$(awk '/^Seccomp:/ {print $2}' /proc/$p/status)" = 2 ] &&
+  alog ra web | grep -qx "probe status Uid: $u $u $u $u" && alog ra web | grep -qx 'probe status CapEff: 0000000000000000' &&
+  alog ra web | grep -qx 'probe status CapBnd: 0000000000000000'
+EOF
+  vcheck "runtime: podman auto-update is masked in the app's user manager, as in every user's (CVE-2026-121885)" <<'EOF'
+[ "$(actl ra web is-enabled podman-auto-update.timer)" = masked ] && [ "$(actl ra web is-enabled podman-auto-update.service)" = masked ]
+EOF
+  vcheck "runtime: inside the app, /sys/class/net lists only lo, a UDP and a TCP connect to public IPv4 and IPv6 addresses get ENETUNREACH, and BTRFS_IOC_SUBVOL_CREATE gets EOPNOTSUPP, with the high cmd bits set too (TCGETS ENOTTY)" <<'EOF'
+alog ra web | grep '^probe ' && alog ra web | grep -qx 'probe net lo <nil>' && ! alog ra web | grep '^probe net ' | grep -qvx 'probe net lo <nil>' &&
+  [ "$(alog ra web | grep -c '^probe connect .* errno 101$')" -ge 8 ] && ! alog ra web | grep '^probe connect ' | grep -qv ' errno 101$' &&
+  alog ra web | grep -qx 'probe ioctl 0x5000940e errno 95' && alog ra web | grep -qx 'probe ioctl 0xffffffff5000940e errno 95' &&
+  alog ra web | grep -qx 'probe ioctl 0x5401 errno 25'
+EOF
+  vcheck "runtime: rb's app.start, app.stop, app.restart and app.status of ra's web are NOT_FOUND_OR_NOT_OWNED, as a missing app's are, and web runs on" <<'EOF'
+t=$(tnew rb) && [ -n "$t" ] || exit 1
+for x in app.start app.stop app.restart app.status; do for n in web nosuch; do op rb $t $x "{\"app\":\"$n\"}" > /dev/null || exit 1
+    [ "$(code $G/rep)" = NOT_FOUND_OR_NOT_OWNED ] || { echo "$x $n: $(cat $G/rep)"; exit 1; }; done; done
+[ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
+EOF
+  vcheck "runtime: ra's app.stop runs unsigned: the row says stopped, no unit of its pod is up, its pod file has no [Install], its run dir is gone, and no probe runs; a GET of its port gets no answer, and its ingress instance doesn't fail" <<'EOF'
+m=$(app ra web m) && t=$(tnew ra) && op ra $t app.stop '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = stopped ] && down ra web &&
+  ! grep -q '^\[Install\]' $M/control/xdg/app-$m/config/containers/systemd/app-$m.pod && [ ! -e /run/agentbox-apps/$m ] && ! pgrep -u $(auid ra web) -f '^/app/probe' &&
+  ! get http://127.0.0.1:$(aport ra web)/ && sleep 1 && ! systemctl is-failed -q agentbox-ingress@$m.service
+EOF
+  vcheck "runtime: ra's app.start runs unsigned, and so does a tainted task's app.restart: the app runs again, its pod wanted at boot, its run dirs remade root 0711 and app-<M>:agentbox-ingress 2750, and its in.sock 0660" <<'EOF'
+t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
+  taint $t && op ra $t app.restart '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ] &&
+  m=$(app ra web m) && grep -q '^\[Install\]' $M/control/xdg/app-$m/config/containers/systemd/app-$m.pod &&
+  stat -c '%U %G %a %n' /run/agentbox-apps/$m /run/agentbox-apps/$m/in /run/agentbox-apps/$m/in/in.sock &&
+  [ "$(stat -c '%U %G %a' /run/agentbox-apps/$m /run/agentbox-apps/$m/in /run/agentbox-apps/$m/in/in.sock | tr '\n' ' ')" = "root root 711 app-$m agentbox-ingress 2750 app-$m agentbox-ingress 660 " ]
+EOF
+  vcheck "runtime: ra starts web eight times in a row, and root connects after each: each start runs, the app answers, and neither agentbox-ingress@M, which has no start limit, nor its socket fails" <<'EOF'
+m=$(app ra web m) && t=$(tnew ra) && s=$(date +%s) || exit 1
+for i in 1 2 3 4 5 6 7 8; do op ra $t app.start '{"app":"web"}' > /dev/null; grep -q '"ok":true' $G/rep || { echo "start $i: $(cat $G/rep)"; exit 1; }
+  get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' || { echo "no answer after start $i"; exit 1; }; done; echo "8 starts in $(( $(date +%s) - s )) s"
+! systemctl is-failed -q agentbox-ingress@$m.service agentbox-ingress@$m.socket && [ "$(systemctl show -P StartLimitIntervalUSec agentbox-ingress@$m.service)" = 0 ]
+EOF
+  vcheck "runtime: a pod that can't start (a drop-in fails its unit, with systemd's 5 starts in 10 s made 5 in an hour) is started again by systemd only to that limit, then stays failed; with the unit mended, app.start runs the app within the same hour" <<'EOF'
+m=$(app ra web m) && t=$(tnew ra) && p=app-$m-pod.service && d=/etc/systemd/user/$p.d && op ra $t app.stop '{"app":"web"}' > /dev/null && mkdir -p $d &&
+  printf '[Unit]\nStartLimitIntervalSec=1h\n' > $d/50-gate.conf && printf '[Service]\nExecStartPre=\nExecStartPre=/bin/false\n' > $d/60-gate.conf && actl ra web daemon-reload || exit 1
+actl ra web start $p; sleep 5; actl ra web show -p ActiveState -p NRestarts -p Restart -p StartLimitBurst $p; n=$(actl ra web show -P NRestarts $p)
+[ "$(actl ra web show -P ActiveState $p)" = failed ] && [ "$n" -ge 1 ] && [ "$n" -le 5 ]; r=$?
+rm $d/60-gate.conf; op ra $t app.start '{"app":"web"}'; grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] || r=1
+rm -rf $d; actl ra web daemon-reload; exit $r
+EOF
+  vcheck "runtime: while ra starts web again and again, an admin adds four agents and removes them: each has its account once agent add returns, and none once agent remove does" <<'EOF'
+t=$(tnew ra) && touch $G/spin && { while [ -e $G/spin ]; do op ra $t app.start '{"app":"web"}' $G/spin.rep > /dev/null; done & } && sleep 1; r=$?
+for a in rs1 rs2 rs3 rs4; do $B agent add --name $a > /dev/null && getent passwd ag-$a || { echo "$a: no account"; r=1; }; done
+for a in rs1 rs2 rs3 rs4; do $B agent remove --name $a > /dev/null && ! getent passwd ag-$a || { echo "$a: its account stays"; r=1; }; done
+rm -f $G/spin; wait; cat $G/spin.rep; [ $r = 0 ] && grep -q '"ok":true' $G/spin.rep && [ "$(app ra web state)" = running ]
+EOF
+  vcheck "runtime: the app container switched to Network=host (a drop-in on its unit) exits 78 before its command runs: app.start is EFFECT_FAILED, the row failed, the pod down, app-exec's refusal in the app's log and no new probe line, one ALERT app_failed, and a triage row for its owner with exit code 78" <<'EOF'
+m=$(app ra web m) && u=app-$m-app.service && a0=$(alerts app_failed) && $B onfailure set --agent ra > /dev/null && t=$(tnew ra) &&
+  op ra $t app.stop '{"app":"web"}' > /dev/null && x=$(sed -n 's/^ExecStart=//p' /run/user/$(auid ra web)/systemd/generator/$u | head -1) && printf '%s\n' "$x" | cut -c1-400 &&
+  printf '%s\n' "$x" | grep -Eq -- '--network[= ]none( |$)' || exit 1
+mkdir -p /etc/systemd/user/$u.d && printf '[Service]\nExecStart=\nExecStart=%s\n' "$(printf '%s\n' "$x" | sed -E 's/--network[= ]none( |$)/--network host\1/')" > /etc/systemd/user/$u.d/50-gate.conf || exit 1
+n0=$(alog ra web | grep -c '^probe net '); q0=$(sq "select count(*) from onfailure_queue where unit='app:web' and m=?" $m)
+op ra $t app.start '{"app":"web"}' > /dev/null; r=$?
+rm -rf /etc/systemd/user/$u.d; actl ra web daemon-reload; alog ra web | tail -4; [ $r = 0 ] || exit 1
+sleep 3; [ "$(code $G/rep)" = EFFECT_FAILED ] && [ "$(app ra web state)" = failed ] && [ "$(actl ra web show -p ExecMainStatus --value $u)" = 78 ] &&
+  alog ra web | grep -q '^agentbox app-exec: boundary: ' && [ "$(alog ra web | grep -c '^probe net ')" = "$n0" ] && down ra web &&
+  [ $(( $(alerts app_failed) - a0 )) = 1 ] && [ "$(sq "select count(*) from onfailure_queue where unit='app:web' and m=?" $m)" = $((q0 + 1)) ] &&
+  sq "select struct from onfailure_queue where unit='app:web' and m=? order by id desc" $m | grep -q '"exit_code":78'; r=$?
+$B onfailure set --off > /dev/null; exit $r
+EOF
+  vcheck "  ... with the drop-in gone, app.start runs it again" <<'EOF'
+t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ]
+EOF
+  vcheck "runtime: a restart of rootd, one of the firewall and a rootd crash each leave ra's web running: it answers again, its row running, with no ALERT app_failed; and it is still watched, so killing its probe is one" <<'EOF'
+u=$(auid ra web) a0=$(alerts app_failed)
+for x in "restart agentbox-rootd.service" "restart agentbox-firewall.service" "kill -s KILL agentbox-rootd.service"; do systemctl $x && sleep 3 || exit 1
+  i=0; until get http://127.0.0.1:$(aport ra web)/ 2>/dev/null | grep -qx 'probe ok' && [ "$(units ra web)" = "active active active " ] &&
+    systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 60 ] || { echo "$x: row $(app ra web state), units $(units ra web)"; exit 1; }; sleep 1; done
+  echo "$x: answers after $((i + 3)) s"; [ "$(app ra web state)" = running ] && [ "$(alerts app_failed)" = "$a0" ] || exit 1; done
+sleep 3; pkill -KILL -U $u -f '^/app/probe'; i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 1; done
+[ $(( $(alerts app_failed) - a0 )) = 1 ] && t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ]
+EOF
+  vcheck "runtime: rootd killed 0.3, 0.9 and 1.8 s into an app.restart: once it is back the op is settled, and web either runs, its row running, or is down, its row stopped and its run dirs gone, with no ALERT app_failed; app.start then runs it" <<'EOF'
+m=$(app ra web m) a0=$(alerts app_failed)
+agrees() { case "$(app ra web state) $(units ra web)" in "running active active active ") get http://127.0.0.1:$(aport ra web)/ 2>/dev/null | grep -qx 'probe ok' ;;
+  stopped*) down ra web > /dev/null && [ ! -e /run/agentbox-apps/$m ] ;; *) false ;; esac && [ "$(sq "select count(*) from pending where task=? and state in ('approved','executing')" $t)" = 0 ]; }
+for x in 0.3 0.9 1.8; do t=$(tnew ra) && [ -n "$t" ] && p0=$(systemctl show -P MainPID agentbox-rootd.service) || exit 1
+  op ra $t app.restart '{"app":"web"}' $G/cut.rep > /dev/null 2>&1 & sleep $x; systemctl kill -s KILL agentbox-rootd.service; wait
+  i=0; until systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service && [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$p0" ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done
+  sleep 3; i=0; until agrees; do i=$((i+1)); [ $i -lt 60 ] || break; sleep 1; done
+  echo "killed at $x s: op $(sq "select state from pending where task=?" $t), row $(app ra web state), units $(units ra web), $(ls /run/agentbox-apps | xargs)"; [ $i -lt 60 ] || exit 1
+  t=$(tnew ra) && op ra $t app.start '{"app":"web"}' > /dev/null && grep -q '"ok":true' $G/rep || { cat $G/rep; exit 1; }; done
+[ "$(alerts app_failed)" = "$a0" ] && [ "$(app ra web state)" = running ]
+EOF
+  vcheck "runtime: the app's user manager killed takes its pod down: one ALERT app_failed, the row failed; then app.start runs the app again, though podman's state held the dead containers" <<'EOF'
+m=$(app ra web m) u=$(auid ra web) a0=$(alerts app_failed) t=$(tnew ra) && systemctl kill -s KILL --kill-whom=main user@$u.service || exit 1
+i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "row $(app ra web state)"; exit 1; }; sleep 1; done
+! pgrep -u $u -f '^/app/probe' && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(units ra web)" = "active active active " ] &&
+  get http://127.0.0.1:$(aport ra web)/ | grep -qx 'probe ok' && [ $(( $(alerts app_failed) - a0 )) = 1 ] && [ -z "$(systemctl --failed --no-legend --plain)" ] &&
+  journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep "app-$m: .*its podman state goes, as at a reboot" | tail -1 | cut -c1-300 | grep .
+EOF
+  failed && exit 1
+  log "app gate runtime: all checks passed" ;;
+ingress)
+  up
+  copylib
+  rsetup
+  [ -n "$(box 'app ra web m')" ] || rdeploy ra web
+  rdeploy rb two
+  vcheck "ingress: rb's first deploy reaches its port with no reboot: a GET of 127.0.0.1:45000+M answers from the app" <<'EOF'
+get http://127.0.0.1:$(aport rb two)/ | grep -qx 'probe ok'
+EOF
+  vcheck "ingress: only PID 1 listens on each app's port, on 127.0.0.1 alone, its socket passed only to that app's agentbox-ingress@M, nothing listens on [::1] there, and nothing on :443" <<'EOF'
+for p in $(aport ra web) $(aport rb two); do ss -Hltnp "sport = :$p" > $G/ss || exit 1; cat $G/ss
+  [ "$(wc -l < $G/ss)" = 1 ] && grep -q "127.0.0.1:$p " $G/ss && grep -q '("systemd",pid=1,' $G/ss && ! ss -Hltn | grep -qF "[::1]:$p " || exit 1
+  ip=$(systemctl show -p MainPID --value agentbox-ingress@$((p - 45000)).service)
+  for x in $(grep -o '",pid=[0-9]*' $G/ss | sed 's/.*=//'); do [ "$x" = 1 ] || [ "$x" = "$ip" ] || { echo "pid $x holds port $p"; exit 1; }; done; done
+[ -z "$(ss -Hltn 'sport = :443')" ]
+EOF
+  vcheck "ingress: each app's socket needs the firewall and comes after it, and has listened since after the firewall started" <<'EOF'
+f=$(systemctl show -p ActiveEnterTimestampMonotonic --value agentbox-firewall.service) && [ "$f" -gt 0 ] || exit 1
+for m in $(app ra web m) $(app rb two m); do s=agentbox-ingress@$m.socket; echo "$s: $(systemctl show -p Requires -p After -p ActiveEnterTimestampMonotonic $s | tr '\n' ' ')"
+  systemctl show -p Requires --value $s | grep -qw agentbox-firewall.service && systemctl show -p After --value $s | grep -qw agentbox-firewall.service &&
+    systemctl is-active -q $s && [ "$(systemctl show -p ActiveEnterTimestampMonotonic --value $s)" -gt "$f" ] || exit 1; done
+EOF
+  vcheck "ingress: port_allow holds root's and boxadmin's tuple for each app's port, as rootd.db does, and fwcheck passes" <<'EOF'
+for p in $(aport ra web) $(aport rb two); do for u in 0 $(id -u boxadmin); do nft get element inet agentbox port_allow "{ $u . $p }" > /dev/null || exit 1; done; done; $B fwcheck
+EOF
+  vcheck "ingress: root and an agentbox-admin member reach the app; nobody and agentbox-proxy get the firewall's reset, which its reject rule counts" <<'EOF'
+p=$(aport ra web) && id -nG boxadmin | grep -qw agentbox-admin && get http://127.0.0.1:$p/ | grep -qx 'probe ok' && get http://127.0.0.1:$p/ boxadmin | grep -qx 'probe ok' &&
+  c0=$(rejects) && [ -n "$c0" ] || exit 1
+for u in nobody agentbox-proxy; do get http://127.0.0.1:$p/ $u; r=$?; echo "$u: curl exit $r"; [ $r = 7 ] || exit 1; done
+c1=$(rejects); echo "rejects $c0 to $c1"; [ "$c1" -ge $((c0 + 2)) ]
+EOF
+  vcheck "ingress: app M's ingress instance sees only M's in/ under /run/agentbox-apps: from its mount namespace, as agentbox-ingress, a connect to M's in.sock works and one to app M+1's fails, which outside it works; nobody reaches neither" <<'EOF'
+m1=$(app ra web m) m2=$(app rb two m) && get http://127.0.0.1:$(aport ra web)/ > /dev/null && pid=$(systemctl show -p MainPID --value agentbox-ingress@$m1.service) &&
+  [ "$pid" -gt 0 ] && iu=$(id -u agentbox-ingress) && ig=$(id -g agentbox-ingress) || exit 1
+echo "agentbox-ingress@$m1 ($pid) sees: $(nsenter -t $pid -m ls -A /run/agentbox-apps | tr '\n' ' ')"
+c='import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])'
+[ "$(nsenter -t $pid -m ls -A /run/agentbox-apps)" = "$m1" ] && ! nsenter -t $pid -m test -e /run/agentbox-apps/$m2 &&
+  nsenter -t $pid -m -S $iu -G $ig python3 -c "$c" /run/agentbox-apps/$m1/in/in.sock &&
+  ! nsenter -t $pid -m -S $iu -G $ig python3 -c "$c" /run/agentbox-apps/$m2/in/in.sock 2>/dev/null &&
+  setpriv --reuid=$iu --regid=$ig --clear-groups python3 -c "$c" /run/agentbox-apps/$m2/in/in.sock &&
+  ! runuser -u nobody -- python3 -c "$c" /run/agentbox-apps/$m1/in/in.sock 2>/dev/null
+EOF
+  vcheck "ingress: a third agent, rc, for an app that its removal takes down" <<'EOF'
+[ "$(sq "select count(*) from ids where kind='agent' and name='rc' and state='active'")" = 1 ] || $B agent add --name rc > /dev/null
+EOF
+  rdeploy rc three
+  vcheck "ingress: agent remove rc takes its running app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, and no failed unit" <<'EOF'
+m=$(app rc three m) u=$(auid rc three) a0=$(alerts app_failed) && [ -e /run/agentbox-apps/$m/in/in.sock ] && $B agent remove --name rc > /dev/null && ! pgrep -U $u && ! getent passwd app-$m &&
+  [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
+i=0; while [ -e /run/agentbox-apps/$m ]; do i=$((i+1)); [ $i -lt 15 ] || { ls -la /run/agentbox-apps/$m; exit 1; }; sleep 1; done
+[ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+  failed && exit 1
+  log "app gate ingress: all checks passed" ;;
+full)
+  up
+  copylib
+  vcheck "full: 2/0 filled to 95% of its limit, with a file in data/images, alerts once over two qgroup checks: one ALERT shared_stores_full" <<'EOF'
+a0=$(alerts shared_stores_full) && sync && q=$(usage) && rf=${q% *} lim=${q#* } && echo "2/0: $rf of $lim bytes" && [ "$lim" -gt 0 ] &&
+  n=$(( lim / 100 * 95 - rf )) && [ "$n" -gt 0 ] || exit 1
+fallocate -l $n $M/data/images/gate-full && sync && btrfs filesystem sync $M && $B quota check && sleep 2 && $B quota check && sleep 3 &&
+  echo "2/0 then: $(usage)" && journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep 'ALERT shared_stores_full' &&
+  [ $(( $(alerts shared_stores_full) - a0 )) = 1 ]; r=$?
+rm -f $M/data/images/gate-full; sync; $B quota check > /dev/null; exit $r
+EOF
+  failed && exit 1
+  log "app gate full: all checks passed" ;;
+reboot)
+  up
+  copylib
+  rsetup
+  [ -n "$(box 'app ra web m')" ] || rdeploy ra web
+  [ -n "$(box 'app rb two m')" ] || rdeploy rb two
+  vcheck "reboot: ra's web runs and serves the file it keeps in /srv, rb stops its two, and the gate's tasks stop" <<'EOF'
+t=$(tnew ra) && op ra $t app.start '{"app":"web"}' > /dev/null && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ] && m=$(app ra web m) &&
+  printf 'kept across the update %s\n' "$(cat /proc/sys/kernel/random/uuid)" > $M/.app-gate-data &&
+  install -o app-$m -g app-$m -m 0600 $M/.app-gate-data /srv/app-$m/data && get http://127.0.0.1:$(aport ra web)/data | cmp - $M/.app-gate-data &&
+  t=$(tnew rb) && op rb $t app.stop '{"app":"two"}' && grep -q '"ok":true' $G/rep && [ "$(app rb two state)" = stopped ] && down rb two || exit 1
+live="select task from task_registry where ended_at is null and agent in ('ra','rb') limit 1"
+n=0; while t=$(sq "$live") && [ -n "$t" ] && [ $n -lt 100 ]; do $B task stop --task $t > /dev/null; n=$((n+1)); done; [ -z "$(sq "$live")" ] &&
+  alerts app_failed > $M/.app-gate-alerts
+EOF
+  failed && die "the apps before the update failed; see $OUT and $LOG"
+  # a committed update, as apply-gate.sh makes one: os plan and os apply as root, then the trial boot, which health commits
+  # shellcheck source=hack/tshosts.sh
+  . hack/tshosts.sh
+  [ -z "$TSHOSTS" ] || echo "$TSHOSTS" | root
+  P=$(echo "$B os plan --reinstall --install base-files 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | sed -n 's/^plan sha256: //p')
+  [ -n "$P" ] || die "os plan failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
+  echo "$B os apply --approve $P --no-reboot" | root > "$VM/apply.out" 2>&1 || { cat "$VM/apply.out" >> "$LOG"; die "os apply failed"; }
+  cat "$VM/apply.out" >> "$LOG"
+  GEN=$(sed -n 's/^built \(gen-[0-9]*\):.*/\1/p' "$VM/apply.out") E=$(sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' "$VM/apply.out")
+  [ -n "$GEN" ] && [ -n "$E" ] || die "no generation in the apply output"
+  reboot_vm
+  copylib
+  vcheck "reboot: the trial boots $GEN, and health commits $E" <<EOF
+grep -qw "rootflags=subvol=@$GEN" /proc/cmdline || exit 1
+i=0; until [ "\$(cat /bootpart/agentbox/committed)" = $E ] && [ ! -e \$M/os/pending.json ]; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 10; done
+EOF
+  for when in "after the committed update's boot" "after one more reboot"; do
+    [ "$when" = "after one more reboot" ] && { reboot_vm; copylib; }
+    vcheck "reboot: $when, ra's web runs again with its file: the row running, its pod, app and shim units active, its port serving the file it keeps in /srv, and no ALERT app_failed from the shutdown" <<'EOF'
+i=0; until get http://127.0.0.1:$(aport ra web)/data 2>/dev/null | cmp -s - $M/.app-gate-data; do i=$((i+1)); [ $i -lt 180 ] || { echo "row $(app ra web state), units $(units ra web)"; exit 1; }; sleep 1; done
+[ "$(app ra web state)" = running ] && [ "$(units ra web)" = "active active active " ] && [ "$(alerts app_failed)" = "$(cat $M/.app-gate-alerts)" ]
+EOF
+    vcheck "reboot: $when, rb's two stays stopped: its row, no unit of its pod up, no process of its probe, no answer from it on its port, and its ingress instance doesn't fail" <<'EOF'
+[ "$(app rb two state)" = stopped ] && down rb two && ! pgrep -u $(auid rb two) -f '^/app/probe' && ! get http://127.0.0.1:$(aport rb two)/ 2>/dev/null | grep -q 'probe ok' &&
+  sleep 1 && ! systemctl is-failed -q agentbox-ingress@$(app rb two m).service
+EOF
+  done
+  failed && exit 1
+  log "app gate reboot: all checks passed" ;;
 *) die "unknown stage $s" ;;
 esac; done

@@ -1,0 +1,51 @@
+# agentbox-ingress@M (ARCHITECTURE.md §1, §2, §2.1): app M's one way in. PID 1 binds 127.0.0.1:45000+M
+# (agentbox-ingress@M.socket, its address in the drop-in agentbox-accounts.service writes), and the firewall's
+# port_allow lets only root and the agentbox-admin members connect (§6.1). This relays each connection to the shim's
+# in.sock, which the shim binds in the app's pod. As agentbox-ingress, the socket's group, with no network of its own,
+# and with /run/agentbox-apps holding only app M's in/: it can reach no other app's socket. rootd stops it at each start
+# and stop of the app, so the next connection starts one that binds the start's dir. A connection while the app is
+# down starts one with no in/, which closes it: a failed unit would fail the OS health check. No [Install]: the socket
+# starts it.
+[Unit]
+Description=agentbox app %i ingress
+Requires=agentbox-ingress@%i.socket
+After=agentbox-ingress@%i.socket
+# an agent may start its app as often as it likes, and a client that connects after each start starts this again: past
+# systemd's limit of 5 in 10 s it and its socket would fail, the port dead and the box degraded
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd -c 64 /run/agentbox-apps/%i/in/in.sock
+User=agentbox-ingress
+Group=agentbox-ingress
+PrivateNetwork=yes
+# the listener comes from PID 1; the relay itself opens only the Unix socket
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/run/agentbox-apps
+BindReadOnlyPaths=-/run/agentbox-apps/%i/in
+TemporaryFileSystem=/var/lib/agentbox:ro /srv:ro
+# its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
+PrivateTmp=disconnected
+PrivateDevices=yes
+PrivateIPC=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=64M
+TasksMax=16

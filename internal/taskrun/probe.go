@@ -57,10 +57,10 @@ func (p *Probe) Run() (time.Duration, error) {
 
 func (p *Probe) path(s string) string { return filepath.Join(p.Root, s) }
 
-// fallback are the tunnels the kernel adds, down, to every new netns while ipip, sit, ip6_tunnel, ip_gre, ip6_gre or
+// Fallback are the tunnels the kernel adds, down, to every new netns while ipip, sit, ip6_tunnel, ip_gre, ip6_gre or
 // ip_vti is loaded (net.core.fb_tunnels_only_for_init_net=0, the default). Down, one is no way out, and the task has no
-// CAP_NET_ADMIN to set it up.
-var fallback = []string{"tunl0", "sit0", "ip6tnl0", "gre0", "gretap0", "erspan0", "ip6gre0", "ip_vti0", "ip6_vti0"}
+// CAP_NET_ADMIN to set it up. An app's boundary check (internal/apprun) counts them the same way.
+var Fallback = []string{"tunl0", "sit0", "ip6tnl0", "gre0", "gretap0", "erspan0", "ip6gre0", "ip_vti0", "ip6_vti0"}
 
 // netdev: lo is the only interface. Only devices count: bonding adds a bonding_masters file to every netns's
 // /sys/class/net. A fallback tunnel counts only while it is up.
@@ -74,7 +74,7 @@ func (p *Probe) netdev() error {
 		if fi, err := os.Stat(p.path("/sys/class/net/" + e.Name())); err == nil && !fi.IsDir() {
 			continue // a class file, not a device; a device's entry links to its dir
 		}
-		if slices.Contains(fallback, e.Name()) && !p.up(e.Name()) {
+		if slices.Contains(Fallback, e.Name()) && !p.up(e.Name()) {
 			continue
 		}
 		names = append(names, e.Name())

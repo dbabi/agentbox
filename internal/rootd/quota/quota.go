@@ -273,6 +273,20 @@ func Refresh() error {
 	return nil
 }
 
+// ParentUse is 2/0's referenced bytes and its limit (0: none), for the shared stores' alert (§11). Like Refresh, it
+// counts right only while qgroups are consistent.
+func ParentUse() (rfer, limit uint64, err error) {
+	qs, err := Show()
+	if err != nil {
+		return 0, 0, err
+	}
+	q, ok := qs[Parent]
+	if !ok {
+		return 0, 0, fmt.Errorf("quota: no qgroup %s", Parent)
+	}
+	return q.Rfer, q.MaxRfer, nil
+}
+
 // keep says a 2/0 limit cur still holds: set, at most bound (or the 1-byte floor once bound is gone), and within
 // 2×slack of want, so a limit isn't rewritten for every byte written outside 2/0.
 func keep(cur, want, bound uint64) bool {
