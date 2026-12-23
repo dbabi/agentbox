@@ -52,6 +52,16 @@ type osSim struct {
 
 func (m *osSim) add(l string) { m.mu.Lock(); m.log = append(m.log, l); m.mu.Unlock() }
 
+// locked is gens' flock: an osbuild-apply@ unit holds it for its whole run. The caller holds mu.
+func (m *osSim) locked() bool {
+	for u := range m.active {
+		if strings.HasPrefix(u, "osbuild-apply@") {
+			return true
+		}
+	}
+	return m.flocked
+}
+
 // did is what ran since the last did.
 func (m *osSim) did() []string {
 	m.mu.Lock()
@@ -87,7 +97,7 @@ func newOSSim(t *testing.T) *osSim {
 		flock: func(bool) (func(), error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if m.flocked {
+			if m.locked() {
 				return nil, gens.ErrLocked
 			}
 			if m.onFlock != nil {
@@ -140,7 +150,7 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.flocked {
+	if m.locked() {
 		return errors.New("gens' flock is held: the unit would wait for it")
 	}
 	n, _ := gens.GenNum(u.Gen)
@@ -694,6 +704,8 @@ func TestOSReconcile(t *testing.T) {
 	arm := func(m *sim, op string) {
 		m.trial = &gens.Pending{Gen: "gen-4", Kernel: genKernel, Entry: entry4, BootID: "boot-1", Op: op, Replaces: "gen-3"}
 	}
+	runs := func(m *sim) { m.active["osbuild-apply@gen-4.service"] = true }
+	stopped := []string{"systemctl stop osbuild-apply@gen-4.service", "disarm gen-4"}
 	for _, tc := range []struct {
 		name, lock string
 		set        func(m *sim, id string)
@@ -703,10 +715,13 @@ func TestOSReconcile(t *testing.T) {
 		detail     string
 	}{
 		{"rootd stopped before the build ended", "build", func(m *sim, id string) {
-			m.active["osbuild-apply@gen-4.service"], m.active["osbuild-fetch@debs-"+id+".service"] = true, true
+			runs(m)
+			m.active["osbuild-fetch@debs-"+id+".service"] = true
 		}, []string{"systemctl stop osbuild-fetch@debs-ID.service", "systemctl stop osbuild-apply@gen-4.service", "disarm gen-4"}, "failed", "", "never armed"},
 		{"a power cut after the INTENT", "build", func(m *sim, _ string) { m.boot = "boot-2" }, []string{"disarm gen-4"}, "failed", "", "never armed"},
 		{"rootd stopped before the arm", "built", func(m *sim, _ string) {}, []string{"disarm gen-4"}, "failed", "", "never armed"},
+		{"rootd stopped while the arm's unit runs", "built", func(m *sim, _ string) { runs(m) }, stopped, "failed", "", "never armed"},
+		{"rootd stopped while the arm's unit ends", "built", func(m *sim, id string) { arm(m, id); runs(m) }, stopped, "failed", "", "no reboot came"},
 		{"armed and rootd stopped before the reboot", "armed", func(m *sim, id string) { arm(m, id) }, []string{"disarm gen-4"}, "failed", "", "no reboot came"},
 		{"armed and rootd stopped before the lock moved", "built", func(m *sim, id string) { arm(m, id) }, []string{"disarm gen-4"}, "failed", "", "no reboot came"},
 		{"the trial runs", "armed", func(m *sim, id string) { arm(m, id); m.gen, m.boot = "gen-4", "boot-2" }, nil, "executing", "armed", ""},
@@ -718,11 +733,23 @@ func TestOSReconcile(t *testing.T) {
 			m.boot, m.applyErr[gens.ApplySettle] = "boot-3", errors.New("no space left on device")
 		}, []string{"settle gen-4"}, "executing", "armed", ""},
 		{"never armed and another unit works", "built", func(m *sim, _ string) { m.flocked = true }, nil, "executing", "built", ""},
-		{"a commit is under way", "armed", func(m *sim, id string) { arm(m, id); m.gen, m.boot, m.committed = "gen-4", "boot-2", entry4 }, nil, "executing", "armed", ""},
+		{"a commit is under way", "armed", func(m *sim, id string) {
+			arm(m, id)
+			runs(m)
+			m.gen, m.boot, m.committed = "gen-4", "boot-2", entry4
+		}, nil, "executing", "armed", ""},
 		{"the trial failed", "armed", func(m *sim, id string) {
 			m.boot, m.failed["gen-4"] = "boot-3", &gens.Failed{Entry: entry4, Op: id, Booted: "agentbox-gen-3-k"}
 		}, []string{"disarm gen-4"}, "failed", "", "the box ran agentbox-gen-3-k instead"},
+		{"the trial failed and its settle's unit still runs", "armed", func(m *sim, id string) {
+			m.boot, m.failed["gen-4"] = "boot-3", &gens.Failed{Entry: entry4, Op: id, Booted: "agentbox-gen-3-k"}
+			runs(m)
+		}, nil, "executing", "armed", ""},
 		{"the trial committed", "armed", func(m *sim, _ string) { m.gen, m.boot, m.committed = "gen-4", "boot-2", entry4 }, nil, "executed", "", ""},
+		{"the trial committed and its commit's unit still prunes", "armed", func(m *sim, _ string) {
+			m.gen, m.boot, m.committed = "gen-4", "boot-2", entry4
+			runs(m)
+		}, nil, "executed", "", ""},
 		{"the trial committed and a later boot fell elsewhere", "armed", func(m *sim, _ string) { m.boot, m.committed = "boot-4", entry4 }, nil, "executed", "", ""},
 		{"a failed record of another row", "built", func(m *sim, _ string) { m.failed["gen-4"] = &gens.Failed{Entry: entry4, Op: "pnd_x"} }, []string{"disarm gen-4"}, "failed", "", "never armed"},
 		{"another trial is pending", "built", func(m *sim, _ string) { arm(m, "") }, nil, "executing", "built", ""},
