@@ -1,6 +1,6 @@
 // Command grubenv sets one variable in the box's grubenv with the box's own code, gens.SetGrubEnv (ARCHITECTURE.md
 // §3.3 step 8), under the lock os commands hold. hack/powercut.sh writes cross-builds it for the VM, so the replace it
-// logs is the one os apply and health run, not a copy of it.
+// logs is the one rootd's osbuild-apply@ units run, not a copy of it.
 //
 //	grubenv <key> <value>
 package main

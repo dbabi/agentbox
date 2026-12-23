@@ -120,7 +120,7 @@ while [ $i -lt $R ]; do i=$((i + 1))
     printf 'gen %06d\n' $i > $d/state.new; gnusync $d/state.new; mv $d/state.new $d/state; gnusync $d
     printf 'rec %06d\n' $i >> $d/log; gnusync $d/log
   done
-  /run/agentbox-grubenv agentbox_powercut $i # gens.SetGrubEnv, as os apply and health run it
+  /run/agentbox-grubenv agentbox_powercut $i # gens.SetGrubEnv, as rootd's osbuild-apply@ units run it
 done
 echo "writes: $i rounds"
 EOF
