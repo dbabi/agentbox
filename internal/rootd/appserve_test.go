@@ -503,7 +503,7 @@ func (x *serveRig) expose(t *testing.T, name, exposure, body string) reply {
 	return rep
 }
 
-// steps cuts the runtime's calls down to a deploy's order: the pod's stop and start, and the serve writes.
+// order cuts the runtime's calls down to a deploy's order: the pod's stop and start, and the serve writes.
 func (x *serveRig) order() []string {
 	var out []string
 	for _, c := range x.rt.take() {
@@ -616,8 +616,9 @@ func (x *serveRig) phoneAlerts(t *testing.T) (out []string) {
 }
 
 // #749: a deploy whose serve write or record fails is EFFECT_FAILED: the app keeps its image, its exposure and the entry it
-// had, and runs again; the new entry goes, by the next convergence at the latest. A write is refused before its row when tailscaled doesn't run,
-// the tailnet has no certificate for the box, the Service has the box's own name, or something else holds the port.
+// had, and runs again; the new entry goes, by the next convergence at the latest. A write is refused before its row when
+// tailscaled doesn't run, the tailnet has no certificate for the box, the Service has the box's own name, or something
+// else holds the Service's name.
 func TestDeployServeFails(t *testing.T) {
 	const had = "https://" + tsBox + ":10004/ http://127.0.0.1:45004"
 	write := "serve --bg --yes --service=svc:claude-web --https=443 http://127.0.0.1:45004"
