@@ -58,11 +58,11 @@ func auditCall(sock string, rec map[string]any) (map[string]any, error) {
 
 // pushReport is the hook's push.report on resolve-git.sock (§6.3 Ref and commit taint): a push from a task whose
 // effective taint is set taints every ref it updates, ACKed by auditd before the hook lets git update them. auditd writes
-// no record for a ref that is tainted already, so a task that pushes to one in a loop doesn't grow the audit log, and
-// each other ref is a record: one task's pushes taint at most git.MaxRefTaints of them, then are refused (#770). Credential
-// patterns the hook found (gitleaks rules) raise an alert; the push still lands, since the hook refuses only the
-// canary, the one sure sign. A match shaped like a canary whose SHA-256 is one of the canaries the agent's tasks were
-// given is no credential, as for the workspace scan (#289, #420): only the others alert.
+// no record for a ref that is tainted already. Each other ref is a record, so one task's pushes taint at most
+// git.MaxRefTaints of them, then are refused (#770). Credential patterns the hook found (gitleaks rules) raise an alert;
+// the push still lands, since the hook refuses only the canary, the one sure sign. A match shaped like a canary whose
+// SHA-256 is one of the canaries the agent's tasks were given is no credential, as for the workspace scan (#289, #420):
+// only the others alert.
 func (s *server) pushReport(r request) reply {
 	repoAgent, project, _ := strings.Cut(r.Repo, "/")
 	agent, live, _, err := s.taskAgent(r.Task)
