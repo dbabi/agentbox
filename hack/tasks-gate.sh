@@ -48,8 +48,9 @@
 #            and rootd audits PAUSE_PID_STALE (#125);
 #          - after its user manager gets SIGKILL under a task, every podman call of the agent fails (the control), and
 #            the next task completes, as does an attach session after a second one: rootd clears podman's runtime state
-#            as a reboot would. A podman that fails for another reason refuses the next task with podman's own words:
-#            while a task runs, the user manager and that task go on; with none, one repair is tried first (#851);
+#            as a reboot would. The next task completes too after a restart of rootd under a task, which takes the user
+#            manager along. A podman that fails for another reason refuses the next task with podman's own words: while
+#            a task runs, the user manager and that task go on; with none, one repair is tried first (#851);
 #          - taskrun's isolation probe: a network interface, a default route, a sibling task's socket dir (at its host
 #            path, and at the task's own git mount point, which only mountinfo shows; the probe names it, #223) and an
 #            abstract socket, each added on its own through a wrapper over podman, stop the task with
@@ -654,12 +655,13 @@ check "  ... the next task still starts and completes; rootd removed the stale p
   cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"PAUSE_PID_STALE\"" | grep "\"agent\":\"gt\"" | grep -q "\"reason\":\"wrong_userns\""'
 kill "$(cat /tmp/tg-reused 2>/dev/null)" 2>/dev/null || :
 
-# --- #851: the user manager is killed under a task ---
+# --- #851: the user manager ends under a task ---
 # podman's state then names a container that is dead, in a runtime dir that linger keeps mounted
 rm -f /tmp/tg-stuck /tmp/tg-at1 /tmp/tg-at2 $W/ta.ran
 echo 'touch /workspace/tl.up; i=0; while [ ! -e /workspace/tl.go ] && [ $i -lt 200 ]; do sleep 0.5; i=$((i+1)); done' > /tmp/tg-l
 long() { rm -f $W/tl.*; t=$(new 2m < /tmp/tg-l) && wait_file $W/tl.up 60; } # a task, $t, that runs until tl.go
 killum() { long && systemctl kill -s KILL --kill-whom=main user@$U.service && wait_end $t 60 && [ "$(field $t end_reason)" = failed ]; }
+back() { i=0; until systemctl is-active -q user@$U.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; } # they restart with rootd
 # healed: the next task completes, the pause process is in the user manager, and no container is left, a dead one's neither
 healed() { rm -f $W/tp.done; t=$(new 2m < /tmp/tg-p) && wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -f $W/tp.done ] && pause_ok || return 1
   i=0; until c=$(upod ps -aq) && [ -z "$c" ]; do i=$((i+1)); [ $i -lt 20 ] || return 1; sleep 0.5; done; }
@@ -672,6 +674,8 @@ check "  ... the next task completes: rootd cleared podman's state as a reboot w
 check "  ... after a second kill, with the manager left dead, an attach session runs and ends clean, and so does the next task" '
   killum && ! systemctl is-active user@$U.service && { ats /tmp/tg-at1 || ats /tmp/tg-at2 --ack-control-changes=$(sed -n "s/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p" /tmp/tg-at1 | head -1); }
   r=$?; cat -v /tmp/tg-at1 /tmp/tg-at2; [ $r = 0 ] && [ -e $W/ta.ran ] && healed'
+check "  ... after a restart of rootd under a task, which takes the user manager along, the next task completes too" '
+  long && systemctl restart agentbox-rootd.service && wait_end $t 60 && back && healed'
 # podman reads this file in each call, and fails: a reason that no reset cures
 BAD=/etc/containers/containers.conf.d/99-tg851.conf
 # refused: with the pause process killed and BAD there, the next task is refused with podman's own words
@@ -892,7 +896,7 @@ echo true > /tmp/tg-p
 check "  ... one that ends while ntfy is stopped sends its alert once, after rootd restarted and ntfy is back" 'systemctl stop ntfy.service && T=$(new 2m < /tmp/tg-p) &&
   wait_end $T 60 && systemctl restart agentbox-rootd.service && [ "$(sql "SELECT count(*) FROM alert_outbox WHERE msg LIKE ?" "$T %")" = 1 ] &&
   systemctl start ntfy.service && ended $T finished 0 0'
-i=0; until systemctl is-active -q user@$U.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.2; done # they restart with rootd
+back
 check "  ... the 6th alert in the hour says that there are no more for now, and the next task sends none" 'T=$(new 2m < /tmp/tg-p) && wait_end $T 60 &&
   ended $T finished 0 0 " No more of these alerts for now: at most 6 go out in an hour, and agentbox task list shows every task." &&
   T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && sleep 5 && [ -z "$(ends $T)" ]'

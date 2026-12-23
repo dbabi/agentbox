@@ -62,7 +62,7 @@ func checkPause(runDir, proc string, a Account) (string, error) {
 
 // podmanSetup is call, the podman call that makes user's pause process in its user manager when checkPause finds none
 // live there: a task's or an attach session's (ensurePodman) and an app's (appPause). It fails while podman's state holds
-// a container that died with a killed user manager. So the first failure, while nothing of the user is live, runs reset
+// a container that died with the user manager. So the first failure, while nothing of the user is live, runs reset
 // (podmanReset) and call once more. A failure that the reset doesn't cure is of another kind, and comes back as call
 // first gave it. The caller holds what keeps the user's other starts out until its own unit runs.
 func podmanSetup(user string, call func() error, live func() bool, reset func() error) error {
@@ -86,9 +86,9 @@ var userRun = "/run/user"
 
 // podmanReset is a reboot for the podman of the user uid: with its user manager stopped, podman's runtime state goes,
 // then start starts the manager. podman keeps in the user's store which containers run, and knows a boot by files in the
-// runtime dir, which linger keeps mounted. A user manager that was killed with its containers leaves a state that fails
-// every podman call, podman system migrate too, until a reboot. agentMu: the account step's enable-linger would start
-// the manager meanwhile.
+// runtime dir, which linger keeps mounted. A user manager that ended with its containers, by a SIGKILL or with a restart
+// of rootd or the firewall, leaves a state that fails every podman call, podman system migrate too, until a reboot.
+// agentMu: the account step's enable-linger would start the manager meanwhile.
 func (s *server) podmanReset(uid int, start func() error) error {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
