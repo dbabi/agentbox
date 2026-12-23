@@ -19,7 +19,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Install gate | `hack/gate.sh none\|tpm2\|tpm2+tang [uefi\|bios]` | Apple Silicon Mac | about 9-17 min; `tpm2+tang` about 20-30 min on an idle Mac, up to about 50 when several VMs run at once; `bios` about 60-80 min. Longer when several VMs install at once. |
 | Release gate | `RELEASE_TAG=<tag> hack/gate.sh none [uefi\|bios]`, in a checkout of `<tag>` | Apple Silicon Mac, or the weekly `release-gate` workflow | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
-| Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | not timed separately |
+| Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | about 30 min: `seed` about 8 min, `cut` about 23 min |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Power-cut replay | `hack/powercut.sh <command>` | Apple Silicon Mac with a podman machine, Linux with `sudo` and `podman`, or the weekly `powercut` workflow | depends on the log |
 | Firewall gate (milestone 2) | `hack/fw-gate.sh [install] [checks]` | Apple Silicon Mac | about 16 min, with the `none` install |
@@ -347,7 +347,7 @@ hack/archive-gate.sh cut     # only an install that loses the Ubuntu archive
 Each stage makes `hack/gate.sh` meet a failed install:
 
 - **`seed`** adds a package that doesn't exist to a `none` seed. The gate must fail on the first install, and the console must name the package. There must be no second install.
-- **`cut`** takes the Ubuntu archive away in the middle of a `tpm2` install. The test seed sends apt through a proxy on the Mac's loopback. It passes the package lists, breaks off the first package file half way, and answers nothing from then on. The console must name the step, apt's error and the failed download. No line of it may hold 48 digits in a row, as the LUKS key is, or the password hash. The gate must then install once more by itself, with the archive back, print its `NOTE` line and pass every check of a `tpm2` install.
+- **`cut`** takes the Ubuntu archive away in the middle of a `tpm2` install. The test seed sends apt through a proxy on the Mac's loopback. It passes the package lists, breaks off the first package file half way, and then answers nothing until that install has failed. The console must name the step, apt's error and the failed download. No line of it may hold 48 digits in a row, as the LUKS key is, or the password hash. The gate must then install once more by itself, with the archive back, print its `NOTE` line and pass every check of a `tpm2` install.
 
 The proxy is in the test seed only. The gate changes no network or firewall setting of the Mac.
 
