@@ -204,7 +204,7 @@ What `os plan` does:
 `os plan` installs nothing and changes nothing in the running generation, its apt config, lists or archives.
 It needs the network to reach the Ubuntu archive and Tailscale's repository. The build in step 2 does not.
 The units can't reach private addresses: each denies the private ranges of the firewall, but for resolved's DNS stub.
-They can't see agentbox's state either, or the brokers' API keys and GitHub token, Tailscale's state or the SSH host keys.
+They can't see agentbox's state either, or the brokers' API keys and GitHub token, Tailscale's state, the SSH host keys or the password hashes.
 They see no process but their own.
 They can open no Unix socket, so they can't reach any socket that trusts root, such as rootd's admin socket.
 
