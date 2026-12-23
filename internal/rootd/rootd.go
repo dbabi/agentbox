@@ -157,7 +157,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema} {
+		onfailureSchema, fileSchema, appServeSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -453,6 +453,7 @@ func Run(cfg Config) error {
 	go s.settleOS()                // after READY=1: the os row an earlier rootd or boot left, whose units ask rootd's quota.check (#29)
 	go s.appsUp()                  // after READY=1: the app user managers order after rootd
 	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
+	go s.serveStart(ctx)           // the apps' serve entries, as their rows sign for them (§5.4, #749)
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	go s.baseLoop(ctx)             // the listed bases with no archive, at once and hourly (#173)
@@ -627,7 +628,7 @@ type server struct {
 	policyMu   sync.Mutex                   // one policy.set at a time
 	readPolicy func(string) ([]byte, error) // policy.check's read of custom.cedar; nil: policy.ReadCustom (tests: their files aren't root's)
 
-	phone phoneState // the Tailscale serve check's last state and ALERT, and phone.setup's lock
+	phone phoneState // the Tailscale serve check's last state and ALERT, and the lock of whatever writes that config
 	// tsCLI is a test's stand-in for the tailscale CLI, which answers in the test's process and gets each call's bound
 	// (#709); nil: the CLI at tsPath
 	tsCLI func(d time.Duration, args ...string) ([]byte, error)

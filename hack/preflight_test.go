@@ -13,12 +13,14 @@ import (
 	"testing"
 )
 
-// TestGatePreflight (#147): the rootd, quota, protected floor and OS executor gates need a live public host. preflight.sh's
-// preflight passes for a host that answers, any HTTP status included, and prints one ENV line with what the name resolved
-// to for one that doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate),
-// PREFLIGHT_NTFY (quota gate) or PREFLIGHT_TS (floor and OS executor gates) on a port nothing listens on, or on a name
-// that doesn't resolve, the gate exits 3 before its install; a run without the checks that need the host doesn't check it.
-// An ENV line from the box makes the rootd gate's verdict ENV (exit 3), not the FAILs the dead host caused.
+// TestGatePreflight (#147): the rootd and quota gates need a live public host. preflight.sh's preflight passes for a
+// host that answers, any HTTP status included, and prints one ENV line with what the name resolved to for one that
+// doesn't, under set -e as the gates run it, also for a name that doesn't resolve. With FLOW (rootd gate) or
+// PREFLIGHT_NTFY (quota gate) on a port nothing listens on, or on a name that doesn't resolve, the gate exits 3 before
+// its install; a run without the checks that need the host doesn't check it. An ENV line from the box makes the rootd
+// gate's verdict ENV (exit 3), not the FAILs the dead host caused. The gates that plan an update stop in the same way
+// when Tailscale's package repository (TSREPO) doesn't answer, and no script looks for another way to a host its network
+// blocks (#888).
 func TestGatePreflight(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -80,10 +82,12 @@ func TestGatePreflight(t *testing.T) {
 	})
 
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "hack"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"llm-gate", "phone-gate"} {
+		if err := os.MkdirAll(filepath.Join(root, "hack", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osfloor-gate.sh", "osexec-gate.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "osexec-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -113,12 +117,17 @@ func TestGatePreflight(t *testing.T) {
 		{"quota gate, ntfy down", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + refused, "quota-ntfy gate: ENV (network): rerun when 127.0.0.1 answers"},
 		{"quota gate, ntfy's name doesn't resolve", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=ntfy.invalid:443", nil, 3, false, "quota-ntfy-gate.txt", `^[0-9:]+ ENV ` + unknown("ntfy.invalid:443"), "quota-ntfy gate: ENV (network): rerun when ntfy.invalid answers"},
 		{"quota gate without ntfy: no preflight", "quota-ntfy-gate.sh", "PREFLIGHT_NTFY=" + down, []string{"install", "quota"}, 1, true, "", "", ""},
-		{"floor gate, Tailscale's repository down", "osfloor-gate.sh", "PREFLIGHT_TS=" + down, nil, 3, false, "osfloor-gate.txt", `^[0-9:]+ ENV ` + refused, "osfloor gate: ENV (network): run it where 127.0.0.1 answers"},
-		{"floor gate, the repository's name doesn't resolve", "osfloor-gate.sh", "PREFLIGHT_TS=repo.invalid:443", nil, 3, false, "osfloor-gate.txt", `^[0-9:]+ ENV ` + unknown("repo.invalid:443"), "osfloor gate: ENV (network): run it where repo.invalid answers"},
-		{"floor gate without floor: no preflight", "osfloor-gate.sh", "PREFLIGHT_TS=" + down, []string{"install"}, 1, true, "", "", ""},
-		{"osexec gate, Tailscale's repository down", "osexec-gate.sh", "PREFLIGHT_TS=" + down, nil, 3, false, "osexec-gate.txt", `^[0-9:]+ ENV ` + refused, "osexec gate: ENV (network): run it where 127.0.0.1 answers"},
-		{"osexec gate, the repository's name doesn't resolve", "osexec-gate.sh", "PREFLIGHT_TS=repo.invalid:443", []string{"room"}, 3, false, "osexec-gate.txt", `^[0-9:]+ ENV ` + unknown("repo.invalid:443"), "osexec gate: ENV (network): run it where repo.invalid answers"},
-		{"osexec gate, the install alone: no preflight", "osexec-gate.sh", "PREFLIGHT_TS=" + down, []string{"install"}, 1, true, "", "", ""},
+		{"osplan gate, repository down", "osplan-gate.sh", "TSREPO=" + down, nil, 3, false, "osplan-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"osplan gate, the repository's name doesn't resolve", "osplan-gate.sh", "TSREPO=ts.invalid:443", nil, 3, false, "osplan-gate.txt", `^[0-9:]+ ENV ` + unknown("ts.invalid:443"), "ENV"},
+		{"osfloor gate, repository down", "osfloor-gate.sh", "TSREPO=" + down, nil, 3, false, "osfloor-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"osfloor gate without floor: no preflight", "osfloor-gate.sh", "TSREPO=" + down, []string{"install"}, 1, true, "", "", ""},
+		{"osexec gate, repository down", "osexec-gate.sh", "TSREPO=" + down, []string{"room"}, 3, false, "osexec-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"osexec gate, the install alone: no preflight", "osexec-gate.sh", "TSREPO=" + down, []string{"install"}, 1, true, "", "", ""},
+		{"apply gate, repository down", "apply-gate.sh", "TSREPO=" + down, []string{"none"}, 3, false, "apply-gate-none.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"keys gate, repository down", "keys-gate.sh", "TSREPO=" + down, []string{"install", "checks", "apply"}, 3, false, "keys-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"keys gate without apply: no preflight", "keys-gate.sh", "TSREPO=" + down, []string{"install", "checks"}, 1, true, "", "", ""},
+		{"app gate, repository down", "app-gate.sh", "TSREPO=" + down, []string{"install", "reboot"}, 3, false, "app-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"app gate without reboot: no preflight", "app-gate.sh", "TSREPO=" + down, []string{"install", "deploy"}, 1, true, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(called)
@@ -130,7 +139,7 @@ func TestGatePreflight(t *testing.T) {
 				t.Errorf("exit %d, want %d\n%s", s, c.exit, out)
 			}
 			b, _ := os.ReadFile(called)
-			if ran := strings.Contains(string(b), "gate.sh none uefi"); ran != c.install {
+			if ran := strings.Contains(string(b), "gate.sh none"); ran != c.install {
 				t.Errorf("gate.sh none ran: %v, want %v (calls: %q)", ran, c.install, b)
 			}
 			if c.out == "" {
@@ -143,6 +152,25 @@ func TestGatePreflight(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("no other way to a blocked host", func(t *testing.T) {
+		public := regexp.MustCompile(`dns-query|dns\.google|dns\.quad9|application/dns-`)
+		for _, dir := range []string{".", "../install"} {
+			err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() || !strings.HasSuffix(p, ".sh") {
+					return err
+				}
+				b, err := os.ReadFile(p)
+				if m := public.Find(b); m != nil {
+					t.Errorf("%s asks a public DNS service for an address (%s): a gate stops where its network blocks a host", p, m)
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 
 	t.Run("rootd gate verdict", func(t *testing.T) {
 		src, err := os.ReadFile("rootd-gate.sh")
