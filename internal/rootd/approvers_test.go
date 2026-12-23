@@ -173,12 +173,13 @@ func TestApproveRemoveRace(t *testing.T) {
 		g.s.reqs.Lock()
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: sig}, "") }()
+		after := time.Duration(i%40-20) * 100 * time.Microsecond // the removal's start after the approval's, or before it (#879)
 		go func() {
 			defer wg.Done()
-			time.Sleep(time.Duration(i%40) * 100 * time.Microsecond) // from first to well after the approval
-			g.remove(name)
+			time.Sleep(-after)
+			g.s.pendingAdmin(request{Op: "pending.approve", ID: id, Sig: sig}, "")
 		}()
+		go func() { defer wg.Done(); time.Sleep(after); g.remove(name) }()
 		wg.Wait()
 		var n int
 		g.s.db.QueryRow(`SELECT count(*) FROM pending p JOIN approvers a ON p.signer = a.name || ':ssh' WHERE p.state='approved' AND a.revoked_at IS NOT NULL`).

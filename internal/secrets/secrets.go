@@ -3,7 +3,8 @@
 // a transient unit with no network (agentbox secretscan), before an agent's first task and at each egress grant, and
 // blocks tasks on a hit until the file is fixed or the admin acknowledges it. It is a detection aid: a secret written
 // after the scan, or encoded, is missed. A task's canary (#105) has a key's shape but is no credential: a match whose
-// SHA-256 is one of the workspace's task canaries is counted apart, not a hit (#289).
+// SHA-256 is one of the workspace's task canaries is counted apart, not a hit (#289), and one inside a canary's copy is
+// skipped (#881).
 package secrets
 
 import (
@@ -20,6 +21,7 @@ import (
 	"path"
 	"strings"
 
+	"agentbox/internal/canary"
 	"agentbox/internal/wsfs"
 )
 
@@ -95,13 +97,11 @@ func Scan(root string, in Input) (Report, error) {
 		}
 		if ms := matches([]byte(e.Name)); len(ms) > 0 {
 			rel = path.Join(path.Dir(rel), placeholder(ms[0].rule))
-			for _, m := range ms {
-				if span := []byte(e.Name[m.s:m.e]); in.canary(span) {
-					r.Canaries++
-				} else {
-					r.Hits = append(r.Hits, Hit{Path: rel, Rule: m.rule, Line: 1, MAC: in.MAC(span)})
-				}
+			hits, n := Find(rel, []byte(e.Name), in)
+			for i := range hits {
+				hits[i].Line = 1 // whatever newlines the name holds
 			}
+			r.Hits, r.Canaries = append(r.Hits, hits...), r.Canaries+n
 		}
 		if e.IsDir() && rel != e.Rel {
 			shown[e.Rel] = rel
@@ -157,18 +157,34 @@ func Clean(p string) string {
 }
 
 // Find returns the hits in one file's bytes, in rule order then offset order, and how many matches it counted as one
-// of in's canaries (by SHA-256) instead.
+// of in's canaries (by SHA-256) instead. A match inside a copy of one is neither (#881).
 func Find(rel string, b []byte, in Input) ([]Hit, int) {
 	var out []Hit
 	n := 0
 	for _, m := range matches(b) {
-		if in.canary(b[m.s:m.e]) {
-			n++
+		secret := b[m.s:m.e]
+		if c := around(b, m); in.canary(c) {
+			if len(c) == len(secret) {
+				n++
+			}
 			continue
 		}
-		out = append(out, Hit{Path: rel, Rule: m.rule, Line: 1 + bytes.Count(b[:m.s], []byte{'\n'}), MAC: in.MAC(b[m.s:m.e])})
+		out = append(out, Hit{Path: rel, Rule: m.rule, Line: 1 + bytes.Count(b[:m.s], []byte{'\n'}), MAC: in.MAC(secret)})
 	}
 	return out, n
+}
+
+// around is the text of a canary's shape that m is or lies inside, or m's own bytes if there is none. A canary's body
+// is random, so about one in 190,000 holds a GitHub token's shape (#881).
+// shortcut: where two such texts overlap it takes the first, so a match in a known canary can stay a hit when a cut-off
+// key stands right before the copy; try both if that ever comes up.
+func around(b []byte, m match) []byte {
+	for i := max(0, m.e-canary.Len); i <= m.s && i+canary.Len <= len(b); i++ {
+		if c := b[i : i+canary.Len]; canary.Valid(string(c)) {
+			return c
+		}
+	}
+	return b[m.s:m.e]
 }
 
 // match is a rule's match in some bytes: [s, e) is the secret itself.
@@ -177,8 +193,9 @@ type match struct {
 	s, e int
 }
 
-// Match is a rule's match in a file's bytes, the rule and the secret itself, in Find's order. The push hook hashes a
-// secret shaped like a canary, so rootd can count a copy of one of the agent's canaries apart (#420).
+// Match is a rule's match in a file's bytes, the rule and the secret itself, in Find's order; for a match inside text of
+// a canary's shape, Secret is that text (#881). The push hook hashes a secret shaped like a canary, so rootd can count a
+// copy of one of the agent's canaries apart (#420).
 type Match struct {
 	Rule   string
 	Secret []byte
@@ -188,7 +205,7 @@ type Match struct {
 func Matches(b []byte) []Match {
 	var out []Match
 	for _, m := range matches(b) {
-		out = append(out, Match{m.rule, b[m.s:m.e]})
+		out = append(out, Match{m.rule, around(b, m)})
 	}
 	return out
 }

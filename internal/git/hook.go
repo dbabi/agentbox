@@ -119,10 +119,10 @@ type pushScan struct {
 	Shaped  []Shaped
 }
 
-// Shaped is a credential match shaped like a canary, as push.report carries it: its rule, and the SHA-256 of the match
-// in hex. Every task's canary has an Anthropic key's shape, so a pushed copy of an earlier task's canary matches too.
-// rootd counts one whose hash is one of the agent's canaries apart, as the workspace scan does (#289, #420), and
-// alerts any other as its rule.
+// Shaped is a credential match shaped like a canary, or inside text so shaped (#881), as push.report carries it: its
+// rule, and the SHA-256 of that text in hex. Every task's canary has an Anthropic key's shape, so a pushed copy of an
+// earlier task's canary matches too. rootd counts one whose hash is one of the agent's canaries apart, as the workspace
+// scan does (#289, #420), and alerts any other as its rule.
 type Shaped struct {
 	Rule   string `json:"rule"`
 	SHA256 string `json:"sha256"`
