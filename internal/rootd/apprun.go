@@ -414,11 +414,6 @@ func (s *server) appNotUp(a accounts.App, cause error) error {
 // the stop the next connection starts one that binds this start's dir. A start of a running app drops its open
 // connections.
 func (s *server) appUp(a accounts.App) error {
-	// agent.remove may have held agentMu while this start waited for it: the app's user is gone, and a start of its user@
-	// would leave that unit failed
-	if _, err := accounts.LookupApp(s.db, a.OwnerN, a.Name); err != nil {
-		return err
-	}
 	gen := s.appGen(a.M, true)
 	err := s.appUserStart(a)
 	if err == nil {
@@ -469,8 +464,12 @@ func (s *server) setRunning(a accounts.App) error {
 	return err
 }
 
-// appUserStart starts app a's user manager, which its linger starts at its own pace (stopBuildUnits').
+// appUserStart starts app a's user manager, which its linger starts at its own pace (stopBuildUnits'), but not for an app
+// that agent.remove retired while the caller waited for agentMu: its user is gone, and its user@ would stay failed.
 func (s *server) appUserStart(a accounts.App) error {
+	if _, err := accounts.LookupApp(s.db, a.OwnerN, a.Name); err != nil {
+		return err
+	}
 	_, err := s.systemctl("start", "user@"+strconv.Itoa(a.UID())+".service")
 	return err
 }

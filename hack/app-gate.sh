@@ -58,8 +58,8 @@
 #          port, on 127.0.0.1 alone, its socket ordered after the firewall, and nothing on [::1] there or on :443; the
 #          port tuples are in nft and fwcheck passes; root and an agentbox-admin member reach the app, nobody and
 #          agentbox-proxy get the firewall's reset; the ingress instance of app M sees only M's in/, so it can't reach
-#          app M+1's socket; agent remove of a third agent, whose task starts its running app again and again, takes the
-#          app down, with no app_failed and no failed unit. Makes runtime's setup if missing.
+#          app M+1's socket; agent remove of a third agent, whose task restarts its app again and again, takes the app
+#          down, with no app_failed and no failed unit. Makes runtime's setup if missing.
 # full     2/0 filled to 95% of its limit (a file in data/images) alerts once over two qgroup checks: one ALERT
 #          shared_stores_full.
 # reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
@@ -616,12 +616,13 @@ EOF
 [ "$(sq "select count(*) from ids where kind='agent' and name='rc' and state='active'")" = 1 ] || $B agent add --name rc > /dev/null
 EOF
   rdeploy rc three
-  vcheck "ingress: agent remove rc, while its task starts its running app again and again, takes the app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, and no failed unit" <<'EOF'
+  vcheck "ingress: agent remove rc, while its task restarts its app again and again, takes the app down: its pod, account, ingress socket and run dirs gone, no ALERT app_failed, and no failed unit" <<'EOF'
 m=$(app rc three m) u=$(auid rc three) a0=$(alerts app_failed) t=$(tnew rc) && [ -n "$t" ] && [ -e /run/agentbox-apps/$m/in/in.sock ] && touch $G/spin || exit 1
-{ while [ -e $G/spin ]; do op rc $t app.start '{"app":"three"}' $G/spin.rep > /dev/null; done & }
-sleep 2; $B agent remove --name rc > /dev/null; r=$?; rm -f $G/spin; wait; cat $G/spin.rep
+{ while [ -e $G/spin ]; do op rc $t app.restart '{"app":"three"}' $G/spin.rep; done & }
+sleep 5; $B agent remove --name rc > /dev/null; r=$?; rm -f $G/spin; wait
 [ $r = 0 ] && ! pgrep -U $u && ! getent passwd app-$m && [ -z "$(ss -Hltn "sport = :$((45000 + m))")" ] || exit 1
 i=0; while [ -e /run/agentbox-apps/$m ]; do i=$((i+1)); [ $i -lt 15 ] || { ls -la /run/agentbox-apps/$m; exit 1; }; sleep 1; done
+echo "$(( $(alerts app_failed) - a0 )) ALERT app_failed; failed units: $(systemctl --failed --no-legend --plain | xargs)"
 [ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
 EOF
   failed && exit 1
