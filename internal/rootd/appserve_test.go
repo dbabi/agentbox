@@ -925,6 +925,13 @@ func TestServeConverge(t *testing.T) {
 	if got := serveTable(t, x.s); !slices.Equal(got, []string{"1 1 tailnet - removed", "2 1 service svc:claude-api removed"}) {
 		t.Errorf("rows %q", got)
 	}
+	// a removed row holds nothing: its entry, made again by hand, is foreign to the check, and rootd leaves it there
+	ts.edit(func(sc map[string]any) { put(sc, tsBox, "10001", "http://127.0.0.1:45001") })
+	serveNow(t, x.s)
+	if st := x.s.phoneStatus(); len(ts.take()) != 0 || st.State != PhoneBad || st.Reason != "port" {
+		t.Errorf("a removed row's entry, made by hand: %+v, serving %q", st, ts.urls())
+	}
+	ts.edit(func(sc map[string]any) { clear(sc) })
 	// something else on an app's port, or its own entry on Funnel: never written over, and the check calls it foreign
 	exposed(t, x.s, "claude", "db", "tailnet")
 	for _, c := range []struct {
@@ -1113,6 +1120,14 @@ func TestServeRetire(t *testing.T) {
 		want := []string{"serve clear svc:re-web", fmt.Sprintf("serve --bg --yes --service=svc:re-web --https=443 http://127.0.0.1:%d", 45000+c.M)}
 		if got := x.ts.take(); !slices.Equal(got, want) || c.M == a.M {
 			t.Errorf("the new agent's write: %q", got)
+		}
+		// the next start removes what the old agent left, and its removed row of the Service doesn't touch the new agent's
+		if _, err := x.s.db.Exec(`UPDATE apps SET exposure='service' WHERE m=?`, c.M); err != nil {
+			t.Fatal(err)
+		}
+		serveNow(t, x.s)
+		if got := x.ts.take(); !slices.Equal(got, off[:1]) {
+			t.Errorf("a start with the new agent's Service: %q", got)
 		}
 	}
 	// a retired app gets no entry, whatever a deploy still in flight asks for
