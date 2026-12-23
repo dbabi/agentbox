@@ -200,6 +200,16 @@ func TestFileUnsized(t *testing.T) {
 	if err := get(dst, func(w http.ResponseWriter, r *http.Request) { t.Error("fetched again"); http.NotFound(w, r) }); err != nil {
 		t.Errorf("a file that verifies: %v", err)
 	}
+	// a dir in the way of the file or of its part file goes, or every later fetch would fail on it
+	for _, n := range []string{dst, filepath.Join(filepath.Dir(dst), ".part")} {
+		os.Remove(dst)
+		if err := os.MkdirAll(filepath.Join(n, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := get(dst, func(w http.ResponseWriter, r *http.Request) { w.Write(body) }); err != nil {
+			t.Errorf("a dir at %s: %v", filepath.Base(n), err)
+		}
+	}
 	for want, h := range map[string]http.HandlerFunc{
 		"SHA-256": func(w http.ResponseWriter, r *http.Request) { w.Write(body[1:]) },
 		"the pin takes": func(w http.ResponseWriter, r *http.Request) {

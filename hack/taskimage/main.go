@@ -24,7 +24,7 @@ import (
 
 func main() {
 	rel := flag.String("release", "", "the release dir: SHA256SUMS, apt/ and image/task/")
-	dir := flag.String("dir", "", "the dir the image, its base and an unfinished build's inputs go in, on a disk with 10 GB free")
+	dir := flag.String("dir", "", "the dir the image, its base and an unfinished build's inputs go in, on a disk with 12 GB free")
 	exe := flag.String("agentbox", "", "the agentbox binary the units run")
 	flag.Parse()
 	im, err := run(*rel, *dir, *exe)

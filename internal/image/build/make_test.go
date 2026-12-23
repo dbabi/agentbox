@@ -212,6 +212,61 @@ func TestMakeRefuses(t *testing.T) {
 	}
 }
 
+// What one attempt's units left never ends the next: the rest of a download that failed its hash, which apt keeps, a .deb
+// the closure doesn't have, a dir in an archive's place and a symlink for the .debs' dir all go, and nothing the link
+// names does.
+func TestMakeStartsOver(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "partial"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put := func(p string) error {
+		return errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("x"), 0o644))
+	}
+	for _, c := range []struct {
+		what, unit string
+		leave      func(work string) error // after the unit's own work, in the first attempt
+		tries      int                     // the attempts that fail
+	}{
+		{"a failed download", osplan.ModeDebs, func(w string) error {
+			return errors.Join(put(filepath.Join(w, "debs", "partial", "git_1_arm64.deb.FAILED")), errors.New("exit status 100"))
+		}, 1},
+		{"a .deb too many", osplan.ModeDebs, func(w string) error { return put(filepath.Join(w, "debs", "x_1_all.deb")) }, 1},
+		{"a dir for an archive", "archives", func(w string) error {
+			return errors.Join(os.Remove(filepath.Join(w, "a.whl")), put(filepath.Join(w, "a.whl", "x")))
+		}, 1},
+		{"a symlink for the .debs' dir", osplan.ModeDebs, func(w string) error {
+			return errors.Join(os.RemoveAll(filepath.Join(w, "debs")), os.Symlink(outside, filepath.Join(w, "debs")), errors.New("exit status 100"))
+		}, 2},
+	} {
+		r := newMakeRig(t)
+		first := true
+		leave := func(unit, work string) error {
+			if unit != c.unit || !first {
+				return nil
+			}
+			first = false
+			return c.leave(work)
+		}
+		fetch, archives := r.Fetch, r.Archives
+		r.Fetch = func(u osplan.Unit) error { return errors.Join(fetch(u), leave(u.Mode, u.Work)) }
+		r.Archives = func(ctx context.Context, u ArchivesUnit) error {
+			return errors.Join(archives(ctx, u), leave("archives", u.Work))
+		}
+		for n := range c.tries {
+			if _, err := r.Make(context.Background(), r.c); err == nil {
+				t.Errorf("%s: attempt %d built the image", c.what, n+1)
+			}
+		}
+		if _, err := r.Make(context.Background(), r.c); err != nil {
+			t.Errorf("%s: attempt %d: %v", c.what, c.tries+1, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outside, "partial")); err != nil {
+		t.Errorf("a retry followed the symlink: %v", err)
+	}
+}
+
 // Hold is asked before each step that writes, and its error ends the attempt there as it is.
 func TestMakeHold(t *testing.T) {
 	held := errors.New("held")

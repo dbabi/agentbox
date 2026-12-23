@@ -122,7 +122,11 @@ func (m Maker) debs(c *Context, work, base string) error {
 	}
 	// root in a unit writes only uw: the apt config and the checked lists lie outside it (osplan.RootPlan)
 	etc, lists, uw := filepath.Join(work, "etc"), filepath.Join(work, "lists"), filepath.Join(work, "fetch")
-	for _, p := range []string{etc, lists, filepath.Join(uw, "state"), filepath.Join(uw, "cache")} { // uw/debs keeps what came
+	old := []string{etc, lists, filepath.Join(uw, "state"), filepath.Join(uw, "cache")}
+	if osplan.Dirs(uw, debsDir) == nil { // it keeps the .debs that came, but not what apt leaves of a failed download
+		old = append(old, filepath.Join(uw, debsDir, "partial"))
+	}
+	for _, p := range old {
 		if err := os.RemoveAll(p); err != nil {
 			return err
 		}
@@ -205,8 +209,8 @@ func (m Maker) debs(c *Context, work, base string) error {
 		return err
 	}
 	sums, err := osplan.CheckDebs(filepath.Join(uw, debsDir), debs)
-	if err != nil {
-		return err
+	if err != nil { // apt takes a .deb of the right size as it is, so the next attempt would end here too
+		return errors.Join(err, os.RemoveAll(filepath.Join(uw, debsDir)))
 	}
 	if err := os.RemoveAll(filepath.Join(in, debsDir)); err != nil {
 		return err
@@ -277,7 +281,7 @@ func take(src, dst, sum string) error {
 		err = os.Chmod(dst, 0o444)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(dst))
+		return errors.Join(err, os.RemoveAll(dst)) // no file could take the place of a dir
 	}
 	return nil
 }

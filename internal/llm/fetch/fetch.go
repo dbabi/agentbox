@@ -92,7 +92,7 @@ func File(ctx context.Context, c *http.Client, src, dst string, size int64, sum 
 	if ok, err := verify(dst, size, sum); err != nil || ok {
 		return err
 	}
-	if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.RemoveAll(part); err != nil {
 		return err
 	}
 	if u, err := url.Parse(src); err != nil || u.Scheme != "https" {
@@ -190,7 +190,7 @@ func verify(path string, size int64, sum string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, errors.Join(err, removeStale(path))
+		return false, errors.Join(err, os.RemoveAll(path))
 	}
 	defer f.Close()
 	fi, err := f.Stat()
@@ -206,14 +206,7 @@ func verify(path string, size int64, sum string) (bool, error) {
 			return true, nil
 		}
 	}
-	return false, removeStale(path)
-}
-
-func removeStale(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return false, os.RemoveAll(path)
 }
 
 func syncDir(dir string) error {
