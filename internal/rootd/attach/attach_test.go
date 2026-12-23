@@ -548,7 +548,7 @@ func TestPodmanArgv(t *testing.T) {
 		"-p TTYPath=/dev/pts/3 -p StandardInput=tty", "-p Delegate=yes -p KillMode=mixed -p OOMPolicy=kill",
 		"-p ExecStopPost=-/usr/bin/podman rm -f -i -t 0 attach-ses_1 /usr/bin/podman run --cgroups=split --rm -it --name attach-ses_1",
 		"--network=none --userns=keep-id --user=70002:70002 --security-opt=no-new-privileges --cap-drop=all --security-opt=seccomp=/s.json --read-only",
-		"-w /workspace -v /sh:/home/agent -v /x.json:/home/agent/.claude/settings.json:ro", "-v /usr/bin:/usr/bin:ro",
+		"--pull=never -w /workspace -v /sh:/home/agent -v /x.json:/home/agent/.claude/settings.json:ro", "-v /usr/bin:/usr/bin:ro",
 		"-e HOME=/home/agent img bash --noprofile --norc -i",
 	} {
 		if !strings.Contains(a, want) {

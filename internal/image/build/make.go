@@ -88,7 +88,7 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	if im.Config, err = image.ArchiveCheck(out); err != nil {
 		return im, err
 	}
-	if im.SHA256, err = hashFile(out); err != nil {
+	if im.SHA256, err = HashFile(out); err != nil {
 		return im, err
 	}
 	if err := os.Chmod(out, 0o444); err != nil {

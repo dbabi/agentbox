@@ -354,10 +354,9 @@ func (s *server) sweepPulls() {
 	}
 }
 
-// baseLoop runs after READY=1 (#173): an earlier rootd's pulls cleaned up, then every listed base with no archive
-// pulled, at once and every hour, so an outage at first start retries.
+// baseLoop runs after READY=1 (#173), once sweepPulls has cleaned up: every listed base with no archive is pulled, at
+// once and every hour, so an outage at first start retries.
 func (s *server) baseLoop(ctx context.Context) {
-	s.sweepPulls()
 	t := time.NewTicker(baseEvery)
 	defer t.Stop()
 	for {
@@ -565,28 +564,4 @@ func (s *server) systemInfo(cedar cedarOutcome, digest string) reply {
 		return rep
 	}
 	return reply{"ok": true, "result": map[string]any{"release": s.cfg.Version, "arch": runtime.GOARCH, "appBases": s.readyBases()}}
-}
-
-// loadBase loads a checked base into a podman (#173), for an app build (#748) or the task image's (#757): archive is a
-// root-owned copy of data/images/bases/<hex>.tar, and ArchiveCheck on it must give cfg, the config digest its pull
-// kept; only then does podman load read it, and the image must be there under that digest.
-func loadBase(archive, cfg string, podman func(args ...string) error) error {
-	got, err := image.ArchiveCheck(archive)
-	if err != nil {
-		return err
-	}
-	if got != cfg {
-		return &image.Refused{Code: image.BlobMismatch, Detail: fmt.Sprintf("the archive's config is %s, its pull kept %s", got, cfg)}
-	}
-	id := strings.TrimPrefix(cfg, "sha256:")
-	if podman("image", "exists", id) == nil {
-		return nil
-	}
-	if err := podman("load", "-q", "-i", archive); err != nil {
-		return err
-	}
-	if err := podman("image", "exists", id); err != nil {
-		return fmt.Errorf("podman load gave no image %s: %v", id, err)
-	}
-	return nil
 }

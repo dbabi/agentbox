@@ -159,7 +159,7 @@ func (t *tasks) drainAudit() {
 }
 
 // taskAlertSchema rate-limits the alerts a task's own pushes raise, and an app's failures, under its user name
-// (taskAlert), across rootd restarts.
+// (taskAlert), across rootd restarts. A release whose task image failed has a row too (taskImages.queueAlert).
 const taskAlertSchema = `CREATE TABLE IF NOT EXISTS task_alerts(task TEXT NOT NULL, reason TEXT NOT NULL, sent_at INTEGER NOT NULL,
   held INTEGER NOT NULL, PRIMARY KEY(task, reason)) STRICT;`
 

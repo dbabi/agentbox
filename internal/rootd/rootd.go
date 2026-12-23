@@ -156,7 +156,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -401,6 +401,9 @@ func Run(cfg Config) error {
 	if ob != nil {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
+	if cfg.Tasks.Image == "" {
+		s.tasks.images = s.newTaskImages()
+	}
 	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()                       // sends the audit outbox's records at start
@@ -448,7 +451,7 @@ func Run(cfg Config) error {
 	go s.serveStart(ctx)           // the apps' serve entries, as their rows sign for them (§5.4, #749)
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
-	go s.baseLoop(ctx)             // the listed bases with no archive, at once and hourly (#173)
+	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket: ALERT model_missing, decide_off (#287, #31)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -975,9 +978,9 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// the triage agent (#755), the local LLM's model and instances (#287), and decide's socket (#31)
+		// the triage agent (#755), the task image (#757), the local LLM's model and instances (#287), and decide's socket (#31)
 		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"model": s.modelStatus(), "decide": s.decideStatus()}
+			"image": s.imageStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":

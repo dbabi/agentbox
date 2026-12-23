@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -131,12 +131,18 @@ func argv(template, id, arch, work string, props []string, ro [][2]string) ([]st
 	return append(a, "/usr/bin/env", unitExe), nil
 }
 
-// RunUnit runs u and waits for it. Its error holds systemd-run's own words, never the build's, which stay in the journal.
+// building has one osbuild-image@ build run at a time, of whatever image (§4.2).
+var building sync.Mutex
+
+// RunUnit runs u, once no other build runs, and waits for it. Its error holds systemd-run's own words, never the
+// build's, which stay in the journal.
 func RunUnit(ctx context.Context, u Unit) error {
 	a, err := u.Argv()
 	if err != nil {
 		return err
 	}
+	building.Lock()
+	defer building.Unlock()
 	return runUnit(ctx, buildTime, a)
 }
 
@@ -232,7 +238,9 @@ func podman(args ...string) error {
 
 // build checks every input again, where nothing can change it: the context against the release's SHA256SUMS, each
 // archive against its pin, each .deb against the sums rootd kept, and the base (image.Load). Then it builds with no
-// network, no pull and no cache, FROM the base's config digest, and saves the image as an OCI archive.
+// network, no pull and no cache, FROM the base's config digest, and saves the image as an OCI archive. One layer
+// (--squash-all): podman 5.7 writes it through the id map, but a new layer of its own with the host's ids, from
+// UIDBase on, which no agent's podman can unpack.
 func build(p paths, arch, cfg string, podman func(args ...string) error) error {
 	c, err := ReadContext(p.release)
 	if err != nil {
@@ -271,7 +279,7 @@ func build(p paths, arch, cfg string, podman func(args ...string) error) error {
 		return fmt.Errorf("the base: %w", err)
 	}
 	ids, iid := fmt.Sprintf("0:%d:65536", UIDBase), filepath.Join(p.work, "iid")
-	if err := podman("build", "--pull=never", "--network=none", "--no-cache", "--layers=false", "--format=oci", "--from="+cfg,
+	if err := podman("build", "--pull=never", "--network=none", "--no-cache", "--squash-all", "--format=oci", "--from="+cfg,
 		"--userns-uid-map="+ids, "--userns-gid-map="+ids, "--security-opt=seccomp="+p.seccomp, "-v", p.inputs+":/in:ro",
 		"--iidfile", iid, "-f", filepath.Join(ctx, Containerfile), ctx); err != nil {
 		return err
@@ -333,14 +341,15 @@ func checkDir(dir string, want map[string]string) error {
 
 // checkSum checks that p is a regular file with SHA-256 sum.
 func checkSum(p, sum string) error {
-	got, err := hashFile(p)
+	got, err := HashFile(p)
 	if err == nil && got != sum {
 		err = fmt.Errorf("%s has SHA-256 %s, its pin is %s", p, got, sum)
 	}
 	return err
 }
 
-func hashFile(p string) (string, error) {
+// HashFile is the SHA-256 of regular file p, in hex.
+func HashFile(p string) (string, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
@@ -355,5 +364,3 @@ func hashFile(p string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-
-func gone(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
