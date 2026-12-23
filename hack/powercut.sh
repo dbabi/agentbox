@@ -29,9 +29,9 @@
 #                                                Several ranges can run at once.
 #   hack/powercut.sh boot <entry>...             boot the disk as replayed to each entry: it must boot the entry GRUB
 #                                                picks on that disk, clean, with the writes files consistent and GRUB
-#                                                reading the old or the new grubenv of writes, and once health has
-#                                                settled a trial the cut left, run the committed entry, which
-#                                                saved_entry names, with no next_entry. rootd.db must pass
+#                                                reading the old or the new grubenv of writes, and once a trial the
+#                                                cut left is committed or marked failed, run the committed entry,
+#                                                which saved_entry names, with no next_entry. rootd.db must pass
 #                                                integrity_check, and once rootd has started, its workspace_snapshots
 #                                                rows and the agents' snapshot subvolumes must name each other
 #   hack/powercut.sh grub [from [to]]            after every log entry that writes /bootpart, read it as GRUB does
@@ -188,9 +188,9 @@ check "boots the $from entry" '[ "agentbox-$g-$(uname -r)" = "$want" ]'
 check "/boot is $g's boot dir" '[ "$(findmnt -n -o FSROOT /boot)" = "/agentbox/gens/$g" ]'
 check "no btrfs or ext4 errors in the kernel log" '! journalctl -k -b -o cat | grep -qE "BTRFS (error|critical)|EXT4-fs error"'
 check "top level holds only @* (firstboot cleanup)" 'mkdir -p /run/chk && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" /run/chk || exit 1; i=0; while ls -A /run/chk | grep -qv "^@"; do i=$((i+1)); [ $i -lt 36 ] || { umount /run/chk; exit 1; }; sleep 5; done; umount /run/chk'
-# health settles a trial the cut left (commits it if it booted, else marks it failed). The grubenv Linux reads then is
-# the one GRUB reads next: systemd-fsck replayed /bootpart's journal home before the mount, and grubenv replaces
-# checkpoint.
+# rootd has a trial the cut left settled: committed if it booted and health passes it, else marked failed. The grubenv
+# Linux reads then is the one GRUB reads next: systemd-fsck replayed /bootpart's journal home before the mount, and
+# grubenv replaces checkpoint.
 settled() {
   i=0; while [ -e /var/lib/agentbox/os/pending.json ]; do i=$((i + 1)); [ $i -lt 60 ] || return 1; sleep 5; done
   c=$(cat /bootpart/agentbox/committed) env=$(grub-editenv /boot/grub/grubenv list) || return 1

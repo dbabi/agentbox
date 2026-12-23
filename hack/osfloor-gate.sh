@@ -7,13 +7,14 @@
 #          the coreutils and sudo rewrites added, an Essential package, or e2fsprogs, which has only apt's older mark
 #          (Important), downgrade an Essential package or install kdump-tools each get FLOOR_NEVER{protected_package}.
 #          None leaves a pending row, a CAS reservation or object, or a download; the DENY record names what was
-#          refused, and the agent's reply doesn't. A removal of an unprotected package asks.
-#          builds: root's os apply of a plan whose build runs a postinst that disables ssh.socket, unmasks
+#          refused, and the agent's reply doesn't. A removal of an unprotected package asks. Root's own os apply meets
+#          the same floor, and so does an ask once root's test hook AGENTBOX_TEST_OS_PROTECTED is set (#740).
+#          builds: root's os apply of a change whose build runs a postinst that disables ssh.socket, unmasks
 #          grub2-common.service, or unmasks and enables debug-shell.service discards the generation with one ALERT that
 #          names the unit, and leaves nothing of it. The postinst is man-db's, which every package with a manual page
 #          triggers: the gate adds a line to the running generation's copy, which the build clones. Then a build that
-#          reinstalls the packages that own the protected and masked units passes the check, and its trial boots, commits
-#          and still has every one of them as it was.
+#          reinstalls the packages that own the protected and masked units, which only that hook lets root do, passes the
+#          check, and its trial boots, commits and still has every one of them as it was.
 # PASS/FAIL/ENV lines go to .vm/osfloor-gate.txt, command output to .vm/osfloor-gate.log; exit 1 on any FAIL or ABORT, and
 # 3 before the install where Tailscale's repository, which floor needs, doesn't answer (hack/preflight.sh).
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -127,6 +128,11 @@ check "none left a pending row, a CAS reservation, an object or a download" '[ -
   ! journalctl -b -o cat --no-pager | grep -q "osbuild-fetch@debs-"'
 for p in nano ed htop; do dpkg -s $p 2>/dev/null | grep -qx "Status: install ok installed" && break; done
 check "os.pkg.remove $p, which nothing protects, asks: NEEDS_SIGNATURE" 'ask os.pkg.remove '$p' && grep -q "\"code\":\"NEEDS_SIGNATURE\"" $G/ask.out'
+check "root's own os apply --remove nftables: FLOOR_NEVER too, with nothing built" 'n=$(sq "select count(*) from pending"); $A os apply --remove nftables --no-reboot > $G/apply.out 2>&1 && exit 1; cat $G/apply.out
+  grep -q "^agentbox: os apply: FLOOR_NEVER: .*nftables" $G/apply.out && [ "$(sq "select count(*) from pending")" = "$n" ]'
+printf "[Service]\nEnvironment=AGENTBOX_TEST_OS_PROTECTED=1\n" > /run/systemd/system/agentbox-rootd.service.d/60-osfloor.conf
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service || echo "FAIL the test hook for root's changes"
+check "with root's test hook set, an agent's os.pkg.remove nftables is FLOOR_NEVER{protected_package} as before" 'ask os.pkg.remove nftables && never'
 done_
 EOF
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
@@ -134,18 +140,15 @@ guards > $G/guards; cat $G/guards
 C=$(cat /bootpart/agentbox/committed)
 PI=/var/lib/dpkg/info/man-db.postinst
 cp -p $PI $G/man-db.postinst
-$A os plan --install hello > $G/plan.out 2> $G/plan.err || cat $G/plan.err
-H=$(sed -n 's/^plan sha256: //p' $G/plan.out)
-check "root's os plan --install hello" '[ -n "$H" ]'
-# refused UNIT CMDS IS: os apply builds the plan with CMDS in man-db's postinst, and must discard it because UNIT is now
-# IS, with one ALERT that names it and nothing of the new generation left
+# refused UNIT CMDS IS: root's os apply --install hello, with CMDS in man-db's postinst, must discard the build because UNIT
+# is now IS, with one ALERT that names it and nothing of the new generation left
 refused() {
   sed "s|^set -e\$|set -e; $2|" $G/man-db.postinst > $PI
-  r=0; $A os apply --approve "$H" --no-reboot > $G/apply.out 2>&1 || r=$?
+  r=0; $A os apply --install hello --no-reboot > $G/apply.out 2>&1 || r=$?
   cat $G/man-db.postinst > $PI
   cat $G/apply.out
   N=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' $G/apply.out)
-  check "$1: os apply ran the postinst that changes it, and discarded ${N:-the build} for it" '[ '$r' != 0 ] && [ -n "$N" ] && grep -q "^Processing triggers for man-db" $G/apply.out &&
+  check "$1: os apply ran the postinst that changes it, and discarded ${N:-the build} for it" '[ '$r' != 0 ] && [ -n "$N" ] && journalctl -b -o cat --no-pager -u "osbuild-apply@$N.service" | grep -q "^Processing triggers for man-db" &&
     grep -Eqx "agentbox: ALERT: build $N discarded: unit check: '"$1 was [^;]* and is now $3"'" $G/apply.out'
   check "$1: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" $G/apply.out)" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" $G/apply.out)" = 1 ]'
   check "$1: nothing left of $N, and $C still committed" '! btrfs subvolume list / | grep -qw "@$N" && [ ! -e /bootpart/agentbox/gens/$N ] && ! grep -qF "agentbox-$N-" /boot/grub/grub.cfg &&
@@ -156,11 +159,8 @@ refused grub2-common.service 'systemctl unmask grub2-common.service' '.*'
 refused debug-shell.service 'systemctl unmask debug-shell.service; systemctl enable debug-shell.service' 'enabled by sysinit.target.wants/debug-shell.service'
 check "the running generation's units did not change" 'guards | diff $G/guards -'
 # the packages that own those units, at their newest: what their real maintainer scripts do passes
-$A os plan --reinstall --install openssh-server --install nftables --install systemd-resolved --install systemd --install snapd --install grub2-common \
-  --install podman --install apt --install ntfy > $G/plan.out 2> $G/plan.err || cat $G/plan.err
-cat $G/plan.out
-H=$(sed -n 's/^plan sha256: //p' $G/plan.out)
-check "a reinstall of the packages that own the protected and masked units builds past the unit check" '$A os apply --approve "$H" --no-reboot > $G/apply.out 2>&1; r=$?; cat $G/apply.out;
+check "a reinstall of the packages that own the protected and masked units builds past the unit check" '$A os apply --reinstall --install openssh-server --install nftables --install systemd-resolved --install systemd \
+    --install snapd --install grub2-common --install podman --install apt --install ntfy --no-reboot > $G/apply.out 2>&1; r=$?; cat $G/apply.out;
   [ $r = 0 ] && grep -qx "os: unit check" $G/apply.out && grep -q "^built gen-" $G/apply.out && ! grep -q "ALERT" $G/apply.out'
 # for the block after the trial's boot, in /home, which the generations share
 cp $G/guards /home/osfloor-guards

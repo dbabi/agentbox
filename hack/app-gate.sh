@@ -62,9 +62,9 @@
 #          down, with no app_failed and no failed unit. Makes runtime's setup if missing.
 # full     2/0 filled to 95% of its limit (a file in data/images) alerts once over two qgroup checks: one ALERT
 #          shared_stores_full.
-# reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (os plan --reinstall
-#          --install base-files, os apply, the trial boot health commits) and one more reboot: after each, web runs
-#          again with its file, and two stays stopped. Needs the internet; makes runtime's setup if missing.
+# reboot   ra's web runs and serves a file in /srv, rb's two is stopped; then a committed update (root's os apply
+#          --reinstall --install base-files, then its trial boot) and one more reboot: after each, web runs again with its
+#          file, and two stays stopped. Needs the internet; makes runtime's setup if missing.
 # exposure an app on the tailnet (#749), on a stand-in for Tailscale (hack/phone-gate: its CLI, its HTTPS front, a pinned
 #          Chrome on the Mac with a virtual authenticator): no tailnet, login or key of anyone's. rootd runs the test
 #          file.write effect, for asks a phone may approve. Covers: a first deploy with exposure tailnet runs exactly
@@ -682,16 +682,15 @@ n=0; while t=$(sq "$live") && [ -n "$t" ] && [ $n -lt 100 ]; do $B task stop --t
   alerts app_failed > $M/.app-gate-alerts
 EOF
   failed && die "the apps before the update failed; see $OUT and $LOG"
-  # a committed update, as apply-gate.sh makes one: os plan and os apply as root, then the trial boot, which health commits
-  P=$(echo "$B os plan --reinstall --install base-files 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | sed -n 's/^plan sha256: //p')
-  [ -n "$P" ] || die "os plan failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
-  echo "$B os apply --approve $P --no-reboot" | root > "$VM/apply.out" 2>&1 || { cat "$VM/apply.out" >> "$LOG"; die "os apply failed"; }
+  # a committed update, as apply-gate.sh makes one: root's os apply, over the lists that maint refreshes, then the trial boot
+  echo "$B maint" | root | tee -a "$LOG" | grep -q '"lists":"refreshed"' || die "maint refreshed no apt lists (see $LOG)"
+  echo "$B os apply --reinstall --install base-files --no-reboot" | root > "$VM/apply.out" 2>&1 || { cat "$VM/apply.out" >> "$LOG"; die "os apply failed"; }
   cat "$VM/apply.out" >> "$LOG"
   GEN=$(sed -n 's/^built \(gen-[0-9]*\):.*/\1/p' "$VM/apply.out") E=$(sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' "$VM/apply.out")
   [ -n "$GEN" ] && [ -n "$E" ] || die "no generation in the apply output"
   reboot_vm
   copylib
-  vcheck "reboot: the trial boots $GEN, and health commits $E" <<EOF
+  vcheck "reboot: the trial boots $GEN, and $E commits" <<EOF
 grep -qw "rootflags=subvol=@$GEN" /proc/cmdline || exit 1
 i=0; until [ "\$(cat /bootpart/agentbox/committed)" = $E ] && [ ! -e \$M/os/pending.json ]; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 10; done
 EOF

@@ -228,7 +228,7 @@ $B status > $N/status; sed -n '/^os$/,/^[^ ]/p' $N/status; grep -q "^  lock: $(c
   run-parts /etc/update-motd.d 2>/dev/null | grep -A 2 "^OS lock$" | tee /dev/stderr | grep -q "^  edits in /etc and manual apt runs made now are lost when $(gen) commits$"
 EOF
   vcheck "  ... root's own os apply is busy, and builds nothing" <<'EOF'
-o=$($B os apply --approve $(printf %064d 0) --no-reboot 2>&1) && exit 1; echo "$o"; echo "$o" | grep -q "^agentbox: os apply: busy: $(cat $N/restart) holds the OS lock for $(gen) (built)$"
+o=$($B os apply --install hello --no-reboot 2>&1) && exit 1; echo "$o"; echo "$o" | grep -q "^agentbox: os apply: busy: $(cat $N/restart) holds the OS lock for $(gen) (built)$"
 EOF
   vcheck "  ... rootd stops within 30 s, and its next start discards the generation and fails the row, with no reboot" <<'EOF'
 t0=$(date +%s); systemctl restart agentbox-rootd.service; t1=$(date +%s); echo "restarted in $((t1 - t0)) s"; systemctl restart agentboxd.service; go arm
@@ -283,7 +283,7 @@ EOF
 [ "$(booted)" = "$(cat $N/committed)" ] && journalctl -b -1 -o cat --no-pager -u agentbox-health.service | grep "trial agentbox-$(cat $N/m)-.* is healthy and held" &&
   journalctl -b -1 -o cat --no-pager -u agentbox-boot-deadline.service | grep "agentbox-$(cat $N/m)-.* is not committed; rebooting into the committed generation"
 EOF
-  vcheck "  ... once health marked the trial failed, the row ends failed EFFECT_FAILED and the lock is free" <<'EOF'
+  vcheck "  ... once the trial is marked failed, the row ends failed EFFECT_FAILED and the lock is free" <<'EOF'
 ends fall 300 "failed EFFECT_FAILED " && within 60 idle; r=$?; nohold; journalctl -b -o cat --no-pager -u agentbox-health.service | tail -n 20; rlog | tail -n 20; exit $r
 EOF
   vcheck "  ... failed/ names the row, the generation is pruned, and grub.cfg and the ESP are as they were" <<'EOF'
