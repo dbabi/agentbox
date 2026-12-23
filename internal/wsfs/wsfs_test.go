@@ -128,6 +128,28 @@ func testReadFile(t *testing.T) {
 		if b, err := ReadFile(ws, rel, 1<<20); err == nil {
 			t.Errorf("ReadFile(%s) = %q, want refused", rel, b)
 		}
+		if b, _, err := ReadTail(ws, rel, 1<<20); err == nil {
+			t.Errorf("ReadTail(%s) = %q, want refused", rel, b)
+		}
+	}
+	// the end of a file, no more than the cap, and whether anything is before it (app.logs, #752)
+	for _, c := range []struct {
+		max  int64
+		want string
+		cut  bool
+	}{{3, "345", true}, {4, "2345", true}, {5, "12345", false}, {99, "12345", false}} {
+		if b, cut, err := ReadTail(ws, "a/f", c.max); string(b) != c.want || cut != c.cut || err != nil {
+			t.Errorf("ReadTail(a/f, %d) = %q, %v, %v", c.max, b, cut, err)
+		}
+	}
+	if err := os.Truncate(filepath.Join(ws, "a/f"), 1<<40); err != nil { // sparse: it costs no more than the cap
+		t.Fatal(err)
+	}
+	if b, cut, err := ReadTail(ws, "a/f", 8); string(b) != strings.Repeat("\x00", 8) || !cut || err != nil {
+		t.Errorf("ReadTail of a sparse file = %q, %v, %v", b, cut, err)
+	}
+	if _, _, err := ReadTail(ws, "a/none", 8); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadTail of no file: %v", err)
 	}
 }
 
