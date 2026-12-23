@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,10 +37,13 @@ type osSim struct {
 	active    map[string]bool // units that run
 	log       []string
 	buildErr  string           // what the next build's result says
+	entry     string           // the boot entry it names; "" is gen-M's
+	noResult  bool             // the build's unit dies before it writes one
 	applyErr  map[string]error // each mode's unit error
 	armed     bool             // an arm with an error still armed the trial
 	during    func(mode string)
 	flocked   bool
+	onFlock   func() // runs as the flock is taken: another OS change was faster
 }
 
 func (m *osSim) add(l string) { m.mu.Lock(); m.log = append(m.log, l); m.mu.Unlock() }
@@ -73,6 +77,9 @@ func newOSSim(t *testing.T) *osSim {
 			defer m.mu.Unlock()
 			if m.flocked {
 				return nil, gens.ErrLocked
+			}
+			if m.onFlock != nil {
+				m.onFlock()
 			}
 			return func() {}, nil
 		},
@@ -131,9 +138,12 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 				return err
 			}
 		}
+		if m.noResult {
+			return errors.New("the unit was killed")
+		}
 		r := gens.Result{OK: m.buildErr == "", Error: m.buildErr}
 		if r.OK {
-			r.Entry = gens.Entry(u.Gen, genKernel)
+			r.Entry = cmp.Or(m.entry, gens.Entry(u.Gen, genKernel))
 			m.disk = append(m.disk, n)
 		}
 		j, _ := json.Marshal(r)
@@ -382,6 +392,9 @@ func TestOSRecheck(t *testing.T) {
 			os.WriteFile(m.s.osp.status, []byte(strings.Replace(string(b), "install ok", "hold ok", 1)), 0o644)
 		}, "STALE:stale_base"},
 		{"a build of root holds the flock", func(m *osSim) { m.flocked = true }, "BUSY"},
+		{"root armed a trial while the row waited for the flock", func(m *osSim) {
+			m.onFlock = func() { m.trial = &gens.Pending{Gen: "gen-4", Entry: "agentbox-gen-4-k", BootID: "boot-1"} }
+		}, "BUSY"},
 		{"the bound snapshot is gone", func(m *osSim) {
 			m.s.osp.snap = nil
 			os.RemoveAll(m.s.osp.dir)
@@ -430,6 +443,11 @@ func TestOSRecheck(t *testing.T) {
 func TestOSExecute(t *testing.T) {
 	m := newOSSim(t)
 	id := m.askFor(t, "claude", "hello")
+	old := []string{filepath.Join(m.s.osb.dir, gens.ResultFile("pnd_old")), filepath.Join(m.s.osb.dir, gens.JobFile("pnd_old"))} // an ended row's
+	for _, f := range old {
+		os.MkdirAll(filepath.Dir(f), 0o700)
+		os.WriteFile(f, nil, 0o600)
+	}
 	states := map[string]string{}
 	m.during = func(step string) {
 		states[step] = m.lock(t).state
@@ -453,8 +471,10 @@ func TestOSExecute(t *testing.T) {
 	if l := m.lock(t); l.op != id || l.state != "armed" || m.trial == nil || m.trial.Op != id || m.trial.Plan != l.plan || m.trial.Replaces != "gen-3" {
 		t.Errorf("the lock %+v, the trial %+v", l, m.trial)
 	}
-	if _, err := os.Stat(filepath.Join(m.s.osb.dir, gens.JobFile(id))); err == nil {
-		t.Error("the build's job file stayed")
+	for _, f := range append(old, filepath.Join(m.s.osb.dir, gens.JobFile(id))) {
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("%s stayed", f)
+		}
 	}
 	// the trial boots: rootd's start, the sweep and health's first settle all find it waiting
 	m.during = nil
@@ -528,6 +548,9 @@ func TestOSEffectFails(t *testing.T) {
 			}()
 		}, []string{"disarm gen-4"}, "dpkg status is not the one its plan bound"},
 		{"the build", func(m *osSim) { m.buildErr = "initrd gate: no btrfs.ko\x1b[2J" }, []string{"build gen-4", "disarm gen-4"}, `initrd gate: no btrfs.ko\x1b[2J`},
+		{"a build killed before its result", func(m *osSim) { m.noResult = true }, []string{"build gen-4", "disarm gen-4"}, "the unit was killed"},
+		{"a unit that fails after its result", func(m *osSim) { m.applyErr[gens.ApplyBuild] = errors.New("RuntimeMaxSec") }, []string{"build gen-4", "disarm gen-4"}, "RuntimeMaxSec"},
+		{"a build that names another generation's entry", func(m *osSim) { m.entry = gens.Entry("gen-2", genKernel) }, []string{"build gen-4", "disarm gen-4"}, "as gen-4's entry"},
 		{"the dpkg status during the build", func(m *osSim) {
 			m.during = func(mode string) {
 				if mode == gens.ApplyBuild {
