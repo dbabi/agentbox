@@ -2,14 +2,18 @@ package rootd
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/image"
+	"agentbox/internal/rootd/accounts"
 )
 
 // checkPause (#125, #149): only a live pause process of the agent uid, in the agent's user namespace and its user
@@ -103,22 +107,23 @@ func TestCheckPause(t *testing.T) {
 }
 
 // ensurePodman runs before every launch: a stale pause.pid is audited, and the setup call runs unless the pause
-// process is live (#149); podman's "cannot set user namespace" is the typed reason podman_userns (#125), and an
-// image.Refused carries its code.
+// process is live (#149), then the image check; podman's "cannot set user namespace" is the typed reason podman_userns
+// (#125), and an image.Refused carries its code.
 func TestEnsurePodman(t *testing.T) {
 	r := newRig(t)
-	var setups []bool
+	var steps []string
 	why, imgErr := "", error(nil)
 	r.t.cfg.Pause = func(Account) (string, error) { return why, nil }
-	r.t.cfg.EnsureImage = func(_ Account, setup bool) error { setups = append(setups, setup); return imgErr }
+	r.t.cfg.Setup = func(Account) error { steps = append(steps, "setup"); return nil }
+	r.t.cfg.EnsureImage = func(Account) error { steps = append(steps, "image"); return imgErr }
 	for _, w := range []string{PauseAbsent, "", "dead", ""} {
 		why = w
 		if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["ok"] != true {
 			t.Fatalf("pause %q: %v", w, rep)
 		}
 	}
-	if !slices.Equal(setups, []bool{true, false, true, false}) {
-		t.Errorf("setup calls = %v", setups)
+	if want := []string{"setup", "image", "image", "setup", "image", "image"}; !slices.Equal(steps, want) {
+		t.Errorf("steps %q, want %q", steps, want)
 	}
 	n := 0
 	for _, m := range r.recs() {
@@ -144,6 +149,147 @@ func TestEnsurePodman(t *testing.T) {
 	imgErr = &image.Refused{Code: image.BlobMismatch, Detail: "x"}
 	if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["reason"] != "image_refused" || rep["code"] != image.BlobMismatch {
 		t.Errorf("image refusal: %v", rep)
+	}
+}
+
+// newAgent is an agent.add of a removed agent's name: its number, and so its uid, is another.
+type newAgent struct{}
+
+func (newAgent) Lookup(a string) (Account, error) { return Account{Name: a, UID: 70002}, nil }
+
+// #851: while podman's state names a container that died with the agent's user manager, every podman call of the agent
+// fails. The next start clears that state as a reboot would, and goes on: once, with agentMu held, and never while a
+// unit of the agent runs in its user manager. A failure that stays comes back as podman first gave it.
+func TestEnsurePodmanReset(t *testing.T) {
+	run := userRun
+	t.Cleanup(func() { userRun = run })
+	const stuck, stop, start = "invalid internal status", "stop user@70001.service", "start user@70001.service"
+	const all = "containers crun libpod systemd"
+	for _, c := range []struct {
+		name    string
+		live    string   // app.slice's cgroup.events; "" is one that can't be read
+		other   bool     // podman's failure isn't about its state
+		stopErr error    // the user manager's stop
+		now     Accounts // the agents once the reset got agentMu, if agent.remove retired this one before
+		errs    []string // in the refusal; none is a start
+		calls   []string
+		left    string // the agent's runtime dir
+	}{
+		{name: "a dead task's state", live: "populated 0\n", calls: []string{stop, start}, left: "systemd"},
+		{name: "a unit runs", live: "populated 1\n", errs: []string{stuck}, left: all},
+		{name: "a cgroup that can't be read", errs: []string{stuck}, left: all},
+		{name: "another failure", live: "populated 0\n", other: true, errs: []string{"failure 1"}, calls: []string{stop, start}, left: "systemd"},
+		{name: "a user manager that won't stop", live: "populated 0\n", stopErr: errors.New("job timed out"), errs: []string{stuck, "job timed out"},
+			calls: []string{stop}, left: all},
+		{name: "an agent removed meanwhile", live: "populated 0\n", now: noAccounts{}, errs: []string{stuck, accounts.ErrNotFound.Error()}, calls: []string{stop}, left: "systemd"},
+		{name: "a new agent with its name", live: "populated 0\n", now: newAgent{}, errs: []string{stuck, accounts.ErrNotFound.Error()}, calls: []string{stop}, left: "systemd"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			userRun = filepath.Join(t.TempDir(), "user")
+			home := filepath.Join(userRun, "70001")
+			for _, d := range strings.Fields(all) {
+				must(t, os.MkdirAll(filepath.Join(home, d, "tmp"), 0o700))
+			}
+			events := filepath.Join(r.t.cfg.Cgroup, "user.slice/user-70001.slice/user@70001.service/app.slice/cgroup.events")
+			must(t, os.MkdirAll(filepath.Dir(events), 0o755))
+			if c.live == "" {
+				must(t, os.Mkdir(events, 0o755)) // a read of it is EISDIR, also as root
+			} else {
+				must(t, os.WriteFile(events, []byte(c.live), 0o644))
+			}
+			var calls []string
+			s := &server{tasks: r.t}
+			r.t.podmanReset = s.agentReset
+			s.cfg.Systemctl = func(args ...string) ([]byte, error) {
+				if s.agentMu.TryLock() { // an account step's enable-linger would start the manager
+					s.agentMu.Unlock()
+					t.Errorf("systemctl %q without agentMu", args)
+				}
+				calls = append(calls, strings.Join(args, " "))
+				if args[0] != "stop" {
+					return nil, nil
+				}
+				if c.now != nil {
+					r.t.cfg.Accounts = c.now
+				}
+				return nil, c.stopErr
+			}
+			n := 0
+			r.t.cfg.Pause = func(Account) (string, error) { return PauseAbsent, nil }
+			r.t.cfg.Setup = func(Account) error {
+				n++
+				if c.other {
+					return fmt.Errorf("failure %d", n)
+				}
+				if _, err := os.Stat(filepath.Join(home, "libpod")); err == nil {
+					return errors.New(stuck)
+				}
+				return nil
+			}
+			rep := r.t.start(ids.New(ids.Task), "claude", "daemon")
+			if msg, _ := rep["error"].(string); rep["ok"] != (len(c.errs) == 0) || len(r.launch) != 1-min(len(c.errs), 1) ||
+				slices.ContainsFunc(c.errs, func(e string) bool { return !strings.Contains(msg, e) }) || strings.Contains(msg, "failure 2") {
+				t.Errorf("start %v, %d launches; want %q", rep, len(r.launch), c.errs)
+			}
+			var left []string
+			es, _ := os.ReadDir(home)
+			for _, e := range es {
+				left = append(left, e.Name())
+			}
+			if !slices.Equal(calls, c.calls) || strings.Join(left, " ") != c.left || n > 2 {
+				t.Errorf("systemctl %q, want %q; left %q, want %q; %d setup calls", calls, c.calls, left, c.left, n)
+			}
+		})
+	}
+}
+
+// #851: a start's repair may stop the agent's user manager, so no other start of the agent is between its own pause
+// check and its unit then: a second start and an attach check once the first one's unit runs.
+func TestAgentStartsWait(t *testing.T) {
+	r := newRig(t)
+	var checks atomic.Int32
+	in, out, reps, att := make(chan bool), make(chan bool), make(chan reply, 2), make(chan error)
+	r.t.cfg.Pause = func(Account) (string, error) { checks.Add(1); return "", nil }
+	r.t.cfg.Launch = func([]string) error { in <- true; <-out; return nil }
+	start := func() { reps <- r.t.start(ids.New(ids.Task), "claude", "daemon") }
+	go start()
+	<-in
+	go start()
+	go func() { att <- r.t.ensureAttach("claude") }()
+	time.Sleep(200 * time.Millisecond)
+	if n := checks.Load(); n != 1 {
+		t.Errorf("%d pause checks while the first launch runs, want its own", n)
+	}
+	out <- true
+	<-in
+	out <- true
+	for range 2 {
+		if rep := <-reps; rep["ok"] != true {
+			t.Errorf("start: %v", rep)
+		}
+	}
+	if err := <-att; err != nil {
+		t.Errorf("attach: %v", err)
+	}
+}
+
+// runFor doesn't wait for a child that keeps the output: past its time, as the unit of a systemd-run --pipe does
+// (#851), and after an exit 0, which is no failure.
+func TestRunForHeldOutput(t *testing.T) {
+	for _, c := range []struct {
+		name, sh string
+		d        time.Duration
+		ok       bool
+	}{{"past its time", "echo words; sleep 20 & wait", 200 * time.Millisecond, false}, {"after exit 0", "sleep 20 &", 15 * time.Second, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			t0 := time.Now()
+			err := runFor(c.d, "sh", "-c", c.sh)
+			if (err == nil) != c.ok || err != nil && !strings.HasSuffix(err.Error(), ": words") || time.Since(t0) > 10*time.Second {
+				t.Errorf("%v after %v", err, time.Since(t0))
+			}
+		})
 	}
 }
 

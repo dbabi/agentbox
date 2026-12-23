@@ -46,6 +46,10 @@
 #            pause process in the user manager (#149);
 #          - a dead pause process whose PID an agent-uid process took (the podman 5.7 bug) doesn't stop the next task,
 #            and rootd audits PAUSE_PID_STALE (#125);
+#          - after its user manager gets SIGKILL under a task, every podman call of the agent fails (the control), and
+#            the next task completes, as does an attach session after a second one: rootd clears podman's runtime state
+#            as a reboot would. A podman that fails for another reason refuses the next task with podman's own words:
+#            while a task runs, the user manager and that task go on; with none, one repair is tried first (#851);
 #          - taskrun's isolation probe: a network interface, a default route, a sibling task's socket dir (at its host
 #            path, and at the task's own git mount point, which only mountinfo shows; the probe names it, #223) and an
 #            abstract socket, each added on its own through a wrapper over podman, stop the task with
@@ -649,6 +653,38 @@ check "  ... the next task still starts and completes; rootd removed the stale p
   wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -f $W/tp.done ] && pause_ok && [ "$(cat $PP)" != "$(cat /tmp/tg-reused)" ] &&
   cat /var/lib/agentbox/audit/seg-*.jsonl | grep "\"PAUSE_PID_STALE\"" | grep "\"agent\":\"gt\"" | grep -q "\"reason\":\"wrong_userns\""'
 kill "$(cat /tmp/tg-reused 2>/dev/null)" 2>/dev/null || :
+
+# --- #851: the user manager is killed under a task ---
+# podman's state then names a container that is dead, in a runtime dir that linger keeps mounted
+rm -f /tmp/tg-stuck /tmp/tg-at1 /tmp/tg-at2 $W/ta.ran
+echo 'touch /workspace/tl.up; i=0; while [ ! -e /workspace/tl.go ] && [ $i -lt 200 ]; do sleep 0.5; i=$((i+1)); done' > /tmp/tg-l
+long() { rm -f $W/tl.*; t=$(new 2m < /tmp/tg-l) && wait_file $W/tl.up 60; } # a task, $t, that runs until tl.go
+killum() { long && systemctl kill -s KILL --kill-whom=main user@$U.service && wait_end $t 60 && [ "$(field $t end_reason)" = failed ]; }
+# healed: the next task completes, the pause process is in the user manager, and no container is left, a dead one's neither
+healed() { rm -f $W/tp.done; t=$(new 2m < /tmp/tg-p) && wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -f $W/tp.done ] && pause_ok || return 1
+  i=0; until c=$(upod ps -aq) && [ -z "$c" ]; do i=$((i+1)); [ $i -lt 20 ] || return 1; sleep 0.5; done; }
+# ats OUT [FLAG]: a bash session of gt's, typed 3 s in, as in attach-gate.sh
+ats() { nofence /dev/null $1 sh -c "{ sleep 3; echo 'touch /workspace/ta.ran; exit'; } | timeout 180 $B attach --agent gt --cli bash $2"; }
+check "#851: gt's user manager gets SIGKILL under a task, which ends failed; with the manager started again, every podman call of gt fails (the control)" '
+  killum && systemctl start user@$U.service && ! upod ps >/tmp/tg-stuck 2>&1; cat /tmp/tg-stuck; grep -q "invalid internal status" /tmp/tg-stuck'
+check "  ... the next task completes: rootd cleared podman's state as a reboot would, the dead task's container with it" '
+  healed && journalctl -b -u agentbox-rootd -o cat | grep "agent gt: .*invalid internal status.*: its podman state goes, as at a reboot"'
+check "  ... after a second kill, with the manager left dead, an attach session runs and ends clean, and so does the next task" '
+  killum && ! systemctl is-active user@$U.service && { ats /tmp/tg-at1 || ats /tmp/tg-at2 --ack-control-changes=$(sed -n "s/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p" /tmp/tg-at1 | head -1); }
+  r=$?; cat -v /tmp/tg-at1 /tmp/tg-at2; [ $r = 0 ] && [ -e $W/ta.ran ] && healed'
+# podman reads this file in each call, and fails: a reason that no reset cures
+BAD=/etc/containers/containers.conf.d/99-tg851.conf
+# refused: with the pause process killed and BAD there, the next task is refused with podman's own words
+refused() { kill -9 $(cat $PP 2>/dev/null) 2>/dev/null; mkdir -p ${BAD%/*} && echo "x = [" > $BAD; ! new 2m < /tmp/tg-p; r=$?
+  rm -f $BAD; rmdir ${BAD%/*} 2>/dev/null; cat /tmp/tg-new
+  [ $r = 0 ] && grep "\"reason\":\"launch_failed\"" /tmp/tg-new | grep -q $BAD; }
+check "  ... a podman that fails for another reason while a task runs refuses the next task with podman's words; the user manager and that task go on" '
+  long && l=$t m=$(systemctl show -P MainPID user@$U.service) && refused && [ "$(systemctl show -P MainPID user@$U.service)" = $m ]; r=$?
+  touch $W/tl.go; [ $r = 0 ] && wait_end $l 60 && [ "$(field $l end_reason)" = completed ]'
+check "  ... with no task running, it does so after one repair, and with the cause gone the next task completes" 's=$(date +%s) && refused &&
+  journalctl -u agentbox-rootd -o cat --since @$s | grep "agent gt: .*its podman state" | tee /tmp/tg-j && [ "$(grep -c "its podman state goes" /tmp/tg-j)" = 1 ] &&
+  grep -q "its podman state is gone, and the call fails again" /tmp/tg-j && healed'
+rm -f $W/tl.* $W/ta.ran
 
 # --- #103: a snapshot at every task start, and agentbox task undo, a signed workspace.restore (#360) ---
 WS="workspace:gt#$((U - 70000))" SN=/var/lib/agentbox/data/agents/gt/snapshots BASE=snap_00000000000000000000GATE00

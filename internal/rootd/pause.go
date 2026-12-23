@@ -3,6 +3,7 @@ package rootd
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -57,6 +58,62 @@ func checkPause(runDir, proc string, a Account) (string, error) {
 		}
 	}
 	return why, nil
+}
+
+// podmanSetup is call, the podman call that makes user's pause process in its user manager when checkPause finds none
+// live there: a task's or an attach session's (ensurePodman) and an app's (appPause). It fails while podman's state holds
+// a container that died with a killed user manager. So the first failure, while nothing of the user is live, runs reset
+// (podmanReset) and call once more. A failure that the reset doesn't cure is of another kind, and comes back as call
+// first gave it. The caller holds what keeps the user's other starts out until its own unit runs.
+func podmanSetup(user string, call func() error, live func() bool, reset func() error) error {
+	first := call()
+	if first == nil || live() {
+		return first
+	}
+	log.Printf("%s: %v: its podman state goes, as at a reboot", user, first)
+	if err := reset(); err != nil {
+		return fmt.Errorf("%w; the reset of its podman state failed: %v", first, err)
+	}
+	if err := call(); err != nil {
+		log.Printf("%s: its podman state is gone, and the call fails again: %v", user, err)
+		return first
+	}
+	return nil
+}
+
+// userRun holds each user's runtime dir, <uid>. A var, for tests.
+var userRun = "/run/user"
+
+// podmanReset is a reboot for the podman of the user uid: with its user manager stopped, podman's runtime state goes,
+// then start starts the manager. podman keeps in the user's store which containers run, and knows a boot by files in the
+// runtime dir, which linger keeps mounted. A user manager that was killed with its containers leaves a state that fails
+// every podman call, podman system migrate too, until a reboot. agentMu: the account step's enable-linger would start
+// the manager meanwhile.
+func (s *server) podmanReset(uid int, start func() error) error {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if _, err := s.systemctl("stop", "user@"+strconv.Itoa(uid)+".service"); err != nil {
+		return err
+	}
+	var err error
+	for _, d := range []string{"libpod", "containers", "crun"} {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(userRun, strconv.Itoa(uid), d))) // it follows no link
+	}
+	return errors.Join(err, start()) // also after a dir that stays: the user keeps its manager
+}
+
+// agentReset is podmanReset for agent a (tasks.podmanReset). An agent that agent.remove retired while the caller waited
+// for agentMu gets no user manager: its user is gone, and its user@ would stay failed.
+func (s *server) agentReset(a Account) error {
+	return s.podmanReset(int(a.UID), func() error {
+		if now, err := s.tasks.cfg.Accounts.Lookup(a.Name); err != nil {
+			return err
+		} else if now.UID != a.UID { // a new agent has its name
+			return accounts.ErrNotFound
+		}
+		_, err := s.systemctl("start", "user@"+strconv.Itoa(int(a.UID))+".service")
+		return err
+	})
 }
 
 func pauseWhy(dfd int, proc string, a Account) (string, error) {
