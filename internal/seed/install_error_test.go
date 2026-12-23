@@ -163,6 +163,7 @@ func TestInstallErrorStep(t *testing.T) {
 	const (
 		install = "subiquity/Install/install"
 		curtin  = "  " + install + "/curtin_install/run_curtin_step"
+		disks   = curtin + "/cmd-install/stage-partitioning/builtin/cmd-block-meta"
 		hooks   = curtin + "/cmd-install/stage-curthooks/builtin/cmd-curthooks"
 		apt     = "  " + install + "/postinstall/restore_apt_config"
 		crash   = " subiquity/ErrorReporter/1797407012.370378733.install_fail/add_info: "
@@ -175,6 +176,15 @@ func TestInstallErrorStep(t *testing.T) {
 			curtin + ": executing curtin install extract step\n" + hooks + "/configuring-iscsi-service: configuring iscsi service\n" +
 				hooks + "/installing-kernel: installing kernel\n" + curtin + ": \n" + install + ": \n" + curtin + "/cmd-install: curtin command install\n" + crash + "written to /var/crash/x.crash\n",
 			strings.TrimSpace(hooks) + "/installing-kernel"},
+		{"a package that curtin needs, which it installs under no name of its own", install + ": \n" + curtin + ": executing curtin install curthooks step\n" + curtin + "/cmd-install: curtin command install\n" +
+			hooks + ": curtin command curthooks\n" + hooks + "/installing-missing-packages: installing missing packages\n" + hooks + "/: Installing packages on target system: ['efibootmgr']\n" + crash + "\n",
+			hooks + "/: Installing packages on target system: ['efibootmgr']\n" + hooks + "/installing-missing-packages: installing missing packages\n" +
+				curtin + ": \n" + install + ": \n" + curtin + "/cmd-install: curtin command install\n" + crash + "written to /var/crash/x.crash\n",
+			strings.TrimSpace(hooks) + "/installing-missing-packages"},
+		{"the disk, which has no name either and comes after a step that has", install + ": \n" + curtin + ": executing curtin install partitioning step\n" + disks + ": curtin command block-meta\n" +
+			disks + "/clear-holders: removing previous storage devices\n" + disks + "/: configuring disk: d0\n",
+			disks + "/clear-holders: removing previous storage devices\n" + disks + "/: configuring disk: d0\n" + disks + ": curtin command block-meta\n" + curtin + ": \n" + install + ": \n",
+			strings.TrimSpace(disks) + "/"},
 		{"apt-get update after the security updates", install + ": \n" + apt + ": restoring apt configuration\n" + apt + "/cmd-in-target: curtin command in-target\n" + crash + "\n",
 			apt + ": Command '['systemd-run', '--wait']' returned non-zero exit status 100.\n" + install + ": Command '['systemd-run', '--wait']' returned non-zero exit status 100.\n" + apt + "/cmd-in-target: curtin command in-target\n",
 			strings.TrimSpace(apt) + "/cmd-in-target"},

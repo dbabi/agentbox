@@ -404,9 +404,9 @@ After these checks, the installer erases the disk. A failure after that point le
 When the installer stops with an error, the screen says which step failed. If apt stopped it, the screen shows apt's errors too. For example:
 
 ```text
-agentbox: the install failed at subiquity/Install/install/curtin_install/run_curtin_step/cmd-install/stage-curthooks/builtin/cmd-curthooks/installing-kernel
-agentbox: apt: E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-7.0.0-22-generic_7.0.0-22.22_amd64.deb  Connection failed [IP: 91.189.91.82 80]
-agentbox: apt: E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?
+agentbox: the install failed at subiquity/Install/install/curtin_install/run_curtin_step/cmd-install/stage-curthooks/builtin/cmd-curthooks/installing-missing-packages
+agentbox: apt: E: Failed to fetch http://us.archive.ubuntu.com/ubuntu/pool/main/f/freetype/libfreetype6_2.14.2%2bdfsg-1ubuntu0.2_amd64.deb  Connection failed [IP: 91.189.91.82 80]
+agentbox: apt: E: Some files failed to download
 agentbox: a package download failed; start the install again
 ```
 

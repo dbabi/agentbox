@@ -48,8 +48,8 @@ cut)
   check "cut: the archive went away in the middle of a package, and came back" \
     'grep -q " cut http://.*[.]deb after " "$PLOG" && awk "/ gone http/{g=1; p=0} / pass http/{p=1} END{exit !(g && p)}" "$PLOG"'
   check "cut: the first install's console names the step and apt's error, and asks for another install" \
-    'tr -d "\r" <"$FIRST" >"$VM/first.txt" && grep -aqE "^agentbox: the install failed at subiquity/Install/install/" "$VM/first.txt" &&
-     grep -aqE "^agentbox: apt: E: Failed to fetch http://ports[.]ubuntu[.]com/ubuntu-ports/pool/[^ ]*[.]deb  (Connection failed|Error reading from server)" "$VM/first.txt" &&
+    'tr -d "\r" <"$FIRST" >"$VM/first.txt" && grep -aqE "^agentbox: the install failed at subiquity/Install/install/.*/cmd-curthooks/[a-z-]+\$" "$VM/first.txt" &&
+     grep -aqE "^agentbox: apt: E: Failed to fetch http://[a-z.]+[.]ubuntu[.]com/ubuntu(-ports)?/pool/[^ ]*[.]deb  (Connection failed|Error reading from server)" "$VM/first.txt" &&
      grep -aqx "agentbox: a package download failed; start the install again" "$VM/first.txt"'
   check "cut: that console has no 48 digits in a row, not even over the ends of lines, and no password hash" \
     '[ -s "$FIRST" ] && ! tr -d "\r\n" <"$FIRST" | grep -aqE "[0-9]{48}" && ! grep -aqF gatesalt "$FIRST"'

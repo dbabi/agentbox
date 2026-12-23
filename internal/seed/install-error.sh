@@ -55,6 +55,7 @@ function add(s) { s = substr(s, 1, 320); if (s != "" && s != e[n]) e[++n] = s }
 # failed, and the last start below it is where it stopped. subiquity/Error is this script and the crash report.
 $1 != "log" {
   if (!match($0, /^(start|finish) +subiquity\/[A-Za-z_]+(\/[a-z0-9._+-]+)*\/?:/) || $2 ~ /^subiquity\/Error/) next
+  if (/\/: Installing packages on target system: /) next # curtin gives this part of a step no name: the step has one
   name = substr($0, 1, RLENGTH - 1); sub(/.* /, "", name); text = substr($0, length($1) + 2)
   if ($1 == "finish") { same[text]; ended[name]; next }
   if (!(text in same) && name in ended) open = name
