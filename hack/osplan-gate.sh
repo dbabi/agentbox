@@ -29,8 +29,9 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a taint.clear INTENT every 2 s is ACKed within 1 s. Once reconcile gives 2/0 its limit back,
-#           agent remove executes, and audit verify passes.
+#           limit, while a taint.clear INTENT every 2 s is ACKed within 1 s. An ACK waits for the disk's flush, so run
+#           this with no other load on the host's disk; the log has a plain fdatasync's worst beside it. Once reconcile
+#           gives 2/0 its limit back, agent remove executes, and audit verify passes.
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -334,7 +335,7 @@ N=$(( $(id -u ag-of) - 70000 ))
 T=$(tnew of)
 # a tainted agent: its workspace tainted on rootd's audit socket, as a CONNECT or a read would
 cat > $G/aud.py <<'P'
-import json, socket, sys, time
+import json, os, socket, sys, time
 def send(rec):
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(30)
@@ -350,17 +351,23 @@ def send(rec):
     return time.monotonic() - t, json.loads(b or b"{}")
 if sys.argv[1] == "taint":
     print(send({"type": "TAINT", "subject": sys.argv[2], "source": "gate"}))
-else: # clears SECONDS: a taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared
-    end, n, worst, nacks = time.monotonic() + float(sys.argv[2]), 0, 0.0, 0
-    while time.monotonic() < end:
+else: # clears SECONDS: a taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared. An ACK
+    # waits for the disk's own flush, so beside each goes a plain write and fdatasync, whose worst says what the disk took
+    end, n, worst, nacks, flush = time.monotonic() + float(sys.argv[2]), 0, 0.0, 0, 0.0
+    fd = os.open("/var/tmp/osplan-flush", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    while (start := time.monotonic()) < end:
         n += 1
         op = "gate-fill-%d" % n
         dt, r = send({"type": "INTENT", "opId": op, "name": "taint.clear", "origin": "admin", "signer": "gate",
                       "args": {"subject": "workspace:gatefill", "contentId": "c"}, "taintEpochs": {"workspace:gatefill": 0}})
         worst, nacks = max(worst, dt), nacks + (not r.get("ok"))
         send({"type": "RESULT", "opId": op, "status": "failed", "errorCode": "EFFECT_FAILED"})
-        time.sleep(max(0, 2 - dt))
-    print("intents", n, "worst", round(worst, 3), "nacks", nacks)
+        t = time.monotonic()
+        os.write(fd, b"x")
+        os.fdatasync(fd)
+        flush = max(flush, time.monotonic() - t)
+        time.sleep(max(0, start + 2 - time.monotonic()))
+    print("intents", n, "worst", round(worst, 3), "nacks", nacks, "plain fdatasync worst", round(flush, 3))
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
 check "the agent's task is tainted" 'rpc of $T ask.status "{}" | grep -q "\"tainted\":true"'
@@ -401,7 +408,7 @@ check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for
 wait $CP
 cat $G/clears.out
 check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{exit !(\$2 > 100 && \$4 < 1.0 && \$6 == 0)}" $G/clears.out'
-rm -rf $W && rm -f $F
+rm -rf $W && rm -f $F /var/tmp/osplan-flush
 # the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
 # (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one
 # (#425)

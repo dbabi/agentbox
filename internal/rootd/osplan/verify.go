@@ -253,6 +253,9 @@ func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (
 	for _, src := range srcs {
 		name := ListName(src, "InRelease")
 		p := filepath.Join(dir, name)
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) { // apt-get update ends well when a mirror doesn't answer
+			return nil, fmt.Errorf("%s: no InRelease fetched: the network or the mirror did not answer; the osbuild-fetch@ unit's journal has apt's error", src.Suite)
+		}
 		text, st, err := Gpgv(src.Keyring, p)
 		if err == nil {
 			err = signedBy(st, src.Key)

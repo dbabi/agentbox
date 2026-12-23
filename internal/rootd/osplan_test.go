@@ -351,6 +351,26 @@ func TestOSPkgBind(t *testing.T) {
 	if r.count(osplan.ModeLists) != n+1 {
 		t.Errorf("%d refreshes for a stale snapshot, want 1", r.count(osplan.ModeLists)-n)
 	}
+	// the 5 min hold once the last refresh has ended too, whatever became of it: kick notes each start in tried
+	for _, c := range []struct {
+		ago    time.Duration
+		starts bool
+	}{{4 * time.Minute, false}, {6 * time.Minute, true}} {
+		at := time.Now().Add(-c.ago)
+		r.s.osp.mu.Lock()
+		r.s.osp.tried = at
+		r.s.osp.mu.Unlock()
+		r.s.osp.kick()
+		r.s.osp.mu.Lock()
+		if started := !r.s.osp.tried.Equal(at); started != c.starts {
+			t.Errorf("a refresh %v after the last: started %v, want %v", c.ago, started, c.starts)
+		}
+		r.s.osp.mu.Unlock()
+	}
+	for i := 0; i < 500 && r.count(osplan.ModeLists) == n+1; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	refreshed(r.s.osp)
 }
 
 // TestOSPkgFloor: the protected floor refuses an os.pkg ask FLOOR_NEVER{protected_package} (#126), before any unit for a
