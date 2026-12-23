@@ -41,6 +41,9 @@ import (
 //go:embed user-data.tmpl
 var userDataTmpl string
 
+//go:embed install-error.sh
+var installError string
+
 // Encryption modes (ARCHITECTURE.md §3.1).
 const (
 	EncTPM2Tang = "tpm2+tang"
@@ -265,6 +268,7 @@ type view struct {
 	ClevisConfig   string
 	RecoveryPubCmd string
 	DiskGuardCmd   string
+	InstallError   string // install-error.sh, which error-commands runs
 	SSHFromCmd     string // writes fw.SSHFromPath on the target when --ssh-from is given
 	ApproverCmd    string // writes ApproverPath on the target, root:root 0644
 	DracutModules  string // forced into every initrd, so a rebuild that sees no disks still unlocks and mounts root
@@ -272,7 +276,7 @@ type view struct {
 }
 
 func (c *Config) view() (view, error) {
-	v := view{Config: *c, Encrypted: c.Encryption != EncNone, BIOS: c.Boot == "bios"}
+	v := view{Config: *c, Encrypted: c.Encryption != EncNone, BIOS: c.Boot == "bios", InstallError: installError}
 	pkgs := []string{"btrfs-progs", "minisign", "nftables", "podman", "crun", "systemd-container",
 		"systemd-zram-generator", "curl", "openssl"}
 	// rd.timeout: an initrd that can't find root (one built without btrfs.ko) gives up and reboots instead of waiting
