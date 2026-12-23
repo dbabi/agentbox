@@ -33,9 +33,6 @@ var (
 	// which row, if any, holds the OS (#29).
 	StateDir = "/var/lib/agentbox/os"
 	CASDir   = "/var/lib/agentbox/cas"
-	// PlansDir holds the root CLI's plans, each with its .debs, lists and apt config, out of CAS (#739), and the closure
-	// a row's build reads (#29)
-	PlansDir = StateDir + "/plans"
 	procDir  = "/proc"
 )
 
@@ -293,7 +290,8 @@ func GrubHasEntry(id string) error {
 
 // Pending is the trial in flight: written before next_entry is set, removed at commit or when the box booted
 // something else. BootID tells the boot that armed it from the trial boot. Op is the pending id of the row that holds
-// rootd's os_lock, "" for root's own apply, and Replaces the generation that ran when it was armed (#29).
+// rootd's os_lock, "" for one that an earlier release's root armed, and Replaces the generation that ran when it was armed
+// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740).
 type Pending struct {
 	Gen      string `json:"gen"`
 	Kernel   string `json:"kernel"`
@@ -302,6 +300,7 @@ type Pending struct {
 	BootID   string `json:"bootId"`
 	Op       string `json:"op,omitempty"`
 	Replaces string `json:"replaces,omitempty"`
+	NoReboot bool   `json:"noReboot,omitempty"`
 }
 
 func ReadPending() (*Pending, error) {
@@ -379,8 +378,8 @@ func Settle() (*Pending, error) {
 	return nil, nil
 }
 
-// Mounts sets up the view os commands work in. Callers run in a private mount namespace (cmd/agentbox), so none of
-// it shows on the host and it vanishes with the process. top gets the btrfs top level (subvolid=5). /bootpart is
+// Mounts sets up the view an osbuild-apply@ unit works in. Callers run in a private mount namespace (CheckPrivate), so
+// none of it shows on the host and it vanishes with the process. top gets the btrfs top level (subvolid=5). /bootpart is
 // shared, so the booted /boot/grub and /boot/efi mounts also show inside gens/<booted>/: a non-recursive bind of
 // /bootpart over itself hides them, so copies and deletes under gens/ never reach /bootpart/grub or the ESP.
 func Mounts(top string) error {
@@ -445,13 +444,12 @@ func protectedGens() (booted int, committed int, prot []int, err error) {
 }
 
 // AfterDelete runs once a prune or a failed build has deleted generation subvolumes, with their subvolume ids. Linux
-// drops them in the background and may mark qgroups inconsistent at the end, so agentbox os waits for that and has
-// rootd check qgroups (#209). Nil, as in tests, runs nothing.
+// drops them in the background and may mark qgroups inconsistent at the end, so the osbuild-apply@ unit waits for that and
+// has rootd check qgroups (#209). Nil, as in tests, runs nothing.
 var AfterDelete func(ids []string) error
 
-// Alert, if set, sends an ALERT on to the human with fixed text (agentbox os: ntfy). The ALERT line on stderr keeps the
-// details. A key names a condition that each health run sees again: it alerts once per boot. Nil, as in tests, sends
-// nothing.
+// Alert, if set, sends an ALERT on to the human with fixed text (ntfy). The ALERT line on stderr keeps the details. A key
+// names a condition that each health run finds again: it alerts once per boot. Nil, as in tests, sends nothing.
 var Alert func(key, title, msg string)
 
 func alert(key, title, msg string) {
@@ -460,8 +458,8 @@ func alert(key, title, msg string) {
 	}
 }
 
-// Settled, if set, is told the generation of each trial that ended, committed or failed, once pending.json is gone:
-// agentbox os tells rootd, whose row waits for it (#29). Nil, as in tests, tells nothing.
+// Settled, if set, is told the generation of each trial that ended, committed or failed, once pending.json is gone: a
+// commit tells rootd, whose row waits for it (#29) and needn't for the prune. Nil, as in tests, tells nothing.
 var Settled func(gen string)
 
 func settled(gen string) {
@@ -481,7 +479,7 @@ func afterDelete(ids ...string) error {
 
 // PruneGens applies retention (§3.3 step 7). It refuses, deleting nothing, if a kept generation's fstab still binds
 // a doomed generation's boot dir. Deleted generations leave grub.cfg in the same step; if that update-grub fails or
-// is cut, FixGrub repairs grub.cfg from the next health run. The qgroup check after the deletes runs either way.
+// is cut, rootd's next look has FixGrub repair grub.cfg. The qgroup check after the deletes runs either way.
 func PruneGens(top string) error {
 	all, err := Generations(top)
 	if err != nil {
@@ -534,12 +532,12 @@ func stillBound(top string, all, drop []int) error {
 	return nil
 }
 
-// FixGrub runs update-grub when grub.cfg lists a generation whose kernel or initrd is gone: a prune or discard whose
+// StaleGrub says which entry of grub.cfg has no kernel or initrd any more, "" if each has: a prune or discard whose
 // update-grub failed or was cut, which no later prune retries (it finds nothing left to drop).
-func FixGrub() error {
+func StaleGrub() (string, error) {
 	cfg, err := os.ReadFile(filepath.Join(GrubDir, "grub.cfg"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, id := range MenuIDs(cfg) {
 		g, k, ok := ParseEntry(id)
@@ -548,12 +546,25 @@ func FixGrub() error {
 		}
 		for _, f := range []string{"vmlinuz-" + k, "initrd.img-" + k} { // what 09_agentbox lists an entry for
 			if _, err := os.Stat(filepath.Join(GensDir, g, f)); errors.Is(err, fs.ErrNotExist) {
-				logf("grub.cfg lists %s, whose %s is gone: update-grub", id, f)
-				return UpdateGrub()
+				return fmt.Sprintf("grub.cfg lists %s, whose %s is gone", id, f), nil
 			}
 		}
 	}
-	return nil
+	return "", nil
+}
+
+// FixGrub runs update-grub when grub.cfg is stale. Only the committed generation's: a trial's own GRUB settings are its
+// commit's to check.
+func FixGrub() error {
+	why, err := StaleGrub()
+	if err != nil || why == "" {
+		return err
+	}
+	if _, _, err := onCommitted(); err != nil {
+		return err
+	}
+	logf("%s: update-grub", why)
+	return UpdateGrub()
 }
 
 // discard deletes a generation's boot dir, then its subvolume, and returns the subvolume's id ("" if it was gone).
@@ -630,15 +641,22 @@ func mountRoot(mp string) (string, error) {
 	return root, nil
 }
 
-// Commit makes the booted trial the default (§3.3 step 6), after checking that it really booted, with the command
-// line that its own GRUB settings give it.
-func Commit(p *Pending, top string) error {
-	gen, k, err := Booted()
+// Commit makes gen, the booted trial, the default (§3.3 step 6), after checking that it is the pending one and really
+// booted, with the command line that its own GRUB settings give it.
+func Commit(gen, top string) error {
+	p, err := ReadPending()
 	if err != nil {
 		return err
 	}
-	if gen != p.Gen || k != p.Kernel {
-		return fmt.Errorf("booted %s, not the trial %s: not committing", Entry(gen, k), p.Entry)
+	if p == nil || p.Gen != gen {
+		return fmt.Errorf("no trial of %s is pending: nothing committed", gen)
+	}
+	cur, k, err := Booted()
+	if err != nil {
+		return err
+	}
+	if cur != p.Gen || k != p.Kernel {
+		return fmt.Errorf("booted %s, not the trial %s: not committing", Entry(cur, k), p.Entry)
 	}
 	// The trial booted the entry that the build's update-grub made from its parent's GRUB settings. The update-grub
 	// below runs the trial's own settings, for every entry, so they must give it the command line it booted with (#215).
@@ -675,23 +693,21 @@ func Commit(p *Pending, top string) error {
 	return PruneGens(top)
 }
 
-// MarkLastGood re-asserts the booted generation as committed (firstboot runs it on gen-1), or commits the booted trial.
-func MarkLastGood(top string) error {
-	p, err := Settle()
+// MarkLastGood asserts the booted generation, gen-1, as committed: firstboot's own write, before rootd first starts. It
+// commits no trial.
+func MarkLastGood() error {
+	p, err := ReadPending()
 	if err != nil {
 		return err
+	}
+	if p != nil {
+		return fmt.Errorf("the trial of %s is pending: nothing marked", p.Entry)
 	}
 	gen, k, err := Booted()
 	if err != nil {
 		return err
 	}
 	id := Entry(gen, k)
-	if p != nil {
-		if p.Entry != id {
-			return fmt.Errorf("trial %s is pending but %s is booted", p.Entry, id)
-		}
-		return Commit(p, top)
-	}
 	c, err := CommittedEntry()
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

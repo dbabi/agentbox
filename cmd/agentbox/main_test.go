@@ -254,35 +254,12 @@ func TestRecoveryHelp(t *testing.T) {
 	}
 }
 
-// TestOSArgs checks `agentbox os` argument handling before anything touches the box.
-func TestOSArgs(t *testing.T) {
-	t.Setenv("AGENTBOX_OS_NS", "1") // skip the re-exec into a private mount namespace
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"os"}, "expected plan, apply"},
-		{[]string{"os", "apply"}, "--approve needs the plan's sha256"},
-		{[]string{"os", "apply", "--approve", strings.Repeat("A", 64)}, "--approve needs the plan's sha256"},
-		{[]string{"os", "apply", "--approve", strings.Repeat("a", 63)}, "--approve needs the plan's sha256"},
-		{[]string{"os", "plan"}, "at least one --install or --remove"},
-		{[]string{"os", "plan", "--install", "systemd", "stray"}, `unexpected argument "stray"`},
-		{[]string{"os", "frobnicate"}, `unknown subcommand "frobnicate"`},
-	} {
-		if err := run(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%v: %v, want %q", tc.args, err, tc.want)
-		}
-	}
-	if err := run([]string{"os", "--help"}); !errors.Is(err, flag.ErrHelp) {
-		t.Errorf("os --help: %v", err)
-	}
-}
-
-// #213: os health skips a run only while another os command holds the lock (gens.ErrLocked). Any other lock error fails
-// agentbox-health.service, so a health check that can never run shows. While a trial waits for its boot (os apply
-// --no-reboot), the committed generation still gets its checks: the ALERT, then the grub.cfg repair. Only the booted
-// trial commits, and only once healthy. AGENTBOX_TEST_OS_HOLD's commit file holds that commit on a test box, and on no
-// other (#29).
+// #213: os health skips a run only while a unit that writes /bootpart holds the lock (gens.ErrLocked). Any other lock error
+// fails agentbox-health.service, so a health check that can never run shows. It changes nothing itself (#740): it lets go
+// of the lock before it tells rootd, whose unit takes it. Only a healthy booted trial is reported healthy, and the
+// committed generation asks rootd to look at the boot state, unhealthy or not, also while a trial waits for its boot (os
+// apply --no-reboot). A rootd that can't be told fails nothing. AGENTBOX_TEST_OS_HOLD's commit file holds a trial's report
+// on a test box, and on no other (#29).
 func TestOSHealth(t *testing.T) {
 	saved, marks, sock, tok, db, psi := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure
 	defer func() {
@@ -309,16 +286,19 @@ func TestOSHealth(t *testing.T) {
 		err     error  // errors.Is
 		want    string // the steps taken
 	}{
-		{"another os command holds the lock", gens.ErrLocked, nil, "gen-2", nil, nil, ""},
+		{"a unit holds the lock", gens.ErrLocked, nil, "gen-2", nil, nil, ""},
 		{"the lock's dir is on a read-only /var", rofs, nil, "gen-2", nil, syscall.EROFS, ""},
-		{"the committed generation, unhealthy", nil, nil, "gen-2", []string{"x"}, nil, "settle fixGrub unlock alerted"},
-		{"a trial waits for its boot, the committed generation unhealthy", nil, trial, "gen-2", []string{"x"}, nil, "settle fixGrub unlock alerted"},
-		{"a trial waits for its boot, the committed generation healthy", nil, trial, "gen-2", nil, nil, "settle fixGrub unlock"},
-		{"the booted trial, unhealthy", nil, trial, "gen-3", []string{"x"}, nil, "settle unlock"},
-		{"the booted trial, healthy", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
-		{"held on a box that is no test box", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
-		{"held on a test box", nil, trial, "gen-3", nil, nil, "settle unlock"},
-		{"the hold's file is gone", nil, trial, "gen-3", nil, nil, "settle commit gen-3 unlock"},
+		{"the committed generation, healthy", nil, nil, "gen-2", nil, nil, "unlock os.settled gen-2"},
+		{"the committed generation, unhealthy", nil, nil, "gen-2", []string{"x"}, nil, "unlock os.settled gen-2 alerted"},
+		{"a trial waits for its boot, the committed generation unhealthy", nil, trial, "gen-2", []string{"x"}, nil, "unlock os.settled gen-2 alerted"},
+		{"a trial waits for its boot, the committed generation healthy", nil, trial, "gen-2", nil, nil, "unlock os.settled gen-2"},
+		{"rootd is down", nil, trial, "gen-2", nil, nil, "unlock os.settled gen-2"},
+		{"a boot of neither the trial nor the committed generation", nil, trial, "gen-1", nil, nil, "unlock uncommitted"},
+		{"the booted trial, unhealthy", nil, trial, "gen-3", []string{"x"}, nil, "unlock"},
+		{"the booted trial, healthy", nil, trial, "gen-3", nil, nil, "unlock os.healthy gen-3"},
+		{"held on a box that is no test box", nil, trial, "gen-3", nil, nil, "unlock os.healthy gen-3"},
+		{"held on a test box", nil, trial, "gen-3", nil, nil, "unlock"},
+		{"the hold's file is gone", nil, trial, "gen-3", nil, nil, "unlock os.healthy gen-3"},
 	} {
 		switch tc.name {
 		case "held on a box that is no test box":
@@ -337,15 +317,22 @@ func TestOSHealth(t *testing.T) {
 			}
 			return func() { step("unlock") }, nil
 		}
-		healthBox.settle = func() (*gens.Pending, error) { step("settle"); return tc.pending, nil }
+		healthBox.pending = func() (*gens.Pending, error) { return tc.pending, nil }
 		healthBox.health = func() []string { return tc.bad }
 		healthBox.booted = func() (string, string, error) { return tc.booted, k, nil }
 		healthBox.committed = func() (string, error) { return gens.Entry("gen-2", k), nil }
-		healthBox.commit = func(p *gens.Pending) error { step("commit " + p.Gen); return nil }
-		healthBox.fixGrub = func() error { step("fixGrub"); return nil }
+		healthBox.tell = func(op, gen string) error {
+			step(op + " " + gen)
+			if tc.name == "rootd is down" {
+				return errors.New("connection refused")
+			}
+			return nil
+		}
 		err := osHealth()
-		if _, serr := os.Stat(filepath.Join(alertDir, "unhealthy")); serr == nil {
-			step("alerted")
+		for mark, what := range map[string]string{"unhealthy": "alerted", "uncommitted-boot": "uncommitted"} {
+			if _, serr := os.Stat(filepath.Join(alertDir, mark)); serr == nil {
+				step(what)
+			}
 		}
 		if got := strings.Join(steps, " "); !errors.Is(err, tc.err) || got != tc.want {
 			t.Errorf("%s: %v, steps %q; want %v, %q", tc.name, err, got, tc.err, tc.want)
@@ -471,6 +458,12 @@ func fakeAdmin(t *testing.T, reply string) (got func() []string) {
 // fakeAdminBytes is fakeAdmin with the reply's bytes as they are, a stream's (#133).
 func fakeAdminBytes(t *testing.T, reply []byte) (got func() []string) {
 	t.Helper()
+	return fakeAdminFunc(t, func(string) string { return string(reply) })
+}
+
+// fakeAdminFunc is fakeAdminBytes with the answer to each request line from reply.
+func fakeAdminFunc(t *testing.T, reply func(line string) string) (got func() []string) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "admin") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)
@@ -496,7 +489,7 @@ func fakeAdminBytes(t *testing.T, reply []byte) (got func() []string) {
 			mu.Lock()
 			lines = append(lines, strings.TrimSpace(line))
 			mu.Unlock()
-			c.Write(reply)
+			io.WriteString(c, reply(strings.TrimSpace(line)))
 			c.Close()
 		}
 	}()

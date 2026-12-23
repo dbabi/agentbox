@@ -590,7 +590,8 @@ func TestGrub09(t *testing.T) {
 }
 
 // TestBootDeadline runs the rendered agentbox-boot-deadline under dash: it reboots unless the booted entry is
-// saved_entry or, with an empty grubenv, the committed one.
+// saved_entry or, with an empty grubenv, the committed one. It looks again under gens' flock, so a commit that ends while
+// it waits keeps the box up, and a writer that never ends doesn't.
 func TestBootDeadline(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -605,26 +606,40 @@ func TestBootDeadline(t *testing.T) {
 		t.Fatal("agentbox-boot-deadline heredoc not found")
 	}
 	root := t.TempDir()
-	script := regexp.MustCompile(`(?m)^      `).ReplaceAll(m[1], nil)
-	script = bytes.ReplaceAll(script, []byte("/boot/grub/grubenv"), []byte(root+"/grubenv"))
-	script = bytes.ReplaceAll(script, []byte("/bootpart/agentbox/committed"), []byte(root+"/committed"))
+	script := string(regexp.MustCompile(`(?m)^      `).ReplaceAll(m[1], nil))
+	for old, new := range map[string]string{
+		"#!/bin/sh":                    "#!" + dash,
+		"/boot/grub/grubenv":           root + "/grubenv",
+		"/bootpart/agentbox/committed": root + "/committed",
+		" /var/lib/agentbox/os/lock ":  " " + root + "/lock ",
+	} {
+		if !strings.Contains(script, old) {
+			t.Fatalf("agentbox-boot-deadline has no %q", old)
+		}
+		script = strings.ReplaceAll(script, old, new)
+	}
 	os.MkdirAll(filepath.Join(root, "bin"), 0o755)
+	os.WriteFile(filepath.Join(root, "deadline"), []byte(script+"\n"), 0o755)
 	for name, body := range map[string]string{
 		"findmnt":   "echo /@gen-2",
 		"uname":     "echo 7.0.0-44-generic",
-		"systemctl": "echo \"$*\" > " + root + "/rebooted",
+		"systemctl": "echo \"$LOCKED$*\" > " + root + "/rebooted",
+		// flock -w 300 LOCK COMMAND now: $HELD says what the writer that holds the lock does while the deadline waits
+		"flock": "[ \"$1 $2 $3\" = '-w 300 " + root + "/lock' ] || exit 64\nshift 3\ncase $HELD in\n" +
+			"commits) echo saved_entry=agentbox-gen-2-7.0.0-44-generic > " + root + "/grubenv ;;\n" +
+			"hangs) exit 1 ;;\nesac\nLOCKED='locked ' exec \"$@\"",
 	} {
 		os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 	}
-	for _, tc := range []struct {
-		name, grubenv, committed string
-		reboot                   bool
-	}{
-		{"committed", "saved_entry=agentbox-gen-2-7.0.0-44-generic\n", "agentbox-gen-2-7.0.0-44-generic\n", false},
-		{"trial", "saved_entry=agentbox-gen-1-7.0.0-43-generic\n", "agentbox-gen-1-7.0.0-43-generic\n", true},
-		{"other kernel of the committed generation", "saved_entry=agentbox-gen-2-7.0.0-43-generic\n", "agentbox-gen-2-7.0.0-43-generic\n", true},
-		{"empty grubenv, booted the committed one", "", "agentbox-gen-2-7.0.0-44-generic\n", false},
-		{"empty grubenv, no committed file", "", "", true},
+	const booted = "agentbox-gen-2-7.0.0-44-generic\n"
+	for _, tc := range []struct{ name, grubenv, committed, held, reboot string }{
+		{"committed", "saved_entry=" + booted, booted, "hangs", ""},
+		{"trial", "saved_entry=agentbox-gen-1-7.0.0-43-generic\n", "agentbox-gen-1-7.0.0-43-generic\n", "", "locked reboot --force\n"},
+		{"a commit ends while it waits", "saved_entry=agentbox-gen-1-7.0.0-43-generic\n", "agentbox-gen-1-7.0.0-43-generic\n", "commits", ""},
+		{"a writer never ends", "saved_entry=agentbox-gen-1-7.0.0-43-generic\n", "agentbox-gen-1-7.0.0-43-generic\n", "hangs", "reboot --force\n"},
+		{"other kernel of the committed generation", "saved_entry=agentbox-gen-2-7.0.0-43-generic\n", "agentbox-gen-2-7.0.0-43-generic\n", "", "locked reboot --force\n"},
+		{"empty grubenv, booted the committed one", "", booted, "hangs", ""},
+		{"empty grubenv, no committed file", "", "", "", "locked reboot --force\n"},
 	} {
 		os.Remove(filepath.Join(root, "rebooted"))
 		os.Remove(filepath.Join(root, "committed"))
@@ -632,12 +647,11 @@ func TestBootDeadline(t *testing.T) {
 		if tc.committed != "" {
 			os.WriteFile(filepath.Join(root, "committed"), []byte(tc.committed), 0o644)
 		}
-		c := exec.Command(dash, "-c", string(script))
-		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "AGENTBOX_BOOT_DEADLINE_SEC=0")
+		c := exec.Command(filepath.Join(root, "deadline"))
+		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "AGENTBOX_BOOT_DEADLINE_SEC=0", "HELD="+tc.held)
 		c.Run()
-		got, err := os.ReadFile(filepath.Join(root, "rebooted"))
-		if rebooted := err == nil; rebooted != tc.reboot || (rebooted && string(got) != "reboot --force\n") {
-			t.Errorf("%s: rebooted=%v (%q), want %v", tc.name, rebooted, got, tc.reboot)
+		if got, _ := os.ReadFile(filepath.Join(root, "rebooted")); string(got) != tc.reboot {
+			t.Errorf("%s: ran %q, want %q", tc.name, got, tc.reboot)
 		}
 	}
 }

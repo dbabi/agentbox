@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"errors"
 	"log"
 	"strconv"
@@ -30,14 +31,18 @@ func (s *server) admitCAS(c *bindCtx, op string, kind cas.Kind, n int64) (*cas.T
 		return nil, deny(floor(ops.EffectFailed, "", op), "floor.cas_twice") // a binder bug: one binding, one ticket
 	}
 	// the slot is the agent's by name and N: a name comes back after agent.remove, N never does, so a new agent of an
-	// old name never waits on a removed one's indeterminate row (#363)
-	a, err := accounts.Lookup(s.db, c.row.agent)
-	if err != nil {
-		log.Printf("%s: admission: agent %s: %v", op, c.row.agent, err)
-		return nil, deny(floor(ops.EffectFailed, "", op), "floor.cas_agent")
+	// old name never waits on a removed one's indeterminate row (#363). A human's binding has no agent, and takes none
+	slot := ""
+	if c.row.agent != "" {
+		a, err := accounts.Lookup(s.db, c.row.agent)
+		if err != nil {
+			log.Printf("%s: admission: agent %s: %v", op, c.row.agent, err)
+			return nil, deny(floor(ops.EffectFailed, "", op), "floor.cas_agent")
+		}
+		slot = a.Name + "#" + strconv.Itoa(a.N)
 	}
 	s.expireAt(s.clock().UnixMilli()) // an ask past its window holds no slot, though the 30 s tick hasn't moved it yet
-	t, err := s.cas.Admit(c.id, a.Name+"#"+strconv.Itoa(a.N), kind, n)
+	t, err := s.cas.Admit(c.id, slot, kind, n)
 	if err != nil {
 		return nil, casRefusal(op, err)
 	}
@@ -47,7 +52,7 @@ func (s *server) admitCAS(c *bindCtx, op string, kind cas.Kind, n int64) (*cas.T
 
 // casRefusal is an admission's refusal as the floor's denial (§5.2, §5.6): ADMISSION_REJECTED{what} with its limit,
 // or BUSY, which names no reason to the agent. The reason, and a BUSY's limit, go in the DENY record only (denyAudit
-// takes them out of the reply). A human's binder, with no task op, writes its record itself (denyRecord).
+// takes them out of the reply). A human's binder, with no task op, writes its record itself (humanRefused).
 func casRefusal(op string, err error) reply {
 	var r *cas.Refusal
 	if !errors.As(err, &r) {
@@ -63,6 +68,17 @@ func casRefusal(op string, err error) reply {
 		rep["limit"] = r.Limit
 	}
 	return rep
+}
+
+// humanRefused writes the DENY record of a refusal by a human's binder, which no task op writes for one, with agent the
+// agent the op affects or "". It returns the denial and its whole reason, for the admin's answer.
+func (s *server) humanRefused(agent string, rep reply) (ops.Denial, string) {
+	d, _ := rep["denial"].(ops.Denial)
+	if n, ok := rep["limit"].(int64); ok {
+		d.Limit = &n
+	}
+	s.denyRecord(d, "", agent, str(rep, "detail"))
+	return d, cmp.Or(str(rep, "detail"), "rootd's journal says why")
 }
 
 // casFullEvery is how often a full store alerts: one ALERT cas_full and one ntfy alert an hour at most.

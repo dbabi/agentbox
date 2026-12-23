@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agentbox/internal/rootd"
@@ -52,14 +53,27 @@ var applyBox = struct {
 	mount   func() (string, error)
 	lock    func(wait bool) (func(), error)
 	build   func(u gens.ApplyUnit, top string) error
-	arm     func(b gens.Built, op, plan, top string) (*gens.Pending, error)
+	arm     func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error)
 	disarm  func(gen, op, top string) error
-}{gens.CheckPrivate, mountTop, gens.Lock, buildRow, gens.Arm, gens.Disarm}
+	commit  func(gen, top string) error
+	settle  func() error
+	fixGrub func() error
+}{gens.CheckPrivate, mountTop, gens.Lock, buildRow, gens.Arm, gens.Disarm, gens.Commit, gens.SettleBoot, gens.FixGrub}
 
-// cmdOsbuildApply is `agentbox osbuild apply`, the one command an osbuild-apply@ unit runs for rootd (§2, §3.3, #29):
-// with no mode flag it builds the generation, --arm sets its one-time boot up and --disarm takes that back and deletes
-// it. Each mode runs in the unit's private mount namespace, on gens.Mounts' view, and under gens' flock, which a health
-// run holds for seconds.
+// mountTop mounts the btrfs top level at a fixed dir (gens.Mounts); the mounts exist only in the unit's namespace.
+func mountTop() (string, error) {
+	top := "/run/agentbox-os"
+	if err := os.MkdirAll(top, 0o700); err != nil {
+		return "", err
+	}
+	return top, gens.Mounts(top)
+}
+
+// cmdOsbuildApply is `agentbox osbuild apply`, the one command an osbuild-apply@ unit runs for rootd (§2, §3.3, #29), and
+// the one writer of /bootpart but firstboot's mark-last-good (#740): with no mode flag it builds the generation, --arm
+// sets its one-time boot up, --disarm takes that back and deletes it, --commit makes the healthy trial the default,
+// --settle ends a trial the box fell back from and restores saved_entry, and --fixgrub makes a stale grub.cfg anew. Each
+// mode runs in the unit's private mount namespace, on gens.Mounts' view, and under gens' flock.
 func cmdOsbuildApply(args []string) error {
 	fs := flag.NewFlagSet("osbuild apply", flag.ContinueOnError)
 	u := gens.ApplyUnit{Mode: gens.ApplyBuild}
@@ -69,18 +83,31 @@ func cmdOsbuildApply(args []string) error {
 	fs.StringVar(&u.Debs, "debs", "", "build: the dir of the row's checked .debs")
 	fs.Int64Var(&u.Reserve, "reserve", 0, "build: the pool free space, in bytes, that stops it")
 	fs.StringVar(&u.Entry, "entry", "", "arm: the boot entry the build named")
-	arm := fs.Bool("arm", false, "set the built generation up for one trial boot")
-	disarm := fs.Bool("disarm", false, "take the one-time boot back and delete the generation")
+	fs.BoolVar(&u.NoReboot, "no-reboot", false, "arm: root makes the reboot into the trial")
+	var modes []string
+	for _, m := range [][2]string{
+		{gens.ApplyArm, "set the built generation up for one trial boot"},
+		{gens.ApplyDisarm, "take the one-time boot back and delete the generation"},
+		{gens.ApplyCommit, "make the booted trial, which health found healthy, the default"},
+		{gens.ApplySettle, "end a trial the box fell back from, and restore saved_entry"},
+		{gens.ApplyFixGrub, "run update-grub if grub.cfg names a file that is gone"},
+	} {
+		fs.BoolFunc(m[0], m[1], func(v string) error {
+			if v != "true" {
+				return errors.New("it takes no value")
+			}
+			modes = append(modes, m[0])
+			return nil
+		})
+	}
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	switch {
-	case *arm && *disarm:
-		return errors.New("osbuild apply: --arm or --disarm, not both")
-	case *arm:
-		u.Mode = gens.ApplyArm
-	case *disarm:
-		u.Mode = gens.ApplyDisarm
+	if len(modes) > 1 {
+		return fmt.Errorf("osbuild apply: one mode at a time, not --%s", strings.Join(modes, " --"))
+	}
+	if len(modes) == 1 {
+		u.Mode = modes[0]
 	}
 	if _, err := u.Args(); err != nil {
 		return err
@@ -102,10 +129,16 @@ func cmdOsbuildApply(args []string) error {
 	switch u.Mode {
 	case gens.ApplyArm:
 		_, k, _ := gens.ParseEntry(u.Entry)
-		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry}, u.Op, u.Closure, top)
+		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry}, u.Op, u.Closure, u.NoReboot, top)
 		return err
 	case gens.ApplyDisarm:
 		return b.disarm(u.Gen, u.Op, top)
+	case gens.ApplyCommit:
+		return b.commit(u.Gen, top)
+	case gens.ApplySettle:
+		return b.settle()
+	case gens.ApplyFixGrub:
+		return b.fixGrub()
 	}
 	return b.build(u, top)
 }
@@ -118,12 +151,9 @@ func buildRow(u gens.ApplyUnit, top string) error {
 		if err != nil {
 			return gens.Built{}, err
 		}
-		c, err := osplan.ParseBound(raw)
+		c, err := osplan.LoadPlan(raw, u.Closure)
 		if err != nil {
 			return gens.Built{}, err
-		}
-		if c.ClosureHash != u.Closure {
-			return gens.Built{}, fmt.Errorf("the closure is %s, not the bound %s", c.ClosureHash, u.Closure)
 		}
 		alloc, err := quota.AllocationDir()
 		if err != nil {

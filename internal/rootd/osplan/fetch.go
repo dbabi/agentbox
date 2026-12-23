@@ -19,8 +19,7 @@ import (
 )
 
 // The fetch modes of osbuild-fetch@ (§2, #739): lists runs apt-get update; plan apt-get -s and --print-uris, with no
-// network; debs apt-get --download-only. Only these units run apt for a plan, and rootd or the root CLI reads what
-// each wrote.
+// network; debs apt-get --download-only. Only these units run apt for a plan, and rootd reads what each wrote.
 const (
 	ModeLists = "lists"
 	ModePlan  = "plan"

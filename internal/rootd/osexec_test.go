@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +46,8 @@ type osSim struct {
 	during    func(mode string)
 	flocked   bool
 	onFlock   func() // runs as the flock is taken: another OS change was faster
+	emptied   bool   // a cut left grubenv empty: no saved_entry
+	stale     string // what gens.StaleGrub says
 }
 
 func (m *osSim) add(l string) { m.mu.Lock(); m.log = append(m.log, l); m.mu.Unlock() }
@@ -71,7 +74,16 @@ func newOSSim(t *testing.T) *osSim {
 		pending: func() (*gens.Pending, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.trial, nil },
 		failed:  func(g string) (*gens.Failed, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.failed[g], nil },
 		bootID:  func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.boot, nil },
-		last:    func() (int, error) { m.mu.Lock(); defer m.mu.Unlock(); return slices.Max(m.disk), nil },
+		saved: func() (string, error) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.emptied {
+				return "", nil
+			}
+			return m.committed, nil
+		},
+		stale: func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.stale, nil },
+		last:  func() (int, error) { m.mu.Lock(); defer m.mu.Unlock(); return slices.Max(m.disk), nil },
 		flock: func(bool) (func(), error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -164,7 +176,28 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if err := m.applyErr[u.Mode]; err != nil && !m.armed {
 			return err
 		}
-		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen}
+		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot}
+	case gens.ApplyCommit:
+		if err := m.applyErr[u.Mode]; err != nil {
+			return err
+		}
+		if m.trial == nil || m.trial.Gen != u.Gen || m.gen != u.Gen {
+			return fmt.Errorf("no trial of %s is pending", u.Gen)
+		}
+		m.committed, m.trial, m.emptied = m.trial.Entry, nil, false
+	case gens.ApplySettle:
+		if err := m.applyErr[u.Mode]; err != nil {
+			return err
+		}
+		if t := m.trial; t != nil && t.BootID != m.boot && t.Gen != m.gen {
+			m.failed[t.Gen], m.trial = &gens.Failed{Entry: t.Entry, Op: t.Op, Booted: gens.Entry(m.gen, genKernel)}, nil
+		}
+		m.emptied = false
+	case gens.ApplyFixGrub:
+		if err := m.applyErr[u.Mode]; err != nil {
+			return err
+		}
+		m.stale = ""
 	case gens.ApplyDisarm:
 		if err := m.applyErr[u.Mode]; err != nil {
 			return err
@@ -246,11 +279,8 @@ func TestOSLock(t *testing.T) {
 	if take(row("executing"), "build") == nil {
 		t.Error("a second row took the lock")
 	}
-	if _, err := TakeGen(g.s.db, 3); err == nil || !strings.HasPrefix(err.Error(), "busy: "+id+" holds the OS lock for gen-4 (build)") {
-		t.Errorf("root's build under a held lock: %v", err)
-	}
-	if err := OSFree(g.s.db); err == nil || !strings.HasPrefix(err.Error(), "busy: ") {
-		t.Errorf("OSFree under a held lock: %v", err)
+	if why := g.s.osBusy(); why != id+" holds the OS lock for gen-4 (build)" {
+		t.Errorf("osBusy under a held lock: %q", why)
 	}
 	for _, bad := range []string{`UPDATE os_lock SET state='armed'`, `UPDATE os_lock SET gen=5`, `UPDATE os_lock SET op='pnd_x'`, `DELETE FROM os_lock`} {
 		if _, err := g.s.db.Exec(bad); err == nil {
@@ -282,9 +312,25 @@ func TestOSLock(t *testing.T) {
 	if held() != " " {
 		t.Error("a refused row kept the lock")
 	}
+	gen := func(db *sql.DB, last int) int {
+		t.Helper()
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		m, err := nextGen(tx, last)
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
 	for _, tc := range []struct{ last, want int }{{3, 4}, {3, 5}, {0, 6}, {9, 10}, {2, 11}} {
-		if m, err := TakeGen(g.s.db, tc.last); err != nil || m != gens.Gen(tc.want) {
-			t.Errorf("after %d on disk: %s (%v), want gen-%d", tc.last, m, err, tc.want)
+		if m := gen(g.s.db, tc.last); m != tc.want {
+			t.Errorf("after %d on disk: gen-%d, want gen-%d", tc.last, m, tc.want)
 		}
 	}
 	for _, bad := range []string{`UPDATE gen_counter SET last=11`, `UPDATE gen_counter SET last=3`, `DELETE FROM gen_counter`, `INSERT INTO gen_counter(id, last) VALUES(2, 1)`} {
@@ -298,8 +344,8 @@ func TestOSLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if m, err := TakeGen(db, 0); err != nil || m != "gen-12" {
-		t.Errorf("after a second open: %s, %v", m, err)
+	if m := gen(db, 0); m != 12 {
+		t.Errorf("after a second open: gen-%d", m)
 	}
 }
 
@@ -632,8 +678,8 @@ func (m *osSim) lock2() string { l, _ := readOSLock(m.s.reader()); return l.op }
 
 // TestOSReconcile: an executing os row settles from the lock, the units and the records on disk that name it, at rootd's
 // start and each sweep (#29). It never builds, arms or reboots: a built or armed generation whose reboot never came is
-// discarded, after what still builds it stops; a trial that runs, or a fallback health hasn't marked yet, waits; a
-// failed trial is pruned; a committed one is executed.
+// discarded, after what still builds it stops; a trial that runs waits; one the box fell back from is settled and pruned
+// (#740), once no other unit works; a committed one is executed.
 func TestOSReconcile(t *testing.T) {
 	type sim = osSim
 	entry4 := gens.Entry("gen-4", genKernel)
@@ -657,7 +703,13 @@ func TestOSReconcile(t *testing.T) {
 		{"armed and rootd stopped before the lock moved", "built", func(m *sim, id string) { arm(m, id) }, []string{"disarm gen-4"}, "failed", "", "no reboot came"},
 		{"the trial runs", "armed", func(m *sim, id string) { arm(m, id); m.gen, m.boot = "gen-4", "boot-2" }, nil, "executing", "armed", ""},
 		{"the trial runs after a cut before the lock moved", "built", func(m *sim, id string) { arm(m, id); m.gen, m.boot = "gen-4", "boot-2" }, nil, "executing", "armed", ""},
-		{"the box fell back and health has not settled it", "armed", func(m *sim, id string) { arm(m, id); m.boot = "boot-3" }, nil, "executing", "armed", ""},
+		{"the box fell back", "armed", func(m *sim, id string) { arm(m, id); m.boot = "boot-3" }, []string{"settle gen-4", "disarm gen-4"}, "failed", "", "the box ran agentbox-gen-3-" + genKernel + " instead"},
+		{"the box fell back and another unit works", "armed", func(m *sim, id string) { arm(m, id); m.boot, m.flocked = "boot-3", true }, nil, "executing", "armed", ""},
+		{"the box fell back and the settle fails", "armed", func(m *sim, id string) {
+			arm(m, id)
+			m.boot, m.applyErr[gens.ApplySettle] = "boot-3", errors.New("no space left on device")
+		}, []string{"settle gen-4"}, "executing", "armed", ""},
+		{"never armed and another unit works", "built", func(m *sim, _ string) { m.flocked = true }, nil, "executing", "built", ""},
 		{"a commit is under way", "armed", func(m *sim, id string) { arm(m, id); m.gen, m.boot, m.committed = "gen-4", "boot-2", entry4 }, nil, "executing", "armed", ""},
 		{"the trial failed", "armed", func(m *sim, id string) {
 			m.boot, m.failed["gen-4"] = "boot-3", &gens.Failed{Entry: entry4, Op: id, Booted: "agentbox-gen-3-k"}
@@ -738,8 +790,8 @@ func TestOSReconcile(t *testing.T) {
 	}
 }
 
-// TestArmedAlert: a trial root armed with --no-reboot, which no row holds, alerts once a day until a reboot tries it
-// (#29). A row's trial, and one a boot already tried, alert nothing.
+// TestArmedAlert: a trial that waits for root's reboot, also an earlier release's, which has no row, alerts once a day
+// until a reboot tries it (#29, #740). Any other row's trial, and one a boot already tried, alert nothing.
 func TestArmedAlert(t *testing.T) {
 	m := newOSSim(t)
 	c := m.clocked()
@@ -766,12 +818,22 @@ func TestArmedAlert(t *testing.T) {
 			t.Errorf("%d h later: %d alerts, want %d", tc.add, got, tc.want)
 		}
 	}
-	for _, p := range []*gens.Pending{{Gen: "gen-4", BootID: "boot-1", Op: "pnd_1"}, {Gen: "gen-4", BootID: "boot-0"}, nil} {
+	want := 2
+	for _, tc := range []struct {
+		p      *gens.Pending
+		alerts int
+	}{
+		{&gens.Pending{Gen: "gen-4", BootID: "boot-1", Op: "pnd_1"}, 0},
+		{&gens.Pending{Gen: "gen-4", BootID: "boot-1", Op: "pnd_1", NoReboot: true}, 1},
+		{&gens.Pending{Gen: "gen-4", BootID: "boot-0"}, 0},
+		{&gens.Pending{Gen: "gen-4", BootID: "boot-0", Op: "pnd_1", NoReboot: true}, 0},
+		{nil, 0},
+	} {
 		c.add(48 * hour)
-		m.trial = p
+		m.trial = tc.p
 		m.s.armedAlert()
-		if alerts() != 2 {
-			t.Errorf("%+v alerted", p)
+		if want += tc.alerts; alerts() != want {
+			t.Errorf("%+v: %d alerts, want %d", tc.p, alerts(), want)
 		}
 	}
 }

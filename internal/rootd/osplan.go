@@ -31,7 +31,7 @@ import (
 // maint.run.
 
 // SnapshotRecord is os/lists/current.json: the snapshot rootd plans from, when it last verified it, and each suite's
-// InRelease Date, the floor below which no later snapshot's may fall. The root CLI's os plan reads the dates too.
+// InRelease Date, the floor below which no later snapshot's may fall.
 var SnapshotRecord = filepath.Join(gens.StateDir, "lists", "current.json")
 
 const (
@@ -389,6 +389,8 @@ type osPkg struct{ name string }
 // While another OS change runs (osBusy, #29) it is BUSY before anything else. The protected floor (§3.3, #126) judges the
 // packages the request names before the slot and any unit (osfloor.Request),
 // and every entry of the closure before P (osfloor.Check): a refusal leaves no row, object or reservation.
+//
+// os.plan binds a human's request here too (#740), with no agent, slot or receipt; its reinstall has apt plan --reinstall.
 func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	b := binding{args: maps.Clone(args)}
 	if c.skipped("refuse") {
@@ -429,10 +431,18 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	remove := k.name == "os.pkg.remove"
 	words, bad := osplan.Words(remove, pkgs, x, inst, p.arch)
 	if bad >= 0 {
-		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages/" + strconv.Itoa(bad)},
-			Expect: "valid"}), "floor.os_words")
+		why := pkgs[bad] + ": the apt lists have no such package or version"
+		if remove {
+			why = pkgs[bad] + ": no such package is installed"
+		}
+		return b, denyBecause(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages/" + strconv.Itoa(bad)},
+			Expect: "valid"}), "floor.os_words", why)
 	}
-	if no, err := osfloor.Request(remove, pkgs, base); err != nil || len(no) > 0 {
+	kind := osfloor.Pkg
+	if c.protected {
+		kind = osfloor.PkgTest
+	}
+	if no, err := osfloor.Request(kind, remove, pkgs, base); err != nil || len(no) > 0 {
 		return b, k.refused(no, err)
 	}
 	t, rep := s.admitCAS(c, k.name, cas.Debs, 0) // the slot, before any unit
@@ -451,11 +461,11 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		log.Printf("%s: the booted generation: %q %v", k.name, gen, err)
 		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_base")
 	}
-	es, debs, acts, err := p.plan(words, snap, x, dir, status, inst)
+	es, debs, acts, err := p.plan(words, c.reinstall, snap, x, dir, status, inst)
 	switch {
 	case errors.Is(err, errNothing):
-		return b, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages"}, Expect: "valid"}),
-			"floor.os_nothing")
+		return b, denyBecause(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages"}, Expect: "valid"}),
+			"floor.os_nothing", err.Error())
 	case err != nil:
 		log.Printf("%s: plan: %v", k.name, err)
 		return b, denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osplan", trunc(err.Error(), 900))
@@ -472,7 +482,7 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	srcs, err := p.sources(filepath.Join(dir, "etc"))
 	var no osfloor.Refusals
 	if err == nil {
-		no, err = osfloor.Check(osfloor.Pkg, &pl, base, srcs...)
+		no, err = osfloor.Check(kind, &pl, base, srcs...)
 	}
 	if err != nil || len(no) > 0 {
 		return b, k.refused(no, err)
@@ -507,7 +517,7 @@ var errNothing = errors.New("nothing to install or remove")
 
 // plan runs one plan unit, twice if an unsigned kernel needs its signed image (osplan.Unsigned), in a work dir of its
 // own with the base's dpkg status and snapshot dir's lists and apt config bound read-only, and makes the closure.
-func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index, dir string, status []byte,
+func (p *osPlanner) plan(words []string, reinstall bool, snap *osplan.Snapshot, x *osplan.Index, dir string, status []byte,
 	inst map[string]string) ([]osplan.Entry, []osplan.Deb, []gens.Action, error) {
 	if err := os.MkdirAll(p.work, 0o700); err != nil {
 		return nil, nil, nil, err
@@ -521,7 +531,7 @@ func (p *osPlanner) plan(words []string, snap *osplan.Snapshot, x *osplan.Index,
 		return nil, nil, nil, err
 	}
 	u := osplan.Unit{Mode: osplan.ModePlan, ID: unitID("plan"), Work: w, Etc: filepath.Join(dir, "etc"), Lists: filepath.Join(dir, "lists"),
-		Exe: p.exe, Arch: p.arch}
+		Exe: p.exe, Arch: p.arch, Reinstall: reinstall}
 	acts, uris, err := osplan.PlanUnit(p.run, u, words, x)
 	if err != nil {
 		return nil, nil, nil, err
@@ -575,14 +585,15 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 		return "", err
 	}
 	if len(b.Debs) > 0 {
-		_, unit, _ := strings.Cut(debsUnit(id), "@") // a reconcile stops it by its row's id
+		_, unit, _ := strings.Cut(debsUnit(id), "@")                                      // a reconcile stops it by its row's id
+		same := func(e osplan.Entry) bool { return e.Op == "Inst" && e.Old == e.Version } // apt downloads one only with --reinstall
 		u := osplan.Unit{Mode: osplan.ModeDebs, ID: unit, Work: w, Etc: filepath.Join(snap, "etc"), Lists: filepath.Join(snap, "lists"),
-			Exe: pl.exe, Arch: pl.arch, Words: osplan.DebsWords(b.Entries)}
+			Exe: pl.exe, Arch: pl.arch, Words: osplan.DebsWords(b.Entries), Reinstall: slices.ContainsFunc(b.Entries, same)}
 		if err := pl.run(u); err != nil {
 			return "", err
 		}
 	}
-	if _, err := osplan.CheckDebs(filepath.Join(w, "debs"), b.Debs); err != nil {
+	if err := osplan.CheckDebs(filepath.Join(w, "debs"), b.Debs); err != nil {
 		return "", err
 	}
 	return pin.Put(cas.Debs, filepath.Join(w, "debs"))

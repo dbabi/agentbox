@@ -12,18 +12,18 @@ import (
 )
 
 // Arm sets generation b, which Build made, up for one trial boot (§3.3 step 5). It is the last step before the reboot: an
-// armed trial boots at the next reboot of any cause, and health then commits it. op is the row that holds rootd's
-// os_lock, "" for root's own apply, and plan names its closure. An error discards gen-M, except a next_entry write that
-// may have landed: then Arm returns the trial, still pending, with the error.
-func Arm(b Built, op, plan, top string) (*Pending, error) {
-	p, err := arm(b, op, plan)
+// armed trial boots at the next reboot of any cause, and rootd commits it once health finds it healthy. op is the row
+// that holds rootd's os_lock, plan names its closure, and noReboot says that root makes that reboot. An error discards
+// gen-M, except a next_entry write that may have landed: then Arm returns the trial, still pending, with the error.
+func Arm(b Built, op, plan string, noReboot bool, top string) (*Pending, error) {
+	p, err := arm(b, op, plan, noReboot)
 	if err != nil && p == nil {
 		err = discardBuild(top, b.Gen, err)
 	}
 	return p, err
 }
 
-func arm(b Built, op, plan string) (*Pending, error) {
+func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
 	if p, err := Settle(); err != nil {
 		return nil, err
 	} else if p != nil {
@@ -33,13 +33,8 @@ func arm(b Built, op, plan string) (*Pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 09_agentbox's one-shot fallback is the saved_entry; an emptied grubenv booted through the committed file has none
-	if env, err := ReadGrubEnv(); err != nil {
+	if err := restoreSaved(c); err != nil {
 		return nil, err
-	} else if env["saved_entry"] != c {
-		if err := SetGrubEnv("saved_entry", c); err != nil {
-			return nil, err
-		}
 	}
 	logf("update-grub")
 	if err := UpdateGrub(); err != nil {
@@ -54,7 +49,7 @@ func arm(b Built, op, plan string) (*Pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur}
+	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot}
 	pb, _ := json.Marshal(p)
 	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
 		return nil, err
@@ -68,6 +63,34 @@ func arm(b Built, op, plan string) (*Pending, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// restoreSaved makes the committed entry c grubenv's saved_entry, GRUB's default and 09_agentbox's one-shot fallback. An
+// emptied grubenv, which boots c through the committed file, has none.
+func restoreSaved(c string) error {
+	env, err := ReadGrubEnv()
+	if err != nil || env["saved_entry"] == c {
+		return err
+	}
+	logf("grubenv: saved_entry is %q again, not %q", c, env["saved_entry"])
+	return SetGrubEnv("saved_entry", c)
+}
+
+// SettleBoot is what a boot leaves to settle (§3.3 steps 6 and 8): it ends a trial the box fell back from, and on the
+// committed generation restores saved_entry. A running trial's grubenv is its commit's.
+func SettleBoot() error {
+	if _, err := Settle(); err != nil {
+		return err
+	}
+	gen, k, err := Booted()
+	if err != nil {
+		return err
+	}
+	c, err := CommittedEntry()
+	if err != nil || c != Entry(gen, k) {
+		return err
+	}
+	return restoreSaved(c)
 }
 
 // Disarm ends row op's generation gen with no reboot (#29): one its reboot never came for, one that was built and never

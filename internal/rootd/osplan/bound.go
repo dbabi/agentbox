@@ -40,6 +40,16 @@ func ParseBound(raw []byte) (Bound, error) {
 	return b, nil
 }
 
+// LoadPlan is osbuild-apply@'s read of the closure it builds, which rootd wrote for it: it must be the one with closure
+// hash approved, which the unit was started with (§3.3 step 2).
+func LoadPlan(raw []byte, approved string) (Bound, error) {
+	b, err := ParseBound(raw)
+	if err == nil && b.ClosureHash != approved {
+		err = fmt.Errorf("the closure is %s, not the bound %s", b.ClosureHash, approved)
+	}
+	return b, err
+}
+
 // DebBytes is what the closure's .debs hold.
 func (b Bound) DebBytes() int64 { return (&Plan{Debs: b.Debs}).Bytes() }
 

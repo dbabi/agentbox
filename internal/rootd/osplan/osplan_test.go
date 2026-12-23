@@ -399,7 +399,7 @@ func TestCompareVersions(t *testing.T) {
 }
 
 // TestWords: each word must name a listed package (at a listed version), or for a removal an installed one, else its
-// index is the INVALID_ARGS pointer; apt gets name, name=version or name-. The root CLI's words are held to the same.
+// index is the INVALID_ARGS pointer; apt gets name, name=version or name-.
 func TestWords(t *testing.T) {
 	x, _ := index(t)
 	inst := map[string]string{"hello:arm64": "2.10-5", "libfoo:all": "1:1.0-1"}
@@ -412,23 +412,15 @@ func TestWords(t *testing.T) {
 		{false, []string{"hello", "libfoo=1:1.0-1"}, []string{"hello", "libfoo=1:1.0-1"}, -1},
 		{false, []string{"hello", "nosuch"}, nil, 1},
 		{false, []string{"hello=9.9"}, nil, 0},
-		{false, []string{"systemd"}, nil, 0}, // only Tailscale lists it, and Tailscale may give only tailscale
-		{false, []string{"hello-"}, nil, 0},  // apt would read it as a removal
+		{false, []string{"systemd"}, nil, 0},       // only Tailscale lists it, and Tailscale may give only tailscale
+		{false, []string{"hello-"}, nil, 0},        // apt would read it as a removal
+		{false, []string{"hello=2.10-6-"}, nil, 0}, // no removal, and must not install 2.10-6
 		{true, []string{"hello", "libfoo"}, []string{"hello-", "libfoo-"}, -1},
 		{true, []string{"tailscale"}, nil, 0}, // listed, not installed
 	} {
 		w, bad := Words(c.remove, c.pkgs, x, inst, "arm64")
 		if bad != c.bad || !slices.Equal(w, c.want) {
 			t.Errorf("Words(%v, %v) = %v, %d; want %v, %d", c.remove, c.pkgs, w, bad, c.want, c.bad)
-		}
-	}
-	req := []string{"hello=2.10-6", "libfoo-"}
-	if w, err := rootWords(req, x, inst, "arm64"); err != nil || !slices.Equal(w, req) {
-		t.Errorf("rootWords(%q) = %q, %v", req, w, err)
-	}
-	for _, bad := range []string{"nosuch", "tailscale-", "hello=9.9", "hello=2.10-6-"} { // the last is no removal, and must not install 2.10-6
-		if w, err := rootWords([]string{bad}, x, inst, "arm64"); err == nil {
-			t.Errorf("rootWords(%q) = %q", bad, w)
 		}
 	}
 }
@@ -648,25 +640,24 @@ func TestCheckDebs(t *testing.T) {
 	os.WriteFile(filepath.Join(d, "a_1_arm64.deb"), []byte("aaaa"), 0o644)
 	os.Mkdir(filepath.Join(d, "partial"), 0o700)
 	debs := []Deb{{"a_1_arm64.deb", 4, "sha512", sum512("aaaa")}}
-	got, err := CheckDebs(d, debs)
-	if err != nil || len(got) != 1 || got[0] != (gens.Deb{File: "a_1_arm64.deb", Size: 4, SHA256: sumOf("aaaa")}) {
-		t.Fatalf("CheckDebs = %+v, %v", got, err)
+	if err := CheckDebs(d, debs); err != nil {
+		t.Fatal(err)
 	}
 	// the build's apt reads the dir read-only, and wants its partial dir there, empty
 	if st, err := os.Stat(filepath.Join(d, "partial")); err != nil || !st.IsDir() {
 		t.Errorf("no partial dir: %v", err)
 	}
 	os.WriteFile(filepath.Join(d, "partial", "a_1_arm64.deb"), []byte("aa"), 0o644)
-	if _, err := CheckDebs(d, debs); err == nil {
+	if err := CheckDebs(d, debs); err == nil {
 		t.Error("a partial download passed")
 	}
 	os.Remove(filepath.Join(d, "partial", "a_1_arm64.deb"))
 	os.WriteFile(filepath.Join(d, "b.deb"), nil, 0o644)
-	if _, err := CheckDebs(d, debs); err == nil {
+	if err := CheckDebs(d, debs); err == nil {
 		t.Error("an extra file passed")
 	}
 	os.Remove(filepath.Join(d, "b.deb"))
-	if _, err := CheckDebs(d, []Deb{{"a_1_arm64.deb", 4, "sha256", sumOf("bbbb")}}); err == nil {
+	if err := CheckDebs(d, []Deb{{"a_1_arm64.deb", 4, "sha256", sumOf("bbbb")}}); err == nil {
 		t.Error("a wrong hash passed")
 	}
 	// a symlink root in the unit made in place of debs/: refused before anything behind it goes, such as the os lock
@@ -674,7 +665,7 @@ func TestCheckDebs(t *testing.T) {
 	os.WriteFile(filepath.Join(host, "lock"), nil, 0o600)
 	l := filepath.Join(t.TempDir(), "debs")
 	os.Symlink(host, l)
-	if _, err := CheckDebs(l, nil); err == nil {
+	if err := CheckDebs(l, nil); err == nil {
 		t.Error("a symlinked debs dir passed")
 	}
 	if _, err := os.Stat(filepath.Join(host, "lock")); err != nil {
