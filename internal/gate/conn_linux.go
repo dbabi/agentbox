@@ -139,6 +139,14 @@ var refusing = make(chan struct{}, 64)
 // request, so its write doesn't fail before it reads the answer (at most 1 s or MaxAskRequest bytes).
 func (s *Server) busy(t *task, c *net.UnixConn, limit int64) {
 	defer c.Close()
+	if !t.hold(c) {
+		return
+	}
+	defer t.drop(c)
+	if t.app != 0 {
+		s.Apps.Busy(t.app, &fdFree{UnixConn: c}, limit)
+		return
+	}
 	if s.Busy != nil {
 		s.Busy(t.id, &fdFree{UnixConn: c}, limit)
 		return
@@ -157,16 +165,16 @@ func (s *Server) accept(t *task) {
 	n := cmp.Or(s.Conns, MaxConns)
 	slots := make(chan struct{}, n)
 	for {
-		c, err := broker.AcceptRetry(t.ln, "task "+t.id)
+		c, err := broker.AcceptRetry(t.ln, t.String())
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				log.Printf("task %s: accept: %v", t.id, err)
+				log.Printf("%s: accept: %v", t, err)
 			}
 			return
 		}
 		uc := c.(*net.UnixConn)
-		if uid, err := peerUID(uc); err != nil || uid != t.uid { // only that task's agent uid (§2.1)
-			log.Printf("task %s: refused peer uid %d (want %d): %v", t.id, uid, t.uid, err)
+		if uid, err := peerUID(uc); err != nil || uid != t.uid { // only that task's agent uid, or that app's (§2.1)
+			log.Printf("%s: refused peer uid %d (want %d): %v", t, uid, t.uid, err)
 			uc.Close()
 			continue
 		}
@@ -188,17 +196,17 @@ func (s *Server) accept(t *task) {
 	}
 }
 
-// serve is one task connection, past the peer check, tagged with the task so revoke closes it.
+// serve is one task or app connection, past the peer check, held so revoke closes it.
 func (s *Server) serve(t *task, c *net.UnixConn) {
 	defer c.Close()
-	t.mu.Lock()
-	if t.ended {
-		t.mu.Unlock()
+	if !t.hold(c) {
 		return
 	}
-	t.conns[c] = true
-	t.mu.Unlock()
-	defer func() { t.mu.Lock(); delete(t.conns, c); t.mu.Unlock() }()
+	defer t.drop(c)
+	if t.app != 0 {
+		s.Apps.Conn(t.app, t.agent, &fdFree{UnixConn: c})
+		return
+	}
 	if s.Conn != nil {
 		s.Conn(t.id, t.agent, &fdFree{UnixConn: c})
 		return
