@@ -11,25 +11,25 @@
 # podman
 CVE-2025-4953 podman gate hack/app-gate.sh:CVE-2025-4953 an app's RUN takes no --mount, and its build reads a root-owned copy app-<M> can't write (#748)
 CVE-2025-11395 podman gate internal/image/image_test.go:TestCheckRefusesCrafted podman load gets only archives image.Check passed: OCI layout files alone
-CVE-2026-19730 podman n/a agentbox runs no podman quadlet install: rootd writes an app's Quadlet files itself (#27)
+CVE-2026-19730 podman n/a agentbox runs no podman quadlet install: rootd writes each app's Quadlet files itself (internal/apprun)
 CVE-2026-33414 podman n/a the HyperV backend of podman machine, on Windows only
 CVE-2026-55686 podman gate internal/image/image_test.go:TestWorkdirSymlink rootd refuses a WORKDIR that resolves through a link (IMAGE_WORKDIR)
 CVE-2026-57231 podman gate internal/image/image_test.go:TestLint rootd refuses an Env entry with no = or with a * (IMAGE_ENV)
 CVE-2026-94603 podman gate internal/image/image_test.go:TestLint rootd refuses checkpoint annotations (IMAGE_CHECKPOINT), and rootless podman restores none
-CVE-2026-121885 podman gate hack/image-gate.sh:podman-auto-update masked for agents, and rootd refuses io.containers.autoupdate labels (TestLint)
+CVE-2026-121885 podman gate hack/image-gate.sh:podman-auto-update masked in every user manager, apps' too (app-gate.sh); rootd refuses io.containers.autoupdate labels (TestLint)
 CVE-2026-123876 podman gate internal/seccomp/seccomp_test.go:TestTaskSocketsAndNamespaces every container runs agentbox's profile: socket rules on the low 32 bits
 
 # crun
 CVE-2022-27650 crun n/a fixed upstream in 1.4.4, before 26.04's 1.21
 CVE-2025-24965 crun n/a the krun handler, fixed in 1.20: 26.04's 1.21 has the fix, and the box runs no krun
-CVE-2026-30892 crun n/a crun exec's -u: agentbox runs no podman exec, and tasks and attach start with podman run --user
+CVE-2026-30892 crun n/a crun exec's -u: agentbox runs no podman exec, and tasks, attach and app pods start with podman run --user
 CVE-2026-47766 crun n/a a bundle whose config mounts no /dev: podman mounts a fresh /dev in every container
 CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's 1.21 runs rootless, with no krun
 CVE-2026-88264 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-88265 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither
-CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: tasks run the release's image (#27)
-CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: /tmp and /home/agent are on the root
+CVE-2026-115521 crun n/a a crafted image or mount list leaves only the container's own root writable: an app's is its own layer, in its owner's 1/N, gone at its stop (--rm)
+CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: a task's /tmp and /home/agent and an app's /tmp are on the container's root
 
 # containers-common
 CVE-2024-9341 golang-github-containers-common n/a fixed upstream in 0.60.4 (GHSA-mc76-5925-c5p6), before 26.04's 0.66.0

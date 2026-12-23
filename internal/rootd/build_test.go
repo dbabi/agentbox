@@ -127,6 +127,10 @@ func (f *fakePodman) run(_ context.Context, a accounts.App, unit string, out io.
 	case "image":
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if slices.Contains(args, "{{json .Config}}") { // a start's read of the image's command
+			_, err := fmt.Fprint(out, `{"Entrypoint":null,"Cmd":["/app/run"]}`)
+			return err
+		}
 		_, err := fmt.Fprintln(out, f.tags[args[len(args)-1]])
 		return err
 	case "save":
@@ -142,6 +146,8 @@ func (f *fakePodman) run(_ context.Context, a accounts.App, unit string, out io.
 		f.mu.Lock()
 		delete(f.images, args[len(args)-1])
 		f.mu.Unlock()
+		return nil
+	case "ps": // the call that makes a new pause process
 		return nil
 	}
 	return fmt.Errorf("podman %s: not faked", args[0])
@@ -340,7 +346,10 @@ func TestDeployBuild(t *testing.T) {
 	}
 	img := rep["result"].(map[string]any)["digest"].(string)
 	user := "app-" + row["m"]
-	want := []string{"store " + user, "os", "stop " + user + " start=true", "pause " + user, user + " load", user + " build", user + " image", user + " save"}
+	// then the new image runs: agentbox-accounts.service for its ingress socket, the pause check, then the image's
+	// command, as the app
+	want := []string{"store " + user, "os", "stop " + user + " start=true", "pause " + user, user + " load", user + " build", user + " image", user + " save",
+		"os", "pause " + user, user + " image"}
 	if got := g.stepsNow(); !slices.Equal(got, want) {
 		t.Errorf("the effect's steps:\n got %v\nwant %v", got, want)
 	}
@@ -356,7 +365,7 @@ func TestDeployBuild(t *testing.T) {
 	if fmt.Sprint(g.pod.seen) != fmt.Sprint(wantSeen) {
 		t.Errorf("the build's context:\n got %v\nwant %v", g.pod.seen, wantSeen)
 	}
-	wantRow := map[string]string{"m": row["m"], "state": "stopped", "ctx": bound["casDigest"].(string), "image": img, "manifest": bound["manifestHash"].(string),
+	wantRow := map[string]string{"m": row["m"], "state": "running", "ctx": bound["casDigest"].(string), "image": img, "manifest": bound["manifestHash"].(string),
 		"containerfile": bound["containerfileDigest"].(string), "base": bound["baseDigest"].(string), "prevCtx": "", "prevImage": "", "prevManifest": "",
 		"prevContainerfile": "", "prevBase": "", "port": "8000", "exposure": "none", "egress": "[]", "deployed": "1"}
 	if fmt.Sprint(row) != fmt.Sprint(wantRow) {
@@ -384,9 +393,20 @@ func TestDeployBuild(t *testing.T) {
 	}
 
 	// a changed context asks; its build records the first as previous, and the holders move
+	// §5.3's order: the old pod stops while the row still names its image, and the new image starts after the record
 	g.context(t, "v2", map[string]string{"run": "#!/bin/sh\necho v2\n"})
+	var atStop []string
+	g.rt.onStop = func() { atStop = append(atStop, g.appRow(t, "web")["image"]) }
+	g.rt.take()
 	_, b2, rep := g.approved(t, "web", "v2")
+	g.rt.onStop = nil
 	row2 := g.appRow(t, "web")
+	calls := g.rt.take()
+	stop := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " stop "+user+"-pod.service") })
+	start := slices.IndexFunc(calls, func(c string) bool { return strings.Contains(c, " start "+user+"-pod.service") })
+	if !slices.Equal(atStop, []string{img}) || stop < 0 || start < stop || row2["state"] != "running" {
+		t.Errorf("the old pod: stopped with the row at %q, calls %q, row %s", atStop, calls, row2["state"])
+	}
 	if rep["ok"] != true || row2["ctx"] != b2["casDigest"] || row2["prevCtx"] != row["ctx"] || row2["prevImage"] != img || row2["prevManifest"] != row["manifest"] ||
 		row2["prevContainerfile"] != row["containerfile"] || row2["prevBase"] != row["base"] || row2["image"] == img {
 		t.Errorf("the second deploy: %v, row %v", rep, row2)
@@ -440,7 +460,8 @@ func TestDeployBuildRefusals(t *testing.T) {
 			if len(g.pod.images) != images {
 				t.Errorf("%d images, %d before: the failed one stays", len(g.pod.images), images)
 			}
-			if c.code != "" && !strings.Contains(g.chain(), `"detail":"`+c.code) {
+			// a DENY record goes out from its coalescer's goroutine (deny.go), after the reply
+			if c.code != "" && !eventually(func() bool { return strings.Contains(g.chain(), `"detail":"`+c.code) }) {
 				t.Errorf("no DENY record names %s for %s", c.code, id)
 			}
 		})
@@ -563,10 +584,16 @@ func TestDeployReconcile(t *testing.T) {
 }
 
 // #748: the pause check before a build: a stale pause.pid of the app is removed and audited as PAUSE_PID_STALE naming
-// app-<M>, and the build runs on.
+// app-<M>, and the build runs on. The start's check after the record finds the pause process the build's podman made.
 func TestDeployBuildPause(t *testing.T) {
 	g := newBuildRig(t)
-	g.s.tasks.cfg.Pause = func(a Account) (string, error) { g.step("pause " + a.Name); return "dead", nil }
+	why := "dead"
+	g.s.tasks.cfg.Pause = func(a Account) (string, error) {
+		g.step("pause " + a.Name)
+		w := why
+		why = ""
+		return w, nil
+	}
 	_, _, rep := g.approved(t, "web", "ctx")
 	user := "app-" + g.appRow(t, "web")["m"]
 	n := 0
