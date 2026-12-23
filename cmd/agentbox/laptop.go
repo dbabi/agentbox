@@ -644,11 +644,16 @@ func verifyHeads(l laptop, file, dir string, local bool) error {
 		bad++
 		fmt.Printf("audit verify: the head saved for %s, seq %d in %s: %s\n", h.ID, h.Seq, audit.SegName(uint64(h.Segment)), why)
 	}
-	if bad > 0 {
-		return fmt.Errorf("audit verify: heads: FAILED: %d of the %d heads saved for %s", bad, len(mine), l.box)
+	switch n, seg := len(mine), audit.SegName(uint64(top.Segment)); {
+	case bad > 0 && n == 1:
+		return fmt.Errorf("audit verify: heads: FAILED: the 1 head saved for %s", l.box)
+	case bad > 0:
+		return fmt.Errorf("audit verify: heads: FAILED: %d of the %d heads saved for %s", bad, n, l.box)
+	case n == 1:
+		fmt.Printf("audit verify: heads: OK: the chain holds the 1 head saved for %s, at seq %d in %s\n", l.box, top.Seq, seg)
+	default:
+		fmt.Printf("audit verify: heads: OK: the chain holds the %d heads saved for %s, the newest at seq %d in %s\n", n, l.box, top.Seq, seg)
 	}
-	fmt.Printf("audit verify: heads: OK: the chain holds the %d heads saved for %s, the newest at seq %d in %s\n", len(mine), l.box, top.Seq,
-		audit.SegName(uint64(top.Segment)))
 	return nil
 }
 
