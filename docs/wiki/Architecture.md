@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, workspace snapshots and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, workspace snapshots and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -554,19 +554,40 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Built in part (milestone 7): deploys, builds and pods. Still designed: exposure on the tailnet, egress, `app.logs`, `app.rollback` and `app.remove`.*
+*Built in part (milestone 7): deploys, builds, pods and exposure on the tailnet, which has run against a stand-in for Tailscale only. Still designed: egress, `app.logs`, `app.rollback` and `app.remove`.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
-- Requests reach an app through a socket bridge on loopback, which only root and the box's admins can open.
+- Requests reach an app through a socket bridge on loopback, which only root and the box's admins can open. `tailscaled`, which runs as root, opens it for an exposed app.
 - An agent starts, stops and restarts its own apps without a signature.
   An app that ends on its own is stopped, and the admin gets an alert.
-- An app can be exposed on the tailnet only.
+- An app can be exposed on the tailnet only ([below](#apps-on-your-tailnet)).
   Exposure to the LAN is out of scope for v1.
 - App images build offline, from a content-addressed snapshot of the build context.
 - A build starts from a base on an allowlist that only a human edits, `agentbox app base add|remove|list`.
   Each base is pinned by digest. rootd fetches it, checks every blob, the manifest, the config and its labels, and only then keeps it.
   The box starts with one base, the task image's `ubuntu:26.04`, and `system.info` tells an agent which bases are ready.
+
+#### Apps on your tailnet
+
+An app is private by default. Its manifest, `agentbox-app.json`, asks for more with `exposure`:
+
+| `exposure` | Where the app is served |
+|---|---|
+| `none` | Only on the box itself, to root and its admins. |
+| `tailnet` | On port 10000 plus the app's number, on the box's tailnet name: `https://<box>.<tailnet>.ts.net:10001` for app 1. |
+| `service` | As the Tailscale Service `svc:<agent>-<app>`, with a name of its own: `https://<agent>-<app>.<tailnet>.ts.net`. |
+
+- Every change of the exposure needs your signature on the laptop.
+  The approval says EXPOSED, and you type the exposure to sign.
+- Every device your tailnet's policy file allows can open an exposed app. agentbox checks no visitor, so the app must authenticate its users itself.
+- You need Tailscale on the box, with MagicDNS and HTTPS certificates on, as for the phone ([Phone](Phone.md#before-you-start)). You don't need the phone path.
+- A Service needs a tagged box, and an admin of the tailnet approves the box as its host in the Tailscale admin console. On a box with no tag the deploy fails, the app stays as it was, and rootd's journal says why.
+- The agent never learns the address. rootd's journal names it: `journalctl -u agentbox-rootd | grep 'is served at'`.
+- The entry follows the exposure you signed, not the app: it stays while the app is stopped, and leads nowhere then.
+- A redeploy that drops an address removes it before the new version starts. If it can't, because `tailscaled` is stopped, say, the app stays down and you get an alert. Start Tailscale, then have the agent start the app.
+- Tailnet grants follow a Service's name. When another agent of the same name had it before, the approval says SERVICE REUSED, and you type the name too.
+- No app is ever served on port 443 of the box's name. That is the approval page's, and a passkey's answer from any other address approves nothing.
 
 ## Control plane and approvals
 

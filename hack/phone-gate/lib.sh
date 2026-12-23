@@ -12,6 +12,16 @@ mkdir -p $G
 export BOX TS
 # tsed FILE CODE: python CODE edits the stand-in's FILE as m; B is the box's tailnet name
 tsed() { python3 -c 'import json,os,sys; f=sys.argv[1]; m=json.load(open(f)); B=os.environ["BOX"]; exec(sys.argv[2]); json.dump(m, open(f, "w"), indent=2)' "$TS/$1" "$2"; }
+# front_up: the stand-in front (/tmp/front), as root as tailscaled runs, serves what the stand-in tailscale reports on
+# 127.0.0.1:8445, and the hostile app for a /x mount on :8099; the hash of its key goes to $G/spki
+front_up() {
+  install -m 0755 /tmp/front $G/front && rm -f $G/spki || return 1
+  systemctl stop phone-gate-front.service 2>/dev/null; systemctl reset-failed phone-gate-front.service 2>/dev/null
+  systemd-run -q --unit=phone-gate-front $G/front -serve $TS/serve.json -box $BOX -listen 127.0.0.1:8445 -spki $G/spki -hostile 127.0.0.1:8099
+  for _ in $(seq 50); do [ -s $G/spki ] && return 0; sleep 0.2; done; return 1
+}
+# front ARGS... URL: curl's URL through the stand-in front, as a device on the tailnet gets it
+front() { curl -sk -m 10 --connect-to ::127.0.0.1:8445 "$@"; }
 # state: phone status's state and reason, "<state> <reason>"
 state() { $A phone status 2>/dev/null | python3 -c 'import json,sys; r=json.loads(sys.stdin.readline()); print(r.get("state", ""), r.get("reason", ""))'; }
 # err FILE: the error in the rootd reply on FILE's first line, decoded: the reply's JSON writes <, > and & as \u escapes

@@ -26,10 +26,10 @@ import (
 // tears the account down and archives its subvolumes. A failure after the row leaves it for the next run or reconcile
 // to repair, with the limit the add asked for (#209); a remove can't run again, so its failure says what redoes it.
 // Nothing keyed by the name reaches a new agent of that name (#363): the retire's transaction drops the agent's remotes
-// rows and their push policies and its cache alert window (#471) and denies its open asks, its list and go.private
-// patterns move into its archive, and once the OS half has stopped its tasks agentbox-git moves its repos and
-// agentbox-keys books its spend to <name>#<N> (#480). An add of a removed agent's name first clears what a failed or
-// cut removal left, and refuses while agentbox-git can't move the old repos.
+// rows and their push policies and its cache alert window (#471) and denies its open asks, its apps leave the tailnet
+// (#749), its list and go.private patterns move into its archive, and once the OS half has stopped its tasks
+// agentbox-git moves its repos and agentbox-keys books its spend to <name>#<N> (#480). An add of a removed agent's name
+// first clears what a failed or cut removal left, and refuses while agentbox-git can't move the old repos.
 func (s *server) agentOp(r request) reply {
 	o, _ := ops.Lookup(r.Op)
 	args, aerr := o.ValidateArgs(r.Args)
@@ -92,6 +92,7 @@ func (s *server) agentOp(r request) reply {
 		if _, perr := s.proxyPurge(name); perr != nil {
 			log.Printf("agent.remove %s: %v; its cache is deleted anyway", name, perr)
 		}
+		s.serveRetire(a) // no name on the tailnet leads to a removed agent's app (#749)
 		lerr := s.archiveLists(a)
 		oerr := s.applyOS()
 		if oerr != nil {

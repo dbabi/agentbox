@@ -23,16 +23,17 @@ import (
 )
 
 // The Tailscale serve check (ARCHITECTURE.md §5.4 Origin isolation, #344). The phone path holds only while :443 on
-// the box's tailnet name has exactly one handler, / to approvald, and :8443 exactly one, / to the ntfy front. rootd
-// is the only writer and checker of that config, and reads Tailscale's state fresh each time: at its start, before
-// each approve.sock call, and for phone.status, which agentbox os health asks.
+// the box's tailnet name has exactly one handler, / to approvald, and :8443 exactly one, / to the ntfy front, and
+// everything else is the exact entry of a live app_serve row (appserve.go, #749). rootd is the only writer and checker
+// of that config, and reads Tailscale's state fresh each time: at its start, before each approve.sock call, and for
+// phone.status, which agentbox os health asks.
 
 // TailscaleCLI is the CLI Tailscale's package installs. AGENTBOX_TEST_TAILSCALE names a stand-in on test VMs.
 const TailscaleCLI = "/usr/bin/tailscale"
 
 // The phone path's states. Any state but PhoneReady refuses every phone call; CLI approvals never ask.
 const (
-	PhoneOff   = "off"   // no CLI, tailscaled not running, or an empty serve config
+	PhoneOff   = "off"   // no CLI, tailscaled not running, or a serve config that is empty but for the apps' entries
 	PhoneReady = "ready" // the exact serve config, and every other condition the phone path needs
 	PhoneBad   = "bad"   // anything else: an ALERT phone_serve, and at most one ntfy alert an hour
 )
@@ -47,7 +48,7 @@ type PhoneCheck struct {
 }
 
 // phoneServe is the serve config the phone path needs, one entry per port, which tailscale serve --bg --yes
-// --https=<port> <target> writes: approvald on 443, the ntfy front on 8443.
+// --https=<port> <target> writes: approvald on 443, the ntfy front on 8443. An app's entry is a serveEntry.
 var phoneServe = []struct{ port, target string }{{"443", "http://127.0.0.1:43100"}, {"8443", "http://127.0.0.1:43200"}}
 
 // tsTimeout and tsMax bound each read of the check; a tailscale serve write gets tsWrite.
@@ -68,35 +69,53 @@ type tsStatus struct {
 type tsPrefs struct {
 	RunSSH, RunWebClient bool
 	OperatorUser         string
+	AdvertiseServices    []string
 }
 
-// tsRead is one fresh read of Tailscale's state. off says why the phone path is off before any check (no CLI,
-// tailscaled not running); read is a read that failed while tailscaled runs, which makes the check bad.
+// tsRead is one fresh read of Tailscale's state, with the live app_serve rows. off says why the phone path is off before
+// any check (no CLI, which sets none too, or tailscaled not running); read is a read that failed while tailscaled runs,
+// which makes the check bad.
 type tsRead struct {
 	off, read string
+	none      bool
 	status    tsStatus
 	serve     map[string]any
 	prefs     tsPrefs
+	apps      []serveEntry
 }
 
-// tailscale runs the CLI at path with args: d at most, 1 MiB of output at most, stderr dropped, and only LC_ALL and
-// PATH in its environment, so no TS_ variable points it elsewhere.
+// tailscale runs the CLI at path with args: d at most, 1 MiB of output at most, and only LC_ALL and PATH in its
+// environment, so no TS_ variable points it elsewhere. A failure's error ends with the start of its stderr.
 func tailscale(path string, d time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	c := exec.CommandContext(ctx, path, args...)
 	c.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 	c.WaitDelay = time.Second
-	out := &capped{max: tsMax}
-	c.Stdout = out
+	out, errb := &capped{max: tsMax}, &head{max: 256}
+	c.Stdout, c.Stderr = out, errb
 	err := c.Run()
 	switch {
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("timed out after %v", d)
 	case out.over:
 		return nil, errors.New("printed over 1 MiB")
+	case err != nil && len(errb.b) > 0:
+		err = fmt.Errorf("%w: %s", err, escaped(strings.Join(strings.Fields(string(errb.b)), " ")))
 	}
 	return out.b, err
+}
+
+// head keeps the first max bytes written to it and takes the rest: a reader of stderr that stopped early would end the CLI
+// by SIGPIPE.
+type head struct {
+	b   []byte
+	max int
+}
+
+func (h *head) Write(p []byte) (int, error) {
+	h.b = append(h.b, p[:min(len(p), h.max-len(h.b))]...)
+	return len(p), nil
 }
 
 // tsPath is the tailscale CLI rootd runs.
@@ -115,14 +134,22 @@ func (s *server) tsRun(d time.Duration, args ...string) ([]byte, error) {
 	return tailscale(s.tsPath(), d, args...)
 }
 
-// readTailscale reads Tailscale's state for the check, each read for at most tsTimeout. No CLI at tsPath is off.
+// readTailscale reads Tailscale's state for the check, each read for at most tsTimeout, and the live app_serve rows. No
+// CLI at tsPath is off.
 func (s *server) readTailscale() tsRead {
 	if s.tsCLI == nil {
 		if _, err := os.Stat(s.tsPath()); errors.Is(err, fs.ErrNotExist) {
-			return tsRead{off: "no tailscale CLI at " + s.tsPath()}
+			return tsRead{off: "no tailscale CLI at " + s.tsPath(), none: true}
 		}
 	}
-	return readWith(func(args ...string) ([]byte, error) { return s.tsRun(tsTimeout, args...) })
+	r := readWith(func(args ...string) ([]byte, error) { return s.tsRun(tsTimeout, args...) })
+	if r.off+r.read == "" {
+		var err error
+		if r.apps, err = s.serveRows(`true`); err != nil {
+			return tsRead{read: "rootd.db's app_serve rows: " + err.Error()}
+		}
+	}
+	return r
 }
 
 // readWith is readTailscale with run standing in for the CLI. status fails with an exit status when tailscaled does
@@ -231,7 +258,8 @@ func boxOf(st tsStatus) (string, string) {
 }
 
 // phoneCheck decides the state from one read and the box phone setup recorded ("" for none, or for a check that
-// ignores it). Each condition the phone path needs has its own reason.
+// ignores it). Each condition the phone path needs has its own reason. The apps' exact entries come out of the serve
+// config first (lessApps): an app alone turns no phone path on, and one that is missing makes none bad.
 func phoneCheck(r tsRead, recorded string) PhoneCheck {
 	switch {
 	case r.off != "":
@@ -244,6 +272,10 @@ func phoneCheck(r tsRead, recorded string) PhoneCheck {
 	box, why := boxOf(r.status)
 	if why != "" {
 		return PhoneCheck{State: PhoneBad, Reason: "name", Detail: why}
+	}
+	serve := lessApps(r.serve, box, r.apps)
+	if emptyServe(serve) {
+		return PhoneCheck{State: PhoneOff, Detail: "the serve config holds only apps' entries"}
 	}
 	c := PhoneCheck{State: PhoneBad, Box: box}
 	switch {
@@ -260,7 +292,7 @@ func phoneCheck(r tsRead, recorded string) PhoneCheck {
 	case r.prefs.RunWebClient:
 		c.Reason, c.Detail = "webclient", "the Tailscale web client is on (RunWebClient)"
 	default:
-		c.Reason, c.Detail = serveCheck(r.serve, box, false)
+		c.Reason, c.Detail = serveCheck(serve, box, false)
 	}
 	if c.Reason == "" {
 		return PhoneCheck{State: PhoneReady, Box: box}
@@ -268,8 +300,9 @@ func phoneCheck(r tsRead, recorded string) PhoneCheck {
 	return c
 }
 
-// serveCheck compares a serve config with phoneServe on box: "" when it is exactly that, with every other field
-// absent or zero, else a reason and the field. own takes either entry alone too: phone setup's "agentbox's own".
+// serveCheck compares a serve config, less its apps' entries, with phoneServe on box: "" when it is exactly that, with
+// every other field absent or zero, else a reason and the field. own takes either entry alone too: phone setup's
+// "agentbox's own".
 func serveCheck(sc map[string]any, box string, own bool) (string, string) {
 	want := map[string]string{}
 	for _, e := range phoneServe {
@@ -376,7 +409,8 @@ func nonZero(m map[string]any, known string) []string {
 }
 
 // phoneState is the serve check's memory: the last state it logged and the last bad reason it ALERTed, so each new
-// one logs once; setup runs one phone.setup at a time, and each check waits for a running one.
+// one logs once; setup is held by whatever writes the serve config, one phone.setup, deploy or convergence at a time,
+// and each check waits for a running one.
 type phoneState struct {
 	mu          sync.Mutex
 	last, alert string
@@ -446,8 +480,8 @@ func (s *server) phoneReady() (string, bool) {
 	return c.Box, c.State == PhoneReady
 }
 
-// setupRefusal is why phone setup must not touch the box, "" if it may, and the box's name.
-func setupRefusal(r tsRead) (string, string) {
+// serveRefusal is why nothing can be served on the box's tailnet name, "" if it can, and that name.
+func serveRefusal(r tsRead) (string, string) {
 	switch {
 	case r.off != "":
 		return "", r.off + ": install Tailscale from its own instructions and log in first"
@@ -461,6 +495,15 @@ func setupRefusal(r tsRead) (string, string) {
 		why = "MagicDNS is off: turn it on in the tailnet's DNS settings"
 	case !slices.Contains(r.status.CertDomains, box):
 		why = "HTTPS certificates are off, or none is for " + box + ": turn them on in the tailnet's DNS settings"
+	}
+	return box, why
+}
+
+// setupRefusal is why phone setup must not touch the box, "" if it may, and the box's name.
+func setupRefusal(r tsRead) (string, string) {
+	box, why := serveRefusal(r)
+	switch {
+	case why != "":
 	case r.prefs.OperatorUser != "":
 		why = fmt.Sprintf("Tailscale has the operator user %q, who could change the serve config: tailscale set --operator=", r.prefs.OperatorUser)
 	case r.prefs.RunSSH:
@@ -468,7 +511,7 @@ func setupRefusal(r tsRead) (string, string) {
 	case r.prefs.RunWebClient:
 		why = "the Tailscale web client is on: tailscale set --webclient=false"
 	default:
-		if reason, d := serveCheck(r.serve, box, true); reason != "" {
+		if reason, d := serveCheck(lessApps(r.serve, box, r.apps), box, true); reason != "" {
 			why = "the serve config holds more than agentbox's own entries (" + reason + ": " + d + "): remove them, or run tailscale serve reset"
 		}
 	}
@@ -476,9 +519,10 @@ func setupRefusal(r tsRead) (string, string) {
 }
 
 // phoneSetup is phone.setup{rotateToken?} (agentbox phone setup, #344). It refuses, writing nothing, unless setupRefusal
-// passes. Then INTENT, the two tailscale serve entries, a read-back that must be ready, ntfy's base URL and its
-// read-only phone user (phoneNtfy), control/phone.json and RESULT. The token and the alert topic are in the reply only.
-// The new record has no tainted mark; the reply names the one the old record had, for the CLI's warning (#646).
+// passes. Then INTENT, the two tailscale serve entries and the apps' (serveConverge, #749), a read-back that must be
+// ready, ntfy's base URL and its read-only phone user (phoneNtfy), control/phone.json and RESULT. The token and the
+// alert topic are in the reply only. The new record has no tainted mark; the reply names the one the old record had, for
+// the CLI's warning (#646), and what went wrong with an app's entry, which fails no setup.
 func (s *server) phoneSetup(r request) reply {
 	s.phone.setup.Lock()
 	defer s.phone.setup.Unlock()
@@ -495,7 +539,7 @@ func (s *server) phoneSetup(r request) reply {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
 	old, _ := ntfy.ReadPhone(ntfy.PhonePath) // its tainted mark, which the reply names: the setup clears it
-	topic, token, err := s.phoneApply(box, r.RotateToken)
+	topic, token, apps, err := s.phoneApply(box, r.RotateToken)
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed", "outputs": map[string]any{"box": box}}
 	if err != nil {
 		res = map[string]any{"type": "RESULT", "opId": id, "status": "failed", "detail": trunc(err.Error(), 1024)} // the sink's cap
@@ -512,28 +556,33 @@ func (s *server) phoneSetup(r request) reply {
 	if old.Tainted != "" {
 		rep["tainted"] = old.Tainted
 	}
+	if apps != nil {
+		log.Printf("phone.setup: the apps' serve entries: %s", escaped(apps.Error()))
+		rep["apps"] = trunc(apps.Error(), 4096)
+	}
 	return rep
 }
 
-// phoneApply is phone setup's effect, after its INTENT: it returns the alert topic and the phone user's token.
-func (s *server) phoneApply(box string, rotate bool) (string, string, error) {
+// phoneApply is phone setup's effect, after its INTENT: it returns the alert topic and the phone user's token, and what
+// it could not do about the apps' serve entries.
+func (s *server) phoneApply(box string, rotate bool) (topic, token string, apps, err error) {
 	for _, e := range phoneServe {
 		if _, err := s.tsRun(tsWrite, "serve", "--bg", "--yes", "--https="+e.port, e.target); err != nil {
-			return "", "", fmt.Errorf("tailscale serve --https=%s: %v", e.port, err)
+			return "", "", nil, fmt.Errorf("tailscale serve --https=%s: %v", e.port, err)
 		}
 	}
+	apps = s.serveConverge()
 	if c := phoneCheck(s.readTailscale(), ""); c.State != PhoneReady || c.Box != box {
-		return "", "", fmt.Errorf("the serve config read back %s (%s: %s), not ready for %s", c.State, c.Reason, c.Detail, box)
+		return "", "", apps, fmt.Errorf("the serve config read back %s (%s: %s), not ready for %s", c.State, c.Reason, c.Detail, box)
 	}
 	nt := s.cfg.PhoneNtfy
 	if nt == nil {
 		nt = phoneNtfyUnit
 	}
-	topic, token, err := nt(box, rotate)
-	if err != nil {
-		return "", "", err
+	if topic, token, err = nt(box, rotate); err != nil {
+		return "", "", apps, err
 	}
-	return topic, token, ntfy.WritePhone(ntfy.PhonePath, ntfy.Phone{Box: box})
+	return topic, token, apps, ntfy.WritePhone(ntfy.PhonePath, ntfy.Phone{Box: box})
 }
 
 // phoneNtfyUnit runs `agentbox ntfy phone` in a transient unit, since rootd's sandbox keeps /etc and ntfy's state

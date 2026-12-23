@@ -262,10 +262,10 @@ func TestPhoneApprove(t *testing.T) {
 }
 
 // #25: every check of an assertion, for ES256 and EdDSA. Only https://<box> passes: not :443, a trailing /, /x, upper
-// case, http, :8443, an app's :10001, another name or a second origin key; and only a webauthn.get with crossOrigin
-// absent or false and no topOrigin, the challenge of the row's own H, the box's rpIdHash, UP and UV and no AT, a
-// signature by the passkey's own key (one flipped byte of it, or another key's, is refused), a credential id of the
-// lookup and its approver's userHandle. Each is refused with the row's state, nonce, signer and sig, the passkey's
+// case, http, :8443, an app's :10001 or its Service, another name or a second origin key; and only a webauthn.get with
+// crossOrigin absent or false and no topOrigin, the challenge of the row's own H, the box's rpIdHash, UP and UV and no
+// AT, a signature by the passkey's own key (one flipped byte of it, or another key's, is refused), a credential id of
+// the lookup and its approver's userHandle. Each is refused with the row's state, nonce, signer and sig, the passkey's
 // counter and last_used_at, the effects and the INTENTs as they were, and the ALERT phone_assertion counts add up to
 // the refusals, the first naming its row and check. Then the valid assertion approves the row.
 func TestPhoneChecks(t *testing.T) {
@@ -286,6 +286,7 @@ func TestPhoneChecks(t *testing.T) {
 			{"http", func(a *webauthntest.Assertion) { a.Set("origin", "http://"+tsBox) }},
 			{":8443", func(a *webauthntest.Assertion) { a.Set("origin", "https://"+tsBox+":8443") }},
 			{":10001", func(a *webauthntest.Assertion) { a.Set("origin", "https://"+tsBox+":10001") }},
+			{"an app's Service", func(a *webauthntest.Assertion) { a.Set("origin", "https://claude-web.tail1234.ts.net") }},
 			{"another name", func(a *webauthntest.Assertion) { a.Set("origin", "https://other.tail1234.ts.net") }},
 			{"a second origin key", func(a *webauthntest.Assertion) {
 				a.ClientData = append(a.ClientData, webauthntest.Field{Key: "origin", Value: "https://" + tsBox})

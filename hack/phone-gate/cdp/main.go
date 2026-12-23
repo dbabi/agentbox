@@ -1,8 +1,9 @@
-// Command cdp is hack/phone-gate.sh's browser on the Mac (#354): pinned Chrome for Testing, headless, driven over the
-// Chrome DevTools Protocol on a pipe, so it opens no debugging port, with a virtual authenticator as its passkey.
-// Chrome reaches only the box's name, mapped to the gate's tunnel; every other name fails to resolve.
+// Command cdp is hack/phone-gate.sh's and hack/app-gate.sh's browser on the Mac (#354, #749): pinned Chrome for Testing,
+// headless, driven over the Chrome DevTools Protocol on a pipe, so it opens no debugging port, with a virtual
+// authenticator as its passkey. Chrome reaches only the names -map gives, the box's and a Service's, each at any port
+// through the gate's one tunnel; every other name fails to resolve.
 //
-//	cdp serve -sock S -chrome BIN -profile DIR -map HOST=127.0.0.1:PORT -spki PIN
+//	cdp serve -sock S -chrome BIN -profile DIR -map HOST[,HOST...]=127.0.0.1:PORT -spki PIN
 //	cdp -sock S open URL | eval JS | wait JS [SECONDS] | hold PATTERN | held [SECONDS] | release | requests | creds | stop
 //	cdp render < REPLY
 //
@@ -120,14 +121,14 @@ func serve(args []string) error {
 	sock := fl.String("sock", "", "the Unix socket to answer on")
 	chrome := fl.String("chrome", "", "Chrome for Testing's binary")
 	profile := fl.String("profile", "", "a new, empty profile dir")
-	host := fl.String("map", "", "HOST=127.0.0.1:PORT: the box's name and the tunnel it goes to")
+	host := fl.String("map", "", "HOST[,HOST...]=127.0.0.1:PORT: the names Chrome reaches and the tunnel they go to")
 	spki := fl.String("spki", "", "the base64 SHA-256 of the front's public key")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
 	name, to, ok := strings.Cut(*host, "=")
 	if !ok || *sock == "" || *chrome == "" || *profile == "" || *spki == "" || !strings.HasPrefix(to, "127.0.0.1:") {
-		return errors.New("serve needs -sock, -chrome, -profile, -map HOST=127.0.0.1:PORT and -spki")
+		return errors.New("serve needs -sock, -chrome, -profile, -map HOST[,HOST...]=127.0.0.1:PORT and -spki")
 	}
 	b, err := launch(*chrome, *profile, name, to, *spki)
 	if err != nil {
@@ -179,9 +180,13 @@ func launch(chrome, profile, name, to, spki string) (*browser, error) {
 		return nil, err
 	}
 	b := &browser{calls: map[int]chan json.RawMessage{}, w: toChrome, dead: make(chan struct{})}
+	rules := ""
+	for _, n := range strings.Split(name, ",") {
+		rules += "MAP " + n + " " + to + ", "
+	}
 	b.cmd = exec.Command(chrome, "--headless", "--remote-debugging-pipe", "--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check",
 		"--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-default-apps", "--use-mock-keychain",
-		"--password-store=basic", "--host-resolver-rules=MAP "+name+" "+to+", MAP * ~NOTFOUND", "--ignore-certificate-errors-spki-list="+spki,
+		"--password-store=basic", "--host-resolver-rules="+rules+"MAP * ~NOTFOUND", "--ignore-certificate-errors-spki-list="+spki,
 		"about:blank")
 	b.cmd.ExtraFiles = []*os.File{inR, fromChrome}
 	b.cmd.Stdout, b.cmd.Stderr = os.Stderr, os.Stderr
