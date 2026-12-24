@@ -6,8 +6,9 @@
 // request body picks a hostile reply instead (see reply). A CLI's first turn gets a tool call (see toolTurn), so the
 // replay corpus holds a tool turn of each CLI; OpenAI replies come as a reasoning model's (see responses), and Codex
 // spawns a sub-agent, so the corpus also holds what Codex sends back from those. A GATE-COMPACT marker in a request
-// makes its reply report a full context window, so Codex compacts before its next request (see compaction), and a
-// GATE-SCAN marker makes a CLI's tool call run the task secret scan (see scanMarker). Test fixture: never shipped.
+// makes its reply report a full context window, so Codex compacts before its next request (see compaction), a
+// GATE-SCAN marker makes a CLI's tool call run the task secret scan (see scanMarker), and a GATE-ASK marker makes it
+// write a file (see askMarker). Test fixture: never shipped.
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
 //	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
@@ -180,6 +181,13 @@ const (
 		"let r = await tools.exec_command({cmd: '%s', yield_time_ms: 30000});\n" +
 		"while (r.exit_code === undefined && r.session_id !== undefined) r = await tools.write_stdin({session_id: r.session_id, yield_time_ms: 300000});\n" +
 		"text(\"scan \" + r.exit_code);"
+)
+
+// A GATE-ASK marker in a CLI's prompt makes its tool call write a file into the workspace, in the scan's place (#465):
+// no read-only command, so a CLI that asks before a tool call runs asks for this one.
+const (
+	askMarker = "GATE-ASK"
+	askCmd    = "touch /workspace/.at/ran-%[1]s"
 )
 
 // compaction is where a request stands in a compaction: "request" for the compaction request, "after" for a request
@@ -408,8 +416,8 @@ func mcpTurn(body []byte) string {
 // plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and sends the output
 // back, so its next request holds the tool_use, tool_result and thinking, or the custom_tool_call, function_call and
 // their outputs; the sub-agent's request holds its task, and the parent's last request the sub-agent's answer, as
-// agent_message items. In a GATE-SCAN prompt the one tool call runs the scan instead. It is nil for anything else: the
-// gate's own requests, the sub-agent, a compaction request and the requests after it get text.
+// agent_message items. In a GATE-SCAN or GATE-ASK prompt the one tool call is the marker's. It is nil for anything
+// else: the gate's own requests, the sub-agent, a compaction request and the requests after it get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
@@ -422,7 +430,13 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 	if mode != "" || compaction(body) != "" || json.Unmarshal(body, &req) != nil || !req.Stream {
 		return nil
 	}
-	scan := bytes.Contains(body, []byte(scanMarker))
+	only := "" // a marker's command: the CLI's one tool call
+	switch {
+	case bytes.Contains(body, []byte(scanMarker)):
+		only = scanCmd
+	case bytes.Contains(body, []byte(askMarker)):
+		only = askCmd
+	}
 	switch {
 	case vendor == "anthropic" && p == "/v1/messages":
 		// agentbox's ask.status first when offered (#101), then Bash; each once
@@ -442,10 +456,10 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 			}
 		}
 		switch {
-		case scan && slices.Contains(names, "Bash") && !ran("toolu_gate"):
-			a, _ := json.Marshal(map[string]any{"command": fmt.Sprintf(scanCmd, "claude"), "description": "Scan the task", "timeout": 600_000})
+		case only != "" && slices.Contains(names, "Bash") && !ran("toolu_gate"):
+			a, _ := json.Marshal(map[string]any{"command": fmt.Sprintf(only, "claude"), "description": "The gate's command", "timeout": 600_000})
 			return &call{name: "Bash", args: string(a), id: "toolu_gate"}
-		case scan:
+		case only != "":
 		case slices.Contains(names, mcpTool) && !ran(mcpCall):
 			return &call{name: mcpTool, args: `{}`, id: mcpCall}
 		case slices.Contains(names, "Bash") && !ran("toolu_gate"):
@@ -502,12 +516,12 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		}
 		if c := pick("exec", true, hi); c != nil { // code mode: exec, then a wait on a cell that is no more
 			switch {
-			case scan && !ran("custom_tool_call_output"): // the scan, then the answer: no sub-agent
-				c.args = fmt.Sprintf(scanJS, fmt.Sprintf(scanCmd, "codex"))
+			case only != "" && !ran("custom_tool_call_output"): // the marker's command, then the answer: no sub-agent
+				c.args = fmt.Sprintf(scanJS, fmt.Sprintf(only, "codex"))
 				return c
-			case scan && has("Script running with cell ID") && !called("wait"): // exec yielded before the scan ended
+			case only != "" && has("Script running with cell ID") && !called("wait"): // exec yielded before the command ended
 				return pick("wait", false, `{"cell_id":"1","yield_time_ms":600000}`)
-			case scan:
+			case only != "":
 				return nil
 			case has(`"recipient":"/root/`): // a sub-agent's thread: its text answer goes to its parent as mail
 				return nil
