@@ -197,8 +197,8 @@ within() { awk -v n="$2" -v c="$3" -v lo="$4" -v hi="$5" '$c < lo || $c > hi {ba
 # 200 probes of each op of $OPS a thread, each thread from a random point of its 1.1 s pace; their lines in
 # $G/lat-RUN.all, the pad log's in $G/pad-RUN.log. Meanwhile root asks rootd for sets.refill, what its 5-min timer runs,
 # 10 times 20 s apart, so every run's misses cross refills: their replies in $G/refills-RUN. Then its bounds: 10,000
-# probes of each op, every one a miss 200 to $HI ms after its request ($AT in words), and 200-205 ms after receipt in the
-# pad log (agentbox-git, not rootd, floors a fetch)
+# probes of each op, every one a miss 200-215 ms after its request, and 200-205 ms after receipt in the pad log
+# (agentbox-git, not rootd, floors a fetch)
 misses() { rn=$1 # the check strings read rn: their $1 is check's own
   rm -rf $G/lat && mkdir -p $G/lat && : > $PAD
   for i in $(seq 1 50); do t=$(new va) && mkdir $G/lat/$t && chown ag-va $G/lat/$t && echo "$t"; done > $G/lat.tasks
@@ -212,8 +212,8 @@ misses() { rn=$1 # the check strings read rn: their $1 is check's own
   for op in $OPS; do
     awk -v o=$op '$1 == o && $2 == "b" {print $3}' $G/lat-$rn.all > $G/ks-$rn-$op.1; awk -v o=$op '$1 == o && $2 == "miss" {print $3}' $G/lat-$rn.all > $G/ks-$rn-$op.2
     awk -v o=$op '$1 == o' $G/lat-$rn.all > $G/lat.$op; awk -v o=$op '$1 == o && $2 == "NOT_FOUND_OR_NOT_OWNED"' $G/pad-$rn.log > $G/pad.$op
-    check "C-G7 latency, run $rn: 10,000 $op probes from 50 tasks, each a miss, $AT after its request" '
-      [ "$(awk "\$4 != \"NOT_FOUND_OR_NOT_OWNED\" && \$4 != \"404/NOT_FOUND_OR_NOT_OWNED\"" $G/lat.$op | wc -l)" = 0 ] && within $G/lat.$op 10000 3 200 $HI'
+    check "C-G7 latency, run $rn: 10,000 $op probes from 50 tasks, each a miss, 200-215 ms after its request" '
+      [ "$(awk "\$4 != \"NOT_FOUND_OR_NOT_OWNED\" && \$4 != \"404/NOT_FOUND_OR_NOT_OWNED\"" $G/lat.$op | wc -l)" = 0 ] && within $G/lat.$op 10000 3 200 215'
     stats $G/lat.$op 2 "latency run $rn: $op, request to reply, ms:"
     [ $op != fetch ] || continue
     check "C-G7 latency, run $rn: the pad log has each of the 10,000 $op misses 200-205 ms after receipt" 'within $G/pad.$op 10000 3 200 205'
@@ -559,7 +559,7 @@ check "the relay answers for decide" 'relay "1 0.95"'
 before=$(overruns) n0=$(relayed)
 busy
 check "latency: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
-PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va" OPS="repo.push ask.status fetch" HI=215 AT="200-215 ms"
+PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va" OPS="repo.push ask.status fetch"
 twice "C-G7 latency: @, B's live item against a missing one" misses "" $OPS
 check "C-G7 latency: decide saw none of the repo.push misses" '[ "$(relayed)" = "$n0" ]'
 # asker AGENT RUN CAUSE APP: 17 file.writes of AGENT's under /srv/APP, one after another, since an agent has one
@@ -630,8 +630,7 @@ check "the relay answers for decide" 'relay "1 0.95"'
 before=$(overruns) n0=$(relayed)
 busy
 check "applatency: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
-# no upper bound at the client, where a stall of the host counts too: rootd's own time has one, in the pad log (#32)
-PROBE="appmisses cnryappsvc $(head -1 $G/snap-b)" OPS="app.status app.restart workspace.restore" HI=60000 AT="200 ms or more"
+PROBE="appmisses cnryappsvc $(head -1 $G/snap-b)" OPS="app.status app.restart workspace.restore"
 twice "C-G7 latency: @, B's live item against a missing one" misses app $OPS
 idle
 check "C-G7 latency: decide saw none of the workspace.restore misses, and 0 PAD_OVERRUN records" '[ "$(relayed)" = "$n0" ] && [ "$(overruns)" = "$before" ]'
