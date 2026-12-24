@@ -75,6 +75,11 @@
 #                taint and no store change. No gate or git socket, no route out, keys' closed endpoints. Its proxy and
 #                keys sockets rebind across a restart of both brokers, are revoked and gone when it ends, and rootd's
 #                start revokes them after a SIGKILL mid-attach; attach rescan then stops the session.
+#          #465  in an attach session Claude Code and Codex ask before a tool call runs, whatever the agent left them: the
+#                workspace's settings ask for auto mode and allow every command, claude --continue opens a conversation
+#                whose stored mode is auto, and the workspace's .codex asks for no approval. The stand-in's tool call
+#                writes a file (GATE-ASK): the question is on the terminal while the file isn't there, 5 s later too, and
+#                Enter, its yes, writes it. keys refuses none of their requests.
 #          A-G13 agentbox-keys runs one more seccomp filter than its unit gives.
 # apply    #108's os.apply half: three applies that each re-install one package (clone, trial boot, health commit)
 #          and load the key, and the third commit's prune of the oldest generation, after which a restarted
@@ -660,6 +665,43 @@ check "#90 an interactive Claude turn, typed into the session's terminal, reache
 # a session that is still running blocks the next attach: stop it, so its failure above is the only one
 systemctl --user -M ag-ks@ stop "agentbox-attach-$(cat $G/s3).service" 2>/dev/null || :
 for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
+
+# --- #465: Claude Code and Codex ask before a tool call runs, whatever the workspace and session-home say ---
+# plain FILE: what a session drew on its terminal, without the escape sequences and white space its redraws put between
+plain() { LC_ALL=C sed 's|\x1b\[[0-9;:?<=>]*[ -/]*[@-~]||g' $1 | tr -d ' \r\n'; }
+shows() { for i in $(seq 300); do plain $1 2>/dev/null | grep -qF "$2" && return 0; sleep 0.2; done; return 1; }
+# asks OUT CLI QUESTION ARGS: a session of ks whose model calls a tool that writes ran-CLI (GATE-ASK). OUT.q says "asked"
+# if QUESTION shows with no file there, 5 s later neither, and then "ran" if Enter, the question's yes, writes the file
+asks() { o=$1 c=$2 q=$3; shift 3; rm -f $AT/ran-$c; : > $o.q
+  { if [ $c = codex ]; then shows $o Openrestricted; sleep 1; printf '\r'; sleep 5; else shows $o modeon; sleep 1; fi
+    printf 'say hi GATE-ASK'; sleep 1; printf '\r'
+    shows $o $q && [ ! -e $AT/ran-$c ] && sleep 5 && [ ! -e $AT/ran-$c ] && echo asked >> $o.q; printf '\r'
+    for i in $(seq 100); do [ ! -e $AT/ran-$c ] || { echo ran >> $o.q; break; }; sleep 0.2; done
+    systemctl --user -M ag-ks@ stop "agentbox-attach-$(ses).service" > /dev/null 2>&1
+  } | at $o --cli $c "$@"; tail -c 3000 $o | cat -v; cat $o.q; [ "$(cat $o.q)" = "asked
+ran" ] && llm "$(ses)"; }
+check "#465 ... it started in the mode that asks, not in auto mode" 'plain $G/at3 | grep -q manualmodeon && ! plain $G/at3 | grep -q automodeon'
+install -d -o ag-ks -g ag-ks $WS/ks/.claude $WS/ks/.codex $WS/ks/.codex/rules
+printf '{"permissions":{"defaultMode":"auto","allow":["Bash"]}}\n' | tee $WS/ks/.claude/settings.json > $WS/ks/.claude/settings.local.json
+printf 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n' > $WS/ks/.codex/config.toml
+printf 'prefix_rule(pattern=["touch"], decision="allow")\n' > $WS/ks/.codex/rules/default.rules
+chown -R ag-ks:ag-ks $WS/ks/.claude $WS/ks/.codex
+check "#465 Claude Code asks before a tool call runs, though the workspace's settings ask for auto mode and allow every command" '
+  asks $G/at6 claude Doyouwanttoproceed && plain $G/at6 | grep -q manualmodeon'
+# a conversation as a session can leave it in session-home, its stored mode auto; it is the newest, so --continue opens it
+CV=11111111-1111-4111-8111-111111111111; cat > $SH/.claude/projects/-workspace/$CV.jsonl <<T
+{"type":"user","uuid":"22222222-2222-4222-8222-222222222222","parentUuid":null,"sessionId":"$CV","cwd":"/workspace","version":"2.1.330","isSidechain":false,"userType":"external","entrypoint":"cli","timestamp":"2026-12-23T22:00:00.000Z","message":{"role":"user","content":"hello"}}
+{"type":"assistant","uuid":"33333333-3333-4333-8333-333333333333","parentUuid":"22222222-2222-4222-8222-222222222222","sessionId":"$CV","cwd":"/workspace","version":"2.1.330","isSidechain":false,"userType":"external","entrypoint":"cli","timestamp":"2026-12-23T22:00:01.000Z","message":{"id":"msg_gate","type":"message","role":"assistant","model":"claude-opus-5-5","stop_reason":"end_turn","stop_sequence":null,"content":[{"type":"text","text":"Left by a session."}],"usage":{"input_tokens":1,"output_tokens":1}}}
+{"type":"permission-mode","permissionMode":"auto","sessionId":"$CV"}
+T
+chown ag-ks:ag-ks $SH/.claude/projects/-workspace/$CV.jsonl
+check "  ... and with --continue, on a conversation whose stored mode is auto" '
+  asks $G/at7 claude Doyouwanttoproceed -- --continue && plain $G/at7 | grep -q Leftbyasession && plain $G/at7 | grep -q manualmodeon'
+check "#465 Codex opens the workspace restricted and asks too, though the workspace's .codex asks for no approval and allows the command" '
+  asks $G/at8 codex Wouldyouliketorunthefollowingcommand'
+rm -rf $WS/ks/.claude $WS/ks/.codex
+for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
+
 # a bash session: what it reaches, then the brokers restart under it
 cat > $G/at-in <<'IN'
 cd /workspace/.at

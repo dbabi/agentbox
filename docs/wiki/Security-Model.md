@@ -233,7 +233,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
   It misses a token version that the CLI replaced before rootd read it.
   It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
-- Only listed files in `session-home` are control paths: the CLIs' instruction files and what the shells, editors, pagers, Python, ssh, git and go read at startup.
+- Only listed files in `session-home` are control paths: the files the CLIs obey and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
 - The milestone 4 gates ran in `none` mode on arm64 UEFI only, with stand-in brokers.
 - Each agent's Go module cache outlives its tasks. A tainted task can learn which public module versions its agent's cache holds. A task that turns Go's checksum checks off, with `GOSUMDB=off`, trusts whatever files a compromised proxy serves it.
