@@ -189,9 +189,11 @@ func TestCommitPrevious(t *testing.T) {
 		}
 		b.boot("gen-1", "boot-2")
 		b.linux("gen-1")
-		if cut { // what is on disk then: the default is gen-1 in both places, and nothing after them is written
-			b.write(Committed, back.Entry+"\n")
-			b.env("saved_entry=" + back.Entry)
+		if cut { // the default is gen-1 in both places then, and nothing after them is written
+			b.cutAt("previous", func() error { return Commit("gen-1", b.top) })
+			if c, _ := CommittedEntry(); c != back.Entry || b.grub()["saved_entry"] != back.Entry || b.previous() != "" {
+				t.Fatalf("after the cut: committed %q, grubenv %v, previous %q", c, b.grub(), b.previous())
+			}
 			b.boot("gen-1", "boot-3")
 		}
 		if err := Commit("gen-1", b.top); err != nil {

@@ -143,6 +143,7 @@ func cmdOsbuildApply(args []string) error {
 		return err
 	}
 	gens.AfterDelete, gens.Alert, gens.Settled = qgroupCheck, alert, trialSettled
+	holdSteps("osbuild apply")
 	unlock, err := b.lock(true)
 	if err != nil {
 		return err

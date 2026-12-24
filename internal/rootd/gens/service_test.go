@@ -239,8 +239,8 @@ func TestRestoreTop(t *testing.T) {
 // restoreSteps are the points at which a power cut stops a restore: before its record, and before each step after it.
 var restoreSteps = []string{"record", "unmount", "copy", "exchange", "move", "mount"}
 
-// cutAt runs reconcile's first step until the power goes at point.
-func (b *box) cutAt(point string) {
+// cutAt runs f until the power goes at point.
+func (b *box) cutAt(point string, f func() error) {
 	b.t.Helper()
 	type cut struct{}
 	Hold = func(p string) {
@@ -254,7 +254,7 @@ func (b *box) cutAt(point string) {
 			b.t.Fatalf("no cut at %s: %v", point, r)
 		}
 	}()
-	SettleServices()
+	f()
 }
 
 // TestRestoreCuts: a power cut at any step of a restore, of either service, leaves a box whose next boot ends it: the UUID
@@ -269,7 +269,7 @@ func TestRestoreCuts(t *testing.T) {
 				b.boot("gen-3", "boot-2")
 				b.runs("trial")
 				b.boot("gen-2", "boot-3")
-				b.cutAt(point)
+				b.cutAt(point, SettleServices)
 				b.boot("gen-2", "boot-4")
 				if done := step == "mount"; slices.Contains(b.down(), Services[i].Name+" it owes the restore") == done {
 					t.Errorf("after the cut: down %q", b.down())
@@ -313,7 +313,7 @@ func TestTrialBootsAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				b.cutAt("ntfy-" + step)
+				b.cutAt("ntfy-"+step, SettleServices)
 			}
 			begun := slices.Contains(b.names(), "ntfy-pre-gen-3.restore") || slices.Contains(b.names(), "ntfy-failed-gen-3")
 			b.boot("gen-3", "boot-4")
@@ -481,7 +481,7 @@ func TestRestoreRefuses(t *testing.T) {
 		set, undo func(b *box)
 	}{
 		{"another snapshot than the recorded one", "nothing is swapped", []string{"trial", "before"}, func(b *box) {
-			b.cutAt("ntfy-unmount")
+			b.cutAt("ntfy-unmount", SettleServices)
 			b.boot("gen-2", "boot-4")
 			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "other\n")
 		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "uuid-1\n") }},
@@ -503,7 +503,7 @@ func TestRestoreRefuses(t *testing.T) {
 			}
 		}},
 		{"another subvolume at the copy's name after the swap", "it stays there", both("before"), func(b *box) {
-			b.cutAt("ntfy-move")
+			b.cutAt("ntfy-move", SettleServices)
 			b.boot("gen-2", "boot-4")
 			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3.restore/.uuid"), "other\n")
 		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3.restore/.uuid"), "ntfy-live\n") }},

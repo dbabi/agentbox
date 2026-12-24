@@ -733,6 +733,7 @@ func Commit(gen, top string) error {
 	if err := WriteAtomic(Committed, []byte(p.Entry+"\n"), 0o644); err != nil {
 		return err
 	}
+	hold("previous")
 	// from the arm's record: when this runs again after a cut here, the committed file names the trial itself
 	logf("previous: %s", p.Replaces)
 	if p.Replaces != "" {

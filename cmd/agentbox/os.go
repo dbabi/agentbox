@@ -439,12 +439,12 @@ func osHoldDir() string {
 	return os.Getenv("AGENTBOX_TEST_OS_HOLD")
 }
 
-// holdRestore has reconcile wait before each step of a restore of a service's state while osHoldDir has a file by the
-// step's name (gens.Hold), so that a gate can cut the power there.
-func holdRestore() {
+// holdSteps has who, reconcile or an osbuild-apply@ unit, wait before each step that gens.Hold names while osHoldDir has a
+// file by the step's name, so that a gate can cut the power there.
+func holdSteps(who string) {
 	if dir := osHoldDir(); dir != "" {
 		gens.Hold = func(point string) {
-			rootd.HoldWhile(filepath.Join(dir, point), "reconcile holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
+			rootd.HoldWhile(filepath.Join(dir, point), who+" holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
 		}
 	}
 }
