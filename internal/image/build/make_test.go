@@ -229,19 +229,23 @@ func TestMakeRefuses(t *testing.T) {
 // names does.
 func TestMakeStartsOver(t *testing.T) {
 	outside := t.TempDir()
-	if err := os.Mkdir(filepath.Join(outside, "partial"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	stays := filepath.Join(outside, "partial", "x")
 	put := func(p string) error {
 		return errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("x"), 0o644))
+	}
+	if err := errors.Join(put(stays), put(filepath.Join(outside, "x.deb"))); err != nil {
+		t.Fatal(err)
 	}
 	for _, c := range []struct {
 		what, unit string
 		leave      func(work string) error // after the unit's own work, in the first attempt
 		tries      int                     // the attempts that fail
 	}{
+		{"a failed download, then more of it", osplan.ModeDebs, func(w string) error {
+			return errors.Join(put(filepath.Join(w, "debs", "partial", "x_1_arm64.deb.FAILED")), errors.New("exit status 100"))
+		}, 0},
 		{"a failed download", osplan.ModeDebs, func(w string) error {
-			return errors.Join(put(filepath.Join(w, "debs", "partial", "git_1_arm64.deb.FAILED")), errors.New("exit status 100"))
+			return errors.Join(os.Remove(filepath.Join(w, "debs", "git_1_arm64.deb")), put(filepath.Join(w, "debs", "partial", "git_1_arm64.deb.FAILED")), errors.New("exit status 100"))
 		}, 1},
 		{"a .deb too many", osplan.ModeDebs, func(w string) error { return put(filepath.Join(w, "debs", "x_1_all.deb")) }, 1},
 		{"a dir for an archive", "archives", func(w string) error {
@@ -274,8 +278,8 @@ func TestMakeStartsOver(t *testing.T) {
 			t.Errorf("%s: attempt %d: %v", c.what, c.tries+1, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(outside, "partial")); err != nil {
-		t.Errorf("a retry followed the symlink: %v", err)
+	if _, err := os.Stat(stays); err != nil {
+		t.Errorf("rootd followed the symlink: %v", err)
 	}
 }
 

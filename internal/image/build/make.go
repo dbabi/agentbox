@@ -256,6 +256,13 @@ func (m Maker) debs(c *Context, work, base string) error {
 		if err := m.Hold(); err != nil {
 			return err
 		}
+		// what apt leaves of a failed download would fail the check below. root in the unit could have made got a symlink
+		if err := osplan.Dirs(uw, debsDir); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(filepath.Join(got, "partial")); err != nil {
+			return err
+		}
 		had = n
 	}
 	sums, err := osplan.CheckDebs(got, debs)
