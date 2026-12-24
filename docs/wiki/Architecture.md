@@ -840,10 +840,11 @@ rootd re-checks the agent's list and resolves the name.
 A private, special-purpose or LAN answer refuses the whole name.
 The proxy dials only rootd's addresses, within one 10 s budget, and auditd acknowledges the task's taint before the tunnel opens.
 A plain HTTP request is refused.
-Each task's proxy socket serves 64 connections at once, because npm alone keeps up to 15 open to one registry.
+Each task's proxy socket serves 64 connections at once, because npm opens many.
+npm 11 keeps up to 15 open to one registry. The task image's npm 9 opens one for each request.
 The gate socket serves 8 connections, and the keys and git sockets 16.
 One more connection gets a `CAP_REACHED` refusal at once, so no client waits on a full socket.
-taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or several npm installs passes.
+taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or an npm install passes.
 The filter sends at most 16 module requests at once.
 A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHED` refusal too.
 
