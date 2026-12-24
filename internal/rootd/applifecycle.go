@@ -12,6 +12,7 @@ import (
 
 	"agentbox/internal/applog"
 	"agentbox/internal/ids"
+	"agentbox/internal/ntfy"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/cas"
@@ -40,6 +41,10 @@ func (s *server) appLogs(a accounts.App) Effect {
 			logs[i] = applog.File{B: b, Cut: cut}
 		}
 		box, _ := boxOf(s.readTailscale().status)
+		if box == "" { // tailscaled is down: the name phone setup recorded, if it ran
+			rec, _ := ntfy.ReadPhone(ntfy.PhonePath)
+			box = rec.Box
+		}
 		_, tailnet, _ := strings.Cut(strings.TrimSuffix(box, ".ts.net"), ".")
 		port, _ := strconv.Atoi(serveEntry{m: a.M}.port())
 		return map[string]any{"log": applog.Lines(logs[0], logs[1], applog.App{App: a, ServePort: port, Tailnet: tailnet}, n)}, nil

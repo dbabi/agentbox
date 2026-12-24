@@ -1196,16 +1196,16 @@ EOF
   ldeploy v1 'one built by vera@example.org on 10.9.8.7' "ra's first deploy of shop, on the tailnet,"
   xcheck "lifecycle: shop logs a visitor's request with its Tailscale-User-* headers: a token, an email address, the box's name, Service and tailnet, IP literals, and every number of its own; then a line in which conmon's 8 KiB reads cut a token in two" <<'EOF'
 m=$(app ra shop m) l=$(ad ra shop)/logs/app.log T=ghp_$(head -c 4000 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9 | cut -c1-36) && [ ${#T} = 40 ] && echo $T > $G/tok &&
-  printf '%s\n' "a token $T end" 'mail vera@example.org end' "names $BOX svc:ra-shop tail1234 end" 'addresses 10.1.2.3 100.101.102.103:41641 fd7a:115c:a1e0::53 [2001:db8::7]:443 end' \
+  printf '%s\n' "a token $T end" 'mail vera@example.org end' 'seen Tailscale-User-Name Vera Visitor' "names $BOX svc:ra-shop tail1234 end" 'addresses 10.1.2.3 100.101.102.103:41641 fd7a:115c:a1e0::53 [2001:db8::7]:443 end' \
     "ids app-$m $((71000 + m)) $((45000 + m)) $((10000 + m)) $((0x74000000 + m * 65536 + 5)) end" > $G/plant && { printf 'x%.0s' $(seq 8171); echo " $T long"; } > $G/long &&
   front -H 'Tailscale-User-Login: vera@example.org' -H 'Tailscale-User-Name: Vera Visitor' --data-binary @$G/plant "$(shopat)/log" && sleep 1 && front --data-binary @$G/long "$(shopat)/log" || exit 1
-i=0; until grep -q ' long$' $l; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 0.5; done; tail -9 $l | cut -c1-200
+i=0; until grep -q ' long$' $l; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 0.5; done; tail -10 $l | cut -c1-200
 grep -q "^[^ ]* stdout P x* $(cut -c1-20 $G/tok)\$" $l && grep -q "^[^ ]* stdout F $(cut -c21- $G/tok) long\$" $l && grep -q ' Tailscale-User-Login: vera@example.org$' $l
 EOF
   xcheck "lifecycle: app.logs of a clean task gives the build's lines, then the app's, each planted value only as its fixed token, and leaves the task tainted" <<'EOF'
 m=$(app ra shop m) t=$(tnew ra) && [ -n "$t" ] && echo $t > $G/logs.task && [ "$(taintof $t)" = False ] && op ra $t app.logs '{"app":"shop"}' $G/logs > /dev/null || exit 1
 loglines $G/logs > $G/lines; cut -c1-200 $G/lines; [ "$(taintof $t)" = True ] && [ "$(head -1 $G/lines)" = "build log:" ] && [ "$(grep -cx 'app log:' $G/lines)" = 1 ] || exit 1
-for x in 'one built by [email] on [ip]' 'marker one built by [email] on [ip]' 'Tailscale-User-Login [visitor]' 'Tailscale-User-Name [visitor]' 'a token [credential] end' 'mail [email] end' 'names [host] [service] [tailnet] end' \
+for x in 'one built by [email] on [ip]' 'marker one built by [email] on [ip]' 'Tailscale-User-Login [visitor]' 'Tailscale-User-Name [visitor]' 'a token [credential] end' 'mail [email] end' 'seen Tailscale-User-Name [visitor]' 'names [host] [service] [tailnet] end' \
   'addresses [ip] [ip]:41641 [ip] [[ip]]:443 end' 'ids [app-id] [app-id] [app-id] [app-id] [app-id] end' "$(printf 'x%.0s' $(seq 8171)) [credential] long" 'probe connect udp [ip]:53 errno 101'; do
   grep -qxF -e "$x" $G/lines || { echo "no line: $x" | cut -c1-200; exit 1; }; done
 nameless $G/logs $m && ! grep -E "(^|[^0-9])($((71000 + m))|$((0x74000000 + m * 65536 + 5)))([^0-9]|\$)" $G/logs &&

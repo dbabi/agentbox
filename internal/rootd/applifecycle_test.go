@@ -19,6 +19,7 @@ import (
 	"agentbox/internal/appspec"
 	"agentbox/internal/audit"
 	"agentbox/internal/ids"
+	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd/accounts"
 )
 
@@ -38,7 +39,8 @@ func (g *gitRig) asked(t *testing.T, op string, args map[string]any) string {
 // no taint.
 func TestAppLogs(t *testing.T) {
 	g := newGitRig(t)
-	g.s.cfg.AppImages, g.s.tsCLI = filepath.Join(g.dir, "images"), newFakeTS().run
+	ts := newFakeTS()
+	g.s.cfg.AppImages, g.s.tsCLI = filepath.Join(g.dir, "images"), ts.run
 	a, err := accounts.LookupApp(g.s.db, 1, "a")
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +83,14 @@ func TestAppLogs(t *testing.T) {
 	}
 	if got := read(map[string]any{"app": "a", "lines": 1}); got != `{"log":["build log:","STEP 1: FROM base","RUN curl http://[ip]/","app log:","uid [app-id] in [app-id]"]}` {
 		t.Errorf("one line: %s", got)
+	}
+	ts.down = true // the tailnet's label is phone setup's then
+	saved := ntfy.PhonePath
+	t.Cleanup(func() { ntfy.PhonePath = saved })
+	ntfy.PhonePath = filepath.Join(g.dir, "phone.json")
+	must(t, ntfy.WritePhone(ntfy.PhonePath, ntfy.Phone{Box: tsBox}))
+	if got := read(args); got != want {
+		t.Errorf("with tailscaled down:\n got %s\nwant %s", got, want)
 	}
 	g.s.audit = ack
 	if c := g.chain(); strings.Contains(c, "d752-marker") || !strings.Contains(c, `"outputs":{"log":{"len":`) {

@@ -32,7 +32,7 @@ type File struct {
 type App struct {
 	accounts.App
 	ServePort int    // its HTTPS port on the box's tailnet name
-	Tailnet   string // the box's tailnet label, "" while Tailscale doesn't say
+	Tailnet   string // the box's tailnet label, "" while rootd doesn't know it
 }
 
 // The limits: how much of each file is read, the most lines of each, and the most bytes of all the lines as the JSON
@@ -130,8 +130,8 @@ const (
 
 var (
 	// A visitor's header, in any case and with any separator. Its value is the rest of its line, or the next line when
-	// the rest holds no letter or digit.
-	visitorRe = regexp.MustCompile(`(?i)(tailscale[-_ ]?user(?:[-_ ]?[a-z]+)*)(?:[^\pL\pN\n]*\n)?[^\n]*`)
+	// the rest holds no letter or digit. Only the names Tailscale gives are kept: a value can follow after a space alone.
+	visitorRe = regexp.MustCompile(`(?i)(tailscale[-_ ]?user(?:[-_ ]?(?:login|name|profile[-_ ]?pic))?)(?:[^\pL\pN\n]*\n)?[^\n]*`)
 	// An address whose last label is letters, so a package's version is none, and Tailscale's logins with no domain.
 	emailRe   = regexp.MustCompile(`(?i)[\pL\pN._%+'-]+(?:@|%40)(?:(?:[\pL\pN_-]+\.)+(?:xn--[a-z0-9-]+|\pL{2,})|github\b|passkey\b)`)
 	hostRe    = regexp.MustCompile(`(?i)(?:[a-z0-9_-]+\.)+ts\.net\b\.?`)

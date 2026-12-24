@@ -52,6 +52,9 @@ func TestRedact(t *testing.T) {
 
 		{"a visitor's headers", "Tailscale-User-Login: ada@example.com\nTailscale-User-Name: Ada Lovelace\nTailscale-User-Profile-Pic: https://x.example/a.png\nok",
 			"Tailscale-User-Login [visitor]\nTailscale-User-Name [visitor]\nTailscale-User-Profile-Pic [visitor]\nok"},
+		{"a visitor's headers with a space alone before each value", "Tailscale-User-Login ada@example.com\nseen Tailscale-User-Name Ada Lovelace\nTAILSCALE_USER_NAME_Ada\ntailscale user profile pic x.example/a.png\nok",
+			"Tailscale-User-Login [visitor]\nseen Tailscale-User-Name [visitor]\nTAILSCALE_USER_NAME [visitor]\ntailscale user profile pic [visitor]\nok"},
+		{"a header of a visitor that Tailscale doesn't send", "Tailscale-User-Phone 555 Ada", "Tailscale-User [visitor]"},
 		{"a visitor's name in JSON", `{"tailscale-user-name":"Ada Lovelace","host":"x"}`, `{"tailscale-user-name [visitor]`},
 		{"a visitor's name in the environment", "HTTP_TAILSCALE_USER_NAME=Ada Lovelace", "HTTP_TAILSCALE_USER_NAME [visitor]"},
 		{"a visitor's name on the next line", "'Tailscale-User-Name',\n'Ada Lovelace',\nnext", "'Tailscale-User-Name [visitor]\nnext"},
@@ -89,7 +92,7 @@ func TestRedact(t *testing.T) {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
 		}
 	}
-	// while Tailscale doesn't say the tailnet's label, the rest still goes
+	// while rootd doesn't know the tailnet's label, the rest still goes
 	if got := redact("tail1234 box.tail1234.ts.net", App{App: accounts.App{M: 7}}); got != "tail1234 [host]" {
 		t.Errorf("with no label: %q", got)
 	}
@@ -191,9 +194,9 @@ func checkAppLog(t *testing.T, build, app string, cut bool, lines int) {
 		netip.AddrFrom16(v6).String(),
 		fmt.Sprintf("10.%d.%d.%d", h[1], h[2], h[3]),
 		who.User(), fmt.Sprint(who.UID()), fmt.Sprint(who.IngressPort()), fmt.Sprint(who.ServePort), fmt.Sprint(who.SubID() + int(h[4])),
-		"Visitor" + x[20:30],
+		"Visitor" + strings.Map(func(r rune) rune { return 'k' + r%16 }, x[20:30]), // letters alone, as a name
 	}
-	line := " " + strings.Join(plant[:len(plant)-1], " , ") + " , Tailscale-User-Name: " + plant[len(plant)-1]
+	line := " " + strings.Join(plant[:len(plant)-1], " , ") + " , Tailscale-User-Name" + []string{": ", " "}[h[5]&1] + plant[len(plant)-1]
 	for i, n := range []int{lines, MaxLines} {
 		b, a := File{[]byte(build), cut}, File{[]byte(app), cut}
 		if i == 1 { // the planted line, whole in the build log, and over three records and between two lines in the app's, after each stream's end
