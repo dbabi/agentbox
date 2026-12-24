@@ -14,6 +14,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
 )
 
@@ -85,7 +86,7 @@ func (btrfsCmd) Delete(p string) error {
 	return err
 }
 
-func (btrfsCmd) Exchange(a, b string) error { return exchange(a, b) }
+func (btrfsCmd) Exchange(a, b string) error { return gens.Exchange(a, b) }
 
 // wsTaint is the workspace's row in auditd's view of holder, which must hold it (as a writer or a subject).
 func (t *tasks) wsTaint(holder, ws string) (taintSubject, error) {

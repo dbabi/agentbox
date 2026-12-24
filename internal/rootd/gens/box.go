@@ -292,16 +292,18 @@ func GrubHasEntry(id string) error {
 // Pending is the trial in flight: written before next_entry is set, removed at commit or when the box booted
 // something else. BootID tells the boot that armed it from the trial boot. Op is the pending id of the row that holds
 // rootd's os_lock, "" for one that an earlier release's root armed, and Replaces the generation that ran when it was armed
-// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740).
+// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). ServiceState says that the plan
+// has one of Services, whose state a fallback restores (#573).
 type Pending struct {
-	Gen      string `json:"gen"`
-	Kernel   string `json:"kernel"`
-	Entry    string `json:"entry"`
-	Plan     string `json:"plan"`
-	BootID   string `json:"bootId"`
-	Op       string `json:"op,omitempty"`
-	Replaces string `json:"replaces,omitempty"`
-	NoReboot bool   `json:"noReboot,omitempty"`
+	Gen          string `json:"gen"`
+	Kernel       string `json:"kernel"`
+	Entry        string `json:"entry"`
+	Plan         string `json:"plan"`
+	BootID       string `json:"bootId"`
+	Op           string `json:"op,omitempty"`
+	Replaces     string `json:"replaces,omitempty"`
+	NoReboot     bool   `json:"noReboot,omitempty"`
+	ServiceState bool   `json:"serviceState,omitempty"`
 }
 
 func ReadPending() (*Pending, error) {
@@ -384,14 +386,20 @@ func Settle() (*Pending, error) {
 // shared, so the booted /boot/grub and /boot/efi mounts also show inside gens/<booted>/: a non-recursive bind of
 // /bootpart over itself hides them, so copies and deletes under gens/ never reach /bootpart/grub or the ESP.
 func Mounts(top string) error {
+	if err := topLevel(top); err != nil {
+		return err
+	}
+	_, err := run("mount", "--bind", "/bootpart", "/bootpart")
+	return err
+}
+
+// topLevel mounts the btrfs top level (subvolid=5) at top.
+func topLevel(top string) error {
 	src, err := run("findmnt", "-n", "-v", "-o", "SOURCE", "/")
 	if err != nil {
 		return err
 	}
-	if _, err = run("mount", "-o", "subvolid=5", strings.TrimSpace(string(src)), top); err != nil {
-		return err
-	}
-	_, err = run("mount", "--bind", "/bootpart", "/bootpart")
+	_, err = run("mount", "-o", "subvolid=5", strings.TrimSpace(string(src)), top)
 	return err
 }
 
@@ -577,14 +585,7 @@ func discard(top, gen string) (string, error) {
 	if _, err := os.Lstat(sv); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
-	id, err := run("btrfs", "inspect-internal", "rootid", sv)
-	if err != nil {
-		return "", err
-	}
-	if _, err := run("btrfs", "subvolume", "delete", sv); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(id)), nil
+	return deleteSubvol(sv)
 }
 
 // Health is the week-1 skeleton of the §3.3 health check; it returns what is wrong.
@@ -626,7 +627,7 @@ func defaultRoute() bool {
 
 // mountRoot returns the FSROOT of the topmost mount at mp (findmnt -n -o FSROOT mp).
 func mountRoot(mp string) (string, error) {
-	b, err := os.ReadFile("/proc/self/mountinfo")
+	b, err := os.ReadFile(filepath.Join(procDir, "self/mountinfo"))
 	if err != nil {
 		return "", err
 	}
@@ -643,7 +644,8 @@ func mountRoot(mp string) (string, error) {
 }
 
 // Commit makes gen, the booted trial, the default (§3.3 step 6), after checking that it is the pending one and really
-// booted, with the command line that its own GRUB settings give it.
+// booted, with the command line that its own GRUB settings give it. Its last step deletes the snapshots that a fallback
+// would have restored. One that stays only takes space: no pending trial names it any more, and the next build deletes it.
 func Commit(gen, top string) error {
 	p, err := ReadPending()
 	if err != nil {
@@ -683,6 +685,11 @@ func Commit(gen, top string) error {
 	if err := UpdateGrub(); err != nil { // the empty-grubenv fallback must name the new committed entry
 		return err
 	}
+	ids, derr := pruneServices(false)
+	if derr != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s is committed, but not all of its service snapshots went: %v\n", p.Entry, derr)
+		alert("", "agentbox: os apply", "the new generation is committed, but not all of the service snapshots from before it could be deleted: they take space until the next build deletes them")
+	}
 	if err := os.Remove(filepath.Join(StateDir, "pending.json")); err != nil {
 		return err
 	}
@@ -691,7 +698,7 @@ func Commit(gen, top string) error {
 	}
 	logf("committed %s", p.Entry)
 	settled(p.Gen)
-	return PruneGens(top)
+	return errors.Join(derr, PruneGens(top), afterDelete(ids...))
 }
 
 // MarkLastGood asserts the booted generation, gen-1, as committed: firstboot's own write, before rootd first starts. It
