@@ -2,6 +2,7 @@ package gens
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -178,50 +179,56 @@ func TestRollbackFails(t *testing.T) {
 }
 
 // TestCommitPrevious: each commit records the generation it replaces in os/previous, from the arm's record, also when it runs
-// again after a cut right after the committed-file write, and retention keeps that one with the newest other (§3.3 step 7,
-// #743). What never committed goes: a failed trial is newer than both.
+// again after a cut right after the committed-file write, and before it the one that the box ran before that. Retention
+// keeps those two, however many rollbacks came (§3.3 step 7, #743). What never committed goes: a failed trial is newer than
+// all of them.
 func TestCommitPrevious(t *testing.T) {
 	for _, cut := range []bool{false, true} {
 		b := newBack(t)
 		b.gen("gen-4") // a failed trial's, which its discard left
-		if _, err := Arm(back, "pnd_1", "pnd_1", false, b.top); err != nil {
-			t.Fatal(err)
-		}
-		b.boot("gen-1", "boot-2")
-		b.linux("gen-1")
-		if cut { // the default is gen-1 in both places then, and nothing after them is written
-			b.cutAt("previous", func() error { return Commit("gen-1", b.top) })
-			if c, _ := CommittedEntry(); c != back.Entry || b.grub()["saved_entry"] != back.Entry || b.previous() != "" {
-				t.Fatalf("after the cut: committed %q, grubenv %v, previous %q", c, b.grub(), b.previous())
+		boot := 1
+		commit := func(r Built, prev string, disk ...string) {
+			t.Helper()
+			was, wasPrev := b.grub()["saved_entry"], b.previous()
+			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), mkconfig)
+			if err := UpdateGrub(); err != nil {
+				t.Fatal(err)
 			}
-			b.boot("gen-1", "boot-3")
+			if _, err := Arm(r, "pnd_1", "pnd_1", false, b.top); err != nil {
+				t.Fatal(err)
+			}
+			boot++
+			b.boot(r.Gen, fmt.Sprintf("boot-%d", boot))
+			b.linux(r.Gen)
+			if cut { // the default is r in both places then, and nothing after them is written
+				b.cutAt("previous", func() error { return Commit(r.Gen, b.top) })
+				if c, _ := CommittedEntry(); c != r.Entry || b.grub()["saved_entry"] != r.Entry || b.previous() != wasPrev {
+					t.Fatalf("after the cut: committed %q, grubenv %v, previous %q", c, b.grub(), b.previous())
+				}
+				boot++
+				b.boot(r.Gen, fmt.Sprintf("boot-%d", boot))
+			}
+			if err := Commit(r.Gen, b.top); err != nil {
+				t.Fatal(err)
+			}
+			if c, _ := CommittedEntry(); c != r.Entry || b.previous() != prev {
+				t.Errorf("cut %v: from %s, committed %q, previous %q, want %q", cut, was, c, b.previous(), prev)
+			}
+			if d := b.disk(); !slices.Equal(d, disk) {
+				t.Errorf("cut %v: from %s to %s left %q, want %q", cut, was, r.Gen, d, disk)
+			}
 		}
-		if err := Commit("gen-1", b.top); err != nil {
-			t.Fatal(err)
+		to := func(gen string, rollback bool) Built {
+			return Built{Gen: gen, Kernel: "7.0-1", Entry: "agentbox-" + gen + "-7.0-1", Rollback: rollback}
 		}
-		if c, _ := CommittedEntry(); c != back.Entry || b.previous() != "gen-3\n" {
-			t.Errorf("cut %v: committed %q, previous %q", cut, c, b.previous())
-		}
-		if d := b.disk(); !slices.Equal(d, []string{"gen-1", "gen-2", "gen-3"}) {
-			t.Errorf("cut %v: a rollback to gen-1 left %q", cut, d)
-		}
-		// a generation built on gen-1: it keeps gen-1, which it replaced, and the newest other
-		b.gen("gen-5")
-		b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), mkconfig)
-		if _, err := Arm(Built{Gen: "gen-5", Kernel: "7.0-1", Entry: "agentbox-gen-5-7.0-1"}, "pnd_2", "h", false, b.top); err != nil {
-			t.Fatal(err)
-		}
-		b.boot("gen-5", "boot-4")
-		b.linux("gen-5")
-		if err := Commit("gen-5", b.top); err != nil {
-			t.Fatal(err)
-		}
-		if d := b.disk(); !slices.Equal(d, []string{"gen-1", "gen-3", "gen-5"}) || b.previous() != "gen-1\n" {
-			t.Errorf("cut %v: gen-5 on gen-1 left %q, previous %q", cut, d, b.previous())
-		}
+		commit(back, "gen-3\n", "gen-1", "gen-2", "gen-3")
+		commit(to("gen-2", true), "gen-1\ngen-3\n", "gen-1", "gen-2", "gen-3")
+		commit(to("gen-1", true), "gen-2\ngen-3\n", "gen-1", "gen-2", "gen-3")
+		b.gen("gen-5") // built on gen-1: the box ran gen-1 and gen-2 last before it
+		commit(to("gen-5", false), "gen-1\ngen-2\n", "gen-1", "gen-2", "gen-5")
 	}
 	// a record that can't be read, or names no generation, keeps them all
-	for _, bad := range []string{"gen-0\n", "gen-1 gen-2\n", ""} {
+	for _, bad := range []string{"gen-0\n", "gen-1\nx\n", ""} {
 		b := newBack(t)
 		b.gen("gen-4")
 		b.write(filepath.Join(StateDir, "previous"), bad)

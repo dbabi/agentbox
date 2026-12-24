@@ -446,18 +446,14 @@ func Doomed(all []int) ([]int, error) {
 	c, cerr := CommittedEntry()
 	env, eerr := ReadGrubEnv()
 	p, perr := ReadPending()
-	prev, verr := os.ReadFile(filepath.Join(StateDir, "previous"))
-	if errors.Is(verr, fs.ErrNotExist) { // no commit has written it yet
-		verr = nil
-	} else if _, ok := GenNum(strings.TrimSpace(string(prev))); verr == nil && !ok {
-		verr = fmt.Errorf("os/previous names no generation: %q", prev)
-	}
+	prev, verr := previous()
 	if err := errors.Join(err, cerr, eerr, perr, verr); err != nil {
 		return nil, err
 	}
 	cg, _, _ := ParseEntry(c)
 	sg, _, _ := ParseEntry(env["saved_entry"])
-	named := []string{cg, strings.TrimSpace(string(prev)), booted, sg}
+	last := append([]string{cg}, prev...)
+	named := append(last, booted, sg)
 	if p != nil {
 		named = append(named, p.Gen)
 	}
@@ -466,7 +462,24 @@ func Doomed(all []int) ([]int, error) {
 		n, _ := GenNum(g) // 0, which no generation has, if none is named
 		ns = append(ns, n)
 	}
-	return Prune(all, ns[0], ns[1], ns), nil
+	return Prune(all, ns[:len(last)], ns), nil
+}
+
+// previous reads os/previous: the two generations that the box ran last before the committed one, the latest first. The
+// first is the one that the committed one replaced. No file, or one name, is a box that committed fewer trials since (#743).
+func previous() ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(StateDir, "previous"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	gs := strings.Fields(string(b))
+	if len(gs) == 0 || slices.ContainsFunc(gs, func(g string) bool { _, ok := GenNum(g); return !ok }) {
+		return nil, fmt.Errorf("os/previous names no generation: %q", b)
+	}
+	return gs, nil
 }
 
 // Target is the kernel that a rollback to gen boots, its newest, or why it can't go there (§3.3, #743): gen must be one of
@@ -735,9 +748,12 @@ func Commit(gen, top string) error {
 	}
 	hold("previous")
 	// from the arm's record: when this runs again after a cut here, the committed file names the trial itself
-	logf("previous: %s", p.Replaces)
 	if p.Replaces != "" {
-		if err := WriteAtomic(filepath.Join(StateDir, "previous"), []byte(p.Replaces+"\n"), 0o600); err != nil {
+		prev, _ := previous() // one that can't be read starts again
+		prev = slices.DeleteFunc(prev, func(g string) bool { return g == p.Replaces || g == p.Gen })
+		prev = append([]string{p.Replaces}, prev[:min(1, len(prev))]...)
+		logf("previous: %s", strings.Join(prev, " "))
+		if err := WriteAtomic(filepath.Join(StateDir, "previous"), []byte(strings.Join(prev, "\n")+"\n"), 0o600); err != nil {
 			return err
 		}
 	}

@@ -385,7 +385,7 @@ The commit does this, in order:
 
 1. It makes a `grub.cfg` from the trial's own GRUB settings, without installing it. The trial's entry in it must have the kernel command line the trial booted with.
 2. It sets `saved_entry` to the trial, then reads `grubenv` back to confirm it.
-3. It writes the trial's id to `/bootpart/agentbox/committed`, then the generation it replaces to `/var/lib/agentbox/os/previous`.
+3. It writes the trial's id to `/bootpart/agentbox/committed`, then the generation it replaces, and the one before that, to `/var/lib/agentbox/os/previous`.
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
 5. It deletes the saved state of ntfy and Tailscale, if there is any.
 6. It clears the pending record.
@@ -646,7 +646,7 @@ Retention runs after every commit and at the start of every build. It keeps:
 
 - the committed generation;
 - the previous one, which the committed one replaced. After a rollback, that is the newer generation you left;
-- the newest other one that was once committed;
+- the one that the box ran before those two;
 - any generation that is booted, named by `saved_entry`, or pending.
 
 Everything else is deleted, including failed trials and builds that a power cut interrupted.
@@ -657,7 +657,7 @@ So retention then waits until Linux has freed the deleted subvolumes, and asks r
 The journal shows `os: qgroups checked after deleting subvolumes <ids>: <rootd's reply>`.
 If rootd can't be reached, the unit prints `agentbox: ALERT: qgroups not checked after deleting subvolumes ...`, sends an ntfy alert and fails; rootd's own check, every 5 minutes, still runs.
 For example, with generations 1 to 4 on disk, committing gen-4 deletes gen-1.
-A rollback from gen-4 to gen-2 then keeps all three: gen-2, gen-4 and gen-3.
+Rollbacks between gen-2, gen-3 and gen-4 then delete none of them. The next new generation deletes the one that you left longest ago.
 After a commit, three generations normally remain. During a trial there is one more.
 
 Before it deletes anything, retention reads the fstab of every kept generation.

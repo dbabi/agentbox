@@ -104,7 +104,7 @@ func newOSSim(t *testing.T) *osSim {
 		doomed: func(all []int) ([]int, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			return gens.Prune(all, m.committedGen(), 0, nil), nil
+			return gens.Prune(all, []int{m.committedGen()}, nil), nil
 		},
 		target: func(g string) (string, string, error) {
 			m.mu.Lock()

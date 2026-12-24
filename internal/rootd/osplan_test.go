@@ -550,7 +550,7 @@ func TestOSReads(t *testing.T) {
 	committedEntry = func() (string, error) { return "agentbox-gen-2-7.0.0-43-generic", nil }
 	booted = func() (string, string, error) { return "gen-2", "7.0.0-43-generic", nil }
 	t.Cleanup(func() { gensDir, committedEntry = savedG, savedC })
-	r.s.osb = &osBox{doomed: func(all []int) ([]int, error) { return gens.Prune(all, 2, 0, nil), nil }} // gen-3 is a failed trial
+	r.s.osb = &osBox{doomed: func(all []int) ([]int, error) { return gens.Prune(all, []int{2}, nil), nil }} // gen-3 is a failed trial
 	task := r.taskFor(t, "claude", 5)
 	list := func() string {
 		rep := r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "os.generations", Task: task, Agent: "claude", Args: []byte("{}")}))
