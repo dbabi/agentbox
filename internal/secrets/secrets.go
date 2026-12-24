@@ -10,6 +10,7 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"io/fs"
 	"math"
 	"path"
+	"slices"
 	"strings"
 
 	"agentbox/internal/canary"
@@ -208,6 +210,22 @@ func Matches(b []byte) []Match {
 		out = append(out, Match{m.rule, around(b, m)})
 	}
 	return out
+}
+
+// Redact is b with each match of the rules in it written as token (app.logs, #752). It goes by the matches' places, in
+// one pass, so a log made of a million tokens costs no more than another; two matches that overlap go together.
+func Redact(b []byte, token string) []byte {
+	ms := matches(b)
+	slices.SortFunc(ms, func(x, y match) int { return cmp.Compare(x.s, y.s) })
+	var out []byte
+	at := 0 // b[:at] is in out
+	for _, m := range ms {
+		if m.s >= at {
+			out = append(append(out, b[at:m.s]...), token...)
+		}
+		at = max(at, m.e)
+	}
+	return append(out, b[at:]...)
 }
 
 // matches is every match of the rules in b, in rule order then offset order, at or over its rule's entropy floor.

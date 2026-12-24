@@ -226,3 +226,37 @@ nameless() { ! grep -E "(^|[^0-9])($((10000 + $2))|$((45000 + $2)))([^0-9]|\$)|t
 # pwrite NAME TEXT: a tainted task of ra's asks for a file.write of TEXT in web's /srv, which a phone may approve; its id in
 # $G/NAME.id
 pwrite() { t=$(tnew ra) && taint "$t" && op ra "$t" file.write "{\"path\":\"/srv/web/$1\",\"content\":\"$2\"}" && id=$(pnd $G/rep) && [ -n "$id" ] && [ "$(den $G/rep channel)" = cli_or_phone ] && echo "$id" > "$G/$1.id"; }
+
+# --- the lifecycle stage (#752), which sources hack/phone-gate/lib.sh first ---
+# lctx NAME MARKER: context NAME for ra's app shop, on the tailnet: its build prints MARKER, and its command prints it to
+# the app's log, then serves the probe with its data in /srv/shop/data
+lctx() { bctx ra "$1" 'agentbox-app.json={"v":1,"port":8000,"exposure":"tailnet","egress":[]}' "marker=$2" \
+  "run=$(printf '#!/bin/sh\necho "marker $(cat /app/marker)"\nexec /app/probe serve 8000 /srv/shop/data\n')"; }
+# shopat: shop's address on the tailnet
+shopat() { echo "https://$BOX:$((10000 + $(app ra shop m)))"; }
+# runs NAME MARKER: shop answers on the tailnet, and runs the image of $G/NAME.img: by its row, by podman, and by the
+# marker its command printed last
+runs() { answers "$(shopat)/" && _m=$(app ra shop m) _i=$(cat "$G/$1.img") &&
+  _c=$(systemd-run --user -M "app-$_m@" --pipe --wait --quiet --collect podman inspect --format '{{.Image}}' "app-$_m-app") && _l=$(alog ra shop | grep '^marker ' | tail -1) &&
+  echo "app-$_m: $(app ra shop state), row $(app ra shop image_digest), container $_c, $_l" &&
+  [ "$(app ra shop state) $(app ra shop image_digest) $_c $_l" = "running $_i $_i marker $2" ]; }
+# taintof TASK: whether auditd says that TASK, or a subject it carries, is tainted: True or False
+taintof() { runuser -u agentbox -- python3 $G/line.py /run/agentbox-audit/agentboxd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$1\"}" |
+  python3 -c 'import json, sys; print(any(s["tainted"] for s in json.loads(sys.stdin.read().split(" ", 1)[1])["view"]["subjects"]))'; }
+# loglines FILE: the lines of the app.logs reply in FILE, one a line; nothing for a refusal
+loglines() { python3 -c 'import json, sys; r = json.loads(open(sys.argv[1]).read().split(" ", 1)[1]); print("\n".join(r["result"]["log"]) if r["ok"] is True else "")' "$1"; }
+# crashat POINT NAME: rootd, restarted, dies at POINT once and leaves $CM-NAME; crashed NAME: it did, within 120 s; nocut
+# NAME: rootd runs without the hook again
+crashat() { printf '[Service]\nEnvironment=AGENTBOX_TEST_CRASH=%s:%s\n' "$1" "$CM-$2" > $RS/agentbox-rootd.service.d/70-app-cut.conf && rm -f "$CM-$2" && systemctl daemon-reload &&
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service; }
+crashed() { i=0; until [ -e "$CM-$1" ]; do i=$((i+1)); [ $i -lt 120 ] || return 1; sleep 1; done; }
+nocut() { rm -f $RS/agentbox-rootd.service.d/70-app-cut.conf "$CM-$1"; systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service; }
+# gone M: what a removal leaves of app M is its retired row and its two archives, with the build's log in one. It prints
+# the first thing that isn't so
+gone() { for x in "[ \"\$(sq 'select state from apps where m=?' $1)\" = retired ]" "[ \"\$(sq 'select count(*) from app_teardown')\" = 0 ]" \
+  "[ \"\$(sq \"select count(*) from cas_refs where holder in ('app:$1', 'app:$1:prev')\")\" = 0 ]" \
+  "[ \"\$(sq \"select count(*) from set_elements where set_name='port_allow' and element like '% . $((45000 + $1))'\")\" = 0 ]" \
+  "! nft list set inet agentbox port_allow | grep -qw $((45000 + $1))" "[ -z \"\$(ss -Hltn 'sport = :$((45000 + $1))')\" ]" '$B fwcheck' \
+  "! systemctl is-active -q agentbox-ingress@$1.socket agentbox-ingress@$1.service" "! getent passwd app-$1" "! pgrep -U $((71000 + $1))" "[ ! -e /run/agentbox-apps/$1 ]" \
+  "! grep -q ':$((10000 + $1))\"' \$TS/serve.json" "[ ! -e /srv/app-$1 ] && [ -d /srv/.archive/app-$1 ]" "[ ! -e \$M/data/images/app-$1 ] && [ -s \$M/data/archive/app-$1/images/logs/build.log ]"; do
+  eval "$x" || { echo "app-$1 is not gone: $x"; return 1; }; done; }
