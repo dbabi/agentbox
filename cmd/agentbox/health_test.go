@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/onfailure"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 )
@@ -180,7 +181,7 @@ func TestHealthUnits(t *testing.T) {
 		{"on demand, failed", git, &unitState{"loaded", "failed", "static", "signal", false, true, 0, 0}, git + " failed (signal)", ""},
 		{"starting", decide, &starting, "", decide + " is activating, not active"},
 		{"dies at each start, while it waits", keys, &unitState{"loaded", "activating", "enabled", "exit-code", false, true, 7, 0}, keys + " does not stay up: systemd restarted it 7 times", ""},
-		{"dies at each start, while it is up", keys, &unitState{"loaded", "active", "enabled", "success", false, true, 7, 9 * time.Second}, keys + " does not stay up: systemd restarted it 7 times", ""},
+		{"dies at each start, while it is up", keys, &unitState{"loaded", "active", "enabled", "success", false, true, 7, time.Second}, keys + " does not stay up: systemd restarted it 7 times", ""},
 		{"restarted once, long ago", keys, &unitState{"loaded", "active", "enabled", "success", false, true, 1, time.Minute}, "", ""},
 		{"restarted, then the clock went back", keys, &unitState{"loaded", "active", "enabled", "success", false, true, 1, -time.Hour}, "", ""},
 		{"ntfy not enabled, and down", ntfyUnit, &unitState{"loaded", "inactive", "disabled", "success", false, true, 0, 0}, ntfyUnit + " is inactive, not active", ""},
@@ -207,6 +208,14 @@ func TestHealthUnits(t *testing.T) {
 			if got := strings.Join(unitHealth(trial), "; "); got != want {
 				t.Errorf("%s (trial %v): %q, want %q", tc.name, trial, got, want)
 			}
+		}
+	}
+
+	now := time.Now()
+	for up, want := range map[time.Duration]string{10*time.Second - time.Microsecond: "does not stay up: systemd restarted it 1 times", 10 * time.Second: ""} {
+		u := onfailure.Unit{ID: keys, LoadState: "loaded", ActiveState: "active", UnitFileState: "enabled", NRestarts: 1, ActiveEnter: now.Add(-up).UnixMicro()}
+		if got := unitDown(u, false, now); got != want {
+			t.Errorf("restarted once, up for %v: %q, want %q", up, got, want)
 		}
 	}
 

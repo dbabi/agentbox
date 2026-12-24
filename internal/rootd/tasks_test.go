@@ -391,10 +391,14 @@ func TestTaskStartAttachBlock(t *testing.T) {
 }
 
 // #741: on a pool at 92% or more, or one whose use can't be read, task.start refuses disk_full for a task of any origin and
-// registers nothing: no row, no launch, no audit record, and the human's request stays unused. Below 92% it starts. A
+// registers nothing: no row, no launch, no audit record, and the human's request stays unused. The refusal comes before the
+// agent's podman is asked for the task image, whose load would write gigabytes there (#757). Below 92% the task starts. A
 // refused triage start leaves its claim stale, so it holds no cap's room.
 func TestTaskStartDiskFull(t *testing.T) {
-	r := newRig(t)
+	r := newImageRig(t, "claude")
+	r.ensure(t)
+	r.boot("0.7.0") // rootd has to ask the podman again
+	r.podman()
 	req, err := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -416,8 +420,8 @@ func TestTaskStartDiskFull(t *testing.T) {
 		var rows, unused int
 		r.db.QueryRow(`SELECT count(*) FROM task_registry`).Scan(&rows)
 		r.db.QueryRow(`SELECT count(*) FROM task_requests WHERE id=? AND task IS NULL`, req).Scan(&unused)
-		if rows != 0 || unused != 1 || len(r.launch) != 0 || len(r.recs()) != 0 || len(r.calls) != 0 {
-			t.Errorf("%s: %d rows, %d unused requests, launches %v, audit %v, calls %q", name, rows, unused, r.launch, r.recs(), r.calls)
+		if podman := r.podman(); rows != 0 || unused != 1 || len(r.launch) != 0 || len(r.recs()) != 0 || len(r.rig.calls) != 0 || len(podman) != 0 {
+			t.Errorf("%s: %d rows, %d unused requests, launches %v, audit %v, calls %q, podman %q", name, rows, unused, r.launch, r.recs(), r.rig.calls, podman)
 		}
 	}
 	refused("at 92%")
