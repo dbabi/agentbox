@@ -699,7 +699,8 @@ check "  ... and with --continue, on a conversation whose stored mode is auto" '
   asks $G/at7 claude Doyouwanttoproceed -- --continue && plain $G/at7 | grep -q Leftbyasession && plain $G/at7 | grep -q manualmodeon'
 check "#465 Codex opens the workspace restricted and asks too, though the workspace's .codex asks for no approval and allows the command" '
   asks $G/at8 codex Wouldyouliketorunthefollowingcommand'
-rm -rf $WS/ks/.claude $WS/ks/.codex
+# the bash session below counts its own denials: Claude Code asked for its changelog, and session-home keeps that refusal
+rm -rf $WS/ks/.claude $WS/ks/.codex $SH/.agentbox/denials.jsonl
 for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
 
 # a bash session: what it reaches, then the brokers restart under it
