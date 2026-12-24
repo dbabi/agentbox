@@ -178,7 +178,7 @@ func (p parent) target() (*File, error) {
 		unix.Close(fd)
 		return nil, &fs.PathError{Op: "open", Path: p.name, Err: err}
 	}
-	return &File{os.NewFile(uintptr(fd), p.name), st.Size}, nil
+	return newFile(fd, p.name, &st), nil
 }
 
 // OpenTarget opens the file a write of rel below root would replace (§5.3), as WriteFile does before it writes:

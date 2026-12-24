@@ -14,19 +14,25 @@ type packObj struct {
 	body []byte
 }
 
+// data is what the object's stream inflates to.
+func (o packObj) data() []byte {
+	if o.typ < 6 {
+		return o.body
+	}
+	b := binary.AppendUvarint(binary.AppendUvarint(nil, 4), uint64(4+len(o.body)))
+	b = append(b, 0x90, 4) // copy 4 bytes from offset 0
+	for rest := o.body; len(rest) > 0; rest = rest[min(len(rest), 127):] {
+		b = append(append(b, byte(min(len(rest), 127))), rest[:min(len(rest), 127)]...)
+	}
+	return b
+}
+
 // packOf is a git pack, v2, of objs, for an object id of idLen bytes. inPack reads no trailer checksum.
 func packOf(idLen int, objs ...packObj) []byte {
 	b := bytes.NewBufferString("PACK")
 	binary.Write(b, binary.BigEndian, [2]uint32{2, uint32(len(objs))})
 	for _, o := range objs {
-		data := o.body
-		if o.typ >= 6 {
-			data = binary.AppendUvarint(binary.AppendUvarint(nil, 4), uint64(4+len(o.body)))
-			data = append(data, 0x90, 4) // copy 4 bytes from offset 0
-			for rest := o.body; len(rest) > 0; rest = rest[min(len(rest), 127):] {
-				data = append(append(data, byte(min(len(rest), 127))), rest[:min(len(rest), 127)]...)
-			}
-		}
+		data := o.data()
 		n := len(data)
 		c := o.typ<<4 | byte(n&15)
 		for n >>= 4; n > 0; n >>= 7 {
@@ -48,8 +54,16 @@ func packOf(idLen int, objs ...packObj) []byte {
 	return b.Bytes()
 }
 
+// mem is a file in memory, all of it data.
+type mem struct{ *bytes.Reader }
+
+func memFile(b []byte) mem { return mem{bytes.NewReader(b)} }
+
+func (m mem) NextData(off int64) (int64, int64, error) { return min(off, m.Size()), m.Size(), nil }
+
 // FuzzInPack: a session writes the packs that the post-attach scan reads in rootd, so inPack takes any bytes. It never
-// panics, and in a pack it can parse, a token in a blob or in what a delta inserts is found, and only then.
+// panics, and in a pack that git reads, a token in a blob or in what a delta inserts is found, and only then: inPack
+// reads every object as both.
 func FuzzInPack(f *testing.F) {
 	f.Add([]byte(nil), []byte(access))
 	f.Add(packOf(20, packObj{3, []byte("x " + access)}), []byte("no token"))
@@ -64,12 +78,13 @@ func FuzzInPack(f *testing.F) {
 		if len(raw)+len(body) > 1<<20 {
 			return
 		}
-		m.left = inflateMax // each input is a scan of its own: the inputs of a long run would use it up
-		m.inPack(bytes.NewReader(raw), 20)
-		m.inPack(bytes.NewReader(raw), 32)
-		want := bytes.Contains(body, []byte(access))
+		m.left, m.near = inflateMax, nearMax // each input is a scan of its own: the inputs of a long run would use them up
+		m.inPack(memFile(raw), inflateCap)
 		for _, typ := range []byte{3, 6, 7} {
-			if got, _ := m.inPack(bytes.NewReader(packOf(20, packObj{3, []byte("base")}, packObj{typ, body})), 20); got != want {
+			o := packObj{typ, body}
+			want := bytes.Contains(body, []byte(access)) || bytes.Contains(o.data(), []byte(access)) ||
+				bytes.Contains(new(delta).inserts(nil, o.data()), []byte(access))
+			if got, _ := m.inPack(memFile(packOf(20, packObj{3, []byte("base")}, o)), inflateCap); got != want {
 				t.Fatalf("type %d object %q: found %v", typ, body, got)
 			}
 		}
