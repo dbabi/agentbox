@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,7 +22,7 @@ func FuzzScanSegment(f *testing.F) {
 	dir := f.TempDir()
 	s := fakeServer(f, dir, 2048) // small segments: the seeds hold sealed ones and the open one
 	for i := 0; i < 30; i++ {
-		if rep := s.Handle("proxy", 1000, 42, []byte(`{"type":"TAINT","subject":"task:T1","source":"connect:example.com"}`)); !rep.OK {
+		if rep := s.Handle("proxy", 1000, 42, fmt.Appendf(nil, `{"type":"TAINT","subject":"task:T%d","source":"connect:example.com"}`, i)); !rep.OK {
 			f.Fatalf("seed record: %+v", rep)
 		}
 	}
