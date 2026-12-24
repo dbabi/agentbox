@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,10 @@ func TestServiceState(t *testing.T) {
 		if err := run([]string{"os", "service-state", "check", s.Name}); err == nil || err.Error() != bad[i] {
 			t.Errorf("%s: %v, and health says %q", s.Name, err, bad[i])
 		}
+	}
+	fakeAdmin(t, `{"ok":true,"state":"off"}`)
+	if all := boxHealth(); !slices.Equal(all[max(0, len(all)-len(bad)):], bad) {
+		t.Errorf("os health leaves them out: %q", all)
 	}
 }
 
