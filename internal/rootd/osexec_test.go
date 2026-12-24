@@ -472,8 +472,9 @@ func TestOSBusy(t *testing.T) {
 		t.Helper()
 		task := m.taskFor(t, "claude", 5)
 		rows, units, recs := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan), len(m.records("DENY", 0))
-		for _, op := range []string{"os.pkg.install", "os.pkg.remove"} {
-			rep := m.osRig.ask(task, "claude", op, "hello")
+		for op, args := range map[string]string{"os.pkg.install": `{"packages":["hello"]}`, "os.pkg.remove": `{"packages":["hello"]}`,
+			"os.unit.enable": `{"unit":"fstrim.timer"}`, "os.unit.disable": `{"unit":"cron.service"}`, "os.rollback": `{"gen":1}`} {
+			rep := m.s.taskOp(runOp(m.s, request{Op: "task.op", Name: op, Task: task, Agent: "claude", Args: json.RawMessage(args)}))
 			if d := denial(rep); d.Code != "BUSY" || d.What != "" {
 				t.Errorf("%s: %s: %+v", name, op, d)
 			}

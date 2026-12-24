@@ -152,7 +152,11 @@ func TestOSUnitBind(t *testing.T) {
 		t.Error("a bind ran a unit, reserved content or took the lock")
 	}
 	// what can't be read is no reason to go on
-	m.ctlErr["show"] = errors.New("Failed to connect to bus")
+	m.gen = "" // the root is no generation
+	if d := denial(m.osOp(t, "os.unit.enable", `{"unit":"fstrim.timer"}`)); d.Code != "EFFECT_FAILED" {
+		t.Errorf("no base: %+v", d)
+	}
+	m.gen, m.ctlErr["show"] = "gen-3", errors.New("Failed to connect to bus")
 	if d := denial(m.osOp(t, "os.unit.enable", `{"unit":"fstrim.timer"}`)); d.Code != "EFFECT_FAILED" {
 		t.Errorf("no answer from systemd: %+v", d)
 	}
