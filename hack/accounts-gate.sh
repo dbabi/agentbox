@@ -376,20 +376,23 @@ rm -f $DR/50-gate-slow.conf; systemctl daemon-reload
 check "  ... and agent remove $QD then goes through" 'ag remove --name $QD'
 # #409: each explicit rootd restart restarts every agent's user manager through Requires=. systemd's default start
 # limit, 5 starts in 10 s, left it failed from the fifth restart in a row on; the drop-in sets no limit, as ntfy's does.
-# restarts8 restarts rootd 8 times in a row and waits up to 60 s for ag-$QA's user manager to settle
-restarts8() { s=$(date +%s) && t0=$(date +%s%N) && for i in $(seq 8); do systemctl restart agentbox-rootd.service || return 1; done &&
-  echo "8 restarts in $(( ($(date +%s%N) - t0) / 1000000 )) ms" && for i in $(seq 60); do
-    case $(systemctl show -P ActiveState user@$UA.service) in active|failed) return 0 ;; esac; sleep 1; done; }
+# restarts8 restarts rootd 8 times in a row, and after each waits up to 60 s for ag-$QA's user manager to settle: when the
+# next restart comes within a few ms, systemd has not started the user manager yet, and one start serves both
+restarts8() { s=$(date +%s) && t0=$(date +%s%N) && for i in $(seq 8); do systemctl restart agentbox-rootd.service || return 1
+    for j in $(seq 600); do case $(systemctl show -P ActiveState user@$UA.service) in active|failed) break ;; esac; sleep 0.1; done; done &&
+  echo "8 restarts in $(( ($(date +%s%N) - t0) / 1000000 )) ms"; }
 check "8 rootd restarts in a row: ag-$QA's user manager has no start limit and runs again, and no user manager failed (#409)" '
   [ "$(systemctl show -P StartLimitIntervalUSec user@$UA.service)" = 0 ] && restarts8 && systemctl is-active -q user@$UA.service &&
-  [ -z "$(systemctl --failed --no-legend --plain "user@*")" ] &&
+  [ -z "$(systemctl list-units --failed --no-legend --plain "user@*")" ] &&
   ! journalctl -b -u user@$UA.service --since "@$s" -o cat | grep -q "Start request repeated too quickly"'
-# the control: a start limit back, in a runtime drop-in for ag-$QA's user manager alone. 5 starts in 60 s, where
-# systemd's default is 5 in 10 s: the 8 restarts trip it however long each one takes on a slow host
+# the control: a start limit back, in a runtime drop-in for ag-$QA's user manager alone. 5 starts in 10 min, where
+# systemd's default is 5 in 10 s: the 8 restarts trip it however long each one takes on a slow host, and none comes after
+# its end, when rootd's own start of the user managers (#898) would bring this one back
 UL=/run/systemd/system/user@$UA.service.d
-mkdir -p $UL && printf '[Unit]\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n' > $UL/90-gate-limit.conf && systemctl daemon-reload
+mkdir -p $UL && printf '[Unit]\nStartLimitIntervalSec=10min\nStartLimitBurst=5\n' > $UL/90-gate-limit.conf && systemctl daemon-reload
 check "  ... the control: with a start limit back for it alone, the same restarts leave it failed" '
-  case $(systemctl show -P StartLimitIntervalUSec user@$UA.service) in 1min|60s) ;; *) exit 1 ;; esac && restarts8 && systemctl is-failed -q user@$UA.service &&
+  [ "$(systemctl show -P StartLimitIntervalUSec user@$UA.service)" = 10min ] && restarts8 &&
+  systemctl list-units --failed --no-legend --plain "user@*" | grep -q "user@$UA.service" &&
   journalctl -b -u user@$UA.service --since "@$s" -o cat | grep -q "Start request repeated too quickly"'
 rm -f $UL/90-gate-limit.conf; systemctl daemon-reload; systemctl reset-failed user@$UA.service; systemctl start user@$UA.service
 check "  ... and with that drop-in gone, it runs again" 'systemctl is-active -q user@$UA.service'
