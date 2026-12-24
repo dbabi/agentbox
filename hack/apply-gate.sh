@@ -392,11 +392,13 @@ sc_setup() {
   up
   root >>"$LOG" 2>&1 <<EOF || die "setup failed"
 set -e
-hook() { mkdir -p /etc/systemd/system/\$1.d; printf '%s\n' '[Service]' "Environment=\$2" > /etc/systemd/system/\$1.d/50-gate.conf; }
+# a name of its own: gate.sh's 50-gate.conf is what keeps rootd from building the task image at every boot (#757)
+hook() { mkdir -p /etc/systemd/system/\$1.d; printf '%s\n' '[Service]' "Environment=\$2" > /etc/systemd/system/\$1.d/50-apply-gate.conf; }
 hook agentbox-boot-deadline.service AGENTBOX_BOOT_DEADLINE_SEC=$DEADLINE
 hook agentbox-rootd.service AGENTBOX_TEST_OS_PROTECTED=1
 hook agentbox-health.service AGENTBOX_TEST_OS_HOLD=$HOLD
 systemctl daemon-reload
+systemctl show -p Environment agentbox-rootd.service | grep AGENTBOX_TEST_NO_IMAGE_BUILD=1
 systemctl restart agentbox-rootd.service agentboxd.service
 $A maint | tee /dev/stderr | grep -q '"lists":"refreshed"'
 sync # a power cut right after setup must not lose the drop-ins
