@@ -32,6 +32,10 @@ wait_file() { i=0; while [ ! -e "$1" ]; do i=$((i+1)); [ $i -lt $(( $2 * 5 )) ] 
 pnd() { grep -o '"id":"pnd_[0-9A-Z]*"' "$1" | head -1 | cut -d'"' -f4; }
 code() { grep -o '"code":"[A-Z_]*"' "$1" | head -1 | cut -d'"' -f4; }
 dn() { grep -o '"id":"dn_[0-9A-Z]*"' "$1" | head -1 | cut -d'"' -f4; }
+# denyrec ID CODE TASK AGENT: the audit chain has a DENY of CODE by git under ID that names TASK and AGENT (#428, #457).
+# git sends it unwaited
+denyrec() { i=0; until [ -n "$1" ] && grep -h '"type":"DENY"' $A/seg-*.jsonl | grep -F "\"id\":\"$1\"" | grep -F "\"code\":\"$2\"" |
+  grep -F '"by":"git"' | grep -F "\"task\":\"$3\"" | grep -qF "\"agent\":\"$4\""; do i=$((i+1)); [ $i -lt 25 ] || return 1; sleep 0.2; done; }
 # drops: the packets of every nft output rule that drops traffic of agentbox-git, alone or with the other brokers
 drops() { nft -j list chain inet agentbox output | python3 -c '
 import json,sys,pwd
@@ -311,6 +315,7 @@ script t1 <<'S'
 repo; echo hello > a.txt && git add a.txt && git commit -qm clean && git rev-parse HEAD > /workspace/clean.oid
 push refs/heads/agent/gg/clean clean
 push refs/heads/main main
+push refs/heads/main main2
 # timed on CLOCK_MONOTONIC, the clock the service's floor sleeps on. curl times on CLOCK_MONOTONIC_RAW, which runs up to
 # 8% apart from it while chrony slews a fresh boot's clock
 for p in nosuch other; do python3 -c 'import http.client, sys, time
@@ -350,10 +355,14 @@ check "#105: a clean push still succeeds; the commit lands under refs/heads/agen
 check "C-G4: a push to refs/heads/main prints remote: agentbox REF_OUTSIDE_NAMESPACE and the JSON line, and makes no ref" '[ "$(cat $WG/main.rc)" != 0 ] &&
   grep -q "^remote: agentbox REF_OUTSIDE_NAMESPACE: " $WG/main.out && grep -q "^remote: agentbox-denial/v1 {.*\"code\":\"REF_OUTSIDE_NAMESPACE\"" $WG/main.out &&
   ! git -C $GIT/gg/app.git rev-parse -q --verify refs/heads/main'
+check "#863: the id that push printed has a DENY record by git in the chain, naming the task and gg, and the same push again prints that id" '
+  denyrec "$(dn $WG/main.out)" REF_OUTSIDE_NAMESPACE $T1 gg && [ "$(cat $WG/main2.rc)" != 0 ] && [ "$(dn $WG/main2.out)" = "$(dn $WG/main.out)" ]'
 check "C-G4: a missing repo and another agent's give byte-identical text/plain 404s apart from the id, 200 to 215 ms after the request (client side)" '
   read c1 t1 < $WG/404-nosuch.meta && read c2 t2 < $WG/404-other.meta && [ $c1 = 404 ] && [ $c2 = 404 ] && same $WG/404-nosuch.body $WG/404-other.body &&
   grep -q "^agentbox NOT_FOUND_OR_NOT_OWNED: " $WG/404-nosuch.body && [ -d $GIT/go/other.git ] &&
   python3 -c "import sys; t=[float(x) for x in sys.argv[1:]]; print(t); sys.exit(0 if all(0.200 <= x <= 0.215 for x in t) else 1)" $t1 $t2'
+check "#428: the denial id in each of those 404s has a DENY record by git in the chain, naming the task and gg" '
+  denyrec "$(dn $WG/404-nosuch.body)" NOT_FOUND_OR_NOT_OWNED $T1 gg && denyrec "$(dn $WG/404-other.body)" NOT_FOUND_OR_NOT_OWNED $T1 gg'
 check "#105: the canary is in the key slot, GITHUB_TOKEN, ~/.netrc and gh hosts.yml, vendor-shaped" '[ "$(cat $WG/decoys.ok)" = ok ] && [ -s $WG/env.txt ]'
 check "#105, #108: hack/task-secret-scan.sh, last in the task, finds the box's token, raw or encoded, in no file the task can read and in no process's environment or command line; its mounts are its own" '
   cat $WG/tss.out; [ "$(tail -1 $WG/tss.out)" = "exit 0" ] && grep -q "^clean: [0-9]* mounts, each one the task.s own; 1 needle(s) in 9 forms each" $WG/tss.out'
@@ -701,9 +710,7 @@ S
 T10=$(new gg < $G/t10)
 check "#457: a 17th connection on git.sock gets 429 CAP_REACHED{connections}, and an 18th the same id; that id has a DENY record by git naming the task and gg" '
   wait_end $T10 60 && cat $WG/conns.out && [ "$(grep -c "^conns 429 dn_[0-9A-Z]\{26\}$" $WG/conns.out)" = 2 ] &&
-  n=$(sed -n "1s/^conns 429 //p" $WG/conns.out) && [ "$(sed -n "2s/^conns 429 //p" $WG/conns.out)" = "$n" ] || exit 1
-  i=0; until grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep -F "\"id\":\"$n\"" | grep -F "\"what\":\"connections\"" | grep -F "\"by\":\"git\"" |
-    grep -F "\"task\":\"$T10\"" | grep -qF "\"agent\":\"gg\""; do i=$((i+1)); [ $i -lt 25 ] || exit 1; sleep 0.2; done'
+  n=$(sed -n "1s/^conns 429 //p" $WG/conns.out) && [ "$(sed -n "2s/^conns 429 //p" $WG/conns.out)" = "$n" ] && denyrec "$n" CAP_REACHED $T10 gg'
 
 ;;
 

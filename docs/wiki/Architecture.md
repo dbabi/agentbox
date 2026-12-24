@@ -1155,7 +1155,10 @@ Its INTENT holds the operation's H and its bound inputs.
 `agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task or app got with it.
 It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task or the app's number, the count, the times and the details.
 A value with spaces, quotes or control characters is quoted, with those characters escaped.
-When the refusals of that task or app passed the cap of 500 records, it also prints the record that counts the rest.
+A service writes one record a minute for a refusal that repeats, with a count, and at most 500 records for one task.
+An app gets 500 an hour.
+A refusal past that cap carries the id of the last record of that task or app, which can be of another refusal.
+The command then also prints the record that counts the rest.
 It exits 1 when the log holds no record of the id.
 Installer logs persist under `/var/log`, with no password hash.
 The `osbuild-apply@` units, `os health` and `fwcheck` print alerts that start with `agentbox: ALERT:`, and send each one to ntfy with fixed text.
