@@ -21,7 +21,7 @@ func TestServe404FloorThroughGC(t *testing.T) {
 		return w.at
 	}
 	miss()
-	// that first miss sends its DENY on a goroutine of its own: once auditd has it, none of its socket events can wake the
+	// that first miss's DENY goes out on the Coalescer's goroutine: once auditd has it, none of its socket events can wake the
 	// P during a counted floor, which would end a floor on runtime timers on time too
 	for end := time.Now().Add(time.Minute); len(b.audit.seen("type", "DENY")) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {

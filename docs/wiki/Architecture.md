@@ -848,10 +848,11 @@ rootd re-checks the agent's list and resolves the name.
 A private, special-purpose or LAN answer refuses the whole name.
 The proxy dials only rootd's addresses, within one 10 s budget, and auditd acknowledges the task's taint before the tunnel opens.
 A plain HTTP request is refused.
-Each task's proxy socket serves 64 connections at once, because npm alone keeps up to 15 open to one registry.
+Each task's proxy socket serves 64 connections at once, because npm opens many.
+npm 11 keeps up to 15 open to one registry. The task image's npm 9 opens one for each request.
 The gate socket serves 8 connections, and the keys and git sockets 16.
 One more connection gets a `CAP_REACHED` refusal at once, so no client waits on a full socket.
-taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or several npm installs passes.
+taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or an npm install passes.
 The filter sends at most 16 module requests at once.
 A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHED` refusal too.
 
@@ -1159,7 +1160,10 @@ Its INTENT holds the operation's H and its bound inputs.
 `agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task or app got with it.
 It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task or the app's number, the count, the times and the details.
 A value with spaces, quotes or control characters is quoted, with those characters escaped.
-When the refusals of that task or app passed the cap of 500 records, it also prints the record that counts the rest.
+A service writes one record a minute for a refusal that repeats, with a count, and at most 500 records for one task.
+An app gets 500 an hour.
+A refusal past that cap carries the id of the last record of that task or app, which can be of another refusal.
+The command then also prints the record that counts the rest.
 It exits 1 when the log holds no record of the id.
 Installer logs persist under `/var/log`, with no password hash.
 The `osbuild-apply@` units, `os health` and `fwcheck` print alerts that start with `agentbox: ALERT:`, and send each one to ntfy with fixed text.

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/canary"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/secrets"
 )
@@ -37,7 +38,8 @@ type HookRequest struct {
 	DayCap  int64  `json:"dayCap"`
 	Store   string `json:"store"`   // git/, which holds .state.db
 	Resolve string `json:"resolve"` // rootd's resolve-git.sock
-	Audit   string `json:"audit"`   // auditd's git.sock
+	Deny    string `json:"deny"`    // the service's hook.sock for this push, which takes the hook's refusal (#863)
+	Audit   string `json:"audit"`   // auditd's git.sock, for a refusal the service did not take
 }
 
 // RefUpdate is one line of pre-receive's stdin: a ref's old and new OIDs.
@@ -258,9 +260,9 @@ func capDenial(limit int64, now time.Time) ops.Denial {
 // objects or ref names hold the task's canary (EXFIL_CANARY: rootd taints the task and alerts), a ref outside
 // refs/heads/agent/<name>/ (REF_OUTSIDE_NAMESPACE), and a push over the agent's daily cap, measured from the
 // quarantine before git stores a byte (CAP_REACHED{push_bytes_day}). Then rootd says whether the task is tainted: if
-// so, it has tainted the refs, and the hook records them and the new commits as tainted. A refusal prints the two
-// §5.6 lines, which git shows as remote: lines, and exits 1, so git keeps none of the push. Anything the hook can't
-// check refuses too.
+// so, it has tainted the refs, and the hook records them and the new commits as tainted. A refusal goes to the service
+// first, for its DENY record (#863). Then the hook prints the two §5.6 lines under the record's id, which git shows as
+// remote: lines, and exits 1, so git keeps none of the push. Anything the hook can't check refuses too.
 func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, now time.Time) int {
 	fail := func(msg string) int {
 		fmt.Fprintln(stderr, "agentbox: pre-receive: "+msg)
@@ -271,9 +273,14 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 	if err != nil || json.Unmarshal(b, &req) != nil || !reAgent.MatchString(req.Agent) || !ValidProject(req.Project) || req.DayCap < 0 {
 		return fail("no push request from agentbox-git")
 	}
-	aud := Auditor{req.Audit}
 	refuse := func(d ops.Denial, detail string) int {
-		aud.Deny(d, req.Task, req.Agent, detail)
+		detail = trunc(detail, 1024)
+		rep, err := lineCall(req.Deny, map[string]any{"denial": json.RawMessage(d.JSON()), "detail": detail}, 10*time.Second)
+		if id, _ := rep["id"].(string); err == nil && ids.Is(ids.Denial, id) {
+			d.ID = id // the record that counts this refusal
+		} else if (Auditor{req.Audit}).Deny(d, req.Task, req.Agent, detail) != nil { // no service, or an older release's
+			fmt.Fprintln(stderr, "agentbox: pre-receive: this refusal has no audit record")
+		}
 		stdout.Write(ops.GitBody(d))
 		return 1
 	}

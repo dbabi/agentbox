@@ -224,6 +224,12 @@ budgeted() { d=$(journalctl -b -u agentbox-keys -o cat | grep "DENY by=keys task
   wrec "$1" | python3 -c 'import json,sys; w=json.loads(sys.stdin.read())["body"]; sys.exit(not any(l.endswith(" KEYS_BUDGET keys") for l in w["lines"]))'; }
 dnat() { nft list table ip keysgate 2>/dev/null | sed -n 's/.*counter packets \([0-9]*\) .*dnat.*/\1/p' | awk '{n += $1} END {print n + 0}'; }
 deny() { journalctl -b -u agentbox-keys -o cat | grep -c "DENY by=keys task=$1" || :; }
+# dnid FILE: the denial id in the agentbox-denial header of a reply that a task printed
+dnid() { sed -n 's/^agentbox-denial: .* id=\(dn_[0-9A-Z]*\).*/\1/Ip' "$1"; }
+# denyrec ID WHAT AGENT: the audit chain has a DENY by keys of WHAT under ID that names the last task and AGENT (#428,
+# #457). keys sends it unwaited
+denyrec() { i=0; until [ -n "$1" ] && grep -h '"type":"DENY"' $A/seg-*.jsonl | grep -F "\"id\":\"$1\"" | grep -F "\"what\":\"$2\"" |
+  grep -F '"by":"keys"' | grep -F "\"task\":\"$(cat $G/last)\"" | grep -qF "\"agent\":\"$3\""; do i=$((i+1)); [ $i -lt 25 ] || return 1; sleep 0.2; done; }
 ended() { $B task list | python3 -c 'import json,sys; sys.exit(not [t for t in json.load(sys.stdin)["tasks"] if t["task"]==sys.argv[1] and t.get("end_reason")])' "$1"; }
 field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["tasks"] if x["task"]==sys.argv[1]]; print(t[0].get(sys.argv[2],"") if t else "")' "$1" "$2"; }
 # task AGENT SCRIPT: one sh task through task.start; prints what the script printed and returns its exit code; the id
@@ -389,11 +395,11 @@ for c in "a URL image|urlimage|anthropic/v1/messages|url_field|/messages/0/conte
   IFS='|' read -r what name ep w ptr <<C
 $c
 C
-  check "#18 C-G4 $what sent to keys gets 403 KEYS_REQUEST_REJECTED{$w} in the vendor envelope with the pointer $ptr and no other request byte, and reaches no vendor" '
+  check "#18 C-G4 $what sent to keys gets 403 KEYS_REQUEST_REJECTED{$w} in the vendor envelope with the pointer $ptr and no other request byte, and reaches no vendor; its denial id has a DENY record by keys in the chain (#428)" '
     task ka "$(ask $name $ep)" > $G/r403; cat $G/r403
     head -1 $G/r403 | grep -qx 403 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED .* what=$w\b" $G/r403 && grep -q "\"type\":\"error\"" $G/r403 &&
     grep -q "\"message\":\"agentbox KEYS_REQUEST_REJECTED:" $G/r403 && grep -qF "\"pointer\":\"$ptr\"" $G/r403 && grep -qi "^x-should-retry: false" $G/r403 &&
-    ! grep -q "$MK" $G/r403 && [ -z "$(uplog)" ]'
+    ! grep -q "$MK" $G/r403 && [ -z "$(uplog)" ] && denyrec "$(dnid $G/r403)" $w ka'
 done
 
 # --- #18: a vendor web tool, refused until the policy names it; then it taints the task before the request leaves ---
@@ -409,9 +415,10 @@ rm -f /var/lib/agentbox/control/keys/server-tools
 # --- C-G4 and #18: what comes back ---
 for s in 401 403; do
   body s$s "$(msg "\"GATE-MODE:status-$s\"")"
-  check "C-G4 an upstream $s is 502 KEYS_UPSTREAM{auth}, with no upstream byte" '
+  check "C-G4 an upstream $s is 502 KEYS_UPSTREAM{auth}, with no upstream byte, and a DENY record by keys under its id (#428)" '
     task ka "$(ask s$s)" > $G/r$s; cat $G/r$s
-    head -1 $G/r$s | grep -qx 502 && grep -qi "^agentbox-denial: v1 code=KEYS_UPSTREAM" $G/r$s && grep -q "\"what\":\"auth\"" $G/r$s && ! grep -q "upstream says" $G/r$s'
+    head -1 $G/r$s | grep -qx 502 && grep -qi "^agentbox-denial: v1 code=KEYS_UPSTREAM" $G/r$s && grep -q "\"what\":\"auth\"" $G/r$s && ! grep -q "upstream says" $G/r$s &&
+    denyrec "$(dnid $G/r$s)" auth ka'
 done
 body agentbox "$(msg '"GATE-MODE:agentbox"')"
 check "C-G4 an upstream Agentbox-Denial header and agentbox member are stripped; the vendor's own 400 passes" '
@@ -491,12 +498,7 @@ check "  ... agentbox-keys did not restart, and its peak RSS stayed within 256 M
 check "  ... keys logged each with its what: body_bytes, decoded_bytes, header_timeout, connections" '
   j=$(journalctl -b -u agentbox-keys -o cat | grep "code=CAP_REACHED"); for w in body_bytes decoded_bytes header_timeout connections; do echo "$j" | grep -q "what=$w" || exit 1; done'
 check "  ... #457 the slow head's and the 17th connection's denial ids each have a DENY record by keys in the chain, naming the task and ka" '
-  T=$(cat $G/last); [ -n "$T" ] || exit 1
-  for w in header_timeout connections; do
-    n=$(sed -n "s/^dn $w \(dn_[0-9A-Z]*\)$/\1/p" $G/caps) && [ -n "$n" ] || exit 1
-    i=0; until grep -h "\"type\":\"DENY\"" $A/seg-*.jsonl | grep -F "\"id\":\"$n\"" | grep -F "\"what\":\"$w\"" | grep -F "\"by\":\"keys\"" |
-      grep -F "\"task\":\"$T\"" | grep -qF "\"agent\":\"ka\""; do i=$((i+1)); [ $i -lt 25 ] || exit 1; sleep 0.2; done
-  done'
+  for w in header_timeout connections; do denyrec "$(sed -n "s/^dn $w \(dn_[0-9A-Z]*\)$/\1/p" $G/caps)" $w ka || exit 1; done'
 
 # --- #18: the real CLIs, recorded for the replay corpus ---
 echo "say hi" > $G/hi
@@ -605,10 +607,11 @@ L='curl -s -m 600 -o /tmp/b -D /tmp/h -w "%{http_code}\n" -H "content-type: appl
 body local '{"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16,"grammar":"root ::= x","n_probs":3}'
 LQ="$L -d @/workspace/local.json http://127.0.0.1:8081/local/v1/chat/completions; cat /tmp/h /tmp/b"
 inv() { systemctl show -P InvocationID agentbox-llm@task.service; }
-check "#18 local LLM: a clean task's request, rebuilt from the field list, with the dropped fields named on the 200, answered by agentbox-llm@task" '
+check "#18 local LLM: a clean task's request, rebuilt from the field list, with the dropped fields named on the 200 and in a DENY record by keys (#428), answered by agentbox-llm@task" '
   task kb "$LQ" > $G/lo1; cat $G/lo1
   head -1 $G/lo1 | grep -qx 200 && grep -qi "^agentbox-dropped-fields: grammar,n_probs" $G/lo1 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED" $G/lo1 &&
-  grep -q "\"choices\"" $G/lo1 && systemctl is-active -q agentbox-llm@task.service agentbox-llm-proxy@task.service && [ -n "$(inv)" ]'
+  grep -q "\"choices\"" $G/lo1 && systemctl is-active -q agentbox-llm@task.service agentbox-llm-proxy@task.service && [ -n "$(inv)" ] &&
+  denyrec "$(dnid $G/lo1)" dropped_field kb'
 I1=$(inv)
 TS='agentbox gate call --socket /run/agentbox/gate/gate.sock '"'"'{"jsonrpc":"2.0","id":1,"method":"task.taint_self","params":{"source":"cache:go"}}'"'"' >/dev/null'
 check "  ... a tainted task (task.taint_self) is served by that same instance, which is dirty from then on" '

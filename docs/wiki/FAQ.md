@@ -27,13 +27,31 @@ Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported yet. 
 
 - Each task runs in its own disposable podman container. The container has no network and a temporary home directory. This part is built.
 - No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token. This part is built.
-- Each write to GitHub is a typed operation that waits for your SSH signature, made on your laptop, and the audit log records it. Policy checks each operation. This part is built. In the design, every action that touches the host, secrets, the network, other agents or shared memory is such an operation.
+- Each write to GitHub is a typed operation, and the audit log records it. It waits for your SSH signature, made on your laptop, unless a [push policy](Git-and-GitHub.md#standing-push-policy) you signed covers it. Policy checks each operation. This part is built. In the design, every action that touches the host, secrets, the network, other agents or shared memory is such an operation.
 
 Policy and signed approvals were built in milestone 6, and the agent bus and shared memory come in milestone 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 5 built what they rely on: the firewall, the audit daemon, the root daemon's resolver, the request checks, the task containers and the brokers. [Approvals](Approvals.md) explains how you approve a request.
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
 No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Codex tasks also use an OpenAI API key. opencode is not supported (see above). Interactive sessions use the same API keys, through the keys broker. A Claude `setup-token` login for them is planned (issue #370).
+
+### Does the whole agent run in the container, or only its shell?
+
+The whole agent. agentbox starts Claude Code or Codex inside the task's container. Its file tools and its shell have the same limits.
+
+Some setups put only the shell in a sandbox. [Prime Radiant's write-up of one](https://blog.primeradiant.com/external-sandboxes-for-coding-agents/) says that Claude Code "sends only its Bash tool commands to the sandbox". Its Read and Edit tools still run on the host.
+
+agentbox does not run single commands for an agent that lives somewhere else, and that is not planned.
+
+### Can agents use remote MCP servers?
+
+No. An MCP server gives an agent extra tools, such as access to a ticket system. The only one in a task is agentbox's own, `agentbox mcp`. Policy files in the task's image turn off all others, even on a host that you allowed.
+
+Many remote MCP servers also need a sign-in in a browser. A run without a person can't do that: Claude Code's docs say to [sign in from an interactive session first](https://code.claude.com/docs/en/mcp). Each task starts with a fresh home directory, so it has no saved sign-in to use.
+
+A service on the box could sign in for the agent, as the git service does for GitHub. That is an idea for later. It is not planned for the first release.
+
+## Compared with other tools
 
 ### How is it different from a dev container?
 
@@ -47,10 +65,45 @@ agentbox is the operating system of a dedicated machine. Its goal is to let agen
 | Covers | One project's tools | The whole OS: install, disk encryption, OS changes, automatic fallback |
 | Network in the container | Usually full access | None (built) |
 | Credentials in the container | Whatever you mount or forward | None. Brokers outside the container hold them (built) |
-| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks, the audit log, Cedar policy and the git service's GitHub writes, each signed by you on your laptop, are built. The other operations are planned. |
+| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks, the audit log, Cedar policy and the git service's GitHub writes are built. You sign each write on your laptop, unless a push policy covers it. The other operations are planned. |
 | OS package changes | Rebuild the image | Built offline into a new OS generation, kept only if it boots healthy (built) |
 
 Inside its task container, an agent runs without permission prompts. It can write to its workspace and to a temporary home directory. The container is thrown away when the task ends. This part is built. A task reaches a model only through the keys broker, which has not run with a real API key yet.
+
+### How is it different from OpenShell or nono?
+
+OpenShell and nono are sandboxes. You install them on a computer you already have, and its operating system stays your job.
+
+agentbox is the whole machine. It installs Ubuntu, encrypts the disk, changes packages with a way back, and runs the agents. That fits a spare machine that only agents use. It does not fit your daily computer, because the install wipes the disk.
+
+OpenShell and nono work today. agentbox can't do real work yet. [Comparison](Comparison.md) puts agentbox next to seven other projects and says what they do better.
+
+### Why not OneCLI or Agent Vault plus Docker?
+
+OneCLI and Agent Vault are gateways: proxies that hold the real keys and add them to the agent's requests. The agent never sees the keys. OneCLI plus Docker works today, and it may be all you need. Three jobs stay with you:
+
+1. **Close the other ways out.** A gateway sees only the traffic that goes through it. An agent can ignore the proxy settings unless you also lock its network. OneCLI has [a guide to locking an agent's network](https://onecli.sh/docs/guides/agent-lockdown). Agent Vault has [container isolation](https://docs.agent-vault.dev/guides/container-isolation), which you turn on. Even then, both still pass requests to other websites. You have to block those yourself.
+2. **Choose what waits for you.** OneCLI can hold a request for up to 3 minutes while you decide. If nobody answers, it isn't sent. A new service starts as "Always allow", so nothing waits until you set that up.
+3. **Look after the machine.** Disk encryption, OS updates and a way back after a bad update are up to you.
+
+agentbox is built to do all three on a machine that only agents use, but it is not ready yet. For now, you start or approve each OS change yourself, and nothing updates the kernel for you.
+
+Don't start with Agent Vault. Its docs say that it is no longer maintained, and send everyone to a newer product of its maker, Infisical.
+
+### Why not Claude Code's auto mode?
+
+In auto mode, a second model checks Claude's actions, so you see fewer prompts. From version 2.1.283, an interactive Claude Code session starts in this mode on every plan, unless your settings say otherwise. Its docs say that it "[reduces permission prompts but does not guarantee safety](https://code.claude.com/docs/en/permission-modes)".
+
+agentbox does not count on a model to spot a bad action. Its limits hold even when a web page tricks the agent. Once a task has read a web page, almost everything it asks for needs your signature.
+
+| | Auto mode's defaults, read on 2026-12-23 | agentbox |
+|---|---|---|
+| Who checks an action | Your own permission rules, if you set any. Then a model | Fixed rules and your own policies. A small local model can add a question for you, but never remove one |
+| Pushing code | Allowed to most branches of the repo it works in, the default branch included | A push to GitHub waits for your signature. You can sign a [push policy](Git-and-GitHub.md#standing-push-policy) for a private repo. The agent can then push its own branches there without asking, until it has read an issue or downloaded anything, even a package |
+| Keys | It may read `.env` and send a key to the API that the key belongs to | The box's API keys and GitHub token stay outside the task. Before an agent's first task, a scan looks for known kinds of keys in the workspace. A hit blocks the agent until you remove or accept it |
+| Web requests | Read-only requests are allowed | A task has no network. A proxy reaches only the hosts you allow |
+
+Your own session on the box, `agentbox attach`, does start Claude Code in auto mode. agentbox turns off that mode's server-side review, so a command can run with no question to you ([threat model](../../docs/THREAT-MODEL.md)). The session runs in the same kind of container, and it can reach nothing but its model.
 
 ## Design choices
 
@@ -112,6 +165,27 @@ What protects the disk instead, in the encrypted modes:
 With `none`, nothing does.
 
 The planned path after the first version is a unified kernel image (UKI) with a signed PCR 11 policy. The [threat model](../../docs/THREAT-MODEL.md) lists the other accepted risks.
+
+### Why do tasks run in containers and not microVMs?
+
+Containers came first. MicroVM tasks are planned for the second version.
+
+Until then, all tasks share the machine's Linux kernel. A microVM is a small virtual machine, and it would give each task a kernel of its own. A bug in the shared kernel could let a task out of its container. From there it could reach the services that hold your keys. The [threat model](../../docs/THREAT-MODEL.md) lists this risk.
+
+agentbox makes such a bug harder to use. A task has no root rights on the host and no network. A filter blocks many system calls.
+
+If you need a separate kernel for each agent today, look at OpenShell, bot-bottle or stereOS ([Comparison](Comparison.md)).
+
+### Why not just a separate user account?
+
+agentbox does give each agent its own Linux account. An account alone leaves a lot open:
+
+- The agent can use the network and send your code anywhere.
+- It can read every file that all users may read.
+- What it leaves in its home directory is still there for the next task.
+- It can make almost any system call. A kernel bug behind one of them could give it the whole machine.
+
+So each task also runs in a container under that account. The container has no network, a fresh home directory and a filter on system calls. agentbox deletes the container when the task ends. The agent's workspace stays, so a later task still sees the files there.
 
 ## Where it runs
 
