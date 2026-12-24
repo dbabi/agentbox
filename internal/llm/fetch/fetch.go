@@ -1,5 +1,6 @@
-// Package fetch is agentbox model fetch (#287): the pinned model over HTTPS into agentbox-model-fetch.service's stage
-// dir, as the unprivileged agentbox-model, which the unit's root step then copies into place (llm.Install).
+// Package fetch gets a pinned file over HTTPS from a public address (File). agentbox model fetch (#287) puts the pinned
+// model in agentbox-model-fetch.service's stage dir with it, as the unprivileged agentbox-model, and the unit's root step
+// then copies it into place (llm.Install). The task image's pinned archives come the same way (#757, internal/image/build).
 package fetch
 
 import (
@@ -24,7 +25,7 @@ import (
 	"agentbox/internal/rootd/resolve"
 )
 
-// Outside is a fetch failure the network or the model host caused: no route, a refused address, a status other than
+// Outside is a fetch failure the network or the host caused: no route, a refused address, a status other than
 // 200, or bytes that are not the pin's. agentbox model fetch exits 0 for it, so the unit never ends failed while the
 // host is down or blocked, and the timer tries again in 15 min; rootd alerts once the model has been missing an hour.
 type Outside struct{ Err error }
@@ -68,30 +69,38 @@ func admit(address, allow string) error {
 		return nil
 	}
 	if why := resolve.CheckPrefix(ap.Addr()); why != "" {
-		return fmt.Errorf("%s is in a private range (%s): the model fetch never connects there", ap, why)
+		return fmt.Errorf("%s is in a private range (%s): a pinned fetch never connects there", ap, why)
 	}
 	return nil
 }
 
-// Fetch puts the pinned model in dir as llm.Staged: the body streams into a part file while it is hashed, the read
-// stops one byte past the pinned size, and the part file becomes llm.Staged only if its size and hash are the pin's.
-// An llm.Staged file that already verifies is kept and nothing is fetched, so a box whose install step keeps failing
-// does not fetch 675 MB every 15 min. Every refusal of what the host sent is *Outside; an error of the box's own (the
-// stage dir) is not.
+// Fetch puts the pinned model in dir as llm.Staged. One that already verifies is kept and nothing is fetched, so a box
+// whose install step keeps failing does not fetch 675 MB every 15 min.
 func Fetch(ctx context.Context, c *http.Client, dir string) error {
-	return fetch(ctx, c, llm.ModelURL, dir, llm.ModelBytes, llm.ModelSHA256)
+	return File(ctx, c, llm.ModelURL, filepath.Join(dir, llm.Staged), llm.ModelBytes, llm.ModelSHA256)
 }
 
-func fetch(ctx context.Context, c *http.Client, src, dir string, size int64, sum string) error {
-	staged, part := filepath.Join(dir, llm.Staged), filepath.Join(dir, ".part")
-	if ok, err := verify(staged, size, sum); err != nil || ok {
+// maxUnsized is the most a file whose pin has no size may hold: the task image's largest archive is about 250 MB.
+const maxUnsized = 1 << 30
+
+// File puts the bytes of src at dst: the body streams into a part file beside it while it is hashed, the read stops one
+// byte past the pinned size (-1: the pin has none, so maxUnsized), and the part file becomes dst only if its size and
+// hash are the pin's. A dst that already verifies is kept and nothing is fetched. Every refusal of what the host sent
+// is *Outside; an error of the box's own (dst's dir) is not.
+func File(ctx context.Context, c *http.Client, src, dst string, size int64, sum string) error {
+	part := filepath.Join(filepath.Dir(dst), ".part")
+	if ok, err := verify(dst, size, sum); err != nil || ok {
 		return err
 	}
-	if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.RemoveAll(part); err != nil {
 		return err
 	}
 	if u, err := url.Parse(src); err != nil || u.Scheme != "https" {
-		return fmt.Errorf("model URL %q: https only", src)
+		return fmt.Errorf("URL %q: https only", src)
+	}
+	most := size
+	if size < 0 {
+		most = maxUnsized
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -99,53 +108,54 @@ func fetch(ctx context.Context, c *http.Client, src, dir string, size int64, sum
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "agentbox-model-fetch")
+	req.Header.Set("User-Agent", "agentbox-fetch")
 	resp, err := c.Do(req)
 	if err != nil {
-		return outside("GET the model: %w", err)
+		return outside("%w", err) // it names the method and the URL
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return outside("GET the model: %s", resp.Status)
+		return outside("GET %s: %s", src, resp.Status)
 	}
-	if resp.ContentLength >= 0 && resp.ContentLength != size {
-		return outside("the host sends %d bytes; the pin is %d", resp.ContentLength, size)
+	if n := resp.ContentLength; n > most || n >= 0 && size >= 0 && n != size {
+		return outside("GET %s: the host sends %d bytes; the pin takes %d", src, n, most)
 	}
 	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
 	h := sha256.New()
-	n, rerr, werr := copyWatched(io.MultiWriter(f, h), io.LimitReader(resp.Body, size+1), cancel)
+	n, rerr, werr := copyWatched(io.MultiWriter(f, h), io.LimitReader(resp.Body, most+1), cancel)
 	if werr == nil {
 		werr = f.Sync()
 	}
 	if err := errors.Join(werr, f.Close()); err != nil {
 		os.Remove(part)
-		return err // the stage dir's, such as a full disk: the unit fails, and its failure alerts
+		return err // the dir's, such as a full disk: the unit fails, and its failure alerts
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	switch {
-	case rerr != nil, n < size && context.Cause(ctx) != nil: // Go's transport can end a cut body with a clean EOF (#817)
+	// Go's transport can end a cut body with a clean EOF (#817)
+	case rerr != nil, (n < size || size < 0 && got != sum) && context.Cause(ctx) != nil:
 		if c := context.Cause(ctx); c != nil {
 			rerr = c // the stall cut, or the unit's own deadline
 		}
-		err = outside("the model's body: %w", rerr)
-	case n > size:
-		err = outside("the host sent more than the pinned %d bytes", size)
+		err = outside("GET %s: the body: %w", src, rerr)
+	case n > most:
+		err = outside("GET %s: the host sent more than %d bytes", src, most)
 	case n < size:
-		err = outside("the host sent only %d bytes; the pin is %d", n, size)
+		err = outside("GET %s: the host sent only %d bytes; the pin is %d", src, n, size)
 	case got != sum:
-		err = outside("the host's bytes have SHA-256 %s; the pin is %s", got, sum)
+		err = outside("GET %s: the host's bytes have SHA-256 %s; the pin is %s", src, got, sum)
 	}
 	if err != nil {
 		os.Remove(part)
 		return err
 	}
-	if err := os.Rename(part, staged); err != nil {
+	if err := os.Rename(part, dst); err != nil {
 		return err
 	}
-	return syncDir(dir)
+	return syncDir(filepath.Dir(dst))
 }
 
 // copyWatched copies src to dst and returns the bytes copied, src's error and dst's apart: one is the host's, the
@@ -172,22 +182,22 @@ func copyWatched(dst io.Writer, src io.Reader, cancel context.CancelCauseFunc) (
 	}
 }
 
-// verify reports whether path is a regular file of size bytes with SHA-256 sum. A path that is not one is removed:
-// it is no model, only room taken.
+// verify reports whether path is a regular file of size bytes (-1: any) with SHA-256 sum. A path that is not one is
+// removed: it is not the pin's, only room taken.
 func verify(path string, size int64, sum string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, errors.Join(err, removeStale(path))
+		return false, errors.Join(err, os.RemoveAll(path))
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
 		return false, err
 	}
-	if fi.Mode().IsRegular() && fi.Size() == size {
+	if fi.Mode().IsRegular() && (fi.Size() == size || size < 0) {
 		h := sha256.New()
 		if _, err := io.Copy(h, f); err != nil {
 			return false, err
@@ -196,14 +206,7 @@ func verify(path string, size int64, sum string) (bool, error) {
 			return true, nil
 		}
 	}
-	return false, removeStale(path)
-}
-
-func removeStale(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return false, os.RemoveAll(path)
 }
 
 func syncDir(dir string) error {

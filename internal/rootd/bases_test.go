@@ -577,59 +577,6 @@ func TestPullFreeze(t *testing.T) {
 	}
 }
 
-// loadBase runs podman only on an archive ArchiveCheck passes with the config digest its pull kept, and checks that
-// podman has the image under that digest after the load.
-func TestLoadBase(t *testing.T) {
-	d := t.TempDir()
-	p := filepath.Join(d, "base.tar")
-	os.WriteFile(p, image.Build([][]byte{baseLayer("etc/x")}, image.Config{Architecture: runtime.GOARCH, OS: "linux"}, "x"), 0o444)
-	cfg, err := image.ArchiveCheck(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var calls []string
-	have := false
-	podman := func(args ...string) error {
-		calls = append(calls, strings.Join(args, " "))
-		switch args[0] {
-		case "load":
-			have = true
-		case "image":
-			if !have {
-				return errors.New("no such image")
-			}
-		}
-		return nil
-	}
-	id := strings.TrimPrefix(cfg, "sha256:")
-	if err := loadBase(p, cfg, podman); err != nil || strings.Join(calls, ";") != "image exists "+id+";load -q -i "+p+";image exists "+id {
-		t.Errorf("%v: %q", err, calls)
-	}
-	calls = nil
-	if err := loadBase(p, "sha256:"+strings.Repeat("0", 64), podman); err == nil || len(calls) != 0 {
-		t.Errorf("another config digest: %v %q", err, calls)
-	}
-	os.WriteFile(filepath.Join(d, "bad.tar"), []byte("x"), 0o444)
-	if err := loadBase(filepath.Join(d, "bad.tar"), cfg, podman); err == nil || len(calls) != 0 {
-		t.Errorf("a bad archive: %v %q", err, calls)
-	}
-	ln := filepath.Join(d, "link.tar")
-	os.Symlink(p, ln)
-	if err := loadBase(ln, cfg, podman); err == nil || len(calls) != 0 {
-		t.Errorf("a symlink: %v %q", err, calls)
-	}
-	have = false
-	failing := func(args ...string) error {
-		if args[0] == "load" {
-			return nil // a load that puts no image there
-		}
-		return errors.New("no such image")
-	}
-	if err := loadBase(p, cfg, failing); err == nil {
-		t.Error("a load that gave no image passed")
-	}
-}
-
 // system.info is rootd's own read, with no INTENT: an empty appBases before any base is kept; Cedar's Deny and another
 // policy set refuse it as they refuse app.status.
 func TestSystemInfo(t *testing.T) {

@@ -5,7 +5,9 @@
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # checks   The real Claude Code and Codex CLIs (linux-arm64, pinned in hack/SHA256SUMS, fetched with npm pack into .vm)
 #          in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with the
-#          policy files. Tasks start with `agentbox task new`: the real CLIs as --cli claude and --cli codex, and sh
+#          policy files. On a box that built its own task image (hack/taskimage-gate.sh clis, #757) the tasks run that
+#          image's own CLIs, of the same versions, and only the host's controls run these.
+#          Tasks start with `agentbox task new`: the real CLIs as --cli claude and --cli codex, and sh
 #          prompts (AGENTBOX_TEST_CLI=sh) that run a CLI by hand. Stand-ins until the brokers land (python3, as in
 #          taskenv-gate.sh): the proxy records each request and refuses it, the keys broker records each request line,
 #          headers and body and answers 400. Each gate item:
@@ -122,6 +124,8 @@ rm -rf /tmp/cx /tmp/claude.tgz /tmp/codex.tgz
 check "the pinned Claude Code and Codex CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0"'
 check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent list | grep -q "\"name\":\"cg\""; } && U=$(id -u ag-cg) &&
   i=0; until systemctl is-active -q user@$U.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+# a box that built its own image loads it into cg's podman first (#757): about a minute, longer than a start waits for it
+i=0; until [ ! -e /var/lib/agentbox/data/images/task ] || $B status | grep -q '^  agents: .*"cg"' || [ $i -ge 600 ]; do i=$((i+1)); sleep 1; done
 find $W -mindepth 1 -delete 2>/dev/null || :
 install -d -o ag-cg -g ag-cg -m 0777 $W/.gate-m && as git init -q $W && ln -sfn $W /workspace
 cat > $G/broker.py <<'PY'

@@ -1,0 +1,14 @@
+# agentbox task image (ARCHITECTURE.md §4.2): admin-enforced, above every Codex config layer
+allowed_web_search_modes = []
+allow_managed_hooks_only = true
+check_for_update_on_startup = false
+
+[features]
+hooks = false
+plugins = false
+
+[feedback]
+enabled = false
+
+[mcp_servers.agentbox.identity]
+command = { executable = "/usr/local/bin/agentbox", args = [{ match = "exact", value = "mcp" }] }

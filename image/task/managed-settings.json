@@ -1,0 +1,20 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "allowedMcpServers": [
+    {
+      "serverCommand": [
+        "/usr/local/bin/agentbox",
+        "mcp"
+      ]
+    }
+  ],
+  "disableAllHooks": true,
+  "permissions": {
+    "deny": [
+      "WebSearch"
+    ]
+  },
+  "strictKnownMarketplaces": []
+}

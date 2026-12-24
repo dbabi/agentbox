@@ -363,8 +363,10 @@ func RemoveRun(p Paths) error {
 // It mounts session-home where a task has its tmpfs HOME. The unit's stdio is the PTY rootd owns; podman -t relays it.
 type Podman struct {
 	Seccomp, Image string
-	HostUsr        []string                 // the host dirs the stub task image mounts read-only (task.HostUsr)
-	Ensure         func(agent string) error // the agent's podman works and has the task image, before each session
+	HostUsr        []string // the host dirs the stub task image mounts read-only (task.HostUsr)
+	// Ensure makes sure, before each session, that the agent's podman works and has the task image, and names it; nil:
+	// Image
+	Ensure func(agent string) (string, error)
 }
 
 func unit(id string) string { return "agentbox-attach-" + id + ".service" }
@@ -388,7 +390,7 @@ func (p Podman) Argv(s Session) []string {
 		task.Podman, "run", "--cgroups=split", "--rm", "-it", "--name", "attach-"+s.ID, "--network=none", "--userns=keep-id",
 		"--user="+strconv.Itoa(s.UID)+":"+strconv.Itoa(s.GID), // an image USER never applies (#109)
 		"--security-opt=no-new-privileges", "--cap-drop=all", "--security-opt=seccomp="+p.Seccomp,
-		"--read-only", "--tmpfs", "/tmp:rw,size=2g", "--pids-limit=4096", "--log-driver=none", "-w", s.Dir)
+		"--read-only", "--tmpfs", "/tmp:rw,size=2g", "--pids-limit=4096", "--log-driver=none", "--pull=never", "-w", s.Dir)
 	for _, m := range s.Mounts {
 		v := m.Src + ":" + m.Dst
 		if m.RO {
@@ -408,7 +410,8 @@ func (p Podman) Argv(s Session) []string {
 
 func (p Podman) Run(ctx context.Context, s Session) error {
 	if p.Ensure != nil {
-		if err := p.Ensure(s.Agent); err != nil {
+		var err error
+		if p.Image, err = p.Ensure(s.Agent); err != nil { // p is this session's own copy
 			return err
 		}
 	}
