@@ -296,8 +296,8 @@ func TestArm(t *testing.T) {
 			t.Errorf("a base with %+v: pending.json = %+v, %v", base, q, err)
 		}
 	}
-	// a damaged grubenv gives way to a fresh one, with one ALERT (#742)
-	for _, env := range []string{"", "garbage\n"} {
+	// a damaged grubenv gives way to a fresh one, with one ALERT (#742). The last one's lines can be read, but not by GRUB
+	for _, env := range []string{"", "garbage\n", "garbage\nsaved_entry=agentbox-gen-2-7.0-1\n"} {
 		b = newBox(t)
 		b.write(filepath.Join(GrubDir, "grubenv"), env)
 		recs := b.records()

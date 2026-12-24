@@ -200,6 +200,8 @@ func TestBootChain(t *testing.T) {
 		{"an unsigned update waits", BootMarks{BootChain: true}, nil, stock, "deferred gen-3", []string{"bootchain_deferred"}, nil, nil, ""},
 		{"a second unsigned update waits too", BootMarks{BootChain: true}, func(b *box) { chainRecord{BootChain: "deferred", Gen: "gen-2"}.save() }, stock, "deferred gen-3",
 			[]string{"bootchain_deferred"}, nil, nil, ""},
+		{"an unsigned update whose commit runs again", BootMarks{BootChain: true}, func(b *box) { chainRecord{BootChain: "deferred", Gen: "gen-3"}.save() }, stock, "deferred gen-3",
+			nil, nil, nil, ""},
 		{"an unsigned plan leaves what waits", BootMarks{NewKernel: true}, func(b *box) { chainRecord{BootChain: "deferred", Gen: "gen-2"}.save() }, stock, "deferred gen-2", nil, nil, nil, ""},
 		{"any signed plan writes what waits", BootMarks{Signed: true}, func(b *box) { chainRecord{BootChain: "deferred", Gen: "gen-2"}.save() }, updated, "written gen-3 boot-2",
 			nil, []string{"gen-2", "gen-3"}, nil, ""},
@@ -223,6 +225,17 @@ func TestBootChain(t *testing.T) {
 			p, _ := packagedLoader("previous")
 			p.put(live)
 		}, "2 2 2 2p | - 1 1 1", "", nil, []string{"gen-2", "gen-3"}, nil, ""},
+		{"an older kernel in a kept generation", signed, func(b *box) { b.write(filepath.Join(GensDir, "gen-2/vmlinuz-6.9-1"), "revoked") }, updated, "written gen-3 boot-2",
+			nil, []string{"gen-2", "gen-3"}, nil, ""},
+		{"a newer kernel than the committed entry's", signed, func(b *box) { b.write(filepath.Join(GensDir, "gen-3/vmlinuz-7.1-1"), "revoked") }, updated, "written gen-3 boot-2",
+			nil, []string{"gen-2", "gen-3"}, nil, ""},
+		{"a new kernel's write, cut while the old loader was put back", BootMarks{NewKernel: true, Signed: true}, func(b *box) {
+			w, _ := packagedLoader("latest")
+			readLoader(live).put(kept)
+			os.Remove(filepath.Join(espDir, fallbackEFI))
+			b.write(filepath.Join(espDir, live[loaderShim]), string(w[loaderShim]))
+			chainRecord{Written: &written{"gen-3", "boot-1", w.digest()}}.save()
+		}, updated, "written gen-3 boot-2", nil, []string{"gen-2", "gen-3"}, nil, ""},
 		{"a generation that a cut left half deleted", signed, func(b *box) { os.RemoveAll(filepath.Join(GensDir, "gen-2")) }, updated, "written gen-3 boot-2", nil, []string{"gen-3"}, []int{2, 3}, ""},
 
 		{"the newest shim is below the SBAT level", signed, func(b *box) {
@@ -234,11 +247,19 @@ func TestBootChain(t *testing.T) {
 		{"no SBAT level", signed, func(b *box) {
 			os.Remove(filepath.Join(firmwareDir, "efivars/SbatLevelRT-605dab50-e046-4300-abb6-3dd810dd8b23"))
 		}, updated, "written gen-3 boot-2", nil, []string{"gen-2", "gen-3"}, nil, ""},
+		{"an SBAT level that can't be read", signed, func(b *box) {
+			b.write(filepath.Join(firmwareDir, "efivars/SbatLevelRT-605dab50-e046-4300-abb6-3dd810dd8b23"), "\x06\x00")
+		}, stock, "failed gen-3", []string{"bootchain_failed"}, nil, nil, "no attributes"},
+		{"EFI/ubuntu has no GRUB", signed, func(b *box) { os.Remove(filepath.Join(espDir, live[loaderGrub])) }, "- 1 1 1 | - 1 1 1", "failed gen-3",
+			[]string{"bootchain_failed"}, []string{"gen-2", "gen-3"}, nil, "no GRUB"},
 		{"the ESP is not mounted", signed, func(b *box) {
 			b.write(filepath.Join(procDir, "self/mountinfo"), "35 1 0:32 / /x rw - btrfs /dev/x rw\n")
 		}, stock, "failed gen-3",
 			[]string{"bootchain_failed"}, nil, nil, "not a mount point"},
 		{"the firmware lost its boot entry", signed, func(b *box) { b.startedBy(viaDisk) }, stock, "failed gen-3", []string{"bootchain_failed"}, nil, nil, "entry"},
+		{"the firmware's BootCurrent is damaged", signed, func(b *box) {
+			b.write(filepath.Join(firmwareDir, "efivars/BootCurrent-8be4df61-93ca-11d2-aa0d-00e098032b8c"), "\x06\x00\x00\x00\x1a\x00\x00")
+		}, stock, "failed gen-3", []string{"bootchain_failed"}, nil, nil, "BootCurrent has 3 bytes"},
 		{"the firmware has no boot entries", signed, func(b *box) { os.RemoveAll(filepath.Join(firmwareDir, "efivars")) }, stock, "failed gen-3",
 			[]string{"bootchain_failed"}, nil, nil, "entry"},
 		{"the newest loader did not boot this box", signed, func(b *box) {
@@ -291,6 +312,21 @@ func TestBootChain(t *testing.T) {
 			}
 		})
 	}
+	// retention deletes gen-2 right after the step, so a shim that refuses its kernel changes nothing
+	t.Run("a generation past retention", func(t *testing.T) {
+		b, alerts := uefiBox(t, signed)
+		for _, g := range []string{"gen-4", "gen-5", "gen-6"} {
+			b.gen(g)
+		}
+		revoke(b, "gen-2")
+		b.packages("2", 2)
+		b.write(Committed, "agentbox-gen-6-7.0-1\n")
+		b.env("saved_entry=agentbox-gen-6-7.0-1")
+		b.boot("gen-6", "boot-3")
+		if err := bootChain(&Pending{Gen: "gen-6", Kernel: "7.0-1", BootMarks: signed}, b.top); err != nil || b.esp() != updated || len(*alerts) != 0 {
+			t.Errorf("%v: the ESP has %s; alerts %q", err, b.esp(), *alerts)
+		}
+	})
 }
 
 // TestCommitOrder: the dry run, saved_entry, grub.cfg, the kernels' check, the loader that boots the box to EFI/BOOT, the
@@ -377,6 +413,14 @@ func TestNewLoaderBoots(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the ESP does not mount in that boot", func(t *testing.T) {
+		b, alerts := commit(t)
+		b.boots("boot-3", viaLive)
+		b.write(filepath.Join(procDir, "self/mountinfo"), "35 1 0:32 / /x rw - btrfs /dev/x rw\n")
+		if err := SettleBoot(); err == nil || b.esp() != updated || b.chain() != "written gen-3 boot-2" || len(*alerts) != 0 {
+			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
+		}
+	})
 	t.Run("the next trial's commit settles it first", func(t *testing.T) {
 		b, alerts := commit(t)
 		b.gen("gen-4")

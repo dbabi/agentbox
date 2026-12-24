@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -154,9 +155,9 @@ func TestBIOSCuts(t *testing.T) {
 		if err := Commit("gen-3", b.top); err != nil {
 			t.Errorf("the rerun after a cut before %s: %v", point, err)
 		}
-		m, _ := os.ReadFile(filepath.Join(GrubDir, "i386-pc/normal.mod"))
-		if c, _ := b.bootsCore(); c != core2 || string(m) != "2" {
-			t.Errorf("the rerun after a cut before %s: the disk boots %q, with version %s's modules", point, c, m)
+		diff, err := exec.Command("diff", "-r", filepath.Join(grubLib, "i386-pc"), filepath.Join(GrubDir, "i386-pc")).CombinedOutput()
+		if c, _ := b.bootsCore(); c != core2 || err != nil {
+			t.Errorf("the rerun after a cut before %s: the disk boots %q, and /bootpart/grub/i386-pc is not the packages': %v, %s", point, c, err, diff)
 		}
 	}
 }
@@ -177,10 +178,17 @@ func TestBIOSRefuses(t *testing.T) {
 		"debconf names another disk too": {func(b *box) { b.debconf(b.dir + "/wwn-0x5, " + b.dir + "/sdb") }, "not the boot disk"},
 		"no BIOS boot partition":         {func(b *box) { b.tool("lsblk", `[ "$2" != SERIAL ] || echo "QM 1"`) }, "no BIOS boot partition"},
 		"a boot sector that is not ours": {func(b *box) { b.patch(0x5c, []byte{1, 0, 0, 0}) }, "neither half"},
-		"a core that is too big":         {func(b *box) { b.tool("grub-mkimage", `head -c 600000 /dev/zero > "${10}"`) }, "do not fit"},
-		"grub-mkimage fails":             {func(b *box) { b.tool("grub-mkimage", "echo no module >&2; exit 1") }, "no module"},
-		"the core does not read back":    {func(b *box) { b.tear((biosStart + biosHalf) * sectorSize) }, "does not read back"},
-		"the sector does not read back":  {func(b *box) { b.tear(0) }, "does not read back"},
+		"two BIOS boot partitions": {func(b *box) {
+			b.tool("lsblk", `[ "$2" = SERIAL ] && echo "QM 1" || printf '%s\n' "21686148-6449-6e6f-744e-656564454649 2048 1048576" "21686148-6449-6e6f-744e-656564454649 9000 1048576"`)
+		}, "not one BIOS boot partition"},
+		"a core that GRUB's boot code can't load": {func(b *box) { b.tool("grub-mkimage", `head -c 460000 /dev/zero > "${10}"`) }, "do not fit"},
+		"a core that is larger than its half": {func(b *box) {
+			b.tool("lsblk", `[ "$2" = SERIAL ] && echo "QM 1" || echo "21686148-6449-6e6f-744e-656564454649 2048 800000"`)
+			b.tool("grub-mkimage", `head -c 420000 /dev/zero > "${10}"`)
+		}, "do not fit"},
+		"grub-mkimage fails":            {func(b *box) { b.tool("grub-mkimage", "echo no module >&2; exit 1") }, "no module"},
+		"the core does not read back":   {func(b *box) { b.tear((biosStart + biosHalf) * sectorSize) }, "does not read back"},
+		"the sector does not read back": {func(b *box) { b.tear(0) }, "does not read back"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, alerts := biosBox(t)
