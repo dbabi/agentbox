@@ -203,7 +203,7 @@ The seed installs `agentbox-firstboot.service` into generation 1. The unit runs 
 6. It starts the firewall and the health timer. They need nothing from the next steps. If a later step fails, the box still has its inbound firewall, and the health timer checks it, while firstboot retries.
 7. It starts `agentbox-reconcile.service`.
 8. It runs `agentbox os mark-last-good`. This confirms generation 1 as the committed generation. The command is firstboot's only: it refuses once step 10 has run. While an OS change's trial is pending, firstboot skips this step: only rootd commits a trial, once its health checks pass.
-9. It starts the rest of the units a boot starts: rootd, then auditd, agentboxd, the keys broker, ntfy, the sockets and the timers. The boot planned its units before `install.sh` enabled these, so without steps 6 and 9 they would wait for the next reboot.
+9. It starts the rest of the units a boot starts: rootd, then auditd, agentboxd, the keys broker, ntfy, the sockets and the timers. It also starts decide's local LLM, which systemd skips until the model is there. The boot planned its units before `install.sh` enabled these, so without steps 6 and 9 they would wait for the next reboot.
 10. It writes `/var/lib/agentbox/.firstboot-done`.
 
 If the check in step 3 or step 4 fails, firstboot installs nothing. It logs one of these lines:

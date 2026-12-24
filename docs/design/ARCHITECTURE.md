@@ -219,7 +219,7 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   4. Start the firewall and the health timer. They need nothing reconcile writes. Steps 5–7 can fail, and firstboot then retries every 60 s with no reboot, so the input chain, the `ssh-from` limit and `fwcheck` come up first (#218). Until `.firstboot-done` exists, the timer's `fwcheck --repair` skips ntfy's unit check, since reconcile writes ntfy's drop-in, and a repair restarts only the firewall: step 7 starts the rest. ntfy's own `ExecStartPre=` check still runs at its first start (#532).
   5. Run `agentbox-reconcile`.
   6. Mark the booted generation last-good (gen-1 on the first boot), unless an `os apply` trial is pending: a trial is committed only after health's checks, and `mark-last-good` makes none (#215). It refuses once `.firstboot-done` exists: from then on, rootd starts every unit that writes `/bootpart` (#740).
-  7. Start the rest of what a boot starts: rootd, then auditd, agentboxd, agentbox-keys, ntfy, the sockets and the timers. The boot's transaction was built before `install.sh` enabled them, so nothing else starts them until a reboot. rootd comes first because ntfy's `fwcheck` compares the sets rootd refills before READY=1.
+  7. Start the rest of what a boot starts: rootd, then auditd, agentboxd, agentbox-keys, ntfy, the sockets and the timers, and then decide's local LLM, with no wait: systemd skips it until its model is there (#287). The boot's transaction was built before `install.sh` enabled them, so nothing else starts them until a reboot. rootd comes first because ntfy's `fwcheck` compares the sets rootd refills before READY=1.
   8. Write `.firstboot-done`.
   - It runs from `RuntimeDirectory=agentbox-firstboot` (root-only, fresh on every start, removed when the unit stops) with `PrivateMounts=yes`, so the `subvolid=5` mount never leaks.
   - curl uses timeouts, 5 retries, `--proto-redir =https` and `--max-filesize 64M`: both files land in tmpfs `/run`, and `make release` refuses a bigger tarball. The unit has `TimeoutStartSec=45min`.
@@ -1818,6 +1818,7 @@ autoinstall:
       # agentbox-keys loads
       systemctl start agentbox-rootd.service
       systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target
+      systemctl start --no-block agentbox-llm@decide.service # skipped until its model is there; its load holds up nothing here
       touch /var/lib/agentbox/.firstboot-done
       FB
       printf '%s\n' 'AGENTBOX_RELEASE_URL=<RELEASE_URL>' 'AGENTBOX_RELEASE_SHA256=<RELEASE_SHA256>' 'AGENTBOX_MINISIGN_PUBKEY=<MINISIGN_PUBKEY>' \

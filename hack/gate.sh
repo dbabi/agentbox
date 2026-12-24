@@ -447,11 +447,12 @@ if [ "$m" = "$n" ] && kill -0 "$LSN" 2>/dev/null && [ "$(probes)" = $((m + 1)) ]
 else echo "FAIL the guest reached the host's loopback probe on $LPORT, or the probe is down:"; tail -n +$((n + 1)) "$REL/probe.log"; fi | tee -a "$OUT"
 fi
 # #218: firstboot starts the health timer right after install.sh, and its steps after that take seconds, so the first
-# run, 1 min later, sees firstboot's own boot finished (os health would call an unfinished boot unhealthy and alert)
-vm_check "the health timer's first run, 1 min after firstboot started it, saw the boot finished" <<'EOF'
+# run, 1 min later, sees firstboot's own boot finished (os health would call an unfinished boot unhealthy and alert).
+# #741: it finds nothing wrong, or the first thing a new box tells its owner is a false alarm
+vm_check "the health timer's first run, 1 min after firstboot started it, saw the boot finished and found nothing wrong" <<'EOF'
 for i in $(seq 120); do [ "$(systemctl show -P ExecMainStartTimestampMonotonic agentbox-health.service)" != 0 ] && [ "$(systemctl show -P ActiveState agentbox-health.service)" = inactive ] && break; sleep 1; done
 [ "$(systemctl show -P ExecMainStartTimestampMonotonic agentbox-health.service)" -gt "$(systemctl show -P FinishTimestampMonotonic)" ] &&
-  ! journalctl -b -u agentbox-health.service -o cat | grep -q "agentbox: health: system is"
+  ! journalctl -b -u agentbox-health.service -o cat | grep -e "^agentbox: health:" -e "^agentbox: ALERT:"
 EOF
 reboot_vm
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
