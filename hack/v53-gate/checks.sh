@@ -700,7 +700,7 @@ check "C-G7: A's deploy of cnryappsvc, the name of B's Service app, asks for a n
 D=$(cat $G/dep-va-cnryappsvc.task)
 rpc "$D" ask.status "{\"id\":\"$(pnd $G/dep-va-cnryappsvc)\"}" > $G/da-status
 intask "$D" python3 $G/probe.py mcp+log app.status "$D1" app.restart "$D1" app.stop "$D1" app.start "$D1" ask.quote "{\"ops\":[{\"name\":\"app.remove\",\"args\":$D1}]}" app.remove "$D1" app.logs "$D1" > $G/da-mcp
-R=$(grep -o "pnd_[0-7][0-9A-HJKMNP-TV-Z]*" $G/da-mcp | head -1)
+R=$(grep '^log .*"op":"app.remove"' $G/da-mcp | jx id) # an op that ran has a pnd_ id too, its opId
 check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, a quote of its removal, the removal's ask and its log through agentbox mcp, shows an app's number, uid or port, a Service or an IP address" '
   cat $G/dep-va-cnryappsvc $G/da-status $G/da-mcp > $G/da-all && cat $G/da-all && [ "$(jx result.ask.state < $G/da-status)" = executed ] && [ "$(grep -c "\"isError\":false" $G/da-mcp)" = 6 ] &&
   grep -qF "probe status Uid: [app-id]" $G/da-mcp && noids $G/da-all && ! grep -q appId $G/da-all && ! grep -qE "$IPS" $G/da-all'
