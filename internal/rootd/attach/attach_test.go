@@ -199,19 +199,28 @@ func TestManifestCap(t *testing.T) {
 	refused("entry", ".claude/rules")
 	os.Remove(filepath.Join(ws, ".claude", "zz"))
 	maxEntries, maxBytes = 100, 100
-	long := filepath.Join(ws, ".claude", "rules", "long")
-	os.Symlink(strings.Repeat("x", 200), long)
+	first := filepath.Join(ws, ".claude", "rules", "!")
+	os.Symlink(strings.Repeat("x", 200), first)
 	refused("byte", ".claude/rules")
-	// a name counts as a reply prints it, where a control character takes five bytes (#914)
-	os.Remove(long)
+	os.Remove(first)
+	// a name and a link's target count as a reply prints them, where a control character takes five bytes (#914)
 	maxBytes = 600
-	os.WriteFile(filepath.Join(ws, ".claude", "rules", strings.Repeat("x", 50)), nil, 0o644)
-	if _, err := Manifest(ws); err != nil {
-		t.Fatalf("a name of 50 letters: %v", err)
+	for what, put := range map[string]func(s string) string{
+		"name": func(s string) string {
+			os.WriteFile(filepath.Join(ws, ".claude", "rules", s), nil, 0o644)
+			return filepath.Join(ws, ".claude", "rules", s)
+		},
+		"target": func(s string) string { os.Symlink(s+s, first); return first },
+	} {
+		p := put(strings.Repeat("x", 50))
+		if _, err := Manifest(ws); err != nil {
+			t.Fatalf("a %s of letters: %v", what, err)
+		}
+		os.Remove(p)
+		p = put(strings.Repeat("\x01", 50))
+		refused("printed byte ("+what+")", ".claude/rules")
+		os.Remove(p)
 	}
-	os.WriteFile(filepath.Join(ws, ".claude", "rules", strings.Repeat("\x01", 50)), nil, 0o644)
-	os.Remove(filepath.Join(ws, ".claude", "rules", strings.Repeat("x", 50)))
-	refused("printed byte", ".claude/rules")
 }
 
 func TestScan(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/secrets"
 	"agentbox/internal/wsfs"
@@ -125,12 +126,13 @@ func TestTreeStops(t *testing.T) {
 	var row snapRow
 	row.task, row.kind = task, "task-start"
 	u.s.db.QueryRow(`SELECT id FROM workspace_snapshots WHERE task=?`, task).Scan(&row.id)
+	var receipt time.Time
 	bind := func() reply { // an agent's restore
-		_, rep := restoreExec{}.Bind(u.s, &bindCtx{row: taskRow{task: task, agent: "claude", uid: int(acct.UID)}, res: resolved{snap: row}}, map[string]any{"id": row.id})
+		_, rep := restoreExec{}.Bind(u.s, &bindCtx{row: taskRow{task: task, agent: "claude", uid: int(acct.UID)}, res: resolved{snap: row}, receipt: receipt}, map[string]any{"id": row.id})
 		if rep == nil {
 			return reply{"ok": true}
 		}
-		return reply{"ok": false, "error": rep["detail"]}
+		return reply{"ok": false, "error": fmt.Sprint(rep["denial"].(ops.Denial).Code, ": ", rep["detail"])}
 	}
 	for _, c := range []struct {
 		name string
@@ -174,12 +176,18 @@ func TestTreeStops(t *testing.T) {
 	// one restore's diff of a workspace at a time: a task can ask for many at once
 	shortWaits(t, 20*time.Millisecond)
 	unlock := tk.diffs.lockWithin(undoWS, time.Minute)
-	for name, rep := range map[string]reply{"a task undo": u.undo(task), "an agent's restore": bind()} {
-		if rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), errBusy.Error()) {
-			t.Errorf("%s during another's diff: %v", name, rep)
-		}
+	if rep := u.undo(task); rep["ok"] != false || rep["error"] != "undo: "+errBusy.Error() {
+		t.Errorf("a task undo during another's diff: %v", rep)
+	}
+	if rep := bind(); rep["error"] != "BUSY: "+errBusy.Error() {
+		t.Errorf("an agent's restore during it: %v", rep)
+	}
+	restoreWait, receipt = time.Minute, time.Now().Add(-bindDeadline)
+	if rep := bind(); rep["error"] != "BUSY: "+errBusy.Error() || time.Since(receipt) > bindDeadline+restoreWait/2 {
+		t.Errorf("one that nobody waits for any more, during it: %v after %v", rep, time.Since(receipt)-bindDeadline)
 	}
 	unlock()
+	receipt = time.Now()
 	if rep := bind(); rep["ok"] != true || !ids.Is(ids.Snap, row.id) {
 		t.Errorf("an agent's restore after it: %v", rep)
 	}

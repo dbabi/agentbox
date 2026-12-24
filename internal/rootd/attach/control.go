@@ -170,35 +170,7 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 		return mark(from, t, rel)
 	}
-	// parents: besides a path's own parent, the dirs of the links that lead to it. A name through such a link is a name of
-	// the path too, and Node's path.resolve, which Claude may use for an import, takes ".." from the name, not from the
-	// path. A link of a few bytes can lead to a path of 64 KiB, so the key is the path's hash (#914): two paths of one hash
-	// would only add names.
-	type dir struct {
-		tree int
-		rel  string
-	}
-	parents, seed := map[uint64][]dir{}, maphash.MakeSeed()
-	for t := range 2 {
-		for rel := range trees[t].Links {
-			if lt, lrel, _, err := controlpaths.Resolve(trees[t].Abs(rel), trees); err == nil && lt >= 0 && !trees[lt].Opaque {
-				h, d := maphash.String(seed, trees[lt].Abs(lrel)), dir{t, path.Dir(rel)}
-				if ps := parents[h]; len(ps) <= maxExtra && !slices.Contains(ps, d) { // one past what linkDirs takes
-					parents[h] = append(ps, d)
-				}
-			}
-		}
-	}
-	linkDirs := func(d string) (out []string, ok bool) { // not ok: more than maxExtra
-		ps := parents[maphash.String(seed, d)]
-		if len(ps) > maxExtra {
-			return nil, false
-		}
-		for _, p := range ps {
-			out = append(out, trees[p.tree].Abs(p.rel))
-		}
-		return out, true
-	}
+	linkDirs := linkParents(trees)
 	// ups is every dir that k ".." from a name of dir d can reach, not ok if they are more than maxExtra
 	ups := func(d string, k int) ([]string, bool) {
 		level := []string{d}
@@ -427,6 +399,38 @@ func controls(ws, home string) (map[string]string, error) {
 		m[k] = env
 	}
 	return m, err
+}
+
+// linkParents returns a func that gives the dirs of the links in trees that lead to the session path d, besides d's own
+// parent: not ok if they are more than maxExtra. A name through such a link is a name of d too, and Node's path.resolve,
+// which Claude may use for an import, takes ".." from the name, not from d. A link of a few bytes can lead to a path of
+// 64 KiB, so what is kept of that path is its hash (#914): two paths of one hash would only add names.
+func linkParents(trees []controlpaths.Tree) func(d string) (out []string, ok bool) {
+	type dir struct {
+		tree int
+		rel  string
+	}
+	parents, seed := map[uint64][]dir{}, maphash.MakeSeed()
+	for t := range 2 {
+		for rel := range trees[t].Links {
+			if lt, lrel, _, err := controlpaths.Resolve(trees[t].Abs(rel), trees); err == nil && lt >= 0 && !trees[lt].Opaque {
+				h, d := maphash.String(seed, trees[lt].Abs(lrel)), dir{t, path.Dir(rel)}
+				if ps := parents[h]; len(ps) <= maxExtra && !slices.Contains(ps, d) { // one past what the func takes
+					parents[h] = append(ps, d)
+				}
+			}
+		}
+	}
+	return func(d string) (out []string, ok bool) {
+		ps := parents[maphash.String(seed, d)]
+		if len(ps) > maxExtra {
+			return nil, false
+		}
+		for _, p := range ps {
+			out = append(out, trees[p.tree].Abs(p.rel))
+		}
+		return out, true
+	}
 }
 
 // claudeEnv is the state of the env map in session-home's claudeState, "" when it sets nothing. Claude Code takes each

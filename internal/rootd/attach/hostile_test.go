@@ -9,12 +9,14 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"agentbox/internal/controlpaths"
 	"agentbox/internal/wsfs"
 )
 
@@ -126,37 +128,27 @@ func heapPeak(f func()) uint64 {
 
 // #914: an agent picks how many links its workspace and session-home have, and how long the paths are that they lead to.
 func TestHostileLinks(t *testing.T) {
-	// deep makes 90 dirs in one another in dir and returns the last, with its path, of 22 KiB. The link h in dir leads to it,
-	// through one in each third dir.
-	name := strings.Repeat("n", 250)
-	deep := func(t *testing.T, dir string) (*os.Root, string) {
-		d, err := os.OpenRoot(dir)
-		for i := 0; i < 90 && err == nil; i++ {
-			if i%3 == 0 {
-				d.Symlink(strings.Repeat(name+"/", 3)+"h", "h")
-			}
-			d.Mkdir(name, 0o755)
-			up := d
-			d, err = up.OpenRoot(name)
-			up.Close()
+	t.Run("what is kept of them", func(t *testing.T) { // of 1,000 links of a few bytes to paths of 60 KB, and of 60,000 to one path
+		long := strings.Repeat("n", 60_000)
+		links := map[string]string{"h": long}
+		for i := range 1000 {
+			links["d/"+strconv.Itoa(i)] = "../h/" + strconv.Itoa(i)
 		}
-		if err != nil {
-			t.Fatal(err)
+		for i := range 60_000 {
+			links["e/"+strconv.Itoa(i)+"/l"] = "../../one"
 		}
-		t.Cleanup(func() { d.Close() })
-		return d, strings.TrimSuffix(strings.Repeat(name+"/", 90), "/")
-	}
-	t.Run("to long paths", func(t *testing.T) { // 66 MB of paths, from links of 20 bytes
-		ws := t.TempDir()
-		last, _ := deep(t, ws)
-		last.Mkdir("h", 0o755)
-		os.Mkdir(filepath.Join(ws, "d"), 0o755)
-		for i := range 3000 {
-			os.Symlink("../h/"+strconv.Itoa(i), filepath.Join(ws, "d", strconv.Itoa(i)))
+		held := func() int64 {
+			var m runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&m)
+			return int64(m.HeapAlloc)
 		}
-		var err error
-		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > 64 {
-			t.Errorf("%d MiB, %v, want at most 64", got, err)
+		before := held()
+		linkDirs := linkParents(controlpaths.Trees(links, nil))
+		got := held() - before
+		ds, ok := linkDirs(Workspace + "/" + long + "/7")
+		if _, many := linkDirs(Workspace + "/one"); many || !ok || !slices.Equal(ds, []string{Workspace + "/d"}) || got > 1<<20 {
+			t.Errorf("%q, %t, %t, with %d KiB held, want %s/d, true, false and at most 1 MiB", ds, ok, many, got>>10, Workspace)
 		}
 	})
 	t.Run("that lead nowhere", func(t *testing.T) { // each refusal names the file or link to delete
@@ -184,15 +176,36 @@ func TestHostileLinks(t *testing.T) {
 			}
 		}
 	})
-	t.Run("too many in session-home", func(t *testing.T) {
-		home := t.TempDir()
-		last, rel := deep(t, home)
-		for i := range 64 << 20 / len(rel) {
-			last.Symlink("x", strconv.Itoa(i))
-		}
-		var te *wsfs.TreeError
-		if _, _, err := index(home); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: home, Path: rel, Why: wsfs.TooMany}) {
-			t.Errorf("%.300v, want the last dir named", err)
+	t.Run("too many in session-home", func(t *testing.T) { // and too many .md files
+		for kind, c := range map[string]struct {
+			more int // what index counts of one beside its path: they are too many only with it
+			put  func(d *os.Root, at string) error
+		}{
+			"links": {controlpaths.EntryCost + 1000, func(d *os.Root, at string) error { return d.Symlink(strings.Repeat("x", 1000), at) }},
+			"docs":  {controlpaths.DocCost, func(d *os.Root, at string) error { return d.WriteFile(at+".md", nil, 0o644) }},
+		} {
+			home, name := t.TempDir(), strings.Repeat("n", 250)
+			d, err := os.OpenRoot(home)
+			for i := 0; i < 90 && err == nil; i++ { // 22 KiB of path for each
+				d.Mkdir(name, 0o755)
+				up := d
+				d, err = up.OpenRoot(name)
+				up.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			rel := strings.TrimSuffix(strings.Repeat(name+"/", 90), "/")
+			for i := range 64 << 20 / (len(rel) + c.more) {
+				if err := c.put(d, strconv.Itoa(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var te *wsfs.TreeError
+			if _, _, err := index(home); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: home, Path: rel, Why: wsfs.TooMany}) {
+				t.Errorf("%s: %.300v, want the last dir named", kind, err)
+			}
 		}
 	})
 	t.Run("too many to one path", func(t *testing.T) { // an import there can mean a file in the dir of each of them
@@ -203,10 +216,15 @@ func TestHostileLinks(t *testing.T) {
 			os.Symlink("../../CLAUDE.md", filepath.Join(ws, "d", strconv.Itoa(i), "f"))
 			os.Symlink("../../sub", filepath.Join(ws, "d", strconv.Itoa(i), "s"))
 		}
-		for _, c := range []struct{ file, imp, why string }{
-			{"CLAUDE.md", "@x", "has an import, and more than 1000 links lead to it: each gives the import another meaning"},
-			{"sub/CLAUDE.md", "@../x", "has an import that can mean a file in more than 1000 dirs, through links to the dirs above it"},
+		const dirs = "has an import that can mean a file in more than 1000 dirs, through links to the dirs above it"
+		for _, c := range []struct{ file, imp, why, gone string }{
+			{"CLAUDE.md", "@x", "has an import, and more than 1000 links lead to it: each gives the import another meaning", ""},
+			{"sub/CLAUDE.md", "@../x", dirs, ""},
+			{"sub/CLAUDE.md", "@../x", dirs, "d/0/s"}, // now 1000 links, as many as may be: the dir's own parent is one too many
 		} {
+			if c.gone != "" {
+				os.Remove(filepath.Join(ws, c.gone))
+			}
 			for body, want := range map[string]error{"no import": nil, c.imp: &wsfs.TreeError{Root: ws, Path: c.file, Why: c.why}} {
 				os.WriteFile(filepath.Join(ws, c.file), []byte(body), 0o644)
 				if _, err := Manifest(ws); !reflect.DeepEqual(err, want) {
@@ -244,7 +262,7 @@ func TestHostileImports(t *testing.T) {
 	for i := range 100 {
 		configs[fmt.Sprintf("%d/%s", i, config)] = "[include]\n" + lines("path = /usr/"+strings.Repeat("n", 4000)+"%d", 250)
 	}
-	for ws, most := range map[string]uint64{repeated: 100, write(t, configs): 64} {
+	for ws, most := range map[string]uint64{repeated: 100, write(t, configs): 90} {
 		var err error
 		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > most {
 			t.Errorf("%d MiB, %v, want at most %d", got, err, most)

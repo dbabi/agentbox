@@ -331,8 +331,12 @@ func testReadFile(t *testing.T) {
 	if b, err := ReadFile(ws, "a/f", 5); string(b) != "12345" || err != nil {
 		t.Errorf("ReadFile(a/f) = %q, %v", b, err)
 	}
-	if b, err := ReadFile(ws, "a/f", 4); !errors.Is(err, ErrTooLarge) || cap(b) > 5+bytes.MinRead {
-		t.Errorf("over the cap: %v, with a buffer of %d bytes that it had to grow", err, cap(b))
+	os.WriteFile(filepath.Join(ws, "a/holes"), nil, 0o644)
+	os.Truncate(filepath.Join(ws, "a/holes"), 1<<40)
+	for _, rel := range []string{"a/f", "a/holes"} { // one byte over the cap, and 1 TiB of holes: each costs the cap
+		if b, err := ReadFile(ws, rel, 4); !errors.Is(err, ErrTooLarge) || cap(b) > 5+bytes.MinRead {
+			t.Errorf("%s, over the cap: %v, with a buffer of %d bytes", rel, err, cap(b))
+		}
 	}
 	for _, rel := range []string{"l/secret", "a/s", "a/rel", "a/fifo", "a/../a/f", "/etc/passwd", "a", ""} {
 		if b, err := ReadFile(ws, rel, 1<<20); err == nil {

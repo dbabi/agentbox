@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -311,6 +312,29 @@ func TestScanNames(t *testing.T) {
 	// rootd gets the path as it is, to say what to delete (#914)
 	if want := (wsfs.TreeError{Root: "/w", Path: gh + strings.Repeat("/d", 255), Why: wsfs.TooDeep}); r.Stopped == nil || r.Stopped.Err("/w").Error() != want.Error() {
 		t.Errorf("a failed walk's stop: %.200v", r.Stopped)
+	}
+	// each dir below one so named costs the scan its path twice, as it is and as hits show it: the walk's bound counts both
+	big := t.TempDir()
+	d, err := os.OpenRoot(big)
+	for i := 0; i < 250 && err == nil; i++ {
+		name := strings.Repeat("n", 250)
+		if i == 0 {
+			name = gh
+		}
+		d.Mkdir(name, 0o755)
+		up := d
+		d, err = up.OpenRoot(name)
+		up.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for i := range 500 { // of 62 KiB each
+		d.Mkdir(strconv.Itoa(i), 0o755)
+	}
+	if r, err := Scan(big, Input{}); err == nil || r.Stopped == nil || r.Stopped.Why != wsfs.TooMany {
+		t.Errorf("too many dirs with a path that isn't shown: %.200v", err)
 	}
 	for _, bad := range []Stop{{[]byte("a"), "why"}, {nil, wsfs.TooDeep}, {[]byte("/a"), wsfs.TooDeep}, {[]byte("../a"), wsfs.TooMany}, {[]byte("a/.."), wsfs.TooMany}, {[]byte(".."), wsfs.TooMany}, {[]byte("a\x00b"), wsfs.TooMany}} {
 		var te *wsfs.TreeError

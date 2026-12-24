@@ -606,7 +606,15 @@ func TestRestoreRecheck(t *testing.T) {
 	if !u.taintOf(t, undoWS).Tainted {
 		t.Error("the nested subvolume did not taint the workspace")
 	}
+	// a tree that no walk takes in has no digest to compare: refused, with the command that deletes what is too much (#914)
 	id := u.undone(t, task)
+	os.MkdirAll(filepath.Join(u.ws, "deep", strings.Repeat("d/", 256)), 0o755)
+	rep := u.approve(t, id)
+	if rep["state"] != "refused" || rep["reason"] != "EFFECT_FAILED" || u.intents(id) != 0 || u.block() != "" {
+		t.Errorf("a tree too deep: %v, %d INTENTs, block %q", rep, u.intents(id), u.block())
+	}
+	takeWayOut(t, fmt.Sprint(rep["error"]), "")
+	id = u.undone(t, task)
 	next := u.ws + ".undo-" + snap
 	os.Mkdir(next, 0o700)
 	if rep := u.approve(t, id); rep["state"] != "executed" || exists(next) || exists(filepath.Join(u.ws, "b.txt")) {
@@ -703,9 +711,25 @@ func TestRestoreRecover(t *testing.T) {
 			t.Errorf("after %s: %s %q, %d INTENTs, swapped %v, block %q", c.point, st, reason, u.intents(id), !exists(filepath.Join(u.ws, "b.txt")), u.block())
 		}
 	}
-	// a RESULT auditd doesn't ACK: the row stays executing with its block, which the sweep's reconcile lifts
+	// a tree that no walk takes in has no digest to settle by: the row and its block stay until the way out ran, and then
+	// the tree is neither (#914)
 	u.put(t, "b.txt", "two")
 	id := u.undone(t, task)
+	u.crashAt("pending.intent")
+	u.approveOnly(t, u.key, id)
+	u.wait()
+	u.s.cfg.SealCrash = nil
+	os.MkdirAll(filepath.Join(u.ws, "deep", strings.Repeat("d/", 256)), 0o755)
+	rep := u.s.reconcileRow(id)
+	if rep["retry"] != true || u.block() != "undo:"+id {
+		t.Errorf("a tree too deep: %v, block %q", rep, u.block())
+	}
+	takeWayOut(t, fmt.Sprint(rep["error"]), "")
+	if rep := u.s.reconcileRow(id); rep["state"] != "indeterminate" || u.block() != "" {
+		t.Errorf("after the way out: %v, block %q", rep, u.block())
+	}
+	// a RESULT auditd doesn't ACK: the row stays executing with its block, which the sweep's reconcile lifts
+	id = u.undone(t, task)
 	ack := u.s.audit
 	u.s.audit = func(r map[string]any) error {
 		if r["type"] == "RESULT" && r["opId"] == id {
