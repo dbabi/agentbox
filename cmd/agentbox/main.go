@@ -45,7 +45,7 @@ const usage = `usage:
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
-  agentbox osbuild apply --gen gen-N [--op ID] [--arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
+  agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)

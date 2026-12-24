@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -70,10 +72,11 @@ func mountTop() (string, error) {
 }
 
 // cmdOsbuildApply is `agentbox osbuild apply`, the one command an osbuild-apply@ unit runs for rootd (§2, §3.3, #29), and
-// the one writer of /bootpart but firstboot's mark-last-good (#740): with no mode flag it builds the generation, --arm
-// sets its one-time boot up, --disarm takes that back and deletes it, --commit makes the healthy trial the default,
-// --settle ends a trial the box fell back from and restores saved_entry, --fixgrub makes a stale grub.cfg anew, and
-// --service-snapshots saves the state of the services that rootd stopped before an arm (#573). Each mode runs in the
+// the one writer of /bootpart but firstboot's mark-last-good (#740): with no mode flag it builds the generation, from a
+// closure or with one unit enabled or disabled (#743), --arm sets its one-time boot up, --rollback does so for a kept
+// generation, --disarm takes that back and deletes a generation that isn't kept, --commit makes the healthy trial the
+// default, --settle ends a trial the box fell back from and restores saved_entry, --fixgrub makes a stale grub.cfg anew,
+// and --service-snapshots saves the state of the services that rootd stopped before an arm (#573). Each mode runs in the
 // unit's private mount namespace, on gens.Mounts' view, and under gens' flock.
 func cmdOsbuildApply(args []string) error {
 	fs := flag.NewFlagSet("osbuild apply", flag.ContinueOnError)
@@ -83,9 +86,19 @@ func cmdOsbuildApply(args []string) error {
 	fs.StringVar(&u.Closure, "closure", "", "build and arm: the closure hash the row binds")
 	fs.StringVar(&u.Debs, "debs", "", "build: the dir of the row's checked .debs")
 	fs.Int64Var(&u.Reserve, "reserve", 0, "build: the pool free space, in bytes, that stops it")
-	fs.StringVar(&u.Entry, "entry", "", "arm: the boot entry the build named")
-	fs.BoolVar(&u.NoReboot, "no-reboot", false, "arm: root makes the reboot into the trial")
+	fs.StringVar(&u.Entry, "entry", "", "arm and rollback: the generation's boot entry")
+	fs.BoolVar(&u.NoReboot, "no-reboot", false, "arm and rollback: root makes the reboot into the trial")
 	fs.BoolVar(&u.ServiceState, "service-state", false, "arm: the plan has ntfy or tailscale, so a fallback restores their state")
+	for _, act := range []string{"enable", "disable"} {
+		fs.Func(act, "build: the systemd unit to "+act+", in place of a closure", func(v string) error {
+			if u.Unit != "" {
+				return errors.New("one unit at a time")
+			}
+			u.Action, u.Unit = act, v
+			return nil
+		})
+	}
+	back := fs.String("rollback", "", "set the kept generation gen-N up for one trial boot")
 	var modes []string
 	for _, m := range [][2]string{
 		{gens.ApplyArm, "set the built generation up for one trial boot"},
@@ -105,6 +118,12 @@ func cmdOsbuildApply(args []string) error {
 	}
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	if *back != "" {
+		if u.Gen != "" {
+			return errors.New("osbuild apply: --rollback names the generation, not --gen")
+		}
+		u.Gen, modes = *back, append(modes, gens.ApplyRollback)
 	}
 	if len(modes) > 1 {
 		return fmt.Errorf("osbuild apply: one mode at a time, not --%s", strings.Join(modes, " --"))
@@ -130,9 +149,10 @@ func cmdOsbuildApply(args []string) error {
 	}
 	defer unlock()
 	switch u.Mode {
-	case gens.ApplyArm:
+	case gens.ApplyArm, gens.ApplyRollback:
 		_, k, _ := gens.ParseEntry(u.Entry)
-		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, ServiceState: u.ServiceState}, u.Op, u.Closure, u.NoReboot, top)
+		plan := cmp.Or(u.Closure, u.Op) // a unit's row and a rollback's have no closure
+		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, ServiceState: u.ServiceState, Rollback: u.Mode == gens.ApplyRollback}, u.Op, plan, u.NoReboot, top)
 		return err
 	case gens.ApplyDisarm:
 		return b.disarm(u.Gen, u.Op, top)
@@ -148,13 +168,20 @@ func cmdOsbuildApply(args []string) error {
 	return b.build(u, top)
 }
 
-// buildRow builds u's generation from the closure rootd wrote for it, and writes how that ended to os/result/<op>.json,
-// where rootd reads it.
+// buildRow builds u's generation from what rootd wrote for it, the closure or the unit its row binds, and writes how that
+// ended to os/result/<op>.json, where rootd reads it.
 func buildRow(u gens.ApplyUnit, top string) error {
 	b, err := func() (gens.Built, error) {
 		raw, err := os.ReadFile(filepath.Join(gens.StateDir, gens.JobFile(u.Op)))
 		if err != nil {
 			return gens.Built{}, err
+		}
+		if u.Unit != "" {
+			var b gens.UnitBound
+			if err := json.Unmarshal(raw, &b); err != nil || b.Unit != u.Unit {
+				return gens.Built{}, fmt.Errorf("the row's unit is %q, not %q (%v)", b.Unit, u.Unit, err)
+			}
+			return gens.Build(b.Job(u.Gen, u.Action), top)
 		}
 		c, err := osplan.LoadPlan(raw, u.Closure)
 		if err != nil {

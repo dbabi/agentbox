@@ -62,11 +62,13 @@ func nspawnArgs(root, boot string, j Job, env []string, script string, args []st
 	return append(append(a, "/bin/sh", "-c", script, "sh"), args...)
 }
 
-// Job is one build (§3.3 step 3): its closure and base, and where its .debs, package lists and apt config lie.
-// osplan.Bound's Job makes it of the closure a row binds (#29).
+// Job is one build of gen-M, whose number is above every one on disk (§3.3 step 3): its base, and either a unit to enable
+// or disable (#743), or a closure and where its .debs, package lists and apt config lie. osplan.Bound's Job makes it of the
+// closure a row binds (#29), UnitBound's of the unit.
 type Job struct {
-	Take                      func(last int) (string, error) // names gen-M, given the highest number on disk
-	BaseGen, BaseDpkg         string
+	Gen, BaseGen, BaseDpkg string
+	Action, Unit           string // enable or disable, and the unit; "": a closure
+
 	Actions                   []Action
 	Debs                      []DebSum
 	End                       func(end []string) bool // whether the installed set after the build is the closure's end state
@@ -118,12 +120,9 @@ func Build(j Job, top string) (Built, error) {
 		return Built{}, err
 	}
 	failed, _ := filepath.Glob(filepath.Join(StateDir, "failed", "gen-*.json"))
-	m, err := j.Take(LastGen(all, failed))
-	if err != nil {
-		return Built{}, err
-	}
-	if n, ok := GenNum(m); !ok || slices.Contains(all, n) {
-		return Built{}, fmt.Errorf("%q is no new generation", m)
+	m, last := j.Gen, LastGen(all, failed)
+	if n, ok := GenNum(m); !ok || n <= last {
+		return Built{}, fmt.Errorf("%q is not above gen-%d, the last on disk", m, last)
 	}
 	if err := PruneGens(top); err != nil { // failed trials and interrupted builds go before a new one starts
 		return Built{}, err
@@ -233,55 +232,21 @@ func build(j Job, root, boot string, sums []string) (string, error) {
 	if err := WriteAtomic(filepath.Join(root, "etc/fstab"), fstab, 0o644); err != nil {
 		return "", err
 	}
-	guards, err := units.Read(root) // the clone's protected and masked units, before apt runs any script in it
+	guards, err := units.Read(root) // the clone's protected and masked units, before anything changes in it
 	if err != nil {
 		return "", fmt.Errorf("unit check: %v", err)
 	}
 
-	logf("nspawn: apt-get -s")
-	sim, err := run("systemd-nspawn", nspawnArgs(root, boot, j, nil, simScript, AptArgs(j.Actions))...)
+	if j.Unit != "" {
+		err = changeUnit(root, j.Action, j.Unit)
+	} else {
+		err = install(j, root, boot, sums)
+	}
 	if err != nil {
-		return "", err
-	}
-	acts, err := ParseSim(sim)
-	if err != nil {
-		return "", err
-	}
-	if !SameActions(acts, j.Actions) {
-		return "", fmt.Errorf("apt-get -s in the build differs from the approved closure:\n%s", sim)
-	}
-	logf("nspawn: apt-get install")
-	if err := stream(j.Stop, "systemd-nspawn", nspawnArgs(root, boot, j, []string{"AGENTBOX_SUMS=" + strings.Join(sums, "\n")}, installScript, AptArgs(j.Actions))...); err != nil {
 		return "", err
 	}
 
-	logf("scaffolding check")
-	for _, f := range []string{"/usr/sbin/update-grub", "/usr/sbin/grub-install"} {
-		out, err := run("dpkg-divert", "--root="+root, "--list", f)
-		if err != nil || len(bytes.TrimSpace(out)) > 0 {
-			return "", fmt.Errorf("scaffolding left a diversion of %s: %q %v", f, out, err)
-		}
-	}
-	if out, err := run("dpkg", "--root="+root, "--verify", "grub2-common"); err != nil || len(bytes.TrimSpace(out)) > 0 {
-		return "", fmt.Errorf("dpkg --verify grub2-common: %q %v", out, err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, "usr/sbin/policy-rc.d")); !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("scaffolding left /usr/sbin/policy-rc.d (%v)", err)
-	}
-	st, err = os.ReadFile(filepath.Join(root, "var/lib/dpkg/status"))
-	if err != nil {
-		return "", err
-	}
-	inst, err := Installed(st)
-	if err != nil {
-		return "", err
-	}
-	end, _ := EndState(inst, nil, "")
-	if !j.End(end) {
-		return "", fmt.Errorf("installed set differs from the approved end state")
-	}
-
-	// a maintainer script may have enabled, disabled, masked or unmasked a unit that guards the box (§5.3, #126)
+	// a maintainer script, or a unit's own Also= or Alias=, may have changed a unit that guards the box (§5.3, #126)
 	logf("unit check")
 	if us, err := units.Read(root); err != nil {
 		return "", fmt.Errorf("unit check: %v", err)
@@ -353,6 +318,54 @@ func build(j Job, root, boot string, sums []string) (string, error) {
 	}
 
 	return ks[0], nil
+}
+
+// install has apt install j's closure in the generation at root, and checks that it did what the closure says and left
+// none of its scaffolding.
+func install(j Job, root, boot string, sums []string) error {
+	logf("nspawn: apt-get -s")
+	sim, err := run("systemd-nspawn", nspawnArgs(root, boot, j, nil, simScript, AptArgs(j.Actions))...)
+	if err != nil {
+		return err
+	}
+	acts, err := ParseSim(sim)
+	if err != nil {
+		return err
+	}
+	if !SameActions(acts, j.Actions) {
+		return fmt.Errorf("apt-get -s in the build differs from the approved closure:\n%s", sim)
+	}
+	logf("nspawn: apt-get install")
+	if err := stream(j.Stop, "systemd-nspawn", nspawnArgs(root, boot, j, []string{"AGENTBOX_SUMS=" + strings.Join(sums, "\n")}, installScript, AptArgs(j.Actions))...); err != nil {
+		return err
+	}
+
+	logf("scaffolding check")
+	for _, f := range []string{"/usr/sbin/update-grub", "/usr/sbin/grub-install"} {
+		out, err := run("dpkg-divert", "--root="+root, "--list", f)
+		if err != nil || len(bytes.TrimSpace(out)) > 0 {
+			return fmt.Errorf("scaffolding left a diversion of %s: %q %v", f, out, err)
+		}
+	}
+	if out, err := run("dpkg", "--root="+root, "--verify", "grub2-common"); err != nil || len(bytes.TrimSpace(out)) > 0 {
+		return fmt.Errorf("dpkg --verify grub2-common: %q %v", out, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "usr/sbin/policy-rc.d")); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("scaffolding left /usr/sbin/policy-rc.d (%v)", err)
+	}
+	st, err := os.ReadFile(filepath.Join(root, "var/lib/dpkg/status"))
+	if err != nil {
+		return err
+	}
+	inst, err := Installed(st)
+	if err != nil {
+		return err
+	}
+	end, _ := EndState(inst, nil, "")
+	if !j.End(end) {
+		return fmt.Errorf("installed set differs from the approved end state")
+	}
+	return nil
 }
 
 // crootDev exists while the LUKS root is open; a variable so the tests can take it off the box.
