@@ -626,8 +626,9 @@ script t8 <<'S'
 repo; git fetch -q http://127.0.0.1:8082/app refs/heads/agent/gt/nosuch > /workspace/r0.out 2>&1; echo $? > /workspace/r0.rc
 i=0; while [ ! -e /workspace/go8 ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done
 git ls-remote http://127.0.0.1:8082/app > /workspace/r1.out 2>&1; echo $? > /workspace/r1.rc
+for i in 1 2 3 4; do git ls-remote http://127.0.0.1:8082/app; done > /workspace/r2.out 2>&1
 S
-rm -f $WT/go8 $WT/r0.rc $WT/r1.rc
+rm -f $WT/go8 $WT/r0.rc $WT/r1.rc $WT/r2.out
 T8=$(new gt < $G/t8)
 check "§6.3: gt's next task starts clean" '[ -n "$T8" ] && grep -q "\"tainted\":false" $G/new.out'
 wait_file $WT/r0.rc 60
@@ -637,6 +638,8 @@ touch $WT/go8
 check "§6.3: its ls-remote lists agent/gt/t, a branch the tainted task named, after auditd took a READ_INTENT for it: the task is tainted" '
   wait_end $T8 60 && [ "$(cat $WT/r1.rc)" = 0 ] && grep -q "	refs/heads/agent/gt/t$" $WT/r1.out &&
   ri $T8 | grep -q "\"source\":\"ref:gt/app:refs/heads/agent/gt/t\"" && [ "$(taint task:$T8)" = 1 ]'
+check "#843: its 4 more listings of that branch add no READ_INTENT: the chain has one of this task for it" '
+  [ "$(grep -c "	refs/heads/agent/gt/t$" $WT/r2.out)" = 4 ] && [ "$(ri $T8 | grep -c "\"source\":\"ref:gt/app:refs/heads/agent/gt/t\"")" = 1 ]'
 
 # --- #288: gh.issue.read and gh.pr.read taint the reader before agentbox-git asks GitHub ---
 # gr reads, so gg stays clean: a read taints its task, and through it the agent's one workspace
