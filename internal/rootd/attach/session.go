@@ -58,6 +58,8 @@ var settings = func() map[string]any {
 	ps := maps.Clone(m["permissions"].(map[string]any)) // a copy: the tasks' settings name no mode
 	ps["defaultMode"] = "default"
 	m["permissions"] = ps
+	// else, with bubblewrap in the image, a repo's settings make a claude typed by hand run commands unasked (#465)
+	m["sandbox"] = map[string]any{"autoAllowBashIfSandboxed": false}
 	return m
 }()
 
