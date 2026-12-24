@@ -197,6 +197,10 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   The trial's own records and the package lists are in `/var/lib/agentbox/os/`. A change's `.deb` files are in the content store.
 - rootd starts every unit that writes to `/bootpart`, GRUB's files included: its own sandbox can't write there.
   After a fallback, or when `grubenv` was emptied, it starts one that puts the boot files right.
+- *Built (milestone 7):* shim and GRUB are on the EFI system partition, or in a BIOS disk's boot area, which all generations share.
+  A commit writes a new version of either only for a change that you signed.
+  On UEFI, the old one stays until the new one has started the box ([Generations and Updates](Generations-and-Updates.md#the-boot-loader)).
+  No change can bring a new shim or GRUB until nightly updates are built, since both are protected packages.
 
 On the box, as its admin. The binary is not on PATH:
 
@@ -300,7 +304,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) with no network.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
-- `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback.
+- `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback. The commit of a signed change also writes [the boot loader](Generations-and-Updates.md#the-boot-loader).
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
@@ -1241,7 +1245,9 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | rootd does not run in a trial boot | Nothing commits the trial, and the box falls back after 15 minutes. | Built (milestone 7) |
 | A new version of ntfy or Tailscale changes its state, and the trial fails | The box falls back, and both get their state from before the trial back. | Built (milestone 7) |
 | ntfy can't be set up, for example with a damaged user database | Only ntfy stays down. Alerts wait in rootd's queue, and health reports the box unhealthy. | Built (milestone 7) |
-| GRUB's `grubenv` is emptied or lost | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
+| GRUB's `grubenv` is emptied, lost or damaged | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
+| A new boot loader does not start the box | On UEFI, the firmware starts the old one from the disk's own path. rootd has it put back, and the new one is not tried again. On BIOS, the box needs rescue media. | Built (milestone 7) |
+| The boot loader can't be written | The change stays committed, and the old boot loader starts the box. An alert goes out, and the next change that you sign tries again. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |

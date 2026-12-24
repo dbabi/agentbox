@@ -44,7 +44,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | Shared-kernel exploits | v2: microVM tasks |
 | Whole-machine theft in `tpm2` mode | Use `tpm2+tang`; v2: UKI with a signed PCR 11 policy |
 | An attacker who stays on your LAN with physical access (`tpm2+tang`) | |
-| Boot-chain package updates aren't A/B | |
+| Updates of shim and GRUB aren't A/B: all generations share them, so no trial boot tests a new one. A commit writes them only for a change that you signed, and on UEFI the old boot loader stays until the new one has started the box | |
 | A signed but malicious package in an approved closure runs as root at the trial boot: it can read the LUKS key and rewrite `/bootpart` and the ESP (A/B fallback covers crashes, not hostile code) | v2: UKI + PCR 11 measured trial boot |
 | CDN fronting, write-capable hosts you allowlist, and deputy hosts you allowlist: an agent with `proxy.golang.org` or `sum.golang.org` can send data out in module paths, tainted or not | v2: a GET-only package broker that still taints and takes registry and GitHub hosts off CONNECT lists; a private module proxy as the Go cache upstream |
 | Each agent's Go module cache outlives its tasks: a tainted task can see which public module versions it holds, until the next clear. A task that turns Go's checksum checks off (`GOSUMDB=off`, `GONOSUMDB`) trusts a compromised proxy's `.mod` and `.zip` bytes | v2: a clean path for lockfile-pinned files once workspace taint is narrower |
