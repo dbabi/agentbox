@@ -165,7 +165,9 @@ A package change never changes the running generation. An agent asks for one wit
 4. Every new initrd must hold the modules that unlock and mount the root file system. If one does not, the build is discarded.
 5. The new generation boots once. It becomes the committed generation only after a health check passes. Otherwise the box falls back to the committed generation, with no console input.
 
-Root can start the same steps at once, with no signature: `sudo agentbox os apply`. The same protected packages are refused, and rootd sends an alert for each such change.
+A change of a systemd unit takes the same steps, with `systemctl` in place of apt and nothing to download. A rollback builds nothing: an older generation boots once, and stays if it is healthy.
+
+Root can start the same steps at once, with no signature: `sudo agentbox os apply`. The same protected packages and units are refused, and rootd sends an alert for each such change.
 
 This protects the box from a broken update. It does not protect the box from a hostile package. Once the trial generation boots, its code runs as real root. See [Residual risks](#residual-risks).
 
@@ -203,8 +205,8 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 |---|---|---|
 | 1 | Tasks have no network. | **Built** and gate-proven for task containers (milestone 4) and for the proxy, the keys broker and the git service (milestone 5). The firewall that confines the brokers is built (milestone 2). |
 | 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
-| 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes. Agents' other OS operations are designed. |
-| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), and for package changes (milestone 7). Root on the box can still change a package, add an approver key or run an admin command with no signature. |
+| 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes, unit changes and rollbacks. Nightly updates are designed. |
+| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), and for package changes, unit changes and rollbacks (milestone 7). Root on the box can still change a package, add an approver key or run an admin command with no signature. |
 | 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). The rest of what sets taint is designed. |
 | 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7 | The seed and logs contain no plaintext secrets. | **Built** and gate-proven. The seed holds the password hash, so keep it private. |
@@ -262,9 +264,11 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 - A signed but malicious package in an approved plan runs as root at the trial boot. It can read the LUKS key and rewrite `/bootpart` and the EFI system partition. A/B fallback covers crashes, not hostile code. The v2 plan is a measured trial boot.
 - rootd refuses a package change that touches a package the box needs, such as `nftables` or `openssh-server`, that downgrades any package, or that removes one Ubuntu marks as essential. This floor holds whoever asks, root too. It does not judge any other package, so read every line of a change before you sign it.
+- rootd also refuses to enable or disable a unit that guards the box, such as `nftables.service` or `ssh.service`, and to enable one that the install masks, such as `debug-shell.service`. It does not judge what any other unit runs. Most units run as root, so read the unit's file before you sign.
+- A rollback brings back the older generation's package versions, with any security holes that later ones fixed.
 - Every build of a generation is discarded if a package's install script changes what enables, disables or masks a unit that guards the box. The check doesn't read a unit file or a drop-in, so a script that edits one passes.
 - Root changes a package with no signature (`sudo agentbox os apply`). rootd sends an alert when it does. The admin can become root, so a signature does not protect against the admin account.
-- An approved package change reboots the box as soon as it is built, which stops every task, session and app. `agentbox approve` says so before you sign.
+- An approved OS change reboots the box as soon as it is ready, which stops every task, session and app. `agentbox approve` says so before you sign.
 - A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. Being logged in as the admin is not enough. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
 
 **Policy and approvals**
