@@ -136,7 +136,7 @@
   - The task image is a root skeleton plus the host's `/usr` until `osbuild-image@` builds it with the CLIs (`task/task.go`, `image/task/Containerfile`; row 11–12).
   - A snapshot's `tree_digest` stays empty until a restore approval binds one, and `task undo`'s signer is the admin's uid until SSHSIG approvals (`rootd/snapshots.go`; rows 9–10 and 11–12).
   - The image check's link walk costs a name's length times its depth: bound the names before app images come (`image/image.go`; #173).
-  - Bounds with no trigger: an `@path` import past a file's first 64 MiB (`attach/control.go`), and the token scan's caps and its delta bytes (`attach/scan.go`), both THREAT-MODEL residuals.
+  - Bounds with no trigger: an `@path` import past a file's first 64 MiB (`attach/control.go`), and the token scan's delta bytes (`attach/scan.go`), both THREAT-MODEL residuals.
 - Other modes: the weeks 5–6 gates ran in `none` on arm64 UEFI only. The weeks 5–6 code doesn't touch unlock or boot.
 - The kill test (below) needs you: no real box has run agentbox.
 
