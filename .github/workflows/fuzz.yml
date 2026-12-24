@@ -1,7 +1,7 @@
-# PLAN milestone row 4: fuzzers for every parser. Nightly, each target fuzzes in its own job for its share of the day; a
+# PLAN milestone row 4: fuzzers for every parser. Every night each target fuzzes main for 30 minutes, in its own job; a
 # crash fails that job and uploads the crasher. Commit it to the package's testdata/fuzz/<target>/ with the fix. Each job
-# restores the target's corpus from the last run and saves it again, so the nights add up toward the 24 h gate
-# (docs/wiki/Testing-and-Gates.md, "The 24 h gate").
+# restores the target's corpus from the last run and saves it again, so a night goes on where the last one ended. A
+# milestone's 24 h gate has runs of its own, at its tag (docs/wiki/Testing-and-Gates.md, "The 24 h gate").
 name: fuzz
 on:
   schedule:
@@ -9,15 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: go test -fuzztime per target, in minutes; empty is the day's share
-        default: ''
-      # #361: a gate's filtered runs, such as a milestone's new targets at its regression tag, while the nightly keeps
-      # fuzzing FUZZ_REF. Each reaches a step only through env, never inside a script
+        description: go test -fuzztime per target, in minutes, at most 330
+        default: '30'
+      # #361: a gate's filtered runs, such as a milestone's new targets at its regression tag, while the nightly fuzzes
+      # main. Each reaches a step only through env, never inside a script
       filter:
         description: an extended regular expression; only the targets whose "<package> <target>" line matches it run (hack/fuzz-all.sh's FUZZ_FILTER); empty is every target
         default: ''
       ref:
-        description: the tag or commit to fuzz; empty is FUZZ_REF
+        description: the tag or commit to fuzz; empty is the commit the run starts on
         default: ''
 # a run that outlasts a day must not overlap the next one: that would hold twice the runners (hack TestFuzzWorkflowDay)
 concurrency:
@@ -25,11 +25,6 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: read
-# the one commit the nightly fuzzes, so its nights add up toward the 24 h gate while main moves on. A tag that never
-# moves; a pull request changes it once the gate passes there or a fix needs a new commit (TestFuzzWorkflowRef). A
-# manual run fuzzes it too, unless its ref input names another
-env:
-  FUZZ_REF: m5-rc4
 jobs:
   targets:
     runs-on: ubuntu-26.04
@@ -39,7 +34,7 @@ jobs:
       timeout: ${{ steps.time.outputs.timeout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: '${{ inputs.ref || env.FUZZ_REF }}'}
+        with: {persist-credentials: false, ref: '${{ inputs.ref }}'}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
       # the filter is grep -E's here, as in hack/fuzz-all.sh, so it holds at a ref whose fuzz-all.sh predates it
@@ -50,25 +45,16 @@ jobs:
           hack/fuzz-all.sh -l > "$RUNNER_TEMP/all"
           grep -E -e "${FUZZ_FILTER:-.}" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/targets" || { echo "fuzz: no target matches the filter $FUZZ_FILTER" >&2; exit 1; }
           echo "matrix=$(jq -Rnc '[inputs | split(" ") | {pkg: .[0], target: .[1], dir: (.[0] | ltrimstr("agentbox/"))} | .slug = (.dir | gsub("/"; "-"))]' < "$RUNNER_TEMP/targets")" >> "$GITHUB_OUTPUT"
-      # the ceil(targets / PAR) waves share the day: each target fuzzes 24 h / waves, less 15 min for its build and
-      # queueing, and at most 330 min, under a hosted job's 6 h. So a run fits in a day however many targets there are,
-      # and every job starts within 24 h of the run: GitHub cancels a self-hosted job queued for 24 h, and we assume it
-      # does the same to a hosted one (hack TestFuzzWorkflowDay)
+      # 30 min a target leaves the runners to pull requests for most of the day (hack TestFuzzWorkflowDay)
       - id: time
         env:
-          PAR: 9 # the fuzz job's max-parallel
-          MINUTES: ${{ inputs.minutes }}
+          MINUTES: ${{ inputs.minutes || '30' }} # a scheduled run has no inputs
         run: |
-          n=$(wc -l < "$RUNNER_TEMP/targets")
-          waves=$(((n + PAR - 1) / PAR))
-          m=$((1440 / waves - 15))
-          [ "$m" -le 330 ] || m=330
-          m=${MINUTES:-$m}
-          case $m in *[!0-9]* | 0*) echo "fuzz: minutes must be a positive integer, not $m" >&2; exit 1 ;; esac
-          [ "$m" -le 330 ] || { echo "fuzz: at most 330 minutes, under a hosted job's 6 h" >&2; exit 1; }
-          echo "fuzz: $n targets, $PAR at a time: $m min each, timeout $((m + 20)) min"
-          echo "minutes=$m" >> "$GITHUB_OUTPUT"
-          echo "timeout=$((m + 20))" >> "$GITHUB_OUTPUT"
+          case $MINUTES in *[!0-9]* | 0*) echo "fuzz: minutes must be a positive integer, not $MINUTES" >&2; exit 1 ;; esac
+          [ "$MINUTES" -le 330 ] || { echo "fuzz: at most 330 minutes, under a hosted job's 6 h" >&2; exit 1; }
+          echo "fuzz: $(($(wc -l < "$RUNNER_TEMP/targets"))) targets, $MINUTES min each, timeout $((MINUTES + 20)) min"
+          echo "minutes=$MINUTES" >> "$GITHUB_OUTPUT"
+          echo "timeout=$((MINUTES + 20))" >> "$GITHUB_OUTPUT"
   fuzz:
     needs: targets
     name: ${{ matrix.target }} (${{ matrix.dir }}) # two packages can have tests of the same name (hack TestFuzzWorkflowNames)
@@ -83,10 +69,10 @@ jobs:
         include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: '${{ inputs.ref || env.FUZZ_REF }}'}
+        with: {persist-credentials: false, ref: '${{ inputs.ref }}'}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
-      # a run of another ref than FUZZ_REF keeps its own corpus, so neither tree's inputs reach the other's runs
+      # a run with the ref input keeps a corpus of its own, so neither tree's inputs reach the other's runs
       - id: corpus
         env:
           PKG: ${{ matrix.pkg }}
