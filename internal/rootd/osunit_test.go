@@ -154,9 +154,14 @@ func TestOSUnitBind(t *testing.T) {
 	// what can't be read is no reason to go on
 	m.gen = "" // the root is no generation
 	if d := denial(m.osOp(t, "os.unit.enable", `{"unit":"fstrim.timer"}`)); d.Code != "EFFECT_FAILED" {
-		t.Errorf("no base: %+v", d)
+		t.Errorf("no base generation: %+v", d)
 	}
-	m.gen, m.ctlErr["show"] = "gen-3", errors.New("Failed to connect to bus")
+	st := m.s.osp.status
+	m.gen, m.s.osp.status = "gen-3", filepath.Join(m.dir, "none")
+	if d := denial(m.osOp(t, "os.unit.enable", `{"unit":"fstrim.timer"}`)); d.Code != "EFFECT_FAILED" {
+		t.Errorf("no dpkg status: %+v", d)
+	}
+	m.s.osp.status, m.ctlErr["show"] = st, errors.New("Failed to connect to bus")
 	if d := denial(m.osOp(t, "os.unit.enable", `{"unit":"fstrim.timer"}`)); d.Code != "EFFECT_FAILED" {
 		t.Errorf("no answer from systemd: %+v", d)
 	}
