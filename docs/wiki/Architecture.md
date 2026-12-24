@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 has begun: the content store and app accounts are built, but no app runs yet. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and nightly updates are not built yet. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, file writes, workspace snapshots and restores, signed OS package changes, the local models and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS package changes, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -628,13 +628,23 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Built in part (milestone 7): deploys, builds and pods, an app's way out through the proxy, an agent's writes to its app's files, and exposure on the tailnet, which has run against a stand-in for Tailscale only. Still designed: `app.logs`, `app.rollback` and `app.remove`.*
+*Built (milestone 7). An app's exposure on the tailnet has run against a stand-in for Tailscale only.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
 - Requests reach an app through a socket bridge on loopback, which only root and the box's admins can open. `tailscaled`, which runs as root, opens it for an exposed app.
 - An agent starts, stops and restarts its own apps without a signature.
   An app that ends on its own is stopped, and the admin gets an alert.
+- An agent reads its own app's logs with `app.logs`: the end of the last build's log, then the end of the app's own.
+  That taints the task, since anyone who can reach the app can write into its log.
+  Known credentials, visitors' names and email addresses, the tailnet's names, IP addresses, and the app's number, uid and ports show as fixed tokens, such as `[credential]`. An app that writes one of these in another form still gets it past.
+- An agent can ask to roll its app back with `app.rollback`, to the image before the last deploy. You sign it on the laptop.
+  The app's data in `/srv` stays as it is. The port, the exposure and the hosts must be the same in both deploys. Otherwise the agent deploys the older version again.
+- An agent can ask to remove its app with `app.remove`. You type the app's name to sign it on the laptop.
+  The app's address, port and account go, and it can't be put back. Only root can read what is left: its data in `/srv/.archive/app-<M>`, and its images in `/var/lib/agentbox/data/archive/app-<M>`. agentbox never deletes either one. A new app of the name starts empty, with a new number.
+- On the box, `agentbox app list` shows the admin every app, with its owner, number, state, images and address.
+  After a restart of rootd or of the box, an app shows as `failed` for a few seconds, until it runs again.
+  `agentbox app stop --agent A --app NAME` stops one at once, also while the audit daemon is down. Its agent can start it again. `agentbox app remove --agent A --app NAME` makes a removal, which is for good and which an approver signs on the laptop.
 - An app reaches the internet only through the egress proxy, and only the hosts its manifest lists.
   The approver signs that list with the deploy, so another host needs a new deploy and a new signature. The agent's own list and `common.list` don't count for an app.
   Inside the app, `HTTPS_PROXY` is `http://127.0.0.1:8080`. An app that lists no host has no proxy and no way out.
@@ -678,7 +688,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart and status so far. They can also change the OS's packages, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -709,7 +719,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
    agentboxd checks the arguments against the operation's schema.
    It takes the task and agent from the socket, never from the request.
    Every step is built: steps 1 and 6 in milestone 3, the rest in milestone 6.
-   rootd binds only the operations that have an executor today: the git service's GitHub reads and writes, `repo.create`, `net.allow_domain`, `ask.batch` and the human-started admin operations. Any other operation in the table above that an agent asks for gets `FLOOR_NEVER{never_available}`.
+   rootd binds only the operations that are built today (see the status above). An agent that asks for one that is not, such as `os.rollback`, gets `FLOOR_NEVER{never_available}`.
 2. agentboxd evaluates policy for every agent in the task's delegation chain.
    The answer is Run, Ask or Deny.
 3. rootd binds the operation to its exact inputs: commit IDs, content hashes, or package lists with `.deb` hashes.
@@ -1284,6 +1294,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
+| `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |

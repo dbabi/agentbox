@@ -56,9 +56,9 @@ func queueClick(db querier, title, msg, click string) error {
 	return err
 }
 
-// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), and the WRITER_DEL of an attach session that rootd's
-// start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in order, until auditd
-// ACKs it, across auditd and rootd restarts.
+// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), apps.stop's (#752), and the WRITER_DEL of an attach
+// session that rootd's start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in
+// order, until auditd ACKs it, across auditd and rootd restarts.
 const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)),
   queued_at INTEGER NOT NULL) STRICT;`
 
@@ -88,7 +88,8 @@ func queueAudit(x attach.Execer, rec map[string]any) error {
 	return nil
 }
 
-// auditLater sends one of task.stop's records: queued, then sent with no wait. One the outbox can't take is sent once.
+// auditLater sends one of task.stop's or apps.stop's records: queued, then sent with no wait. One the outbox can't take
+// is sent once.
 func (t *tasks) auditLater(rec map[string]any) {
 	if err := queueAudit(t.db, rec); err != nil {
 		log.Printf("audit outbox: %v: the %v record is sent once, not kept", err, rec["type"])
@@ -118,7 +119,8 @@ func (t *tasks) resendLoop(ctx context.Context, every time.Duration) {
 
 // drainAudit sends the queued records, oldest first, and deletes each one auditd ACKs. auditd down ends the drain. A
 // record auditd refuses for now (disk-full mode, a failed commit) stays, and the ones after it still go: WRITER_DEL
-// passes disk-full mode. One auditd refuses for good is dropped, and logged.
+// passes disk-full mode. But the RESULT of an op whose INTENT stays waits behind it: auditd knows no op without one. One
+// auditd refuses for good is dropped, and logged.
 func (t *tasks) drainAudit() {
 	t.outMu.Lock()
 	defer t.outMu.Unlock()
@@ -139,8 +141,13 @@ func (t *tasks) drainAudit() {
 			q = append(q, x)
 		}
 	}
-	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	rows.Close()            // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	waits := map[any]bool{} // the ops whose INTENT stays
 	for _, x := range q {
+		op := x.rec["opId"]
+		if op != nil && waits[op] {
+			continue
+		}
 		err := t.audit(x.rec)
 		var nack *auditNACK
 		switch {
@@ -148,6 +155,7 @@ func (t *tasks) drainAudit() {
 			log.Printf("audit outbox: auditd is down, the records stay queued: %v", err)
 			return
 		case nack != nil && (nack.code == audit.CodeDiskFull || nack.code == audit.CodeUnavailable):
+			waits[op] = true
 			continue
 		case nack != nil:
 			log.Printf("audit outbox: auditd refused the %v record: %v; dropped", x.rec["type"], err)

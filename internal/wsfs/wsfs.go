@@ -233,6 +233,31 @@ func openDir(dir int, name string) (int, error) {
 // ReadFile reads the regular file rel (slash-separated, below root) in full. Any symlink, "..", or absolute path on
 // the way is refused, and so is a file over max bytes.
 func ReadFile(root, rel string, max int64) ([]byte, error) {
+	f, err := openBelow(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.ReadAll(max)
+}
+
+// ReadTail reads the last max bytes of the regular file rel, which it opens as ReadFile does, and says whether the file
+// has more before them.
+func ReadTail(root, rel string, max int64) (b []byte, cut bool, err error) {
+	f, err := openBelow(root, rel)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	at := f.Size - max
+	if at <= 0 {
+		at = 0
+	}
+	b, err = io.ReadAll(io.NewSectionReader(f, at, max))
+	return b, at > 0, err
+}
+
+func openBelow(root, rel string) (*File, error) {
 	if rel == "" || strings.HasPrefix(rel, "/") || slices.Contains(strings.Split(rel, "/"), "..") {
 		return nil, &fs.PathError{Op: "open", Path: rel, Err: fs.ErrInvalid}
 	}
@@ -241,12 +266,7 @@ func ReadFile(root, rel string, max int64) ([]byte, error) {
 		return nil, &fs.PathError{Op: "open", Path: root, Err: err}
 	}
 	defer unix.Close(fd)
-	f, err := openFile(fd, rel)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return f.ReadAll(max)
+	return openFile(fd, rel)
 }
 
 // ReadAll reads the whole file, refusing one that is, or grows, over max bytes.

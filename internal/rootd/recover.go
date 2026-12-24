@@ -44,10 +44,11 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 // (upgradeRows), then every pending or approved row past its window expires, every executing row with no INTENT is
 // refused BUSY (nothing ran; a batch member BATCH_ABORTED), and one with a RESULT takes its state, an indeterminate one
 // with its re-offer (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd:
-// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360), and a file.write's by
-// its file's hash (#28). Then nothing in a batch runs again (§5.2 Batches): each batch row left approved or executing
-// ends with its members (settleBatch), or once the sweep has settled a member still executing. Then each task block an
-// undo held goes, but an executing row's. Each row claimed after it is this process's own execution (#528).
+// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360), a file.write's by its
+// file's hash (#28), and an app.rollback's by its app's row (#752). Then nothing in a batch runs again (§5.2 Batches):
+// each batch row left approved or executing ends with its members (settleBatch), or once the sweep has settled a member
+// still executing. Then each task block an undo held goes, but an executing row's. Each row claimed after it is this
+// process's own execution (#528).
 func (s *server) reconcileStart() {
 	if err := s.upgradeRows(); err != nil {
 		log.Printf("pending rows of an earlier release: %v; the next start tries again", err)
@@ -68,6 +69,8 @@ func (s *server) reconcileStart() {
 			log.Printf("pending %s: a restore with an INTENT alone: %v", id, s.reconcileRow(id)) // its task block keeps the tree as it was
 		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='file.write'`, id)) == 1:
 			log.Printf("pending %s: a file.write with an INTENT alone: %v", id, s.reconcileRow(id)) // settled by the file's hash, its temp gone (#28)
+		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='app.rollback'`, id)) == 1:
+			log.Printf("pending %s: a rollback with an INTENT alone: %v", id, s.reconcileRow(id)) // before a deploy can move the row again (#752)
 		}
 	}
 	for _, id := range s.pendingIDs(`state IN ('approved','executing') AND json_extract(op, '$.name') = 'ask.batch'`) {
@@ -174,12 +177,22 @@ func (s *server) sweep() {
 }
 
 // reconcileRow inspects one executing row, unless this process is running or settling it right now: then it answers
-// "running now", for a later try (#528).
+// "running now", for a later try (#528). An app op's row it settles in the app's lock (appLockKey), since appsUp or
+// another op may move the app meanwhile; it waits appWait for the lock, as a build must not hold up the other rows.
 func (s *server) reconcileRow(id string) reply {
 	if _, busy := s.inflight.LoadOrStore(id, true); busy {
 		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "running now"}
 	}
 	defer s.inflight.Delete(id)
+	if _, p, err := s.loadRow(id); err == nil {
+		if app := appOf(p.Name, p.args, p.bound); app != "" {
+			unlock := s.appLocks.lockWithin(appLockKey(p.Agent, app), appWait)
+			if unlock == nil {
+				return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "the app's build or another op on it runs"}
+			}
+			defer unlock()
+		}
+	}
 	return s.inspect(id, time.Time{})
 }
 
