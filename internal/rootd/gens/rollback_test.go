@@ -282,7 +282,7 @@ func TestCommitPrevious(t *testing.T) {
 }
 
 // TestDoomed: while a trial is pending, the next prune would delete neither its generation nor, in its place, one that was
-// committed: only what a failed trial left.
+// committed: only what a failed trial left. The generation that runs and the one GRUB boots stay as well, however old.
 func TestDoomed(t *testing.T) {
 	b := newBack(t)
 	b.gen("gen-4") // a failed trial's
@@ -293,8 +293,22 @@ func TestDoomed(t *testing.T) {
 	if _, err := Arm(Built{Gen: "gen-5", Kernel: "7.0-1", Entry: "agentbox-gen-5-7.0-1"}, "pnd_1", "pnd_1", false, b.top); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := Doomed([]int{1, 2, 3, 4, 5}); err != nil || !slices.Equal(d, []int{4}) {
+	all := []int{1, 2, 3, 4, 5}
+	if d, err := Doomed(all); err != nil || !slices.Equal(d, []int{4}) {
 		t.Errorf("Doomed = %v, %v", d, err)
+	}
+	os.Remove(filepath.Join(StateDir, "pending.json"))
+	b.write(Committed, "agentbox-gen-5-7.0-1\n")
+	b.write(filepath.Join(StateDir, "previous"), "gen-4\ngen-3\n")
+	for _, tc := range []struct {
+		booted, saved string
+		want          []int
+	}{{"gen-5", "gen-5", []int{1, 2}}, {"gen-1", "gen-5", []int{2}}, {"gen-5", "gen-2", []int{1}}} {
+		b.boot(tc.booted, "boot-2")
+		b.env("saved_entry=agentbox-" + tc.saved + "-7.0-1")
+		if d, err := Doomed(all); err != nil || !slices.Equal(d, tc.want) {
+			t.Errorf("%s runs and GRUB boots %s: Doomed = %v, %v, want %v", tc.booted, tc.saved, d, err, tc.want)
+		}
 	}
 }
 

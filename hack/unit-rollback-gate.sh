@@ -173,7 +173,8 @@ trial() { booted; [ "$(booted)" = "$(entry)" ] && [ "$(committed)" != "$(entry)"
 # commits NAME: the trial commits, and NAME's row ends executed with its generation
 commits() {
   systemctl start --no-block agentbox-health.service; g=$(cat $N/m)
-  ends $1 240 "executed  {\"gen\":${g#gen-}}" && [ "$(committed)" = "$(entry)" ] && within 300 idle && unarmed
+  ends $1 240 "executed  {\"gen\":${g#gen-}}" || { jl -b -u agentbox-health.service | tail -n 5; return 1; }
+  [ "$(committed)" = "$(entry)" ] && within 300 idle && unarmed
 }
 # fellback NAME WHY: the last boot was the trial of NAME's row, which health refused or held for WHY and the boot deadline
 # ended; the row ends failed, and failed/ names it
@@ -377,7 +378,8 @@ EOF
   reboot_vm
   wait_boot 900 || die "rollback: no SSH after root's rollback"
   vcheck "  ... the commit has written the committed file, and waits before os/previous, which still names this generation" <<'EOF'
-trial cut && mkdir -p /run/unit-gate && touch /run/unit-gate/previous && go commit && systemctl start --no-block agentbox-health.service
+trial cut && mkdir -p /run/unit-gate && touch /run/unit-gate/previous && go commit && sync || exit 1 # the cut must not bring the hold back
+systemctl start --no-block agentbox-health.service
 held() { jl -b -u osbuild-apply@$(cat $N/m).service | grep -F "osbuild apply holds before previous ("; }
 within 120 held && [ "$(committed)" = "$(entry)" ] && prev | diff $N/g2 - && [ -e $M/os/pending.json ] && is cut "executing  "
 EOF
