@@ -75,21 +75,28 @@ func TestGrubEnv(t *testing.T) {
 
 func TestPrune(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		all       []int
-		committed int
-		protected []int
-		want      []int
+		name                string
+		all                 []int
+		committed, previous int // previous 0 is none on record
+		protected           []int
+		want                []int
 	}{
-		{"first commit keeps gen-1", []int{1, 2}, 2, []int{2}, nil},
-		{"two commits keep all three", []int{1, 2, 3}, 3, []int{3}, nil},
-		{"third commit prunes gen-1", []int{1, 2, 3, 4}, 4, []int{4}, []int{1}},
-		{"failed trial and interrupted build above committed go", []int{1, 2, 3, 5}, 2, []int{2}, []int{3, 5}},
-		{"pending trial stays", []int{1, 2, 3}, 2, []int{2, 3}, nil},
-		{"booted old generation stays", []int{1, 2, 3, 4, 5}, 5, []int{5, 1}, []int{2}},
-		{"saved_entry ahead of committed after a crash mid-commit", []int{2, 3, 4, 5}, 4, []int{5, 4}, nil},
+		{"first commit keeps gen-1", []int{1, 2}, 2, 1, []int{2}, nil},
+		{"two commits keep all three", []int{1, 2, 3}, 3, 2, []int{3}, nil},
+		{"third commit prunes gen-1", []int{1, 2, 3, 4}, 4, 3, []int{4}, []int{1}},
+		{"no record of the previous one", []int{1, 2, 3, 4}, 4, 0, []int{4}, []int{1}},
+		{"failed trial and interrupted build above committed go", []int{1, 2, 3, 5}, 2, 1, []int{2}, []int{3, 5}},
+		{"pending trial stays", []int{1, 2, 3}, 2, 1, []int{2, 3}, nil},
+		{"booted old generation stays", []int{1, 2, 3, 4, 5}, 5, 4, []int{5, 1}, []int{2}},
+		{"saved_entry ahead of committed after a crash mid-commit", []int{2, 3, 4, 5}, 4, 3, []int{5, 4}, nil},
+		{"a rollback deletes none of three", []int{1, 2, 3}, 1, 3, []int{1}, nil},
+		{"a rollback keeps the one it left and the newest other", []int{1, 2, 3, 4}, 1, 4, []int{1}, []int{2}},
+		{"a failed trial after a rollback goes", []int{1, 2, 3, 4}, 1, 3, []int{1}, []int{4}},
+		{"a commit on top of a rollback", []int{1, 2, 3, 4}, 4, 1, []int{4}, []int{2}},
+		{"the previous one is gone", []int{1, 2, 4, 5}, 5, 3, []int{5}, []int{1}},
+		{"the previous one is the committed one", []int{1, 2, 3, 4}, 4, 4, []int{4}, []int{1}},
 	} {
-		if got := Prune(tc.all, tc.committed, tc.protected); !slices.Equal(got, tc.want) {
+		if got := Prune(tc.all, tc.committed, tc.previous, tc.protected); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: Prune = %v, want %v", tc.name, got, tc.want)
 		}
 	}

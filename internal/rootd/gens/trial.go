@@ -11,19 +11,25 @@ import (
 	"time"
 )
 
-// Arm sets generation b, which Build made, up for one trial boot (§3.3 step 5). It is the last step before the reboot: an
-// armed trial boots at the next reboot of any cause, and rootd commits it once health finds it healthy. op is the row
-// that holds rootd's os_lock, plan names its closure, and noReboot says that root makes that reboot. An error discards
-// gen-M, except a next_entry write that may have landed: then Arm returns the trial, still pending, with the error.
+// Arm sets generation b, which Build made or a rollback goes back to, up for one trial boot (§3.3 step 5). It is the last
+// step before the reboot: an armed trial boots at the next reboot of any cause, and rootd commits it once health finds it
+// healthy. op is the row that holds rootd's os_lock, plan names what it does, a closure or op itself, and noReboot says
+// that root makes that reboot. An error discards the gen-M that Build made, except a next_entry write that may have landed:
+// then Arm returns the trial, still pending, with the error.
 func Arm(b Built, op, plan string, noReboot bool, top string) (*Pending, error) {
-	p, err := arm(b, op, plan, noReboot)
-	if err != nil && p == nil {
+	p, err := arm(b, op, plan, noReboot, top)
+	switch {
+	case err == nil || p != nil:
+	case b.Rollback:
+		fmt.Fprintf(os.Stderr, "agentbox: ALERT: no rollback to %s: %v\n", b.Gen, err)
+		alert("", "agentbox: os apply", "an OS rollback did not start: the box keeps running the committed generation")
+	default:
 		err = discardBuild(top, b.Gen, err)
 	}
 	return p, err
 }
 
-func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
+func arm(b Built, op, plan string, noReboot bool, top string) (*Pending, error) {
 	if p, err := Settle(); err != nil {
 		return nil, err
 	} else if p != nil {
@@ -39,6 +45,11 @@ func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
 	cur, c, err := onCommitted()
 	if err != nil {
 		return nil, err
+	}
+	if b.Rollback {
+		if err := readyRollback(b, top); err != nil {
+			return nil, err
+		}
 	}
 	if err := restoreSaved(c); err != nil {
 		return nil, err
@@ -72,6 +83,30 @@ func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
 	return p, nil
 }
 
+// readyRollback checks that b can still boot as its row bound it, and deletes every service snapshot from before a trial: a
+// rollback takes none, and restores no service's state, whether it commits or the box falls back (#743).
+func readyRollback(b Built, top string) error {
+	all, err := Generations(top)
+	if err != nil {
+		return err
+	}
+	k, why, err := Target(b.Gen, all)
+	if err != nil {
+		return err
+	}
+	if why == "" && k != b.Kernel {
+		why = b.Gen + ": its newest kernel is " + k + ", not " + b.Kernel
+	}
+	if why != "" {
+		return errors.New(why)
+	}
+	if _, err := os.Stat(filepath.Join(top, "@"+b.Gen)); err != nil {
+		return err
+	}
+	ids, err := pruneServices(false)
+	return errors.Join(err, afterDelete(ids...))
+}
+
 // restoreSaved makes the committed entry c grubenv's saved_entry, GRUB's default and 09_agentbox's one-shot fallback. An
 // emptied grubenv, which boots c through the committed file, has none.
 func restoreSaved(c string) error {
@@ -102,8 +137,8 @@ func SettleBoot() error {
 
 // Disarm ends row op's generation gen with no reboot (#29): one its reboot never came for, one that was built and never
 // armed, or one whose trial failed, which leaves its subvolume to it. It takes the one-time boot back before anything
-// else, so a cut in here leaves the trial armed and pending, and a rerun ends it; then gen-M goes. It never touches the
-// booted or the committed generation, or another trial.
+// else, so a cut in here leaves the trial armed and pending, and a rerun ends it; then gen-M goes, unless retention keeps
+// it, as it does a rollback's (drop). It never touches the booted or the committed generation, or another trial.
 func Disarm(gen, op, top string) error {
 	cur, k, err := Booted()
 	if err != nil {
@@ -130,7 +165,6 @@ func Disarm(gen, op, top string) error {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s disarmed: the box never rebooted into it\n", p.Entry)
 		alert("", "agentbox: os apply", "os apply took back a one-time boot that no reboot came for: the box keeps running the committed generation")
 	}
-	logf("discard %s", gen)
 	return drop(top, gen)
 }
 

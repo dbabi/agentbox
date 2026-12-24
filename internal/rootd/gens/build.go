@@ -77,10 +77,11 @@ type Job struct {
 // DebSum is one .deb of a job: its file name and the hash its plan bound, with apt's name for the algorithm.
 type DebSum struct{ File, Algo, Hash string }
 
-// Built is a generation that Build made: Arm sets it up for its trial. ServiceState is what Pending's says.
+// Built is a generation that Build made, or with Rollback a kept one: Arm sets it up for its trial. ServiceState is what
+// Pending's says.
 type Built struct {
-	Gen, Kernel, Entry string
-	ServiceState       bool
+	Gen, Kernel, Entry     string
+	ServiceState, Rollback bool
 }
 
 // Build turns job j into gen-M (§3.3 steps 3 and 4), which nothing boots: Arm sets it up for its trial, as the last step
@@ -177,11 +178,24 @@ func discardBuild(top, m string, err error) error {
 
 // drop deletes generation m, its boot dir, subvolume and grub.cfg entries, and has rootd check qgroups. What a failure
 // leaves, the next build's prune deletes, and FixGrub takes a dead entry out of grub.cfg. A pending trial's generation
-// stays: the next boot may try it.
+// stays: the next boot may try it. So does one that retention keeps, as each rollback's (#743).
 func drop(top, m string) error {
 	if p, err := ReadPending(); err != nil || p != nil && p.Gen == m {
 		return errors.Join(err, fmt.Errorf("%s is not discarded: its trial may be pending", m))
 	}
+	all, err := Generations(top)
+	if err != nil {
+		return err
+	}
+	doomed, err := Doomed(all)
+	if err != nil {
+		return fmt.Errorf("%s is not discarded: %v", m, err)
+	}
+	if n, _ := GenNum(m); slices.Contains(all, n) && !slices.Contains(doomed, n) {
+		logf("%s stays", m)
+		return nil
+	}
+	logf("discard %s", m)
 	id, err := discard(top, m)
 	if err != nil {
 		return fmt.Errorf("discarding %s failed too: %v", m, err)
