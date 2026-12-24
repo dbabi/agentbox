@@ -1383,6 +1383,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 /etc/grub.d/09_agentbox   /etc/nftables.d/{agentbox-input.nft,agentbox.nft}   /etc/sysctl.d/60-agentbox.conf   /etc/dracut.conf.d/90-agentbox.conf
 ```
 - **Policy files:** Appendix D's default set is embedded in the `agentbox` binary, so rootd and agentboxd load one byte-identical set whose digest a test pins. `control/policy/custom.cedar`, forbids only, is the one policy file (§5.2). Approvers and passkeys are rows in `rootd.db` (App. E); the seed's key arrives as `/etc/agentbox/approver-1.pub`, which rootd imports as approver #1 (§5.4).
+  - **No policy is read from a workspace** (#119). An agent can write there, so a policy file in it is only a request. If a later version lets a workspace carry one, a trust record in `rootd.db` must hold the file's sha256, written when a human accepts that exact content. A file with another hash has no effect until a human accepts it too.
 - **Under qgroup `2/0`** (§4.1): every agent's `1/N` (in `data/`, including `data/cache/<name>`, which also has its own limit), and the subvolumes `data/images/`, `state/`, `memory/`, `cas/`, `git/`, `@srv` and `@var_lib_agentbox_data` itself. Everything else in `/var/lib/agentbox` keeps the reserve.
 - **Users:**
   - services: `agentbox`, `agentbox-audit`, `agentbox-approve`, `agentbox-proxy`, `agentbox-keys`, `agentbox-git`, `agentbox-llm`, `agentbox-llm-decide`, `agentbox-model` (the model fetch, §2), `agentbox-ingress`
