@@ -154,6 +154,11 @@ func cmdAuditd(args []string) error {
 	if err := s.Settle(); err != nil {
 		logf("audit: %v; nothing is ACKed until the seal succeeds", err)
 	}
+	go func() {
+		for range time.Tick(10 * time.Second) {
+			s.EndRepeats()
+		}
+	}()
 	return <-errc
 }
 

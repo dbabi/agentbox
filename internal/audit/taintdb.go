@@ -16,12 +16,14 @@ import (
 
 // taint.db (Appendix E). Taint rows are never deleted, so a subject's epochs never repeat. ops is auditd's own index of
 // the INTENTs it ACKed, so a RESULT can be matched to its INTENT (a clear applies only to a taint.clear whose INTENT is
-// already in the chain, §9) and rootd's recovery can reconcile by op id.
+// already in the chain, §9) and rootd's recovery can reconcile by op id. reads has the source's epoch at each reader's
+// newest READ_INTENT record for that source, so a repeat that says nothing new writes none (#843).
 const schema = `
 CREATE TABLE IF NOT EXISTS taint(subject TEXT PRIMARY KEY, tainted INTEGER NOT NULL, epoch INTEGER NOT NULL DEFAULT 0, source TEXT, since INTEGER,
                    cleared_by TEXT, cleared_at INTEGER, content_id TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS writers(holder TEXT PRIMARY KEY, workspace TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS task_subjects(task TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(task, subject)) STRICT;
+CREATE TABLE IF NOT EXISTS reads(reader TEXT NOT NULL, source TEXT NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY(reader, source)) STRICT;
 CREATE TABLE IF NOT EXISTS ops(op_id TEXT PRIMARY KEY, producer TEXT NOT NULL, name TEXT NOT NULL, origin TEXT, signer TEXT,
                    target TEXT, content_id TEXT, epochs TEXT NOT NULL CHECK(json_valid(epochs)),
                    intent_seq INTEGER NOT NULL, result_seq INTEGER, status TEXT) STRICT;
@@ -161,12 +163,17 @@ func get(tx *sql.Tx, subject string) (taintRow, error) {
 	return r, err
 }
 
-// raise taints subject: the epoch moves only on clean → tainted, so re-tainting never NACKs pending approvals (§5.2).
+// changes counts the rows that this connection has changed: the same before and after a request that changes nothing.
+func changes(tx *sql.Tx) (n int64, err error) {
+	err = tx.QueryRow("SELECT total_changes()").Scan(&n)
+	return n, err
+}
+
+// raise taints subject: a tainted one stays as it is, so re-tainting never NACKs pending approvals (§5.2).
 // Tainting a task or session also taints every workspace it writes, in the same transaction.
 func raise(tx *sql.Tx, subject, source string, now int64) error {
 	if _, err := tx.Exec(`INSERT INTO taint(subject, tainted, epoch, source, since) VALUES(?, 1, 1, ?, ?) ON CONFLICT(subject) DO UPDATE SET
-		tainted=1, epoch=epoch+(tainted=0), source=CASE tainted WHEN 0 THEN excluded.source ELSE source END,
-		since=CASE tainted WHEN 0 THEN excluded.since ELSE since END`, subject, source, now); err != nil {
+		tainted=1, epoch=epoch+1, source=excluded.source, since=excluded.since WHERE tainted=0`, subject, source, now); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(subject, "task:") && !strings.HasPrefix(subject, "session:") {

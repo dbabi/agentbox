@@ -840,6 +840,7 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
 - `agentbox egress remove [--agent <name>] <host>:<port>` takes an entry off at once, with no signature.
 - For each connection, the proxy checks the allowlist, gets addresses from rootd and connects.
   It records the connection with auditd before any byte flows.
+  The log gets at most one record a minute for each host, with the number of connections.
 - It follows no redirects, and it does not intercept TLS.
 - An open connection lasts only while the agent's lists allow its host.
   Every 5 s the proxy reads the lists again.
@@ -869,7 +870,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 An app's socket works the same way, with three differences:
 
 - Only the app's own signed list counts, and an LLM vendor host or a deputy host never passes. Any other host gets `EGRESS_NOT_ALLOWLISTED`, which tells the app's author to deploy it again with the host listed.
-- A connection taints nothing. It gets an audit record of its own, `CONNECT`, with the app, its owner, the host and the port, before any byte flows.
+- A connection taints nothing. Its audit record is a `CONNECT`, with the app, its owner, the host and the port. No byte flows before auditd has answered.
 - The Go module cache answers it `404`.
 
 rootd turns an app's egress on before the app starts, and off before it stops. That closes the app's open connections. The app keeps its egress when the proxy restarts, and after a reboot.
@@ -1146,6 +1147,9 @@ It decides when a task's actions need a human signature.
   `hash` fields, such as file contents, are logged as a hash and a length.
   `keep` fields are logged as they are.
 - auditd rejects a record that breaks the class rules, and then the effect never runs.
+- auditd acknowledges a repeat that says nothing new, but writes no record for it.
+  A task or an app that connects to one host again and again adds at most one record a minute, with a count.
+  A task that lists a git repo again adds a record only for a tainted branch it had not read yet.
 - rootd creates each segment append-only, and seals it immutable when auditd rotates to the next one.
 - auditd keeps a 512 MiB disk reserve.
   If the disk fills, only admin operations still run.
@@ -1170,7 +1174,10 @@ Its INTENT holds the operation's H and its bound inputs.
 `agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task or app got with it.
 It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task or the app's number, the count, the times and the details.
 A value with spaces, quotes or control characters is quoted, with those characters escaped.
-When the refusals of that task or app passed the cap of 500 records, it also prints the record that counts the rest.
+A service writes one record a minute for a refusal that repeats, with a count, and at most 500 records for one task.
+An app gets 500 an hour.
+A refusal past that cap carries the id of the last record of that task or app, which can be of another refusal.
+The command then also prints the record that counts the rest.
 It exits 1 when the log holds no record of the id.
 Installer logs persist under `/var/log`, with no password hash.
 The `osbuild-apply@` units, `os health` and `fwcheck` print alerts that start with `agentbox: ALERT:`, and send each one to ntfy with fixed text.
