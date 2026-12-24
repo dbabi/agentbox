@@ -183,7 +183,7 @@ func TestRestore(t *testing.T) {
 	var want []string
 	for _, s := range Services {
 		n := s.Name
-		want = append(want, "umount_"+n, "snapshot_"+n+"-pre-gen-3.restore", "exchange_"+n+"-pre-gen-3.restore_"+s.Subvol, "mount_"+n)
+		want = append(want, "umount_"+n, "snapshot_"+n+"-pre-gen-3.restore", "exchange_"+n+"-pre-gen-3.restore_"+s.Subvol, "sync", "mount_"+n)
 	}
 	if c := b.calls(); !slices.Equal(c, want) {
 		t.Errorf("the restore ran %q, want %q", c, want)
@@ -299,8 +299,15 @@ func TestTrialBootsAgain(t *testing.T) {
 			if d := b.down(); slices.Contains(d, "ntfy it owes a snapshot") != begun {
 				t.Errorf("down %q, with %q", d, b.names())
 			}
+			b.calls()
 			if err := SettleServices(); err != nil || len(b.down()) != 0 || !slices.Equal(b.names(), []string{"ntfy-pre-gen-3", "tailscale-pre-gen-3"}) {
 				t.Fatalf("the trial's second boot: %v, down %q, @snapshots %q", err, b.down(), b.names())
+			}
+			c := b.calls()
+			for i, v := range c {
+				if strings.HasPrefix(v, "delete_") && !slices.Contains(c[i:], "sync") {
+					t.Errorf("a power cut brings %s back: the trial's second boot ran %q", v, c)
+				}
 			}
 			b.runs("trial 2")
 			b.boot("gen-2", "boot-5")
@@ -396,7 +403,7 @@ func TestNoRebootTrial(t *testing.T) {
 	if err := SettleServices(); err != nil || len(b.down()) != 0 {
 		t.Fatalf("%v, down %q", err, b.down())
 	}
-	if c := b.calls(); !slices.Equal(c, []string{"snapshot_ro_ntfy-pre-gen-3", "snapshot_ro_tailscale-pre-gen-3"}) {
+	if c := b.calls(); !slices.Equal(c, []string{"sync", "snapshot_ro_ntfy-pre-gen-3", "sync", "snapshot_ro_tailscale-pre-gen-3"}) {
 		t.Errorf("reconcile's first run: %q", c)
 	}
 	b.runs("trial")
@@ -443,24 +450,24 @@ func TestNoRebootTrial(t *testing.T) {
 	}
 }
 
-// TestRestoreRefuses: a restore swaps nothing unless the snapshot is the one its record names, and one that fails leaves
-// the live state mounted, the trial pending and the service down; the next run ends it. One that ntfy alone fails for keeps
-// nothing from Tailscale (#573).
+// TestRestoreRefuses: a restore swaps nothing unless the snapshot is the one its record names, and takes nothing but what
+// was live for the failed copy. One that fails leaves the live state mounted, the trial pending and the service down, and
+// the next run ends it. A failure of ntfy's keeps nothing from Tailscale (#573).
 func TestRestoreRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name, err string
-		tailscale string // its state after the first run
+		live      []string // what both state dirs hold after the first run
 		set, undo func(b *box)
 	}{
-		{"another snapshot than the recorded one", "nothing is swapped", "before", func(b *box) {
+		{"another snapshot than the recorded one", "nothing is swapped", []string{"trial", "before"}, func(b *box) {
 			b.cutAt("ntfy-unmount")
 			b.boot("gen-2", "boot-4")
 			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "other\n")
 		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "uuid-1\n") }},
-		{"a record that does not parse", "restore.json", "trial", func(b *box) { b.write(restoreFile(), "{") }, func(b *box) { os.Remove(restoreFile()) }},
-		{"no copy", "ntfy-pre-gen-3.restore", "before", func(b *box) { b.write(filepath.Join(b.dir, "fails-ntfy-pre-gen-3.restore"), "") },
+		{"a record that does not parse", "restore.json", both("trial"), func(b *box) { b.write(restoreFile(), "{") }, func(b *box) { os.Remove(restoreFile()) }},
+		{"no copy", "ntfy-pre-gen-3.restore", []string{"trial", "before"}, func(b *box) { b.write(filepath.Join(b.dir, "fails-ntfy-pre-gen-3.restore"), "") },
 			func(b *box) { os.Remove(filepath.Join(b.dir, "fails-ntfy-pre-gen-3.restore")) }},
-		{"no swap", "swap ", "before", func(b *box) {
+		{"no swap", "swap ", []string{"trial", "before"}, func(b *box) {
 			saved := exchange
 			exchange = func(x, y string) error {
 				if strings.Contains(x, "ntfy") {
@@ -474,6 +481,11 @@ func TestRestoreRefuses(t *testing.T) {
 				return errors.Join(os.Rename(x, x+".t"), os.Rename(y, x), os.Rename(x+".t", y))
 			}
 		}},
+		{"another subvolume at the copy's name after the swap", "it stays there", both("before"), func(b *box) {
+			b.cutAt("ntfy-move")
+			b.boot("gen-2", "boot-4")
+			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3.restore/.uuid"), "other\n")
+		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3.restore/.uuid"), "ntfy-live\n") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBox(t)
@@ -486,7 +498,7 @@ func TestRestoreRefuses(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "ntfy: ") || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("%v, want %q", err, tc.err)
 			}
-			if v := b.state(""); !slices.Equal(v, []string{"trial", tc.tailscale}) || !slices.Contains(b.down(), "ntfy it owes the restore") || showsSubvol(Services[0].Dir, Services[0].Subvol) != nil {
+			if v := b.state(""); !slices.Equal(v, tc.live) || !slices.Contains(b.down(), "ntfy it owes the restore") || showsSubvol(Services[0].Dir, Services[0].Subvol) != nil {
 				t.Errorf("live %q, down %q, %v", v, b.down(), showsSubvol(Services[0].Dir, Services[0].Subvol))
 			}
 			if p, err := Settle(); p != nil || err == nil {

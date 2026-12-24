@@ -16,8 +16,8 @@ import (
 // box is a stand-in box for the trial's functions: /bootpart, os/, /proc and the pool under a temp dir, with GRUB's tools,
 // btrfs and the mount tools as shell scripts first on PATH. grub-editenv keeps grubenv as name=value lines, grub-mkconfig
 // lists an entry for each boot dir, a subvolume is a dir with its UUID in .uuid, and a service's state dir a link to the
-// live one. Each call of GRUB's tools, each subvolume made, deleted or swapped, and each service's umount and mount goes
-// to calls.
+// live one. Each call of GRUB's tools, each subvolume made, deleted or swapped, each sync of the pool, and each service's
+// umount and mount goes to calls.
 type box struct {
 	t        *testing.T
 	dir, top string
@@ -52,6 +52,7 @@ case "$1 $2" in
 	echo "snapshot$ro ${4##*/}" >> "$BOX/calls"
 	n=$(($(cat "$BOX/uuids") + 1)); echo $n > "$BOX/uuids"
 	cp -RL "$3" "$4"; echo "uuid-$n" > "$4/.uuid" ;;
+"filesystem sync") echo sync >> "$BOX/calls" ;;
 "subvolume show") printf '%s\n\tUUID: \t\t\t%s\n\tParent UUID: \t\tuuid-0\n' "$3" "$(cat "$3/.uuid")" ;;
 esac
 `
