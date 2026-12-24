@@ -169,11 +169,12 @@ const maxHits = 100
 // (ctime: a session can't set it back): in each file, each symlink target, and the name of every entry (changed or not).
 // Git stores its objects compressed, so in a file that starts as one of git's does (isPack, isLoose), whatever its name
 // (#842), it looks in what they inflate to as well. Symlinks are not followed.
-// The agent picks how much a scan has to do. Its disk quota bounds what the scan reads: a file's holes are skipped, and
-// a file with many names is read once (#844). No other bound hides a token, since each keeps the agent's tasks blocked. A
-// file is an Unread hit if one of its git objects has more deflate blocks than git writes (broker.ErrInflate), if they
-// inflate past inflateCap, or if its text matches parts of the tokens too often (errNear). A workspace whose objects
-// take more than inflateMax (#760), or that has too many files with more than one name (errLinked), is an error.
+// The agent picks how much a scan has to do. Its disk quota bounds what the scan reads: a file's holes are skipped, a
+// file with many names is read once (#844), and an agent can't clone data, which the quota counts once (seccomp.Task). No
+// other bound hides a token, since each keeps the agent's tasks blocked. A file is an Unread hit if one of its git
+// objects has more deflate blocks than git writes (broker.ErrInflate), if they inflate past inflateCap, or if its text
+// matches parts of the tokens too often (errNear). A workspace whose objects take more than inflateMax (#760), or that has
+// too many files with more than one name (errLinked), is an error.
 // shortcut: a deltified pack object is scanned as its delta's inserted bytes, not rebuilt from its base, and extended
 // attributes are not read; a token spliced from copies of base bytes, or in an attribute, is missed, as an encoded one is
 // anyway. The review diff (§7) is the backstop.
