@@ -26,6 +26,10 @@ agentbox never installs Tailscale, never logs it in and never runs `tailscale up
   The firewall lets only root, which runs `tailscaled`, connect to it.
 - The phone's ntfy user, `agentbox-phone`, can read the box's alert topic and no other, and it can't publish.
 - ntfy serves no web app on port 8443. The ntfy app on the phone talks to its API.
+- The phone's user and token are in ntfy's own database, which `agentbox phone setup` writes itself.
+  It knows the database of ntfy 2.11 to 2.20, and refuses any other version's.
+- An update of ntfy or Tailscale that fails its trial takes the phone path back to what it was before the trial.
+  If you ran `agentbox phone setup` during the trial, run it again ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
 
 ## Before you start
 

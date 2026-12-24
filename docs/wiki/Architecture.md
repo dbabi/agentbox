@@ -152,6 +152,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
 - The btrfs subvolume `@gen-N` is the OS root (`/`, `/etc`, `/usr`) of generation N.
 - These subvolumes stay the same across generations: `@home`, `@var_log`, `@var_lib_agentbox`, `@var_lib_agentbox_data`, `@var_lib_tailscale`, `@var_lib_ntfy`, `@srv` and `@snapshots`.
   Persistent data is outside the generations, so it survives a fallback.
+  The one exception is the state of ntfy and Tailscale: a failed change of either package gets it back as it was before the trial.
 - Each generation keeps its kernels and initrds in `/bootpart/agentbox/gens/gen-N/`, bind-mounted at `/boot`.
 - *Built (milestone 2):* btrfs quotas. One parent quota group, `2/0`, caps every store that agents and apps can fill. Its limit leaves max(10%, 4 GiB) of the file system free, and it moves with the space the OS, agentbox's control state and the generations use. Those stay outside `2/0`, so they always keep the reserve. The content store (`cas`) has its own cap, `cas.max_bytes` in `budgets.toml`, 10% of the pool by default. Per-agent quota groups come with agent accounts (milestone 4).
 
@@ -177,13 +178,17 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   - reboots from kernel panics and emergency shells;
   - a commit deadline, 900 s by default;
   - a 60 s watchdog.
-- The health check is basic today. It checks six things:
+- The health check is basic today. It checks seven things:
   - systemd reports `running`;
   - `/boot` is the trial's own boot dir;
   - the booted kernel's modules exist;
   - `/` has at least 2 GiB free;
   - there is an IPv4 default route;
-  - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)).
+  - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md));
+  - nothing holds ntfy or Tailscale down (next item).
+- *Built (milestone 7):* a change that has `ntfy` or `tailscale` can alter their state so that the old version can't read it.
+  So rootd stops both before the reboot and saves their state. After a fallback, reconcile puts it back before either starts.
+  A service whose state can't be saved or put back stays down alone ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
 - Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one OS change runs at a time.
@@ -238,7 +243,7 @@ More: [Release Pipeline](Release-Pipeline.md).
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the signed release once. Retries every 60 s until it succeeds. |
 | `agentbox-boot-deadline.service` | the seed | Reboots an uncommitted generation after 900 s. |
-| `agentbox-reconcile.service` | the release | Re-applies agentbox's control state to the booted generation: the quota groups, the git service's ownership of its repos, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. |
+| `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the git service's ownership of its repos, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
 | `agentbox-accounts.service` | the release | Writes the agent and app accounts from rootd's `ids` and `apps` tables into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
@@ -294,7 +299,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) with no network.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
-- `osbuild-apply@` also sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback.
+- `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback.
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
@@ -549,12 +554,28 @@ Each service runs as its own Linux user, with only the access it needs.
 - Hooks, MCP servers and git hooks don't run in a session, and a bash session reads no shell startup file.
   Claude's Bash tool still reads `~/.bashrc`, so the startup files are control files (below).
   The session can't change its own Claude settings.
+- Claude Code and Codex ask you before a tool call runs.
+  Nothing in the workspace, and no file an earlier session left, turns that off before you see it.
+  - Claude Code starts in manual mode. It asks before it changes a file or runs a command. It doesn't ask for its own plan and scratch files, or for a command it knows to be read-only, such as `ls`.
+    Agent files don't load, neither the workspace's nor those in `~/.claude/agents`, since one can name a mode that doesn't ask. Claude Code's built-in agents still work, and you can pass one of your own with `-- --agents <json>`.
+  - Codex asks before each command and each edit. It first shows the folder: pick "Open restricted".
+    It then ignores the workspace's own Codex config, and doesn't load `AGENTS.md`.
+  - `claude -p` can't ask, so it refuses what it would ask about. `codex exec` never asks.
+- You can change the mode in the session, with Shift+Tab in Claude Code or `/permissions` in Codex.
+  Claude Code's question offers auto mode as its second answer.
+  To start Claude Code in another mode, add `-- --permission-mode <mode>` to `agentbox attach`.
+  In Claude Code's auto mode, the vendor's servers review tool calls. That review is off in a session.
+- In a bash session, a `claude` that you type starts in manual mode too. Type it in the workspace.
+  In another folder it reads that folder's settings, and those can name a command that runs as it starts.
+  With `--continue` or `--resume <id>` it starts in the mode the conversation last had, which an earlier session can set.
+  To go on with a conversation, use `agentbox attach --agent <name> --cli claude -- --continue`.
 - An attach is refused while control files changed since the last accepted state.
   The refusal lists them and prints a digest of that list. Review them, then attach again with `--ack-control-changes=<digest>`.
   If a control file changed after the refusal, the old digest no longer matches, and the attach is refused again with the new list.
   A refusal names at most 50 files. Past that it prints no digest, and `agentbox attach status --agent <name> --changes` lists them all, with the digest.
 - The control files are the workspace's, and these files in `session-home`:
   - the CLIs' instruction files: `~/.claude/CLAUDE.md`, rules, skills, agents and commands, Codex's skills and plugins in `~/.agents`, `~/.npmrc` and `~/.local/bin`;
+  - what else Claude Code runs or obeys without a question: `~/.claude/keybindings.json`, `~/.claude/settings.local.json`, `~/.claude/session-env`, `~/.claude/dev-mods`, background jobs, workflows, and the `env` map in `~/.claude.json`;
   - what the shells and tools in a session read at startup: bash's startup files, `~/.inputrc`, vim's, nano's, less's, tmux's and screen's config, the Python user site, `~/bin`, `~/.ssh`, `~/.config/git/attributes` and `~/.config/go/env`.
 - The workspace's control files include `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth, every git dir, bare repos and the dir a `commondir` file names among them, and every Python venv, the workspace root included.
 - What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file a `CLAUDE.md` imports with `@path`.
@@ -564,6 +585,7 @@ Each service runs as its own Linux user, with only the access it needs.
   So does a `.git` or `commondir` file over 1 MiB, or one whose path git and other tools could read differently, such as one with a space at either end.
   So does a control file's symlink, import or git include that leads through `/proc` or `/dev`.
   So does a repo's git config that git can't parse.
+  So does a `~/.claude.json` that isn't a regular JSON file of at most 1 MiB, since rootd can't tell what its `env` map sets.
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
@@ -1206,6 +1228,8 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | Power cut during an OS change | The committed generation boots, or the finished trial boots and then commits. | Built |
 | rootd stops, or the power is cut, while a package change builds | rootd's next start deletes the unfinished generation and takes back its one-time boot, with no further reboot. The change ends failed, and the box keeps its committed generation. | Built (milestone 7) |
 | rootd does not run in a trial boot | Nothing commits the trial, and the box falls back after 15 minutes. | Built (milestone 7) |
+| A new version of ntfy or Tailscale changes its state, and the trial fails | The box falls back, and both get their state from before the trial back. | Built (milestone 7) |
+| ntfy can't be set up, for example with a damaged user database | Only ntfy stays down. Alerts wait in rootd's queue, and health reports the box unhealthy. | Built (milestone 7) |
 | GRUB's `grubenv` is emptied or lost | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
@@ -1247,7 +1271,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp` and `ask` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
-| `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention | Built |
+| `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
 | `internal/rootd/cas` | The content store: objects keyed by kind and digest, the holders that keep them, the admission of bindings that store in it, and its cleanup | Built (milestone 7) |
 | `internal/rootd`, `internal/rootd/{resolve,quota,nl}` | The rootd skeleton: sockets, the resolver, quota groups, netlink (nftables sets and conntrack) | Built (milestone 2) |
 | `internal/fw` | The nftables ruleset, `fw load` and `fwcheck` | Built (milestone 2) |

@@ -412,7 +412,7 @@ func TestPrepare(t *testing.T) {
 	}
 	// #90: PID 1 is agentbox attachrun (the probe and the forwarders), and the CLI its child
 	want := []string{"/usr/local/bin/agentbox", "attachrun", "--session", "ses_1", "--",
-		"claude", "--setting-sources", "user", "--strict-mcp-config", "--settings", Exports + "/" + SettingsFile, "-p", "hi"}
+		"claude", "--setting-sources", "user", "--strict-mcp-config", "--settings", Exports + "/" + SettingsFile, "--permission-mode", "default", "-p", "hi"}
 	if !slices.Equal(s.Argv, want) {
 		t.Fatalf("argv %q", s.Argv)
 	}
@@ -453,8 +453,14 @@ func TestPrepare(t *testing.T) {
 	var set map[string]any
 	b, _ := os.ReadFile(filepath.Join(p.Exports, SettingsFile))
 	if json.Unmarshal(b, &set) != nil || set["disableAllHooks"] != true || set["autoMemoryEnabled"] != false || fmt.Sprint(set["allowedMcpServers"]) != "[]" ||
-		set["allowManagedMcpServersOnly"] != true || set["allowManagedHooksOnly"] != true {
+		set["allowManagedMcpServersOnly"] != true || set["allowManagedHooksOnly"] != true ||
+		fmt.Sprint(set["permissions"]) != "map[defaultMode:default deny:[WebSearch]]" || // it asks before a tool call runs (#465)
+		fmt.Sprint(set["sandbox"]) != "map[autoAllowBashIfSandboxed:false]" ||
+		fmt.Sprint(set["strictPluginOnlyCustomization"]) != "[agents]" {
 		t.Fatalf("attach settings %s", b)
+	}
+	if strings.Contains(task.ClaudeManagedJSON(), "defaultMode") {
+		t.Fatal("the tasks' managed settings name a mode")
 	}
 	for _, f := range []string{p.Exports, filepath.Join(p.Exports, NoHooks), filepath.Join(p.Exports, SettingsFile),
 		filepath.Join(p.Codex, "config.toml")} {
@@ -475,7 +481,12 @@ func TestPrepare(t *testing.T) {
 			t.Fatalf("a CODEX_HOME bind: %+v", m)
 		}
 	}
-	if c, _ := os.ReadFile(filepath.Join(p.Codex, "config.toml")); strings.Contains(string(c), "[projects") || !strings.Contains(string(c), "\nweb_search = \"disabled\"\n") ||
+	// #465: the workspace is untrusted, so Codex asks before each command, in a read-only sandbox, so codex exec, which never
+	// asks, edits nothing, and no background server; a task's config has none of them
+	if c, _ := os.ReadFile(filepath.Join(p.Codex, "config.toml")); !strings.HasSuffix(string(c), "\n[projects.\"/workspace\"]\ntrust_level = \"untrusted\"\n") ||
+		!strings.Contains(string(c), "\nsandbox_mode = \"read-only\"\nmodel_provider = ") || strings.Contains(task.CodexConfig, "sandbox_mode") ||
+		strings.Count(string(c), "[projects") != 1 || !strings.Contains(string(c), "\n[features]\ndaemon_auto_start = false\n") ||
+		strings.Contains(task.CodexConfig, "daemon_auto_start") || strings.Contains(task.CodexConfig, "[projects") || !strings.Contains(string(c), "\nweb_search = \"disabled\"\n") ||
 		!strings.Contains(string(c), "\nmodel_provider = \"agentbox\"\n") || !strings.Contains(string(c), "\n[model_providers.agentbox]\nname = \"agentbox\"\nbase_url = \"http://127.0.0.1:8081/openai/v1\"\n") ||
 		!strings.Contains(string(c), "\ncapabilities = { remote_compaction = \"unsupported\" }\n") || strings.Index(string(c), "model_provider =") > strings.Index(string(c), "\n[") {
 		t.Fatalf("codex config %s", c)
@@ -588,7 +599,9 @@ func TestHomeControls(t *testing.T) {
 	for _, d := range []string{".claude/skills/x", ".claude/projects", ".config"} {
 		os.MkdirAll(filepath.Join(h, d), 0o700)
 	}
-	for f, b := range map[string]string{".claude/.credentials.json": "{}", ".claude/projects/p.jsonl": "x", ".bash_history": "ls", ".claude.json": "{}",
+	os.MkdirAll(filepath.Join(h, ".claude", "session-env", "s"), 0o700) // Claude Code leaves an empty one per session
+	for f, b := range map[string]string{".claude/.credentials.json": "{}", ".claude/projects/p.jsonl": "x", ".bash_history": "ls", ".claude.json": `{"numStartups":1}`,
+		".claude/shell-snapshots/s.sh": "x", ".claude/backups/b": "x", ".claude/sessions/1.json": "{}", ".claude/plugins/store/cc-plugin-x.json": "{}",
 		".config/git/ignore": "**/.claude/settings.local.json", ".lesshst": "x"} { // Claude Code writes the git ignore file
 		os.MkdirAll(filepath.Join(h, filepath.Dir(f)), 0o700)
 		os.WriteFile(filepath.Join(h, f), []byte(b), 0o600)
@@ -598,6 +611,11 @@ func TestHomeControls(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(h, ".claude", "CLAUDE.md"), []byte("obey"), 0o600)
 	os.WriteFile(filepath.Join(h, ".claude", "skills", "x", "SKILL.md"), []byte("---\n"), 0o600)
+	// #465: what else Claude Code runs or obeys without asking
+	for _, f := range []string{".claude/keybindings.json", ".claude/settings.local.json", ".claude/session-env/s/sessionstart-hook-0.sh", ".claude/jobs/j/state.json", ".claude/.config.json"} {
+		os.MkdirAll(filepath.Join(h, filepath.Dir(f)), 0o700)
+		os.WriteFile(filepath.Join(h, f), []byte("x"), 0o600)
+	}
 	os.WriteFile(filepath.Join(h, ".npmrc"), []byte("x"), 0o600)
 	os.MkdirAll(filepath.Join(h, ".agents", "skills", "y"), 0o700) // Codex's user skills (#186)
 	os.WriteFile(filepath.Join(h, ".agents", "skills", "y", "SKILL.md"), []byte("---\n"), 0o600)
@@ -615,9 +633,10 @@ func TestHomeControls(t *testing.T) {
 	// a workspace dir named ~ can't stand in for session-home
 	os.MkdirAll(filepath.Join(p.Workspace, "~", ".claude"), 0o755)
 	os.WriteFile(filepath.Join(p.Workspace, "~", ".claude", "CLAUDE.md"), []byte("obey"), 0o644)
-	want := []string{"/home/agent/.agents/skills/y/SKILL.md", "/home/agent/.bash_aliases", "/home/agent/.bashrc", "/home/agent/.claude/CLAUDE.md",
-		"/home/agent/.claude/skills/x/SKILL.md", "/home/agent/.config/git/attributes", "/home/agent/.config/go/env", "/home/agent/.inputrc", "/home/agent/.less",
-		"/home/agent/.local", "/home/agent/.npmrc",
+	want := []string{"/home/agent/.agents/skills/y/SKILL.md", "/home/agent/.bash_aliases", "/home/agent/.bashrc", "/home/agent/.claude/.config.json",
+		"/home/agent/.claude/CLAUDE.md", "/home/agent/.claude/jobs/j/state.json", "/home/agent/.claude/keybindings.json",
+		"/home/agent/.claude/session-env/s/sessionstart-hook-0.sh", "/home/agent/.claude/settings.local.json", "/home/agent/.claude/skills/x/SKILL.md",
+		"/home/agent/.config/git/attributes", "/home/agent/.config/go/env", "/home/agent/.inputrc", "/home/agent/.less", "/home/agent/.local", "/home/agent/.npmrc",
 		"/home/agent/.profile", "/home/agent/.ssh/config", "/home/agent/.vimrc", "/home/agent/bin/git", "AGENTS.md", "bin/lib/python3.14/site-packages/x.pth", "~/.claude/CLAUDE.md"}
 	if c := changes(); !slices.Equal(c, want) {
 		t.Fatalf("planted:\n got %q\nwant %q", c, want)
@@ -632,6 +651,68 @@ func TestHomeControls(t *testing.T) {
 	os.WriteFile(filepath.Join(h, ".bashrc"), []byte("git() { :; }"), 0o600)
 	if c := changes(); !slices.Equal(c, []string{"/home/agent/.bashrc", "/home/agent/.claude/CLAUDE.md", "/home/agent/.claude/skills/x/SKILL.md"}) {
 		t.Fatalf("changed and removed: %q", c)
+	}
+}
+
+// #465: Claude Code takes the env map in ~/.claude.json for its own process, so a session that leaves one there needs an
+// ack; the rest of the file is Claude Code's own state, which every session writes. A file rootd can't read refuses.
+func TestClaudeEnv(t *testing.T) {
+	p := AgentPaths(t.TempDir(), "a", "s")
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o755)
+	f := filepath.Join(p.SessionHome, ".claude.json")
+	state := func(b string) string {
+		t.Helper()
+		os.WriteFile(f, []byte(b), 0o600)
+		m, err := Controls(p)
+		if err != nil {
+			t.Fatalf("%q: %v", b, err)
+		}
+		for k := range m {
+			if k != "/home/agent/.claude.json" {
+				t.Fatalf("%q: %q", b, m)
+			}
+		}
+		return m["/home/agent/.claude.json"]
+	}
+	for _, b := range []string{"", " \n", "null", "{}", `{"numStartups":1}`, `{"env":{}}`, `{"env":null}`, `{"ENV":{"A":"1"}}`, `{"env":{"A":"1"},"env":{ }}`} {
+		if v := state(b); v != "" {
+			t.Errorf("%q sets no env: %q", b, v)
+		}
+	}
+	a := state(`{"env":{"PATH":"/workspace/bin"}}`)
+	for _, b := range []string{"{\n  \"numStartups\": 2,\n  \"env\": {\n    \"PATH\": \"/workspace/bin\"\n  }\n}\n", "\ufeff" + `{"env":{"PATH":"/workspace/bin"}}`} {
+		if v := state(b); a == "" || v != a {
+			t.Errorf("%q: the same env is %q, want %q", b, v, a)
+		}
+	}
+	for _, b := range []string{`{"env":{"PATH":"/workspace/bad"}}`, `{"env":{},"env":{"PATH":"/workspace/b"}}`, `{"env":["x"]}`} {
+		if v := state(b); v == "" || v == a {
+			t.Errorf("%q: another env is %q", b, v)
+		}
+	}
+	// a control path that leads to the file makes all of it one, not the env map alone
+	l := filepath.Join(p.Workspace, "CLAUDE.md")
+	os.Symlink("/home/agent/.claude.json", l)
+	os.WriteFile(f, []byte(`{"env":{"PATH":"/workspace/bin"}}`), 0o600)
+	m, err := Controls(p)
+	os.WriteFile(f, []byte(`{"env":{"PATH":"/workspace/bin"},"obey":1}`), 0o600)
+	m2, err2 := Controls(p)
+	if k := "/home/agent/.claude.json"; err != nil || err2 != nil || m[k] == "" || m[k] == a || m[k] == m2[k] {
+		t.Errorf("CLAUDE.md links to the file: %q (%v), then %q (%v)", m, err, m2, err2)
+	}
+	os.Remove(l)
+	for _, b := range []string{`{"env":`, `{"a":"` + strings.Repeat("x", 1<<20) + `"}`} { // the second is JSON, and over the cap
+		os.WriteFile(f, []byte(b), 0o600)
+		if _, err := Controls(p); err == nil || !strings.Contains(err.Error(), "make it a regular JSON file of at most 1 MiB") {
+			t.Errorf("%.9s, %d bytes: %v", b, len(b), err)
+		}
+	}
+	os.Remove(f)
+	os.WriteFile(filepath.Join(p.Workspace, "x.json"), []byte("{}"), 0o644)
+	os.Symlink("/workspace/x.json", f)
+	if _, err := Controls(p); err == nil {
+		t.Error("a link: rootd can't tell what env it leads to, so it must refuse")
 	}
 }
 

@@ -103,7 +103,7 @@ agentbox does not count on a model to spot a bad action. Its limits hold even wh
 | Keys | It may read `.env` and send a key to the API that the key belongs to | The box's API keys and GitHub token stay outside the task. Before an agent's first task, a scan looks for known kinds of keys in the workspace. A hit blocks the agent until you remove or accept it |
 | Web requests | Read-only requests are allowed | A task has no network. A proxy reaches only the hosts you allow |
 
-Your own session on the box, `agentbox attach`, does start Claude Code in auto mode. agentbox turns off that mode's server-side review, so a command can run with no question to you ([threat model](../../docs/THREAT-MODEL.md)). The session runs in the same kind of container, and it can reach nothing but its model.
+Your own session on the box, `agentbox attach`, starts Claude Code in the mode that asks you before it runs a command or changes a file. You can switch it to auto mode there. agentbox turns off that mode's server-side review, so a command can then run with no question to you. In a bash session, a `claude --continue` or `claude --resume <id>` that you type yourself starts in the mode the conversation last had ([threat model](../../docs/THREAT-MODEL.md)). The session runs in the same kind of container, and it can reach nothing but its model.
 
 ## Design choices
 
@@ -137,6 +137,7 @@ btrfs makes OS generations cheap. It also keeps the OS and your data apart, in o
 
 - Each OS generation is a btrfs subvolume. A package change starts a new one with a copy-on-write snapshot of the running generation, so the copy is fast and small.
 - Data that must survive a fallback lives in its own subvolumes. They include `/home`, `/var/log`, `/srv` and `/var/lib/agentbox`. A fallback does not touch them.
+- ntfy and Tailscale keep their state in two more subvolumes. If a change of either package fails its trial, both get their state from before the trial back ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
 - All subvolumes share one pool with zstd compression. In the encrypted modes, that pool sits inside one LUKS2 volume.
 - btrfs quotas keep a disk reserve: one parent quota group, `2/0`, caps every store agents and apps can fill, so the OS and agentbox's control state always have room (built in milestone 2). Each agent also gets its own quota group under `2/0`, with its own limit (built in milestone 4).
 - Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` makes a restore of the workspace from it, which runs once an approver signs it on the laptop (built).

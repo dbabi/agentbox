@@ -313,13 +313,15 @@ For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. The binary is not 
 
 `agentbox-reconcile.service` ships in the release. It runs `/var/lib/agentbox/current/bin/agentbox reconcile`.
 
-- Today it does six things, in this order. It sets up the btrfs quota groups (the `2/0` reserve, the content-store cap and ntfy's own cap). It gives `git/` to the `agentbox-git` user. It rebuilds the agent and app accounts from rootd's `ids` and `apps` tables. It adds the PAM `login` line that skips the message-of-the-day scripts for agent and app users. It gives each systemd-networkd network a drop-in that keeps the NAT64 prefix routers announce (`UsePREF64=yes`), which rootd's address checks read. Last, it writes ntfy's config, ACLs, alert topic and unit drop-in, then enables ntfy. Each run gives the same result.
+- Today it does seven things, in this order. After a failed change of ntfy or Tailscale, it puts their state back ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)). It sets up the btrfs quota groups (the `2/0` reserve, the content-store cap and ntfy's own cap). It gives `git/` to the `agentbox-git` user. It rebuilds the agent and app accounts from rootd's `ids` and `apps` tables. It adds the PAM `login` line that skips the message-of-the-day scripts for agent and app users. It gives each systemd-networkd network a drop-in that keeps the NAT64 prefix routers announce (`UsePREF64=yes`), which rootd's address checks read. Last, it writes ntfy's config, ACLs and alert topic, then enables ntfy. Each run gives the same result.
+- The unit drop-ins of ntfy and tailscaled come with the first step. With them, each service asks before it starts whether its state is ready.
+- Once firstboot is done, a failure in ntfy's setup keeps only ntfy down. Any other failure keeps every agentbox unit but the firewall down.
 - It has `Type=oneshot` and `RemainAfterExit=yes`, so it runs once per boot. A second start in the same boot does nothing.
 - Firstboot starts it on the first boot. After that, `multi-user.target` starts it at every boot (`WantedBy=multi-user.target`).
 - Never order it `After=multi-user.target` or `After=agentbox-firstboot.service`. Firstboot starts it from inside the boot. With either ordering, firstboot waits for that start, and the start waits for firstboot. The boot hangs until systemd stops the firstboot attempt at its 45-minute `TimeoutStartSec`.
 - `systemd-analyze verify` does not catch that mistake. The install gate checks the unit's `After=` list and then boots the box for real.
 
-Designed, not built: reconcile will also restore ntfy's and Tailscale's state when the box falls back from a failed generation. It runs at every boot, so whichever generation boots gets the same setup. Every agentbox unit except the firewall already requires it and starts after it.
+It runs at every boot, so whichever generation boots gets the same setup. Every agentbox unit except the firewall already requires it and starts after it.
 
 ## Units on the box
 
@@ -327,7 +329,7 @@ Designed, not built: reconcile will also restore ntfy's and Tailscale's state wh
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the release once. |
 | `agentbox-boot-deadline.service` | the seed | Reboots the box if the booted generation is still not committed after 900 seconds. See [Generations and Updates](Generations-and-Updates.md). |
-| `agentbox-reconcile.service` | the release | Runs reconcile once per boot: quotas, `git/`'s owner, agent and app accounts, the PAM `login` line, networkd's PREF64 drop-ins and ntfy's setup. |
+| `agentbox-reconcile.service` | the release | Runs reconcile once per boot: the state of ntfy and Tailscale after a failed change of either, quotas, `git/`'s owner, agent and app accounts, the PAM `login` line, networkd's PREF64 drop-ins and ntfy's setup. |
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every other agentbox unit requires it. |
 | `agentbox-health.timer` | the release | Starts `agentbox-health.service` 1 minute after the timer starts (at boot, or at firstboot's step 8), then every 50 seconds. |
 | `agentbox-health.service` | the release | Runs `agentbox fwcheck --repair`, then `agentbox os health`. See [Generations and Updates](Generations-and-Updates.md). |
@@ -375,7 +377,6 @@ At the time of writing, this takes about 9-17 minutes. The results go to `.vm/ga
 
 - There is no way to update the agentbox release on an installed box. `install.sh` supports only `--from-firstboot`. A new release means a reinstall with a new seed.
 - The design notes leave a release-update operation out of scope for v1. If one is built later, it must work like `os apply`: a health window, and on failure it switches `current` back to `previous` and restores the pre-migration database copy.
-- `agentbox reconcile` does not rebuild app accounts yet, or restore ntfy's and Tailscale's state after a fallback.
 - There is no official release, no release host and no project signing key. A signed project release is planned for milestone 9, the last one. See [Roadmap](Roadmap.md).
 
 Changes to the OS's packages use a different path, `agentbox os plan` and your signature. See [Generations and Updates](Generations-and-Updates.md).

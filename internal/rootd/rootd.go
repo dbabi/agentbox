@@ -450,6 +450,7 @@ func Run(cfg Config) error {
 	}
 	go s.checkCreds()              // after READY=1: a TPM unseal takes a while, and no start waits on the check
 	go s.settleOS()                // after READY=1: the os row an earlier rootd or boot left, whose units ask rootd's quota.check (#29)
+	go s.startServices()           // after READY=1, which ntfy waits for: what an earlier rootd stopped for a reboot that never came (#573)
 	go s.appsUp()                  // after READY=1: the app user managers order after rootd
 	go s.phoneStatus()             // the serve check at start (§5.4): it logs the state, or an ALERT
 	go s.serveStart(ctx)           // the apps' serve entries, as their rows sign for them (§5.4, #749)
@@ -607,6 +608,8 @@ type server struct {
 	// tendOS's failed (osadmin.go, #740)
 	osUnit     sync.Mutex
 	tendFailed bool
+	// svcMu guards os/stopped.json and what it names: rootd's start again of an earlier stop ends before the next stop
+	svcMu sync.Mutex
 	// the image bases (bases.go, #173): baseMu runs one pull or bases.list change at a time; basePull runs a pull unit
 	// and stopPulls stops an earlier rootd's (nil: pull.RunUnit and systemctl, tests replace them); bases is what
 	// apps.base.list shows of the pulls
