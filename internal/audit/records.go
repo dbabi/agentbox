@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 
 	"agentbox/internal/ids"
@@ -40,9 +39,6 @@ var alertKeys = map[string][]string{
 // no taint subject; class is always untrusted.
 var connectKeys = []string{"app", "owner", "host", "port", "class"}
 
-// reOwner is an app owner as the proxy names it: <agent>#<N> (#750).
-var reOwner = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,2}$`)
-
 // checkRecord is the schema of the record types milestone 7 adds or widens (#736), for producer p: an ALERT of a reason
 // in alertKeys from rootd only with exactly its keys, and a CONNECT from the proxy only with exactly connectKeys. The
 // detail names a key, never a value. A non-empty code refuses the record.
@@ -71,7 +67,7 @@ func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail st
 			Class string `json:"class"`
 		}
 		if !slices.Equal(keys, slices.Sorted(slices.Values(connectKeys))) || json.Unmarshal(mapJSON(raw), &r) != nil ||
-			r.App < 1 || r.App > ops.MaxApp || !reOwner.MatchString(r.Owner) || !ops.ValidHost(r.Host) || r.Port < 1 || r.Port > 65535 ||
+			r.App < 1 || r.App > ops.MaxApp || !ops.ValidOwner(r.Owner) || !ops.ValidHost(r.Host) || r.Port < 1 || r.Port > 65535 ||
 			r.Class != "untrusted" {
 			return CodeBadRecord, "CONNECT is {app, owner, host, port, class: untrusted}, each in its grammar"
 		}

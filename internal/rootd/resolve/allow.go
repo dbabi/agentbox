@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -17,7 +18,7 @@ import (
 )
 
 // EgressDir holds the allowlists (§6.2): service.list for the keys and git brokers ("<svc> <host>:<port>" lines),
-// common.list and <agent>.list for the proxy ("<host>:<port>" lines). # starts a comment.
+// common.list, <agent>.list and app-<M>.list for the proxy ("<host>:<port>" lines). # starts a comment.
 const EgressDir = "/var/lib/agentbox/control/egress"
 
 // Brokers are the services with a resolve-<svc>.sock. ntfy's set is rootd's own (NtfyEntry).
@@ -35,6 +36,7 @@ type Lists struct {
 	Service map[string][]Entry // keys, git
 	Common  []Entry
 	Agent   map[string][]Entry
+	App     map[int][]Entry // app-<M>.list: app M's own signed list (#750)
 }
 
 // Allowed reports whether svc may resolve e; the proxy needs the calling task's agent.
@@ -48,11 +50,24 @@ func (l *Lists) Allowed(svc, agent string, e Entry) bool {
 	return slices.Contains(l.Service[svc], e)
 }
 
-// AllowedAny is Allowed for any agent: an answer stays in proxy_dst while some list still names its entry.
+// AllowedApp reports whether app m may reach e: its own list names it, and nothing else counts, so neither common.list
+// nor its owner's list opens a way out for it (§5.3: egress is a signed field of the deploy). A vendor or deputy host
+// passes from no list.
+func (l *Lists) AllowedApp(m int, e Entry) bool {
+	return !slices.Contains(VendorHosts, e.Host) && !slices.Contains(ops.DeputyHosts, e.Host) && slices.Contains(l.App[m], e)
+}
+
+// AllowedAny is Allowed for any agent, or AllowedApp for any app: an answer stays in proxy_dst while some list still
+// names its entry.
 func (l *Lists) AllowedAny(svc string, e Entry) bool {
 	if svc == "proxy" {
 		for a := range l.Agent {
 			if l.Allowed(svc, a, e) {
+				return true
+			}
+		}
+		for m := range l.App {
+			if l.AllowedApp(m, e) {
 				return true
 			}
 		}
@@ -89,7 +104,7 @@ func readList(p string, withSvc bool) ([][2]string, error) {
 
 // LoadLists reads dir. Any bad line fails the whole load: rootd then resolves nothing rather than a partial list.
 func LoadLists(dir string) (*Lists, error) {
-	l := &Lists{Service: map[string][]Entry{}, Agent: map[string][]Entry{}}
+	l := &Lists{Service: map[string][]Entry{}, Agent: map[string][]Entry{}, App: map[int][]Entry{}}
 	svc, err := readList(filepath.Join(dir, "service.list"), true)
 	if err != nil {
 		return nil, err
@@ -117,22 +132,74 @@ func LoadLists(dir string) (*Lists, error) {
 		if err != nil {
 			return nil, err
 		}
+		// no agent is named app-... (accounts.Reserved), so such a file is an app's list or, when its name is no M's,
+		// no one's
+		app, isApp := strings.CutPrefix(base, "app-")
+		m, _ := strconv.Atoi(app)
 		for _, r := range rows {
 			e, err := ParseEntry(r[1])
 			if err != nil {
 				return nil, fmt.Errorf("%s.list: %v", base, err)
 			}
-			if base == "common" {
+			switch {
+			case base == "common":
 				if slices.Contains(ops.DeputyHosts, e.Host) {
 					return nil, fmt.Errorf("common.list names deputy host %s: only a human adds it, per agent (§6.2)", e.Host)
 				}
 				l.Common = append(l.Common, e)
-			} else {
+			case !isApp:
 				l.Agent[base] = append(l.Agent[base], e)
+			case appList(dir, m) == p:
+				l.App[m] = append(l.App[m], e)
 			}
 		}
 	}
 	return l, nil
+}
+
+// appList is app m's list file, "" for a number that is no app's.
+func appList(dir string, m int) string {
+	if m < 1 || m > ops.MaxApp {
+		return ""
+	}
+	return filepath.Join(dir, "app-"+strconv.Itoa(m)+".list")
+}
+
+// WriteAppList writes app m's list, the egress of its signed manifest, over any it had, with one atomic rename. rootd
+// writes it at each start of the app and removes it at each revoke (#750), so a list there is an app that may go out.
+func WriteAppList(dir string, m int, egress []string) error {
+	p := appList(dir, m)
+	if p == "" {
+		return fmt.Errorf("no app %d", m)
+	}
+	var b strings.Builder
+	b.WriteString("# app " + strconv.Itoa(m) + "'s signed egress, written by agentbox-rootd at each start\n")
+	for _, s := range egress {
+		e, err := ParseEntry(s)
+		if err != nil {
+			return err
+		}
+		b.WriteString(e.String() + "\n")
+	}
+	if err := MkdirEgress(dir); err != nil {
+		return err
+	}
+	return gens.WriteAtomic(p, []byte(b.String()), 0o644)
+}
+
+// RemoveAppList removes app m's list: the proxy's next check cuts what it still has open (proxy.Recheck), and rootd
+// resolves nothing more for it.
+func RemoveAppList(dir string, m int) error {
+	if err := os.Remove(appList(dir, m)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// HasAppList reports whether app m has a list: it may go out until its revoke.
+func HasAppList(dir string, m int) bool {
+	_, err := os.Lstat(appList(dir, m))
+	return err == nil
 }
 
 // listFile is where an egress edit lands: service.list for the keys and git brokers, and for the proxy common.list

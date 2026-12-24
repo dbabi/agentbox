@@ -93,6 +93,17 @@ func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]net
 			return nil, time.Time{}, s.deny(svc, e, NotAllowlisted, "no live task "+task)
 		}
 	}
+	return s.resolve(ctx, svc, e, func(l *Lists) bool { return l.Allowed(svc, agent, e) })
+}
+
+// ResolveApp is Resolve for app m, which the proxy names for a CONNECT on the app's egress socket (#750): m's own list
+// must name e. rootd removes that list before the app stops, so an app that is not up resolves nothing.
+func (s *Service) ResolveApp(ctx context.Context, m int, e Entry) ([]netip.Addr, time.Time, error) {
+	return s.resolve(ctx, "proxy", e, func(l *Lists) bool { return l.AllowedApp(m, e) })
+}
+
+// resolve is Resolve once the holder is known: names says whether the lists let it reach e.
+func (s *Service) resolve(ctx context.Context, svc string, e Entry, names func(*Lists) bool) ([]netip.Addr, time.Time, error) {
 	allowed := func() (bool, error) {
 		if svc == "ntfy" { // rootd's own entry reads no list: a bad line in one stops no ntfy_dst refresh (#432)
 			return e == NtfyEntry, nil
@@ -101,7 +112,7 @@ func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]net
 		if err != nil {
 			return false, err
 		}
-		return l.Allowed(svc, agent, e), nil
+		return names(l), nil
 	}
 	if ok, err := allowed(); err != nil {
 		return nil, time.Time{}, s.deny(svc, e, Unavailable, err.Error())

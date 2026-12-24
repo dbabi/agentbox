@@ -46,8 +46,11 @@ func (e *Error) Unwrap() error { return e.Err }
 // resolves for; keys and git pass "". Any failure is a *resolve.Refused with one of the four reasons a broker maps to
 // its denial (§6.2 step 2): rootd's own, or unavailable when rootd can't be asked.
 func Resolve(ctx context.Context, sock, task, host string, port uint16) ([]netip.Addr, error) {
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", sock)
+	return Dialer{Sock: sock, Task: task}.resolve(ctx, host, port)
+}
+
+func (d Dialer) resolve(ctx context.Context, host string, port uint16) ([]netip.Addr, error) {
+	c, err := new(net.Dialer).DialContext(ctx, "unix", d.Sock)
 	if err != nil {
 		return nil, unavailable(err)
 	}
@@ -57,11 +60,15 @@ func Resolve(ctx context.Context, sock, task, host string, port uint16) ([]netip
 		dl = t
 	}
 	c.SetDeadline(dl)
-	req, _ := json.Marshal(map[string]any{"op": "resolve", "host": host, "port": port, "task": task})
-	if _, err := c.Write(append(req, '\n')); err != nil {
+	req := map[string]any{"op": "resolve", "host": host, "port": port, "task": d.Task}
+	if d.App != 0 {
+		req["app"] = d.App
+	}
+	line, _ := json.Marshal(req)
+	if _, err := c.Write(append(line, '\n')); err != nil {
 		return nil, unavailable(err)
 	}
-	line, err := bufio.NewReader(io.LimitReader(c, 64<<10)).ReadBytes('\n')
+	line, err = bufio.NewReader(io.LimitReader(c, 64<<10)).ReadBytes('\n')
 	if err != nil {
 		return nil, unavailable(err)
 	}
@@ -103,9 +110,11 @@ func parseReply(line []byte) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// Dialer is pinned dialing on one resolve socket. Task is the task the proxy dials for; keys and git leave it empty.
+// Dialer is pinned dialing on one resolve socket. Task is the task the proxy dials for, or App the app (#750); keys and
+// git leave both empty.
 type Dialer struct {
 	Sock, Task string
+	App        int
 	dial       func(ctx context.Context, network, addr string) (net.Conn, error) // tests; nil is a net.Dialer
 }
 
@@ -124,7 +133,7 @@ func (d Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn
 	if err != nil || port == 0 {
 		return nil, fmt.Errorf("dial %s: bad port", addr)
 	}
-	addrs, err := Resolve(ctx, d.Sock, d.Task, host, uint16(port))
+	addrs, err := d.resolve(ctx, host, uint16(port))
 	if err != nil {
 		return nil, err
 	}
