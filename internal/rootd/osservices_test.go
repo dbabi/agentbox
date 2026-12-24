@@ -189,7 +189,8 @@ func TestOSServicesRestart(t *testing.T) {
 // the next stop keeps it in the note although it does not run (#573).
 func TestStartServices(t *testing.T) {
 	m := servicesSim(t, "ntfy.service")
-	m.s.startServices() // no note: nothing
+	m.s.startServices()   // no note: nothing
+	m.runs = "activating" // ntfy waits for its next restart: only a stop keeps it from its state
 	if err := m.s.stopServices(); err != nil {
 		t.Fatal(err)
 	}

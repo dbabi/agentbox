@@ -51,6 +51,7 @@ type osSim struct {
 	services  bool             // the next build's plan has ntfy: its result says serviceState
 	ctlErr    map[string]error // each systemctl verb's error
 	qgroups   string           // "bad" once a snapshot leaves them inconsistent, for good
+	runs      string           // the ActiveState of the active units; "" is active
 }
 
 func (m *osSim) add(l string) { m.mu.Lock(); m.log = append(m.log, l); m.mu.Unlock() }
@@ -122,7 +123,7 @@ func newOSSim(t *testing.T) *osSim {
 			st := "inactive"
 			m.mu.Lock()
 			if m.active[args[len(args)-1]] {
-				st = "active"
+				st = cmp.Or(m.runs, "active")
 			}
 			m.mu.Unlock()
 			return []byte("ActiveState=" + st + "\n"), nil
