@@ -10,8 +10,8 @@ No. It is early alpha. Do not use it for production, or for data you cannot affo
 
 At the time of writing:
 
-- Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts and task containers. Milestone 3, the request checks, waits for its 24-hour fuzz run.
-- Milestone 5, the brokers, is built and its VM tests passed against stand-ins. It waits for its 24-hour fuzz run, for runs with a real API key and a real GitHub token, and for fixes in its [open issues](https://github.com/dbabi/agentbox/milestone/5).
+- Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (a firewall, an audit daemon and a root daemon), the request checks, agent accounts and task containers.
+- Milestone 5, the brokers, is built and its VM tests passed against stand-ins. Its 24-hour fuzz run passed. It waits for runs with a real API key, a real GitHub token and the real Go module proxy (issues #336 and #309).
 - Milestone 6, policy and signed approvals, is built and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key.
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
@@ -215,5 +215,5 @@ Yes, for the install and for package changes. The first boot also needs your rel
 
 Two more points:
 
-- A new generation commits only if the box has an IPv4 default route. That is part of the health check.
+- A box that is offline can still commit a new generation. The health check asks only for the network that the generation before it had.
 - Agent tasks get no network at all (built). The brokers reach allowlisted hosts for them (built), so agents that use hosted LLM APIs still need the internet.

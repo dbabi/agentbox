@@ -259,8 +259,10 @@ func TestRecoveryHelp(t *testing.T) {
 // of the lock before it tells rootd, whose unit takes it. Only a healthy booted trial is reported healthy, and the
 // committed generation asks rootd to look at the boot state, unhealthy or not, also while a trial waits for its boot (os
 // apply --no-reboot). A rootd that can't be told fails nothing. AGENTBOX_TEST_OS_HOLD's commit file holds a trial's report
-// on a test box, and on no other (#29).
+// on a test box, and on no other (#29). The checks learn which trial runs, and only its deadline counts: a trial that runs
+// without one alerts and reboots, whatever its health, and one whose deadline can't be looked at waits (#741).
 func TestOSHealth(t *testing.T) {
+	healthStandIn(t)
 	saved, marks, sock, tok, db, psi := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure
 	defer func() {
 		healthBox, alertDir, alertSock, alertToken, alertDB, memPressure = saved, marks, sock, tok, db, psi
@@ -299,6 +301,10 @@ func TestOSHealth(t *testing.T) {
 		{"held on a box that is no test box", nil, trial, "gen-3", nil, nil, "unlock os.healthy gen-3"},
 		{"held on a test box", nil, trial, "gen-3", nil, nil, "unlock"},
 		{"the hold's file is gone", nil, trial, "gen-3", nil, nil, "unlock os.healthy gen-3"},
+		{"the booted trial, healthy, its deadline gone", nil, trial, "gen-3", nil, nil, "unlock reboot trial-deadline"},
+		{"the booted trial, unhealthy, its deadline gone", nil, trial, "gen-3", []string{"x"}, nil, "unlock reboot trial-deadline"},
+		{"the booted trial, its deadline gone, and no reboot", nil, trial, "gen-3", nil, syscall.EPERM, "unlock reboot trial-deadline"},
+		{"the booted trial, healthy, its deadline not read", nil, trial, "gen-3", nil, nil, "unlock"},
 	} {
 		switch tc.name {
 		case "held on a box that is no test box":
@@ -321,7 +327,22 @@ func TestOSHealth(t *testing.T) {
 			return func() { step("unlock") }, nil
 		}
 		healthBox.pending = func() (*gens.Pending, error) { return tc.pending, nil }
-		healthBox.health = func() []string { return tc.bad }
+		healthBox.health = func(p *gens.Pending) []string {
+			if (p == trial) != (tc.booted == "gen-3") || p != nil && p != trial {
+				t.Errorf("%s: health checks the trial %+v", tc.name, p)
+			}
+			return tc.bad
+		}
+		healthBox.deadline = func(entry string) (bool, error) {
+			if tc.booted != "gen-3" || entry != trial.Entry {
+				t.Errorf("%s: asks for the deadline of %s", tc.name, entry)
+			}
+			if strings.HasSuffix(tc.name, "its deadline not read") {
+				return false, errors.New("no answer from systemd")
+			}
+			return !strings.Contains(tc.name, "its deadline gone"), nil
+		}
+		healthBox.fallBack = func() error { step("reboot"); return tc.err }
 		healthBox.booted = func() (string, string, error) { return tc.booted, k, nil }
 		healthBox.committed = func() (string, error) { return gens.Entry("gen-2", k), nil }
 		healthBox.tell = func(op, gen string) error {
@@ -332,7 +353,7 @@ func TestOSHealth(t *testing.T) {
 			return nil
 		}
 		err := osHealth()
-		for mark, what := range map[string]string{"unhealthy": "alerted", "uncommitted-boot": "uncommitted"} {
+		for mark, what := range map[string]string{"unhealthy": "alerted", "uncommitted-boot": "uncommitted", "trial-deadline": "trial-deadline"} {
 			if _, serr := os.Stat(filepath.Join(alertDir, mark)); serr == nil {
 				step(what)
 			}
@@ -348,6 +369,7 @@ func TestOSHealth(t *testing.T) {
 // sends no more while the share stays at 5% or more, and ends the condition below 5%, so the next rise alerts again.
 // The some line counts for nothing, and a file with no full line alerts nothing.
 func TestOSHealthMemoryPressure(t *testing.T) {
+	healthStandIn(t)
 	saved, marks, sock, tok, db, psi := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure
 	defer func() {
 		healthBox, alertDir, alertSock, alertToken, alertDB, memPressure = saved, marks, sock, tok, db, psi
@@ -740,15 +762,17 @@ func TestAlert(t *testing.T) {
 // sockets (#354). A failed
 // restart starts nothing. Without --repair, fwcheck only checks. #532: until the first boot is done, ntfy's unit is
 // reconcile's to set up and the units firstboot's to start, so a repair leaves ntfy's unit unchecked and restarts only
-// the firewall: no alert and no restart for a first boot whose reconcile fails or runs long.
+// the firewall: no alert and no restart for a first boot whose reconcile fails or runs long. #741: a repair, and nothing
+// else, leaves its mark before it restarts anything.
 func TestFWCheckRepair(t *testing.T) {
 	dir := t.TempDir()
-	check, ctl, marks, sock, tok, db, done := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone
+	check, ctl, marks, sock, tok, db, done, mark := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired
 	defer func() {
-		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone = check, ctl, marks, sock, tok, db, done
+		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired = check, ctl, marks, sock, tok, db, done, mark
 	}()
 	alertDir, alertSock, alertToken = filepath.Join(dir, "alerts"), filepath.Join(dir, "none"), filepath.Join(dir, "token") // no ntfy
-	alertDB, firstbootDone = filepath.Join(dir, "rootd.db"), filepath.Join(dir, ".firstboot-done")
+	alertDB, firstbootDone, fwRepaired = filepath.Join(dir, "rootd.db"), filepath.Join(dir, ".firstboot-done"), filepath.Join(dir, "repaired")
+	marked := func() bool { _, err := os.Stat(fwRepaired); return err == nil }
 	// #354: approvald's and the ntfy front's sockets Require= the firewall too
 	all := [][]string{{"restart", "agentbox-firewall.service"}, {"start", "agentbox-rootd.service"},
 		{"start", "agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service", "agentbox-approvald.socket", "agentbox-ntfy-front.socket"}}
@@ -769,6 +793,7 @@ func TestFWCheckRepair(t *testing.T) {
 			os.RemoveAll(alertDir)
 			os.Remove(alertDB)
 			os.Remove(firstbootDone)
+			os.Remove(fwRepaired)
 			if !tc.firstboot {
 				os.WriteFile(firstbootDone, nil, 0o644)
 			}
@@ -794,6 +819,9 @@ func TestFWCheckRepair(t *testing.T) {
 					return nil, errors.New("exit status 1")
 				}
 				calls = append(calls, args)
+				if !marked() {
+					t.Errorf("systemctl %q before the mark", args)
+				}
 				if args[0] == "restart" && tc.restartFails {
 					return []byte("Job for agentbox-firewall.service failed."), errors.New("exit status 1")
 				}
@@ -803,6 +831,9 @@ func TestFWCheckRepair(t *testing.T) {
 			err := cmdFWCheck([]string{"--repair"})
 			if (err == nil) != !tc.restartFails || !slices.EqualFunc(calls, tc.want, slices.Equal[[]string]) {
 				t.Fatalf("err %v, systemctl %q; want %q", err, calls, tc.want)
+			}
+			if marked() != (tc.want != nil) {
+				t.Errorf("the mark of a repair: %v", marked())
 			}
 			queued := 0 // no ntfy here, so an alert waits in rootd.db's outbox
 			if db, err := rootd.OpenDB(alertDB); err == nil {
@@ -816,6 +847,7 @@ func TestFWCheckRepair(t *testing.T) {
 	}
 	// without --repair, as ntfy's own ExecStartPre=+, fwcheck checks ntfy's unit on the first boot too
 	os.Remove(firstbootDone)
+	os.Remove(fwRepaired)
 	systemctl = func(args ...string) ([]byte, error) { t.Errorf("systemctl %q without --repair", args); return nil, nil }
 	fwCheck = func(ntfyToo bool) ([]string, error) {
 		if !ntfyToo {
@@ -823,8 +855,8 @@ func TestFWCheckRepair(t *testing.T) {
 		}
 		return []string{"altered"}, nil
 	}
-	if err := cmdFWCheck(nil); err == nil {
-		t.Error("fwcheck passed an altered table")
+	if err := cmdFWCheck(nil); err == nil || marked() {
+		t.Errorf("fwcheck of an altered table: %v, and the mark of a repair: %v", err, marked())
 	}
 }
 

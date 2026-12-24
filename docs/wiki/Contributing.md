@@ -1,5 +1,5 @@
 agentbox is early alpha. It is not for production use.
-Milestones 1, 2 and 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), agent accounts and task containers. Milestone 3, the request checks, is built and waits for its 24-hour fuzz run.
+Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
 No real hardware has run it yet.
 The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. The agent bus and shared memory are designed but not built.
 
@@ -409,6 +409,7 @@ Then run the gate that covers what you changed:
 | `internal/wsfs/write*.go`, `internal/linediff/`, `file.write` in `internal/rootd/`, `cmd/agentbox/file.go` | `hack/filewrite-gate.sh` |
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
 | `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. Each trial commits only once the health timer's check passes. |
+| `cmd/agentbox/health.go`, `internal/rootd/osnet.go` | `hack/apply-gate.sh none install setup health` |
 | `hack/vm.sh`, `hack/remaster-iso.sh`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |
 | `hack/powercut.sh`, `hack/powercut/` | `hack/apply-gate.sh tpm2 install setup cuts`. A pull request that changes them also runs the `powercut` workflow. |
 | `hack/gate.sh`, `hack/apply-gate.sh` | `go test ./hack/`, then the gate you changed. |

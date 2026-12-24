@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and nightly updates are not built yet. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and nightly updates are not built yet. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -22,9 +22,9 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Signed release pipeline and firstboot install | Built | 1 |
 | Zero-touch install ISO, QEMU test harness, power-cut tests | Built | 1 |
 | Firewall, disk quotas, audit daemon, rootd skeleton and resolver, ntfy | Built | 2 |
-| Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built (24-hour fuzz run pending) | 3 |
+| Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built | 3 |
 | Agent accounts, task containers, interactive sessions | Built | 4 |
-| Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
+| Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS package changes, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
@@ -178,18 +178,19 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   - reboots from kernel panics and emergency shells;
   - a commit deadline, 900 s by default;
   - a 60 s watchdog.
-- The health check is basic today. It checks seven things:
-  - systemd reports `running`;
-  - `/boot` is the trial's own boot dir;
-  - the booted kernel's modules exist;
-  - `/` has at least 2 GiB free;
-  - there is an IPv4 default route;
+- A trial is healthy only when all of these hold:
+  - systemd reports `running`, `/boot` is the trial's own boot dir, and the booted kernel's modules exist;
+  - every unit of the release is loaded, the enabled ones run, and so does ntfy;
+  - the firewall is as rootd recorded it, and this boot needed no repair of it;
+  - the disk has its reserve free (`disk.reserve_bytes`, 2 GiB by default);
+  - the trial has each of these that the generation before it had: a default route, an answer from DNS, a running Tailscale;
+  - the commit deadline runs;
   - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md));
   - nothing holds ntfy or Tailscale down (next item).
 - *Built (milestone 7):* a change that has `ntfy` or `tailscale` can alter their state so that the old version can't read it.
   So rootd stops both before the reboot and saves their state. After a fallback, reconcile puts it back before either starts.
   A service whose state can't be saved or put back stays down alone ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
-- Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
+- Before those checks, `agentbox-health.service` runs `fwcheck --repair`, which restores an altered firewall table.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one OS change runs at a time.
   A row in `rootd.db` is the OS lock, from the last check before the build to the end of the trial, across the reboot.
@@ -1263,7 +1264,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
-| The disk is nearly full | New task dispatch pauses at 92% used. Audit and control state keep a reserve, so admin operations still run. | auditd's disk-full mode and the `2/0` reserve are built. Dispatch is designed. |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |
 
 ## Security model in brief
 

@@ -37,7 +37,7 @@ func TestOsbuildApply(t *testing.T) {
 	}
 	applyBox.build = func(u gens.ApplyUnit, top string) error { step("build " + u.Gen + " " + u.Op + " " + top); return work }
 	applyBox.arm = func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error) {
-		step(strings.TrimSpace(fmt.Sprintf("arm %s %s %s %s %s %v %s %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], noReboot, top, map[bool]string{true: "with its services' state"}[b.ServiceState])))
+		step(strings.TrimSpace(fmt.Sprintf("arm %s %s %s %s %s %v %v %s %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], *b.Base, noReboot, top, map[bool]string{true: "with its services' state"}[b.ServiceState])))
 		return nil, work
 	}
 	applyBox.disarm = func(gen, op, top string) error { step("disarm " + gen + " " + op + " " + top); return work }
@@ -58,9 +58,11 @@ func TestOsbuildApply(t *testing.T) {
 		want string
 	}{
 		{"build", build, nil, "private, mount, lock, build gen-4 pnd_1 /top, unlock"},
-		{"arm", arm, nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab false /top, unlock"},
-		{"arm for root's own reboot", append(arm[:len(arm):len(arm)], "--no-reboot"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab true /top, unlock"},
-		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab false /top with its services' state, unlock"},
+		{"arm", arm, nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top, unlock"},
+		{"arm for root's own reboot", append(arm[:len(arm):len(arm)], "--no-reboot"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} true /top, unlock"},
+		{"arm on a base with a network", append(arm[:len(arm):len(arm)], "--base-route", "--base-dns", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {true true true} false /top, unlock"},
+		{"arm on a base that lacks DNS", append(arm[:len(arm):len(arm)], "--base-route", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {true false true} false /top, unlock"},
+		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top with its services' state, unlock"},
 		{"disarm", disarm, nil, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
 		{"commit", commit, nil, "private, mount, lock, commit gen-4 /top, unlock"},
 		{"settle", append(id[:4:4], "--settle"), nil, "private, mount, lock, settle, unlock"},
@@ -78,6 +80,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"a commit that names a row", append(id[:6:6], "--commit"), nil, ""},
 		{"a commit that is off", append(id[:4:4], "--commit=false"), nil, ""},
 		{"no reboot without an arm", append(disarm[:len(disarm):len(disarm)], "--no-reboot"), nil, ""},
+		{"a base without an arm", append(disarm[:len(disarm):len(disarm)], "--base-dns"), nil, ""},
 		{"services' state without an arm", append(disarm[:len(disarm):len(disarm)], "--service-state"), nil, ""},
 		{"service snapshots that name a row", append(id[:6:6], "--service-snapshots"), nil, ""},
 		{"no words", id[:2], nil, ""},
