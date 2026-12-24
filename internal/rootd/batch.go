@@ -444,7 +444,7 @@ func (s *server) runBatch(id string) reply {
 // batchHold is AGENTBOX_TEST_BATCH_HOLD: while its file exists, the runner waits between a batch's members (test VMs
 // only).
 func (s *server) batchHold(id string) {
-	holdWhile(s.cfg.BatchHold, "pending "+id+": the runner holds between the batch's members (AGENTBOX_TEST_BATCH_HOLD)")
+	HoldWhile(s.cfg.BatchHold, "pending "+id+": the runner holds between the batch's members (AGENTBOX_TEST_BATCH_HOLD)")
 }
 
 // claimBatch is the batch row's claim, one BEGIN IMMEDIATE, as claim is a single's: the row's BatchP and member rows

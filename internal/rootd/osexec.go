@@ -361,7 +361,7 @@ func (s *server) osStep(id, point string, f func() error) error {
 	done := make(chan error, 1)
 	go func() {
 		if s.cfg.OSHold != "" {
-			holdWhile(filepath.Join(s.cfg.OSHold, point), "pending "+id+": holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
+			HoldWhile(filepath.Join(s.cfg.OSHold, point), "pending "+id+": holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
 		}
 		if s.stopping.Load() {
 			done <- errOSLeft

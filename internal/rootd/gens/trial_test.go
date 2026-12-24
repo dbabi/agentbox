@@ -16,7 +16,8 @@ import (
 // box is a stand-in box for the trial's functions: /bootpart, os/, /proc and the pool under a temp dir, with GRUB's tools,
 // btrfs and the mount tools as shell scripts first on PATH. grub-editenv keeps grubenv as name=value lines, grub-mkconfig
 // lists an entry for each boot dir, a subvolume is a dir with its UUID in .uuid, and a service's state dir a link to the
-// live one. Each call of GRUB's tools, and each subvolume made, deleted or swapped, goes to calls.
+// live one. Each call of GRUB's tools, each subvolume made, deleted or swapped, and each service's umount and mount goes
+// to calls.
 type box struct {
 	t        *testing.T
 	dir, top string
@@ -58,10 +59,12 @@ esac
 // mountTool mounts a service's state dir by name, as fstab has it; the btrfs top level is there already.
 const mountTool = `#!/bin/sh
 [ "$1" != -o ] || exit 0
+echo "mount ${1##*/}" >> "$BOX/calls"
 echo "36 1 0:32 /@var_lib_${1##*/} $1 rw - btrfs /dev/x rw" >> "$BOX/proc/self/mountinfo"
 `
 
 const umountTool = `#!/bin/sh
+case "$2" in */var/lib/*) echo "umount ${2##*/}" >> "$BOX/calls" ;; esac
 grep -vF " $2 " "$BOX/proc/self/mountinfo" > "$BOX/mounts"
 mv "$BOX/mounts" "$BOX/proc/self/mountinfo"
 `
@@ -569,6 +572,8 @@ func TestApplyUnit(t *testing.T) {
 		ApplyCommit:  {"--gen", "gen-7", "--commit"},
 		ApplySettle:  {"--gen", "gen-7", "--settle"},
 		ApplyFixGrub: {"--gen", "gen-7", "--fixgrub"},
+
+		ApplyServiceSnapshots: {"--gen", "gen-7", "--service-snapshots"},
 	} {
 		u := base
 		if u.Mode = mode; !slices.Contains(want, "--op") {
@@ -579,8 +584,11 @@ func TestApplyUnit(t *testing.T) {
 			t.Fatalf("%s: %v", mode, err)
 		}
 		limit := "RuntimeMaxSec=1800"
-		if mode == ApplyBuild {
+		switch mode {
+		case ApplyBuild:
 			limit = "RuntimeMaxSec=7200"
+		case ApplyServiceSnapshots:
+			limit = "RuntimeMaxSec=300"
 		}
 		for _, p := range []string{"--unit=osbuild-apply@gen-7.service", "--service-type=exec", "PrivateMounts=yes", "PrivateNetwork=yes", "Delegate=yes", limit,
 			"--wait", "--collect"} {
@@ -605,6 +613,8 @@ func TestApplyUnit(t *testing.T) {
 		"a row's commit":           func(u *ApplyUnit) { u.Mode = ApplyCommit },
 		"a commit with a bad op":   func(u *ApplyUnit) { u.Mode, u.Op = ApplyCommit, "a/b" },
 		"a build with --no-reboot": func(u *ApplyUnit) { u.NoReboot = true },
+		"a build with the flag":    func(u *ApplyUnit) { u.ServiceState = true },
+		"a row's snapshots":        func(u *ApplyUnit) { u.Mode = ApplyServiceSnapshots },
 		"closure":                  func(u *ApplyUnit) { u.Closure = "x" },
 		"debs":                     func(u *ApplyUnit) { u.Debs = "/a b" },
 		"reserve":                  func(u *ApplyUnit) { u.Reserve = -1 },
@@ -623,6 +633,10 @@ func TestApplyUnit(t *testing.T) {
 	u.Mode, u.NoReboot = ApplyArm, true
 	if argv, err := u.Argv(); err != nil || argv[len(argv)-1] != "--no-reboot" {
 		t.Errorf("an arm for a reboot root makes: %q, %v", argv, err)
+	}
+	u.NoReboot, u.ServiceState = false, true // #573
+	if argv, err := u.Argv(); err != nil || argv[len(argv)-1] != "--service-state" {
+		t.Errorf("an arm of a plan that has ntfy: %q, %v", argv, err)
 	}
 }
 
@@ -712,6 +726,11 @@ func TestWriteResult(t *testing.T) {
 	}
 	if err := WriteResult("pnd_1", trial3, nil); err != nil || read() != (Result{OK: true, Entry: trial3.Entry}) {
 		t.Errorf("a build: %v, %+v", err, read())
+	}
+	b := trial3
+	b.ServiceState = true
+	if err := WriteResult("pnd_1", b, nil); err != nil || read() != (Result{OK: true, Entry: trial3.Entry, ServiceState: true}) {
+		t.Errorf("a build whose plan has ntfy: %v, %+v", err, read())
 	}
 	if err := WriteResult("pnd_1", Built{}, errors.New(strings.Repeat("x", 9000))); err != nil || read() != (Result{Error: strings.Repeat("x", maxResult)}) {
 		t.Errorf("a failure: %v, %d bytes", err, len(read().Error))

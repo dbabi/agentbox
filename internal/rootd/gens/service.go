@@ -141,10 +141,10 @@ func CheckService(name string) error {
 	}
 	s := Services[i]
 	p, err := ReadPending()
-	if err != nil {
-		return err
+	var owed string
+	if err == nil {
+		owed, err = s.owes(p)
 	}
-	owed, err := s.owes(p)
 	if err != nil {
 		return fmt.Errorf("%s: what its state needs is unknown: %w", s.Unit, err)
 	}

@@ -161,7 +161,7 @@ func (t *tasks) snapshotLocked(acct Account, holder, task, kind, id, origin stri
 // subvolume made, which the caller deletes when take or its RESULT fails.
 func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool, err error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
-	holdWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
+	HoldWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
 	if err = os.MkdirAll(acct.Snaps, 0o700); err == nil {
 		err = t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
 		snapped = err == nil

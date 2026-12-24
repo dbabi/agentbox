@@ -129,6 +129,22 @@ func WriteAtomic(p string, b []byte, mode os.FileMode) error {
 	return SyncDir(filepath.Dir(p))
 }
 
+// WriteIfChanged writes p root-owned with mode, atomically, and reports whether the content changed.
+func WriteIfChanged(p, content string, mode os.FileMode) (bool, error) {
+	if b, err := os.ReadFile(p); err == nil && string(b) == content {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm() == mode {
+			return false, os.Lchown(p, 0, 0)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return false, err
+	}
+	if err := WriteAtomic(p, []byte(content), mode); err != nil {
+		return false, err
+	}
+	return true, os.Lchown(p, 0, 0)
+}
+
 // SyncDir fsyncs dir d, so the names created, renamed or removed in it survive a power cut.
 func SyncDir(d string) error {
 	f, err := os.Open(d)
