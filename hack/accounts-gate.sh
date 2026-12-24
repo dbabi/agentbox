@@ -251,6 +251,8 @@ check "task new finds qgroups inconsistent again: each process of ag-$QA is froz
   raise && grep -q . $CG/gate-w/cgroup.procs && still $UA && n=$(lines) && [ $n -gt 0 ] && sleep 2 && [ $(lines) = $n ]'
 check "  ... rootd killed: the next one keeps the fence up, with the same user manager and services frozen" 'p=$(rootdpid) && n=$(lines) && kill -KILL $p && sleep 1 &&
   active agentbox-rootd.service && [ $(rootdpid) != $p ] && fenced true && still $UA && frozen 1 $CG $PC $GC && [ $(lines) = $n ]'
+check "  ... agentbox sockets check passes, also with the file there that keeps systemd from starting them (#898)" '
+  [ "$(stat -c "%U %G %a %F" /run/agentbox-gate/quota-fence)" = "root root 600 regular empty file" ] && $A sockets check'
 LN=$(lines); rm -f /run/agentbox-quota-hold
 check "  ... and thaws what the dead one froze: the same processes run on, and that one writes again" 'for i in $(seq 120); do fenced false && break; sleep 1; done
   fenced false && frozen 0 $CG $PC $GC && sleep 1 && [ $(lines) -gt $LN ] && [ "$(systemctl show -P MainPID user@$UA.service)" = $UP ] && [ "$(pids)" = "$SP" ]'
