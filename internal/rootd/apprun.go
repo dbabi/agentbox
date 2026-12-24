@@ -648,8 +648,8 @@ func (s *server) watchApp(a accounts.App, gen int64) {
 // started (appUp) when its row says running, and stopped (appDown) when it doesn't and its app container still runs. A
 // serve entry that a crash in a deploy left goes first, as in appStart.
 // At boot a running app's [Install] has started its pod as its user manager came up, and the start finds it running.
-// While the quota fence is up it waits: the fence freezes the app slices, and a start that got no answer from a frozen
-// user manager would fail an app that runs.
+// While the quota fence is up it waits: the fence freezes the apps' user managers and lets none start, and a start with
+// no answer from one would fail an app that runs.
 func (s *server) appsUp() {
 	apps, err := accounts.ListApps(s.db)
 	if err != nil {
@@ -661,7 +661,7 @@ func (s *server) appsUp() {
 		if !a.Live() || a.State != "running" && !s.appLive(a) {
 			continue
 		}
-		for s.fenced.Load() {
+		for s.fenced.Load() || s.appUserStart(a) != nil && s.fenced.Load() { // it may come up again before the start
 			time.Sleep(fencePoll)
 		}
 		unlock := s.appLocks.lock(appLockKey(a.Owner, a.Name))

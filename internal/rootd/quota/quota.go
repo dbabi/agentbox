@@ -40,6 +40,14 @@ const (
 	ntfyMax = 256 << 20
 )
 
+// FenceFlag is there while rootd's quota fence is up. FenceAssert is the [Unit] line of the user managers and of every
+// unit that writes inside 2/0 for rootd: while the file is there, systemd refuses to start them. PID 1 hangs when it
+// starts a process in a cgroup the fence froze (#898).
+const (
+	FenceFlag   = "/run/agentbox-gate/quota-fence"
+	FenceAssert = "AssertPathExists=!" + FenceFlag
+)
+
 // Fillable are the nested subvolumes this package creates.
 var Fillable = []string{Agentbox + "/state", Agentbox + "/memory", gens.CASDir, Agentbox + "/git", Data + "/images"}
 

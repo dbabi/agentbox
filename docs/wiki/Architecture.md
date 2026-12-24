@@ -329,11 +329,12 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
-- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
+- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
   Run them again once `agentbox quota check` reports `"fenced":false`.
   A task stop does not wait for the frozen services.
+  No agent or app starts meanwhile. A restart of rootd or of the firewall stops the frozen ones, and rootd starts them again after the repair.
   It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
   Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.

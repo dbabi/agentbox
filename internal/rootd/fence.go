@@ -1,13 +1,18 @@
 package rootd
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"agentbox/internal/ops"
@@ -16,10 +21,10 @@ import (
 )
 
 // checkQuota is the qgroup monitor (#79), on rootd's timer and on the admin op quota.check. Inconsistent qgroups mean
-// 2/0 limits nothing, so rootd fences its writers: every agent and app slice frozen, writing ops refused BUSY. Then it alerts,
-// rescans, and thaws only once the rescan succeeded and the flag reads 0. It returns whether the fence is up; while a
-// repair runs, a second call returns at once. Consistent qgroups also get 2/0's limit moved with the usage outside
-// 2/0, so that usage never eats the reserve (#209).
+// 2/0 limits nothing, so rootd fences its writers: all that agents and apps run frozen (freeze), writing ops refused
+// BUSY. Then it alerts, rescans, and thaws only once the rescan succeeded and the flag reads 0. It returns whether the
+// fence is up; while a repair runs, a second call returns at once. Consistent qgroups also get 2/0's limit moved with
+// the usage outside 2/0, so that usage never eats the reserve (#209).
 func (s *server) checkQuota() (bool, error) { return s.check(false) }
 
 // check is checkQuota. With probe, it also probes accounting with the fence down (quota.Counting), as rootd's 5-minute
@@ -36,15 +41,29 @@ func (s *server) check(probe bool) (bool, error) {
 
 // startQuota is rootd's first qgroup check, before READY=1 so no writing op slips past it; a consistent one also thaws
 // a freeze a dead rootd left. A repair (a rescan can take minutes) runs after READY=1, with writing ops refused until it
-// ends: for a flag that is set or can't be read, and for a flag at 0 whose probe write goes uncounted (#516).
-// shortcut: a start that finds accounting on probes twice, here and in checkQuota; fold them if a probe grows costly.
+// ends: for a flag that is set or can't be read, and for a flag at 0 whose probe write goes uncounted (#516). The fence
+// is up before the return, so systemd, which starts the user managers after rootd, starts none of them (#898).
+// shortcut: a start that finds accounting on probes twice, here and in checkLocked; fold them if a probe grows costly.
 func (s *server) startQuota() {
 	s.fenced.Store(true)
-	if bad, err := s.inconsistent(); err != nil || bad || !s.counting() {
-		go s.checkQuota()
-		return
+	if s.fenceMu.TryLock() { // else the check after a snapshot this start deleted runs, which raises the fence itself
+		bad, err := s.inconsistent()
+		if err == nil && !bad && s.counting() {
+			s.checkLocked(false)
+			s.fenceMu.Unlock()
+			return
+		}
+		s.freeze(true)
+		s.fenceMu.Unlock()
 	}
-	s.checkQuota()
+	go s.recheck()
+}
+
+// recheck is a check that waits out one already running, which may have read the flag before the caller did.
+func (s *server) recheck() {
+	s.fenceMu.Lock()
+	defer s.fenceMu.Unlock()
+	s.checkLocked(false)
 }
 
 // checkLocked is checkQuota with fenceMu held by the caller. A flag it can't read (quotas off) fences as a set one
@@ -62,8 +81,9 @@ func (s *server) checkLocked(probe bool) (bool, error) {
 	if !bad && err == nil && !off {
 		// the episode is over, also when a rescan rootd didn't run cleared the flag
 		s.alerted = false
-		if s.fenced.Swap(false) { // at start too: a rootd that died mid-repair left its freeze behind
+		if s.fenced.Load() { // at start too: a rootd that died mid-repair left its freeze behind
 			s.freeze(false)
+			s.fenced.Store(false) // after the thaw: appsUp then starts the apps' user managers
 		}
 		s.moveLimit()
 		return false, nil
@@ -184,54 +204,174 @@ func (s *server) storesFull() {
 // the thaw (#425).
 var frozenSvcs = map[string]string{"proxy": ProxyUnit, "git": GitUnit}
 
-// freeze sets cgroup.freeze on every active agent's user slice (its user manager, tasks and attach), on every live
-// app's (its user manager, builds and pods, #746), on frozenSvcs and on the image pulls' slice (#173). A unit with no cgroup has nothing running.
-// shortcut: a service that starts or restarts while the fence is up (its socket, a secret.set, a firewall repair) runs
+// What the fence freezes, as patterns of cgroup paths: all that writes inside 2/0. fencedUIDs is the uid band of agents
+// and apps (accounts.UIDBase to UIDEnd), not rootd.db's rows, so one just added or removed is in a freeze and a thaw too.
+//
+// PID 1 starts a unit's processes in the unit's own cgroup, and waits until each of them runs its program. In a frozen
+// cgroup that is not before the thaw: until then systemctl gets no answer, and the watchdog can reset the box (#898). So
+// the fence freezes no slice that PID 1 starts units in, and a unit only while PID 1 has nothing to start in it.
+const (
+	fencedUIDs = "7[01][0-9][0-9][0-9]"
+	userMgrs   = "user.slice/user-" + fencedUIDs + ".slice/user@" + fencedUIDs + ".service"
+)
+
+var (
+	// fencedGroups freeze at once, as PID 1 starts nothing in them: the slices of a user manager, with every task, attach
+	// session, build and pod, and the scope that holds a login's processes. A process that an agent moved out of those
+	// slices is still in its user manager's cgroup, and freezes with it. They go by name: an agent can make a million
+	// slices, and to freeze each one would hold the fence up.
+	fencedGroups = []string{
+		userMgrs + "/app.slice", userMgrs + "/background.slice", userMgrs + "/session.slice", userMgrs + "/user.slice",
+		"user.slice/user-" + fencedUIDs + ".slice/session-*.scope",
+	}
+	// fencedUnits freeze once they have started (freezeUnits): the user managers, frozenSvcs and the image pulls, which
+	// each write a base (#173).
+	fencedUnits = []string{
+		userMgrs,
+		"system.slice/" + ProxyUnit,
+		"system.slice/" + GitUnit,
+		`system.slice/system-osbuild\\x2dpull.slice/osbuild-pull@*.service`,
+	}
+)
+
+// freeze raises the fence, or takes all of it down, also what a rootd that died froze.
+//
+// First comes the flag file. While it is there systemd starts no user manager of an agent or an app and no pull
+// (quota.FenceAssert): neither a new one nor one that a restart of rootd or the firewall stopped. So nothing of theirs
+// runs unfrozen beside the frozen ones, and the thaw starts the user managers (startUsers).
+// shortcut: a broker that starts or restarts while the fence is up (its socket, a secret.set, a firewall repair) runs
 // unfrozen until the next check; the tasks that feed it are frozen, and rootd refuses the admin ops that write through
 // it, so it has nothing to write meanwhile.
 func (s *server) freeze(on bool) {
-	all, err := accounts.List(s.db)
-	if err != nil {
-		log.Printf("quota: freeze %v: agents: %v", on, err)
-		return
-	}
-	apps, err := accounts.ListApps(s.db)
-	if err != nil {
-		log.Printf("quota: freeze %v: apps: %v", on, err)
-		return
-	}
-	v := []byte("0")
+	flag := cmp.Or(s.cfg.QuotaFlag, quota.FenceFlag)
 	if on {
-		v = []byte("1")
+		if err := os.WriteFile(flag, nil, 0o600); err != nil {
+			log.Printf("quota: %v: a user manager or a pull that starts while the fence is up runs unfrozen", err)
+		}
+		s.setFreeze("1", fencedGroups...)
+		s.freezeUnits()
+		return
 	}
-	var cgs []string
-	for _, unit := range frozenSvcs {
-		cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", unit, "cgroup.freeze"))
+	s.setFreeze("0", slices.Concat(fencedGroups, fencedUnits)...)
+	if err := os.Remove(flag); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("quota: %v: systemd starts no user manager until it is gone", err)
 	}
-	// every osbuild-pull@ unit's slice: a pull writes a base inside 2/0 (#173)
-	cgs = append(cgs, filepath.Join(s.cfg.Tasks.Cgroup, "system.slice", pullSlice, "cgroup.freeze"))
-	slice := func(uid int) string {
-		return filepath.Join(s.cfg.Tasks.Cgroup, "user.slice", "user-"+strconv.Itoa(uid)+".slice", "cgroup.freeze")
+	go s.startUsers()
+}
+
+// fenceAsk is how long the fence waits for systemd's answer: systemctl itself waits 90 s for a systemd that hangs. A var
+// for tests.
+var fenceAsk = 5 * time.Second
+
+// freezeUnits freezes fencedUnits, each once it has a main process and no other command. None of them has a command
+// that PID 1 starts later: no ExecStartPost=, ExecReload=, ExecStop= or ExecStopPost=. A unit whose other command runs
+// is starting (a user manager's fwcheck): PID 1 starts the main process in the same cgroup next, so a later pass
+// freezes it. A unit with neither is down, and its next start may use a cgroup that a stuck process kept.
+//
+// Each pass opens the files before it asks. A unit that restarts after the answer gets a new cgroup, and the write to
+// the old one fails. The second pass is for a start that systemd let through just before the flag file: PID 1 does one
+// thing at a time, so that unit has its cgroup by the first answer. No answer within fenceAsk freezes every unit, also
+// one that came up meanwhile: the fence comes first.
+func (s *server) freezeUnits() {
+	args := []string{"show", "-p", "Id,MainPID,ControlPID"}
+	for _, u := range fencedUnits {
+		args = append(args, filepath.Base(u))
 	}
-	for _, a := range all {
+	for pass := 1; ; pass++ {
+		files := s.freezers(fencedUnits...)
+		ctx, cancel := context.WithTimeout(context.Background(), fenceAsk)
+		out, err := s.systemctlIn(ctx, args...)
+		cancel()
+		if err != nil {
+			log.Printf("quota: %v; the fence freezes every unit that writes inside 2/0 unasked", err)
+			files = append(files, s.freezers(fencedUnits...)...)
+		}
+		started, starting := map[string]bool{}, false
+		for _, u := range strings.Split(string(out), "\n\n") {
+			p := showProps(u)
+			if pid := p["ControlPID"]; pid != "" && pid != "0" {
+				starting = true
+			} else if pid := p["MainPID"]; pid != "" && pid != "0" {
+				started[p["Id"]] = true
+			}
+		}
+		for _, f := range files {
+			if err != nil || started[filepath.Base(filepath.Dir(f.Name()))] {
+				writeFreeze(f, "1")
+			}
+			f.Close()
+		}
+		if err != nil || pass > 1 && !starting {
+			return
+		}
+		if starting {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+// setFreeze writes v, 1 to freeze and 0 to thaw, to every cgroup that patterns name.
+func (s *server) setFreeze(v string, patterns ...string) {
+	for _, f := range s.freezers(patterns...) {
+		writeFreeze(f, v)
+		f.Close()
+	}
+}
+
+// freezers opens the cgroup.freeze of every cgroup that patterns name. A unit that doesn't run has none. A last element
+// that is a plain name isn't searched for: Glob would read all of its dir, and an agent can make a million cgroups in
+// its user manager's.
+func (s *server) freezers(patterns ...string) (files []*os.File) {
+	for _, p := range patterns {
+		dir, name := filepath.Split(p)
+		if strings.ContainsAny(name, "*[") {
+			dir, name = p, ""
+		}
+		dirs, _ := filepath.Glob(filepath.Join(s.cfg.Tasks.Cgroup, dir)) // its one error is a bad pattern
+		for _, d := range dirs {
+			f, err := os.OpenFile(filepath.Join(d, name, "cgroup.freeze"), os.O_WRONLY, 0)
+			if err == nil {
+				files = append(files, f)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				log.Printf("quota: freeze: %v", err)
+			}
+		}
+	}
+	return files
+}
+
+func writeFreeze(f *os.File, v string) {
+	if _, err := f.WriteString(v); err != nil && !errors.Is(err, syscall.ENODEV) { // the cgroup is gone, with its processes
+		log.Printf("quota: freeze: %v", err)
+	}
+}
+
+// startUsers starts the user manager of every active agent and live app: the fence kept one down that stopped, or that
+// was new, while it was up. systemd does nothing for one that runs. Each thaw does it, and so each start of rootd: a
+// rootd that died between its thaw and these starts leaves no other trace. agentMu: an agent.remove that ran meanwhile
+// would leave the user@ of a user that is gone failed. The caller holds fenceMu, and podmanReset takes agentMu first,
+// so this runs in its own goroutine.
+func (s *server) startUsers() {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	agents, err := accounts.List(s.db)
+	apps, aerr := accounts.ListApps(s.db)
+	args := []string{"start", "--no-block"} // at rootd's start the units wait for READY=1
+	for _, a := range agents {
 		if a.Active {
-			cgs = append(cgs, slice(a.UID()))
+			args = append(args, "user@"+strconv.Itoa(a.UID())+".service")
 		}
 	}
 	for _, a := range apps {
 		if a.Live() {
-			cgs = append(cgs, slice(a.UID()))
+			args = append(args, "user@"+strconv.Itoa(a.UID())+".service")
 		}
 	}
-	for _, p := range cgs {
-		f, err := os.OpenFile(p, os.O_WRONLY, 0)
-		if err == nil {
-			_, err = f.Write(v)
-			f.Close()
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("quota: freeze %v %s: %v", on, p, err)
-		}
+	if err = errors.Join(err, aerr); err == nil && len(args) > 2 {
+		_, err = s.systemctl(args...)
+	}
+	if err != nil {
+		log.Printf("quota: the user managers after the thaw: %v", err)
 	}
 }
 
@@ -261,11 +401,7 @@ func (s *server) fenceAfter() {
 		log.Printf("quota: qgroups/inconsistent after a subvolume change: %v", err)
 	}
 	s.fenced.Store(true)
-	go func() {
-		s.fenceMu.Lock() // waits out a check already running
-		defer s.fenceMu.Unlock()
-		s.checkLocked(false)
-	}()
+	go s.recheck()
 }
 
 // fencedNow is the fence a task launch checks after its start snapshot: up, or the flag set or unreadable now. A

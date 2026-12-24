@@ -46,8 +46,6 @@ var (
 const (
 	maxBases  = 16
 	baseEvery = time.Hour
-	// pullSlice is the slice systemd puts every osbuild-pull@ unit in: the quota fence freezes it (fence.go)
-	pullSlice = `system-osbuild\x2dpull.slice`
 )
 
 // baseStates is what apps.base.list shows of the pulls besides the archives on disk: the base a pull runs for now,

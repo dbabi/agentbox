@@ -30,6 +30,7 @@ import (
 
 	"agentbox/internal/fw"
 	"agentbox/internal/image"
+	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
 )
 
@@ -51,7 +52,8 @@ const Timeout = 20 * time.Minute
 // Props are the unit's properties (#173): its own user and no capability; agentbox's state, rootd's sockets and
 // systemd's private socket out of view, and no AF_UNIX socket at all; IPv4 and IPv6 only, never to a private range but
 // resolved's stub, or, on a test box, the one gate registry test names (an IP literal and port). RestrictAddressFamilies=
-// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876).
+// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876). No pull
+// starts while the quota fence is up: it writes inside 2/0 (quota.FenceAssert).
 func Props(test string) []string {
 	allow := "127.0.0.53"
 	if ap, err := netip.ParseAddrPort(test); err == nil {
@@ -65,7 +67,7 @@ func Props(test string) []string {
 		"InaccessiblePaths=/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus",
 		"RestrictAddressFamilies=AF_INET AF_INET6",
 		"IPAddressDeny=" + strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "), "IPAddressAllow=" + allow,
-		"MemoryMax=512M", "TasksMax=256", "RuntimeMaxSec=" + strconv.Itoa(int(Timeout.Seconds()))}
+		"MemoryMax=512M", "TasksMax=256", "RuntimeMaxSec=" + strconv.Itoa(int(Timeout.Seconds())), quota.FenceAssert}
 }
 
 // Unit is one osbuild-pull@<ID> run: the host's pull dir it binds at /tmp/w, the agentbox binary, the box's
