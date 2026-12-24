@@ -23,7 +23,6 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/llm/fetch"
-	"agentbox/internal/rootd/gens"
 	"agentbox/internal/seccomp"
 )
 
@@ -43,7 +42,7 @@ const (
 	outFile     = "image.tar" // the built image's OCI archive
 	debsDir     = "debs"
 	archivesDir = "archives"
-	debsFile    = "debs.json" // each .deb with its size and SHA-256, as rootd checked it
+	debsFile    = "debs.json" // each .deb's SHA-256 by its name, once rootd has checked it
 )
 
 // UIDBase is the first of the 65536 host uids and gids the build's containers map to (§4.2): no account's, no
@@ -309,19 +308,14 @@ func build(p paths, arch, cfg string, podman func(args ...string) error) error {
 	return podman("save", "--format=oci-archive", "-o", filepath.Join(p.work, outFile), id)
 }
 
-// readDebs reads inputs' debs.json: each .deb's name and SHA-256.
-func readDebs(inputs string) (map[string]string, error) {
+// readDebs reads inputs' debs.json.
+func readDebs(inputs string) (want map[string]string, err error) {
 	b, err := readFile(filepath.Join(inputs, debsFile), maxFile)
 	if err != nil {
 		return nil, err
 	}
-	var ds []gens.Deb
-	if err := json.Unmarshal(b, &ds); err != nil || len(ds) == 0 {
+	if err := json.Unmarshal(b, &want); err != nil || len(want) == 0 {
 		return nil, fmt.Errorf("%s: no .debs (%v)", debsFile, err)
-	}
-	want := map[string]string{}
-	for _, d := range ds {
-		want[d.File] = d.SHA256
 	}
 	return want, nil
 }

@@ -146,7 +146,7 @@ func (m Maker) debs(c *Context, work, base string) error {
 	if err != nil {
 		return err
 	}
-	// root in a unit writes only uw: the apt config and the checked lists lie outside it (osplan.RootPlan)
+	// root in a unit writes only uw: the apt config and the checked lists lie outside it (osplan.RunUnit)
 	etc, lists, uw := filepath.Join(work, "etc"), filepath.Join(work, "lists"), filepath.Join(work, "fetch")
 	// The .debs that came before a download failed are the next attempt's, but apt names no URI for a .deb it has, so they
 	// wait outside uw while it plans. kept is there from here to the download, so also after an attempt that ended between.
@@ -265,9 +265,14 @@ func (m Maker) debs(c *Context, work, base string) error {
 		}
 		had = n
 	}
-	sums, err := osplan.CheckDebs(got, debs)
-	if err != nil { // apt takes a .deb of the right size as it is, so the next attempt would end here too
+	if err := osplan.CheckDebs(got, debs); err != nil { // apt takes a .deb of the right size as it is, so the next attempt would end here too
 		return errors.Join(err, os.RemoveAll(got))
+	}
+	sums := map[string]string{} // for the build unit, which checks each input again: the lists have SHA-512
+	for _, d := range debs {
+		if sums[d.File], err = HashFile(filepath.Join(got, d.File)); err != nil {
+			return err
+		}
 	}
 	if err := os.RemoveAll(filepath.Join(in, debsDir)); err != nil {
 		return err

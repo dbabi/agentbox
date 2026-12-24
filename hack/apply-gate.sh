@@ -1,11 +1,17 @@
 #!/bin/sh
-# os.apply gates (PLAN.md week 1 day 4, ARCHITECTURE.md §3.3 and the §15 row 1-2) on the local QEMU VM.
-#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed ...]
-#   default: the first five, in order; proposed runs only when named
+# os apply gates (PLAN.md week 1 day 4, ARCHITECTURE.md §3.3 and the §15 row 1-2) on the local QEMU VM. Each change of the
+# OS runs on root's path (#740): `agentbox os apply ... --no-reboot` has rootd build it at once in osbuild-apply@, with an
+# alert in place of an approver's signature, and the gate makes the reboot. Every scenario checks that alert, once in the
+# audit chain and once to ntfy, and how rootd's row of the change ended.
+#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed ...]
+#   default: the first five, in order; proposed and signed run only when named
 # uefi (default) is the arm64 VM, bios the amd64 one under TCG (hack/gate.sh's boot modes).
 # install  hack/gate.sh's unattended install and install checks.
 # setup    checks what firstboot left (gate.sh's release as /var/lib/agentbox/current, agentbox-health.timer enabled,
-#          `os mark-last-good` run) and sets a boot deadline of DEADLINE s (default 300).
+#          `os mark-last-good` run, which refuses from then on), and refreshes the apt lists that a change is planned
+#          from. It sets a boot deadline of DEADLINE s (default 300) and two test hooks: root's change may touch protected
+#          packages, as these scenarios change the kernel, systemd and dracut (AGENTBOX_TEST_OS_PROTECTED), and a file
+#          keeps health from telling rootd that a trial is healthy (AGENTBOX_TEST_OS_HOLD).
 # cycles   holds systemd one archive version back (in place, a test fixture: the install took the newest), then gen-2
 #          removes the newest kernel and gen-3 brings it back with every systemd binary upgraded (a kernel and systemd
 #          change whose initrd dracut builds inside the nspawn), gen-4 reinstalls apt itself, over the lists and .debs its
@@ -16,43 +22,52 @@
 #          reboot, with one alert and nothing of the new generation left. Then GRUB writers under names gen-1 doesn't
 #          mask: a unit that runs grub-editenv, then a drop-in that gives another unit one, each fail the build the same
 #          way, which names the unit, file, line and tool and says to mask the unit; masked, the build passes, and its
-#          trial is the one broken in GRUB. Then a trial broken in GRUB, in the initrd
-#          (clevis removed; btrfs in none mode), in fstab (/boot bound to the parent's dir; a /boot device that never
-#          appears), by a unit that blocks boot forever, and by its own GRUB settings (a grub.d snippet that adds a
-#          kernel argument, which health must not commit): each falls back to the committed generation with no console
-#          input. After the GRUB break, health drops the kernel-less entry and retention refuses to prune while a kept
-#          fstab binds the trial. Then a clean apply commits, and an emptied grubenv boots that committed generation,
-#          not entry 0, as does a saved_entry that names no entry.
-# cuts     QMP power cuts (vm.sh cut) at five points of an apply and right after it returns, then the grubenv a cut can
-#          leave split between GRUB and Linux, a next_entry write that fails after its rename, and a clean apply that
-#          commits and discards every interrupted build. At "boot once" a grub-editenv first on the apply's PATH holds
+#          trial is the one broken in GRUB, whose kernel-less entry rootd has dropped from grub.cfg. Retention refuses to
+#          prune a leftover while a kept fstab binds its boot dir. Then a trial broken in the initrd (clevis removed;
+#          btrfs in none mode), in fstab (/boot bound to the parent's dir; a /boot device that never appears), by a unit
+#          that blocks boot forever, and by its own GRUB settings (a grub.d snippet that adds a kernel argument, which
+#          must not commit): each falls back to the committed generation with no console input, its row ends failed and
+#          its generation goes. Then a clean apply commits, and an emptied grubenv boots that committed generation, not
+#          entry 0, as does a saved_entry that names no entry: the boot deadline leaves both up while saved_entry is
+#          still wrong, and rootd has it restored, at that boot and after one health run.
+# cuts     QMP power cuts (vm.sh cut) at five points of an apply and right after it returns: rootd ends the row of each
+#          interrupted build failed, with nothing of it left, and the last one's trial commits. Then the grubenv a cut can
+#          leave split between GRUB and Linux, a next_entry write that fails after its rename, whose one-time boot rootd
+#          takes back, and a clean apply that commits. At "boot once" a grub-editenv first on the unit's PATH holds
 #          `set next_entry=`, so that cut lands with pending.json on disk and next_entry not yet written. The cuts hit a
 #          bad moment for GRUB only by chance, so a run is logged (hack/powercut.sh log): one more apply, trial and
 #          commit; a failed trial (its fstab names a /boot device that never appears, so emergency mode reboots it),
-#          which health's Settle marks failed on the committed boot; and the 6th and 7th tasks of agent pc, whose starts
-#          each snapshot the workspace and prune the oldest snapshot past the newest 5. powercut.sh grub reads /bootpart as GRUB does after every write to it, and each split it lists
-#          (GRUB reads the old grubenv, Linux the new) boots, where health must settle it. Then the disk boots at 4
-#          flushes from SSH on the failed trial's fallback boot to its settle, and at 4 flushes of the two task starts:
-#          rootd.db must pass integrity_check, and once rootd has started, its snapshot rows and the snapshot subvolumes
-#          must name each other (powercut.sh boot). Needs the podman machine on a Mac, sudo podman on Linux, and the
-#          25 GiB free that powercut.sh log needs, which cuts checks before its first cut (powercut.sh room).
+#          which rootd has settled and deleted on the committed boot; and the 6th and 7th tasks of agent pc, whose starts
+#          each snapshot the workspace and prune the oldest snapshot past the newest 5. powercut.sh grub reads /bootpart as
+#          GRUB does after every write to it, and each split it lists (GRUB reads the old grubenv, Linux the new) boots,
+#          where rootd must settle it. Then the disk boots at 4 flushes from SSH on the failed trial's fallback boot to
+#          the end of its row, and at 4 flushes of the two task starts: rootd.db must pass integrity_check, and once rootd
+#          has started, its snapshot rows and the snapshot subvolumes must name each other (powercut.sh boot). Needs the
+#          podman machine on a Mac, sudo podman on Linux, and the 25 GiB free that powercut.sh log needs, which cuts checks
+#          before its first cut (powercut.sh room).
 # proposed dracut's pending update from resolute-proposed (#111), whose initrd has busybox applets in place of
-#          coreutils. The planner gets the pocket (on the archive the seed checks) as a test origin of
-#          AGENTBOX_TEST_OS_ORIGINS (#739), which may give only dracut's binaries and busybox-initramfs. os plan upgrades every installed
-#          dracut binary and busybox-initramfs to the newest version that leaves, and must take nothing else from the
-#          pocket; the trial boots and commits on those versions, its initrd has busybox, and clevis unlocks LUKS from
-#          it. A second apply from that generation reinstalls the kernel, so that dracut builds the initrd and its
-#          lsinitrd lists it for the initrd gate; that trial boots and unlocks too. tpm2+tang then boots once with Tang
+#          coreutils. rootd's planner gets the pocket (on the archive the seed checks) as a test origin of
+#          AGENTBOX_TEST_OS_ORIGINS (#739), which may give only dracut's binaries and busybox-initramfs. The apply upgrades
+#          every installed dracut binary and busybox-initramfs to the newest version that leaves, and must take nothing
+#          else from the pocket; the trial boots and commits on those versions, its initrd has busybox, and clevis unlocks
+#          LUKS from it. A second apply from that generation reinstalls the kernel, so that dracut builds the initrd and
+#          its lsinitrd lists it for the initrd gate; that trial boots and unlocks too. tpm2+tang then boots once with Tang
 #          down: no unlock and a reboot once the LUKS prompt times out, then an unlock with no input once Tang is back.
 #          Rerun it when the pocket moves (#111).
-# Every plan also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
+# signed   the human's path (#740). boxadmin's `os plan`, with no sudo, leaves a row that waits, with nothing built and the
+#          OS lock free. This machine is the laptop: its own agentbox approve, over ssh with the VM key, signs nothing when
+#          a wrong closure prefix is typed, and signs once with the right one. The box then builds, reboots and commits by
+#          itself, and the row ends executed, with no alert that root changed the OS. `os apply --approve` is an unknown
+#          flag, and /bootpart is read-only in rootd's mount table. Last, with rootd stopped in a trial boot nothing
+#          commits, and the boot deadline falls back.
+# Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
 # exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed ...]}
+ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed ...]}
 case "$ENC" in none|tpm2|tpm2+tang) ;; *) echo "usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [scenario ...]" >&2; exit 2 ;; esac
 shift
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
@@ -61,7 +76,7 @@ TAG=$ENC; [ "$BOOT" = uefi ] || TAG=$ENC-bios
 DEADLINE=${DEADLINE:-300}
 OUT="$VM/apply-gate-$TAG.txt" LOG="$VM/apply-gate-$TAG.log"
 A=/var/lib/agentbox/current/bin/agentbox
-PLANENV=
+HOLD=/var/lib/agentbox/apply-gate # health waits to tell rootd of a healthy trial while $HOLD/commit exists
 mkdir -p "$VM"
 fails=0
 # a laptop that idles to sleep freezes the VM and the Tang container mid-scenario, and the wall-clock waits then fail
@@ -141,49 +156,119 @@ stamp() { echo 'stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/nul
 # shellcheck source=hack/preflight.sh
 . hack/preflight.sh
 tsrepo
-# plan ARGS: plans on the VM, logs the plan and keeps it in plan.out, sets H. Planning runs none of the running
-# generation's apt hooks. PLANENV is the planner's environment: proposed's test origin (#739).
-plan() {
-  s=$(stamp)
-  H=$(echo "$PLANENV $A os plan $* 2>>/tmp/gate-plan.err" | root | tee -a "$LOG" | tee "$VM/plan.out" | sed -n 's/^plan sha256: //p')
-  [ -n "$H" ] || die "os plan $* failed: $(echo 'tail -5 /tmp/gate-plan.err' | root)"
-  check "plan $*: apt ran no update hook on the running generation" '[ "$(stamp)" = "$s" ]'
+# op_gen: from apply.out, OP, rootd's row of the change, and M, the generation it builds; false if it started none
+op_gen() {
+  OP=$(sed -n 's/^\(pnd_[0-9A-Z]*\) builds gen-[0-9]*$/\1/p' "$VM/apply.out")
+  M=$(sed -n 's/^pnd_[0-9A-Z]* builds \(gen-[0-9]*\)$/\1/p' "$VM/apply.out")
+  [ -n "$M" ]
 }
-# build: os apply --approve H --no-reboot; sets M (the new generation) and E (its entry)
-build() {
-  echo "$A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 || { cat "$VM/apply.out" >>"$LOG"; die "os apply failed"; }
+# row: the state, reason and result of rootd's row OP, those it has
+row() { root <<EOF
+python3 - $OP <<'P'
+import sqlite3, sys
+db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
+print(*filter(None, db.execute("SELECT state, reason, result FROM pending WHERE id = ?", sys.argv[1:]).fetchone() or ()))
+P
+EOF
+}
+# closure: what the row OP binds: its closure hash, then each entry's action, package, version and suite
+closure() { root <<EOF
+python3 - $OP <<'P'
+import json, sqlite3, sys
+db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
+b = json.loads(db.execute("SELECT bound FROM pending WHERE id = ?", sys.argv[1:]).fetchone()[0])
+print(b["closureHash"])
+for e in b["entries"]:
+    print(e["op"], e["package"], e["version"], e["suite"])
+P
+EOF
+}
+# ended ROW: the row OP reads as ROW within 5 minutes
+ended() {
+  end=$(( $(date +%s) + 300 ))
+  until r=$(row); [ "$r" = "$1" ]; do [ "$(date +%s)" -lt $end ] || { echo "$OP: $r, not $1"; return 1; }; sleep 5; done
+}
+# alerts: how often the audit chain has the alert that root changes the OS by OP, then how often ntfy took it
+alerts() { root <<EOF
+cat /var/lib/agentbox/audit/*.jsonl | grep '"reason":"os_root_apply"' | grep -c '"op":"$OP"' || :
+journalctl -o cat --no-pager -u agentbox-rootd.service | grep -c 'alert sent: root changes the OS .* $OP builds ' || :
+EOF
+}
+# alerted N: both have it N times within a minute
+alerted() {
+  end=$(( $(date +%s) + 60 ))
+  until n=$(alerts | xargs); [ "$n" = "$1 $1" ]; do [ "$(date +%s)" -lt $end ] || { echo "$OP: alerts $n"; return 1; }; sleep 3; done
+}
+# gone: nothing of the generation M is left, and no one-time boot is set
+gone() { root <<EOF
+! btrfs subvolume list / | grep -qw @$M && test ! -e /bootpart/agentbox/gens/$M && ! grep -qF agentbox-$M- /boot/grub/grub.cfg &&
+  ! grub-editenv /boot/grub/grubenv list | grep -q '^next_entry=.' && test ! -e /var/lib/agentbox/os/pending.json
+EOF
+}
+# apply ARGS: root's os apply ARGS --no-reboot, which follows the build to its end, with its exit status; sets OP and M
+# shellcheck disable=SC2034 # s is read by the check string, which check evals
+apply() {
+  s=$(stamp) R=0
+  echo "$A os apply $* --no-reboot" | root >"$VM/apply.out" 2>&1 || R=$?
   cat "$VM/apply.out" >>"$LOG"
-  M=$(sed -n 's/^built \(gen-[0-9]*\):.*/\1/p' "$VM/apply.out") E=$(sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' "$VM/apply.out")
-  [ -n "$M" ] && [ -n "$E" ] || die "no generation in the apply output"
+  op_gen || die "os apply $* started nothing: $(tail -n 3 "$VM/apply.out")"
+  check "os apply $*: apt ran no update hook on the running generation" '[ "$(stamp)" = "$s" ]'
+  check "os apply $*: one alert that root changes the OS, in the audit chain and to ntfy" 'alerted 1'
+  return "$R"
+}
+# build ARGS: apply ARGS, which must build; sets E, the entry of the new generation, and K, its kernel
+build() {
+  apply "$@" || die "os apply $* failed: $(tail -n 3 "$VM/apply.out")"
+  E=$(sed -n 's/^built gen-[0-9]*: the next boot tries \(agentbox-[^ ]*\) once.*/\1/p' "$VM/apply.out")
+  [ -n "$E" ] || die "no boot entry in the apply output"
   K=${E#agentbox-"$M"-}
 }
-# refused NAME WHY: os apply --approve H must fail, discarding the generation it cloned (M) for WHY in its one ALERT,
-# sent to ntfy once, and leave nothing of M; the committed C stays committed and booted
+# refused NAME WHY ARGS: os apply ARGS must fail, discarding the generation it cloned (M) for WHY in its one ALERT, sent to
+# ntfy once, and leave nothing of M; its row ends failed, and the committed C stays committed and booted
 # shellcheck disable=SC2034 # WHY is read by the check strings, which check evals
 refused() {
-  WHY=$2 R=0
-  echo "$A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 || R=$?
-  cat "$VM/apply.out" >>"$LOG"
-  [ "$R" != 0 ] || die "$1: os apply built a trial"
-  M=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' "$VM/apply.out")
-  [ -n "$M" ] || die "$1: no 'os: clone' line in the apply output"
-  check "$1: os apply discarded $M, naming the unit, file, line and tool, and the fix" 'grep -qxF "agentbox: ALERT: build $M discarded: $WHY" "$VM/apply.out"'
-  check "$1: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" "$VM/apply.out")" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" "$VM/apply.out")" = 1 ]'
-  check "$1: no subvolume, boot dir, grub.cfg entry, next_entry or pending.json for $M; $C still committed and booted" 'echo "! btrfs subvolume list / | grep -qw @$M && test ! -e /bootpart/agentbox/gens/$M && ! grep -qF agentbox-$M- /boot/grub/grub.cfg && ! grub-editenv /boot/grub/grubenv list | grep -q \"^next_entry=.\" && test ! -e /var/lib/agentbox/os/pending.json" | root && [ "$(committed)" = "$C" ] && [ "$(booted)" = "$C" ]'
+  N=$1 WHY=$2; shift 2
+  ! apply "$@" || die "$N: os apply built a trial"
+  check "$N: os apply discarded $M for exactly the reason expected" 'grep -qxF "agentbox: ALERT: build $M discarded: $WHY" "$VM/apply.out"'
+  check "$N: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" "$VM/apply.out")" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" "$VM/apply.out")" = 1 ]'
+  check "$N: its row failed, with no subvolume, boot dir, grub.cfg entry, next_entry or pending.json for $M; $C still committed and booted" '[ "$(row)" = "failed EFFECT_FAILED" ] && gone && [ "$(committed)" = "$C" ] && [ "$(booted)" = "$C" ]'
 }
+# hold SECONDS: from now on, and across a reboot of this generation, each osbuild-apply@ unit first waits for /run/gate-go,
+# for SECONDS at most: a check then reads what a boot found before rootd has it settled. release ends that.
+hold() { root >>"$LOG" 2>&1 <<EOF
+set -e
+rm -f /run/gate-go
+mkdir -p /etc/systemd/system/osbuild-apply@.service.d
+cat > /etc/systemd/system/osbuild-apply@.service.d/50-gate.conf <<'D'
+[Service]
+TimeoutStartSec=infinity
+ExecStartPre=/bin/sh -c "i=0; until [ -e /run/gate-go ] || [ \$\$i -ge $1 ]; do i=\$\$((i + 1)); sleep 1; done"
+D
+systemctl daemon-reload
+sync
+EOF
+}
+release() { echo 'set -e; touch /run/gate-go; rm -r /etc/systemd/system/osbuild-apply@.service.d; systemctl daemon-reload; sync' | root >>"$LOG" 2>&1; }
 reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 # the §3.3 build left nothing behind in the running generation
 clean_root() {
   check "$1: no grub diversion, no policy-rc.d" "echo '! dpkg-divert --list | grep -q -e update-grub -e grub-install && test ! -e /usr/sbin/policy-rc.d' | root"
   check "$1: /boot is the booted generation's own dir, modules present" "echo 'g=\$(findmnt -no FSROOT /); [ \"\$(findmnt -n -o FSROOT /boot)\" = /agentbox/gens/\${g#/@} ] && test -d /lib/modules/\$(uname -r)' | root"
 }
-# trial NAME: reboot into the built trial E and wait for health to commit it
+# trial NAME: reboot into the built trial E, which commits
 trial() {
   old=$(bootid); reboot_vm
   wait_boot "$old" 900 || die "$1: no SSH after the trial reboot"
+  commits "$1"
+}
+# commits NAME: the box runs the trial E; health finds it healthy, and rootd starts the unit that commits it and ends its
+# row. That unit then prunes and has rootd check qgroups, whose rescan refuses the next apply as busy: wait for its end.
+commits() {
   check "$1: boots $M (rootflags=subvol=@$M)" 'vssh grep -qw "rootflags=subvol=@$M" /proc/cmdline'
   wait_root 420 "[ \"\$(cat /bootpart/agentbox/committed)\" = $E ] && test ! -e /var/lib/agentbox/os/pending.json" || :
-  check "$1: health committed $E" '[ "$(committed)" = "$E" ] && vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$E"'
+  check "$1: osbuild-apply@$M committed $E" '[ "$(committed)" = "$E" ] && vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$E" && echo "journalctl -b -o cat -u osbuild-apply@$M.service" | root | grep -qxF "os: committed $E"'
+  check "$1: its row $OP is executed" 'ended "executed {\"gen\":${M#gen-}}"'
+  wait_root 600 "! systemctl is-active -q osbuild-apply@$M.service" || die "$1: osbuild-apply@$M still runs 10 minutes after its commit"
   clean_root "$1"
   status
 }
@@ -200,7 +285,7 @@ wait_gen() {
 # fallback NAME SECONDS [TRIED]: reboot into the broken trial E; within SECONDS, with no console input, the box must run
 # the committed generation C again, after GRUB took the one-shot boot of E. Settle marks a trial failed once any other
 # generation boots, so the console since the reboot must also show TRIED (the trial's kernel ran). A trial that comes
-# up (and so needs health plus the deadline) is logged.
+# up (and so needs health plus the deadline) is logged. rootd then ends the row OP failed, and M goes with it.
 # shellcheck disable=SC2034 # off and I are read by the check strings, which check evals
 fallback() {
   C=$(committed); old=$(bootid); t0=$(date +%s); seen=; TRIED=${3:-}
@@ -223,9 +308,14 @@ fallback() {
   # GRUB's 00_header empties next_entry when it boots it, in place (same inode); Linux replaces grubenv by rename
   check "$1: GRUB took the one-shot boot of $E" '[ -n "$I" ] && [ "$(vssh stat -c %i /boot/grub/grubenv)" = "$I" ] && vssh "grub-editenv /boot/grub/grubenv list" | grep -qx next_entry='
   [ -z "$TRIED" ] || check "$1: the console shows the trial $M ran ($TRIED)" 'tail -c +"$off" "$S" | grep -aqwF -e "$TRIED"'
+  failed "$1"
+  status
+}
+# failed NAME: the trial of M, which the box fell back from, is marked failed, its row OP ends failed, and M goes with it
+failed() {
   settled || :
   check "$1: trial $M marked failed" 'echo "test -e /var/lib/agentbox/os/failed/$M.json && test ! -e /var/lib/agentbox/os/pending.json" | root'
-  status
+  check "$1: its row $OP failed, and nothing of $M is left" 'ended "failed EFFECT_FAILED" && gone'
 }
 # agent pc's sh tasks (AGENTBOX_TEST_CLI=sh in /run, as hack/tasks-gate.sh has it, so each boot needs pc_cli again)
 pc_cli() { root >>"$LOG" 2>&1 <<'EOF'
@@ -293,14 +383,18 @@ sc_setup() {
   up
   root >>"$LOG" 2>&1 <<EOF || die "setup failed"
 set -e
-mkdir -p /etc/systemd/system/agentbox-boot-deadline.service.d
-printf '%s\n' '[Service]' 'Environment=AGENTBOX_BOOT_DEADLINE_SEC=$DEADLINE' > /etc/systemd/system/agentbox-boot-deadline.service.d/50-gate.conf
+hook() { mkdir -p /etc/systemd/system/\$1.d; printf '%s\n' '[Service]' "Environment=\$2" > /etc/systemd/system/\$1.d/50-gate.conf; }
+hook agentbox-boot-deadline.service AGENTBOX_BOOT_DEADLINE_SEC=$DEADLINE
+hook agentbox-rootd.service AGENTBOX_TEST_OS_PROTECTED=1
+hook agentbox-health.service AGENTBOX_TEST_OS_HOLD=$HOLD
 systemctl daemon-reload
-sync # a power cut right after setup must not lose the drop-in
+systemctl restart agentbox-rootd.service agentboxd.service
+$A maint | tee /dev/stderr | grep -q '"lists":"refreshed"'
+sync # a power cut right after setup must not lose the drop-ins
 EOF
   check "setup: the box boots by $BOOT" '[ "$(vssh "test -d /sys/firmware/efi && echo uefi || echo bios")" = "$BOOT" ]'
   check "setup: firstboot installed the release and enabled the health timer" 'echo "test -x $A && test -e /var/lib/agentbox/.firstboot-done && systemctl is-enabled agentbox-health.timer" | root'
-  check "setup: the booted generation is committed" "[ \"\$(committed)\" = \"\$(booted)\" ]"
+  check "setup: the booted generation is committed, and os mark-last-good, firstboot's own, refuses" '[ "$(committed)" = "$(booted)" ] && ! r=$(echo "$A os mark-last-good 2>&1" | root) && printf "%s\n" "$r" | grep -q "^agentbox: os mark-last-good: only firstboot runs it, "'
   check "setup: boot deadline armed" "vssh systemctl is-active agentbox-boot-deadline.service"
   status
 }
@@ -335,28 +429,23 @@ EOF
   [ -n "$KO" ] || die "cycles: needs a second, older kernel next to $KN"
   O=$(vssh ls /bootpart/agentbox/gens | sed -n 's/^gen-\([1-9][0-9]*\)$/\1/p' | sort -n | head -1) # gen-1 on a fresh box
   log "cycles: kernels $KN (newest) and $KO; oldest generation gen-$O"
-  plan --remove "linux-image-$KN" --remove "linux-modules-$KN"
+  build --remove "linux-image-$KN" --remove "linux-modules-$KN"
   check "cycle 1: cas/ is its own btrfs subvolume (§3.2)" "echo '[ \"\$(stat -c %i /var/lib/agentbox/cas)\" = 256 ]' | root"
-  build; trial "cycle 1 (remove $KN)"
+  trial "cycle 1 (remove $KN)"
   check "cycle 1: runs the older kernel $KO" '[ "$(vssh uname -r)" = "$KO" ]'
-  plan --install linux-generic --install systemd
-  build
+  build --install linux-generic --install systemd
   check "cycle 2: the build re-made initrd.img-$KN in the nspawn (newer than $G0's)" 'echo "test -e /bootpart/agentbox/gens/$G0/initrd.img-$KN && test /bootpart/agentbox/gens/$M/initrd.img-$KN -nt /bootpart/agentbox/gens/$G0/initrd.img-$KN" | root'
   trial "cycle 2 (kernel $KO -> $KN, systemd $SO -> $SN)"
   check "cycle 2: kernel upgraded to $KN" '[ "$(vssh uname -r)" = "$KN" ]'
   check "cycle 2: every systemd binary upgraded to $SN" '[ "$(sysd)" = "$SN" ]'
   check "cycle 2: the nspawn-built initrd loads the watchdog driver (force_drivers), PID 1 arms it" "echo 'grep -qx active /sys/class/watchdog/watchdog0/state' | root"
   [ "$ENC" = none ] || check "cycle 2: LUKS unlocked by clevis from the nspawn-built initrd" "vssh 'journalctl -b -o cat' | grep -q 'Finished systemd-cryptsetup@croot.service' && echo 'journalctl -b -t clevis-luks-askpass -o cat' | root | grep -q '^Unlocked '"
-  plan --reinstall --install base-files --install apt
   qstore || die "cycles: could not make the 1/999 test store" # before the prune: no assign or rescan after it
-  build; trial "cycle 3"
-  # the health run that commits the trial prunes after it: wait for its end
-  wait_root 300 '[ "$(systemctl show -P ActiveState agentbox-health.service)" != activating ]' || :
+  build --reinstall --install base-files --install apt; trial "cycle 3"
   check "cycle 3: gen-$O pruned with its boot dir, gone from grub.cfg" 'echo "test ! -e /bootpart/agentbox/gens/gen-$O && ! grep -q agentbox-gen-$O- /boot/grub/grub.cfg && ! btrfs subvolume list / | grep -qw @gen-$O" | root'
   # #209: Linux drops @gen-$O after the commit and can mark qgroups inconsistent at the very end, so 1/N and 2/0 limit
-  # nothing. os health waits for that and has rootd check at once; rootd's 5-minute timer has not run yet here.
-  wait_root 300 'journalctl -b -u agentbox-health -o cat | grep -q "^os: qgroups checked after deleting subvolumes "' || :
-  check "cycle 3: once @gen-$O was dropped, os health had rootd check qgroups, and they were not left fenced" "echo 'journalctl -b -u agentbox-health -o cat' | root | grep '^os: qgroups checked after deleting subvolumes ' | grep -qF '\"fenced\":false'"
+  # nothing. The unit waits for that and has rootd check at once; rootd's 5-minute timer has not run yet here.
+  check "cycle 3: once @gen-$O was dropped, the unit had rootd check qgroups, and they were not left fenced" 'echo "journalctl -b -o cat -u osbuild-apply@$M.service" | root | grep "^os: qgroups checked after deleting subvolumes " | grep -qF "\"fenced\":false"'
   check "cycle 3: right after, qgroups are consistent and a writer at its 64 MiB 1/N quota gets EDQUOT" 'qfill >>"$LOG" 2>&1'
   CUR=$E PREV="agentbox-gen-$(( ${M#gen-} - 1 ))-$KN"
   # current cold-boots
@@ -386,7 +475,6 @@ sc_breaks() {
   # initrd gate must refuse it before update-grub, alert once and leave nothing of the new generation. The running
   # crypttab splits croot's fields with a tab, as crypttab(5) allows: the mode comes from the open croot, not that line.
   K=$(vssh uname -r) C=$(committed)
-  plan --reinstall --install "linux-image-$K"
   GC='omit_dracutmodules+=" clevis clevis-pin-null clevis-pin-sss clevis-pin-tang clevis-pin-tpm2 "'
   case $ENC in
     none) GC='omit_drivers+=" btrfs "' WANT="no btrfs.ko" ;;
@@ -398,19 +486,12 @@ set -e
 printf '%s\n' '$GC' > /etc/dracut.conf.d/99-gate.conf
 [ ! -e /etc/crypttab ] || sed -i 's/^croot /croot\t/' /etc/crypttab
 EOF
-  R=0; echo "$A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 || R=$?
-  cat "$VM/apply.out" >>"$LOG"
+  refused "initrd gate refusal" "initrd gate: initrd.img-$K: $WANT" --reinstall --install "linux-image-$K"
   root >>"$LOG" 2>&1 <<'EOF' || die "initrd gate refusal: could not undo the setup"
 set -e
 rm /etc/dracut.conf.d/99-gate.conf
 [ ! -e /etc/crypttab ] || sed -i 's/^croot\t/croot /' /etc/crypttab
 EOF
-  [ "$R" != 0 ] || die "initrd gate refusal: os apply built a trial from an initrd with $WANT"
-  M=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' "$VM/apply.out")
-  [ -n "$M" ] || die "initrd gate refusal: no 'os: clone' line in the apply output"
-  check "initrd gate refusal: os apply discarded $M for initrd.img-$K ($WANT)" 'grep -qxF "agentbox: ALERT: build $M discarded: initrd gate: initrd.img-$K: $WANT" "$VM/apply.out"'
-  check "initrd gate refusal: one ALERT, sent to ntfy once" '[ "$(grep -c "^agentbox: ALERT:" "$VM/apply.out")" = 1 ] && [ "$(grep -cF "agentbox: alert sent: os apply discarded the generation it was building" "$VM/apply.out")" = 1 ]'
-  check "initrd gate refusal: no subvolume, boot dir, grub.cfg entry, next_entry or pending.json for $M; $C still committed and booted" 'echo "! btrfs subvolume list / | grep -qw @$M && test ! -e /bootpart/agentbox/gens/$M && ! grep -qF agentbox-$M- /boot/grub/grub.cfg && ! grub-editenv /boot/grub/grubenv list | grep -q \"^next_entry=.\" && test ! -e /var/lib/agentbox/os/pending.json" | root && [ "$(committed)" = "$C" ] && [ "$(booted)" = "$C" ]'
   status
   # GRUB writers found by what they run (§3.3 step 8): a unit under a name gen-1 doesn't mask that runs grub-editenv
   # fails the build, which names its unit, file, line and tool and ends with the fix, and leaves nothing of the new
@@ -419,13 +500,12 @@ EOF
   # planted commands would only write a file in /run, should anything start them.
   WU=agentbox-gate-grubenv.service WD=agentbox-gate-dropin.service
   FIX="At boot, each would rewrite grubenv or grub.cfg in place and break the one-time boot. Fix it on the running box, then apply again: systemctl mask"
-  plan --reinstall --install base-files
   root >>"$LOG" 2>&1 <<EOF || die "GRUB writer: could not plant $WU"
 set -e
 printf '%s\n' '[Unit]' 'Description=gate: a GRUB writer under a new name' '[Service]' 'Type=oneshot' \
   'ExecStart=/usr/bin/grub-editenv /run/agentbox-gate.env create' > /usr/lib/systemd/system/$WU
 EOF
-  refused "GRUB writer unit" "GRUB writer check: $WU runs grub-editenv (/usr/lib/systemd/system/$WU:5). $FIX $WU"
+  refused "GRUB writer unit" "GRUB writer check: $WU runs grub-editenv (/usr/lib/systemd/system/$WU:5). $FIX $WU" --reinstall --install base-files
   root >>"$LOG" 2>&1 <<EOF || die "GRUB writer: could not mask $WU or plant the drop-in"
 set -e
 systemctl mask $WU
@@ -434,9 +514,9 @@ printf '%s\n' '[Unit]' 'Description=gate: a unit with no GRUB writer of its own'
 mkdir -p /etc/systemd/system/$WD.d
 printf '%s\n' '[Service]' 'ExecStartPost=/usr/bin/grub-editenv /run/agentbox-gate.env list' > /etc/systemd/system/$WD.d/50-gate.conf
 EOF
-  refused "GRUB writer drop-in" "GRUB writer check: $WD runs grub-editenv (/etc/systemd/system/$WD.d/50-gate.conf:2). $FIX $WD"
+  refused "GRUB writer drop-in" "GRUB writer check: $WD runs grub-editenv (/etc/systemd/system/$WD.d/50-gate.conf:2). $FIX $WD" --reinstall --install base-files
   echo "systemctl mask $WD" | root >>"$LOG" 2>&1 || die "GRUB writer: could not mask $WD"
-  build
+  build --reinstall --install base-files
   check "GRUB writers masked: os apply built $M past its GRUB writer check" 'grep -qx "os: GRUB writer check" "$VM/apply.out" && grep -q "^built $M: " "$VM/apply.out"'
   root >>"$LOG" 2>&1 <<EOF || die "GRUB writer: could not remove the planted units"
 set -e
@@ -445,13 +525,17 @@ systemctl daemon-reload
 EOF
   echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"
   fallback "GRUB break (vmlinuz-$K deleted after update-grub)" 600
-  check "GRUB break: health drops $E, whose vmlinuz is gone, from grub.cfg" 'wait_root 180 "! grep -qF $E /boot/grub/grub.cfg"'
-  plan --reinstall --install base-files
-  # the build would prune the failed $M, but a kept generation's fstab (the running one's) binds its boot dir
-  echo "echo '/bootpart/agentbox/gens/$M /mnt none bind,noauto 0 0' >> /etc/fstab" | root >>"$LOG" 2>&1
-  check "retention guard: apply refuses to prune $M while a kept fstab binds it, and deletes nothing" 'echo "$A os apply --approve $H --no-reboot" | root 2>&1 | grep -q "retention refused" && echo "test -e /bootpart/agentbox/gens/$M/initrd.img-$K && btrfs subvolume list / | grep -qw @$M" | root'
-  echo "sed -i '\\|^/bootpart/agentbox/gens/$M /mnt |d' /etc/fstab" | root >>"$LOG" 2>&1
-  build
+  check "GRUB break: rootd had osbuild-apply@ drop $E, whose vmlinuz is gone, from grub.cfg" 'echo "journalctl -b -o cat -u agentbox-rootd.service" | root | grep -F "os: grub.cfg lists $E, whose vmlinuz-$K is gone: osbuild-apply@" | grep -q -e "--fixgrub\$" && echo "! grep -qF $E /boot/grub/grub.cfg" | root'
+  # the retention guard. rootd deletes a failed trial as it ends the row, so the leftover that a build prunes is made by
+  # hand here, as a cut can leave one; a kept generation's fstab (the running one's) binds its boot dir
+  L=$M
+  with_top "btrfs subvolume create \$T/@$L && mkdir /bootpart/agentbox/gens/$L" || die "retention guard: could not make the leftover $L"
+  echo "echo '/bootpart/agentbox/gens/$L /mnt none bind,noauto 0 0' >> /etc/fstab" | root >>"$LOG" 2>&1
+  ! apply --reinstall --install base-files || die "retention guard: os apply built a trial"
+  check "retention guard: os apply refuses to prune $L while a kept fstab binds it, and deletes nothing" 'grep -q "^agentbox: ALERT: retention refused: kept gen-[0-9]*.s fstab still binds /bootpart/agentbox/gens/$L\$" "$VM/apply.out" && [ "$(row)" = "failed EFFECT_FAILED" ] && echo "test -d /bootpart/agentbox/gens/$L && btrfs subvolume list / | grep -qw @$L" | root'
+  echo "sed -i '\\|^/bootpart/agentbox/gens/$L /mnt |d' /etc/fstab" | root >>"$LOG" 2>&1
+  build --reinstall --install base-files
+  check "retention guard: with that line gone, the next build prunes $L" 'echo "test ! -e /bootpart/agentbox/gens/$L && ! btrfs subvolume list / | grep -qw @$L" | root'
   if [ "$ENC" = none ]; then
     echo "dracut --force --omit-drivers btrfs /bootpart/agentbox/gens/$M/initrd.img-$K $K && ! lsinitrd /bootpart/agentbox/gens/$M/initrd.img-$K | grep -q /btrfs.ko" | root >>"$LOG" 2>&1 || die "could not break the initrd"
     fallback "initrd break (btrfs.ko removed)" 900 "rootflags=subvol=@$M"
@@ -461,19 +545,16 @@ EOF
   fi
   # the clone bug the fstab rewrite prevents: systemd mounts the parent's dir (and would mkdir a missing bind source),
   # so the boot succeeds; health's /boot check refuses it and the deadline falls back
-  plan --reinstall --install base-files
-  build
+  build --reinstall --install base-files
   P=$(vssh findmnt -no FSROOT /); P=${P#/@} # the committed generation the box runs now
   with_top "sed -i 's|^/bootpart/agentbox/gens/$M /boot |/bootpart/agentbox/gens/$P /boot |' \$T/@$M/etc/fstab && grep -q '^/bootpart/agentbox/gens/$P /boot ' \$T/@$M/etc/fstab" || die "could not break fstab"
   fallback "fstab break (/boot still bound to the parent's gens/$P)" $((DEADLINE + 900)) "rootflags=subvol=@$M"
   check "fstab break: health refused $M for its /boot" "echo 'journalctl -u agentbox-health.service -o cat' | root | grep -qF \"not \$M's boot dir\""
   # a mount that can't happen: local-fs.target fails, and the emergency drop-in reboots after 120 s
-  plan --reinstall --install base-files
-  build
+  build --reinstall --install base-files
   with_top "sed -i 's|^/bootpart/agentbox/gens/$M /boot none bind[^ ]*|/dev/disk/by-uuid/00000000-0000-4000-8000-000000000000 /boot ext4 defaults|' \$T/@$M/etc/fstab && grep -q '^/dev/disk/by-uuid/00000000-0000-4000-8000-000000000000 /boot ' \$T/@$M/etc/fstab" || die "could not break fstab"
   fallback "fstab break (/boot device missing: emergency mode)" 1200 "rootflags=subvol=@$M"
-  plan --reinstall --install base-files
-  build
+  build --reinstall --install base-files
   with_top "printf '%s\n' '[Unit]' 'Description=gate: blocks boot forever' '[Service]' 'Type=oneshot' 'ExecStart=/bin/sleep infinity' 'TimeoutStartSec=infinity' > \$T/@$M/etc/systemd/system/agentbox-gate-block.service && ln -s ../agentbox-gate-block.service \$T/@$M/etc/systemd/system/multi-user.target.wants/" || die "could not add the blocking unit"
   C=$(committed); old=$(bootid); reboot_vm
   wait_gen "$E" "$old" 900 || die "blocking unit: the trial never came up"
@@ -484,74 +565,79 @@ EOF
   wait_gen "$C" "$old" $((DEADLINE + 600)) || die "blocking unit: never fell back"
   log "blocking unit: back on $C $(( $(date +%s) - t0 )) s later"
   check "blocking unit: the boot deadline fell back to the committed $C" '[ "$(committed)" = "$C" ] && deadline_fired "$E"'
-  settled || :
-  check "blocking unit: trial $M marked failed" 'echo "test -e /var/lib/agentbox/os/failed/$M.json" | root'
+  failed "blocking unit"
   status
   # GRUB settings the trial never booted with (#215): the build's update-grub ran the committed generation's, so the
-  # trial boots without the snippet's argument. Health must not commit it: its update-grub would add it to every entry.
-  plan --reinstall --install base-files
-  build
+  # trial boots without the snippet's argument. It must not commit: its update-grub would add it to every entry.
+  build --reinstall --install base-files
   with_top "printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT agentbox.gate=1\"' > \$T/@$M/etc/default/grub.d/99-gate.cfg && grep -qF agentbox.gate=1 \$T/@$M/etc/default/grub.d/99-gate.cfg" || die "could not add the grub.d snippet"
   fallback "GRUB settings break (a grub.d snippet adds a kernel argument)" $((DEADLINE + 900)) "rootflags=subvol=@$M"
-  check "GRUB settings break: health refused $M at each run, alerted ntfy once, and grub.cfg never got the argument" 'h=$(echo "journalctl -b -1 -o cat -u agentbox-health.service" | root) && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: ALERT: not committing $E: with its own GRUB settings")" -ge 2 ] && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: alert sent: os apply did not commit the trial")" = 1 ] && echo "test -s /boot/grub/grub.cfg && ! grep -qF agentbox.gate=1 /boot/grub/grub.cfg" | root'
+  check "GRUB settings break: the commit of $M was refused after each health run, alerted ntfy once, and grub.cfg never got the argument" 'h=$(echo "journalctl -b -1 -o cat -u osbuild-apply@$M.service" | root) && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: ALERT: not committing $E: with its own GRUB settings")" -ge 2 ] && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: alert sent: os apply did not commit the trial")" = 1 ] && echo "test -s /boot/grub/grub.cfg && ! grep -qF agentbox.gate=1 /boot/grub/grub.cfg" | root'
   # a clean apply commits first: on a fresh box the committed gen-1 is entry 0 too (09_agentbox lists the oldest first),
   # and a GRUB that ignored the fallback below would boot it all the same
-  plan --reinstall --install base-files
-  build; trial "before the empty grubenv"
+  build --reinstall --install base-files; trial "before the empty grubenv"
   # grubenv emptied (what a cut during an in-place grub-editenv leaves): GRUB boots the committed entry through
-  # 09_agentbox's fallback, not entry 0 (the oldest generation), and the deadline keeps that boot up
+  # 09_agentbox's fallback, not entry 0 (the oldest generation), and the deadline keeps that boot up. rootd has a unit
+  # restore saved_entry as soon as it starts, so that unit is held until the deadline has passed
   C=$(committed); old=$(bootid)
   Z=$(echo "awk '/^(menuentry|submenu) /{print; exit}' /boot/grub/grub.cfg" | root | sed -n "s/^menuentry .* --id '\([^']*\)'.*/\1/p")
   check "empty grubenv: entry 0 ($Z) is not the committed $C" '[ -n "$Z" ] && [ "$Z" != "$C" ]'
+  hold $((DEADLINE + 300)) || die "empty grubenv: could not hold the units"
   echo ': > /boot/grub/grubenv && sync' | root >>"$LOG" 2>&1 || die "empty grubenv: could not empty it"
   reboot_vm; wait_boot "$old" 900 || die "empty grubenv: no SSH"
   check "empty grubenv: the boot had no saved_entry" 'vssh "test -e /boot/grub/grubenv && ! grep -qa saved_entry= /boot/grub/grubenv"'
   check "empty grubenv: boots the committed $C, not entry 0" '[ "$(booted)" = "$C" ]'
   old=$(bootid); sleep $((DEADLINE + 60))
-  check "empty grubenv: the boot deadline leaves the committed boot up" '[ -n "$old" ] && [ "$(bootid)" = "$old" ]'
-  echo "$A os mark-last-good" | root >>"$LOG" 2>&1
-  check "empty grubenv: mark-last-good restores saved_entry" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C"'
+  check "empty grubenv: the boot deadline leaves the committed boot up, with no saved_entry yet" '[ -n "$old" ] && [ "$(bootid)" = "$old" ] && vssh "! grep -qa saved_entry= /boot/grub/grubenv"'
+  release || die "empty grubenv: could not release the units"
+  check "empty grubenv: rootd has saved_entry restored" 'wait_root 120 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C"'
+  echo ': > /boot/grub/grubenv && systemctl start agentbox-health.service' | root >>"$LOG" 2>&1 || die "empty grubenv: no health run"
+  check "empty grubenv: emptied again on the running box, saved_entry is back after one health run" 'wait_root 120 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C"'
   # a saved_entry that names no entry (a damaged value, or a deleted generation's id: no build makes gen-0), set under
   # the os lock as os commands set it. GRUB's own default then names nothing and boots entry 0. 09_agentbox's last line
   # tests agentbox_known, which only the entry saved_entry names sets, so the committed entry boots; a test of an empty
   # saved_entry, which the emptied grubenv above passes, would boot entry 0 here (#417)
   U=agentbox-gen-0-${C#agentbox-gen-*-} old=$(bootid)
+  hold $((DEADLINE + 300)) || die "unknown saved_entry: could not hold the units"
   echo "flock /var/lib/agentbox/os/lock grub-editenv /boot/grub/grubenv set saved_entry=$U && sync" | root >>"$LOG" 2>&1 || die "unknown saved_entry: could not set it"
   reboot_vm; wait_boot "$old" 900 || die "unknown saved_entry: no SSH"
   check "unknown saved_entry: the boot had saved_entry=$U, which no grub.cfg entry has" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qxF "saved_entry=$U" && [ "$(echo "grep -cF -e $U /boot/grub/grub.cfg" | root)" = 0 ]'
   check "unknown saved_entry: boots the committed $C, not entry 0 ($Z)" '[ "$(booted)" = "$C" ]'
   old=$(bootid); sleep $((DEADLINE + 60))
-  check "unknown saved_entry: the boot deadline leaves the committed boot up" '[ -n "$old" ] && [ "$(bootid)" = "$old" ]'
-  echo "$A os mark-last-good" | root >>"$LOG" 2>&1
-  check "unknown saved_entry: mark-last-good restores saved_entry" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C"'
+  check "unknown saved_entry: the boot deadline leaves the committed boot up, with that saved_entry still there" '[ -n "$old" ] && [ "$(bootid)" = "$old" ] && vssh "grub-editenv /boot/grub/grubenv list" | grep -qxF "saved_entry=$U"'
+  release || die "unknown saved_entry: could not release the units"
+  check "unknown saved_entry: rootd has saved_entry restored" 'wait_root 120 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C"'
 }
 
+# SHIM: root's first lines to put a grub-editenv of its own first on the PATH of each osbuild-apply@ unit, in /run, so a
+# reset takes it away
+SHIM='set -e
+mkdir -p /run/gate-bin /run/systemd/system/osbuild-apply@.service.d
+printf "%s\n" "[Service]" "Environment=PATH=/run/gate-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin" > /run/systemd/system/osbuild-apply@.service.d/60-gate.conf
+systemctl daemon-reload'
 # cut_at PHASE DELAY: power-cut the VM DELAY s after apply prints "os: PHASE" (PHASE built: its last line). At
-# "boot once" the apply sets next_entry milliseconds later, so a grub-editenv first on its PATH holds `set next_entry=`:
+# "boot once" the unit sets next_entry milliseconds later, so a grub-editenv first on its PATH holds `set next_entry=`:
 # the cut lands with pending.json on disk and next_entry not written (powercut.sh grub covers the grubenv write itself).
 cut_at() {
-  plan --reinstall --install base-files
-  C=$(committed); old=$(bootid); PRE=; PAT="^os: $1"
+  C=$(committed); old=$(bootid); PAT="^os: $1"
   [ "$1" != built ] || PAT='^built '
   if [ "$1" = "boot once" ]; then
-    PRE='PATH=/run/gate-pause:$PATH ' # /run is tmpfs: the reset removes the pause
-    root >>"$LOG" 2>&1 <<'EOF' || die "cut at boot once: could not install the grub-editenv pause"
-mkdir -p /run/gate-pause
-cat >/run/gate-pause/grub-editenv <<'P'
+    { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "cut at boot once: could not install the grub-editenv pause"
+cat >/run/gate-bin/grub-editenv <<'P'
 #!/bin/sh
-case " $* " in *" set next_entry="*) : >/run/gate-pause/held; sleep 300 ;; esac
+case " $* " in *" set next_entry="*) : >/run/gate-bin/held; sleep 300 ;; esac
 exec /usr/bin/grub-editenv "$@"
 P
-chmod 0755 /run/gate-pause/grub-editenv
+chmod 0755 /run/gate-bin/grub-editenv
 EOF
   fi
-  echo "$PRE$A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 &
-  sp=$! end=$(( $(date +%s) + 900 ))
+  echo "$A os apply --reinstall --install base-files --no-reboot" | root >"$VM/apply.out" 2>&1 &
+  sp=$! end=$(( $(date +%s) + 1200 ))
   until grep -q "$PAT" "$VM/apply.out"; do # the last grep: "built" comes right before the apply exits
     { [ "$(date +%s)" -lt $end ] && kill -0 $sp 2>/dev/null; } || grep -q "$PAT" "$VM/apply.out" || { cat "$VM/apply.out" >>"$LOG"; die "cut: apply never reached '$1'"; }
     sleep 0.2
   done
-  [ -z "$PRE" ] || wait_root 120 "test -e /run/gate-pause/held" || { cat "$VM/apply.out" >>"$LOG"; die "cut at $1: the grub-editenv pause never held"; }
+  [ "$1" != "boot once" ] || wait_root 120 "test -e /run/gate-bin/held" || { cat "$VM/apply.out" >>"$LOG"; die "cut at $1: the grub-editenv pause never held"; }
   sleep "$2"
   hack/vm.sh cut
   kill $sp 2>/dev/null || : # the reset guest never closes the session
@@ -559,65 +645,61 @@ EOF
   cat "$VM/apply.out" >>"$LOG"
   # the reset guest prints nothing more: a "built" line means the apply had returned, and promised the one-time boot
   T=$(sed -n 's/.* tries \(agentbox-[^ ]*\) once.*/\1/p' "$VM/apply.out")
-  G=$(sed -n 's/^os: clone gen-[0-9]* -> \(gen-[0-9]*\)$/\1/p' "$VM/apply.out")
-  [ -n "$G" ] || die "cut at $1: no 'os: clone' line in the apply output"
-  log "cut: QMP system_reset $2 s after '${PAT#^}'${PRE:+ (set next_entry held)}${T:+, after the apply returned}"
+  op_gen || die "cut at $1: no row in the apply output"
+  log "cut: QMP system_reset $2 s after '${PAT#^}'${T:+, after the apply returned}"
   wait_boot "$old" 900 || die "cut at $1: no SSH after the reset"
   b=$(booted)
   log "cut at $1: back on $b"
   if [ -n "$T" ]; then
     wait_root 420 "test ! -e /var/lib/agentbox/os/pending.json" || :
-    check "cut at $1, after the apply returned: the trial $T boots and health commits it" '[ "$b" = "$T" ] && [ "$(committed)" = "$T" ]'
+    check "cut at $1, after the apply returned: the trial $T boots and commits, and its row $OP is executed" '[ "$b" = "$T" ] && [ "$(committed)" = "$T" ] && ended "executed {\"gen\":${M#gen-}}"'
   else
-    check "cut at $1: boots the committed $C" '[ "$b" = "$C" ] && [ "$(committed)" = "$C" ]'
-    LEFT="$LEFT $G" # never committed: the next build must discard it
+    check "cut at $1: boots the committed $C; the row $OP failed, and nothing of $M is left" '[ "$b" = "$C" ] && [ "$(committed)" = "$C" ] && ended "failed EFFECT_FAILED" && gone'
   fi
-  settled || :
-  [ "$1" != "boot once" ] || check "cut at boot once: pending.json was on disk, next_entry was not: health marked $G failed" 'echo "test -e /var/lib/agentbox/os/failed/$G.json" | root'
+  check "cut at $1: the audit chain has the alert that root changes the OS" '[ "$(alerts | head -n 1)" = 1 ]'
+  [ "$1" != "boot once" ] || check "cut at boot once: pending.json was on disk, next_entry was not: $M is marked failed" 'echo "test -e /var/lib/agentbox/os/failed/$M.json" | root'
   check "cut at $1: grub.cfg intact, grubenv names the committed entry, no next_entry armed" "echo 'grub-script-check /boot/grub/grub.cfg && e=\$(grub-editenv /boot/grub/grubenv list) && echo \"\$e\" | grep -qxF \"saved_entry=\$(cat /bootpart/agentbox/committed)\" && ! echo \"\$e\" | grep -q \"^next_entry=.\"' | root"
   clean_root "cut at $1 (running $b)"
   status
 }
 
 # split_env: Linux's view after a cut inside the trial's SetGrubEnv, where GRUB booted the committed generation from the
-# old grubenv while the replayed journal names the trial in next_entry and saved_entry (review-crash/both.txt). Settle
-# must undo both before it marks the trial failed, or a later boot runs the failed trial.
+# old grubenv while the replayed journal names the trial in next_entry and saved_entry (review-crash/both.txt). The
+# settle that a health run has rootd start must undo both before it marks the trial failed, or a later boot runs it.
 split_env() {
-  plan --reinstall --install base-files
-  build
+  build --reinstall --install base-files
   C=$(committed)
   root >>"$LOG" 2>&1 <<EOF || die "split grubenv: could not set it up"
 flock /var/lib/agentbox/os/lock sh -ec 'grub-editenv /boot/grub/grubenv set saved_entry=$E; sed -i "s/\"bootId\":\"[^\"]*\"/\"bootId\":\"gate\"/" /var/lib/agentbox/os/pending.json; grep -q "\"bootId\":\"gate\"" /var/lib/agentbox/os/pending.json'
 EOF
-  check "split grubenv: Settle puts back saved_entry=$C and clears next_entry, then fails $M" 'wait_root 180 "$A os health; test ! -e /var/lib/agentbox/os/pending.json" && echo "l=\$(grub-editenv /boot/grub/grubenv list) && echo \"\$l\" | grep -qx saved_entry=$C && echo \"\$l\" | grep -qx next_entry= && test -e /var/lib/agentbox/os/failed/$M.json" | root'
+  check "split grubenv: settling puts back saved_entry=$C and clears next_entry" 'wait_root 180 "$A os health; test ! -e /var/lib/agentbox/os/pending.json" && echo "l=\$(grub-editenv /boot/grub/grubenv list) && echo \"\$l\" | grep -qx saved_entry=$C && echo \"\$l\" | grep -qx next_entry=" | root'
+  failed "split grubenv"
   status
 }
 
-# env_fail: the next_entry write fails after its rename (a grub-editenv shim fails its list check once). GRUB may boot
-# gen-M, so it stays pending, as a power cut there leaves it, and the next boot tries it once.
+# env_fail: the next_entry write fails after its rename (a grub-editenv shim fails its list check once), so GRUB may boot
+# gen-M, which the arm leaves pending, as a power cut there does. No reboot follows: rootd takes the one-time boot back,
+# and only then ends the row.
 env_fail() {
-  plan --reinstall --install base-files
-  root >>"$LOG" 2>&1 <<'EOF' || die "next_entry write: could not install the grub-editenv shim"
-mkdir -p /run/gate-shim
-printf '%s\n' '#!/bin/sh' 'if [ "$2" = list ] && grep -q "^next_entry=agentbox-" "$1" && rm /run/gate-shim/once 2>/dev/null; then exit 1; fi' \
-  'exec /usr/bin/grub-editenv "$@"' > /run/gate-shim/grub-editenv
-chmod 0755 /run/gate-shim/grub-editenv
-touch /run/gate-shim/once
+  { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "next_entry write: could not install the grub-editenv shim"
+printf '%s\n' '#!/bin/sh' 'if [ "$2" = list ] && grep -q "^next_entry=agentbox-" "$1" && rm /run/gate-bin/once 2>/dev/null; then exit 1; fi' \
+  'exec /usr/bin/grub-editenv "$@"' > /run/gate-bin/grub-editenv
+chmod 0755 /run/gate-bin/grub-editenv
+touch /run/gate-bin/once
 EOF
-  ! echo "PATH=/run/gate-shim:\$PATH $A os apply --approve $H --no-reboot" | root >"$VM/apply.out" 2>&1 || die "next_entry write: the apply did not fail"
-  cat "$VM/apply.out" >>"$LOG"
-  echo 'rm -r /run/gate-shim' | root >>"$LOG" 2>&1
-  E=$(sed -n 's/^os: boot once: //p' "$VM/apply.out") M=$(sed -n 's/^os: boot once: agentbox-\(gen-[0-9]*\)-.*/\1/p' "$VM/apply.out")
-  [ -n "$M" ] || die "next_entry write: the apply never reached boot once"
-  check "next_entry write fails after its rename: $M stays pending and armed, not discarded" 'grep -q "stays pending" "$VM/apply.out" && echo "test -e /var/lib/agentbox/os/pending.json && test -d /bootpart/agentbox/gens/$M && grub-editenv /boot/grub/grubenv list | grep -qx next_entry=$E" | root'
-  trial "next_entry write failed"
+  C=$(committed) old=$(bootid)
+  ! apply --reinstall --install base-files || die "next_entry write: the apply did not fail"
+  echo 'rm -r /run/gate-bin /run/systemd/system/osbuild-apply@.service.d && systemctl daemon-reload' | root >>"$LOG" 2>&1
+  check "next_entry write fails after its rename: the arm left $M pending, and rootd took its one-time boot back" 'grep -q "stays pending: the next boot tries it once or falls back" "$VM/apply.out" && grep -q "^agentbox: ALERT: trial agentbox-$M-.* disarmed: the box never rebooted into it" "$VM/apply.out"'
+  failed "next_entry write"
+  check "next_entry write: saved_entry names $C, which still runs, with no reboot" 'vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C" && [ "$(bootid)" = "$old" ] && [ "$(booted)" = "$C" ]'
+  status
 }
 
 sc_cuts() {
   # the logged run at the end needs room on the replay disk: a short one fails now, not after the cuts (#545)
   r=$(hack/powercut.sh room 2>&1) || die "cuts: $r"
   up
-  LEFT=
   cut_at clone 0
   cut_at "nspawn: apt-get install" 3
   cut_at "initrd gate" 0
@@ -626,9 +708,7 @@ sc_cuts() {
   cut_at built 0
   split_env
   env_fail
-  plan --reinstall --install base-files
-  build; trial "after the cuts"
-  check "after the cuts: the interrupted builds$LEFT are gone (subvolume, boot dir, grub.cfg entry)" '[ -n "$LEFT" ] && echo "btrfs subvolume list / | grep -qw @$M || exit 1; for g in $LEFT; do ! btrfs subvolume list / | grep -qw @\$g && test ! -e /bootpart/agentbox/gens/\$g && ! grep -q \"agentbox-\$g-\" /boot/grub/grub.cfg || exit 1; done" | root'
+  build --reinstall --install base-files; trial "after the cuts"
   check "after the cuts: at most three generations (boot dirs and subvolumes)" '[ "$(echo "ls -d /bootpart/agentbox/gens/gen-[1-9]* | wc -l" | root)" -le 3 ] && [ "$(echo "btrfs subvolume list / | grep -cx \".* path @gen-[1-9][0-9]*\"" | root)" -le 3 ]'
   # agent pc's first 5 tasks run before the log, so that each logged task start also prunes (KeepTaskStart is 5)
   pc_cli || die "agent pc: could not set up sh tasks"
@@ -636,22 +716,21 @@ sc_cuts() {
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
   boot_bg hack/powercut.sh log boot
-  plan --reinstall --install base-files
-  build; trial "logged apply"
+  build --reinstall --install base-files; trial "logged apply"
   # a failed trial, logged. It breaks in its own subvolume, not in /bootpart: a deleted kernel would leave GRUB a
   # next_entry with no kernel, which powercut.sh grub fails. Its /boot device never appears, emergency mode reboots
-  # it, and health's Settle marks it failed on the committed boot. W1..W2 runs from SSH on that boot, before health's
-  # first run, to the settle.
-  plan --reinstall --install base-files
-  build
+  # it, and on the committed boot rootd has it settled and deleted, by units that are held until W1 is read. W1..W2 runs
+  # from SSH on that boot to the end of the row.
+  build --reinstall --install base-files
   with_top "sed -i 's|^/bootpart/agentbox/gens/$M /boot none bind[^ ]*|/dev/disk/by-uuid/00000000-0000-4000-8000-000000000000 /boot ext4 defaults|' \$T/@$M/etc/fstab && grep -q '^/dev/disk/by-uuid/00000000-0000-4000-8000-000000000000 /boot ' \$T/@$M/etc/fstab" || die "logged failed trial: could not break fstab"
+  hold 300 || die "logged failed trial: could not hold the units"
   C=$(committed); old=$(bootid); reboot_vm
   wait_gen "$C" "$old" 1200 || die "logged failed trial: not back on $C"
   W1=$(hack/powercut.sh at)
   check "logged failed trial: back on $C, with $M still pending" 'echo "test -e /var/lib/agentbox/os/pending.json" | root'
-  settled || :
+  release || die "logged failed trial: could not release the units"
+  failed "logged failed trial"
   W2=$(hack/powercut.sh at)
-  check "logged failed trial: health's Settle marked $M failed" 'echo "test -e /var/lib/agentbox/os/failed/$M.json && test ! -e /var/lib/agentbox/os/pending.json" | root'
   # agent pc's 6th and 7th tasks, logged: each start takes a task-start snapshot, then prune deletes the oldest past 5
   pc_cli || die "agent pc: could not set up sh tasks"
   W3=$(hack/powercut.sh at)
@@ -680,8 +759,8 @@ dpkg-query -W -f '${source:Package} ${Version} ${db:Status-Abbrev}\n' | awk '$1 
 dpkg-query -W -f '${Version} ${db:Status-Abbrev}\n' busybox-initramfs | awk '$2 == "ii" {print $1}'
 EOF
 }
-# taken: the packages the last plan takes from the pocket PRO
-taken() { awk -v p="/$PRO" '$1 == "Inst" && index($0, p) {print $2}' "$VM/plan.out"; }
+# taken: the packages that the row OP takes from the pocket PRO, a test origin
+taken() { closure | awk -v s="test/$PRO" '$1 == "Inst" && $4 == s {print $2}'; }
 # initrd_busybox: the booted kernel's initrd has busybox as a file and cat as a link to it (dracut's busybox module runs
 # before its base module, so the applet links take the place of coreutils)
 initrd_busybox() { root <<'EOF'
@@ -708,24 +787,24 @@ set -e
 M=http://archive.ubuntu.com/ubuntu; [ "\$(dpkg --print-architecture)" = amd64 ] || M=http://ports.ubuntu.com/ubuntu-ports
 printf '[{"uri": "%s", "suite": "$PRO", "keyFile": "/var/lib/agentbox/current/apt/trusted.gpg.d/ubuntu-archive.gpg", "packages": [%s]}]\n' \
   "\$M" "\$(printf '"%s",' $ALLOW | sed 's/,\$//')" > /etc/agentbox/test-os-origins.json
+printf '%s\n' '[Service]' 'Environment=AGENTBOX_TEST_OS_ORIGINS=/etc/agentbox/test-os-origins.json' > /etc/systemd/system/agentbox-rootd.service.d/60-gate.conf
+systemctl daemon-reload
+systemctl restart agentbox-rootd.service agentboxd.service
+$A maint | tee /dev/stderr | grep -q '"lists":"refreshed"'
 EOF
-  PLANENV=AGENTBOX_TEST_OS_ORIGINS=/etc/agentbox/test-os-origins.json
   P0=$(vssh findmnt -no FSROOT /); P0=${P0#/@}
-  plan "$(dracut_bins)--install busybox-initramfs"
-  DV=$(sed -n 's/^  Inst dracut-core [^ ]* -> \([^ ]*\) .*/\1/p' "$VM/plan.out")
-  BV=$(sed -n 's/^  Inst busybox-initramfs \([^ ]* -> \)\{0,1\}\([^ ]*\) \[.*/\2/p' "$VM/plan.out")
-  [ -n "$DV" ] && [ -n "$BV" ] || die "proposed: the plan upgrades no dracut-core or installs no busybox-initramfs"
-  log "proposed: the plan takes $(taken | xargs) from $PRO"
-  check "proposed: the plan takes nothing from $PRO but $ALLOW" 'for p in $(taken); do case " $ALLOW " in *" $p "*) ;; *) exit 1 ;; esac; done'
-  build
+  build "$(dracut_bins)--install busybox-initramfs"
+  DV=$(closure | sed -n 's/^Inst dracut-core \([^ ]*\) .*/\1/p') BV=$(closure | sed -n 's/^Inst busybox-initramfs \([^ ]*\) .*/\1/p')
+  [ -n "$DV" ] && [ -n "$BV" ] || die "proposed: $OP upgrades no dracut-core or installs no busybox-initramfs"
+  log "proposed: $OP takes $(taken | xargs) from $PRO"
+  check "proposed: $OP takes nothing from $PRO but $ALLOW" 'p=$(taken) && [ -n "$p" ] && for p in $p; do case " $ALLOW " in *" $p "*) ;; *) exit 1 ;; esac; done'
   check "proposed: dracut $DV re-made initrd.img-$K in the nspawn (newer than $P0's)" 'echo "test /bootpart/agentbox/gens/$M/initrd.img-$K -nt /bootpart/agentbox/gens/$P0/initrd.img-$K" | root'
   trial "proposed: dracut $DV, busybox-initramfs $BV"
   check "proposed: every installed dracut binary at $DV, busybox-initramfs at $BV" '[ "$(pvers | xargs)" = "$DV $BV" ]'
   initrd_ok proposed
   # the initrd gate of this build runs the lsinitrd of dracut $DV, which the running generation now has
   M1=$M
-  plan --reinstall --install "linux-image-$K"
-  build
+  build --reinstall --install "linux-image-$K"
   check "second apply from $M1: dracut $DV rebuilt initrd.img-$K in the nspawn, and its lsinitrd listed it for the initrd gate" 'echo "test /bootpart/agentbox/gens/$M/initrd.img-$K -nt /bootpart/agentbox/gens/$M1/initrd.img-$K" | root'
   trial "second apply from $M1"
   initrd_ok "second apply"
@@ -748,14 +827,66 @@ EOF
   check "Tang back while the LUKS prompt waits: clevis unlocks with no input, no reboot" 'echo "journalctl -b -t clevis-luks-askpass -o cat" | root | grep -q "^Unlocked " && [ "$(grep -ac "reboot: Restarting system" "$S")" = 1 ]'
 }
 
+# bootpart_ro: rootd's mount table has /bootpart read-only
+bootpart_ro() { root <<'EOF'
+awk '$5 == "/bootpart" {n++; print; if ($6 !~ /^ro(,|$)/) rw = 1} END {exit !(n && !rw)}' "/proc/$(systemctl show -P MainPID agentbox-rootd.service)/mountinfo"
+EOF
+}
+
+# shellcheck disable=SC2034 # GENS is read by the check strings, which check evals, and TYPED by mac in host.sh
+sc_signed() {
+  up
+  # laptop, mac and lapprove: this machine as the laptop, its agentbox and ssh-keygen run logged, as phone-gate.sh has it
+  # shellcheck source=hack/phone-gate/host.sh
+  . hack/phone-gate/host.sh
+  laptop
+  C=$(committed) GENS=$(vssh ls /bootpart/agentbox/gens | xargs)
+  vssh "$A os plan --install hello" >"$VM/plan.out" 2>&1 || { cat "$VM/plan.out" >>"$LOG"; die "signed: boxadmin's os plan failed: $(tail -n 3 "$VM/plan.out")"; }
+  cat "$VM/plan.out" >>"$LOG"
+  OP=$(sed -n 's/^\(pnd_[0-9A-Z]*\) waits for an approver.s signature: .*/\1/p' "$VM/plan.out")
+  [ -n "$OP" ] || die "signed: no row in the os plan output"
+  check "signed: boxadmin's os plan, with no sudo, leaves $OP pending, with nothing built and the OS lock free" '[ "$(row)" = pending ] && [ "$(vssh ls /bootpart/agentbox/gens | xargs)" = "$GENS" ] && vssh "$A os status" | grep -qx "OS lock:     free"'
+  X=$(closure | head -n 1 | cut -c 1-8)
+  TYPED="$(printf %s "$X" | tr 0-9a-f 1-9a-f0)\n"
+  lapprove wrong "$VM/id_vm" "$OP" || :
+  check "signed: a wrong closure prefix signs nothing: typed_mismatch, no ssh-keygen run, and $OP still waits" 'grep -q "Type the first 8 hex digits of the closure hash: " "$L/wrong.out" && grep -q "$X" "$L/wrong.out" && grep -q "^agentbox: typed_mismatch: " "$L/wrong.err" && [ "$(cat "$L/wrong.rc")" = 1 ] && [ ! -e "$L/keygen" ] && [ "$(row)" = pending ]'
+  old=$(bootid) TYPED="$X\n"
+  lapprove right "$VM/id_vm" "$OP" || :
+  check "signed: the right prefix signs once, and the box takes it" '[ "$(cat "$L/right.rc")" = 0 ] && grep -q ": $OP: approved; " "$L/right.out" && [ "$(wc -l <"$L/keygen")" -eq 1 ]'
+  rm -r "${L:?}"
+  wait_boot "$old" 1800 || die "signed: the approved $OP rebooted nothing: $(row)"
+  M=$(vssh findmnt -no FSROOT /); M=${M#/@} E=$(booted)
+  check "signed: the box built $M and rebooted into it by itself" 'case " $GENS " in *" $M "*) exit 1 ;; esac; [ "$E" != "$C" ]'
+  commits signed
+  check "signed: hello runs, and no alert says that root changed the OS" 'vssh hello && alerted 0'
+  check "signed: os apply --approve is an unknown flag, and changes nothing" '! r=$(echo "$A os apply --approve $X 2>&1" | root) && printf "%s\n" "$r" | grep -qx "flag provided but not defined: -approve" && [ "$(committed)" = "$E" ]'
+  check "signed: rootd's mount table has /bootpart read-only" 'bootpart_ro'
+  # rootd stopped in a trial boot. Health's word is held until rootd is down, so the trial can't commit first. A plain stop
+  # of rootd's sockets would stop auditd too, which requires one of them
+  echo "mkdir -p $HOLD && touch $HOLD/commit" | root >>"$LOG" 2>&1 || die "rootd stopped: could not hold the commit"
+  build --reinstall --install base-files
+  C=$(committed); old=$(bootid); reboot_vm
+  wait_gen "$E" "$old" 900 || die "rootd stopped: the trial never came up"
+  old=$(bootid) t0=$(date +%s)
+  root >>"$LOG" 2>&1 <<EOF || die "rootd stopped: could not stop it"
+systemctl stop --job-mode=ignore-requirements \$(systemctl show -P TriggeredBy agentbox-rootd.service) agentbox-rootd.service && rm $HOLD/commit
+EOF
+  wait_gen "$C" "$old" $((DEADLINE + 900)) || die "rootd stopped: never fell back"
+  log "rootd stopped: back on $C $(( $(date +%s) - t0 )) s later"
+  check "rootd stopped in the trial boot of $M: health ran on, nothing committed it, and the boot deadline fell back to $C" '[ "$(committed)" = "$C" ] && deadline_fired "$E" && echo "journalctl -b -1 -o cat -u agentbox-health.service" | root | grep -qF "trial $E not committed yet" && echo "! journalctl -o cat -u osbuild-apply@$M.service | grep -qF \"os: committed \"" | root'
+  failed "rootd stopped"
+  status
+}
+
 : >"$LOG"
 [ "$1" != install ] || : >"$OUT"
 [ "$ENC" != tpm2+tang ] || trap 'hack/vm.sh tang down >/dev/null 2>&1 || :' EXIT
 for s; do
-  case "$s" in install|setup|cycles|breaks|cuts|proposed) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
+  case "$s" in install|setup|cycles|breaks|cuts|proposed|signed) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
 done
-{ echo "== journal: agentbox-health, agentbox-boot-deadline (every boot; @var_log persists across generations)"
+{ echo "== journal: agentbox-health, agentbox-boot-deadline, rootd's OS changes (every boot; @var_log persists across generations)"
   echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"' | root
+  echo 'journalctl --no-pager -o short-iso -u agentbox-rootd.service | grep -e " os: " -e " os.healthy: " -e "ALERT " -e "alert " -e " pending pnd_" -e " gen-[0-9]* is healthy" -e " the commit of "' | root
 } >>"$LOG" 2>&1 || :
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done

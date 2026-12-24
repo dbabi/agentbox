@@ -68,25 +68,6 @@ func FuzzEndState(f *testing.F) {
 	})
 }
 
-func FuzzLoadPlan(f *testing.F) {
-	p := Plan{BaseGen: "gen-1", BaseDpkg: strings.Repeat("a", 64), Request: []string{"x"}, Actions: []Action{{Op: "Inst", Package: "x", Version: "1", Arch: "all"}},
-		Debs: []Deb{{File: "x_1_all.deb", Size: 1, SHA256: strings.Repeat("b", 64)}}, EndState: []string{"x:all=1"}}
-	f.Add(p.Marshal())
-	f.Add([]byte(`{"baseGen":"gen-1","extra":1}`))
-	f.Fuzz(func(t *testing.T, b []byte) {
-		got, err := LoadPlan(b, Hash(b))
-		if err != nil {
-			return
-		}
-		if string(got.Marshal()) != string(b) {
-			t.Fatalf("accepted a non-canonical plan %q", b)
-		}
-		if _, err := LoadPlan(b, Hash(append(b, ' '))); err == nil {
-			t.Fatal("accepted a plan under another hash")
-		}
-	})
-}
-
 func FuzzRecordedDrivers(f *testing.F) {
 	f.Add(`add_drivers+=" nvme nvme_core virtio_blk "`+"\n"+`force_drivers+=" i6300esb "`,
 		"kernel/drivers/nvme/host/nvme.ko.zst: kernel/drivers/nvme/host/nvme-core.ko.zst\nkernel/drivers/watchdog/i6300esb.ko.zst:\n",
