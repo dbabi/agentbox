@@ -1017,7 +1017,7 @@ func TestPhoneSetupApps(t *testing.T) {
 
 // #749: a deploy binds tailnet and service, with serviceReused empty unless another owner had the Service last: then P
 // holds its name, which the approver types beside the exposure. tailnet:443 and a Service with the box's own name are
-// FLOOR_NEVER{exposure_443} with no P; egress still waits for #750.
+// FLOOR_NEVER{exposure_443} with no P.
 func TestDeployExposure(t *testing.T) {
 	x := newServeRig(t, "tag:a")
 	bind := func(exposure string) (ops.Denial, map[string]any) {

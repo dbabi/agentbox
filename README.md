@@ -139,7 +139,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
 | Phone approvals | A passkey on your phone can approve reversible requests, on a page served only on your Tailscale network. Of these, a box runs two today: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. See [Phone][phone]. |
 | Workspace snapshots | An agent can snapshot its workspace and ask to put it back to an earlier snapshot. The restore waits for your approval. |
-| Apps | An agent can deploy an app. The box builds it offline and runs it in a pod with no network. With your signature it is served on your Tailscale network, never at the approval page's address. That has run only against a stand-in for Tailscale. |
+| Apps | An agent can deploy an app. The box builds it offline and runs it in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your Tailscale network, never at the approval page's address. That has run only against a stand-in for Tailscale. |
 | Alerts on your phone | The box's own [ntfy](https://ntfy.sh) server sends its alerts to your phone over Tailscale: a request that waits for you, a failure, or a task that ended. See [Phone][phone]. |
 
 [Architecture][arch] covers the rest, such as the operation registry, the task environment and `agentbox why`.
@@ -216,7 +216,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps with no network, apps on the Tailscale network, file writes and package changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: network access for apps, other OS changes by agents, and nightly updates.
+7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and package changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: other OS changes by agents, and nightly updates.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 

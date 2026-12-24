@@ -14,6 +14,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"os/user"
@@ -753,6 +754,7 @@ type request struct {
 	Host     string `json:"host,omitempty"`
 	Port     int    `json:"port,omitempty"`
 	Task     string `json:"task,omitempty"`
+	App      int    `json:"app,omitempty"` // resolve-proxy.sock resolve: the app's M, in place of a task (#750)
 	Svc      string `json:"svc,omitempty"`
 	Entry    string `json:"entry,omitempty"`
 	Call     string `json:"call,omitempty"` // audit-seal.sock: auditd's audit.create or audit.seal
@@ -873,11 +875,20 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		return s.llmRecycle()
 	case len(sock) > 8 && sock[:8] == "resolve-" && r.Op == "resolve":
 		svc := sock[8:]
+		if r.App != 0 && (svc != "proxy" || r.Task != "") {
+			return fail("bad_request") // only the proxy serves apps, and a CONNECT is a task's or an app's
+		}
 		e, err := resolve.ParseEntry(r.Host + ":" + strconv.Itoa(r.Port))
 		if err != nil {
 			return fail(resolve.NotAllowlisted) // a name no list can hold
 		}
-		addrs, exp, err := s.svc.Resolve(context.Background(), svc, r.Task, e)
+		var addrs []netip.Addr
+		var exp time.Time
+		if r.App != 0 {
+			addrs, exp, err = s.svc.ResolveApp(context.Background(), r.App, e)
+		} else {
+			addrs, exp, err = s.svc.Resolve(context.Background(), svc, r.Task, e)
+		}
 		if err != nil {
 			var rf *resolve.Refused
 			if errors.As(err, &rf) {
@@ -914,7 +925,15 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		return s.tasks.stop(r.Task, r.Reason)
 	case (sock == sockGate || strings.HasPrefix(sock, "resolve-")) && r.Op == "task.list_live":
 		// the proxy gets no canary; the gate and git get no attach session, which has no socket of theirs (#90)
-		return s.tasks.listLive(sock == sockGate || sock == "resolve-git" || sock == "resolve-keys", sock == "resolve-proxy" || sock == "resolve-keys")
+		rep := s.tasks.listLive(sock == sockGate || sock == "resolve-git" || sock == "resolve-keys", sock == "resolve-proxy" || sock == "resolve-keys")
+		if sock == "resolve-proxy" && rep["ok"] == true { // and only the proxy serves apps (#750)
+			apps, err := s.liveEgress()
+			if err != nil {
+				return fail("registry")
+			}
+			rep["apps"] = apps
+		}
+		return rep
 	case sock == "resolve-keys" && r.Op == "task.tainted":
 		return s.taskTainted(r.Task)
 	}

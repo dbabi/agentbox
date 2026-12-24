@@ -100,6 +100,13 @@ func TestResolve(t *testing.T) {
 	if r["op"] != "resolve" || r["host"] != "a.example" || r["port"] != 443.0 || r["task"] != "task_01" || len(r) != 4 {
 		t.Fatalf("request %v", r)
 	}
+	// a dial for an app names the app, and no task (#750)
+	if _, err := (Dialer{Sock: f.sock, App: 7}).resolve(context.Background(), "a.example", 443); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.requests()[1]; r["app"] != 7.0 || r["task"] != "" || len(r) != 5 {
+		t.Fatalf("an app's request %v", r)
+	}
 	for host, want := range map[string]string{"nl.example": resolve.NotAllowlisted, "np.example": resolve.NonPublic,
 		"nx.example": resolve.NoSuchName, "un.example": resolve.Unavailable, "br.example": resolve.Unavailable,
 		"empty.example": resolve.Unavailable, "zone.example": resolve.Unavailable, "mapped.example": resolve.Unavailable,

@@ -113,6 +113,9 @@ type Server struct {
 	// RiskOps are the ops whose riskEscalated is true, on a test box (AGENTBOX_TEST_RISK_OPS); never ask.quote or
 	// ask.batch.
 	RiskOps []string
+	// Apps, if set, serves rootd's app.register and app.revoke: the proxy's app sockets (#750). Unset, they are unknown
+	// calls.
+	Apps *Apps
 	// MissingApps are the app names Cedar sees as missing, owned by no agent, on a test box (AGENTBOX_TEST_MISSING_APPS,
 	// #746): every other named app is the executor's own. The hook only takes permits away, so the gates can still
 	// check what Cedar's missing permit gives, which no real request can get now.
@@ -163,12 +166,17 @@ type task struct {
 	// rootd keeps it on the task's registry row, and a task rebound after an agentboxd restart takes it from
 	// task.list_live: a restart mid-probe loses no alert, and one after the probe lets none be forged (#221).
 	probed bool
+	// app is M on an app's socket (Apps), whose id is app-<M> and whose agent is its owner, <agent>#<N>; sock is the
+	// socket file it bound.
+	app  int
+	sock os.FileInfo
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
 // chain, trace, skills, canary} binds the task's gate socket; revoke{task} unlinks it, closes it and every connection
-// it accepted (§2.1); cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and
-// answers the new set's policyDigest, or its error with the old set kept.
+// it accepted (§2.1); app.register{app, uid, owner} and app.revoke{app} do the same for an app's egress socket (Apps);
+// cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new
+// set's policyDigest, or its error with the old set kept.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -180,6 +188,8 @@ func (s *Server) Control(line []byte) map[string]any {
 		Skills       []string
 		Request, CLI string
 		Prompt       string
+		App, UID     int
+		Owner        string
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -194,6 +204,19 @@ func (s *Server) Control(line []byte) map[string]any {
 		return map[string]any{"ok": true, "socket": s.sockPath(r.Task)}
 	case "revoke":
 		return map[string]any{"ok": s.revoke(r.Task)}
+	case "app.register":
+		if s.Apps == nil {
+			break
+		}
+		if err := s.registerApp(r.App, r.UID, r.Owner); err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		return map[string]any{"ok": true, "socket": s.Apps.sockPath(r.App)}
+	case "app.revoke":
+		if s.Apps == nil {
+			break
+		}
+		return map[string]any{"ok": s.Apps.revoke(r.App)}
 	case "cache.purge":
 		if s.Purge == nil {
 			break
@@ -322,37 +345,83 @@ func (s *Server) register(r reg, probed bool) error {
 		}
 		return errors.New("task already registered")
 	}
-	dir := filepath.Dir(s.sockPath(id))
+	t := &task{id: id, agent: agent, canary: c, chain: chain, trace: r.Trace, skills: r.Skills, uid: uid, path: s.sockPath(id), conns: map[net.Conn]bool{}, probed: probed}
+	if err := t.bind(gid, "ag-"+agent); err != nil {
+		return err
+	}
+	s.tasks[id] = t
+	go s.accept(t)
+	log.Printf("task %s (agent %s) registered: %s", id, agent, t.path)
+	return nil
+}
+
+// bind binds t's socket 0660 in the dir rootd made for it (§2.1: a real dir, this service's uid, group's gid, mode
+// 2750), over only this service's own stale socket.
+func (t *task) bind(gid uint32, group string) error {
+	dir := filepath.Dir(t.path)
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || !fi.IsDir() || st.Uid != uint32(os.Getuid()) || st.Gid != gid || fi.Mode()&(os.ModePerm|os.ModeSetgid|os.ModeSticky|os.ModeSetuid) != os.ModeSetgid|0o750 {
-		return fmt.Errorf("%s: want a dir owned by this service, group ag-%s, mode 2750", dir, agent)
+		return fmt.Errorf("%s: want a dir owned by this service, group %s, mode 2750", dir, group)
 	}
-	p := s.sockPath(id)
-	if fi, err := os.Lstat(p); err == nil {
+	if fi, err := os.Lstat(t.path); err == nil {
 		if fi.Mode().Type() != os.ModeSocket {
-			return fmt.Errorf("%s exists and is not a socket", p)
+			return fmt.Errorf("%s exists and is not a socket", t.path)
 		}
-		os.Remove(p) // our own stale socket from before a restart (§2.1)
+		os.Remove(t.path) // our own stale socket from before a restart (§2.1)
 	}
-	ln, err := net.Listen("unix", p)
+	ln, err := net.Listen("unix", t.path)
 	if err != nil {
 		return err
 	}
-	ln.(*net.UnixListener).SetUnlinkOnClose(false) // revoke unlinks first, so a new task socket never races the close
-	if err := os.Chmod(p, 0o660); err != nil {
+	ln.(*net.UnixListener).SetUnlinkOnClose(false) // end unlinks first, so a new socket at the path never races the close
+	if err := os.Chmod(t.path, 0o660); err != nil {
 		ln.Close()
-		os.Remove(p)
+		os.Remove(t.path)
 		return err
 	}
-	t := &task{id: id, agent: agent, canary: c, chain: chain, trace: r.Trace, skills: r.Skills, uid: uid, ln: ln, path: p, conns: map[net.Conn]bool{}, probed: probed}
-	s.tasks[id] = t
-	go s.accept(t)
-	log.Printf("task %s (agent %s) registered: %s", id, agent, p)
+	t.ln = ln
 	return nil
+}
+
+// end unlinks t's socket and closes it and every connection it accepted.
+func (t *task) end() {
+	os.Remove(t.path)
+	t.ln.Close()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ended = true
+	for c := range t.conns {
+		c.Close()
+	}
+}
+
+// hold adds a connection t accepted to those end closes; false: t ended first.
+func (t *task) hold(c net.Conn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ended {
+		return false
+	}
+	t.conns[c] = true
+	return true
+}
+
+func (t *task) drop(c net.Conn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.conns, c)
+}
+
+// String names t in the log.
+func (t *task) String() string {
+	if t.app != 0 {
+		return t.id
+	}
+	return "task " + t.id
 }
 
 func (s *Server) revoke(id string) bool {
@@ -363,14 +432,7 @@ func (s *Server) revoke(id string) bool {
 	if t == nil {
 		return false
 	}
-	os.Remove(t.path)
-	t.ln.Close()
-	t.mu.Lock()
-	t.ended = true
-	for c := range t.conns {
-		c.Close()
-	}
-	t.mu.Unlock()
+	t.end()
 	s.mu.Lock()
 	delete(s.jobs, id)
 	s.mu.Unlock()
@@ -738,8 +800,8 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 	return ok(map[string]any{"stopped": reason})
 }
 
-// Rebind registers every live task rootd lists (task.list_live), after a restart, with its probe state, and for the
-// gate its trace and skills.
+// Rebind registers every live task rootd lists (task.list_live), after a restart, with its probe state, for the gate
+// with its trace and skills, and for the proxy every live app with an egress list.
 func (s *Server) Rebind(list []byte) error {
 	var r struct {
 		OK    bool `json:"ok"`
@@ -747,6 +809,10 @@ func (s *Server) Rebind(list []byte) error {
 			reg
 			Probed bool
 		} `json:"tasks"`
+		Apps []struct {
+			App, UID int
+			Owner    string
+		} `json:"apps"`
 	}
 	if err := json.Unmarshal(list, &r); err != nil || !r.OK {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
@@ -754,6 +820,14 @@ func (s *Server) Rebind(list []byte) error {
 	for _, t := range r.Tasks {
 		if err := s.register(t.reg, t.Probed); err != nil {
 			log.Printf("task %s: rebind: %v", t.Task, err)
+		}
+	}
+	for _, a := range r.Apps {
+		if s.Apps == nil {
+			break // rootd lists apps on the proxy's resolve socket alone
+		}
+		if err := s.registerApp(a.App, a.UID, a.Owner); err != nil {
+			log.Printf("app-%d: rebind: %v", a.App, err)
 		}
 	}
 	return nil

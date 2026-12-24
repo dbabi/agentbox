@@ -275,16 +275,22 @@ func auditExport(out io.Writer) error {
 }
 
 // auditDenial is `agentbox audit denial <id>` (§9 Access): one line for each DENY record with denial id id, and, in
-// chain order with them, one for each DENY_FLOOD of their task and enforcer, which counts the refusals past the task's
-// cap. It reads the chain as audit verify does, so bytes a torn record declares and lines off the chain are never
+// chain order with them, one for each DENY_FLOOD of their task or app and enforcer, which counts the refusals past that
+// one's cap. It reads the chain as audit verify does, so bytes a torn record declares and lines off the chain are never
 // shown, and it fails when the chain doesn't verify, after the records it read before the break.
 func auditDenial(out io.Writer, dir, id string) error {
-	type group struct{ task, by string }
+	type group struct{ task, app, by string }
+	of := func(d ops.DenyRecord) group { // app: an app's record, as the line shows it (#750)
+		if d.App != nil {
+			return group{d.Task, fmt.Sprintf(" app=%d", *d.App), d.By}
+		}
+		return group{d.Task, "", d.By}
+	}
 	type rec struct {
 		audit.Record
-		d ops.DenyRecord // a DENY_FLOOD fills task, by and count
+		d ops.DenyRecord // a DENY_FLOOD fills task or app, by and count
 	}
-	var recs []rec // the hits, and every task's DENY_FLOOD: which are the hits' is known only at the end
+	var recs []rec // the hits, and every task's or app's DENY_FLOOD: which are the hits' is known only at the end
 	hits := map[group]bool{}
 	_, err := audit.WalkDir(dir, func(_ uint64, r audit.Record, _ string) {
 		var d ops.DenyRecord
@@ -292,9 +298,9 @@ func auditDenial(out io.Writer, dir, id string) error {
 			return
 		}
 		if r.Type == "DENY" && d.ID == id {
-			hits[group{d.Task, d.By}] = true
+			hits[of(d)] = true
 			recs = append(recs, rec{r, d})
-		} else if r.Type == "DENY_FLOOD" && d.Task != "" {
+		} else if r.Type == "DENY_FLOOD" && (d.Task != "" || d.App != nil) {
 			recs = append(recs, rec{r, d})
 		}
 	})
@@ -315,13 +321,13 @@ func auditDenial(out io.Writer, dir, id string) error {
 	for _, r := range recs {
 		d, where := r.d, fmt.Sprintf("producer=%s seq=%d at=%s", val(r.Producer), r.Seq, at(r.TsWall))
 		if r.Type == "DENY_FLOOD" {
-			if hits[group{d.Task, d.By}] {
-				fmt.Fprintf(out, "DENY_FLOOD task=%s by=%s count=%d %s\n", val(d.Task), val(d.By), d.Count, where)
+			if hits[of(d)] {
+				fmt.Fprintf(out, "DENY_FLOOD task=%s by=%s%s count=%d %s\n", val(d.Task), val(d.By), of(d).app, d.Count, where)
 			}
 			continue
 		}
-		line := fmt.Sprintf("DENY id=%s code=%s what=%s by=%s task=%s agent=%s op=%s", val(d.ID), val(d.Code), val(d.What),
-			val(d.By), val(d.Task), val(d.Agent), val(d.Op))
+		line := fmt.Sprintf("DENY id=%s code=%s what=%s by=%s task=%s agent=%s op=%s%s", val(d.ID), val(d.Code), val(d.What),
+			val(d.By), val(d.Task), val(d.Agent), val(d.Op), of(d).app)
 		var sub map[string]json.RawMessage // each field of the subject is a field of the line
 		b, _ := json.Marshal(d.Subject)
 		json.Unmarshal(b, &sub)
