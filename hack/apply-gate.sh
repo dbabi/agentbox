@@ -3,8 +3,8 @@
 # OS runs on root's path (#740): `agentbox os apply ... --no-reboot` has rootd build it at once in osbuild-apply@, with an
 # alert in place of an approver's signature, and the gate makes the reboot. Every scenario checks that alert, once in the
 # audit chain and once to ntfy, and how rootd's row of the change ended.
-#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed ...]
-#   default: the first five, in order; proposed and signed run only when named
+#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health ...]
+#   default: the first five, in order; proposed, signed and health run only when named
 # uefi (default) is the arm64 VM, bios the amd64 one under TCG (hack/gate.sh's boot modes).
 # install  hack/gate.sh's unattended install and install checks.
 # setup    checks what firstboot left (gate.sh's release as /var/lib/agentbox/current, agentbox-health.timer enabled,
@@ -60,6 +60,14 @@
 #          itself, and the row ends executed, with no alert that root changed the OS. `os apply --approve` is an unknown
 #          flag, and /bootpart is read-only in rootd's mount table. Last, with rootd stopped in a trial boot nothing
 #          commits, and the boot deadline falls back.
+# health   what a trial has to be before it commits (#741). Each of these is put in a trial after its build, alone: ntfy that
+#          exits at each start, a masked agentbox-keys, a DNS server that never answers, a flush of the firewall at boot,
+#          disk.reserve_bytes above the free space, and a tailnet that the base is in and the trial is logged out of. Health
+#          finds that and nothing else, and the boot deadline falls back. A boot deadline that exits has health alert once
+#          and reboot into the committed generation itself. A clean trial then commits, with the tailnet up in both. So do
+#          three that differ from it only as their base does: with no DNS answer, with no IPv4 default route, and with 1.5 GiB
+#          free and a reserve of 1 GiB. That pool is over 92% full: health alerts once, and a new task is refused disk_full.
+#          A stand-in for tailscale's CLI plays the tailnet: no gate box has one.
 # Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
 # exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -67,7 +75,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed ...]}
+ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health ...]}
 case "$ENC" in none|tpm2|tpm2+tang) ;; *) echo "usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [scenario ...]" >&2; exit 2 ;; esac
 shift
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
@@ -609,6 +617,105 @@ EOF
   check "unknown saved_entry: rootd has saved_entry restored" 'wait_root 120 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C"'
 }
 
+# last_run: of a health journal on stdin, the problems the last whole run found in the trial E. A run that finds one ends
+# with the line that E is not committed yet. Its report of a failed unit to rootd (#755) is no problem of its own
+last_run() {
+  awk -v e="trial $E not committed yet" '!sub(/^agentbox: health: /, "") || / sent to rootd; triage queued: / { next } index($0, e) == 1 { last = run; run = ""; next } { run = run $0 "\n" } END { printf "%s", last }'
+}
+# unfit NAME WHY [ALSO]: the trial E, broken after its build, comes up, and the box falls back from it at the boot deadline.
+# Health found WHY in it, an extended regular expression for a whole problem, and nothing else but ALSO
+# shellcheck disable=SC2034 # WHY and ALSO are read by the check string, which check evals
+unfit() {
+  WHY=$2 ALSO=${3:-}
+  fallback "$1" $((DEADLINE + 900)) "rootflags=subvol=@$M"
+  check "$1: health found that in $M and nothing else, and the boot deadline fell back" 'h=$(echo "journalctl -b -1 -o cat -u agentbox-health.service" | root | last_run) && printf "%s\n" "$h" | grep -xE "$WHY" && ! printf "%s\n" "$h" | grep -vxE "$WHY|$ALSO" && deadline_fired "$E"'
+}
+# armed BASE: the arm of the trial that waits for its reboot recorded BASE, whether the base had a default route, a DNS answer
+# and a running Tailscale
+armed() { echo 'cat /var/lib/agentbox/os/pending.json' | root | grep -F "\"base\":{\"route\":$1,\"dns\":$2,\"tailscale\":$3}"; }
+# budget LINE: budgets.toml holds LINE alone, or the defaults with none
+budget() { echo "printf '%s\n' '$1' | $A budget set" | root >>"$LOG" 2>&1; }
+
+sc_health() {
+  up
+  NODNS='[Resolve]\nDNS=192.0.2.1\nDomains=~.\n' RC=/etc/systemd/resolved.conf.d
+  build --reinstall --install base-files
+  check "health: the arm of $M recorded that its base has a default route and DNS, and no Tailscale" 'armed true true false'
+  with_top "printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/bin/false' > \$T/@$M/etc/systemd/system/ntfy.service.d/99-gate.conf" || die "could not break ntfy"
+  unfit "ntfy exits at each start" 'ntfy\.service does not stay up: systemd restarted it [0-9]+ times'
+  # its socket fails with it, as systemd starts no socket of a masked service
+  build --reinstall --install base-files
+  with_top "ln -sf /dev/null \$T/@$M/etc/systemd/system/agentbox-keys.service" || die "could not mask agentbox-keys"
+  unfit "agentbox-keys masked" 'agentbox-keys\.service is masked, not loaded' 'agentbox-keys-svc\.socket .*|system is degraded, .*'
+  build --reinstall --install base-files
+  with_top "mkdir -p \$T/@$M$RC && printf '$NODNS' > \$T/@$M$RC/50-gate.conf" || die "could not break the resolver"
+  unfit "a DNS server that never answers" 'network: the base had a DNS answer, and this trial has none'
+  # fwcheck repairs the firewall before the first health run, so only its mark stands between this trial and a commit
+  build --reinstall --install base-files
+  with_top "printf '%s\n' '[Unit]' 'Description=gate: flushes the firewall at boot' 'After=agentbox-firewall.service agentbox-rootd.service ntfy.service' '[Service]' 'Type=oneshot' 'ExecStart=/usr/sbin/nft flush ruleset' > \$T/@$M/etc/systemd/system/agentbox-gate-flush.service && ln -s ../agentbox-gate-flush.service \$T/@$M/etc/systemd/system/multi-user.target.wants/" || die "could not add the flush"
+  unfit "an nft flush at boot" 'firewall: fwcheck repaired it in this boot, so no trial commits in it'
+  # budgets.toml is in no generation, so this one is raised for the trial's boot and put back after it
+  build --reinstall --install base-files
+  budget 'disk.reserve_bytes = 1125899906842624' || die "could not raise disk.reserve_bytes"
+  unfit "disk.reserve_bytes above the free space" '[0-9]+ bytes free, less than budgets\.toml.s disk\.reserve_bytes \(1125899906842624\)'
+  budget '' || die "could not put the budgets back"
+  build --reinstall --install base-files
+  with_top "printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/bin/true' > \$T/@$M/etc/systemd/system/agentbox-boot-deadline.service.d/99-gate.conf" || die "could not break the boot deadline"
+  fallback "a boot deadline that exits" 900 "rootflags=subvol=@$M"
+  check "a boot deadline that exits: health alerted once and rebooted, not the deadline" 'h=$(echo "journalctl -b -1 -o cat -u agentbox-health.service" | root) && [ "$(printf "%s\n" "$h" | grep -cxF "agentbox: ALERT: trial $E runs without agentbox-boot-deadline.service; rebooting into the committed generation")" = 1 ] && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: alert sent: an os apply trial ran without its boot deadline")" = 1 ] && ! deadline_fired "$E"'
+  # tailscale's stand-in: the tailnet is a file of the running generation, and its other two reads are of an empty config
+  root >>"$LOG" 2>&1 <<'EOF' || die "could not install the tailscale stand-in"
+set -e
+[ ! -e /usr/bin/tailscale ]
+echo '{"BackendState": "Running"}' > /etc/agentbox-gate-tailnet.json
+printf '%s\n' '#!/bin/sh' 'case $1 in status) cat /etc/agentbox-gate-tailnet.json ;; *) echo "{}" ;; esac' > /usr/bin/tailscale
+chmod 0755 /usr/bin/tailscale
+EOF
+  build --reinstall --install base-files
+  check "tailnet: the arm of $M recorded that its base is in one" 'armed true true true'
+  with_top "echo '{\"BackendState\": \"NeedsLogin\"}' > \$T/@$M/etc/agentbox-gate-tailnet.json" || die "could not log the trial out"
+  unfit "logged out of the tailnet" 'network: the base had a running Tailscale, and this trial has none'
+  build --install hello --install sl
+  trial "a clean trial"
+  echo 'rm /usr/bin/tailscale /etc/agentbox-gate-tailnet.json' | root >>"$LOG" 2>&1 || die "could not remove the tailscale stand-in"
+  # the space goes once the generation is built, as a build needs more. The file is on @var_log, which every generation
+  # mounts and no quota limits
+  pc_add || die "could not add agent pc"
+  budget 'disk.reserve_bytes = 1073741824' || die "could not set disk.reserve_bytes"
+  build --reinstall --install base-files
+  root >>"$LOG" 2>&1 <<'EOF' || die "could not fill the pool"
+set -e
+sync
+fallocate -l $(( $(stat -f -c '%a * %S' /var/lib/agentbox) - 1610612736 )) /var/log/gate-fill
+sync
+EOF
+  trial "1.5 GiB free, with a reserve of 1 GiB"
+  check "1.5 GiB free: the trial had between 1 and 2 GiB" "echo 'f=\$(( \$(stat -f -c \"%a * %S\" /var/lib/agentbox) )); echo \"\$f bytes free\"; [ \$f -ge 1073741824 ] && [ \$f -lt 2147483648 ]' | root"
+  check "1.5 GiB free: a new task is refused disk_full, and none is registered" 'r=$(echo "echo gate | $A task new --agent pc --cli claude 2>&1" | root || :); printf "%s\n" "$r"; printf "%s\n" "$r" | grep -qF "\"reason\":\"disk_full\"" && pc_snaps 0 0 && ! pc_snaps 1 0'
+  check "1.5 GiB free: health alerted once that the disk fills up, though it ran more than once" 'wait_root 180 "[ \$(journalctl -b -o cat -u agentbox-health.service | grep -c \"^agentbox: ALERT: disk use: \") -ge 2 ]" && [ "$(echo "journalctl -b -o cat -u agentbox-health.service" | root | grep -c "^agentbox: alert sent: the box.s disk is at least 85% full")" = 1 ]'
+  echo 'rm /var/log/gate-fill && btrfs filesystem sync /' | root >>"$LOG" 2>&1 && budget '' || die "could not free the space"
+  check "the space back: the disk alert's condition ends, and a task of pc runs" 'wait_root 120 "test ! -e /run/agentbox-alerts/disk" && pc_cli && pc_task'
+  # the last two changes only remove a package, which needs no download
+  echo "mkdir -p $RC && printf '$NODNS' > $RC/50-gate.conf && systemctl restart systemd-resolved.service" | root >>"$LOG" 2>&1 || die "could not cut DNS"
+  build --remove hello
+  check "no DNS: the arm of $M recorded that its base has none" 'armed true false false'
+  trial "no DNS, as its base"
+  echo "rm $RC/50-gate.conf && systemctl restart systemd-resolved.service" | root >>"$LOG" 2>&1 || die "could not put DNS back"
+  # DHCP gives no route, so the default route is the router advertisement's, over IPv6
+  root >>"$LOG" 2>&1 <<'EOF' || die "could not make the box IPv6-only"
+set -e
+for d in /etc/systemd/network/*.network.d; do printf '%s\n' '[DHCPv4]' 'UseRoutes=no' > "$d/95-gate.conf"; done
+networkctl reload
+i=0
+until ip -6 route show default | grep . && ! ip -4 route show default | grep .; do i=$((i + 1)); [ $i -lt 60 ]; sleep 1; done
+EOF
+  build --remove sl
+  check "IPv6-only: the arm of $M recorded that its base has a default route and DNS" 'armed true true false'
+  trial "IPv6-only, as its base"
+  check "IPv6-only: the trial has a default route over IPv6 and none over IPv4" "echo 'ip -6 route show default | grep . && ! ip -4 route show default | grep .' | root"
+  echo 'rm /etc/systemd/network/*.network.d/95-gate.conf && networkctl reload' | root >>"$LOG" 2>&1 || die "could not put the IPv4 route back"
+}
+
 # SHIM: root's first lines to put a grub-editenv of its own first on the PATH of each osbuild-apply@ unit, in /run, so a
 # reset takes it away
 SHIM='set -e
@@ -882,7 +989,7 @@ EOF
 [ "$1" != install ] || : >"$OUT"
 [ "$ENC" != tpm2+tang ] || trap 'hack/vm.sh tang down >/dev/null 2>&1 || :' EXIT
 for s; do
-  case "$s" in install|setup|cycles|breaks|cuts|proposed|signed) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
+  case "$s" in install|setup|cycles|breaks|cuts|proposed|signed|health) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
 done
 { echo "== journal: agentbox-health, agentbox-boot-deadline, rootd's OS changes (every boot; @var_log persists across generations)"
   echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"' | root
