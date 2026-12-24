@@ -70,6 +70,7 @@ type Config struct {
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	OSHold         string        // AGENTBOX_TEST_OS_HOLD: while <dir>/<step> exists, an os row waits before that step (osStep; test VMs only)
+	OSProtected    bool          // AGENTBOX_TEST_OS_PROTECTED: root's own OS change may touch protected packages (osPlan; test VMs only)
 	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep and the CAS sweep (§4.1, §5.2: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
@@ -599,6 +600,10 @@ type server struct {
 	// sweep last alerted that a trial waits for its reboot
 	osb     *osBox
 	armedAt time.Time
+	// osUnit runs one osbuild-apply@ unit that no row's own build starts at a time, and guards tendFailed: the last of
+	// tendOS's failed (osadmin.go, #740)
+	osUnit     sync.Mutex
+	tendFailed bool
 	// the image bases (bases.go, #173): baseMu runs one pull or bases.list change at a time; basePull runs a pull unit
 	// and stopPulls stops an earlier rootd's (nil: pull.RunUnit and systemctl, tests replace them); bases is what
 	// apps.base.list shows of the pulls
@@ -831,8 +836,15 @@ type request struct {
 	// rootd.sock onfailure.wait: how long to wait for a queued failure
 	Struct json.RawMessage `json:"struct,omitempty"`
 	WaitMs *int64          `json:"waitMs,omitempty"`
-	// rootd-admin.sock os.settled (#29): the generation whose trial ended, which rootd doesn't read
+	// rootd-admin.sock os.healthy (#740): the healthy trial's generation; os.settled (#29): the one whose trial ended,
+	// which rootd doesn't read
 	Gen string `json:"gen,omitempty"`
+	// rootd-admin.sock os.plan (#740): the op it asks for, whose args are args; from root, now runs it at once, and
+	// noReboot leaves its trial armed; reinstall also installs again what is the newest already
+	Target    string `json:"target,omitempty"`
+	Now       bool   `json:"now,omitempty"`
+	NoReboot  bool   `json:"noReboot,omitempty"`
+	Reinstall bool   `json:"reinstall,omitempty"`
 }
 
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.
@@ -1043,6 +1055,12 @@ func (s *server) admin(r request, p peer) reply {
 		return s.refill(r)
 	case "maint.run":
 		return s.maintRun(p)
+	case "os.plan":
+		return s.osPlan(r, p)
+	case "os.status":
+		return s.osState()
+	case "os.healthy":
+		return s.osHealthy(r, p)
 	case "os.settled":
 		return s.osSettled(p)
 	case "quota.check":

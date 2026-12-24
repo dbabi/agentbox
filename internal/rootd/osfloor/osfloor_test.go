@@ -216,6 +216,7 @@ func TestCheck(t *testing.T) {
 	purge := remv(base, "nano")
 	purge.Op = "Purg"
 	test := osplan.Source{Suite: "test/proposed", Key: strings.Repeat("CD", 20), Only: []string{"nano", "dracut"}, Test: true}
+	kinds := []Kind{Pkg, Workbench, Update, PkgTest}
 	tested := func(name, ver string) osplan.Entry {
 		e := inst(base, name, ver, "")
 		e.Suite, e.Key = test.Suite, test.Key
@@ -239,18 +240,21 @@ func TestCheck(t *testing.T) {
 		{"an upgrade of a Protected package no list names", nil, inst(base, "libgcc-s1", "16-20260322-1ubuntu1.2", updates), nil, ""},
 		{"a protected package installed", []Kind{Pkg, Workbench}, inst(base, "podman", "5.7.0", updates), nil, "a protected package"},
 		{"a protected package upgraded", []Kind{Pkg, Workbench}, inst(base, "sudo", "1.9.17p2-1ubuntu3.4", security), nil, "a protected package"},
-		{"  ... in an os.update", []Kind{Update}, inst(base, "sudo", "1.9.17p2-1ubuntu3.4", security), nil, ""},
+		{"  ... in an os.update, or in a test box's os.pkg", []Kind{Update, PkgTest}, inst(base, "sudo", "1.9.17p2-1ubuntu3.4", security), nil, ""},
+		{"  ... from an origin that may not give it", []Kind{PkgTest}, inst(base, "podman", "5.7.0", tailscale), nil, origin(inst(base, "podman", "5.7.0", tailscale))},
+		{"  ... downgraded", []Kind{Update, PkgTest}, inst(base, "sudo", "1.9.17p2-1ubuntu3.2", updates), nil, "a downgrade"},
 		{"a downgrade", nil, inst(base, "vim", "1:9.9", updates), nil, "a downgrade"},
 		{"an unsigned kernel", nil, inst(base, "linux-image-unsigned-7.0.0-56-generic", "7.0.0-56.1", security), nil, uns},
 		{"kdump-tools", nil, inst(base, "kdump-tools", "1:1.11", updates), nil, kdump},
 		{"an Essential package removed", nil, remv(base, "base-files"), nil, "an Essential package"},
 		{"a Protected package removed", nil, remv(base, "libgcc-s1"), nil, "a package its base marks Protected"},
-		{"a protected package removed", nil, remv(base, "sudo"), nil, "a protected package"},
-		{"kdump-tools removed", nil, remv(base, "kdump-tools"), nil, "a protected package"},
+		{"a protected package removed", []Kind{Pkg, Workbench, Update}, remv(base, "sudo"), nil, "a protected package"},
+		{"  ... in a test box's os.pkg", []Kind{PkgTest}, remv(base, "sudo"), nil, ""},
+		{"kdump-tools removed", []Kind{Pkg, Workbench, Update}, remv(base, "kdump-tools"), nil, "a protected package"},
 		{"an old kernel removed in an os.pkg", []Kind{Pkg, Workbench}, remv(base, "linux-image-7.0.0-43-generic"), nil, "a protected package"},
 		{"  ... in an os.update", []Kind{Update}, remv(base, "linux-image-7.0.0-43-generic"), nil, ""},
-		{"one of the two newest kernels removed", nil, remv(base, "linux-image-7.0.0-44-generic"), nil, "a protected package"},
-		{"the kernel metapackage removed", nil, remv(base, "linux-image-generic"), nil, "a protected package"},
+		{"one of the two newest kernels removed", []Kind{Pkg, Workbench, Update}, remv(base, "linux-image-7.0.0-44-generic"), nil, "a protected package"},
+		{"the kernel metapackage removed", []Kind{Pkg, Workbench, Update}, remv(base, "linux-image-generic"), nil, "a protected package"},
 		{"a purge", nil, purge, nil, "no OS change purges a package"},
 		{"an unprotected package removed", nil, remv(base, "vim"), nil, ""},
 		{"Tailscale's repository giving another package", nil, inst(base, "nano", "9.0-1", tailscale), nil, origin(inst(base, "nano", "9.0-1", tailscale))},
@@ -263,7 +267,7 @@ func TestCheck(t *testing.T) {
 		{"  ... a protected one", []Kind{Pkg, Workbench}, tested("dracut", "111-1"), []osplan.Source{test}, "a protected package"},
 		{"a source that is no test origin counts for nothing", nil, tested("nano", "8.8-1"), []osplan.Source{{Suite: test.Suite, Key: test.Key}}, origin(tested("nano", "8.8-1"))},
 	} {
-		for _, k := range []Kind{Pkg, Workbench, Update} {
+		for _, k := range kinds {
 			if c.kinds != nil && !slices.Contains(c.kinds, k) {
 				continue
 			}
@@ -354,16 +358,24 @@ func TestRequest(t *testing.T) {
 		{false, "nano=8.6-1 base-files=14ubuntu6 nano=8.7-1 nano=8.8-1 base-files", "nano base-files"},
 		{false, "libsystemd0 git-lfs golang=2:1.26", ""},
 	} {
-		if rs, err := Request(c.remove, strings.Fields(c.pkgs), base); err != nil || refused(rs) != c.want {
+		if rs, err := Request(Pkg, c.remove, strings.Fields(c.pkgs), base); err != nil || refused(rs) != c.want {
 			t.Errorf("Request(%v, %s) refuses %q, %v; want %q", c.remove, c.pkgs, refused(rs), err, c.want)
 		}
 	}
-	rs, _ := Request(false, []string{"podman", "sudo=1.9", "base-files=14ubuntu6"}, base)
+	// a test box's hook lifts the protected list alone (#740)
+	if rs, err := Request(PkgTest, true, []string{"sudo-rs", "coreutils", "libgcc-s1"}, base); err != nil || refused(rs) != "coreutils libgcc-s1" {
+		t.Errorf("PkgTest removals refused: %q, %v", refused(rs), err)
+	}
+	if rs, err := Request(PkgTest, false, []string{"podman", "sudo=1.9", "kdump-tools", "linux-image-unsigned-7.0.0-56-generic"}, base); err != nil ||
+		refused(rs) != "sudo kdump-tools linux-image-unsigned-7.0.0-56-generic" {
+		t.Errorf("PkgTest installs refused: %q, %v", refused(rs), err)
+	}
+	rs, _ := Request(Pkg, false, []string{"podman", "sudo=1.9", "base-files=14ubuntu6"}, base)
 	if want := "Inst podman: a protected package; Inst sudo 1.9.17p2-1ubuntu3.3 -> 1.9: a protected package; Inst base-files 14ubuntu6.3 -> 14ubuntu6: a downgrade"; rs.Text(200) != want {
 		t.Errorf("Text = %q, want %q", rs.Text(200), want)
 	}
 	Older = func(a, b string) (bool, error) { return false, errors.New("no dpkg") }
-	if _, err := Request(false, []string{"nano=8.8-1"}, base); err == nil {
+	if _, err := Request(Pkg, false, []string{"nano=8.8-1"}, base); err == nil {
 		t.Error("a failed dpkg call passed")
 	}
 }

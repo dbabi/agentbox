@@ -36,7 +36,10 @@
 #          rootd's end line says the session exited 0 and the scan was clean: that session, or one that exits 3, makes
 #          it exit 1, and so does a rescan that leaves the block (#213). A session that leaves a git object of 4 MiB of
 #          empty deflate blocks and then the token keeps tasks blocked: the object is not read to its end. A rescan
-#          answers within 5 s, and lifts the block once the object is gone (#760). A session that leaves its
+#          answers within 5 s, and lifts the block once the object is gone (#760). A session leaves a pack whose first
+#          object is damaged, with a token in the next one, and a sparse file of 1 TiB that ends with a token: the scan
+#          finds both. With 1,000 sparse files of 1 GiB beside them, a rescan still answers within 5 s, and it lifts the
+#          block once the two are gone (#842, #844). A session that leaves its
 #          credential file a symlink fails the token scan (tasks stay blocked, an alert), and rescan keeps the block
 #          until the file is regular again (#224). A session whose systemd-run client is killed is stopped by rootd
 #          before the token scan (its unit has memory.oom.group 1, so an OOM kill takes all of it, #218), and one that
@@ -305,11 +308,31 @@ BP=.git/objects/$(echo $BO | cut -c1-2)/$(echo $BO | cut -c3-)
 printf 'cd /workspace && mkdir -p "$(dirname %s)" && cp blocks.tmp %s && rm blocks.tmp; echo "object=$?"\nexit\n' $BP $BP > /tmp/gate-in76
 check "#760 a session leaves a git object of 4 MiB of empty deflate blocks, then the token: git gives the token to the agent, and the scan, which stops before it, keeps tasks blocked and says why" '
   typed /tmp/gate-in76 | attach --cli bash >/tmp/gate-a76 2>&1; cat -v /tmp/gate-a76; grep -q "object=0" /tmp/gate-a76 && as git -C $W cat-file -p $BO | grep -qF "$NEW" &&
-  grep -qF "1 workspace file(s) hold a session-home token, or a git object the scan can'"'"'t read to its end: tasks blocked (agentbox attach status)" /tmp/gate-a76 &&
+  grep -qF "1 workspace file(s) hold a session-home token, or can'"'"'t be read to their end: tasks blocked (agentbox attach status)" /tmp/gate-a76 &&
   B=$B sh /tmp/gate-blocked.sh token_in_workspace && grep -qF "$BP" /tmp/gate-st && grep -qF "(not read to its end)" /tmp/gate-st'
 check "  ... rescan of the whole workspace answers within 5 s, names the object as unread and keeps the block, and lifts it once the object is gone" '
   t=$(date +%s); $B attach rescan --agent at > /tmp/gate-rs76; r=$?; e=$(( $(date +%s) - t )); echo "rescan took $e s"; cat /tmp/gate-rs76;
   [ $r = 1 ] && [ $e -le 5 ] && grep -qF "\"Path\":\"$BP\",\"Unread\":true" /tmp/gate-rs76 && as rm -f $W/$BP && $B attach rescan --agent at | grep -q "\"blocked\":false"'
+# #842: a pack whose first object is damaged, with a session-home token in the second. git finds each object by the pack's
+# index, so it gives a task the token. #844: a sparse file of 1 TiB that ends with one, beside 1,000 empty ones of 1 GiB
+GP=/tmp/gate-gp; rm -rf $GP; git init -q $GP; head -c 2000 /dev/urandom | base64 > $GP/a; echo "$NEW" > $GP/b
+PO=$(git -C $GP hash-object -w b)
+PP=.git/objects/pack/pack-$({ git -C $GP hash-object -w a; echo $PO; } | git -C $GP pack-objects -q pack)
+printf '\377\377\377\377' | dd of=$GP/${PP##*/}.pack bs=1 seek=20 conv=notrunc status=none
+mkdir $W/pk.tmp && cp $GP/pack-* $W/pk.tmp/ && chown -R ag-at:ag-at $W/pk.tmp
+cat > /tmp/gate-in84 <<'IN'
+cd /workspace && mkdir -p .git/objects/pack && cp pk.tmp/pack-* .git/objects/pack/ && rm -rf pk.tmp; echo "pack=$?"
+for i in $(seq 1000); do truncate -s 1G hole.$i; done; truncate -s 1T big.img; dd if=$HOME/.claude/.credentials.json of=big.img oflag=seek_bytes seek=1099511620000 conv=notrunc status=none; echo "big=$?"
+exit
+IN
+check "#842, #844 a session leaves a pack whose first object is damaged, the token in the next, and a sparse file of 1 TiB that ends with it: git gives the token to the agent, and the scan names both" '
+  typed /tmp/gate-in84 | attach --cli bash >/tmp/gate-a84 2>&1; cat -v /tmp/gate-a84; grep -q "pack=0" /tmp/gate-a84 && grep -q "big=0" /tmp/gate-a84 && as git -C $W cat-file -p $PO | grep -qF "$NEW" &&
+  grep -qF "2 workspace file(s) hold a session-home token: tasks blocked (agentbox attach status)" /tmp/gate-a84 &&
+  B=$B sh /tmp/gate-blocked.sh token_in_workspace && grep -qF "$PP.pack" /tmp/gate-st && grep -qF big.img /tmp/gate-st'
+check "  ... with 1,000 sparse files of 1 GiB beside them, a rescan answers within 5 s and keeps the block, and lifts it once the two are gone" '
+  [ "$(find $W -maxdepth 1 -name "hole.*" -size 1G | wc -l)" = 1000 ] || exit 1; t=$(date +%s); $B attach rescan --agent at > /tmp/gate-rs84; r=$?; e=$(( $(date +%s) - t )); echo "rescan took $e s"
+  cat /tmp/gate-rs84; [ $r = 1 ] && [ $e -le 5 ] && grep -qF big.img /tmp/gate-rs84 && as rm -f $W/$PP.pack $W/$PP.idx $W/big.img && $B attach rescan --agent at | grep -q "\"blocked\":false"'
+as rm -f $W/hole.*
 # #210: systemd-run's exit proves nothing about the session, and neither does a crashed rootd: rootd stops the unit and
 # checks its cgroup. Each session here ignores the hangup of its terminal, so it outlives the PTY rootd holds.
 AS=/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice

@@ -89,8 +89,8 @@ type Server struct {
 	// Retire, if set, answers rootd's agent.retire{agent, n} (keys, #480): removed agent n's spend is booked apart from
 	// its name, so a new agent of the name starts with none. Unset, it is an unknown call.
 	Retire func(agent string, n int) error
-	// Deny records one admission refusal (#115) as a DENY (audit.Coalescer.Deny, §9, #457) and returns the id its
-	// reply carries. nil: none is recorded.
+	// Deny records one refusal this package makes, an admission cap's (#115) or an ended task's, as a DENY
+	// (audit.Coalescer.Deny, §9, #457) and returns the id its reply carries. nil: none is recorded.
 	Deny func(r ops.DenyRecord) string
 	// Revoked, if set, runs after a revoke has closed the task's socket and connections: the task's DENY records end
 	// (audit.Coalescer.Flush).
@@ -293,11 +293,11 @@ func (s *Server) Listen(l net.Listener, id, agent string, uid uint32) net.Listen
 	return s.newListener(l, &task{Task: Task{ID: id, Agent: agent, UID: uid}})
 }
 
-// refused records d, an admission refusal on t's socket, through Deny and logs it. It returns d as its reply carries
-// it: under the id of the record that a repeat in its minute shares (§9).
+// refused records d, a refusal on t's socket, through Deny and logs it. It returns d as its reply carries it: under the
+// id of the record that a repeat in its minute shares (§9).
 func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
 	if s.Deny != nil {
-		d.ID = s.Deny(ops.DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Task: t.ID, Agent: t.Agent})
+		d.ID = s.Deny(d.Record(t.ID, t.Agent, ""))
 	}
 	log.Printf("DENY by=%s task=%s code=%s what=%s id=%s", d.By, t.ID, d.Code, d.What, d.ID)
 	return d
@@ -309,7 +309,7 @@ func (s *Server) httpServer(t *task) *http.Server {
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !s.Live(&t.Task) {
-				s.Refuse(w, ops.Deny(ops.TaskEnded, "", ops.Slots{By: s.By}), http.StatusConflict)
+				s.Refuse(w, s.refused(t, ops.Deny(ops.TaskEnded, "", ops.Slots{By: s.By})), http.StatusConflict)
 				return
 			}
 			h.ServeHTTP(w, r)

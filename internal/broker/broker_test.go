@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -332,6 +333,20 @@ func TestAdmissionDeny(t *testing.T) {
 	if got["header_bytes"]["id"] != first || got["header_bytes"]["count"] != int64(2) || got["connections"]["id"] != ids[0] ||
 		got["connections"]["count"] != int64(2) {
 		t.Fatalf("at the revoke: %v, want each window's count of 2 under its id", got)
+	}
+}
+
+// A request still in flight when its task is revoked gets TASK_ENDED, with a DENY record under its id (#428).
+func TestEndedTaskDeny(t *testing.T) {
+	const id = "task_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	s, _ := newServer(t, Limits{}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	var rec ops.DenyRecord
+	s.Deny = func(r ops.DenyRecord) string { rec = r; return r.ID }
+	w := httptest.NewRecorder()
+	s.httpServer(&task{Task: Task{ID: id, Agent: "ga"}}).Handler.ServeHTTP(w, httptest.NewRequest("GET", "/ok", nil))
+	_, d, ok := ops.ParseDenialHeader(w.Header().Get(ops.DenialHeaderName))
+	if w.Code != http.StatusConflict || !ok || d.ID != rec.ID || rec.Code != "TASK_ENDED" || rec.By != "keys" || rec.Task != id || rec.Agent != "ga" {
+		t.Fatalf("%d %v, record %+v", w.Code, w.Header(), rec)
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 const (
 	denyWindow = time.Minute // one record per refusal per window; a repeat in it gets the first one's id
 	denyCap    = 500         // records per group; past it, only DENY_FLOOD's count
-	denyQueue  = 1024        // records waiting for Run, a whole group's window ends among them; more are dropped
+	denyQueue  = 16 << 10    // records waiting for Run: 16 groups' 500, each with its count and a DENY_FLOOD; more are dropped
 )
 
 // Coalescer is a producer's DENY sender (ARCHITECTURE.md §9, #284). It sends one record per refusal per minute: a
@@ -61,7 +61,10 @@ type denyGroup struct {
 	alert    bool
 }
 
-type denyCount struct{ sent, skipped int }
+type denyCount struct {
+	sent, skipped int
+	last          string // the id of the group's last record, which each refusal past the cap gets
+}
 
 type denyWin struct {
 	r           ops.DenyRecord // a DENY's fields; an ALERT's window keeps only its count here
@@ -102,7 +105,8 @@ func (c *Coalescer) Alert(what string, rec map[string]any) {
 }
 
 // add is one refusal (or alert) of window k in group g: a repeat of k's open window counts in it and gets its id;
-// otherwise w opens k's window and its record goes out, unless g already sent denyCap.
+// otherwise w opens k's window and its record goes out, unless g already sent denyCap: then it gets the id of g's last
+// record.
 func (c *Coalescer) add(k denyKey, g denyGroup, w *denyWin) string {
 	now := c.now()
 	if o := c.wins[k]; o != nil {
@@ -118,11 +122,18 @@ func (c *Coalescer) add(k denyKey, g denyGroup, w *denyWin) string {
 		n = &denyCount{}
 		c.groups[g] = n
 	}
+	ask := k.pending != "" // its id is what the task waits on, so no other refusal's id stands in for it, nor it for theirs
 	if n.sent >= denyCap {
 		n.skipped++
-		return w.r.ID
+		if ask || n.last == "" {
+			return w.r.ID
+		}
+		return n.last // an id with a record: this refusal has none (#428)
 	}
 	n.sent++
+	if !ask {
+		n.last = w.r.ID
+	}
 	w.r.Count, w.r.Detail, w.first, w.last = 1, cut(w.r.Detail, 1024), now, now
 	c.wins[k] = w
 	c.queue(w.record())
@@ -247,7 +258,7 @@ func (c *Coalescer) queue(rec map[string]any) {
 
 // record is the window's DENY record, or its ALERT with the window's count, first and last. last is first plus the
 // window's span on the monotonic clock, never less: a wall-clock step can't put it before first, which auditd refuses
-// (#222). The sink takes only a task id as the task, so an attach session's refusal (#90) names none.
+// (#222).
 func (w *denyWin) record() map[string]any {
 	first := w.first.UnixMilli()
 	last := first + max(0, w.last.Sub(w.first).Milliseconds())
@@ -256,23 +267,31 @@ func (w *denyWin) record() map[string]any {
 		rec["count"], rec["first"], rec["last"] = w.r.Count, first, last
 		return rec
 	}
-	rec := map[string]any{"type": "DENY", "id": w.r.ID, "code": w.r.Code, "by": w.r.By, "count": w.r.Count, "first": first, "last": last}
-	for k, v := range map[string]string{"what": w.r.What, "agent": w.r.Agent, "op": w.r.Op, "detail": w.r.Detail} {
+	r := w.r
+	r.First, r.Last = first, last
+	return DenyRecord(r)
+}
+
+// DenyRecord is r as the DENY record its producer sends: the fields r has, and its task only if that is a task's id, as
+// the sink takes no other, so an attach session's refusal (#90) names none.
+func DenyRecord(r ops.DenyRecord) map[string]any {
+	rec := map[string]any{"type": "DENY", "id": r.ID, "code": r.Code, "by": r.By, "count": r.Count, "first": r.First, "last": r.Last}
+	for k, v := range map[string]string{"what": r.What, "agent": r.Agent, "op": r.Op, "detail": r.Detail} {
 		if v != "" {
 			rec[k] = v
 		}
 	}
-	if ids.Is(ids.Task, w.r.Task) {
-		rec["task"] = w.r.Task
+	if ids.Is(ids.Task, r.Task) {
+		rec["task"] = r.Task
 	}
-	if w.r.App != nil {
-		rec["app"] = *w.r.App
+	if r.App != nil {
+		rec["app"] = *r.App
 	}
-	if w.r.Subject != nil {
-		rec["subject"] = *w.r.Subject
+	if r.Subject != nil {
+		rec["subject"] = *r.Subject
 	}
-	if w.r.Limit != nil { // the cap a refusal met (#738), a BUSY's too, which its reply never shows
-		rec["limit"] = *w.r.Limit
+	if r.Limit != nil { // the cap a refusal met (#738), a BUSY's too, which its reply never shows
+		rec["limit"] = *r.Limit
 	}
 	return rec
 }

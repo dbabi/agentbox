@@ -22,7 +22,7 @@ DELETE FROM task_block WHERE reason='task_not_empty';
 // Block reasons.
 const (
 	Live  = "attach_live"        // the session is running, or rootd stopped before its scan
-	Token = "token_in_workspace" // the scan found a session-home token, or a git object it can't read to its end
+	Token = "token_in_workspace" // the scan found a session-home token, or a file it can't read to its end
 	// TaskNotEmpty is §4.2 Stop step 2 failing closed: a stopped task's unit cgroup still had processes
 	TaskNotEmpty = "task_not_empty"
 )

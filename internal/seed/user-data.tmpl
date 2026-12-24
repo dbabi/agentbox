@@ -221,7 +221,7 @@ autoinstall:
       # the group's members
       usermod -a -G agentbox-admin {{.AdminUser}}
       systemctl start agentbox-reconcile.service
-      # a pending os apply trial is health's to commit, after its checks: mark-last-good would commit it with none
+      # a pending os apply trial is rootd's to commit, once health's checks pass: mark-last-good refuses it
       [ -e /var/lib/agentbox/os/pending.json ] || /var/lib/agentbox/current/bin/agentbox os mark-last-good
       # rootd before the rest: its READY=1 waits for the sets that ntfy's fwcheck compares, and for the credentials
       # agentbox-keys loads
@@ -247,11 +247,14 @@ autoinstall:
       # binary exists; it starts early in sysinit, so a unit that blocks boot can't stop it.
       install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-boot-deadline <<'BD'
       #!/bin/sh
-      sleep "${AGENTBOX_BOOT_DEADLINE_SEC:-900}"
+      [ "${1:-}" = now ] || sleep "${AGENTBOX_BOOT_DEADLINE_SEC:-900}"
       g=$(findmnt -no FSROOT /); e="agentbox-${g#/@}-$(uname -r)"
       grep -qxF "saved_entry=$e" /boot/grub/grubenv && exit 0
       # an empty grubenv boots the committed generation through 09_agentbox's fallback: that one stays up too
       [ "$(cat /bootpart/agentbox/committed)" = "$e" ] && exit 0
+      # a unit that writes /bootpart holds this lock: let it end, then run again with the lock held and look once more.
+      # After 300 s, or if the lock can't be taken at all, the reboot comes anyway
+      [ "${1:-}" = now ] || { flock -w 300 /var/lib/agentbox/os/lock "$0" now && exit 0; }
       echo "agentbox: boot deadline: $e is not committed; rebooting into the committed generation" >&2
       exec systemctl reboot --force
       BD
