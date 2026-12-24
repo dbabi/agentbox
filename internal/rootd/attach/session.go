@@ -60,6 +60,8 @@ var settings = func() map[string]any {
 	m["permissions"] = ps
 	// else, with bubblewrap in the image, a repo's settings make a claude typed by hand run commands unasked (#465)
 	m["sandbox"] = map[string]any{"autoAllowBashIfSandboxed": false}
+	// else an agent file in the repo or ~/.claude names the mode its subagent runs in, such as auto (#465)
+	m["strictPluginOnlyCustomization"] = []string{"agents"}
 	return m
 }()
 

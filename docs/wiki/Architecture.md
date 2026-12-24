@@ -527,6 +527,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - Claude Code and Codex ask you before a tool call runs.
   Nothing in the workspace, and no file an earlier session left, turns that off before you see it.
   - Claude Code starts in manual mode. It asks before it changes a file or runs a command. It doesn't ask for its own plan and scratch files, or for a command it knows to be read-only, such as `ls`.
+    Agent files don't load, neither the workspace's nor those in `~/.claude/agents`, since one can name a mode that doesn't ask. Claude Code's built-in agents still work, and you can pass one of your own with `-- --agents <json>`.
   - Codex asks before each command and each edit. It first shows the folder: pick "Open restricted".
     It then ignores the workspace's own Codex config, and doesn't load `AGENTS.md`.
   - `claude -p` can't ask, so it refuses what it would ask about. `codex exec` never asks.

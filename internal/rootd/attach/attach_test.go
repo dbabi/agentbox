@@ -455,7 +455,8 @@ func TestPrepare(t *testing.T) {
 	if json.Unmarshal(b, &set) != nil || set["disableAllHooks"] != true || set["autoMemoryEnabled"] != false || fmt.Sprint(set["allowedMcpServers"]) != "[]" ||
 		set["allowManagedMcpServersOnly"] != true || set["allowManagedHooksOnly"] != true ||
 		fmt.Sprint(set["permissions"]) != "map[defaultMode:default deny:[WebSearch]]" || // it asks before a tool call runs (#465)
-		fmt.Sprint(set["sandbox"]) != "map[autoAllowBashIfSandboxed:false]" {
+		fmt.Sprint(set["sandbox"]) != "map[autoAllowBashIfSandboxed:false]" ||
+		fmt.Sprint(set["strictPluginOnlyCustomization"]) != "[agents]" {
 		t.Fatalf("attach settings %s", b)
 	}
 	if strings.Contains(task.ClaudeManagedJSON(), "defaultMode") {
