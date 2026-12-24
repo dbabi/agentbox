@@ -83,7 +83,8 @@
 #          boots by the other path with no input, and puts the loader there back, with one alert. On BIOS the box instead
 #          boots once with GRUB's modules out of /bootpart, and a debconf answer that names another disk has the step write
 #          nothing, with one alert. Last, on both, a trial whose grub.d script makes a grub.cfg that GRUB can't read falls
-#          back. The laptop of signed signs here too. Needs what cuts needs for its replays.
+#          back, and with a grubenv that GRUB can't read the box boots the committed generation. The laptop of signed signs
+#          here too. Needs what cuts needs for its replays.
 # Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
 # exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -1104,6 +1105,8 @@ loads() {
   check "$1: EFI/BOOT then follows it, with shim's fallback program back" 'wait_root 300 "test ! -e /var/lib/agentbox/os/bootchain.json" && step | grep -qxF "os: the new boot loader of $M booted the box" && esp_has ubuntu "$NEW" "$GRUB" && esp_has BOOT "$NEW" "$GRUB" && esp_fallback'
 }
 again() { old=$(bootid); reboot_vm; wait_boot "$old" 900 || die "$1: no SSH"; }
+# garbage: grubenv is random bytes. health has rootd put a damaged one right, so its timer is off until the next boot
+garbage() { echo 'systemctl stop agentbox-health.timer agentbox-health.service && head -c 1024 /dev/urandom >/boot/grub/grubenv && sync && ! grub-editenv /boot/grub/grubenv list' | root >>"$LOG" 2>&1 || die "could not damage grubenv"; }
 
 # shellcheck disable=SC2034 # B, G, W1 and W2 are read by the check strings, which check evals
 sc_bootchain() {
@@ -1128,8 +1131,7 @@ sync
 EOF
   fi
   B=$(loaders) || die "bootchain: could not read the boot loader's files"
-  # health has a damaged grubenv put right too, so its timer is off until the trial boots
-  echo 'systemctl stop agentbox-health.timer agentbox-health.service && head -c 1024 /dev/urandom >/boot/grub/grubenv && sync && ! grub-editenv /boot/grub/grubenv list' | root >>"$LOG" 2>&1 || die "bootchain: could not damage grubenv"
+  garbage
   N="a signed change with no loader package"
   signs --install hello
   check "damaged grubenv: the arm of $M wrote a fresh block, by which GRUB booted it, with one alert" '[ "$(vssh stat -c %s /boot/grub/grubenv)" = 1024 ] && vssh "grub-editenv /boot/grub/grubenv list" && audited grubenv_reset 1'
@@ -1230,6 +1232,10 @@ EOF
   with_top "printf '%s\n' '#!/bin/sh' 'echo \"if {\"' > \$T/@$M/etc/grub.d/99_gate && chmod 0755 \$T/@$M/etc/grub.d/99_gate" || die "$N: could not add it"
   fallback "$N" $((DEADLINE + 900)) "rootflags=subvol=@$M"
   check "$N: the commit of $M stopped before it wrote anything, with one alert, and the box is on $C as grubenv and grub.cfg say" 'h=$(echo "journalctl -b -1 -o cat -u osbuild-apply@$M.service" | root) && printf "%s\n" "$h" | grep -F "agentbox: ALERT: not committing $E: with its own GRUB settings" && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: alert sent: os apply did not commit the trial")" = 1 ] && deadline_fired "$E" && vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C" && echo "grub-script-check /boot/grub/grub.cfg" | root'
+
+  garbage
+  again "damaged grubenv"
+  check "damaged grubenv: GRUB boots the committed $C with no input, and rootd has a fresh one name it, with one alert" '[ "$(booted)" = "$C" ] && wait_root 300 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C" && audited grubenv_reset 2'
 }
 
 : >"$LOG"
