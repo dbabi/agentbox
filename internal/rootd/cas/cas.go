@@ -119,13 +119,17 @@ func (s *Store) Init() error {
 	if !st.IsDir() {
 		return fmt.Errorf("cas: %s is not a directory", s.dir())
 	}
-	if os.Geteuid() == 0 {
+	// only what differs: a full 2/0 refuses a chown that changes nothing too, and rootd then takes no binding until its next
+	// start, also once there is room again (#741)
+	if own := st.Sys().(*syscall.Stat_t); os.Geteuid() == 0 && own.Uid|own.Gid != 0 {
 		if err := os.Lchown(s.dir(), 0, 0); err != nil {
 			return err
 		}
 	}
-	if err := os.Chmod(s.dir(), 0o700); err != nil {
-		return err
+	if st.Mode() != fs.ModeDir|0o700 {
+		if err := os.Chmod(s.dir(), 0o700); err != nil {
+			return err
+		}
 	}
 	for _, d := range []string{stageDir, Ctx.dir(), Debs.dir(), File.dir()} {
 		if err := os.Mkdir(filepath.Join(s.dir(), d), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {

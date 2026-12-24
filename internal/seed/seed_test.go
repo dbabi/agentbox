@@ -225,6 +225,7 @@ func TestRenderModes(t *testing.T) {
 					"systemctl start agentbox-firewall.service agentbox-health.timer\n", "usermod -a -G agentbox-admin boxadmin\n",
 					"systemctl start agentbox-reconcile.service", "os mark-last-good", "systemctl start agentbox-rootd.service\n",
 					"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target\n",
+					"systemctl start --no-block agentbox-llm@decide.service\n",
 					"touch /var/lib/agentbox/.firstboot-done", "'AGENTBOX_RELEASE_SHA256=" + testSHA + "'"} {
 					i := strings.Index(s, step)
 					if i <= last {
@@ -656,6 +657,34 @@ func TestBootDeadline(t *testing.T) {
 	}
 }
 
+// Firstboot starts by hand what a boot starts: its own boot was planned before install.sh enabled the units (#218). A unit
+// it left out would wait for the next reboot, and until then health would alert that an enabled unit does not run (#741).
+func TestFirstbootStartsEveryUnit(t *testing.T) {
+	out, err := Render(validConfig(t, EncNone, "uefi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started []string
+	for _, l := range regexp.MustCompile(`(?m)^ *systemctl start (.*)$`).FindAllStringSubmatch(string(out), -1) {
+		started = append(started, strings.Fields(l[1])...)
+	}
+	units, err := filepath.Glob("../../systemd/*")
+	if err != nil || len(units) == 0 {
+		t.Fatalf("the release's units: %d, %v", len(units), err)
+	}
+	for _, u := range units {
+		b, err := os.ReadFile(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, by := range regexp.MustCompile(`(?m)^WantedBy=(.*)$`).FindAllStringSubmatch(string(b), -1) {
+			if !slices.Contains(started, filepath.Base(u)) && !slices.Contains(started, by[1]) {
+				t.Errorf("firstboot starts neither %s nor %s, which wants it", filepath.Base(u), by[1])
+			}
+		}
+	}
+}
+
 // TestFirstbootFirewallFirst runs the rendered agentbox-firstboot under dash, with fakes for the box's commands. The
 // firewall and the health timer need nothing reconcile writes, so they start right after install.sh: a failing
 // reconcile or mark-last-good ends the run under set -e, and firstboot then retries every 60 s with no reboot, so a
@@ -678,7 +707,8 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 	start := []string{"install.sh --from-firstboot", "systemctl start agentbox-firewall.service agentbox-health.timer",
 		"usermod -a -G agentbox-admin boxadmin", "systemctl start agentbox-reconcile.service", "agentbox os mark-last-good",
 		"systemctl start agentbox-rootd.service",
-		"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target"}
+		"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target",
+		"systemctl start --no-block agentbox-llm@decide.service"}
 	for _, tc := range []struct {
 		fail    string
 		pending bool

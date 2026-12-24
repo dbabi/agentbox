@@ -14,10 +14,12 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"agentbox/internal/budgets"
 	"agentbox/internal/ids"
 
+	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 )
 
@@ -661,6 +663,19 @@ func TestInit(t *testing.T) {
 	}
 	if err := (&Store{Dir: filepath.Join(t.TempDir(), "none")}).Init(); err == nil {
 		t.Fatal("Init made a missing cas/")
+	}
+	// #741: a cas/ that is right already is not written again, which a full 2/0 would refuse
+	changed := func() unix.Timespec {
+		var st unix.Stat_t
+		if err := unix.Lstat(f.s.Dir, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Ctim
+	}
+	at := changed()
+	time.Sleep(20 * time.Millisecond) // past the clock tick that a file's change time counts in
+	if err := f.s.Init(); err != nil || changed() != at {
+		t.Fatalf("Init wrote a cas/ that was right already: %v", err)
 	}
 }
 

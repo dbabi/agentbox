@@ -215,5 +215,5 @@ Yes, for the install and for package changes. The first boot also needs your rel
 
 Two more points:
 
-- A new generation commits only if the box has an IPv4 default route. That is part of the health check.
+- A box that is offline can still commit a new generation. The health check asks only for the network that the generation before it had.
 - Agent tasks get no network at all (built). The brokers reach allowlisted hosts for them (built), so agents that use hosted LLM APIs still need the internet.

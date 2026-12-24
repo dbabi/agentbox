@@ -85,6 +85,10 @@ func cmdOsbuildApply(args []string) error {
 	fs.Int64Var(&u.Reserve, "reserve", 0, "build: the pool free space, in bytes, that stops it")
 	fs.StringVar(&u.Entry, "entry", "", "arm: the boot entry the build named")
 	fs.BoolVar(&u.NoReboot, "no-reboot", false, "arm: root makes the reboot into the trial")
+	var base gens.Net
+	fs.BoolVar(&base.Route, "base-route", false, "arm: the running generation has a default route")
+	fs.BoolVar(&base.DNS, "base-dns", false, "arm: DNS answers it")
+	fs.BoolVar(&base.Tailscale, "base-tailscale", false, "arm: its Tailscale is logged in")
 	fs.BoolVar(&u.ServiceState, "service-state", false, "arm: the plan has ntfy or tailscale, so a fallback restores their state")
 	var modes []string
 	for _, m := range [][2]string{
@@ -112,6 +116,9 @@ func cmdOsbuildApply(args []string) error {
 	if len(modes) == 1 {
 		u.Mode = modes[0]
 	}
+	if u.Mode == gens.ApplyArm || base != (gens.Net{}) {
+		u.Base = &base
+	}
 	if _, err := u.Args(); err != nil {
 		return err
 	}
@@ -132,7 +139,7 @@ func cmdOsbuildApply(args []string) error {
 	switch u.Mode {
 	case gens.ApplyArm:
 		_, k, _ := gens.ParseEntry(u.Entry)
-		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, ServiceState: u.ServiceState}, u.Op, u.Closure, u.NoReboot, top)
+		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base, ServiceState: u.ServiceState}, u.Op, u.Closure, u.NoReboot, top)
 		return err
 	case gens.ApplyDisarm:
 		return b.disarm(u.Gen, u.Op, top)
