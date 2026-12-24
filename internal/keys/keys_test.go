@@ -3,6 +3,7 @@ package keys
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,10 +20,47 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/broker"
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
 )
+
+// denies gives s its Deny as cmd/agentbox does, an audit.Coalescer, which sends each DENY record to send.
+func denies(t *testing.T, s *Server, send func(map[string]any) error) *audit.Coalescer {
+	c := &audit.Coalescer{Send: send}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go c.Run(ctx)
+	s.Deny = c.Deny
+	return c
+}
+
+// denyRecs gives s its Deny and returns the Coalescer and a next, which waits up to 5 s for the next DENY record and
+// checks that auditd would take it.
+func denyRecs(t *testing.T, s *Server) (*audit.Coalescer, func() map[string]any) {
+	recs := make(chan map[string]any, 64)
+	c := denies(t, s, func(r map[string]any) error { recs <- r; return nil })
+	return c, func() map[string]any {
+		t.Helper()
+		select {
+		case r := <-recs:
+			body := map[string]any{}
+			for k, v := range r {
+				if k != "type" {
+					body[k] = v
+				}
+			}
+			if err := ops.CheckDenyRecord(fmt.Sprint(r["type"]), must(json.Marshal(body))); err != nil {
+				t.Fatalf("auditd refuses %v: %v", r, err)
+			}
+			return r
+		case <-time.After(5 * time.Second):
+			t.Fatal("no DENY record")
+		}
+		return nil
+	}
+}
 
 // fakeVendor is an upstream that records what reached it and answers with reply.
 type fakeVendor struct {
@@ -187,9 +225,13 @@ const mark = "Mk-7f3a"
 
 // Each refused request gets the vendor envelope with the code and the refused field's pointer, and no request byte
 // beyond its grammar-checked names: the mark in every other field, header and path comes back nowhere in the reply.
-// Every 403 what is here over HTTP; none of them reaches the vendor (C-G4).
+// Every 403 what is here over HTTP; none of them reaches the vendor (C-G4). The id of each has a DENY record that names
+// the task and holds no such byte either; a repeat's reply carries the first refusal's id, and the task's end sends
+// the count (#428).
 func TestRefusals(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
+	deny, next := denyRecs(t, f.s)
+	recs, replies := map[string]map[string]any{}, map[string]int{} // each id's record, and how many replies carried it
 	for _, c := range []struct {
 		name, method, path, body string
 		h                        []string
@@ -256,6 +298,32 @@ func TestRefusals(t *testing.T) {
 		if strings.Contains(resp.Status+head.String()+string(b), mark) {
 			t.Errorf("%s: the reply echoes request bytes: %s\n%s%s", c.name, resp.Status, head.String(), b)
 		}
+		id := env.Agentbox.ID
+		if replies[id]++; replies[id] == 1 {
+			r := next()
+			recs[fmt.Sprint(r["id"])] = r
+		}
+		r := recs[id]
+		if r == nil || r["type"] != "DENY" || r["task"] != f.t.ID || r["agent"] != "ga" || r["by"] != "keys" ||
+			fmt.Sprint(r["code"], "{", r["what"], "}") != c.code || c.msg != "" && !strings.Contains(msg, fmt.Sprint(r["detail"])) {
+			t.Errorf("%s: the record of %s is %v", c.name, id, r)
+		}
+		if bytes.Contains(must(json.Marshal(r)), []byte(mark)) {
+			t.Errorf("%s: the record holds request bytes: %v", c.name, r)
+		}
+	}
+	deny.Flush(f.t.ID)
+	repeats := 0
+	for id, n := range replies {
+		if n > 1 {
+			repeats++
+			if r := next(); r["count"] != int64(replies[fmt.Sprint(r["id"])]) {
+				t.Errorf("%d replies carried %s, and the task's end sent %v", n, id, r)
+			}
+		}
+	}
+	if repeats == 0 {
+		t.Error("no case repeats an earlier one")
 	}
 	var mod struct{ Agentbox ops.Denial }
 	_, b := f.do(t, "POST", "/anthropic/v1/messages", `{"model":"claude-instant-1","max_tokens":1,"messages":[]}`)
@@ -264,7 +332,8 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
-// What comes back from the vendor (§6.3, #18): a 401 or 403 is KEYS_UPSTREAM{auth} with no upstream byte; another error
+// What comes back from the vendor (§6.3, #18): a 401 or 403 is KEYS_UPSTREAM{auth} with no upstream byte, and its DENY
+// record, for humans only, has the status (#428); another error
 // passes with its agentbox member and Agentbox-* headers stripped; a compressed reply, which keys can't scan, is
 // KEYS_UPSTREAM{unreachable} with none of its bytes; a reply that holds the key is refused before its head, or cut
 // mid-stream, raw, base64, URL-encoded or split across chunks, each with an ALERT.
@@ -343,12 +412,16 @@ func TestUpstreamReplies(t *testing.T) {
 		f.audits = nil
 		f.mu.Unlock()
 	}
+	_, next := denyRecs(t, f.s)
 	for _, m := range []string{"401", "403"} {
 		setMode(m)
 		resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
 		if code, _, _ := denial(t, resp, b); resp.StatusCode != 502 || code != "KEYS_UPSTREAM{auth}" || bytes.Contains(b, []byte("UPSTREAM-CANARY")) {
 			t.Errorf("%s: %d %s", m, resp.StatusCode, b)
 		}
+	}
+	if r := next(); r["what"] != "auth" || r["detail"] != "upstream 401" { // the 403 is a repeat of it
+		t.Errorf("the record of the two: %v", r)
 	}
 	setMode("400")
 	resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
@@ -435,8 +508,8 @@ func (l *lockedBuf) String() string {
 }
 
 // keys' own audit records and log lines hold neither vendor key in any form (#108, #364): the LLM record of each
-// request, a server tool's TAINT and the ALERTs of a reflected key and of the box backstop, whatever the vendor sent
-// back, and each line keys logs meanwhile.
+// request, a server tool's TAINT, the ALERTs of a reflected key and of the box backstop and the DENY of each refusal
+// (#428), whatever the vendor sent back, and each line keys logs meanwhile.
 func TestAuditHoldsNoKey(t *testing.T) {
 	logs := &lockedBuf{}
 	log.SetOutput(logs)
@@ -469,6 +542,7 @@ func TestAuditHoldsNoKey(t *testing.T) {
 		}
 	})
 	f.s.ServerTools = func() []string { return []string{"web_search"} }
+	denies(t, f.s, f.s.Audit)
 	ws := `{"model":"claude-opus-5-5","max_tokens":10,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`
 	oai := `{"model":"gpt-5.5","input":"hi"}`
 	for _, r := range []struct{ mode, path, body string }{
@@ -485,7 +559,7 @@ func TestAuditHoldsNoKey(t *testing.T) {
 	if resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody); resp.StatusCode != 429 {
 		t.Fatalf("the box backstop: %d %s", resp.StatusCode, b)
 	}
-	// keys sends its ALERTs unwaited: 5 reflected keys and the backstop
+	// keys sends its ALERTs unwaited, 5 reflected keys and the backstop, and its DENYs: auth, reflect, unreachable, budget
 	var recs []byte
 	for i := 0; ; i++ {
 		f.mu.Lock()
@@ -495,7 +569,8 @@ func TestAuditHoldsNoKey(t *testing.T) {
 		}
 		recs = must(json.Marshal(f.audits))
 		f.mu.Unlock()
-		if kinds["LLM/<nil>"] == 11 && kinds["TAINT/<nil>"] == 1 && kinds["ALERT/reflect"] == 5 && kinds["ALERT/box_backstop"] == 1 {
+		if kinds["LLM/<nil>"] == 11 && kinds["TAINT/<nil>"] == 1 && kinds["ALERT/reflect"] == 5 && kinds["ALERT/box_backstop"] == 1 &&
+			kinds["DENY/<nil>"] == 4 {
 			break
 		}
 		if i == 500 {

@@ -53,7 +53,7 @@ func cmdGit(args []string) error {
 	if err != nil {
 		return err
 	}
-	deny := &audit.Coalescer{Send: git.Auditor{Sock: git.AuditSock}.Send} // the task sockets' admission refusals (§9, #457)
+	deny := &audit.Coalescer{Send: git.Auditor{Sock: git.AuditSock}.Send} // git's own refusals and its task sockets' (§9, #428, #457)
 	go deny.Run(context.Background())
 	hc := dial.Dialer{Sock: git.ResolveSock}.Client() // pinned dialing (§6.3): rootd's addresses only, no redirect, no cookies
 	hc.Timeout = time.Minute                          // one REST call; a push runs under its op's own deadline

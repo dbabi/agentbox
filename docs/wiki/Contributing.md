@@ -523,6 +523,7 @@ When you change docs:
 - Mark numbers that will change, such as versions and timings, with "at the time of writing". The test counts in [Testing and Gates](Testing-and-Gates.md) are the exception: `hack/docs-lint.sh` counts the tests in the code and fails until the page matches, so a change that adds or removes a test updates them. It also fails until every package with tests has a row in that page's unit-test table.
 - If your change affects what agentbox protects, who it defends against, or a risk it accepts, update `docs/THREAT-MODEL.md` in the same pull request.
 - If your change alters a flag, a message or a command's output, update the README and the `docs/wiki/*.md` pages in the same pull request. The GitHub wiki is generated from `docs/wiki/` whenever a push to `main` changes it, and edits made on the wiki itself are overwritten.
+- [Comparison](Comparison.md) and the auto mode table in the [FAQ](FAQ.md) say when someone last read the other projects' docs. Read Claude Code's page again each time you move its pinned version. Change a date only after you have read the pages.
 - Write in plain language: short sentences, active voice, one idea per sentence.
 
 ## Commit messages

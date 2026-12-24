@@ -294,7 +294,7 @@ func TestAttach(t *testing.T) {
 	out, _ = io.ReadAll(cli)
 	cli.CloseWrite()
 	<-done
-	if !strings.Contains(string(out), "1 workspace file(s) hold a session-home token, or a git object the scan can't read to its end: tasks blocked") {
+	if !strings.Contains(string(out), "1 workspace file(s) hold a session-home token, or can't be read to their end: tasks blocked") {
 		t.Fatalf("a session that left an object of empty deflate blocks: %q", out)
 	}
 	if b, ok, _ := attach.Blocked(db, "at"); !ok || b.Detail != `"`+objRel+`" (not read to its end)` || len(alerts) != 1 {

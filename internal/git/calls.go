@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
-	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
 
@@ -48,30 +47,13 @@ type Auditor struct{ Sock string }
 // Send writes rec and returns nil only on auditd's ACK.
 func (a Auditor) Send(rec map[string]any) error { return audit.Send(a.Sock, rec) }
 
-// Deny sends a DENY record for d (§9) and ignores the reply: a refusal is not an effect, so no effect waits on it;
-// the service calls it on its own goroutine. detail is for humans only: auditd never returns it to an agent.
-func (a Auditor) Deny(d ops.Denial, task, agent, detail string) {
-	now := time.Now().UnixMilli()
-	r := map[string]any{"type": "DENY", "id": d.ID, "code": d.Code, "by": d.By, "count": 1, "first": now, "last": now}
-	if d.What != "" {
-		r["what"] = d.What
-	}
-	if d.Op != "" {
-		r["op"] = d.Op
-	}
-	if ids.Is(ids.Task, task) {
-		r["task"] = task
-	}
-	if reAgent.MatchString(agent) {
-		r["agent"] = agent
-	}
-	if d.Subject != nil {
-		r["subject"] = d.Subject
-	}
-	if detail != "" {
-		r["detail"] = trunc(detail, 1024)
-	}
-	a.Send(r)
+// Deny sends d's DENY record (§9) itself: the push hook's way for a refusal that the service did not take (#863). detail
+// is for humans only: auditd never returns it to an agent.
+func (a Auditor) Deny(d ops.Denial, task, agent, detail string) error {
+	r := d.Record(task, agent, detail)
+	r.Count, r.First = 1, time.Now().UnixMilli()
+	r.Last = r.First
+	return a.Send(audit.DenyRecord(r))
 }
 
 // trunc keeps at most n bytes of s, cut at a byte that starts a UTF-8 sequence, so JSON never widens a cut rune.

@@ -87,6 +87,7 @@ No real machine has run agentbox yet.
 |---|---|---|
 | [Getting Started](Getting-Started.md) | From zero to a passing install test in a QEMU VM on an Apple Silicon Mac. Then a first install on a real PC. | Built; the real-PC part has not run |
 | [FAQ](FAQ.md) | Short answers: why Ubuntu and btrfs, which agents it will run, whether it is ready for production. | n/a |
+| [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS and three credential gateways: network, keys, approvals, and what they do better. | n/a |
 | [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The zero-touch USB install on a PC: the disk serial, a real seed, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package changes that you sign, trial boots, health checks, fallback and retention. | Built |

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,7 +21,7 @@ func exportBox(t testing.TB) (string, []byte) {
 	dir := tempDir(t)
 	s := fakeServer(t, dir, 1024)
 	for i := 0; i < 15; i++ {
-		if rep := s.Handle("proxy", 1000, 42, []byte(`{"type":"TAINT","subject":"task:T1","source":"connect:example.com"}`)); !rep.OK {
+		if rep := s.Handle("proxy", 1000, 42, fmt.Appendf(nil, `{"type":"TAINT","subject":"task:T%d","source":"connect:example.com"}`, i)); !rep.OK {
 			t.Fatalf("record %d: %+v", i, rep)
 		}
 	}
