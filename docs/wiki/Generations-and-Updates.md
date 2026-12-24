@@ -364,7 +364,7 @@ On the trial, it makes these checks:
 
 | Check | Passes when |
 |---|---|
-| System state | `systemctl is-system-running` prints `running`: boot finished and no unit failed. |
+| System state | The boot has finished and no unit failed: `systemctl is-system-running` prints `running`. One unit may have failed, `systemd-networkd-wait-online.service`. It waits for the network at boot, and fails on a box that is offline. |
 | `/boot` | `/boot` is the booted generation's own boot directory. |
 | Kernel modules | `/lib/modules/$(uname -r)` exists. |
 | Units | Every unit of the agentbox release is loaded and not masked. The enabled ones run, unless systemd skipped one because its condition was not met. No agentbox unit has failed. ntfy runs, and so does `tailscaled` if it is enabled. |

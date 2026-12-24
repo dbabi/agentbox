@@ -103,3 +103,30 @@ func TestNetLost(t *testing.T) {
 		}
 	}
 }
+
+// #741: a boot whose one failed unit is systemd's wait for the network counts as up, since an offline box has it at every
+// boot. Any other failed unit, beside it or alone, does not, nor does a boot that still goes on.
+func TestSystemDown(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, failed string
+		bad                 bool
+	}{
+		{"up", "running", "", false},
+		{"offline", "degraded", waitOnline, false},
+		{"a failed unit", "degraded", "fwupd-refresh.service", true},
+		{"offline, and a failed unit", "degraded", "ntfy.service\n\n" + waitOnline, true},
+		{"degraded, its failed units not listed", "degraded", "", true},
+		{"offline, before the boot is done", "starting", waitOnline, true},
+		{"systemctl fails", "", "", true},
+	} {
+		bad := systemDown(func(args ...string) string {
+			if args[0] == "is-system-running" {
+				return tc.state
+			}
+			return tc.failed
+		})
+		if (len(bad) != 0) != tc.bad || tc.bad && bad[0] != "system is "+tc.state+", not running (boot unfinished or a unit failed)" {
+			t.Errorf("%s: %q", tc.name, bad)
+		}
+	}
+}

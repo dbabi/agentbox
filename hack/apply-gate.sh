@@ -65,9 +65,10 @@
 #          disk.reserve_bytes above the free space, and a tailnet that the base is in and the trial is logged out of. Health
 #          finds that and nothing else, and the boot deadline falls back. A boot deadline that exits has health alert once
 #          and reboot into the committed generation itself. A clean trial then commits, with the tailnet up in both. So do
-#          three that differ from it only as their base does: with no DNS answer, with no IPv4 default route, and with 1.5 GiB
-#          free and a reserve of 1 GiB. That pool is over 92% full: health alerts once, and a new task is refused disk_full.
-#          A stand-in for tailscale's CLI plays the tailnet: no gate box has one.
+#          four that differ from it only as their base does: with no DNS answer, with no IPv4 default route, with no default
+#          route and no DNS server at all, and with 1.5 GiB free and a reserve of 1 GiB. That pool is over 92% full: health
+#          alerts once, and a new task is refused disk_full. A stand-in for tailscale's CLI plays the tailnet: no gate box
+#          has one.
 # Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
 # exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -675,7 +676,7 @@ EOF
   check "tailnet: the arm of $M recorded that its base is in one" 'armed true true true'
   with_top "echo '{\"BackendState\": \"NeedsLogin\"}' > \$T/@$M/etc/agentbox-gate-tailnet.json" || die "could not log the trial out"
   unfit "logged out of the tailnet" 'network: the base had a running Tailscale, and this trial has none'
-  build --install hello --install sl
+  build --install hello --install sl --install cmatrix
   trial "a clean trial"
   echo 'rm /usr/bin/tailscale /etc/agentbox-gate-tailnet.json' | root >>"$LOG" 2>&1 || die "could not remove the tailscale stand-in"
   # the space goes once the generation is built, as a build needs more. The file is on @var_log, which every generation
@@ -695,7 +696,7 @@ EOF
   check "1.5 GiB free: health alerted once that the disk fills up, though it ran more than once" 'wait_root 180 "[ \$(journalctl -b -o cat -u agentbox-health.service | grep -c \"^agentbox: ALERT: disk use: \") -ge 2 ]" && [ "$(echo "journalctl -b -o cat -u agentbox-health.service" | root | grep -c "^agentbox: alert sent: the box.s disk is at least 85% full")" = 1 ]'
   echo 'rm /var/log/gate-fill && btrfs filesystem sync /' | root >>"$LOG" 2>&1 && budget '' || die "could not free the space"
   check "the space back: the disk alert's condition ends, and a task of pc runs" 'wait_root 120 "test ! -e /run/agentbox-alerts/disk" && pc_cli && pc_task'
-  # the last two changes only remove a package, which needs no download
+  # the last three changes only remove a package, which needs no download
   echo "mkdir -p $RC && printf '$NODNS' > $RC/50-gate.conf && systemctl restart systemd-resolved.service" | root >>"$LOG" 2>&1 || die "could not cut DNS"
   build --remove hello
   check "no DNS: the arm of $M recorded that its base has none" 'armed true false false'
@@ -713,7 +714,22 @@ EOF
   check "IPv6-only: the arm of $M recorded that its base has a default route and DNS" 'armed true true false'
   trial "IPv6-only, as its base"
   check "IPv6-only: the trial has a default route over IPv6 and none over IPv4" "echo 'ip -6 route show default | grep . && ! ip -4 route show default | grep .' | root"
-  echo 'rm /etc/systemd/network/*.network.d/95-gate.conf && networkctl reload' | root >>"$LOG" 2>&1 || die "could not put the IPv4 route back"
+  # offline: SSH reaches the VM at the address it has, now a static one, and nothing gives it a route or a DNS server. So
+  # systemd's wait for the network fails at each boot
+  root >>"$LOG" 2>&1 <<'EOF' || die "could not take the box offline"
+set -e
+a=$(ip -4 -o addr show scope global | awk '{print $4; exit}')
+[ -n "$a" ]
+for d in /etc/systemd/network/*.network.d; do printf '%s\n' '[Network]' 'DHCP=no' 'IPv6AcceptRA=no' "Address=$a" > "$d/95-gate.conf"; done
+networkctl reload
+i=0
+while ip -4 route show default | grep . || ip -6 route show default | grep .; do i=$((i + 1)); [ $i -lt 60 ]; sleep 1; done
+EOF
+  build --remove cmatrix
+  check "offline: the arm of $M recorded that its base has no default route and no DNS" 'armed false false false'
+  trial "offline, as its base"
+  check "offline: systemd's wait for the network is the one unit that failed in the trial" 'f=$(echo "systemctl show --state=failed -p Id --value \"*\"" | root) && printf "%s\n" "$f" && [ "$f" = systemd-networkd-wait-online.service ]'
+  echo 'rm /etc/systemd/network/*.network.d/95-gate.conf && networkctl reload' | root >>"$LOG" 2>&1 || die "could not put the network back"
 }
 
 # SHIM: root's first lines to put a grub-editenv of its own first on the PATH of each osbuild-apply@ unit, in /run, so a

@@ -610,10 +610,10 @@ func discard(top, gen string) (string, error) {
 // Health is what is wrong with the boot itself (§3.3): systemd's state, the running generation, its /boot and its kernel
 // modules. agentbox os health adds the units, the firewall, the disk and the network (#741), and the phone path (#344).
 func Health() []string {
-	var bad []string
-	if out, _ := exec.Command("systemctl", "is-system-running").Output(); strings.TrimSpace(string(out)) != "running" {
-		bad = append(bad, "system is "+strings.TrimSpace(string(out))+", not running (boot unfinished or a unit failed)")
-	}
+	bad := systemDown(func(args ...string) string {
+		out, _ := exec.Command("systemctl", args...).Output()
+		return strings.TrimSpace(string(out))
+	})
 	gen, k, err := Booted()
 	if err != nil {
 		return append(bad, err.Error())
@@ -625,6 +625,19 @@ func Health() []string {
 		bad = append(bad, "no /lib/modules/"+k)
 	}
 	return bad
+}
+
+// waitOnline is systemd's wait for the network at boot. It fails on a box that has none, or whose router starts later.
+const waitOnline = "systemd-networkd-wait-online.service"
+
+// systemDown is what is wrong with systemd's state, which it asks systemctl for. waitOnline alone may have failed: the
+// trial's network is held to its base's (Net), so a box that is offline commits one too (#741).
+func systemDown(systemctl func(args ...string) string) []string {
+	state := systemctl("is-system-running")
+	if state == "running" || state == "degraded" && systemctl("show", "--state=failed", "-p", "Id", "--value", "*") == waitOnline {
+		return nil
+	}
+	return []string{"system is " + state + ", not running (boot unfinished or a unit failed)"}
 }
 
 func defaultRoute() bool {
