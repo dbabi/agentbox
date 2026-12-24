@@ -443,9 +443,14 @@ func TestBatchPRefusals(t *testing.T) {
 }
 
 // Canonical(ParseP(b)) is JCS(b) for any spelling of P: indented, escaped, keys in any order; #737, an os closure at
-// the caps and a new app's deploy too.
+// the caps and a new app's deploy too. The shared vectors' p-push is one, so the set the page's encoder must match holds
+// a real P.
 func TestRoundTrip(t *testing.T) {
-	var ins [][]byte
+	shared, err := os.ReadFile("../jcs/testdata/shared/p-push.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ins := [][]byte{shared}
 	deploy := taskP()
 	deploy.Name, deploy.Args, deploy.Bound = "app.deploy", map[string]any{"app": "web", "context": "apps/web"}, deployBound()
 	for _, v := range []any{taskP(), humanP(), memberP(), osP(ops.MaxBoundItems, 5), deploy} {
