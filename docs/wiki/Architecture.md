@@ -582,7 +582,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The app's address, port and account go, and it can't be put back. Only root can read what is left: its data in `/srv/.archive/app-<M>`, and its images in `/var/lib/agentbox/data/archive/app-<M>`. agentbox never deletes either one. A new app of the name starts empty, with a new number.
 - On the box, `agentbox app list` shows the admin every app, with its owner, number, state, images and address.
   After a restart of rootd or of the box, an app shows as `failed` for a few seconds, until it runs again.
-  `agentbox app stop --agent A --app NAME` stops one at once, also while the audit daemon is down. `agentbox app remove --agent A --app NAME` makes a removal that an approver signs on the laptop.
+  `agentbox app stop --agent A --app NAME` stops one at once, also while the audit daemon is down. Its agent can start it again. `agentbox app remove --agent A --app NAME` makes a removal, which is for good and which an approver signs on the laptop.
 - An app reaches the internet only through the egress proxy, and only the hosts its manifest lists.
   The approver signs that list with the deploy, so another host needs a new deploy and a new signature. The agent's own list and `common.list` don't count for an app.
   Inside the app, `HTTPS_PROXY` is `http://127.0.0.1:8080`. An app that lists no host has no proxy and no way out.
