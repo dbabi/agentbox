@@ -103,13 +103,13 @@ func TestReadContext(t *testing.T) {
 			p := filepath.Join(rel, Dir, "packages")
 			return errors.Join(os.Rename(p, p+".x"), os.Symlink("packages.x", p))
 		},
-		"SHA256SUMS names a file outside": func(rel string) error {
+		"SHA256SUMS names a file outside": func(rel string) error { // with its own sum: only the name is wrong
 			f, err := os.OpenFile(filepath.Join(rel, "SHA256SUMS"), os.O_APPEND|os.O_WRONLY, 0)
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(f, "%s  %s/../../SHA256SUMS\n", strings.Repeat("0", 64), Dir)
-			return errors.Join(err, f.Close())
+			_, err = fmt.Fprintf(f, "%s  %s/../../outside\n", sha256Hex([]byte("x")), Dir)
+			return errors.Join(err, f.Close(), os.WriteFile(filepath.Join(rel, "outside"), []byte("x"), 0o644))
 		},
 		"no SHA256SUMS": func(rel string) error { return os.Remove(filepath.Join(rel, "SHA256SUMS")) },
 	} {
@@ -119,6 +119,11 @@ func TestReadContext(t *testing.T) {
 		}
 		if _, err := ReadContext(rel); err == nil {
 			t.Errorf("%s: read", name)
+		}
+	}
+	for size, ok := range map[int]bool{maxFile: true, maxFile + 1: false} {
+		if _, err := ReadContext(release(t, map[string]string{"x": strings.Repeat("x", size)})); (err == nil) != ok {
+			t.Errorf("a listed file of %d bytes: %v", size, err)
 		}
 	}
 	for _, n := range []string{Containerfile, miseLock, archivesFile, packagesFile, sourcesFile, releasesFile} {

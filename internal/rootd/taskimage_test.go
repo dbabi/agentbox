@@ -541,6 +541,11 @@ func TestTaskImageUpgrade(t *testing.T) {
 	}
 	r.set(func() { r.fail = nil })
 	r.ensure(t)
+	im, err := r.m.recorded()
+	must(t, err)
+	if es, _ := os.ReadDir(r.m.dir); len(es) != 1 || es[0].Name() != im.ID+".tar" { // 1.2 GB each
+		t.Errorf("after the upgrade the image dir holds %v, want %s.tar alone", es, im.ID)
+	}
 	if rep := r.begin("claude"); rep["ok"] != true || !slices.Contains(r.launch[1], cfgOf("two")) {
 		t.Errorf("after the upgrade: %v, %q", rep, r.launch)
 	}
@@ -690,7 +695,8 @@ func TestTaskImageRoom(t *testing.T) {
 	}
 }
 
-// The quota fence: a build or a load it stops is no failure, and a start meanwhile is BUSY, as the fence's own refusal.
+// The quota fence: a build or a load it stops is no failure, and a start meanwhile is BUSY, as the fence's own refusal. A
+// build that a shutdown stops is no failure either.
 func TestTaskImageHeld(t *testing.T) {
 	r := newImageRig(t, "claude")
 	r.t.alert = func(string, string) error { return nil }
@@ -727,6 +733,14 @@ func TestTaskImageHeld(t *testing.T) {
 	if a := r.alerts(); len(a) != 0 {
 		t.Errorf("alerts %v", a)
 	}
+	// nor is one that the box's shutdown stopped: the loop ends there, with no alert
+	r.t.fenced, r.t.cfg.GoingDown = nil, func() bool { return true }
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r.m.run(ctx)
+	if a := r.alerts(); ctx.Err() != nil || len(a) != 0 {
+		t.Errorf("a build that the shutdown stopped: %v, alerts %v", ctx.Err(), a)
+	}
 }
 
 // The status names the image, its release and the agents whose podman has it.
@@ -742,6 +756,11 @@ func TestTaskImageStatus(t *testing.T) {
 	if st["state"] != "ready" || st["image"] != cfgOf("one") || st["release"] != "0.7.0" || fmt.Sprint(st["agents"]) != "[claude codex]" || st["error"] != nil ||
 		st["builtAt"] != time.UnixMilli(1_800_000_000_000).UTC().Format(time.RFC3339) {
 		t.Errorf("with the image: %v", st)
+	}
+	// a failure's error holds words of podman or a server: none of its control bytes reach the admin's terminal
+	r.m.set("failed", "x\x1b[2J\n"+strings.Repeat("y", 2000), time.Hour)
+	if e := fmt.Sprint(r.m.status()["error"]); !strings.HasPrefix(e, `x\x1b[2J\ny`) || len(e) != 1024 {
+		t.Errorf("a failure's error: %q", e)
 	}
 }
 

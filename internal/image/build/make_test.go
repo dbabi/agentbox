@@ -149,6 +149,9 @@ func TestMake(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(r.Dir, r.c.ID, buildDir)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a failed build left its store: %v", err)
 	}
+	if fi, err := os.Stat(filepath.Join(r.Dir, r.c.ID)); err != nil || fi.Mode().Perm() != 0o700 { // every user may enter the image dir
+		t.Errorf("the inputs' dir: %v %v, want root's alone", fi.Mode(), err)
+	}
 	r.steps, r.buildErr = nil, nil
 	im, err := r.Make(context.Background(), r.c)
 	if err != nil {

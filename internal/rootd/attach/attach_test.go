@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/zlib"
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -570,6 +571,32 @@ func TestPodmanArgv(t *testing.T) {
 		if strings.Contains(a, bad) {
 			t.Errorf("argv has %q", bad)
 		}
+	}
+}
+
+// A session runs the image that Ensure names, the one its agent's podman has (#757), and starts nothing when there is none.
+func TestPodmanRunImage(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte("#!/bin/sh\necho \"$@\" > "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	s := Session{ID: "ses_1", Agent: "at", Argv: []string{"bash"}}
+	none := errors.New("no image")
+	p := Podman{Image: "img", Ensure: func(string) (string, error) { return "", none }}
+	if err := p.Run(context.Background(), s); !errors.Is(err, none) {
+		t.Errorf("with no image: %v", err)
+	}
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a session with no image started: %v", err)
+	}
+	p.Ensure = func(agent string) (string, error) { return "sha256:of-" + agent, nil }
+	if err := p.Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(log); err != nil || !strings.HasSuffix(string(b), " sha256:of-at bash\n") {
+		t.Errorf("the session runs %q, %v", b, err)
 	}
 }
 
