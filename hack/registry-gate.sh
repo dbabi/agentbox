@@ -13,10 +13,10 @@
 #          again: the journal has one refusal (#814). It stops nothing else: auditd still runs. The changed x-agentbox-ops
 #          entry stops agentboxd too. With the files restored, both start again and log one digest, the Mac's, and no
 #          unit is failed. #736: agentbox status shows the release's version and the Mac's registry digest, then the test
-#          hooks (none, on a test box), as the login banner does; with the test-box file moved away, a test hook in a
-#          drop-in stops rootd (and its sockets) and agentboxd at start, failed with the refusal status and never
-#          restarted, each with one journal line, while status and the banner list the hook. With the file back, both
-#          start again.
+#          hooks (gate.sh's one, on a test box), as the login banner does; with the test-box file moved away, a test
+#          hook in a drop-in stops rootd (and its sockets) and agentboxd at start, failed with the refusal status and
+#          never restarted, each with one journal line, while status and the banner list the hook. With the file back,
+#          both start again.
 # PASS/FAIL lines go to .vm/registry-gate.txt, command output to .vm/registry-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -89,9 +89,9 @@ digests() { journalctl -b -u "$1" -o cat --since "@$2" | sed -n "s|^.* op regist
 restore() { systemctl stop $U; rm -rf "$G" && cp -a $B "$G"; systemctl reset-failed $U; }
 X=/var/lib/agentbox/current/bin/agentbox
 V=$($X version)
-check "agentbox status: the release section shows its version and the Mac's registry digest, then the test hooks: none on this test box (#736)" '
+check "agentbox status: the release section shows its version and the Mac's registry digest, then the test hooks: gate.sh's one on this test box (#736)" '
   $X status > /tmp/st.txt && cat /tmp/st.txt && [ "$(sed -n 1p /tmp/st.txt)" = release ] && grep -qx "  version: $V" /tmp/st.txt &&
-  grep -qx "  registryDigest: $D" /tmp/st.txt && [ "$(tail -n 2 /tmp/st.txt)" = "$(printf "test hooks (a test box: /etc/agentbox/test-box exists)\n  none")" ]'
+  grep -qx "  registryDigest: $D" /tmp/st.txt && [ "$(tail -n 2 /tmp/st.txt)" = "$(printf "test hooks (a test box: /etc/agentbox/test-box exists)\n  $U: AGENTBOX_TEST_NO_IMAGE_BUILD")" ]'
 check "  ... and the login banner, from reconcile, shows the same hooks section" '[ "$(stat -c %a /etc/update-motd.d/60-agentbox)" = 755 ] &&
   [ "$(/etc/update-motd.d/60-agentbox)" = "$(tail -n 2 /tmp/st.txt)" ]'
 check "the release ships gen/ with the six generated files" '[ "$(ls "$G" | tr "\n" " ")" = "ask.v1.json audit-deny.v1.json cedar.schema denial.v1.json mcp-tools.json ops.schema.json " ]'
@@ -128,14 +128,14 @@ TB=/etc/agentbox/test-box
 mv $TB $TB.away
 for u in $U $A; do mkdir -p /run/systemd/system/$u.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > /run/systemd/system/$u.d/50-registry-hook.conf; done
 systemctl daemon-reload
-# hooked UNIT: UNIT's restart fails at once, it stays failed with status 78 and no restart (rootd shut too), and its
-# journal since then has one line of the refusal
+# hooked UNIT HOOKS: UNIT's restart fails at once, it stays failed with status 78 and no restart (rootd shut too), and its
+# journal since then has one line of the refusal, which names HOOKS
 hooked() { t=$(date +%s); sleep 1; ! timeout 60 systemctl restart $1 && sleep 3 && stays $1 && { [ $1 != $U ] || shut; } &&
-  one $1 $t && grep -qF "test hooks AGENTBOX_TEST_NO_LAUNCH are set but $TB is absent, refusing to start" /tmp/refusals.txt; }
-check "no test-box file: a hook in rootd's drop-in stops it at start, failed with status 78, never restarted, one journal line (#736)" 'hooked $U'
-check "  ... and agentboxd's the same" 'hooked $A'
+  one $1 $t && grep -qF "test hooks $2 are set but $TB is absent, refusing to start" /tmp/refusals.txt; }
+check "no test-box file: a hook in rootd's drop-in stops it at start, failed with status 78, never restarted, one journal line (#736)" 'hooked $U "AGENTBOX_TEST_NO_IMAGE_BUILD AGENTBOX_TEST_NO_LAUNCH"'
+check "  ... and agentboxd's the same" 'hooked $A AGENTBOX_TEST_NO_LAUNCH'
 check "  ... and status and the banner list the hook on both" '$X status --banner > /tmp/hb.txt; cat /tmp/hb.txt; [ "$(head -n 1 /tmp/hb.txt)" = "test hooks" ] &&
-  grep -qx "  $U: AGENTBOX_TEST_NO_LAUNCH" /tmp/hb.txt && grep -qx "  $A: AGENTBOX_TEST_NO_LAUNCH" /tmp/hb.txt &&
+  grep -qx "  $U: AGENTBOX_TEST_NO_IMAGE_BUILD AGENTBOX_TEST_NO_LAUNCH" /tmp/hb.txt && grep -qx "  $A: AGENTBOX_TEST_NO_LAUNCH" /tmp/hb.txt &&
   [ "$(/etc/update-motd.d/60-agentbox)" = "$(cat /tmp/hb.txt)" ]'
 rm -f /run/systemd/system/$U.d/50-registry-hook.conf /run/systemd/system/$A.d/50-registry-hook.conf
 mv $TB.away $TB

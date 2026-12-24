@@ -4,9 +4,9 @@
 #   hack/taskenv-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, the CLI and the units arrive
 #          the real way.
-# checks   builds image/task on the box and loads it into two agents' podman (`agentbox agent add`, rootd's agent.add);
-#          rootd launches it for them instead of the stub image (AGENTBOX_TEST_TASK_IMAGE). Every task is started with
-#          `agentbox task new`, dispatched by agentboxd, launched by rootd's task.start with the task env, and run as a
+# checks   builds hack/gate-image on the box and loads it into two agents' podman (`agentbox agent add`, rootd's
+#          agent.add); rootd launches it for them, not the stub image (AGENTBOX_TEST_TASK_IMAGE). Every task is started
+#          with `agentbox task new`, dispatched by agentboxd, launched by rootd's task.start with the task env, and run as a
 #          sh script (AGENTBOX_TEST_CLI=sh) by taskrun after it starts the in-task forwarders. No --dns=none: podman
 #          refuses it with --network=none, and leaves the image's resolv.conf as it is (taskenv).
 #          A-G1: the Go, proxy and quiet npm/pip env for an agent with and without proxy.golang.org:443; GOPROXY=off
@@ -22,7 +22,7 @@
 #          the same for two agents and in the CLIs' HOME files; the witness FIFO from task.start to task.stop
 #          (write-only for the task, closed to uid agentbox, 1 MiB kept at 64 KiB, and 1 MiB of END lines or with no
 #          newline counted the same (#222), removed at stop, incomplete after a rootd restart, with no alert).
-#          Last, rootd goes back to the release's own image, the stub skeleton and the host's /usr (#522): in a task
+#          Last, rootd goes back to a test box's image, the stub skeleton and the host's /usr (#522): in a task
 #          there, /etc/ssl/certs/ca-certificates.crt reads as the host's file, from a read-only mount of the host's
 #          /etc/ssl/certs, the task can't write it, and /etc/ssl holds nothing else.
 # Stand-in until its area lands: stub brokers (python3, until the proxy and keys brokers of milestone 5) on
@@ -61,8 +61,8 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   up
-  # the image's build context, and the eight fixed lines as ARCHITECTURE.md §8 states them
-  tar -C image -cf - task | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
+  # the image's Containerfile and its build context, and the eight fixed lines as ARCHITECTURE.md §8 states them
+  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
   sed -n 's/^  [1-8]\. `\(.*\)`$/\1/p' docs/design/ARCHITECTURE.md | hack/vm.sh ssh 'cat > /tmp/gate-fixed'
   guest <<'EOF'
 fails=0
@@ -82,17 +82,18 @@ mkdir -p $G && chmod 0755 $G
 # --- setup: the task image, two agents, the test CLI and image, stub brokers ---
 # the build's RUN steps use the box's own resolver (--network=host): on some host networks slirp answers DNS over
 # IPv6 only, and a build container gets the IPv4 server
-check "image/task builds on the box (ubuntu:26.04, apt tools, mise with the pinned Go)" 'podman build -q --network=host -t $IMG /tmp/gate-image/task </dev/null'
+check "hack/gate-image builds on the box (ubuntu:26.04, apt tools, mise with the pinned Go)" '
+  podman build -q --network=host -t $IMG -f /tmp/gate-image/gate-image/Containerfile /tmp/gate-image/task </dev/null'
 # the image sets what taskrun must unset, so the env checks see them removed, not merely absent
 printf 'FROM %s\nENV GOFLAGS=-mod=mod GONOSUMDB=corp.example GONOPROXY=corp.example GOINSECURE=corp.example HTTP_PROXY=http://10.9.9.9:3128 http_proxy=http://10.9.9.9:3128 ALL_PROXY=socks5://10.9.9.9:1080 all_proxy=socks5://10.9.9.9:1080\n' $IMG > $G/Containerfile
 # podman save won't write over the archive an earlier run on this box left
 podman build -q -t $IMG-env -f $G/Containerfile $G </dev/null >/dev/null && rm -f $G/image.tar && podman save -o $G/image.tar $IMG-env && chmod 0644 $G/image.tar
 # podman load runs through the agent's user manager, as rootd's ensureImage does, so podman's pause process gets its
-# own scope there, not a root session's
+# own scope there, not a root session's. Its page cache has the bound of rootd's loads (#757)
 for a in ga gb; do
   check "agent add $a (rootd's agent.add), and the task image in its podman" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
     i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect /usr/bin/podman load -q -i $G/image.tar </dev/null'
+    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || : # a rerun on the same box starts from an empty workspace
 done
 mkdir -p $E && printf '# gate: the human-added deputy host for ga\nproxy.golang.org:443\n' > $E/ga.list
@@ -348,9 +349,10 @@ check "C-G2 a rootd restart mid-task marks that witness incomplete; the task out
   journalctl -b -u agentbox-rootd.service -o cat | grep -q "witness $T4: reopened after a restart, marked incomplete"'
 check "  ... and raises no alert: no GATE_MISMATCH record and no ALERT for that task" '! cat $A/seg-*.jsonl | grep "\"task\":\"$T4\"" | grep -q "\"type\":\"\(GATE_MISMATCH\|ALERT\)\""'
 
-# --- #522: the release's own task image (the stub skeleton and the host's /usr) has the host's CA bundle ---
+# --- #522: a test box's task image (the stub skeleton and the host's /usr) has the host's CA bundle ---
+# hack/taskimage-gate.sh checks the bundle in the image that the box builds
 rm -f $RS/agentbox-rootd.service.d/50-taskenv.conf; systemctl daemon-reload
-check "#522 rootd and agentboxd restarted without the gate's image: tasks run the release's own image again" '
+check "#522 rootd and agentboxd restarted without the gate's image: tasks run the stub image again" '
   systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd agentboxd &&
   sleep 1 && [ -S /run/agentbox-rootd/svc-proxy.sock ] && [ -S /run/agentbox-rootd/svc-keys.sock ]'
 cat > $WS/ga/ca522.sh <<'SH'
@@ -365,7 +367,7 @@ H522=$(sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d' ' -f1)
 task ga "sh /workspace/ca522.sh" > $G/ca522 2>&1
 # to the host's log: what the checks below read
 echo "#522 task $(cat $G/last), the host's ca-certificates.crt sha256 $H522:"; sed 's/^/  /' $G/ca522
-check "#522 in a task in the release's image, /etc/ssl/certs/ca-certificates.crt reads as the host's file" '
+check "#522 in a task in the stub image, /etc/ssl/certs/ca-certificates.crt reads as the host's file" '
   [ -n "$H522" ] && [ "$(sed -n "1s/ .*//p" $G/ca522)" = "$H522" ]'
 check "  ... from one read-only mount of the host's /etc/ssl/certs" '[ "$(grep -c "^mount " $G/ca522)" = 1 ] &&
   grep -qE "^mount [^ ]*/etc/ssl/certs ro(,[^ ]*)? btrfs$" $G/ca522'

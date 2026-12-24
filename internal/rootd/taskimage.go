@@ -1,0 +1,604 @@
+package rootd
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"agentbox/internal/image"
+	"agentbox/internal/image/build"
+	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/quota"
+	"agentbox/internal/task"
+)
+
+// The task image the box builds itself (#757, §2, §4.2, §13). The release ships the image's build context, image/task.
+// rootd fetches the inputs its pins name, builds offline in an osbuild-image@ unit, checks the archive and records it in
+// task_images (build.Maker). Then it loads the archive into each agent's podman, one agent at a time, and tasks and
+// attach sessions run the image by the recorded config digest. Until the first image is recorded, task.start and
+// agent.attach refuse with task_image_pending.
+
+// TaskImageDir holds the recorded image's archive, <id>.tar, and in <id>/ the inputs of one that isn't built yet.
+var TaskImageDir = quota.Data + "/images/task"
+
+// imageSchema is every image this box built. id names its build context (build.Context.ID), which a box can build more
+// than once, and release the rootd that built it.
+const imageSchema = `CREATE TABLE IF NOT EXISTS task_images(id TEXT NOT NULL, archive_sha256 TEXT NOT NULL, config_digest TEXT PRIMARY KEY,
+  release TEXT NOT NULL, built_at INTEGER NOT NULL) STRICT;`
+
+const (
+	imageEvery  = 24 * time.Hour  // the recorded archive is hashed again, and each agent's podman asked for the image
+	imageRetry  = 5 * time.Minute // after a failed build; each next retry waits twice as long, at most imageEvery
+	imageRoom   = 12 << 30        // what 2/0 must have free for a build: it took 9.5 GiB at its peak on a test VM
+	loadMax     = 10 * time.Minute
+	imageFailed = "task_image_failed" // the ALERT
+)
+
+// imageWait is how long a start or an attach waits for the load of its agent's image, below the 60 s that agentboxd and
+// agentbox attach wait for rootd's reply. A var for tests.
+var imageWait = 30 * time.Second
+
+// errHeld is a build or a load that the quota fence puts off: no failure.
+var errHeld = errors.New("the quota fence is up: no task image is built or loaded until the rescan ends")
+
+// imagePending is why an agent has no image to run yet: task_image_pending.
+type imagePending struct{ why string }
+
+func (p *imagePending) Error() string { return p.why }
+
+// builtImage is a row of task_images. Its archive is <ID>.tar.
+type builtImage struct {
+	ID, SHA256, Config, Release string
+	Built                       int64
+}
+
+// taskImages keeps the release's task image built, recorded and in the agents' podmans. nil in tasks: they run
+// TaskConfig's image, the stub's or a test's.
+type taskImages struct {
+	t       *tasks
+	dir     string                 // TaskImageDir
+	version string                 // this rootd's release
+	release func() (string, error) // its dir
+	build   func(ctx context.Context, rel string, c *build.Context) (build.Image, error)
+	podman  func(max time.Duration, a Account, args ...string) error
+	sync    func()                   // writes what the file systems hold in memory
+	agents  func() ([]string, error) // the active ones
+	recheck chan struct{}            // cap 1: a load found an archive that isn't the recorded one
+
+	loadMu sync.Mutex            // one load at a time, and no archive goes while one reads it
+	mu     sync.Mutex            // the fields below
+	loaded map[uint32]string     // by an agent's uid: the config digest of the image its podman has
+	failed map[uint32]error      // why its last load failed
+	loads  map[uint32]*imageLoad // its load, waiting or running
+	state  string                // checking (at rootd's start), building, held, failed or ready
+	why    string                // held's or failed's
+	next   time.Time             // the next try
+}
+
+// imageLoad is one agent's load. running, which taskImages.mu guards, is its turn: it holds the agent's starts lock, or is
+// about to. err is set once done is closed.
+type imageLoad struct {
+	running bool
+	done    chan struct{}
+	err     error
+}
+
+// newTaskImages is the box's: the release current names, built by systemd units.
+func (s *server) newTaskImages() *taskImages {
+	return &taskImages{t: s.tasks, dir: TaskImageDir, version: s.cfg.Version,
+		release: func() (string, error) { return filepath.EvalSymlinks(task.Release) },
+		build:   s.buildTaskImage, podman: userPodman, sync: func() { syscall.Sync() },
+		agents: func() ([]string, error) {
+			all, err := accounts.List(s.db)
+			var out []string
+			for _, a := range all {
+				if a.Active {
+					out = append(out, a.Name)
+				}
+			}
+			return out, err
+		},
+		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, failed: map[uint32]error{}, loads: map[uint32]*imageLoad{}, state: "checking"}
+}
+
+// buildTaskImage builds the image of context c, the release's at rel, in TaskImageDir: root's, and traverse-only, as
+// each agent's podman opens the archive by its path.
+func (s *server) buildTaskImage(ctx context.Context, rel string, c *build.Context) (build.Image, error) {
+	// at a boot the network comes up beside rootd, and a build that fails alerts. The target is reached within 2 minutes,
+	// online or not: a box with no network fails at its first fetch
+	s.systemctl("start", "network-online.target")
+	exe, err := os.Executable()
+	if err != nil {
+		return build.Image{}, err
+	}
+	if s.qparent != nil {
+		kept, err := build.Clear(filepath.Join(TaskImageDir, c.ID))
+		if err != nil {
+			return build.Image{}, err
+		}
+		need := imageRoom - min(imageRoom, kept) // else a retry on a box with just the room would never start
+		syscall.Sync()                           // btrfs counts what went just now as free from its next commit on
+		if rfer, limit, err := s.qparent(); err != nil {
+			return build.Image{}, fmt.Errorf("2/0's use: %v", err)
+		} else if limit > 0 && rfer+need > limit {
+			return build.Image{}, fmt.Errorf("the shared stores (qgroup 2/0) hold %d of their %d bytes, and a build needs %d more", rfer, limit, need)
+		}
+	}
+	// never data/images: reconcile makes that subvolume inside 2/0, and a plain dir in its place would be outside it
+	if err := os.Mkdir(TaskImageDir, 0o711); err != nil && !errors.Is(err, fs.ErrExist) {
+		return build.Image{}, err
+	}
+	if err := os.Chmod(TaskImageDir, 0o711); err != nil { // rootd's umask is 0077
+		return build.Image{}, err
+	}
+	return build.Maker{Release: rel, Dir: TaskImageDir, Exe: exe, Arch: runtime.GOARCH, Seccomp: s.cfg.Tasks.Seccomp, Base: s.releaseBase,
+		Hold: func() error {
+			if s.fenced.Load() {
+				return errHeld
+			}
+			return nil
+		},
+		Logf: func(f string, a ...any) { log.Printf("task image: "+f, a...) }}.Make(ctx, c)
+}
+
+// imageBackoff is the wait after the n-th failure in a row, n from 1.
+func imageBackoff(n int) time.Duration {
+	return min(imageRetry<<min(n-1, 10), imageEvery)
+}
+
+// run keeps the image until ctx ends: at once, every imageEvery, when a load finds a broken archive, and after a failure
+// with imageBackoff. Only this loop builds the task image.
+func (m *taskImages) run(ctx context.Context) {
+	for fails := 0; ; {
+		err := m.ensure(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		wait, recheck := imageEvery, m.recheck
+		switch {
+		case err == nil:
+			fails = 0
+			m.set("ready", "", wait)
+		case errors.Is(err, errHeld), m.t.fenced != nil && m.t.fenced(): // a step the fence froze or cut
+			wait, recheck = imageRetry, nil
+			m.set("held", errHeld.Error(), wait)
+		case m.t.cfg.GoingDown != nil && m.t.cfg.GoingDown(): // the shutdown stopped its unit
+			return
+		default:
+			fails++
+			wait, recheck = imageBackoff(fails), nil // a build that failed waits, whatever a load finds
+			m.set("failed", err.Error(), wait)
+			m.alert(err, wait)
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+		case <-recheck:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+}
+
+func (m *taskImages) set(state, why string, wait time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state, m.why, m.next = state, why, time.Now().Add(wait)
+}
+
+// ensure is one pass: the release's context checked against its SHA256SUMS before anything is written, its image built
+// and recorded unless the recorded one is it, byte for byte, and that image in each agent's podman.
+func (m *taskImages) ensure(ctx context.Context) error {
+	rel, err := m.release()
+	if err != nil {
+		return err
+	}
+	c, err := build.ReadContext(rel)
+	if err != nil {
+		return err
+	}
+	r, err := m.recorded()
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if r.ID == c.ID {
+		if err = m.intact(r); err != nil {
+			log.Printf("task image: %v: it is built again", err)
+		}
+	}
+	if r.ID != c.ID || err != nil {
+		m.prune(r.ID+".tar", c.ID)
+		m.set("building", "", 0)
+		t0 := time.Now()
+		im, err := m.build(ctx, rel, c)
+		if err != nil {
+			return err
+		}
+		if err := m.record(im); err != nil {
+			return err
+		}
+		log.Printf("task image: %s built and recorded in %d s: %s", im.ID, int(time.Since(t0).Seconds()), im.Config)
+	} else {
+		m.prune(r.ID + ".tar") // the inputs of a build that a restart or a rollback ended
+	}
+	names, err := m.agents()
+	if err != nil {
+		log.Printf("task image: the agents: %v", err) // no failed build: each agent's next start loads it
+	}
+	for _, n := range names {
+		a, err := m.t.cfg.Accounts.Lookup(n)
+		if err != nil {
+			continue // removed meanwhile
+		}
+		select {
+		case <-m.load(a).done: // it logs its own failure, and the agent's next start tries again
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// recorded is the image tasks run: the last one built. So the image of the release before serves until this one's is
+// built, after an upgrade as after a rollback. sql.ErrNoRows: this box has built none.
+func (m *taskImages) recorded() (builtImage, error) {
+	var r builtImage
+	err := m.t.db.QueryRow(`SELECT id, archive_sha256, config_digest, release, built_at FROM task_images ORDER BY built_at DESC LIMIT 1`).
+		Scan(&r.ID, &r.SHA256, &r.Config, &r.Release, &r.Built)
+	return r, err
+}
+
+func (m *taskImages) archive(r builtImage) string { return filepath.Join(m.dir, r.ID+".tar") }
+
+// intact checks r's archive against its record.
+func (m *taskImages) intact(r builtImage) error {
+	sum, err := build.HashFile(m.archive(r))
+	if err == nil && sum != r.SHA256 {
+		err = &image.Refused{Code: image.RecordSha256, Detail: fmt.Sprintf("%s.tar is sha256 %s, its record in rootd.db says %s", r.ID, sum, r.SHA256)}
+	}
+	return err
+}
+
+// record makes im the image tasks run, and then drops the archive of the one before.
+func (m *taskImages) record(im build.Image) error {
+	tx, err := m.t.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// later than every other image, whatever the clock says: recorded takes the last one
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO task_images VALUES(?1, ?2, ?3, ?4, max(?5, (SELECT coalesce(max(built_at), 0) + 1 FROM task_images)))`,
+		im.ID, im.SHA256, im.Config, m.version, m.t.now()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM task_alerts WHERE reason=?`, imageFailed); err != nil { // a later failure alerts again
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	m.loadMu.Lock()
+	defer m.loadMu.Unlock()
+	m.prune(im.ID + ".tar")
+	return nil
+}
+
+// prune removes everything in the image dir but keep.
+func (m *taskImages) prune(keep ...string) {
+	es, err := os.ReadDir(m.dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("task image: %v", err)
+	}
+	for _, e := range es {
+		if slices.Contains(keep, e.Name()) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(m.dir, e.Name())); err != nil {
+			log.Printf("task image: %v", err)
+		}
+	}
+}
+
+// alert is a failed build's: ALERT task_image_failed to auditd and an ntfy alert, once for a release, whatever restarts
+// meanwhile. The row that says so goes once an image is recorded.
+func (m *taskImages) alert(cause error, wait time.Duration) {
+	log.Printf("task image: %v; the next try is in %v", cause, wait)
+	first, err := m.queueAlert()
+	if err != nil {
+		log.Printf("ALERT %s not queued: %v", imageFailed, err) // the next failure tries again
+		return
+	}
+	if !first {
+		return
+	}
+	if m.t.wake != nil {
+		m.t.wake()
+	}
+	m.t.drainAudit()
+}
+
+func (m *taskImages) queueAlert() (first bool, err error) {
+	then := "no task starts until the box has built its first one"
+	if r, err := m.recorded(); err == nil {
+		then = "tasks run the one that release " + r.Release + " built"
+	}
+	msg := fmt.Sprintf("The task image of release %s was not built: %s. rootd tries again by itself; agentbox status shows the error and the next try.",
+		m.version, then)
+	tx, err := m.t.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, "release "+m.version, imageFailed, m.t.now())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	log.Printf("ALERT %s: %s", imageFailed, msg)
+	if err := queueAudit(tx, map[string]any{"type": "ALERT", "reason": imageFailed, "release": m.version}); err != nil {
+		return false, err
+	}
+	if m.t.alert != nil {
+		if err := queueClick(tx, "agentbox: task image", msg, ""); err != nil {
+			log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
+		}
+	}
+	return true, tx.Commit()
+}
+
+// load starts agent a's load, unless one waits or runs: the caller waits for its end.
+func (m *taskImages) load(a Account) *imageLoad {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l := m.loads[a.UID]; l != nil {
+		return l
+	}
+	l := &imageLoad{done: make(chan struct{})}
+	m.loads[a.UID] = l
+	go func() {
+		cfg, err := m.loadNow(a, l)
+		var p *imagePending
+		failed := err != nil && !errors.As(err, &p)
+		m.mu.Lock()
+		delete(m.failed, a.UID)
+		if l.err = err; err == nil {
+			m.loaded[a.UID] = cfg
+		} else if failed {
+			m.failed[a.UID] = err
+		}
+		delete(m.loads, a.UID)
+		m.mu.Unlock()
+		close(l.done)
+		if failed {
+			log.Printf("task image: agent %s: %v", a.Name, err)
+		}
+	}()
+	return l
+}
+
+// loadNow gives a's podman the recorded image and returns its config digest, once no other load runs. The agent's starts
+// lock is held, so no start of the agent runs meanwhile, and podman works before the first call (ensurePodman). podman
+// reads an archive only once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box build it again. The image
+// gets its name last, once its files are on the disk: podman takes an image that lost files to a power cut for whole.
+func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
+	m.loadMu.Lock()
+	defer m.loadMu.Unlock()
+	m.mu.Lock()
+	l.running = true
+	m.mu.Unlock()
+	defer m.t.starts.lock(a.Name)()
+	if m.t.fenced != nil && m.t.fenced() { // the agent's user manager is frozen
+		return "", errHeld
+	}
+	r, err := m.recorded()
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", &imagePending{"this box has not built its first task image yet: agentbox status shows the state of the build"}
+	} else if err != nil {
+		return "", err
+	}
+	if err := m.t.ensurePodman(a); err != nil {
+		return "", err
+	}
+	id := strings.TrimPrefix(r.Config, "sha256:")
+	name := "localhost/agentbox-task:" + id[:12]
+	had := m.podman(30*time.Second, a, "image", "exists", name) == nil
+	if !had {
+		if err := m.intact(r); err != nil {
+			select {
+			case m.recheck <- struct{}{}:
+			default:
+			}
+			return "", err
+		}
+		// what a load left that ended before the name; -f: with the container it ended in. Never while something of the agent's
+		// runs: a call that ran out of time or memory looks like no image, and -f would take a live task's container too
+		rmi := []string{"rmi", "-f", "-i", id}
+		if m.t.agentLive(a.UID) {
+			rmi = []string{"rmi", "-i", id}
+		}
+		if err := m.podman(5*time.Minute, a, rmi...); err != nil {
+			return "", err
+		}
+		t0 := time.Now()
+		if err := m.podman(loadMax, a, "load", "-q", "-i", m.archive(r)); err != nil {
+			return "", err
+		}
+		if err := m.podman(30*time.Second, a, "image", "exists", id); err != nil {
+			return "", fmt.Errorf("podman load gave no image %s: %v", id, err)
+		}
+		log.Printf("task image: agent %s has %s, loaded in %d s", a.Name, r.Config, int(time.Since(t0).Seconds()))
+	}
+	// the first container under keep-id has podman copy the image's files to the ids it maps, seconds that no task
+	// should wait for; later ones take that copy
+	if err := m.podman(loadMax, a, "run", "--rm", "--pull=never", "--network=none", "--userns=keep-id", "--read-only", "--cap-drop=all",
+		"--security-opt=no-new-privileges", "--security-opt=seccomp="+m.t.cfg.Seccomp, "--log-driver=none", r.Config, "/usr/bin/true"); err != nil {
+		return "", err
+	}
+	if had {
+		m.dropOld(a, r)
+		return r.Config, nil
+	}
+	m.sync()
+	for _, args := range [][]string{{"untag", id}, {"tag", id, name}} { // no name of podman's own beside it: rmi by id takes one at most (dropOld)
+		if err := m.podman(30*time.Second, a, args...); err != nil {
+			return "", err
+		}
+	}
+	return r.Config, nil
+}
+
+// dropOld removes the images recorded before r from a's podman. Only a pass that found r there does it, a day after the
+// load or at rootd's next start: a session that chose the older one just before the load still gets it.
+func (m *taskImages) dropOld(a Account, r builtImage) {
+	rows, err := m.t.db.Query(`SELECT config_digest FROM task_images WHERE config_digest != ?`, r.Config)
+	if err != nil {
+		log.Printf("task image: %v", err)
+		return
+	}
+	args := []string{"rmi", "-i"}
+	for rows.Next() {
+		var d string
+		if rows.Scan(&d) == nil {
+			args = append(args, strings.TrimPrefix(d, "sha256:"))
+		}
+	}
+	rows.Close()
+	if len(args) == 2 {
+		return
+	}
+	if err := m.podman(5*time.Minute, a, args...); err != nil {
+		log.Printf("task image: agent %s keeps an older image until the next check: %v", a.Name, err)
+	}
+}
+
+// ready returns once agent a's podman has an image to run, or why it has none: *imagePending past imageWait. It waits for
+// no build, and for no load but a's own that runs: until then a runs the image it has. A start calls it before it
+// registers anything.
+func (m *taskImages) ready(a Account) error {
+	m.mu.Lock()
+	l := m.loads[a.UID]
+	ok := m.loaded[a.UID] != "" && (l == nil || !l.running) // a load that runs holds the starts lock, which a launch takes
+	m.mu.Unlock()
+	if ok {
+		return nil
+	}
+	l = m.load(a)
+	t := time.NewTimer(imageWait)
+	defer t.Stop()
+	select {
+	case <-l.done:
+		return l.err
+	case <-t.C:
+		why := "the task image is being loaded for agent " + a.Name + ": try again in a minute"
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err := m.failed[a.UID]; err != nil { // no other start may hear it: each load of an agent whose disk limit is too small fails
+			why += ". The last load failed: " + trunc(err.Error(), 1024)
+		}
+		return &imagePending{why}
+	}
+}
+
+// of is the image a start of agent a runs, with the agent's starts lock held: the one its podman has.
+func (m *taskImages) of(a Account) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d := m.loaded[a.UID]; d != "" {
+		return d, nil
+	}
+	return "", &imagePending{"agent " + a.Name + "'s podman has no task image yet: try again in a minute"}
+}
+
+// imageLoops stops what an earlier rootd left running for the images, its pulls and its build, then keeps the listed
+// bases' archives and the task image.
+func (s *server) imageLoops(ctx context.Context) {
+	s.sweepPulls() // the task image's archives come through one of them
+	if s.tasks.images != nil {
+		if _, err := s.systemctl("stop", "osbuild-image@*.service", "osbuild-fetch@task-*.service"); err != nil {
+			log.Printf("task image: stopping an earlier rootd's build: %v", err)
+		}
+		go s.tasks.images.run(ctx)
+	}
+	s.baseLoop(ctx)
+}
+
+// status is agentbox status's image section (#757): the state, the recorded image and the agents whose podman has it.
+func (m *taskImages) status() map[string]any {
+	names, _ := m.agents()
+	uids := map[string]uint32{}
+	for _, n := range names {
+		if a, err := m.t.cfg.Accounts.Lookup(n); err == nil {
+			uids[n] = a.UID
+		}
+	}
+	r, err := m.recorded()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := map[string]any{"state": m.state}
+	if m.why != "" {
+		st["error"], st["nextTry"] = trunc(escaped(m.why), 1024), m.next.UTC().Format(time.RFC3339)
+	}
+	if err == nil {
+		has := []string{}
+		for n, u := range uids {
+			if m.loaded[u] == r.Config {
+				has = append(has, n)
+			}
+		}
+		slices.Sort(has)
+		st["image"], st["id"], st["release"], st["builtAt"], st["agents"] = r.Config, r.ID, r.Release, time.UnixMilli(r.Built).UTC().Format(time.RFC3339), has
+	}
+	return st
+}
+
+// imageStatus is the image section on any box: a test box with the stub or a gate's own image says which.
+func (s *server) imageStatus() map[string]any {
+	if s.tasks == nil || s.tasks.images == nil {
+		return map[string]any{"state": "test image", "image": s.cfg.Tasks.Image}
+	}
+	return s.tasks.images.status()
+}
+
+// releaseBase is the checked archive of the release's own base, task.Base, and its config digest, for the task image's
+// build: pulled when there is none. It lists the base too: after an upgrade that changed the Containerfile's FROM,
+// bases.list still holds the ref of the release before alone, as ensureBases writes only a missing file.
+func (s *server) releaseBase(ctx context.Context) (archive, cfg string, err error) {
+	r, err := image.ParseRef(task.Base)
+	if err != nil {
+		return "", "", err
+	}
+	s.baseMu.Lock()
+	defer s.baseMu.Unlock()
+	list, dir, _ := s.basePaths()
+	if cfg = s.baseReady(r); cfg == "" {
+		if cfg, err = s.pullBase(ctx, r); err != nil {
+			return "", "", err
+		}
+	}
+	refs, err := readBases(list)
+	switch {
+	case err != nil:
+	case slices.Contains(refs, r):
+	case len(refs) >= maxBases:
+		err = fmt.Errorf("it holds %d bases already, the most it may", len(refs))
+	default:
+		err = writeBases(list, append(refs, r))
+	}
+	if err != nil { // no app builds from the base then, but the task image does
+		log.Printf("bases: %s does not list the release's own base, %s: %v", list, task.Base, err)
+	}
+	return filepath.Join(dir, r.Hex()+".tar"), cfg, nil
+}

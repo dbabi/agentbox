@@ -271,7 +271,7 @@ func TestAgentStartsWait(t *testing.T) {
 	go start()
 	<-in
 	go start()
-	go func() { att <- r.t.ensureAttach("claude") }()
+	go func() { _, err := r.t.ensureAttach("claude"); att <- err }()
 	time.Sleep(200 * time.Millisecond)
 	if n := checks.Load(); n != 1 {
 		t.Errorf("%d pause checks while the first launch runs, want its own", n)

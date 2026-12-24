@@ -297,7 +297,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
 - rootd is the only agentbox service that runs as root.
-  For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
+  For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) with no network.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
 - `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback.
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
@@ -338,6 +338,7 @@ Each service runs as its own Linux user, with only the access it needs.
   It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
   Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
+  The agent's copy of the task image is no data of its own: it goes, and frees its 2 GB.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
@@ -375,7 +376,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Their configs, flags and system policy files are built.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
   They turn off workspace hooks, every MCP server but `agentbox mcp`, plugins, web search, updates and telemetry.
-  The CLIs are not in the task image yet; the gates install them on the host.
+  The [task image](#the-task-image) holds both, each at a pinned version.
 - Each CLI's one MCP server is `agentbox mcp`, which offers the box's operations as tools.
   It speaks MCP 2026-07-28 and 2025-11-25 on stdio.
   The policy files admit only that command, so a server that a workspace names starts nothing.
@@ -401,6 +402,34 @@ Each service runs as its own Linux user, with only the access it needs.
   [Git and GitHub](Git-and-GitHub.md#approve-or-deny) says what happens to an operation that ends `indeterminate`, and how `agentbox op resolve` settles it.
   The remedy for a deputy host is `agentbox egress allow --agent <name>`, which only a human runs. [The Go module cache](#the-go-module-cache) says how to allow `proxy.golang.org` and `sum.golang.org` for one agent.
 
+### The task image
+
+- Tasks and interactive sessions run in one image.
+  It holds Claude Code, Codex, Go, Python with `uv`, Node.js, git, a C compiler, search tools such as `ripgrep`, SQLite, a headless Chromium, and tools that read documents, images and audio.
+  Nothing of the host's `/usr` is in it.
+- Each box builds this image itself: at 1.2 GB, it is too large to ship in a release.
+  The release holds the build's `Containerfile` and a pin for every input. Your signature on the release covers them.
+- The box fetches the inputs first: the `ubuntu:26.04` base, about 400 packages and about 50 archives.
+  Units with no access to agentbox's state download them, from public addresses only.
+  rootd checks each one's SHA-256. The packages' pins are Ubuntu's own signed lists of one fixed date.
+  A fetch that fails goes on later from the files that came.
+- Then `osbuild-image@` runs `podman build` with no network.
+  Of the box, that unit sees only its inputs, its work directory and `/usr`: no state, password hash, credential or socket.
+  Install scripts run as root of a user namespace that maps no user of the box.
+- rootd checks the finished image before it keeps it, and records its SHA-256.
+  It checks that hash again before each agent's podman reads the image.
+- The first build starts once the box is up and online.
+  Until it ends, `task new` and `attach` answer that the box has not built its first task image yet.
+  `sudo /var/lib/agentbox/current/bin/agentbox status` shows the state of the build, and why the last one failed.
+- A failed build runs again after 5 minutes, then less and less often, at least once a day.
+  To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
+  The first failure of a release sends an alert.
+  After an upgrade, tasks keep the older image until the new one is built.
+- The build needs about 12 GB of free disk, and gives all but the image's 1.2 GB back.
+  Each agent's own copy takes about 2 GB of that agent's disk limit, and 4.5 GB while it is loaded.
+  So an agent with a smaller `--disk-bytes` can't run tasks.
+- The VM test suites, but for the task image's own, skip the build and run a small stub image on the host's `/usr`.
+
 ### Nothing carries over to the next task
 
 - Hooks, settings and MCP configs that a task writes outside the workspace vanish with its container.
@@ -410,11 +439,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Taint covers that case: any task that mounts a tainted workspace is tainted too.
 - Each agent's git repos on the box outlive its tasks: a later task fetches what an earlier one pushed. Taint follows their branches ([The git broker](#the-git-broker)).
 - Tasks share no package caches but one: each agent's read-only [Go module cache](#the-go-module-cache), which only the proxy writes.
-  Tools are baked into the task image.
-  Today the default image is a small root file system with the host's `/usr` mounted read-only.
-  It also mounts the host's CA certificates, `/etc/ssl/certs`, read-only, so HTTPS clients can check a server's certificate.
-  The host's TLS keys, in `/etc/ssl/private`, stay out.
-  The pinned image with Go, `image/task`, is built only in a test so far. The box builds it from milestone 7.
+  Tools are baked into [the task image](#the-task-image).
 
 ### Stopping a task
 
@@ -878,7 +903,7 @@ A private, special-purpose or LAN answer refuses the whole name.
 The proxy dials only rootd's addresses, within one 10 s budget, and auditd acknowledges the task's taint before the tunnel opens.
 A plain HTTP request is refused.
 Each task's proxy socket serves 64 connections at once, because npm opens many.
-npm 11 keeps up to 15 open to one registry. The task image's npm 9 opens one for each request.
+The task image's npm 11 keeps up to 15 open to one registry. Ubuntu's npm 9 opens one for each request.
 The gate socket serves 8 connections, and the keys and git sockets 16.
 One more connection gets a `CAP_REACHED` refusal at once, so no client waits on a full socket.
 taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or an npm install passes.
@@ -1223,6 +1248,8 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
+| The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
+| The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk is nearly full | New task dispatch pauses at 92% used. Audit and control state keep a reserve, so admin operations still run. | auditd's disk-full mode and the `2/0` reserve are built. Dispatch is designed. |

@@ -107,6 +107,42 @@ func TestFull(t *testing.T) {
 	}
 }
 
+// #757: a removed agent's podman store goes empty into its archive: the images, and what a load left that the removal
+// ended. Nothing outside it goes with it, where a link leads or beside it, and a store already empty, or none, is no error.
+func TestEmptyStore(t *testing.T) {
+	agent := t.TempDir()
+	store, home := filepath.Join(agent, "storage"), filepath.Join(agent, "session-home")
+	for _, d := range []string{store + "/overlay/l", store + "/overlay/ab/diff/usr/bin", store + "/load", home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{store + "/overlay/ab/diff/usr/bin/true", store + "/load/copy", store + "/storage.lock", home + "/history"} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{store + "/home": home, store + "/overlay/l/AB": "../ab/diff", store + "/overlay/ab/diff/home": home} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := emptyStore(store); err != nil {
+			t.Fatal(err)
+		}
+		if es, err := os.ReadDir(store); err != nil || len(es) != 0 {
+			t.Fatalf("the store holds %v, %v", es, err)
+		}
+	}
+	if b, err := os.ReadFile(home + "/history"); err != nil || string(b) != "x" {
+		t.Errorf("session-home's file: %q, %v", b, err)
+	}
+	if err := emptyStore(filepath.Join(agent, "none")); err != nil {
+		t.Errorf("no store: %v", err)
+	}
+}
+
 // Every uid and sub-id block lies in the static nft confined set (§4.1), so adding an agent never edits the firewall.
 func TestInsideConfined(t *testing.T) {
 	var lo, hi int

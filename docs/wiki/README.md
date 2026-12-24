@@ -39,7 +39,7 @@ Two words mark the state of each part:
 At the time of writing (2026-12-19), milestones 1, 2 and 4 of 9 are built. Milestone 3, the checks for agent requests, is built and its VM tests passed. Its 24-hour fuzz run is still pending.
 Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run is pending. The runs with a real API key and a real GitHub token need the owner (issue #336). The proxy has fetched from the real npm and PyPI registries on a test box. The milestone's [open issues](https://github.com/dbabi/agentbox/milestone/5) list the rest.
 Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
-Milestone 7, apps and OS updates by agents, is in progress: its first parts are built. An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask for a package change. Once you sign it, the box builds it as a new generation.
+Milestone 7, apps and OS updates by agents, is in progress: its first parts are built. An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask for a package change. Once you sign it, the box builds it as a new generation. Each box also builds the image its tasks run in, with Claude Code and Codex.
 The real-hardware test has not run yet.
 
 Built:
@@ -59,6 +59,7 @@ Built:
 - The socket layout as code (milestone 3). `agentbox sockets check` compares every socket and directory on the box with it.
 - Agent accounts (milestone 4). `agentbox agent add` makes one Linux account per agent, with its own uid, sub-id range, disk quota and limits.
 - Task containers (milestone 4). `agentbox task new` runs each task in a disposable rootless podman container with no network, no capabilities, a seccomp profile and a fresh home. Nothing but the workspace, the agent's git repos on the box and its read-only Go module cache reaches the next task.
+- The task image (milestone 7). Each box builds it offline, from inputs the signed release pins: Claude Code, Codex, a headless browser and common developer tools. [Architecture](Architecture.md#the-task-image) explains it.
 - Interactive sessions (milestone 4). `agentbox attach` opens a session with a separate, persistent home. Planted hooks don't run in it, and its output is filtered.
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
@@ -126,7 +127,7 @@ They run only on an installed box, as root.
 
 Try it in a VM first.
 
-1. Read [Status](#status) above. No agent can do useful work yet, and there are no automatic updates.
+1. Read [Status](#status) above. No task has run with a real LLM API key yet, and there are no automatic updates.
 2. [Getting Started](Getting-Started.md): install agentbox in a QEMU VM on an Apple Silicon Mac.
 3. [Encryption and Recovery](Encryption-and-Recovery.md): choose `tpm2+tang`, `tpm2` or `none`. For an encrypted mode, make the recovery key pair before you install.
 4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the zero-touch USB install. It has not run on real hardware yet.

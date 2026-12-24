@@ -20,9 +20,11 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/image/build"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 )
 
@@ -137,16 +139,17 @@ func TestFreezeSparesStarts(t *testing.T) {
 	}
 	b := newFenceBox(t)
 	s := &server{db: db, cfg: b.config()}
-	const pullSlice = `system.slice/system-osbuild\x2dpull.slice`
+	const pulls, fetches, builds = `system.slice/system-osbuild\x2dpull.slice`, `system.slice/system-osbuild\x2dfetch.slice`, `system.slice/system-osbuild\x2dimage.slice`
 	groups := []string{manager(70001) + "/app.slice", manager(70001) + "/background.slice", manager(70001) + "/session.slice", manager(70001) + "/user.slice",
 		manager(71999) + "/app.slice", "user.slice/user-70001.slice/session-7.scope"}
-	running := []string{manager(70001), manager(71999), pullSlice + "/osbuild-pull@b1.service", "system.slice/" + ProxyUnit, "system.slice/" + GitUnit}
+	running := []string{manager(70001), manager(71999), "system.slice/" + ProxyUnit, "system.slice/" + GitUnit,
+		pulls + "/osbuild-pull@b1.service", fetches + "/osbuild-fetch@task-1.service", builds + "/osbuild-image@task-1.service"}
 	starting, down, late := manager(70002), manager(71002), manager(71001)
-	pid1 := []string{"user.slice", "user.slice/user-70001.slice", "user.slice/user-70002.slice", "user.slice/user-71001.slice", "system.slice", pullSlice}
+	pid1 := []string{"user.slice", "user.slice/user-70001.slice", "user.slice/user-70002.slice", "user.slice/user-71001.slice", "system.slice", pulls, fetches, builds}
 	// own.slice is one that the agent made: it freezes with its user manager, not by itself, as an agent with a million of
 	// them would hold the fence up. So the fence doesn't look through the user manager's cgroup either: it can't be read here
 	others := []string{manager(1000), manager(1000) + "/app.slice", "user.slice/user-1000.slice/session-4.scope", manager(69999), manager(72000),
-		"system.slice/agentbox-rootd.service", manager(70001) + "/own.slice"}
+		"system.slice/agentbox-rootd.service", fetches + "/osbuild-fetch@plan-1.service", manager(70001) + "/own.slice"}
 	b.set("0", slices.Concat(groups, running, []string{starting, down}, pid1, others)...)
 	os.Chmod(filepath.Join(b.cg, manager(70001)), 0o311)
 	defer os.Chmod(filepath.Join(b.cg, manager(70001)), 0o755)
@@ -240,7 +243,8 @@ func TestFreezeSparesStarts(t *testing.T) {
 }
 
 // The fence's uid pattern is the band of agents and apps. None of the units that it freezes has a command that PID 1
-// starts after the main process: PID 1 would hang on it in a frozen unit (#898).
+// starts after the main process: PID 1 would hang on it in a frozen unit (#898). While the fence is up systemd starts none
+// of them but the two brokers. An OS plan's fetch, which writes outside 2/0, starts then too.
 func TestFencedUnits(t *testing.T) {
 	for uid := range 100000 {
 		in, err := filepath.Match(fencedUIDs, strconv.Itoa(uid))
@@ -248,8 +252,23 @@ func TestFencedUnits(t *testing.T) {
 			t.Fatalf("uid %d: %v %v", uid, in, err)
 		}
 	}
+	fetch := func(id string) string {
+		a, err := osplan.Unit{Mode: osplan.ModeLists, ID: id, Work: "/w", Etc: "/e", Exe: "/x", Arch: "arm64"}.Argv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(a, "\n")
+	}
 	units := map[string]string{"an agent's user@": accounts.Agent{N: 1, Name: "a"}.UserDropIn(), "an app's user@": accounts.App{M: 1}.UserDropIn(),
-		"osbuild-pull@": strings.Join(pull.Props(""), "\n")}
+		"osbuild-pull@": strings.Join(pull.Props(""), "\n"), "osbuild-fetch@task-": fetch("task-1"), "osbuild-image@": strings.Join(build.Props(), "\n")}
+	for u, text := range units {
+		if !strings.Contains(text, "\n"+quota.FenceAssert) {
+			t.Errorf("%s starts while the fence is up", u)
+		}
+	}
+	if strings.Contains(fetch("plan-1"), quota.FenceAssert) {
+		t.Error("an OS plan's fetch doesn't start while the fence is up")
+	}
 	for _, u := range frozenSvcs {
 		b, err := os.ReadFile(filepath.Join("../../systemd", u))
 		if err != nil {

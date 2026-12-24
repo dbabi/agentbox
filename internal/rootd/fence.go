@@ -224,21 +224,23 @@ var (
 		userMgrs + "/app.slice", userMgrs + "/background.slice", userMgrs + "/session.slice", userMgrs + "/user.slice",
 		"user.slice/user-" + fencedUIDs + ".slice/session-*.scope",
 	}
-	// fencedUnits freeze once they have started (freezeUnits): the user managers, frozenSvcs and the image pulls, which
-	// each write a base (#173).
+	// fencedUnits freeze once they have started (freezeUnits): the user managers, frozenSvcs, and the units that write to
+	// data/images, the pulls (#173) and the task image's fetches and build (#757). An OS plan's fetch writes outside 2/0.
 	fencedUnits = []string{
 		userMgrs,
 		"system.slice/" + ProxyUnit,
 		"system.slice/" + GitUnit,
 		`system.slice/system-osbuild\\x2dpull.slice/osbuild-pull@*.service`,
+		`system.slice/system-osbuild\\x2dfetch.slice/osbuild-fetch@task-*.service`,
+		`system.slice/system-osbuild\\x2dimage.slice/osbuild-image@*.service`,
 	}
 )
 
 // freeze raises the fence, or takes all of it down, also what a rootd that died froze.
 //
-// First comes the flag file. While it is there systemd starts no user manager of an agent or an app and no pull
-// (quota.FenceAssert): neither a new one nor one that a restart of rootd or the firewall stopped. So nothing of theirs
-// runs unfrozen beside the frozen ones, and the thaw starts the user managers (startUsers).
+// First comes the flag file. While it is there systemd starts no user manager of an agent or an app, no pull and no step
+// of a task image's build (quota.FenceAssert): neither a new one nor one that a restart of rootd or the firewall stopped.
+// So nothing of theirs runs unfrozen beside the frozen ones, and the thaw starts the user managers (startUsers).
 // shortcut: a broker that starts or restarts while the fence is up (its socket, a secret.set, a firewall repair) runs
 // unfrozen until the next check; the tasks that feed it are frozen, and rootd refuses the admin ops that write through
 // it, so it has nothing to write meanwhile.
@@ -246,7 +248,7 @@ func (s *server) freeze(on bool) {
 	flag := cmp.Or(s.cfg.QuotaFlag, quota.FenceFlag)
 	if on {
 		if err := os.WriteFile(flag, nil, 0o600); err != nil {
-			log.Printf("quota: %v: a user manager or a pull that starts while the fence is up runs unfrozen", err)
+			log.Printf("quota: %v: a user manager, a pull or an image build that starts while the fence is up runs unfrozen", err)
 		}
 		s.setFreeze("1", fencedGroups...)
 		s.freezeUnits()

@@ -20,7 +20,9 @@
 #          thaws and 1/N gives EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and
 #          thaws them with the same main PIDs and no failed unit (#436). With a fence up, rootd is killed, and in the next
 #          one rootd and then the firewall restart: systemctl gets an answer all the time, nothing of the agent writes,
-#          and after each thaw every user manager and both services run, with no failed unit (#898). Removing the newest
+#          and after each thaw every user manager and both services run, with no failed unit (#898). A unit with the
+#          properties of the task image's build (#757) freezes too, a second one doesn't start, and the first goes on
+#          after the thaws. Removing the newest
 #          agent deletes its user, sub-ids and drop-ins and archives its subvolumes, its list and go.private patterns,
 #          and agentbox-git moves its repos to git/.retired (#363); with the proxy running, btrfs finishes deleting its
 #          Go module cache, since the purge closed its store (#412); adding another never reuses its uid or sub-id range,
@@ -189,7 +191,7 @@ PC=/sys/fs/cgroup/system.slice/agentbox-proxy.service GC=/sys/fs/cgroup/system.s
 fenced() { $A quota check > /run/qc.json; grep -q "\"fenced\":$1" /run/qc.json; }
 # frozen V CG...: each cgroup's cgroup.events reads frozen V, polled for 30 s; svcs: both services are active, and
 # their main PIDs
-frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" $c/cgroup.events || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
+frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" "$c/cgroup.events" || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
 svcs() { systemctl is-active -q agentbox-proxy.service && systemctl is-active -q agentbox-git.service; }
 pids() { systemctl show -P MainPID agentbox-proxy.service agentbox-git.service | tr "\n" " "; }
 mkdir -p /run/systemd/system/agentbox-rootd.service.d
@@ -232,9 +234,10 @@ $A task stop --task $QT >/dev/null; rm -f $W/fill
 # #898: PID 1 hangs when it starts a process in a frozen cgroup, until the thaw or until the hardware watchdog resets
 # the box. So rootd is killed with a fence up, and rootd and the firewall restart with the next one up. A loop asks PID 1
 # for its version meanwhile, and the watchdog is off, so that a hang is a FAIL here. A process of ag-$QA's fights the fence:
-# it moves out of its user manager's slices, thaws them and writes a line, again and again. raise: qgroups inconsistent
-# again, which task new finds at its start snapshot; a stop of rootd would wait 60 s for a quota check. still UID: UID has
-# processes, and each is in a frozen cgroup
+# it moves out of its user manager's slices, thaws them and writes a line, again and again. A stand-in for the task image's
+# build, with its properties, writes lines too. raise: qgroups inconsistent again, which task new finds at its start
+# snapshot; a stop of rootd would wait 60 s for a quota check. still UID: UID has processes, and each is in a frozen
+# cgroup. image NAME SCRIPT: the unit osbuild-image@NAME, with $IW at its /tmp/w
 PM="org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager"
 busctl set-property $PM RuntimeWatchdogUSec t 0
 raise() { touch /run/agentbox-quota-hold; btrfs subvolume snapshot $D/qg-gate $D/qg-snap && sync && btrfs subvolume delete $D/qg-snap && btrfs subvolume sync $D
@@ -242,13 +245,20 @@ raise() { touch /run/agentbox-quota-hold; btrfs subvolume snapshot $D/qg-gate $D
 still() { p=$(pgrep -U $1) && for i in $p; do grep -qx "frozen 1" "/sys/fs/cgroup$(cut -d: -f3 /proc/$i/cgroup)/cgroup.events" || { ps -o pid,user,cgroup,args -p $i; return 1; }; done; }
 lines() { wc -l < $W/gate-w; }
 rootdpid() { systemctl show -P MainPID agentbox-rootd.service; }
+IW=$D/images/gate-w; mkdir $IW; $A osbuild image build-task --props > /run/image-props
+image() { _u=$1 _c=$2; set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < /run/image-props
+  systemd-run --unit=osbuild-image@$_u.service -q --collect --service-type=exec "$@" -p "BindPaths=$IW:/tmp/w" sh -c "$_c"; }
+built() { wc -l < $IW/lines; }
 ( while [ ! -e /run/pid1-stop ]; do timeout 5 systemctl show -P Version >/dev/null 2>&1 && echo yes || echo "no answer in 5 s"; sleep 0.5; done > /run/pid1 ) &
 systemd-run --user -M ag-$QA@ -q --collect --unit=gate-w.service sh -c "mkdir $CG/gate-w && echo 0 > $CG/gate-w/cgroup.procs || exit 1
   while :; do echo 0 > $CG/app.slice/cgroup.freeze; date +%s%N; sleep 0.01; done >> $W/gate-w"
+image gate "while :; do date +%s%N; sleep 0.01; done >> /tmp/w/lines"; IC=/sys/fs/cgroup$(systemctl show -P ControlGroup osbuild-image@gate.service)
 UP=$(systemctl show -P MainPID user@$UA.service) SP=$(pids)
 check "task new finds qgroups inconsistent again: each process of ag-$QA is frozen, also the one that thaws its slices and writes (#898)" '
   for i in $(seq 10); do grep -q . $CG/gate-w/cgroup.procs && break; sleep 1; done
   raise && grep -q . $CG/gate-w/cgroup.procs && still $UA && n=$(lines) && [ $n -gt 0 ] && sleep 2 && [ $(lines) = $n ]'
+check "  ... so is each process of a task image's build, and systemd starts no second build (#757)" 'frozen 1 "$IC" && n=$(built) && [ $n -gt 0 ] && sleep 1 && [ $(built) = $n ] &&
+  ! image gate2 "touch /tmp/w/gate2" && [ ! -e $IW/gate2 ]'
 check "  ... rootd killed: the next one keeps the fence up, with the same user manager and services frozen" 'p=$(rootdpid) && n=$(lines) && kill -KILL $p && sleep 1 &&
   active agentbox-rootd.service && [ $(rootdpid) != $p ] && fenced true && still $UA && frozen 1 $CG $PC $GC && [ $(lines) = $n ]'
 check "  ... agentbox sockets check passes, also with the file there that keeps systemd from starting them (#898)" '
@@ -261,10 +271,10 @@ check "rootd restarts with the fence up: its start keeps the fence, no user mana
 check "  ... the firewall restarts too, once the stop of the frozen services timed out: the same" 'n=$(lines) &&
   timeout 240 systemctl restart agentbox-firewall.service && fenced true && sleep 5 && nousers && ! pgrep -U $UA && [ $(lines) = $n ]'
 rm -f /run/agentbox-quota-hold
-check "  ... after the thaw each agent's user manager runs, both services too, nothing is frozen and no unit failed" 'for i in $(seq 120); do fenced false && break; sleep 1; done
-  fenced false && for u in $(users | cut -d" " -f2); do active user@$u.service || exit 1; done && svcs && frozen 0 $CG $PC $GC &&
+check "  ... after the thaw each agent's user manager runs, both services too, the build goes on, nothing is frozen and no unit failed" 'for i in $(seq 120); do fenced false && break; sleep 1; done
+  fenced false && for u in $(users | cut -d" " -f2); do active user@$u.service || exit 1; done && svcs && frozen 0 $CG $PC $GC "$IC" && n=$(built) && sleep 1 && [ $(built) -gt $n ] &&
   [ -z "$(systemctl --failed --no-legend --plain)" ] || { failed; exit 1; }'
-touch /run/pid1-stop; wait; rm -f /run/pid1-stop $W/gate-w
+touch /run/pid1-stop; wait; systemctl stop osbuild-image@gate.service; rm -rf /run/pid1-stop $W/gate-w $IW
 busctl set-property $PM RuntimeWatchdogUSec t 18446744073709551615 # the configured one again
 check "  ... and systemctl had an answer from PID 1 each time, in 5 s at most (#898)" 'sort /run/pid1 | uniq -c; [ $(grep -c yes /run/pid1) -gt 100 ] && ! grep -v yes /run/pid1'
 rm -f /run/systemd/system/agentbox-rootd.service.d/50-gate-hold.conf

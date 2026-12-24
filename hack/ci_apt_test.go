@@ -12,8 +12,9 @@ import (
 // Azure's or AWS's (#895), leaves the runner's list and the downloads start again with no limit. A mirror that keeps up
 // stays, and so does the only one. apt-get installs last, outside timeout, and only when every download worked. The
 // stand-in for timeout cuts the SLOW step off while it has a limit, or the list still has both mirrors. ci.yml,
-// powercut.yml and release.yml install with this script alone. host-gates.yml and release-gate.yml call apt-get: no pull
-// request waits for them, and release-gate.yml checks out the last release, which may be older than the script.
+// powercut.yml, release.yml and task-image.yml install with this script alone. host-gates.yml and release-gate.yml call
+// apt-get: no pull request waits for them, and release-gate.yml checks out the last release, which may be older than the
+// script.
 func TestCIApt(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -64,7 +65,7 @@ case "$*" in *no-such-package) exit 100 ;; esac
 		}
 	}
 
-	for _, f := range []string{"ci.yml", "powercut.yml", "release.yml"} {
+	for _, f := range []string{"ci.yml", "powercut.yml", "release.yml", "task-image.yml"} {
 		y, err := os.ReadFile("../.github/workflows/" + f)
 		if err != nil {
 			t.Fatal(err)

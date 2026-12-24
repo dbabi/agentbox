@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"agentbox/internal/fw"
+	"agentbox/internal/rootd/quota"
 )
 
 // The fetch modes of osbuild-fetch@ (§2, #739): lists runs apt-get update; plan apt-get -s and --print-uris, with no
@@ -140,8 +141,12 @@ func (u Unit) Argv() ([]string, error) {
 	if u.Lists != "" {
 		binds = append(binds, "BindReadOnlyPaths="+u.Lists+":"+UnitWork+"/state/lists")
 	}
+	props := append(Props(u.Mode), binds...)
+	if strings.HasPrefix(u.ID, "task-") { // the task image's (build.Context.ID), which writes inside 2/0; an OS plan's doesn't
+		props = append(props, quota.FenceAssert)
+	}
 	a := []string{"systemd-run", "--unit=osbuild-fetch@" + u.ID + ".service", "--quiet", "--wait", "--collect", "--service-type=exec"}
-	for _, p := range append(Props(u.Mode), binds...) {
+	for _, p := range props {
 		a = append(a, "-p", p)
 	}
 	// systemd-run checks that the command exists where it runs, and /tmp/agentbox is only the unit's: env, which both

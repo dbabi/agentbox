@@ -72,8 +72,8 @@ type Spec struct {
 	Deadline    time.Time
 	Workspace   string
 	Seccomp     string
-	Image       string
-	HostUsr     []string // the host dirs the stub image mounts read-only (HostUsr)
+	Image       string   // the config digest of the image this box built (rootd's task_images), or the stub's name
+	HostUsr     []string // the host dirs the stub image mounts read-only (HostUsr); none with a real image
 	Env         []string // the task env's podman args (taskenv.ForAgent)
 	Witness     string   // the task's witness dir, mounted read-only at /run/agentbox/witness
 }
@@ -95,7 +95,7 @@ func Argv(s Spec) []string {
 		"--user=" + strconv.FormatUint(uint64(s.UID), 10) + ":" + strconv.FormatUint(uint64(s.GID), 10),
 		"--security-opt=no-new-privileges", "--cap-drop=all", "--security-opt=seccomp=" + s.Seccomp,
 		"--read-only", "--tmpfs", "/tmp:rw,size=2g", "--mount", "type=tmpfs,destination=/home/agent,tmpfs-size=4g,tmpfs-mode=0700,U=true",
-		"--pids-limit=4096", "--log-driver=none",
+		"--pids-limit=4096", "--log-driver=none", "--pull=never", // the image is in the agent's podman, or the task fails (#757)
 		"-v", s.Workspace + ":/workspace"}
 	for _, v := range Svcs {
 		a = append(a, "-v", SockDir(v.Name, s.Task)+":"+v.Mount+":ro")
@@ -256,8 +256,8 @@ var usrDirs = []string{"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/
 
 // HostUsr is the part of usrDirs that exists on this host.
 //
-// shortcut: the task image is a root skeleton plus the host's /usr, read-only; weeks 11-12's osbuild-image@ builds the
-// pinned ubuntu:26.04 image with the CLIs baked in, and these mounts go.
+// shortcut: test boxes whose suites predate the box-built image (#757) run a root skeleton plus the host's /usr,
+// read-only (AGENTBOX_TEST_NO_IMAGE_BUILD=1); in milestone 8 they run the real image, and this and Skeleton go.
 func HostUsr() []string {
 	var out []string
 	for _, d := range usrDirs {
