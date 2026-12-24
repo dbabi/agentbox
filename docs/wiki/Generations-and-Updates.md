@@ -355,18 +355,29 @@ GRUB finds `next_entry`, clears it, and boots the trial. This is the only boot t
 ### Step 4: health check and commit
 
 `agentbox-health.timer` runs `agentbox os health` 1 minute after boot, then every 50 seconds.
-On the trial, it checks six things:
+On the trial, it makes these checks:
 
 | Check | Passes when |
 |---|---|
 | System state | `systemctl is-system-running` prints `running`: boot finished and no unit failed. |
 | `/boot` | `/boot` is the booted generation's own boot directory. |
 | Kernel modules | `/lib/modules/$(uname -r)` exists. |
-| Free space | At least 2 GiB is free on `/`. |
-| Network | There is an IPv4 default route. |
+| Units | Every unit of the agentbox release is loaded and not masked. The enabled ones run, unless systemd skipped one because its condition was not met. No agentbox unit has failed. ntfy runs, and so does `tailscaled` if it is enabled. |
+| Firewall | The firewall is as rootd recorded it, and this boot needed no repair of it. |
+| Free space | The disk has `disk.reserve_bytes` free: 2 GiB, unless `budgets.toml` sets another value. |
+| Network | The trial has each of these that the generation before it had: a default route (IPv4 or IPv6), an answer from DNS, a running Tailscale. |
+| Commit deadline | `agentbox-boot-deadline.service` runs. |
 | Phone path | rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)). With no Tailscale on the box, the phone path is `off` and passes. |
 
-Health itself changes nothing. The first run that passes every check tells rootd, and rootd starts `osbuild-apply@gen-M.service` to commit the trial.
+rootd records the network's state with the trial, just before it sets up the one-time boot.
+So a box that was offline before a change, or has only IPv6, still commits it. A trial that loses the tailnet does not commit.
+
+A service that systemd restarts counts as down until it has stayed up for 10 seconds.
+
+If the commit deadline does not run in a trial, nothing else would bring the box back.
+Health then sends one alert and reboots into the committed generation at once.
+
+Apart from that reboot, health changes nothing itself. The first run that passes every check tells rootd, and rootd starts `osbuild-apply@gen-M.service` to commit the trial.
 In the test gates, that came about a minute after boot. If rootd does not run, nothing commits the trial, and the box falls back.
 The commit does this, in order:
 
@@ -398,7 +409,8 @@ agentbox: health: system is starting, not running (boot unfinished or a unit fai
 agentbox: health: trial agentbox-gen-17-<kernel> not committed yet; the boot deadline falls back unless it gets healthy
 ```
 
-On the committed generation, health only alerts: `agentbox: ALERT: the committed generation is unhealthy (see above)`.
+On the committed generation, health leaves out the network and the commit deadline, and a firewall that `fwcheck` repaired counts as right.
+A failed check there only alerts: `agentbox: ALERT: the committed generation is unhealthy (see above)`.
 It sends one ntfy alert, and the next only after the generation is healthy again or the box reboots.
 
 After each of those runs, rootd looks at the boot state and repairs it in an `osbuild-apply@` unit:
@@ -409,7 +421,9 @@ After each of those runs, rootd looks at the boot state and repairs it in an `os
 The same holds while a trial built with `os apply --no-reboot` waits for its boot.
 If such a repair fails, rootd sends one ntfy alert.
 
-These checks are a first version. Before them, `agentbox-health.service` runs `agentbox fwcheck --repair`, which restores an altered firewall table. Checks for agentbox services and DNS are designed, not built.
+Before these checks, `agentbox-health.service` runs `agentbox fwcheck --repair`, which restores an altered firewall table.
+
+Each run also reads how full the disk is. Health sends one alert at 85%, and the next only after the disk was below 80%. From 92% on, rootd starts no new task and answers `disk_full`.
 
 ### How a change ends
 
@@ -468,6 +482,7 @@ No path back needs console input.
 | The trial boots but never gets healthy, or a unit blocks boot forever | The commit deadline reboots after 900 s. | the deadline plus one reboot |
 | The trial's own GRUB settings change its kernel command line | It is not committed, and the commit deadline reboots after 900 s. | the deadline plus one reboot |
 | rootd does not run in the trial | Nothing commits it, and the commit deadline reboots after 900 s. | the deadline plus one reboot |
+| The commit deadline does not run in the trial | The first health check, about a minute after boot, reboots. | not measured |
 | PID 1 hangs | The watchdog resets the box after 60 s (`RuntimeWatchdogSec=60s`). | not measured |
 | Power is cut during an OS change | See [Power-cut safety](#power-cut-safety). | |
 | `grubenv` is empty or lost | The last line of 09_agentbox boots the committed entry. | passed |
