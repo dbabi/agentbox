@@ -4,10 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"agentbox/internal/ntfy"
-	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
 )
@@ -51,11 +49,7 @@ ExecStartPre=+/var/lib/agentbox/current/bin/agentbox os service-state check tail
 // starts. What fails there fails no reconcile: serviceCheck keeps that service down, and the trial from its commit.
 // Without the drop-ins nothing would ask it, so an error in writing them does.
 func settleServices() error {
-	if dir := osHoldDir(); dir != "" {
-		gens.Hold = func(point string) {
-			rootd.HoldWhile(filepath.Join(dir, point), "reconcile holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
-		}
-	}
+	holdRestore()
 	if err := gens.SettleServices(); err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: the state of a packaged service is not what this boot needs, so it stays down: %v\n", err)
 	}

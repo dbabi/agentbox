@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
 )
@@ -433,6 +434,16 @@ func osHoldDir() string {
 		return ""
 	}
 	return os.Getenv("AGENTBOX_TEST_OS_HOLD")
+}
+
+// holdRestore has reconcile wait before each step of a restore of a service's state while osHoldDir has a file by the
+// step's name (gens.Hold), so that a gate can cut the power there.
+func holdRestore() {
+	if dir := osHoldDir(); dir != "" {
+		gens.Hold = func(point string) {
+			rootd.HoldWhile(filepath.Join(dir, point), "reconcile holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
+		}
+	}
 }
 
 // memPressure is the kernel's memory PSI; a var so tests can stand in for the box.
