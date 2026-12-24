@@ -36,15 +36,15 @@ CREATE TABLE IF NOT EXISTS attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT
 // tmux's and screen's, the python user site, node's home module dirs, ~/bin (on the login PATH), ssh's config, git's
 // per-user attributes and go's env file (GOFLAGS). Not git's ignore file, which Claude Code writes and which runs
 // nothing, nor go's telemetry counters, which every go command updates. And they are what else in ~/.claude Claude Code
-// 2.1.330 runs or obeys without asking (#465): key bindings, which can make any key say yes to a question, the scripts
-// it sources before a resumed session's commands, background jobs, which start again in the mode saved with them, mods,
-// workflows and the like. Not what an ordinary session writes there: transcripts, shell snapshots, backups. Nor plugins:
+// 2.1.330 runs or obeys without asking (#465): key bindings, which can make any key say yes to a question, the settings
+// a claude typed in ~ reads, whose helper command runs as it starts, the scripts it sources before a resumed session's
+// commands, background jobs, which start again in the mode saved with them, mods, workflows and the like. Not what an ordinary session writes there: transcripts, shell snapshots, backups. Nor plugins:
 // the managed settings allow no marketplace, so none loads, and claude -p writes a file there each time. Session-home
 // persists and the session can write it, so a file planted there would steer every later attach: they are control paths
 // too, in the same baseline as the workspace's, keyed by their path in the session (/home/agent/...), which no
 // workspace-relative path can match.
 var HomePaths = []string{".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/agents", ".claude/commands",
-	".claude/keybindings.json", ".claude/session-env", ".claude/jobs", ".claude/daemon", ".claude/daemon.json", ".claude/dev-mods", ".claude/workflows",
+	".claude/keybindings.json", ".claude/settings.local.json", ".claude/session-env", ".claude/jobs", ".claude/daemon", ".claude/daemon.json", ".claude/dev-mods", ".claude/workflows",
 	".claude/routines", ".claude/loop.md", ".claude/scheduled_tasks.json", ".claude/output-styles", ".claude/themes",
 	".claude/.config.json", // a global config of an old version, which takes the place of claudeState
 	".agents", ".npmrc", ".local/bin",
@@ -355,9 +355,10 @@ func controls(ws, home string) (map[string]string, error) {
 
 // claudeEnv is the state of the env map in session-home's claudeState, "" when it sets nothing. Claude Code takes each
 // variable in it for its own process before it asks anything, so a PATH there gives it a planted git (#465). A file it
-// can't read is an error, as for Tokens: Claude may still read an env there.
+// can't read is an error, as for Tokens: Claude may still read an env there. So is one over 1 MiB: an ordinary session
+// leaves a few KiB, and 64 MiB of short names took rootd 1 GiB of heap to parse.
 func claudeEnv(home string) (string, error) {
-	b, err := wsfs.ReadFile(home, claudeState, hashCap)
+	b, err := wsfs.ReadFile(home, claudeState, 1<<20)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && len(bytes.TrimSpace(b)) == 0 {
 		return "", nil
 	}
@@ -366,7 +367,7 @@ func claudeEnv(home string) (string, error) {
 		err = json.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &top)
 	}
 	if err != nil {
-		return "", fmt.Errorf("session-home's %s can't be read for the env it sets: %v: make it a regular JSON file, or remove it, then attach again", claudeState, err)
+		return "", fmt.Errorf("session-home's %s can't be read for the env it sets: %v: make it a regular JSON file of at most 1 MiB, or remove it, then attach again", claudeState, err)
 	}
 	var env bytes.Buffer // without the white space, which Claude Code's next write of the file changes
 	if v, ok := top["env"]; ok {

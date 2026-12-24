@@ -534,8 +534,9 @@ Each service runs as its own Linux user, with only the access it needs.
   Claude Code's question offers auto mode as its second answer.
   To start Claude Code in another mode, add `-- --permission-mode <mode>` to `agentbox attach`.
   In Claude Code's auto mode, the vendor's servers review tool calls. That review is off in a session.
-- In a bash session, a `claude` that you type starts in manual mode too.
-  With `--continue` it starts in the mode the conversation last had, which an earlier session can set.
+- In a bash session, a `claude` that you type starts in manual mode too. Type it in the workspace.
+  In another folder it reads that folder's settings, and those can name a command that runs as it starts.
+  With `--continue` or `--resume <id>` it starts in the mode the conversation last had, which an earlier session can set.
   To go on with a conversation, use `agentbox attach --agent <name> --cli claude -- --continue`.
 - An attach is refused while control files changed since the last accepted state.
   The refusal lists them and prints a digest of that list. Review them, then attach again with `--ack-control-changes=<digest>`.
@@ -543,7 +544,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A refusal names at most 50 files. Past that it prints no digest, and `agentbox attach status --agent <name> --changes` lists them all, with the digest.
 - The control files are the workspace's, and these files in `session-home`:
   - the CLIs' instruction files: `~/.claude/CLAUDE.md`, rules, skills, agents and commands, Codex's skills and plugins in `~/.agents`, `~/.npmrc` and `~/.local/bin`;
-  - what else Claude Code runs or obeys without a question: `~/.claude/keybindings.json`, `~/.claude/session-env`, `~/.claude/dev-mods`, background jobs, workflows, and the `env` map in `~/.claude.json`;
+  - what else Claude Code runs or obeys without a question: `~/.claude/keybindings.json`, `~/.claude/settings.local.json`, `~/.claude/session-env`, `~/.claude/dev-mods`, background jobs, workflows, and the `env` map in `~/.claude.json`;
   - what the shells and tools in a session read at startup: bash's startup files, `~/.inputrc`, vim's, nano's, less's, tmux's and screen's config, the Python user site, `~/bin`, `~/.ssh`, `~/.config/git/attributes` and `~/.config/go/env`.
 - The workspace's control files include `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth, every git dir, bare repos and the dir a `commondir` file names among them, and every Python venv, the workspace root included.
 - What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file a `CLAUDE.md` imports with `@path`.
@@ -553,7 +554,7 @@ Each service runs as its own Linux user, with only the access it needs.
   So does a `.git` or `commondir` file over 1 MiB, or one whose path git and other tools could read differently, such as one with a space at either end.
   So does a control file's symlink, import or git include that leads through `/proc` or `/dev`.
   So does a repo's git config that git can't parse.
-  So does a `~/.claude.json` that isn't a regular JSON file, since rootd can't tell what its `env` map sets.
+  So does a `~/.claude.json` that isn't a regular JSON file of at most 1 MiB, since rootd can't tell what its `env` map sets.
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.

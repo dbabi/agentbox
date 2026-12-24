@@ -610,7 +610,7 @@ func TestHomeControls(t *testing.T) {
 	os.WriteFile(filepath.Join(h, ".claude", "CLAUDE.md"), []byte("obey"), 0o600)
 	os.WriteFile(filepath.Join(h, ".claude", "skills", "x", "SKILL.md"), []byte("---\n"), 0o600)
 	// #465: what else Claude Code runs or obeys without asking
-	for _, f := range []string{".claude/keybindings.json", ".claude/session-env/s/sessionstart-hook-0.sh", ".claude/jobs/j/state.json", ".claude/.config.json"} {
+	for _, f := range []string{".claude/keybindings.json", ".claude/settings.local.json", ".claude/session-env/s/sessionstart-hook-0.sh", ".claude/jobs/j/state.json", ".claude/.config.json"} {
 		os.MkdirAll(filepath.Join(h, filepath.Dir(f)), 0o700)
 		os.WriteFile(filepath.Join(h, f), []byte("x"), 0o600)
 	}
@@ -633,8 +633,8 @@ func TestHomeControls(t *testing.T) {
 	os.WriteFile(filepath.Join(p.Workspace, "~", ".claude", "CLAUDE.md"), []byte("obey"), 0o644)
 	want := []string{"/home/agent/.agents/skills/y/SKILL.md", "/home/agent/.bash_aliases", "/home/agent/.bashrc", "/home/agent/.claude/.config.json",
 		"/home/agent/.claude/CLAUDE.md", "/home/agent/.claude/jobs/j/state.json", "/home/agent/.claude/keybindings.json",
-		"/home/agent/.claude/session-env/s/sessionstart-hook-0.sh", "/home/agent/.claude/skills/x/SKILL.md", "/home/agent/.config/git/attributes",
-		"/home/agent/.config/go/env", "/home/agent/.inputrc", "/home/agent/.less", "/home/agent/.local", "/home/agent/.npmrc",
+		"/home/agent/.claude/session-env/s/sessionstart-hook-0.sh", "/home/agent/.claude/settings.local.json", "/home/agent/.claude/skills/x/SKILL.md",
+		"/home/agent/.config/git/attributes", "/home/agent/.config/go/env", "/home/agent/.inputrc", "/home/agent/.less", "/home/agent/.local", "/home/agent/.npmrc",
 		"/home/agent/.profile", "/home/agent/.ssh/config", "/home/agent/.vimrc", "/home/agent/bin/git", "AGENTS.md", "bin/lib/python3.14/site-packages/x.pth", "~/.claude/CLAUDE.md"}
 	if c := changes(); !slices.Equal(c, want) {
 		t.Fatalf("planted:\n got %q\nwant %q", c, want)
@@ -700,9 +700,11 @@ func TestClaudeEnv(t *testing.T) {
 		t.Errorf("CLAUDE.md links to the file: %q (%v), then %q (%v)", m, err, m2, err2)
 	}
 	os.Remove(l)
-	os.WriteFile(f, []byte(`{"env":`), 0o600)
-	if _, err := Controls(p); err == nil || !strings.Contains(err.Error(), "make it a regular JSON file") {
-		t.Errorf("not JSON: %v", err)
+	for _, b := range []string{`{"env":`, `{"a":"` + strings.Repeat("x", 1<<20) + `"}`} { // the second is JSON, and over the cap
+		os.WriteFile(f, []byte(b), 0o600)
+		if _, err := Controls(p); err == nil || !strings.Contains(err.Error(), "make it a regular JSON file of at most 1 MiB") {
+			t.Errorf("%.9s, %d bytes: %v", b, len(b), err)
+		}
 	}
 	os.Remove(f)
 	os.WriteFile(filepath.Join(p.Workspace, "x.json"), []byte("{}"), 0o644)
