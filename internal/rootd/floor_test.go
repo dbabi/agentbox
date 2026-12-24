@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -625,6 +627,82 @@ func TestTaskDenials(t *testing.T) {
 	g.s.tasks.resume()
 	if got := rows(g.task); len(got) != 0 || len(rows(other)) != 1 {
 		t.Fatalf("after the start: %q, the live task's %q", got, rows(other))
+	}
+}
+
+// #623: the task_denials rows of the denials that wait for the one writer are committed together, since with a commit for
+// each a slow disk falls behind the misses of 50 tasks. Each reply still leaves after its own row's commit, a denial that
+// comes during one waits for the next, and a row that fails drops no other's.
+func TestDenialsCommitTogether(t *testing.T) {
+	g := newGitRig(t)
+	commits, during := 0, func() {} // on the one writer's connection, so one at a time
+	conn, err := g.s.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Raw(func(c any) error {
+		c.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 {
+			commits++
+			f := during
+			during = func() {}
+			f()
+			return 0
+		})
+		return nil
+	})
+	conn.Close()
+	waiting := func(n int) {
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			g.s.denials.mu.Lock()
+			b := g.s.denials.next
+			ok := b != nil && len(b.rows) == n
+			g.s.denials.mu.Unlock()
+			if ok {
+				return
+			}
+		}
+		t.Errorf("no batch of %d denials waits for the writer", n)
+	}
+	replied := make(chan string, 51)
+	miss := func(task, op string) {
+		replied <- g.opIn(task, op, map[string]any{"app": "nosuch"})["denial"].(ops.Denial).ID
+	}
+	// 50 tasks' misses wait while another op holds the writer. last is the 51st task's: it goes once they wait
+	misses := func(last func(task string)) (kept int) {
+		tasks := make([]string, 51)
+		for i := range tasks {
+			tasks[i] = g.startTaskID(t)
+		}
+		held, err := g.s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, task := range tasks[:50] {
+			go miss(task, "app.status")
+		}
+		waiting(50)
+		commits = 0
+		last(tasks[50])
+		if n := len(replied); n > 0 {
+			t.Errorf("%d replies left before their rows' commit", n)
+		}
+		held.Rollback()
+		for range tasks {
+			var n int
+			g.s.db.QueryRow(`SELECT count(*) FROM task_denials WHERE id=?`, <-replied).Scan(&n)
+			kept += n
+		}
+		return kept
+	}
+	kept := misses(func(task string) { during = func() { go miss(task, "app.status"); waiting(1) } })
+	if kept != 51 || commits != 2 {
+		t.Errorf("50 misses at once, then one during their commit: %d rows in %d commits, want 51 in 2", kept, commits)
+	}
+	if _, err := g.s.db.Exec(`CREATE TRIGGER bad BEFORE INSERT ON task_denials WHEN NEW.op='app.stop' BEGIN SELECT RAISE(ABORT, 'a bad row'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if kept := misses(func(task string) { go miss(task, "app.stop"); waiting(51) }); kept != 50 {
+		t.Errorf("a bad row among 51: %d rows kept, want the other 50", kept)
 	}
 }
 
