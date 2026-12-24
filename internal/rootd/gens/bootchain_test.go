@@ -238,9 +238,14 @@ func TestBootChain(t *testing.T) {
 			b.write(filepath.Join(procDir, "self/mountinfo"), "35 1 0:32 / /x rw - btrfs /dev/x rw\n")
 		}, stock, "failed gen-3",
 			[]string{"bootchain_failed"}, nil, nil, "not a mount point"},
-		{"the firmware lost its boot entry", signed, func(b *box) { b.startedBy(viaDisk) }, stock, "failed gen-3", []string{"bootchain_failed"}, []string{"gen-2", "gen-3"}, nil, "entry"},
+		{"the firmware lost its boot entry", signed, func(b *box) { b.startedBy(viaDisk) }, stock, "failed gen-3", []string{"bootchain_failed"}, nil, nil, "entry"},
 		{"the firmware has no boot entries", signed, func(b *box) { os.RemoveAll(filepath.Join(firmwareDir, "efivars")) }, stock, "failed gen-3",
-			[]string{"bootchain_failed"}, []string{"gen-2", "gen-3"}, nil, "entry"},
+			[]string{"bootchain_failed"}, nil, nil, "entry"},
+		{"the newest loader did not boot this box", signed, func(b *box) {
+			revoke(b, "gen-2")
+			w, _ := packagedLoader("latest")
+			chainRecord{DidNotBoot: w.digest()}.save()
+		}, stock, "didNotBoot", nil, nil, nil, ""},
 		{"no signed GRUB", signed, func(b *box) { os.RemoveAll(grubLib) }, stock, "failed gen-3", []string{"bootchain_failed"}, nil, nil, "no such file"},
 		{"a signed plan tries a failed write again", BootMarks{Signed: true}, func(b *box) { chainRecord{BootChain: "failed", Gen: "gen-2"}.save() }, updated, "written gen-3 boot-2",
 			nil, []string{"gen-2", "gen-3"}, nil, ""},

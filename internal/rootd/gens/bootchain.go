@@ -300,7 +300,14 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 		return err
 	}
 	now := readLoader(live)
-	if now.digest() == want.digest() {
+	done := func(l loader) bool {
+		if l.digest() == r.DidNotBoot {
+			logf("the packages have the boot loader that did not boot this box: it is not written again")
+			return true
+		}
+		return l.digest() == now.digest()
+	}
+	if done(want) {
 		return nil
 	}
 	level, err := efiVar("SbatLevelRT-605dab50-e046-4300-abb6-3dd810dd8b23")
@@ -310,6 +317,13 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 	for _, i := range []int{loaderShim, loaderGrub} {
 		if err := meetsSBAT(string(level), want[i]); err != nil {
 			return err
+		}
+	}
+	if r.Written == nil { // else a run of this commit that was cut has checked it, and made the kept path whole
+		if booted, err := bootedLive(); err != nil {
+			return err
+		} else if !booted {
+			return errors.New("the firmware did not start this boot by an entry for EFI/ubuntu, so it would not start a new loader there either")
 		}
 	}
 	all, refused, err := refusedGens(top, p)
@@ -324,7 +338,9 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 			err = meetsSBAT(string(level), prev[loaderShim])
 		}
 		if err == nil {
-			want = prev
+			if want = prev; done(want) {
+				return nil
+			}
 		} else {
 			logf("no previous shim: %v", err)
 			for _, g := range refused {
@@ -335,20 +351,8 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 			}
 		}
 	}
-	switch want.digest() {
-	case now.digest():
-		return nil
-	case r.DidNotBoot:
-		logf("the packages have the boot loader that did not boot this box: it is not written again")
-		return nil
-	}
 
-	if r.Written == nil { // else a run of this commit that was cut has made the kept path whole
-		if booted, err := bootedLive(); err != nil {
-			return err
-		} else if !booted {
-			return errors.New("the firmware did not start this boot by an entry for EFI/ubuntu, so it would not start a new loader there either")
-		}
+	if r.Written == nil {
 		if err := now.put(kept); err != nil {
 			return err
 		}
