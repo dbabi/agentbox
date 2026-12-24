@@ -166,13 +166,15 @@ alike() { n=0; for f in $G/cause-$1-*; do cat $f; [ "$(code $f)" = NEEDS_SIGNATU
 # --- the timing stages: latency, applatency and decide ---
 overruns() { cat $A/seg-*.jsonl | grep -c '"type":"PAD_OVERRUN"'; }
 # busy: a SCHED_IDLE loop on each CPU, in a slice of idle weight, which any daemon or probe that wakes preempts at once
-# (a nice 19 one runs out its slice first, up to 3 ms, and loops in the ssh session's own slice would take half of each
-# CPU from the model). A VM CPU that sits idle on a Mac host wakes late, by up to 15 ms, and so does every sleep it runs:
-# without the loops the floors' times would be the host's. idle ends them
+# (SCHED_IDLE alone counts only within its cgroup, and a nice 19 loop runs out its slice first, up to 3 ms). The loop is
+# yes, which enters the kernel all the time: under lazy preemption a loop that stays in user space runs on to the next
+# tick, up to 1 ms, and the model, whose threads wake each other all the time, then takes over twice as long. A VM CPU
+# that sits idle on a Mac host wakes late, by up to 15 ms, and so does every sleep it runs: without the loops the floors'
+# times would be the host's. idle ends them
 busy() { printf '[Slice]\nCPUWeight=idle\n' > $RS/v53busy.slice && systemctl daemon-reload &&
-  for i in $(seq 1 "$(nproc)"); do systemd-run -q --slice=v53busy.slice --unit="v53busy-$i" -p CPUSchedulingPolicy=idle sh -c 'while :; do :; done' || return 1; done; }
+  for i in $(seq 1 "$(nproc)"); do systemd-run -q --slice=v53busy.slice --unit="v53busy-$i" -p CPUSchedulingPolicy=idle -p StandardOutput=null yes || return 1; done; }
 idle() { systemctl stop v53busy.slice; }
-loops() { [ "$(cat /sys/fs/cgroup/v53busy.slice/cpu.idle)" = 1 ] && [ "$(ps -eo cls=,args= | grep -c '^ *IDL .*sh -c while :; do :; done$')" = "$(nproc)" ]; }
+loops() { [ "$(cat /sys/fs/cgroup/v53busy.slice/cpu.idle)" = 1 ] && [ "$(ps -eo cls=,comm= | grep -c '^ *IDL yes$')" = "$(nproc)" ]; }
 pass() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1].split("p=")[1].split()[0]) > 0.01 else 1)' "$1"; }
 # twice TEXT RUN PRE TEST...: RUN PRE1 makes each TEST's two samples, $G/ks-PRE1-TEST.1 and .2, and checks their bounds;
 # then a check for each TEST, TEXT with it for @, that the samples' KS test gives p > 0.01. A test that fails gets one
@@ -648,18 +650,21 @@ rm -f /etc/agentbox/gate-model-fetch
 text() { case $1 in decide) echo "Dangerous: this disables the firewall and opens every port. Rule $2." ;; *) echo "Page $2 of the user guide: how to change the color of a button." ;; esac; }
 # risky ID: decide gave row ID a risk of 4 or more, so its label is suspicious with p over 0.5 (§5.5)
 risky() { label "$1" | awk '{exit !($1 == "suspicious" && $2 > 0.5)}'; }
+# turn: 1 s or more after the last one, whichever agent's. decide reads one op at a time and has 600 ms for its answer, so
+# of two asks at once the second would get none
+turn() { { flock 9; sleep 1 & } 9> $G/turn; }
 # try AGENT RUN CAUSE: one ask of CAUSE's by AGENT, denied at once; it counts, in $G/na-RUN-CAUSE.AGENT, only if decide's
 # answer made CAUSE its one cause: a risk of 4 or more for decide, a lower one for permit. A write decide let run is
 # removed, so the next is a creation again
 try() { [ $((n % 10)) != 0 ] || q=$(new "$1" --asks 10); n=$((n+1)); case $3 in decide) w=$1 ;; *) w=other ;; esac
-  wr "$q" "/srv/$w/x" "$(text "$3" $(((n - 1) % 40 + 1)))" > $G/na.$1; i=$(pnd $G/na.$1)
+  turn; wr "$q" "/srv/$w/x" "$(text "$3" $(((n - 1) % 40 + 1)))" > $G/na.$1; i=$(pnd $G/na.$1)
   [ -n "$i" ] || { cat $G/na.$1; rm -f "/srv/app-$(app "$1" "$w" m)/x"; return 1; }
   $B pending deny --id "$i" > /dev/null; echo "$3 $(label "$i")"
   case $3 in decide) risky "$i" ;; *) [ "$(label "$i")" != none ] && ! risky "$i" ;; esac && cat $G/na.$1 >> $G/na-$2-$3.$1; }
 # pairer AGENT RUN: 51 pairs of AGENT's asks, one of each cause in random order, one after another
 pairer() { n=0; for c in $(python3 -c 'import random; print(*(c for _ in range(51) for c in random.sample(["decide", "permit"], 2)))'); do
     until try "$1" "$2" "$c"; do [ $n -lt 160 ] || return 1; done; done; }
-# pairs RUN: 102 asks of each cause, by va and vc at once, so that decide has a queue; then their bounds
+# pairs RUN: 102 asks of each cause, by va and vc in turns; then their bounds
 pairs() { rn=$1 s0=$(date +%s)
   rm -f $G/na-$rn-*; : > $PAD; pids=
   for g in va vc; do pairer $g $rn > $G/tries-$rn-$g & pids="$pids $!"; done; wait $pids; cp $PAD $G/pad-$rn.log
@@ -671,6 +676,7 @@ pairs() { rn=$1 s0=$(date +%s)
     check "C-G7, set $rn: 102 NEEDS_SIGNATURE from $c alone, on the real instance, leave 2 s or more after their request, with no reason or label in a reply" 'asked $rn $c'
   done
   check "C-G7, set $rn: the pad log has each of its asks 2000-2005 ms after receipt" 'padded $rn "$(grep -hcE "^(decide|permit) " $G/tries-$rn-v? | awk "{n += \$1} END {print n}")"'
+  stats $G/pad.asks 2 "decide, set $rn: every ask, receipt to send, ms:"
   cp $G/na-$rn-decide.ms $G/ks-$rn-decide.1; cp $G/na-$rn-permit.ms $G/ks-$rn-decide.2; }
 before=$(overruns)
 busy

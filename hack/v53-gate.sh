@@ -67,9 +67,9 @@
 #            workspace.restore naming B's app or snapshot or a missing one: every miss leaves 200 ms or more after its
 #            request, and 200-205 ms after receipt in the pad log; decide is asked about none of them, and 0 PAD_OVERRUN.
 # decide     C-G7 on the real agentbox-llm@decide, with the pinned model the Mac staged (hack/llm-gate/model.sh): 102
-#            file.writes that only decide makes ask and 102 that only a missing Run permit does, in random order, each
-#            leave at 2 s or more, 2000-2005 ms in the pad log, KS p > 0.01, 0 PAD_OVERRUN; and C-G5's byte comparison of
-#            the two causes, for file.write and gh.pr.comment.
+#            file.writes that only decide makes ask and 102 that only a missing Run permit does, in random order, 1 s or
+#            more apart, each leave at 2 s or more, 2000-2005 ms in the pad log, KS p > 0.01, 0 PAD_OVERRUN; and C-G5's
+#            byte comparison of the two causes, for file.write and gh.pr.comment.
 # deploy     C-G7: A's app.deploy of the name of B's Service app asks for a new app and creates A's own; no output of A's,
 #            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone. It runs last:
 #            reading that log taints A's workspace, and the timing stages need A's asks clean.
