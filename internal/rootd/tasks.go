@@ -1219,9 +1219,16 @@ func (t *tasks) agentLive(uid uint32) bool {
 // store: podman load copies the archive there first, and the default, the host's /var/tmp, is outside every qgroup.
 // MemoryHigh= bounds the call's page cache. A load of the task image (#757) would fill the agent's share of memory with it
 // (#218), and when a slow disk can't take it in time, the kernel kills the share's largest process, a live task for one.
+// A load has a dir of its own there, emptied before and after it: one that its time limit or a reboot ends leaves podman's
+// copies, twice the archive's size, and podman never looks at them again.
 func userPodman(d time.Duration, a Account, args ...string) error {
-	argv := []string{"systemd-run", "--user", "-M", "ag-" + a.Name + "@", "--pipe", "--wait", "--quiet", "--collect",
-		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(d.Seconds())), "-p", "MemoryHigh=256M", "--setenv=TMPDIR=" + a.Storage, task.Podman}
+	argv, tmp := []string{"systemd-run", "--user", "-M", "ag-" + a.Name + "@", "--pipe", "--wait", "--quiet", "--collect",
+		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(d.Seconds())), "-p", "MemoryHigh=256M"}, a.Storage
+	if args[0] == "load" {
+		tmp += "/load"
+		argv = append(argv, "-p", "ExecStartPre=/usr/bin/rm -rf "+tmp, "-p", "ExecStartPre=/usr/bin/mkdir "+tmp, "-p", "ExecStopPost=/usr/bin/rm -rf "+tmp)
+	}
+	argv = append(argv, "--setenv=TMPDIR="+tmp, task.Podman)
 	if err := runFor(d+5*time.Second, append(argv, args...)...); err != nil {
 		return fmt.Errorf("podman %s as ag-%s: %w", args[0], a.Name, err)
 	}

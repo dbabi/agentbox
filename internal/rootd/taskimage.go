@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"agentbox/internal/image"
@@ -75,12 +76,14 @@ type taskImages struct {
 	release func() (string, error) // its dir
 	build   func(ctx context.Context, rel string, c *build.Context) (build.Image, error)
 	podman  func(max time.Duration, a Account, args ...string) error
+	sync    func()                   // writes what the file systems hold in memory
 	agents  func() ([]string, error) // the active ones
 	recheck chan struct{}            // cap 1: a load found an archive that isn't the recorded one
 
 	loadMu sync.Mutex            // one load at a time, and no archive goes while one reads it
 	mu     sync.Mutex            // the fields below
 	loaded map[uint32]string     // by an agent's uid: the config digest of the image its podman has
+	failed map[uint32]error      // why its last load failed
 	loads  map[uint32]*imageLoad // its load, waiting or running
 	state  string                // checking (at rootd's start), building, held, failed or ready
 	why    string                // held's or failed's
@@ -99,7 +102,7 @@ type imageLoad struct {
 func (s *server) newTaskImages() *taskImages {
 	return &taskImages{t: s.tasks, dir: TaskImageDir, version: s.cfg.Version,
 		release: func() (string, error) { return filepath.EvalSymlinks(task.Release) },
-		build:   s.buildTaskImage, podman: userPodman,
+		build:   s.buildTaskImage, podman: userPodman, sync: func() { syscall.Sync() },
 		agents: func() ([]string, error) {
 			all, err := accounts.List(s.db)
 			var out []string
@@ -110,7 +113,7 @@ func (s *server) newTaskImages() *taskImages {
 			}
 			return out, err
 		},
-		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, loads: map[uint32]*imageLoad{}, state: "checking"}
+		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, failed: map[uint32]error{}, loads: map[uint32]*imageLoad{}, state: "checking"}
 }
 
 // buildTaskImage builds the image of context c, the release's at rel, in TaskImageDir: root's, and traverse-only, as
@@ -124,10 +127,16 @@ func (s *server) buildTaskImage(ctx context.Context, rel string, c *build.Contex
 		return build.Image{}, err
 	}
 	if s.qparent != nil {
+		kept, err := build.Clear(filepath.Join(TaskImageDir, c.ID))
+		if err != nil {
+			return build.Image{}, err
+		}
+		need := imageRoom - min(imageRoom, kept) // else a retry on a box with just the room would never start
+		syscall.Sync()                           // btrfs counts what went just now as free from its next commit on
 		if rfer, limit, err := s.qparent(); err != nil {
 			return build.Image{}, fmt.Errorf("2/0's use: %v", err)
-		} else if limit > 0 && rfer+imageRoom > limit {
-			return build.Image{}, fmt.Errorf("the shared stores (qgroup 2/0) hold %d of their %d bytes, and a build needs %d", rfer, limit, uint64(imageRoom))
+		} else if limit > 0 && rfer+need > limit {
+			return build.Image{}, fmt.Errorf("the shared stores (qgroup 2/0) hold %d of their %d bytes, and a build needs %d more", rfer, limit, need)
 		}
 	}
 	// never data/images: reconcile makes that subvolume inside 2/0, and a plain dir in its place would be outside it
@@ -365,15 +374,19 @@ func (m *taskImages) load(a Account) *imageLoad {
 	m.loads[a.UID] = l
 	go func() {
 		cfg, err := m.loadNow(a, l)
+		var p *imagePending
+		failed := err != nil && !errors.As(err, &p)
 		m.mu.Lock()
+		delete(m.failed, a.UID)
 		if l.err = err; err == nil {
 			m.loaded[a.UID] = cfg
+		} else if failed {
+			m.failed[a.UID] = err
 		}
 		delete(m.loads, a.UID)
 		m.mu.Unlock()
 		close(l.done)
-		var p *imagePending
-		if err != nil && !errors.As(err, &p) {
+		if failed {
 			log.Printf("task image: agent %s: %v", a.Name, err)
 		}
 	}()
@@ -382,7 +395,8 @@ func (m *taskImages) load(a Account) *imageLoad {
 
 // loadNow gives a's podman the recorded image and returns its config digest, once no other load runs. The agent's starts
 // lock is held, so no start of the agent runs meanwhile, and podman works before the first call (ensurePodman). podman
-// reads an archive only once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box build it again.
+// reads an archive only once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box build it again. The image
+// gets its name last, once its files are on the disk: podman takes an image that lost files to a power cut for whole.
 func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 	m.loadMu.Lock()
 	defer m.loadMu.Unlock()
@@ -403,13 +417,18 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 		return "", err
 	}
 	id := strings.TrimPrefix(r.Config, "sha256:")
-	had := m.podman(30*time.Second, a, "image", "exists", id) == nil
+	name := "localhost/agentbox-task:" + id[:12]
+	had := m.podman(30*time.Second, a, "image", "exists", name) == nil
 	if !had {
 		if err := m.intact(r); err != nil {
 			select {
 			case m.recheck <- struct{}{}:
 			default:
 			}
+			return "", err
+		}
+		// what a load left that ended before the name; -f: with the container it ended in
+		if err := m.podman(5*time.Minute, a, "rmi", "-f", "-i", id); err != nil {
 			return "", err
 		}
 		t0 := time.Now()
@@ -429,6 +448,13 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 	}
 	if had {
 		m.dropOld(a, r)
+		return r.Config, nil
+	}
+	m.sync()
+	for _, args := range [][]string{{"untag", id}, {"tag", id, name}} { // no name of podman's own beside it: rmi by id takes one at most (dropOld)
+		if err := m.podman(30*time.Second, a, args...); err != nil {
+			return "", err
+		}
 	}
 	return r.Config, nil
 }
@@ -475,7 +501,13 @@ func (m *taskImages) ready(a Account) error {
 	case <-l.done:
 		return l.err
 	case <-t.C:
-		return &imagePending{"the task image is being loaded for agent " + a.Name + ": try again in a minute"}
+		why := "the task image is being loaded for agent " + a.Name + ": try again in a minute"
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err := m.failed[a.UID]; err != nil { // no other start may hear it: each load of an agent whose disk limit is too small fails
+			why += ". The last load failed: " + trunc(err.Error(), 1024)
+		}
+		return &imagePending{why}
 	}
 }
 

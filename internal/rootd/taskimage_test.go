@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -34,7 +35,7 @@ func (m imageAgents) Lookup(a string) (Account, error) {
 }
 
 // imageRig is a rig whose tasks run the image the box builds. Its release holds the repo's own image/task. Each agent's
-// podman is a list of image ids, and a build writes a small archive, whose bytes text decides, with no unit.
+// podman is a map of its images' names by id, and a build writes a small archive, whose bytes text decides, with no unit.
 type imageRig struct {
 	*rig
 	m      *taskImages
@@ -46,15 +47,15 @@ type imageRig struct {
 	text    string // the next build's image
 	fail    error  // and its error
 	builds  int
-	stores  map[string][]string                  // by agent: the image ids its podman has
-	calls   []string                             // podman's, as "<agent>: <args>"
+	stores  map[string]map[string][]string       // by agent: its podman's images by id, each with its names
+	calls   []string                             // podman's, as "<agent>: <args>", and "sync"
 	busy    int                                  // podman calls that run
 	loading func(a Account)                      // runs in each podman load; nil: nothing
 	refuse  func(a Account, args []string) error // podman's error; nil: none
 }
 
 func newImageRig(t *testing.T, names ...string) *imageRig {
-	r := &imageRig{rig: newRig(t), dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string][]string{}}
+	r := &imageRig{rig: newRig(t), dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}}
 	for i, n := range names {
 		r.agents[n] = uint32(70001 + i)
 	}
@@ -111,6 +112,7 @@ func (r *imageRig) boot(version string) {
 			return im, err
 		},
 		podman: r.runPodman,
+		sync:   func() { r.set(func() { r.calls = append(r.calls, "sync") }) },
 		agents: func() ([]string, error) {
 			var out []string
 			for n := range r.agents {
@@ -119,14 +121,15 @@ func (r *imageRig) boot(version string) {
 			slices.Sort(out)
 			return out, nil
 		},
-		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, loads: map[uint32]*imageLoad{}, state: "checking"}
+		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, failed: map[uint32]error{}, loads: map[uint32]*imageLoad{}, state: "checking"}
 	r.t.images = r.m
 }
 
 func sumHex(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// cfgOf is the config digest of the image a build of text gives.
-func cfgOf(text string) string { return "sha256:" + sumHex("config of "+text) }
+// cfgOf is the config digest of the image a build of text gives, and nameOf the name an agent's podman has it by.
+func cfgOf(text string) string  { return "sha256:" + sumHex("config of "+text) }
+func nameOf(text string) string { return "localhost/agentbox-task:" + sumHex("config of " + text)[:12] }
 
 func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 	r.mu.Lock()
@@ -148,9 +151,22 @@ func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ims := r.stores[a.Name]
+	if ims == nil {
+		ims = map[string][]string{}
+		r.stores[a.Name] = ims
+	}
+	has := func(name string) bool {
+		for id, names := range ims {
+			if name == id || slices.Contains(names, name) {
+				return true
+			}
+		}
+		return false
+	}
 	switch args[0] {
 	case "image":
-		if !slices.Contains(r.stores[a.Name], args[2]) {
+		if !has(args[2]) {
 			return errors.New("no such image")
 		}
 	case "load":
@@ -158,13 +174,23 @@ func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 		if err != nil {
 			return err
 		}
-		r.stores[a.Name] = append(r.stores[a.Name], sumHex("config of "+string(b)))
+		id := sumHex("config of " + string(b))
+		ims[id] = []string{"localhost/sha256:" + id} // the name podman gives an image whose archive has none
 	case "run":
-		if !slices.Contains(r.stores[a.Name], strings.TrimPrefix(args[len(args)-2], "sha256:")) {
+		if !has(strings.TrimPrefix(args[len(args)-2], "sha256:")) {
 			return errors.New("image not known")
 		}
+	case "untag":
+		ims[args[1]] = nil
+	case "tag":
+		ims[args[1]] = append(ims[args[1]], args[2])
 	case "rmi":
-		r.stores[a.Name] = slices.DeleteFunc(r.stores[a.Name], func(id string) bool { return slices.Contains(args[2:], id) })
+		for _, id := range args[1:] {
+			if len(ims[id]) > 1 && !slices.Contains(args, "-f") {
+				return errors.New("unable to delete image by ID with more than one tag: please force removal")
+			}
+			delete(ims, id)
+		}
 	}
 	return nil
 }
@@ -231,8 +257,9 @@ func TestTaskImagePending(t *testing.T) {
 	}
 }
 
-// Agents get the image one at a time, each in a podman that works, after a hash of the archive, and each load ends with
-// the first container under keep-id. A start waits for its own agent's load, and for no other's once it has an image.
+// Agents get the image one at a time, each in a podman that works, after a hash of the archive. A load ends with the first
+// container under keep-id, then a sync, and the image's one name last. A start waits for its own agent's load, and for no
+// other's once it has an image.
 func TestTaskImageLoads(t *testing.T) {
 	r := newImageRig(t, "claude", "codex")
 	var steps []string
@@ -244,8 +271,9 @@ func TestTaskImageLoads(t *testing.T) {
 	id := strings.TrimPrefix(cfgOf("one"), "sha256:")
 	im, _ := r.m.recorded()
 	for _, a := range []string{"claude", "codex"} {
-		steps = append(steps, a+": pause", a+": image exists "+id, a+": load -q -i "+r.m.archive(im), a+": image exists "+id,
-			a+": run --rm --pull=never --network=none --userns=keep-id --read-only --cap-drop=all --security-opt=no-new-privileges --security-opt=seccomp=/s.json --log-driver=none "+cfgOf("one")+" /usr/bin/true")
+		steps = append(steps, a+": pause", a+": image exists "+nameOf("one"), a+": rmi -f -i "+id, a+": load -q -i "+r.m.archive(im), a+": image exists "+id,
+			a+": run --rm --pull=never --network=none --userns=keep-id --read-only --cap-drop=all --security-opt=no-new-privileges --security-opt=seccomp=/s.json --log-driver=none "+cfgOf("one")+" /usr/bin/true",
+			"sync", a+": untag "+id, a+": tag "+id+" "+nameOf("one"))
 	}
 	if got := r.podman(); !slices.Equal(got, steps) {
 		t.Fatalf("podman calls\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(steps, "\n"))
@@ -287,7 +315,7 @@ func TestTaskImageLoads(t *testing.T) {
 	r.set(func() { r.loading = nil })
 	r.ensure(t)
 	for _, a := range []string{"claude", "codex"} {
-		if want := []string{strings.TrimPrefix(cfgOf("two"), "sha256:")}; !slices.Equal(r.stores[a], want) {
+		if want := map[string][]string{strings.TrimPrefix(cfgOf("two"), "sha256:"): {nameOf("two")}}; !reflect.DeepEqual(r.stores[a], want) {
 			t.Errorf("%s's podman has %q, want %q", a, r.stores[a], want)
 		}
 	}
@@ -296,7 +324,8 @@ func TestTaskImageLoads(t *testing.T) {
 	}
 }
 
-// A load that fails refuses that agent's start with podman's words, and the next start loads again.
+// A load that fails refuses that agent's start with podman's words, and the next start loads again. That one has the words
+// too when the load outlasts its patience: an agent's disk limit too small for the image fails each load after seconds.
 func TestTaskImageLoadFails(t *testing.T) {
 	r := newImageRig(t, "claude", "codex")
 	r.set(func() {
@@ -314,25 +343,80 @@ func TestTaskImageLoadFails(t *testing.T) {
 	if rep := r.begin("claude"); rep["reason"] != "launch_failed" || !strings.Contains(fmt.Sprint(rep["error"]), "disk quota exceeded") {
 		t.Errorf("claude: %v", rep)
 	}
+	patience(t, 50*time.Millisecond)
+	end := make(chan bool)
+	r.set(func() { r.refuse, r.loading = nil, func(Account) { <-end } })
+	if rep := r.begin("claude"); rep["reason"] != "task_image_pending" || !strings.Contains(fmt.Sprint(rep["error"]), "disk quota exceeded") {
+		t.Errorf("claude, while the next load runs: %v", rep)
+	}
+	patience(t, 30*time.Second)
+	close(end)
+	if rep := r.begin("claude"); rep["ok"] != true || len(r.m.failed) != 0 {
+		t.Errorf("claude, with room again: %v, the last failures are %v", rep, r.m.failed)
+	}
+}
+
+// A power cut soon after a load loses files of the image, and podman takes it for whole. So an image without the name that
+// comes after the sync is loaded again, and one with it is not.
+func TestTaskImageCutLoad(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.set(func() {
+		r.refuse = func(_ Account, args []string) error {
+			if args[0] == "tag" {
+				return errors.New("the power went")
+			}
+			return nil
+		}
+	})
+	r.ensure(t)
+	loads := func() (n int) {
+		for _, c := range r.podman() {
+			if strings.Contains(c, ": load ") {
+				n++
+			}
+		}
+		return n
+	}
+	id := strings.TrimPrefix(cfgOf("one"), "sha256:")
+	if n := loads(); n != 1 || len(r.stores["claude"]) != 1 {
+		t.Fatalf("the cut load: %d loads, claude's podman has %q", n, r.stores["claude"])
+	}
+	if rep := r.begin("claude"); rep["ok"] != false || len(r.launch) != 0 {
+		t.Errorf("a start with the cut image: %v", rep)
+	}
 	r.set(func() { r.refuse = nil })
-	if rep := r.begin("claude"); rep["ok"] != true {
-		t.Errorf("claude, with room again: %v", rep)
+	r.podman()
+	for i, want := range []int{1, 0} { // the next start of rootd, and the one after it
+		r.boot("0.7.0")
+		if rep := r.begin("claude"); rep["ok"] != true {
+			t.Errorf("start %d: %v", i+1, rep)
+		}
+		if n := loads(); n != want || !reflect.DeepEqual(r.stores["claude"], map[string][]string{id: {nameOf("one")}}) {
+			t.Errorf("start %d: %d loads, want %d; claude's podman has %q", i+1, n, want, r.stores["claude"])
+		}
 	}
 }
 
 // A load runs in the agent's user manager, so within its share of memory and beside its live tasks (#218): MemoryHigh=
-// bounds the page cache of the gigabytes it reads and writes. Its copy of the archive goes to the agent's own store.
+// bounds the page cache of the gigabytes it reads and writes. podman's copies of the archive go to a dir of their own in
+// the agent's store, which goes with the load, however that ends.
 func TestUserPodman(t *testing.T) {
 	bin := t.TempDir()
 	out := filepath.Join(bin, "argv")
 	must(t, os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\necho \"$*\" >'"+out+"'\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	must(t, userPodman(time.Minute, Account{Name: "a1", Storage: "/s/a1"}, "load", "-q", "-i", "/i.tar"))
-	got, err := os.ReadFile(out)
-	must(t, err)
-	if want := "--user -M ag-a1@ --pipe --wait --quiet --collect -p RuntimeMaxSec=60 -p MemoryHigh=256M --setenv=TMPDIR=/s/a1 " +
-		task.Podman + " load -q -i /i.tar\n"; string(got) != want {
-		t.Errorf("systemd-run %swant        %s", got, want)
+	const props = "--user -M ag-a1@ --pipe --wait --quiet --collect -p RuntimeMaxSec=60 -p MemoryHigh=256M "
+	for args, want := range map[string]string{
+		"ps -q": props + "--setenv=TMPDIR=/s/a1 ",
+		"load -q -i /i.tar": props + "-p ExecStartPre=/usr/bin/rm -rf /s/a1/load -p ExecStartPre=/usr/bin/mkdir /s/a1/load " +
+			"-p ExecStopPost=/usr/bin/rm -rf /s/a1/load --setenv=TMPDIR=/s/a1/load ",
+	} {
+		must(t, userPodman(time.Minute, Account{Name: "a1", Storage: "/s/a1"}, strings.Fields(args)...))
+		got, err := os.ReadFile(out)
+		must(t, err)
+		if want += task.Podman + " " + args + "\n"; string(got) != want {
+			t.Errorf("systemd-run %swant        %s", got, want)
+		}
 	}
 }
 
@@ -514,13 +598,39 @@ func TestImageBackoff(t *testing.T) {
 	}
 }
 
-// A build waits for a boot's network before its first fetch, and starts none without its room in the shared stores.
+// A build waits for a boot's network before its first fetch, and starts none without its room in the shared stores. What
+// an earlier attempt left there never keeps the next one out: a cut build's store goes first, and the inputs count.
 func TestTaskImageRoom(t *testing.T) {
+	saved := TaskImageDir
+	t.Cleanup(func() { TaskImageDir = saved })
+	TaskImageDir = filepath.Join(t.TempDir(), "task")
+	work := filepath.Join(TaskImageDir, "task-1")
 	var calls []string
-	s := &server{cfg: Config{Systemctl: func(args ...string) ([]byte, error) { calls = append(calls, strings.Join(args, " ")); return nil, nil }},
-		qparent: func() (uint64, uint64, error) { return 9 << 30, 20 << 30, nil }}
-	if _, err := s.buildTaskImage(context.Background(), "", nil); err == nil || !strings.Contains(err.Error(), "a build needs 12884901888") || !slices.Equal(calls, []string{"start network-online.target"}) {
+	s := &server{cfg: Config{Systemctl: func(args ...string) ([]byte, error) { calls = append(calls, strings.Join(args, " ")); return nil, nil }}}
+	s.qparent = func() (uint64, uint64, error) {
+		if _, err := os.Lstat(filepath.Join(work, "build")); err == nil {
+			t.Error("the shared stores' use is read before a cut build's store is gone")
+		}
+		return 9 << 30, 20 << 30, nil
+	}
+	s.fenced.Store(true) // Make ends at its first Hold
+	attempt := func() error {
+		_, err := s.buildTaskImage(context.Background(), "", &build.Context{ID: "task-1"})
+		return err
+	}
+	if err := attempt(); err == nil || !strings.Contains(err.Error(), "a build needs 12884901888 more") || !slices.Equal(calls, []string{"start network-online.target"}) {
 		t.Errorf("%v, systemctl calls %q", err, calls)
+	}
+	// 1 GiB of inputs, and what a restart left of a build
+	in := filepath.Join(work, "in", "archives")
+	must(t, os.MkdirAll(in, 0o755), os.WriteFile(filepath.Join(in, "a"), nil, 0o644), os.Truncate(filepath.Join(in, "a"), 1<<30),
+		os.MkdirAll(filepath.Join(work, "build", "store"), 0o755))
+	if err := attempt(); !errors.Is(err, errHeld) {
+		t.Errorf("a retry with room for the rest: %v", err)
+	}
+	must(t, os.Truncate(filepath.Join(in, "a"), 1<<30-1))
+	if err := attempt(); err == nil || !strings.Contains(err.Error(), "a build needs 11811160065 more") {
+		t.Errorf("a retry one byte short: %v", err)
 	}
 }
 

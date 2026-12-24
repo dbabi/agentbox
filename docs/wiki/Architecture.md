@@ -403,10 +403,12 @@ Each service runs as its own Linux user, with only the access it needs.
   Until it ends, `task new` and `attach` answer that the box has not built its first task image yet.
   `sudo /var/lib/agentbox/current/bin/agentbox status` shows the state of the build, and why the last one failed.
 - A failed build runs again after 5 minutes, then less and less often, at least once a day.
+  To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.
 - The build needs about 12 GB of free disk, and gives all but the image's 1.2 GB back.
-  Each agent's own copy takes about 2 GB of that agent's disk limit, so an agent with a small `--disk-bytes` can't run tasks.
+  Each agent's own copy takes about 2 GB of that agent's disk limit, and 4.5 GB while it is loaded.
+  So an agent with a smaller `--disk-bytes` can't run tasks.
 - The VM test suites, but for the task image's own, skip the build and run a small stub image on the host's `/usr`.
 
 ### Nothing carries over to the next task

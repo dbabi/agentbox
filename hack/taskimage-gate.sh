@@ -22,7 +22,9 @@
 #          does an attach session's. hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
 #          and its podman holds no image; with that byte gone, the agent gets the image, by a load whose page cache is
-#          bounded (#218). After a reboot a task runs.
+#          bounded (#218), and an older image that the box recorded, as after an upgrade, leaves an agent's podman. A load
+#          killed half-way leaves nothing of podman's in the agent's store, and its next start loads again. The power goes
+#          right after a load: podman may take that image for whole, but rootd loads it again. A task runs after that boot.
 # fetch    #336 C.2: a task's curl fetches https://registry.npmjs.org/left-pad and https://pypi.org/simple/pip/ through
 #          the egress proxy, with both on common.list.
 # clis     hack/cli-gate.sh checks on this box, whose tasks run the image it built (its lines are in .vm/cli-gate.txt).
@@ -87,6 +89,11 @@ runs() { new "$1" "$2" && T=$(cat $G/id) && wait_end "$T" && [ "$(field "$T" end
 refused() { ! new "$1" true && grep -qF "$2" $G/new; }
 # only AGENT DIGEST: the agent's podman holds that one image, or none for ""
 only() { ims=$(upod "$1" images -q --no-trunc | sort -u) && echo "$1 has: $ims" && [ "$ims" = "$2" ]; }
+# has AGENTS: agentbox status says within 10 min that the podman of each, and of no other, has the image
+has() { i=0; until [ "$(img agents)" = "$1" ]; do i=$((i+1)); [ $i -lt 600 ] || { $B status; return 1; }; sleep 1; done; }
+# whole AGENT: its podman has the image by rootd's one name, with as many files as ti's
+whole() { files() { upod "$1" run --rm --pull=never --network=none "$CFG" find / -xdev -type f 2>/dev/null | wc -l; }; n=$(files ti) m=$(files "$1")
+  upod "$1" images --format "{{.Repository}}:{{.Tag}}" > $G/names; echo "ti's has $n files, $1's $m"; cat $G/names; [ "$n" -gt 10000 ] && [ "$n" = "$m" ] && [ "$(cat $G/names)" = "localhost/agentbox-task:$(echo "${CFG#sha256:}" | cut -c1-12)" ]; }
 EOF
 }
 postlude() { cat <<'EOF'
@@ -140,7 +147,7 @@ check "with the release's own bytes, the box fetches its inputs, until a restart
   cmp $G/Containerfile $CF && restart_rootd && came && restart_rootd'
 # step: while the build runs, one process of a RUN step: its ids, privileges and network devices, and the fewest seccomp
 # filters that a process of podman's has
-step() { c=/sys/fs/cgroup/system.slice/system-osbuild\\x2dimage.slice; end=$(( $(date +%s) + 3600 ))
+step() { c=/sys/fs/cgroup/system.slice/system-osbuild\\x2dimage.slice; end=$(( $(date +%s) + 5400 ))
   while [ "$(date +%s)" -lt $end ] && [ ! -e $G/step.stop ]; do
     for p in $(find "$c" -path '*/build/*' -name cgroup.procs -exec cat {} + 2>/dev/null); do
       u=$(stat -c %u /proc/$p 2>/dev/null) && [ "${u:-0}" -ge 2113929216 ] || continue
@@ -150,8 +157,8 @@ step() { c=/sys/fs/cgroup/system.slice/system-osbuild\\x2dimage.slice; end=$(( $
     done; sleep 0.2
   done; }
 rm -f $G/step $G/step.stop; step & S=$!
-check "  ... the next attempt keeps those .debs, builds the image and records it within an hour" '
-  reaches ready 3600 && units | grep "Need to get [0-9.,]* [kM]B/[0-9.,]* [kM]B of archives"; r=$?; journalctl -q -b -u agentbox-rootd.service -o cat --since "$T0" | grep "task image: "; exit $r'
+check "  ... the next attempt keeps those .debs, builds the image and records it within 90 minutes" '
+  reaches ready 5400 && units | grep "Need to get [0-9.,]* [kM]B/[0-9.,]* [kM]B of archives"; r=$?; journalctl -q -b -u agentbox-rootd.service -o cat --since "$T0" | grep "task image: "; exit $r'
 touch $G/step.stop; wait $S
 row > $G/row
 read -r ID SUM CFG RELEASE < $G/row
@@ -195,6 +202,7 @@ EOF
 checks)
   up
   hack/vm.sh ssh 'cat > /tmp/taskimage-tools.sh' < hack/taskimage-tools.sh || die "copying the tools check to the VM failed"
+  b=$(bootid)
   { prelude; cat <<'EOF'
 read -r ID SUM CFG RELEASE < $G/row
 U=$(id -u ag-ti)
@@ -239,25 +247,44 @@ check "one byte appended to the archive: a new agent's load is refused IMAGE_REC
 check "  ... an agent that has the image still runs a task" 'runs ti true'
 check "  ... and the box builds the image again" 'i=0; until [ "$(img state)" = building ]; do i=$((i+1)); [ $i -lt 60 ] || { $B status; exit 1; }; sleep 0.5; done'
 truncate -s -1 $IMG/$ID.tar
+# an older image of the box's in ti's podman, as after an upgrade: the base stands in for it
+OLD=$(cat $A/data/images/bases/*.config)
+check "ti's podman has an older image too, which the box recorded" '
+  install -m 0644 $A/data/images/bases/*.tar $W/old.tar && upod ti load -q -i $W/old.tar && upod ti untag ${OLD#sha256:} && upod ti tag ${OLD#sha256:} localhost/agentbox-task:old; r=$?; rm -f $W/old.tar; [ $r = 0 ] &&
+  python3 -I -c "import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=30) as c: c.execute(\"INSERT INTO task_images(id, archive_sha256, config_digest, release, built_at) VALUES(?,?,?,?,1)\", (\"task-old\", \"0\" * 64, sys.argv[2], \"0.0.0\"))" $A/rootd.db $OLD &&
+  [ "$(upod ti images -q --no-trunc | sort -u | wc -l)" = 2 ]'
 # high: memory.high of the unit that loads tj's image, once it runs
 high() { i=0; until p=$(pgrep -of "^/usr/bin/podman load") && cat "/sys/fs/cgroup$(cut -d: -f3 /proc/$p/cgroup)/memory.high" > $G/high; do i=$((i+1)); [ $i -lt 3000 ] || return; sleep 0.2; done; }
 rm -f $G/high; high 2>/dev/null & H=$!
 check "  ... with that byte gone and rootd started again, that build ends with nothing left, and tj gets the image and runs a task" '
   restart_rootd && reaches ready 600 && [ "$(row | cut -d" " -f3)" = "$CFG" ] && [ "$(ls -A $IMG)" = "$ID.tar" ] && [ -z "$(systemctl list-units --plain --no-legend "osbuild-image@*" "osbuild-fetch@task-*")" ] &&
-  only tj "$CFG" && runs tj true && [ "$(img agents)" = "[\"ti\",\"tj\"]" ]'
+  only tj "$CFG" && runs tj true && [ "$(img agents)" = "[\"ti\",\"tj\"]" ] && whole tj'
 wait $H
 check "  ... that load ran with a bound on its page cache, so it can't fill tj's share of memory with it (#218)" 'echo "memory.high $(cat $G/high)"; [ "$(cat $G/high)" = 268435456 ]'
-check "agent remove tj" '$B agent remove --name tj'
+check "  ... and the older image is gone from ti's podman" 'only ti "$CFG"'
+
+# --- a load that ends early ---
+S=$A/data/agents/tj/storage
+# again: tj's podman loses the image, and rootd, started again, loads it; returns once podman has written 1 GiB of it
+again() { upod tj rmi -f "${CFG#sha256:}" && restart_rootd || return 1; i=0; until [ "$(du -sm $S/load 2>/dev/null | cut -f1)" -gt 1024 ] 2>/dev/null; do i=$((i+1)); [ $i -lt 1500 ] || return 1; sleep 0.2; done; du -sm $S/load; }
+check "a load that is killed half-way leaves none of podman's copies of the archive in tj's store" '
+  again && pkill -9 -f "^/usr/bin/podman load" || exit 1; i=0; while [ -e $S/load ]; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done; ls -A $S; ! ls -d $S/container_images_*'
+check "  ... and tj's next start loads the image again, whole" 'new tj true; has "[\"ti\",\"tj\"]" && whole tj && runs tj true'
+check "tj's podman loads it once more, up to the end of podman load" 'again && while pgrep -f "^/usr/bin/podman load"; do sleep 0.1; done > /dev/null'
 EOF
   postlude; } | guest
-  b=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :
-  wait_boot "$b" 900 || die "no SSH after the reboot"
+  hack/vm.sh cut >>"$LOG" 2>&1 || die "vm.sh cut failed"
+  wait_boot "$b" 900 || die "no SSH after the power cut"
   { prelude; cat <<'EOF'
 read -r ID SUM CFG RELEASE < $G/row
-check "after a reboot, a task runs as soon as agentboxd takes it" '
+check "the power went then. After that boot, a task of ti's runs as soon as agentboxd takes it" '
   i=0; until systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 1; done
   t0=$(date +%s); runs ti true; r=$?; echo "it took $(( $(date +%s) - t0 )) s"; journalctl -q -b -u agentbox-rootd.service -o cat | grep "task image: \|podman"; [ $r = 0 ]'
 check "  ... with the image it had, and no new build" 'reaches ready 300 && only ti "$CFG" && [ "$(row | cut -d" " -f3)" = "$CFG" ] && [ -z "$(journalctl -q -b -o cat -u "osbuild-image@*")" ]'
+check "  ... and rootd loads tj's image again, whole: a power cut can take files of a load that podman takes for whole" '
+  has "[\"ti\",\"tj\"]" && journalctl -q -b -u agentbox-rootd.service -o cat | grep "agent tj has $CFG, loaded in" && whole tj && runs tj true'
+check "agent remove tj" '$B agent remove --name tj'
 timeout 600 systemctl is-system-running --wait
 EOF
   postlude; } | guest ;;

@@ -69,6 +69,7 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	if err := os.Chmod(work, 0o700); err != nil {
 		return im, err
 	}
+	defer os.RemoveAll(filepath.Join(work, buildDir)) // a failed build's store: gigabytes that no later attempt reads
 	for _, step := range []func() error{
 		func() error { return m.debs(c, work, base) },
 		func() error { return m.archives(ctx, c, work) },
@@ -84,7 +85,7 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	if err := m.Hold(); err != nil {
 		return im, err
 	}
-	out := filepath.Join(work, "build", outFile)
+	out := filepath.Join(work, buildDir, outFile)
 	if im.Config, err = image.ArchiveCheck(out); err != nil {
 		return im, err
 	}
@@ -98,6 +99,31 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 		return im, err
 	}
 	return im, os.RemoveAll(work)
+}
+
+// buildDir is the build unit's work dir, in an image's <ID>/.
+const buildDir = "build"
+
+// Clear removes the store that a build left in work, an image's <ID>/, when a restart or a power cut ended it. It returns
+// the bytes of the checked inputs there, which the next attempt takes.
+func Clear(work string) (kept uint64, err error) {
+	if err := os.RemoveAll(filepath.Join(work, buildDir)); err != nil {
+		return 0, err
+	}
+	for _, d := range []string{debsDir, archivesDir} {
+		es, err := os.ReadDir(filepath.Join(work, "in", d))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return 0, err
+		}
+		for _, e := range es {
+			fi, err := e.Info()
+			if err != nil {
+				return 0, err
+			}
+			kept += uint64(fi.Size())
+		}
+	}
+	return kept, nil
 }
 
 // debs puts the .debs of the image's packages, with everything they need, in in/debs, and their sums in in/debs.json:
@@ -214,8 +240,23 @@ func (m Maker) debs(c *Context, work, base string) error {
 			return err
 		}
 	}
-	if err := m.Fetch(u); err != nil {
-		return err
+	// The unit has 30 min, and the snapshot's server is slower than that on some days. So while each unit brings more .debs,
+	// another goes on from there: a slow mirror is no failed build, which alerts
+	came := func() int { ds, _ := filepath.Glob(filepath.Join(got, "*.deb")); return len(ds) }
+	for had := came(); ; {
+		err := m.Fetch(u)
+		if err == nil {
+			break
+		}
+		n := came()
+		if n <= had {
+			return err
+		}
+		m.Logf("%v; the next one goes on from the %d .debs that came", err, n)
+		if err := m.Hold(); err != nil {
+			return err
+		}
+		had = n
 	}
 	sums, err := osplan.CheckDebs(got, debs)
 	if err != nil { // apt takes a .deb of the right size as it is, so the next attempt would end here too
@@ -297,7 +338,7 @@ func take(src, dst, sum string) error {
 
 // build runs the one offline build, in a new dir: it reads nothing an earlier attempt's containers wrote.
 func (m Maker) build(ctx context.Context, c *Context, work, base, cfg string) error {
-	w := filepath.Join(work, "build")
+	w := filepath.Join(work, buildDir)
 	if err := os.RemoveAll(w); err != nil {
 		return err
 	}

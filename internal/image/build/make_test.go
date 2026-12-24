@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,6 +146,9 @@ func TestMake(t *testing.T) {
 	if l := r.left(); !slices.Equal(l, []string{r.c.ID}) {
 		t.Errorf("a failed build left %q", l)
 	}
+	if _, err := os.Lstat(filepath.Join(r.Dir, r.c.ID, buildDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a failed build left its store: %v", err)
+	}
 	r.steps, r.buildErr = nil, nil
 	im, err := r.Make(context.Background(), r.c)
 	if err != nil {
@@ -275,32 +279,49 @@ func TestMakeStartsOver(t *testing.T) {
 	}
 }
 
-// A download that ended early goes on where it stopped, also after an attempt that failed before it: the .debs that came
-// are there again when apt downloads, but not while it plans, as it names no URI for one it has.
+// A download that ended early goes on where it stopped: at once while each unit brings more .debs, as a slow mirror's takes
+// longer than one unit has, and else in the next attempt, also after one that failed before it. The .debs that came are
+// there again when apt downloads, but not while it plans, as it names no URI for one it has.
 func TestMakeKeepsDebs(t *testing.T) {
 	r := newMakeRig(t)
 	var fail string
+	var times int
 	fetch := r.Fetch
 	r.Fetch = func(u osplan.Unit) error {
-		if err := fetch(u); err != nil || u.Mode != fail {
+		if err := fetch(u); err != nil || u.Mode != fail || times == 0 {
 			return err
 		}
+		times--
 		return errors.New("exit status 100")
 	}
 	for _, c := range []struct {
-		fail  string // the unit that fails
+		fail  string // the unit that fails,
+		times int    // so often
+		works bool
 		steps []string
 	}{
-		{osplan.ModeDebs, []string{"base", "lists", "plan", "debs"}},
-		{osplan.ModeLists, []string{"base", "lists"}},
-		{osplan.ModePlan, []string{"base", "lists", "plan"}},
-		{osplan.ModeDebs, []string{"base", "lists", "plan", "debs", "with git"}},
-		{"", []string{"base", "lists", "plan", "debs", "with git", "archives", "build"}},
+		{osplan.ModeDebs, 9, false, []string{"base", "lists", "plan", "debs", "debs", "with git"}},
+		{osplan.ModeLists, 9, false, []string{"base", "lists"}},
+		{osplan.ModePlan, 9, false, []string{"base", "lists", "plan"}},
+		{osplan.ModeDebs, 9, false, []string{"base", "lists", "plan", "debs", "with git"}},
+		{"", 0, true, []string{"base", "lists", "plan", "debs", "with git", "archives", "build"}},
+		{osplan.ModeDebs, 1, true, []string{"base", "lists", "plan", "debs", "debs", "with git", "archives", "build"}},
 	} {
-		r.steps, fail = nil, c.fail
-		if _, err := r.Make(context.Background(), r.c); (err == nil) != (fail == "") || !slices.Equal(r.steps, c.steps) {
-			t.Errorf("an attempt whose unit %q fails: %v, steps %q, want %q", fail, err, r.steps, c.steps)
+		r.steps, fail, times = nil, c.fail, c.times
+		if _, err := r.Make(context.Background(), r.c); (err == nil) != c.works || !slices.Equal(r.steps, c.steps) {
+			t.Errorf("an attempt whose unit %q fails %d times: %v, steps %q, want %q", fail, c.times, err, r.steps, c.steps)
 		}
+	}
+	// the quota fence ends a download that would go on
+	held := errors.New("held")
+	r.held, r.holds, r.steps, fail, times = func(n int) error {
+		if n == 4 {
+			return held
+		}
+		return nil
+	}, 0, nil, osplan.ModeDebs, 9
+	if _, err := r.Make(context.Background(), r.c); !errors.Is(err, held) || !slices.Equal(r.steps, []string{"base", "lists", "plan", "debs"}) {
+		t.Errorf("held between two downloads: %v, steps %q", err, r.steps)
 	}
 }
 
