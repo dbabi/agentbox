@@ -378,6 +378,26 @@ func TestAppRollbackCrash(t *testing.T) {
 	}
 }
 
+// inLock is how many ops hold the lock of claude's app web or wait for it. One of them holds it.
+func (g *gitRig) inLock() int {
+	k := &g.s.appLocks
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if l := k.m[appLockKey("claude", "web")]; l != nil {
+		return l.n
+	}
+	return 0
+}
+
+// oneStep fails the test if another account step, as agent.add's or agent.remove's, could run beside the one that calls it.
+func (g *gitRig) oneStep(t *testing.T) {
+	t.Helper()
+	if g.s.agentMu.TryLock() {
+		g.s.agentMu.Unlock()
+		t.Error("the account step ran with agentMu free")
+	}
+}
+
 // #752: each op of an app holds the app's one lock from before its re-check through its RESULT. While another op holds it,
 // an approved one waits, with no INTENT, and one that runs unsigned is BUSY after appWait, with no row and no INTENT. The
 // re-check comes once it has the lock: a rollback that waited for a deploy finds another image, and is STALE.
@@ -393,29 +413,27 @@ func TestAppLock(t *testing.T) {
 	v1, _ := g.revisions(t)
 	a, _ := accounts.LookupApp(g.s.db, 1, "web")
 	must(t, os.MkdirAll(filepath.Join(g.s.cfg.SrvDir, a.User()), 0o700))
-	key := appLockKey("claude", "web")
 	wait := appWait
 	appWait = 20 * time.Millisecond
 	t.Cleanup(func() { appWait = wait })
-	held := map[string]string{} // each op's INTENT and RESULT that found the lock held
+	in := map[string]string{} // by op, how many were in the lock at its INTENT and at its RESULT
 	ack := g.s.audit
 	g.s.audit = func(r map[string]any) error {
-		if unlock := g.s.appLocks.lockWithin(key, 0); unlock != nil {
-			unlock()
-		} else if op := fmt.Sprint(r["opId"]); r["type"] == "INTENT" || r["type"] == "RESULT" {
-			held[op] += fmt.Sprint(r["type"], " ")
+		if op := fmt.Sprint(r["opId"]); r["type"] == "INTENT" || r["type"] == "RESULT" {
+			in[op] += fmt.Sprint(r["type"], " ", g.inLock(), " ")
 		}
 		return ack(r)
 	}
-	whole := func(id string) {
+	whole := func(id, want string) {
 		t.Helper()
-		if held[id] != "INTENT RESULT " {
-			t.Errorf("%s held the lock at %q", g.rowKind(id), held[id])
+		if in[id] != want {
+			t.Errorf("%s: ops in the app's lock at its %q, want %q", g.rowKind(id), in[id], want)
 		}
 	}
+	const alone = "INTENT 1 RESULT 1 "
 
 	app := map[string]any{"app": "web"}
-	unlock := g.s.appLocks.lock(key)
+	unlock := g.s.appLocks.lock(appLockKey("claude", "web"))
 	for op, args := range map[string]map[string]any{"app.start": app, "app.stop": app, "app.restart": app,
 		"file.write": {"path": "/srv/web/x", "content": "c"}, "app.deploy": {"app": "web", "context": "v2"}} {
 		task, asks, intents := g.startTaskID(t), g.asks(), strings.Count(g.chain(), `"INTENT"`)
@@ -433,7 +451,7 @@ func TestAppLock(t *testing.T) {
 		if rep["ok"] != true {
 			t.Fatalf("%s: %v", op, rep)
 		}
-		whole(str(rep, "opId"))
+		whole(str(rep, "opId"), alone)
 	}
 
 	// an approved deploy holds the lock while it builds; the rollback of it waits, and finds another image once it has it
@@ -446,14 +464,14 @@ func TestAppLock(t *testing.T) {
 	g.approveOnly(t, g.key, d.ID)
 	waitFor(t, func() bool { g.pod.mu.Lock(); defer g.pod.mu.Unlock(); return g.pod.builds > builds })
 	g.approveOnly(t, g.key, back)
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, func() bool { return g.inLock() == 2 })
 	if g.intents(back) != 0 || !strings.HasPrefix(g.rowKind(back), "ask executing ") {
 		t.Errorf("a rollback during the build: %q, %d INTENTs", g.rowKind(back), g.intents(back))
 	}
 	g.pod.setHold(nil)
 	close(hold)
 	g.wait()
-	whole(d.ID)
+	whole(d.ID, "INTENT 1 RESULT 2 ") // the rollback still waits then
 	if g.rowKind(d.ID) != "ask executed  -" || g.rowKind(back) != "ask refused STALE:cas_changed -" || g.intents(back) != 0 {
 		t.Errorf("then: the deploy %q, the rollback %q with %d INTENTs", g.rowKind(d.ID), g.rowKind(back), g.intents(back))
 	}
@@ -467,7 +485,7 @@ func TestAppLock(t *testing.T) {
 		if rep := g.approve(t, id); rep["ok"] != true {
 			t.Fatalf("%s: %v", op, rep)
 		}
-		whole(id)
+		whole(id, alone)
 	}
 }
 
@@ -481,16 +499,10 @@ func TestAppDeployAfterRollback(t *testing.T) {
 	g.s.cfg.AppHold = filepath.Join(g.dir, "app-hold") // the rollback has the lock, and waits
 	must(t, os.WriteFile(g.s.cfg.AppHold, nil, 0o600))
 	g.approveOnly(t, g.key, id)
-	waitFor(t, func() bool {
-		unlock := g.s.appLocks.lockWithin(appLockKey("claude", "web"), 0)
-		if unlock != nil {
-			unlock()
-		}
-		return unlock == nil
-	})
+	waitFor(t, func() bool { return g.inLock() == 1 })
 	done := make(chan reply)
 	go func() { done <- g.deploy(task, "web", "v2", "run") }()
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, func() bool { return g.inLock() == 2 })
 	must(t, os.Remove(g.s.cfg.AppHold))
 	rep := <-done
 	g.wait()
@@ -571,6 +583,7 @@ func TestAppRemove(t *testing.T) {
 		return err == nil
 	}
 	g.s.applyOS = func() error {
+		g.oneStep(t)
 		g.rt.call(fmt.Sprintf("os | %s, serving %d, run dirs %v", left(a), len(x.ts.urls()), runDirs()))
 		return nil
 	}
@@ -742,14 +755,20 @@ func TestAppRemoveCrash(t *testing.T) {
 					t.Errorf("while another op holds the app's lock: %v", rep)
 				}
 				unlock()
+				step, in := x.s.applyOS, 0 // the ops in the app's lock at the account step
+				x.s.applyOS = func() error {
+					x.oneStep(t)
+					in = x.inLock()
+					return step()
+				}
 				was := len(x.stepsNow())
 				if first == "apps" {
 					x.s.appsUp()
 				}
 				x.s.sweep()
 				x.wait()
-				if q := queuedTeardowns(t, x.s); q != "" {
-					t.Errorf("settled as %q, with teardowns queued: %q", x.rowKind(id), q)
+				if q := queuedTeardowns(t, x.s); q != "" || gone && first == "sweep" && in != 1 {
+					t.Errorf("settled as %q, with teardowns queued: %q, %d ops in the app's lock", x.rowKind(id), q, in)
 				}
 				if first == "sweep" {
 					x.s.appsUp()
@@ -984,19 +1003,22 @@ func TestAppsStop(t *testing.T) {
 
 	up := g.s.tasks.audit
 	g.s.tasks.audit = func(map[string]any) error { return errors.New("connect: connection refused") }
+	in := 0 // the ops in the app's lock as its pod stops
+	g.rt.onStop = func() { in = g.inLock() }
 	rep := g.adminApps("apps.stop", "claude", "web")
+	g.rt.onStop = nil
 	id := str(rep, "opId")
-	if rep["ok"] != true || !ids.Is(ids.Op, id) || state() != "stopped" || g.s.appLive(a) || queued() != 2 {
-		t.Errorf("with auditd down: %v, the app %s, live %v, %d records queued", rep, state(), g.s.appLive(a), queued())
+	if rep["ok"] != true || !ids.Is(ids.Op, id) || state() != "stopped" || g.s.appLive(a) || queued() != 2 || in != 1 {
+		t.Errorf("with auditd down: %v, the app %s, live %v, %d records queued, %d ops in its lock", rep, state(), g.s.appLive(a), queued(), in)
 	}
 	g.s.tasks.outMu.Lock() // no drain of its own still runs with the auditd that is down
 	g.s.tasks.audit = up
 	g.s.tasks.outMu.Unlock()
 	g.s.tasks.drainAudit()
-	in := g.body("INTENT", id)
-	if i, r := strings.Index(g.chain(), g.record("INTENT", id)), strings.Index(g.chain(), g.record("RESULT", id)); queued() != 0 || in["name"] != "apps.stop" ||
-		in["origin"] != "admin" || jsonOf(in["args"]) != `{"agent":"claude","app":"web"}` || g.body("RESULT", id)["status"] != "executed" || i > r {
-		t.Errorf("once auditd is back: %d records queued, INTENT %v, RESULT %v", queued(), in, g.body("RESULT", id))
+	intent := g.body("INTENT", id)
+	if i, r := strings.Index(g.chain(), g.record("INTENT", id)), strings.Index(g.chain(), g.record("RESULT", id)); queued() != 0 || intent["name"] != "apps.stop" ||
+		intent["origin"] != "admin" || jsonOf(intent["args"]) != `{"agent":"claude","app":"web"}` || g.body("RESULT", id)["status"] != "executed" || i > r {
+		t.Errorf("once auditd is back: %d records queued, INTENT %v, RESULT %v", queued(), intent, g.body("RESULT", id))
 	}
 
 	// a stop that fails says so, in the audit too, and leaves the row stopped, for rootd's next start to finish
@@ -1018,7 +1040,7 @@ func TestAppsStop(t *testing.T) {
 	unlock = g.s.appLocks.lock(appLockKey("claude", "web"))
 	done := make(chan reply)
 	go func() { done <- g.adminApps("apps.stop", "claude", "web") }()
-	time.Sleep(100 * time.Millisecond) // it waits for the lock by now
+	waitFor(t, func() bool { return g.inLock() == 2 })
 	if _, err := accounts.Retire(g.s.db, "claude", time.Now(), nil); err != nil {
 		t.Error(err)
 	}
