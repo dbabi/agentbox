@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -255,7 +256,7 @@ func TestMarkLastGoodOnce(t *testing.T) {
 		t.Errorf("after firstboot: %v", err)
 	}
 	firstbootDone = filepath.Join(firstbootDone, "x") // ENOTDIR: whether firstboot is done is unknown
-	if err := run([]string{"os", "mark-last-good"}); err == nil || strings.Contains(err.Error(), "only firstboot runs it") {
+	if err := run([]string{"os", "mark-last-good"}); !errors.Is(err, syscall.ENOTDIR) {
 		t.Errorf("an unreadable mark: %v", err)
 	}
 	if _, err := os.Stat(gens.StateDir); err == nil {
