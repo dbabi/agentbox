@@ -313,6 +313,7 @@ For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. The binary is not 
 `agentbox-reconcile.service` ships in the release. It runs `/var/lib/agentbox/current/bin/agentbox reconcile`.
 
 - Today it does six things, in this order. It sets up the btrfs quota groups (the `2/0` reserve, the content-store cap and ntfy's own cap). It gives `git/` to the `agentbox-git` user. It rebuilds the agent and app accounts from rootd's `ids` and `apps` tables. It adds the PAM `login` line that skips the message-of-the-day scripts for agent and app users. It gives each systemd-networkd network a drop-in that keeps the NAT64 prefix routers announce (`UsePREF64=yes`), which rootd's address checks read. Last, it writes ntfy's config, ACLs, alert topic and unit drop-in, then enables ntfy. Each run gives the same result.
+- Every agentbox unit waits for it, so no quota may stop it. While it runs, the kernel holds root to no quota limit (`quota_override`), and a box whose agents filled the disk still starts.
 - It has `Type=oneshot` and `RemainAfterExit=yes`, so it runs once per boot. A second start in the same boot does nothing.
 - Firstboot starts it on the first boot. After that, `multi-user.target` starts it at every boot (`WantedBy=multi-user.target`).
 - Never order it `After=multi-user.target` or `After=agentbox-firstboot.service`. Firstboot starts it from inside the boot. With either ordering, firstboot waits for that start, and the start waits for firstboot. The boot hangs until systemd stops the firstboot attempt at its 45-minute `TimeoutStartSec`.

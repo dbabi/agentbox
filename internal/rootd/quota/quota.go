@@ -158,6 +158,19 @@ func ensureSubvol(p string) error {
 	return nil
 }
 
+// Override lets root write past every qgroup limit until the returned func runs: the kernel then holds no process with
+// CAP_SYS_RESOURCE to one, and no agent, app or broker has it. Reconcile goes over the stores at each boot, and every unit
+// waits for it. In a full 2/0, or in the 1/N of an agent that filled its own, btrfs refuses even a chown that changes
+// nothing with EDQUOT, so without this the box would stay down until a human frees space (#741).
+func Override() (end func() error, err error) {
+	d, err := qgroupsDir()
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.Join(filepath.Dir(d), "quota_override")
+	return func() error { return os.WriteFile(p, []byte("0"), 0) }, os.WriteFile(p, []byte("1"), 0)
+}
+
 func rootID(p string) (string, error) {
 	out, err := run("btrfs", "inspect-internal", "rootid", p)
 	if err != nil {
