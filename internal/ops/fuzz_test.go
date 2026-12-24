@@ -198,8 +198,9 @@ func FuzzBatchArgs(f *testing.F) {
 }
 
 // checkArgsDenial: the gate's denial for a refused request is an INVALID_ARGS within the limits, and the in-task check
-// accepts it for that request if an agent may call op. The gate answers any other op UNKNOWN_OP before its schema,
-// and its INVALID_ARGS names no op, which the in-task check refuses (#355).
+// accepts it for that request if it names op, as it does for each op an agent may call. The gate answers any other op
+// UNKNOWN_OP before its schema. An admin op's INVALID_ARGS names no op, since a denial names only Cedar's actions, and
+// the in-task check refuses it (#355). os.update is a Cedar action that only a human may call, so its denial names it.
 func checkArgsDenial(t *testing.T, op string, args []byte, e *ArgError) {
 	t.Helper()
 	d := e.Denial(op, "gate")
@@ -207,8 +208,8 @@ func checkArgsDenial(t *testing.T, op string, args []byte, e *ArgError) {
 		t.Fatalf("%s: %s", op, j)
 	}
 	_, _, ok := CheckDenial(op, args, Sent{}, d.JSON())
-	if o, _ := Lookup(op); ok != o.AgentCallable() {
-		t.Fatalf("%s %q: the in-task check takes %s for an op an agent may call only", op, args, d.JSON())
+	if o, _ := Lookup(op); ok != (d.Op == op) || !ok && o.AgentCallable() {
+		t.Fatalf("%s %q: the in-task check takes %s: %v", op, args, d.JSON(), ok)
 	}
 }
 
@@ -298,6 +299,7 @@ func FuzzCheckArgs(f *testing.F) {
 		"os.pkg.install": {`{"packages":["hello","pandoc=3.1"]}`, `{"packages":["b","a"]}`, `{"packages":["hello=2","hello"]}`},
 		"os.unit.enable": {`{"unit":"-.mount"}`, `{"unit":"x.slice"}`},
 		"os.rollback":    {`{"gen":1}`, `{"gen":0}`},
+		"os.update":      {`0`},
 		"pkg.search":     {`{"query":"libssl3"}`, `{"query":"Lib SSL"}`},
 		"os.plan":        {`{"target":"os.pkg.install","args":{"packages":["hello"]},"now":true}`},
 		"workbench.plan": {`{"agent":"a","packages":["hello"]}`, `{"agent":"a","packages":[]}`},
