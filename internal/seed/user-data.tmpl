@@ -95,7 +95,7 @@ autoinstall:
 {{- if not .BIOS}}
       # the ESP is FAT, with no journal: fsck mends what a power cut in os.apply's boot-chain step leaves, at each boot unless
       # the line's last field is 0. nofail: the box boots without it (§3.3 step 6)
-      awk '$2=="/boot/efi" {n++; ok = $4 ~ /(^|,)nofail(,|$)/ && $6 > 0} END {exit !(n==1 && ok)}' /tmp/fstab
+      awk '$1!~/^#/ && $2=="/boot/efi" {n++; ok = $4 ~ /(^|,)nofail(,|$)/ && $6 > 0} END {exit !(n==1 && ok)}' /tmp/fstab
       [ -x $G/usr/sbin/fsck.vfat ]
 {{- end}}
       cp /tmp/fstab $G/etc/fstab

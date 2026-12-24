@@ -503,7 +503,7 @@ func lateLines(t *testing.T, c *Config, from, to string, paths ...string) (strin
 // TestESPLine: the install fails unless fstab's one ESP line has nofail and an fsck pass, and the box has the fsck for it
 // (#742).
 func TestESPLine(t *testing.T) {
-	const line = "/dev/disk/by-uuid/B4E7-F7D1 /boot/efi vfat nofail 0 1\n" // as curtin writes it
+	const line = "# /boot/efi was on /dev/nvme0n1p1 during curtin installation\n/dev/disk/by-uuid/B4E7-F7D1 /boot/efi vfat nofail 0 1\n" // as curtin writes it
 	for _, tc := range []struct {
 		fstab    string
 		fsck, ok bool
@@ -516,6 +516,7 @@ func TestESPLine(t *testing.T) {
 		{"UUID=E /boot/efi vfat nofail 0 0\n", true, false},
 		{"UUID=E /boot/efi vfat nofail\n", true, false},
 		{line + line, true, false},
+		{"#UUID=E /boot/efi vfat nofail 0 1\n", true, false},
 		{"UUID=a / btrfs nofail 0 1\n", true, false},
 	} {
 		root := t.TempDir()
@@ -524,7 +525,7 @@ func TestESPLine(t *testing.T) {
 			os.MkdirAll(filepath.Join(root, "usr/sbin"), 0o755)
 			os.WriteFile(filepath.Join(root, "usr/sbin/fsck.vfat"), nil, 0o755)
 		}
-		if out, err := lateLines(t, validConfig(t, EncNone, "uefi"), `awk '$2=="/boot/efi"`, "fsck.vfat ]", "/tmp/fstab", root+"/fstab", "$G", root); (err == nil) != tc.ok {
+		if out, err := lateLines(t, validConfig(t, EncNone, "uefi"), `awk '$1!~/^#/ && $2=="/boot/efi"`, "fsck.vfat ]", "/tmp/fstab", root+"/fstab", "$G", root); (err == nil) != tc.ok {
 			t.Errorf("fstab %q, fsck.vfat %v: %v, %s", tc.fstab, tc.fsck, err, out)
 		}
 	}

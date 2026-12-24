@@ -1777,7 +1777,7 @@ autoinstall:
                     '/bootpart/grub /boot/grub none bind,x-systemd.requires-mounts-for=/boot 0 0' >> /tmp/fstab
       # the ESP is FAT, with no journal: fsck mends what a power cut in os.apply's boot-chain step leaves, at each boot unless
       # the line's last field is 0. nofail: the box boots without it (§3.3 step 6)
-      awk '$2=="/boot/efi" {n++; ok = $4 ~ /(^|,)nofail(,|$)/ && $6 > 0} END {exit !(n==1 && ok)}' /tmp/fstab
+      awk '$1!~/^#/ && $2=="/boot/efi" {n++; ok = $4 ~ /(^|,)nofail(,|$)/ && $6 > 0} END {exit !(n==1 && ok)}' /tmp/fstab
       [ -x $G/usr/sbin/fsck.vfat ]
       cp /tmp/fstab $G/etc/fstab
       printf '%s\n' 'GRUB_DEFAULT=saved' 'GRUB_TIMEOUT=3' 'GRUB_RECORDFAIL_TIMEOUT=5' \
