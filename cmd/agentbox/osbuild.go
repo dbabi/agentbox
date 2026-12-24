@@ -90,6 +90,9 @@ func cmdOsbuildApply(args []string) error {
 	fs.BoolVar(&base.DNS, "base-dns", false, "arm: DNS answers it")
 	fs.BoolVar(&base.Tailscale, "base-tailscale", false, "arm: its Tailscale is logged in")
 	fs.BoolVar(&u.ServiceState, "service-state", false, "arm: the plan has ntfy or tailscale, so a fallback restores their state")
+	fs.BoolVar(&u.BootChain, "boot-chain", false, "arm: the plan changes shim or GRUB, which the commit writes")
+	fs.BoolVar(&u.NewKernel, "new-kernel", false, "arm: the plan has a kernel")
+	fs.BoolVar(&u.Signed, "signed", false, "arm: an approver signed the plan, so its commit may write the boot loader")
 	var modes []string
 	for _, m := range [][2]string{
 		{gens.ApplyArm, "set the built generation up for one trial boot"},
@@ -130,7 +133,7 @@ func cmdOsbuildApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	gens.AfterDelete, gens.Alert, gens.Settled = qgroupCheck, alert, trialSettled
+	gens.AfterDelete, gens.Alert, gens.Settled, gens.Record = qgroupCheck, alert, trialSettled, auditRecord
 	unlock, err := b.lock(true)
 	if err != nil {
 		return err
@@ -139,7 +142,7 @@ func cmdOsbuildApply(args []string) error {
 	switch u.Mode {
 	case gens.ApplyArm:
 		_, k, _ := gens.ParseEntry(u.Entry)
-		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base, ServiceState: u.ServiceState}, u.Op, u.Closure, u.NoReboot, top)
+		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base, ServiceState: u.ServiceState, BootMarks: u.BootMarks}, u.Op, u.Closure, u.NoReboot, top)
 		return err
 	case gens.ApplyDisarm:
 		return b.disarm(u.Gen, u.Op, top)

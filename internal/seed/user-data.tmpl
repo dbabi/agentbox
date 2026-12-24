@@ -51,7 +51,7 @@ autoinstall:
       - {type: mount, id: mroot, device: froot, path: /, options: "compress=zstd:1,noatime"}
       - {type: mount, id: mboot, device: fboot, path: /boot}
 {{- if not .BIOS}}
-      - {type: mount, id: mesp, device: fesp, path: /boot/efi}
+      - {type: mount, id: mesp, device: fesp, path: /boot/efi, options: nofail}
 {{- end}}
   packages: [{{.Packages}}]
   late-commands:
@@ -72,6 +72,14 @@ autoinstall:
       # agent-fillable data (workspaces, agent homes and storage, images) gets its own subvolume so a qgroup can cap it
       # without starving control state (rootd.db, audit, taint.db) that stays in @var_lib_agentbox
       mkdir -m 0755 /target/@var_lib_agentbox/data
+{{- if .BIOS}}
+      # os.apply's boot-chain step writes GRUB to this disk and to no other (§3.3 step 6): a by-id link to it, and its serial
+      D=/dev/$(lsblk -dno PKNAME {{if .Encrypted}}"$LUKSDEV"{{else}}"$DEV"{{end}})
+      for L in /dev/disk/by-id/*; do [ "$(readlink -f "$L")" != "$D" ] || break; done
+      [ "$(readlink -f "$L")" = "$D" ]
+      mkdir -m 0711 /target/@var_lib_agentbox/control
+      printf '%s\n' "$L $(lsblk -dno SERIAL "$D")" > /target/@var_lib_agentbox/control/boot-disk
+{{- end}}
       G=/target/@gen-1
       mkdir -p $G/var/lib/agentbox $G/var/lib/tailscale $G/var/lib/ntfy $G/.snapshots $G/bootpart $G/etc/default/grub.d
       # 2. per-generation /boot on the ext4 partition
@@ -84,6 +92,12 @@ autoinstall:
         echo "UUID=$UUID $2 btrfs compress=zstd:1,noatime,subvol=$1 0 0" >> /tmp/fstab; done
       printf '%s\n' '/bootpart/agentbox/gens/gen-1 /boot none bind,x-systemd.requires-mounts-for=/bootpart 0 0' \
                     '/bootpart/grub /boot/grub none bind,x-systemd.requires-mounts-for=/boot 0 0' >> /tmp/fstab
+{{- if not .BIOS}}
+      # the ESP is FAT, with no journal: fsck mends what a power cut in os.apply's boot-chain step leaves, at each boot unless
+      # the line's last field is 0. nofail: the box boots without it (§3.3 step 6)
+      awk '$2=="/boot/efi" {n++; ok = $4 ~ /(^|,)nofail(,|$)/ && $6 > 0} END {exit !(n==1 && ok)}' /tmp/fstab
+      [ -x $G/usr/sbin/fsck.vfat ]
+{{- end}}
       cp /tmp/fstab $G/etc/fstab
       printf '%s\n' 'GRUB_DEFAULT=saved' 'GRUB_TIMEOUT=3' 'GRUB_RECORDFAIL_TIMEOUT=5' \
         'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT {{.KernelArgs}}"' > $G/etc/default/grub.d/90-agentbox.cfg

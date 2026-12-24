@@ -48,6 +48,7 @@ type ApplyUnit struct {
 	NoReboot     bool   // arm: root reboots the box itself (os apply --no-reboot)
 	Base         *Net   // arm: what the network gives the base, which this unit, with no network of its own, can't read
 	ServiceState bool   // arm: the build's result says that the plan has one of Services
+	BootMarks           // arm: the result's, and whether an approver signed the row
 }
 
 var (
@@ -64,8 +65,8 @@ func (u ApplyUnit) Args() ([]string, error) {
 	_, okGen := GenNum(u.Gen)
 	row := u.Mode == ApplyBuild || u.Mode == ApplyArm || u.Mode == ApplyDisarm
 	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" ||
-		(u.NoReboot || u.Base != nil || u.ServiceState) && u.Mode != ApplyArm {
-		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, base %v, service state %v", u.Mode, u.Gen, u.Op, u.NoReboot, u.Base, u.ServiceState)
+		(u.NoReboot || u.Base != nil || u.ServiceState || u.BootMarks != (BootMarks{})) && u.Mode != ApplyArm {
+		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, base %v, service state %v, %+v", u.Mode, u.Gen, u.Op, u.NoReboot, u.Base, u.ServiceState, u.BootMarks)
 	}
 	a := []string{"--gen", u.Gen}
 	if !row {
@@ -87,7 +88,7 @@ func (u ApplyUnit) Args() ([]string, error) {
 			on   bool
 			word string
 		}{{u.Base.Route, "--base-route"}, {u.Base.DNS, "--base-dns"}, {u.Base.Tailscale, "--base-tailscale"}, {u.NoReboot, "--no-reboot"},
-			{u.ServiceState, "--service-state"}} {
+			{u.ServiceState, "--service-state"}, {u.BootChain, "--boot-chain"}, {u.NewKernel, "--new-kernel"}, {u.Signed, "--signed"}} {
 			if f.on {
 				a = append(a, f.word)
 			}
@@ -152,12 +153,13 @@ func CheckPrivate() error {
 }
 
 // Result is os/result/<op>.json, how a build ended: rootd reads it by its row's id, also after a restart. ServiceState
-// is Built's, for the arm.
+// and BootMarks are Built's, for the arm.
 type Result struct {
 	OK           bool   `json:"ok"`
 	Entry        string `json:"entry"`
 	Error        string `json:"error"`
 	ServiceState bool   `json:"serviceState,omitempty"`
+	BootMarks
 }
 
 // maxResult bounds a result's error text, which can quote apt's whole simulation.
@@ -170,7 +172,7 @@ func JobFile(op string) string    { return filepath.Join("plans", op+".json") }
 
 // WriteResult writes row op's result: b, or err's text.
 func WriteResult(op string, b Built, err error) error {
-	r := Result{OK: err == nil, Entry: b.Entry, ServiceState: b.ServiceState}
+	r := Result{OK: err == nil, Entry: b.Entry, ServiceState: b.ServiceState, BootMarks: b.BootMarks}
 	if err != nil {
 		if r.Error = err.Error(); len(r.Error) > maxResult {
 			r.Error = r.Error[:maxResult]

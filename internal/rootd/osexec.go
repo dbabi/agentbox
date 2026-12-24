@@ -88,6 +88,7 @@ type osBox struct {
 	bootID  func() (string, error)
 	saved   func() (string, error)                       // grubenv's saved_entry
 	stale   func() (string, error)                       // gens.StaleGrub
+	loader  func() (bool, error)                         // gens.LoaderWaits
 	last    func() (int, error)                          // the highest generation number on disk
 	flock   func(wait bool) (func(), error)              // gens.Lock
 	free    func() (uint64, error)                       // the pool's free bytes, every write counted
@@ -98,7 +99,7 @@ type osBox struct {
 	flockWait, rebootWait time.Duration
 }
 
-var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, lastGen, gens.Lock, poolFree, bootRoom,
+var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, gens.LoaderWaits, lastGen, gens.Lock, poolFree, bootRoom,
 	ReadNet, gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
@@ -399,7 +400,7 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 	gen := gens.Gen(l.gen)
 	r, err := s.osBuild(id, gen, b, p, raw)
 	if err == nil {
-		err = s.osReboot(id, gen, r, b, p.noReboot)
+		err = s.osReboot(id, gen, r, b, p)
 	}
 	if err == nil || errors.Is(err, errOSLeft) { // armed for root's own reboot, or rootd stops
 		return effectOut{unknown: true, err: err}
@@ -484,14 +485,14 @@ func (s *server) crashOnce(dir string) {
 // either (osSaveServices), checks the base once more, arms gen in osbuild-apply@ --arm, and reboots; root's noReboot
 // (#740) leaves that reboot to root, whose trial saves that state itself, and is the one nil. An error means the box still
 // runs the base, with gen armed or not: startServices and osDiscard take it back.
-func (s *server) osReboot(id, gen string, r gens.Result, b osplan.Bound, noReboot bool) error {
+func (s *server) osReboot(id, gen string, r gens.Result, b osplan.Bound, p pendingP) error {
 	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
 	// health then lets a trial commit without it (#741)
 	var base gens.Net
 	if err := s.osStep(id, "base", func() error { base = s.box().net(); return nil }); err != nil {
 		return err
 	}
-	if r.ServiceState && !noReboot {
+	if r.ServiceState && !p.noReboot {
 		if err := s.osSaveServices(id, gen); err != nil {
 			return err
 		}
@@ -500,14 +501,16 @@ func (s *server) osReboot(id, gen string, r gens.Result, b osplan.Bound, noReboo
 		if why := s.osStale(b); why != "" {
 			return errors.New("stale_base: " + why)
 		}
-		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: r.Entry, NoReboot: noReboot, Base: &base, ServiceState: r.ServiceState})
+		r.Signed = p.signed
+		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: r.Entry, NoReboot: p.noReboot, Base: &base,
+			ServiceState: r.ServiceState, BootMarks: r.BootMarks})
 	}); err != nil {
 		return err
 	}
 	if err := s.moveOS(id, "armed"); err != nil {
 		return err
 	}
-	if noReboot {
+	if p.noReboot {
 		log.Printf("pending %s: %s is armed: the next reboot tries it", id, r.Entry)
 		return nil
 	}

@@ -20,9 +20,9 @@ import (
 func TestOsbuildApply(t *testing.T) {
 	saved := applyBox
 	defer func() { applyBox = saved }()
-	ad, al, st := gens.AfterDelete, gens.Alert, gens.Settled
-	defer func() { gens.AfterDelete, gens.Alert, gens.Settled = ad, al, st }()
-	gens.AfterDelete, gens.Alert, gens.Settled = nil, nil, nil // an earlier test's os command left them set
+	ad, al, st, re := gens.AfterDelete, gens.Alert, gens.Settled, gens.Record
+	defer func() { gens.AfterDelete, gens.Alert, gens.Settled, gens.Record = ad, al, st, re }()
+	gens.AfterDelete, gens.Alert, gens.Settled, gens.Record = nil, nil, nil, nil // an earlier test's os command left them set
 	var steps []string
 	step := func(s string) { steps = append(steps, s) }
 	var private, mount, lock, work error
@@ -37,7 +37,14 @@ func TestOsbuildApply(t *testing.T) {
 	}
 	applyBox.build = func(u gens.ApplyUnit, top string) error { step("build " + u.Gen + " " + u.Op + " " + top); return work }
 	applyBox.arm = func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error) {
-		step(strings.TrimSpace(fmt.Sprintf("arm %s %s %s %s %s %v %v %s %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], *b.Base, noReboot, top, map[bool]string{true: "with its services' state"}[b.ServiceState])))
+		s := fmt.Sprintf("arm %s %s %s %s %s %v %v %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], *b.Base, noReboot, top)
+		if b.ServiceState {
+			s += " with its services' state"
+		}
+		if b.BootMarks != (gens.BootMarks{}) {
+			s += fmt.Sprintf(" %+v", b.BootMarks)
+		}
+		step(s)
 		return nil, work
 	}
 	applyBox.disarm = func(gen, op, top string) error { step("disarm " + gen + " " + op + " " + top); return work }
@@ -63,6 +70,8 @@ func TestOsbuildApply(t *testing.T) {
 		{"arm on a base with a network", append(arm[:len(arm):len(arm)], "--base-route", "--base-dns", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {true true true} false /top, unlock"},
 		{"arm on a base that lacks DNS", append(arm[:len(arm):len(arm)], "--base-route", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {true false true} false /top, unlock"},
 		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top with its services' state, unlock"},
+		{"arm of a signed plan that has shim", append(arm[:len(arm):len(arm)], "--boot-chain", "--signed"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top {BootChain:true NewKernel:false Signed:true}, unlock"},
+		{"arm of an unsigned plan that has a kernel", append(arm[:len(arm):len(arm)], "--new-kernel"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top {BootChain:false NewKernel:true Signed:false}, unlock"},
 		{"disarm", disarm, nil, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
 		{"commit", commit, nil, "private, mount, lock, commit gen-4 /top, unlock"},
 		{"settle", append(id[:4:4], "--settle"), nil, "private, mount, lock, settle, unlock"},
@@ -82,6 +91,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"no reboot without an arm", append(disarm[:len(disarm):len(disarm)], "--no-reboot"), nil, ""},
 		{"a base without an arm", append(disarm[:len(disarm):len(disarm)], "--base-dns"), nil, ""},
 		{"services' state without an arm", append(disarm[:len(disarm):len(disarm)], "--service-state"), nil, ""},
+		{"a signed commit", append(commit[:len(commit):len(commit)], "--signed"), nil, ""},
 		{"service snapshots that name a row", append(id[:6:6], "--service-snapshots"), nil, ""},
 		{"no words", id[:2], nil, ""},
 		{"a build with no closure", id, nil, ""},
@@ -98,8 +108,8 @@ func TestOsbuildApply(t *testing.T) {
 			t.Errorf("%s: %v, steps %q; want %q", tc.name, err, got, tc.want)
 		}
 	}
-	if gens.AfterDelete == nil || gens.Alert == nil || gens.Settled == nil {
-		t.Error("the modes tell rootd of no delete, alert or settled trial")
+	if gens.AfterDelete == nil || gens.Alert == nil || gens.Settled == nil || gens.Record == nil {
+		t.Error("the modes tell rootd of no delete, alert, settled trial or audit record")
 	}
 	// the closure on disk is not the one the row binds: nothing is built, and rootd reads why in the result
 	defer func(d string) { gens.StateDir = d }(gens.StateDir)

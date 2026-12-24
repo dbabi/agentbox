@@ -62,7 +62,7 @@ func (s *server) osPlan(r request, p peer) reply {
 		}
 		name = u.Username
 	}
-	c := &bindCtx{id: s.pendingID(), reinstall: r.Reinstall, protected: r.Now && s.cfg.OSProtected}
+	c := &bindCtx{id: s.pendingID(), reinstall: r.Reinstall, protected: s.cfg.OSProtected}
 	defer func() { c.ticket.Close() }()
 	b, rep := ex.Bind(s, c, args)
 	if rep != nil {
@@ -233,9 +233,10 @@ func (s *server) commitOS(gen string) {
 }
 
 // tendOS starts the osbuild-apply@ unit that the state on disk calls for (§3.3 step 8), and waits for it: --settle when
-// the box fell back from a trial, or when grubenv's saved_entry is not the committed entry, and --fixgrub when grub.cfg
-// names a file that is gone. A running trial is left to its commit or the boot deadline. With no trial to end, so is a boot
-// of any generation but the committed one. The caller holds osUnits' leave.
+// the box fell back from a trial, when grubenv's saved_entry is not the committed entry, or when an earlier boot's commit
+// wrote a new boot loader (#742), and --fixgrub when grub.cfg names a file that is gone. A running trial is left to its
+// commit or the boot deadline. With no trial to end, so is a boot of any generation but the committed one. The caller holds
+// osUnits' leave.
 func (s *server) tendOS() error {
 	b := s.box()
 	t, err := b.pending()
@@ -255,6 +256,13 @@ func (s *server) tendOS() error {
 		saved, err := b.saved()
 		if err != nil {
 			return err
+		}
+		waits, err := b.loader()
+		if err != nil {
+			return err
+		}
+		if waits {
+			settle, why = bg, "this boot says whether the new boot loader works"
 		}
 		if saved != c {
 			settle, why = bg, fmt.Sprintf("grubenv's saved_entry is %q, not the committed %q", escaped(saved), c)

@@ -88,6 +88,10 @@ func queueAudit(x attach.Execer, rec map[string]any) error {
 	return nil
 }
 
+// QueueAudit puts rec in rootd.db's audit outbox for a command outside rootd, an osbuild-apply@ unit (#742). rootd sends it
+// within auditRetry.
+func QueueAudit(db *sql.DB, rec map[string]any) error { return queueAudit(db, rec) }
+
 // auditLater sends one of task.stop's or apps.stop's records: queued, then sent with no wait. One the outbox can't take
 // is sent once.
 func (t *tasks) auditLater(rec map[string]any) {
