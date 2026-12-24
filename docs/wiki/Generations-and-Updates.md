@@ -543,6 +543,9 @@ Its unit logs one of these lines, and `sudo journalctl -b -u agentbox-reconcile.
 | `<unit> stays down: it owes the restore of its state from before the failed trial, <entry>: ...` | The state could not be put back. Other OS changes are refused as busy until it is. Fix the cause, then reboot: each boot tries again. |
 | `ntfy.service stays down: its setup did not end well in this boot (...): ...` | agentbox could not set ntfy up, for example because `/var/lib/ntfy/user.db` comes from a newer ntfy or is damaged. Alerts wait in rootd's queue until ntfy is back. Fix the cause, then reboot. |
 
+If you start another generation by hand from the GRUB menu, nothing saves or puts back this state.
+A newer ntfy or Tailscale in it can then change the state so that the committed generation can't read it.
+
 ## Retention
 
 Retention runs after every commit and at the start of every build. It keeps:
