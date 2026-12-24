@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osplan"
 )
@@ -176,5 +177,21 @@ func TestNoGrubReboot(t *testing.T) {
 	}
 	if n < 300 {
 		t.Errorf("only %d files read", n)
+	}
+}
+
+// TestAuditRecord: a unit's ALERT waits in rootd.db's audit outbox, from which rootd sends it to the audit log (#742).
+func TestAuditRecord(t *testing.T) {
+	defer func(db string) { alertDB = db }(alertDB)
+	alertDB = filepath.Join(t.TempDir(), "rootd.db")
+	auditRecord(map[string]any{"type": "ALERT", "reason": "bootchain_retired", "gen": 7})
+	db, err := rootd.OpenDB(alertDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var recs string
+	if err := db.QueryRow(`SELECT group_concat(rec) FROM audit_outbox`).Scan(&recs); err != nil || recs != `{"gen":7,"reason":"bootchain_retired","type":"ALERT"}` {
+		t.Errorf("the outbox has %s, %v", recs, err)
 	}
 }
