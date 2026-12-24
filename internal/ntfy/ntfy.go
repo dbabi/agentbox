@@ -36,7 +36,6 @@ const (
 	NotifyUser   = "agentbox-notify" // the ntfy ACL identity that publishes, write-only to Topics
 	Topics       = "agentbox-*"
 	ConfigPath   = "/etc/ntfy/server.yml"
-	DropInPath   = "/etc/systemd/system/ntfy.service.d/50-agentbox.conf"
 	TmpfilesPath = sockets.NtfyTmpfiles
 	Socket       = "/run/ntfy/ntfy.sock"
 	TokenPath    = "/var/lib/agentbox/control/ntfy/notify.token"
@@ -138,6 +137,8 @@ var tmpfiles = "# Written by agentbox-reconcile (ARCHITECTURE.md §2).\n" + sock
 // packaged unit has no file-system sandbox either, so the drop-in adds the one fwcheck checks (sandbox, #220).
 // journald discards each ntfy line that names an alert topic: ntfy logs it in a failed poll request's warning
 // (topic=) and in a failed request's path (http_path=), and more users read the journal than the topic file (#473).
+// Its first check holds ntfy down while this boot owes its state a snapshot or a restore, or Setup did not end well (Ready,
+// #573). RestartSec= asks it again every 2 s, so a reconcile that then ends well brings ntfy up.
 const dropIn = `# Written by agentbox-reconcile (ARCHITECTURE.md §2).
 [Unit]
 Requires=agentbox-firewall.service agentbox-rootd.service
@@ -146,6 +147,7 @@ After=agentbox-firewall.service agentbox-rootd.service
 StartLimitIntervalSec=0
 
 [Service]
+ExecStartPre=+` + agentboxBin + ` os service-state check ntfy
 ExecStartPre=+` + agentboxBin + ` fwcheck
 # with no start limit, a failing ntfy restarts every 2 s, not every 100 ms
 RestartSec=2s
@@ -172,25 +174,40 @@ func run(name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// writeIfChanged writes p root-owned with mode, atomically, and reports whether the content changed.
-func writeIfChanged(p, content string, mode os.FileMode) (bool, error) {
-	if b, err := os.ReadFile(p); err == nil && string(b) == content {
-		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm() == mode {
-			return false, os.Lchown(p, 0, 0)
-		}
+// Vars for the tests: ntfy's drop-in, and the mark that is there once Setup ended well in this boot.
+var (
+	dropInPath = "/etc/systemd/system/ntfy.service.d/50-agentbox.conf"
+	readyMark  = "/run/agentbox-ntfy-ready"
+)
+
+// Ready is an error unless reconcile's last run in this boot set ntfy up. The drop-in's first ExecStartPre= asks it, so a
+// failed Setup keeps ntfy down and nothing else (§3.3, #573): ntfy can't open a user.db that a later ntfy migrated.
+func Ready() error {
+	if _, err := os.Stat(readyMark); err != nil {
+		return fmt.Errorf("%s stays down: its setup did not end well in this boot (%v): journalctl -u agentbox-reconcile.service says why", Unit, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return false, err
+	return nil
+}
+
+// Guard comes before Setup. It takes back what an earlier run said (Ready), and writes the drop-in: without it the
+// packaged unit starts ntfy outside the firewall gate, and on its default :80. So no unit starts after a failed Guard.
+func Guard() error {
+	if err := os.Remove(readyMark); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	if err := gens.WriteAtomic(p, []byte(content), mode); err != nil {
-		return false, err
+	changed, err := gens.WriteIfChanged(dropInPath, dropIn, 0o644)
+	if err != nil {
+		return fmt.Errorf("ntfy: %s: %v", dropInPath, err)
 	}
-	return true, os.Lchown(p, 0, 0)
+	if changed {
+		_, err = run("systemctl", "daemon-reload")
+	}
+	return err
 }
 
 // Setup is the §2 install order, run by agentbox-reconcile on every boot after install.sh put the package in:
-// _ntfy exists → write the files → systemd-tmpfiles --create → the ruleset parses → ACLs → enable ntfy.service.
-// Any failure stops reconcile, so every agentbox unit stays down.
+// _ntfy exists → write the files → systemd-tmpfiles --create → the ruleset parses → ACLs → enable ntfy.service → the
+// mark that Ready reads. Guard ran before it.
 func Setup() error {
 	if _, err := user.Lookup(User); err != nil {
 		return fmt.Errorf("ntfy: no %s user (is the ntfy package installed?): %v", User, err)
@@ -210,19 +227,11 @@ func Setup() error {
 		// the phone check reports the record as bad, so the phone path stays refused; the box itself still starts
 		fmt.Fprintf(os.Stderr, "ntfy: %v: the base URL names the hostname until phone setup runs again\n", err)
 	}
-	reload := false
 	for _, f := range []struct {
 		p, c string
-	}{{ConfigPath, ServerYML(BaseURL(host))}, {TmpfilesPath, tmpfiles}, {DropInPath, dropIn}} {
-		ch, err := writeIfChanged(f.p, f.c, 0o644)
-		if err != nil {
+	}{{ConfigPath, ServerYML(BaseURL(host))}, {TmpfilesPath, tmpfiles}} {
+		if _, err := gens.WriteIfChanged(f.p, f.c, 0o644); err != nil {
 			return fmt.Errorf("ntfy: %s: %v", f.p, err)
-		}
-		reload = reload || ch && strings.HasPrefix(f.p, "/etc/systemd/")
-	}
-	if reload {
-		if _, err := run("systemctl", "daemon-reload"); err != nil {
-			return err
 		}
 	}
 	if _, err := run("systemd-tmpfiles", "--create", TmpfilesPath); err != nil {
@@ -234,8 +243,10 @@ func Setup() error {
 	if err := setupACL(); err != nil { // ntfy's user list names the phone user's grant, the alert topic (#344)
 		return errors.New(Redact(err.Error()))
 	}
-	_, err = run("systemctl", "enable", Unit)
-	return err
+	if _, err := run("systemctl", "enable", Unit); err != nil {
+		return err
+	}
+	return os.WriteFile(readyMark, nil, 0o600)
 }
 
 // ntfyCLI runs the ntfy CLI as _ntfy, so user.db stays owned by the uid that serves it.
@@ -377,7 +388,7 @@ func setupACL() error {
 	if t == nil {
 		return fmt.Errorf("ntfy token add printed no token: %q", out)
 	}
-	_, err = writeIfChanged(TokenPath, string(t)+"\n", 0o600)
+	_, err = gens.WriteIfChanged(TokenPath, string(t)+"\n", 0o600)
 	return err
 }
 

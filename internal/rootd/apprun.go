@@ -175,7 +175,7 @@ func (s *server) appRunHold(op string, c *bindCtx, b binding) (unlock func(), re
 
 // testAppHold is AGENTBOX_TEST_APP_HOLD: while its file exists, an app op waits once it has its app's lock (test VMs only).
 func (s *server) testAppHold(op string) {
-	holdWhile(s.cfg.AppHold, op+" holds its app's lock (AGENTBOX_TEST_APP_HOLD)")
+	HoldWhile(s.cfg.AppHold, op+" holds its app's lock (AGENTBOX_TEST_APP_HOLD)")
 }
 
 // appGen counts each app's starts and stops in this rootd: a watch that sees its pod go down acts only if no start or

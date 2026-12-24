@@ -18,31 +18,35 @@ import (
 // /bootpart read-only, so root in a transient unit makes every write there, each under Lock and on Mounts' view of the
 // box. Build, arm and disarm are steps of a row, which they name. Commit makes the healthy trial the default, settle ends
 // a trial the box fell back from and restores saved_entry, and fixgrub makes a stale grub.cfg anew: rootd starts these
-// when a health report or the state on disk calls for one (#740).
+// when a health report or the state on disk calls for one (#740). Service-snapshots saves the state of the Services that
+// rootd stopped, before an arm (#573).
 const (
-	ApplyBuild   = "build"
-	ApplyArm     = "arm"
-	ApplyDisarm  = "disarm"
-	ApplyCommit  = "commit"
-	ApplySettle  = "settle"
-	ApplyFixGrub = "fixgrub"
+	ApplyBuild            = "build"
+	ApplyArm              = "arm"
+	ApplyDisarm           = "disarm"
+	ApplyCommit           = "commit"
+	ApplySettle           = "settle"
+	ApplyFixGrub          = "fixgrub"
+	ApplyServiceSnapshots = "service-snapshots"
 )
 
 // applyTimeouts are each mode's RuntimeMaxSec. A build installs a closure of up to 1024 packages and remakes the initrds;
-// each mode may first wait for the lock, and a disarm or a commit waits for Linux to drop the subvolumes it deleted.
+// each mode may first wait for the lock, and a disarm or a commit waits for Linux to drop the subvolumes it deleted. Both
+// services are down while their snapshots are taken.
 var applyTimeouts = map[string]time.Duration{ApplyBuild: 2 * time.Hour, ApplyArm: 30 * time.Minute, ApplyDisarm: 30 * time.Minute,
-	ApplyCommit: 30 * time.Minute, ApplySettle: 30 * time.Minute, ApplyFixGrub: 30 * time.Minute}
+	ApplyCommit: 30 * time.Minute, ApplySettle: 30 * time.Minute, ApplyFixGrub: 30 * time.Minute, ApplyServiceSnapshots: 5 * time.Minute}
 
 // ApplyUnit is one osbuild-apply@<Gen> run. One unit name for every mode of a generation: no two run at once.
 type ApplyUnit struct {
-	Mode, Gen string
-	Op        string // build, arm, disarm: the row that holds the OS lock
-	Exe       string // the agentbox binary: the running release's
-	Closure   string // build, arm: the closure hash os/plans/<op>.json must have, which pending.json names as the plan
-	Debs      string // build: the row's .debs, cas/debs/<digest>
-	Reserve   int64  // build: disk.reserve_bytes, the pool free space the build stops at
-	Entry     string // arm: the boot entry the build's result names
-	NoReboot  bool   // arm: root reboots the box itself (os apply --no-reboot)
+	Mode, Gen    string
+	Op           string // build, arm, disarm: the row that holds the OS lock
+	Exe          string // the agentbox binary: the running release's
+	Closure      string // build, arm: the closure hash os/plans/<op>.json must have, which pending.json names as the plan
+	Debs         string // build: the row's .debs, cas/debs/<digest>
+	Reserve      int64  // build: disk.reserve_bytes, the pool free space the build stops at
+	Entry        string // arm: the boot entry the build's result names
+	NoReboot     bool   // arm: root reboots the box itself (os apply --no-reboot)
+	ServiceState bool   // arm: the build's result says that the plan has one of Services
 }
 
 var (
@@ -58,8 +62,8 @@ func UnitName(gen string) string { return "osbuild-apply@" + gen + ".service" }
 func (u ApplyUnit) Args() ([]string, error) {
 	_, okGen := GenNum(u.Gen)
 	row := u.Mode == ApplyBuild || u.Mode == ApplyArm || u.Mode == ApplyDisarm
-	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" || u.NoReboot && u.Mode != ApplyArm {
-		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v", u.Mode, u.Gen, u.Op, u.NoReboot)
+	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" || (u.NoReboot || u.ServiceState) && u.Mode != ApplyArm {
+		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, service state %v", u.Mode, u.Gen, u.Op, u.NoReboot, u.ServiceState)
 	}
 	a := []string{"--gen", u.Gen}
 	if !row {
@@ -78,6 +82,9 @@ func (u ApplyUnit) Args() ([]string, error) {
 		}
 		if a = append(a, "--arm", "--closure", u.Closure, "--entry", u.Entry); u.NoReboot {
 			a = append(a, "--no-reboot")
+		}
+		if u.ServiceState {
+			a = append(a, "--service-state")
 		}
 		return a, nil
 	}
@@ -138,11 +145,13 @@ func CheckPrivate() error {
 	return nil
 }
 
-// Result is os/result/<op>.json, how a build ended: rootd reads it by its row's id, also after a restart.
+// Result is os/result/<op>.json, how a build ended: rootd reads it by its row's id, also after a restart. ServiceState
+// is Built's, for the arm.
 type Result struct {
-	OK    bool   `json:"ok"`
-	Entry string `json:"entry"`
-	Error string `json:"error"`
+	OK           bool   `json:"ok"`
+	Entry        string `json:"entry"`
+	Error        string `json:"error"`
+	ServiceState bool   `json:"serviceState,omitempty"`
 }
 
 // maxResult bounds a result's error text, which can quote apt's whole simulation.
@@ -155,7 +164,7 @@ func JobFile(op string) string    { return filepath.Join("plans", op+".json") }
 
 // WriteResult writes row op's result: b, or err's text.
 func WriteResult(op string, b Built, err error) error {
-	r := Result{OK: err == nil, Entry: b.Entry}
+	r := Result{OK: err == nil, Entry: b.Entry, ServiceState: b.ServiceState}
 	if err != nil {
 		if r.Error = err.Error(); len(r.Error) > maxResult {
 			r.Error = r.Error[:maxResult]

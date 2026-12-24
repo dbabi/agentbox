@@ -363,11 +363,12 @@ func (s *server) approve(id, h, signer, sig string, pk *pkUse) reply {
 
 // claimHold is AGENTBOX_TEST_CLAIM_HOLD: while its file exists, the runner waits before each claim (test VMs only).
 func (s *server) claimHold(id string) {
-	holdWhile(s.cfg.ClaimHold, "pending "+id+": the runner holds before its claim (AGENTBOX_TEST_CLAIM_HOLD)")
+	HoldWhile(s.cfg.ClaimHold, "pending "+id+": the runner holds before its claim (AGENTBOX_TEST_CLAIM_HOLD)")
 }
 
-// holdWhile waits while file exists, logging why once: a test hook's hold. An unset hook ("") holds nothing.
-func holdWhile(file, why string) {
+// HoldWhile waits while file exists, logging why once: a test hook's hold. An unset hook ("") holds nothing. Reconcile holds
+// the steps of a restore with it too (#573).
+func HoldWhile(file, why string) {
 	for logged := false; file != ""; time.Sleep(100 * time.Millisecond) {
 		if _, err := os.Stat(file); err != nil {
 			return

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"agentbox/internal/rootd/gens"
 )
 
 // SetupPhone is phone setup's ntfy step (ARCHITECTURE.md §5.4, #344), run as root in the transient unit rootd starts
@@ -53,7 +55,7 @@ func SetupPhone(box string, rotate bool) (topic, token string, err error) {
 	if !TokenOK(token) {
 		return "", "", errors.New("ntfy phone-db printed no token")
 	}
-	changed, err := writeIfChanged(ConfigPath, ServerYML(BaseURL(box)), 0o644)
+	changed, err := gens.WriteIfChanged(ConfigPath, ServerYML(BaseURL(box)), 0o644)
 	if err != nil {
 		return "", "", err
 	}
@@ -65,11 +67,21 @@ func SetupPhone(box string, rotate bool) (topic, token string, err error) {
 	return topic, token, nil
 }
 
+// phoneInserts add PhoneUser's grant and token as ntfy's own CLI does, by the version of ntfy's user schema: 5 is ntfy
+// 2.11 to 2.13, and 6 is 2.14 to 2.20, which marks what its config file made (provisioned). ntfy migrates user.db when a
+// new version first opens it, so an update can bring the next schema.
+var phoneInserts = map[int]struct{ grant, token string }{
+	5: {`INSERT INTO user_access (user_id, topic, read, write, owner_user_id) VALUES (?, ?, 1, 0, NULL)`,
+		`INSERT INTO user_token (user_id, token, label, last_access, last_origin, expires) VALUES (?, ?, 'agentbox phone', ?, '0.0.0.0', 0)`},
+	6: {`INSERT INTO user_access (user_id, topic, read, write, owner_user_id, provisioned) VALUES (?, ?, 1, 0, NULL, 0)`,
+		`INSERT INTO user_token (user_id, token, label, last_access, last_origin, expires, provisioned) VALUES (?, ?, 'agentbox phone', ?, '0.0.0.0', 0, 0)`},
+}
+
 // PhoneDB is SetupPhone's part as _ntfy (agentbox ntfy phone-db, with the topic on stdin) on ntfy's user.db at path.
 // In one transaction PhoneUser gets read-only access to topic and no other grant, with rotate loses every token, and
 // gets a new token if it has none; PhoneDB returns its token. ntfy's CLI takes a topic, or a token to remove, only
-// as an argument, which any uid on the box can read in /proc. So this writes ntfy 2.11's tables (user schema
-// version 5) as its CLI does, and refuses any other version.
+// as an argument, which any uid on the box can read in /proc. So this writes ntfy's tables itself, and refuses a schema
+// that phoneInserts doesn't know.
 func PhoneDB(path, topic string, rotate bool) (string, error) {
 	if !topicRE.MatchString(topic) {
 		return "", errors.New("ntfy phone-db: no alert topic on stdin")
@@ -80,8 +92,12 @@ func PhoneDB(path, topic string, rotate bool) (string, error) {
 	}
 	defer db.Close()
 	var v int
-	if err := db.QueryRow(`SELECT version FROM schemaVersion WHERE id = 1`).Scan(&v); err != nil || v != 5 {
-		return "", fmt.Errorf("ntfy phone-db: %s has user schema version %d, not ntfy 2.11's 5 (%v)", path, v, err)
+	if err := db.QueryRow(`SELECT version FROM schemaVersion WHERE id = 1`).Scan(&v); err != nil {
+		return "", fmt.Errorf("ntfy phone-db: the schema version of %s: %v", path, err)
+	}
+	insert, ok := phoneInserts[v]
+	if !ok {
+		return "", fmt.Errorf("ntfy phone-db: %s has user schema version %d: this release writes 5 and 6, of ntfy 2.11 to 2.20", path, v)
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -95,7 +111,7 @@ func PhoneDB(path, topic string, rotate bool) (string, error) {
 	if _, err := tx.Exec(`DELETE FROM user_access WHERE user_id = ?`, uid); err != nil {
 		return "", fmt.Errorf("ntfy phone-db: %v", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO user_access (user_id, topic, read, write, owner_user_id) VALUES (?, ?, 1, 0, NULL)`, uid, topic); err != nil {
+	if _, err := tx.Exec(insert.grant, uid, topic); err != nil {
 		return "", fmt.Errorf("ntfy phone-db: %v", err)
 	}
 	if rotate {
@@ -108,8 +124,7 @@ func PhoneDB(path, topic string, rotate bool) (string, error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		tok = newToken()
-		if _, err := tx.Exec(`INSERT INTO user_token (user_id, token, label, last_access, last_origin, expires) VALUES (?, ?, 'agentbox phone', ?, '0.0.0.0', 0)`,
-			uid, tok, time.Now().Unix()); err != nil {
+		if _, err := tx.Exec(insert.token, uid, tok, time.Now().Unix()); err != nil {
 			return "", fmt.Errorf("ntfy phone-db: %v", err)
 		}
 	case err != nil:
