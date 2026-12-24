@@ -130,7 +130,7 @@ func TestApplyGateRow(t *testing.T) {
 	d := t.TempDir()
 	script := "VM=" + d + " PRO=resolute-proposed\nroot() { " + dash + " -s; }\nsleep() { :; }\n" +
 		"date() { echo >>ticks; echo $(( $(wc -l <ticks) * 100 )); }\n" // each look at the clock is 100 s later
-	for _, f := range []string{"op_gen", "row", "closure", "ended", "alerts", "alerted", "taken"} {
+	for _, f := range []string{"op_gen", "row", "closure", "ended", "alerts", "alerted", "taken", "last_run"} {
 		def := regexp.MustCompile(`(?m)^` + f + `\(\) \{.*\}$`).Find(src)
 		if def == nil {
 			def = regexp.MustCompile(`(?ms)^` + f + `\(\) \{.*?^\}$`).Find(src)
@@ -179,6 +179,8 @@ db.commit()
 		{`OP=pnd_A; alerted 1; echo $?`, "0\n"},
 		{`OP=pnd_B; alerted 1; echo $?`, "pnd_B: alerts 1 0\n1\n"}, // never sent to ntfy
 		{`OP=pnd_C; alerted 0; echo $?`, "0\n"},
+		// the last whole run's problems, less its report of a failed unit and what follows it (#741)
+		{`E=e7; { echo "agentbox: ALERT: x"; printf 'agentbox: health: %s\n' a "trial $E not committed yet; the" "u.service exit-code (restarts 3) sent to rootd; triage queued: false" b c "trial $E not committed yet; the" d; } | last_run`, "b\nc\n"},
 	} {
 		cmd := exec.Command(dash, "-c", script+c[0])
 		cmd.Dir = d

@@ -46,6 +46,7 @@ type ApplyUnit struct {
 	Reserve      int64  // build: disk.reserve_bytes, the pool free space the build stops at
 	Entry        string // arm: the boot entry the build's result names
 	NoReboot     bool   // arm: root reboots the box itself (os apply --no-reboot)
+	Base         *Net   // arm: what the network gives the base, which this unit, with no network of its own, can't read
 	ServiceState bool   // arm: the build's result says that the plan has one of Services
 }
 
@@ -62,8 +63,9 @@ func UnitName(gen string) string { return "osbuild-apply@" + gen + ".service" }
 func (u ApplyUnit) Args() ([]string, error) {
 	_, okGen := GenNum(u.Gen)
 	row := u.Mode == ApplyBuild || u.Mode == ApplyArm || u.Mode == ApplyDisarm
-	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" || (u.NoReboot || u.ServiceState) && u.Mode != ApplyArm {
-		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, service state %v", u.Mode, u.Gen, u.Op, u.NoReboot, u.ServiceState)
+	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" ||
+		(u.NoReboot || u.Base != nil || u.ServiceState) && u.Mode != ApplyArm {
+		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, base %v, service state %v", u.Mode, u.Gen, u.Op, u.NoReboot, u.Base, u.ServiceState)
 	}
 	a := []string{"--gen", u.Gen}
 	if !row {
@@ -77,14 +79,18 @@ func (u ApplyUnit) Args() ([]string, error) {
 		}
 		return append(a, "--closure", u.Closure, "--debs", u.Debs, "--reserve", strconv.FormatInt(u.Reserve, 10)), nil
 	case ApplyArm:
-		if g, _, ok := ParseEntry(u.Entry); !ok || g != u.Gen || !reApplyHash.MatchString(u.Closure) {
-			return nil, fmt.Errorf("osbuild-apply arm: bad entry %q or closure %q", u.Entry, u.Closure)
+		if g, _, ok := ParseEntry(u.Entry); !ok || g != u.Gen || !reApplyHash.MatchString(u.Closure) || u.Base == nil {
+			return nil, fmt.Errorf("osbuild-apply arm: bad entry %q, closure %q or base %v", u.Entry, u.Closure, u.Base)
 		}
-		if a = append(a, "--arm", "--closure", u.Closure, "--entry", u.Entry); u.NoReboot {
-			a = append(a, "--no-reboot")
-		}
-		if u.ServiceState {
-			a = append(a, "--service-state")
+		a = append(a, "--arm", "--closure", u.Closure, "--entry", u.Entry)
+		for _, f := range []struct {
+			on   bool
+			word string
+		}{{u.Base.Route, "--base-route"}, {u.Base.DNS, "--base-dns"}, {u.Base.Tailscale, "--base-tailscale"}, {u.NoReboot, "--no-reboot"},
+			{u.ServiceState, "--service-state"}} {
+			if f.on {
+				a = append(a, f.word)
+			}
 		}
 		return a, nil
 	}

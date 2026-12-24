@@ -527,10 +527,11 @@ cat /proc/cmdline
 A trial is healthy only when all of these hold:
 
 - `systemctl is-system-running` prints `running`.
-- `/boot` is the trial's own boot directory.
-- `/lib/modules/<kernel>` exists.
-- At least 2 GiB are free on `/`.
-- There is an IPv4 default route.
+- `/boot` is the trial's own boot directory, and `/lib/modules/<kernel>` exists.
+- agentbox's services, its firewall and ntfy run.
+- At least 2 GiB of the disk are free.
+- The trial has the default route, the DNS and the Tailscale connection that `gen-1` had. What `gen-1` lacked is not needed.
+- The commit deadline runs.
 
 One failed unit blocks every commit. Fix anything that `systemctl --failed` lists before you try. More: [Generations and Updates](Generations-and-Updates.md).
 
