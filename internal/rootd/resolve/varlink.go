@@ -21,6 +21,7 @@ const (
 	sdResolvedDNS          = 1 << 0
 	sdResolvedNoSearch     = 1 << 8
 	sdResolvedNoSynthesize = 1 << 11
+	sdResolvedNoCache      = 1 << 12 // Varlink.Fresh's
 	sdResolvedNoZone       = 1 << 13
 	ResolveFlags           = sdResolvedDNS | sdResolvedNoSearch | sdResolvedNoSynthesize | sdResolvedNoZone
 )
@@ -54,12 +55,20 @@ type Refused struct{ Reason, Detail string }
 
 func (r *Refused) Error() string { return r.Reason + ": " + r.Detail }
 
-// Varlink resolves through resolved's Varlink socket at Path.
-type Varlink struct{ Path string }
+// Varlink resolves through resolved's Varlink socket at Path. With Fresh it asks DNS even for a name resolved has cached:
+// the health check's question is whether DNS answers now (§3.3, #741).
+type Varlink struct {
+	Path  string
+	Fresh bool
+}
 
 // ResolveHostname returns every address resolved answers for name, in its order.
 func (v Varlink) ResolveHostname(ctx context.Context, name string) ([]netip.Addr, error) {
-	msg, err := varlinkCall(ctx, v.Path, "io.systemd.Resolve.ResolveHostname", map[string]any{"name": name, "flags": ResolveFlags},
+	flags := ResolveFlags
+	if v.Fresh {
+		flags |= sdResolvedNoCache
+	}
+	msg, err := varlinkCall(ctx, v.Path, "io.systemd.Resolve.ResolveHostname", map[string]any{"name": name, "flags": flags},
 		maxResolveReply)
 	if err != nil {
 		return nil, &Refused{Unavailable, err.Error()}

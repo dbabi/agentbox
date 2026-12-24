@@ -213,6 +213,18 @@ func TestArm(t *testing.T) {
 	if q, err := ReadPending(); err != nil || *q != want {
 		t.Errorf("no reboot: pending.json = %+v, %v", q, err)
 	}
+	// and so is what the network gave the base, a base with none of it told apart from one that was never read (#741)
+	for _, base := range []Net{{}, {Route: true, DNS: true, Tailscale: true}, {Route: true}} {
+		b = newBox(t)
+		trial := trial3
+		trial.Base = &base
+		if _, err := Arm(trial, "pnd_1", "h1", false, b.top); err != nil {
+			t.Fatal(err)
+		}
+		if q, err := ReadPending(); err != nil || q.Base == nil || *q.Base != base {
+			t.Errorf("a base with %+v: pending.json = %+v, %v", base, q, err)
+		}
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -373,6 +385,85 @@ func TestSettled(t *testing.T) {
 	}
 }
 
+// TestCommitChecks: a commit writes nothing before it has checked that the box booted the trial's generation and kernel,
+// and that the trial's own GRUB settings give it the command line it booted with (§3.3 step 6, #741). A trial that fails
+// one stays pending, so the boot deadline falls back.
+func TestCommitChecks(t *testing.T) {
+	entry := func(cmdline string) func(b *box) {
+		return func(b *box) {
+			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig $1 >> \"$BOX/calls\"\n"+
+				"echo \"menuentry 'x' --id 'agentbox-gen-3-7.0-1' {\n linux /k "+cmdline+"\n}\"\n")
+		}
+	}
+	same := "ro rootflags=subvol=@gen-3"
+	for _, tc := range []struct {
+		name  string
+		set   func(b *box)
+		err   string
+		calls []string // nil: it ran no tool
+	}{
+		{"the base booted", func(b *box) { entry(same)(b); b.boot("gen-2", "boot-2") }, "booted agentbox-gen-2-7.0-1, not the trial", nil},
+		{"another kernel booted", func(b *box) { entry(same)(b); b.write(filepath.Join(procDir, "sys/kernel/osrelease"), "7.0-2\n") },
+			"booted agentbox-gen-3-7.0-2, not the trial", nil},
+		{"no command line to read", func(b *box) { entry(same)(b); os.Remove(filepath.Join(procDir, "cmdline")) }, "cmdline", nil},
+		{"the trial's settings add an argument", entry(same + " debug"), "not committing", []string{"grub-mkconfig"}},
+		{"the trial's settings drop one", entry("rootflags=subvol=@gen-3"), "not committing", []string{"grub-mkconfig"}},
+		{"the trial's settings have no entry for it", func(b *box) {
+			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig >> \"$BOX/calls\"\n")
+		},
+			"not committing", []string{"grub-mkconfig"}},
+	} {
+		b := newBox(t)
+		b.arm()
+		b.boot("gen-3", "boot-2")
+		tc.set(b)
+		alerts := 0
+		Alert = func(string, string, string) { alerts++ }
+		b.calls()
+		before := b.files()
+		err := Commit("gen-3", b.top)
+		if err == nil || !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.err)
+		}
+		if c := b.calls(); !slices.Equal(c, tc.calls) || (alerts > 0) != (tc.calls != nil) {
+			t.Errorf("%s: ran %q with %d alerts, want %q", tc.name, c, alerts, tc.calls)
+		}
+		if after := b.files(); !maps.Equal(after, before) {
+			t.Errorf("%s: a refused commit wrote: %v, was %v", tc.name, after, before)
+		}
+	}
+	// and the same boot, with settings that match, commits
+	b := newBox(t)
+	b.arm()
+	b.boot("gen-3", "boot-2")
+	b.linux("gen-3")
+	if err := Commit("gen-3", b.top); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := CommittedEntry(); err != nil || c != trial3.Entry {
+		t.Errorf("committed %q, %v", c, err)
+	}
+}
+
+// files is every file of /bootpart and os/, by path.
+func (b *box) files() map[string]string {
+	b.t.Helper()
+	all := map[string]string{}
+	for _, d := range []string{filepath.Join(b.dir, "bootpart"), StateDir} {
+		if err := filepath.WalkDir(d, func(p string, e os.DirEntry, err error) error {
+			if err != nil || !e.Type().IsRegular() {
+				return err
+			}
+			c, err := os.ReadFile(p)
+			all[p] = string(c)
+			return err
+		}); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+	return all
+}
+
 // TestSettleBoot: osbuild-apply@ --settle ends a trial the box fell back from, and on the committed generation gives an
 // emptied grubenv its saved_entry back, whether a trial ended or not (#740, PLAN-9). It writes nothing that is right
 // already, and nothing at all while a trial, or another uncommitted generation, runs.
@@ -511,7 +602,7 @@ func TestApplyUnit(t *testing.T) {
 		Debs: "/var/lib/agentbox/cas/debs/" + h, Reserve: 2 << 30, Entry: "agentbox-gen-7-7.0.0-43-generic"}
 	for mode, want := range map[string][]string{
 		ApplyBuild:  {"--gen", "gen-7", "--op", base.Op, "--closure", h, "--debs", base.Debs, "--reserve", "2147483648"},
-		ApplyArm:    {"--gen", "gen-7", "--op", base.Op, "--arm", "--closure", h, "--entry", base.Entry},
+		ApplyArm:    {"--gen", "gen-7", "--op", base.Op, "--arm", "--closure", h, "--entry", base.Entry, "--base-route", "--base-tailscale"},
 		ApplyDisarm: {"--gen", "gen-7", "--op", base.Op, "--disarm"},
 
 		ApplyCommit:  {"--gen", "gen-7", "--commit"},
@@ -521,6 +612,9 @@ func TestApplyUnit(t *testing.T) {
 		u := base
 		if u.Mode = mode; !slices.Contains(want, "--op") {
 			u = ApplyUnit{Mode: mode, Gen: base.Gen, Exe: base.Exe}
+		}
+		if mode == ApplyArm {
+			u.Base = &Net{Route: true, Tailscale: true}
 		}
 		argv, err := u.Argv()
 		if err != nil {
@@ -557,8 +651,10 @@ func TestApplyUnit(t *testing.T) {
 		"debs":                     func(u *ApplyUnit) { u.Debs = "/a b" },
 		"reserve":                  func(u *ApplyUnit) { u.Reserve = -1 },
 		"exe":                      func(u *ApplyUnit) { u.Exe = "agentbox" },
-		"arm entry":                func(u *ApplyUnit) { u.Mode, u.Entry = ApplyArm, "agentbox-gen-8-7.0" },
-		"arm closure":              func(u *ApplyUnit) { u.Mode, u.Closure = ApplyArm, "" },
+		"arm entry":                func(u *ApplyUnit) { u.Mode, u.Base, u.Entry = ApplyArm, &Net{}, "agentbox-gen-8-7.0" },
+		"arm closure":              func(u *ApplyUnit) { u.Mode, u.Base, u.Closure = ApplyArm, &Net{}, "" },
+		"an arm with no base":      func(u *ApplyUnit) { u.Mode = ApplyArm },
+		"a build with a base":      func(u *ApplyUnit) { u.Base = &Net{} },
 	} {
 		u := base
 		u.Mode = ApplyBuild
@@ -568,8 +664,8 @@ func TestApplyUnit(t *testing.T) {
 		}
 	}
 	u := base
-	u.Mode, u.NoReboot = ApplyArm, true
-	if argv, err := u.Argv(); err != nil || argv[len(argv)-1] != "--no-reboot" {
+	u.Mode, u.NoReboot, u.Base = ApplyArm, true, &Net{DNS: true}
+	if argv, err := u.Argv(); err != nil || !slices.Equal(argv[len(argv)-2:], []string{"--base-dns", "--no-reboot"}) {
 		t.Errorf("an arm for a reboot root makes: %q, %v", argv, err)
 	}
 }

@@ -92,13 +92,14 @@ type osBox struct {
 	flock   func(wait bool) (func(), error)              // gens.Lock
 	free    func() (uint64, error)                       // the pool's free bytes, every write counted
 	boot    func(gen string) (dir, free uint64, e error) // the bytes of gen's boot dir, and /bootpart's free ones
+	net     func() gens.Net                              // ReadNet
 	apply   func(gens.ApplyUnit) error
 	// how long a row waits for gens' flock, and an armed one for the reboot rootd asked for
 	flockWait, rebootWait time.Duration
 }
 
 var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, lastGen, gens.Lock, poolFree, bootRoom,
-	gens.RunApply, time.Minute, 10 * time.Minute}
+	ReadNet, gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
 	if s.osb != nil {
@@ -479,15 +480,21 @@ func (s *server) crashOnce(dir string) {
 
 // osReboot is an os row's one reboot step (§3.3 step 5), which nothing follows but the reboot: an armed trial boots at
 // the next reboot of any cause and commits once healthy, so nothing may end the row after the arm but its trial. Under
-// the lock it checks the base once more, arms gen in osbuild-apply@ --arm, and reboots; root's noReboot (#740) leaves
-// that reboot to root, and is the one nil. An error means the box still runs the base, with gen armed or not: osDiscard
-// takes it back.
+// the lock it reads what the network gives the base, checks the base once more, arms gen in osbuild-apply@ --arm, and
+// reboots; root's noReboot (#740) leaves that reboot to root, and is the one nil. An error means the box still runs the
+// base, with gen armed or not: osDiscard takes it back.
 func (s *server) osReboot(id, gen, entry string, b osplan.Bound, noReboot bool) error {
+	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
+	// health then lets a trial commit without it (#741)
+	var base gens.Net
+	if err := s.osStep(id, "base", func() error { base = s.box().net(); return nil }); err != nil {
+		return err
+	}
 	if err := s.osStep(id, "arm", func() error {
 		if why := s.osStale(b); why != "" {
 			return errors.New("stale_base: " + why)
 		}
-		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: entry, NoReboot: noReboot})
+		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: entry, NoReboot: noReboot, Base: &base})
 	}); err != nil {
 		return err
 	}

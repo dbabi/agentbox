@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/secrets"
 	"agentbox/internal/task"
 )
 
@@ -386,6 +387,59 @@ func TestTaskStartAttachBlock(t *testing.T) {
 	}
 	if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["ok"] != true {
 		t.Fatalf("a clean scan still blocks: %v", rep)
+	}
+}
+
+// #741: on a pool at 92% or more, or one whose use can't be read, task.start refuses disk_full for a task of any origin and
+// registers nothing: no row, no launch, no audit record, and the human's request stays unused. Below 92% it starts. A
+// refused triage start leaves its claim stale, so it holds no cap's room.
+func TestTaskStartDiskFull(t *testing.T) {
+	r := newRig(t)
+	req, err := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size, free uint64 = 1000, 80
+	var serr error
+	r.t.cfg.Space = func() (uint64, uint64, error) { return size, free, serr }
+	r.t.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) {
+		t.Error("a refused start scanned the workspace")
+		return nil, 0, nil
+	}
+	refused := func(name string) {
+		t.Helper()
+		for _, origin := range []string{"daemon", "admin:" + req} {
+			if rep := r.t.start(ids.New(ids.Task), "claude", origin); rep["ok"] != false || rep["reason"] != "disk_full" || !slices.Contains(ops.StartRefusals, "disk_full") {
+				t.Errorf("%s, %s: %v", name, origin, rep)
+			}
+		}
+		var rows, unused int
+		r.db.QueryRow(`SELECT count(*) FROM task_registry`).Scan(&rows)
+		r.db.QueryRow(`SELECT count(*) FROM task_requests WHERE id=? AND task IS NULL`, req).Scan(&unused)
+		if rows != 0 || unused != 1 || len(r.launch) != 0 || len(r.recs()) != 0 || len(r.calls) != 0 {
+			t.Errorf("%s: %d rows, %d unused requests, launches %v, audit %v, calls %q", name, rows, unused, r.launch, r.recs(), r.calls)
+		}
+	}
+	refused("at 92%")
+	free = 0
+	refused("full")
+	size, free, serr = 0, 0, errors.New("statfs: EIO")
+	refused("unread")
+	r.t.cfg.SecretScan = nil
+	size, free, serr = 1000, 81, nil // 91.9%
+	if rep := r.t.start(ids.New(ids.Task), "claude", "admin:"+req); rep["ok"] != true || len(r.launch) != 1 {
+		t.Fatalf("below 92%%: %v", rep)
+	}
+
+	o := newOnfRig(t)
+	o.set(map[string]any{"agent": "claude"})
+	if rep := o.failed(0, "agentbox-proxy.service", 1); rep["queued"] != true {
+		t.Fatal(rep)
+	}
+	triage := o.wait(0)["task"].(string)
+	o.s.tasks.cfg.Space = func() (uint64, uint64, error) { return 100, 5, nil }
+	if rep := o.start(triage, "claude"); rep["reason"] != "disk_full" || o.count(`SELECT count(*) FROM onfailure_queue WHERE task=? AND claimed_at=0`, triage) != 1 {
+		t.Errorf("a triage start on a full pool: %v, or its claim is not stale", rep)
 	}
 }
 

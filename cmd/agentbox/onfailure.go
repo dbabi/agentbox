@@ -2,13 +2,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -58,22 +56,15 @@ var unitsBox = struct {
 	boot  func() (string, error)
 	send  func(s onfailure.Struct) ([]byte, error) // one unit.failed on rootd-admin.sock: rootd's reply line
 	state string                                   // units.json
-}{releaseUnitFiles, showUnits, bootID, sendUnitFailed, onfailure.Path}
+}{releaseUnitFiles, func(units []string) ([]byte, error) { return showUnits(units) }, bootID, sendUnitFailed, onfailure.Path}
 
-// releaseUnitFiles are the running release's units: <release>/bin/agentbox, then <release>/systemd.
+// releaseUnitFiles are the running release's units that a struct may name.
 func releaseUnitFiles() ([]string, error) {
-	exe, err := os.Executable()
+	dir, err := releaseUnitDir()
 	if err != nil {
 		return nil, err
 	}
-	return onfailure.ReleaseUnits(filepath.Join(filepath.Dir(filepath.Dir(exe)), "systemd"))
-}
-
-// showUnits is systemctl show of onfailure.Props for units, its timestamps in microseconds, in one call.
-func showUnits(units []string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", append([]string{"show", "--timestamp=us+utc", "-p", onfailure.Props, "--"}, units...)...).Output()
+	return onfailure.ReleaseUnits(dir)
 }
 
 // bootID is this boot's id: units.json's counts hold only for the boot that wrote them.

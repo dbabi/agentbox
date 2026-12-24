@@ -48,6 +48,8 @@ type osSim struct {
 	onFlock   func() // runs as the flock is taken: another OS change was faster
 	emptied   bool   // a cut left grubenv empty: no saved_entry
 	stale     string // what gens.StaleGrub says
+	net       gens.Net
+	netAfter  string // the last line of log when rootd read net
 }
 
 func (m *osSim) add(l string) { m.mu.Lock(); m.log = append(m.log, l); m.mu.Unlock() }
@@ -111,6 +113,12 @@ func newOSSim(t *testing.T) *osSim {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			return m.bootDir, m.bootFree, nil
+		},
+		net: func() gens.Net {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.netAfter = m.log[len(m.log)-1]
+			return m.net
 		},
 		apply:     m.apply,
 		flockWait: 10 * time.Millisecond, rebootWait: time.Minute}
@@ -193,7 +201,7 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if err := m.applyErr[u.Mode]; err != nil && !m.armed {
 			return err
 		}
-		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot}
+		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base}
 	case gens.ApplyCommit:
 		if err := m.applyErr[u.Mode]; err != nil {
 			return err
@@ -510,11 +518,13 @@ func TestOSRecheck(t *testing.T) {
 }
 
 // TestOSExecute: an approved os.pkg.install runs to its end (#29): its INTENT, the download, the build, then the arm and
-// the reboot, in that order, with the lock at each step. The row stays executing across the reboot, holding the OS,
+// the reboot, in that order, with the lock at each step. The arm records what the network gives the base, read right
+// after the build, before anything on the base stops (#741). The row stays executing across the reboot, holding the OS,
 // until the trial committed: then it is executed with {gen: M}, the lock and the .debs go, and the next row
 // builds the next number.
 func TestOSExecute(t *testing.T) {
 	m := newOSSim(t)
+	m.net = gens.Net{Route: true, Tailscale: true}
 	id := m.askFor(t, "claude", "hello")
 	old := []string{filepath.Join(m.s.osb.dir, gens.ResultFile("pnd_old")), filepath.Join(m.s.osb.dir, gens.JobFile("pnd_old"))} // an ended row's
 	for _, f := range old {
@@ -543,6 +553,9 @@ func TestOSExecute(t *testing.T) {
 	}
 	if l := m.lock(t); l.op != id || l.state != "armed" || m.trial == nil || m.trial.Op != id || m.trial.Plan != l.plan || m.trial.Replaces != "gen-3" {
 		t.Errorf("the lock %+v, the trial %+v", l, m.trial)
+	}
+	if b := m.trial.Base; b == nil || *b != m.net || m.netAfter != "build gen-4" {
+		t.Errorf("the trial's base %+v, want %+v; read after %q, want right after the build", b, m.net, m.netAfter)
 	}
 	for _, f := range append(old, filepath.Join(m.s.osb.dir, gens.JobFile(id))) {
 		if _, err := os.Stat(f); err == nil {

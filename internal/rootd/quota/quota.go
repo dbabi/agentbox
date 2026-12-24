@@ -92,6 +92,10 @@ func LimitCAS(b budgets.Budgets) error {
 // Space is the pool's size and the bytes free to an unprivileged writer: binding admission's room check (#738).
 func Space() (size, free uint64, err error) { return fsSpace(Agentbox) }
 
+// UsedPct is the pool's use in percent, rounded down, from Space's size and free: health's disk alert, and what stops new
+// tasks (§3.3, #741).
+func UsedPct(size, free uint64) uint64 { return (size - min(free, size)) * 100 / max(size, 1) }
+
 // Free is the pool's free bytes with every write counted (#29): statfs counts a write only once btrfs has committed it, up
 // to 30 s later, so what buffered and allocated data waits to take comes off it. dir is the pool's AllocationDir.
 func Free(dir string) (uint64, error) {

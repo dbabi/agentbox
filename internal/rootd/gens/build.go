@@ -77,8 +77,12 @@ type Job struct {
 // DebSum is one .deb of a job: its file name and the hash its plan bound, with apt's name for the algorithm.
 type DebSum struct{ File, Algo, Hash string }
 
-// Built is a generation that Build made: Arm sets it up for its trial.
-type Built struct{ Gen, Kernel, Entry string }
+// Built is a generation that Build made: Arm sets it up for its trial, and records Base with it, the running generation's
+// Net, which Build leaves nil.
+type Built struct {
+	Gen, Kernel, Entry string
+	Base               *Net
+}
 
 // Build turns job j into gen-M (§3.3 steps 3 and 4), which nothing boots: Arm sets it up for its trial, as the last step
 // before the reboot. It writes nothing under /bootpart/grub, unless retention finds a leftover that grub.cfg lists. Any

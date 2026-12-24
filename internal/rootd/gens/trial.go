@@ -49,7 +49,7 @@ func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot}
+	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base}
 	pb, _ := json.Marshal(p)
 	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
 		return nil, err

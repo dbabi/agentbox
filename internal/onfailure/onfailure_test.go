@@ -128,26 +128,39 @@ func TestPrompt(t *testing.T) {
 	}
 }
 
-// showOut is systemctl show's output, as systemd 259 prints Props for a service, a socket and a unit it can't find.
+// showOut is systemctl show's output, as systemd 259 prints Props for a service, a socket whose condition was not met when
+// it last started, and a unit it can't find.
 const showOut = `Id=agentbox-proxy.service
+LoadState=loaded
 ActiveState=active
+UnitFileState=enabled
 ActiveEnterTimestamp=Sat 2026-12-19 10:00:01.250000 UTC
 InactiveEnterTimestamp=Sat 2026-12-19 10:00:00.125000 UTC
+ConditionResult=yes
+ConditionTimestamp=Sat 2026-12-19 10:00:01.000000 UTC
 Result=success
 NRestarts=2
 ExecMainCode=0
 ExecMainStatus=0
 
 Id=agentbox-rootd-admin.socket
+LoadState=loaded
 ActiveState=failed
+UnitFileState=enabled
 ActiveEnterTimestamp=
 InactiveEnterTimestamp=Sat 2026-12-19 09:00:00.000001 UTC
+ConditionResult=no
+ConditionTimestamp=Sat 2026-12-19 09:30:00.000001 UTC
 Result=resources
 
 Id=agentbox-gone.service
+LoadState=not-found
 ActiveState=inactive
+UnitFileState=
 ActiveEnterTimestamp=
 InactiveEnterTimestamp=
+ConditionResult=no
+ConditionTimestamp=
 Result=success
 NRestarts=0
 ExecMainCode=0
@@ -158,9 +171,11 @@ func TestParseShow(t *testing.T) {
 	got, err := ParseShow([]byte(showOut))
 	us := func(s string) int64 { tm, _ := time.Parse(time.RFC3339Nano, s); return tm.UnixMicro() }
 	want := []Unit{
-		{ID: "agentbox-proxy.service", ActiveState: "active", Result: "success", NRestarts: 2, ActiveEnter: us("2026-12-19T10:00:01.25Z"), InactiveEnter: us("2026-12-19T10:00:00.125Z")},
-		{ID: "agentbox-rootd-admin.socket", ActiveState: "failed", Result: "resources", InactiveEnter: us("2026-12-19T09:00:00.000001Z")},
-		{ID: "agentbox-gone.service", ActiveState: "inactive", Result: "success"},
+		{ID: "agentbox-proxy.service", ActiveState: "active", Result: "success", NRestarts: 2, ActiveEnter: us("2026-12-19T10:00:01.25Z"), InactiveEnter: us("2026-12-19T10:00:00.125Z"),
+			LoadState: "loaded", UnitFileState: "enabled"},
+		{ID: "agentbox-rootd-admin.socket", ActiveState: "failed", Result: "resources", InactiveEnter: us("2026-12-19T09:00:00.000001Z"),
+			LoadState: "loaded", UnitFileState: "enabled", Skipped: true},
+		{ID: "agentbox-gone.service", ActiveState: "inactive", Result: "success", LoadState: "not-found"},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v %v", got, err)
@@ -190,7 +205,12 @@ func TestParseShow(t *testing.T) {
 			t.Errorf("%s: %+v", name, u)
 		}
 	}
-	if u, err := ParseShow([]byte("Id=a.service\nActiveState=inactive\nResult=success\nLoadState=not-found\nDescription=a = b\n")); err != nil || len(u) != 1 {
+	for _, l := range []string{"LoadState=", "UnitFileState=enabled now", "ConditionResult=true", "ConditionTimestamp=1766140800"} {
+		if u, err := ParseShow([]byte("Id=a.service\nActiveState=active\nResult=success\n" + l + "\n")); err == nil {
+			t.Errorf("%s: %+v", l, u)
+		}
+	}
+	if u, err := ParseShow([]byte("Id=a.service\nActiveState=inactive\nResult=success\nSubState=dead\nDescription=a = b\n")); err != nil || len(u) != 1 {
 		t.Fatalf("properties Props doesn't name are skipped: %v %v", u, err)
 	}
 	// an alias and its unit (dbus.service and dbus-broker.service on systemd 259): the unit once, as its first block
@@ -316,6 +336,13 @@ func checkShow(t *testing.T, b []byte) {
 		}
 		fmt.Fprintf(&out, "Id=%s\nActiveState=%s\nResult=%s\nExecMainCode=%d\nExecMainStatus=%d\nNRestarts=%d\nActiveEnterTimestamp=%s\nInactiveEnterTimestamp=%s\n",
 			u.ID, u.ActiveState, u.Result, u.ExecMainCode, u.ExecMainStatus, u.NRestarts, ts(u.ActiveEnter), ts(u.InactiveEnter))
+		fmt.Fprintf(&out, "UnitFileState=%s\n", u.UnitFileState)
+		if u.LoadState != "" {
+			fmt.Fprintf(&out, "LoadState=%s\n", u.LoadState)
+		}
+		if u.Skipped {
+			fmt.Fprintf(&out, "ConditionTimestamp=%s\nConditionResult=no\n", ts(1))
+		}
 	}
 	again, err := ParseShow([]byte(out.String()))
 	if err != nil || !reflect.DeepEqual(again, us) && len(us) > 0 {
@@ -335,6 +362,8 @@ func checkShow(t *testing.T, b []byte) {
 // showSeeds are FuzzShow's seeds.
 var showSeeds = []string{showOut, "", "\n\n\n", "Id=a.service\n", "Id=a.service\nActiveState=failed\nResult=watchdog\nInactiveEnterTimestamp=Sat 2026-12-19 09:00:00.000001 UTC\n",
 	"Id=a.service\nExecMainCode=2\nExecMainStatus=200\nActiveState=failed\nResult=signal\nInactiveEnterTimestamp=Sat 2026-12-19 09:00:00.000001 UTC\n",
+	"Id=a.service\nActiveState=inactive\nResult=success\nLoadState=masked\nUnitFileState=masked\nConditionResult=no\nConditionTimestamp=\n",
+	"Id=a.service\nActiveState=inactive\nResult=success\nConditionTimestamp=Sat 2026-12-19 09:00:00.000001 UTC\nConditionResult=no\n",
 	"Id=a.service\r\nNRestarts=1\r\n", "Id=a.service\nNRestarts=4294967295\n", "Id=a.service\nNRestarts=99999999999999999999\n", "Id==\n", "=\n"}
 
 func TestShowFuzzSeeds(t *testing.T) {

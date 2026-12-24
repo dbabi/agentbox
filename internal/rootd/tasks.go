@@ -28,6 +28,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/witness"
 	"agentbox/internal/seccomp"
 	"agentbox/internal/secrets"
@@ -137,6 +138,8 @@ type TaskConfig struct {
 	Now        func() time.Time
 	// GoingDown reports whether systemd is shutting the box down: a task that fails then is lost with it (#136); nil: no
 	GoingDown func() bool
+	// Space is quota.Space, which task.start refuses disk_full by (#741); nil: no check (tests)
+	Space func() (size, free uint64, err error)
 	// NoLaunch is AGENTBOX_TEST_NO_LAUNCH=1, a test box's own: task.start runs every step but the launch and the cgroup
 	// watch, so a gate can drive a task's sockets with no task running behind them. A restart watches no such task.
 	NoLaunch bool
@@ -281,6 +284,9 @@ func (t *tasks) start(id, agent, origin string) reply {
 			t.db.Exec(`UPDATE onfailure_queue SET claimed_at = 0 WHERE id=? AND started_at IS NULL`, si.claim.id)
 		}
 	}
+	if why == "" && t.diskFull(id) {
+		why = "disk_full"
+	}
 	if why == "" {
 		if rep := t.secretGate(acct, 0); rep != nil {
 			stale()
@@ -330,6 +336,24 @@ func (t *tasks) start(id, agent, origin string) reply {
 		return reply{"ok": false, "reason": reason, "error": err.Error()}
 	}
 	return reply{"ok": true, "task": id, "unit": task.Unit(id), "chain": si.chain, "trace": si.trace, "tainted": tainted}
+}
+
+// taskFullAt is the pool's use, in percent, at which no task starts (§3.3, #741). An attach still does: a person frees the
+// space in one.
+const taskFullAt = 92
+
+// diskFull reports a pool at taskFullAt or over, or one whose use can't be read: a task's writes would take what the box
+// itself has left.
+func (t *tasks) diskFull(id string) bool {
+	if t.cfg.Space == nil {
+		return false
+	}
+	size, free, err := t.cfg.Space()
+	if err == nil && quota.UsedPct(size, free) < taskFullAt {
+		return false
+	}
+	log.Printf("task.start %s: %d of the pool's %d bytes are free (%v): no task starts at %d%% used", id, free, size, err, taskFullAt)
+	return true
 }
 
 // register is one transaction: the agent's task block (an attach holds the workspace until its token scan is clean, and
@@ -1021,6 +1045,7 @@ func DefaultTaskConfig() TaskConfig {
 		Svc:         svcCall,
 		MakeDir:     makeTaskDir,
 		Btrfs:       btrfsCmd{},
+		Space:       quota.Space,
 		SecretScan:  runSecretScan(filepath.Dir(task.ExportsDir)),
 		Cgroup:      "/sys/fs/cgroup",
 		Exports:     task.ExportsDir,

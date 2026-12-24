@@ -292,7 +292,8 @@ func GrubHasEntry(id string) error {
 // Pending is the trial in flight: written before next_entry is set, removed at commit or when the box booted
 // something else. BootID tells the boot that armed it from the trial boot. Op is the pending id of the row that holds
 // rootd's os_lock, "" for one that an earlier release's root armed, and Replaces the generation that ran when it was armed
-// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740).
+// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). Base is what the network gave
+// that generation, and what health holds the trial to; with none recorded the trial never commits (#741).
 type Pending struct {
 	Gen      string `json:"gen"`
 	Kernel   string `json:"kernel"`
@@ -302,6 +303,7 @@ type Pending struct {
 	Op       string `json:"op,omitempty"`
 	Replaces string `json:"replaces,omitempty"`
 	NoReboot bool   `json:"noReboot,omitempty"`
+	Base     *Net   `json:"base,omitempty"`
 }
 
 func ReadPending() (*Pending, error) {
@@ -587,8 +589,8 @@ func discard(top, gen string) (string, error) {
 	return strings.TrimSpace(string(id)), nil
 }
 
-// Health is the week-1 skeleton of the §3.3 health check; it returns what is wrong.
-// Still to come: agentbox units, the firewall check and DNS. agentbox os health adds the Tailscale serve check (#344).
+// Health is what is wrong with the boot itself (§3.3): systemd's state, the running generation, its /boot and its kernel
+// modules. agentbox os health adds the units, the firewall, the disk and the network (#741), and the phone path (#344).
 func Health() []string {
 	var bad []string
 	if out, _ := exec.Command("systemctl", "is-system-running").Output(); strings.TrimSpace(string(out)) != "running" {
@@ -604,24 +606,13 @@ func Health() []string {
 	if _, err := os.Stat("/lib/modules/" + k); err != nil {
 		bad = append(bad, "no /lib/modules/"+k)
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs("/", &st); err != nil || uint64(st.Bavail)*uint64(st.Bsize) < 2<<30 {
-		bad = append(bad, "less than 2 GiB free on / (budgets.toml disk.reserve_bytes default)")
-	}
-	if !defaultRoute() {
-		bad = append(bad, "no IPv4 default route")
-	}
 	return bad
 }
 
 func defaultRoute() bool {
-	b, _ := os.ReadFile("/proc/net/route")
-	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) > 1 && f[1] == "00000000" {
-			return true
-		}
-	}
-	return false
+	v4, _ := os.ReadFile(filepath.Join(procDir, "net/route"))
+	v6, _ := os.ReadFile(filepath.Join(procDir, "net/ipv6_route")) // not there with IPv6 off
+	return hasDefault(v4, v6)
 }
 
 // mountRoot returns the FSROOT of the topmost mount at mp (findmnt -n -o FSROOT mp).
