@@ -6,7 +6,8 @@
 //     block the reader;
 //   - a file is read only if fstat on the open fd says it is regular, so a FIFO, device or socket swapped in after the
 //     listing is refused;
-//   - every read has a size cap, so a sparse file of any size costs at most the cap.
+//   - every read has a size cap, or skips the file's holes (File.NextData), so a sparse file of any size costs at most
+//     the cap, or what it stores.
 //
 // A symlink is never followed: a walk reports it, with its target, as a link.
 package wsfs
@@ -29,6 +30,8 @@ var (
 	ErrNotRegular = errors.New("not a regular file")
 	// ErrTooLarge is a file over the reader's cap.
 	ErrTooLarge = errors.New("over the size cap")
+	// ErrHoles is a file whose filesystem doesn't say in order where its data is.
+	ErrHoles = errors.New("the filesystem doesn't give the file's data and holes in order")
 )
 
 // MaxDepth bounds a walk: each level holds one open dir, and a tree any deeper than this is refused.
@@ -49,10 +52,23 @@ type Entry struct {
 
 func (e Entry) IsDir() bool { return e.Mode.IsDir() }
 
-// File is an open regular file and its size at open.
+// File is an open regular file, as fstat found it at open.
 type File struct {
 	*os.File
-	Size int64
+	Size   int64
+	Links  uint64 // how many names it has
+	ID     FileID // the same under each of them
+	sparse bool   // it takes less space than Size: it has holes
+}
+
+// FileID tells a file from every other, whatever name it was opened by.
+type FileID struct{ Dev, Ino uint64 }
+
+func newFile(fd int, name string, st *unix.Stat_t) *File {
+	return &File{
+		File: os.NewFile(uintptr(fd), name), Size: st.Size, Links: uint64(st.Nlink),
+		ID: FileID{uint64(st.Dev), uint64(st.Ino)}, sparse: st.Blocks*512 < st.Size,
+	}
 }
 
 // Open opens a regular file entry for reading. It is valid only inside the walk's callback.
@@ -183,7 +199,31 @@ func openFile(dir int, rel string) (*File, error) {
 		}
 		return nil, &fs.PathError{Op: "open", Path: rel, Err: err}
 	}
-	return &File{os.NewFile(uintptr(fd), rel), st.Size}, nil
+	return newFile(fd, rel, &st), nil
+}
+
+var seek = (*os.File).Seek // tests swap in a filesystem that answers wrong
+
+// NextData returns the start and the end of f's first range of data at or after off, within its size at open; they are
+// equal if there is none. Between two ranges is a hole, which takes no space and reads as zeros. So a reader of the
+// ranges reads no more than was written to the file, whatever its size (#844). A file that takes all the space of its
+// size is one range, whatever its filesystem says of it.
+// shortcut: data that a filesystem calls a hole is not seen. btrfs, which holds every agent's trees, calls none so.
+func (f *File) NextData(off int64) (start, end int64, err error) {
+	if off >= f.Size || !f.sparse {
+		return min(off, f.Size), f.Size, nil
+	}
+	start, err = seek(f.File, off, unix.SEEK_DATA)
+	if errors.Is(err, unix.ENXIO) { // a hole up to the end
+		return f.Size, f.Size, nil
+	}
+	if err == nil {
+		end, err = seek(f.File, start, unix.SEEK_HOLE)
+	}
+	if err == nil && (start < off || end <= start) { // the reader would never get to the end
+		err = &fs.PathError{Op: "seek", Path: f.Name(), Err: ErrHoles}
+	}
+	return min(start, f.Size), min(end, f.Size), err
 }
 
 func openDir(dir int, name string) (int, error) {

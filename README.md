@@ -65,6 +65,8 @@ Where it has run, all in QEMU:
 - **Updates must not break the box.** A new OS generation boots once and stays only if healthy. Otherwise the box falls back on its own.
 - **Stock parts.** agentbox uses the stock Ubuntu Server installer, archive and packages. There is no custom distro. You trust Ubuntu's packages, plus agentbox's own scripts and Go services, all in this repo.
 
+[Comparison][comp] puts agentbox next to seven other projects that limit what coding agents can do, such as OpenShell and nono. It also says what they do better.
+
 ## Quickstart
 
 ### On an Apple Silicon Mac (VM)
@@ -204,6 +206,7 @@ Known limits of what is built today:
 - Nothing scans what a task sends through the egress proxy.
 - Your own Cedar policies can only forbid. They hold only while `agentboxd` is honest: the root daemon re-checks only its own fixed rules.
 - Once Tailscale runs, every device on your Tailscale network can reach every listener on the box, such as SSH, the approval page and ntfy. Limit that in the network's policy file ([Phone][phone]).
+- Agents can't use remote MCP servers, which give an agent extra tools. The only MCP server in a task is agentbox's own.
 
 Read the one-page [threat model](docs/THREAT-MODEL.md) and the [Security model][sec] page.
 
@@ -268,4 +271,5 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [appr]: docs/wiki/Approvals.md
 [phone]: docs/wiki/Phone.md
 [contrib]: docs/wiki/Contributing.md
+[comp]: docs/wiki/Comparison.md
 [report]: docs/wiki/Security-Model.md#reporting-a-vulnerability

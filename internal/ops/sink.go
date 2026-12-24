@@ -30,6 +30,12 @@ type DenyRecord struct {
 	Last    int64    `json:"last"`
 }
 
+// Record is d as its DENY record, for audit.Coalescer.Deny, which counts and times it. detail is for humans only.
+func (d Denial) Record(task, agent, detail string) DenyRecord {
+	return DenyRecord{ID: d.ID, Code: d.Code, What: d.What, By: d.By, Task: task, Agent: agent, Op: d.Op, Subject: d.Subject,
+		Detail: detail, Limit: d.Limit}
+}
+
 type denyFlood struct {
 	Task  string `json:"task,omitempty"`
 	App   *int64 `json:"app,omitempty"`

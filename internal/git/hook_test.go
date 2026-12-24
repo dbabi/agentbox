@@ -361,6 +361,9 @@ func TestHookRootdDown(t *testing.T) {
 	if err == nil || !strings.Contains(out, "remote: agentbox CAP_REACHED: ") || !strings.Contains(out, `"what":"ref_updates"`) || !strings.Contains(out, `"limit":4096`) {
 		t.Fatalf("a push past the task's ref taints: %v\n%s", err, out)
 	}
+	if r := b.audit.seen("what", "ref_updates"); len(r) != 1 || r[0]["limit"] != 4096.0 || r[0]["id"] != reID.FindString(out) {
+		t.Fatalf("the hook's own DENY record: %v, want the push's id and its limit", r)
+	}
 	if _, err := gitTry(b.bare, nil, "rev-parse", "--verify", "refs/heads/agent/claude/a"); err == nil {
 		t.Fatal("a refused push moved its ref")
 	}

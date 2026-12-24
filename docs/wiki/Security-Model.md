@@ -229,9 +229,8 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Tasks and interactive sessions**
 
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
-- The token scan after a session looks for each token as written, in the first 256 MiB of each file and in what the git objects there inflate to.
-  It misses an encoded token, one spliced together inside a git delta, and one past that limit.
-  It misses one in a git object hidden from it on purpose, such as behind a damaged object in a packfile (issue #842).
+- The token scan after a session looks for each token as written, in every file and in what the git objects there inflate to.
+  It misses an encoded token, one compressed in another format, such as in a `.tar.gz`, one kept beside a file's content in an extended attribute, and one spliced together inside a git delta.
   It misses a token version that the CLI replaced before rootd read it.
   It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
@@ -246,9 +245,10 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 - The milestone 5 gates ran against stand-ins for the LLM vendors, GitHub and the package registries. They ran in `none` mode on arm64 UEFI; the keys gate also ran in `tpm2` mode, and the pinned dialing gate on amd64 BIOS. Their last checks reach the real vendors and GitHub only with credentials that those refuse. Two runs on a test box fetched from the real npm and PyPI through the proxy.
 - Since systemd 259, a local service can answer name lookups for systemd-resolved through a socket, a resolve hook. rootd refuses hook answers for the brokers. Other programs on the box still get them. `fwcheck` alerts you when a hook other than systemd's own appears. It goes by the socket's name only, so a hook that takes the name of one of systemd's raises no alert.
+- The audit log has at most one record a minute for a task's or an app's connections to one host. It gives their count, not the time of each. If auditd stops or crashes, the count for about the last minute is lost. The log still says that the task or app connected there.
 - Every process of the git service can read the GitHub token, including git's own code that reads an agent's push. A git bug that a push reaches could use the token to write to your remotes without an approval.
 - A crash dump of rootd, the keys broker or the git service keeps none of its memory pages. It still keeps the crashed threads' registers, which can hold part of a key in use.
-- The keys broker's own refusals go only to its journal. They leave no audit record, so the audit log has no entry for a keys denial id. The git service records one refusal per task, code and kind a minute. A repeat in that minute carries that record's id, but nothing counts the repeats (issue #428).
+- No refusal waits for its audit record. A broker that stops or crashes can lose the records it has not sent yet, and the count of the last minute's repeats. Its journal still has a line for each refusal, up to journald's rate limit.
 
 **Updates**
 

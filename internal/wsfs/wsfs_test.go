@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestWalk(t *testing.T) {
@@ -107,6 +109,106 @@ func TestReadFileByNames(t *testing.T) {
 	openFn = openatNames
 	defer func() { openFn = old }()
 	testReadFile(t)
+}
+
+// #844: the data ranges of a file hold every byte that it stores, and skip the holes between them. A file with no hole
+// is one range, and its filesystem isn't asked. An answer that leads a reader back, or nowhere, is an error.
+func TestNextData(t *testing.T) {
+	ws := t.TempDir()
+	const size = 1 << 30
+	data := []int64{0, 300<<20 + 1, 300<<20 + 2, 700 << 20, size - 1}
+	f, err := os.Create(filepath.Join(ws, "sparse"))
+	if err == nil {
+		err = f.Truncate(size)
+	}
+	for _, off := range data {
+		if err == nil {
+			_, err = f.WriteAt([]byte("x"), off)
+		}
+	}
+	if err := errors.Join(err, f.Close(), os.WriteFile(filepath.Join(ws, "full"), []byte("12345"), 0o644), os.WriteFile(filepath.Join(ws, "empty"), nil, 0o644),
+		os.Link(filepath.Join(ws, "full"), filepath.Join(ws, "same"))); err != nil {
+		t.Fatal(err)
+	}
+	open := func(name string) *File {
+		t.Helper()
+		fd, err := unix.Open(ws, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		f, err := openFile(fd, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+
+	s, stored := open("sparse"), int64(0)
+	for off, n := int64(0), 0; ; n++ {
+		start, end, err := s.NextData(off)
+		if err != nil || start < off || end < start || end > size || n > 5 {
+			t.Fatalf("range %d, from %d: %d to %d, %v", n, off, start, end, err)
+		}
+		if len(data) > 0 && start > data[0] {
+			t.Fatalf("the byte at %d is in no range", data[0])
+		}
+		for len(data) > 0 && data[0] < end {
+			data = data[1:]
+		}
+		if off, stored = end, stored+end-start; start == end {
+			break
+		}
+	}
+	if len(data) > 0 || stored > 64<<20 {
+		t.Errorf("no range has the bytes at %d; the ranges hold %d bytes", data, stored)
+	}
+
+	defer func(f func(*os.File, int64, int) (int64, error)) { seek = f }(seek)
+	for _, tc := range []struct {
+		name       string
+		data, hole int64
+		err        error // of the call that finds data
+		start, end int64
+		want       error
+	}{
+		{"a range", 4096, 8192, nil, 4096, 8192, nil},
+		{"data past the size at open", 4096, size + 1, nil, 4096, size, nil},
+		{"data only past the size at open", size + 5, size + 9, nil, size, size, nil},
+		{"no more data", 0, 0, unix.ENXIO, size, size, nil},
+		{"data before the offset", 10, 8192, nil, 0, 0, ErrHoles},
+		{"a hole where the data starts", 4096, 4096, nil, 0, 0, ErrHoles},
+		{"a hole before the data", 4096, 0, nil, 0, 0, ErrHoles},
+		{"no answer", 0, 0, unix.EINVAL, 0, 0, unix.EINVAL},
+	} {
+		seek = func(_ *os.File, _ int64, whence int) (int64, error) {
+			if whence == unix.SEEK_DATA {
+				return tc.data, tc.err
+			}
+			return tc.hole, nil
+		}
+		start, end, err := s.NextData(4000)
+		if !errors.Is(err, tc.want) || tc.want == nil && (err != nil || start != tc.start || end != tc.end) {
+			t.Errorf("%s: %d to %d, %v; want %d to %d, %v", tc.name, start, end, err, tc.start, tc.end, tc.want)
+		}
+	}
+	seek = func(*os.File, int64, int) (int64, error) {
+		t.Error("asked for the holes of a file that has none")
+		return 0, nil
+	}
+	full, same := open("full"), open("same")
+	for off, want := range map[int64][2]int64{0: {0, 5}, 3: {3, 5}, 5: {5, 5}, 9: {5, 5}} {
+		if start, end, err := full.NextData(off); err != nil || [2]int64{start, end} != want {
+			t.Errorf("a full file from %d: %d to %d, %v; want %d", off, start, end, err, want)
+		}
+	}
+	if start, end, err := open("empty").NextData(0); start != 0 || end != 0 || err != nil {
+		t.Errorf("an empty file: %d to %d, %v", start, end, err)
+	}
+	if full.Links != 2 || full.ID != same.ID || full.ID == s.ID || s.Links != 1 {
+		t.Errorf("two names of a file: %d links, %v and %v; another: %d links, %v", full.Links, full.ID, same.ID, s.Links, s.ID)
+	}
 }
 
 func testReadFile(t *testing.T) {

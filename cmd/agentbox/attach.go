@@ -39,7 +39,7 @@ func cmdAttach(args []string) error {
 		if *agent == "" {
 			return errors.New("attach rescan: --agent is required")
 		}
-		line, err := adminLine(map[string]any{"op": "attach.rescan", "name": *agent, "ackRestart": *ack}, "attach rescan")
+		line, err := adminLineFor(map[string]any{"op": "attach.rescan", "name": *agent, "ackRestart": *ack}, "attach rescan", time.Hour) // it reads the whole workspace
 		fmt.Print(printable(string(line)))
 		var rep struct {
 			Blocked bool `json:"blocked"`
