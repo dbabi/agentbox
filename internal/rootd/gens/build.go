@@ -77,9 +77,11 @@ type Job struct {
 // DebSum is one .deb of a job: its file name and the hash its plan bound, with apt's name for the algorithm.
 type DebSum struct{ File, Algo, Hash string }
 
-// Built is a generation that Build made: Arm sets it up for its trial. ServiceState is what Pending's says.
+// Built is a generation that Build made: Arm sets it up for its trial, and records Base with it, the running generation's
+// Net, which Build leaves nil. ServiceState is what Pending's says.
 type Built struct {
 	Gen, Kernel, Entry string
+	Base               *Net
 	ServiceState       bool
 }
 

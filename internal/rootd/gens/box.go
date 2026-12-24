@@ -309,8 +309,9 @@ func GrubHasEntry(id string) error {
 // Pending is the trial in flight: written before next_entry is set, removed at commit or when the box booted
 // something else. BootID tells the boot that armed it from the trial boot. Op is the pending id of the row that holds
 // rootd's os_lock, "" for one that an earlier release's root armed, and Replaces the generation that ran when it was armed
-// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). ServiceState says that the plan
-// has one of Services, whose state a fallback restores (#573).
+// (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). Base is what the network gave
+// that generation, and what health holds the trial to; with none recorded the trial never commits (#741). ServiceState
+// says that the plan has one of Services, whose state a fallback restores (#573).
 type Pending struct {
 	Gen          string `json:"gen"`
 	Kernel       string `json:"kernel"`
@@ -320,6 +321,7 @@ type Pending struct {
 	Op           string `json:"op,omitempty"`
 	Replaces     string `json:"replaces,omitempty"`
 	NoReboot     bool   `json:"noReboot,omitempty"`
+	Base         *Net   `json:"base,omitempty"`
 	ServiceState bool   `json:"serviceState,omitempty"`
 }
 
@@ -605,13 +607,13 @@ func discard(top, gen string) (string, error) {
 	return deleteSubvol(sv)
 }
 
-// Health is the week-1 skeleton of the §3.3 health check; it returns what is wrong.
-// Still to come: agentbox units, the firewall check and DNS. agentbox os health adds the Tailscale serve check (#344).
+// Health is what is wrong with the boot itself (§3.3): systemd's state, the running generation, its /boot and its kernel
+// modules. agentbox os health adds the units, the firewall, the disk and the network (#741), and the phone path (#344).
 func Health() []string {
-	var bad []string
-	if out, _ := exec.Command("systemctl", "is-system-running").Output(); strings.TrimSpace(string(out)) != "running" {
-		bad = append(bad, "system is "+strings.TrimSpace(string(out))+", not running (boot unfinished or a unit failed)")
-	}
+	bad := systemDown(func(args ...string) string {
+		out, _ := exec.Command("systemctl", args...).Output()
+		return strings.TrimSpace(string(out))
+	})
 	gen, k, err := Booted()
 	if err != nil {
 		return append(bad, err.Error())
@@ -622,24 +624,26 @@ func Health() []string {
 	if _, err := os.Stat("/lib/modules/" + k); err != nil {
 		bad = append(bad, "no /lib/modules/"+k)
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs("/", &st); err != nil || uint64(st.Bavail)*uint64(st.Bsize) < 2<<30 {
-		bad = append(bad, "less than 2 GiB free on / (budgets.toml disk.reserve_bytes default)")
-	}
-	if !defaultRoute() {
-		bad = append(bad, "no IPv4 default route")
-	}
 	return bad
 }
 
-func defaultRoute() bool {
-	b, _ := os.ReadFile("/proc/net/route")
-	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) > 1 && f[1] == "00000000" {
-			return true
-		}
+// waitOnline is systemd's wait for the network at boot. It fails on a box that has none, or whose router starts later.
+const waitOnline = "systemd-networkd-wait-online.service"
+
+// systemDown is what is wrong with systemd's state, which it asks systemctl for. waitOnline alone may have failed: the
+// trial's network is held to its base's (Net), so a box that is offline commits one too (#741).
+func systemDown(systemctl func(args ...string) string) []string {
+	state := systemctl("is-system-running")
+	if state == "running" || state == "degraded" && systemctl("show", "--state=failed", "-p", "Id", "--value", "*") == waitOnline {
+		return nil
 	}
-	return false
+	return []string{"system is " + state + ", not running (boot unfinished or a unit failed)"}
+}
+
+func defaultRoute() bool {
+	v4, _ := os.ReadFile(filepath.Join(procDir, "net/route"))
+	v6, _ := os.ReadFile(filepath.Join(procDir, "net/ipv6_route")) // not there with IPv6 off
+	return hasDefault(v4, v6)
 }
 
 // mountRoot returns the FSROOT of the topmost mount at mp (findmnt -n -o FSROOT mp).

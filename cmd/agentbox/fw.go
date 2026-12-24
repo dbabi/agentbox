@@ -48,16 +48,14 @@ func cmdFW(args []string) error {
 // then starts the units that an earlier failed load stopped. --repair also alerts on a resolve hook the box does not
 // expect (#297). Until the first boot is done, --repair leaves ntfy's unit, which reconcile sets up, to ntfy's own
 // ExecStartPre=+ fwcheck, and starts no unit but the firewall: firstboot starts them once reconcile has run (#532).
+// A repair leaves fwRepaired, and no trial commits in a boot that needed one (#741).
 func cmdFWCheck(args []string) error {
 	fs := flag.NewFlagSet("fwcheck", flag.ContinueOnError)
 	repair := fs.Bool("repair", false, "on a mismatch or a failed agentbox-firewall.service: alert, restart it, start the units that need it, check again; alert on a resolve hook the box does not expect")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	booted := true // firstboot starts the health timer before reconcile, which writes ntfy's drop-in (#218, #532)
-	if _, serr := os.Stat(firstbootDone); *repair && serr != nil {
-		booted = false
-	}
+	booted := !*repair || firstbootOver()
 	bad, err := fwCheck(booted)
 	if *repair {
 		checkResolveHooks()
@@ -79,6 +77,9 @@ func cmdFWCheck(args []string) error {
 		return errors.New("fwcheck: " + strings.Join(bad, "; "))
 	}
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: firewall altered: %s; restarting agentbox-firewall.service\n", strings.Join(bad, "; "))
+	if err := os.WriteFile(fwRepaired, nil, 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: %v: a trial that runs may commit in spite of this repair\n", err)
+	}
 	// before the restart, which restarts ntfy too (Requires=)
 	alert("firewall", "agentbox: firewall", "the firewall was altered at runtime: fwcheck restarts it, and with it rootd, the brokers and the agents, which kills running tasks")
 	if out, err := systemctl("restart", "agentbox-firewall.service"); err != nil {
@@ -152,6 +153,16 @@ var fwCheck = func(ntfyToo bool) ([]string, error) {
 
 // firstbootDone is the mark the seed's agentbox-firstboot writes last (internal/seed); a var for tests.
 var firstbootDone = "/var/lib/agentbox/.firstboot-done"
+
+// firstbootOver reports whether the first boot is done. Firstboot starts the health timer before reconcile, which writes
+// ntfy's drop-in (#218, #532), so what health runs checks ntfy's unit only from then on.
+func firstbootOver() bool {
+	_, err := os.Stat(firstbootDone)
+	return err == nil
+}
+
+// fwRepaired is what fwcheck --repair leaves when it repairs. On tmpfs, so it lasts for the boot; a var for tests.
+var fwRepaired = "/run/agentbox-firewall-repaired"
 
 var systemctl = func(args ...string) ([]byte, error) { return exec.Command("systemctl", args...).CombinedOutput() }
 

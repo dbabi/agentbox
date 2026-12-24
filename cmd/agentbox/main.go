@@ -381,7 +381,7 @@ func cmdSeed(args []string) error {
 // the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
 // ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
 // drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
-func cmdReconcile(args []string) error {
+func cmdReconcile(args []string) (err error) {
 	if err := parse(flag.NewFlagSet("reconcile", flag.ContinueOnError), args); err != nil {
 		return err
 	}
@@ -391,6 +391,11 @@ func cmdReconcile(args []string) error {
 	if err := sshd.Reconcile("/"); err != nil {
 		return fmt.Errorf("sshd: %v", err)
 	}
+	end, err := quota.Override()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, end()) }()
 	if err := quota.Ensure(); err != nil {
 		return err
 	}
