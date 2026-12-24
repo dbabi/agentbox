@@ -221,6 +221,18 @@ func patience(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { imageWait = saved })
 }
 
+// Which image a box's tasks run (#757): its own build, with nothing of the host's, unless a test box asked for the stub.
+func TestStubImage(t *testing.T) {
+	c := DefaultTaskConfig()
+	if c.Image != "" || c.HostUsr != nil || c.EnsureImage != nil { // Run builds the image only for the empty name
+		t.Errorf("a box runs image %q, with the host's %q, loaded by rootd %v", c.Image, c.HostUsr, c.EnsureImage != nil)
+	}
+	c.StubImage()
+	if c.Image != task.Image() || len(c.HostUsr) == 0 || !slices.Equal(c.HostUsr, task.HostUsr()) || c.EnsureImage == nil {
+		t.Errorf("a test box runs image %q, with the host's %q, loaded by rootd %v", c.Image, c.HostUsr, c.EnsureImage != nil)
+	}
+}
+
 // #757's gate: before the box has its first image, task.start answers task_image_pending with nothing registered, and
 // the admin's request stays good for the next try. Then a task runs the recorded image by its config digest, never
 // pulls, and mounts no host /usr.
@@ -393,6 +405,50 @@ func TestTaskImageCutLoad(t *testing.T) {
 		}
 		if n := loads(); n != want || !reflect.DeepEqual(r.stores["claude"], map[string][]string{id: {nameOf("one")}}) {
 			t.Errorf("start %d: %d loads, want %d; claude's podman has %q", i+1, n, want, r.stores["claude"])
+		}
+	}
+}
+
+// The daily check finds agents' tasks on the image. podman's word that the image is there can fail to come: out of time on a
+// busy box, or killed in a full share of memory. A forced removal would then take the live task's container with the image,
+// so only an agent with nothing running gets one.
+func TestTaskImageCheckLive(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.ensure(t)
+	r.podman()
+	cg := filepath.Join(r.t.cfg.Cgroup, task.CgroupDir(r.agents["claude"], ids.New(ids.Task)))
+	id := strings.TrimPrefix(cfgOf("one"), "sha256:")
+	for _, c := range []struct {
+		events, rmi string
+		loads       bool
+	}{{"populated 1", "rmi -i " + id, false}, {"populated 0", "rmi -f -i " + id, true}} {
+		populate(t, filepath.Dir(cg), c.events)
+		slow := true
+		r.set(func() {
+			r.refuse = func(_ Account, args []string) error {
+				switch {
+				case args[0] == "image" && slow:
+					slow = false
+					return errors.New("Result: timeout")
+				case args[0] == "rmi" && c.events == "populated 1" && args[1] != "-f":
+					return errors.New("image is in use by a container")
+				}
+				return nil
+			}
+		})
+		r.ensure(t)
+		got := r.podman()
+		if len(got) < 2 || got[1] != "claude: "+c.rmi {
+			t.Errorf("%s: podman calls %q, want %q after the first", c.events, got, c.rmi)
+		}
+		if loaded := slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, ": load ") }); loaded != c.loads {
+			t.Errorf("%s: loaded again %v, want %v", c.events, loaded, c.loads)
+		}
+		if want := map[string][]string{id: {nameOf("one")}}; !reflect.DeepEqual(r.stores["claude"], want) {
+			t.Errorf("%s: claude's podman has %q, want %q", c.events, r.stores["claude"], want)
+		}
+		if rep := r.begin("claude"); rep["ok"] != true {
+			t.Errorf("%s: a start after the check: %v", c.events, rep)
 		}
 	}
 }

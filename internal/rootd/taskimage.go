@@ -427,8 +427,13 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 			}
 			return "", err
 		}
-		// what a load left that ended before the name; -f: with the container it ended in
-		if err := m.podman(5*time.Minute, a, "rmi", "-f", "-i", id); err != nil {
+		// what a load left that ended before the name; -f: with the container it ended in. Never while something of the agent's
+		// runs: a call that ran out of time or memory looks like no image, and -f would take a live task's container too
+		rmi := []string{"rmi", "-f", "-i", id}
+		if m.t.agentLive(a.UID) {
+			rmi = []string{"rmi", "-i", id}
+		}
+		if err := m.podman(5*time.Minute, a, rmi...); err != nil {
 			return "", err
 		}
 		t0 := time.Now()

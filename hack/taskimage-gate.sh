@@ -19,7 +19,8 @@
 #          than those give, which takes btrfs's ioctls away. The record has the archive's SHA-256 and config digest, and
 #          no input is left.
 # checks   A task's container runs the recorded digest, with --pull=never and no mount of the host's /usr or /etc, and so
-#          does an attach session's. hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
+#          does an attach session's. While it runs, podman refuses to remove the image without -f, which rootd counts on.
+#          hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
 #          and its podman holds no image; with that byte gone, the agent gets the image, by a load whose page cache is
 #          bounded (#218), and an older image that the box recorded, as after an upgrade, leaves an agent's podman. A load
@@ -220,8 +221,11 @@ SH
 saw() { cat $W/look && grep -qx "usr /usr/local/bin/agentbox" $W/look && grep -qx "claude /usr/local/bin/claude codex /usr/local/bin/codex" $W/look; }
 wait_for() { i=0; until [ -e "$1" ]; do i=$((i+1)); [ $i -lt 240 ] || return 1; sleep 0.5; done; }
 check "a task's container is the recorded image by its config digest, with --pull=never" 'rm -f $W/look $W/looked; new ti "sh /workspace/look.sh; sleep 600" && T=$(cat $G/id) && wait_for $W/looked &&
-  upod ti container inspect --format "{{.Image}} {{.Config.CreateCommand}}" "task-$T" > $G/ctr; r=$?; $B task stop --task "$T" && wait_end "$T"; cat $G/ctr
+  upod ti container inspect --format "{{.Image}} {{.Config.CreateCommand}}" "task-$T" > $G/ctr; r=$?
+  { upod ti rmi -i "${CFG#sha256:}"; echo "exit $?"; upod ti ps --format "{{.Names}}"; } > $G/rmi 2>&1; $B task stop --task "$T" && wait_end "$T"; cat $G/ctr
   [ $r = 0 ] && grep -q "^${CFG#sha256:} " $G/ctr && grep -q -- " --pull=never " $G/ctr && grep -qF " $CFG /usr/local/bin/agentbox taskrun]" $G/ctr'
+check "  ... podman removes no image that a live task runs, but with -f, which rootd leaves out then" '
+  cat $G/rmi; grep -q "^exit [1-9]" $G/rmi && grep -qx "task-$(cat $G/id)" $G/rmi'
 check "  ... it mounts nothing of the host's /usr or /etc: its claude and codex are the image's" 'saw'
 check "  ... #522: its CA bundle and /etc/ssl/certs are root's, and the task can't write either" 'grep -qx "ca 0:0 644 0:0 1" $W/look && grep -qx "write refused" $W/look'
 check "an attach session's container is the same image, with no mount of the host's /usr or /etc" '
