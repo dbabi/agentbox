@@ -277,8 +277,8 @@ Once a change is signed, or root ran it, rootd does the rest:
 2. It takes the OS lock, and keeps it until the change ends, also across the reboot.
 3. It downloads the `.deb` files in an `osbuild-fetch@` unit, and checks each against the hash in the plan.
 4. It builds the new generation in a unit named `osbuild-apply@gen-N.service`. The unit checks the plan and every `.deb` against their hashes again.
-5. It checks once more that the box did not change.
-6. If the change has `ntfy` or `tailscale`, it stops both services and saves their state, in case the trial fails.
+5. If the change has `ntfy` or `tailscale`, it stops both services and saves their state, in case the trial fails.
+6. It checks once more that the box did not change.
 7. It sets the one-time boot up, and reboots.
 
 rootd's own sandbox can't write to `/bootpart`. It starts such a unit for each step that writes there.

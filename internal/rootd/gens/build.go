@@ -97,7 +97,7 @@ func Build(j Job, top string) (Built, error) {
 	if err != nil {
 		return Built{}, err
 	}
-	status, err := os.ReadFile("/var/lib/dpkg/status")
+	status, err := os.ReadFile(dpkgStatus)
 	if err != nil {
 		return Built{}, err
 	}

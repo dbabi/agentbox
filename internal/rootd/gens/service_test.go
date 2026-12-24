@@ -589,6 +589,55 @@ func TestPruneServices(t *testing.T) {
 	}
 }
 
+// TestBuildServices: a build's start deletes the service snapshots that no trial needs, before it clones anything, and what
+// it built says whether the plan moves a service, for the arm (#573). One that can't be deleted builds nothing. The box's
+// tools are stand-ins, and apt installs what is there.
+func TestBuildServices(t *testing.T) {
+	const status = "Package: ntfy\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.11.0\n"
+	for _, tc := range []struct {
+		pkg   string
+		fails bool
+	}{{"ntfy", false}, {"hello", false}, {"ntfy", true}} {
+		t.Run(fmt.Sprintf("%s, a delete fails: %v", tc.pkg, tc.fails), func(t *testing.T) {
+			b := newBox(t)
+			root := filepath.Join(b.top, "@gen-2")
+			dpkgStatus = filepath.Join(root, "var/lib/dpkg/status")
+			for f, c := range map[string]string{dpkgStatus: status, filepath.Join(root, "etc/fstab"): "/bootpart/agentbox/gens/gen-2 /boot none bind\n",
+				filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.dep"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.builtin"): ""} {
+				b.write(f, c)
+			}
+			for f, c := range map[string]string{"dpkg": "", "dpkg-divert": "", "lsinitrd": "echo '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/modules/7.0-1/btrfs.ko.zst'",
+				"systemd-nspawn": `case "$*" in *" -s install "*) echo "Inst ` + tc.pkg + ` [2.11.0] (2.11.0 x [arm64])" ;; esac`,
+				"cp":             `[ "$2" != --one-file-system ] || { shift 2; set -- -R "$@"; }; exec /bin/cp "$@"`} { // macOS' cp has no such flag
+				b.write(filepath.Join(b.dir, "bin", f), "#!/bin/sh\n"+c+"\n")
+				os.Chmod(filepath.Join(b.dir, "bin", f), 0o755)
+			}
+			for _, n := range []string{"ntfy-failed-gen-1", "ntfy-failed-gen-3", "ntfy-pre-gen-3", "tailscale-pre-gen-3"} {
+				b.write(filepath.Join(SnapshotsDir, n, "state"), "")
+			}
+			if tc.fails {
+				b.write(filepath.Join(b.dir, "fails-ntfy-pre-gen-3"), "")
+			}
+			acts := []Action{{Op: "Inst", Package: tc.pkg, Old: "2.11.0", Version: "2.11.0", Arch: "arm64"}}
+			got, err := Build(Job{BaseGen: "gen-2", BaseDpkg: Hash([]byte(status)), Actions: acts, End: func([]string) bool { return true },
+				Take: func(int) (string, error) { return "gen-4", nil }}, b.top)
+			c := b.calls()
+			if tc.fails {
+				if err == nil || !strings.Contains(err.Error(), "ntfy-pre-gen-3") || slices.Contains(c, "snapshot_@gen-4") {
+					t.Errorf("%v, after %q", err, c)
+				}
+				return
+			}
+			if want := (Built{Gen: "gen-4", Kernel: "7.0-1", Entry: "agentbox-gen-4-7.0-1", ServiceState: tc.pkg == "ntfy"}); err != nil || got != want {
+				t.Fatalf("%+v, %v, want %+v", got, err, want)
+			}
+			if !slices.Equal(b.names(), []string{"ntfy-failed-gen-3"}) || slices.Index(c, "snapshot_@gen-4") < slices.Index(c, "delete_tailscale-pre-gen-3") {
+				t.Errorf("left %q, after %q", b.names(), c)
+			}
+		})
+	}
+}
+
 // TestMovesServices: a build marks its trial serviceState when the plan has the package ntfy or tailscale, whatever it does
 // with it (#573).
 func TestMovesServices(t *testing.T) {

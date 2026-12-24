@@ -74,7 +74,7 @@ func newBox(t *testing.T) *box {
 	t.Helper()
 	b := &box{t: t, dir: t.TempDir()}
 	b.top = filepath.Join(b.dir, "top")
-	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath, &SnapshotsDir, &restoreTop, &reconciled}
+	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath, &SnapshotsDir, &restoreTop, &reconciled, &dpkgStatus}
 	old := make([]string, len(savedV))
 	for i, v := range savedV {
 		old[i] = *v

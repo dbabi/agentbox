@@ -31,9 +31,10 @@ var (
 	// StateDir holds the trial's own records, which the units write under Lock (§3.3): pending.json is the armed trial,
 	// failed/ the trials that another generation booted instead, result/ how each build ended. rootd.db's os_lock says
 	// which row, if any, holds the OS (#29).
-	StateDir = "/var/lib/agentbox/os"
-	CASDir   = "/var/lib/agentbox/cas"
-	procDir  = "/proc"
+	StateDir   = "/var/lib/agentbox/os"
+	CASDir     = "/var/lib/agentbox/cas"
+	procDir    = "/proc"
+	dpkgStatus = "/var/lib/dpkg/status"
 )
 
 // The build's fixed user-namespace range: outside nspawn's automatic pool and every agent or app sub-id block (§2, §4.1).
