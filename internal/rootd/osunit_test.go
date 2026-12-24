@@ -88,9 +88,12 @@ func TestOSUnitFloor(t *testing.T) {
 				t.Errorf("%s of %s %s: the reply names what the floor keeps: %v: %v", who, tc.name, tc.args, said, rep)
 			}
 		}
-		m.s.denyTask.Flush("")
-		if !strings.Contains(fmt.Sprint(m.records("DENY", 3)), tc.detail) {
-			t.Errorf("%s %s: no DENY record says %q", tc.name, tc.args, tc.detail)
+		if !eventually(func() bool { // it goes to auditd on a goroutine of its own
+			return slices.ContainsFunc(m.records("DENY", 0), func(r map[string]any) bool {
+				return r["agent"] == "claude" && r["op"] == tc.name && strings.Contains(fmt.Sprint(r["detail"]), tc.detail)
+			})
+		}) {
+			t.Errorf("%s %s: no DENY record of the agent's says %q", tc.name, tc.args, tc.detail)
 		}
 	}
 	m.wait()
@@ -197,6 +200,14 @@ func TestOSRollbackBind(t *testing.T) {
 	if got, want := m.bound(id), `{"baseGen":3,"entry":"agentbox-gen-1-7.0.0-43-generic","gen":1,"kernel":"7.0.0-43-generic"}`; got != want {
 		t.Errorf("bound %s, want %s", got, want)
 	}
+	was := committedEntry
+	for _, c := range []string{"", "agentbox-gen-3"} { // none, and one that names no kernel
+		committedEntry = func() (string, error) { return c, map[bool]error{true: os.ErrNotExist}[c == ""] }
+		if d := denial(m.osOp(t, "os.rollback", `{"gen":1}`)); d.Code != "EFFECT_FAILED" {
+			t.Errorf("the committed entry is %q: %+v", c, d)
+		}
+	}
+	committedEntry = was
 	m.s.osb.target = func(string) (string, string, error) { return "", "", errors.New("grub.cfg") }
 	if d := denial(m.osOp(t, "os.rollback", `{"gen":1}`)); d.Code != "EFFECT_FAILED" {
 		t.Errorf("an unreadable grub.cfg: %+v", d)

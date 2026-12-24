@@ -471,7 +471,7 @@ func TestOSBusy(t *testing.T) {
 	busy := func(name, why string) {
 		t.Helper()
 		task := m.taskFor(t, "claude", 5)
-		rows, units, recs := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan), len(m.records("DENY", 0))
+		rows, units := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan)
 		for op, args := range map[string]string{"os.pkg.install": `{"packages":["hello"]}`, "os.pkg.remove": `{"packages":["hello"]}`,
 			"os.unit.enable": `{"unit":"fstrim.timer"}`, "os.unit.disable": `{"unit":"cron.service"}`, "os.rollback": `{"gen":1}`} {
 			rep := m.s.taskOp(runOp(m.s, request{Op: "task.op", Name: op, Task: task, Agent: "claude", Args: json.RawMessage(args)}))
@@ -485,8 +485,17 @@ func TestOSBusy(t *testing.T) {
 		if m.n(t, `SELECT count(*) FROM pending`) != rows || m.count(osplan.ModePlan) != units || m.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
 			t.Errorf("%s: a busy ask left a row, a reservation or a unit", name)
 		}
-		if l := m.records("DENY", recs+1); !strings.Contains(fmt.Sprint(l[recs]["detail"]), why) {
-			t.Errorf("%s: DENY %v, want %q", name, l[recs], why)
+		said := map[any]bool{} // of each op's DENY record, which goes to auditd on a goroutine of its own
+		eventually(func() bool {
+			for _, r := range m.records("DENY", 0) {
+				if r["task"] == task {
+					said[r["op"]] = strings.Contains(fmt.Sprint(r["detail"]), why)
+				}
+			}
+			return len(said) == 5
+		})
+		if len(said) != 5 || slices.Contains(slices.Collect(maps.Values(said)), false) {
+			t.Errorf("%s: whose DENY record says %q: %v", name, why, said)
 		}
 		if q := quote(task); !strings.Contains(q, `"cost":"ask_cli"`) {
 			t.Errorf("%s: a quote: %s", name, q)

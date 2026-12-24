@@ -197,6 +197,7 @@ func TestCommitPrevious(t *testing.T) {
 			if _, err := Arm(r, "pnd_1", "pnd_1", false, b.top); err != nil {
 				t.Fatal(err)
 			}
+			armed, _ := os.ReadFile(filepath.Join(StateDir, "pending.json"))
 			boot++
 			b.boot(r.Gen, fmt.Sprintf("boot-%d", boot))
 			b.linux(r.Gen)
@@ -210,6 +211,12 @@ func TestCommitPrevious(t *testing.T) {
 			}
 			if err := Commit(r.Gen, b.top); err != nil {
 				t.Fatal(err)
+			}
+			if cut { // one more, with the record written and pending.json still there
+				b.write(filepath.Join(StateDir, "pending.json"), string(armed))
+				if err := Commit(r.Gen, b.top); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if c, _ := CommittedEntry(); c != r.Entry || b.previous() != prev {
 				t.Errorf("cut %v: from %s, committed %q, previous %q, want %q", cut, was, c, b.previous(), prev)
@@ -227,7 +234,7 @@ func TestCommitPrevious(t *testing.T) {
 		b.gen("gen-5") // built on gen-1: the box ran gen-1 and gen-2 last before it
 		commit(to("gen-5", false), "gen-1\ngen-2\n", "gen-1", "gen-2", "gen-5")
 	}
-	// a record that can't be read, or names no generation, keeps them all
+	// a record that names no generation keeps them all, and stops every change. A commit writes a new one
 	for _, bad := range []string{"gen-0\n", "gen-1\nx\n", ""} {
 		b := newBack(t)
 		b.gen("gen-4")
@@ -235,9 +242,31 @@ func TestCommitPrevious(t *testing.T) {
 		if err := PruneGens(b.top); err == nil || !strings.Contains(err.Error(), "previous") || !b.has("gen-4") {
 			t.Errorf("previous %q: %v", bad, err)
 		}
+		if _, err := Arm(back, "pnd_1", "pnd_1", false, b.top); err == nil {
+			t.Errorf("previous %q: a rollback is armed", bad)
+		}
+		os.Remove(filepath.Join(StateDir, "previous"))
+		if _, err := Arm(back, "pnd_1", "pnd_1", false, b.top); err != nil {
+			t.Fatal(err)
+		}
+		b.write(filepath.Join(StateDir, "previous"), bad)
+		b.boot("gen-1", "boot-2")
+		b.linux("gen-1")
+		if err := Commit("gen-1", b.top); err != nil || b.previous() != "gen-3\n" || b.has("gen-4") {
+			t.Errorf("a commit with previous %q: %v, and then %q", bad, err, b.previous())
+		}
+	}
+	// a trial that was armed before pending.json said what it replaces leaves the record as it is
+	b := newBack(t)
+	b.write(filepath.Join(StateDir, "previous"), "gen-2\n")
+	b.write(filepath.Join(StateDir, "pending.json"), `{"gen":"gen-1","kernel":"7.0-1","entry":"`+back.Entry+`","bootId":"boot-1"}`)
+	b.boot("gen-1", "boot-2")
+	b.linux("gen-1")
+	if err := Commit("gen-1", b.top); err != nil || b.previous() != "gen-2\n" {
+		t.Errorf("a trial that replaces none: %v, previous %q", err, b.previous())
 	}
 	// and a write that fails keeps the trial pending, for the next health run to commit again
-	b := newBack(t)
+	b = newBack(t)
 	if _, err := Arm(back, "pnd_1", "pnd_1", false, b.top); err != nil {
 		t.Fatal(err)
 	}
@@ -249,6 +278,23 @@ func TestCommitPrevious(t *testing.T) {
 	}
 	if p, err := ReadPending(); p == nil || err != nil || len(b.disk()) != 3 {
 		t.Errorf("pending %+v (%v), left %q", p, err, b.disk())
+	}
+}
+
+// TestDoomed: while a trial is pending, the next prune would delete neither its generation nor, in its place, one that was
+// committed: only what a failed trial left.
+func TestDoomed(t *testing.T) {
+	b := newBack(t)
+	b.gen("gen-4") // a failed trial's
+	b.gen("gen-5")
+	if err := UpdateGrub(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Arm(Built{Gen: "gen-5", Kernel: "7.0-1", Entry: "agentbox-gen-5-7.0-1"}, "pnd_1", "pnd_1", false, b.top); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := Doomed([]int{1, 2, 3, 4, 5}); err != nil || !slices.Equal(d, []int{4}) {
+		t.Errorf("Doomed = %v, %v", d, err)
 	}
 }
 

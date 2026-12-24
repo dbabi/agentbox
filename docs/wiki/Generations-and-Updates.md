@@ -662,6 +662,7 @@ After a commit, three generations normally remain. During a trial there is one m
 
 Before it deletes anything, retention reads the fstab of every kept generation.
 If one still mounts a boot directory that would be deleted, it deletes nothing, sends an ntfy alert and stops with `ALERT: retention refused: ...`.
+If `/var/lib/agentbox/os/previous` is damaged, retention deletes nothing, and each OS change fails with `os/previous names no generation: ...`. To go on, delete that file as root: the next commit writes a new one. Without the file, retention keeps the committed generation and the two newest that are older than it.
 If an error or a power cut leaves `grub.cfg` listing a deleted generation, rootd has it regenerated at its next start or after the next health run.
 
 A new generation's number is above every generation on disk and every failed trial on record.
