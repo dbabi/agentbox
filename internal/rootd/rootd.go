@@ -70,6 +70,7 @@ type Config struct {
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	OSHold         string        // AGENTBOX_TEST_OS_HOLD: while <dir>/<step> exists, an os row waits before that step (osStep; test VMs only)
+	AppHold        string        // AGENTBOX_TEST_APP_HOLD: while this file exists, an app op waits once it has its app's lock (test VMs only)
 	OSProtected    bool          // AGENTBOX_TEST_OS_PROTECTED: root's own OS change may touch protected packages (osPlan; test VMs only)
 	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep and the CAS sweep (§4.1, §5.2: hourly); 0: an hour
@@ -1024,12 +1025,19 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
-	case "file.revert":
+	case "file.revert", "apps.remove":
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
-		if err != nil { // the name goes into the revert's P (#222)
+		if err != nil { // the name goes into the op's P (#222)
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
 		}
+		if r.Op == "apps.remove" {
+			return s.appsRemove(r, u.Username)
+		}
 		return s.fileRevert(r.ID, u.Username)
+	case "apps.list":
+		return s.appsList()
+	case "apps.stop":
+		return s.appsStop(r)
 	case "apps.base.add":
 		return s.baseAdd(r)
 	case "apps.base.remove":

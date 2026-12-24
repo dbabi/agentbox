@@ -3,14 +3,14 @@
 # rewrites it.
 app.deploy clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 app.deploy tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
-app.logs clean: run; no executor in this release: FLOOR_NEVER{never_available}
-app.logs tainted: run; no executor in this release: FLOOR_NEVER{never_available}
-app.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-app.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.logs clean: run
+app.logs tainted: run
+app.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+app.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 app.restart clean: run
 app.restart tainted: run
-app.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-app.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+app.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+app.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 app.start clean: run
 app.start tainted: run
 app.status clean: run

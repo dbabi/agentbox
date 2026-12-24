@@ -86,6 +86,7 @@ const usage = `usage:
   agentbox broker-stub --svc proxy|keys|git   (test boxes: a broker stand-in for the restart gate)
   agentbox goprivate set --agent A --patterns 'corp.example/*,...'   (admin: go.private.set; "" clears)
   agentbox onfailure set --agent A [--cli claude|codex] | --off   (admin: onfailure.set, the agent whose tainted tasks triage each failed agentbox unit; --off: alerts only)
+  agentbox app list | stop --agent A --app NAME | remove --agent A --app NAME   (admin: every app on the box; stop one now; the signed removal of one, an approver runs agentbox approve on the laptop)
   agentbox app base add REF | remove REF | list   (admin: the image bases an app build may start FROM, each <registry>/<repo>[:<tag>]@sha256:<hex>; add pulls and checks first)
   agentbox file revert ID   (admin: the signed write that puts back the file write ID replaced; an approver runs agentbox approve on the laptop)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)

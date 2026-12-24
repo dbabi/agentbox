@@ -405,7 +405,7 @@ func dropTriage(tx *sql.Tx, cond string, args ...any) error {
 }
 
 // triageRetire is agent.remove's part, in the retire's transaction (#755): the removed agent triages nothing, so a
-// setting that names it goes, with every row no task started yet, and the rows of its apps go in any case.
+// setting that names it goes, with every row no task started yet. The rows of its apps go in any case (dropApps).
 func triageRetire(tx *sql.Tx, name string) error {
 	r, err := tx.Exec(`DELETE FROM onfailure WHERE agent=?`, name)
 	if err != nil {
@@ -414,7 +414,7 @@ func triageRetire(tx *sql.Tx, name string) error {
 	if n, _ := r.RowsAffected(); n > 0 {
 		return dropTriage(tx, "1")
 	}
-	return dropTriage(tx, "m IN (SELECT m FROM apps WHERE owner = ?)", name)
+	return nil
 }
 
 // onfailureSet is onfailure.set{agent?, cli?} (§7, #755): an admin op, unsigned, audited as its INTENT, the change and

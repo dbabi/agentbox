@@ -29,7 +29,8 @@ const (
 // AppSchema is rootd.db's apps table: the row of each app, by its M, with its owner's name and N, its own name and
 // state, and the digests, port, exposure and egress its deploys record (#747, #748), each beside its previous value.
 // Rows are never deleted, renumbered, moved to another owner, renamed or brought back from retired, as ids rows are, and
-// apps_live keeps one live app of a name per owner. Every digest is 64 lowercase hex or NULL.
+// apps_live keeps one live app of a name per owner. Every digest is 64 lowercase hex or NULL. app_teardown is the queue
+// of the retired apps whose teardown isn't done yet (#752).
 var AppSchema = `
 CREATE TABLE IF NOT EXISTS apps(m INTEGER PRIMARY KEY CHECK(m BETWEEN 1 AND 999), owner TEXT NOT NULL,
   owner_n INTEGER NOT NULL CHECK(owner_n BETWEEN 1 AND 999),
@@ -46,6 +47,7 @@ CREATE TRIGGER IF NOT EXISTS apps_never_reused BEFORE UPDATE ON apps
   WHEN NEW.m IS NOT OLD.m OR NEW.owner IS NOT OLD.owner OR NEW.owner_n IS NOT OLD.owner_n OR NEW.name IS NOT OLD.name
     OR NEW.created_at IS NOT OLD.created_at OR OLD.state = 'retired'
   BEGIN SELECT RAISE(ABORT, 'apps rows are never renumbered, moved, renamed or reactivated'); END;
+CREATE TABLE IF NOT EXISTS app_teardown(m INTEGER PRIMARY KEY, queued_at INTEGER NOT NULL) STRICT;
 `
 
 // digestColumns are the apps table's digest columns and their prev_* copies, each 64 lowercase hex or NULL.
@@ -144,7 +146,14 @@ func scanApp(r scanner) (App, error) {
 // LookupApp is the resolver's app kind (§5.2, #746): the live app name of agent ownerN, looked up only in the owner's
 // own rows, so another agent's app of that name and a missing one are the same index miss, ErrNoApp.
 func LookupApp(q querier, ownerN int, name string) (App, error) {
-	a, err := scanApp(q.QueryRow(`SELECT `+appCols+` FROM apps WHERE owner_n=? AND name=? AND state!='retired'`, ownerN, name))
+	return liveApp(q, `owner_n=? AND name=?`, ownerN, name)
+}
+
+// AppByM is the live app with number m, which a P binds, or ErrNoApp.
+func AppByM(q querier, m int) (App, error) { return liveApp(q, `m=?`, m) }
+
+func liveApp(q querier, where string, args ...any) (App, error) {
+	a, err := scanApp(q.QueryRow(`SELECT `+appCols+` FROM apps WHERE state!='retired' AND `+where, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return App{}, ErrNoApp
 	}
@@ -188,21 +197,50 @@ func Alloc(tx *sql.Tx, ownerN int, owner, app string) (App, error) {
 	return a, nil
 }
 
-// RetireApps retires every live app of agent ownerN in tx, its ids rows with them: agent.remove's retire transaction
-// (§4.1). Reconcile then takes their accounts down and archives their stores. Their rows, M and sub-id ranges stay
-// reserved forever.
+// RetireApps retires every live app of agent ownerN in tx, its ids rows with them, and queues their teardowns:
+// agent.remove's retire transaction (§4.1). Reconcile then takes their accounts down and archives their stores. Their
+// rows, M and sub-id ranges stay reserved forever.
 func RetireApps(tx *sql.Tx, ownerN int, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE ids SET state='retired', retired_at=? WHERE kind='app' AND state='active'
-		AND n IN (SELECT m FROM apps WHERE owner_n=? AND state!='retired')`, now.UnixMilli(), ownerN); err != nil {
-		return err
-	}
-	_, err := tx.Exec(`UPDATE apps SET state='retired', updated_at=? WHERE owner_n=? AND state!='retired'`, now.UnixMilli(), ownerN)
+	_, err := retireApps(tx, `owner_n=?2`, ownerN, now)
 	return err
 }
 
+// RetireApp is RetireApps for the live app m alone, app.remove's (#752), or ErrNoApp.
+func RetireApp(tx *sql.Tx, m int, now time.Time) error {
+	n, err := retireApps(tx, `m=?2`, m, now)
+	if err == nil && n == 0 {
+		return ErrNoApp
+	}
+	return err
+}
+
+// retireApps retires the live apps where, in which ?2 is arg, and returns how many.
+func retireApps(tx *sql.Tx, where string, arg int, now time.Time) (int64, error) {
+	live := `(SELECT m FROM apps WHERE state!='retired' AND ` + where + `)`
+	var res sql.Result
+	for _, q := range []string{
+		`INSERT INTO app_teardown(m, queued_at) SELECT m, ?1 FROM apps WHERE m IN ` + live,
+		`UPDATE ids SET state='retired', retired_at=?1 WHERE kind='app' AND state='active' AND n IN ` + live,
+		`UPDATE apps SET state='retired', updated_at=?1 WHERE m IN ` + live,
+	} {
+		var err error
+		if res, err = tx.Exec(q, now.UnixMilli(), arg); err != nil {
+			return 0, err
+		}
+	}
+	return res.RowsAffected()
+}
+
 // ListApps returns every app row, retired ones included, by M.
-func ListApps(db *sql.DB) ([]App, error) {
-	rows, err := db.Query(`SELECT ` + appCols + ` FROM apps ORDER BY m`)
+func ListApps(db *sql.DB) ([]App, error) { return listApps(db, `true`) }
+
+// Teardowns returns the retired apps whose teardown is queued, by M.
+func Teardowns(db *sql.DB) ([]App, error) {
+	return listApps(db, `m IN (SELECT m FROM app_teardown)`)
+}
+
+func listApps(db *sql.DB, where string) ([]App, error) {
+	rows, err := db.Query(`SELECT ` + appCols + ` FROM apps WHERE ` + where + ` ORDER BY m`)
 	if err != nil {
 		return nil, err
 	}

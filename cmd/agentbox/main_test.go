@@ -1091,3 +1091,35 @@ func TestFileRevertCLI(t *testing.T) {
 		t.Errorf("a refused revert: %v\n%s", err, out)
 	}
 }
+
+// #752: app list and app stop print rootd's reply to apps.list and apps.stop{agent, app}; app remove prints its reply to
+// apps.remove{agent, app}, then for the app.remove P it made the laptop step that signs it. A command with an argument
+// missing or left over sends nothing.
+func TestAppCLI(t *testing.T) {
+	const id = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`"}`)
+	step := "\n" + id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"
+	for _, args := range [][]string{{"list"}, {"stop", "--agent", "claude", "--app", "web"}, {"remove", "--agent", "claude", "--app", "web"}} {
+		out, err := stdout(t, func() error { return run(append([]string{"app"}, args...)) })
+		if err != nil || !strings.HasPrefix(string(out), `{"h":"aa`) || strings.HasSuffix(string(out), step) != (args[0] == "remove") {
+			t.Errorf("app %q: %q %v", args, out, err)
+		}
+	}
+	want := []string{`{"op":"apps.list"}`, `{"args":{"agent":"claude","app":"web"},"op":"apps.stop"}`, `{"args":{"agent":"claude","app":"web"},"op":"apps.remove"}`}
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+	for _, bad := range [][]string{{}, {"start"}, {"list", "x"}, {"stop"}, {"stop", "web"}, {"stop", "--app", "web"}, {"stop", "--agent", "claude"},
+		{"remove", "--agent", "claude"}, {"remove", "--agent", "claude", "--app", "web", "db"}, {"base"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"app"}, bad...)) }); err == nil {
+			t.Errorf("app %q: no error", bad)
+		}
+	}
+	if g := got(); len(g) != len(want) {
+		t.Errorf("a refused command reached rootd: %q", g)
+	}
+	fakeAdmin(t, `{"error":"apps.remove: no agent claude with an app web","ok":false,"reason":"not_found"}`)
+	if out, err := stdout(t, func() error { return run([]string{"app", "remove", "--agent", "claude", "--app", "web"}) }); err == nil || strings.Contains(string(out), "agentbox approve") {
+		t.Errorf("a refused removal: %v\n%s", err, out)
+	}
+}

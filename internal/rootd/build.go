@@ -130,19 +130,6 @@ func (s *server) appImages(a accounts.App) string {
 	return a.Images()
 }
 
-// deployHold is a deploy's app lock, from its re-check through its RESULT, and a reconcile's: one build or settle of
-// an app at a time, so no two share its build dir or race its row. An approved app.start, stop or restart takes the
-// same lock (appRunHold is a run op's).
-func (s *server) deployHold(p pendingP) (unlock func()) {
-	switch {
-	case p.Name == "app.deploy":
-		return s.appLocks.lock(appLockKey(p.Agent, str(p.bound, "app"))) // a new app has its name before its M
-	case appRunOps[p.Name]:
-		return s.appLocks.lock(appLockKey(p.Agent, str(p.args, "app")))
-	}
-	return func() {}
-}
-
 // Recheck is the deploy's re-check, before its INTENT (§5.2): cas/ctx/<casDigest> is there and re-hashes to its
 // digest, else STALE{cas_changed}; its Containerfile, rendered with the bases system.info lists now, is the one P binds,
 // with the same base digest, else STALE{stale_base} (a bound base left bases.list or lost its archive). While the quota
@@ -575,12 +562,11 @@ func (s *server) recordDeploy(a accounts.App, p pendingP, img string) (dropped s
 	return dropped, err
 }
 
-// Reconcile settles a deploy whose INTENT has no RESULT, under its app lock, and never builds again: it stops any
-// build unit the app's user manager still runs and removes its build dir and any saved archive, then the row decides. The deploy's context
+// Reconcile settles a deploy whose INTENT has no RESULT, and never builds again: it stops any build unit the app's user
+// manager still runs and removes its build dir and any saved archive, then the row decides. The deploy's context
 // recorded on the app's row is executed, with its image; anything else failed, and a new app's row still building is
 // failed, keeping its M.
 func (appDeploy) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	defer s.deployHold(p)()
 	digest := str(p.bound, "casDigest")
 	var a accounts.App
 	n, err := s.taskOwner(p.Task)

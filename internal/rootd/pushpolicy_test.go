@@ -919,8 +919,13 @@ func TestUnsignedSet(t *testing.T) {
 	withRuntime(t, g.s, g.dir) // the app ops run as on a box, on an app with an image
 	g.s.podman = imagePodman("/app/run")
 	deployed(t, g, "other")
+	older := strings.Repeat("d", 64) // the image a rollback goes back to (#752)
+	if _, err := g.s.db.Exec(`UPDATE apps SET prev_image_digest=?1, manifest_hash=?1, prev_manifest_hash=?1 WHERE name='other'`, older); err != nil {
+		t.Fatal(err)
+	}
 	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "workspace.snapshot": {}, "workspace.restore": {"id": snap},
 		"app.start": {"app": "other"}, "app.stop": {"app": "other"}, "app.restart": {"app": "other"},
+		"app.rollback": {"app": "other", "imageDigest": older}, "app.remove": {"app": "other"},
 		"repo.push":     {"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA},
 		"gh.pr.create":  {"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b"},
 		"gh.pr.comment": {"remote": "origin", "number": 7, "body": "b"}, "gh.issue.comment": {"remote": "origin", "number": 7, "body": "b"},

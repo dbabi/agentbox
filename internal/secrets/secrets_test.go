@@ -68,6 +68,25 @@ func TestFindMAC(t *testing.T) {
 	}
 }
 
+// app.logs (#752): each match goes to the token and nothing beside it does; two that touch give two tokens, and an AWS
+// key inside another token goes with it. Text under a rule's entropy floor stays.
+func TestRedact(t *testing.T) {
+	gh := tok("gh"+"p_", 36, alnum)
+	aws := tok("AK"+"IA", 16, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+	low := "gh" + "p_" + strings.Repeat("a", 36)
+	for in, want := range map[string]string{
+		"":                                    "",
+		"no token\n":                          "no token\n",
+		"a " + gh + "\nb " + aws + ", " + low: "a [x]\nb [x], " + low,
+		gh + gh:                               "[x][x]",
+		"sk-ant-" + "api03-" + strings.Repeat("a", 29) + "-" + aws + "-" + strings.Repeat("bC3", 14) + "AA": "[x]",
+	} {
+		if got := string(Redact([]byte(in), "[x]")); got != want {
+			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // #289: a match whose SHA-256 is one of the workspace's task canaries is counted apart, not a hit. A real-shaped key
 // beside it is still a hit, and so is a canary not in the set (a key the box never minted).
 func TestFindCanaries(t *testing.T) {
