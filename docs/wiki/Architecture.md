@@ -178,18 +178,19 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   - reboots from kernel panics and emergency shells;
   - a commit deadline, 900 s by default;
   - a 60 s watchdog.
-- The health check is basic today. It checks seven things:
-  - systemd reports `running`;
-  - `/boot` is the trial's own boot dir;
-  - the booted kernel's modules exist;
-  - `/` has at least 2 GiB free;
-  - there is an IPv4 default route;
+- A trial is healthy only when all of these hold:
+  - systemd reports `running`, `/boot` is the trial's own boot dir, and the booted kernel's modules exist;
+  - every unit of the release is loaded, the enabled ones run, and so does ntfy;
+  - the firewall is as rootd recorded it, and this boot needed no repair of it;
+  - the disk has its reserve free (`disk.reserve_bytes`, 2 GiB by default);
+  - the trial has each of these that the generation before it had: a default route, an answer from DNS, a running Tailscale;
+  - the commit deadline runs;
   - rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md));
   - nothing holds ntfy or Tailscale down (next item).
 - *Built (milestone 7):* a change that has `ntfy` or `tailscale` can alter their state so that the old version can't read it.
   So rootd stops both before the reboot and saves their state. After a fallback, reconcile puts it back before either starts.
   A service whose state can't be saved or put back stays down alone ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
-- Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
+- Before those checks, `agentbox-health.service` runs `fwcheck --repair`, which restores an altered firewall table.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one OS change runs at a time.
   A row in `rootd.db` is the OS lock, from the last check before the build to the end of the trial, across the reboot.
@@ -1252,7 +1253,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
-| The disk is nearly full | New task dispatch pauses at 92% used. Audit and control state keep a reserve, so admin operations still run. | auditd's disk-full mode and the `2/0` reserve are built. Dispatch is designed. |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |
 
 ## Security model in brief
 

@@ -44,6 +44,10 @@ func (s *server) readStopped() (n osStopped, err error) {
 	return n, nil
 }
 
+// StoppedUnits names the services that rootd stopped in this boot for an OS change, for the health check: each is down on
+// purpose, and rootd alerts about one that it can't start again (#741).
+func StoppedUnits() ([]string, error) { n, err := new(server).readStopped(); return n.Units, err }
+
 // osSaveServices is the reboot step's part before the arm of gen, whose plan has ntfy or tailscale. An armed trial can boot
 // at any reboot, so their snapshots come first, and only of what is stopped. The caller runs startServices after an error.
 func (s *server) osSaveServices(id, gen string) error {

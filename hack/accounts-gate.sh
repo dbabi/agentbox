@@ -14,7 +14,8 @@
 #          the parts never sum past 75% (#218). os health alerts once while PSI's full avg60 says 10% (a PSI file bound
 #          in its own mount namespace), and the real one, under 5%, ends the condition (#218). Workspace, storage and
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
-#          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With drop_subtree_threshold 1
+#          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With the
+#          agent over its quota, reconcile still sets its workspace back to 0700 (#741). With drop_subtree_threshold 1
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's user manager, refuses file.write
 #          through the task gate and task new with BUSY and alerts; after its rescan the flag is 0, the user manager
 #          thaws and 1/N gives EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and
@@ -182,6 +183,16 @@ check "an agent at its 64 MiB quota gets EDQUOT" 'e=$(runuser -u ag-$QA -- dd if
 check "  ... and its storage shares the quota: EDQUOT there too" '! runuser -u ag-$QA -- dd if=/dev/urandom of=$ST/more bs=1M count=8 conv=fsync'
 check "  ... while system state (outside 2/0) still writes 100 MiB" 'mkdir -p $M/audit && dd if=/dev/urandom of=$M/audit/gate-fill bs=1M count=100 conv=fsync && [ $(stat -c %s $M/audit/gate-fill) = $((100 << 20)) ]'
 rm -f $M/audit/gate-fill $W/fill $ST/more
+# #741: every unit waits for reconcile at boot, so no quota may stop what it writes. An agent can go over its own: a delete
+# writes metadata that no quota stops, and a snapshot keeps the copy it replaces. Btrfs then refuses even a chown that
+# changes nothing.
+check "#741 an agent goes over its own 64 MiB quota: a snapshot, then deletes; before, it opened its workspace to 0755" '
+  (cd $W && runuser -u ag-$QA -- sh -c "chmod 0755 . && mkdir d && seq -f d/one-of-many-files-with-a-long-name-%g 8000 | xargs touch; dd if=/dev/urandom of=fill bs=64k" || :) &&
+  btrfs subvolume snapshot -r -i 1/$NA $W $D/agents/$QA/gate-snap && sync && (cd $W && runuser -u ag-$QA -- sh -c "ls d | awk \"NR % 7 == 0\" | sed s,^,d/, | xargs rm") && sync &&
+  qg 1/$NA exclusive && [ "$(qg 1/$NA exclusive)" -gt $((64 << 20)) ] && [ "$(stat -c "%u %a" $W)" = "$UA 755" ]'
+check "  ... reconcile still passes and makes it 0700 again; then the quotas hold root and the agent as before" '$A reconcile &&
+  [ "$(stat -c "%u %a" $W)" = "$UA 700" ] && grep -qx 0 /sys/fs/btrfs/*-*/quota_override && ! runuser -u ag-$QA -- touch $W/more'
+rm -rf $W/d $W/fill && btrfs subvolume delete $D/agents/$QA/gate-snap >/dev/null && btrfs subvolume sync $D
 # #79: a snapshot drop past qgroups/drop_subtree_threshold makes qgroups inconsistent; rootd fences the 2/0 writers until
 # a rescan. The hold file keeps the fence up while the checks look; rootd restarts once to read its env, which also
 # has task.start skip the launch (AGENTBOX_TEST_NO_LAUNCH), so a task of $QA's gives the fence check its gate socket.

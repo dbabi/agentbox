@@ -100,6 +100,10 @@ func LimitCAS(b budgets.Budgets) error {
 // Space is the pool's size and the bytes free to an unprivileged writer: binding admission's room check (#738).
 func Space() (size, free uint64, err error) { return fsSpace(Agentbox) }
 
+// UsedPct is the pool's use in percent, rounded down, from Space's size and free: health's disk alert, and what stops new
+// tasks (§3.3, #741).
+func UsedPct(size, free uint64) uint64 { return (size - min(free, size)) * 100 / max(size, 1) }
+
 // Free is the pool's free bytes with every write counted (#29): statfs counts a write only once btrfs has committed it, up
 // to 30 s later, so what buffered and allocated data waits to take comes off it. dir is the pool's AllocationDir.
 func Free(dir string) (uint64, error) {
@@ -160,6 +164,19 @@ func ensureSubvol(p string) error {
 		return fmt.Errorf("quota: %s is a plain directory, not a btrfs subvolume (§3.2), so qgroup 2/0 can't cap it", p)
 	}
 	return nil
+}
+
+// Override lets root write past every qgroup limit until the returned func runs: the kernel then holds no process with
+// CAP_SYS_RESOURCE to one, and no agent, app or broker has it. Reconcile goes over the stores at each boot, and every unit
+// waits for it. In a full 2/0, or in the 1/N of an agent that filled its own, btrfs refuses even a chown that changes
+// nothing with EDQUOT, so without this the box would stay down until a human frees space (#741).
+func Override() (end func() error, err error) {
+	d, err := qgroupsDir()
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.Join(filepath.Dir(d), "quota_override")
+	return func() error { return os.WriteFile(p, []byte("0"), 0) }, os.WriteFile(p, []byte("1"), 0)
 }
 
 func rootID(p string) (string, error) {

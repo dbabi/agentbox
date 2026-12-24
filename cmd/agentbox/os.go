@@ -342,25 +342,25 @@ func tellRootd(op, gen string) error {
 var healthBox = struct {
 	lock      func(wait bool) (func(), error)
 	pending   func() (*gens.Pending, error)
-	health    func() []string
+	health    func(trial *gens.Pending) []string
 	booted    func() (gen, k string, err error)
 	committed func() (string, error)
 	tell      func(op, gen string) error
-}{gens.Lock, gens.ReadPending, boxHealth, gens.Booted, gens.CommittedEntry, tellRootd}
-
-// boxHealth is gens.Health, the phone path's serve check (§3.3: Tailscale and its serve config, #344), and whether ntfy
-// and Tailscale may run (#573).
-func boxHealth() []string { return slices.Concat(gens.Health(), phoneHealth(), serviceHealth()) }
+	deadline  func(entry string) (bool, error)
+	fallBack  func() error
+}{gens.Lock, gens.ReadPending, boxHealth, gens.Booted, gens.CommittedEntry, tellRootd, deadlineOn, fallBack}
 
 // osHealth runs from agentbox-health.timer. It only reads the box and tells rootd what it found, and rootd starts the unit
 // that acts on it (#740): os.healthy has it commit the healthy trial that runs, and os.settled, from the committed
 // generation, healthy or not, has it mark a trial the box fell back from failed, restore a lost saved_entry, and repair a
-// stale grub.cfg. An unhealthy trial waits: the boot deadline falls back. It exits 0 unless it can't run, so a
+// stale grub.cfg. An unhealthy trial waits: the boot deadline falls back. A trial that runs with no deadline has nothing
+// that would, so this alerts and reboots into the committed generation itself (#741). It exits 0 unless it can't run, so a
 // not-yet-healthy trial never fails a unit. A run while a unit that writes /bootpart works is skipped, with exit 0, but
-// for its memory and unit checks.
+// for its memory, disk and unit checks.
 func osHealth() error {
 	checkMemory() // also on a run that the lock skips
-	checkUnits()  // so is the unit check (#755)
+	checkDisk()
+	checkUnits() // so is the unit check (#755)
 	b := healthBox
 	unlock, err := b.lock(false)
 	if errors.Is(err, gens.ErrLocked) {
@@ -375,11 +375,25 @@ func osHealth() error {
 	if err != nil {
 		return err
 	}
-	bad := b.health()
+	gen, k, err := b.booted()
+	var trial *gens.Pending
+	if err == nil && p != nil && p.Entry == gens.Entry(gen, k) {
+		trial = p
+	}
+	var bad []string
+	if trial != nil {
+		if on, derr := b.deadline(trial.Entry); derr != nil {
+			bad = []string{fmt.Sprintf("%s not checked: %v", deadlineUnit, derr)}
+		} else if !on {
+			fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s runs without %s; rebooting into the committed generation\n", trial.Entry, deadlineUnit)
+			alert("trial-deadline", "agentbox: os apply", "an os apply trial ran without its boot deadline, so nothing would fall back from it: the box reboots into the committed generation now")
+			return b.fallBack()
+		}
+	}
+	bad = append(bad, b.health(trial)...)
 	for _, x := range bad {
 		fmt.Fprintln(os.Stderr, "agentbox: health:", x)
 	}
-	gen, k, err := b.booted()
 	if err != nil {
 		return err
 	}
@@ -388,13 +402,13 @@ func osHealth() error {
 			fmt.Fprintf(os.Stderr, "agentbox: health: rootd did not take %s of %s: %v; the next run sends it again\n", op, gen, err)
 		}
 	}
-	if p != nil && p.Entry == gens.Entry(gen, k) {
+	if trial != nil {
 		if len(bad) > 0 {
-			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", p.Entry)
+			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", trial.Entry)
 			return nil
 		}
 		if commitHeld() {
-			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s is healthy and held (AGENTBOX_TEST_OS_HOLD)\n", p.Entry)
+			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s is healthy and held (AGENTBOX_TEST_OS_HOLD)\n", trial.Entry)
 			return nil
 		}
 		tell("os.healthy")
