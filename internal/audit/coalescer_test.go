@@ -211,6 +211,44 @@ func TestCoalescerSession(t *testing.T) {
 	}
 }
 
+// An app's refusals (#750) go out in the app form: its M and no task. Its windows and its cap are its own, apart from
+// another app's of the same subject, and FlushApp at its revoke sends their counts and its DENY_FLOOD, and no other
+// app's.
+func TestCoalescerApp(t *testing.T) {
+	c := &Coalescer{}
+	deny := func(m int64, i int) (ops.DenyRecord, string) {
+		r := ops.DenyRecord{ID: ids.New(ids.Denial), Code: "EGRESS_NOT_ALLOWLISTED", What: "app", By: "proxy", App: &m,
+			Subject: &ops.Subject{Host: fmt.Sprintf("h%d.example.com", i), Port: 443}}
+		return r, c.Deny(r)
+	}
+	r7, id7 := deny(7, 0)
+	r8, id8 := deny(8, 0)
+	if id7 != r7.ID || id8 != r8.ID {
+		t.Fatalf("two apps' refusals of one host got %s and %s: each is its own", id7, id8)
+	}
+	if _, id := deny(7, 0); id != id7 {
+		t.Fatalf("a repeat got %s, not the window's id %s", id, id7)
+	}
+	q := queued(t, c)
+	if len(q) != 2 || q[0]["app"] != int64(7) || q[1]["app"] != int64(8) || q[0]["task"] != nil {
+		t.Fatalf("records %v, want app 7's and app 8's, with no task", q)
+	}
+	c.groups[denyGroup{app: 7, by: "proxy"}].sent = denyCap
+	deny(7, 1)
+	if _, id := deny(8, 1); id == id8 || len(queued(t, c)) != 1 {
+		t.Fatal("app 7 past its cap: app 8's next refusal sent no record of its own")
+	}
+	c.FlushApp(7)
+	q = queued(t, c)
+	if len(q) != 2 || q[0]["id"] != id7 || q[0]["count"] != int64(2) || q[0]["app"] != int64(7) {
+		t.Fatalf("FlushApp sent %v, want h0's count, then one DENY_FLOOD", q)
+	}
+	one(t, q[1:], "DENY_FLOOD", map[string]any{"app": int64(7), "by": "proxy", "count": 1})
+	if len(c.wins) != 2 || len(c.groups) != 1 {
+		t.Fatalf("after app 7's revoke: %d windows and %d groups, want app 8's 2 and 1", len(c.wins), len(c.groups))
+	}
+}
+
 // rootd's NEEDS_SIGNATURE records (#349): an ask is a refusal of its own, keyed by its pending id. Two asks of one key
 // otherwise each send their own record under their own id; a resubmission of one in its window is a repeat of it.
 func TestCoalescerAsks(t *testing.T) {

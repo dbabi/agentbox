@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -213,6 +214,75 @@ func TestRootdUnitSandbox(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+// #750: the proxy's sandbox, pinned. It writes its run dir, the module cache and, for the apps' egress sockets,
+// /run/agentbox-apps, whose "-" keeps a box with no such dir up; every other sandbox line stays as it is, and [Service]
+// gains no key.
+func TestProxyUnitSandbox(t *testing.T) {
+	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-proxy.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxySandbox(string(u)); err != nil {
+		t.Fatal(err)
+	}
+	const rw = "ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache -/run/agentbox-apps\n"
+	for name, c := range map[string]struct {
+		old, new string
+		ok       bool
+	}{
+		"loses /run/agentbox-apps":     {rw, "ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache\n", false},
+		"needs /run/agentbox-apps":     {rw, strings.Replace(rw, "-/run/agentbox-apps", "/run/agentbox-apps", 1), false},
+		"loses the cache":              {rw, "ReadWritePaths=/run/agentbox-proxy -/run/agentbox-apps\n", false},
+		"gains control":                {rw, strings.Replace(rw, "\n", " /var/lib/agentbox/control\n", 1), false},
+		"gains /srv":                   {rw, strings.Replace(rw, "\n", " -/srv\n", 1), false},
+		"a second ReadWritePaths line": {rw, rw + "ReadWritePaths=/srv\n", false},
+		"a new BindPaths line":         {rw, rw + "BindPaths=/srv\n", false},
+		"a new [Unit] line":            {"StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nConditionPathExists=/var/lib/agentbox\n", true},
+		"loses NoNewPrivileges":        {"NoNewPrivileges=yes\n", "", false},
+		"ProtectSystem full":           {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
+		"UMask 0077":                   {"UMask=0117\n", "UMask=0077\n", false},
+		"AF_NETLINK too":               {"AF_INET AF_INET6\n", "AF_INET AF_INET6 AF_NETLINK\n", false},
+		"DNS of its own":               {"InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket\n", "", false},
+		"a capability":                 {"CapabilityBoundingSet=\n", "CapabilityBoundingSet=CAP_NET_ADMIN\n", false},
+		"an ambient capability":        {"CapabilityBoundingSet=\n", "CapabilityBoundingSet=\nAmbientCapabilities=CAP_CHOWN\n", false},
+	} {
+		if !strings.Contains(string(u), c.old) {
+			t.Fatalf("%s: no %q", name, c.old)
+		}
+		if err := proxySandbox(strings.Replace(string(u), c.old, c.new, 1)); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// proxySandbox checks agentbox-proxy.service's [Service] section against the pin: each sandbox line as it is, and no key
+// but those and the ones that say how it runs.
+func proxySandbox(unit string) error {
+	pinned := []string{"User=agentbox-proxy", "Group=agentbox-proxy", "UMask=0117", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+		"InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket", "ProtectSystem=strict", "ProtectHome=yes",
+		"ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache -/run/agentbox-apps", "PrivateTmp=disconnected", "NoNewPrivileges=yes",
+		"MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=seccomp",
+		"SystemCallArchitectures=native", "CapabilityBoundingSet="}
+	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "Restart", "RestartPreventExitStatus", "RestartSec"}
+	_, service, _ := strings.Cut(unit, "\n[Service]\n")
+	var got []string
+	for l := range strings.Lines(service) {
+		l = strings.TrimSpace(l)
+		if k, _, ok := strings.Cut(l, "="); ok && !strings.HasPrefix(l, "#") && !slices.Contains(other, k) {
+			got = append(got, l)
+		}
+	}
+	for _, l := range pinned {
+		if !slices.Contains(got, l) {
+			return errors.New("no " + l + " line")
+		}
+	}
+	if len(got) != len(pinned) {
+		return fmt.Errorf("[Service] has %q, the pin %q", got, pinned)
+	}
+	return nil
 }
 
 // rootdSandbox checks agentbox-rootd.service's sandbox lines against the pin.
