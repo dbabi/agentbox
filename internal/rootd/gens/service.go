@@ -24,10 +24,12 @@ var Services = []Service{
 
 // Vars, so the tests can move them off the box.
 var (
-	SnapshotsDir = "/.snapshots"                 // where @snapshots is mounted
-	restoreTop   = "/run/agentbox-service-state" // a restore's own mount of the btrfs top level
-	reconciled   = "/run/agentbox-reconciled"    // reconcile looked at this boot's trial before
+	SnapshotsDir = "/.snapshots"              // where @snapshots is mounted
+	reconciled   = "/run/agentbox-reconciled" // reconcile looked at this boot's trial before
 	exchange     = Exchange
+	// restoreTop is a restore's own mount of the btrfs top level, which has every generation's setuid files. The mount
+	// hides the mode of the dir it is on, so only root can enter the dir above.
+	restoreTop = "/run/agentbox-service-state/top"
 )
 
 // Hold, if set, waits before the step of a restore that point names, so a gate can cut the power there. Nil, as on every

@@ -215,6 +215,27 @@ func TestRestore(t *testing.T) {
 	check("the boot after")
 }
 
+// TestRestoreTop: a restore mounts the btrfs top level, which has every generation's setuid files, below a dir that only
+// root can enter: the mount hides the mode of the dir it is on (#573).
+func TestRestoreTop(t *testing.T) {
+	top := restoreTop
+	b := newBox(t)
+	b.armState()
+	b.boot("gen-2", "boot-2")
+	restoreTop = filepath.Join(b.dir, top)
+	if err := os.Mkdir(filepath.Join(b.dir, "run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	SettleServices() // it restores nothing: the box's mount tool mounts nothing there
+	fi, err := os.Stat(filepath.Dir(restoreTop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := fi.Mode().Perm(); m != 0o700 {
+		t.Errorf("%s has mode %v: anyone can reach the mount below it", filepath.Dir(top), m)
+	}
+}
+
 // restoreSteps are the points at which a power cut stops a restore: before its record, and before each step after it.
 var restoreSteps = []string{"record", "unmount", "copy", "exchange", "move", "mount"}
 

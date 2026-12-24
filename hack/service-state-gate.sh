@@ -37,8 +37,8 @@ G=none; [ "$BOOT" = uefi ] || G=none-bios
 [ $# -gt 0 ] || set -- install fallback cuts commit phone
 DEADLINE=${DEADLINE:-240}
 OUT="$VM/service-state-gate.txt" LOG="$VM/service-state-gate.log"
-N=/var/lib/agentbox/service-gate # the box half's dir
-T=/run/agentbox-service-state    # a restore's own mount of the btrfs top level (gens.restoreTop)
+N=/var/lib/agentbox/service-gate  # the box half's dir
+T=/run/agentbox-service-state/top # a restore's own mount of the btrfs top level (gens.restoreTop)
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -149,7 +149,7 @@ for u, token in d.execute("SELECT u.user, t.token FROM user_token t JOIN user u 
 P
 cat > $N/lib.sh <<'LIB'
 cd /
-M=/var/lib/agentbox B=$M/current/bin/agentbox N=$M/service-gate S=/.snapshots T=/run/agentbox-service-state
+M=/var/lib/agentbox B=$M/current/bin/agentbox N=$M/service-gate S=/.snapshots T=/run/agentbox-service-state/top
 hold() { touch "/var/lib/agentbox/service-gate/hold/$1"; }
 go() { rm "/var/lib/agentbox/service-gate/hold/$1"; }
 nohold() { rm -f /var/lib/agentbox/service-gate/hold/* /var/lib/agentbox/service-gate/next/*; }
@@ -394,6 +394,9 @@ EOF
   fall ntfy-record
   vcheck "  ... the boot after the deadline is the committed generation's, and waits before the restore's first step" <<'EOF'
 within 300 held ntfy-record && [ "$(booted)" = "$(committed)" ] && [ "$(schema /var/lib/ntfy)" = 6 ] && [ -e $M/os/pending.json ]
+EOF
+  vcheck "  ... only root reaches the restore's own mount of the btrfs top level" <<'EOF'
+[ -d $T/@snapshots ] && runuser -u nobody -- test -d ${T%/*} && ! runuser -u nobody -- test -d $T/@snapshots
 EOF
   off
   qemu-img snapshot -d cuts "$VM/disk.qcow2" 2>/dev/null || : # an earlier run's
