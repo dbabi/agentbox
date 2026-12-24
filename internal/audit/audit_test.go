@@ -590,9 +590,10 @@ func TestRepeats(t *testing.T) {
 			}
 			if n := len(b.s.repeats); typ == "TAINT" {
 				b.ok("git", `{"type":"TAINT","subject":"ref:claude/app:refs/heads/x","source":"push:task:T1"}`)
+				b.ok("keys", `{"type":"LLM","task":"task_01JF0000000000000000000000","agent":"a","vendor":"local","requestTainted":true}`)
 				b.ok("proxy", strings.Replace(rec, "{", `{"pad":[`+strings.Repeat("0,", maxRepeatLen)+`0],`, 1))
 				if len(b.s.repeats) != n {
-					t.Fatalf("auditd remembers a branch's taint or a record over maxRepeatLen: %v", b.s.repeats)
+					t.Fatalf("auditd remembers a branch's taint, a model request or a record over maxRepeatLen: %v", b.s.repeats)
 				}
 			}
 
