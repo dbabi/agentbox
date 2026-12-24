@@ -7,7 +7,8 @@
 //   - a file is read only if fstat on the open fd says it is regular, so a FIFO, device or socket swapped in after the
 //     listing is refused;
 //   - every read has a size cap, or skips the file's holes (File.NextData), so a sparse file of any size costs at most
-//     the cap, or what it stores.
+//     the cap, or what it stores;
+//   - a walk holds at most maxHeld bytes of the tree, however many entries it has: past that it stops (TreeError).
 //
 // A symlink is never followed: a walk reports it, with its target, as a link.
 package wsfs
@@ -37,6 +38,29 @@ var (
 // MaxDepth bounds a walk: each level holds one open dir, and a tree any deeper than this is refused.
 const MaxDepth = 256
 
+// maxHeld bounds the memory a walk takes for the tree: the names of each dir from the root down to the one it is in,
+// each counted with nameCost, and what its caller keeps (Entry.Keep). The agent makes the entries, and only its disk quota
+// bounds their number: 190,000 links, all that 1 GiB takes, took rootd to 1.6 GiB (#914). One dir can hold 230,000 names of
+// 255 bytes, or 1.2 million of 20; the largest dir in the npm packages counted for the bound has 43,009 files (a var:
+// tests lower it).
+var maxHeld = 64 << 20
+
+// nameCost is what a held name takes beside its bytes: its string, and what the allocator adds.
+const nameCost = 32
+
+// TreeError is a walk, or a reader of a tree, that stopped at something it doesn't take in: Path, a dir or a file below
+// Root, is what someone has to delete or make smaller, and Why says why, in fixed words: never what the agent wrote.
+// Nothing after it was read, so no caller may take the tree for checked.
+type TreeError struct{ Root, Path, Why string }
+
+// The two that a walk itself stops at.
+const (
+	TooMany = "has too many files or links (agentbox holds at most 64 MiB of a tree's names and links)"
+	TooDeep = "is more than 256 directories deep"
+)
+
+func (e *TreeError) Error() string { return fmt.Sprintf("%q %s", e.Path, e.Why) }
+
 // Entry is one entry of a walk, from fstatat on its parent's open dir.
 type Entry struct {
 	Rel   string      // slash-separated, relative to the walk's root; "." for the root
@@ -48,6 +72,7 @@ type Entry struct {
 	Size  int64
 	Ctime time.Time // a session can't set ctime back, so it bounds when the entry last changed
 	dir   int       // the parent's fd, open only during the callback
+	walk  *walk
 }
 
 func (e Entry) IsDir() bool { return e.Mode.IsDir() }
@@ -89,9 +114,21 @@ func (e Entry) Readlink() (string, error) {
 	return string(buf[:n]), nil
 }
 
+// Keep counts n bytes that the caller of a walk keeps for e past its callback. An error, for the callback to return, is
+// the walk's *TreeError: the walk and its caller would hold more than maxHeld.
+func (e Entry) Keep(n int) error {
+	l := &e.walk.open[len(e.walk.open)-1]
+	l.kept += n
+	return e.walk.hold(n)
+}
+
+// Stop is the walk's *TreeError for a bound of its caller's own: why, of the dir to blame.
+func (e Entry) Stop(why string) error { return &TreeError{e.walk.root, e.walk.blame(), why} }
+
 // Walk calls fn for root (Rel ".") and every entry under it, depth first, in lexical order, the way
 // filepath.WalkDir does. fn returning fs.SkipDir for a dir skips what is under it. A symlink is passed to fn and not
-// followed. root itself is trusted: it is a path rootd built, not one the agent chose.
+// followed. root itself is trusted: it is a path rootd built, not one the agent chose. A tree deeper than MaxDepth, or one
+// that takes more memory than maxHeld, ends the walk with a *TreeError.
 func Walk(root string, fn func(Entry) error) error {
 	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -102,23 +139,67 @@ func Walk(root string, fn func(Entry) error) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	e := entry(".", ".", -1, &st)
-	if err := fn(e); err != nil {
+	w := &walk{root: root, fn: fn, open: []level{{rel: "."}}}
+	if err := fn(w.entry(".", ".", -1, &st)); err != nil {
 		if err == fs.SkipDir {
 			return nil
 		}
 		return err
 	}
-	return walkDir(fd, ".", 1, fn)
+	return w.dir(fd, ".")
 }
 
-func walkDir(fd int, rel string, depth int, fn func(Entry) error) error {
-	if depth > MaxDepth {
-		return &fs.PathError{Op: "walk", Path: rel, Err: fmt.Errorf("more than %d dirs deep", MaxDepth)}
+// walk is one Walk: open is the dirs from the root down to the one it is in, and held what it and its caller hold.
+type walk struct {
+	root string
+	fn   func(Entry) error
+	open []level
+	held int
+	most level // the deepest dir it left that the caller keeps more than half of held for
+}
+
+// level is a dir that a walk is in: the bytes of its names, held until the walk leaves it, and what the caller keeps for
+// what is under it.
+type level struct {
+	rel         string
+	names, kept int
+}
+
+// hold counts n bytes more, up to maxHeld.
+func (w *walk) hold(n int) error {
+	if w.held += n; w.held <= maxHeld {
+		return nil
 	}
-	names, err := readNames(fd)
+	return &TreeError{w.root, w.blame(), TooMany}
+}
+
+// blame is the deepest dir that holds more than half of what is held, for its names and all that is under it: without
+// that dir the walk goes on, and a tree of many small dirs is one to delete, not a thousand.
+func (w *walk) blame() string {
+	if 2*w.most.kept > w.held {
+		return w.most.rel
+	}
+	i, sum := len(w.open)-1, 0
+	for ; i > 0; i-- {
+		if sum += w.open[i].names + w.open[i].kept; 2*sum > w.held {
+			break
+		}
+	}
+	return w.open[i].rel
+}
+
+// dir walks the open dir fd, the last of w.open.
+func (w *walk) dir(fd int, rel string) error {
+	names, err := readNames(fd, rel, func(names []string) error {
+		n := 0
+		for _, s := range names {
+			n += len(s) + nameCost
+		}
+		w.open[len(w.open)-1].names += n
+		return w.hold(n)
+	})
 	if err != nil {
-		return &fs.PathError{Op: "readdir", Path: rel, Err: err}
+		return err
 	}
 	for _, name := range names {
 		r := name
@@ -132,40 +213,72 @@ func walkDir(fd int, rel string, depth int, fn func(Entry) error) error {
 			}
 			return &fs.PathError{Op: "fstatat", Path: r, Err: err}
 		}
-		e := entry(r, name, fd, &st)
-		err := fn(e)
+		e := w.entry(r, name, fd, &st)
+		err := w.fn(e)
 		if err == fs.SkipDir || (err == nil && !e.IsDir()) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
+		if len(w.open) == MaxDepth {
+			return &TreeError{w.root, r, TooDeep}
+		}
 		sub, err := openDir(fd, name)
 		if err != nil {
 			return &fs.PathError{Op: "openat2", Path: r, Err: err}
 		}
-		err = walkDir(sub, r, depth+1, fn)
+		w.open = append(w.open, level{rel: r})
+		err = w.dir(sub, r)
 		unix.Close(sub)
 		if err != nil {
 			return err
 		}
+		w.leave()
 	}
 	return nil
 }
 
-func readNames(fd int) ([]string, error) {
+// leave drops the last of w.open: its names go, and what the caller keeps for it counts for its parent.
+func (w *walk) leave() {
+	i := len(w.open) - 1
+	l := w.open[i]
+	w.open = w.open[:i]
+	w.open[i-1].kept += l.kept
+	w.held -= l.names
+	if 2*w.most.kept <= w.held && 2*l.kept > w.held {
+		w.most = l
+	}
+}
+
+// readNames is the names in dir fd, at path rel, sorted. It reads them in batches and passes each to take, whose error ends
+// the read: a dir of a million names costs no more than what take lets through.
+func readNames(fd int, rel string, take func([]string) error) ([]string, error) {
 	d, err := unix.Dup(fd)
 	if err != nil {
-		return nil, err
+		return nil, &fs.PathError{Op: "readdir", Path: rel, Err: err}
 	}
 	f := os.NewFile(uintptr(d), "dir")
 	defer f.Close()
-	names, err := f.Readdirnames(-1)
+	var names []string
+	for {
+		b, err := f.Readdirnames(batch)
+		if err := take(b); err != nil {
+			return nil, err
+		}
+		names = append(names, b...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, &fs.PathError{Op: "readdir", Path: rel, Err: err}
+		}
+	}
 	slices.Sort(names)
-	return names, err
+	return names, nil
 }
 
-func entry(rel, name string, dir int, st *unix.Stat_t) Entry {
+func (w *walk) entry(rel, name string, dir int, st *unix.Stat_t) Entry {
 	m := fs.FileMode(st.Mode & 0o777)
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFDIR:
@@ -181,7 +294,7 @@ func entry(rel, name string, dir int, st *unix.Stat_t) Entry {
 	case unix.S_IFBLK:
 		m |= fs.ModeDevice
 	}
-	return Entry{Rel: rel, Name: name, Mode: m, UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir}
+	return Entry{Rel: rel, Name: name, Mode: m, UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir, walk: w}
 }
 
 var openFn = openat // tests swap in openatNames

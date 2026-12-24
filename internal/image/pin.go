@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -130,19 +130,25 @@ func FromLayout(dir string, w io.Writer) error {
 		return err
 	}
 	defer root.Close()
-	ents, err := fs.ReadDir(root.FS(), "blobs/sha256")
+	var ents []string
+	d, err := root.Open("blobs/sha256")
+	if err == nil {
+		ents, err = d.Readdirnames(MaxLayers + 5) // not all: the unit can leave any number (#914)
+		d.Close()
+	}
 	if err != nil {
-		return refuse(BadArchive, "the layout has no blobs/sha256 (%v)", err)
+		return refuse(BadArchive, "the layout has no blobs/sha256, or none in it (%v)", err)
 	}
 	if len(ents) > MaxLayers+4 { // the index, the manifest, the config and the layers
-		return refuse(BadArchive, "the layout has %d blobs: at most %d", len(ents), MaxLayers+4)
+		return refuse(BadArchive, "the layout has more than %d blobs", MaxLayers+4)
 	}
+	slices.Sort(ents)
 	var names []string
-	for _, e := range ents { // ReadDir sorts them, and blobs/ sorts before index.json and oci-layout
-		if !blobName.MatchString("blobs/sha256/" + e.Name()) {
-			return refuse(BadArchive, "the layout's blob %.80q is not named by its sha256", e.Name())
+	for _, n := range ents { // blobs/ sorts before index.json and oci-layout
+		if !blobName.MatchString("blobs/sha256/" + n) {
+			return refuse(BadArchive, "the layout's blob %.80q is not named by its sha256", n)
 		}
-		names = append(names, "blobs/sha256/"+e.Name())
+		names = append(names, "blobs/sha256/"+n)
 	}
 	names = append(names, "index.json", "oci-layout")
 	tw := tar.NewWriter(w)

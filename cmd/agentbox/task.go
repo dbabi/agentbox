@@ -234,7 +234,7 @@ func cmdSecretscan(args []string) error {
 		return err
 	}
 	r, err := secrets.Scan(*dir, in)
-	if err != nil {
+	if err != nil && r.Stopped == nil { // rootd tells the admin what stopped the scan, and how to delete it
 		return err
 	}
 	r.Netdevs = []string{}

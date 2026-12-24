@@ -531,13 +531,22 @@ func TestRestoreDiff(t *testing.T) {
 	if same, _ := diffTrees(nodes(snap), nodes(snap)); same.text != "" || same.deletes+same.adds+same.changes != 0 {
 		t.Errorf("a tree against itself: %+v", same)
 	}
-	// a walk that fails names its path, and a name in it that holds a token as the scan shows it
+	// a walk that fails names its path without a name that holds a token: with the way out for the live tree, and none
+	// for a snapshot, which nobody can delete anything from (#914)
 	deep := filepath.Join(t.TempDir(), "deep")
 	if err := os.MkdirAll(filepath.Join(deep, gh, strings.Repeat("d/", 260)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := diffTrees(nodes(deep), nodes(snap)); err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
-		t.Errorf("a walk past 256 dirs: %v", err)
+	if _, err = diffTrees(nodes(deep), nodes(snap)); err == nil {
+		t.Fatal("a walk past 256 dirs passed")
+	}
+	for live, want := range map[string]string{
+		deep: "something below '" + deep + "' is more than 256 directories deep: delete what it doesn't need",
+		snap: `this snapshot can't be restored: "(a name holding a github-pat)/d/d/`,
+	} {
+		if msg := diffErr(err, Account{Name: "a1", Workspace: live}); !strings.HasPrefix(msg, want) || strings.Contains(msg, gh) {
+			t.Errorf("a walk past 256 dirs: %s", msg)
+		}
 	}
 
 	// the 1 MiB cut: 6000 lines of 250-byte names, then a control path last in walk order

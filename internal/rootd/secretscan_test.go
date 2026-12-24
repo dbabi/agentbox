@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/secrets"
+	"agentbox/internal/wsfs"
 )
 
 // #104: a planted credential blocks the next task, naming the file and type; --ack-secrets with the count lets it
@@ -441,6 +443,26 @@ func TestScanArgv(t *testing.T) {
 	}
 	if slices.Contains(strings.Fields(a), "BindPaths") {
 		t.Error("a writable bind")
+	}
+}
+
+// #914: a scan that its unit's RuntimeMaxSec= ended had too much to read, so the refusal is of the workspace, with a way out.
+// One that failed before says why.
+func TestScanTime(t *testing.T) {
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\necho no unit >&2\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	defer func(d time.Duration) { scanTimeout = d }(scanTimeout)
+	scan := func(limit time.Duration) error {
+		scanTimeout = limit
+		_, _, err := runSecretScan(t.TempDir())(Account{Name: "claude", Workspace: "/w"}, nil, nil)
+		return err
+	}
+	if err := scan(time.Minute); err == nil || err.Error() != "the scan unit failed: exit status 1: no unit" {
+		t.Errorf("a unit that failed at once: %v", err)
+	}
+	if err := scan(0); !reflect.DeepEqual(err, &wsfs.TreeError{Root: "/w", Path: ".", Why: "takes the credential scan longer than 0s"}) {
+		t.Errorf("one that its time limit ended: %v", err)
 	}
 }
 

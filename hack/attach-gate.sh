@@ -54,7 +54,14 @@
 #          names the link, not what is behind it; a session-home credential file linked outside refuses the attach,
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
 #          changed control paths the refusal names the first 50 and prints no digest; attach status --changes lists
-#          them all with it, and that digest starts the attach, whose INTENT records it (#210). Every
+#          them all with it, and that digest starts the attach, whose INTENT records it (#210). big, an agent with 1 GiB
+#          of disk, has more in its workspace than rootd holds of a tree (#914): 300,000 empty files with 255-byte names
+#          refuse its first task, as 8,000 files of 16 MiB that are all hole did before, which the credential scan can't
+#          read in its 45 s. A session that fills the disk with such names leaves tasks blocked, and as many
+#          symlinks with 4,094-byte targets as fit refuse its attach. Each refusal gives the command that deletes them,
+#          and once that ran the task, the rescan and the attach work. at's tasks start meanwhile, and rootd's memory
+#          stays under 384 MiB. With rootd's MemoryMax= at 80 MiB, a check of such symlinks ends rootd: systemd has it
+#          back within 15 s, a running task runs on, and a live session ends, its block kept until --ack-restart. Every
 #          attach is INTENT, a tainted session writer, RESULT; no session unit is left; the chain verifies.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -515,6 +522,94 @@ check "#213 a session that exits 3: its end line says so, attach exits 1, and no
   [ -z "$d" ] || { typed /tmp/gate-x3-in | attach --cli bash --ack-control-changes=$d >/tmp/gate-x3 2>&1; r=$?; }; cat -v /tmp/gate-x3; echo "attach-exit=$r";
   [ $r = 1 ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 3" /tmp/gate-x3 &&
   grep -qF "agentbox: attach: the session failed or tasks stay blocked" /tmp/gate-x3 && $B attach status | grep -qF "\"blocks\":[]"'
+# #914: rootd holds a bounded part of the trees that agents fill. big has 1 GiB of disk; tasks run as sh scripts here
+BW=/var/lib/agentbox/data/workspaces/big BH=/var/lib/agentbox/data/agents/big/session-home
+cat > /tmp/gate-fill.py <<'PY'
+# gate-fill.py DIR NAMELEN TARGETLEN MAX: MAX empty files in DIR, or symlinks with targets so long, or as many as the quota takes
+import errno, os, sys, time
+d, width, target, most = sys.argv[1], int(sys.argv[2]), "t/" * (int(sys.argv[3]) // 2), int(sys.argv[4])
+os.makedirs(d, exist_ok=True)
+os.chdir(d)
+i = full = 0
+while i < most and full < 3:
+    name = str(i).rjust(width, "_")
+    try:
+        os.symlink(target, name) if target else os.close(os.open(name, os.O_CREAT | os.O_EXCL, 0o600))
+        i, full = i + 1, 0
+    except FileExistsError:
+        i += 1
+    except OSError as e:
+        if e.errno not in (errno.EDQUOT, errno.ENOSPC):
+            raise
+        full += 1  # btrfs reserves more than it uses: a sync gives the rest back
+        os.sync()
+        time.sleep(1)
+print("filled=%d" % i, flush=True)
+PY
+fill() { runuser -u ag-big -- python3 /tmp/gate-fill.py "$@"; } # as a task of big's could
+newtask() { $B task new --agent "$1" --cli sh --deadline 10m; }  # the script on stdin
+tid() { sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' "$1"; }
+ended() { $B task list | python3 -c 'import json,sys; print(next((t.get("end_reason") or "" for t in json.load(sys.stdin)["tasks"] if t["task"] == sys.argv[1]), ""))' "$1"; }
+# ran AGENT: a task of AGENT's starts, writes the workspace and completes
+ran() { w=/var/lib/agentbox/data/workspaces/$1; rm -f $w/.gate-ran; echo 'touch /workspace/.gate-ran' | newtask $1 >/tmp/gate-ran 2>&1; cat /tmp/gate-ran
+  for i in $(seq 300); do [ "$(ended "$(tid /tmp/gate-ran)")" = completed ] && [ -e $w/.gate-ran ] && return; sleep 0.2; done; return 1; }
+# way FILE: the command that the refusal in FILE gives
+way() { sed -n "s/.*also while the agent's tasks are blocked: \(.*\) (if it says permission denied.*/\1/p" "$1" | tail -1; }
+RP=$(systemctl show -P MainPID agentbox-rootd.service)
+peak0() { echo 5 > /proc/$RP/clear_refs; } # rootd's peak memory counts from here
+peak() { p=$(awk '/^VmHWM/ {print int($2 / 1024)}' /proc/$RP/status); echo "rootd's peak: $p MiB"; [ "$p" -lt 384 ]; }
+mkdir -p /run/systemd/system/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > /run/systemd/system/agentboxd.service.d/50-gate.conf
+systemctl daemon-reload && systemctl restart agentboxd.service
+check "#914 agent add: a second agent, big, with 1 GiB of disk" '$B agent add --name big --disk-bytes 1073741824 &&
+  i=0; until systemctl is-active -q user@$(id -u ag-big).service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+WAY="sudo -u ag-big rm -rf -- '$BW/a dir'"
+check "#914 8,000 files of 16 MiB that are all hole: the credential scan before big's first task doesn't end within its 45 s, and task new gives the commands that find and delete them" '
+  runuser -u ag-big -- sh -c "mkdir $BW/slow && cd $BW/slow && seq 8000 | xargs truncate -s 16M" && { echo true | newtask big >/tmp/gate-f0 2>&1; r=$?; cat /tmp/gate-f0; [ $r = 1 ]; } &&
+  grep -q "\"reason\":\"secret_scan_failed\"" /tmp/gate-f0 && grep -qF "$BW'\'' takes the credential scan longer than 45s" /tmp/gate-f0 &&
+  du=$(sed -n "s/.*, and \(sudo du -d1 --apparent-size [^ ]*\) gives their size.*/\1/p" /tmp/gate-f0) && { sh -c "$du" >/tmp/gate-du; cat /tmp/gate-du; grep -qE "^131[0-9]{6}[[:space:]]$BW/slow$" /tmp/gate-du; } &&
+  sh -c "$(way /tmp/gate-f0 | sed "s/PATTERN/slow/")" && [ ! -e $BW/slow ]'
+peak0
+check "#914 300,000 empty files with 255-byte names in big's workspace: the credential scan before its first task stops at them, and task new names the dir and the command that deletes it" '
+  fill "$BW/a dir" 255 0 300000 | grep -x filled=300000 && { echo true | newtask big >/tmp/gate-f1 2>&1; r=$?; cat /tmp/gate-f1; [ $r = 1 ]; } && grep -q "\"reason\":\"secret_scan_failed\"" /tmp/gate-f1 &&
+  grep -qF "\\\"a dir\\\" has too many files or links" /tmp/gate-f1 && [ "$(way /tmp/gate-f1)" = "$WAY" ]'
+check "  ... a task of at's starts, and one of big's once that command ran; rootd's memory stays under 384 MiB" '
+  ran at && sh -c "$(way /tmp/gate-f1)" && [ ! -e "$BW/a dir" ] && ran big && peak'
+mkdir -p $BH/.claude && printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' $TOK > $BH/.claude/.credentials.json && chmod 0600 $BH/.claude/.credentials.json && chown -R ag-big:ag-big $BH/.claude
+cp /tmp/gate-fill.py $BW/fill.py
+printf 'python3 /workspace/fill.py "/workspace/a dir" 255 0 9000000; exit\n' > /tmp/gate-f2-in
+peak0
+check "#914 a session fills big's disk with such files: its token scan stops at them, tasks stay blocked, and the end line gives the command; rootd's memory stays under 384 MiB" '
+  typed /tmp/gate-f2-in | timeout 900 $B attach --agent big --cli bash >/tmp/gate-f2 2>&1; cat -v /tmp/gate-f2; grep -qE "^filled=[3-9][0-9]{5}" /tmp/gate-f2 &&
+  grep -qF "token scan failed, tasks stay blocked: \"a dir\" has too many files or links" /tmp/gate-f2 && [ "$(way /tmp/gate-f2)" = "$WAY" ] && peak'
+check "  ... task new is refused for big, and a task of at's starts" 'echo true | newtask big >/tmp/gate-f3 2>&1; r=$?; cat /tmp/gate-f3; [ $r = 1 ] && grep -q attach_blocked /tmp/gate-f3 && ran at'
+check "  ... a rescan keeps the block and gives the same command; once it ran, a rescan lifts the block and a task of big's starts" '
+  $B attach rescan --agent big >/tmp/gate-f4; r=$?; cat /tmp/gate-f4; [ $r = 1 ] && [ "$(way /tmp/gate-f4)" = "$WAY" ] && B=$B sh /tmp/gate-blocked.sh attach_live &&
+  sh -c "$(way /tmp/gate-f4)" && $B attach rescan --agent big | grep -q "\"blocked\":false" && ran big'
+peak0
+check "#914 symlinks with 4,094-byte targets, as many as big's disk takes: its attach is refused within 20 s with the command that deletes them; rootd's memory stays under 384 MiB" '
+  fill "$BW/a dir" 20 4094 9000000 | grep -E "^filled=1[0-9]{5}$" && t=$(date +%s) && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f5 2>&1; r=$?; e=$(( $(date +%s) - t )); echo "refused after $e s"; cat /tmp/gate-f5;
+  [ $r = 1 ]; } && [ $e -le 20 ] && grep -qF "control paths: \"a dir\" has too many files or links" /tmp/gate-f5 && [ "$(way /tmp/gate-f5)" = "$WAY" ] && peak'
+check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-f5)" && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f6 2>&1; cat -v /tmp/gate-f6; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f6'
+check "  ... rootd ran through all of it, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
+  grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
+# rootd's MemoryMax= is the second line. With it at 80 MiB, less than a check of 20,000 such symlinks takes, the kernel
+# kills rootd while big's task runs and at has a session
+check "#914 rootd's unit has MemoryMax=2G, no swap and GOMEMLIMIT=1536MiB" '[ "$(systemctl show -P MemoryMax agentbox-rootd.service)" = 2147483648 ] &&
+  [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.swap.max)" = 0 ] && tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB'
+echo 'while :; do date +%s > /workspace/.gate-beat; sleep 1; done' | newtask big >/tmp/gate-m1 2>&1; T1=$(tid /tmp/gate-m1)
+fill "$BW/a dir" 20 4094 20000 >/dev/null
+typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-m0 2>&1 # a refusal's digest, if a session above changed a control path
+rm -f $M/k1; ( { typed /tmp/gate-k1-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-m0); echo "attach-exit=$?"; } >/tmp/gate-m2 2>&1 & )
+for i in $(seq 300); do [ -e $M/k1 ] && [ -e $BW/.gate-beat ] && break; sleep 0.2; done
+S4=$(ses bash)
+systemctl set-property --runtime agentbox-rootd.service MemoryMax=80M
+check "#914 with MemoryMax= at 80 MiB, a check of 20,000 such symlinks ends rootd, and systemd has it back within 15 s" '
+  [ -n "$T1" ] && [ -e $M/k1 ] && ! $B attach status --agent big --changes && t=$(date +%s) && $B attach status && e=$(( $(date +%s) - t )) && echo "back after $e s" && [ $e -le 15 ] &&
+  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b -u agentbox-rootd -o cat | grep "Failed with result .oom-kill"'
+systemctl set-property --runtime agentbox-rootd.service MemoryMax=2G
+check "  ... big's task ran on" 'sleep 2; [ $(( $(date +%s) - $(cat $BW/.gate-beat) )) -le 3 ] && [ -z "$(ended $T1)" ] && $B task stop --task $T1'
+check "  ... at's session ended with it, and its block stays until --ack-restart" 'sesgone $S4 && for i in $(seq 50); do grep -qx "attach-exit=1" /tmp/gate-m2 && break; sleep 0.2; done; cat -v /tmp/gate-m2;
+  grep -qx "attach-exit=1" /tmp/gate-m2 && $B attach status | grep -q "\"session\":\"$S4\",\"reason\":\"attach_live\"" && ! $B attach rescan --agent at && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
 check "the agent can't use rootd-admin.sock" 'grep -q "status-as-agent=1" /tmp/gate-a3'
 check "audit: each attach is an INTENT, a tainted session writer of workspace:at#<N>, a WRITER_DEL and a RESULT" '
   cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/gate-audit && [ "$(grep -c "\"name\":\"agent.attach\"" /tmp/gate-audit)" -ge 3 ] &&
@@ -526,7 +621,7 @@ check "no session unit or container is left and no unit failed" '[ -z "$(systemc
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -i attach | tail -40
 tail -c 20000 /tmp/gate-check.log
-rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; $B agent remove --name at >/dev/null 2>&1 || :
+rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; for a in at big; do $B agent remove --name $a >/dev/null 2>&1 || :; done
 echo "fails=$fails"
 EOF
   ;;

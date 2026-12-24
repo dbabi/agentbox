@@ -1,12 +1,19 @@
 package attach
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"agentbox/internal/wsfs"
 )
 
 // TestHostileWorkspace is #107's fixture: links to /etc/shadow and to an approvers stand-in outside the tree, a
@@ -92,4 +99,94 @@ func TestHostileWorkspace(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		t.Fatal("a reader blocked on the hostile workspace")
 	}
+}
+
+// heapPeak is the most memory that Go's heap took from the kernel while f ran, garbage included, in MiB.
+func heapPeak(f func()) uint64 {
+	held := func() uint64 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapSys - m.HeapReleased
+	}
+	debug.FreeOSMemory()
+	before, done := held(), make(chan struct{})
+	peak := before
+	go func() { defer close(done); f() }()
+	for {
+		select {
+		case <-done:
+			return (max(peak, held()) - before) >> 20
+		case <-time.After(time.Millisecond):
+			peak = max(peak, held())
+		}
+	}
+}
+
+// #914: an agent picks how many links its workspace and session-home have, and how long the paths are that they lead to.
+func TestHostileLinks(t *testing.T) {
+	// deep makes 90 dirs in one another in dir and returns the last, with its path, of 22 KiB. The link h in dir leads to it,
+	// through one in each third dir.
+	name := strings.Repeat("n", 250)
+	deep := func(t *testing.T, dir string) (*os.Root, string) {
+		d, err := os.OpenRoot(dir)
+		for i := 0; i < 90 && err == nil; i++ {
+			if i%3 == 0 {
+				d.Symlink(strings.Repeat(name+"/", 3)+"h", "h")
+			}
+			d.Mkdir(name, 0o755)
+			up := d
+			d, err = up.OpenRoot(name)
+			up.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		return d, strings.TrimSuffix(strings.Repeat(name+"/", 90), "/")
+	}
+	t.Run("to long paths", func(t *testing.T) { // 66 MB of paths, from links of 20 bytes
+		ws := t.TempDir()
+		last, _ := deep(t, ws)
+		last.Mkdir("h", 0o755)
+		os.Mkdir(filepath.Join(ws, "d"), 0o755)
+		for i := range 3000 {
+			os.Symlink("../h/"+strconv.Itoa(i), filepath.Join(ws, "d", strconv.Itoa(i)))
+		}
+		var err error
+		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > 64 {
+			t.Errorf("%d MiB, %v, want at most 64", got, err)
+		}
+	})
+	t.Run("too many in session-home", func(t *testing.T) {
+		home := t.TempDir()
+		last, rel := deep(t, home)
+		for i := range 64 << 20 / len(rel) {
+			last.Symlink("x", strconv.Itoa(i))
+		}
+		var te *wsfs.TreeError
+		if _, _, err := index(home); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: home, Path: rel, Why: wsfs.TooMany}) {
+			t.Errorf("%.300v, want the last dir named", err)
+		}
+	})
+	t.Run("too many to one path", func(t *testing.T) { // an import there can mean a file in the dir of each of them
+		ws := t.TempDir()
+		os.Mkdir(filepath.Join(ws, "sub"), 0o755)
+		for i := range maxExtra + 1 {
+			os.MkdirAll(filepath.Join(ws, "d", strconv.Itoa(i)), 0o755)
+			os.Symlink("../../CLAUDE.md", filepath.Join(ws, "d", strconv.Itoa(i), "f"))
+			os.Symlink("../../sub", filepath.Join(ws, "d", strconv.Itoa(i), "s"))
+		}
+		for _, c := range []struct{ file, imp, why string }{
+			{"CLAUDE.md", "@x", "has an import, and more than 1000 links lead to it: each gives the import another meaning"},
+			{"sub/CLAUDE.md", "@../x", "has an import that can mean a file in more than 1000 dirs, through links to the dirs above it"},
+		} {
+			for body, want := range map[string]error{"no import": nil, c.imp: &wsfs.TreeError{Root: ws, Path: c.file, Why: c.why}} {
+				os.WriteFile(filepath.Join(ws, c.file), []byte(body), 0o644)
+				if _, err := Manifest(ws); !reflect.DeepEqual(err, want) {
+					t.Errorf("%q in %s: %v, want %v", body, c.file, err, want)
+				}
+			}
+			os.Remove(filepath.Join(ws, c.file))
+		}
+	})
 }

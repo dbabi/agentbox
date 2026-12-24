@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"agentbox/internal/canary"
+	"agentbox/internal/wsfs"
 )
 
 // tok builds a token of rule shape at run time, so no token-shaped literal sits in the repo.
@@ -278,7 +280,7 @@ func TestScanNames(t *testing.T) {
 	os.WriteFile(filepath.Join(ws, "y-"+c), nil, 0o644) // a canary only in a name: counted, and still not shown
 	in := Input{Key: bytes.Repeat([]byte{7}, KeyLen), Canaries: map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}}
 	r, err := Scan(ws, in)
-	if err != nil || r.Canaries != 1 {
+	if err != nil || r.Canaries != 1 || r.Stopped != nil {
 		t.Fatalf("Scan = %+v, %v", r, err)
 	}
 	var got []Hit
@@ -302,7 +304,18 @@ func TestScanNames(t *testing.T) {
 	}
 	deep := t.TempDir() // a walk that fails past wsfs.MaxDepth, under a dir so named
 	os.MkdirAll(filepath.Join(deep, gh, strings.Repeat("d/", 256)), 0o755)
-	if _, err := Scan(deep, Input{}); err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
+	r, err = Scan(deep, Input{})
+	if err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
 		t.Errorf("a failed walk: %.200v", err)
+	}
+	// rootd gets the path as it is, to say what to delete (#914)
+	if want := (wsfs.TreeError{Root: "/w", Path: gh + strings.Repeat("/d", 255), Why: wsfs.TooDeep}); r.Stopped == nil || r.Stopped.Err("/w").Error() != want.Error() {
+		t.Errorf("a failed walk's stop: %.200v", r.Stopped)
+	}
+	for _, bad := range []Stop{{[]byte("a"), "why"}, {nil, wsfs.TooDeep}, {[]byte("/a"), wsfs.TooDeep}, {[]byte("../a"), wsfs.TooMany}, {[]byte("a/.."), wsfs.TooMany}, {[]byte(".."), wsfs.TooMany}, {[]byte("a\x00b"), wsfs.TooMany}} {
+		var te *wsfs.TreeError
+		if err := bad.Err("/w"); err == nil || errors.As(err, &te) {
+			t.Errorf("a stop no walk makes, %q: %v", bad, err)
+		}
 	}
 }

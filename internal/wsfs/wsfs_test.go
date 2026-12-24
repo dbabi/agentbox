@@ -2,12 +2,14 @@ package wsfs
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +62,111 @@ func TestWalk(t *testing.T) {
 	want := []string{". d---------", "d d---------", "d/e d---------", "d/e/f ----------", "fifo p---------", "linkdir L---------", "linkfile L---------"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("Walk = %q, %v; want %q", got, err, want)
+	}
+}
+
+// #914: an agent picks how many entries a tree has. A walk whose names, and what its caller keeps, take more than maxHeld
+// ends with a *TreeError that names the dir to delete: the deepest one that more than half of them are under.
+func TestWalkHeld(t *testing.T) {
+	defer func(n int) { maxHeld = n }(maxHeld)
+	maxHeld = 100 * (200 + nameCost)
+	name := func(i int) string { return fmt.Sprintf("%0200d", i) } // 100 of them are maxHeld
+	fill := func(t *testing.T, dir string, n int) {
+		os.MkdirAll(dir, 0o755)
+		for i := range n {
+			if err := os.WriteFile(filepath.Join(dir, name(i)), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		tree map[string]int // how many names each dir has
+		keep int            // what the caller keeps for each file, in names
+		want string         // the dir the error names; "" for a whole walk
+	}{
+		{"within the bound", map[string]int{"a": 99, "b": 99, "c/d": 90}, 0, ""},
+		{"one dir", map[string]int{"a/big": 101, "a/small": 3}, 0, "a/big"},
+		{"the root", map[string]int{".": 101}, 0, "."},
+		{"dirs in one another", map[string]int{"a": 30, "a/~b": 30, "a/~b/~c": 30, "a/~b/~c/~d": 30}, 0, "a/~b"},
+		{"kept", map[string]int{"a/x": 40, "b": 40}, 1, "b"},
+		{"kept, from many small dirs", map[string]int{"a": 1, "x/1": 9, "x/2": 9, "x/3": 9, "x/4": 9, "x/5": 9, "x/6": 9}, 2, "x"},
+		{"kept, from a dir it left", map[string]int{"a/x": 30, "b": 50}, 2, "a/x"},
+		{"kept, from a dir it left, too little now", map[string]int{"a/x": 20, "b": 70}, 2, "b"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ws := t.TempDir()
+			for d, n := range c.tree {
+				fill(t, filepath.Join(ws, d), n)
+			}
+			err := Walk(ws, func(e Entry) error {
+				if e.IsDir() {
+					return nil
+				}
+				return e.Keep(c.keep * (200 + nameCost))
+			})
+			var te *TreeError
+			if c.want == "" {
+				if err != nil {
+					t.Errorf("Walk: %v", err)
+				}
+			} else if !errors.As(err, &te) || *te != (TreeError{ws, c.want, TooMany}) || !strings.HasPrefix(err.Error(), strconv.Quote(c.want)+" ") {
+				t.Errorf("Walk: %.300v, want %q named", err, c.want)
+			}
+		})
+	}
+
+	t.Run("memory", func(t *testing.T) {
+		maxHeld = 256 << 10
+		ws := t.TempDir()
+		fill(t, filepath.Join(ws, "d"), 5000) // 1.1 MiB of names
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err := Walk(ws, func(Entry) error { return nil })
+		runtime.ReadMemStats(&after)
+		var te *TreeError
+		if n := after.TotalAlloc - before.TotalAlloc; !errors.As(err, &te) || te.Path != "d" || n > 3<<18 {
+			t.Errorf("a dir of 5000 names: %.300v, with %d bytes allocated, want at most 768 KiB", err, n)
+		}
+	})
+
+	t.Run("depth", func(t *testing.T) {
+		ws := t.TempDir()
+		deep := strings.TrimSuffix(strings.Repeat("d/", MaxDepth), "/")
+		os.MkdirAll(filepath.Join(ws, filepath.Dir(deep)), 0o755)
+		if err := Walk(ws, func(Entry) error { return nil }); err != nil {
+			t.Errorf("%d dirs in one another: %v", MaxDepth-1, err)
+		}
+		os.Mkdir(filepath.Join(ws, deep), 0o755)
+		var te *TreeError
+		if err := Walk(ws, func(Entry) error { return nil }); !errors.As(err, &te) || *te != (TreeError{ws, deep, TooDeep}) {
+			t.Errorf("%d dirs in one another: %.300v", MaxDepth, err)
+		}
+	})
+}
+
+// A walk reads a dir's names in batches and passes them on in order, however many there are.
+func TestWalkOrder(t *testing.T) {
+	ws := t.TempDir()
+	for i := range 2*batch + 7 {
+		p := filepath.Join(ws, "d", strconv.Itoa(i*7919%10007))
+		if i%100 == 0 {
+			p = filepath.Join(p, "f")
+		}
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got, want []string
+	err := Walk(ws, func(e Entry) error { got = append(got, e.Rel); return nil })
+	filepath.WalkDir(ws, func(p string, _ fs.DirEntry, _ error) error {
+		r, _ := filepath.Rel(ws, p)
+		want = append(want, r)
+		return nil
+	})
+	if err != nil || len(want) < 2*batch || !slices.Equal(got, want) {
+		t.Errorf("Walk: %v, %d entries, not the %d that filepath.WalkDir passes on in its order", err, len(got), len(want))
 	}
 }
 

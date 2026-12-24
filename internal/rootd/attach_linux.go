@@ -115,7 +115,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	if err != nil {
 		unblock()
-		refuse("control paths: %s", escaped(err.Error())) // a walk error names a workspace path
+		refuse("control paths: %s", wayOut(err, r.Name, "attach again")) // a walk error names a workspace path
 		return
 	}
 	// the token versions before the session can rotate them; a credential file the scan can't read refuses (#224)
@@ -277,8 +277,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
 		s.alert(r.Name, "an attach session's processes did not end; tasks stay blocked")
 	case serr != nil:
-		// the block stays attach_live: an unfinished scan must not let a task start
-		status = "token scan failed, tasks stay blocked: " + escaped(serr.Error()) // it can name a workspace path
+		// the block stays attach_live: an unfinished scan must not let a task start. The error can name a workspace path
+		status = "token scan failed, tasks stay blocked: " + wayOut(serr, r.Name, "agentbox attach rescan --agent "+r.Name)
 		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
 		s.alert(r.Name, "token scan failed after an attach; tasks stay blocked")
 	case len(hits) > 0:

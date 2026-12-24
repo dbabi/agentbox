@@ -42,13 +42,31 @@ func (h Hit) String() string { return fmt.Sprintf("%s:%d (%s)", h.Path, h.Line, 
 // Report is what `agentbox secretscan` prints: the network interfaces it saw (rootd refuses a report from a scan that
 // could reach a network), how many files it read, and the hits. Truncated means the scan reached MaxHits and stopped:
 // files after that were not read, so the list is not the whole set and can't be acknowledged. Canaries counts the
-// matches that were one of the canaries the scan was given: no hit, and no part of MaxHits.
+// matches that were one of the canaries the scan was given: no hit, and no part of MaxHits. Stopped is set if the scan
+// failed at something in the tree that no walk takes in: the rest of the report is then of a part of the tree.
 type Report struct {
 	Netdevs   []string `json:"netdevs"`
 	Files     int      `json:"files"`
 	Hits      []Hit    `json:"hits"`
 	Truncated bool     `json:"truncated"`
 	Canaries  int      `json:"canaries"`
+	Stopped   *Stop    `json:"stopped,omitempty"`
+}
+
+// Stop is a *wsfs.TreeError in a Report. Its path is as the agent wrote it, of any bytes, so that a person can be told
+// what to delete.
+type Stop struct {
+	Path []byte `json:"path"`
+	Why  string `json:"why"`
+}
+
+// Err is the walk's error again, for the tree at root, which the scan had at a path of its own.
+func (s *Stop) Err(root string) error {
+	p := string(s.Path)
+	if s.Why != wsfs.TooMany && s.Why != wsfs.TooDeep || p == "" || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "\x00") {
+		return fmt.Errorf("the scan report has a bad stop %.200q %.200q", p, s.Why)
+	}
+	return &wsfs.TreeError{Root: root, Path: p, Why: s.Why}
 }
 
 // Limits: a file is scanned up to FileCap bytes, a scan stops at MaxHits hits (the report is then Truncated), and it
@@ -84,7 +102,7 @@ func (in Input) MAC(b []byte) string {
 // history is missed. A file is matched against a rule only if it holds one of the rule's keywords. The name of every
 // entry is matched too: a credential there is a hit at line 1, and the name is shown as "(a name holding a <rule>)" in
 // that hit, in each hit under it and in an error's path (#224). A match whose SHA-256 is one of in's canaries is
-// counted in Canaries instead.
+// counted in Canaries instead. A walk that a *wsfs.TreeError ends is an error, and the report's Stopped.
 func Scan(root string, in Input) (Report, error) {
 	r := Report{Hits: []Hit{}}
 	shown := map[string]string{} // a dir whose path, as hits show it, differs from its own: that path
@@ -107,6 +125,9 @@ func Scan(root string, in Input) (Report, error) {
 		}
 		if e.IsDir() && rel != e.Rel {
 			shown[e.Rel] = rel
+			if err := e.Keep(len(e.Rel) + len(rel) + 128); err != nil {
+				return err
+			}
 		}
 		if e.IsDir() && e.Name == "objects" && path.Base(path.Dir(e.Rel)) == ".git" {
 			return fs.SkipDir
@@ -134,9 +155,13 @@ func Scan(root string, in Input) (Report, error) {
 	if err == fs.SkipAll { // wsfs.Walk passes it back: the walk stopped at MaxHits
 		err = nil
 	}
-	var pe *fs.PathError // each walk error names its path in one, made for this walk alone
+	var pe *fs.PathError // each walk error names its path in one of these two, made for this walk alone
+	var te *wsfs.TreeError
 	if errors.As(err, &pe) {
 		pe.Path = Clean(pe.Path)
+	} else if errors.As(err, &te) {
+		r.Stopped = &Stop{[]byte(te.Path), te.Why}
+		te.Path = Clean(te.Path)
 	}
 	if len(r.Hits) > MaxHits {
 		r.Hits, r.Truncated = r.Hits[:MaxHits], true

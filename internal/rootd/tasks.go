@@ -164,6 +164,7 @@ type tasks struct {
 	scans   sync.Map              // workspace subject -> *sync.Mutex (scanLock): one credential scan or ack drop at a time per workspace
 	undos   sync.Map              // agent -> the hold of an undo's bind or restore of it in this process (attach rescan keeps it)
 	ws      keyLocks              // workspace subject -> its lock: one snapshot, restore or clear at a time (wsLock, #30)
+	diffs   keyLocks              // workspace subject -> one restore's diff at a time: it holds what two walks may (#914)
 	// starts is agent -> its lock, which a task's start holds from its pause check until its unit runs, and an attach
 	// through its pause check: ensurePodman may stop the user manager, which must not end what another start began (#851)
 	starts keyLocks
