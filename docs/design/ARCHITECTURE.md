@@ -1179,7 +1179,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   - So one task or app adds at most one record a minute for each entry on its lists, however often it connects.
   - Only auditd sets `count`. It refuses a TAINT or CONNECT that comes with one.
   - While auditd can take no record, it refuses a repeat as it does a first request, and the counts wait.
-  - auditd keeps the counts in memory, for at most 4,096 records at a time. Past that, each request gets its own record. A stop or crash loses the counts of about the last minute. It loses no host: the record that the counts follow is in the chain.
+  - auditd keeps the counts in memory, for at most 4,096 records of up to 4 KiB each. Past that, each request gets its own record. A stop or crash loses the counts of about the last minute. It loses no host: the record that the counts follow is in the chain.
 - **Reconciliation.** On restart, rootd, brokers and auditd reconcile by op ID. rootd finishes its pass before it listens on any socket (§5.2).
 - **Files and sealing.** auditd is the only writer. rootd only creates and seals segments, because setting `+a` and `+i` needs `CAP_LINUX_IMMUTABLE`.
   - rootd creates each segment owned by `agentbox-audit`, mode 0640, `chattr +a`. auditd opens it `O_APPEND`.

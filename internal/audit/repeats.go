@@ -9,8 +9,10 @@ import (
 const (
 	// repeatMs is how long a TAINT or CONNECT record stands for its repeats, on CLOCK_BOOTTIME: a DENY's minute.
 	repeatMs = int64(denyWindow / time.Millisecond)
-	// maxRepeats bounds what auditd remembers for a broker that sends no two alike. Past it each request gets a record.
-	maxRepeats = 4096
+	// maxRepeats and maxRepeatLen bound what auditd remembers for a broker that sends no two alike: how many, and the
+	// bytes of each. Past either, each request gets a record.
+	maxRepeats   = 4096
+	maxRepeatLen = 4 << 10
 )
 
 // sent is a TAINT or CONNECT as a producer's process sent it. A task or an app has the proxy send the same one each time

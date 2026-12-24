@@ -167,8 +167,8 @@ for r in sorted(recs):
     print(*r)
 PY
 arec() { python3 $G/arec.py "$@"; }
-# taints.py TASK SOURCE N: the proxy's TAINTs on TASK are all from SOURCE, their counts (none says 1) add up to N, and
-# each came a minute or more after the one before it (#892)
+# taints.py TASK SOURCE N: the proxy's TAINTs on TASK are all from SOURCE, their counts (1 in a record without one) add up
+# to N, and each came a minute or more after the one before it (#892)
 cat > $G/taints.py <<'PY'
 import glob, json, sys
 task, source, n = sys.argv[1:]

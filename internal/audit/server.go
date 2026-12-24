@@ -848,7 +848,9 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		s.failed(err)
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
-	if (r.Type == "TAINT" || r.Type == "CONNECT") && (w != nil || len(s.repeats) < maxRepeats) {
+	// a branch's TAINT gets no record twice as it is (#770), so a push of many branches takes no room here
+	if w != nil || (r.Type == "CONNECT" || r.Type == "TAINT" && !strings.HasPrefix(r.Subject, "ref:")) &&
+		len(s.repeats) < maxRepeats && len(body) <= maxRepeatLen {
 		s.repeats[k] = &repeats{at: s.Boot()}
 	}
 	if after != nil {
