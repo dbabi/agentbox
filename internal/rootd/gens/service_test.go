@@ -520,7 +520,12 @@ func TestCommitServices(t *testing.T) {
 		b := newBox(t)
 		var deleted, alerts []string
 		AfterDelete = func(ids []string) error { deleted = append(deleted, ids...); return nil }
-		Alert = func(_, _, msg string) { alerts = append(alerts, msg) }
+		Alert = func(_, _, msg string) {
+			if p, err := ReadPending(); p == nil {
+				t.Errorf("the deletes come after pending.json is gone, so a power cut there leaves the snapshots: %v", err)
+			}
+			alerts = append(alerts, msg)
+		}
 		b.armState()
 		b.boot("gen-3", "boot-2")
 		b.linux("gen-3")
