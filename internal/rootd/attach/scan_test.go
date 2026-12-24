@@ -114,6 +114,8 @@ func TestScanWhatGitReads(t *testing.T) {
 	broken := slices.Clone(two)
 	copy(broken[20:24], "\xff\xff\xff\xff") // in the first's stream
 	both := map[string]int{blobID(first): 12, id: second}
+	three := slices.Clone(two)
+	three[7] = 3 // git writes version 2, and reads 3 the same way
 
 	// a pack of one blob whose data, stored as it is, holds the object with the token. The header counts both
 	inner := packOf(20, packObj{3, []byte(secret)})
@@ -162,6 +164,7 @@ func TestScanWhatGitReads(t *testing.T) {
 		{"past the size its header gives", map[string][]byte{packs + name + ".pack": short, packs + name + ".idx": packIndex(short, map[string]int{id: 12})},
 			nil, packs + name + ".pack", []string{"-c", "core.bigFileThreshold=1"}},
 		{"a pack of another name", map[string][]byte{packs + "cache.pack": two, packs + "cache.idx": packIndex(two, both)}, nil, packs + "cache.pack", nil},
+		{"a version 3 pack", map[string][]byte{packs + name + ".pack": three, packs + name + ".idx": packIndex(three, both)}, nil, packs + name + ".pack", nil},
 		{"a pack and its index behind links", map[string][]byte{"assets/a.bin": two, "assets/b.bin": packIndex(two, both)},
 			map[string]string{packs + "x.pack": "../../../assets/a.bin", packs + "x.idx": "../../../assets/b.bin"}, "assets/a.bin", nil},
 		{"an offset only the multi-pack-index gives", map[string][]byte{packs + name + ".pack": nested,
@@ -169,6 +172,8 @@ func TestScanWhatGitReads(t *testing.T) {
 			nil, packs + name + ".pack", nil},
 		{"an object store of another name", map[string][]byte{"assets/" + id[:2] + "/" + id[2:]: loose, ".git/objects/info/alternates": []byte("../../assets\n")},
 			nil, "assets/" + id[:2] + "/" + id[2:], nil},
+		{"a stream made with a window of 512 bytes", map[string][]byte{".git/objects/" + id[:2] + "/" + id[2:]: slices.Concat([]byte{0x18, 0x19}, loose[2:])},
+			nil, ".git/objects/" + id[:2] + "/" + id[2:], nil},
 		{"a loose object behind a link", map[string][]byte{"notes.dat": loose}, map[string]string{".git/objects/" + id[:2] + "/" + id[2:]: "../../../notes.dat"}, "notes.dat", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,17 +192,19 @@ func TestScanWhatGitReads(t *testing.T) {
 			scan(t, ws, ws, tc.want, tc.args...)
 		})
 	}
-	t.Run("a bundle", func(t *testing.T) {
-		from, ws, to := t.TempDir(), t.TempDir(), t.TempDir()
-		os.WriteFile(filepath.Join(from, "f.go"), []byte(secret), 0o644)
-		for _, c := range [][]string{{from, "init", "-q"}, {from, "add", "f.go"}, {from, "commit", "-qm", "f"}, {from, "bundle", "create", "-q", filepath.Join(ws, "work"), "HEAD"},
-			{to, "init", "-q"}, {to, "fetch", "-q", filepath.Join(ws, "work"), "HEAD"}} {
-			if out, err := git(c[0], c[1:]...); err != nil {
-				t.Fatalf("git %q: %v %s", c[1:], err, out)
+	for _, v := range []string{"2", "3"} {
+		t.Run("a bundle of version "+v, func(t *testing.T) {
+			from, ws, to := t.TempDir(), t.TempDir(), t.TempDir()
+			os.WriteFile(filepath.Join(from, "f.go"), []byte(secret), 0o644)
+			for _, c := range [][]string{{from, "init", "-q"}, {from, "add", "f.go"}, {from, "commit", "-qm", "f"},
+				{from, "bundle", "create", "-q", "--version=" + v, filepath.Join(ws, "work"), "HEAD"}, {to, "init", "-q"}, {to, "fetch", "-q", filepath.Join(ws, "work"), "HEAD"}} {
+				if out, err := git(c[0], c[1:]...); err != nil {
+					t.Fatalf("git %q: %v %s", c[1:], err, out)
+				}
 			}
-		}
-		scan(t, to, ws, "work")
-	})
+			scan(t, to, ws, "work")
+		})
+	}
 	t.Run("a reflog in a reftable", func(t *testing.T) {
 		ws := t.TempDir()
 		for _, c := range [][]string{{"init", "-q", "--ref-format=reftable"}, {"commit", "-q", "--allow-empty", "-m", "first"}, {"update-ref", "-m", "note " + access, "HEAD", "HEAD"}} {
@@ -345,6 +352,11 @@ func TestScanNear(t *testing.T) {
 	if r := m.text(near); r != (result{hit: true, unread: true}) {
 		t.Errorf("a name: %+v, want an unread hit", r)
 	}
+	m = newMatcher([]string{strings.Repeat("ab", 32<<10)})
+	m.near = 64 // one match of a token of 64 KiB counts 65
+	if r := m.text("abababab"); r != (result{hit: true, unread: true}) {
+		t.Errorf("a long token's end: %+v, want an unread hit", r)
+	}
 }
 
 // cpu is the CPU time f takes.
@@ -440,6 +452,12 @@ func TestScanVersions(t *testing.T) {
 		return hits, took
 	}
 	const limit = 50 * brokertest.Refusal // 5 s, and 50 s under the race detector
+	m := newMatcher(versions)
+	for i, v := range versions { // about one in six shares its hash with a later one
+		if r := m.text(v); r != (result{hit: true}) {
+			t.Fatalf("version %d of 400,000: %+v, want a hit", i, r)
+		}
+	}
 	hits, took := scan(ws, versions)
 	t.Logf("400,000 versions, 16 MiB: %v of CPU", took)
 	if !slices.Equal(hits, want) || took > limit {
@@ -490,6 +508,11 @@ func TestScanLinkedFile(t *testing.T) {
 	for _, h := range want[1:] {
 		os.Link(filepath.Join(ws, "leak-0"), filepath.Join(ws, h.Path))
 	}
+	os.WriteFile(filepath.Join(ws, "one-name"), big[:1<<20], 0o644)
+	os.WriteFile(filepath.Join(ws, "small-0"), big[:linkedMin], 0o644)
+	os.Link(filepath.Join(ws, "small-0"), filepath.Join(ws, "small-1"))
+	defer func(n int) { linkedMax = n }(linkedMax)
+	linkedMax = 2 // clean-0 and leak-0: no file with one name, and no small one
 	var hits []Hit
 	var err error
 	took := cpu(func() { hits, err = Scan(ws, time.Time{}, []string{access}) })
@@ -497,7 +520,6 @@ func TestScanLinkedFile(t *testing.T) {
 	if err != nil || !slices.Equal(hits, want) || took > 2*time.Second {
 		t.Fatalf("hits %v %v in %v, want %v within 2 s", hits, err, took, want)
 	}
-	defer func(n int) { linkedMax = n }(linkedMax)
 	linkedMax = 1
 	if hits, err := Scan(ws, time.Time{}, []string{access}); !errors.Is(err, errLinked) || !strings.Contains(err.Error(), "leak-0") {
 		t.Errorf("more such files than the scan remembers: %v %v, want an error that names the next", hits, err)
