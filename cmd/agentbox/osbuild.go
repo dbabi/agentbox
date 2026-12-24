@@ -90,7 +90,7 @@ func cmdOsbuildApply(args []string) error {
 	fs.BoolVar(&u.NoReboot, "no-reboot", false, "arm and rollback: root makes the reboot into the trial")
 	fs.BoolVar(&u.ServiceState, "service-state", false, "arm: the plan has ntfy or tailscale, so a fallback restores their state")
 	for _, act := range []string{"enable", "disable"} {
-		fs.Func(act, "build: the systemd unit to "+act+", in place of a closure", func(v string) error {
+		fs.Func(act, "build: "+act+" this systemd `unit`, in place of a closure", func(v string) error {
 			if u.Unit != "" {
 				return errors.New("one unit at a time")
 			}

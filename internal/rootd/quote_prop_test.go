@@ -116,6 +116,7 @@ func newPropRig(t *testing.T) *propRig {
 	if err := g.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
+	withOSBox(t, g.s, g.dir) // os.unit.* and os.rollback bind, as each check their quotes skip passes (#743)
 	return g
 }
 
@@ -139,7 +140,7 @@ func rpcOf(rep reply) []byte {
 // for one that isn't, before any price; and the args a submit of it sends, each field left out filled with a fresh
 // valid value, so every check of it passes and its match key is new: the worst case of an input the quote skipped.
 func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
-	ref := "refs/heads/agent/claude/"
+	ref, fresh := "refs/heads/agent/claude/", freshArgs(o, n)
 	values := map[string][]any{
 		"remote": {"origin", "origin", "pub", "theirs", "nosuch"}, "ref": {ref + "x", ref + "x", "refs/heads/main", "refs/heads/agent/codex/x", ref + "a..b"},
 		"head": {ref + "x", ref + "x", "refs/heads/main", "refs/heads/agent/codex/x"}, "base": {"main", "main", "refs/heads/dev", "a..b"},
@@ -148,9 +149,8 @@ func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
 		"name": {"lib", "lib2", "../x", ""}, "path": {"/srv/claude/x", "/srv/other/x", "/srv/claude/a/b"}, "content": {"c", ""},
 		"host": {"pypi.org", "api.anthropic.com", "API.Anthropic.com."}, "port": {443, 0}, "reason": {"r"}, "app": {"web", "other"},
 		"imageDigest": {strings.Repeat("d", 64)}, "context": {"ctx", "."}, "packages": {[]any{"curl"}, []any{"curl", "jq"}},
-		"gen": {3, 1}, "unit": {"x.service"}, "id": {propSnap}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
+		"gen": {3, 1}, "unit": {fresh["unit"]}, "id": {propSnap}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
 	}
-	fresh := freshArgs(o, n)
 	quoted, filled = map[string]any{}, map[string]any{}
 	for _, f := range o.Args {
 		if rng.IntN(5) == 0 { // left out
@@ -177,6 +177,9 @@ func freshArgs(o ops.Op, n int) map[string]any {
 		"unit": "x.service", "id": propSnap, "scope": "agent/claude", "factId": "fact_1"}
 	if o.Name != "app.deploy" {
 		fresh["app"] = "other" // an app the agent has: web is a deploy's new app
+	}
+	if o.Name == "os.unit.disable" {
+		fresh["unit"] = "y.service" // the enabled one (withOSBox)
 	}
 	a := map[string]any{}
 	for _, f := range o.Args {
@@ -216,9 +219,9 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if o.Quotable {
 			quotable = append(quotable, o)
 		}
-		// os.pkg.* bind too (#739), and app.rollback and app.remove (#752), at the share every quotable op gets: the
+		// the os ops bind too (#739, #743), and app.rollback and app.remove (#752), at the share every quotable op gets: the
 		// seeded cases of the ops before them stay
-		late := strings.HasPrefix(o.Name, "os.pkg.") || o.Name == "app.rollback" || o.Name == "app.remove"
+		late := strings.HasPrefix(o.Name, "os.") || o.Name == "app.rollback" || o.Name == "app.remove"
 		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") && !late {
 			bound = append(bound, o)
 		}

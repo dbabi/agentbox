@@ -148,8 +148,11 @@ func osApply(args []string) error {
 	} else if err != nil {
 		return err
 	}
-	gen := gens.Gen(rep.Gen)
-	fmt.Printf("%s builds %s\n", rep.Op, gen)
+	gen, does, done := gens.Gen(rep.Gen), "builds", "built"
+	if req["target"] == "os.rollback" {
+		does, done = "goes back to", "armed"
+	}
+	fmt.Printf("%s %s %s\n", rep.Op, does, gen)
 	if err := osFollow(rep.Op, gen); err != nil {
 		return fmt.Errorf("os apply: %w", err)
 	}
@@ -160,7 +163,7 @@ func osApply(args []string) error {
 	if p == nil || p.Op != rep.Op {
 		return fmt.Errorf("os apply: %s has no trial of %s pending", rep.Op, gen)
 	}
-	fmt.Printf("built %s: the next boot tries %s once; it commits once healthy, anything else falls back\n", p.Gen, p.Entry)
+	fmt.Printf("%s %s: the next boot tries %s once; it commits once healthy, anything else falls back\n", done, p.Gen, p.Entry)
 	return nil
 }
 
