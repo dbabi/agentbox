@@ -272,7 +272,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	case len(hits) > 0:
 		what := "hold a session-home token"
 		if slices.ContainsFunc(hits, func(h attach.Hit) bool { return h.Unread }) {
-			what += ", or a git object the scan can't read to its end"
+			what += ", or can't be read to their end"
 		}
 		status = fmt.Sprintf("%d workspace file(s) %s: tasks blocked (agentbox attach status)", len(hits), what)
 		log.Printf("agent.attach %s %s: token scan hit: %v", r.Name, id, hits)

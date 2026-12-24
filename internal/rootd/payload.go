@@ -133,38 +133,46 @@ func (s *server) humanPUntil(o ops.Op, user, agent string, args, bound map[strin
 }
 
 // humanPRow is humanPUntil as row id, whose insert transaction binds t, the human's CAS admission of the objects its
-// binder stored, as an agent's ask's does (#738): a file revert's replaced copy (#28). t is nil for a P that binds none.
+// binder stored, as an agent's ask's does (#738): a file revert's replaced copy (#28), or an OS change's .debs (#740). t is
+// nil for a P that binds none.
 func (s *server) humanPRow(id string, t *cas.Ticket, o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64, until int64) reply {
+	st, exp, err := s.humanRow(id, "ask", "pending", t, o, user, agent, args, bound, epochs, until)
+	if err != nil {
+		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+	}
+	log.Printf("pending %s: %s by human %s waits for an approver's signature, expires %s", id, o.Name, user, time.UnixMilli(exp).UTC().Format(time.RFC3339))
+	return reply{"ok": true, "pending": id, "h": st.h}
+}
+
+// humanRow inserts the row of a P that human user started, with task "", and returns P as the row keeps it and its expiry:
+// kind ask in state pending, for an approver to sign, or kind run in state executing, which root runs at once (osNow).
+func (s *server) humanRow(id, kind, state string, t *cas.Ticket, o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64,
+	until int64) (storedP, int64, error) {
 	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		return storedP{}, 0, err
 	}
 	if until > 0 {
 		in.expiresAt = min(in.expiresAt, until)
 	}
 	st, err := buildP(in)
 	if err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		return storedP{}, 0, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		return storedP{}, 0, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind, plaintext, human)
-		VALUES(?,'',?,?,?,?,?,'pending','',?,?,'ask',?,?)`, id, agent, st.op, st.bound, st.h, in.nonce, in.expiresAt, now, st.plaintext, user); err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		VALUES(?,'',?,?,?,?,?,?,'',?,?,?,?,?)`, id, agent, st.op, st.bound, st.h, in.nonce, state, in.expiresAt, now, kind, st.plaintext, user); err != nil {
+		return storedP{}, 0, err
 	}
 	if err := t.Bind(tx, id); err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		return storedP{}, 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
-	}
-	log.Printf("pending %s: %s by human %s waits for an approver's signature, expires %s", id, o.Name, user,
-		time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
-	return reply{"ok": true, "pending": id, "h": st.h}
+	return st, in.expiresAt, tx.Commit()
 }
 
 // pInputs are everything one P binds (§5.2): the op, its checked args with their plaintext (a gh.* body with its op
@@ -400,6 +408,7 @@ type pendingP struct {
 	plain       map[string]string
 	args, bound map[string]any
 	due         time.Time // when a reply waits on its effect and any reconcile of it: a run push's (#605); zero for any other
+	noReboot    bool      // root's os.plan leaves the reboot into the trial to root (#740); pending.json keeps it across a rootd restart
 }
 
 // errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.

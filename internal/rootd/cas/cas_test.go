@@ -560,8 +560,8 @@ func TestTicket(t *testing.T) {
 
 // The sweep drops the refs and reservations of pnd_ ids with no open row (none, or a final one) but a live ticket's,
 // rows whose object is missing, objects no row names, and staging leftovers, then collects. It keeps an open or
-// indeterminate row's, a later owner's and a live ticket's staging dir. Untracked dirs in debs/ go too: the root CLI's
-// plans are in os/plans/ since #739, so one there is an orphan.
+// indeterminate row's, a later owner's and a live ticket's staging dir. Untracked dirs in debs/ go too: each plan's debs
+// have a row, so a dir with none is an orphan.
 func TestSweep(t *testing.T) {
 	f := newFix(t)
 	obj := func(holder string) string {

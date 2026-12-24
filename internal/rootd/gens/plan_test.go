@@ -1,14 +1,9 @@
 package gens
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
-	"unicode"
 )
 
 // apt 3.2.1 output captured on the 26.04.1 arm64 VM (Remv, reinstall, epochs, two origins, the trailing [] form).
@@ -103,9 +98,6 @@ func TestParseSim(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("ParseSim:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if acts[2].Origin != "Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security" {
-		t.Errorf("origin %q", acts[2].Origin)
-	}
 	for _, bad := range []string{
 		"Purg kdump-tools [1:1.10.5-0ubuntu1]",                // week-1 plans never purge
 		"Inst systemd (259.9 garbled",                         // an Inst line we can't read
@@ -183,124 +175,25 @@ Inst libm:armhf [1.0] (2.0 localhost [armhf])
 	}
 }
 
-// TestPrint feeds the approval listing origins with terminal controls, bidi and invisible characters: they are repo
-// Release text, and must reach the human only as printable characters (§5.4).
-func TestPrint(t *testing.T) {
-	for _, o := range []string{"Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security", "Café",
-		"resolute-security\x1b[2K\rInst base-files 1 -> 2 [all] (Ubuntu:26.04/resolute-updates", "a\u009b2Kb",
-		"a\u202eb", "a\u2066b\u2069", "a\u200bb", "a\u2028b", "a\ufeffb", "a\U000e0001b", "a\u00a0b", "a\xffb"} {
-		for _, l := range []string{"Inst x11 [1] (2 " + o + " [arm64])", "Inst x11 (2 " + o + " [arm64])"} {
-			acts, err := ParseSim([]byte(l + "\n"))
-			if err != nil || len(acts) != 1 || acts[0].Origin != o {
-				t.Fatalf("ParseSim(%q) = %+v, %v", l, acts, err)
-			}
-			out := (&Plan{BaseGen: "gen-1", Actions: acts}).Print(strings.Repeat("0", 64))
-			for _, r := range out {
-				if r != '\n' && !unicode.IsPrint(r) {
-					t.Errorf("origin %q: the listing has %U", o, r)
-				}
-			}
-			if !strings.Contains(out, "("+strconv.Quote(o)+")") {
-				t.Errorf("origin %q is not shown quoted:\n%s", o, out)
-			}
-		}
-	}
-}
-
-func TestPlanHash(t *testing.T) {
+// TestAptArgs: the build installs exactly the closure, with --reinstall only for a package that keeps its version, and
+// apt's simulation in the build must be that closure (§3.3).
+func TestAptArgs(t *testing.T) {
 	acts, _ := ParseSim([]byte(simOut))
-	p := &Plan{BaseGen: "gen-1", BaseDpkg: Hash([]byte(statusFixture)), Request: []string{"--reinstall", "systemd"},
-		Actions: acts, Debs: []Deb{{File: "base-files_14ubuntu6.3_arm64.deb", Size: 74862, SHA256: strings.Repeat("a", 64)}},
-		EndState: []string{"systemd:arm64=259.9-0ubuntu0.1"}}
-	b := p.Marshal()
-	h := Hash(b)
-	if string(p.Marshal()) != string(b) {
-		t.Fatal("Marshal is not deterministic")
-	}
-	q, err := LoadPlan(b, h)
-	if err != nil || q.BaseGen != "gen-1" || len(q.Actions) != len(acts) {
-		t.Fatalf("LoadPlan: %v", err)
-	}
-	if _, err := LoadPlan(b, strings.Repeat("0", 64)); err == nil {
-		t.Error("LoadPlan accepted a plan that does not hash to the approval")
-	}
-	for _, bad := range [][]byte{
-		[]byte(strings.Replace(string(b), "  ", "   ", 1)),                          // same content, other bytes
-		[]byte(strings.Replace(string(b), `"baseGen"`, `"extra": 1, "baseGen"`, 1)), // a field the binary would ignore
-	} {
-		if _, err := LoadPlan(bad, Hash(bad)); err == nil {
-			t.Errorf("LoadPlan accepted a non-canonical plan:\n%s", bad)
-		}
-	}
-	args := AptArgs(q.Actions)
+	args := AptArgs(acts)
 	if args[0] != "--reinstall" || !slices.Contains(args, "systemd=259.9-0ubuntu0.1") || !slices.Contains(args, "linux-image-unsigned-7.0.0-30-generic-") ||
 		!slices.Contains(args, "libaudit1=1:4.1.2-1ubuntu0.1") || len(args) != len(acts)+1 {
 		t.Fatalf("AptArgs = %v", args)
 	}
-	p.Actions = acts[:2]
 	if AptArgs(acts[:2])[0] == "--reinstall" {
 		t.Error("--reinstall without a reinstall")
 	}
 	inner := slices.Clone(acts)
-	inner[0].Old, inner[0].Origin = "", "elsewhere"
+	inner[0].Old = ""
 	if !SameActions(inner, acts) {
-		t.Error("SameActions must ignore old versions and origins")
+		t.Error("SameActions must ignore old versions")
 	}
 	inner[0].Version = "14ubuntu6.4"
 	if SameActions(inner, acts) || SameActions(acts[1:], acts) {
 		t.Error("SameActions accepted a different closure")
-	}
-}
-
-// TestPublishWaitsForTheLock: plan B of the same closure read the plan dir's slot before plan A renamed its dir there,
-// and removed it after: A's dir, printed for approval and perhaps under an apply, was gone (#215). Publish holds the
-// os lock from that read to its rename, so B waits for A and then keeps A's copy.
-func TestPublishWaitsForTheLock(t *testing.T) {
-	d := t.TempDir()
-	saved := lockPath
-	t.Cleanup(func() { lockPath = saved })
-	lockPath = filepath.Join(d, "os", "lock")
-	b := []byte("{\"baseGen\": \"gen-1\"}\n")
-	work := func(name string) string { // a finished work dir: plan.json and one .deb named for its plan
-		w := filepath.Join(d, name)
-		if err := os.MkdirAll(filepath.Join(w, "debs"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		os.WriteFile(filepath.Join(w, "plan.json"), b, 0o644)
-		os.WriteFile(filepath.Join(w, "debs", name+".deb"), nil, 0o644)
-		return w
-	}
-	dst := filepath.Join(d, "debs", Hash(b))
-	os.MkdirAll(filepath.Dir(dst), 0o755)
-	if err := Publish(work("first"), dst, b); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dst, "debs", "first.deb")); err != nil {
-		t.Fatalf("a first plan is not in its dir: %v", err)
-	}
-	os.RemoveAll(dst)
-
-	wA, wB := work("a"), work("b")
-	unlock, err := Lock(true) // plan A, between its read and its rename
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- Publish(wB, dst, b) }()
-	select {
-	case err := <-done:
-		unlock()
-		t.Fatalf("plan B published while plan A held the os lock (%v)", err)
-	case <-time.After(300 * time.Millisecond):
-	}
-	if err := os.Rename(wA, dst); err != nil {
-		t.Fatal(err)
-	}
-	unlock()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dst, "debs", "a.deb")); err != nil {
-		t.Errorf("plan B removed the dir plan A published: %v", err)
 	}
 }

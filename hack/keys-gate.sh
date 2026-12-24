@@ -918,11 +918,9 @@ apply)
 fails=0
 check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/  | /' /var/tmp/kg-out | tail -40; fails=$((fails+1)); fi; }
 B=/var/lib/agentbox/current/bin/agentbox
-$B os plan --install hostname --reinstall > /tmp/kg-plan 2>&1; cat /tmp/kg-plan
-H=$(sed -n 's/^plan sha256: //p' /tmp/kg-plan)
-check "#108 apply $CYCLE: os plan re-installs one package (a clone with no other change)" '[ -n "$H" ]'
-$B os apply --approve "$H" --no-reboot > /tmp/kg-apply 2>&1; cat /tmp/kg-apply
-check "#108 apply $CYCLE: os apply builds the clone" 'grep -q "^built " /tmp/kg-apply'
+[ "$CYCLE" != 1 ] || check "#108 apply: maint refreshes the apt lists that a change is planned from" '$B maint | tee /dev/stderr | grep -q "\"lists\":\"refreshed\""'
+$B os apply --reinstall --install hostname --no-reboot > /tmp/kg-apply 2>&1; cat /tmp/kg-apply
+check "#108 apply $CYCLE: root's os apply re-installs one package and builds the clone, with no other change" 'grep -q "^built " /tmp/kg-apply'
 echo "fails=$fails"
 EOF
     reboot_vm
@@ -931,11 +929,11 @@ fails=0
 check() { if (eval "$2") >/var/tmp/kg-out 2>&1; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/  | /' /var/tmp/kg-out | tail -40; fails=$((fails+1)); fi; }
 B=/var/lib/agentbox/current/bin/agentbox
 g=$(findmnt -no FSROOT /); g=${g#/@}
-# one os health run commits the trial and prunes: wait for both
+# once health finds the trial healthy, one osbuild-apply@ unit commits it and prunes: wait for both
 i=0; until [ ! -e /var/lib/agentbox/os/pending.json ] && grep -q "^agentbox-$g-" /bootpart/agentbox/committed &&
-  [ "$(systemctl show -P ActiveState agentbox-health.service)" != activating ]; do i=$((i+1)); [ $i -lt 84 ] || break; sleep 5; done
+  ! systemctl is-active -q "osbuild-apply@$g.service"; do i=$((i+1)); [ $i -lt 84 ] || break; sleep 5; done
 $B os status > /tmp/kg-status 2>&1; cat /tmp/kg-status
-check "#108 apply $CYCLE: the trial ($g, a clone) booted and health committed it" '[ "$g" != gen-1 ] && grep -q "^agentbox-$g-" /bootpart/agentbox/committed'
+check "#108 apply $CYCLE: the trial ($g, a clone) booted and committed" '[ "$g" != gen-1 ] && grep -q "^agentbox-$g-" /bootpart/agentbox/committed'
 check "#108 apply $CYCLE: in the committed clone agentbox-keys loads the key, readable by agentbox-keys only" '
   systemctl is-active -q agentbox-keys && [ "$(runuser -u agentbox-keys -- cat /run/credentials/agentbox-keys.service/anthropic-api-key)" = "$KEY2" ] &&
   ! runuser -u agentbox-git -- cat /run/credentials/agentbox-keys.service/anthropic-api-key 2>/dev/null'

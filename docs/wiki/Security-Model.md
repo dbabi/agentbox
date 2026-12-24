@@ -71,7 +71,7 @@ A trust boundary is a place where data or control passes between parts that trus
 |---|---|---|
 | Operator machine to box, through the seed | SSH keys, the password hash, release pins, the recovery public key, the Tang URL and thumbprint | `agentbox seed` checks every input. It writes the seed files with mode 0600. The seed is not signed: whoever writes it controls the box. |
 | Release host to box | The agentbox release tarball | Firstboot checks the seed's SHA-256 pin, then the minisign signature. It downloads over HTTPS only. |
-| Ubuntu archive and Tailscale's repository to box | `.deb` packages | `os plan` checks each signed package list against the one key the release names for it, and each `.deb` against those lists. apt runs in a sandbox that sees no agentbox state and no API key or GitHub token. `os plan` records each `.deb` SHA-256, and `os apply` checks them again. |
+| Ubuntu archive and Tailscale's repository to box | `.deb` packages | rootd checks each signed package list against the one key the release names for it. A change's plan records the SHA-256 those lists give for each `.deb`, and rootd checks each download against it. apt runs in a sandbox that sees no agentbox state and no API key or GitHub token. |
 | Running generation to a new generation | Package changes | An offline build in `systemd-nspawn`, with a private user-ID range and no network. One trial boot, then a commit only if the health check passes. |
 | OS generation to persistent data | `/home`, `/var/log`, `/srv`, `/var/lib/agentbox` | This data lives outside the generations. A fallback does not roll it back. |
 | Disk to thief | The disk, or the whole machine | LUKS2, unlocked by clevis with the TPM 2.0 chip, or with the TPM plus Tang |
@@ -157,13 +157,15 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 
 ### OS changes
 
-`os plan` and `os apply` change packages without changing the running generation. Both run as root on the box. An agent's package change goes the same way, once an approver has signed it. [Generations and Updates](Generations-and-Updates.md) has the details.
+A package change never changes the running generation. An agent asks for one with an operation, and an admin with `agentbox os plan`. Both wait for an approver's signature. [Generations and Updates](Generations-and-Updates.md) has the details.
 
-1. `os plan` resolves the change against a copy of the running generation's package state. It downloads every `.deb` and checks it against package lists signed by the keys the release names. It prints every action and every `.deb` SHA-256. It installs nothing.
-2. For root, the plan's SHA-256 is the approval. `os apply --approve <plan sha256>` builds exactly that plan. For an agent's change, the approval is a signature over the plan rootd stored. Both refuse if the installed packages changed since the plan.
-3. The build clones the running generation. It runs apt inside `systemd-nspawn`, with a private user-ID range and no network. apt sees only the approved `.deb` files, checked again by SHA-256. Service starts and GRUB writes are blocked.
+1. rootd resolves the change against a copy of the running generation's package state, from package lists signed by the keys the release names. It stores every package action and every `.deb`'s SHA-256. It downloads and installs nothing.
+2. The approval is a signature over the plan rootd stored, made on the laptop. rootd refuses the change if the installed packages changed since the plan.
+3. rootd downloads the `.deb` files and checks each one's SHA-256. The build clones the running generation. It runs apt inside `systemd-nspawn`, with a private user-ID range and no network. apt sees only those files, checked again. Service starts and GRUB writes are blocked.
 4. Every new initrd must hold the modules that unlock and mount the root file system. If one does not, the build is discarded.
 5. The new generation boots once. It becomes the committed generation only after a health check passes. Otherwise the box falls back to the committed generation, with no console input.
+
+Root can start the same steps at once, with no signature: `sudo agentbox os apply`. The same protected packages are refused, and rootd sends an alert for each such change.
 
 This protects the box from a broken update. It does not protect the box from a hostile package. Once the trial generation boots, its code runs as real root. See [Residual risks](#residual-risks).
 
@@ -202,7 +204,7 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 | 1 | Tasks have no network. | **Built** and gate-proven for task containers (milestone 4) and for the proxy, the keys broker and the git service (milestone 5). The firewall that confines the brokers is built (milestone 2). |
 | 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
 | 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes. Agents' other OS operations are designed. |
-| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), and for agents' package changes (milestone 7). Root approves its own OS changes by passing the plan's SHA-256 to `os apply`. |
+| 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), and for package changes (milestone 7). Root on the box can still change a package, add an approver key or run an admin command with no signature. |
 | 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). The rest of what sets taint is designed. |
 | 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
 | 7 | The seed and logs contain no plaintext secrets. | **Built** and gate-proven. The seed holds the password hash, so keep it private. |
@@ -227,9 +229,8 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Tasks and interactive sessions**
 
 - All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
-- The token scan after a session looks for each token as written, in the first 256 MiB of each file and in what the git objects there inflate to.
-  It misses an encoded token, one spliced together inside a git delta, and one past that limit.
-  It misses one in a git object hidden from it on purpose, such as behind a damaged object in a packfile (issue #842).
+- The token scan after a session looks for each token as written, in every file and in what the git objects there inflate to.
+  It misses an encoded token, one compressed in another format, such as in a `.tar.gz`, one kept beside a file's content in an extended attribute, and one spliced together inside a git delta.
   It misses a token version that the CLI replaced before rootd read it.
   It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
@@ -250,17 +251,18 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Updates**
 
-- There are no automatic security updates. The seed masks apt's daily timers. Packages do not change on their own. Change them only with `os plan` and `os apply`, or by approving an agent's ask. A direct `apt` run changes the running generation in place, outside A/B, and makes an existing plan fail with `stale_base`. The nightly `os.update` is planned for milestone 7.
+- There are no automatic security updates. The seed masks apt's daily timers. Packages do not change on their own. Change them only by signing a change that you or an agent asked for. A direct `apt` run changes the running generation in place, outside A/B, and makes a change planned before it fail with `STALE`. The nightly `os.update` is planned for milestone 7.
+- No agentbox command updates the packages it protects yet, such as the kernel, systemd, podman and OpenSSH. A package change that touches one is refused, even as root. The nightly `os.update` will update them. Until it is built, a security fix in one of them needs a direct `apt` run or a reinstall.
 - agentbox itself has no update path on an installed box. A fix to agentbox needs a reinstall. Do not run `install.sh` by hand: that skips the SHA-256 pin and the signature check. A release-update path is out of scope for v1.
-- `os apply` regenerates `grub.cfg`, but it never runs `grub-install` and never writes the EFI system partition. So shim and GRUB package updates do not reach the boot loader. The design adds a boot-chain step after a commit that changes boot packages, outside A/B. It is not built.
+- An OS change regenerates `grub.cfg`, but it never runs `grub-install` and never writes the EFI system partition. So shim and GRUB package updates do not reach the boot loader. The design adds a boot-chain step after a commit that changes boot packages, outside A/B. It is not built.
 - Firmware and Secure Boot revocation (dbx) updates do not run on their own. `secureboot-db.service` is masked, and `fwupd` only refreshes its metadata.
 
 **Packages and approvals**
 
 - A signed but malicious package in an approved plan runs as root at the trial boot. It can read the LUKS key and rewrite `/bootpart` and the EFI system partition. A/B fallback covers crashes, not hostile code. The v2 plan is a measured trial boot.
-- The protected-package floor holds for agents' requests, not yet for root's own `os plan`. rootd refuses an agent's request that would change a package the box needs, such as `nftables` or `openssh-server`, that would downgrade any package, or that would remove one Ubuntu marks as essential. Nothing stops root's plan from removing one, so read every line of a plan before you approve it. Root's plans move to the same floor later in milestone 7.
-- Every build of a generation, root's too, is discarded if a package's install script changes what enables, disables or masks a unit that guards the box. The check doesn't read a unit file or a drop-in, so a script that edits one passes.
-- Root approves its own OS change in one step: it passes the plan's SHA-256 to `os apply`. Only an agent's package change needs an approver's signature.
+- rootd refuses a package change that touches a package the box needs, such as `nftables` or `openssh-server`, that downgrades any package, or that removes one Ubuntu marks as essential. This floor holds whoever asks, root too. It does not judge any other package, so read every line of a change before you sign it.
+- Every build of a generation is discarded if a package's install script changes what enables, disables or masks a unit that guards the box. The check doesn't read a unit file or a drop-in, so a script that edits one passes.
+- Root changes a package with no signature (`sudo agentbox os apply`). rootd sends an alert when it does. The admin can become root, so a signature does not protect against the admin account.
 - An approved package change reboots the box as soon as it is built, which stops every task, session and app. `agentbox approve` says so before you sign.
 - A write to GitHub, and a merge into a local repo's `main`, is approved by an approver key's SSH signature over the operation's hash, made off the box. Being logged in as the admin is not enough. Root on the box can still add an approver key without a signature, and rootd alerts when it does.
 
@@ -297,7 +299,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Test coverage**
 
 - agentbox has run only in QEMU VMs. The encrypted modes used a software TPM (swtpm). No real hardware has run agentbox.
-- Secure Boot has run only in VMs. On amd64 it ran only on a test branch, with an unencrypted install.
+- Secure Boot has run only in VMs. On amd64 it ran only on a test branch.
 - No external review has happened. An external review of the threat model is planned for milestone 9.
 - The QEMU test VM reaches the host's `127.0.0.1` only on the Tang and release-serve ports. It can still reach the host's LAN.
 - `--dev` seeds are for the QEMU VM only. They also accept a plain `http://10.0.2.2:PORT` release URL. Firstboot still checks the pin and the signature.
@@ -334,11 +336,11 @@ After the install:
 
 6. Remove the install stick and the seed stick. Keep any copies of `user-data` and `seed.iso` private.
 7. Keep the box on a network you trust. The host firewall accepts SSH from every private LAN range unless you narrow `--ssh-from`, and everything from your tailnet once Tailscale runs.
-8. Apply updates yourself, and read every plan before you approve it. `os plan` takes package names. It has no option yet to plan every pending update at once. `os apply` reboots into the trial generation unless you pass `--no-reboot`:
+8. Update packages yourself, and read every change before you sign it. `os plan` takes package names. It has no option yet to plan every pending update at once. Run the first command on the box, and the second on your laptop. The box builds the change and reboots into the trial generation:
 
    ```sh
-   sudo /var/lib/agentbox/current/bin/agentbox os plan --install <package>
-   sudo /var/lib/agentbox/current/bin/agentbox os apply --approve <plan sha256>
+   /var/lib/agentbox/current/bin/agentbox os plan --install <package>
+   agentbox approve --box <box> --key ~/.ssh/id_ed25519 pnd_<id>
    ```
 
 9. Do not run untrusted code on the box, or in the test VM.
@@ -389,7 +391,7 @@ There is no bug bounty. Replies are best effort, with no fixed response time. Pl
 ## See also
 
 - [Encryption and Recovery](Encryption-and-Recovery.md): the modes, the recovery key, and Tang outages.
-- [Generations and Updates](Generations-and-Updates.md): `os plan`, `os apply`, trial boots and fallback.
+- [Generations and Updates](Generations-and-Updates.md): package changes, trial boots and fallback.
 - [Release Pipeline](Release-Pipeline.md): how the box checks a release before it installs it.
 - [Architecture](Architecture.md): the full design, with each part marked built or designed.
 - [Testing and Gates](Testing-and-Gates.md): what each gate proves, and what it does not.

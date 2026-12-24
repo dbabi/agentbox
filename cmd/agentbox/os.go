@@ -6,173 +6,286 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
-	"agentbox/internal/fw"
-	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
-	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
-	"agentbox/internal/task"
 )
 
-// cmdOS runs `agentbox os ...` as root on the box (ARCHITECTURE.md §3.3). An agent's OS change runs through rootd's row
-// and osbuild-apply@ (#29); root's own apply still builds and arms its trial here, until #740 moves it onto a row.
+// cmdOS runs `agentbox os ...` on the box (ARCHITECTURE.md §3.3). Every change of the OS is a row of rootd's: plan, unit,
+// rollback and update ask for one that an approver signs, and root's apply has rootd run one at once (#740). The rest
+// serves the box: health checks it and tells rootd, which starts each unit that writes /bootpart, and mark-last-good is
+// firstboot's, from before rootd first runs.
 func cmdOS(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("os: expected plan, apply, health, mark-last-good or status\n%s", usage)
+		return fmt.Errorf("os: expected plan, unit, rollback, update, apply, status, health or mark-last-good\n%s", usage)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return flag.ErrHelp
-	}
-	if os.Getenv("AGENTBOX_OS_NS") != "1" {
-		// Re-run in a private mount namespace (like PrivateMounts=yes): the btrfs top-level mount never shows on
-		// the host and vanishes with the command, even on a crash.
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		unshare, err := exec.LookPath("unshare")
-		if err != nil {
-			return fmt.Errorf("os: %v (agentbox os runs on the box)", err)
-		}
-		argv := append([]string{"unshare", "--mount", "--propagation", "private", exe, "os"}, args...)
-		return syscall.Exec(unshare, argv, append(os.Environ(), "AGENTBOX_OS_NS=1"))
-	}
-	gens.AfterDelete = qgroupCheck
-	gens.Alert = alert
-	gens.Settled = trialSettled
-	fs := flag.NewFlagSet("os "+args[0], flag.ContinueOnError)
-	switch args[0] {
 	case "plan":
-		var inst, rm multi
-		fs.Var(&inst, "install", "package or package=version to install or upgrade (repeatable)")
-		fs.Var(&rm, "remove", "package to remove (repeatable)")
-		reinstall := fs.Bool("reinstall", false, "also re-install named packages that are already at that version")
-		if err := parse(fs, args[1:]); err != nil {
-			return err
-		}
-		req := []string(inst)
-		for _, r := range rm {
-			req = append(req, r+"-")
-		}
-		if len(req) == 0 {
-			return errors.New("os plan: give at least one --install or --remove")
-		}
-		rp, err := rootPlanner()
+		req, err := osTarget("os plan", args[1:], false)
 		if err != nil {
 			return err
 		}
-		p, h, err := rp.Make(req, *reinstall)
+		return pendingCall(req, "os plan")
+	case "unit", "rollback", "update": // os plan of the same words
+		req, err := osTarget("os "+args[0], args, false)
 		if err != nil {
 			return err
 		}
-		fmt.Print(p.Print(h))
-		return nil
+		return pendingCall(req, "os "+args[0])
 	case "apply":
-		approve := fs.String("approve", "", "sha256 of the plan, as `agentbox os plan` printed it")
-		noReboot := fs.Bool("no-reboot", false, "set up the one-time boot but don't reboot now")
-		if err := parse(fs, args[1:]); err != nil {
-			return err
-		}
-		if len(*approve) != 64 || strings.Trim(*approve, "0123456789abcdef") != "" {
-			return errors.New("os apply: --approve needs the plan's sha256 (64 hex digits)")
-		}
-		db, err := rootd.OpenDB(fw.RootdDB) // its os_lock and generation counter (#29)
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		if err := rootd.OSFree(db); err != nil { // before the flock, which that row's build holds for minutes
-			return fmt.Errorf("os apply: %v", err)
-		}
-		unlock, err := gens.Lock(true)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		top, err := mountTop()
-		if err != nil {
-			return err
-		}
-		j, err := gens.PlanJob(*approve)
-		if err != nil {
-			return err
-		}
-		j.Take = func(last int) (string, error) { return rootd.TakeGen(db, last) }
-		b, err := gens.Build(j, top)
-		if err != nil {
-			return err
-		}
-		p, err := gens.Arm(b, "", *approve, top)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("built %s: the next boot tries %s once; health commits it, anything else falls back\n", p.Gen, p.Entry)
-		if *noReboot {
-			return nil
-		}
-		return exec.Command("systemctl", "reboot").Run()
-	case "health":
-		if err := parse(fs, args[1:]); err != nil {
-			return err
-		}
-		return osHealth()
-	case "mark-last-good":
-		if err := parse(fs, args[1:]); err != nil {
-			return err
-		}
-		unlock, err := gens.Lock(true)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		top, err := mountTop()
-		if err != nil {
-			return err
-		}
-		return gens.MarkLastGood(top)
-	case "status":
-		if err := parse(fs, args[1:]); err != nil {
-			return err
-		}
-		return osStatus()
+		return osApply(args[1:])
 	}
-	return fmt.Errorf("os: unknown subcommand %q", args[0])
+	fs := flag.NewFlagSet("os "+args[0], flag.ContinueOnError)
+	var run func() error
+	switch args[0] {
+	case "status":
+		run = osStatus
+	case "health":
+		run = osHealth
+	case "mark-last-good":
+		run = markLastGood
+	default:
+		return fmt.Errorf("os: unknown subcommand %q", args[0])
+	}
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	return run()
 }
 
-// rootPlanner is os plan's planner (#739): the lists, plan and debs units in osbuild-fetch@, with the release's apt
-// config, which a release switch during the plan doesn't change, and on a test box AGENTBOX_TEST_OS_ORIGINS. Each
-// suite's InRelease may not be older than the one rootd's snapshot holds.
-func rootPlanner() (osplan.RootPlan, error) {
-	rel, err := filepath.EvalSymlinks(task.Release)
-	if err != nil {
-		return osplan.RootPlan{}, err
+// osTarget reads the one change that args ask for, as rootd's os.plan takes it: --install or --remove packages, unit
+// enable|disable UNIT, rollback GEN, or update. apply adds root's own flags and has rootd run it now. Flags may stand
+// between the words.
+func osTarget(name string, args []string, apply bool) (map[string]any, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	var inst, rm multi
+	fs.Var(&inst, "install", "package or package=version to install or upgrade (repeatable)")
+	fs.Var(&rm, "remove", "package to remove (repeatable)")
+	noReboot, reinstall := new(bool), new(bool)
+	if apply {
+		fs.BoolVar(noReboot, "no-reboot", false, "leave the reboot into the new generation to you: the next one, of any cause, tries it")
+		fs.BoolVar(reinstall, "reinstall", false, "with --install: also re-install a package that has that version")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return osplan.RootPlan{}, err
-	}
-	r := osplan.RootPlan{AptDir: filepath.Join(rel, "apt"), Exe: exe, Arch: runtime.GOARCH, Prev: osplan.ReadPrev(rootd.SnapshotRecord),
-		Logf: func(format string, a ...any) { fmt.Fprintf(os.Stderr, "os: "+format+"\n", a...) }}
-	if f := os.Getenv("AGENTBOX_TEST_OS_ORIGINS"); f != "" {
-		if !onTestBox() {
-			return r, fmt.Errorf("os plan: AGENTBOX_TEST_OS_ORIGINS is set but %s is absent: only a gate install writes it, so a test hook runs only on a test box", testBox)
+	var words []string
+	for {
+		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+			return nil, err
+		} else if err != nil {
+			return nil, errUsage
 		}
-		if r.Tests, err = osplan.ReadTestOrigins(f); err != nil {
-			return r, err
+		if fs.NArg() == 0 {
+			break
+		}
+		words, args = append(words, fs.Arg(0)), fs.Args()[1:]
+	}
+	slices.Sort(inst) // the ops take a package list sorted, each item once
+	slices.Sort(rm)
+	inst, rm = slices.Compact(inst), slices.Compact(rm)
+	req := map[string]any{"op": "os.plan"}
+	w := append(words, "", "", "")
+	switch {
+	case len(words) == 0 && len(inst) > 0 && len(rm) == 0:
+		req["target"], req["args"] = "os.pkg.install", map[string]any{"packages": []string(inst)}
+	case len(words) == 0 && len(rm) > 0 && len(inst) == 0:
+		req["target"], req["args"] = "os.pkg.remove", map[string]any{"packages": []string(rm)}
+	case len(inst)+len(rm) > 0:
+		return nil, fmt.Errorf("%s: give --install, or --remove, or one of the words' changes: each is a change of its own", name)
+	case len(words) == 3 && w[0] == "unit" && (w[1] == "enable" || w[1] == "disable"):
+		req["target"], req["args"] = "os.unit."+w[1], map[string]any{"unit": w[2]}
+	case len(words) == 2 && w[0] == "rollback":
+		n, ok := gens.GenNum("gen-" + strings.TrimPrefix(w[1], "gen-"))
+		if !ok {
+			return nil, fmt.Errorf("%s: %q is no generation: give gen-N, as agentbox os status lists them", name, w[1])
+		}
+		req["target"], req["args"] = "os.rollback", map[string]any{"gen": n}
+	case len(words) == 1 && w[0] == "update":
+		req["target"], req["args"] = "os.update", map[string]any{}
+	default:
+		return nil, fmt.Errorf("%s: expected --install PKG[=VERSION], --remove PKG, unit enable|disable UNIT, rollback GEN or update", name)
+	}
+	if apply {
+		req["now"] = true
+	}
+	if *noReboot {
+		req["noReboot"] = true
+	}
+	if *reinstall {
+		req["reinstall"] = true
+	}
+	return req, nil
+}
+
+// osApply is root's own change of the OS (#740): rootd runs it at once, with an alert and no approver's signature, as it
+// runs a signed one. This follows it until its trial is armed, from where the next boot is the box's or, with
+// --no-reboot, root's. rootd runs it whether or not this command does.
+func osApply(args []string) error {
+	req, err := osTarget("os apply", args, true)
+	if err != nil {
+		return err
+	}
+	line, err := adminLine(req, "os apply")
+	var rep struct {
+		Op    string `json:"op"`
+		Gen   int    `json:"gen"`
+		Error string `json:"error"`
+	}
+	if jerr := json.Unmarshal(line, &rep); err != nil && jerr == nil && rep.Error != "" {
+		return errors.New("os apply: " + rep.Error)
+	} else if err != nil {
+		return err
+	}
+	gen := gens.Gen(rep.Gen)
+	fmt.Printf("%s builds %s\n", rep.Op, gen)
+	if err := osFollow(rep.Op, gen); err != nil {
+		return fmt.Errorf("os apply: %w", err)
+	}
+	p, err := gens.ReadPending()
+	if err != nil {
+		return err
+	}
+	if p == nil || p.Op != rep.Op {
+		return fmt.Errorf("os apply: %s has no trial of %s pending", rep.Op, gen)
+	}
+	fmt.Printf("built %s: the next boot tries %s once; it commits once healthy, anything else falls back\n", p.Gen, p.Entry)
+	return nil
+}
+
+// osPoll is how often osFollow looks, and how long it waits for a rootd that doesn't answer, as one that restarts.
+var osPoll, osPatience = 500 * time.Millisecond, 2 * time.Minute
+
+// osFollow prints what gen's osbuild-apply@ units say, its os: and agentbox: lines alone, until op's trial is armed. The
+// rest of the journal there is apt's and the packages'. An error says how the row ended before that.
+func osFollow(op, gen string) error {
+	dir, err := os.MkdirTemp("", "agentbox-os-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	show := func() {
+		out, err := unitJournal(gens.UnitName(gen), filepath.Join(dir, "cursor"))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentbox: the journal of %s: %v\n", gens.UnitName(gen), err)
+		}
+		for l := range strings.Lines(string(out)) {
+			if strings.HasPrefix(l, "os: ") || strings.HasPrefix(l, "agentbox: ") {
+				fmt.Fprintln(os.Stderr, printable(strings.TrimSuffix(l, "\n")))
+			}
 		}
 	}
-	return r, nil
+	var down time.Time
+	for ; ; time.Sleep(osPoll) {
+		var st struct {
+			OSLock *struct{ Op, State string }
+		}
+		line, err := adminLineFor(map[string]any{"op": "os.status"}, "os.status", 30*time.Second)
+		if err == nil {
+			err = json.Unmarshal(line, &st)
+		}
+		if err != nil { // rootd restarts, and settles the row
+			if down.IsZero() {
+				down = time.Now()
+			}
+			if time.Since(down) > osPatience {
+				return fmt.Errorf("rootd does not say how %s goes on: %v: agentbox pending get --id %s shows how it ended", op, err, op)
+			}
+			continue
+		}
+		down = time.Time{}
+		show()
+		if st.OSLock != nil && st.OSLock.Op == op && st.OSLock.State != "armed" {
+			continue
+		}
+		journalSync() // what the unit wrote last
+		show()
+		if st.OSLock != nil && st.OSLock.Op == op {
+			return nil
+		}
+		var row struct{ State, Reason string }
+		if line, err = adminLine(map[string]any{"op": "pending.get", "id": op}, "pending get"); err == nil {
+			err = json.Unmarshal(line, &row)
+		}
+		if err != nil {
+			return fmt.Errorf("%s ended, and agentbox pending get --id %s says how: %v", op, op, err)
+		}
+		return fmt.Errorf("%s ended %s: journalctl -u agentbox-rootd.service | grep %s says why", op, strings.TrimSpace(row.State+" "+row.Reason), op)
+	}
+}
+
+// unitJournal is what unit wrote to the journal since the last call with the same cursor file. Vars so tests can stand in
+// for the journal.
+var unitJournal = func(unit, cursor string) ([]byte, error) {
+	return exec.Command("journalctl", "--quiet", "--no-pager", "--output=cat", "--unit="+unit, "--cursor-file="+cursor).Output()
+}
+
+var journalSync = func() { exec.Command("journalctl", "--sync").Run() }
+
+// osStatus prints os.status: which generation runs and which is the default, what holds the OS, and the update policy.
+func osStatus() error {
+	line, err := adminLine(map[string]any{"op": "os.status"}, "os status")
+	if err != nil {
+		fmt.Print(printable(string(line)))
+		return err
+	}
+	var st struct {
+		Generations []struct {
+			Gen               int
+			Kernel            string
+			Booted, Committed bool
+		}
+		OSLock *struct {
+			Op, Name, State string
+			Gen             int
+			Time            int64
+		}
+		UpdatePolicy string
+	}
+	if err := json.Unmarshal(line, &st); err != nil {
+		return err
+	}
+	booted, committed, lock := "unknown", "unknown", "free"
+	for _, g := range st.Generations {
+		if g.Booted {
+			booted = gens.Entry(gens.Gen(g.Gen), g.Kernel)
+		}
+		if g.Committed {
+			committed = gens.Entry(gens.Gen(g.Gen), g.Kernel)
+		}
+	}
+	if l := st.OSLock; l != nil {
+		lock = fmt.Sprintf("%s (%s) for %s: %s, since %s", l.Op, l.Name, gens.Gen(l.Gen), l.State, utcMs(l.Time))
+	}
+	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, lock, st.UpdatePolicy)))
+	for _, g := range st.Generations {
+		fmt.Print(printable(fmt.Sprintf("%-7s kernel=%s\n", gens.Gen(g.Gen), g.Kernel)))
+	}
+	return nil
+}
+
+// markLastGood is firstboot's last step before rootd first starts: it asserts gen-1 as the committed generation. Once
+// firstboot is done, rootd starts every unit that writes /bootpart, and this refuses.
+func markLastGood() error {
+	if _, err := os.Stat(firstbootDone); err == nil {
+		return fmt.Errorf("os mark-last-good: only firstboot runs it, and %s says that firstboot is done: rootd restores a lost saved_entry at the next health run", firstbootDone)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	unlock, err := gens.Lock(true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return gens.MarkLastGood()
 }
 
 // qgroupCheck is gens.AfterDelete. Once Linux has dropped the generation subvolumes this command deleted, and removed
@@ -208,62 +321,53 @@ func qgroupCheck(ids []string) error {
 // trialSettled is gens.Settled: rootd's row of the trial, if one waits, settles now and not at the next sweep (#29). It is
 // told only which generation to look for; a rootd that can't be told finds it within a minute.
 func trialSettled(gen string) {
-	if _, err := adminLineFor(map[string]any{"op": "os.settled", "gen": gen}, "os.settled", 10*time.Second); err != nil {
+	if err := tellRootd("os.settled", gen); err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: rootd not told that %s settled: %v; its next sweep finds it\n", gen, err)
 	}
 }
 
-// mountTop mounts the btrfs top level at a fixed dir (gens.Mounts); the mounts exist only in this command's namespace.
-func mountTop() (string, error) {
-	top := "/run/agentbox-os"
-	if err := os.MkdirAll(top, 0o700); err != nil {
-		return "", err
+// tellRootd sends rootd op with gen, and waits no longer than a unit can: rootd answers before it acts.
+func tellRootd(op, gen string) error {
+	line, err := adminLineFor(map[string]any{"op": op, "gen": gen}, op, 10*time.Second)
+	if err != nil && len(line) > 0 {
+		err = fmt.Errorf("%v: %s", err, printable(string(bytes.TrimSpace(line))))
 	}
-	return top, gens.Mounts(top)
+	return err
 }
 
-// healthBox is what osHealth reads and changes on the box: gens' functions, which the tests replace with stand-ins.
+// healthBox is what osHealth reads on the box and whom it tells: the tests replace them with stand-ins.
 var healthBox = struct {
 	lock      func(wait bool) (func(), error)
-	settle    func() (*gens.Pending, error)
+	pending   func() (*gens.Pending, error)
 	health    func() []string
 	booted    func() (gen, k string, err error)
 	committed func() (string, error)
-	commit    func(p *gens.Pending) error
-	fixGrub   func() error
-}{gens.Lock, gens.Settle, boxHealth, gens.Booted, gens.CommittedEntry, commitTrial, gens.FixGrub}
+	tell      func(op, gen string) error
+}{gens.Lock, gens.ReadPending, boxHealth, gens.Booted, gens.CommittedEntry, tellRootd}
 
 // boxHealth is gens.Health and the phone path's serve check (§3.3: Tailscale and its serve config, #344).
 func boxHealth() []string { return append(gens.Health(), phoneHealth()...) }
 
-// commitTrial commits the booted trial p (gens.Commit) on the mounted btrfs top level.
-func commitTrial(p *gens.Pending) error {
-	top, err := mountTop()
-	if err != nil {
-		return err
-	}
-	return gens.Commit(p, top)
-}
-
-// osHealth runs from agentbox-health.timer. On the booted trial it commits once healthy, and otherwise waits: the
-// boot deadline falls back. On the committed generation it drops deleted generations from grub.cfg (gens.FixGrub), also
-// while a trial waits for its boot (os apply --no-reboot). It exits 0 unless it can't run, so a not-yet-healthy trial
-// never fails a unit. A run while another os command holds the lock is skipped, with exit 0, but for its memory and
-// unit checks.
+// osHealth runs from agentbox-health.timer. It only reads the box and tells rootd what it found, and rootd starts the unit
+// that acts on it (#740): os.healthy has it commit the healthy trial that runs, and os.settled, from the committed
+// generation, healthy or not, has it mark a trial the box fell back from failed, restore a lost saved_entry, and repair a
+// stale grub.cfg. An unhealthy trial waits: the boot deadline falls back. It exits 0 unless it can't run, so a
+// not-yet-healthy trial never fails a unit. A run while a unit that writes /bootpart works is skipped, with exit 0, but
+// for its memory and unit checks.
 func osHealth() error {
 	checkMemory() // also on a run that the lock skips
 	checkUnits()  // so is the unit check (#755)
 	b := healthBox
 	unlock, err := b.lock(false)
 	if errors.Is(err, gens.ErrLocked) {
-		fmt.Println(err) // an apply is running; the timer comes back
+		fmt.Println(err) // the timer comes back
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	p, err := b.settle()
+	unlock() // rootd's unit takes it
+	p, err := b.pending()
 	if err != nil {
 		return err
 	}
@@ -275,6 +379,11 @@ func osHealth() error {
 	if err != nil {
 		return err
 	}
+	tell := func(op string) {
+		if err := b.tell(op, gen); err != nil {
+			fmt.Fprintf(os.Stderr, "agentbox: health: rootd did not take %s of %s: %v; the next run sends it again\n", op, gen, err)
+		}
+	}
 	if p != nil && p.Entry == gens.Entry(gen, k) {
 		if len(bad) > 0 {
 			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", p.Entry)
@@ -284,12 +393,13 @@ func osHealth() error {
 			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s is healthy and held (AGENTBOX_TEST_OS_HOLD)\n", p.Entry)
 			return nil
 		}
-		return b.commit(p)
+		tell("os.healthy")
+		return nil
 	}
 	if c, err := b.committed(); err != nil || c != gens.Entry(gen, k) {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: booted %s is not the committed %q (%v); the boot deadline returns to it\n", gens.Entry(gen, k), c, err)
 		alert("uncommitted-boot", "agentbox: health", "the box booted a generation that is not the committed one: the boot deadline reboots into the committed one")
-		return nil // update-grub runs only the committed generation's grub.d
+		return nil
 	}
 	alertClear("uncommitted-boot")
 	if len(bad) > 0 {
@@ -298,7 +408,8 @@ func osHealth() error {
 	} else {
 		alertClear("unhealthy")
 	}
-	return b.fixGrub()
+	tell("os.settled")
+	return nil
 }
 
 // commitHeld reports a gate's hold on the trial's commit: while <dir>/commit exists, with AGENTBOX_TEST_OS_HOLD=<dir> in
@@ -352,54 +463,4 @@ func fullAvg60(p string) (float64, error) {
 		}
 	}
 	return 0, fmt.Errorf("%s has no full avg60", p)
-}
-
-func osStatus() error {
-	gen, k, err := gens.Booted()
-	if err != nil {
-		return err
-	}
-	env, err := gens.ReadGrubEnv()
-	if err != nil {
-		return err
-	}
-	c, cerr := gens.CommittedEntry()
-	if cerr != nil {
-		c = "(" + cerr.Error() + ")"
-	}
-	fmt.Printf("booted:      %s\ncommitted:   %s\nsaved_entry: %s\nnext_entry:  %s\n", gens.Entry(gen, k), c, env["saved_entry"], env["next_entry"])
-	p, err := gens.ReadPending()
-	if err != nil {
-		return err
-	}
-	if p != nil {
-		fmt.Printf("pending:     %s (plan %s)\n", p.Entry, p.Plan)
-	}
-	failed, _ := filepath.Glob(filepath.Join(gens.StateDir, "failed", "gen-*.json"))
-	for _, f := range failed {
-		b, _ := os.ReadFile(f)
-		fmt.Printf("failed:      %s", b)
-	}
-	top, err := mountTop()
-	if err != nil {
-		return err
-	}
-	all, err := gens.Generations(top)
-	if err != nil {
-		return err
-	}
-	for _, n := range all {
-		g := gens.Gen(n)
-		var ks []string
-		if es, err := os.ReadDir(filepath.Join(gens.GensDir, g)); err == nil {
-			var names []string
-			for _, e := range es {
-				names = append(names, e.Name())
-			}
-			ks = gens.Kernels(names)
-		}
-		_, serr := os.Stat(filepath.Join(top, "@"+g))
-		fmt.Printf("%-7s subvolume=%-5v kernels=%s\n", g, serr == nil, strings.Join(ks, ","))
-	}
-	return nil
 }

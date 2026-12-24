@@ -170,7 +170,8 @@ func Task() ([]byte, error) {
 	p.Syscalls = append(p.Syscalls, deny("clone3", enosys, "ENOSYS", "clone3: ENOSYS, so callers fall back to clone"))
 	// copy_file_range within one btrfs is a reflink, as FICLONE is: a task could share extents of a file outside its
 	// qgroup 1/N (the bind-mounted agentbox binary, /usr), and the next snapshot into 1/N then marks qgroups
-	// inconsistent (#205). cp, Go and Python fall back to read and write on ENOSYS.
+	// inconsistent (#205). cp, Go and Python fall back to read and write on ENOSYS. The attach token scan needs both
+	// refused too: a quota counts cloned data once, and the scan would read every clone of it (#844).
 	p.Syscalls = append(p.Syscalls, deny("copy_file_range", enosys, "ENOSYS", "copy_file_range: ENOSYS, so callers copy the bytes"))
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
