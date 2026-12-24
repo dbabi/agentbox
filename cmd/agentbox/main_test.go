@@ -311,7 +311,10 @@ func TestOSHealth(t *testing.T) {
 		alertDir = filepath.Join(dir, "alerts"+strconv.Itoa(i))
 		var steps []string
 		step := func(s string) { steps = append(steps, s) }
-		healthBox.lock = func(bool) (func(), error) {
+		healthBox.lock = func(wait bool) (func(), error) {
+			if wait { // a build holds the lock for up to two hours, and fwcheck's next run comes after this one
+				t.Errorf("%s: health waits for the lock", tc.name)
+			}
 			if tc.lock != nil {
 				return nil, tc.lock
 			}
