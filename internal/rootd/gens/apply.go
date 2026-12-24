@@ -51,6 +51,7 @@ type ApplyUnit struct {
 	Action, Unit string // build, in place of Closure, Debs and Reserve: enable or disable, and the systemd unit (#743)
 	Entry        string // arm: the boot entry the build's result names; rollback: Gen's
 	NoReboot     bool   // arm, rollback: root reboots the box itself (os apply --no-reboot)
+	Base         *Net   // arm, rollback: what the network gives the base, which this unit, with no network of its own, can't read
 	ServiceState bool   // arm: the build's result says that the plan has one of Services
 }
 
@@ -68,8 +69,9 @@ func (u ApplyUnit) Args() ([]string, error) {
 	_, okGen := GenNum(u.Gen)
 	arms := u.Mode == ApplyArm || u.Mode == ApplyRollback
 	row := arms || u.Mode == ApplyBuild || u.Mode == ApplyDisarm
-	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" || u.NoReboot && !arms || u.ServiceState && u.Mode != ApplyArm || u.Unit != "" && u.Mode != ApplyBuild {
-		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, service state %v, for unit %q", u.Mode, u.Gen, u.Op, u.NoReboot, u.ServiceState, u.Unit)
+	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" ||
+		(u.NoReboot || u.Base != nil) && !arms || u.ServiceState && u.Mode != ApplyArm || u.Unit != "" && u.Mode != ApplyBuild {
+		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v, base %v, service state %v, for unit %q", u.Mode, u.Gen, u.Op, u.NoReboot, u.Base, u.ServiceState, u.Unit)
 	}
 	a := []string{"--gen", u.Gen}
 	if !row {
@@ -89,8 +91,8 @@ func (u ApplyUnit) Args() ([]string, error) {
 		}
 		return append(a, "--closure", u.Closure, "--debs", u.Debs, "--reserve", strconv.FormatInt(u.Reserve, 10)), nil
 	case ApplyArm, ApplyRollback:
-		if g, _, ok := ParseEntry(u.Entry); !ok || g != u.Gen || u.Closure != "" && (u.Mode == ApplyRollback || !reApplyHash.MatchString(u.Closure)) {
-			return nil, fmt.Errorf("osbuild-apply %s: bad entry %q or closure %q", u.Mode, u.Entry, u.Closure)
+		if g, _, ok := ParseEntry(u.Entry); !ok || g != u.Gen || u.Base == nil || u.Closure != "" && (u.Mode == ApplyRollback || !reApplyHash.MatchString(u.Closure)) {
+			return nil, fmt.Errorf("osbuild-apply %s: bad entry %q, closure %q or base %v", u.Mode, u.Entry, u.Closure, u.Base)
 		}
 		if a = append(a, "--arm"); u.Mode == ApplyRollback {
 			a = []string{"--rollback", u.Gen, "--op", u.Op}
@@ -98,11 +100,15 @@ func (u ApplyUnit) Args() ([]string, error) {
 		if u.Closure != "" {
 			a = append(a, "--closure", u.Closure)
 		}
-		if a = append(a, "--entry", u.Entry); u.NoReboot {
-			a = append(a, "--no-reboot")
-		}
-		if u.ServiceState {
-			a = append(a, "--service-state")
+		a = append(a, "--entry", u.Entry)
+		for _, f := range []struct {
+			on   bool
+			word string
+		}{{u.Base.Route, "--base-route"}, {u.Base.DNS, "--base-dns"}, {u.Base.Tailscale, "--base-tailscale"}, {u.NoReboot, "--no-reboot"},
+			{u.ServiceState, "--service-state"}} {
+			if f.on {
+				a = append(a, f.word)
+			}
 		}
 		return a, nil
 	}

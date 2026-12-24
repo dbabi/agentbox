@@ -31,7 +31,7 @@ They change often, so check the linked docs before you choose.
 | [stereOS](https://stereos.ai) | Virtual machine images made for agents | A virtual machine on Linux or an Apple silicon Mac. Its site also says real hardware, but gives no steps | Yes, built on NixOS |
 | agentbox | A whole machine set up for agents | A dedicated machine. So far it has run only in VMs | Yes, stock Ubuntu Server |
 
-After an OS change, agentbox tries the new version once. If that does not boot, or fails a basic health check, the box goes back by itself ([Generations and Updates](Generations-and-Updates.md)).
+After an OS change, agentbox tries the new version once. If that does not boot, or fails its health check, the box goes back by itself ([Generations and Updates](Generations-and-Updates.md)).
 A fault that the check misses stays until you go back to an older version, with `agentbox os rollback`.
 You still start or approve each OS change yourself, and no agentbox command updates the kernel or OpenSSH yet. Nightly updates are planned for [milestone 7](Roadmap.md).
 

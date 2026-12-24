@@ -486,11 +486,11 @@ func TestVarlinkReplyCap(t *testing.T) {
 		return c
 	}
 	addr := `{"addresses":[{"family":2,"address":[93,184,215,14]}],"flags":0}`
-	if as, err := (Varlink{serve(reply(addr, 1<<20))}).ResolveHostname(ctx(), "a.example.com"); err != nil || len(as) != 1 {
+	if as, err := (Varlink{Path: serve(reply(addr, 1<<20))}).ResolveHostname(ctx(), "a.example.com"); err != nil || len(as) != 1 {
 		t.Fatalf("a 1 MiB reply: %v %v", as, err)
 	}
 	for name, r := range map[string][]byte{"1 MiB and 1 byte": reply(addr, 1<<20+1), "no NUL": bytes.Repeat([]byte{'x'}, 2<<20)} {
-		as, err := (Varlink{serve(r)}).ResolveHostname(ctx(), "a.example.com")
+		as, err := (Varlink{Path: serve(r)}).ResolveHostname(ctx(), "a.example.com")
 		if f, ok := err.(*Refused); !ok || f.Reason != Unavailable || !strings.Contains(f.Detail, "reply over 1048576 bytes") {
 			t.Errorf("%s: %v %v, want unavailable: reply over 1048576 bytes", name, as, err)
 		}

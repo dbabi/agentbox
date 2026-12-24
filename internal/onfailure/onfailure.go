@@ -120,30 +120,39 @@ The record is agentbox's own, made from systemd's state of the unit: its name (a
 // Prompt is the triage prompt for a struct's JCS: the fixed text, then the struct.
 func Prompt(structJCS []byte) string { return promptText + string(structJCS) }
 
-// Unit is one unit's values from systemctl show (Props), the ones a struct and units.json need.
+// Unit is one unit's values from systemctl show (Props): the ones a struct and units.json need, and those by which the
+// health check tells whether the unit is as it should be (#741).
 type Unit struct {
 	ID, ActiveState, Result      string
 	ExecMainCode, ExecMainStatus int64
 	NRestarts                    int64
-	ActiveEnter, InactiveEnter   int64 // microseconds since the epoch, 0 when unset
+	ActiveEnter, InactiveEnter   int64  // microseconds since the epoch, 0 when unset
+	LoadState                    string // loaded, masked, not-found and so on
+	UnitFileState                string // enabled, static and so on; "" for a unit with no file
+	Skipped                      bool   // systemd last checked the unit's conditions, and one was not met
 }
 
 // Props are the properties the health check asks systemctl show for, with --timestamp=us+utc.
-const Props = "Id,ActiveState,Result,ExecMainCode,ExecMainStatus,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp"
+const Props = "Id,ActiveState,Result,ExecMainCode,ExecMainStatus,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp," +
+	"LoadState,UnitFileState,ConditionResult,ConditionTimestamp"
 
 // tsLayout is systemctl's --timestamp=us+utc form, which its show prints the timestamp properties in.
 const tsLayout = "Mon 2006-01-02 15:04:05.000000 UTC"
 
 // word is a state or result word: systemd's are lowercase letters and hyphens.
-func word(s string) bool {
-	return s != "" && len(s) <= 32 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz-") == ""
+func word(s string) (string, error) {
+	if s == "" || len(s) > 32 || strings.Trim(s, "abcdefghijklmnopqrstuvwxyz-") != "" {
+		return "", errors.New("not a state word")
+	}
+	return s, nil
 }
 
 // ParseShow reads systemctl show's output for several units: blocks of Key=Value lines, one block per unit, apart by
 // a blank line. A block needs a valid Id, its ActiveState and its Result; a line with no '=', a property twice, a word
 // or number of another form and a timestamp not in tsLayout are refused. A unit shown twice (an alias and its unit) is
 // kept once, as its first block has it. A property systemd has not got for the unit type (a socket's NRestarts) is 0,
-// as is an empty timestamp, and properties Props doesn't name are skipped.
+// as is an empty timestamp, and properties Props doesn't name are skipped. ConditionResult is no also before systemd's
+// first check of the conditions, which has no ConditionTimestamp: that unit was not skipped.
 func ParseShow(b []byte) ([]Unit, error) {
 	var out []Unit
 	for i, block := range strings.Split(string(b), "\n\n") {
@@ -151,6 +160,8 @@ func ParseShow(b []byte) ([]Unit, error) {
 			continue
 		}
 		var u Unit
+		var unmet bool
+		var checked int64
 		seen := map[string]bool{}
 		for _, l := range strings.Split(strings.Trim(block, "\n"), "\n") {
 			k, v, ok := strings.Cut(l, "=")
@@ -165,15 +176,22 @@ func ParseShow(b []byte) ([]Unit, error) {
 			switch k {
 			case "Id":
 				u.ID = v
-			case "ActiveState", "Result":
-				if !word(v) {
-					return nil, fmt.Errorf("onfailure: block %d: %s is not a state word", i+1, k)
+			case "ActiveState":
+				u.ActiveState, err = word(v)
+			case "Result":
+				u.Result, err = word(v)
+			case "LoadState":
+				u.LoadState, err = word(v)
+			case "UnitFileState":
+				if v != "" {
+					u.UnitFileState, err = word(v)
 				}
-				if k == "Result" {
-					u.Result = v
-				} else {
-					u.ActiveState = v
+			case "ConditionResult":
+				if unmet = v == "no"; !unmet && v != "yes" {
+					err = errors.New("neither yes nor no")
 				}
+			case "ConditionTimestamp":
+				checked, err = stamp(v)
 			case "ExecMainCode":
 				u.ExecMainCode, err = count(v, 3)
 			case "ExecMainStatus":
@@ -192,6 +210,7 @@ func ParseShow(b []byte) ([]Unit, error) {
 		if !ops.KindUnit.Valid(u.ID) || u.ActiveState == "" || u.Result == "" {
 			return nil, fmt.Errorf("onfailure: block %d: no unit name, state or result", i+1)
 		}
+		u.Skipped = unmet && checked != 0
 		if slices.ContainsFunc(out, func(o Unit) bool { return o.ID == u.ID }) {
 			continue // an alias of a unit read already: systemctl shows the unit again, under its own Id
 		}

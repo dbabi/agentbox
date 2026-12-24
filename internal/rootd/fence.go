@@ -136,8 +136,8 @@ func (s *server) moveLimit() {
 	s.storesFull()
 }
 
-// The shared stores' alert levels, in ‰ of 2/0's limit: §11's dispatch pause at 92%, and §3.3's health alert at 85%,
-// below which a new episode may alert again.
+// The shared stores' alert levels, in ‰ of 2/0's limit: the 92% at which no new task starts, and the 85% at which health
+// alerts (both §3.3, of the whole pool), below which a new episode may alert again.
 const (
 	fullAlertAt = 920
 	fullClearAt = 850

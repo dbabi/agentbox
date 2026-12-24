@@ -347,6 +347,7 @@ func TestOSUnitExecute(t *testing.T) {
 		t.Run(tc.op, func(t *testing.T) {
 			m := newOSSim(t)
 			m.active["ntfy.service"], m.active["tailscaled.service"] = true, true
+			m.net = gens.Net{Route: true, DNS: true} // the base's, without which no trial commits (#741)
 			id := m.asked(t, tc.op, tc.args)
 			states := ""
 			m.during = func(step string) {
@@ -363,7 +364,7 @@ func TestOSUnitExecute(t *testing.T) {
 			}
 			gen := gens.Gen(tc.gen)
 			if l := m.lock(t); l.op != id || l.plan != id || l.gen != tc.gen || m.trial == nil || m.trial.Op != id || m.trial.Plan != id || m.trial.Gen != gen ||
-				m.trial.Replaces != "gen-3" || m.trial.ServiceState || !m.active["ntfy.service"] {
+				m.trial.Replaces != "gen-3" || m.trial.Base == nil || *m.trial.Base != m.net || m.trial.ServiceState || !m.active["ntfy.service"] {
 				t.Errorf("the lock %+v, the trial %+v", l, m.trial)
 			}
 			if m.n(t, `SELECT (SELECT count(*) FROM cas) + (SELECT count(*) FROM cas_reservations)`) != 0 || m.count(osplan.ModePlan)+m.count(osplan.ModeDebs) != 0 {

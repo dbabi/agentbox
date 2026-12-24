@@ -30,7 +30,7 @@ func TestServiceState(t *testing.T) {
 		}
 	}
 	fakeAdmin(t, `{"ok":true,"state":"off"}`)
-	if all := boxHealth(); !slices.Equal(all[max(0, len(all)-len(bad)):], bad) {
+	if all := boxHealth(nil); !slices.Equal(all[max(0, len(all)-len(bad)):], bad) {
 		t.Errorf("os health leaves them out: %q", all)
 	}
 }

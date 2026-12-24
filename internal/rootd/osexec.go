@@ -95,13 +95,14 @@ type osBox struct {
 	flock   func(wait bool) (func(), error)              // gens.Lock
 	free    func() (uint64, error)                       // the pool's free bytes, every write counted
 	boot    func(gen string) (dir, free uint64, e error) // the bytes of gen's boot dir, and /bootpart's free ones
+	net     func() gens.Net                              // ReadNet
 	apply   func(gens.ApplyUnit) error
 	// how long a row waits for gens' flock, and an armed one for the reboot rootd asked for
 	flockWait, rebootWait time.Duration
 }
 
 var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, lastGen, gens.Doomed, rollbackTarget,
-	gens.Lock, poolFree, bootRoom, gens.RunApply, time.Minute, 10 * time.Minute}
+	gens.Lock, poolFree, bootRoom, ReadNet, gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
 	if s.osb != nil {
@@ -553,12 +554,17 @@ func (s *server) crashOnce(dir string) {
 
 // osReboot is an os row's one reboot step (§3.3 step 5), which nothing follows but the reboot: an armed trial boots at
 // the next reboot of any cause and commits once healthy, so nothing may end the row after the arm but its trial. Under
-// the lock it saves the state of ntfy and Tailscale if the plan that was built moves either (osSaveServices), checks the
-// base once more with stale, arms the generation in osbuild-apply@ as u says, and reboots; root's noReboot (#740) leaves
-// that reboot to root, whose trial saves that state itself, and is the one nil. An error means the box still runs the base,
-// with the generation armed or not: startServices and osDiscard take it back.
+// the lock it reads what the network gives the base, saves the state of ntfy and Tailscale if the plan that was built moves
+// either (osSaveServices), checks the base once more with stale, arms the generation in osbuild-apply@ as u says, and
+// reboots; root's noReboot (#740) leaves that reboot to root, whose trial saves that state itself, and is the one nil. An
+// error means the box still runs the base, with the generation armed or not: startServices and osDiscard take it back.
 func (s *server) osReboot(id string, p pendingP, u gens.ApplyUnit, stale func() string) error {
 	u.Op, u.NoReboot = id, p.noReboot
+	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
+	// health then lets a trial commit without it (#741)
+	if err := s.osStep(id, "base", func() error { base := s.box().net(); u.Base = &base; return nil }); err != nil {
+		return err
+	}
 	if u.ServiceState && !u.NoReboot {
 		if err := s.osSaveServices(id, u.Gen); err != nil {
 			return err
