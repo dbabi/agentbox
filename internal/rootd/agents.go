@@ -112,6 +112,9 @@ func (s *server) agentOp(r request) reply {
 	if err == nil && r.Op == "agent.add" && s.tasks != nil {
 		if acct, lerr := s.tasks.cfg.Accounts.Lookup(name); lerr == nil {
 			s.tasks.rescan(acct, 0, false) // #104: at creation; the first task scans again
+			if s.tasks.images != nil {
+				s.tasks.images.load(acct) // in the background: the agent's first task waits for what is left of it (#757)
+			}
 		}
 	}
 	status, detail := "executed", ""

@@ -2,6 +2,57 @@
 
 lockfile_version = 4
 
+[[tools.ast-grep]]
+version = "0.51.4"
+backend = "aqua:ast-grep/ast-grep"
+specifiers = ["0.51.4"]
+
+[tools.ast-grep."platforms.linux-arm64"]
+checksum = "sha256:f69f77886e2facaf1ef953566f2dc50cbdc8a6ee0f491d77bbb213443fc7113b"
+checksum_source = "mise-versions"
+url = "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-aarch64-unknown-linux-gnu.zip"
+url_api = "https://api.github.com/repos/ast-grep/ast-grep/releases/assets/871882680"
+
+[tools.ast-grep."platforms.linux-x64"]
+checksum = "sha256:d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1"
+checksum_source = "mise-versions"
+url = "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip"
+url_api = "https://api.github.com/repos/ast-grep/ast-grep/releases/assets/871879246"
+
+[[tools.claude]]
+version = "2.1.330"
+backend = "aqua:anthropics/claude-code"
+specifiers = ["2.1.330"]
+
+[tools.claude."platforms.linux-arm64"]
+checksum = "sha256:d14fa911fec091b5e0365fa55f900d3b596e4bf5040a9fac79ca417ec370287c"
+checksum_source = "mise-versions"
+url = "https://github.com/anthropics/claude-code/releases/download/v2.1.330/claude-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/claude-code/releases/assets/773030060"
+
+[tools.claude."platforms.linux-x64"]
+checksum = "sha256:4d2cde1b749a0c9badcb7ad2ac49d735eebb66b5d503b6e073b81e356ffd5f54"
+checksum_source = "mise-versions"
+url = "https://github.com/anthropics/claude-code/releases/download/v2.1.330/claude-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/claude-code/releases/assets/773030426"
+
+[[tools.codex]]
+version = "0.171.0"
+backend = "aqua:openai/codex"
+specifiers = ["0.171.0"]
+
+[tools.codex."platforms.linux-arm64"]
+checksum = "sha256:d8c43bee6cf11b01eb18b95f4d7961092bc40228180808859e70dabb7784c1c9"
+checksum_source = "mise-versions"
+url = "https://github.com/openai/codex/releases/download/rust-v0.171.0/codex-package-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/openai/codex/releases/assets/769865205"
+
+[tools.codex."platforms.linux-x64"]
+checksum = "sha256:8391d67757496bfd14893eca6cbf0c96994bf2627566ff1f018f70600c9ef6b3"
+checksum_source = "mise-versions"
+url = "https://github.com/openai/codex/releases/download/rust-v0.171.0/codex-package-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/openai/codex/releases/assets/769869089"
+
 [[tools.go]]
 version = "1.27.4"
 backend = "core:go"
@@ -14,3 +65,20 @@ url = "https://dl.google.com/go/go1.27.4.linux-arm64.tar.gz"
 [tools.go."platforms.linux-x64"]
 checksum = "sha256:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
 url = "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz"
+
+[[tools.uv]]
+version = "0.14.0"
+backend = "aqua:astral-sh/uv"
+specifiers = ["0.14.0"]
+
+[tools.uv."platforms.linux-arm64"]
+checksum = "sha256:8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
+url = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/898257719"
+provenance = "github-attestations"
+
+[tools.uv."platforms.linux-x64"]
+checksum = "sha256:5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+url = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/898258101"
+provenance = "github-attestations"

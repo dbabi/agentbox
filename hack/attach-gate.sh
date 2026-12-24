@@ -112,7 +112,9 @@ as() { runuser -u ag-at -- "$@"; }
 markers() { ls $M | tr '\n' ' '; }
 none() { [ -z "$(ls $M)" ]; }
 attach() { timeout 180 $B attach --agent at "$@"; }
-typed() { sleep 3; cat "$1"; } # after the prompt, as a human types: earlier bytes race the session's terminal setup
+# typed FILE [SESSION]: FILE after the prompt, as a human types: earlier bytes race the session's terminal setup. SESSION is
+# the newest session before this attach: rootd's checks can take seconds before it starts the next, so typed waits for that
+typed() { [ $# = 1 ] || { i=0; while [ "$(ses bash)" = "$2" ] && [ $i -lt 60 ]; do i=$((i+1)); sleep 1; done; }; sleep 3; cat "$1"; }
 digest() { sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' "$1" | head -1; } # the one a refusal printed
 hook() { printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s/%s"}]}]}}\n' $M "$1"; }
 # ses CLI: the id of the newest attach session of that CLI, from rootd's journal
@@ -495,7 +497,7 @@ check "  ... with the ack, the session-home credential file linked outside refus
   [ $r = 1 ] && grep -qF ".claude/.credentials.json can" /tmp/gate-h0b && ! grep -qF "$OTOK" /tmp/gate-h0b && $B attach status | grep -qF "\"blocks\":[]"'
 rm -f $H/.claude/.credentials.json # Codex's auth.json is left: the scan has a token to look for
 check "  ... with the link gone, the session touches it all, and the token scan is clean within 120 s: no link or FIFO was followed or blocked on, no 2 GiB file read whole" '
-  s=$(date +%s); typed /tmp/gate-h-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) >/tmp/gate-h1 2>&1; e=$(( $(date +%s) - s )); cat -v /tmp/gate-h1; echo "took ${e}s";
+  s=$(date +%s); o=$(ses bash); typed /tmp/gate-h-in "$o" | attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) >/tmp/gate-h1 2>&1; e=$(( $(date +%s) - s )); cat -v /tmp/gate-h1; echo "took ${e}s";
   grep -q "touched=0" /tmp/gate-h1 && grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-h1 && [ $e -lt 120 ]'
 (cd $W && rm -rf $HF) && rm -f $H/.claude/.credentials.json $H/.codex/auth.json && mv $W/.claude.gate $W/.claude && rm -rf $O
 # #210: more changed control paths than a refusal names

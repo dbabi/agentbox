@@ -140,10 +140,10 @@ jobs:
       - run: go vet -tags livegoproxy ./internal/proxy/gocache/
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./... # 2026.2.2
       # warning and up: the info-level SC2016 hits are check strings that gate.sh and apply-gate.sh eval on purpose.
-      # Every shell script in the repo, hack's subdirectories and the two with no .sh name too: TestShellcheckCoversScripts
+      # Every shell script in the repo, hack's subdirectories and those with no .sh name too: TestShellcheckCoversScripts
       # fails on a script left out (#515)
       # the runner image has shellcheck
-      - run: shellcheck -S warning hack/*.sh hack/*/*.sh install/*.sh internal/seed/*.sh internal/sshsig/testdata/gen/*.sh hack/phone-gate/tailscale git-hooks/pre-receive
+      - run: shellcheck -S warning hack/*.sh hack/*/*.sh install/*.sh internal/seed/*.sh internal/sshsig/testdata/gen/*.sh hack/phone-gate/tailscale git-hooks/pre-receive image/task/playwright-mcp
       # docs/STYLE.md: planning jargon, evidence outside Testing-and-Gates.md, private paths, broken relative links
       - run: hack/docs-lint.sh
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -44,6 +45,17 @@ const (
 // User is the unit's user (sysusers.d/agentbox.conf): not root, which could add an approver at once
 // (internal/rootd/approvers.go), and owner of nothing but the pull dir rootd gives it.
 const User = "agentbox-pull"
+
+// Account is User's uid and gid.
+func Account() (uid, gid int, err error) {
+	u, err := user.Lookup(User)
+	if err != nil {
+		return 0, 0, fmt.Errorf("the pull user: %v", err)
+	}
+	uid, _ = strconv.Atoi(u.Uid)
+	gid, _ = strconv.Atoi(u.Gid)
+	return uid, gid, nil
+}
 
 // Timeout is a unit's RuntimeMaxSec.
 const Timeout = 20 * time.Minute

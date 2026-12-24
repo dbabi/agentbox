@@ -56,7 +56,7 @@ Time: the project estimates about one hour of hands-on work, plus the install it
 |---|---|
 | CPU | amd64 (x86-64) or arm64 |
 | Firmware | UEFI, with Secure Boot on or off, or legacy BIOS. arm64 machines use UEFI. |
-| Disk | One disk you are ready to erase. The install uses all of it. |
+| Disk | One disk you are ready to erase. The install uses all of it. The test VMs have 40 GB. A smaller disk is untested, and may have no room for [the task image](Architecture.md#the-task-image), whose build needs about 12 GB free. |
 | TPM | A TPM 2.0 for the `tpm2` and `tpm2+tang` modes. The `none` mode needs no TPM. |
 | Network | Wired Ethernet with DHCP. The seed has no Wi-Fi settings and no proxy settings. |
 | Internet | HTTP access to the Ubuntu archive for the whole install. HTTPS access to your release host at first boot. |

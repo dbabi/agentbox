@@ -82,7 +82,7 @@ What `make release` does:
 
 1. It builds `agentbox` for linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64, with the version built in. The binaries are static (`CGO_ENABLED=0`) and target baseline CPUs (`GOAMD64=v1`, `GOARM64=v8.0`).
 2. It keeps your own Go settings out of the build, such as `GOFLAGS` and values set with `go env -w`. It still uses the Go version you run.
-3. It takes `install/install.sh`, `git-hooks/pre-receive`, `LICENSE` and the files in `apt/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
+3. It takes `install/install.sh`, `git-hooks/pre-receive`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
 4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
 5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
 6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE` and a `THIRD-PARTY-NOTICES` for that binary's modules. The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
@@ -104,7 +104,8 @@ The tarball holds these entries:
 | `tmpfiles.d/agentbox.conf` | The runtime and state directories that systemd creates at boot |
 | `gen/` | The files generated from the [operation registry](Architecture.md#the-operation-registry), which rootd checks at start |
 | `seccomp/seccomp-task.json` | The seccomp profile for tasks |
-| `image/linux-amd64/task.oci.tar`, `image/linux-arm64/task.oci.tar` | The task image for each architecture |
+| `image/task/` | The build context of the task image, which each box builds after the install: the `Containerfile`, the pins of every input, and the policy files that the image holds |
+| `image/linux-amd64/task.oci.tar`, `image/linux-arm64/task.oci.tar` | A stub task image for each architecture. Only test VMs run it. |
 | `LICENSE` | agentbox's license, Apache-2.0 |
 | `THIRD-PARTY-NOTICES` | The license and notice files of each Go module linked into the two binaries |
 | `SHA256SUMS` | The SHA-256 of every other entry |

@@ -142,8 +142,8 @@ func TestBuild(t *testing.T) {
 	sort.Strings(all) // the tarball's order
 	want = strings.Join(all, " ")
 	if !strings.Contains(want, "systemd/agentbox-reconcile.service") || !strings.Contains(want, "sysusers.d/agentbox.conf") || !strings.Contains(want, "LICENSE ") ||
-		!strings.Contains(want, "tmpfiles.d/agentbox.conf") || !strings.Contains(want, "gen/cedar.schema") {
-		t.Fatal("systemd/agentbox-reconcile.service, sysusers.d/agentbox.conf or tmpfiles.d/agentbox.conf is missing from the repo")
+		!strings.Contains(want, "tmpfiles.d/agentbox.conf") || !strings.Contains(want, "gen/cedar.schema") || !strings.Contains(want, "image/task/Containerfile") {
+		t.Fatal("systemd/agentbox-reconcile.service, sysusers.d/agentbox.conf, tmpfiles.d/agentbox.conf or image/task/Containerfile is missing from the repo")
 	}
 	var names []string
 	content := map[string][]byte{}
@@ -331,10 +331,10 @@ func cliPaths(out, version string) []string {
 	return p
 }
 
-// TestInputs: the release takes install.sh, the pre-receive hook and the files in apt/, systemd/, sysusers.d/ and
-// tmpfiles.d/ from git (#212, #739). It refuses an untracked file there, even where git config hides those, and an ignored file, a change
-// or a staged file that is not committed, a symlink, and an input that git does not track. A change elsewhere in the
-// tree is not its business.
+// TestInputs: the release takes install.sh, the pre-receive hook and the files in apt/, image/task/, systemd/,
+// sysusers.d/ and tmpfiles.d/ from git (#212, #739, #757). It refuses an untracked file there, even where git config
+// hides those, and an ignored file, a change or a staged file that is not committed, a symlink, and an input that git
+// does not track. A change elsewhere in the tree is not its business.
 func TestInputs(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -351,7 +351,7 @@ func TestInputs(t *testing.T) {
 		}
 	}
 	want := []file{{"LICENSE", "LICENSE", 0o644}, {"apt/apt.conf", "apt/apt.conf", 0o644}, {"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755},
-		{"install.sh", "install/install.sh", 0o755},
+		{"image/task/Containerfile", "image/task/Containerfile", 0o644}, {"install.sh", "install/install.sh", 0o755},
 		{"systemd/a.service", "systemd/a.service", 0o644}, {"sysusers.d/agentbox.conf", "sysusers.d/agentbox.conf", 0o644},
 		{"tmpfiles.d/agentbox.conf", "tmpfiles.d/agentbox.conf", 0o644}}
 	for _, c := range []struct{ name, change, refused string }{
@@ -364,13 +364,14 @@ func TestInputs(t *testing.T) {
 		{"a changed unit", "echo x >> systemd/a.service", "systemd/a.service"},
 		{"a changed install.sh", "echo x >> install/install.sh", "install/install.sh"},
 		{"a changed LICENSE", "echo x >> LICENSE", "LICENSE"},
+		{"a changed image/task", "echo x >> image/task/Containerfile", "image/task/Containerfile"},
 		{"a staged file", "echo x > tmpfiles.d/b.conf && git add tmpfiles.d/b.conf", "tmpfiles.d/b.conf"},
 		{"a committed symlink", "ln -s a.service systemd/l.service && git add systemd && git commit -qm l", "systemd/l.service"},
 		{"an input git does not track", "git rm -q git-hooks/pre-receive && git commit -qm rm", "git-hooks/pre-receive"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			sh(t, dir, "git init -q && mkdir apt cmd install git-hooks systemd sysusers.d tmpfiles.d && echo '*.iso' > .gitignore && echo a > apt/apt.conf && "+
+			sh(t, dir, "git init -q && mkdir -p apt cmd image/task install git-hooks systemd sysusers.d tmpfiles.d && echo 'FROM x' > image/task/Containerfile && echo '*.iso' > .gitignore && echo a > apt/apt.conf && "+
 				"echo 'package main' > cmd/main.go && echo '#!/bin/sh' > install/install.sh && echo '#!/bin/sh' > git-hooks/pre-receive && "+
 				"echo '[Unit]' > systemd/a.service && echo 'u x' > sysusers.d/agentbox.conf && echo 'd /x' > tmpfiles.d/agentbox.conf && echo L > LICENSE && "+
 				"git add . && git commit -qm base")
