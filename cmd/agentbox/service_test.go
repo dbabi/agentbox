@@ -31,13 +31,17 @@ func TestServiceState(t *testing.T) {
 }
 
 // TestSetupNtfy: an ntfy that reconcile can't set up fails reconcile only until firstboot is done, which starts reconcile
-// again until it ends well. Later it is ntfy's own check that keeps it down, and every agentbox unit starts (#573).
+// again until it ends well. Later it is ntfy's own check that keeps it down, and every agentbox unit starts (#573). No setup
+// runs while nothing vouches for the state: ntfy's CLI would migrate a failed trial's user.db, or be refused by it.
 func TestSetupNtfy(t *testing.T) {
 	mark, dir := firstbootDone, gens.StateDir
 	t.Cleanup(func() { firstbootDone, gens.StateDir = mark, dir })
 	firstbootDone, gens.StateDir = filepath.Join(t.TempDir(), ".firstboot-done"), t.TempDir()
-	if err := setupNtfy(); err == nil {
-		t.Error("on the first boot, reconcile hides that ntfy is not set up")
+	if err := os.WriteFile(filepath.Join(gens.StateDir, "pending.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := setupNtfy(); err == nil || !strings.HasPrefix(err.Error(), "ntfy.service: what its state needs is unknown") {
+		t.Errorf("on the first boot, reconcile hides that ntfy is not set up, or set it up: %v", err)
 	}
 	if err := os.WriteFile(firstbootDone, nil, 0o600); err != nil {
 		t.Fatal(err)
