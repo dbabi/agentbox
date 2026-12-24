@@ -197,6 +197,23 @@ func TestCoalescerCap(t *testing.T) {
 	}
 }
 
+// One task's refusals drop no other task's record (#428): with none sent yet, the queue takes all that 16 tasks past
+// their cap send, which is 500 records, 500 counts and a DENY_FLOOD each.
+func TestCoalescerQueue(t *testing.T) {
+	c := &Coalescer{}
+	for range 16 {
+		task := ids.New(ids.Task)
+		for i := range 2 * (denyCap + 1) {
+			c.Deny(ops.DenyRecord{ID: ids.New(ids.Denial), Code: "EGRESS_NOT_ALLOWLISTED", By: "proxy", Task: task,
+				Subject: &ops.Subject{Host: fmt.Sprintf("h%d.example.com", i%(denyCap+1)), Port: 443}})
+		}
+		c.Flush(task)
+	}
+	if n, want := len(c.q), 16*(2*denyCap+1); n != want {
+		t.Fatalf("the queue took %d records, want all %d", n, want)
+	}
+}
+
 // An attach session's socket (#90) refuses under the session's id: its refusals have their own windows and cap, and
 // Flush at the session's end sends their count and DENY_FLOOD, but no record names the session as its task, which the
 // sink takes only as a task id.
