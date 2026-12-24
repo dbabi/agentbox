@@ -524,7 +524,7 @@ If not, the box goes back to where it was, and keeps both.
 What comes back is everything in that generation: its packages, its `/etc`, its enabled units and its kernel.
 
 - **Older packages can have security holes that later ones fixed.** Upgrade them again once you have what you came for.
-- Edits you made in `/etc` since then stay in the generation you leave.
+- Edits you made in `/etc` since then stay in the generation you leave. That includes a new password, and the networks that SSH accepts (`/etc/agentbox/ssh-from`). Make them again.
 - Everything outside the generations stays as it is now, such as `/home`, `/srv` and agentbox's own state.
 - The state of ntfy and Tailscale stays too. An older ntfy refuses a database that a newer one changed. Then ntfy fails, the trial is not healthy, and the box goes back.
 - The box keeps the generation you left. To return to it, run `os rollback` with its number.
