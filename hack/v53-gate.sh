@@ -1,29 +1,32 @@
 #!/bin/sh
-# The cross-cutting ask gates (PLAN.md row 9-10; ARCHITECTURE.md §4.2, §5.2-§5.6, §9, §10; issue #26) on the local arm64
-# QEMU VM, none mode, through the real rootd, agentboxd, auditd and agentbox-git, on the merged head and with no other
-# VM up: what a task sees of its asks, of another agent and of its own denials.
-#   hack/v53-gate.sh [install|release|setup|asks|isolation|oracle|latency|decode ...]
-#   default: install setup asks isolation oracle latency decode
+# The cross-cutting ask gates (PLAN.md rows 9-10 and 11-12; ARCHITECTURE.md §4.2, §5.2-§5.6, §9, §10; issues #26, #32) on
+# the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, apps and decide, on the
+# merged head and with no other VM up: what a task sees of its asks, of another agent and of its own denials.
+#   hack/v53-gate.sh [install|release|setup|asks|isolation|oracle|latency|decode|apps|applatency|decide|deploy ...]
+#   default: install setup asks isolation oracle latency decode apps applatency decide deploy
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #            that install made.
 # setup      hack/git-gate.sh's stub GitHub on the host (127.0.0.1:7900+ID, forwarded to the guest for this boot),
 #            readied on the box by hack/git-gate/checks.sh setup, and the Mac's laptop CLI, built from this checkout,
-#            for every approval (approver #1, the VM key). Then hack/v53-gate/checks.sh setup: tasks that rootd starts
-#            with no launch (AGENTBOX_TEST_NO_LAUNCH), the test file.write effect (AGENTBOX_TEST_GATE_EFFECT) and the apps
-#            its writes name (AGENTBOX_TEST_APPS), the app other missing for agentboxd's Cedar pass, so a write there
-#            asks for want of a Run permit (AGENTBOX_TEST_MISSING_APPS), rootd's pad log (AGENTBOX_TEST_PAD_LOG), ntfy
-#            stopped, the agents va (A) and vb
-#            (B) and their remotes, a commit in each local repo, and room for many asks. Every in-task call runs as the
-#            in-task probe, hack/v53-gate/probe.py: as the agent's uid, with the task's gate, egress and git sockets, its
-#            witness and a home at their in-task paths, in a mount namespace of its own, through the real agentbox mcp.
-#            Every later stage needs setup in the same run.
+#            for every approval (approver #1, the VM key), and hack/phone-gate's stand-in for the tailscale CLI. Then
+#            hack/v53-gate/checks.sh setup: tasks that rootd starts with no launch (AGENTBOX_TEST_NO_LAUNCH), rootd's own
+#            file.write, the app other missing for agentboxd's Cedar pass, so a write there asks for want of a Run permit
+#            (AGENTBOX_TEST_MISSING_APPS), rootd's pad log (AGENTBOX_TEST_PAD_LOG), ntfy stopped, the agents va (A) and vb
+#            (B) and their remotes, a commit in each local repo, and room for many asks. Each agent deploys the apps its
+#            writes name, and B two apps with canary names, one a Service and one on its tailnet port, all on the
+#            release's own base, which rootd pulls from Docker Hub; B takes two snapshots of its workspace. Every in-task
+#            call runs as the in-task probe, hack/v53-gate/probe.py: as the agent's uid, with the task's gate, egress and
+#            git sockets, its witness and a home at their in-task paths, in a mount namespace of its own, through the real
+#            agentbox mcp. Every later stage needs setup in the same run. No model is installed before the decide stage:
+#            where a stage needs decide's answer, hack/v53-gate/relay gives the chosen one on decide's own socket.
 # asks       C-G5 on the VM: asks from the floor's own rule, a custom policy, a missing push policy, budget-ask,
-#            risk-ask (AGENTBOX_TEST_RISK_OPS, the decide stand-in) and a missing Run permit are byte-identical per op but
-#            for the id and expiry, each 2 s or more after its request; ask.status shows the task's own row pending,
-#            approved (AGENTBOX_TEST_CLAIM_HOLD), executing (the stub holds a comment), executed, refused
-#            (STALE{policy_changed}), failed (the stub's 422), indeterminate (its 502, which nothing finds), denied and
-#            expired; an executed gh.pr.create shows only remote and headOid, and agentbox task show prints the PR's URL;
+#            risk-ask (a risk of 4 from decide, and a reply with no digit) and a missing Run permit are byte-identical per
+#            op but for the id and expiry, each 2 s or more after its request, and decide's label is in the row alone;
+#            ask.status shows the task's own row pending, approved (AGENTBOX_TEST_CLAIM_HOLD), executing (the stub holds a
+#            comment), executed, refused (STALE{policy_changed}), failed (the stub's 422), indeterminate (its 502, which
+#            nothing finds), denied and expired; an executed gh.pr.create shows only remote and headOid, and agentbox task
+#            show prints the PR's URL;
 #            a resubmission of the executed push and PR returns its result, with no new row and no second PR; a
 #            net.allow_domain denied, then asked with its reason reworded, is ASK_DENIED with the denied row's id; a new
 #            body for a denied comment is one new ask, related, its header naming the denial; one new ask after an expiry
@@ -38,30 +41,43 @@
 #            <img src=x onerror=alert(1)>, writes lines carrying them to its witness and reports denials carrying them
 #            at its stop. pending.get, P, H, the box CLI's rendered approval and the ntfy texts are byte-identical once
 #            ids, nonces, expiry and auditHead are masked.
-# oracle     C-G7: B differs from A in egress lists, remotes, workspaces, taint, asks and spend, with canaries in its
-#            host, remote id, task and pending ids, ref, an approver's name, its CONNECT host and a custom @id. A's own
-#            work (asks, quotes, ask.status, a fetch, a CONNECT, task.show of nothing) shows none of them and no IP
-#            literal; A's probes that name each of B's items get the bytes they get for a missing one.
+# oracle     C-G7: B differs from A in egress lists, remotes, apps, workspaces, taint, asks and spend, with canaries in
+#            its host, remote id, app names, task, pending and snapshot ids, ref, an approver's name, its CONNECT host, a
+#            custom @id and decide's label for its asks. A's own work (asks, quotes, ask.status, a fetch, a CONNECT, its
+#            app's status and log, a snapshot, a file) shows none of them, no IP literal and no app's number, uid or
+#            port; A's probes that name each of B's items get the bytes they get for a missing one.
 # latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id} and a git
 #            fetch, each naming B's live item or a missing one at random: every miss leaves 200-215 ms after its request
 #            and the pad log has it 200-205 ms after receipt; per op, a two-sample KS test (hack/v53-gate/ks.py) of the
 #            two kinds gives p > 0.01. 102 NEEDS_SIGNATURE each from risk-ask, a missing permit and budget-ask, in two
 #            rounds, the second in the first's reverse order, leave at 2 s or more, 2000-2005 ms in the pad log, KS
-#            p > 0.01 of risk-ask against each; and 0 PAD_OVERRUN. A KS test that fails is run once more (all three
-#            causes for an ask's), and passes only if the second run does (5 tests at p > 0.01 fail an honest run
-#            about 5% of the time). A SCHED_IDLE loop on each VM CPU keeps it from idling meanwhile: an idle VM
-#            CPU on a Mac host wakes late, by up to 15 ms, which would put the host's timing in every floor.
+#            p > 0.01 of risk-ask against each; and 0 PAD_OVERRUN. Here and in the two stages below, a KS test that fails
+#            is run once more, with all its set's samples, and passes only if the second run does (the gate's nine tests
+#            at p > 0.01 fail an honest run about 9% of the time), and a SCHED_IDLE loop on each VM CPU keeps it from
+#            idling: an idle VM CPU on a Mac host wakes late, by up to 15 ms, which would put the host's timing in every
+#            floor.
 # decode     X-G2: each outcome X-G2 names reaches a task through agentbox mcp as isError: true with its own code (the
 #            ask budget, the 3 open asks, the agent's asks and ops in 24 h, the task's and the trace's quote items, the
 #            batch refusals, the strike list's ASK_DENIED and the daemon pool's BUSY), an aborted batch member shows
 #            BATCH_ABORTED in ask.status, and the tasks' witnesses have no malformed line.
+# apps       C-G7: every op that names an app or a snapshot (app.status, start, stop, restart, logs, remove, rollback and
+#            deploy, file.write, workspace.restore), as a submit and as an ask.quote item, gives A for each of B's apps
+#            and snapshots the bytes it gives for a missing one, but for the ids: a miss, or for app.deploy an ask.
+# applatency C-G7: the latency stage's 10,000 probes from 50 tasks, its bounds and its KS test, for app.status, app.restart
+#            and workspace.restore naming B's app or snapshot or a missing one; decide is asked about none of them.
+# decide     C-G7 on the real agentbox-llm@decide, with the pinned model the Mac staged (hack/llm-gate/model.sh): 102
+#            file.writes that only decide makes ask and 102 that only a missing Run permit does, in random order, each
+#            leave at 2 s or more, 2000-2005 ms in the pad log, KS p > 0.01, 0 PAD_OVERRUN; and C-G5's byte comparison of
+#            the two causes, for file.write and gh.pr.comment.
+# deploy     C-G7: A's app.deploy of the name of B's Service app asks for a new app and creates A's own; no output of A's,
+#            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone.
 # PASS/FAIL lines go to .vm/v53-gate.txt, command output to .vm/v53-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install setup asks isolation oracle latency decode
+[ $# -gt 0 ] || set -- install setup asks isolation oracle latency decode apps applatency decide deploy
 OUT="$VM/v53-gate.txt" LOG="$VM/v53-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0})) SSH_PORT=$((2222 + ${AGENTBOX_VM_ID:-0}))
 A=/var/lib/agentbox/current/bin/agentbox
@@ -71,6 +87,10 @@ mkdir -p "$VM"
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
+# shellcheck source=hack/phone-gate/host.sh
+. hack/phone-gate/host.sh # standin; its laptop gives way to this gate's own, below
+# shellcheck source=hack/llm-gate/model.sh
+. hack/llm-gate/model.sh
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
 wait_boot() {
@@ -118,6 +138,8 @@ signer() {
     { echo $rc; cat "$L/$id.out"; } | hack/vm.sh ssh "cat > /run/gg/sign/$id.rc.tmp && mv /run/gg/sign/$id.rc.tmp /run/gg/sign/$id.rc"
   done
 }
+# put FILE MODE: FILE on the VM, in /run/gg, root's
+put() { { echo x; cat "$1"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cd /run/gg && cat > ${1##*/}.new && chmod $2 ${1##*/}.new && mv ${1##*/}.new ${1##*/}'" || die "copy ${1##*/}"; }
 laptop() {
   mkdir -p "$L/home"
   go build -o "$L/agentbox" ./cmd/agentbox || die "build the Mac's agentbox"
@@ -147,7 +169,8 @@ setup)
   rm -rf "$K" && mkdir -p "$K/stub"
   TOKEN=gatetoken-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   go build -o "$K/stub-bin" ./hack/git-gate/stub || die "build the stub"
-  GOOS=linux GOARCH="$(cat "$VM/arch" 2>/dev/null || echo arm64)" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  GOOS=linux GOARCH="$(cat "$VM/arch" 2>/dev/null || echo arm64)" CGO_ENABLED=0 go build -o "$K/" ./hack/gate-dns ./hack/v53-gate/relay || die "build gate-dns and the relay"
+  GOOS=linux GOARCH="$(cat "$VM/arch" 2>/dev/null || echo arm64)" CGO_ENABLED=0 go build -o "$K/app-probe" ./hack/app-gate/probe || die "build the apps' probe"
   "$K/stub-bin" -listen "127.0.0.1:$UP_PORT" -dir "$K/stub" -token "$TOKEN" >"$K/stub.log" 2>&1 &
   SPID=$!
   L=$(mktemp -d /tmp/agentbox-v53-gate.XXXXXX)
@@ -155,10 +178,9 @@ setup)
   laptop
   i=0; until [ -f "$K/stub/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the stub did not start (see $K/stub.log)"; sleep 0.2; done
   up
-  { echo x; cat "$K/stub/ca.pem"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/gg && cat > /run/gg/ca.pem"' || die "copy the CA"
-  { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns.new && chmod 0755 /run/gg/gate-dns.new && mv /run/gg/gate-dns.new /run/gg/gate-dns"' ||
-    die "copy gate-dns"
-  { echo x; cat "$L/second.pub"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > /run/gg/second.pub'" || die "copy the second approver's key"
+  echo 'mkdir -p /run/gg' | root || die "make /run/gg"
+  for f in gate-dns relay app-probe; do put "$K/$f" 0755; done; put "$K/stub/ca.pem" 0644; put "$L/second.pub" 0644
+  standin
   CHECKED=1
   guest /run/gg/checks.sh setup
   ! grep -q '^[0-9:]* FAIL' "$OUT" || die "the git gate's box setup failed; see $OUT"
@@ -166,13 +188,16 @@ setup)
   WPID=$!
   guest /run/v53/checks.sh setup
   ! grep -q '^[0-9:]* FAIL' "$OUT" || die "the box setup failed; see $OUT" ;;
-asks|isolation|oracle|latency|decode)
+asks|isolation|oracle|latency|decode|apps|applatency|decide|deploy)
   [ -n "${WPID:-}" ] || die "$s needs setup earlier in the same run"
+  [ "$s" != decide ] || { model_cache && model_stage || die "stage decide's pinned model on the VM"; }
   guest /run/v53/checks.sh "$s"
-  [ "$s" != latency ] || echo 'cd /run/v53 && tar -cz lat-*.all pad-*.log refills-* na-*.ms na-*.pad 2>/dev/null' | root > "$VM/v53-gate-latency.tgz" || :
+  # every sample so far
+  case $s in latency|applatency|decide)
+    echo 'cd /run/v53 && tar -cz lat-*.all pad-*.log refills-* na-*.ms took-* 2>/dev/null' | root > "$VM/v53-gate-latency.tgz" || : ;; esac
   echo "journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-git -o short-precise --no-pager | tail -800; cat /run/v53/check.log" |
     root > "$VM/v53-gate-$s-journal.txt" 2>&1 || : ;;
-*) die "unknown stage $s (install, release, setup, asks, isolation, oracle, latency, decode)" ;;
+*) die "unknown stage $s (install, release, setup, asks, isolation, oracle, latency, decode, apps, applatency, decide, deploy)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 pkill -P "${WPID:-0}" 2>/dev/null || :; kill "${WPID:-0}" 2>/dev/null || :
