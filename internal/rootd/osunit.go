@@ -91,11 +91,12 @@ func (k osUnitOp) check(s *server, unit string) reply {
 	if k.action == "enable" { // indirect: it has another name, or an Also= alone, which the build refuses
 		from = []string{"disabled", "enabled-runtime", "indirect"}
 	}
-	if st := cmp.Or(p["UnitFileState"], "not there"); !slices.Contains(from, st) {
-		return bad(st + ": nothing to " + k.action)
-	}
-	if fi, err := os.Lstat(filepath.Join(unitRoot, "etc/systemd/system", unit)); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+	st := cmp.Or(p["UnitFileState"], "not there")
+	if fi, err := os.Lstat(filepath.Join(unitRoot, "etc/systemd/system", unit)); err == nil && fi.Mode()&fs.ModeSymlink != 0 && st != "masked" {
 		return bad("a link in /etc/systemd/system: its file is outside the unit dirs")
+	}
+	if !slices.Contains(from, st) {
+		return bad(st + ": nothing to " + k.action)
 	}
 	return nil
 }

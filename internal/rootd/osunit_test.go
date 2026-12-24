@@ -115,6 +115,7 @@ func TestOSUnitBind(t *testing.T) {
 		{"enable", "cron.service", "enabled: nothing to enable"},
 		{"disable", "fstrim.timer", "disabled: nothing to disable"},
 		{"disable", "runtime.service", "enabled-runtime: nothing to disable"},
+		{"enable", "linked.service", "a link in /etc/systemd/system: its file is outside the unit dirs"},
 		{"disable", "linked.service", "a link in /etc/systemd/system: its file is outside the unit dirs"},
 		{"enable", "fstrim.timer", ""},
 		{"enable", "getty@tty2.service", ""},
