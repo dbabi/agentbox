@@ -19,56 +19,6 @@ import (
 // nothing from the new generation's own /etc/apt.
 const AptDir = "/run/agentbox-apt"
 
-// Publish moves the finished plan dir w to dst, its content address, under the os lock. Unlocked, a plan of the same
-// closure could read dst before another one's rename and RemoveAll it after: the dir that one printed for approval
-// would be gone, maybe under an apply (#215). Only this step holds the lock: health skips a run while it is busy.
-func Publish(w, dst string, b []byte) error {
-	unlock, err := Lock(true)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if old, err := os.ReadFile(filepath.Join(dst, "plan.json")); err == nil && bytes.Equal(old, b) {
-		return nil // the same closure planned again: content-addressed, keep the first copy
-	}
-	if err := os.RemoveAll(dst); err != nil {
-		return err
-	}
-	syscall.Sync() // the dir shows under its hash only once every file in it is on disk
-	if err := os.Rename(w, dst); err != nil {
-		return err
-	}
-	return SyncDir(filepath.Dir(dst))
-}
-
-// Print shows the plan for approval: every action, every .deb with its SHA-256, the base and the plan hash. An origin is
-// the suite and key rootd's index found the version in (#739), quoted with only printable characters (§5.4); every
-// other field has a grammar.
-func (p *Plan) Print(h string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "base: %s, dpkg status sha256 %s\n", p.BaseGen, p.BaseDpkg)
-	for _, a := range p.Actions {
-		switch {
-		case a.Op == "Remv":
-			fmt.Fprintf(&b, "  Remv %s %s\n", a.Package, a.Old)
-		case a.Old != "":
-			fmt.Fprintf(&b, "  Inst %s %s -> %s [%s] (%q)\n", a.Package, a.Old, a.Version, a.Arch, a.Origin)
-		default:
-			fmt.Fprintf(&b, "  Inst %s %s [%s] (%q) new\n", a.Package, a.Version, a.Arch, a.Origin)
-		}
-	}
-	var total int64
-	for _, d := range p.Debs {
-		total += d.Size
-	}
-	fmt.Fprintf(&b, "debs: %d files, %d bytes, in %s\n", len(p.Debs), total, filepath.Join(PlansDir, h))
-	for _, d := range p.Debs {
-		fmt.Fprintf(&b, "  %s  %s\n", d.SHA256, d.File)
-	}
-	fmt.Fprintf(&b, "end state: %d installed packages\nplan sha256: %s\napprove: agentbox os apply --approve %s\n", len(p.EndState), h, h)
-	return b.String()
-}
-
 // The build's scripts run inside the nspawn as the generation's own root. Scaffolding (§3.3 Build): policy-rc.d
 // stops service starts, and update-grub and grub-install are diverted to no-ops because GRUB files and the ESP
 // change only on the host. The trap removes it all on every exit path; the host checks that it did.
@@ -112,8 +62,8 @@ func nspawnArgs(root, boot string, j Job, env []string, script string, args []st
 	return append(append(a, "/bin/sh", "-c", script, "sh"), args...)
 }
 
-// Job is one build (§3.3 step 3): its closure and base, and where its .debs, package lists and apt config lie. PlanJob
-// makes it of root's own plan, osplan.Bound's Job of the closure a row binds (#29).
+// Job is one build (§3.3 step 3): its closure and base, and where its .debs, package lists and apt config lie.
+// osplan.Bound's Job makes it of the closure a row binds (#29).
 type Job struct {
 	Take                      func(last int) (string, error) // names gen-M, given the highest number on disk
 	BaseGen, BaseDpkg         string
@@ -126,25 +76,6 @@ type Job struct {
 
 // DebSum is one .deb of a job: its file name and the hash its plan bound, with apt's name for the algorithm.
 type DebSum struct{ File, Algo, Hash string }
-
-// PlanJob is the job of root's plan with hash, from os/plans/<hash>/ (#739).
-func PlanJob(hash string) (Job, error) {
-	dir := filepath.Join(PlansDir, hash)
-	b, err := os.ReadFile(filepath.Join(dir, "plan.json"))
-	if err != nil {
-		return Job{}, fmt.Errorf("no plan %s: %v", hash, err)
-	}
-	p, err := LoadPlan(b, hash)
-	if err != nil {
-		return Job{}, err
-	}
-	j := Job{BaseGen: p.BaseGen, BaseDpkg: p.BaseDpkg, Actions: p.Actions, End: func(end []string) bool { return slices.Equal(end, p.EndState) },
-		DebsDir: filepath.Join(dir, "debs"), ListsDir: filepath.Join(dir, "state/lists"), EtcDir: filepath.Join(dir, "etc")}
-	for _, d := range p.Debs {
-		j.Debs = append(j.Debs, DebSum{File: d.File, Algo: "SHA256", Hash: d.SHA256})
-	}
-	return j, nil
-}
 
 // Built is a generation that Build made: Arm sets it up for its trial.
 type Built struct{ Gen, Kernel, Entry string }
@@ -230,8 +161,8 @@ func discardBuild(top, m string, err error) error {
 }
 
 // drop deletes generation m, its boot dir, subvolume and grub.cfg entries, and has rootd check qgroups. What a failure
-// leaves, the next build's prune deletes, and health's FixGrub takes a dead entry out of grub.cfg. A pending trial's
-// generation stays: the next boot may try it.
+// leaves, the next build's prune deletes, and FixGrub takes a dead entry out of grub.cfg. A pending trial's generation
+// stays: the next boot may try it.
 func drop(top, m string) error {
 	if p, err := ReadPending(); err != nil || p != nil && p.Gen == m {
 		return errors.Join(err, fmt.Errorf("%s is not discarded: its trial may be pending", m))

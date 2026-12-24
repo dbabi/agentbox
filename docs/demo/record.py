@@ -138,9 +138,9 @@ def laptop(d):
 
 def prepare(scene):
     """The box: agentbox on the admin's PATH (it is not there on a stock box). fallback: on root's PATH too, no test
-    hook, and a box that runs gen-1 with nothing pending or failed. main and undo: agentboxd with the test CLI sh, and a
-    new agent demo (an earlier recording's is removed first: its workspace would still hold that recording's files and
-    taint); for undo, its three files, written as the agent."""
+    hook, a box that runs gen-1 with no OS change under way, and fresh apt lists. main and undo: agentboxd with the test
+    CLI sh, and a new agent demo (an earlier recording's is removed first: its workspace would still hold that
+    recording's files and taint); for undo, its three files, written as the agent."""
     line = "PATH=/var/lib/agentbox/current/bin:$PATH"
     box(f"grep -qxF '{line}' ~/.bashrc || sed -i '1i {line}' ~/.bashrc")
     if scene == "fallback":
@@ -148,8 +148,10 @@ def prepare(scene):
                 f"if [ -e {DROPIN} ]; then rm {DROPIN} && systemctl daemon-reload && systemctl restart agentboxd.service; fi\n")
         st = boxroot(f"{A} os status")
         gens = re.findall(r"^gen-\d+ ", st, re.M)
-        if not re.search(r"^booted: +agentbox-gen-1-", st, re.M) or "pending:" in st or "failed:" in st or gens != ["gen-1 "]:
+        if not re.search(r"^booted: +agentbox-gen-1-", st, re.M) or not re.search("^OS lock: +free$", st, re.M) or gens != ["gen-1 "]:
             die("fallback needs a box that runs gen-1 and has no other generation, as hack/gate.sh none leaves it:\n" + st)
+        if '"lists":"refreshed"' not in boxroot(f"{A} maint", timeout=600):  # an OS change is planned from these
+            die("agentbox maint refreshed no apt lists")
         return
     # the test CLI sh, as the gates turn it on (hack/tasks-gate.sh): agentboxd with AGENTBOX_TEST_CLI=sh
     boxroot(f"mkdir -p {os.path.dirname(DROPIN)} && printf '[Service]\\nEnvironment=AGENTBOX_TEST_CLI=sh\\n' > {DROPIN}\n"
@@ -299,8 +301,8 @@ def booted():
 
 def fell_back(t, before, gen, timeout=2700):
     """Off screen, as a person waits: the reboot runs the trial gen once, its health check fails, and the boot deadline
-    reboots into gen-1, where the next health run marks gen failed. Prints how long each step really took, and returns
-    the seconds from the reboot to that mark."""
+    reboots into gen-1, where rootd has gen marked failed and deleted. Prints how long each step really took, and
+    returns the seconds from the reboot to that end."""
     t0, trial, back = time.time(), None, None
     while time.time() < t0 + timeout:
         t.pump(5)
@@ -321,9 +323,10 @@ def fell_back(t, before, gen, timeout=2700):
                     die(f"after the trial the box booted {b[1]}, not gen-1")
                 back = time.time()
                 print(f"record.py: back on gen-1 {back - t0:.0f} s after the reboot", flush=True)
-            if back and "yes" in boxroot(f"test -e /var/lib/agentbox/os/failed/{gen}.json && echo yes || :", timeout=30):
+            if back and "yes" in boxroot(f"test -e /var/lib/agentbox/os/failed/{gen}.json && {A} os status | "
+                                         "grep -q '^OS lock: *free$' && echo yes || :", timeout=60):
                 secs = time.time() - t0
-                print(f"record.py: health marked {gen} failed {secs:.0f} s after the reboot", flush=True)
+                print(f"record.py: {gen} is marked failed and deleted {secs:.0f} s after the reboot", flush=True)
                 return secs
         except subprocess.SubprocessError:  # the box went down between two calls
             continue
@@ -409,18 +412,8 @@ def fallback_scene(t):
     shows(t.line("agentbox os status", ROOTSH, timeout=60), *GEN1)
     t.pump(2)
     t.say("The box runs gen-1, its committed generation. An OS change builds offline, into a new one:", ROOTSH)
-    # 2>/dev/null: the plan alone, without apt's progress lines, which stderr carries
-    h = t.line("agentbox os plan --reinstall --install base-files 2>/dev/null", r"^plan sha256: ([0-9a-f]{64})",
-               timeout=900).group(1)
-    t.wait(ROOTSH)
-    t.pump(2.5)
-    t.text = ""
-    t.type("agentbox os apply --approve ")
-    t.type(h, 0.01)  # pasted from the plan above
-    t.type(" --no-reboot 2>&1 | tail -n 6")
-    t.pump(0.3)
-    os.write(t.fd, b"\r")
-    gen = t.wait(r"^built (gen-\d+): ", 1800).group(1)
+    gen = t.line("agentbox os apply --reinstall --install base-files --no-reboot 2>&1 | tail -n 6", r"^built (gen-\d+): ",
+                 timeout=2700).group(1)
     t.wait(ROOTSH)
     t.pump(2.5)
     t.say(f"Test hook, as in hack/apply-gate.sh breaks: {gen}'s fstab binds /boot to gen-1's boot dir", ROOTSH)
@@ -434,7 +427,9 @@ def fallback_scene(t):
     mins = round(fell_back(t, before, gen) / 60)  # the real wait, which the GIF shows as a 2 s pause
     t.say(f"{mins} minutes later: {gen} booted once, failed its health check, and the box went back to gen-1:")
     sudo(t, "ssh -t box sudo -i", ROOTSH)
-    shows(t.line("agentbox os status", ROOTSH, timeout=60), *GEN1, "failed:", gen)
+    m = shows(t.line("agentbox os status", ROOTSH, timeout=60), *GEN1)
+    if re.search(f"^{gen} ", m.string[:m.start()], re.M):
+        die(f"os status still lists {gen}")
     t.pump(2.5)
     # the deadline names the boot entry, agentbox-gen-N-<kernel>. "boot deadline:", with its colon, is the deadline's own
     # line: health's "trial ... not committed yet" line names the boot deadline too, without one

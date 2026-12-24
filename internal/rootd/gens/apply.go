@@ -15,26 +15,34 @@ import (
 )
 
 // The modes of `agentbox osbuild apply`, which only an osbuild-apply@<gen-M> unit runs (§2, #29): rootd's sandbox keeps
-// /bootpart read-only, so root in a transient unit builds gen-M, arms its trial and disarms it, each under Lock and on
-// Mounts' view of the box.
+// /bootpart read-only, so root in a transient unit makes every write there, each under Lock and on Mounts' view of the
+// box. Build, arm and disarm are steps of a row, which they name. Commit makes the healthy trial the default, settle ends
+// a trial the box fell back from and restores saved_entry, and fixgrub makes a stale grub.cfg anew: rootd starts these
+// when a health report or the state on disk calls for one (#740).
 const (
-	ApplyBuild  = "build"
-	ApplyArm    = "arm"
-	ApplyDisarm = "disarm"
+	ApplyBuild   = "build"
+	ApplyArm     = "arm"
+	ApplyDisarm  = "disarm"
+	ApplyCommit  = "commit"
+	ApplySettle  = "settle"
+	ApplyFixGrub = "fixgrub"
 )
 
 // applyTimeouts are each mode's RuntimeMaxSec. A build installs a closure of up to 1024 packages and remakes the initrds;
-// each mode may first wait for a health run's lock, and a disarm waits for Linux to drop the subvolume it deleted.
-var applyTimeouts = map[string]time.Duration{ApplyBuild: 2 * time.Hour, ApplyArm: 30 * time.Minute, ApplyDisarm: 30 * time.Minute}
+// each mode may first wait for the lock, and a disarm or a commit waits for Linux to drop the subvolumes it deleted.
+var applyTimeouts = map[string]time.Duration{ApplyBuild: 2 * time.Hour, ApplyArm: 30 * time.Minute, ApplyDisarm: 30 * time.Minute,
+	ApplyCommit: 30 * time.Minute, ApplySettle: 30 * time.Minute, ApplyFixGrub: 30 * time.Minute}
 
-// ApplyUnit is one osbuild-apply@<Gen> run for row Op. One unit name for every mode of a generation: no two run at once.
+// ApplyUnit is one osbuild-apply@<Gen> run. One unit name for every mode of a generation: no two run at once.
 type ApplyUnit struct {
-	Mode, Gen, Op string
-	Exe           string // the agentbox binary: the running release's
-	Closure       string // build, arm: the closure hash os/plans/<op>.json must have, which pending.json names as the plan
-	Debs          string // build: the row's .debs, cas/debs/<digest>
-	Reserve       int64  // build: disk.reserve_bytes, the pool free space the build stops at
-	Entry         string // arm: the boot entry the build's result names
+	Mode, Gen string
+	Op        string // build, arm, disarm: the row that holds the OS lock
+	Exe       string // the agentbox binary: the running release's
+	Closure   string // build, arm: the closure hash os/plans/<op>.json must have, which pending.json names as the plan
+	Debs      string // build: the row's .debs, cas/debs/<digest>
+	Reserve   int64  // build: disk.reserve_bytes, the pool free space the build stops at
+	Entry     string // arm: the boot entry the build's result names
+	NoReboot  bool   // arm: root reboots the box itself (os apply --no-reboot)
 }
 
 var (
@@ -43,16 +51,21 @@ var (
 	reApplyPath = regexp.MustCompile(`^(/[A-Za-z0-9._+~-]+)+$`)
 )
 
-// UnitName is the unit that runs gen's builds, arm and disarm.
+// UnitName is the unit that runs each of gen's modes.
 func UnitName(gen string) string { return "osbuild-apply@" + gen + ".service" }
 
 // Args are the words after `agentbox osbuild apply`, each checked: rootd's for the unit, and the unit's own again.
 func (u ApplyUnit) Args() ([]string, error) {
 	_, okGen := GenNum(u.Gen)
-	if !okGen || applyTimeouts[u.Mode] == 0 || !reApplyOp.MatchString(u.Op) {
-		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q", u.Mode, u.Gen, u.Op)
+	row := u.Mode == ApplyBuild || u.Mode == ApplyArm || u.Mode == ApplyDisarm
+	if !okGen || applyTimeouts[u.Mode] == 0 || row != reApplyOp.MatchString(u.Op) || !row && u.Op != "" || u.NoReboot && u.Mode != ApplyArm {
+		return nil, fmt.Errorf("osbuild-apply: bad unit %q %q %q, no reboot %v", u.Mode, u.Gen, u.Op, u.NoReboot)
 	}
-	a := []string{"--gen", u.Gen, "--op", u.Op}
+	a := []string{"--gen", u.Gen}
+	if !row {
+		return append(a, "--"+u.Mode), nil
+	}
+	a = append(a, "--op", u.Op)
 	switch u.Mode {
 	case ApplyBuild:
 		if !reApplyHash.MatchString(u.Closure) || !reApplyPath.MatchString(u.Debs) || u.Reserve < 0 {
@@ -63,7 +76,10 @@ func (u ApplyUnit) Args() ([]string, error) {
 		if g, _, ok := ParseEntry(u.Entry); !ok || g != u.Gen || !reApplyHash.MatchString(u.Closure) {
 			return nil, fmt.Errorf("osbuild-apply arm: bad entry %q or closure %q", u.Entry, u.Closure)
 		}
-		return append(a, "--arm", "--closure", u.Closure, "--entry", u.Entry), nil
+		if a = append(a, "--arm", "--closure", u.Closure, "--entry", u.Entry); u.NoReboot {
+			a = append(a, "--no-reboot")
+		}
+		return a, nil
 	}
 	return append(a, "--disarm"), nil
 }

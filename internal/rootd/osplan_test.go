@@ -27,17 +27,18 @@ import (
 // base's and a Remv of each name-; a debs unit writes each name=version word's .deb, then debs' files over them, and apt's partial
 // dir and lock.
 type osUnits struct {
-	mu    sync.Mutex
-	runs  map[string]int
-	pkgs  map[string]string
-	plans map[string][2]string // words joined by a space: sim.txt, uris.txt
-	vers  map[string][2]string // a word's version and .deb bytes for the plan it makes
-	inst  map[string]string    // the base's version of each installed package
-	tests []osplan.TestOrigin  // the planner's test origins, whose lists a lists unit writes too
-	debs  map[string]string    // a file name and the bytes a debs unit writes there
-	words []string             // the last debs unit's words
-	hold  chan struct{}        // a lists unit waits for it to close
-	fail  error
+	mu     sync.Mutex
+	runs   map[string]int
+	pkgs   map[string]string
+	plans  map[string][2]string // words joined by a space: sim.txt, uris.txt
+	vers   map[string][2]string // a word's version and .deb bytes for the plan it makes
+	inst   map[string]string    // the base's version of each installed package
+	tests  []osplan.TestOrigin  // the planner's test origins, whose lists a lists unit writes too
+	debs   map[string]string    // a file name and the bytes a debs unit writes there
+	words  []string             // the last debs unit's words
+	reinst []string             // the mode of each unit with --reinstall
+	hold   chan struct{}        // a lists unit waits for it to close
+	fail   error
 }
 
 func sha5(b string) string { h := sha512.Sum512([]byte(b)); return hex.EncodeToString(h[:]) }
@@ -117,6 +118,9 @@ func newOSRig(t *testing.T) *osRig {
 func (r *osUnits) unit(u osplan.Unit) error {
 	r.mu.Lock()
 	r.runs[u.Mode]++
+	if u.Reinstall {
+		r.reinst = append(r.reinst, u.Mode)
+	}
 	fail, hold := r.fail, r.hold
 	r.mu.Unlock()
 	if hold != nil && u.Mode == osplan.ModeLists {

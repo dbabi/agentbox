@@ -54,6 +54,16 @@ func TestBound(t *testing.T) {
 			t.Errorf("%s: ParseBound = %+v", name, b)
 		}
 	}
+	// the unit takes only the closure it was started for
+	if b, err := LoadPlan(raw(func(map[string]any) {}), b.ClosureHash); err != nil || b.BaseGen != 3 {
+		t.Errorf("LoadPlan = %+v, %v", b, err)
+	}
+	if _, err := LoadPlan(raw(func(map[string]any) {}), sumOf("x")); err == nil {
+		t.Error("LoadPlan took a closure under another hash")
+	}
+	if _, err := LoadPlan(raw(func(m map[string]any) { m["snapshot"] = "" }), b.ClosureHash); err == nil {
+		t.Error("LoadPlan took a closure ParseBound refuses")
+	}
 	// the stanza of hello says 12 KiB; sha256only's says nothing, so its .deb's 4 bytes count
 	if n, err := b.InstalledBytes(x); err != nil || n != 12<<10+4 {
 		t.Errorf("InstalledBytes = %d, %v", n, err)
