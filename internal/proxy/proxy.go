@@ -110,7 +110,7 @@ type tunnelOf struct {
 
 // MaxConns is how many connections, so tunnels, one proxy.sock or egress.sock serves at once. §2.1's 8 for a per-task
 // socket would hang npm 11 for good: it keeps up to 15 keep-alive tunnels open per registry, so its fetches on the
-// sockets past the cap wait on tunnels that never close (#285). The image's npm 9 opens a tunnel per request, so an
+// sockets past the cap wait on tunnels that never close (#285). Ubuntu's npm 9 opens a tunnel per request, so an
 // ordinary install can fill the 64 at its start; taskrun's forwarder asks again for 5 s, which carries it (#523).
 const MaxConns = 64
 

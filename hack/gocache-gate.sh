@@ -15,7 +15,7 @@
 #          192.88.96.61, which rootd checks and adds to proxy_dst4, and nat rules in the gate's own table send each on
 #          to its fake at 10.0.2.2, through approved allow_private4 tuples for agentbox-proxy (as hack/proxy-gate.sh
 #          does). A drop-in gives the release's proxy the test CA (SSL_CERT_FILE) and the test checksum key
-#          (AGENTBOX_TEST_SUMDB). image/task gets the test CA; agents ga to ge, each but gc with both deputy hosts on
+#          (AGENTBOX_TEST_SUMDB). hack/gate-image gets the test CA; agents ga to ge, each but gc with both deputy hosts on
 #          its list (gc has neither). Every task is `agentbox task new` run as a sh script
 #          (AGENTBOX_TEST_CLI=sh) by taskrun, which starts the Go module filter because rootd set the cache GOPROXY.
 #          The proxy's journal is the socket trace: it logs each cache request line, each tunnel and its bytes, and
@@ -122,7 +122,7 @@ checks)
   up
   printf 'TOKEN=%s\nUP_PORT=%s\nSUM_PORT=%s\n' "$TOKEN" "$UP_PORT" "$SUM_PORT" > "$K/env"
   tar -C "$K" -cf - env ca.pem vkey gosum fixture standin gate-dns | hack/vm.sh ssh 'rm -rf /tmp/gate-cache && mkdir /tmp/gate-cache && tar -C /tmp/gate-cache -xf -'
-  tar -C image -cf - task | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
+  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -241,16 +241,17 @@ dns() { systemctl stop gc-dns.service 2>/dev/null; systemctl reset-failed gc-dns
 # steps use the box's own resolver (--network=host): on some host networks slirp answers DNS over IPv6 only, and a
 # build container gets the IPv4 server
 for i in $(seq 30); do getent hosts registry-1.docker.io >/dev/null && break; sleep 2; done
-build() { podman build -q --network=host -t $IMG /tmp/gate-image/task </dev/null >/dev/null ||
-  { sleep 10; podman build -q --network=host -t $IMG /tmp/gate-image/task </dev/null >/dev/null; }; }
+build1() { podman build -q --network=host -t $IMG -f /tmp/gate-image/gate-image/Containerfile /tmp/gate-image/task </dev/null >/dev/null; }
+build() { build1 || { sleep 10; build1; }; }
 # podman save won't write over the archive an earlier run on this box left
-check "image/task builds on the box, with the gate's CA in its trust store" 'build &&
+check "hack/gate-image builds on the box, with the gate's CA in its trust store" 'build &&
   cp $K/ca.pem $G/gate-ca.crt && printf "FROM %s\nCOPY gate-ca.crt /usr/local/share/ca-certificates/gate-ca.crt\nRUN update-ca-certificates >/dev/null\n" $IMG > $G/Containerfile &&
   podman build -q -t $IMG-ca -f $G/Containerfile $G </dev/null >/dev/null && rm -f $G/image.tar && podman save -o $G/image.tar $IMG-ca && chmod 0644 $G/image.tar'
+# the load as rootd's own: in the agent's user manager, with a bound on its page cache (#757)
 for a in $A1 $A2 $A3 $A4 $A5; do
   check "agent add $a, and the task image in its podman" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
     i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect /usr/bin/podman load -q -i $G/image.tar </dev/null'
+    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || :
 done
 mkdir -p $E && for a in $A1 $A2 $A4 $A5; do printf '# gate: the human-added deputy hosts\nproxy.golang.org:443\nsum.golang.org:443\n' > $E/$a.list; done

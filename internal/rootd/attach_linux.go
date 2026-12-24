@@ -64,6 +64,18 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			" waits for its task block: attach after it runs (agentbox pending list)"}))
 		return
 	}
+	if s.tasks != nil {
+		a, err := s.tasks.cfg.Accounts.Lookup(r.Name)
+		if err != nil {
+			refuse("%v", err)
+			return
+		}
+		if rep := s.tasks.imageGate("agent.attach", a); rep != nil { // no image to run yet (#757)
+			log.Printf("agent.attach %s: refused: %v: %v", r.Name, rep["reason"], rep["error"])
+			c.Write(encode(rep))
+			return
+		}
+	}
 	if err := attach.Begin(s.db, r.Name, id, start); err != nil {
 		refuse("%v", err)
 		return

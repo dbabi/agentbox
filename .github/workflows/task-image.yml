@@ -1,0 +1,61 @@
+# Each box builds its task image itself, offline, from the inputs that image/task pins (#757). When those files or the
+# code that builds the image change, this job makes the amd64 image as rootd does on a box, with the same units and
+# checks (hack/taskimage). Then a user with no root loads the archive, as each agent's podman does: a layer with ids that
+# no agent's podman can map fails only there. Last, every tool runs in a container with a task's limits.
+# hack/taskimage-gate.sh is the arm64 run, on a box.
+name: task-image
+on:
+  pull_request:
+    paths:
+      - .github/workflows/task-image.yml
+      - 'image/task/**'
+      - 'apt/**'
+      - 'internal/image/**'
+      - 'internal/llm/fetch/**'
+      - 'internal/rootd/gens/**'
+      - 'internal/rootd/osplan/**'
+      - 'internal/seccomp/**'
+      - 'hack/taskimage/**'
+      - hack/taskimage-tools.sh
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: # a new push ends the run of the one before it
+  group: task-image-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  amd64:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90 # about 10, and 40 more on a slow day of snapshot.ubuntu.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: hack/ci-apt.sh podman uidmap gpgv
+      - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
+      # the inputs, podman's stores and the archive take about 15 GB
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /var/tmp
+      - name: what a build reads of a release, the user its pulls run as, and the dirs of a box that they hide
+        run: |
+          mkdir -p /var/tmp/ti/release/image
+          cp -r apt /var/tmp/ti/release/ && cp -r image/task /var/tmp/ti/release/image/
+          (cd /var/tmp/ti/release && sha256sum image/task/* > SHA256SUMS && cat SHA256SUMS)
+          CGO_ENABLED=0 go build -o /var/tmp/ti/ ./cmd/agentbox ./hack/taskimage
+          sudo systemd-sysusers "$PWD/sysusers.d/agentbox.conf"
+          sudo mkdir -p /var/lib/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve
+      - name: build the image
+        run: sudo /var/tmp/ti/taskimage -release /var/tmp/ti/release -dir /var/tmp/ti/image -agentbox /var/tmp/ti/agentbox | tee /var/tmp/ti/built
+        shell: bash # -o pipefail: a failed build fails the step
+      - if: '!cancelled()'
+        run: sudo journalctl -q --no-pager -o cat -u 'osbuild-*' | tail -n 400
+      # the flags of a task's own container (internal/task Argv), but its mounts and its limits on processes, which take
+      # a systemd user manager
+      - name: load it with no root, and run each tool
+        run: |
+          read -r archive digest < /var/tmp/ti/built
+          podman load -q -i "$archive"
+          podman run --rm --pull=never --network=none --userns=keep-id --user="$(id -u):$(id -g)" --read-only --cap-drop=all \
+            --security-opt=no-new-privileges --security-opt=seccomp=/var/tmp/ti/image/seccomp-task.json --tmpfs /tmp:rw,size=2g \
+            --mount type=tmpfs,destination=/home/agent,tmpfs-size=4g,tmpfs-mode=0700,U=true -e HOME=/home/agent \
+            -v "$PWD/hack:/workspace:ro" "$digest" sh /workspace/taskimage-tools.sh
