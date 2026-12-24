@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1, 2 and 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), agent accounts, task containers and interactive sessions. Milestone 3, the operation registry and the request checks, is built; its 24-hour fuzz run is pending. Milestone 5's brokers are built and tested against stand-ins; its 24-hour fuzz run and the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and nightly updates are not built yet. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and nightly updates are not built yet. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -22,9 +22,9 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Signed release pipeline and firstboot install | Built | 1 |
 | Zero-touch install ISO, QEMU test harness, power-cut tests | Built | 1 |
 | Firewall, disk quotas, audit daemon, rootd skeleton and resolver, ntfy | Built | 2 |
-| Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built (24-hour fuzz run pending) | 3 |
+| Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built | 3 |
 | Agent accounts, task containers, interactive sessions | Built | 4 |
-| Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
+| Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS package changes, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |

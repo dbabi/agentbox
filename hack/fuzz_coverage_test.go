@@ -138,7 +138,7 @@ func TestFuzzWorkflowFilter(t *testing.T) {
 	if out, err := lists("^agentbox/z "); err == nil || !strings.Contains(err.Error(), "fuzz: no target matches the filter ^agentbox/z ") {
 		t.Errorf("a filter that matches no target: %v\n%s", err, out)
 	}
-	// the corpus key: FUZZ_REF's is the nightly's, fuzz-<pkg>-<target>-; another ref's begins with that ref
+	// the corpus key: the nightly's is fuzz-<pkg>-<target>-; the ref input's begins with that ref
 	corpus := step("corpus")
 	for ref, want := range map[string]string{"": "key=fuzz-agentbox/x/a-FuzzA-\n", "m6-rc1": "key=fuzz-m6-rc1-agentbox/x/a-FuzzA-\n"} {
 		dir := t.TempDir()
