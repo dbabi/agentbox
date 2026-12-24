@@ -42,8 +42,8 @@
 #          reconcile. A root writer filling cas/.stage gets EDQUOT at that limit while control state outside 2/0 still
 #          writes 100 MiB. Planted orphans (objects no row names in ctx/ and files/, a staging leftover, a pnd_ ref and
 #          reservation with no row, a row with no object) go at rootd's start, and again, planted while rootd runs with
-#          --sweep-interval 5s, at its next sweep tick; so does an untracked plan dir in debs/, since the root CLI
-#          keeps its plans in os/plans/, out of CAS (#739).
+#          --sweep-interval 5s, at its next sweep tick; so does an untracked plan dir in debs/, where a root CLI from
+#          before #739 left its plans.
 # A run with ntfy first checks that ntfy.sh answers from here, before install, and the ntfy block checks it from the
 # box after the reboot (hack/preflight.sh, #147); there each check that needs ntfy.sh prints ENV, not FAIL, when it
 # doesn't answer. PREFLIGHT_NTFY=host:port (test only) points the first check elsewhere. PASS/FAIL/ENV lines go to

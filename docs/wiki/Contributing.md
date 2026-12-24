@@ -119,9 +119,9 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `cmd/agentbox/` | The `agentbox` CLI, one binary. Your laptop runs `seed`, `recovery`, `approve`, `audit verify --heads` and the laptop form of `passkey confirm`. `version` runs on both. The other commands run on the box, some of them inside a task. See the `cmd/agentbox/` table below. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `install-error.sh` says on the console why an install failed. `reserved.go` lists admin names the seed refuses. |
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
-| `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans an agent's `os.pkg` ask with it, and so does `os plan`. |
+| `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans every package change with it, and the build unit reads the plan rootd stored through it. |
 | `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
-| `internal/rootd/gens/` | A/B generations: the plan `os plan` prints, the offline build, the fstab rewrite, the initrd gate, the one-time boot and how it is taken back, commit, failed trials and retention. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
+| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot and how it is taken back, commit, the repair of GRUB's files, failed trials and retention. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
@@ -143,7 +143,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/sshsig/`, `internal/webauthn/`, `internal/sshd/` | `sshsig/` checks an approver's SSH signature, and `webauthn/` a phone's passkey. `sshd/` writes the sshd drop-in that keeps SSH agent forwarding to the box off. |
 | `internal/approvald/` | `agentbox-approvald`: the phone's approval page and the relay of its three calls to rootd. `page/` holds the page, and `wire/` the grammar of those calls. |
 | `internal/appspec/`, `internal/image/pull/` | `appspec/` reads an app's manifest, `agentbox-app.json`, and its `Containerfile`. It refuses any key or instruction it does not know. `image/pull/` fetches the base images an app build may start from, each pinned by digest. |
-| `internal/apprun/` | An app's pod: the unit files rootd writes for it, the network check that runs before any of the app's code, and the relay from the app's socket to its port. |
+| `internal/apprun/` | An app's pod: the unit files rootd writes for it, the network check that runs before any of the app's code, and the relays from the app's socket to its port and from the app to the proxy's socket. |
 | `internal/onfailure/` | What the [triage task](Architecture.md#when-things-fail) gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
 | `internal/alarm/` | The timer that makes some replies of rootd and the git service take a fixed minimum time. It fires on time even while Go's garbage collector runs. `alarmtest/` checks that for its tests and the git service's. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests. |
@@ -376,7 +376,7 @@ Then run the gate that covers what you changed:
 | Only docs | No gate. Check that each command you added works. |
 | `internal/seed/install-error.sh`, the second install in `hack/vm.sh` | `hack/archive-gate.sh` |
 | `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard. |
-| `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
+| `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
 | The OS executor in `internal/rootd/`, `cmd/agentbox/osbuild.go` | `hack/osexec-gate.sh` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
@@ -394,7 +394,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/`, `image/task/` | `hack/taskenv-gate.sh` |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
-| `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh` |
+| `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh`, and `hack/app-gate.sh`'s `egress` for an app's socket |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |
 | `internal/keys/`, `internal/broker/`, `cmd/agentbox/keys.go`, `secret.set` in `internal/rootd/` | `hack/keys-gate.sh`, and `AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh` if it touches the credentials |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | `hack/gocache-gate.sh`, then `hack/proxy-gate.sh` |
@@ -402,7 +402,7 @@ Then run the gate that covers what you changed:
 | `internal/canary/` | `hack/git-gate.sh` and `hack/keys-gate.sh` |
 | `internal/wsfs/write*.go`, `internal/linediff/`, `file.write` in `internal/rootd/`, `cmd/agentbox/file.go` | `hack/filewrite-gate.sh` |
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
-| `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. The health timer commits each trial. |
+| `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. Each trial commits only once the health timer's check passes. |
 | `hack/vm.sh`, `hack/remaster-iso.sh`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |
 | `hack/powercut.sh`, `hack/powercut/` | `hack/apply-gate.sh tpm2 install setup cuts`. A pull request that changes them also runs the `powercut` workflow. |
 | `hack/gate.sh`, `hack/apply-gate.sh` | `go test ./hack/`, then the gate you changed. |

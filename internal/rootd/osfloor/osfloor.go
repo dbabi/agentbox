@@ -23,6 +23,9 @@ const (
 	Pkg       Kind = "os.pkg"    // os.pkg.install and os.pkg.remove
 	Workbench Kind = "workbench" // workbench.add_package (#758)
 	Update    Kind = "os.update" // whose caller also needs a delta rule for each protected entry (InDelta, #744)
+	// PkgTest is root's own os.pkg on a test box with AGENTBOX_TEST_OS_PROTECTED=1 (#740): it may change the packages of
+	// ops.ProtectedPackages, as the A/B pipeline's gates do. Every other rule holds.
+	PkgTest Kind = "os.pkg.test"
 )
 
 // Refusal is one entry of a closure the floor refuses, and why.
@@ -75,7 +78,7 @@ var Older = func(a, b string) (bool, error) {
 // It fails if it can't tell: a closure of another base, an entry whose old version is not the base's, an Inst with no
 // suite, key or .deb hash, or a dpkg call that fails. The caller then refuses with EFFECT_FAILED.
 func Check(kind Kind, p *osplan.Plan, base *Base, tests ...osplan.Source) (Refusals, error) {
-	if kind != Pkg && kind != Workbench && kind != Update {
+	if kind != Pkg && kind != Workbench && kind != Update && kind != PkgTest {
 		return nil, fmt.Errorf("osfloor: no kind %q", kind)
 	}
 	if p.BaseDpkg != base.Dpkg {
@@ -115,10 +118,10 @@ func Check(kind Kind, p *osplan.Plan, base *Base, tests ...osplan.Source) (Refus
 	return rs, nil
 }
 
-// Request is the floor on the packages an os.pkg request itself names, before a plan unit runs: what Check would refuse
-// of each. apt plans no removal of an Essential package and no downgrade, and finds no way to remove some packages that
+// Request is the floor on the packages an os.pkg request of kind itself names, before a plan unit runs: what Check would
+// refuse of each. apt plans no removal of an Essential package and no downgrade, and finds no way to remove some packages that
 // others need, such as rust-coreutils, so no closure would show those to Check.
-func Request(remove bool, pkgs []string, base *Base) (Refusals, error) {
+func Request(kind Kind, remove bool, pkgs []string, base *Base) (Refusals, error) {
 	var rs Refusals
 	for _, p := range pkgs {
 		name, ver, _ := strings.Cut(p, "=")
@@ -126,11 +129,11 @@ func Request(remove bool, pkgs []string, base *Base) (Refusals, error) {
 		e := osplan.Entry{Op: "Remv", Package: name, Arch: old.Arch, Old: old.Version}
 		why := ""
 		if remove {
-			why = removal(Pkg, name, old, base)
+			why = removal(kind, name, old, base)
 		} else {
 			var err error
 			e.Op, e.Version = "Inst", ver
-			if why, err = install(Pkg, name, ver, old.Version); err != nil {
+			if why, err = install(kind, name, ver, old.Version); err != nil {
 				return nil, err
 			}
 		}
@@ -149,7 +152,7 @@ func install(kind Kind, name, ver, old string) (string, error) {
 		return "an unsigned kernel, which shim refuses under Secure Boot", nil
 	case name == "kdump-tools":
 		return "it reserves memory for a crash kernel that can't unlock the disk", nil
-	case kind != Update && ops.Listed(ops.ProtectedPackages, name):
+	case kind != Update && listed(kind, name):
 		return "a protected package", nil
 	case ver == "" || old == "":
 		return "", nil
@@ -160,6 +163,11 @@ func install(kind Kind, name, ver, old string) (string, error) {
 	return "a downgrade", nil
 }
 
+// listed reports whether ops.ProtectedPackages keeps name from a closure of kind.
+func listed(kind Kind, name string) bool {
+	return kind != PkgTest && ops.Listed(ops.ProtectedPackages, name)
+}
+
 // removal is why no closure of kind may remove name, which is p in base, or "".
 func removal(kind Kind, name string, p Package, base *Base) string {
 	switch {
@@ -167,7 +175,7 @@ func removal(kind Kind, name string, p Package, base *Base) string {
 		return "an Essential package"
 	case p.Protected:
 		return "a package its base marks Protected"
-	case !ops.Listed(ops.ProtectedPackages, name), kind == Update && slices.Contains(OldKernels(base), name):
+	case !listed(kind, name), kind == Update && slices.Contains(OldKernels(base), name):
 		return ""
 	}
 	return "a protected package"

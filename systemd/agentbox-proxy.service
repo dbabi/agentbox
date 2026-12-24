@@ -1,9 +1,12 @@
-# agentbox-proxy (ARCHITECTURE.md §2, §6.2): the CONNECT egress of every task. It holds no secrets. rootd registers each
-# task on svc-proxy.sock; the proxy binds that task's /run/agentbox-proxy/t/<task>/proxy.sock in the dir rootd made,
-# checks each CONNECT against the agent's allowlist, has rootd resolve it on resolve-proxy.sock, dials only rootd's
-# answers (nft lets this uid reach nothing else), and taints the task through auditd before any byte flows. It also
-# keeps each agent's read-only Go module cache in /var/lib/agentbox/data/cache/<agent> (§6.2).
-# No [Install]: agentbox-proxy-svc.socket starts it at rootd's first register, so a boot starts no proxy before a task.
+# agentbox-proxy (ARCHITECTURE.md §2, §6.2): the CONNECT egress of every task, and of every app whose signed manifest
+# lists hosts. It holds no secrets. rootd registers each task on svc-proxy.sock; the proxy binds that task's
+# /run/agentbox-proxy/t/<task>/proxy.sock in the dir rootd made, checks each CONNECT against the agent's allowlist, has
+# rootd resolve it on resolve-proxy.sock, dials only rootd's answers (nft lets this uid reach nothing else), and taints
+# the task through auditd before any byte flows. An app's /run/agentbox-apps/<m>/egress/egress.sock works the same way,
+# against the app's own list, with a CONNECT record in place of the taint. The proxy also keeps each agent's read-only Go
+# module cache in /var/lib/agentbox/data/cache/<agent> (§6.2).
+# No [Install]: agentbox-proxy-svc.socket starts it at rootd's first register, or the user manager of a running app wants
+# it, so a boot starts no proxy before a task or an app.
 [Unit]
 Description=agentbox egress proxy
 Requires=agentbox-reconcile.service agentbox-firewall.service agentbox-proxy-svc.socket
@@ -22,15 +25,17 @@ Restart=always
 # a test hook on a box with no /etc/agentbox/test-box refuses the start with 78 (#736): a restart would refuse again
 RestartPreventExitStatus=78
 RestartSec=1
-# proxy.sock is bound 0660 inside the setgid dir, so it is agentbox-proxy:ag-<agent> (§2.1)
+# proxy.sock is bound 0660 inside the setgid dir, so it is agentbox-proxy:ag-<agent> (§2.1), and egress.sock is
+# agentbox-proxy:app-<m>
 UMask=0117
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 # no DNS of its own (§6.1): resolved's Varlink and D-Bus sockets are AF_UNIX, which nft never sees
 InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket
 ProtectSystem=strict
 ProtectHome=yes
-# data/cache is rootd's, made at the first agent.add; "-": the proxy still serves CONNECT on a box with no agent
-ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache
+# data/cache is rootd's, made at the first agent.add; "-": the proxy still serves CONNECT on a box with no agent. In
+# /run/agentbox-apps, which is root's, it can write only the egress dirs rootd made for it
+ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache -/run/agentbox-apps
 # its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
 PrivateTmp=disconnected
 NoNewPrivileges=yes

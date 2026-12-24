@@ -18,7 +18,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Part | Status | Milestone |
 |---|---|---|
 | Unattended install, disk encryption, recovery key | Built | 1 |
-| btrfs A/B OS generations: `os plan`, `os apply`, health commit, unattended fallback | Built | 1 |
+| btrfs A/B OS generations: offline builds, a one-time trial boot, a commit only once healthy, unattended fallback | Built | 1 |
 | Signed release pipeline and firstboot install | Built | 1 |
 | Zero-touch install ISO, QEMU test harness, power-cut tests | Built | 1 |
 | Firewall, disk quotas, audit daemon, rootd skeleton and resolver, ntfy | Built | 2 |
@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (24-hour fuzz run pending) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, file writes, workspace snapshots and restores, agents' OS package changes, the local models and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, file writes, workspace snapshots and restores, signed OS package changes, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -119,10 +119,9 @@ These eight rules shape the whole design.
 **Status:** Built, except where a line says Designed.
 
 At the time of writing, it has run in QEMU VMs on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
-`os apply` has passed its gates on arm64 UEFI.
-On amd64 BIOS it has one passing run so far.
-Power cuts during `os apply` were tested in `tpm2` mode only.
-On amd64 UEFI, with Secure Boot on, only an unencrypted install and agents' package changes have run, on a test branch.
+OS changes through rootd have passed their gates on amd64 UEFI with Secure Boot on, on a test branch.
+On arm64 UEFI, the gates passed with milestone 1's `os apply`, which built the generation itself.
+Power cuts during an OS change were tested in `tpm2` mode only.
 Real hardware has not run yet.
 
 ### Install
@@ -158,16 +157,19 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
 
 ### Generations
 
-- `agentbox os plan` resolves a package change against a copy of the running generation's package state.
-  It downloads every `.deb` and checks it against apt's signed index.
-  It installs nothing, and it prints the plan's SHA-256.
-- `agentbox os apply --approve <plan-sha256>` builds a new generation from exactly that plan:
-  1. It snapshots the committed generation into a new subvolume, `@gen-M`.
-  2. It installs the approved `.deb` files offline, in `systemd-nspawn` with a private user range and no network.
-  3. It checks that every new initrd has the drivers and tools to unlock and mount the root.
-  4. It sets GRUB to boot the new generation once, then reboots.
+- A package change is one operation, whoever starts it.
+  An agent asks for it with `os.pkg.install` or `os.pkg.remove`, and a human on the box with `agentbox os plan`.
+  rootd works it out against a copy of the running generation's package state, from package lists whose signatures it checked.
+  It refuses a change that touches a package the box needs to run or to guard itself.
+- You sign the change on your laptop with `agentbox approve`. Until then nothing is downloaded or built.
+  rootd then builds a new generation from exactly what you signed:
+  1. It downloads each `.deb` and checks it against its hash.
+  2. It snapshots the committed generation into a new subvolume, `@gen-M`.
+  3. It installs the `.deb` files offline, in `systemd-nspawn` with a private user range and no network.
+  4. It checks that every new initrd has the drivers and tools to unlock and mount the root.
+  5. It sets GRUB to boot the new generation once, then reboots.
 - After the reboot, `agentbox-health.timer` runs `agentbox os health` every 50 seconds.
-  A healthy trial is committed.
+  Health only checks the box. When the trial is healthy, it tells rootd, and rootd starts the unit that commits it.
   Anything else falls back to the last committed generation, with no console input.
 - Fallback has several paths:
   - GRUB's fallback entry, for a trial that fails inside GRUB;
@@ -185,21 +187,32 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
 - Before those checks, `agentbox-health.service` runs `fwcheck --repair` (milestone 2). Health checks for agentbox services and DNS are designed.
 - The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
 - Only one OS change runs at a time.
-  For an agent's change, a row in `rootd.db` is the OS lock, from the last check before the build to the end of the trial, across the reboot.
-  The trial's own records are in `/var/lib/agentbox/os/`.
-  Plans, with their `.deb` files, lists and apt config, go in `/var/lib/agentbox/os/plans/`, out of the content store.
+  A row in `rootd.db` is the OS lock, from the last check before the build to the end of the trial, across the reboot.
+  The trial's own records and the package lists are in `/var/lib/agentbox/os/`. A change's `.deb` files are in the content store.
+- rootd starts every unit that writes to `/bootpart`, GRUB's files included: its own sandbox can't write there.
+  After a fallback, or when `grubenv` was emptied, it starts one that puts the boot files right.
 
-On the box, as root. The binary is not on PATH:
+On the box, as its admin. The binary is not on PATH:
 
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox os plan --install <package>
-sudo /var/lib/agentbox/current/bin/agentbox os apply --approve <plan-sha256>   # reboots, unless you add --no-reboot
-sudo /var/lib/agentbox/current/bin/agentbox os status
+/var/lib/agentbox/current/bin/agentbox os plan --install <package>
 ```
 
-Use `os plan` and `os apply` instead of `apt`.
+On the laptop, with the id that `os plan` printed. The box builds the change and reboots:
+
+```sh
+agentbox approve --box <box> --key ~/.ssh/id_ed25519 pnd_<id>
+```
+
+On the box, about a minute after it is up again:
+
+```sh
+/var/lib/agentbox/current/bin/agentbox os status
+```
+
+Use `os plan` instead of `apt`.
 Changes made to the running generation after a build's snapshot are lost when the new generation commits.
-Installing, upgrading or removing a package with `apt` between `os plan` and `os apply` makes the apply refuse with `stale_base`.
+Installing, upgrading or removing a package with `apt` after `os plan` makes rootd refuse the change with `STALE`.
 
 More: [Generations and Updates](Generations-and-Updates.md).
 
@@ -232,7 +245,7 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
 | `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
 | `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. |
-| `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task. Its socket starts it at the first task. |
+| `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task, and one per running app that may reach a host. The first task or app starts it. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
 | `agentbox-model-fetch.service`, `agentbox-model-fetch.timer` | the release | Fetches the pinned local model, 676 MB, as `agentbox-model`. It can reach only public addresses, and keeps the file only if its size and SHA-256 match the pin. A root step then copies it to `/var/lib/agentbox/models`, read-only. The timer runs it 15 min after boot, then every 15 min until the model is in place. |
@@ -248,14 +261,15 @@ They are not on the disk, where they would sit outside every quota.
 
 ### OS operations for agents
 
-- **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
-- **A protected-package floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. rootd refuses such a request before a human sees it.
+- **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop, as an admin's `agentbox os plan` does. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
+- **A protected-package floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. rootd refuses such a request before a human sees it.
 
 ### Designed parts of the OS layer
 
 - **Unit changes by agents** (milestone 7). Agents may request `os.unit.enable` and `os.unit.disable`, which will change the next generation too.
 - **Nightly `os.update`** (milestone 7). It runs unsigned only if the whole change stays inside a signed update policy. Today no update runs on its own: the seed masks apt's daily timers.
 - **An `os.rollback` operation** (milestone 7). Today fallback is automatic, but no command boots or pins an older generation.
+- Until each is built, `agentbox os unit`, `agentbox os update` and `agentbox os rollback` answer `FLOOR_NEVER`.
 
 ## The services
 
@@ -267,10 +281,10 @@ Each service runs as its own Linux user, with only the access it needs.
 
 | Service | Runs as | Job | Status |
 |---|---|---|---|
-| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Agents' package changes, each built and tried as a generation, are built too; their other OS operations are designed (milestone 7). |
+| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
 | `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
-| `agentbox-proxy` | `agentbox-proxy` | Tunnels task traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5) |
+| `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
 | `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd, tested in headless Chrome, not yet on a phone. [Phone](Phone.md) |
@@ -280,10 +294,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - rootd is the only agentbox service that runs as root.
   For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds the task image.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
-- For an agent's package change, `osbuild-apply@` also sets up the trial's one-time boot, and takes it back if the reboot never comes. rootd's own sandbox can't write to `/bootpart`.
-- Root's own `agentbox os` commands do this work directly.
-  `os plan` runs apt only in `osbuild-fetch@` units, as rootd's planner does, and `os apply` runs `systemd-nspawn` itself.
-  Both paths share the code in `internal/rootd/gens`.
+- `osbuild-apply@` also sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback.
+  rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
   They still can't run any operation that needs a signature.
@@ -569,13 +581,16 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### Apps
 
-*Built in part (milestone 7): deploys, builds, pods, an agent's writes to its app's files, and exposure on the tailnet, which has run against a stand-in for Tailscale only. Still designed: egress, `app.logs`, `app.rollback` and `app.remove`.*
+*Built in part (milestone 7): deploys, builds and pods, an app's way out through the proxy, an agent's writes to its app's files, and exposure on the tailnet, which has run against a stand-in for Tailscale only. Still designed: `app.logs`, `app.rollback` and `app.remove`.*
 
 - Agents can deploy small apps.
   Each app runs as a rootless pod with no network. A check at each start refuses to run the app's code if the pod has a way out.
 - Requests reach an app through a socket bridge on loopback, which only root and the box's admins can open. `tailscaled`, which runs as root, opens it for an exposed app.
 - An agent starts, stops and restarts its own apps without a signature.
   An app that ends on its own is stopped, and the admin gets an alert.
+- An app reaches the internet only through the egress proxy, and only the hosts its manifest lists.
+  The approver signs that list with the deploy, so another host needs a new deploy and a new signature. The agent's own list and `common.list` don't count for an app.
+  Inside the app, `HTTPS_PROXY` is `http://127.0.0.1:8080`. An app that lists no host has no proxy and no way out.
 - An app can be exposed on the tailnet only ([below](#apps-on-your-tailnet)).
   Exposure to the LAN is out of scope for v1.
 - App images build offline, from a content-addressed snapshot of the build context.
@@ -638,7 +653,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 | Safe | `app.restart` on the agent's own app, `workspace.snapshot`, `repo.create` | Runs, even for a tainted task. |
 | Coordination | `bus.task.send`, `bus.message.send` | Checked for the caller only. Taint carries forward. |
 | Live | `file.write`, `repo.push`, `repo.merge`, `gh.pr.create`, `net.allow_domain` | Needs a signature if the task is tainted. Many need one anyway: `repo.merge`, `net.allow_domain` and `gh.*` writes always need a laptop signature. |
-| OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. |
+| OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own package change runs at once, with an alert. |
 | Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear` and `memory.review` also need a signature. |
 
 ### The request flow
@@ -733,10 +748,10 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ### Root's own OS changes
 
-Root's own OS changes have no signature. `agentbox os plan` prints the plan's SHA-256.
-`agentbox os apply --approve <plan-sha256>` builds exactly that plan.
-It refuses with `stale_base` if the packages changed since the plan.
-Root access is the approval.
+An admin asks for a package change with `agentbox os plan`, and an approver signs it on the laptop.
+Root can change the box anyway, so `sudo agentbox os apply` needs no signature: rootd runs the change at once.
+It takes the same path as a signed one, with the same protected packages, build, trial and health check.
+Each one leaves an alert in the audit log and sends one ntfy alert.
 
 ## Network and secrets
 
@@ -821,6 +836,7 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
 - The proxy holds no secrets.
 
 Built today (milestone 5): the proxy and its Go module cache.
+Milestone 7 adds the apps' sockets.
 Each task's socket takes one request per connection.
 A CONNECT to an IP address, an unlisted name or an LLM vendor host is refused before rootd is asked.
 rootd re-checks the agent's list and resolves the name.
@@ -833,6 +849,14 @@ One more connection gets a `CAP_REACHED` refusal at once, so no client waits on 
 taskrun's forwarder and Go module filter ask again for 5 s first, so a burst from go or several npm installs passes.
 The filter sends at most 16 module requests at once.
 A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHED` refusal too.
+
+An app's socket works the same way, with three differences:
+
+- Only the app's own signed list counts, and an LLM vendor host or a deputy host never passes. Any other host gets `EGRESS_NOT_ALLOWLISTED`, which tells the app's author to deploy it again with the host listed.
+- A connection taints nothing. It gets an audit record of its own, `CONNECT`, with the app, its owner, the host and the port, before any byte flows.
+- The Go module cache answers it `404`.
+
+rootd turns an app's egress on before the app starts, and off before it stops. That closes the app's open connections. The app keeps its egress when the proxy restarts, and after a reboot.
 
 ### The Go module cache
 
@@ -1127,14 +1151,14 @@ A reinstalled box starts a new log, so move the heads file aside after a reinsta
 Only rootd may log the records of an operation that waited for a human.
 Only rootd may log a floor denial, a task's witness or a gate mismatch: auditd refuses them from any other service.
 Its INTENT holds the operation's H and its bound inputs.
-`agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task got with it.
-It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task, the count, the times and the details.
+`agentbox audit denial <id>`, run as root on the box, looks up a refusal by the denial id the task or app got with it.
+It reads the log as `audit verify` does, and prints each record of that refusal on one line: its code, the service that refused, the task or the app's number, the count, the times and the details.
 A value with spaces, quotes or control characters is quoted, with those characters escaped.
-When the task's refusals passed the cap of 500 records, it also prints the record that counts the rest.
+When the refusals of that task or app passed the cap of 500 records, it also prints the record that counts the rest.
 It exits 1 when the log holds no record of the id.
 Installer logs persist under `/var/log`, with no password hash.
-The `os` commands and `fwcheck` print alerts that start with `agentbox: ALERT:`, and send each one to ntfy with fixed text.
-The printed line keeps the details. When `os health` runs from its timer, it lands in the journal.
+The `osbuild-apply@` units, `os health` and `fwcheck` print alerts that start with `agentbox: ALERT:`, and send each one to ntfy with fixed text.
+The printed line keeps the details, in the unit's journal.
 A condition that stands, such as an unhealthy committed generation, sends one ntfy alert, and the next only after it clears or the box reboots.
 If ntfy can't take an alert, the command prints `agentbox: alert not sent` and puts the alert in rootd's alert queue.
 rootd's own alerts go through that queue too. rootd sends its own alerts at once, and tries every queued alert again every 10 seconds until ntfy takes it.
@@ -1146,8 +1170,10 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | Failure | What happens | Status |
 |---|---|---|
 | A new generation fails to boot, or fails its health check | The box falls back to the committed generation, with no console input. | Built |
-| Power cut during `os apply` | The committed generation boots, or the finished trial boots and then commits. | Built |
-| rootd stops, or the power is cut, while an agent's package change builds | rootd's next start deletes the unfinished generation and takes back its one-time boot, with no further reboot. The ask ends failed, and the box keeps its committed generation. | Built (milestone 7) |
+| Power cut during an OS change | The committed generation boots, or the finished trial boots and then commits. | Built |
+| rootd stops, or the power is cut, while a package change builds | rootd's next start deletes the unfinished generation and takes back its one-time boot, with no further reboot. The change ends failed, and the box keeps its committed generation. | Built (milestone 7) |
+| rootd does not run in a trial boot | Nothing commits the trial, and the box falls back after 15 minutes. | Built (milestone 7) |
+| GRUB's `grubenv` is emptied or lost | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
@@ -1199,7 +1225,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
-| `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share | Built (milestone 5) |
+| `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |
 | `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |

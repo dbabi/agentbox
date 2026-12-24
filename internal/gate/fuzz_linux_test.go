@@ -45,7 +45,7 @@ func (c soon) SetReadDeadline(t time.Time) error {
 // echoUp is the proxy's dialer in FuzzConnAdmission: every CONNECT it lets through goes to a TCP echo at this address.
 type echoUp string
 
-func (a echoUp) Dial(ctx context.Context, _ string, _ resolve.Entry) (net.Conn, error) {
+func (a echoUp) Dial(ctx context.Context, _ proxy.Holder, _ resolve.Entry) (net.Conn, error) {
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", string(a))
 }
@@ -83,7 +83,7 @@ func FuzzConnAdmission(f *testing.F) {
 	if err := os.WriteFile(filepath.Join(eg, "common.list"), []byte("reg.example.com:443\n"), 0o644); err != nil {
 		f.Fatal(err)
 	}
-	px := &proxy.Server{Egress: eg, Dial: echoUp(up.Addr().String()), Taint: func(map[string]any) error { return nil },
+	px := &proxy.Server{Egress: eg, Dial: echoUp(up.Addr().String()), Record: func(map[string]any) error { return nil },
 		Deny: func(r ops.DenyRecord) string { return r.ID }}
 	gs, _ := newServer(f, nil, func(s *Server) {
 		s.Conns, s.Idle = conns, limit

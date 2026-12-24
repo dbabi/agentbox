@@ -30,7 +30,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 - OS generation ↔ persistent state
 
 ## Non-negotiables (tests must prove each)
-1. Tasks have **no network** (`Network=none`). Egress goes only through the task's own Unix sockets.
+1. Tasks and apps have **no network** (`Network=none`). Egress goes only through the task's own Unix sockets, or the app's.
 2. **No credential exists inside a task.** Keys live in `agentbox-keys`, and the GitHub token lives in `agentbox-git`.
 3. **Agents never mutate the running OS.** Changes are built offline into a new generation and committed only after a health check.
 4. **rootd executes only the stored operation a human signed**, bound to its immutable inputs and re-checked at execution.
@@ -48,6 +48,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | A signed but malicious package in an approved closure runs as root at the trial boot: it can read the LUKS key and rewrite `/bootpart` and the ESP (A/B fallback covers crashes, not hostile code) | v2: UKI + PCR 11 measured trial boot |
 | CDN fronting, write-capable hosts you allowlist, and deputy hosts you allowlist: an agent with `proxy.golang.org` or `sum.golang.org` can send data out in module paths, tainted or not | v2: a GET-only package broker that still taints and takes registry and GitHub hosts off CONNECT lists; a private module proxy as the Go cache upstream |
 | Each agent's Go module cache outlives its tasks: a tainted task can see which public module versions it holds, until the next clear. A task that turns Go's checksum checks off (`GOSUMDB=off`, `GONOSUMDB`) trusts a compromised proxy's `.mod` and `.zip` bytes | v2: a clean path for lockfile-pinned files once workspace taint is narrower |
+| An app with egress can send whatever it holds, its data in `/srv` and what its visitors send it, to the hosts its signed manifest lists, and nothing scans it. Each connection has an audit record, with the host and no content | Deploy an app with only the hosts it needs |
 | Root tampering with on-box audit | Ship audit off-box |
 | Misleading phone page for *reversible* ops | |
 | Model labels can bias a reviewer (bounded: P's deterministic rendering always comes first, §5.5) | |
@@ -76,7 +77,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | One duplicate `gh.*` comment or PR, if a human re-approves an indeterminate op whose first POST landed late | |
 | Under a standing push policy, no one signs each push: a task that stays clean, or a compromised agentboxd, can push to that remote's `agent/**` branches any commit of the agent's repo that no tainted push brought in, and GitHub runs that branch's own workflows. agentbox can't read the repo's Actions settings | Set a policy only on a repo whose Actions secrets leave out `agent/**`, or with Actions off; v2: per-branch and expiring policies |
 | One GitHub token serves every agent, and GitHub's rate limit is per account: reads by many agents, or the account's own use, can reach it, and writes then wait too | Per-agent `git.gh_reads_hour`, and reads stop while fewer than 500 requests are left; v2: one token or GitHub App installation per agent |
-| Root on the box can add an approver key with no signature (`sudo agentbox approver add`), and then approve anything with it. rootd raises an alert for each such add | The admin can become root anyway. Keep the approver keys off the box |
+| Root on the box can add an approver key with no signature (`sudo agentbox approver add`), and then approve anything with it. It can also change a package at once (`sudo agentbox os apply`), though not one agentbox protects. rootd raises an alert each time | The admin can become root anyway. Keep the approver keys off the box |
 | `agentbox approve` pins the ssh options that would forward your agent, ports or X11 to the box, but your ssh config's `ProxyCommand`, `Match exec` and `KnownHostsCommand` lines still run on your laptop | Keep your ssh config yours, or pass one with `--ssh-config` |
 | The per-task canary is a detection aid: a task can send it out encoded in a way the scan doesn't cover, or through a proxy tunnel. In a model request it only alerts, and the request still reaches the vendor. Bus messages and memory writes aren't scanned for it yet. A credential pattern in a push only alerts | Issue #292: bus and memory refuse it (milestone 8) |
 | In `none` mode, the host key that encrypts the brokers' credentials (the LLM API keys and the GitHub token) sits on the same unencrypted disk | Use a `tpm2` mode |

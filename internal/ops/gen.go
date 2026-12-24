@@ -435,7 +435,7 @@ func docs(reg []Op, digest string) []byte {
 	} {
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", l.name, l.refuses, list(l.entries))
 	}
-	b.WriteString("\nIt also refuses the removal of a package the base marks `Essential` or `Protected`, every downgrade and every purge, a package from an origin that may not give it, an unsigned kernel and `kdump-tools`. Root's own `agentbox os plan` and `os apply` run only the unit checks of the build until they move to rootd's signed path (#740).\n")
+	b.WriteString("\nIt also refuses the removal of a package the base marks `Essential` or `Protected`, every downgrade and every purge, a package from an origin that may not give it, an unsigned kernel and `kdump-tools`. An admin's `agentbox os plan` and root's `os apply` meet the same floor.\n")
 	return b.Bytes()
 }
 

@@ -716,6 +716,8 @@ type bindCtx struct {
 	skips   []string
 	ticket  *cas.Ticket // the binding's CAS admission (admitCAS), if its binder took one
 	receipt time.Time   // the request's, a submit's only: a deploy's bind ends by receipt + 50 s (#747)
+	// os.plan's (#740): apt's --reinstall, and AGENTBOX_TEST_OS_PROTECTED's leave to change protected packages
+	reinstall, protected bool
 }
 
 // skipped reports a check quote mode skips, and whether this is quote mode.

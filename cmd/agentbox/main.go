@@ -39,11 +39,13 @@ const usage = `usage:
                 [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--iso seed.iso] [--dev]
   agentbox recovery keygen --out DIR
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
-  agentbox os plan --install PKG[=VER] [--install ...] [--remove PKG] [--reinstall]   (on the box, as root)
-  agentbox os apply --approve SHA256 [--no-reboot]
-  agentbox os health | mark-last-good | status
+  agentbox os plan --install PKG[=VER] ... | --remove PKG ...   (admin, on the box: the change runs once an approver signs it with agentbox approve)
+  agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses these three)
+  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... [--no-reboot]   (as root: at once, with an alert and no signature)
+  agentbox os status   (admin: the generations, what holds the OS, and the update policy)
+  agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
-  agentbox osbuild apply --gen gen-N --op ID [--arm | --disarm] ...   (an osbuild-apply@ unit's command: builds rootd's generation, arms its trial or takes it back)
+  agentbox osbuild apply --gen gen-N [--op ID] [--arm | --disarm | --commit | --settle | --fixgrub] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
@@ -75,8 +77,8 @@ const usage = `usage:
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)
-  agentbox app-exec COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
-  agentbox app-shim --port P   (an app pod's ingress shim: the boundary check, then in.sock to the app's port)
+  agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
+  agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)

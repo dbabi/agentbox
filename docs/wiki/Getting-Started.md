@@ -240,11 +240,11 @@ hack/vm.sh ssh
 Inside the VM, the sudo password is `x`:
 
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox os status
+/var/lib/agentbox/current/bin/agentbox os status
 sudo poweroff
 ```
 
-`os status` prints the booted and committed boot entries and each generation with its kernels. The `agentbox` binary is not on `PATH` on the box, so use the full path. For `os plan` and `os apply`, see [Generations and Updates](Generations-and-Updates.md).
+`os status` prints the booted and committed boot entries and each generation with its kernels. The `agentbox` binary is not on `PATH` on the box, so use the full path. To change a package, see [Generations and Updates](Generations-and-Updates.md).
 
 ### Step 9: clean up
 
@@ -274,9 +274,9 @@ rm -rf .vm bin
 Know this before you install on real hardware:
 
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed (`--ssh-from`) and Tailscale traffic. Put the box on a network you trust.
-- There are no automatic security updates. Nothing updates packages by itself. An admin can upgrade named packages with `os plan --install PKG`, then `os apply`. There is no upgrade-all command yet.
+- There are no automatic security updates. Nothing updates packages by itself. An admin can upgrade a named package with `os plan --install PKG` and a signature on the laptop. There is no upgrade-all command yet, and no agentbox command updates the packages it protects, such as the kernel and OpenSSH.
 - The agentbox release on the box cannot be updated. A new release means a reinstall.
-- On amd64, every VM test boots legacy BIOS, but for one unencrypted UEFI install on a test branch.
+- On amd64, the VM tests boot legacy BIOS. UEFI has run only on a test branch.
 
 ### What you need
 
@@ -314,7 +314,7 @@ Put both files side by side on your HTTPS server. Firstboot fetches `<url>` and 
 
 Write `"$HOME/..."` in `MINISIGN_KEY=`, not `~`: zsh does not expand `~` after `=` in a command argument.
 
-No server yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. `os plan` and `os apply` are not available, because the box gets its `agentbox` binary from the release.
+No server yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. You can't change packages with agentbox until then, because the box gets its `agentbox` binary from the release.
 
 ### Step 3: make the zero-touch USB stick
 
@@ -439,7 +439,7 @@ In the commands below, replace `<box-ip>` with the box's address. From the Mac, 
 ```sh
 ssh boxadmin@<box-ip>
 test -e /var/lib/agentbox/.firstboot-done && echo firstboot done || echo firstboot not done
-sudo /var/lib/agentbox/current/bin/agentbox os status
+/var/lib/agentbox/current/bin/agentbox os status
 ```
 
 If it prints `firstboot not done`, firstboot has not succeeded yet. See why with `sudo journalctl -u agentbox-firstboot`.
@@ -450,11 +450,11 @@ In an encrypted mode, copy the encrypted recovery blob off the box. Keep it with
 scp boxadmin@<box-ip>:/bootpart/agentbox/recovery.bin ~/agentbox-keys/
 ```
 
-To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recovery.md). For the full post-install checks and a first `os apply` on the PC, see [Installing on Real Hardware](Installing-on-Real-Hardware.md).
+To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recovery.md). For the full post-install checks and a first OS change on the PC, see [Installing on Real Hardware](Installing-on-Real-Hardware.md).
 
 ## Next steps
 
 - [Testing and Gates](Testing-and-Gates.md): the encrypted gates, the `os apply` gates, power-cut tests, and several VMs at once.
 - [Encryption and Recovery](Encryption-and-Recovery.md): the three modes, Tang, and the recovery key.
-- [Generations and Updates](Generations-and-Updates.md): `os plan`, `os apply`, and automatic fallback.
+- [Generations and Updates](Generations-and-Updates.md): package changes, trial boots and automatic fallback.
 - [Release Pipeline](Release-Pipeline.md): how `make release` and firstboot fit together.
