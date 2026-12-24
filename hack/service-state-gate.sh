@@ -46,9 +46,9 @@ log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
 die() { log "ABORT $*"; exit 1; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
-running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
+running() { q=$(cat "$VM/qemu.pid" 2>/dev/null) && kill -0 "$q" 2>/dev/null; } # QEMU deletes the file as it ends
 start() { hack/vm.sh boot >>"$LOG" 2>&1 & }
-off() { ! running || kill "$(cat "$VM/qemu.pid")"; while running; do sleep 1; done; } # for the guest, a power cut
+off() { ! running || kill "$q"; while running; do sleep 1; done; } # for the guest, a power cut
 # wait_ssh SECONDS: until SSH answers from another boot than the last one it saw, b. wait_boot also waits for that boot to
 # finish, which one that a hold keeps in reconcile does not.
 b=none
@@ -61,7 +61,7 @@ wait_boot() { wait_ssh "$1" && { echo 'timeout 300 systemctl is-system-running -
 reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 # shellcheck source=hack/preflight.sh
 . hack/preflight.sh
-case " $* " in *" fallback "*|*" cuts "*|*" commit "*) tsrepo ;; esac # the others plan nothing
+[ "$*" = install ] || tsrepo # each other scenario's setup refreshes the lists
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
 box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0

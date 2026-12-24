@@ -124,7 +124,7 @@ func TestGatePreflight(t *testing.T) {
 		{"keys gate without apply: no preflight", "keys-gate.sh", "TSREPO=" + down, []string{"install", "checks"}, 1, true, "", "", ""},
 		{"app gate, repository down", "app-gate.sh", "TSREPO=" + down, []string{"install", "reboot"}, 3, false, "app-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
 		{"app gate without reboot: no preflight", "app-gate.sh", "TSREPO=" + down, []string{"install", "deploy"}, 1, true, "", "", ""},
-		{"service-state gate, repository down", "service-state-gate.sh", "TSREPO=" + down, []string{"none", "install", "commit"}, 3, false, "service-state-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"service-state gate, repository down", "service-state-gate.sh", "TSREPO=" + down, []string{"none", "install", "phone"}, 3, false, "service-state-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
 		{"service-state gate, the install alone: no preflight", "service-state-gate.sh", "TSREPO=" + down, []string{"none", "install"}, 1, true, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

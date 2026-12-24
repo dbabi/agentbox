@@ -444,21 +444,23 @@ func TestNoRebootTrial(t *testing.T) {
 }
 
 // TestRestoreRefuses: a restore swaps nothing unless the snapshot is the one its record names, and one that fails leaves
-// the live state mounted, the trial pending and the service down; the next run ends it (#573).
+// the live state mounted, the trial pending and the service down; the next run ends it. One that ntfy alone fails for keeps
+// nothing from Tailscale (#573).
 func TestRestoreRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name, err string
+		tailscale string // its state after the first run
 		set, undo func(b *box)
 	}{
-		{"another snapshot than the recorded one", "nothing is swapped", func(b *box) {
+		{"another snapshot than the recorded one", "nothing is swapped", "before", func(b *box) {
 			b.cutAt("ntfy-unmount")
 			b.boot("gen-2", "boot-4")
 			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "other\n")
 		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "uuid-1\n") }},
-		{"a record that does not parse", "restore.json", func(b *box) { b.write(restoreFile(), "{") }, func(b *box) { os.Remove(restoreFile()) }},
-		{"no copy", "ntfy-pre-gen-3.restore", func(b *box) { b.write(filepath.Join(b.dir, "fails-ntfy-pre-gen-3.restore"), "") },
+		{"a record that does not parse", "restore.json", "trial", func(b *box) { b.write(restoreFile(), "{") }, func(b *box) { os.Remove(restoreFile()) }},
+		{"no copy", "ntfy-pre-gen-3.restore", "before", func(b *box) { b.write(filepath.Join(b.dir, "fails-ntfy-pre-gen-3.restore"), "") },
 			func(b *box) { os.Remove(filepath.Join(b.dir, "fails-ntfy-pre-gen-3.restore")) }},
-		{"no swap", "swap ", func(b *box) {
+		{"no swap", "swap ", "before", func(b *box) {
 			saved := exchange
 			exchange = func(x, y string) error {
 				if strings.Contains(x, "ntfy") {
@@ -484,8 +486,8 @@ func TestRestoreRefuses(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "ntfy: ") || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("%v, want %q", err, tc.err)
 			}
-			if v := b.state("")[0]; v != "trial" || !slices.Contains(b.down(), "ntfy it owes the restore") || showsSubvol(Services[0].Dir, Services[0].Subvol) != nil {
-				t.Errorf("ntfy has %q, down %q, %v", v, b.down(), showsSubvol(Services[0].Dir, Services[0].Subvol))
+			if v := b.state(""); !slices.Equal(v, []string{"trial", tc.tailscale}) || !slices.Contains(b.down(), "ntfy it owes the restore") || showsSubvol(Services[0].Dir, Services[0].Subvol) != nil {
+				t.Errorf("live %q, down %q, %v", v, b.down(), showsSubvol(Services[0].Dir, Services[0].Subvol))
 			}
 			if p, err := Settle(); p != nil || err == nil {
 				t.Errorf("the trial ended: %+v, %v", p, err)
