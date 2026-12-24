@@ -90,6 +90,9 @@ func newPropRig(t *testing.T) *propRig {
 	withRuntime(t, g.s, g.dir)                                                                   // its app.start, stop and restart run, as on a box
 	g.s.podman = imagePodman("/app/run")
 	deployed(t, g.gitRig, "other")
+	if _, err := g.s.db.Exec(`UPDATE apps SET prev_image_digest=?1, manifest_hash=?1, prev_manifest_hash=?1 WHERE name='other'`, strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err) // the image a rollback's fresh args name (#752)
+	}
 	_, base, _ := g.withDeploy(t, g.wsDir) // a deploy's store, base and context (#747), and the workspace root a context too
 	for name, b := range map[string]string{appspec.ManifestFile: deployManifest, appspec.ContainerfileFile: "FROM " + base + "\n" + deployFiles} {
 		if err := os.WriteFile(filepath.Join(g.wsDir, name), []byte(b), 0o644); err != nil {
@@ -172,7 +175,7 @@ func freshArgs(o ops.Op, n int) map[string]any {
 		"name": fmt.Sprintf("f%d", n), "path": fmt.Sprintf("/srv/claude/f%d", n), "content": fmt.Sprintf("fresh %d", n), "host": "pypi.org", "port": 443,
 		"reason": "r", "app": "web", "imageDigest": strings.Repeat("d", 64), "context": "ctx", "packages": []any{"curl"}, "package": "curl", "gen": 3,
 		"unit": "x.service", "id": propSnap, "scope": "agent/claude", "factId": "fact_1"}
-	if appRunOps[o.Name] {
+	if o.Name != "app.deploy" {
 		fresh["app"] = "other" // an app the agent has: web is a deploy's new app
 	}
 	a := map[string]any{}
@@ -213,8 +216,10 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if o.Quotable {
 			quotable = append(quotable, o)
 		}
-		// os.pkg.* bind too (#739), at the share every quotable op gets: the seeded cases of the ops before them stay
-		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") && !strings.HasPrefix(o.Name, "os.pkg.") {
+		// os.pkg.* bind too (#739), and app.rollback and app.remove (#752), at the share every quotable op gets: the
+		// seeded cases of the ops before them stay
+		late := strings.HasPrefix(o.Name, "os.pkg.") || o.Name == "app.rollback" || o.Name == "app.remove"
+		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") && !late {
 			bound = append(bound, o)
 		}
 	}

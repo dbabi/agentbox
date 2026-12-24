@@ -15,9 +15,22 @@ app.deploy NEEDS_SIGNATURE floor
 app.deploy NOT_FOUND_OR_NOT_OWNED cedar
 app.deploy POLICY_ERROR cedar
 app.deploy ok result{digest}
-app.remove FLOOR_NEVER{never_available} floor
+app.logs EFFECT_FAILED floor
+app.logs NOT_FOUND_OR_NOT_OWNED floor
+app.logs ok result{log}
+app.remove ASK_CAP{task_budget} floor
+app.remove ASK_DENIED floor
+app.remove DENIED_POLICY cedar
+app.remove EFFECT_FAILED floor
+app.remove INDETERMINATE floor
+app.remove NEEDS_SIGNATURE floor
+app.remove NOT_FOUND_OR_NOT_OWNED cedar
+app.remove NOT_FOUND_OR_NOT_OWNED floor
+app.remove POLICY_ERROR cedar
+app.remove ok
 app.restart ASK_CAP{task_budget} floor
 app.restart ASK_DENIED floor
+app.restart BUSY floor
 app.restart DENIED_POLICY cedar
 app.restart EFFECT_FAILED floor
 app.restart INDETERMINATE floor
@@ -26,7 +39,17 @@ app.restart NOT_FOUND_OR_NOT_OWNED cedar
 app.restart NOT_FOUND_OR_NOT_OWNED floor
 app.restart POLICY_ERROR cedar
 app.restart ok
-app.rollback FLOOR_NEVER{never_available} floor
+app.rollback ASK_CAP{task_budget} floor
+app.rollback ASK_DENIED floor
+app.rollback DENIED_POLICY cedar
+app.rollback EFFECT_FAILED floor
+app.rollback INDETERMINATE floor
+app.rollback INVALID_ARGS floor
+app.rollback NEEDS_SIGNATURE floor
+app.rollback NOT_FOUND_OR_NOT_OWNED cedar
+app.rollback NOT_FOUND_OR_NOT_OWNED floor
+app.rollback POLICY_ERROR cedar
+app.rollback ok
 app.start ASK_CAP{task_budget} floor
 app.start ASK_DENIED floor
 app.start BUSY floor
@@ -48,6 +71,7 @@ app.status ok result{deployedAt,exposure,image,state,updatedAt}
 app.status ok result{exposure,state,updatedAt}
 app.stop ASK_CAP{task_budget} floor
 app.stop ASK_DENIED floor
+app.stop BUSY floor
 app.stop DENIED_POLICY cedar
 app.stop EFFECT_FAILED floor
 app.stop INDETERMINATE floor
@@ -102,7 +126,16 @@ ask.quote item app.deploy deny ASK_CAP
 ask.quote item app.deploy deny DENIED_POLICY
 ask.quote item app.deploy deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item app.deploy deny POLICY_ERROR
-ask.quote item app.remove deny FLOOR_NEVER
+ask.quote item app.remove ask_cli signed
+ask.quote item app.remove ask_cli tainted
+ask.quote item app.remove deny ASK_CAP
+ask.quote item app.remove deny ASK_DENIED
+ask.quote item app.remove deny DENIED_POLICY
+ask.quote item app.remove deny EFFECT_FAILED
+ask.quote item app.remove deny INDETERMINATE
+ask.quote item app.remove deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.remove deny POLICY_ERROR
+ask.quote item app.remove run
 ask.quote item app.restart ask_cli signed
 ask.quote item app.restart ask_cli tainted
 ask.quote item app.restart ask_cli unchecked
@@ -114,7 +147,17 @@ ask.quote item app.restart deny INDETERMINATE
 ask.quote item app.restart deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item app.restart deny POLICY_ERROR
 ask.quote item app.restart run
-ask.quote item app.rollback deny FLOOR_NEVER
+ask.quote item app.rollback ask_cli signed
+ask.quote item app.rollback ask_cli tainted
+ask.quote item app.rollback deny ASK_CAP
+ask.quote item app.rollback deny ASK_DENIED
+ask.quote item app.rollback deny DENIED_POLICY
+ask.quote item app.rollback deny EFFECT_FAILED
+ask.quote item app.rollback deny INDETERMINATE
+ask.quote item app.rollback deny INVALID_ARGS
+ask.quote item app.rollback deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item app.rollback deny POLICY_ERROR
+ask.quote item app.rollback run
 ask.quote item app.start ask_cli signed
 ask.quote item app.start ask_cli tainted
 ask.quote item app.start ask_cli unchecked

@@ -38,11 +38,38 @@ func cmdOsbuildPull(args []string) error {
 	return pull.Run(fs.Arg(0), *arch, *test)
 }
 
-// cmdApp is the admin CLI of the image bases an app build may start FROM (#173): app base add REF pulls and checks
-// the base, then lists it; remove REF unlists it, but never the release's own base; list shows each base's state.
+// cmdApp is the admin CLI of apps. app list shows every app on the box, app stop stops one at once, and app remove makes
+// its removal, which an approver signs on the laptop (#752). The rest is of the image bases an app build may start FROM
+// (#173): app base add REF pulls and checks the base, then lists it; remove REF unlists it, but never the release's own
+// base; list shows each base's state.
 func cmdApp(args []string) error {
-	if len(args) < 2 || args[0] != "base" {
-		return errors.New("app: expected base add REF | base remove REF | base list")
+	sub := ""
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	fs := flag.NewFlagSet("app "+sub, flag.ContinueOnError)
+	switch sub {
+	case "list":
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		return adminCall(map[string]any{"op": "apps.list"}, "app list")
+	case "stop", "remove":
+		agent, app := fs.String("agent", "", "the agent that has the app"), fs.String("app", "", "the app's name")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *agent == "" || *app == "" {
+			return fmt.Errorf("app %s: --agent and --app are required", sub)
+		}
+		req := map[string]any{"op": "apps." + sub, "args": map[string]any{"agent": *agent, "app": *app}}
+		if sub == "remove" {
+			return pendingCall(req, "app remove")
+		}
+		return adminCall(req, "app stop")
+	}
+	if len(args) < 2 || sub != "base" {
+		return errors.New("app: expected list | stop --agent A --app NAME | remove --agent A --app NAME | base add REF | base remove REF | base list")
 	}
 	switch op := args[1]; op {
 	case "add", "remove":

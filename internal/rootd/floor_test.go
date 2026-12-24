@@ -203,7 +203,7 @@ func TestFloorGolden(t *testing.T) {
 		switch {
 		case !o.Rootd:
 			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
-		case executors[o.Name] == nil && !(o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")) && !slices.Contains(ownReads, o.Name):
+		case executors[o.Name] == nil && !o.TaintsOutput && !slices.Contains(ownReads, o.Name): // a read that taints has its effect in bindOp
 			note = "; no executor in this release: FLOOR_NEVER{never_available}"
 		}
 		if o.Sig == ops.SigPolicy {

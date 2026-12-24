@@ -333,7 +333,9 @@ func (s *server) serveDrop(m int) error {
 }
 
 // serveRemove is serveDrop under phone setup's lock, which it doesn't take when nothing is stale: before an app's start,
-// and once an app is retired (agent.remove, #752). With no tailscale CLI nothing is served, so it's no error.
+// and once an app is retired (teardown). With no tailscale CLI nothing is served, so it's no error. An entry that stays
+// after a retired app leads to a port nothing listens on any more; rootd's next start or phone setup removes it, or a
+// deploy that takes its Service (serveWrite).
 func (s *server) serveRemove(m int) error {
 	if stale, err := s.serveStale(m); err != nil || len(stale) == 0 {
 		return err
@@ -344,18 +346,6 @@ func (s *server) serveRemove(m int) error {
 		return err
 	}
 	return nil
-}
-
-// serveRetire is agent.remove's: the serve entries of removed agent a's apps go. A failure only logs: the entry leads to
-// a port nothing listens on any more, and a new agent's deploy of the same Service removes it first (serveWrite).
-func (s *server) serveRetire(a accounts.Agent) {
-	rows, err := s.serveRows(`owner_n=?`, a.N)
-	for _, e := range rows {
-		err = errors.Join(err, s.serveRemove(e.m))
-	}
-	if err != nil {
-		log.Printf("agent.remove %s: %s; rootd's next start or phone setup removes it", a.Name, escaped(err.Error()))
-	}
 }
 
 // serveConverge makes the serve config hold the entries the apps' rows sign for, and none of rootd's that they don't: a

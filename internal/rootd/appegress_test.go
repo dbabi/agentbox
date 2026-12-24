@@ -437,7 +437,7 @@ func TestAppEgressRemoved(t *testing.T) {
 	}
 	f.setLive(a, apprun.AppUnit(a), false) // and its pod ended with the account
 	var got []string
-	waitFor(t, func() bool { got = append(got, f.take()...); return slices.Contains(got, revokes(a, "retired", true)) })
+	waitFor(t, func() bool { got = append(got, f.take()...); return slices.Contains(got, revokes(a, "retired", false)) }) // its run dirs went with the removal (#752)
 	if resolve.HasAppList(g.s.cfg.EgressDir, a.M) {
 		t.Error("a removed app whose pod ended keeps its list")
 	}

@@ -208,9 +208,9 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			}
 			defer unlock()
 		}
-		if ask == "" && appRunOps[o.Name] {
+		if ask == "" && appOf(o.Name, rb.args, rb.bound) != "" {
 			// in its app's lock from before its run row through RESULT: BUSY while a build holds it
-			unlock, rep := s.appRunHold(o.Name, row.agent, str(args, "app"))
+			unlock, rep := s.appRunHold(o.Name, c, rb)
 			if rep != nil {
 				return rep
 			}
@@ -233,8 +233,8 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	return rep
 }
 
-// boundOp is an op past the floor's checks up to its taint read (bindOp): its executor, or a gh.* read's effect, the
-// bind context and the binding.
+// boundOp is an op past the floor's checks up to its taint read (bindOp): its executor, or the effect of a read that
+// taints (gh.*, app.logs), the bind context and the binding.
 type boundOp struct {
 	ex   executor
 	read bool
@@ -254,7 +254,7 @@ func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarO
 	if h, _ := args["host"].(string); o.Name == "net.allow_domain" && slices.Contains(resolve.VendorHosts, strings.TrimSuffix(strings.ToLower(h), ".")) {
 		return boundOp{}, deny(floor(ops.FloorNever, "vendor_host", o.Name), "floor.vendor_host")
 	}
-	bo := boundOp{ex: s.executor(o.Name), read: o.TaintsOutput && strings.HasPrefix(o.Name, "gh.")}
+	bo := boundOp{ex: s.executor(o.Name), read: o.TaintsOutput}
 	if bo.ex == nil && !bo.read {
 		return bo, deny(floor(ops.FloorNever, "never_available", o.Name), "floor.not_built")
 	}
@@ -284,7 +284,11 @@ func (s *server) bindOp(o ops.Op, row taskRow, args map[string]any, cedar cedarO
 	}
 	var rep reply
 	if bo.read {
-		bo.eff, rep = s.ghRead(o, row, bo.c.res.remote, args)
+		if o.Name == "app.logs" {
+			bo.eff = s.appLogs(bo.c.res.app)
+		} else {
+			bo.eff, rep = s.ghRead(o, row, bo.c.res.remote, args)
+		}
 		bo.b = binding{args: args}
 	} else {
 		bo.b, rep = bo.ex.Bind(s, bo.c, args)
@@ -689,6 +693,7 @@ var executors = map[string]executor{
 	"app.deploy":       appDeploy{}, // the bind (#747), then the build (#748)
 	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
 	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
+	"app.rollback": appRollback{}, "app.remove": appRemove{}, // an agent's ask, and agentbox app remove's human-started P (#752)
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// their binder plans the closure (#739); their effect builds it as a generation and reboots into its trial (#29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},

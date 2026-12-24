@@ -523,7 +523,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		return s.refusal(id, ops.Deny(ops.Stale, "policy_changed", ops.Slots{Op: p.Name, By: "floor"}), "the policy set or the release changed since the op was bound")
 	}
 	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
-	defer s.deployHold(p)()               // app.deploy: one build of an app at a time, from its Recheck through RESULT (#748)
+	defer s.appHold(p)()                  // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
 	// workspace.restore: the agent's task block, from before the re-checks through RESULT (#360)
 	if p.Name == "workspace.restore" {
 		release, rep := s.restoreHold(id, p.Agent)

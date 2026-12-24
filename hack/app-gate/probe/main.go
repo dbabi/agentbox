@@ -8,7 +8,8 @@
 // serves HTTP on 127.0.0.1:PORT: / answers "probe ok", /data the bytes of FILE, its data in /srv. The gate reads its
 // lines in logs/app.log. For the egress stages (#750), the app also goes out when the gate asks it to: /env prints its
 // proxy variables, /fetch?p=PATH gets a path of the gate's fake registry through them, and /raw sends the request's
-// body as it is to the pod's egress listener. Test fixture: never shipped.
+// body as it is to the pod's egress listener. For the lifecycle stage (#752), /log writes a visitor's Tailscale-*
+// headers and the request's body to its log, as an app that logs its requests does. Test fixture: never shipped.
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -67,6 +69,15 @@ func serve(port, file string) {
 		fetch(w, fetchURLs[r.URL.Query().Get("p")], filepath.Join(filepath.Dir(file), "ca.pem"))
 	})
 	http.HandleFunc("/raw", func(w http.ResponseWriter, r *http.Request) { raw(w, r.Body) })
+	http.HandleFunc("/log", func(w http.ResponseWriter, r *http.Request) {
+		for _, k := range slices.Sorted(maps.Keys(r.Header)) {
+			if strings.HasPrefix(k, "Tailscale-") {
+				fmt.Printf("%s: %s\n", k, strings.Join(r.Header[k], ", "))
+			}
+		}
+		b, _ := io.ReadAll(r.Body)
+		os.Stdout.Write(b) // one write, so conmon splits a line only at its own 8 KiB reads
+	})
 	fmt.Printf("probe serve 127.0.0.1:%s\n", port)
 	fmt.Println(http.ListenAndServe("127.0.0.1:"+port, nil))
 	os.Exit(1)

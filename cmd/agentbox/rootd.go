@@ -60,6 +60,7 @@ func cmdRootd(args []string) error {
 	cfg.ClaimHold = os.Getenv("AGENTBOX_TEST_CLAIM_HOLD") // hack/pending-gate.sh holds the runner before each claim; test VMs only
 	cfg.BatchHold = os.Getenv("AGENTBOX_TEST_BATCH_HOLD") // hack/git-gate.sh holds the runner between a batch's members; test VMs only
 	cfg.OSHold = os.Getenv("AGENTBOX_TEST_OS_HOLD")       // hack/osexec-gate.sh holds an os row before a step of its build (#29); test VMs only
+	cfg.AppHold = os.Getenv("AGENTBOX_TEST_APP_HOLD")     // hack/app-gate.sh holds an app op in its app's lock (#752); test VMs only
 	// hack/apply-gate.sh's closures change the kernel, systemd and dracut, which the protected floor refuses: this lets
 	// root's own os.plan with now change protected packages, and nothing else (#740); test VMs only
 	cfg.OSProtected = os.Getenv("AGENTBOX_TEST_OS_PROTECTED") == "1"
