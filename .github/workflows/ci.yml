@@ -143,7 +143,7 @@ jobs:
       # Every shell script in the repo, hack's subdirectories and the two with no .sh name too: TestShellcheckCoversScripts
       # fails on a script left out (#515)
       # the runner image has shellcheck
-      - run: shellcheck -S warning hack/*.sh hack/*/*.sh install/*.sh internal/sshsig/testdata/gen/*.sh hack/phone-gate/tailscale git-hooks/pre-receive
+      - run: shellcheck -S warning hack/*.sh hack/*/*.sh install/*.sh internal/seed/*.sh internal/sshsig/testdata/gen/*.sh hack/phone-gate/tailscale git-hooks/pre-receive
       # docs/STYLE.md: planning jargon, evidence outside Testing-and-Gates.md, private paths, broken relative links
       - run: hack/docs-lint.sh
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

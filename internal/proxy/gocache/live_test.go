@@ -77,7 +77,7 @@ func newLive(t *testing.T) *live {
 		Live:    func(string) bool { return true },
 	})
 	t.Cleanup(x.c.Close)
-	x.srv = &proxy.Server{Egress: egress, Dial: x, Taint: x.audit, Cache: x.c,
+	x.srv = &proxy.Server{Egress: egress, Dial: x, Record: x.audit, Cache: x.c,
 		Deny: func(d ops.DenyRecord) string { t.Errorf("the proxy refused: %+v", d); return d.ID }}
 	return x
 }
@@ -99,8 +99,8 @@ func (x *live) counts(task string) (tunnels, dials, sums int) {
 }
 
 // Dial is rootd's pinned dial for the proxy's CONNECT (proxy.Dialer).
-func (x *live) Dial(ctx context.Context, task string, e resolve.Entry) (net.Conn, error) {
-	x.count(x.tunnels, task)
+func (x *live) Dial(ctx context.Context, h proxy.Holder, e resolve.Entry) (net.Conn, error) {
+	x.count(x.tunnels, h.Task)
 	return (&net.Dialer{}).DialContext(ctx, "tcp", e.String())
 }
 

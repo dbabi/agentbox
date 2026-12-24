@@ -22,10 +22,11 @@ const (
 
 // Coalescer is a producer's DENY sender (ARCHITECTURE.md §9, #284). It sends one record per refusal per minute: a
 // repeat in that window gets the first one's id and sends nothing, and when the window ends one more record under
-// that id gives the count. A group, the records of one task (or attach session) by one enforcer, sends at most 500;
-// past that it only counts, and sends the count as one DENY_FLOOD{task, by, count} at Flush (the task's end) or at the
-// end of each Period. Records go out best-effort from Run's one goroutine, so a refusal never waits on auditd. Alert
-// sends the ALERTs that a task's own repeats raise by the same rule (#395).
+// that id gives the count. A group, the records of one task (or attach session, or app) by one enforcer, sends at most
+// 500; past that it only counts, and sends the count as one DENY_FLOOD{task, by, count}, or {app, by, count}, at Flush
+// or FlushApp (the task's end, the app's revoke) or at the end of each Period. Records go out best-effort from Run's one
+// goroutine, so a refusal never waits on auditd. Alert sends the ALERTs that a task's own repeats raise by the same
+// rule (#395).
 //
 // shortcut: a refusal that races Flush, such as a CONNECT still dialing at its task's revoke, starts a group that
 // only a restart clears; drop a flushed task's late groups if revokes ever leave many.
@@ -42,18 +43,21 @@ type Coalescer struct {
 	period time.Time // the current period's start
 }
 
-// denyKey is a refusal but its id, detail and times: §9's (task, code, what, subject), and the enforcer, agent and op.
+// denyKey is a refusal but its id, detail and times: §9's (task, code, what, subject), or an app's (app, code, what,
+// subject) with app its M (#750), and the enforcer, agent and op.
 // An ask's NEEDS_SIGNATURE is a refusal of its own: its key holds its pending id, so two asks never share one record,
 // and each is under its own id (#349).
 type denyKey struct {
 	code, what, by, task, agent, op, pending string
+	app                                      int64
 	sub                                      ops.Subject
 	alert                                    bool // an Alert window: code is the ALERT's reason
 }
 
-// denyGroup is a task's records by one enforcer, or with alert, its ALERTs of one reason, in by.
+// denyGroup is a task's or an app's records by one enforcer, or with alert, a task's ALERTs of one reason, in by.
 type denyGroup struct {
 	task, by string
+	app      int64
 	alert    bool
 }
 
@@ -78,7 +82,10 @@ func (c *Coalescer) Deny(r ops.DenyRecord) string {
 	if r.Subject != nil {
 		k.sub = *r.Subject
 	}
-	return c.add(k, denyGroup{task: r.Task, by: r.By}, &denyWin{r: r})
+	if r.App != nil {
+		k.app = *r.App
+	}
+	return c.add(k, denyGroup{task: r.Task, by: r.By, app: k.app}, &denyWin{r: r})
 }
 
 // Alert sends rec, an ALERT{reason, task, ...} that a task's own repeated action raises, by the DENY rule (#395): one
@@ -124,17 +131,22 @@ func (c *Coalescer) add(k denyKey, g denyGroup, w *denyWin) string {
 
 // Flush ends task's windows, sending each one's count, then its groups: one DENY_FLOOD per enforcer that skipped
 // records.
-func (c *Coalescer) Flush(task string) {
+func (c *Coalescer) Flush(task string) { c.flush(task, 0) }
+
+// FlushApp is Flush at app m's revoke.
+func (c *Coalescer) FlushApp(m int) { c.flush("", int64(m)) }
+
+func (c *Coalescer) flush(task string, app int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.init()
 	for k, w := range c.wins {
-		if k.task == task {
+		if k.task == task && k.app == app {
 			c.end(k, w)
 		}
 	}
 	for g := range c.groups {
-		if g.task == task {
+		if g.task == task && g.app == app {
 			c.flood(g)
 		}
 	}
@@ -217,6 +229,9 @@ func (c *Coalescer) flood(g denyGroup) {
 		if ids.Is(ids.Task, g.task) {
 			rec["task"] = g.task
 		}
+		if g.app != 0 {
+			rec["app"] = g.app
+		}
 		c.queue(rec)
 	}
 	delete(c.groups, g)
@@ -249,6 +264,9 @@ func (w *denyWin) record() map[string]any {
 	}
 	if ids.Is(ids.Task, w.r.Task) {
 		rec["task"] = w.r.Task
+	}
+	if w.r.App != nil {
+		rec["app"] = *w.r.App
 	}
 	if w.r.Subject != nil {
 		rec["subject"] = *w.r.Subject

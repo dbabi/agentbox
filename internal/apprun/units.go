@@ -16,10 +16,12 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/seccomp"
 	"agentbox/internal/task"
+	"agentbox/internal/taskenv"
 )
 
 const (
-	// RunDir holds each app's run dir, RunDir/<M>, with its in/, the shim's socket dir (§2.1). rootd makes them.
+	// RunDir holds each app's run dir, RunDir/<M>: in/, the shim's socket dir, and egress/, agentbox-proxy's, for an app
+	// whose manifest lists a host (§2.1). rootd makes them.
 	RunDir = "/run/agentbox-apps"
 	// ShimRoot is the shim container's root: root's, read-only, with only the mount points its mounts need.
 	ShimRoot = accounts.Control + "/apps/shim-root"
@@ -30,9 +32,9 @@ const (
 	ShimPids  = 64
 )
 
-// Spec is one app's pod from rootd's apps row, typed values only: the app (its M, name and uid), the checked image's
-// config digest, the port it listens on in its pod, the image's command (Argv's form) and whether the row says
-// running, the one case its pod is wanted at boot.
+// Spec is one app's pod from rootd's apps row, typed values only: the app (its M, name, uid and egress list), the
+// checked image's config digest, the port it listens on in its pod, the image's command (Argv's form) and whether the
+// row says running, the one case its pod is wanted at boot.
 type Spec struct {
 	App     accounts.App
 	Image   string
@@ -74,8 +76,9 @@ func ShimUnit(a accounts.App) string { return a.User() + "-shim.service" }
 // Units are the app's three services, the order rootd starts them in.
 func Units(a accounts.App) []string { return []string{PodUnit(a), AppUnit(a), ShimUnit(a)} }
 
-// InDir is the shim's socket dir on the host, RunDir/<M>/in.
-func InDir(a accounts.App) string { return filepath.Join(RunDir, strconv.Itoa(a.M), "in") }
+// InDir is the shim's socket dir on the host, RunDir/<M>/in, and EgressDir is agentbox-proxy's, RunDir/<M>/egress.
+func InDir(a accounts.App) string     { return filepath.Join(RunDir, strconv.Itoa(a.M), "in") }
+func EgressDir(a accounts.App) string { return filepath.Join(RunDir, strconv.Itoa(a.M), "egress") }
 
 // LogPath is the app container's log, k8s-file records in the app's image store, in its owner's 1/N.
 func LogPath(a accounts.App) string { return a.Images() + "/logs/app.log" }
@@ -92,6 +95,8 @@ func LogPath(a accounts.App) string { return a.Images() + "/logs/app.log" }
 //   - The shim container joins the app container's network namespace, as the same uid, with the same limits, on the
 //     root-owned ShimRoot with the release binary, and binds in.sock in RunDir/<M>/in. Its /run, /tmp and /var/tmp
 //     are podman's tmpfs, so the mount points podman adds there need no entry in ShimRoot.
+//   - An app whose egress list isn't empty has its proxy env, a task's, and the shim that listens there relays to
+//     egress.sock in RunDir/<M>/egress, mounted read-only (AppEgress). Any other app has neither.
 //
 // Both containers are Notify=true: their units start only once app-exec or app-shim passed the boundary check and
 // sent READY. Every podman command of the app stages in its own store (TMPDIR), as its builds do.
@@ -113,6 +118,15 @@ Notify=true
 Volume=` + task.Binary + `:/agentbox:ro
 Entrypoint=/agentbox
 `
+	var env, out, outExec, wait string
+	if len(a.Egress) > 0 {
+		for _, e := range []string{"HTTPS_PROXY=" + taskenv.ProxyURL, "https_proxy=" + taskenv.ProxyURL, "NO_PROXY=" + taskenv.NoProxy, "no_proxy=" + taskenv.NoProxy} {
+			env += "Environment=" + e + "\n"
+		}
+		out = "Volume=" + EgressDir(a) + ":" + filepath.Dir(AppEgress.Sock) + ":ro,nosuid,nodev,noexec\n"
+		outExec = " --egress-listen " + AppEgress.Listen + " --egress " + AppEgress.Sock
+		wait = "--egress-listen " + AppEgress.Listen + " "
+	}
 	app := head + `[Unit]
 Description=agentbox ` + u + `
 
@@ -126,9 +140,9 @@ Network=none
 Tmpfs=/tmp:rw,nosuid,nodev,size=` + TmpfsSize + `
 PidsLimit=` + strconv.Itoa(PidsLimit) + `
 Volume=` + a.Srv() + `:/srv/` + a.Name + `:rw,nosuid,nodev
-LogDriver=k8s-file
+` + env + `LogDriver=k8s-file
 LogOpt=path=` + LogPath(a) + `
-Exec=app-exec ` + s.Argv + `
+Exec=app-exec ` + wait + s.Argv + `
 ` + svc
 	shim := head + `[Unit]
 Description=agentbox ` + u + ` ingress shim
@@ -140,8 +154,8 @@ Rootfs=` + ShimRoot + `
 Network=` + u + `-app.container
 ` + limits + `PidsLimit=` + strconv.Itoa(ShimPids) + `
 Volume=` + InDir(a) + `:/in:rw,nosuid,nodev,noexec
-LogDriver=journald
-Exec=app-shim --port ` + strconv.Itoa(s.Port) + `
+` + out + `LogDriver=journald
+Exec=app-shim --port ` + strconv.Itoa(s.Port) + outExec + `
 ` + svc
 	return map[string]string{u + ".pod": Pod(a, s.Running), u + "-app.container": app, u + "-shim.container": shim}, nil
 }
@@ -175,7 +189,7 @@ PodmanArgs=--share=ipc,uts --security-opt=seccomp=` + seccomp.Path + ` --securit
 // ShimRootEntries are ShimRoot's mount points, root's and empty: the dirs and files the shim container's mounts land
 // on, which crun can't make in a root it doesn't own. Dirs end in "/". etc/mtab is there because podman links it to
 // /proc/mounts at each start unless something is at the path, and fails the start when it can't.
-var ShimRootEntries = []string{"agentbox", "dev/", "etc/", "etc/group", "etc/hostname", "etc/hosts", "etc/mtab", "etc/passwd", "etc/resolv.conf",
+var ShimRootEntries = []string{"agentbox", "dev/", "egress/", "etc/", "etc/group", "etc/hostname", "etc/hosts", "etc/mtab", "etc/passwd", "etc/resolv.conf",
 	"in/", "proc/", "run/", "sys/", "tmp/", "var/", "var/tmp/"}
 
 // EnsureShimRoot makes ShimRootEntries under root (ShimRoot on the box), root-owned when run as root: dirs 0755 and

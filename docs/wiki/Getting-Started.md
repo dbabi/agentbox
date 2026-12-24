@@ -220,7 +220,8 @@ If the gate stops early:
 | `vm.sh: missing .../.vm/ubuntu-26.04.1-live-server-arm64.iso` | Put the ISO in `.vm/` under that exact name (step 3). |
 | `vm.sh: .../ubuntu-26.04.1-live-server-arm64.iso does not match hack/SHA256SUMS` | The download is wrong or incomplete. Download it again. |
 | `vm.sh: a VM is running` | An earlier VM is still up. Stop it: `pkill -F .vm/qemu.pid -f qemu-system`. |
-| `vm.sh: install failed or timed out; see .../install.log` | Read the end of `.vm/install.log`. On arm64 the time limit is 5400 s. `INSTALL_TIMEOUT` changes it. |
+| `vm.sh: install failed or timed out; see .../install.log` | The `agentbox:` lines above it name the step that failed and apt's errors. The rest is at the end of `.vm/install.log`. On arm64 the time limit is 5400 s. `INSTALL_TIMEOUT` changes it. |
+| `vm.sh: install failed or timed out, the second time; see .../install.log` | A package download failed, so the gate installed once more, and that install failed too. Check the Mac's network. The Ubuntu archive may be in the middle of an update: try again in two hours. |
 | `gate.sh: no SSH after boot (LUKS or boot failure); see .../boot-*.log` | Read the newest `.vm/boot-*.log`. |
 | `gate.sh: gate none failed; see .../gate-none.txt` | Run `grep '^FAIL' .vm/gate-none.txt` to see which check failed. |
 

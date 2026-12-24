@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -271,7 +272,7 @@ func TestAppAccountSteps(t *testing.T) {
 	}
 	var active int
 	s.db.QueryRow(`SELECT count(*) FROM ids WHERE kind='app' AND state='active'`).Scan(&active)
-	if a, err := accounts.LookupApp(s.db, 2, "web"); err != nil || a != codexWeb || active != 1 {
+	if a, err := accounts.LookupApp(s.db, 2, "web"); err != nil || !reflect.DeepEqual(a, codexWeb) || active != 1 {
 		t.Fatalf("codex's web after claude's removal: %+v %v, %d active app ids", a, err, active)
 	}
 	// the new claude gets the hook's apps again, with new numbers: an M is never reused

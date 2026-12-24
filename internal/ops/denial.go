@@ -130,7 +130,11 @@ var (
 	reUnit    = regexp.MustCompile(`^[A-Za-z0-9:_.@-]{1,240}\.(service|socket|timer|path|mount|target)$`) // KindUnit's
 	reModel   = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]{0,63}$`)
 	reOpName  = regexp.MustCompile(`^[a-z]+(\.[a-z_]+)+$`)
+	reOwner   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,2}$`)
 )
+
+// ValidOwner reports whether s is an app's owner as its CONNECT records name it, <agent>#<N> (#750).
+func ValidOwner(s string) bool { return reOwner.MatchString(s) }
 
 // ValidHost is the A-label grammar: lowercase LDH labels, at most 253 bytes, the last label starting with a letter.
 func ValidHost(h string) bool {

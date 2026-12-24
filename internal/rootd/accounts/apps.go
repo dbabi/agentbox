@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -69,12 +70,14 @@ func ValidApp(name string) bool { return ops.KindApp.Valid(name) }
 
 // App is one apps row: the fields reconcile and app.status read. Image, Previous and Context are the image digest, the
 // previous image digest and the CAS context digest, "" while the app has none; DeployedAt is 0 until its first deploy.
+// Egress is the host:port entries of its deployed manifest (#750).
 type App struct {
 	M, OwnerN                int
 	Owner, Name, State       string
 	Image, Previous, Context string
 	Exposure                 string
 	Port                     int // the deployed manifest's port in the pod, 0 before a deploy records one
+	Egress                   []string
 	DeployedAt, UpdatedAt    int64
 }
 
@@ -124,13 +127,17 @@ type querier interface {
 }
 
 const appCols = `m, owner, owner_n, name, state, coalesce(image_digest, ''), coalesce(prev_image_digest, ''), coalesce(ctx_digest, ''),
-	exposure, coalesce(port, 0), coalesce(deployed_at, 0), updated_at`
+	exposure, coalesce(port, 0), egress, coalesce(deployed_at, 0), updated_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanApp(r scanner) (App, error) {
 	var a App
-	err := r.Scan(&a.M, &a.Owner, &a.OwnerN, &a.Name, &a.State, &a.Image, &a.Previous, &a.Context, &a.Exposure, &a.Port, &a.DeployedAt, &a.UpdatedAt)
+	var egress string
+	err := r.Scan(&a.M, &a.Owner, &a.OwnerN, &a.Name, &a.State, &a.Image, &a.Previous, &a.Context, &a.Exposure, &a.Port, &egress, &a.DeployedAt, &a.UpdatedAt)
+	if err == nil {
+		err = json.Unmarshal([]byte(egress), &a.Egress)
+	}
 	return a, err
 }
 

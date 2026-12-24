@@ -401,6 +401,22 @@ The installer stops before it writes to any disk when:
 
 After these checks, the installer erases the disk. A failure after that point leaves the disk half-installed, for example when a package download fails. Fix the cause and start again from step 10.
 
+When the installer stops with an error, the screen says which step failed. If apt stopped it, the screen shows apt's errors too. For example:
+
+```text
+agentbox: the install failed at subiquity/Install/install/curtin_install/run_curtin_step/cmd-install/stage-curthooks/builtin/cmd-curthooks/installing-missing-packages
+agentbox: apt: E: Failed to fetch http://us.archive.ubuntu.com/ubuntu/pool/main/f/freetype/libfreetype6_2.14.2%2bdfsg-1ubuntu0.2_amd64.deb  Connection failed [IP: 91.189.91.82 80]
+agentbox: apt: E: Some files failed to download
+agentbox: a package download failed; start the install again
+```
+
+- The first line names the step as Ubuntu's installer does.
+- There are at most eight `apt:` lines.
+- The last line shows only when a package download failed. Then the same seed can install the next time. [Troubleshooting](#troubleshooting) says what to do.
+- These lines hold only the step's name and messages in a form that apt writes. They never show the disk key, the admin's password hash or a key from your seed. In place of any other message, the screen shows `(not shown here: see journalctl -b)`.
+
+After these lines, the installer offers a shell. Its whole log is in `journalctl -b`. That log can hold your seed, with the password hash in it, so do not post it.
+
 In `tpm2+tang` mode, Tang must answer during the install too. The installer binds the disk to Tang near the end. If it cannot reach Tang, or `--tang-thp` is wrong, the install fails after the disk is erased. (From the seed code; not tested.)
 
 ## Step 11: first boot
@@ -572,7 +588,8 @@ During the install:
 | `agentbox: --disk-serial <S> matched 2 disks, need exactly 1` | Two disks report the same serial. Nothing was written. | Disconnect one of them. |
 | `agentbox: <by-id path> also contains <S> (curtin matches by-id substrings)` | Another device's `/dev/disk/by-id` name contains your serial. Nothing was written. | Disconnect that device. |
 | `agentbox: no TPM2 (/dev/tpmrm0): enable it in firmware or use --encryption=none` | No TPM 2.0 was found. Nothing was written. | Turn the TPM on in the firmware, or render a `none` seed. |
-| `An error occurred. Press enter to start a shell` | A step failed. The lines above it say which one. | Press Enter. Read `journalctl -b` and the logs in `/var/log/installer/`. |
+| `agentbox: the install failed at <step>`, then `An error occurred. Press enter to start a shell` | A step failed. The `agentbox: apt:` lines, if there are any, are apt's errors. | Press Enter. Read `journalctl -b` and the logs in `/var/log/installer/`. |
+| `agentbox: a package download failed; start the install again` | The box could not reach the Ubuntu archive, or the archive was in the middle of an update. | Check the box's network, then start again from step 10. If the same line comes back, wait two hours: an update of the archive can take more than one. |
 | The normal interactive installer appears | The installer found no seed. | Turn the machine off. Write `seed.iso` to the whole seed stick (step 9). Do not install from the screens. |
 | `Continue with autoinstall` | You booted the stock Ubuntu ISO, not the zero-touch image. | Turn the machine off. Boot the zero-touch stick. |
 | The machine installs again after the reboot | USB comes first in the boot order, and both sticks are attached. | Remove the sticks. Fix the boot order. |

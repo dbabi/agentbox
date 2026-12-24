@@ -5,6 +5,8 @@
 #   hack/vm.sh install <seed-dir>   unattended install; fails on installer errors or after INSTALL_TIMEOUT s
 #                                   with the host awake (host sleep does not count)
 #                                   (DUP_DISK=1: also attach a second disk with the same serial; nvme or virtio)
+#                                   an install that a failed package download stopped (#891) is run once more, from a
+#                                   fresh disk; the first one's console stays in .vm/gate-first-install.log
 #   hack/vm.sh boot                 boot the installed disk (SSH on 127.0.0.1:2222+ID; console also on .vm/console.sock)
 #   hack/vm.sh tang up|down|thp     Tang for tpm2+tang seeds on 127.0.0.1:7500+ID, guest URL http://10.0.2.2:7500+ID (needs podman)
 #   hack/vm.sh ssh [cmd]            SSH into the VM as boxadmin with the throwaway key in .vm/id_vm
@@ -174,6 +176,7 @@ install)
   qemu-img create -q -f qcow2 "$DISK" 40G
   [ "${DUP_DISK:-0}" = 1 ] && qemu-img create -q -f qcow2 "$VM/disk2.qcow2" 40G
   : > "$VM/install.log"
+  [ -n "${VM_SECOND_INSTALL:-}" ] || rm -f "$VM/gate-first-install.log"
   run_qemu -no-reboot "$@" -drive "if=virtio,format=raw,readonly=on,file=$(qopt "$VM/seed.iso")" -serial "file:$VM/install.log" &
   # A host that sleeps (a laptop lid) freezes QEMU and the guest clock with it, so a poll gap over a minute is host sleep:
   # it does not count against the timeout, and a failure after it says so (apt then fails on the stale guest clock).
@@ -182,10 +185,23 @@ install)
     now=$(date +%s); gap=$((now - last)); last=$now
     if [ "$gap" -gt 60 ]; then slept=$((slept + gap)); else left=$((left - gap)); fi
     if /usr/bin/grep -aqE 'An error occurred|Continue with autoinstall' "$VM/install.log" || [ "$left" -lt 0 ]; then
+      sleep 3 # the installer may still be writing its last lines
       kill "$q" 2>/dev/null || :
+      # what the seed's own commands said, last what failed (internal/seed/install-error.sh). LC_ALL=C: else a Mac's tr stops
+      # at the first byte that is not UTF-8
+      LC_ALL=C tr -d '\r' < "$VM/install.log" | /usr/bin/grep -a '^agentbox: ' >&2 || :
       [ "$slept" = 0 ] || die "install failed or timed out, and the host slept ${slept} s mid-install, which leaves the guest" \
         "clock behind: rerun on AC power with the lid open; see $VM/install.log"
-      die "install failed or timed out; see $VM/install.log"
+      # once, and for no other failure: the second install needs the same seed to work
+      if [ -z "${VM_SECOND_INSTALL:-}" ] && /usr/bin/grep -aq '^agentbox: a package download failed' "$VM/install.log"; then
+        wait "$q" || :
+        "$0" reset >/dev/null
+        mv "$VM/install.log" "$VM/gate-first-install.log"
+        echo "vm.sh: a package download stopped the first install (its console: $VM/gate-first-install.log); installing once more"
+        export VM_SECOND_INSTALL=1
+        exec "$0" install "$SEED"
+      fi
+      die "install failed or timed out${VM_SECOND_INSTALL:+, the second time}; see $VM/install.log"
     fi
     sleep 5
   done

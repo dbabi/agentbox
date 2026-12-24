@@ -6,18 +6,27 @@
 // and with the high cmd bits set, and of TCGETS, which is no btrfs ioctl. It exits 0 whatever it finds: the gate reads
 // the lines in logs/build.log. As an app's command, probe serve PORT FILE also prints its uid and capability sets, then
 // serves HTTP on 127.0.0.1:PORT: / answers "probe ok", /data the bytes of FILE, its data in /srv. The gate reads its
-// lines in logs/app.log. Test fixture: never shipped.
+// lines in logs/app.log. For the egress stages (#750), the app also goes out when the gate asks it to: /env prints its
+// proxy variables, /fetch?p=PATH gets a path of the gate's fake registry through them, and /raw sends the request's
+// body as it is to the pod's egress listener. Test fixture: never shipped.
 package main
 
 import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -47,9 +56,65 @@ func serve(port, file string) {
 		}
 		w.Write(b)
 	})
+	http.HandleFunc("/env", func(w http.ResponseWriter, _ *http.Request) {
+		for _, e := range os.Environ() {
+			if k, _, _ := strings.Cut(e, "="); strings.HasSuffix(strings.ToLower(k), "_proxy") {
+				fmt.Fprintln(w, e)
+			}
+		}
+	})
+	http.HandleFunc("/fetch", func(w http.ResponseWriter, r *http.Request) {
+		fetch(w, fetchURLs[r.URL.Query().Get("p")], filepath.Join(filepath.Dir(file), "ca.pem"))
+	})
+	http.HandleFunc("/raw", func(w http.ResponseWriter, r *http.Request) { raw(w, r.Body) })
 	fmt.Printf("probe serve 127.0.0.1:%s\n", port)
 	fmt.Println(http.ListenAndServe("127.0.0.1:"+port, nil))
 	os.Exit(1)
+}
+
+// fetchURLs are what /fetch gets, by path: the registry is the one host the app's list names.
+var fetchURLs = map[string]string{"/hello": "https://reg.gate.test/hello", "/slow": "https://reg.gate.test/slow"}
+
+// fetch prints what a GET of url through the environment's proxy gives, its server checked against the CA in ca: the
+// status and the body, then the error that ended it, or <nil>.
+func fetch(w io.Writer, url, ca string) {
+	pem, err := os.ReadFile(ca)
+	if err != nil {
+		fmt.Fprintln(w, err)
+		return
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(pem)
+	c := http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	resp, err := c.Get(url)
+	if err != nil {
+		fmt.Fprintln(w, err)
+		return
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	fmt.Fprintf(w, "%s\n%s%v\n", resp.Status, b, err)
+}
+
+// raw sends req to the pod's egress listener and prints the reply as it came, up to its end, a tunnel's 200 or 40 s.
+func raw(w io.Writer, req io.Reader) {
+	c, err := net.Dial("tcp", "127.0.0.1:8080")
+	if err != nil {
+		fmt.Fprintln(w, err)
+		return
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(40 * time.Second))
+	io.Copy(c, req)
+	var b []byte
+	for buf := make([]byte, 4096); !bytes.HasPrefix(b, []byte("HTTP/1.1 200 ")); {
+		n, err := c.Read(buf)
+		b = append(b, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	w.Write(b)
 }
 
 // look prints the lines a RUN and an app both print.
