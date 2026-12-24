@@ -259,7 +259,7 @@ Keep these in mind:
 - Gate VMs are throwaway test boxes. Gate seeds use the admin password `x`. Their recovery key and release-signing key live in `.vm/keys`. Never use any of them for a real box.
 - Before it installs, a gate runs `hack/vm.sh reset`. That deletes this checkout's VM disk, UEFI vars and TPM state.
 - The VM reaches the internet, and the Mac's `127.0.0.1` only on the Tang and release-serve ports. It can still reach your LAN and any Mac service that listens on a LAN address.
-- Each VM gets 4 vCPUs and 4 GiB of RAM.
+- Each VM gets 4 vCPUs and 4 GiB of RAM. The ask isolation gate gives its VM 8 GiB, since its nine apps share 15% of the box's RAM.
 - `hack/apply-gate.sh` runs `caffeinate -i` to stop idle sleep. `hack/gate.sh` does not, so start it as `caffeinate -i hack/gate.sh none`. Closing the lid on battery still puts the Mac to sleep and freezes the VM.
 
 ## Install gate: `hack/gate.sh`
@@ -1035,7 +1035,7 @@ The app exposure gate is one more block of the app gate, and writes the same fil
 caffeinate -i hack/app-gate.sh install exposure
 ```
 
-The ask isolation gate has four more steps, which need its `setup`. The `decide` step uses the pinned model, which the Mac downloads once, 675 MB, and copies to the box. Run the gate with no other VM up:
+The ask isolation gate has four more steps, which need its `setup`. The `decide` step uses the pinned model, which the Mac downloads once, 675 MB, and copies to the box. Keep `deploy` last: it reads its app's log, which taints agent A's workspace, and the timing steps need A's asks to be clean. Run the gate with no other VM up:
 
 ```sh
 caffeinate -i hack/v53-gate.sh install setup apps applatency decide deploy
@@ -1144,6 +1144,7 @@ These environment variables change the harness. Set them before the command, as 
 | `DUP_DISK` | `0` | `1` attaches a second disk with the same serial. `dup-serial` sets it. |
 | `INSTALL_TIMEOUT` | 5400 s arm64, 14400 s amd64 | The time limit of one install. A second install gets as much again. |
 | `VM_USER` | `boxadmin` | The user for `hack/vm.sh ssh`. |
+| `AGENTBOX_VM_MEM` | `4096`, `8192` for `v53-gate.sh` | The VM's RAM in MiB, for each boot. |
 | `AGENTBOX_VM_FWD` | unset | Host ports, space-separated, that `hack/vm.sh install` and `boot` also forward to the VM as `10.0.2.2:<port>`, for that run only. The proxy gate sets it for its fake registry, and the failed install gate for its proxy. |
 | `SEED_EDIT` | unset | `hack/gate.sh` only. A `sed` script that changes the finished seed. The failed install gate sets it. |
 | `AGENTBOX_BLKLOG` | unset | Logs every disk write to this file. `hack/powercut.sh log` sets it. |

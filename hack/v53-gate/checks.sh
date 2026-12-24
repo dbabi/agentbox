@@ -242,6 +242,8 @@ check "rootd with no launch, the pad log and the claim hold, and its own file.wr
 chmod 0755 $G && chmod 0644 $G/probe.py $G/ks.py
 check "the agents: va (A), vb (B), vc for the asks, vi for the isolation runs, vu clean and vt tainted for the taint shape, vd for the decoded outcomes" '
   for a in va vb vc vi vu vt vd; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+check "the workspaces of va, vc and vi, whose asks the timing stages compare, are clean (the deploy stage taints va's: after it, only a new install is)" '
+  for a in va vc vi; do [ "$(rpc "$(new $a)" ask.status "{}" | jx result.taint.tainted)" = false ] || { echo $a; exit 1; }; done'
 check "their remotes (remote set reads GitHub, the stub): private acme/app for each, B's cnry-remote-vb on acme/other, vd's public acme/pub" '
   for a in va vc vi vu vt vd; do $B remote set --id $a-origin --agent $a --project app --url https://github.com/acme/app >/dev/null || exit 1; done &&
   $B remote set --id cnry-remote-vb --agent vb --project cnryproj --url https://github.com/acme/other >/dev/null &&
@@ -505,16 +507,15 @@ intask "$TA" python3 $G/probe.py mcp+log ask.status '{}' ask.quote '{"ops":[{"na
   gh.pr.comment '{"remote":"va-origin","number":7,"body":"an A comment"}' repo.push "{\"remote\":\"va-origin\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$(cat $G/oid-va-x)\"}" \
   net.allow_domain '{"host":"va-host.example","port":443,"reason":"mine"}' repo.create '{"name":"valib"}' system.info '{}' disk.usage '{}' bus.agents.list '{}' \
   app.status '{"app":"web"}' memory.read '{"scope":"agent/va"}' ask.status '{}' app.status '{"app":"va"}' workspace.snapshot '{}' \
-  file.write '{"path":"/srv/va/mine","content":"an A file"}' app.logs '{"app":"va"}' > $G/oa-mcp
+  file.write '{"path":"/srv/va/mine","content":"an A file"}' > $G/oa-mcp
 intask "$TA" python3 $G/probe.py fetch app > $G/oa-fetch
 intask "$TA" python3 $G/probe.py connect va-host.example:443 > $G/oa-connect
 check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace, pending and snapshot ids, a label), no IP literal and no app's number, uid or port" '
-  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 16 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
+  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 15 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
   for c in $(cat $G/canaries); do ! grep -qF "$c" $G/oa-all || { echo "$c"; exit 1; }; done &&
   ! grep -qE "$IPS" $G/oa-all && noids $G/oa-all'
-check "  ... though A's last four calls read its app's status, took a snapshot of its workspace, wrote a file into its app's store and read its app's log, where the app printed its uid" '
-  m=$(app va va m) && grep -v "^log " $G/oa-mcp | tail -4 > $G/oa-own && [ "$(grep -c "\"isError\":false" $G/oa-own)" = 4 ] && [ "$(cat /srv/app-$m/mine)" = "an A file" ] &&
-  grep -q "probe status Uid: $((71000+m)) " /var/lib/agentbox/data/images/app-$m/logs/app.log && grep -qF "probe status Uid: [app-id] [app-id] " $G/oa-own'
+check "  ... though A's last three calls read its app's status, took a snapshot of its workspace and wrote a file into its app's store" '
+  grep -v "^log " $G/oa-mcp | tail -3 > $G/oa-own && [ "$(grep -c "\"isError\":false" $G/oa-own)" = 3 ] && [ "$(cat "/srv/app-$(app va va m)/mine")" = "an A file" ]'
 # A's probes that name B's items, each beside a missing one, each from a new task of A's (an ask spends one of its
 # task's): the same bytes but what A sent itself, and the ids
 TA2=$(new va)
@@ -685,6 +686,7 @@ rm -f $LM # with its sockets stopped, a model on the disk would be an alert (dec
 ;;
 deploy)
 # --- C-G7: A deploys a name B uses, and gets an app of its own, whose number it never reads ---
+# the last stage: the app's log taints A's task and so its workspace, and an ask of a tainted task has the taint's cause
 MB=$(app vb cnryappsvc m) D1='{"app":"cnryappsvc"}'
 # theirs: what B's app is: its row, its serve entry in rootd.db and in Tailscale's config, and its units' runs
 theirs() { python3 -c 'import json, sqlite3, sys
@@ -699,13 +701,15 @@ check "C-G7: A's deploy of cnryappsvc, the name of B's Service app, asks for a n
   [ "$(app va cnryappsvc m)" != "$MB" ] && grep -q "\"agentbox.tail1234.ts.net:$((10000 + $(app va cnryappsvc m)))\"" $TS/serve.json'
 D=$(cat $G/dep-va-cnryappsvc.task)
 rpc "$D" ask.status "{\"id\":\"$(pnd $G/dep-va-cnryappsvc)\"}" > $G/da-status
-intask "$D" python3 $G/probe.py mcp+log app.status "$D1" app.restart "$D1" app.stop "$D1" app.start "$D1" ask.quote "{\"ops\":[{\"name\":\"app.remove\",\"args\":$D1}]}" app.remove "$D1" app.logs "$D1" > $G/da-mcp
+# the log before the removal: an ask bound before the taint ends STALE{taint_moved} at its approval
+intask "$D" python3 $G/probe.py mcp+log app.status "$D1" app.restart "$D1" app.stop "$D1" app.start "$D1" app.logs "$D1" ask.quote "{\"ops\":[{\"name\":\"app.remove\",\"args\":$D1}]}" app.remove "$D1" > $G/da-mcp
 R=$(grep '^log .*"op":"app.remove"' $G/da-mcp | jx id) # an op that ran has a pnd_ id too, its opId
-check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, a quote of its removal, the removal's ask and its log through agentbox mcp, shows an app's number, uid or port, a Service or an IP address" '
-  cat $G/dep-va-cnryappsvc $G/da-status $G/da-mcp > $G/da-all && cat $G/da-all && [ "$(jx result.ask.state < $G/da-status)" = executed ] && [ "$(grep -c "\"isError\":false" $G/da-mcp)" = 6 ] &&
-  grep -qF "probe status Uid: [app-id]" $G/da-mcp && noids $G/da-all && ! grep -q appId $G/da-all && ! grep -qE "$IPS" $G/da-all'
+check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, its log, a quote of its removal and the removal's ask through agentbox mcp, shows an app's number, uid or port, a Service or an IP address" '
+  m=$(app va cnryappsvc m) && cat $G/dep-va-cnryappsvc $G/da-status $G/da-mcp > $G/da-all && cat $G/da-all && [ "$(jx result.ask.state < $G/da-status)" = executed ] && [ "$(grep -c "\"isError\":false" $G/da-mcp)" = 6 ] &&
+  grep -q "probe status Uid: $((71000+m)) " /var/lib/agentbox/data/images/app-$m/logs/app.log && grep -qF "probe status Uid: [app-id] [app-id] " $G/da-mcp &&
+  noids $G/da-all && ! grep -q appId $G/da-all && ! grep -qE "$IPS" $G/da-all'
 check "C-G7: A's app.remove of that name, signed on the Mac, removes A's app alone: A's app.status is a miss again, and B's app has its row, its serve entry and its units' runs from before A's deploy, and still answers" '
-  [ "$(approve "$R")" = "executed " ] && rpc "$(new va)" app.status "$D1" > $G/da-gone && [ "$(code $G/da-gone)" = NOT_FOUND_OR_NOT_OWNED ] &&
+  s=$(approve "$R") && echo "$s" && [ "$s" = "executed " ] && rpc "$(new va)" app.status "$D1" > $G/da-gone && [ "$(code $G/da-gone)" = NOT_FOUND_OR_NOT_OWNED ] &&
   theirs > $G/b-after && cat $G/b-after && cmp $G/b-before $G/b-after && [ "$(curl -s -m 5 http://127.0.0.1:$((45000+MB))/)" = "probe ok" ]'
 ;;
 decode)

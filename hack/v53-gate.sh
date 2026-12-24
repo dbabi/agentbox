@@ -44,8 +44,8 @@
 # oracle     C-G7: B differs from A in egress lists, remotes, apps, workspaces, taint, asks and spend, with canaries in
 #            its host, remote id, app names, task, pending and snapshot ids, ref, an approver's name, its CONNECT host, a
 #            custom @id and decide's label for its asks. A's own work (asks, quotes, ask.status, a fetch, a CONNECT, its
-#            app's status and log, a snapshot, a file) shows none of them, no IP literal and no app's number, uid or
-#            port; A's probes that name each of B's items get the bytes they get for a missing one.
+#            app's status, a snapshot, a file) shows none of them, no IP literal and no app's number, uid or port; A's
+#            probes that name each of B's items get the bytes they get for a missing one.
 # latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id} and a git
 #            fetch, each naming B's live item or a missing one at random: every miss leaves 200-215 ms after its request
 #            and the pad log has it 200-205 ms after receipt; per op, a two-sample KS test (hack/v53-gate/ks.py) of the
@@ -70,7 +70,8 @@
 #            leave at 2 s or more, 2000-2005 ms in the pad log, KS p > 0.01, 0 PAD_OVERRUN; and C-G5's byte comparison of
 #            the two causes, for file.write and gh.pr.comment.
 # deploy     C-G7: A's app.deploy of the name of B's Service app asks for a new app and creates A's own; no output of A's,
-#            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone.
+#            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone. It runs last:
+#            reading that log taints A's workspace, and the timing stages need A's asks clean.
 # PASS/FAIL lines go to .vm/v53-gate.txt, command output to .vm/v53-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -81,6 +82,9 @@ VM="$ROOT/.vm"
 OUT="$VM/v53-gate.txt" LOG="$VM/v53-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0})) SSH_PORT=$((2222 + ${AGENTBOX_VM_ID:-0}))
 A=/var/lib/agentbox/current/bin/agentbox
+# the box's live apps share 15% of its RAM in equal parts: of 4 GiB, each of this gate's nine gets 68 MiB, and on arm64
+# podman was killed at 83 while it loaded an app's image
+export AGENTBOX_VM_MEM="${AGENTBOX_VM_MEM:-8192}"
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
