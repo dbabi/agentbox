@@ -57,7 +57,8 @@ var applyBox = struct {
 	commit  func(gen, top string) error
 	settle  func() error
 	fixGrub func() error
-}{gens.CheckPrivate, mountTop, gens.Lock, buildRow, gens.Arm, gens.Disarm, gens.Commit, gens.SettleBoot, gens.FixGrub}
+	save    func(gen string) error
+}{gens.CheckPrivate, mountTop, gens.Lock, buildRow, gens.Arm, gens.Disarm, gens.Commit, gens.SettleBoot, gens.FixGrub, gens.SnapshotServices}
 
 // mountTop mounts the btrfs top level at a fixed dir (gens.Mounts); the mounts exist only in the unit's namespace.
 func mountTop() (string, error) {
@@ -71,8 +72,9 @@ func mountTop() (string, error) {
 // cmdOsbuildApply is `agentbox osbuild apply`, the one command an osbuild-apply@ unit runs for rootd (§2, §3.3, #29), and
 // the one writer of /bootpart but firstboot's mark-last-good (#740): with no mode flag it builds the generation, --arm
 // sets its one-time boot up, --disarm takes that back and deletes it, --commit makes the healthy trial the default,
-// --settle ends a trial the box fell back from and restores saved_entry, and --fixgrub makes a stale grub.cfg anew. Each
-// mode runs in the unit's private mount namespace, on gens.Mounts' view, and under gens' flock.
+// --settle ends a trial the box fell back from and restores saved_entry, --fixgrub makes a stale grub.cfg anew, and
+// --service-snapshots saves the state of the services that rootd stopped before an arm (#573). Each mode runs in the
+// unit's private mount namespace, on gens.Mounts' view, and under gens' flock.
 func cmdOsbuildApply(args []string) error {
 	fs := flag.NewFlagSet("osbuild apply", flag.ContinueOnError)
 	u := gens.ApplyUnit{Mode: gens.ApplyBuild}
@@ -87,6 +89,7 @@ func cmdOsbuildApply(args []string) error {
 	fs.BoolVar(&base.Route, "base-route", false, "arm: the running generation has a default route")
 	fs.BoolVar(&base.DNS, "base-dns", false, "arm: DNS answers it")
 	fs.BoolVar(&base.Tailscale, "base-tailscale", false, "arm: its Tailscale is logged in")
+	fs.BoolVar(&u.ServiceState, "service-state", false, "arm: the plan has ntfy or tailscale, so a fallback restores their state")
 	var modes []string
 	for _, m := range [][2]string{
 		{gens.ApplyArm, "set the built generation up for one trial boot"},
@@ -94,6 +97,7 @@ func cmdOsbuildApply(args []string) error {
 		{gens.ApplyCommit, "make the booted trial, which health found healthy, the default"},
 		{gens.ApplySettle, "end a trial the box fell back from, and restore saved_entry"},
 		{gens.ApplyFixGrub, "run update-grub if grub.cfg names a file that is gone"},
+		{gens.ApplyServiceSnapshots, "snapshot ntfy's and Tailscale's state, which rootd stopped, before the arm"},
 	} {
 		fs.BoolFunc(m[0], m[1], func(v string) error {
 			if v != "true" {
@@ -135,7 +139,7 @@ func cmdOsbuildApply(args []string) error {
 	switch u.Mode {
 	case gens.ApplyArm:
 		_, k, _ := gens.ParseEntry(u.Entry)
-		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base}, u.Op, u.Closure, u.NoReboot, top)
+		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base, ServiceState: u.ServiceState}, u.Op, u.Closure, u.NoReboot, top)
 		return err
 	case gens.ApplyDisarm:
 		return b.disarm(u.Gen, u.Op, top)
@@ -145,6 +149,8 @@ func cmdOsbuildApply(args []string) error {
 		return b.settle()
 	case gens.ApplyFixGrub:
 		return b.fixGrub()
+	case gens.ApplyServiceSnapshots:
+		return b.save(u.Gen)
 	}
 	return b.build(u, top)
 }

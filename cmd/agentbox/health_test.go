@@ -139,6 +139,7 @@ func healthStandIn(t *testing.T) *fakeSystemctl {
 	f := newBoxUnits(t)
 	healthReads.systemctl, healthReads.unitWait = f.run, 0
 	healthReads.unitDir = func() (string, error) { return "../../systemd", nil }
+	healthReads.stopped = func() ([]string, error) { return nil, nil }
 	healthReads.space = func() (uint64, uint64, error) { return 100 << 30, 50 << 30, nil }
 	healthReads.budgets = filepath.Join(t.TempDir(), "budgets.toml")
 	healthReads.net = func() gens.Net { t.Error("the network was read"); return gens.Net{} }
@@ -214,12 +215,19 @@ func TestHealthUnits(t *testing.T) {
 	if bad := unitHealth(true); len(bad) != 0 || f.looks != 3 {
 		t.Errorf("a unit that is up again at the third look: %q after %d", bad, f.looks)
 	}
+	f = healthStandIn(t)
+	f.units[ntfyUnit], f.units[tailscaledSvc], f.units[keys] = down, down, down
+	healthReads.stopped = func() ([]string, error) { return []string{ntfyUnit, tailscaledSvc}, nil }
+	if bad := unitHealth(false); !slices.Equal(bad, []string{keys + " is inactive, not active"}) {
+		t.Errorf("with ntfy and tailscaled stopped for a reboot into a trial: %q", bad)
+	}
 	for name, set := range map[string]func(f *fakeSystemctl){
-		"show fails":                   func(f *fakeSystemctl) { f.fail = "show" },
-		"show prints no units":         func(f *fakeSystemctl) { f.out = "Id=x\n" },
-		"is-enabled fails":             func(f *fakeSystemctl) { f.fail = "is-enabled" },
-		"the release has no unit dir":  func(*fakeSystemctl) { healthReads.unitDir = func() (string, error) { return "/nonexistent", nil } },
-		"the release can't be located": func(*fakeSystemctl) { healthReads.unitDir = func() (string, error) { return "", os.ErrNotExist } },
+		"what rootd stopped is unknown": func(*fakeSystemctl) { healthReads.stopped = func() ([]string, error) { return nil, os.ErrPermission } },
+		"show fails":                    func(f *fakeSystemctl) { f.fail = "show" },
+		"show prints no units":          func(f *fakeSystemctl) { f.out = "Id=x\n" },
+		"is-enabled fails":              func(f *fakeSystemctl) { f.fail = "is-enabled" },
+		"the release has no unit dir":   func(*fakeSystemctl) { healthReads.unitDir = func() (string, error) { return "/nonexistent", nil } },
+		"the release can't be located":  func(*fakeSystemctl) { healthReads.unitDir = func() (string, error) { return "", os.ErrNotExist } },
 	} {
 		set(healthStandIn(t))
 		if bad := unitHealth(false); len(bad) != 1 || !strings.HasPrefix(bad[0], "units not checked: ") {

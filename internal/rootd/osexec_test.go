@@ -45,9 +45,13 @@ type osSim struct {
 	armed     bool             // an arm with an error still armed the trial
 	during    func(mode string)
 	flocked   bool
-	onFlock   func() // runs as the flock is taken: another OS change was faster
-	emptied   bool   // a cut left grubenv empty: no saved_entry
-	stale     string // what gens.StaleGrub says
+	onFlock   func()           // runs as the flock is taken: another OS change was faster
+	emptied   bool             // a cut left grubenv empty: no saved_entry
+	stale     string           // what gens.StaleGrub says
+	services  bool             // the next build's plan has ntfy: its result says serviceState
+	ctlErr    map[string]error // each systemctl verb's error
+	qgroups   string           // "bad" once a snapshot leaves them inconsistent, for good
+	runs      string           // the ActiveState of the active units; "" is active
 	net       gens.Net
 	netAfter  string // the last line of log when rootd read net
 }
@@ -76,7 +80,7 @@ func (m *osSim) did() []string {
 func newOSSim(t *testing.T) *osSim {
 	t.Helper()
 	m := &osSim{osRig: newOSRig(t), gen: "gen-3", boot: "boot-1", disk: []int{1, 2, 3}, failed: map[string]*gens.Failed{}, free: 50 << 30, bootDir: 200 << 20,
-		bootFree: 3 << 30, active: map[string]bool{}, applyErr: map[string]error{}}
+		bootFree: 3 << 30, active: map[string]bool{}, applyErr: map[string]error{}, ctlErr: map[string]error{}}
 	m.committed = gens.Entry("gen-3", genKernel)
 	savedC := committedEntry
 	t.Cleanup(func() { committedEntry = savedC })
@@ -127,20 +131,29 @@ func newOSSim(t *testing.T) *osSim {
 			st := "inactive"
 			m.mu.Lock()
 			if m.active[args[len(args)-1]] {
-				st = "active"
+				st = cmp.Or(m.runs, "active")
 			}
 			m.mu.Unlock()
 			return []byte("ActiveState=" + st + "\n"), nil
 		}
 		m.add("systemctl " + strings.Join(args, " "))
 		m.mu.Lock()
-		delete(m.active, args[len(args)-1])
-		m.mu.Unlock()
-		if args[0] == "reboot" && m.during != nil {
-			m.during("reboot")
+		err := m.ctlErr[args[0]]
+		for _, u := range args[1:] {
+			if args[0] != "start" {
+				delete(m.active, u)
+			} else if err == nil {
+				m.active[u] = true
+			}
 		}
-		return nil, nil
+		m.mu.Unlock()
+		if args[0] != "start" && m.during != nil {
+			m.during(args[0])
+		}
+		return nil, err
 	}
+	m.s.inconsistent = func() (bool, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.qgroups == "bad", nil }
+	m.s.qrescan = func() error { return nil }
 	if err := m.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +196,7 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if m.noResult {
 			return errors.New("the unit was killed")
 		}
-		r := gens.Result{OK: m.buildErr == "", Error: m.buildErr}
+		r := gens.Result{OK: m.buildErr == "", Error: m.buildErr, ServiceState: m.services}
 		if r.OK {
 			r.Entry = cmp.Or(m.entry, gens.Entry(u.Gen, genKernel))
 			m.disk = append(m.disk, n)
@@ -201,7 +214,11 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if err := m.applyErr[u.Mode]; err != nil && !m.armed {
 			return err
 		}
-		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base}
+		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base, ServiceState: u.ServiceState}
+	case gens.ApplyServiceSnapshots:
+		if m.active["ntfy.service"] || m.active["tailscaled.service"] {
+			return errors.New("a snapshot of a service that runs")
+		}
 	case gens.ApplyCommit:
 		if err := m.applyErr[u.Mode]; err != nil {
 			return err

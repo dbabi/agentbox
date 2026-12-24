@@ -80,6 +80,7 @@ Its top level holds only subvolumes whose names start with `@`:
 ```
 
 Everything outside `@gen-N` persists across generations.
+There is one exception: the state of ntfy and Tailscale, when a change that has either package fails its trial ([After a fallback](#after-a-fallback)).
 ntfy is installed from its Ubuntu package (milestone 2) and keeps its state in `@var_lib_ntfy`. agentbox never installs Tailscale. If you install it for the phone ([Phone](Phone.md)), it keeps its state in `@var_lib_tailscale`.
 
 Kernels and GRUB's files live on a separate 4 GiB ext4 partition, mounted at `/bootpart`.
@@ -276,7 +277,9 @@ Once a change is signed, or root ran it, rootd does the rest:
 2. It takes the OS lock, and keeps it until the change ends, also across the reboot.
 3. It downloads the `.deb` files in an `osbuild-fetch@` unit, and checks each against the hash in the plan.
 4. It builds the new generation in a unit named `osbuild-apply@gen-N.service`. The unit checks the plan and every `.deb` against their hashes again.
-5. It checks once more that the box did not change, sets the one-time boot up, and reboots.
+5. If the change has `ntfy` or `tailscale`, it stops both services and saves their state, in case the trial fails.
+6. It checks once more that the box did not change.
+7. It sets the one-time boot up, and reboots.
 
 rootd's own sandbox can't write to `/bootpart`. It starts such a unit for each step that writes there.
 
@@ -302,6 +305,7 @@ The first unit logs the build's steps. The second is the container, and has what
 | `os: GRUB writer check` | No unit or SysV script in the new generation may run a tool that rewrites GRUB's files in place: `grub-editenv`, `grub-reboot`, `grub-set-default`, `update-grub`, `update-grub2`, `grub-mkconfig` or `grub-install`. Units are judged by what their `Exec` lines and drop-ins run, not by name. Only a masked unit passes. A disabled one still counts, because another unit can start it. The check reads unit files and scripts, not the programs they start. |
 | `os: name check` | Every file name in the new boot directory must match `[0-9A-Za-z.+~_-]`. |
 | `os: initrd gate` | Every kernel's initrd must hold `btrfs.ko` and the disk and watchdog drivers recorded at install. The box is in an encrypted mode while its root's LUKS mapping, `croot`, is open, whatever `/etc/crypttab` says. Those modes also need a `croot` line in the initrd's `etc/crypttab`, `clevis-luks-askpass`, `systemd-cryptsetup` and `clevis-decrypt-tpm2`. `tpm2+tang` also needs `clevis-decrypt-sss` and `clevis-decrypt-tang`. Each must be a file of that name. A module may have a compression suffix, such as `.zst`. A systemd unit or a link of the same name does not count. |
+| `os: snapshot ntfy-pre-gen-M`, then `os: snapshot tailscale-pre-gen-M` | Only for a change that has `ntfy` or `tailscale`. Both services are stopped, and `/.snapshots` gets a read-only snapshot of each one's state. With `--no-reboot`, nothing stops here: the trial's own boot takes both snapshots, before either service starts. |
 | `os: update-grub` | `grub.cfg` is regenerated and must list the new entry. It is made from the running generation's GRUB settings, so the trial boots with those. |
 | `os: boot once: <entry>` | Everything is flushed to disk, the pending trial is recorded, and `next_entry` is set. |
 
@@ -309,6 +313,7 @@ The trial boots the newest kernel in the new generation.
 If any step fails, rootd deletes the new generation, and the running generation is unchanged. The box does not reboot.
 The unit's journal has `agentbox: ALERT: build gen-M discarded: <reason>`, an ntfy alert goes out, and the change ends `failed`.
 If only the reboot fails to come, rootd takes the one-time boot back and deletes the generation too.
+Whatever ends the change before the reboot, ntfy and Tailscale start again. That includes a crash of rootd: its next start does it.
 
 Example, from root's `os apply --no-reboot`. The numbers jump from 12 to 18 because earlier test trials failed.
 
@@ -368,11 +373,13 @@ On the trial, it makes these checks:
 | Network | The trial has each of these that the generation before it had: a default route (IPv4 or IPv6), an answer from DNS, a running Tailscale. |
 | Commit deadline | `agentbox-boot-deadline.service` runs. |
 | Phone path | rootd's check of the Tailscale serve config answers and is not `bad` ([Phone](Phone.md)). With no Tailscale on the box, the phone path is `off` and passes. |
+| ntfy and Tailscale | Nothing holds either one down: this boot owes it no snapshot and no restore of its state, and ntfy's setup ended well. |
 
 rootd records the network's state with the trial, just before it sets up the one-time boot.
 So a box that was offline before a change, or has only IPv6, still commits it. A trial that loses the tailnet does not commit.
 
 A service that systemd restarts counts as down until it has stayed up for 10 seconds.
+While rootd has ntfy and Tailscale stopped for a reboot into a trial, health does not count either as down.
 
 If the commit deadline does not run in a trial, nothing else would bring the box back.
 Health then sends one alert and reboots into the committed generation at once.
@@ -385,15 +392,17 @@ The commit does this, in order:
 2. It sets `saved_entry` to the trial, then reads `grubenv` back to confirm it.
 3. It writes the trial's id to `/bootpart/agentbox/committed`.
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
-5. It clears the pending record.
-6. It applies [retention](#retention).
+5. It deletes the saved state of ntfy and Tailscale, if there is any.
+6. It clears the pending record.
+7. It applies [retention](#retention).
 
 The unit's journal shows `os: committed agentbox-gen-M-<kernel>`, then one `os: prune gen-N` line per deleted generation.
 
 Step 1 is there because the trial booted with the running generation's GRUB settings, and step 4 uses the trial's own, for every entry.
 A package can change those settings, for example with a file in `/etc/default/grub.d` that adds a kernel argument.
 Without step 1, that argument would reach every entry, the older generations included, and no boot would have tested it.
-When the command lines differ, the unit does not commit. It prints this line, at each health run that finds the trial healthy:
+If step 5 can't delete a snapshot, the commit stands. The unit prints `agentbox: ALERT: <entry> is committed, but not all of its service snapshots went: ...` and sends an ntfy alert. The snapshot takes some space until the next build deletes it.
+When the command lines in step 1 differ, the unit does not commit. It prints this line, at each health run that finds the trial healthy:
 
 ```
 agentbox: ALERT: not committing agentbox-gen-M-<kernel>: with its own GRUB settings, grub.cfg boots agentbox-gen-M-<kernel> with "<arguments>", not with the booted "<arguments>"; the boot deadline falls back
@@ -523,8 +532,35 @@ As soon as rootd runs on the committed entry again, it starts a unit that record
 rootd then deletes the failed generation, and the change ends `failed`.
 Nothing needs cleaning up by hand.
 Everything outside `@gen-N`, such as `/home`, `/var/log` and `/var/lib/agentbox`, survives the fallback.
-Anything the trial wrote there stays too. Restoring service state after a fallback is designed, not built.
+Anything the trial wrote there stays too, except the state of ntfy and Tailscale (below).
 The trial's boot logs stay in the journal.
+
+### ntfy and Tailscale after a fallback
+
+ntfy and Tailscale keep their state outside the generations.
+A new version can change that state to a form that the old version can't read.
+ntfy, for example, refuses a user database that a newer ntfy has changed.
+So for a change that has `ntfy` or `tailscale`, agentbox saves the state of both before the trial, and puts it back after a fallback.
+
+`agentbox-reconcile` does that at the start of the boot, before either service starts:
+
+- `/var/lib/ntfy` and `/var/lib/tailscale` are again as they were before the trial.
+- What the failed trial left is in `/.snapshots/ntfy-failed-gen-M` and `/.snapshots/tailscale-failed-gen-M`, readable by root. The next build deletes all but the newest of each.
+- What changed in them during the trial is gone from the box's state. If you set up a phone in that time, or gave it a new token, run `agentbox phone setup` again ([Phone](Phone.md)).
+
+A power cut during the swap does no harm. The next boot finds out how far it got, and finishes it.
+
+If the state can't be saved or put back, only that service stays down.
+Its unit logs one of these lines, and `sudo journalctl -b -u agentbox-reconcile.service` has the cause:
+
+| Message | What it means |
+|---|---|
+| `<unit> stays down: it owes a snapshot of its state from before the trial, <entry>: ...` | A trial that root built with `--no-reboot` could not save the state in its own boot. The trial does not commit, and the box falls back with the state unchanged. |
+| `<unit> stays down: it owes the restore of its state from before the failed trial, <entry>: ...` | The state could not be put back. Other OS changes are refused as busy until it is. Fix the cause, then reboot: each boot tries again. |
+| `ntfy.service stays down: its setup did not end well in this boot (...): ...` | agentbox could not set ntfy up, for example because `/var/lib/ntfy/user.db` comes from a newer ntfy or is damaged. Alerts wait in rootd's queue until ntfy is back. Fix the cause, then reboot. |
+
+If you start another generation by hand from the GRUB menu, nothing saves or puts back this state.
+A newer ntfy or Tailscale in it can then change the state so that the committed generation can't read it.
 
 ## Retention
 
@@ -534,6 +570,7 @@ Retention runs after every commit and at the start of every build. It keeps:
 - any generation that is booted, committed, named by `saved_entry`, or pending.
 
 Everything else is deleted, including failed trials and builds that a power cut interrupted.
+The start of a build also deletes the saved states of ntfy and Tailscale that no trial needs any more, and what failed trials left of them, but the newest of each. The journal shows `os: delete <name>` for each one.
 A generation's boot directory and subvolume are deleted together. Then `grub.cfg` is regenerated.
 Linux frees a deleted subvolume in the background, and the last step can leave the disk quota counts inconsistent, so that no quota limits anything.
 So retention then waits until Linux has freed the deleted subvolumes, and asks rootd to check the quota counts at once (`agentbox quota check`).
@@ -618,6 +655,7 @@ The aim: a power cut at any moment leaves a box that boots on its own, into the 
 
 - The build writes the new subvolume `@gen-M`, its boot directory, `grub.cfg`, `grubenv` and agentbox's state files. It never writes to the running generation's root.
 - A cut before `next_entry` is set boots the committed entry. rootd deletes the unfinished build at its next start, and the change ends `failed`. If the pending record was already written, that trial is first marked failed.
+- A cut after rootd stopped ntfy and Tailscale for the reboot, and before `next_entry` is set, boots the committed entry, where both start as in any boot.
 - A cut after `next_entry` is set boots the trial once. Everything was flushed to disk before the trial was recorded, so it is complete. It commits if it is healthy.
 - agentbox writes `committed`, `pending.json`, the failure records and the new fstab with a temp file, fsync, rename, then a directory fsync.
 
@@ -715,5 +753,6 @@ As root:
 | `agentbox maint` | Runs the nightly maintenance now: it fetches the package lists. |
 | `agentbox os health` | Checks the box and tells rootd what it found. `agentbox-health.timer` runs it every 50 seconds. |
 | `agentbox os mark-last-good` | Firstboot's own command, for generation 1. It refuses once firstboot is done. |
+| `agentbox os service-state check ntfy\|tailscale` | Says whether that service may start in this boot. Each one's unit runs it first ([above](#ntfy-and-tailscale-after-a-fallback)). It changes nothing. |
 
 Related pages: [Getting Started](Getting-Started.md), [Encryption and Recovery](Encryption-and-Recovery.md), [Testing and Gates](Testing-and-Gates.md), [Security Model](Security-Model.md), [Architecture](Architecture.md).

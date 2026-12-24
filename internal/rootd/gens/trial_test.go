@@ -13,9 +13,11 @@ import (
 	"time"
 )
 
-// box is a stand-in box for the trial's functions: /bootpart, os/ and /proc under a temp dir, with GRUB's tools, btrfs
-// and findmnt as shell scripts first on PATH. grub-editenv keeps grubenv as name=value lines, grub-mkconfig lists an
-// entry for each boot dir, and each tool call but grub-editenv's list goes to calls.
+// box is a stand-in box for the trial's functions: /bootpart, os/, /proc and the pool under a temp dir, with GRUB's tools,
+// btrfs and the mount tools as shell scripts first on PATH. grub-editenv keeps grubenv as name=value lines, grub-mkconfig
+// lists an entry for each boot dir, a subvolume is a dir with its UUID in .uuid, and a service's state dir a link to the
+// live one. Each call of GRUB's tools, each subvolume made, deleted or swapped, each sync of the pool, and each service's
+// umount and mount goes to calls.
 type box struct {
 	t        *testing.T
 	dir, top string
@@ -43,32 +45,71 @@ done > "$2"
 const btrfsTool = `#!/bin/sh
 case "$1 $2" in
 "inspect-internal rootid") echo 777 ;;
-"subvolume delete") echo "delete ${3##*/}" >> "$BOX/calls"; rm -r "$3" ;;
+"subvolume delete") echo "delete ${3##*/}" >> "$BOX/calls"; [ ! -e "$BOX/fails-${3##*/}" ] && rm -r "$3" ;;
+"subvolume snapshot")
+	ro=; if [ "$3" = -r ]; then ro=" ro"; shift; fi
+	[ ! -e "$4" ] && [ ! -e "$BOX/fails-${4##*/}" ] || exit 1
+	echo "snapshot$ro ${4##*/}" >> "$BOX/calls"
+	n=$(($(cat "$BOX/uuids") + 1)); echo $n > "$BOX/uuids"
+	cp -RL "$3" "$4"; echo "uuid-$n" > "$4/.uuid" ;;
+"filesystem sync") echo sync >> "$BOX/calls" ;;
+"subvolume show") printf '%s\n\tUUID: \t\t\t%s\n\tParent UUID: \t\tuuid-0\n' "$3" "$(cat "$3/.uuid")" ;;
 esac
+`
+
+// mountTool mounts a service's state dir by name, as fstab has it; the btrfs top level is there already.
+const mountTool = `#!/bin/sh
+[ "$1" != -o ] || exit 0
+echo "mount ${1##*/}" >> "$BOX/calls"
+echo "36 1 0:32 /@var_lib_${1##*/} $1 rw - btrfs /dev/x rw" >> "$BOX/proc/self/mountinfo"
+`
+
+const umountTool = `#!/bin/sh
+case "$2" in */var/lib/*) echo "umount ${2##*/}" >> "$BOX/calls" ;; esac
+grep -vF " $2 " "$BOX/proc/self/mountinfo" > "$BOX/mounts"
+mv "$BOX/mounts" "$BOX/proc/self/mountinfo"
 `
 
 func newBox(t *testing.T) *box {
 	t.Helper()
 	b := &box{t: t, dir: t.TempDir()}
 	b.top = filepath.Join(b.dir, "top")
-	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath}
+	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath, &SnapshotsDir, &restoreTop, &reconciled, &dpkgStatus}
 	old := make([]string, len(savedV))
 	for i, v := range savedV {
 		old[i] = *v
 	}
-	cp, al, st, ad := checkpoint, Alert, Settled, AfterDelete
+	cp, al, st, ad, sv, ex, ho := checkpoint, Alert, Settled, AfterDelete, Services, exchange, Hold
 	t.Cleanup(func() {
 		for i, v := range savedV {
 			*v = old[i]
 		}
-		checkpoint, Alert, Settled, AfterDelete = cp, al, st, ad
+		checkpoint, Alert, Settled, AfterDelete, Services, exchange, Hold = cp, al, st, ad, sv, ex, ho
 	})
 	checkpoint = func(string) error { return nil }
 	GensDir, Committed, GrubDir = filepath.Join(b.dir, "bootpart/agentbox/gens"), filepath.Join(b.dir, "bootpart/agentbox/committed"), filepath.Join(b.dir, "bootpart/grub")
 	StateDir, procDir = filepath.Join(b.dir, "os"), filepath.Join(b.dir, "proc")
 	lockPath = filepath.Join(StateDir, "lock")
+	SnapshotsDir, restoreTop, reconciled = filepath.Join(b.top, "@snapshots"), b.top, filepath.Join(b.dir, "reconciled")
+	os.MkdirAll(SnapshotsDir, 0o755)
+	b.write(filepath.Join(b.dir, "uuids"), "0\n")
+	Services = slices.Clone(Services)
+	for i, s := range Services {
+		b.write(filepath.Join(b.top, s.Subvol, ".uuid"), s.Name+"-live\n")
+		b.write(filepath.Join(b.top, s.Subvol, "state"), "before")
+		Services[i].Dir = filepath.Join(b.dir, s.Dir)
+		os.MkdirAll(filepath.Dir(Services[i].Dir), 0o755)
+		if err := os.Symlink(filepath.Join(b.top, s.Subvol), Services[i].Dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exchange = func(x, y string) error {
+		b.log("exchange " + filepath.Base(x) + " " + filepath.Base(y))
+		return errors.Join(os.Rename(x, x+".t"), os.Rename(y, x), os.Rename(x+".t", y))
+	}
 	bin := filepath.Join(b.dir, "bin")
-	for p, s := range map[string]string{"grub-editenv": editenv, "grub-mkconfig": mkconfig, "grub-script-check": "#!/bin/sh\n", "btrfs": btrfsTool} {
+	for p, s := range map[string]string{"grub-editenv": editenv, "grub-mkconfig": mkconfig, "grub-script-check": "#!/bin/sh\n", "btrfs": btrfsTool,
+		"findmnt": "#!/bin/sh\necho /dev/x\n", "mount": mountTool, "umount": umountTool} {
 		b.write(filepath.Join(bin, p), s)
 		os.Chmod(filepath.Join(bin, p), 0o755)
 	}
@@ -101,8 +142,14 @@ func (b *box) gen(g string) {
 	b.write(filepath.Join(b.top, "@"+g, "etc/fstab"), "")
 }
 
-// boot has the box run gen with boot id.
+// boot has the box run gen with boot id: /run is empty, and fstab's subvolumes are mounted by name.
 func (b *box) boot(gen, id string) {
+	os.Remove(reconciled)
+	m := "35 1 0:32 /@snapshots " + SnapshotsDir + " rw - btrfs /dev/x rw\n"
+	for _, s := range Services {
+		m += "36 1 0:32 /" + s.Subvol + " " + s.Dir + " rw - btrfs /dev/x rw\n"
+	}
+	b.write(filepath.Join(procDir, "self/mountinfo"), m)
 	b.write(filepath.Join(procDir, "cmdline"), "ro rootflags=subvol=@"+gen+"\n")
 	b.write(filepath.Join(procDir, "sys/kernel/osrelease"), "7.0-1\n")
 	b.write(filepath.Join(procDir, "sys/kernel/random/boot_id"), id+"\n")
@@ -110,6 +157,15 @@ func (b *box) boot(gen, id string) {
 
 func (b *box) env(lines ...string) {
 	b.write(filepath.Join(GrubDir, "grubenv"), strings.Join(lines, "\n")+"\n")
+}
+
+func (b *box) log(call string) {
+	f, err := os.OpenFile(filepath.Join(b.dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer f.Close()
+	f.WriteString(call + "\n")
 }
 
 // calls are the tool calls since the last calls.
@@ -608,6 +664,8 @@ func TestApplyUnit(t *testing.T) {
 		ApplyCommit:  {"--gen", "gen-7", "--commit"},
 		ApplySettle:  {"--gen", "gen-7", "--settle"},
 		ApplyFixGrub: {"--gen", "gen-7", "--fixgrub"},
+
+		ApplyServiceSnapshots: {"--gen", "gen-7", "--service-snapshots"},
 	} {
 		u := base
 		if u.Mode = mode; !slices.Contains(want, "--op") {
@@ -621,8 +679,11 @@ func TestApplyUnit(t *testing.T) {
 			t.Fatalf("%s: %v", mode, err)
 		}
 		limit := "RuntimeMaxSec=1800"
-		if mode == ApplyBuild {
+		switch mode {
+		case ApplyBuild:
 			limit = "RuntimeMaxSec=7200"
+		case ApplyServiceSnapshots:
+			limit = "RuntimeMaxSec=300"
 		}
 		for _, p := range []string{"--unit=osbuild-apply@gen-7.service", "--service-type=exec", "PrivateMounts=yes", "PrivateNetwork=yes", "Delegate=yes", limit,
 			"--wait", "--collect"} {
@@ -647,6 +708,8 @@ func TestApplyUnit(t *testing.T) {
 		"a row's commit":           func(u *ApplyUnit) { u.Mode = ApplyCommit },
 		"a commit with a bad op":   func(u *ApplyUnit) { u.Mode, u.Op = ApplyCommit, "a/b" },
 		"a build with --no-reboot": func(u *ApplyUnit) { u.NoReboot = true },
+		"a build with the flag":    func(u *ApplyUnit) { u.ServiceState = true },
+		"a row's snapshots":        func(u *ApplyUnit) { u.Mode = ApplyServiceSnapshots },
 		"closure":                  func(u *ApplyUnit) { u.Closure = "x" },
 		"debs":                     func(u *ApplyUnit) { u.Debs = "/a b" },
 		"reserve":                  func(u *ApplyUnit) { u.Reserve = -1 },
@@ -667,6 +730,10 @@ func TestApplyUnit(t *testing.T) {
 	u.Mode, u.NoReboot, u.Base = ApplyArm, true, &Net{DNS: true}
 	if argv, err := u.Argv(); err != nil || !slices.Equal(argv[len(argv)-2:], []string{"--base-dns", "--no-reboot"}) {
 		t.Errorf("an arm for a reboot root makes: %q, %v", argv, err)
+	}
+	u.NoReboot, u.ServiceState = false, true // #573
+	if argv, err := u.Argv(); err != nil || argv[len(argv)-1] != "--service-state" {
+		t.Errorf("an arm of a plan that has ntfy: %q, %v", argv, err)
 	}
 }
 
@@ -756,6 +823,11 @@ func TestWriteResult(t *testing.T) {
 	}
 	if err := WriteResult("pnd_1", trial3, nil); err != nil || read() != (Result{OK: true, Entry: trial3.Entry}) {
 		t.Errorf("a build: %v, %+v", err, read())
+	}
+	b := trial3
+	b.ServiceState = true
+	if err := WriteResult("pnd_1", b, nil); err != nil || read() != (Result{OK: true, Entry: trial3.Entry, ServiceState: true}) {
+		t.Errorf("a build whose plan has ntfy: %v, %+v", err, read())
 	}
 	if err := WriteResult("pnd_1", Built{}, errors.New(strings.Repeat("x", 9000))); err != nil || read() != (Result{Error: strings.Repeat("x", maxResult)}) {
 		t.Errorf("a failure: %v, %d bytes", err, len(read().Error))

@@ -2,6 +2,7 @@ package ntfy
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,10 +31,37 @@ INSERT INTO user_access VALUES ('u_notify', 'agentbox-%', 0, 1, NULL), ('u_phone
 INSERT INTO user_token VALUES ('u_notify', 'tk_notifynotifynotifynotifynotif', '', 1, '0.0.0.0', 0);
 `
 
+// ntfyTo6 is what ntfy 2.14's migration to user schema 6 does to the tables that PhoneDB writes (user/manager.go,
+// migrate5To6UpdateQueries): provisioned is NOT NULL with no default.
+const ntfyTo6 = `
+PRAGMA foreign_keys=off;
+ALTER TABLE user_access RENAME TO user_access_old;
+CREATE TABLE user_access (user_id TEXT NOT NULL, topic TEXT NOT NULL, read INT NOT NULL, write INT NOT NULL, owner_user_id INT,
+	provisioned INTEGER NOT NULL, PRIMARY KEY (user_id, topic), FOREIGN KEY (user_id) REFERENCES user (id) ON DELETE CASCADE,
+	FOREIGN KEY (owner_user_id) REFERENCES user (id) ON DELETE CASCADE);
+INSERT INTO user_access SELECT *, 0 FROM user_access_old;
+DROP TABLE user_access_old;
+ALTER TABLE user_token RENAME TO user_token_old;
+CREATE TABLE user_token (user_id TEXT NOT NULL, token TEXT NOT NULL, label TEXT NOT NULL, last_access INT NOT NULL,
+	last_origin TEXT NOT NULL, expires INT NOT NULL, provisioned INT NOT NULL, PRIMARY KEY (user_id, token),
+	FOREIGN KEY (user_id) REFERENCES user (id) ON DELETE CASCADE);
+INSERT INTO user_token SELECT *, 0 FROM user_token_old;
+DROP TABLE user_token_old;
+UPDATE schemaVersion SET version = 6;
+PRAGMA foreign_keys=on;
+`
+
 // #344: in one transaction the phone user gets read-only access to the alert topic and no other grant, and one token
 // that a rerun keeps and --rotate-token replaces; agentbox-notify's grant and token stay. A bad topic, another user
-// schema, no phone user and a token ntfy can't have made each fail, naming neither the token nor the topic.
+// schema, no phone user and a token ntfy can't have made each fail, naming neither the token nor the topic. #573: the
+// same on ntfy 2.14's user schema 6, where no row is one of its config file's.
 func TestPhoneDB(t *testing.T) {
+	for v, migrate := range map[int]string{5: "", 6: ntfyTo6} {
+		t.Run(fmt.Sprintf("schema %d", v), func(t *testing.T) { testPhoneDB(t, v, migrate) })
+	}
+}
+
+func testPhoneDB(t *testing.T, version int, migrate string) {
 	const topic = "agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	p := filepath.Join(t.TempDir(), "user.db")
 	db, err := sql.Open("sqlite", "file:"+p)
@@ -41,7 +69,7 @@ func TestPhoneDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(ntfyUserDB); err != nil {
+	if _, err := db.Exec(ntfyUserDB + migrate); err != nil {
 		t.Fatal(err)
 	}
 	rows := func(q string) []string {
@@ -97,8 +125,16 @@ func TestPhoneDB(t *testing.T) {
 			t.Errorf("%s changed the grants or tokens", name)
 		}
 	}
-	fail("another schema", "not ntfy 2.11's 5", func() { db.Exec(`UPDATE schemaVersion SET version = 6`) })
-	db.Exec(`UPDATE schemaVersion SET version = 5`)
+	for _, v := range []int{4, 7} { // ntfy 2.21's is 7
+		fail("another schema", fmt.Sprintf("user schema version %d: this release writes 5 and 6", v), func() { db.Exec(`UPDATE schemaVersion SET version = ?`, v) })
+	}
+	fail("no schema version", "the schema version of", func() { db.Exec(`DELETE FROM schemaVersion`) })
+	db.Exec(`INSERT INTO schemaVersion VALUES (1, ?)`, version)
+	if version == 6 {
+		if n := rows(`SELECT count(*), '', '' FROM (SELECT provisioned FROM user_access UNION ALL SELECT provisioned FROM user_token) WHERE provisioned != 0`); !slices.Equal(n, []string{"0  "}) {
+			t.Errorf("rows that ntfy would take for its config file's: %q", n)
+		}
+	}
 	fail("a token ntfy can't have made", "--rotate-token", func() { db.Exec(`UPDATE user_token SET token = 'tk_short' WHERE user_id = 'u_phone'`) })
 	fail("no phone user", "no agentbox-phone user", func() { db.Exec(`UPDATE user SET deleted = 1 WHERE id = 'u_phone'`) })
 	if _, err := PhoneDB(p, "agentbox-alerts-abc", false); err == nil || !strings.Contains(err.Error(), "no alert topic") {

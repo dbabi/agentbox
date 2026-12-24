@@ -31,9 +31,10 @@ var (
 	// StateDir holds the trial's own records, which the units write under Lock (§3.3): pending.json is the armed trial,
 	// failed/ the trials that another generation booted instead, result/ how each build ended. rootd.db's os_lock says
 	// which row, if any, holds the OS (#29).
-	StateDir = "/var/lib/agentbox/os"
-	CASDir   = "/var/lib/agentbox/cas"
-	procDir  = "/proc"
+	StateDir   = "/var/lib/agentbox/os"
+	CASDir     = "/var/lib/agentbox/cas"
+	procDir    = "/proc"
+	dpkgStatus = "/var/lib/dpkg/status"
 )
 
 // The build's fixed user-namespace range: outside nspawn's automatic pool and every agent or app sub-id block (§2, §4.1).
@@ -127,6 +128,22 @@ func WriteAtomic(p string, b []byte, mode os.FileMode) error {
 		return err
 	}
 	return SyncDir(filepath.Dir(p))
+}
+
+// WriteIfChanged writes p root-owned with mode, atomically, and reports whether the content changed.
+func WriteIfChanged(p, content string, mode os.FileMode) (bool, error) {
+	if b, err := os.ReadFile(p); err == nil && string(b) == content {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm() == mode {
+			return false, os.Lchown(p, 0, 0)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return false, err
+	}
+	if err := WriteAtomic(p, []byte(content), mode); err != nil {
+		return false, err
+	}
+	return true, os.Lchown(p, 0, 0)
 }
 
 // SyncDir fsyncs dir d, so the names created, renamed or removed in it survive a power cut.
@@ -293,17 +310,19 @@ func GrubHasEntry(id string) error {
 // something else. BootID tells the boot that armed it from the trial boot. Op is the pending id of the row that holds
 // rootd's os_lock, "" for one that an earlier release's root armed, and Replaces the generation that ran when it was armed
 // (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). Base is what the network gave
-// that generation, and what health holds the trial to; with none recorded the trial never commits (#741).
+// that generation, and what health holds the trial to; with none recorded the trial never commits (#741). ServiceState
+// says that the plan has one of Services, whose state a fallback restores (#573).
 type Pending struct {
-	Gen      string `json:"gen"`
-	Kernel   string `json:"kernel"`
-	Entry    string `json:"entry"`
-	Plan     string `json:"plan"`
-	BootID   string `json:"bootId"`
-	Op       string `json:"op,omitempty"`
-	Replaces string `json:"replaces,omitempty"`
-	NoReboot bool   `json:"noReboot,omitempty"`
-	Base     *Net   `json:"base,omitempty"`
+	Gen          string `json:"gen"`
+	Kernel       string `json:"kernel"`
+	Entry        string `json:"entry"`
+	Plan         string `json:"plan"`
+	BootID       string `json:"bootId"`
+	Op           string `json:"op,omitempty"`
+	Replaces     string `json:"replaces,omitempty"`
+	NoReboot     bool   `json:"noReboot,omitempty"`
+	Base         *Net   `json:"base,omitempty"`
+	ServiceState bool   `json:"serviceState,omitempty"`
 }
 
 func ReadPending() (*Pending, error) {
@@ -386,14 +405,20 @@ func Settle() (*Pending, error) {
 // shared, so the booted /boot/grub and /boot/efi mounts also show inside gens/<booted>/: a non-recursive bind of
 // /bootpart over itself hides them, so copies and deletes under gens/ never reach /bootpart/grub or the ESP.
 func Mounts(top string) error {
+	if err := topLevel(top); err != nil {
+		return err
+	}
+	_, err := run("mount", "--bind", "/bootpart", "/bootpart")
+	return err
+}
+
+// topLevel mounts the btrfs top level (subvolid=5) at top.
+func topLevel(top string) error {
 	src, err := run("findmnt", "-n", "-v", "-o", "SOURCE", "/")
 	if err != nil {
 		return err
 	}
-	if _, err = run("mount", "-o", "subvolid=5", strings.TrimSpace(string(src)), top); err != nil {
-		return err
-	}
-	_, err = run("mount", "--bind", "/bootpart", "/bootpart")
+	_, err = run("mount", "-o", "subvolid=5", strings.TrimSpace(string(src)), top)
 	return err
 }
 
@@ -579,14 +604,7 @@ func discard(top, gen string) (string, error) {
 	if _, err := os.Lstat(sv); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
-	id, err := run("btrfs", "inspect-internal", "rootid", sv)
-	if err != nil {
-		return "", err
-	}
-	if _, err := run("btrfs", "subvolume", "delete", sv); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(id)), nil
+	return deleteSubvol(sv)
 }
 
 // Health is what is wrong with the boot itself (§3.3): systemd's state, the running generation, its /boot and its kernel
@@ -617,7 +635,7 @@ func defaultRoute() bool {
 
 // mountRoot returns the FSROOT of the topmost mount at mp (findmnt -n -o FSROOT mp).
 func mountRoot(mp string) (string, error) {
-	b, err := os.ReadFile("/proc/self/mountinfo")
+	b, err := os.ReadFile(filepath.Join(procDir, "self/mountinfo"))
 	if err != nil {
 		return "", err
 	}
@@ -634,7 +652,8 @@ func mountRoot(mp string) (string, error) {
 }
 
 // Commit makes gen, the booted trial, the default (§3.3 step 6), after checking that it is the pending one and really
-// booted, with the command line that its own GRUB settings give it.
+// booted, with the command line that its own GRUB settings give it. Its last step deletes the snapshots that a fallback
+// would have restored. One that stays only takes space: no pending trial names it any more, and the next build deletes it.
 func Commit(gen, top string) error {
 	p, err := ReadPending()
 	if err != nil {
@@ -674,6 +693,11 @@ func Commit(gen, top string) error {
 	if err := UpdateGrub(); err != nil { // the empty-grubenv fallback must name the new committed entry
 		return err
 	}
+	ids, derr := pruneServices(false)
+	if derr != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s is committed, but not all of its service snapshots went: %v\n", p.Entry, derr)
+		alert("", "agentbox: os apply", "the new generation is committed, but not all of the service snapshots from before it could be deleted: they take space until the next build deletes them")
+	}
 	if err := os.Remove(filepath.Join(StateDir, "pending.json")); err != nil {
 		return err
 	}
@@ -682,7 +706,7 @@ func Commit(gen, top string) error {
 	}
 	logf("committed %s", p.Entry)
 	settled(p.Gen)
-	return PruneGens(top)
+	return errors.Join(derr, PruneGens(top), afterDelete(ids...))
 }
 
 // MarkLastGood asserts the booted generation, gen-1, as committed: firstboot's own write, before rootd first starts. It

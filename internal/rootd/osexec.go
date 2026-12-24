@@ -362,7 +362,7 @@ func (s *server) osStep(id, point string, f func() error) error {
 	done := make(chan error, 1)
 	go func() {
 		if s.cfg.OSHold != "" {
-			holdWhile(filepath.Join(s.cfg.OSHold, point), "pending "+id+": holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
+			HoldWhile(filepath.Join(s.cfg.OSHold, point), "pending "+id+": holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
 		}
 		if s.stopping.Load() {
 			done <- errOSLeft
@@ -397,14 +397,15 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 		return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: err.Error(), err: err}
 	}
 	gen := gens.Gen(l.gen)
-	entry, err := s.osBuild(id, gen, b, p, raw)
+	r, err := s.osBuild(id, gen, b, p, raw)
 	if err == nil {
-		err = s.osReboot(id, gen, entry, b, p.noReboot)
+		err = s.osReboot(id, gen, r, b, p.noReboot)
 	}
 	if err == nil || errors.Is(err, errOSLeft) { // armed for root's own reboot, or rootd stops
 		return effectOut{unknown: true, err: err}
 	}
 	log.Printf("pending %s: %s: %s", id, gen, escaped(err.Error())) // one line: a package's file names can be in it
+	s.startServices()                                               // before the discard, whose deletes and qgroup check can take minutes
 	if derr := s.osDiscard(id, gen); derr != nil {
 		return effectOut{unknown: true, err: errors.Join(err, derr)} // it may still be armed: the row can't end yet
 	}
@@ -412,9 +413,9 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 }
 
 // osBuild downloads row id's .debs in osbuild-fetch@ (debs) and builds gen in osbuild-apply@, which checks each against
-// its bound hash and the entries against the closure hash again (gens.Build). It returns gen's boot entry from the
-// result the unit wrote, and leaves the lock built: nothing boots gen yet.
-func (s *server) osBuild(id, gen string, b osplan.Bound, p pendingP, raw json.RawMessage) (string, error) {
+// its bound hash and the entries against the closure hash again (gens.Build). It returns the result the unit wrote, with
+// gen's boot entry, and leaves the lock built: nothing boots gen yet.
+func (s *server) osBuild(id, gen string, b osplan.Bound, p pendingP, raw json.RawMessage) (r gens.Result, err error) {
 	var debs string
 	if err := s.osStep(id, "fetch", func() error {
 		digest, err := s.debs(id, p)
@@ -423,18 +424,18 @@ func (s *server) osBuild(id, gen string, b osplan.Bound, p pendingP, raw json.Ra
 		}
 		return err
 	}); err != nil {
-		return "", err
+		return r, err
 	}
 	bud, err := budgets.Read(s.budgetsPath())
 	if err != nil {
-		return "", err
+		return r, err
 	}
 	job := filepath.Join(s.box().dir, gens.JobFile(id))
 	if err := os.MkdirAll(filepath.Dir(job), 0o700); err != nil {
-		return "", err
+		return r, err
 	}
 	if err := gens.WriteAtomic(job, raw, 0o600); err != nil {
-		return "", err
+		return r, err
 	}
 	defer os.Remove(job)
 	u := gens.ApplyUnit{Mode: gens.ApplyBuild, Gen: gen, Op: id, Closure: b.ClosureHash, Debs: debs, Reserve: bud.Get("disk.reserve_bytes")}
@@ -446,9 +447,8 @@ func (s *server) osBuild(id, gen string, b osplan.Bound, p pendingP, raw json.Ra
 		return s.applyNow(u)
 	})
 	if errors.Is(err, errOSLeft) {
-		return "", err
+		return r, err
 	}
-	var r gens.Result
 	rb, rerr := os.ReadFile(filepath.Join(s.box().dir, gens.ResultFile(id)))
 	if rerr == nil {
 		rerr = json.Unmarshal(rb, &r)
@@ -456,15 +456,15 @@ func (s *server) osBuild(id, gen string, b osplan.Bound, p pendingP, raw json.Ra
 	g, _, ok := gens.ParseEntry(r.Entry)
 	switch {
 	case rerr != nil:
-		return "", errors.Join(err, rerr)
+		return r, errors.Join(err, rerr)
 	case !r.OK:
-		return "", errors.New(r.Error)
+		return r, errors.New(r.Error)
 	case err != nil:
-		return "", err
+		return r, err
 	case !ok || g != gen:
-		return "", fmt.Errorf("the build names %q as %s's entry", r.Entry, gen)
+		return r, fmt.Errorf("the build names %q as %s's entry", r.Entry, gen)
 	}
-	return r.Entry, s.moveOS(id, "built")
+	return r, s.moveOS(id, "built")
 }
 
 // crashOnce fires the crash point os.build once dir, gen-M's boot dir, is there: rootd dies while its unit builds.
@@ -480,21 +480,27 @@ func (s *server) crashOnce(dir string) {
 
 // osReboot is an os row's one reboot step (§3.3 step 5), which nothing follows but the reboot: an armed trial boots at
 // the next reboot of any cause and commits once healthy, so nothing may end the row after the arm but its trial. Under
-// the lock it reads what the network gives the base, checks the base once more, arms gen in osbuild-apply@ --arm, and
-// reboots; root's noReboot (#740) leaves that reboot to root, and is the one nil. An error means the box still runs the
-// base, with gen armed or not: osDiscard takes it back.
-func (s *server) osReboot(id, gen, entry string, b osplan.Bound, noReboot bool) error {
+// the lock it reads what the network gives the base, saves the state of ntfy and Tailscale if the plan r built moves
+// either (osSaveServices), checks the base once more, arms gen in osbuild-apply@ --arm, and reboots; root's noReboot
+// (#740) leaves that reboot to root, whose trial saves that state itself, and is the one nil. An error means the box still
+// runs the base, with gen armed or not: startServices and osDiscard take it back.
+func (s *server) osReboot(id, gen string, r gens.Result, b osplan.Bound, noReboot bool) error {
 	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
 	// health then lets a trial commit without it (#741)
 	var base gens.Net
 	if err := s.osStep(id, "base", func() error { base = s.box().net(); return nil }); err != nil {
 		return err
 	}
+	if r.ServiceState && !noReboot {
+		if err := s.osSaveServices(id, gen); err != nil {
+			return err
+		}
+	}
 	if err := s.osStep(id, "arm", func() error {
 		if why := s.osStale(b); why != "" {
 			return errors.New("stale_base: " + why)
 		}
-		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: entry, NoReboot: noReboot, Base: &base})
+		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: r.Entry, NoReboot: noReboot, Base: &base, ServiceState: r.ServiceState})
 	}); err != nil {
 		return err
 	}
@@ -502,11 +508,11 @@ func (s *server) osReboot(id, gen, entry string, b osplan.Bound, noReboot bool) 
 		return err
 	}
 	if noReboot {
-		log.Printf("pending %s: %s is armed: the next reboot tries it", id, entry)
+		log.Printf("pending %s: %s is armed: the next reboot tries it", id, r.Entry)
 		return nil
 	}
 	return s.osStep(id, "reboot", func() error {
-		log.Printf("pending %s: %s is armed: the box reboots into it", id, entry)
+		log.Printf("pending %s: %s is armed: the box reboots into it", id, r.Entry)
 		if _, err := s.systemctl("reboot"); err != nil {
 			return err
 		}
@@ -541,11 +547,11 @@ func debsUnit(id string) string { return "osbuild-fetch@debs-" + id }
 // the caller knows that no reboot has tried gen, or holds osUnits' leave.
 func (s *server) osStop(id, gen string) error {
 	for _, u := range []string{debsUnit(id) + ".service", gens.UnitName(gen)} {
-		m, err := s.unitProps(u, "ActiveState")
+		st, err := s.unitRuns(u)
 		if err != nil {
 			return err
 		}
-		if st := m["ActiveState"]; st != "" && st != "inactive" && st != "failed" {
+		if st != "" {
 			log.Printf("pending %s: %s is %s: stopped", id, u, st)
 			if _, err := s.systemctl("stop", u); err != nil {
 				return err
@@ -553,6 +559,15 @@ func (s *server) osStop(id, gen string) error {
 		}
 	}
 	return nil
+}
+
+// unitRuns is unit's ActiveState while it runs, starts, stops or waits for its next restart, and "" else.
+func (s *server) unitRuns(unit string) (string, error) {
+	m, err := s.unitProps(unit, "ActiveState")
+	if st := m["ActiveState"]; st != "inactive" && st != "failed" {
+		return st, err
+	}
+	return "", err
 }
 
 // Reconcile settles an executing os row (§5.2 recovery) from os_lock, the unit states and the records on disk that name

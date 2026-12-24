@@ -29,6 +29,13 @@ func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
 	} else if p != nil {
 		return nil, fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
 	}
+	if b.ServiceState && !noReboot { // an armed trial can boot at any reboot: only root's own takes the snapshots in its boot
+		for _, s := range Services {
+			if there, err := snapshotThere(s.pre(b.Gen)); err != nil || !there {
+				return nil, fmt.Errorf("%s has no snapshot of its state from before %s: nothing armed (%v)", s.Name, b.Gen, err)
+			}
+		}
+	}
 	cur, c, err := onCommitted()
 	if err != nil {
 		return nil, err
@@ -49,7 +56,7 @@ func arm(b Built, op, plan string, noReboot bool) (*Pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base}
+	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base, ServiceState: b.ServiceState}
 	pb, _ := json.Marshal(p)
 	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
 		return nil, err
@@ -128,7 +135,8 @@ func Disarm(gen, op, top string) error {
 }
 
 // endTrial takes trial p off grubenv, records it in failed/<gen>.json, with what the box booted, and then drops
-// pending.json (§3.3 step 6).
+// pending.json (§3.3 step 6). A service's state from before p that is not restored keeps p pending: a restore runs for a
+// pending trial alone, and not in a boot of p's generation, here with another kernel.
 func endTrial(p *Pending, booted string) error {
 	// GRUB reads /bootpart without replaying its journal: a cut inside SetGrubEnv can boot the old grubenv while the
 	// one Linux reads still arms the trial (next_entry) or makes it the default (saved_entry). This runs before
@@ -149,6 +157,13 @@ func endTrial(p *Pending, booted string) error {
 		}
 		if err := SetGrubEnv("saved_entry", c); err != nil {
 			return err
+		}
+	}
+	for _, s := range Services {
+		if c, err := s.copies(p); err != nil {
+			return err
+		} else if c != nil && c.pre && !c.failed {
+			return fmt.Errorf("the trial %s stays pending: %s's state from before it is not restored", p.Entry, s.Name)
 		}
 	}
 	rec, _ := json.Marshal(Failed{Entry: p.Entry, Plan: p.Plan, Op: p.Op, Booted: booted, At: time.Now().UTC().Format(time.RFC3339)})

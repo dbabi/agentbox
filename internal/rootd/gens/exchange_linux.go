@@ -1,7 +1,8 @@
-package rootd
+package gens
 
 import "golang.org/x/sys/unix"
 
-func exchange(a, b string) error {
+// Exchange swaps the paths a and b in one step.
+func Exchange(a, b string) error {
 	return unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE)
 }

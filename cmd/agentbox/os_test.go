@@ -25,7 +25,7 @@ func TestOSArgs(t *testing.T) {
 	got := fakeAdmin(t, `{"ok":true}`)
 	const expected = "expected --install PKG[=VERSION], --remove PKG, unit enable|disable UNIT, rollback GEN or update"
 	for _, tc := range []struct{ args, want string }{
-		{"os", "expected plan, unit, rollback, update, apply, status, health or mark-last-good"},
+		{"os", "expected plan, unit, rollback, update, apply, status, health, mark-last-good or service-state"},
 		{"os plan", "os plan: " + expected},
 		{"os apply", "os apply: " + expected},
 		{"os apply --no-reboot", "os apply: " + expected},
@@ -41,6 +41,11 @@ func TestOSArgs(t *testing.T) {
 		{"os rollback latest", `"latest" is no generation`},
 		{"os update now", "os update: " + expected},
 		{"os status x", `unexpected argument "x"`},
+		{"os service-state", "expected check ntfy|tailscale"},
+		{"os service-state check", "expected check ntfy|tailscale"},
+		{"os service-state restore ntfy", "expected check ntfy|tailscale"},
+		{"os service-state check ntfy tailscale", "expected check ntfy|tailscale"},
+		{"os service-state check ssh", `no service "ssh"`},
 		{"os frobnicate", `unknown subcommand "frobnicate"`},
 		{"os apply --approve " + strings.Repeat("a", 64), "usage"},
 		{"os plan --install hello --no-reboot", "usage"},

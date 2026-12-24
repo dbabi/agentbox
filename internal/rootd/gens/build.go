@@ -78,10 +78,11 @@ type Job struct {
 type DebSum struct{ File, Algo, Hash string }
 
 // Built is a generation that Build made: Arm sets it up for its trial, and records Base with it, the running generation's
-// Net, which Build leaves nil.
+// Net, which Build leaves nil. ServiceState is what Pending's says.
 type Built struct {
 	Gen, Kernel, Entry string
 	Base               *Net
+	ServiceState       bool
 }
 
 // Build turns job j into gen-M (§3.3 steps 3 and 4), which nothing boots: Arm sets it up for its trial, as the last step
@@ -98,7 +99,7 @@ func Build(j Job, top string) (Built, error) {
 	if err != nil {
 		return Built{}, err
 	}
-	status, err := os.ReadFile("/var/lib/dpkg/status")
+	status, err := os.ReadFile(dpkgStatus)
 	if err != nil {
 		return Built{}, err
 	}
@@ -128,6 +129,10 @@ func Build(j Job, top string) (Built, error) {
 	if err := PruneGens(top); err != nil { // failed trials and interrupted builds go before a new one starts
 		return Built{}, err
 	}
+	ids, err := pruneServices(true) // and the service snapshots they left: with no trial pending, nothing restores one
+	if err := errors.Join(err, afterDelete(ids...)); err != nil {
+		return Built{}, err
+	}
 	root, boot := filepath.Join(top, "@"+m), filepath.Join(GensDir, m)
 
 	logf("clone %s -> %s", cur, m)
@@ -139,7 +144,15 @@ func Build(j Job, top string) (Built, error) {
 		return Built{}, discardBuild(top, m, err)
 	}
 	syscall.Sync() // gen-M is complete on disk before anything says it is built, or can boot it
-	return Built{Gen: m, Kernel: k, Entry: Entry(m, k)}, nil
+	return Built{Gen: m, Kernel: k, Entry: Entry(m, k), ServiceState: movesServices(j.Actions)}, nil
+}
+
+// movesServices says whether a plan has the package of one of Services.
+func movesServices(acts []Action) bool {
+	return slices.ContainsFunc(acts, func(a Action) bool {
+		name, _, _ := strings.Cut(a.Package, ":") // apt's name:arch
+		return slices.ContainsFunc(Services, func(s Service) bool { return s.Name == name })
+	})
 }
 
 // onCommitted is the running generation and its entry, which must be the committed one: a trial is built on it, and

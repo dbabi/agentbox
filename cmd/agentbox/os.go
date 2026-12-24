@@ -15,17 +15,18 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
 )
 
 // cmdOS runs `agentbox os ...` on the box (ARCHITECTURE.md §3.3). Every change of the OS is a row of rootd's: plan, unit,
 // rollback and update ask for one that an approver signs, and root's apply has rootd run one at once (#740). The rest
-// serves the box: health checks it and tells rootd, which starts each unit that writes /bootpart, and mark-last-good is
-// firstboot's, from before rootd first runs.
+// serves the box: health checks it and tells rootd, which starts each unit that writes /bootpart, mark-last-good is
+// firstboot's, from before rootd first runs, and service-state check holds a packaged service down (#573).
 func cmdOS(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("os: expected plan, unit, rollback, update, apply, status, health or mark-last-good\n%s", usage)
+		return fmt.Errorf("os: expected plan, unit, rollback, update, apply, status, health, mark-last-good or service-state\n%s", usage)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -45,6 +46,8 @@ func cmdOS(args []string) error {
 		return pendingCall(req, "os "+args[0])
 	case "apply":
 		return osApply(args[1:])
+	case "service-state":
+		return osServiceState(args[1:])
 	}
 	fs := flag.NewFlagSet("os "+args[0], flag.ContinueOnError)
 	var run func() error
@@ -431,12 +434,30 @@ func osHealth() error {
 // the health unit's environment, a healthy trial waits, as an unhealthy one does. Only on a test box: elsewhere the hook
 // is not read, as a drop-in copied from a gate must not keep a box from committing.
 func commitHeld() bool {
-	dir := os.Getenv("AGENTBOX_TEST_OS_HOLD")
-	if dir == "" || !onTestBox() {
+	dir := osHoldDir()
+	if dir == "" {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(dir, "commit"))
 	return err == nil
+}
+
+// osHoldDir is AGENTBOX_TEST_OS_HOLD on a test box, else "".
+func osHoldDir() string {
+	if !onTestBox() {
+		return ""
+	}
+	return os.Getenv("AGENTBOX_TEST_OS_HOLD")
+}
+
+// holdRestore has reconcile wait before each step of a restore of a service's state while osHoldDir has a file by the
+// step's name (gens.Hold), so that a gate can cut the power there.
+func holdRestore() {
+	if dir := osHoldDir(); dir != "" {
+		gens.Hold = func(point string) {
+			rootd.HoldWhile(filepath.Join(dir, point), "reconcile holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
+		}
+	}
 }
 
 // memPressure is the kernel's memory PSI; a var so tests can stand in for the box.

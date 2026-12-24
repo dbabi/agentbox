@@ -29,6 +29,7 @@ const (
 var healthReads = struct {
 	systemctl func(args ...string) ([]byte, error) // its stdout
 	unitDir   func() (string, error)
+	stopped   func() ([]string, error) // the services that rootd stopped for a reboot into a trial
 	space     func() (size, free uint64, err error)
 	budgets   string
 	net       func() gens.Net
@@ -39,19 +40,20 @@ var healthReads = struct {
 		defer cancel()
 		return exec.CommandContext(ctx, "systemctl", args...).Output()
 	},
-	releaseUnitDir, quota.Space, budgets.Path, rootd.ReadNet, time.Second,
+	releaseUnitDir, rootd.StoppedUnits, quota.Space, budgets.Path, rootd.ReadNet, time.Second,
 }
 
 // boxHealth is what is wrong with the box (§3.3): the boot itself, the units, the firewall, the free space, the phone path
-// (Tailscale and its serve config, #344), and what the network gave the base of the trial that runs but not the trial.
-// trial is nil on any other boot.
+// (Tailscale and its serve config, #344), what keeps ntfy or Tailscale down (#573), and what the network gave the base of
+// the trial that runs but not the trial. trial is nil on any other boot.
 func boxHealth(trial *gens.Pending) []string {
-	return slices.Concat(gens.Health(), unitHealth(trial != nil), fwHealth(trial != nil), spaceHealth(), netHealth(trial), phoneHealth())
+	return slices.Concat(gens.Health(), unitHealth(trial != nil), fwHealth(trial != nil), spaceHealth(), netHealth(trial), phoneHealth(), serviceHealth())
 }
 
 // unitHealth is what is wrong with the units (#741): one that the release ships and that is not loaded, or is masked, an
 // enabled one that doesn't run, ntfy when it doesn't, tailscaled when it is enabled and doesn't, and any agentbox* unit
-// that failed. It looks up to five times, one second apart, as a unit that someone restarts is down for a moment.
+// that failed. It looks up to five times, one second apart, as a unit that someone restarts is down for a moment. What
+// rootd stopped for the reboot into a trial is down on purpose (#573).
 func unitHealth(trial bool) []string {
 	var bad []string
 	for i := range 5 {
@@ -100,10 +102,14 @@ func unitsDown(trial bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	stopped, err := healthReads.stopped() // after the states: rootd names a unit before it stops it
+	if err != nil {
+		return nil, err
+	}
 	var bad []string
 	now := time.Now()
 	for _, u := range units {
-		if u.ID == tailscaledSvc && !strings.HasPrefix(u.UnitFileState, "enabled") {
+		if u.ID == tailscaledSvc && !strings.HasPrefix(u.UnitFileState, "enabled") || slices.Contains(stopped, u.ID) {
 			continue
 		}
 		if why := unitDown(u, trial, now); why != "" {
