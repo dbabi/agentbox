@@ -25,6 +25,7 @@
 #          bounded (#218), and an older image that the box recorded, as after an upgrade, leaves an agent's podman. A load
 #          killed half-way leaves nothing of podman's in the agent's store, and its next start loads again. The power goes
 #          right after a load: podman may take that image for whole, but rootd loads it again. A task runs after that boot.
+#          A removed agent's archive holds no copy of the image.
 # fetch    #336 C.2: a task's curl fetches https://registry.npmjs.org/left-pad and https://pypi.org/simple/pip/ through
 #          the egress proxy, with both on common.list.
 # clis     hack/cli-gate.sh checks on this box, whose tasks run the image it built (its lines are in .vm/cli-gate.txt).
@@ -284,7 +285,8 @@ check "the power went then. After that boot, a task of ti's runs as soon as agen
 check "  ... with the image it had, and no new build" 'reaches ready 300 && only ti "$CFG" && [ "$(row | cut -d" " -f3)" = "$CFG" ] && [ -z "$(journalctl -q -b -o cat -u "osbuild-image@*")" ]'
 check "  ... and rootd loads tj's image again, whole: a power cut can take files of a load that podman takes for whole" '
   has "[\"ti\",\"tj\"]" && journalctl -q -b -u agentbox-rootd.service -o cat | grep "agent tj has $CFG, loaded in" && whole tj && runs tj true'
-check "agent remove tj" '$B agent remove --name tj'
+check "agent remove tj: its archive has its workspace, and its podman store without the copy of the image" '
+  a=$A/data/archive/agent-$(($(id -u ag-tj) - 70000)); [ -e $W/../tj ] && [ ! -e $a ] && $B agent remove --name tj && ls -lA $a $a/agent $a/agent/storage && [ -d $a/workspace ] && [ -d $a/agent/storage ] && [ -z "$(ls -A $a/agent/storage)" ]'
 timeout 600 systemctl is-system-running --wait
 EOF
   postlude; } | guest ;;
