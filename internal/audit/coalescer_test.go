@@ -116,8 +116,9 @@ func TestCoalescer(t *testing.T) {
 	}
 }
 
-// The cap (#284): a group, one task's refusals by one enforcer, sends at most 500 records. Past that each refusal gets
-// its own id and sends nothing but is counted, and Flush at the task's end sends the count as one DENY_FLOOD{task, by,
+// The cap (#284): a group, one task's refusals by one enforcer, sends at most 500 records. Past that a refusal sends
+// nothing but is counted, and gets the id of the group's last record, so every id a task is given has a record (#428);
+// an ask keeps its own, which the task waits on. Flush at the task's end sends the count as one DENY_FLOOD{task, by,
 // count} after the windows' counts. Repeats of an open window are counted in it, cap or not. Another task and another
 // enforcer have their own group. A group with no task (rootd's, one per broker) ends with each Period.
 func TestCoalescerCap(t *testing.T) {
@@ -128,13 +129,23 @@ func TestCoalescerCap(t *testing.T) {
 		return ops.DenyRecord{ID: ids.New(ids.Denial), Code: "EGRESS_NAME_REJECTED", What: "non_public", By: by, Task: task,
 			Subject: &ops.Subject{Host: fmt.Sprintf("h%d.example.com", i), Port: 443}}
 	}
+	last := ""
 	for i := range 510 {
-		if r := rec(task, "proxy", i); c.Deny(r) != r.ID {
-			t.Fatalf("refusal %d: not its own id", i)
+		r := rec(task, "proxy", i)
+		if i < 500 {
+			last = r.ID
+		}
+		if got := c.Deny(r); got != last {
+			t.Fatalf("refusal %d got %s, want %s: its own id, or the 500th's past the cap", i, got, last)
 		}
 	}
 	if n := len(queued(t, c)); n != 500 {
 		t.Fatalf("510 refusals for one task sent %d records, want 500", n)
+	}
+	ask := rec(task, "proxy", 600)
+	ask.ID = ids.New(ids.Pending)
+	if got := c.Deny(ask); got != ask.ID {
+		t.Fatalf("an ask past the cap got %s, not its own id", got)
 	}
 	first := rec(task, "proxy", 0)
 	if c.Deny(first) == first.ID { // h0's window is open: a repeat, not a refusal past the cap
@@ -150,7 +161,7 @@ func TestCoalescerCap(t *testing.T) {
 	if len(q) != 2 || q[0]["type"] != "DENY" || q[0]["count"] != int64(2) {
 		t.Fatalf("Flush sent %v, want h0's count, then one DENY_FLOOD", q)
 	}
-	one(t, q[1:], "DENY_FLOOD", map[string]any{"task": task, "by": "proxy", "count": 10})
+	one(t, q[1:], "DENY_FLOOD", map[string]any{"task": task, "by": "proxy", "count": 11})
 	c.Flush(task)
 	if q := queued(t, c); len(q) != 0 {
 		t.Fatalf("a second Flush sent %v", q)
@@ -165,7 +176,7 @@ func TestCoalescerCap(t *testing.T) {
 
 	p := &Coalescer{Send: func(map[string]any) error { return nil }, Now: clk.now, Period: time.Hour}
 	for i := range 501 {
-		p.Deny(rec("", "keys", i))
+		last = p.Deny(rec("", "keys", i))
 	}
 	if n := len(queued(t, p)); n != 500 {
 		t.Fatalf("501 refusals in one group sent %d records, want 500", n)
@@ -175,14 +186,31 @@ func TestCoalescerCap(t *testing.T) {
 	if q := queued(t, p); len(q) != 0 {
 		t.Fatalf("before the period's end: %v", q)
 	}
-	if r := rec("", "keys", 600); p.Deny(r) != r.ID || len(queued(t, p)) != 0 {
-		t.Fatal("past the cap in the same period, a refusal sent a record")
+	if p.Deny(rec("", "keys", 600)) != last || len(queued(t, p)) != 0 {
+		t.Fatal("past the cap in the same period, a refusal sent a record, or got an id with none")
 	}
 	clk.add(time.Minute)
 	p.tick()
 	one(t, queued(t, p), "DENY_FLOOD", map[string]any{"by": "keys", "count": 2})
 	if r := rec("", "keys", 700); p.Deny(r) != r.ID || len(queued(t, p)) != 1 {
 		t.Fatal("in the next period, a refusal sent no record")
+	}
+}
+
+// One task's refusals drop no other task's record (#428): with none sent yet, the queue takes all that 16 tasks past
+// their cap send, which is 500 records, 500 counts and a DENY_FLOOD each.
+func TestCoalescerQueue(t *testing.T) {
+	c := &Coalescer{}
+	for range 16 {
+		task := ids.New(ids.Task)
+		for i := range 2 * (denyCap + 1) {
+			c.Deny(ops.DenyRecord{ID: ids.New(ids.Denial), Code: "EGRESS_NOT_ALLOWLISTED", By: "proxy", Task: task,
+				Subject: &ops.Subject{Host: fmt.Sprintf("h%d.example.com", i%(denyCap+1)), Port: 443}})
+		}
+		c.Flush(task)
+	}
+	if n, want := len(c.q), 16*(2*denyCap+1); n != want {
+		t.Fatalf("the queue took %d records, want all %d", n, want)
 	}
 }
 

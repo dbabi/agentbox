@@ -88,8 +88,8 @@ func localCall(t *testing.T, s *Server, task *broker.Task, body string) (*http.R
 }
 
 var (
-	ta = &broker.Task{ID: "task_01JTAINTEDAAAAAAAAAAAAAAAA", Agent: "ga", Trace: "trace_01JAAAAAAAAAAAAAAAAAAAAAAA"}
-	tb = &broker.Task{ID: "task_01JCLEANBBBBBBBBBBBBBBBBBB", Agent: "gb", Trace: "trace_01JBBBBBBBBBBBBBBBBBBBBBBB"}
+	ta = &broker.Task{ID: "task_01JTA1NTEDAAAAAAAAAAAAAAAA", Agent: "ga", Trace: "trace_01JAAAAAAAAAAAAAAAAAAAAAAA"}
+	tb = &broker.Task{ID: "task_01JC1EANBBBBBBBBBBBBBBBBBB", Agent: "gb", Trace: "trace_01JBBBBBBBBBBBBBBBBBBBBBBB"}
 )
 
 // The local LLM (§6.3): the body rebuilt from the field list, with the dropped names on the 200; a clean caller never
@@ -98,6 +98,7 @@ var (
 func TestLocal(t *testing.T) {
 	l, fl := newLocal(t, map[string]bool{ta.ID: true})
 	s, _ := localServer(l)
+	_, next := denyRecs(t, s)
 	resp, inst := localCall(t, s, tb, `{"messages":[{"role":"user","content":"hi"}],"grammar":"x","n_probs":3,"model":"m","stream":true,
 		"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"array","minItems":9,"maxItems":1}}}],"tool_choice":"required","temperature":0.2}`)
 	got := <-fl.bodies
@@ -105,6 +106,10 @@ func TestLocal(t *testing.T) {
 		!strings.Contains(resp.Header.Get("Agentbox-Denial"), "code=KEYS_REQUEST_REJECTED") || got["max_tokens"] != 100.0 || got["grammar"] != nil ||
 		got["tools"] != nil || got["tool_choice"] != nil || got["temperature"] != 0.2 {
 		t.Errorf("rebuild: %d instance %d, %d recycles, %v %v", resp.StatusCode, inst, fl.recycles.Load(), resp.Header, got)
+	}
+	if r := next(); r["what"] != "dropped_field" || r["task"] != tb.ID || r["detail"] != "grammar,model,n_probs,stream,tool_choice,tools" ||
+		!strings.Contains(resp.Header.Get("Agentbox-Denial"), "id="+r["id"].(string)) { // #428
+		t.Errorf("header %s, record %v", resp.Header.Get("Agentbox-Denial"), r)
 	}
 	if resp, _ := localCall(t, s, tb, `{"messages":[],"max_tokens":101}`); resp.StatusCode != 403 {
 		t.Errorf("max_tokens over the cap: %d", resp.StatusCode)

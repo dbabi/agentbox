@@ -63,15 +63,15 @@ func cmdKeys(args []string) error {
 	}
 	defer ledger.Close()
 	send := func(rec map[string]any) error { return audit.Send(keysAuditSock, rec) }
-	deny := &audit.Coalescer{Send: send} // the task sockets' admission refusals (§9, #457): DENY_FLOOD at each revoke
+	deny := &audit.Coalescer{Send: send} // keys' own refusals and its task sockets' (§9, #428, #457): DENY_FLOOD at each revoke
 	go deny.Run(context.Background())
 	tr := dial.Dialer{Sock: keysResolveSock}.Transport()
 	tr.DisableCompression = true // keys scans the reply as the vendor sent it
 	ks := &keys.Server{Ledger: ledger, Transport: tr,
 		Upstream: map[string]string{"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"},
 		Key:      func(vendor string) string { return credential(creds, keys.CredName[vendor]) },
-		Audit:    send,
-		Limits:   keysLimits, ServerTools: func() []string { return readList(keysPolicy) },
+		Audit:    send, Deny: deny.Deny,
+		Limits: keysLimits, ServerTools: func() []string { return readList(keysPolicy) },
 		// a new Local counts the instance dirty until rootd restarted it for this process (#287); the restart waits up to a
 		// minute for the last one, then for the stop and a ready new instance
 		Local: &keys.Local{Socket: llm.TaskSock, MaxTokens: keys.LocalMaxTokens, Tainted: tainted,

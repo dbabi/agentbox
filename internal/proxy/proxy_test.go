@@ -92,6 +92,8 @@ type rig struct {
 	deny   []ops.DenyRecord // what the proxy gave Deny
 	denyID string           // if set, the id Deny returns, as audit.Coalescer does for a repeat
 	down   bool             // auditd NACKs
+
+	auditd func(rec map[string]any) error // if set, a real auditd, which gets each record too
 }
 
 func newRig(t *testing.T, lists map[string]string) *rig {
@@ -109,6 +111,9 @@ func newRig(t *testing.T, lists map[string]string) *rig {
 			return errors.New("auditd down")
 		}
 		r.taint = append(r.taint, rec)
+		if r.auditd != nil {
+			return r.auditd(rec)
+		}
 		return nil
 	}, Deny: func(d ops.DenyRecord) string {
 		r.mu.Lock()
