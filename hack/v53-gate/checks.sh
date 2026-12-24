@@ -10,6 +10,7 @@ G=/run/v53 B=/var/lib/agentbox/current/bin/agentbox RS=/run/systemd/system
 DB=/var/lib/agentbox/rootd.db A=/var/lib/agentbox/audit GIT=/var/lib/agentbox/git
 PAD=/var/lib/agentbox/v53-pad.log HOLD=/var/lib/agentbox/v53-claim-hold
 DS=/run/agentbox-llm-decide/llama.sock TS=/var/lib/agentbox/test-tailscale
+LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf # internal/llm's pin
 # RUN: setup's own hex, in the names a box keeps for good (an approver's, a repo's), so a rerun on the same disk asks anew
 RUN=$(cat $G/run 2>/dev/null || :)
 check() { if (eval "$2") >>$G/check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
@@ -96,6 +97,9 @@ relay() { echo "$1" > $G/relay.reply; [ ! -S $DS ] || return 0
   /run/gg/relay $DS $G/relay.reply $G/relay.log > $G/relay.out 2>&1 < /dev/null &
   i=0; until [ -S $DS ]; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.1; done; chown agentbox-llm-decide:agentbox $DS && chmod 0660 $DS; }
 norelay() { pkill -f '^/run/gg/relay ' || :; rm -f $DS; }
+# nomodel: decide's real instance is off, and so is its socket. The model goes too: with the sockets stopped, a model on
+# the disk is an alert (decide_off), and with it there the fetch unit does nothing
+nomodel() { systemctl stop "agentbox-llm-proxy@*.socket" "agentbox-llm-proxy@*.service" "agentbox-llm@*.service"; rm -f $LM; }
 relayed() { wc -l < $G/relay.log; } # the questions the relay got
 # label ID: the label decide gave row ID, "<word> <p>", or none
 label() { sq 'select coalesce(json_extract(label, "$.choice") || " " || round(json_extract(label, "$.p"), 4), "none") from pending where id=?' "$1"; }
@@ -237,7 +241,7 @@ printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=o
 python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["Self"]["Tags"] = ["tag:agentbox"]; json.dump(m, open(sys.argv[1], "w"))' $TS/status.json
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 check "rootd with no launch, the pad log and the claim hold, and its own file.write; agentboxd with sh and the app other missing for Cedar; decide off" '
-  systemctl is-active -q agentbox-rootd.service agentboxd.service && ! systemctl show -P Environment agentbox-rootd.service | grep -q GATE_EFFECT && norelay &&
+  systemctl is-active -q agentbox-rootd.service agentboxd.service && ! systemctl show -P Environment agentbox-rootd.service | grep -q GATE_EFFECT && nomodel && norelay &&
   systemctl stop ntfy.service'
 chmod 0755 $G && chmod 0644 $G/probe.py $G/ks.py
 check "the agents: va (A), vb (B), vc for the asks, vi for the isolation runs, vu clean and vt tainted for the taint shape, vd for the decoded outcomes" '
@@ -632,7 +636,6 @@ norelay
 ;;
 decide)
 # --- C-G7, C-G5: an ask from decide against one from a missing permit, on the real agentbox-llm@decide (#287, #31) ---
-LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf
 norelay
 touch /etc/agentbox/gate-model-fetch
 check "the fetch unit installs the pinned model the Mac staged, with no download, and decide's instance runs behind its socket" '
@@ -681,8 +684,7 @@ for op in file.write gh.pr.comment; do
     alike $op 2 && risky "$(pnd $G/cause-$op-decide)" && for f in $G/cause-$op-*; do [ $f = $G/cause-$op-decide ] || ! risky "$(pnd $f)" || exit 1; done'
 done
 check "C-G7: 0 PAD_OVERRUN records in the decide stage" '[ "$(overruns)" = "$before" ]'
-systemctl stop "agentbox-llm-proxy@*.socket" "agentbox-llm-proxy@*.service" "agentbox-llm@*.service"
-rm -f $LM # with its sockets stopped, a model on the disk would be an alert (decide_off)
+nomodel
 ;;
 deploy)
 # --- C-G7: A deploys a name B uses, and gets an app of its own, whose number it never reads ---
