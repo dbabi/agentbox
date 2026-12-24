@@ -19,9 +19,9 @@
 #           /usr/local empty, its /etc holds the public files of its mode's list and no other, it sees no terminal, and it
 #           writes only its /tmp and /var/tmp (#877). Without those properties root does all of that.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
-#           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. Root's os
-#           plan runs the lists, plan and debs units and keeps the plan, its .debs, lists and apt config in
-#           os/plans/<hash>/, out of CAS; its origins are suites and keys, and no apt output reaches the terminal.
+#           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. boxadmin's
+#           os plan, with no sudo, binds the same closure in a row that waits for an approver's signature (#740): nothing
+#           is downloaded or built, and no apt output reaches the terminal.
 # reads     os.generations lists the booted, committed generation; pkg.search gives hello's newest version and suite,
 #           and at most 50 rows, each in its grammar.
 # admission PLAN-6: with os.plan_max_bytes at 256 MiB, texlive-full gets closure_too_large, and a second task's ask of an
@@ -254,12 +254,11 @@ check "  ... its CAS reservation is the .deb's size" '[ "$(sq "select bytes from
 T2=$(tnew ob)
 check "a word the lists don't hold is INVALID_ARGS at its pointer, before any unit" 'u=$(units); rpc ob $T2 os.pkg.install "{\"packages\":[\"hello\",\"no-such-package-x\"]}" > $G/p2.out; cat $G/p2.out;
   grep -q "\"code\":\"INVALID_ARGS\"" $G/p2.out && grep -q "\"pointer\":\"/packages/1\"" $G/p2.out && [ "$(units)" = "$u" ]'
-check "root's os plan runs the lists, plan and debs units" 'u=$(units); $A os plan --install hello > $G/rp.out 2> $G/rp.err; cat $G/rp.out $G/rp.err; [ $(( $(units) - u )) -ge 3 ]'
-RH=$(sed -n "s/^plan sha256: //p" $G/rp.out)
-check "  ... and keeps the plan, its .debs, lists and apt config in os/plans/<hash>/, out of CAS" '[ -n "$RH" ] && [ -f $M/os/plans/$RH/plan.json ] && ls $M/os/plans/$RH/debs/hello_*.deb &&
-  [ -f $M/os/plans/$RH/etc/apt.conf ] && ls $M/os/plans/$RH/state/lists/*_InRelease && [ "$(casls)" = "$C0" ]'
-check "  ... its origins are a suite and a key, never apt's label" 'grep -Eq "Inst hello .*\(\"ubuntu/resolute(-[a-z]+)? F6ECB3762474EDA9D21B7022871920D1991BC93C\"\)" $G/rp.out'
-check "  ... no apt output reached the terminal" '! grep -Eq "^(Get|Hit|Ign|Err|Reading|Building|Fetched|W:|E:)" $G/rp.out $G/rp.err && grep -q "^os: plan: lists" $G/rp.err'
+check "boxadmin's os plan, with no sudo, runs a plan unit and leaves a row that waits for an approver's signature" 'u=$(units); runuser -u boxadmin -- $A os plan --install hello > $G/rp.out 2> $G/rp.err; cat $G/rp.out $G/rp.err
+  sed -n "s/^\(pnd_[0-9A-Z]*\) waits for an approver.s signature: .*/\1/p" $G/rp.out > $G/rp.id; [ -s $G/rp.id ] && [ "$(units)" -gt "$u" ] && [ "$(sq "select state from pending where id=?" $(cat $G/rp.id))" = pending ]'
+check "  ... it binds the closure that the task's ask binds" 'q="select json_extract(bound, \"\$.closureHash\") from pending where id=?"; a=$(sq "$q" $(cat $G/p1.id)) b=$(sq "$q" $(cat $G/rp.id)); echo "$a $b"; [ -n "$a" ] && [ "$a" = "$b" ]'
+check "  ... nothing is downloaded or built, and the OS lock is free" '[ "$(casls)" = "$C0" ] && ! journalctl -b -o cat --no-pager | grep -Eq "^Started osbuild-(fetch@debs|apply@)" && runuser -u boxadmin -- $A os status | tee /dev/stderr | grep -qx "OS lock:     free"'
+check "  ... no apt output reached the terminal" '! grep -Eq "^(Get|Hit|Ign|Err|Reading|Building|Fetched|W:|E:)" $G/rp.out $G/rp.err'
 check "the host's apt config, lists and archives did not change" '[ "$(hostapt)" = "$H0" ]'
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"

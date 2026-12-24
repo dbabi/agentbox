@@ -76,38 +76,6 @@ func nextGen(tx *sql.Tx, last int) (int, error) {
 	return m, err
 }
 
-// TakeGen names the generation of root's own apply (until #740 moves it onto a row), with last the highest number on
-// disk. A held os_lock is busy. The apply calls it under gens' flock, and rootd takes os_lock under the same flock, so
-// whichever comes second sees the other.
-func TakeGen(db *sql.DB, last int) (string, error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	l, err := readOSLock(tx)
-	if err != nil {
-		return "", err
-	}
-	if l.op != "" {
-		return "", errors.New("busy: " + l.why())
-	}
-	m, err := nextGen(tx, last)
-	if err == nil {
-		err = tx.Commit()
-	}
-	return gens.Gen(m), err
-}
-
-// OSFree is the root apply's first check: busy while a row holds os_lock. TakeGen checks it again.
-func OSFree(db *sql.DB) error {
-	l, err := readOSLock(db)
-	if err == nil && l.op != "" {
-		err = errors.New("busy: " + l.why())
-	}
-	return err
-}
-
 func (l osHeld) why() string {
 	return fmt.Sprintf("%s holds the OS lock for %s (%s)", l.op, gens.Gen(l.gen), l.state)
 }
@@ -118,6 +86,8 @@ type osBox struct {
 	pending func() (*gens.Pending, error)
 	failed  func(gen string) (*gens.Failed, error)
 	bootID  func() (string, error)
+	saved   func() (string, error)                       // grubenv's saved_entry
+	stale   func() (string, error)                       // gens.StaleGrub
 	last    func() (int, error)                          // the highest generation number on disk
 	flock   func(wait bool) (func(), error)              // gens.Lock
 	free    func() (uint64, error)                       // the pool's free bytes, every write counted
@@ -127,14 +97,19 @@ type osBox struct {
 	flockWait, rebootWait time.Duration
 }
 
-var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, lastGen, gens.Lock, poolFree, bootRoom, gens.RunApply,
-	time.Minute, 10 * time.Minute}
+var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, lastGen, gens.Lock, poolFree, bootRoom,
+	gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
 	if s.osb != nil {
 		return s.osb
 	}
 	return &hostOS
+}
+
+func savedEntry() (string, error) {
+	env, err := gens.ReadGrubEnv()
+	return env["saved_entry"], err
 }
 
 // lastGen is the highest generation number on disk: of a boot dir, of a subvolume, which rootd sees only in btrfs's
@@ -202,9 +177,8 @@ func bootRoom(gen string) (dir, free uint64, err error) {
 	return dir, uint64(st.Bavail) * uint64(st.Bsize), err
 }
 
-// osBusy says why no OS change may start now, "" if one may: a row holds os_lock, or a trial is pending, root's own
-// included. Every os binder, maint and the root apply ask it first, so a refused one writes nothing. What can't be read
-// is busy.
+// osBusy says why no OS change may start now, "" if one may: a row holds os_lock, or a trial is pending, also one with no
+// row. Every os binder and maint ask it first, so a refused one writes nothing. What can't be read is busy.
 func (s *server) osBusy() string {
 	l, err := readOSLock(s.reader())
 	if err == nil && l.op != "" {
@@ -224,8 +198,8 @@ func (s *server) osBusy() string {
 }
 
 // takeOS takes os_lock for row id, which builds plan, with gen-M's number in the same transaction, or says why not. It
-// holds gens' flock meanwhile, as an os command of root's does for its whole build, and waits up to flockWait for it: a
-// health run holds it for seconds.
+// holds gens' flock meanwhile, as each osbuild-apply@ unit does for its whole run, and waits up to flockWait for it: one
+// that restores saved_entry holds it for seconds.
 func (s *server) takeOS(id, plan string) (busy string, err error) {
 	b := s.box()
 	var unlock func()
@@ -248,11 +222,8 @@ func (s *server) takeOS(id, plan string) (busy string, err error) {
 	if err != nil {
 		return "", err
 	}
-	for _, d := range []string{gens.ResultFile("*"), gens.JobFile("*")} { // earlier rows': each has ended
-		old, _ := filepath.Glob(filepath.Join(b.dir, d))
-		for _, f := range old {
-			os.Remove(f)
-		}
+	for _, f := range []string{gens.ResultFile(id), gens.JobFile(id)} { // earlier rows': each has ended; and an earlier release's root plans
+		os.RemoveAll(filepath.Dir(filepath.Join(b.dir, f)))
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -427,9 +398,9 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 	gen := gens.Gen(l.gen)
 	entry, err := s.osBuild(id, gen, b, p, raw)
 	if err == nil {
-		err = s.osReboot(id, gen, entry, b)
+		err = s.osReboot(id, gen, entry, b, p.noReboot)
 	}
-	if errors.Is(err, errOSLeft) {
+	if err == nil || errors.Is(err, errOSLeft) { // armed for root's own reboot, or rootd stops
 		return effectOut{unknown: true, err: err}
 	}
 	log.Printf("pending %s: %s: %s", id, gen, escaped(err.Error())) // one line: a package's file names can be in it
@@ -458,20 +429,20 @@ func (s *server) osBuild(id, gen string, b osplan.Bound, p pendingP, raw json.Ra
 		return "", err
 	}
 	job := filepath.Join(s.box().dir, gens.JobFile(id))
-	if err := os.MkdirAll(filepath.Dir(job), 0o755); err != nil { // as the root planner makes it
+	if err := os.MkdirAll(filepath.Dir(job), 0o700); err != nil {
 		return "", err
 	}
 	if err := gens.WriteAtomic(job, raw, 0o600); err != nil {
 		return "", err
 	}
 	defer os.Remove(job)
-	u := gens.ApplyUnit{Mode: gens.ApplyBuild, Gen: gen, Op: id, Exe: s.osp.exe, Closure: b.ClosureHash, Debs: debs, Reserve: bud.Get("disk.reserve_bytes")}
+	u := gens.ApplyUnit{Mode: gens.ApplyBuild, Gen: gen, Op: id, Closure: b.ClosureHash, Debs: debs, Reserve: bud.Get("disk.reserve_bytes")}
 	err = s.osStep(id, "build", func() error {
 		log.Printf("pending %s: unit %s builds %s", id, gens.UnitName(gen), gen) // the gates count builds by this line
 		if s.cfg.SealCrash != nil {
 			go s.crashOnce(filepath.Join(gensDir, gen))
 		}
-		return s.box().apply(u)
+		return s.applyNow(u)
 	})
 	if errors.Is(err, errOSLeft) {
 		return "", err
@@ -507,20 +478,25 @@ func (s *server) crashOnce(dir string) {
 }
 
 // osReboot is an os row's one reboot step (§3.3 step 5), which nothing follows but the reboot: an armed trial boots at
-// the next reboot of any cause, and health commits it, so nothing may end the row after the arm but its trial. Under the
-// lock it checks the base once more, arms gen in osbuild-apply@ --arm, and reboots. An error means the box still runs
-// the base, with gen armed or not: osDiscard takes it back.
-func (s *server) osReboot(id, gen, entry string, b osplan.Bound) error {
+// the next reboot of any cause and commits once healthy, so nothing may end the row after the arm but its trial. Under
+// the lock it checks the base once more, arms gen in osbuild-apply@ --arm, and reboots; root's noReboot (#740) leaves
+// that reboot to root, and is the one nil. An error means the box still runs the base, with gen armed or not: osDiscard
+// takes it back.
+func (s *server) osReboot(id, gen, entry string, b osplan.Bound, noReboot bool) error {
 	if err := s.osStep(id, "arm", func() error {
 		if why := s.osStale(b); why != "" {
 			return errors.New("stale_base: " + why)
 		}
-		return s.box().apply(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Exe: s.osp.exe, Closure: b.ClosureHash, Entry: entry})
+		return s.applyNow(gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Op: id, Closure: b.ClosureHash, Entry: entry, NoReboot: noReboot})
 	}); err != nil {
 		return err
 	}
 	if err := s.moveOS(id, "armed"); err != nil {
 		return err
+	}
+	if noReboot {
+		log.Printf("pending %s: %s is armed: the next reboot tries it", id, entry)
+		return nil
 	}
 	return s.osStep(id, "reboot", func() error {
 		log.Printf("pending %s: %s is armed: the box reboots into it", id, entry)
@@ -537,25 +513,10 @@ func (s *server) osReboot(id, gen, entry string, b osplan.Bound) error {
 // takes back its one-time boot and deletes it. An error means it may still be armed, and then the row may not end. A
 // generation that is only left over goes with the next build's prune.
 func (s *server) osDiscard(id, gen string) error {
-	for _, u := range []string{debsUnit(id) + ".service", gens.UnitName(gen)} {
-		m, err := s.unitProps(u, "ActiveState")
-		if err != nil {
-			return err
-		}
-		if st := m["ActiveState"]; st != "" && st != "inactive" && st != "failed" {
-			log.Printf("pending %s: %s is %s: stopped", id, u, st)
-			if _, err := s.systemctl("stop", u); err != nil {
-				return err
-			}
-		}
+	if err := s.osStop(id, gen); err != nil {
+		return err
 	}
-	exe, err := os.Executable()
-	if s.osp != nil {
-		exe, err = s.osp.exe, nil
-	}
-	if err == nil {
-		err = s.box().apply(gens.ApplyUnit{Mode: gens.ApplyDisarm, Gen: gen, Op: id, Exe: exe})
-	}
+	err := s.applyNow(gens.ApplyUnit{Mode: gens.ApplyDisarm, Gen: gen, Op: id})
 	if err == nil {
 		return nil
 	}
@@ -569,10 +530,30 @@ func (s *server) osDiscard(id, gen string) error {
 // debsUnit is the osbuild-fetch@ instance that downloads row id's .debs.
 func debsUnit(id string) string { return "osbuild-fetch@debs-" + id }
 
+// osStop stops what still fetches, builds or arms row id's gen. A commit and a settle of gen have the same unit name, so
+// the caller knows that no reboot has tried gen, or holds osUnits' leave.
+func (s *server) osStop(id, gen string) error {
+	for _, u := range []string{debsUnit(id) + ".service", gens.UnitName(gen)} {
+		m, err := s.unitProps(u, "ActiveState")
+		if err != nil {
+			return err
+		}
+		if st := m["ActiveState"]; st != "" && st != "inactive" && st != "failed" {
+			log.Printf("pending %s: %s is %s: stopped", id, u, st)
+			if _, err := s.systemctl("stop", u); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Reconcile settles an executing os row (§5.2 recovery) from os_lock, the unit states and the records on disk that name
-// its id. It never builds, arms or reboots. A trial that waits for health, or for the health run that marks a fallback,
-// stays executing. A committed gen-M is executed; a failed trial, once failed/<gen>.json is on disk, is pruned, and
-// anything that never got its reboot is disarmed and discarded: both are EFFECT_FAILED.
+// its id. It never builds, arms or reboots. First it tends what the last boot left (tendOS, #740), which marks a trial the
+// box fell back from failed. A trial that waits for health, or for the reboot root's noReboot left to root, stays
+// executing. A committed gen-M is executed, also while its commit's unit still prunes; a failed trial is pruned, and
+// anything that never got its reboot is disarmed and discarded, after what an earlier rootd left at work on it stops: both
+// are EFFECT_FAILED, and wait for any other unit to end.
 func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	id, b := row.ID, s.box()
 	wait := func(why string) reply {
@@ -592,6 +573,13 @@ func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		return failed("it holds no OS lock, so nothing of it can be found") // its Recheck takes one before any INTENT
 	}
 	gen := gens.Gen(l.gen)
+	release, held := s.osUnits()
+	if held == nil {
+		defer release()
+		if err := s.tendOS(); err != nil {
+			return wait(err.Error())
+		}
+	}
 	trial, terr := b.pending()
 	rec, ferr := b.failed(gen)
 	bid, ierr := b.bootID()
@@ -601,27 +589,39 @@ func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		return wait(err.Error())
 	}
 	cg, _, _ := gens.ParseEntry(c)
-	why := gen + " was never armed: rootd or the box stopped before its trial"
+	why, tried := gen+" was never armed: rootd or the box stopped before its trial", false
+	if trial != nil && trial.Op == id && (trial.BootID != bid || trial.NoReboot) && l.state == "built" {
+		if err := s.moveOS(id, "armed"); err != nil { // rootd or the box went down between the arm and the lock's move
+			return wait(err.Error())
+		}
+	}
 	switch {
 	case trial != nil && trial.Op != id:
 		return wait("another trial is pending: " + trial.Entry)
+	case trial != nil && trial.BootID != bid && trial.Entry == gens.Entry(bg, bk):
+		return wait("the trial of " + trial.Entry + " runs: it commits once healthy, or the boot deadline falls back")
 	case trial != nil && trial.BootID != bid:
-		if l.state == "built" { // the box went down between the arm and the lock's move
-			if err := s.moveOS(id, "armed"); err != nil {
-				return wait(err.Error())
-			}
-		}
-		if trial.Entry == gens.Entry(bg, bk) {
-			return wait("the trial of " + trial.Entry + " runs: health commits it, or the boot deadline falls back")
-		}
-		return wait("the box fell back from " + trial.Entry + ": the next health run marks it failed")
+		return wait(fmt.Sprintf("the box fell back from %s, which no unit marked failed yet: %v", trial.Entry, held))
+	case trial != nil && trial.NoReboot: // no retry, so no sweep logs it: armedAlert says it once a day
+		return reply{"ok": false, "id": id, "state": "executing", "error": trial.Entry + " waits for root's reboot"}
 	case trial != nil:
 		why = gen + " was armed, and no reboot came"
 	case cg == gen:
 		log.Printf("pending %s: %s is committed: RESULT executed", id, gen)
 		return s.result(id, p, "executed", ops.Denial{}, map[string]any{"gen": int64(l.gen)}, "")
 	case rec != nil && rec.Op == id:
-		why = "the trial of " + rec.Entry + " failed: the box ran " + rec.Booted + " instead"
+		why, tried = "the trial of "+rec.Entry+" failed: the box ran "+rec.Booted+" instead", true
+	}
+	if held != nil && !tried { // the unit an earlier rootd started for gen holds gens' flock while it runs
+		if err := s.osStop(id, gen); err != nil {
+			return wait(err.Error())
+		}
+		if release, held = s.osUnits(); held == nil {
+			defer release()
+		}
+	}
+	if held != nil {
+		return wait(held.Error())
 	}
 	log.Printf("pending %s: %s: discarded", id, why)
 	if err := s.osDiscard(id, gen); err != nil {
@@ -630,11 +630,25 @@ func (k osPkg) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	return failed(why)
 }
 
-// settleOS runs Reconcile for the row that holds os_lock now, not at the next sweep: at rootd's start, once it listens,
-// as a discard's qgroup check asks it, and for os.settled.
+// settleOS runs Reconcile for the row that holds os_lock now, not at the next sweep, or with no such row tends what the
+// last boot left (tendOS): at rootd's start, once it listens, as a discard's qgroup check asks it, for os.settled, and
+// after a commit.
 func (s *server) settleOS() {
 	l, err := readOSLock(s.reader())
-	if err != nil || l.op == "" {
+	if err != nil {
+		log.Printf("the OS lock: %v", err)
+		return
+	}
+	if l.op == "" {
+		if release, err := s.osUnits(); err == nil {
+			defer release()
+			if err := s.tendOS(); err != nil {
+				log.Printf("os: %v", err)
+			}
+		}
+		return
+	}
+	if _, busy := s.inflight.Load(l.op); busy { // it runs or settles now, and health asks every 50 s
 		return
 	}
 	if rep := s.reconcileRow(l.op); rep["retry"] == true {
@@ -642,26 +656,27 @@ func (s *server) settleOS() {
 	}
 }
 
-// osSettled is os.settled{gen} on rootd-admin.sock from uid 0: agentbox os health sends it once a trial committed or was
-// marked failed. It only says when to look: the lock and the records on disk decide, and gen is not read.
+// osSettled is os.settled{gen} on rootd-admin.sock from uid 0: a commit's unit sends it once the trial is the default, and
+// each health run of the committed generation. It only says when to look: the lock and the state on disk decide, and gen
+// is not read.
 func (s *server) osSettled(p peer) reply {
 	if p.uid != 0 {
 		return fail("bad_request")
 	}
-	go s.settleOS() // health holds gens' flock, which a prune waits for, until this answers
+	go s.settleOS()
 	return reply{"ok": true}
 }
 
 // armedEvery is how often an armed trial with no row alerts.
 const armedEvery = 24 * time.Hour
 
-// armedAlert is the sweep's look at a trial that root's apply --no-reboot armed and no reboot has tried yet: it holds
-// every OS change, and the next reboot of any cause boots it, so it alerts once a day. The time of the last alert is in
-// memory: a rootd restart may send one more.
+// armedAlert is the sweep's look at a trial that root's apply --no-reboot armed and no reboot has tried yet, also an
+// earlier release's, which has no row: it holds every OS change, and the next reboot of any cause boots it, so it alerts
+// once a day. The time of the last alert is in memory: a rootd restart may send one more.
 func (s *server) armedAlert() {
 	b := s.box()
 	p, err := b.pending()
-	if err != nil || p == nil || p.Op != "" {
+	if err != nil || p == nil || p.Op != "" && !p.NoReboot {
 		return
 	}
 	if bid, err := b.bootID(); err != nil || bid != p.BootID {
@@ -680,13 +695,7 @@ func (s *server) armedAlert() {
 		return
 	}
 	s.armedAt = now
-	msg := "the one-time boot of " + p.Gen + " waits for a reboot: until then every OS change is refused busy, and any reboot tries it"
-	log.Printf("ALERT %s", msg)
-	if s.cfg.Alert != nil {
-		if err := s.cfg.Alert("agentbox: os apply", msg); err != nil {
-			log.Printf("alert not queued: %v", err)
-		}
-	}
+	s.alertOS("the one-time boot of " + p.Gen + " waits for a reboot: until then every OS change is refused busy, and any reboot tries it")
 }
 
 // osNote is what a human on the box should know of an OS change under way (§3.2): what holds the OS, and that what they
@@ -700,9 +709,7 @@ func noteOf(q rowQuerier, b *osBox) (osNote, error) {
 	}
 	gen, n := gens.Gen(l.gen), osNote{lock: "free"}
 	if l.op != "" {
-		var name string
-		q.QueryRow(`SELECT coalesce(json_extract(op, '$.name'), '') FROM pending WHERE id = ?`, l.op).Scan(&name)
-		n.lock = fmt.Sprintf("%s (%s) holds it for %s: %s, since %s", l.op, name, gen, l.state, time.UnixMilli(l.at).UTC().Format(time.RFC3339))
+		n.lock = fmt.Sprintf("%s (%s) holds it for %s: %s, since %s", l.op, opName(q, l.op), gen, l.state, time.UnixMilli(l.at).UTC().Format(time.RFC3339))
 	} else {
 		p, err := b.pending()
 		if err != nil {

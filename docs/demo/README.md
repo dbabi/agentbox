@@ -44,10 +44,10 @@ The two title lines come from the demo shell's startup file, and the `#` lines a
 
 1. **The first frame**, as in demo.gif.
 2. **Root's shell on the box.** `ssh -t box sudo -i` opens it. `agentbox os status` shows that the box runs gen-1, its committed generation: the one it boots by default. [Generations and updates](../wiki/Generations-and-Updates.md#words-used-on-this-page) explains these words.
-3. **An OS change, planned and built.** `agentbox os plan --reinstall --install base-files` fetches the change's two packages onto the box and prints the plan's hash. `agentbox os apply --approve <hash> --no-reboot` builds gen-2 from that plan, offline. The next boot tries gen-2 once. On the box today, root approves an OS change by its plan's hash.
+3. **An OS change, planned and built.** `agentbox os plan --reinstall --install base-files` fetches the change's two packages onto the box and prints the plan's hash. `agentbox os apply --approve <hash> --no-reboot` builds gen-2 from that plan, offline. The next boot tries gen-2 once. The recording is from an earlier release, where root approved a change by its plan's hash. Today root runs one command, `agentbox os apply --reinstall --install base-files --no-reboot`. An admin's `agentbox os plan` waits for an approver's signature.
 4. **A break, on purpose.** A test hook edits gen-2's fstab, so gen-2 mounts gen-1's boot dir as `/boot`. `hack/apply-gate.sh` breaks a generation the same way. Then root reboots the box.
 5. **The wait, cut to 2 seconds.** gen-2 boots once. Its health check finds the wrong `/boot`, so it does not commit gen-2. After 15 minutes, the [boot deadline](../wiki/Generations-and-Updates.md#the-commit-deadline) reboots the box into the committed gen-1. Then the next health run marks gen-2 failed. In this recording, 17 minutes passed from root's reboot to that mark.
-6. **Back on gen-1.** `agentbox os status` shows gen-1 booted and committed, and gen-2 failed. `journalctl -b -1` shows two lines from gen-2's boot: health's refusal of its `/boot`, and the boot deadline. The health line ends in `(<nil>)`, a message bug filed as #836.
+6. **Back on gen-1.** `agentbox os status` shows gen-1 booted and committed, and gen-2 failed. `journalctl -b -1` shows two lines from gen-2's boot: health's refusal of its `/boot`, and the boot deadline. The health line ends in `(<nil>)`, a message bug filed as #836. Today the box deletes a failed generation at once, so `os status` no longer lists it.
 
 ## What is real and what stands in
 

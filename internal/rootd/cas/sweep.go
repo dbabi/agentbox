@@ -62,8 +62,8 @@ func (s *Store) collect(kind Kind, digest string) error {
 // Sweep drops what nothing live accounts for (§5.2 CAS cleanup): rootd runs it before it listens and hourly. It drops
 // the refs and reservations of a pnd_ holder that names no open row (a binding a crash cut, or a row that ended before
 // this release); a row whose object is missing (a Put a crash cut after its row), with its refs; an object on disk
-// that no row names, in every kind's dir: the root CLI keeps its plans in os/plans/, out of CAS (#739); and each
-// staging leftover. Then it collects. A live ticket's holder and staging dir are spared.
+// that no row names, in every kind's dir: in debs/ too, where a root CLI from before #739 left plans no row tracks; and
+// each staging leftover. Then it collects. A live ticket's holder and staging dir are spared.
 func (s *Store) Sweep() error {
 	errs := []error{s.dropDangling()}
 	for _, k := range []Kind{Ctx, Debs, File} {

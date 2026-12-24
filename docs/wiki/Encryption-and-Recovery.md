@@ -14,10 +14,10 @@ If clevis cannot unlock, an offline recovery key opens the disk by hand.
 
 | Part | State |
 |---|---|
-| `tpm2`: install and unattended unlock | Built. Proven in VM gates on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS. |
-| `tpm2+tang`: install, unattended unlock, Tang down, a typed recovery key, Tang back | Built. Proven in VM gates on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS. |
+| `tpm2`: install and unattended unlock | Built. Proven in VM gates on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS. On amd64 UEFI it ran on a test branch only. |
+| `tpm2+tang`: install, unattended unlock, Tang down, a typed recovery key, Tang back | Built. Proven in VM gates on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS. On amd64 UEFI it ran on a test branch only. |
 | `recovery.bin` decrypts to 48 digits that open LUKS | Built. Proven in the `tpm2` and `tpm2+tang` gates. |
-| Real hardware, a real TPM, a real Tang server, amd64 UEFI | Not tested. The gates use swtpm (a software TPM) and a throwaway Tang container. |
+| Real hardware, a real TPM, a real Tang server | Not tested. The gates use swtpm (a software TPM) and a throwaway Tang container. |
 | A cleared TPM or a replaced mainboard | The disk unlock is not tested. A VM gate tests the alert for the stored keys and token, and setting them again, on a running box whose TPM it clears. |
 | Changing the mode, the Tang server or the recovery key after the install | Not built. There is no command for it. |
 
@@ -86,7 +86,7 @@ Why:
 - **The whole box, `tpm2`.** The TPM binding has no PCR policy, so the TPM unseals for any boot. A thief can boot their own system on the box and get the key. A changed initrd on the unencrypted `/bootpart` can also capture it. The threat model accepts whole-machine theft in `tpm2` mode. Its answer today is `tpm2+tang`.
 - **The whole box, `tpm2+tang`.** Unlock also needs your Tang server. Away from your LAN, the box cannot reach it, so the disk stays locked. This holds only while Tang is unreachable from outside your LAN. The protection also fails if the thief takes the Tang server too.
 - **Physical access on your LAN.** On your LAN, the box can reach both its TPM and Tang. Someone who boots a live USB on the box there can unlock the disk. The threat model accepts this risk for `tpm2+tang`: an attacker who stays on your LAN with physical access.
-- **Root on the running box.** Encryption protects a powered-off disk. Once the disk is open, root can read the key. The threat model names two cases. A signed but malicious package in an approved `os apply` plan runs as root at the trial boot. It can read the LUKS key, and rewrite `/bootpart` and the EFI system partition. Fallback covers crashes, not hostile code. The admin account is also root-equivalent, because the installer adds it to `sudo`.
+- **Root on the running box.** Encryption protects a powered-off disk. Once the disk is open, root can read the key. The threat model names two cases. A signed but malicious package in a change you approve runs as root at the trial boot. It can read the LUKS key, and rewrite `/bootpart` and the EFI system partition. Fallback covers crashes, not hostile code. The admin account is also root-equivalent, because the installer adds it to `sudo`.
 
 ## Why there is no PCR policy
 

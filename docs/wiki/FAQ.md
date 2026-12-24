@@ -16,7 +16,7 @@ At the time of writing:
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
-- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change them, an admin runs `agentbox os plan`, then `agentbox os apply`, as root on the box. The binary is not on `PATH`, so give its full path, for example `sudo /var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`.
+- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change one, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. The binary is not on the box's `PATH`, so give its full path there, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - An installed box cannot update its agentbox release. A new release means a reinstall.
 
 ### Which agents run in it?
@@ -70,19 +70,19 @@ Both were considered. NixOS and image-based systems such as bootc have atomic up
 
 agentbox keeps the main idea of those systems:
 
-- `agentbox os apply` builds a package change offline into a new OS generation. It does not change the running system's packages.
+- A package change is built offline into a new OS generation. It does not change the running system's packages.
 - The new generation boots once. It becomes the default only if a health check passes.
 - If it fails to boot or fails the check, the box falls back to the last good generation with no console input.
 
 This part is built and tested in QEMU VMs.
 
-Unlike an immutable distro, the root filesystem stays writable. Make package changes with `agentbox os plan` and `agentbox os apply`, not plain `apt`. If packages change between the two, `agentbox os apply` refuses with `stale_base`.
+Unlike an immutable distro, the root filesystem stays writable. Make package changes with `agentbox os plan`, not plain `apt`. If the box's packages change after the plan, rootd refuses the change with `STALE`.
 
 ### Why btrfs?
 
 btrfs makes OS generations cheap. It also keeps the OS and your data apart, in one pool.
 
-- Each OS generation is a btrfs subvolume. `agentbox os apply` starts a new one with a copy-on-write snapshot of the running generation, so the copy is fast and small.
+- Each OS generation is a btrfs subvolume. A package change starts a new one with a copy-on-write snapshot of the running generation, so the copy is fast and small.
 - Data that must survive a fallback lives in its own subvolumes. They include `/home`, `/var/log`, `/srv` and `/var/lib/agentbox`. A fallback does not touch them.
 - All subvolumes share one pool with zstd compression. In the encrypted modes, that pool sits inside one LUKS2 volume.
 - btrfs quotas keep a disk reserve: one parent quota group, `2/0`, caps every store agents and apps can fill, so the OS and agentbox's control state always have room (built in milestone 2). Each agent also gets its own quota group under `2/0`, with its own limit (built in milestone 4).
@@ -135,7 +135,7 @@ Yes, for the install and for package changes. The first boot also needs your rel
 | First boot | The release URL from the seed, over HTTPS, and the Ubuntu archive: the release's `install.sh` installs the `ntfy` package. Firstboot retries 60 seconds after each failure, with no limit. |
 | After first boot | ntfy reaches `ntfy.sh` on port 443, for phone push. The firewall lets `_ntfy` reach only the addresses rootd resolved for that name. |
 | A task's work | The hosts you allow for the brokers: the LLM vendors for the keys broker, GitHub for the git service, and each agent's allowlisted hosts for the egress proxy. The firewall lets each broker reach only the addresses rootd resolved for its names. |
-| `agentbox os plan`, and rootd's nightly maintenance at 03:00 | The Ubuntu archive and Tailscale's package repository, from short-lived `osbuild-fetch@` units that can't reach private addresses: their signed package lists, and the packages for a change. `agentbox os apply` then installs them with no network. |
+| A package change, and rootd's nightly maintenance at 03:00 | The Ubuntu archive and Tailscale's package repository, from short-lived `osbuild-fetch@` units that can't reach private addresses: their signed package lists, and the packages of an approved change. The build then installs them with no network. |
 | Disk unlock at each boot | `tpm2+tang`: the Tang server on your LAN. `tpm2` and `none`: nothing. |
 
 Two more points:
