@@ -37,13 +37,14 @@ func TestOsbuildApply(t *testing.T) {
 	}
 	applyBox.build = func(u gens.ApplyUnit, top string) error { step("build " + u.Gen + " " + u.Op + " " + top); return work }
 	applyBox.arm = func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error) {
-		step(fmt.Sprintf("arm %s %s %s %s %s %v %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], noReboot, top))
+		step(strings.TrimSpace(fmt.Sprintf("arm %s %s %s %s %s %v %s %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], noReboot, top, map[bool]string{true: "with its services' state"}[b.ServiceState])))
 		return nil, work
 	}
 	applyBox.disarm = func(gen, op, top string) error { step("disarm " + gen + " " + op + " " + top); return work }
 	applyBox.commit = func(gen, top string) error { step("commit " + gen + " " + top); return work }
 	applyBox.settle = func() error { step("settle"); return work }
 	applyBox.fixGrub = func() error { step("fixgrub"); return work }
+	applyBox.save = func(gen string) error { step("save " + gen); return work }
 	h := strings.Repeat("ab", 32)
 	id := []string{"osbuild", "apply", "--gen", "gen-4", "--op", "pnd_1"}
 	build := append(id[:6:6], "--closure", h, "--debs", "/cas/debs/"+h, "--reserve", "5")
@@ -59,14 +60,17 @@ func TestOsbuildApply(t *testing.T) {
 		{"build", build, nil, "private, mount, lock, build gen-4 pnd_1 /top, unlock"},
 		{"arm", arm, nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab false /top, unlock"},
 		{"arm for root's own reboot", append(arm[:len(arm):len(arm)], "--no-reboot"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab true /top, unlock"},
+		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab false /top with its services' state, unlock"},
 		{"disarm", disarm, nil, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
 		{"commit", commit, nil, "private, mount, lock, commit gen-4 /top, unlock"},
 		{"settle", append(id[:4:4], "--settle"), nil, "private, mount, lock, settle, unlock"},
 		{"fixgrub", append(id[:4:4], "--fixgrub"), nil, "private, mount, lock, fixgrub, unlock"},
+		{"service snapshots", append(id[:4:4], "--service-snapshots"), nil, "private, mount, lock, save gen-4, unlock"},
 		{"build in the host's namespace", build, func() { private = gens.ErrHostMounts }, "private"},
 		{"arm in the host's namespace", arm, func() { private = gens.ErrHostMounts }, "private"},
 		{"disarm in the host's namespace", disarm, func() { private = gens.ErrHostMounts }, "private"},
 		{"commit in the host's namespace", commit, func() { private = gens.ErrHostMounts }, "private"},
+		{"service snapshots in the host's namespace", append(id[:4:4], "--service-snapshots"), func() { private = gens.ErrHostMounts }, "private"},
 		{"no mounts", build, func() { mount = errors.New("x") }, "private, mount"},
 		{"no lock", build, func() { lock = errors.New("x") }, "private, mount, lock"},
 		{"the work fails", disarm, func() { work = errors.New("x") }, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
@@ -74,6 +78,8 @@ func TestOsbuildApply(t *testing.T) {
 		{"a commit that names a row", append(id[:6:6], "--commit"), nil, ""},
 		{"a commit that is off", append(id[:4:4], "--commit=false"), nil, ""},
 		{"no reboot without an arm", append(disarm[:len(disarm):len(disarm)], "--no-reboot"), nil, ""},
+		{"services' state without an arm", append(disarm[:len(disarm):len(disarm)], "--service-state"), nil, ""},
+		{"service snapshots that name a row", append(id[:6:6], "--service-snapshots"), nil, ""},
 		{"no words", id[:2], nil, ""},
 		{"a build with no closure", id, nil, ""},
 		{"another generation's entry", append(id[:6:6], "--arm", "--closure", h, "--entry", "agentbox-gen-5-7.0-1"), nil, ""},

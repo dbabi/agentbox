@@ -28,6 +28,9 @@ func TestServerYML(t *testing.T) {
 	if !strings.Contains(dropIn, "Requires=agentbox-firewall.service agentbox-rootd.service\n") || !strings.Contains(dropIn, "ExecStartPre=+"+agentboxBin+" fwcheck\n") {
 		t.Error("drop-in lost the firewall gate")
 	}
+	if !strings.Contains(dropIn, "\nExecStartPre=+"+agentboxBin+" os service-state check ntfy\n") { // #573
+		t.Error("drop-in lost the check of ntfy's state and setup")
+	}
 	if !strings.Contains(dropIn, "After=agentbox-firewall.service agentbox-rootd.service\n") { // #220: fwcheck compares rootd's refill
 		t.Error("drop-in does not order ntfy after rootd")
 	}
@@ -75,6 +78,35 @@ func TestServerYML(t *testing.T) {
 		if drop.MatchString(l) {
 			t.Errorf("journald drops %q", l)
 		}
+	}
+}
+
+// #573: a Setup that failed holds ntfy down by the mark it didn't write. Each run of reconcile first takes back the mark
+// of the run before it, and writes the drop-in that asks for it.
+func TestReady(t *testing.T) {
+	dir, mark, drop := t.TempDir(), readyMark, dropInPath
+	t.Cleanup(func() { readyMark, dropInPath = mark, drop })
+	readyMark, dropInPath = filepath.Join(dir, "ready"), filepath.Join(dir, "ntfy.service.d/50-agentbox.conf")
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := Ready(); err == nil || !strings.Contains(err.Error(), "journalctl -u agentbox-reconcile.service") {
+		t.Errorf("no setup in this boot: %v", err)
+	}
+	os.WriteFile(readyMark, nil, 0o600)
+	if err := Ready(); err != nil {
+		t.Errorf("after a setup that ended well: %v", err)
+	}
+	err := Guard()
+	if os.Geteuid() == 0 && err != nil { // only root can give the file to root
+		t.Error(err)
+	}
+	if b, rerr := os.ReadFile(dropInPath); string(b) != dropIn {
+		t.Errorf("the drop-in %q, %v, %v", b, rerr, err)
+	}
+	if err := Ready(); err == nil {
+		t.Error("Guard kept the mark of the run before it")
 	}
 }
 

@@ -20,7 +20,6 @@ import (
 	"agentbox/internal/escape"
 	"agentbox/internal/fw"
 	"agentbox/internal/git"
-	"agentbox/internal/ntfy"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/quota"
@@ -44,8 +43,9 @@ const usage = `usage:
   agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... [--no-reboot]   (as root: at once, with an alert and no signature)
   agentbox os status   (admin: the generations, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
+  agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
-  agentbox osbuild apply --gen gen-N [--op ID] [--arm | --disarm | --commit | --settle | --fixgrub] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
+  agentbox osbuild apply --gen gen-N [--op ID] [--arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
@@ -371,12 +371,16 @@ func cmdSeed(args []string) error {
 }
 
 // cmdReconcile is agentbox-reconcile.service (ARCHITECTURE.md §3.2): it re-applies the persistent control store to
-// whichever generation booted, before every agentbox unit: the sshd drop-in that keeps agent forwarding off (§5.4),
+// whichever generation booted, before every agentbox unit: ntfy's and Tailscale's state from before a trial (§3.3), the
+// sshd drop-in that keeps agent forwarding off (§5.4),
 // the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
 // ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
 // drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) error {
 	if err := parse(flag.NewFlagSet("reconcile", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	if err := settleServices(); err != nil {
 		return err
 	}
 	if err := sshd.Reconcile("/"); err != nil {
@@ -413,7 +417,7 @@ func cmdReconcile(args []string) error {
 			}
 		}
 	}
-	return ntfy.Setup()
+	return setupNtfy()
 }
 
 func cmdRecovery(args []string) error {
