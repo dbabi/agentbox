@@ -50,7 +50,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB | about 14 min, with the `none` install |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
 | Witness gate (milestone 6) | `hack/denials-gate.sh [install\|release\|honest\|fake\|records ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
-| Ask isolation gate (milestones 6 and 7) | `hack/v53-gate.sh [install\|release\|setup\|asks\|isolation\|oracle\|latency\|decode\|apps\|applatency\|decide\|deploy ...]` | Apple Silicon Mac, with no other VM up | about 80 min, with the `none` install |
+| Ask isolation gate (milestones 6 and 7) | `hack/v53-gate.sh [install\|release\|setup\|asks\|isolation\|oracle\|latency\|decode\|apps\|applatency\|decide\|deploy ...]` | Apple Silicon Mac, with no other VM up | about 45 min, with the `none` install |
 | Task image gate (milestone 7) | `hack/taskimage-gate.sh [uefi\|bios] [install\|build\|checks\|fetch\|clis ...]` | Apple Silicon Mac, with `npm` and internet for the image's inputs and the npm and PyPI registries | not timed separately |
 | Go module cache live tests | `go test -tags livegoproxy -count=1 -run '^TestLive' ./internal/proxy/gocache/` | Linux or macOS on a network that reaches `proxy.golang.org` and `sum.golang.org`, or the `gofacts` workflow | under 1 min |
 | Fuzz tests | `hack/fuzz-all.sh [DURATION]` | macOS or Linux | 24 h by default |
