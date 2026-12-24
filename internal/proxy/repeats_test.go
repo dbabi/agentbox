@@ -5,7 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,10 +21,11 @@ func (d plainSeal) Create(seg uint64) error {
 }
 func (d plainSeal) Seal(seg uint64, _ string) error { return d.Create(seg + 1) }
 
-// #892: a task's 1,000 CONNECTs to one host in a minute leave two TAINT records in a real auditd's chain, whose counts
-// are all 1,000. Each CONNECT still waits for auditd: with it stopped, the next one gets 503 AUDIT_UNAVAILABLE.
+// #892: a task and an app each connect to one host 1,000 times in a minute. A real auditd's chain then has two TAINT
+// records for the task and two CONNECT records for the app, and the counts of each pair are all 1,000. Each request still
+// waits for auditd: with it stopped, the next one of each gets 503 AUDIT_UNAVAILABLE.
 func TestRepeatedConnects(t *testing.T) {
-	r := newRig(t, map[string]string{"ga.list": "up.example.com:443\n"})
+	r := newRig(t, map[string]string{"ga.list": "up.example.com:443\n", "app-7.list": "up.example.com:443\n"})
 	up, _ := upstream(t)
 	r.dial.set(up)
 	dir, sock := t.TempDir(), filepath.Join(t.TempDir(), "p.sock")
@@ -44,29 +45,42 @@ func TestRepeatedConnects(t *testing.T) {
 	r.auditd = func(rec map[string]any) error { return audit.Send(sock, rec) }
 
 	const n = 1000
+	head := connect("up.example.com:443")
 	for range n {
 		now.Add(50)
-		resp, _, c := r.do(t, "ga", connect("up.example.com:443"))
-		if c.Close(); resp.StatusCode != 200 {
-			t.Fatalf("CONNECT: %s", resp.Status)
+		task, _, tc := r.do(t, "ga", head)
+		app, _, ac := r.app(t, 7, head)
+		tc.Close()
+		ac.Close()
+		if task.StatusCode != 200 || app.StatusCode != 200 {
+			t.Fatalf("CONNECT: the task got %s, the app %s", task.Status, app.Status)
 		}
 	}
 	now.Add(60_000)
 	a.EndRepeats()
-	var counts []int64
-	if _, err := audit.WalkDir(dir, func(_ uint64, rec audit.Record, _ string) {
-		var b struct {
-			Subject, Source string
-			Count           int64
+	counts := map[string][]float64{} // of each record without its count
+	_, err = audit.WalkDir(dir, func(_ uint64, rec audit.Record, _ string) {
+		if rec.Type != "TAINT" && rec.Type != "CONNECT" {
+			return
 		}
-		if rec.Type == "TAINT" && json.Unmarshal(rec.Body, &b) == nil && b.Subject == "task:"+tid && b.Source == "proxy:up.example.com:443" {
-			counts = append(counts, b.Count)
-		}
-	}); err != nil || !slices.Equal(counts, []int64{0, n - 1}) {
-		t.Fatalf("%d CONNECTs left TAINT records with the counts %v (%v), want none in the first and %d in one more", n, counts, err, n-1)
+		var b map[string]any
+		json.Unmarshal(rec.Body, &b)
+		c, _ := b["count"].(float64)
+		delete(b, "count")
+		k, _ := json.Marshal(b)
+		counts[string(k)] = append(counts[string(k)], c)
+	})
+	want := map[string][]float64{
+		`{"source":"proxy:up.example.com:443","subject":"task:` + tid + `"}`:              {0, n - 1},
+		`{"app":7,"class":"untrusted","host":"up.example.com","owner":"ga#1","port":443}`: {0, n - 1},
+	}
+	if err != nil || !reflect.DeepEqual(counts, want) {
+		t.Fatalf("%d CONNECTs each left the records %v (%v), want %v: no count in the first, the rest in one more", n, counts, err, want)
 	}
 
 	l.Close()
-	resp, _, _ := r.do(t, "ga", connect("up.example.com:443"))
+	resp, _, _ := r.do(t, "ga", head)
+	denied(t, resp, 503, "AUDIT_UNAVAILABLE")
+	resp, _, _ = r.app(t, 7, head)
 	denied(t, resp, 503, "AUDIT_UNAVAILABLE")
 }

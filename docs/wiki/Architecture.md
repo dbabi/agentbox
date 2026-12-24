@@ -839,7 +839,7 @@ A request head over 16 KiB, or one that takes more than 10 s, gets a `CAP_REACHE
 An app's socket works the same way, with three differences:
 
 - Only the app's own signed list counts, and an LLM vendor host or a deputy host never passes. Any other host gets `EGRESS_NOT_ALLOWLISTED`, which tells the app's author to deploy it again with the host listed.
-- A connection taints nothing. It gets an audit record of its own, `CONNECT`, with the app, its owner, the host and the port, before any byte flows.
+- A connection taints nothing. Its audit record is a `CONNECT`, with the app, its owner, the host and the port. No byte flows before auditd has answered.
 - The Go module cache answers it `404`.
 
 rootd turns an app's egress on before the app starts, and off before it stops. That closes the app's open connections. The app keeps its egress when the proxy restarts, and after a reboot.
