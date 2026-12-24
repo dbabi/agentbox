@@ -1,9 +1,14 @@
-# The task image's mise tools (ARCHITECTURE.md §13), pinned by version. mise.lock holds each tool's URL and SHA-256
-# for linux-arm64 and linux-x64, and locked = true fails the build for a tool or platform it lacks: after a version
-# change, run `mise lock --platform linux-arm64,linux-x64` here. The image Go is the only Go a task runs by default
-# (GOTOOLCHAIN=local, §4.2).
+# The task image's agent CLIs and tools (ARCHITECTURE.md §13), pinned by version. mise.lock holds each one's URL and
+# SHA-256 for linux-arm64 and linux-x64: after a version change, run `mise lock --platform linux-arm64,linux-x64` here.
+# rootd reads the lock itself and fetches those archives (#757): the image holds no mise, and no tool the lock lacks.
+# The image Go is the only Go a task runs by default (GOTOOLCHAIN=local, §4.2). A new version is at least 72 hours old,
+# and one of claude or codex passes hack/cli-gate.sh checks first, with the same version in hack/SHA256SUMS.
 [settings]
 locked = true
 
 [tools]
+claude = "2.1.330"
+codex = "0.171.0"
+uv = "0.14.0"
+ast-grep = "0.51.4"
 go = "1.27.4"

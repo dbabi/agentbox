@@ -476,7 +476,8 @@ func TestAuditExport(t *testing.T) {
 
 // #736: status on rootd-admin.sock replies {ok, release: {version, registryDigest}}, agentbox status's first section:
 // the release this rootd runs and the digest of the registry it checked at start. #755 adds its onfailure section: the
-// triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's.
+// triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
+// adds the task image's: here a test box's own.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -485,11 +486,11 @@ func TestStatusReply(t *testing.T) {
 	defer db.Close()
 	units := func(args ...string) ([]byte, error) { return []byte("ActiveState=inactive\n"), nil }
 	sock := filepath.Join(t.TempDir(), "llama.sock")
-	s := &server{cfg: Config{Version: "0.7.0", Model: filepath.Join(t.TempDir(), "none.gguf"), Systemctl: units, DecideSock: sock}, db: db}
+	s := &server{cfg: Config{Version: "0.7.0", Model: filepath.Join(t.TempDir(), "none.gguf"), Systemctl: units, DecideSock: sock, Tasks: TaskConfig{Image: "stub"}}, db: db}
 	rep := s.admin(request{Op: "status"}, peer{})
 	b, _ := json.Marshal(rep)
 	model := `{"bytes":675710816,"decide":"inactive","name":"Qwen2.5-0.5B-Instruct Q8_0","sha256":"` + llm.ModelSHA256 + `","state":"missing","task":"inactive","url":"` + llm.ModelURL + `"}`
-	if want := `{"decide":{"socket":"` + sock + `","state":"off"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
+	if want := `{"decide":{"socket":"` + sock + `","state":"off"},"image":{"image":"stub","state":"test image"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
 		ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)
 	}

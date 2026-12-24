@@ -48,7 +48,8 @@ const usage = `usage:
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
-  agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF   (an osbuild-pull@ unit's command; --props: its properties)
+  agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF | --archives   (an osbuild-pull@ unit's command; --props: its properties)
+  agentbox osbuild image build-task --arch A --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, and the OS lock, then the test hooks agentbox's units run with; --banner: only an OS change under way and those hooks, as the login banner shows them)
@@ -212,6 +213,9 @@ func run(args []string) error {
 	case "osbuild":
 		if len(args) > 1 && args[1] == "pull" { // an osbuild-pull@ unit's command (#173)
 			return cmdOsbuildPull(args[1:])
+		}
+		if len(args) > 1 && args[1] == "image" { // an osbuild-image@ unit's (#757)
+			return cmdOsbuildImage(args[1:])
 		}
 		if len(args) > 1 && args[1] == "apply" { // an osbuild-apply@ unit's (#29)
 			return cmdOsbuildApply(args[2:])

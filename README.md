@@ -45,14 +45,13 @@ Where it has run, all in QEMU:
 
 - An unattended install of Ubuntu Server 26.04.1 from one seed (the autoinstall config), with disk encryption and a recovery key.
 - OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy. You can roll back to an older generation.
-- Agent accounts and sealed tasks. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
+- Agent accounts and sealed tasks. The box builds the image tasks run in, with Claude Code and Codex. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
 - Brokers that keep secrets out of tasks. The keys broker adds the API key to model requests. The git service holds the GitHub token.
 - Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature.
 
 **Not yet:**
 
 - Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
-- An agent CLI in the task image. Today a task runs the agent CLI installed on the box, which agentbox does not install (#757).
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
 - Nightly OS updates. They are planned for milestone 7, which is in progress.
 - The agent bus and shared memory. Both are designed, not built.
@@ -136,7 +135,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | OS generations and releases | Each OS version is a btrfs subvolume. A package change you sign builds offline and boots once, and the box keeps it only if healthy. First boot installs a release you built and signed. See [Generations and updates][gens] and [Release pipeline][rel]. |
 | Firewall, audit log and disk limits | Each agentbox service may reach only its allowed destinations. The audit log stores each record before it acknowledges it, in a hash chain you can verify. Agent data has a disk cap. |
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
-| Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. `agentbox task undo` restores the workspace once you sign it. |
+| Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. `agentbox task undo` restores the workspace once you sign it. |
 | Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. |
 | Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests, and fronts a small local model that has no network. The git service hosts each agent's git repos on the box and holds the GitHub token. See [Git and GitHub][git]. |
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
@@ -220,7 +219,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, and an LLM that runs on the box. Left: nightly updates.
+7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: nightly updates.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 

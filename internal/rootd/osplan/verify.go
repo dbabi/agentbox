@@ -246,8 +246,8 @@ func (s *Snapshot) Dates() map[string]time.Time {
 // Verify checks the lists dir a lists unit wrote (§3.3, #739). For each source in srcs, in order: its InRelease must
 // pass gpgv with its keyring and carry a good signature by its key, name its suite as Suite (as Codename only with no
 // Suite field), and have a Date no older than prev's for that suite; each component's Packages file for arch must be
-// in the dir and match the SHA-256 and size the InRelease lists for it, and the arch-independent one too when the
-// InRelease lists it and the dir holds it. The snapshot names only what it checked.
+// in the dir, unless the InRelease lists it as empty, and match the SHA-256 and size the InRelease lists for it, and
+// the arch-independent one too when the InRelease lists it and the dir holds it. The snapshot names only what it checked.
 func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (*Snapshot, error) {
 	s := &Snapshot{}
 	for _, src := range srcs {
@@ -291,6 +291,8 @@ func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (
 					continue
 				case !listed:
 					return nil, fmt.Errorf("%s: the InRelease lists no %s", src.Suite, path)
+				case want.Size == 0 && errors.Is(err, os.ErrNotExist): // apt-get update fetches no empty index
+					continue
 				case err != nil:
 					return nil, fmt.Errorf("%s: %v", src.Suite, err)
 				case got != want.SHA256 || gn != want.Size:

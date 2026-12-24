@@ -68,8 +68,13 @@ func cmdRootd(args []string) error {
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1"  // a gate drives a task's sockets with no task behind them; test VMs only
 	cfg.Tasks.SnapshotHold = os.Getenv("AGENTBOX_TEST_SNAPSHOT_HOLD") // hack/workspace-gate.sh holds a snapshot in its lock (#30); test VMs only
-	// hack/taskenv-gate.sh: tasks run a full image (image/task, with the pinned Go) the gate loads into each agent's
-	// podman, instead of the stub skeleton and the host's /usr. Test VMs only.
+	// hack/gate.sh, for the suites older than the box-built task image (#757): tasks run the release's stub skeleton with
+	// the host's /usr, and rootd builds no image. Test VMs only.
+	if os.Getenv("AGENTBOX_TEST_NO_IMAGE_BUILD") == "1" {
+		cfg.Tasks.StubImage()
+	}
+	// hack/taskenv-gate.sh: tasks run an image the gate builds, with the pinned Go, and loads into each agent's podman,
+	// instead of either. Test VMs only.
 	if img := os.Getenv("AGENTBOX_TEST_TASK_IMAGE"); img != "" {
 		cfg.Tasks.Image, cfg.Tasks.HostUsr, cfg.Tasks.EnsureImage = img, nil, nil // the gate loads the image
 	}

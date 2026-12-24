@@ -395,7 +395,7 @@ func (a Agent) snapshots() ([]string, error) {
 
 // archive moves a retired agent's subvolumes to a.Archive(), with its workspace's undo leftovers (from before the
 // swap, one can be the only copy of a snapshot pruned since), only while they are a's: the same name may belong to a
-// newer agent by now.
+// newer agent by now. The podman store goes there empty.
 func archive(a Agent) error {
 	undos, err := filepath.Glob(a.Workspace() + ".undo-*")
 	if err != nil {
@@ -419,6 +419,21 @@ func archive(a Agent) error {
 			return err
 		}
 		if err := os.Rename(m[0], filepath.Join(a.Archive(), m[1])); err != nil {
+			return err
+		}
+	}
+	return emptyStore(a.Archive() + "/agent/storage")
+}
+
+// emptyStore deletes what a retired agent's podman store holds: only images that rootd loaded, since each container of an
+// agent is --rm on a read-only root. A copy of the task image is 2 GB, which would count in 2/0 for good (#757).
+func emptyStore(dir string) error {
+	es, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, e := range es {
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
 			return err
 		}
 	}
