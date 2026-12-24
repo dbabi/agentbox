@@ -147,7 +147,8 @@ func errorType(status int) string {
 }
 
 // deny records d, keys' answer to t, as a DENY and logs it. It returns d as the reply carries it: under the id of its
-// record (§9). detail holds grammar-checked request bytes or a fixed string, never a value or a vendor's byte.
+// record (§9). detail, for the record alone, holds grammar-checked request bytes or a fixed string, never a value or a
+// vendor's byte.
 func (s *Server) deny(t *broker.Task, d ops.Denial, detail string) ops.Denial {
 	if s.Deny != nil {
 		d.ID = s.Deny(d.Record(t.ID, t.Agent, detail))
@@ -156,7 +157,7 @@ func (s *Server) deny(t *broker.Task, d ops.Denial, detail string) ops.Denial {
 	if d.Subject != nil && d.Subject.Pointer != "" {
 		ptr = " ptr=" + d.Subject.Pointer // the caller's own field, grammar-checked: never a value
 	}
-	log.Printf("DENY by=keys task=%s code=%s what=%s id=%s%s detail=%q", t.ID, d.Code, d.What, d.ID, ptr, detail)
+	log.Printf("DENY by=keys task=%s code=%s what=%s id=%s%s", t.ID, d.Code, d.What, d.ID, ptr)
 	return d
 }
 

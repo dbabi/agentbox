@@ -164,6 +164,7 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request, t *broker.Task, ou
 		d := s.deny(t, ops.Deny(ops.KeysRequestRejected, "dropped_field", ops.Slots{By: "keys"}), names)
 		h.Set(ops.DenialHeaderName, ops.DenialHeader(d))
 		h.Set("Agentbox-Dropped-Fields", names)
+		log.Printf("task %s: local LLM: dropped %s", t.ID, names)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(b)))
 	w.WriteHeader(resp.StatusCode)
