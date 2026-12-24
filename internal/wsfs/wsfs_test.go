@@ -1,6 +1,7 @@
 package wsfs
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -330,8 +331,8 @@ func testReadFile(t *testing.T) {
 	if b, err := ReadFile(ws, "a/f", 5); string(b) != "12345" || err != nil {
 		t.Errorf("ReadFile(a/f) = %q, %v", b, err)
 	}
-	if _, err := ReadFile(ws, "a/f", 4); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("over the cap: %v", err)
+	if b, err := ReadFile(ws, "a/f", 4); !errors.Is(err, ErrTooLarge) || cap(b) > 5+bytes.MinRead {
+		t.Errorf("over the cap: %v, with a buffer of %d bytes that it had to grow", err, cap(b))
 	}
 	for _, rel := range []string{"l/secret", "a/s", "a/rel", "a/fifo", "a/../a/f", "/etc/passwd", "a", ""} {
 		if b, err := ReadFile(ws, rel, 1<<20); err == nil {

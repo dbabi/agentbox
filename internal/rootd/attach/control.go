@@ -2,6 +2,7 @@ package attach
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -75,13 +76,35 @@ func Controls(p Paths) (map[string]string, error) { return controls(p.Workspace,
 func Manifest(ws string) (map[string]string, error) { return controls(ws, "") }
 
 // maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested
-// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give.
+// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give, and the different
+// imports, or the includes, of one file: each can lead to a path that is there already (#915).
 const (
 	maxExtra  = 1000
 	maxRounds = 16
 )
 
+// configCap is the largest git config read for its includes, which holds 9,000 branches. The parser takes several copies.
+const configCap = 1 << 20
+
+// froms counts what links, imports and includes added, by the control path that did.
+type froms map[string]int
+
+// most is what to delete when maxExtra was too few: the deepest path that more than half of them came from, at or below
+// it, else last.
+func (fs froms) most(last string) string {
+	at, sum := "", map[string]int{}
+	for from, n := range fs {
+		for p := from; p != ""; p = p[:strings.LastIndexByte(p, '/')] {
+			if sum[p] += n; sum[p] > maxExtra/2 && len(p) > len(at) {
+				at = p
+			}
+		}
+	}
+	return cmp.Or(at, last)
+}
+
 // importRe is Claude Code's memory import: @path at the start of a line or after a space, with "\ " for a space.
+// shortcut: Claude Code looks in the file's Markdown, not its raw text, and follows a few forms that this misses (#921).
 var importRe = regexp.MustCompile(`(?:^|\s)@((?:[^\s\\]|\\ )+)`)
 
 func controls(ws, home string) (map[string]string, error) {
@@ -112,34 +135,40 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 		return homePath(rel)
 	}
-	grew := false
-	mark := func(t int, rel string) error {
+	grew := "" // what added a path or a name last in this round
+	marked := froms{}
+	mark := func(from string, t int, rel string) error {
 		switch {
 		case recorded(t, rel):
 			return nil
 		case len(extra[0])+len(extra[1]) >= maxExtra:
-			return fmt.Errorf("control-path links, imports and includes lead to more than %d paths", maxExtra)
+			return refuse(marked.most(from), "brings what control-path links, imports and includes lead to over %d paths", maxExtra)
 		}
-		extra[t][rel], grew = true, true
+		extra[t][rel], grew = true, from
+		marked[from]++
 		return nil
 	}
+	// add records what p, which the control path from links to, imports or includes, leads to
 	add := func(from, p string) error {
 		t, rel, via, err := controlpaths.Resolve(p, trees)
 		switch {
+		case err != nil && from == p: // the first link, which a path of HomePaths can be below: rm would follow it
+			return refuse(append(via, from)[0], "%v", err)
 		case err != nil:
-			return fmt.Errorf("%q: %v", from, err)
+			return refuse(from, "%v", err)
 		case t >= 0 && trees[t].Opaque:
 			return fmt.Errorf("%q leads to %q, in %s", from, p, trees[t].Why)
 		}
 		for _, v := range via { // a link on the way is one too: retargeting it changes what the control path reads
-			if err := mark(controlpaths.Where(v, trees)); err != nil {
+			t, rel := controlpaths.Where(v, trees)
+			if err := mark(from, t, rel); err != nil {
 				return err
 			}
 		}
 		if t < 0 {
 			return nil // the session's image: read-only, and nothing in it persists
 		}
-		return mark(t, rel)
+		return mark(from, t, rel)
 	}
 	// parents: besides a path's own parent, the dirs of the links that lead to it. A name through such a link is a name of
 	// the path too, and Node's path.resolve, which Claude may use for an import, takes ".." from the name, not from the
@@ -233,41 +262,39 @@ func controls(ws, home string) (map[string]string, error) {
 			}
 		}
 	}
-	// read returns the include paths in the git config at rel in tree t, at most maxExtra
-	read := func(t int, rel string) ([]string, error) {
-		b, err := wsfs.ReadFile(dirs[t], rel, hashCap)
-		switch {
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
-			return nil, nil // git includes nothing from a missing file, a dir, FIFO or device
-		case err != nil:
-			return nil, fmt.Errorf("can't be read in full, so what it includes is not known: %v", err)
-		}
-		ps, err := controlpaths.GitIncludes(b)
-		if len(ps) > maxExtra {
-			return nil, fmt.Errorf("more than %d includes", maxExtra)
-		}
-		return ps, err
-	}
 	// include records what the git config that git opens as n includes (#193), and keeps each name for the next round:
-	// git's includes nest. Each file is read once, whatever name it is opened by. Nothing is read in the session's
-	// image, which is read-only and keeps nothing a session writes, nor over GitConfigs in session-home, where the
-	// session reads the empty config Prepare binds.
-	incs, parsed := map[string]bool{}, map[string][]string{}
+	// git's includes nest. Nothing is read in the session's image, which is read-only and keeps nothing a session writes,
+	// nor over GitConfigs in session-home, where the session reads the empty config Prepare binds.
+	incs, named := map[string]bool{}, froms{}
 	include := func(n string) error {
 		t, rel, _, err := controlpaths.Resolve(n, trees)
 		switch {
-		case err != nil:
-			return fmt.Errorf("%q: %v", n, err)
+		case err != nil: // n is a config of the workspace, a link: add took each other name
+			return refuse(n, "%v", err)
 		case t < 0 || trees[t].Opaque || t == controlpaths.TreeHome && slices.Contains(GitConfigs, rel):
 			return nil // add, or the link check for a linked config, refuses an opaque tree
 		}
 		at := trees[t].Abs(rel)
-		if _, ok := parsed[at]; !ok {
-			if parsed[at], err = read(t, rel); err != nil {
-				return fmt.Errorf("%q: %v", n, err)
-			}
+		b, err := wsfs.ReadFile(dirs[t], rel, configCap)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
+			return nil // git includes nothing from a missing file, a dir, FIFO or device
+		case errors.Is(err, wsfs.ErrTooLarge):
+			return refuse(at, "is over 1 MiB, more than agentbox reads of a git config, so what it includes is not known")
+		case err != nil:
+			return fmt.Errorf("%q can't be read in full, so what it includes is not known: %v", n, err)
 		}
-		for _, p := range parsed[at] {
+		ps, err := controlpaths.GitIncludes(b)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%q: %v", n, err)
+		case len(ps) > maxExtra:
+			return refuse(at, "has more than %d includes", maxExtra)
+		}
+		for _, p := range ps {
+			if len(p) >= controlpaths.PathMax {
+				return refuse(at, "includes a path of more than %d bytes", controlpaths.PathMax-1)
+			}
 			name, err := includeName(n, p)
 			if err != nil {
 				return fmt.Errorf("%q includes %q: %v", n, p, err)
@@ -275,14 +302,15 @@ func controls(ws, home string) (map[string]string, error) {
 			if name == "" {
 				continue
 			}
-			if err := add(n, name); err != nil {
+			if err := add(at, name); err != nil {
 				return err
 			}
 			if !incs[name] {
 				if len(incs) == maxExtra {
-					return fmt.Errorf("git config includes name more than %d paths", maxExtra)
+					return refuse(named.most(at), "brings what git configs include over %d names", maxExtra)
 				}
-				incs[name], grew = true, true
+				incs[name], grew = true, at
+				named[at]++
 			}
 		}
 		return nil
@@ -293,11 +321,11 @@ func controls(ws, home string) (map[string]string, error) {
 	}
 	type visit struct{ what, tree, path string }
 	seen := map[visit]bool{}
-	for round := 0; round == 0 || grew; round++ {
+	for round := 0; round == 0 || grew != ""; round++ {
 		if round == maxRounds {
-			return nil, fmt.Errorf("control-path links, imports and includes nest more than %d deep", maxRounds)
+			return nil, refuse(grew, "is at the end of a chain of control-path links, imports and includes more than %d deep", maxRounds)
 		}
-		grew = false
+		grew = ""
 		for _, n := range slices.Concat(configs, slices.Sorted(maps.Keys(incs))) {
 			if v := (visit{"config", "", n}); !seen[v] {
 				seen[v] = true
@@ -327,8 +355,22 @@ func controls(ws, home string) (map[string]string, error) {
 				at := trees[t].Abs(d)
 				// shortcut: an import past a file's first 64 MiB is missed; that much text is past any CLI's context
 				b, _ := wsfs.ReadFile(dirs[t], d, hashCap) // a dir, FIFO or link imports nothing
-				for _, m := range importRe.FindAllSubmatch(b[:min(int64(len(b)), hashCap)], -1) {
-					imp := strings.ReplaceAll(string(m[1]), `\ `, " ")
+				b = b[:min(int64(len(b)), hashCap)]
+				// one at a time, and each different one once: 64 MiB hold 22 million (#915)
+				imps := map[string]bool{}
+				for m := importRe.FindSubmatchIndex(b); m != nil; m = importRe.FindSubmatchIndex(b) {
+					raw := b[m[2]:m[3]]
+					b = b[m[1]:] // an import takes every "@" that touches it, so "^" finds none at the start of the rest
+					switch {
+					case imps[string(raw)]:
+						continue
+					case len(raw) >= controlpaths.PathMax:
+						return nil, refuse(at, "imports a path of more than %d bytes", controlpaths.PathMax-1)
+					case len(imps) == maxExtra:
+						return nil, refuse(at, "has more than %d different imports", maxExtra)
+					}
+					imps[string(raw)] = true
+					imp := strings.ReplaceAll(string(raw), `\ `, " ")
 					// "@notes.md," at the end of a clause: the path as written, and without the punctuation
 					for _, imp := range []string{imp, strings.TrimRight(imp, `.,;:!?)]}'"`)} {
 						if imp == "" {
@@ -501,8 +543,7 @@ const (
 
 // hashCap is the largest control-path file walk hashes. A larger one is recorded by size and ctime instead: any write
 // to it moves its ctime, and a session can't set ctime back, so a change still shows (a chmod or touch shows too). It
-// also bounds what is read of an instruction file for its imports and of a git config for its includes (a var: tests
-// lower it).
+// also bounds what is read of an instruction file for its imports (a var: tests lower it).
 var hashCap int64 = 64 << 20
 
 // maxEntries and maxBytes bound one walk's manifest (names and values, as printed counts them): a session or task makes

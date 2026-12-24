@@ -593,7 +593,8 @@ Each service runs as its own Linux user, with only the access it needs.
   A git dir in `session-home` refuses the attach, whether a `.git` file, a `.git` symlink or a relative path leads there, since a session could change it unseen.
   So does a `.git` or `commondir` file over 1 MiB, or one whose path git and other tools could read differently, such as one with a space at either end.
   So does a control file's symlink, import or git include that leads through `/proc` or `/dev`.
-  So does a repo's git config that git can't parse.
+  So does a repo's git config that git can't parse, or one over 1 MiB.
+  So does a `CLAUDE.md` with more than 1,000 different imports.
   So does a `~/.claude.json` that isn't a regular JSON file of at most 1 MiB, since rootd can't tell what its `env` map sets.
   So does a workspace or `session-home` with more files or links than rootd holds ([Accounts](#accounts)).
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.

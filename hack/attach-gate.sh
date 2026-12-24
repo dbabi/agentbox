@@ -60,9 +60,11 @@
 #          read in its 45 s. A session that fills the disk with such names leaves tasks blocked, and as many
 #          symlinks with 4,094-byte targets as fit refuse its attach. Each refusal gives the command that deletes them,
 #          and once that ran the task, the rescan and the attach work. at's tasks start meanwhile, and rootd's memory
-#          stays under 384 MiB. With rootd's MemoryMax= at 80 MiB, a check of such symlinks ends rootd: systemd has it
-#          back within 15 s, a running task runs on, and a live session ends, its block kept until --ack-restart. Every
-#          attach is INTENT, a tainted session writer, RESULT; no session unit is left; the chain verifies.
+#          stays under 384 MiB, also for a CLAUDE.md of 16 MiB that repeats one import (#915). One with 1,001 different
+#          imports refuses the attach in the same way. With rootd's MemoryMax= at 80 MiB, a check of such symlinks ends
+#          rootd: systemd has it back within 15 s, a running task runs on, and a live session ends, its block kept until
+#          --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no session unit is left; the chain
+#          verifies.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -590,6 +592,14 @@ check "#914 symlinks with 4,094-byte targets, as many as big's disk takes: its a
   fill "$BW/a dir" 20 4094 9000000 | grep -E "^filled=1[0-9]{5}$" && t=$(date +%s) && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f5 2>&1; r=$?; e=$(( $(date +%s) - t )); echo "refused after $e s"; cat /tmp/gate-f5;
   [ $r = 1 ]; } && [ $e -le 20 ] && grep -qF "control paths: \"a dir\" has too many files or links" /tmp/gate-f5 && [ "$(way /tmp/gate-f5)" = "$WAY" ] && peak'
 check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-f5)" && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f6 2>&1; cat -v /tmp/gate-f6; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f6'
+# text WORDS N: big's CLAUDE.md is WORDS, N times, with %d the count
+text() { runuser -u ag-big -- python3 -c 'import sys; open(sys.argv[1], "w").write("".join(sys.argv[2].replace("%d", str(i)) for i in range(int(sys.argv[3]))))' $BW/CLAUDE.md "$@"; }
+peak0
+check "#915 a CLAUDE.md of 16 MiB that repeats one import: attach status --changes lists it; rootd's memory stays under 384 MiB" '
+  text "@a " 5592405 && [ "$(stat -c %s $BW/CLAUDE.md)" = 16777215 ] && $B attach status --agent big --changes >/tmp/gate-f7; r=$?; cat /tmp/gate-f7; [ $r = 0 ] && grep -qF CLAUDE.md /tmp/gate-f7 && peak'
+check "  ... one with 1,001 different imports refuses the attach, with the command that deletes it; once that ran, the attach starts" '
+  text "@/usr/%d " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
+  sh -c "$(way /tmp/gate-f8)" && [ ! -e $BW/CLAUDE.md ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f9 2>&1; cat -v /tmp/gate-f9; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f9'
 check "  ... rootd ran through all of it, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
   grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
 # rootd's MemoryMax= is the second line. With it at 80 MiB, less than a check of 20,000 such symlinks takes, the kernel

@@ -14,6 +14,7 @@
 package wsfs
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -382,11 +383,13 @@ func openBelow(root, rel string) (*File, error) {
 	return openFile(fd, rel)
 }
 
-// ReadAll reads the whole file, refusing one that is, or grows, over max bytes.
+// ReadAll reads the whole file, refusing one that is, or grows, over max bytes. It takes as much memory as the file has
+// bytes, up to max, where io.ReadAll, which grows its buffer step by step, takes twice that and more (#915).
 func (f *File) ReadAll(max int64) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err == nil && int64(len(b)) > max {
+	b := bytes.NewBuffer(make([]byte, 0, min(f.Size, max+1)+bytes.MinRead)) // MinRead: ReadFrom grows a buffer with less room
+	_, err := b.ReadFrom(io.LimitReader(f, max+1))
+	if err == nil && int64(b.Len()) > max {
 		err = &fs.PathError{Op: "read", Path: f.Name(), Err: ErrTooLarge}
 	}
-	return b, err
+	return b.Bytes(), err
 }
