@@ -34,15 +34,16 @@ func segment(prev string, seq uint64, recs ...audit.Record) ([]byte, string, uin
 	return b, prev, seq
 }
 
-// §9 Access: `agentbox audit denial <id>` prints each DENY record with that id, and the DENY_FLOOD of their task and
-// enforcer, from the chain as audit verify reads it: a line that doesn't chain is no record, and a hostile detail can't
-// drive the terminal or forge a line.
+// §9 Access: `agentbox audit denial <id>` prints each DENY record with that id, and the DENY_FLOOD of their task or app
+// (#750) and enforcer, from the chain as audit verify reads it: a line that doesn't chain is no record, and a hostile
+// detail can't drive the terminal or forge a line.
 func TestAuditDenial(t *testing.T) {
 	const (
 		hit    = "dn_01JF0000000000000000000001" // a proxy refusal: its first record, then its window's count
 		other  = "dn_01JF0000000000000000000002" // rootd's record of a refused name
 		evil   = "dn_01JF0000000000000000000003" // a detail with escapes, a newline, a bidi override and C1
 		absent = "dn_01JF0000000000000000000004"
+		app    = "dn_01JF0000000000000000000008" // app 12's own refusal
 		task   = "task_01JF0000000000000000000005"
 		task2  = "task_01JF0000000000000000000006"
 		t0     = int64(1796119200000) // 2026-12-01T10:00:00Z
@@ -68,7 +69,11 @@ func TestAuditDenial(t *testing.T) {
 		rec("DENY_FLOOD", "git", t0+5080, map[string]any{"task": task, "by": "git", "count": 2}),      // another enforcer's
 		rec("DENY", "proxy", t0+6000, map[string]any{"id": evil, "code": "EGRESS_DIAL_FAILED", "by": "proxy", "agent": "a2",
 			"subject": map[string]any{"host": "x.example", "port": 443}, "count": 1, "first": t0 + 6000, "last": t0 + 6000,
-			"detail": hostile}))
+			"detail": hostile}),
+		rec("DENY", "proxy", t0+7000, map[string]any{"id": app, "code": "EGRESS_NOT_ALLOWLISTED", "what": "app", "by": "proxy", "app": 12,
+			"subject": map[string]any{"host": "x.example", "port": 443}, "count": 1, "first": t0 + 7000, "last": t0 + 7000}),
+		rec("DENY_FLOOD", "proxy", t0+7010, map[string]any{"app": 12, "by": "proxy", "count": 4}),
+		rec("DENY_FLOOD", "proxy", t0+7020, map[string]any{"app": 13, "by": "proxy", "count": 5})) // another app's
 	// bytes after the last record that don't chain, as a crash mid-append leaves them: never a record
 	seg2 = append(seg2, `{"seq":99,"prev":"00","type":"DENY","producer":"proxy","body":{"id":"`+hit+`","code":"BUSY","by":"floor","count":99,"first":1,"last":1}}`+"\n"...)
 	dir := t.TempDir()
@@ -98,6 +103,14 @@ func TestAuditDenial(t *testing.T) {
 		` detail="192.88.99.15: route_not_unicast"` + "\n"
 	if err != nil || out != want {
 		t.Errorf("audit denial %s: %v\n%s\nwant\n%s", other, err, out, want)
+	}
+
+	out, err = denial(dir, app)
+	want = "DENY id=" + app + " code=EGRESS_NOT_ALLOWLISTED what=app by=proxy task=- agent=- op=- app=12 host=x.example port=443" +
+		" count=1 first=2026-12-01T10:00:07.000Z last=2026-12-01T10:00:07.000Z producer=proxy seq=11 at=2026-12-01T10:00:07.000Z detail=-\n" +
+		"DENY_FLOOD task=- by=proxy app=12 count=4 producer=proxy seq=12 at=2026-12-01T10:00:07.010Z\n"
+	if err != nil || out != want {
+		t.Errorf("audit denial %s: %v\n%s\nwant\n%s", app, err, out, want)
 	}
 
 	out, err = denial(dir, evil)

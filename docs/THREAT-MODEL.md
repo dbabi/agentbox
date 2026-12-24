@@ -30,7 +30,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 - OS generation ↔ persistent state
 
 ## Non-negotiables (tests must prove each)
-1. Tasks have **no network** (`Network=none`). Egress goes only through the task's own Unix sockets.
+1. Tasks and apps have **no network** (`Network=none`). Egress goes only through the task's own Unix sockets, or the app's.
 2. **No credential exists inside a task.** Keys live in `agentbox-keys`, and the GitHub token lives in `agentbox-git`.
 3. **Agents never mutate the running OS.** Changes are built offline into a new generation and committed only after a health check.
 4. **rootd executes only the stored operation a human signed**, bound to its immutable inputs and re-checked at execution.
@@ -48,6 +48,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | A signed but malicious package in an approved closure runs as root at the trial boot: it can read the LUKS key and rewrite `/bootpart` and the ESP (A/B fallback covers crashes, not hostile code) | v2: UKI + PCR 11 measured trial boot |
 | CDN fronting, write-capable hosts you allowlist, and deputy hosts you allowlist: an agent with `proxy.golang.org` or `sum.golang.org` can send data out in module paths, tainted or not | v2: a GET-only package broker that still taints and takes registry and GitHub hosts off CONNECT lists; a private module proxy as the Go cache upstream |
 | Each agent's Go module cache outlives its tasks: a tainted task can see which public module versions it holds, until the next clear. A task that turns Go's checksum checks off (`GOSUMDB=off`, `GONOSUMDB`) trusts a compromised proxy's `.mod` and `.zip` bytes | v2: a clean path for lockfile-pinned files once workspace taint is narrower |
+| An app with egress can send whatever it holds, its data in `/srv` and what its visitors send it, to the hosts its signed manifest lists, and nothing scans it. Each connection has an audit record, with the host and no content | Deploy an app with only the hosts it needs |
 | Root tampering with on-box audit | Ship audit off-box |
 | Misleading phone page for *reversible* ops | |
 | Model labels can bias a reviewer (bounded: P's deterministic rendering always comes first, §5.5) | |

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -63,9 +64,13 @@ type fakeDial struct {
 	fn    func(e resolve.Entry) (net.Conn, error)
 }
 
-func (f *fakeDial) Dial(_ context.Context, task string, e resolve.Entry) (net.Conn, error) {
+func (f *fakeDial) Dial(_ context.Context, h Holder, e resolve.Entry) (net.Conn, error) {
+	who := h.Task
+	if h.App != 0 {
+		who = h.String()
+	}
 	f.mu.Lock()
-	f.calls = append(f.calls, task+" "+e.String())
+	f.calls = append(f.calls, who+" "+e.String())
 	fn := f.fn
 	f.mu.Unlock()
 	return fn(e)
@@ -99,7 +104,7 @@ func newRig(t *testing.T, lists map[string]string) *rig {
 		}
 	}
 	r := &rig{dial: &fakeDial{fn: func(resolve.Entry) (net.Conn, error) { return nil, errors.New("no upstream in this test") }}}
-	r.s = &Server{Egress: dir, Dial: r.dial, Taint: func(rec map[string]any) error {
+	r.s = &Server{Egress: dir, Dial: r.dial, Record: func(rec map[string]any) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.down {
@@ -143,8 +148,14 @@ func (r *rig) do(t *testing.T, agent, head string) (*http.Response, *bufio.Reade
 // doAs is do on the socket rootd registered for id, a task or an attach session.
 func (r *rig) doAs(t *testing.T, id, agent, head string) (*http.Response, *bufio.Reader, net.Conn) {
 	t.Helper()
+	return send(t, func(c net.Conn) { r.s.Serve(id, agent, c) }, head)
+}
+
+// send is do on a connection that serve gets.
+func send(t *testing.T, serve func(net.Conn), head string) (*http.Response, *bufio.Reader, net.Conn) {
+	t.Helper()
 	c, s := pair(t)
-	go r.s.Serve(id, agent, s)
+	go serve(s)
 	if _, err := io.WriteString(c, head); err != nil {
 		t.Fatal(err)
 	}
@@ -614,6 +625,16 @@ func TestHalfClosedTunnelEnds(t *testing.T) {
 	}
 }
 
+// logged is what f logs.
+func logged(f func()) string {
+	var b strings.Builder
+	w := log.Writer()
+	log.SetOutput(&b)
+	f()
+	log.SetOutput(w) // from here on no other goroutine writes to b
+	return b.String()
+}
+
 // A tunnel lasts only while its agent's lists allow its entry (#365). rootd's refill cuts an entry's flows only once no
 // list names it, so Recheck closes the tunnel of an agent whose list dropped an entry that another agent's list still
 // names, and keeps the other agent's; a list that doesn't load allows nothing, as at CONNECT.
@@ -653,7 +674,10 @@ func TestRecheckClosesLostEntries(t *testing.T) {
 		}
 	}
 	write("ga.list", "other.example.com:443\n")
-	r.s.Recheck()
+	// hack/proxy-gate.sh waits for this line in the proxy's journal
+	if l := logged(r.s.Recheck); !strings.Contains(l, " task "+tid+" CONNECT registry.example.com:443: agent ga's lists no longer allow it: the tunnel closes\n") {
+		t.Errorf("the recheck logs %q", l)
+	}
 	if up(a) {
 		t.Error("ga's tunnel outlived the entry ga's list dropped")
 	}
@@ -992,7 +1016,7 @@ func TestPinned(t *testing.T) {
 	e := resolve.Entry{Host: "registry.example.com", Port: port}
 
 	sock, reqs := fakeRootd(t, `{"ok":true,"addrs":["127.0.0.1"],"expires_at":1}`)
-	c, err := Pinned(sock).Dial(context.Background(), tid, e)
+	c, err := Pinned(sock).Dial(context.Background(), Holder{Task: tid, Agent: "ga"}, e)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -1006,11 +1030,11 @@ func TestPinned(t *testing.T) {
 	}
 	sock, _ = fakeRootd(t, `{"ok":false,"reason":"non_public"}`)
 	var rf *resolve.Refused
-	if _, err := Pinned(sock).Dial(context.Background(), tid, e); !errors.As(err, &rf) || rf.Reason != resolve.NonPublic {
+	if _, err := Pinned(sock).Dial(context.Background(), Holder{Task: tid, Agent: "ga"}, e); !errors.As(err, &rf) || rf.Reason != resolve.NonPublic {
 		t.Errorf("rootd refused: %v", err)
 	}
 	sock, _ = fakeRootd(t, `{"ok":true,"addrs":["127.0.0.1"]}`)
-	_, err = Pinned(sock).Dial(context.Background(), tid, resolve.Entry{Host: "registry.example.com", Port: cport})
+	_, err = Pinned(sock).Dial(context.Background(), Holder{Task: tid, Agent: "ga"}, resolve.Entry{Host: "registry.example.com", Port: cport})
 	if err == nil || errors.As(err, &rf) || dialWhat(err) != dial.Refused {
 		t.Errorf("a closed port: %v (what %s)", err, dialWhat(err))
 	}
