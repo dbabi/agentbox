@@ -616,7 +616,7 @@ If they fail, the firmware starts the ones in `EFI/BOOT`, the path that it looks
 3. The next boot shows whether the new one works. If it started the box, it goes to `EFI/BOOT` too.
 4. If the box came up through `EFI/BOOT`, the old boot loader goes back to `EFI/ubuntu`. You get an alert, and the same new files are not tried again.
 
-A new GRUB that starts and then hangs does not fall back by itself. Pick the disk itself in the firmware's boot menu: that starts the old boot loader.
+A new GRUB that starts and then hangs does not fall back by itself. Pick the disk itself in the firmware's boot menu: that starts the old boot loader, unless the new shim has revoked it.
 
 ### A new shim that refuses a kernel
 
