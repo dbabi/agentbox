@@ -57,14 +57,14 @@
 #          them all with it, and that digest starts the attach, whose INTENT records it (#210). big, an agent with 1 GiB
 #          of disk, has more in its workspace than rootd holds of a tree (#914): 300,000 empty files with 255-byte names
 #          refuse its first task, as 8,000 files of 16 MiB that are all hole did before, which the credential scan can't
-#          read in its 45 s. A session that fills the disk with such names leaves tasks blocked, and as many
-#          symlinks with 4,094-byte targets as fit refuse its attach. Each refusal gives the command that deletes them,
-#          and once that ran the task, the rescan and the attach work. at's tasks start meanwhile, and rootd's memory
-#          stays under 384 MiB, also for a CLAUDE.md of 16 MiB that repeats one import (#915). One with 1,001 different
-#          imports refuses the attach in the same way. With rootd's MemoryMax= at 80 MiB, a check of such symlinks ends
-#          rootd: systemd has it back within 15 s, a running task runs on, and a live session ends, its block kept until
-#          --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no session unit is left; the chain
-#          verifies.
+#          read in its 45 s. A session that fills the disk with such names leaves tasks blocked, and as many symlinks
+#          with 4,094-byte targets as fit refuse its attach, as do 30,000 in its session-home. Each refusal gives the
+#          command that deletes them, and once that ran the task, the rescan and the attach work. at's tasks start
+#          meanwhile, and rootd's memory stays under 384 MiB, also for a CLAUDE.md of 16 MiB that repeats one import
+#          (#915). One with 1,001 different imports refuses the attach in the same way. With rootd's MemoryMax= at 80
+#          MiB, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and a live
+#          session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT;
+#          no session unit is left; the chain verifies.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -565,11 +565,13 @@ systemctl daemon-reload && systemctl restart agentboxd.service
 check "#914 agent add: a second agent, big, with 1 GiB of disk" '$B agent add --name big --disk-bytes 1073741824 &&
   i=0; until systemctl is-active -q user@$(id -u ag-big).service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
 WAY="sudo -u ag-big rm -rf -- '$BW/a dir'"
-check "#914 8,000 files of 16 MiB that are all hole: the credential scan before big's first task doesn't end within its 45 s, and task new gives the commands that find and delete them" '
-  runuser -u ag-big -- sh -c "mkdir $BW/slow && cd $BW/slow && seq 8000 | xargs truncate -s 16M" && { echo true | newtask big >/tmp/gate-f0 2>&1; r=$?; cat /tmp/gate-f0; [ $r = 1 ]; } &&
+CTL=$(printf 'c\033[2J') # a name that clears a terminal
+check "#914 8,000 files of 16 MiB that are all hole: the credential scan before big's first task doesn't end within its 45 s, and task new gives the commands that find and delete them; the one that finds them shows a name's terminal controls as text" '
+  runuser -u ag-big -- sh -c "mkdir $BW/slow \"$BW/$CTL\" && cd $BW/slow && seq 8000 | xargs truncate -s 16M" && { echo true | newtask big >/tmp/gate-f0 2>&1; r=$?; cat /tmp/gate-f0; [ $r = 1 ]; } &&
   grep -q "\"reason\":\"secret_scan_failed\"" /tmp/gate-f0 && grep -qF "$BW'\'' takes the credential scan longer than 45s" /tmp/gate-f0 &&
-  du=$(sed -n "s/.*, and \(sudo du -d1 --apparent-size [^ ]*\) gives their size.*/\1/p" /tmp/gate-f0) && { sh -c "$du" >/tmp/gate-du; cat /tmp/gate-du; grep -qE "^131[0-9]{6}[[:space:]]$BW/slow$" /tmp/gate-du; } &&
-  sh -c "$(way /tmp/gate-f0 | sed "s/PATTERN/slow/")" && [ ! -e $BW/slow ]'
+  du=$(sed -n "s/.* the most KiB: \(sudo du .*\)), from a shell on the box.*/\1/p" /tmp/gate-f0) && { sh -c "$du"; sh -c "$(echo "$du" | sed s/--inodes/--apparent-size/)"; } >/tmp/gate-du && cat /tmp/gate-du &&
+  grep -qE "^8001[[:space:]]$BW/slow$" /tmp/gate-du && grep -qE "^131[0-9]{6}[[:space:]]$BW/slow$" /tmp/gate-du && [ "$(grep -cF "$BW/c^[[2J" /tmp/gate-du)" = 2 ] &&
+  sh -c "$(way /tmp/gate-f0 | sed "s/PATTERN/slow/")" && [ ! -e $BW/slow ] && runuser -u ag-big -- rmdir "$BW/$CTL"'
 peak0
 check "#914 300,000 empty files with 255-byte names in big's workspace: the credential scan before its first task stops at them, and task new names the dir and the command that deletes it" '
   fill "$BW/a dir" 255 0 300000 | grep -x filled=300000 && { echo true | newtask big >/tmp/gate-f1 2>&1; r=$?; cat /tmp/gate-f1; [ $r = 1 ]; } && grep -q "\"reason\":\"secret_scan_failed\"" /tmp/gate-f1 &&
@@ -592,6 +594,10 @@ check "#914 symlinks with 4,094-byte targets, as many as big's disk takes: its a
   fill "$BW/a dir" 20 4094 9000000 | grep -E "^filled=1[0-9]{5}$" && t=$(date +%s) && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f5 2>&1; r=$?; e=$(( $(date +%s) - t )); echo "refused after $e s"; cat /tmp/gate-f5;
   [ $r = 1 ]; } && [ $e -le 20 ] && grep -qF "control paths: \"a dir\" has too many files or links" /tmp/gate-f5 && [ "$(way /tmp/gate-f5)" = "$WAY" ] && peak'
 check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-f5)" && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f6 2>&1; cat -v /tmp/gate-f6; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f6'
+check "  ... 30,000 of them in big's session-home refuse it in the same way, and it starts once the command for them ran" '
+  fill $BH/.agents/x 20 4094 30000 | grep -x filled=30000 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f10 2>&1; r=$?; cat /tmp/gate-f10; [ $r = 1 ]; } &&
+  grep -qF "control paths: \".agents/x\" has too many files or links" /tmp/gate-f10 && [ "$(way /tmp/gate-f10)" = "sudo -u ag-big rm -rf -- '\''$BH/.agents/x'\''" ] && sh -c "$(way /tmp/gate-f10)" && [ ! -e $BH/.agents/x ] &&
+  typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f11 2>&1; cat -v /tmp/gate-f11; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f11'
 # text WORDS N: big's CLAUDE.md is WORDS, N times, with %d the count
 text() { runuser -u ag-big -- python3 -c 'import sys; open(sys.argv[1], "w").write("".join(sys.argv[2].replace("%d", str(i)) for i in range(int(sys.argv[3]))))' $BW/CLAUDE.md "$@"; }
 peak0
