@@ -466,6 +466,7 @@ os.pkg.remove POLICY_ERROR cedar
 os.pkg.remove ok
 os.rollback ASK_CAP{task_budget} floor
 os.rollback ASK_DENIED floor
+os.rollback BUSY floor
 os.rollback DENIED_POLICY cedar
 os.rollback EFFECT_FAILED floor
 os.rollback INDETERMINATE floor
@@ -476,6 +477,7 @@ os.rollback POLICY_ERROR cedar
 os.rollback ok
 os.unit.disable ASK_CAP{task_budget} floor
 os.unit.disable ASK_DENIED floor
+os.unit.disable BUSY floor
 os.unit.disable DENIED_POLICY cedar
 os.unit.disable EFFECT_FAILED floor
 os.unit.disable FLOOR_NEVER{protected_unit} floor
@@ -487,6 +489,7 @@ os.unit.disable POLICY_ERROR cedar
 os.unit.disable ok
 os.unit.enable ASK_CAP{task_budget} floor
 os.unit.enable ASK_DENIED floor
+os.unit.enable BUSY floor
 os.unit.enable DENIED_POLICY cedar
 os.unit.enable EFFECT_FAILED floor
 os.unit.enable FLOOR_NEVER{protected_unit} floor
