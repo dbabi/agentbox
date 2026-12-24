@@ -203,6 +203,14 @@ func TestLabelClause(t *testing.T) {
 		}
 		return ids.New(kind)
 	}
+	// one audit head: a refusal's DENY record goes out behind it, so a human op's below can land between the next op's two asks
+	query := g.s.auditQ
+	g.s.auditQ = func(r map[string]any) (map[string]any, error) {
+		if r["type"] == "audit.head" {
+			return map[string]any{"ok": true, "head": map[string]any{"segment": 1, "seq": 1, "hash": sha("the head")}}, nil
+		}
+		return query(r)
+	}
 	label := &ops.Label{Choice: "suspicious", P: 0.97}
 	seen := map[string]bool{}
 	for _, f := range fixtures {
