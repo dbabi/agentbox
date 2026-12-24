@@ -3,7 +3,8 @@
 # UEFI. Agent ua asks, boxadmin plans, and root applies. Every approval is ssh-keygen -Y sign on the Mac by approver #1,
 # the VM key, over the row's H.
 #   hack/unit-rollback-gate.sh none|tpm2 [uefi|bios] [install|setup|refusals|units|rollback|packages ...]
-#   default: install setup refusals units (m7-os-units). m7-os-rollback-none and -tpm2 run install setup rollback.
+#   default: install setup refusals units (m7-os-units). m7-os-rollback-none runs install setup units rollback, and -tpm2
+#   install setup rollback.
 # install   hack/gate.sh: the unattended install and the release pipeline.
 # setup     the test hooks, agent ua, and the units that the other blocks change.
 # refusals  PLAN-5: os.unit.disable of nftables.service, of agentbox-firewall.service and of an alias of a protected unit,
@@ -14,12 +15,13 @@
 #           generations. So does boxadmin's signed disable. A unit that fails keeps its trial from committing, and the boot
 #           deadline falls back. A unit whose [Install] has Also=, Alias=ssh.service or a protected unit in WantedBy= fails
 #           the build, with no reboot and nothing of the generation left.
-# rollback  from two generations: a rollback to the committed one, to one that a failed build left no trace of but its
-#           number, or to 0 is INVALID_ARGS. A signed one boots the older generation once and commits. It keeps the one it
-#           left, and restores no state of ntfy or Tailscale, though the snapshots that a commit should have deleted are
-#           there. A power cut right after the committed file is written: the commit runs again, and still records the
-#           generation it left. A power cut inside the arm boots the committed one. One that health never commits falls
-#           back at the boot deadline, and its target stays.
+# rollback  from two generations: a rollback to the committed one, to 0 or to one that is gone is INVALID_ARGS. A failed
+#           build deleted the last of those, and after the units block retention has pruned one too. A signed rollback
+#           boots the older generation once and commits. It keeps the one it left, and restores no state of ntfy or
+#           Tailscale, though the snapshots that a commit should have deleted are there. A power cut right after the
+#           committed file is written: the commit runs again, and still records the generation it left. A power cut inside
+#           the arm boots the committed one. One that health never commits falls back at the boot deadline, and its target
+#           stays.
 # packages  PLAN-5: os.pkg.remove of nftables gets FLOOR_NEVER{protected_package} on the same three paths. Its plan needs the
 #           apt lists, so Tailscale's repository (hack/preflight.sh).
 # PASS/FAIL/ENV lines go to .vm/unit-rollback-gate-<mode>.txt, command output to .vm/unit-rollback-gate-<mode>.log; exit 1
@@ -122,12 +124,16 @@ lock() { sq "select op || ' ' || plan || ' ' || state || ' gen-' || gen from os_
 # holds NAME STATE: NAME's row has the OS lock, that far, for the generation in $N/m, with its own id as the plan
 holds() { o=$(cat $N/$1); l=$(lock); echo "lock: $l"; [ "$l" = "$o $o $2 $(cat $N/m)" ]; }
 bid() { cat /proc/sys/kernel/random/boot_id; }
+boots() { journalctl --no-pager --list-boots | wc -l; }
+once() { echo "boots: $(cat $N/boots), and now $(boots)"; [ "$(boots)" = $(( $(cat $N/boots) + 1 )) ]; } # the box booted once since boots > $N/boots
 running() { g=$(findmnt -no FSROOT /); echo "${g#/@}"; } # the booted generation
 booted() { echo "agentbox-$(running)-$(uname -r)"; }
 committed() { cat /bootpart/agentbox/committed; }
 here() { [ "$(booted)" = "$(committed)" ] && [ "$(running)" = "$1" ]; } # the box runs generation $1, and it is the committed one
 # gens: each generation on disk, by its boot dir or its subvolume
-gens() { { ls /bootpart/agentbox/gens; btrfs subvolume list / | sed -n 's/.* path @\(gen-[0-9]*\)$/\1/p'; } | sort -u | xargs; }
+gens() { { ls /bootpart/agentbox/gens; btrfs subvolume list / | sed -n 's/.* path @\(gen-[0-9]*\)$/\1/p'; } | sort -uV | xargs; }
+kept() { echo "generations: $(gens); before: $(cat $N/gens)"; [ "$(gens)" = "$(cat $N/gens)" ]; } # the same as at gens > $N/gens
+prev() { head -n 1 $M/os/previous; } # the generation that the committed one replaced
 jl() { journalctl --no-pager -o cat "$@"; }
 unarmed() { ge=$(grub-editenv /bootpart/grub/grubenv list) && ! echo "$ge" | grep '^next_entry=.' && [ ! -e $M/os/pending.json ]; }
 # idle: nothing of an OS change is left: the lock is free, and no unit builds, arms, commits or fetches
@@ -160,7 +166,7 @@ apply() {
   cat $N/$n.out; noted $n; return $r
 }
 noted() { sed -n 's/^\(pnd_[0-9A-Z]*\) [a-z ]* gen-[0-9]*$/\1/p' $N/$1.out > $N/$1; sed -n 's/^pnd_[0-9A-Z]* [a-z ]* \(gen-[0-9]*\)$/\1/p' $N/$1.out > $N/m; [ -s $N/$1 ] && [ -s $N/m ]; }
-trialed() { sq "select 'gen-' || gen from os_lock" > $N/m; [ -s $N/m ]; } # the generation that a signed row's trial runs, to $N/m
+trialed() { sq "select 'gen-' || gen from os_lock" > $N/m; grep -q . $N/m; } # the generation that a signed row's trial runs, to $N/m
 entry() { echo "agentbox-$(cat $N/m)-$(uname -r)"; }
 # trial NAME: the box runs the trial of NAME's row, once: it is armed, not committed, and the next boot is the committed one's
 trial() { booted; [ "$(booted)" = "$(entry)" ] && [ "$(committed)" != "$(entry)" ] && holds $1 armed && ! grub-editenv /bootpart/grub/grubenv list | grep '^next_entry=.'; }
@@ -259,7 +265,7 @@ EOF
 units)
   up
   vcheck "units: ua asks to enable gate-good.service; health's commit is held" <<'EOF'
-nohold; hold commit; gens > $N/gens; running > $N/from; [ "$(state gate-good.service)" = disabled ] && ask good os.unit.enable '{"unit":"gate-good.service"}'
+nohold; hold commit; gens > $N/gens; running > $N/from; boots > $N/boots; [ "$(state gate-good.service)" = disabled ] && ask good os.unit.enable '{"unit":"gate-good.service"}'
 EOF
   approve good
   wait_boot 900 || die "units: the approved row rebooted nothing"
@@ -275,19 +281,19 @@ for w in "clone $(cat $N/from) -> $(cat $N/m)" "systemctl enable gate-good.servi
 links $(cat $N/from) > $N/l1 && links $(cat $N/m) > $N/l2 || exit 1; diff $N/l1 $N/l2 > $N/l; cat $N/l
 [ "$(grep -c '^[<>]' $N/l)" = 1 ] && grep -qx '> multi-user.target.wants/gate-good.service -> /etc/systemd/system/gate-good.service' $N/l
 EOF
-  vcheck "  ... released, it commits: the row ends executed with its generation, and os/previous names the one it replaced" <<'EOF'
-go commit; commits good && [ "$(cat $M/os/previous)" = "$(cat $N/from)" ] && [ "$(gens)" = "$(cat $N/gens) $(cat $N/m)" ]
+  vcheck "  ... released, it commits after that one boot: the row ends executed with its generation, and os/previous names the one it replaced" <<'EOF'
+go commit; commits good && once && [ "$(prev)" = "$(cat $N/from)" ] && [ "$(gens)" = "$(cat $N/gens) $(cat $N/m)" ]
 EOF
   vcheck "boxadmin's os plan to disable it waits for a signature, with nothing built" <<'EOF'
-gens > $N/gens; running > $N/from
+gens > $N/gens; running > $N/from; boots > $N/boots
 runuser -u boxadmin -- $B os plan unit disable gate-good.service > $N/plan.out 2>&1; cat $N/plan.out
-sed -n "s/^\(pnd_[0-9A-Z]*\) waits for an approver's signature: .*/\1/p" $N/plan.out > $N/off; [ -s $N/off ] && is off "pending  " && [ -z "$(lock)" ] && [ "$(gens)" = "$(cat $N/gens)" ]
+sed -n "s/^\(pnd_[0-9A-Z]*\) waits for an approver's signature: .*/\1/p" $N/plan.out > $N/off; [ -s $N/off ] && is off "pending  " && [ -z "$(lock)" ] && kept
 EOF
   approve off
   wait_boot 900 || die "units: the approved disable rebooted nothing"
   vcheck "  ... signed, it reboots once and commits, and the unit is disabled" <<'EOF'
 { trialed || echo "gen-$(sq "select json_extract(result, '\$.gen') from pending where id=?" $(cat $N/off))" > $N/m; }
-commits off && here $(cat $N/m) && [ "$(state gate-good.service)" = disabled ] && ! systemctl is-active gate-good.service && healthy && [ "$(cat $M/os/previous)" = "$(cat $N/from)" ]
+commits off && once && here $(cat $N/m) && [ "$(state gate-good.service)" = disabled ] && ! systemctl is-active gate-good.service && healthy && [ "$(prev)" = "$(cat $N/from)" ]
 EOF
   vcheck "a unit that fails: ua asks to enable gate-bad.service" <<'EOF'
 gens > $N/gens; running > $N/from; ask bad os.unit.enable '{"unit":"gate-bad.service"}'
@@ -302,7 +308,7 @@ EOF
 here $(cat $N/from) && fellback bad "system is degraded, not running"
 EOF
   vcheck "  ... nothing of the generation is left, and the unit is disabled" <<'EOF'
-[ "$(gens)" = "$(cat $N/gens)" ] && [ "$(state gate-bad.service)" = disabled ] && healthy
+kept && [ "$(state gate-bad.service)" = disabled ] && healthy
 EOF
   vcheck "Also=: ua asks to enable gate-also.service, which names gate-other.service" <<'EOF'
 gens > $N/gens; bid > $N/boot; ask also os.unit.enable '{"unit":"gate-also.service"}'
@@ -311,7 +317,7 @@ EOF
   vcheck "  ... the build is discarded for the other unit's link, with no arm and no reboot: failed EFFECT_FAILED" <<'EOF'
 ends also 300 "failed EFFECT_FAILED " && within 60 idle && unarmed; r=$?; jl -b -u "osbuild-apply@*" | grep '^os: \|^agentbox: ' | tail -n 20
 [ $r = 0 ] && jl -b -u "osbuild-apply@*" | grep -F 'discarded: systemctl enable gate-also.service also changes links that are not the unit'"'"'s own: ["multi-user.target.wants/gate-other.service"]' &&
-  [ "$(bid)" = "$(cat $N/boot)" ] && [ "$(gens)" = "$(cat $N/gens)" ]
+  [ "$(bid)" = "$(cat $N/boot)" ] && kept
 EOF
   for w in "alias Alias=ssh.service ssh.service" "wants WantedBy=agentbox-rootd.service agentbox-rootd.service.wants/gate-wants.service"; do
     # shellcheck disable=SC2086 # three words
@@ -329,26 +335,27 @@ EOF
 rollback)
   up
   vcheck "rollback: root's own change of a unit is armed" <<'EOF'
-nohold; running > $N/g1; a=enable; [ "$(state gate-flip.service)" = disabled ] || a=disable; state gate-flip.service > $N/flip; apply flip unit $a gate-flip.service && cp $N/m $N/g2
+nohold; running > $N/g1; a=enable; [ "$(state gate-flip.service)" = disabled ] || a=disable; state gate-flip.service > $N/was; apply flip unit $a gate-flip.service && cp $N/m $N/g2
 EOF
   reboot_vm
   wait_boot 900 || die "rollback: no SSH after the change's reboot"
   vcheck "  ... it commits, so there are two generations; a build that is discarded then takes the next number" <<'EOF'
-commits flip && here $(cat $N/g2) && gens | grep -w $(cat $N/g1) && ! apply pruned unit enable gate-also.service && [ -s $N/m ] && within 60 idle && cp $N/m $N/pruned.gen && gens > $N/gens && cat $N/gens && ! grep -w $(cat $N/m) $N/gens
+commits flip && here $(cat $N/g2) && gens | grep -w $(cat $N/g1) && ! apply lost unit enable gate-also.service && [ -s $N/m ] && within 60 idle || exit 1
+gens > $N/gens; for i in $(seq 0 $(sed s/gen-// $N/m)); do grep -qw gen-$i $N/gens || echo gen-$i; done > $N/gone; echo "kept: $(cat $N/gens); gone: $(xargs < $N/gone)"; grep -x $(cat $N/m) $N/gone
 EOF
-  vcheck "a rollback to the committed generation, to the discarded one or to 0: INVALID_ARGS at /gen, with no row" <<'EOF'
-marks > $N/marks; for g in $(cat $N/g2) $(cat $N/pruned.gen) gen-0; do ask no os.rollback "{\"gen\":${g#gen-}}" && exit 1; denied INVALID_ARGS '"pointer":"/gen"' || exit 1; done; marks | diff $N/marks -
+  vcheck "a rollback to the committed generation, to 0 or to any that a prune or a failure deleted: INVALID_ARGS at /gen, with no row" <<'EOF'
+marks > $N/marks; for g in $(cat $N/g2 $N/gone); do ask no os.rollback "{\"gen\":${g#gen-}}" && exit 1; denied INVALID_ARGS '"pointer":"/gen"' || exit 1; done; marks | diff $N/marks -
 EOF
-  vcheck "  ... os.generations lists what a rollback may go to, and the committed one" <<'EOF'
-ask gens os.generations '{}'; for g in $(cat $N/gens); do grep -q "\"gen\":${g#gen-}[,}]" $N/ask.out || exit 1; done; ! grep "\"gen\":$(sed s/gen-// $N/pruned.gen)[,}]" $N/ask.out
+  vcheck "  ... os.generations lists what a rollback may go to and the committed one, and none that is gone" <<'EOF'
+ask list os.generations '{}'; for g in $(cat $N/gens); do grep -q "\"gen\":${g#gen-}[,}]" $N/ask.out || exit 1; done; for g in $(cat $N/gone); do ! grep "\"gen\":${g#gen-}[,}]" $N/ask.out || exit 1; done
 EOF
   vcheck "the last commit's snapshots of ntfy's and Tailscale's state are still there, and both have moved on; ua asks for the rollback" <<'EOF'
-later && old && later && snaps && hold commit && ask back os.rollback "{\"gen\":$(sed s/gen-// $N/g1)}"
+boots > $N/boots; later && old && later && snaps && hold commit && ask back os.rollback "{\"gen\":$(sed s/gen-// $N/g1)}"
 EOF
   approve back
   wait_boot 900 || die "rollback: the approved rollback rebooted nothing"
   vcheck "  ... the box rebooted into the older generation by itself, once, with the unit as it was there" <<'EOF'
-trialed && diff $N/g1 $N/m && trial back && state gate-flip.service | diff $N/flip - && healthy
+trialed && diff $N/g1 $N/m && trial back && state gate-flip.service | diff $N/was - && healthy
 EOF
   vcheck "  ... pending.json names the row and the generation it leaves, and no service's state" <<'EOF'
 o=$(cat $N/back); cat $M/os/pending.json; for w in "\"op\":\"$o\"" "\"plan\":\"$o\"" "\"replaces\":\"$(cat $N/g2)\""; do grep -q "$w" $M/os/pending.json || exit 1; done; ! grep serviceState $M/os/pending.json
@@ -358,26 +365,26 @@ jl -b -1 -u osbuild-apply@$(cat $N/m).service | grep '^os: ' > $N/steps; cat $N/
 for w in "delete ntfy-pre-$(cat $N/g2)$" "delete tailscale-pre-$(cat $N/g2)$" "boot once: "; do grep -q "^os: $w" $N/steps || { echo "no step: $w"; exit 1; }; done
 ! grep "^os: \(clone\|snapshot\)" $N/steps && ! snaps && [ ! -e $M/os/stopped.json ]
 EOF
-  vcheck "  ... released, it commits: os/previous names the generation it left, which stays" <<'EOF'
-go commit; commits back && here $(cat $N/g1) && diff $N/g2 $M/os/previous && [ "$(gens)" = "$(cat $N/gens)" ]
+  vcheck "  ... released, it commits after that one boot: os/previous names the generation it left, which stays" <<'EOF'
+go commit; commits back && once && here $(cat $N/g1) && prev | diff $N/g2 - && kept
 EOF
   vcheck "  ... and the state of ntfy and Tailscale is as it was before the rollback, not as in the snapshots" <<'EOF'
 same && ! snaps && healthy
 EOF
   vcheck "a power cut right after the committed file is written: root's rollback to the newer generation is armed, and its commit held" <<'EOF'
-hold commit; apply cut rollback $(cat $N/g2) && diff $N/g2 $N/m
+hold commit; apply cut rollback $(cat $N/g2) && diff $N/g2 $N/m && ! grep "^os: clone" $N/cut.out
 EOF
   reboot_vm
   wait_boot 900 || die "rollback: no SSH after root's rollback"
   vcheck "  ... the commit has written the committed file, and waits before os/previous, which still names this generation" <<'EOF'
 trial cut && mkdir -p /run/unit-gate && touch /run/unit-gate/previous && go commit && systemctl start --no-block agentbox-health.service
 held() { jl -b -u osbuild-apply@$(cat $N/m).service | grep -F "osbuild apply holds before previous ("; }
-within 120 held && [ "$(committed)" = "$(entry)" ] && diff $N/g2 $M/os/previous && [ -e $M/os/pending.json ] && is cut "executing  "
+within 120 held && [ "$(committed)" = "$(entry)" ] && prev | diff $N/g2 - && [ -e $M/os/pending.json ] && is cut "executing  "
 EOF
   hack/vm.sh cut
   wait_boot 900 || die "rollback: no SSH after the power cut in the commit"
   vcheck "  ... after the cut the commit runs again, the row ends executed, and os/previous names the generation it left, which stays" <<'EOF'
-commits cut && here $(cat $N/g2) && jl -b -u osbuild-apply@$(cat $N/m).service | grep "^os: committed $(entry)$" && diff $N/g1 $M/os/previous && [ "$(gens)" = "$(cat $N/gens)" ] && healthy
+commits cut && here $(cat $N/g2) && jl -b -u osbuild-apply@$(cat $N/m).service | grep "^os: committed $(entry)$" && prev | diff $N/g1 - && kept && healthy
 EOF
   # a grub-editenv first on the unit's PATH holds the arm with pending.json on disk and next_entry not yet written
   vcheck "a power cut inside the arm: root's rollback to the older generation has its pending.json, and no next_entry" <<'EOF'
@@ -391,7 +398,7 @@ EOF
   hack/vm.sh cut
   wait_boot 900 || die "rollback: no SSH after the power cut in the arm"
   vcheck "  ... the box boots the committed generation; the row ends failed EFFECT_FAILED, and the target stays" <<'EOF'
-here $(cat $N/g2) && ends arm 300 "failed EFFECT_FAILED " && within 300 idle && unarmed && [ "$(gens)" = "$(cat $N/gens)" ] && diff $N/g1 $M/os/previous && healthy
+here $(cat $N/g2) && ends arm 300 "failed EFFECT_FAILED " && within 300 idle && unarmed && kept && prev | diff $N/g1 - && healthy
 EOF
   vcheck "a rollback that health never commits: ua asks again for the older generation, with such snapshots there again" <<'EOF'
 later && old && later && hold commit && ask fall os.rollback "{\"gen\":$(sed s/gen-// $N/g1)}"
@@ -406,7 +413,7 @@ EOF
 nohold; here $(cat $N/g2) && fellback fall "is healthy and held"
 EOF
   vcheck "  ... its target stays, and the state of ntfy and Tailscale is as it was" <<'EOF'
-[ "$(gens)" = "$(cat $N/gens)" ] && diff $N/g1 $M/os/previous && same && ! snaps
+kept && prev | diff $N/g1 - && same && ! snaps
 EOF
   vcheck "no unit failed, fwcheck passes, and the audit chain verifies" <<'EOF'
 healthy && $B fwcheck && $B audit verify
