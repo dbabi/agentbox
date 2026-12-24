@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -479,15 +478,9 @@ func (s *server) fileRevert(id, user string) reply {
 	if err != nil {
 		return reply{"ok": false, "error": "the kept copy: " + err.Error()}
 	}
-	// refused is the binder's refusal: its DENY record, which no task op writes for a human's binder (casRefusal), and the
-	// admin's answer
 	refused := func(rep reply) reply {
-		d, _ := rep["denial"].(ops.Denial)
-		if n, ok := rep["limit"].(int64); ok {
-			d.Limit = &n
-		}
-		s.denyRecord(d, "", a.Owner, str(rep, "detail"))
-		return reply{"ok": false, "error": "file revert: " + d.Code + ": " + cmp.Or(str(rep, "detail"), "rootd's journal says why")}
+		d, why := s.humanRefused(a.Owner, rep)
+		return reply{"ok": false, "error": "file revert: " + d.Code + ": " + why}
 	}
 	pid := ids.New(ids.Pending)
 	t, err := s.cas.Admit(pid, "", cas.File, 0)

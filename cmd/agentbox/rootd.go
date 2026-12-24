@@ -61,7 +61,10 @@ func cmdRootd(args []string) error {
 	cfg.BatchHold = os.Getenv("AGENTBOX_TEST_BATCH_HOLD") // hack/git-gate.sh holds the runner between a batch's members; test VMs only
 	cfg.OSHold = os.Getenv("AGENTBOX_TEST_OS_HOLD")       // hack/osexec-gate.sh holds an os row before a step of its build (#29); test VMs only
 	cfg.AppHold = os.Getenv("AGENTBOX_TEST_APP_HOLD")     // hack/app-gate.sh holds an app op in its app's lock (#752); test VMs only
-	cfg.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG")       // hack/v53-gate.sh times every padded reply (C-G7); test VMs only
+	// hack/apply-gate.sh's closures change the kernel, systemd and dracut, which the protected floor refuses: this lets
+	// root's own os.plan with now change protected packages, and nothing else (#740); test VMs only
+	cfg.OSProtected = os.Getenv("AGENTBOX_TEST_OS_PROTECTED") == "1"
+	cfg.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG") // hack/v53-gate.sh times every padded reply (C-G7); test VMs only
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1"  // a gate drives a task's sockets with no task behind them; test VMs only
 	cfg.Tasks.SnapshotHold = os.Getenv("AGENTBOX_TEST_SNAPSHOT_HOLD") // hack/workspace-gate.sh holds a snapshot in its lock (#30); test VMs only

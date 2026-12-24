@@ -133,10 +133,11 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox task undo --task T` | A restore of the workspace to that task's start, with the list of what changed since ([Architecture](Architecture.md#undoing-a-task)) |
 | `agentbox app remove --agent A --app NAME` | The removal of an agent's app, for good ([Architecture](Architecture.md#apps)) |
 | `agentbox file revert ID` | A write that puts back the app file that write `ID` replaced, with the line diff ([Architecture](Architecture.md#apps)) |
+| `agentbox os plan --install PKG` or `--remove PKG` | A package change. The box builds it as a new OS generation, then reboots ([Generations and Updates](Generations-and-Updates.md#change-packages)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 
-Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `agentbox agent add`, run at once, with no signature. The admin account can become root anyway.
+Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `agentbox agent add`, run at once, with no signature. So does `sudo agentbox os apply`, root's own package change, with an alert. The admin account can become root anyway.
 
 ## Approve on your phone
 
@@ -146,7 +147,6 @@ Of those, a box runs an agent's restore of a clean snapshot ([Architecture](Arch
 
 ## Not built yet
 
-- Signatures for root's own OS changes. `agentbox os apply --approve <plan-sha256>` as root is still the approval. An agent's package change needs a signature ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
 - Memory writes and forgets, the last operations a phone may approve (milestone 8).
 - Delegation, where one agent's task hands work to another, with part of its ask budget (milestone 8).
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

@@ -1,10 +1,8 @@
 package gens
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -13,31 +11,13 @@ import (
 	"strings"
 )
 
-// Plan is an os.apply closure bound to its base (§3.3 step 1). Its SHA-256 is what the human approves.
-type Plan struct {
-	BaseGen  string   `json:"baseGen"`  // the generation the plan was computed on
-	BaseDpkg string   `json:"baseDpkg"` // SHA-256 of that generation's /var/lib/dpkg/status
-	Request  []string `json:"request"`  // the apt-get install arguments the plan was computed from
-	Actions  []Action `json:"actions"`  // every Inst/Remv from apt-get -s
-	Debs     []Deb    `json:"debs"`     // every .deb the actions install
-	EndState []string `json:"endState"` // installed package:arch=version set after the transaction
-}
-
 // Action is one apt-get -s line.
 type Action struct {
-	Op      string `json:"op"` // Inst or Remv
-	Package string `json:"package"`
-	Old     string `json:"old,omitempty"`     // installed version
-	Version string `json:"version,omitempty"` // Inst: version to install
-	Arch    string `json:"arch,omitempty"`    // Inst: that version's architecture
-	Origin  string `json:"origin,omitempty"`  // Inst: archive origins, informational (the signed floor is weeks 11-12)
-}
-
-// Deb is one approved package file in the plan's directory.
-type Deb struct {
-	File   string `json:"file"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
+	Op      string // Inst or Remv
+	Package string
+	Old     string // installed version
+	Version string // Inst: version to install
+	Arch    string // Inst: that version's architecture
 }
 
 // URI is one apt-get --print-uris line.
@@ -51,7 +31,7 @@ type URI struct {
 var (
 	rePkg  = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]+(:[a-z0-9-]+)?$`)
 	reVer  = regexp.MustCompile(`^[A-Za-z0-9.+~:-]+$`)
-	reInst = regexp.MustCompile(`^Inst (\S+)(?: \[(\S+)\])? \((\S+) (.+) \[([a-z0-9-]+)\]\)`)
+	reInst = regexp.MustCompile(`^Inst (\S+)(?: \[(\S+)\])? \((\S+) .+ \[([a-z0-9-]+)\]\)`) // apt's origins: rootd's index names them
 	reRemv = regexp.MustCompile(`^(Remv|Purg) (\S+)(?: \[(\S+)\])?`)
 	reURI  = regexp.MustCompile(`^'([^']+)' ([A-Za-z0-9.+~_%-]+\.deb) ([0-9]+) (MD5Sum|SHA1|SHA256|SHA512):([0-9a-f]+)$`)
 )
@@ -62,7 +42,7 @@ func ParseSim(out []byte) ([]Action, error) {
 	for _, l := range strings.Split(string(out), "\n") {
 		var a Action
 		if m := reInst.FindStringSubmatch(l); m != nil {
-			a = Action{Op: "Inst", Package: m[1], Old: m[2], Version: m[3], Origin: m[4], Arch: m[5]}
+			a = Action{Op: "Inst", Package: m[1], Old: m[2], Version: m[3], Arch: m[4]}
 		} else if m := reRemv.FindStringSubmatch(l); m != nil {
 			if m[1] == "Purg" {
 				return nil, fmt.Errorf("apt-get -s: %q: purge is not supported", l)
@@ -181,37 +161,11 @@ func AptArgs(acts []Action) []string {
 	return args
 }
 
-// Marshal is the plan's canonical bytes: fixed field order, slices sorted when the plan was made.
-func (p *Plan) Marshal() []byte {
-	b, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		panic(err) // plain strings and ints only
-	}
-	return append(b, '\n')
-}
-
 // Hash is the hex SHA-256 of b.
 func Hash(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
-// LoadPlan parses plan.json and checks that its bytes hash to the approved value and are canonical.
-func LoadPlan(b []byte, approved string) (*Plan, error) {
-	if h := Hash(b); h != approved {
-		return nil, fmt.Errorf("plan sha256 is %s, not the approved %s", h, approved)
-	}
-	var p Plan
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(p.Marshal(), b) {
-		return nil, fmt.Errorf("plan.json is not in canonical form")
-	}
-	return &p, nil
-}
-
 // SameActions reports whether apt's simulation inside the build equals the approved closure (§3.3 Apply step 2):
-// the same packages, actions, versions and architectures. Old versions and origins are informational.
+// the same packages, actions, versions and architectures. Old versions are informational.
 func SameActions(got, want []Action) bool {
 	if len(got) != len(want) {
 		return false

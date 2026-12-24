@@ -22,7 +22,7 @@
 #           grub.cfg as it was.
 # trial     PLAN-8: with the trial booted and its commit held, another agent's approved row ends refused BUSY with no
 #           INTENT, its next ask is BUSY with no pending row, maint logs busy and no further generation appears. Released,
-#           health commits the trial, the row ends executed {gen: M}, and the package is there.
+#           the trial commits, the row ends executed {gen: M}, and the package is there.
 # room      with 2/0 full but for the next .debs, a plan larger than the room is refused BUSY with nothing downloaded,
 #           and a build whose postinst writes without end stops at disk.reserve_bytes, before auditd's disk-full mode,
 #           and its container with it.
@@ -240,7 +240,7 @@ $B status > $N/status; sed -n '/^os$/,/^[^ ]/p' $N/status; grep -q "^  lock: $(c
   run-parts /etc/update-motd.d 2>/dev/null | grep -A 2 "^OS lock$" | tee /dev/stderr | grep -q "^  edits in /etc and manual apt runs made now are lost when $(gen) commits$"
 EOF
   vcheck "  ... root's own os apply is busy, and builds nothing" <<'EOF'
-o=$($B os apply --approve $(printf %064d 0) --no-reboot 2>&1) && exit 1; echo "$o"; echo "$o" | grep -q "^agentbox: os apply: busy: $(cat $N/restart) holds the OS lock for $(gen) (built)$"
+o=$($B os apply --install hello --no-reboot 2>&1) && exit 1; echo "$o"; echo "$o" | grep -q "^agentbox: os apply: busy: $(cat $N/restart) holds the OS lock for $(gen) (built)$"
 EOF
   vcheck "  ... rootd stops within 30 s, and its next start discards the generation and fails the row, with no reboot" <<'EOF'
 t0=$(date +%s); systemctl restart agentbox-rootd.service; t1=$(date +%s); echo "restarted in $((t1 - t0)) s"; systemctl restart agentboxd.service; go arm
@@ -295,7 +295,7 @@ EOF
 [ "$(booted)" = "$(cat $N/committed)" ] && journalctl -b -1 -o cat --no-pager -u agentbox-health.service | grep "trial agentbox-$(cat $N/m)-.* is healthy and held" &&
   journalctl -b -1 -o cat --no-pager -u agentbox-boot-deadline.service | grep "agentbox-$(cat $N/m)-.* is not committed; rebooting into the committed generation"
 EOF
-  vcheck "  ... once health marked the trial failed, the row ends failed EFFECT_FAILED and the lock is free" <<'EOF'
+  vcheck "  ... once the trial is marked failed, the row ends failed EFFECT_FAILED and the lock is free" <<'EOF'
 ends fall 300 "failed EFFECT_FAILED " && within 60 idle; r=$?; nohold; journalctl -b -o cat --no-pager -u agentbox-health.service | tail -n 20; rlog | tail -n 20; exit $r
 EOF
   vcheck "  ... failed/ names the row, the generation is pruned, and grub.cfg and the ESP are as they were" <<'EOF'
@@ -326,7 +326,7 @@ EOF
   vcheck "PLAN-8: maint logs busy, and no further generation appears" <<'EOF'
 $B maint | tee /dev/stderr | grep -q '"os":"busy"' && rlog | grep "maint.run: busy: $(cat $N/first) holds the OS lock for $(cat $N/m)" && [ "$(gens)" = "$(cat $N/gens)" ]
 EOF
-  vcheck "  ... released, health commits the trial, and the row ends executed with its generation" <<'EOF'
+  vcheck "  ... released, the trial commits, and the row ends executed with its generation" <<'EOF'
 m=$(cat $N/m); go commit; ends first 240 "executed  {\"gen\":${m#gen-}}" && [ "$(committed)" = "agentbox-$m-$(uname -r)" ] && within 60 idle && unarmed
 EOF
   vcheck "  ... hello runs, agentbox status shows a free lock and the banner none, and no unit failed" <<'EOF'
