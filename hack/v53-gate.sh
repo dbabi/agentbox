@@ -63,8 +63,9 @@
 # apps       C-G7: every op that names an app or a snapshot (app.status, start, stop, restart, logs, remove, rollback and
 #            deploy, file.write, workspace.restore), as a submit and as an ask.quote item, gives A for each of B's apps
 #            and snapshots the bytes it gives for a missing one, but for the ids: a miss, or for app.deploy an ask.
-# applatency C-G7: the latency stage's 10,000 probes from 50 tasks, its bounds and its KS test, for app.status, app.restart
-#            and workspace.restore naming B's app or snapshot or a missing one; decide is asked about none of them.
+# applatency C-G7: the latency stage's 10,000 probes from 50 tasks and its KS test, for app.status, app.restart and
+#            workspace.restore naming B's app or snapshot or a missing one: every miss leaves 200 ms or more after its
+#            request, and 200-205 ms after receipt in the pad log; decide is asked about none of them, and 0 PAD_OVERRUN.
 # decide     C-G7 on the real agentbox-llm@decide, with the pinned model the Mac staged (hack/llm-gate/model.sh): 102
 #            file.writes that only decide makes ask and 102 that only a missing Run permit does, in random order, each
 #            leave at 2 s or more, 2000-2005 ms in the pad log, KS p > 0.01, 0 PAD_OVERRUN; and C-G5's byte comparison of
