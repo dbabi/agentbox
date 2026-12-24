@@ -103,7 +103,7 @@ agentbox does not count on a model to spot a bad action. Its limits hold even wh
 | Keys | It may read `.env` and send a key to the API that the key belongs to | The box's API keys and GitHub token stay outside the task. Before an agent's first task, a scan looks for known kinds of keys in the workspace. A hit blocks the agent until you remove or accept it |
 | Web requests | Read-only requests are allowed | A task has no network. A proxy reaches only the hosts you allow |
 
-Your own session on the box, `agentbox attach`, does start Claude Code in auto mode. agentbox turns off that mode's server-side review, so a command can run with no question to you ([threat model](../../docs/THREAT-MODEL.md)). The session runs in the same kind of container, and it can reach nothing but its model.
+Your own session on the box, `agentbox attach`, starts Claude Code in the mode that asks you before it runs a command or changes a file. You can switch it to auto mode there. agentbox turns off that mode's server-side review, so a command can then run with no question to you. In a bash session, a `claude --continue` or `claude --resume <id>` that you type yourself starts in the mode the conversation last had ([threat model](../../docs/THREAT-MODEL.md)). The session runs in the same kind of container, and it can reach nothing but its model.
 
 ## Design choices
 

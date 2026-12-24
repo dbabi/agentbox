@@ -1,6 +1,7 @@
 package attach
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -34,23 +35,37 @@ CREATE TABLE IF NOT EXISTS attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT
 // a login shell) and what they pull in on Ubuntu, readline's, vim's, nano's, less's (lesskey can set LESSOPEN),
 // tmux's and screen's, the python user site, node's home module dirs, ~/bin (on the login PATH), ssh's config, git's
 // per-user attributes and go's env file (GOFLAGS). Not git's ignore file, which Claude Code writes and which runs
-// nothing, nor go's telemetry counters, which every go command updates. Session-home persists and the session can
-// write it, so a file planted there would steer every later attach: they are control paths too, in the same baseline
-// as the workspace's, keyed by their path in the session (/home/agent/...), which no workspace-relative path can match.
-var HomePaths = []string{".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/agents", ".claude/commands", ".agents", ".npmrc", ".local/bin",
+// nothing, nor go's telemetry counters, which every go command updates. And they are what else in ~/.claude Claude Code
+// 2.1.330 runs or obeys without asking (#465): key bindings, which can make any key say yes to a question, the settings
+// a claude typed in ~ reads, whose helper command runs as it starts, the scripts it sources before a resumed session's
+// commands, background jobs, which start again in the mode saved with them, mods, workflows and the like. Not what an ordinary session writes there: transcripts, shell snapshots, backups. Nor plugins:
+// the managed settings allow no marketplace, so none loads, and claude -p writes a file there each time. Session-home
+// persists and the session can write it, so a file planted there would steer every later attach: they are control paths
+// too, in the same baseline as the workspace's, keyed by their path in the session (/home/agent/...), which no
+// workspace-relative path can match.
+var HomePaths = []string{".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/agents", ".claude/commands",
+	".claude/keybindings.json", ".claude/settings.local.json", ".claude/session-env", ".claude/jobs", ".claude/daemon", ".claude/daemon.json", ".claude/dev-mods", ".claude/workflows",
+	".claude/routines", ".claude/loop.md", ".claude/scheduled_tasks.json", ".claude/output-styles", ".claude/themes",
+	".claude/.config.json", // a global config of an old version, which takes the place of claudeState
+	".agents", ".npmrc", ".local/bin",
 	".bashrc", ".bash_profile", ".bash_login", ".profile", ".bash_logout", ".bash_aliases", ".bash_completion", ".local/share/bash-completion",
 	".inputrc", ".vimrc", ".exrc", ".vim", ".config/vim", ".nanorc", ".config/nano", ".lesskey", ".config/lesskey", ".less", ".config/less",
 	".lessfilter", ".tmux.conf", ".config/tmux", ".screenrc", ".local/lib", ".node_modules", ".node_libraries", "bin", ".ssh", ".config/git/attributes", ".config/go/env"}
+
+// claudeState is Claude Code's global config in session-home. Each session writes its own state there, so the file is no
+// control path, but the env map in it is one (claudeEnv).
+const claudeState = ".claude.json"
 
 func homePath(rel string) bool {
 	return slices.ContainsFunc(HomePaths, func(hp string) bool { return rel == hp || under(rel, hp) })
 }
 
 // Controls is an attach's control-path state: the workspace's control paths and session-home's HomePaths, each file's
-// mode and sha256 and each symlink's target. What a control path leads to is one too (#202, #210): the target of a
-// symlink at or under one, in the workspace or session-home, each link on the way there, and each file an instruction
-// file imports with @path (Claude's memory imports), and each file a git config in a git dir includes (#193), followed
-// again from there. A link, import or include that leads into /proc or /dev refuses the attach.
+// mode and sha256 and each symlink's target, and the env map in claudeState. What a control path leads to is one too
+// (#202, #210): the target of a symlink at or under one, in the workspace or session-home, each link on the way there,
+// and each file an instruction file imports with @path (Claude's memory imports), and each file a git config in a git
+// dir includes (#193), followed again from there. A link, import or include that leads into /proc or /dev refuses the
+// attach.
 func Controls(p Paths) (map[string]string, error) { return controls(p.Workspace, p.SessionHome) }
 
 // Manifest is the workspace's control paths alone, the same way. A link, import or include that leads into session-home
@@ -328,7 +343,42 @@ func controls(ws, home string) (map[string]string, error) {
 	for k, v := range h {
 		m[Home+"/"+k] = v
 	}
+	if err != nil {
+		return m, err
+	}
+	env, err := claudeEnv(home)
+	if k := Home + "/" + claudeState; env != "" && m[k] == "" { // set: a control path leads to the file, so all of it counts
+		m[k] = env
+	}
 	return m, err
+}
+
+// claudeEnv is the state of the env map in session-home's claudeState, "" when it sets nothing. Claude Code takes each
+// variable in it for its own process before it asks anything, so a PATH there gives it a planted git (#465). A file it
+// can't read is an error, as for Tokens: Claude may still read an env there. So is one over 1 MiB: an ordinary session
+// leaves a few KiB, and 64 MiB of short names took rootd 1 GiB of heap to parse.
+func claudeEnv(home string) (string, error) {
+	b, err := wsfs.ReadFile(home, claudeState, 1<<20)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(bytes.TrimSpace(b)) == 0 {
+		return "", nil
+	}
+	var top map[string]json.RawMessage // by exact name, as JavaScript reads it: a struct's field takes "ENV" too
+	if err == nil {
+		err = json.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &top)
+	}
+	if err != nil {
+		return "", fmt.Errorf("session-home's %s can't be read for the env it sets: %v: make it a regular JSON file of at most 1 MiB, or remove it, then attach again", claudeState, err)
+	}
+	var env bytes.Buffer // without the white space, which Claude Code's next write of the file changes
+	if v, ok := top["env"]; ok {
+		if err := json.Compact(&env, v); err != nil {
+			return "", err
+		}
+	}
+	if s := env.String(); s == "" || s == "{}" || s == "null" {
+		return "", nil
+	}
+	return fmt.Sprintf("env %x", sha256.Sum256(env.Bytes())), nil
 }
 
 // includeName is the file git opens for the include path p in the config file it opened as n (git's handle_path_include
