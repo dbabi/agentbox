@@ -137,6 +137,15 @@ func osApply(args []string) error {
 	if err != nil {
 		return err
 	}
+	dir, err := os.MkdirTemp("", "agentbox-os-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	cursor := filepath.Join(dir, "cursor")
+	if g, ok := req["args"].(map[string]any)["gen"].(int); ok { // a kept generation's unit has run before: osFollow goes on from here
+		unitJournal(gens.UnitName(gens.Gen(g)), cursor)
+	}
 	line, err := adminLine(req, "os apply")
 	var rep struct {
 		Op    string `json:"op"`
@@ -153,7 +162,7 @@ func osApply(args []string) error {
 		does, done = "goes back to", "armed"
 	}
 	fmt.Printf("%s %s %s\n", rep.Op, does, gen)
-	if err := osFollow(rep.Op, gen); err != nil {
+	if err := osFollow(rep.Op, gen, cursor); err != nil {
 		return fmt.Errorf("os apply: %w", err)
 	}
 	p, err := gens.ReadPending()
@@ -170,16 +179,11 @@ func osApply(args []string) error {
 // osPoll is how often osFollow looks, and how long it waits for a rootd that doesn't answer, as one that restarts.
 var osPoll, osPatience = 500 * time.Millisecond, 2 * time.Minute
 
-// osFollow prints what gen's osbuild-apply@ units say, its os: and agentbox: lines alone, until op's trial is armed. The
-// rest of the journal there is apt's and the packages'. An error says how the row ended before that.
-func osFollow(op, gen string) error {
-	dir, err := os.MkdirTemp("", "agentbox-os-apply-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
+// osFollow prints what gen's osbuild-apply@ units say after cursor, its os: and agentbox: lines alone, until op's trial is
+// armed. The rest of the journal there is apt's and the packages'. An error says how the row ended before that.
+func osFollow(op, gen, cursor string) error {
 	show := func() {
-		out, err := unitJournal(gens.UnitName(gen), filepath.Join(dir, "cursor"))
+		out, err := unitJournal(gens.UnitName(gen), cursor)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentbox: the journal of %s: %v\n", gens.UnitName(gen), err)
 		}

@@ -135,7 +135,8 @@ func (r *osRootd) answer(line string) string {
 
 // TestOSApply: root's os apply sends os.plan with now and its flags, follows the units of the generation that rootd builds,
 // and prints their os: and agentbox: lines alone, escaped, each once (#740). It ends well once the trial is armed, with the
-// line that names the entry, and with the row's end when the build fails, also across a restart of rootd.
+// line that names the entry, and with the row's end when the build fails, also across a restart of rootd. A kept
+// generation's unit has run before: a rollback prints nothing from before its request (#743).
 func TestOSApply(t *testing.T) {
 	const pnd = "pnd_01MAHF17A9SD0X0HGMBVCY9JKN"
 	saved, savedJ, savedS, poll, patience := gens.StateDir, unitJournal, journalSync, osPoll, osPatience
@@ -172,7 +173,8 @@ func TestOSApply(t *testing.T) {
 			"os: clone gen-3 -> gen-4\nagentbox: ALERT: build gen-4 discarded: no btrfs.ko\n",
 			"os apply: " + pnd + " ended failed EFFECT_FAILED: journalctl -u agentbox-rootd.service | grep " + pnd + " says why"},
 		{"a rollback is armed", "rollback gen-4", `{"args":{"gen":4},"now":true,"op":"os.plan","target":"os.rollback"}`,
-			started, []string{"build", "armed"}, []string{"os: update-grub\n", "os: boot once: agentbox-gen-4-7.0.0-43-generic\n"}, pnd, "",
+			started, []string{"build", "armed"}, []string{"os: clone gen-3 -> gen-4\nos: committed agentbox-gen-4-7.0.0-43-generic\n", // from before
+				"os: update-grub\n", "os: boot once: agentbox-gen-4-7.0.0-43-generic\n"}, pnd, "",
 			pnd + " goes back to gen-4\narmed gen-4: the next boot tries agentbox-gen-4-7.0.0-43-generic once; it commits once healthy, anything else falls back\n",
 			"os: update-grub\nos: boot once: agentbox-gen-4-7.0.0-43-generic\n", ""},
 		{"another row holds the lock by then", "rollback gen-4", `{"args":{"gen":4},"now":true,"op":"os.plan","target":"os.rollback"}`,
@@ -197,9 +199,13 @@ func TestOSApply(t *testing.T) {
 				}
 				return "" // the connection closes
 			})
+			asked := -1 // how many requests rootd had at the journal's first read
 			unitJournal = func(unit, cursor string) ([]byte, error) {
 				if unit != "osbuild-apply@gen-4.service" || filepath.Base(cursor) != "cursor" {
 					t.Errorf("the journal of %s from %s", unit, cursor)
+				}
+				if asked < 0 {
+					asked = len(r.got)
 				}
 				n := min(1, len(r.journal))
 				if r.synced {
@@ -220,6 +226,9 @@ func TestOSApply(t *testing.T) {
 			}
 			if r.got[0] != tc.sent {
 				t.Errorf("sent %s, want %s", r.got[0], tc.sent)
+			}
+			if rb := strings.HasPrefix(tc.args, "rollback"); rb != (asked == 0) {
+				t.Errorf("the journal was first read after %d requests", asked)
 			}
 			if n := len(r.locks); n > 0 && r.locks[n-1] != "down" && (!r.synced || r.looks != n) {
 				t.Errorf("the journal's end waited for: %v; looked %d times, want %d", r.synced, r.looks, n)
