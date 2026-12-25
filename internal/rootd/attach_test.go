@@ -21,11 +21,13 @@ import (
 )
 
 // fakeSvcs stands in for svc-<svc>.sock: each call as "<svc> <call> <task>" in events (shared with the audit records
-// a test logs there), and each trace a register carried. refuse names a service whose register is refused.
+// a test logs there), and each trace and each login's hash (#370) a register carried. refuse names a service whose
+// register is refused.
 type fakeSvcs struct {
 	mu     sync.Mutex
 	events []string
 	traces []string
+	logins []string
 	refuse string
 	noSvc  string        // ErrNoSvc for this one, as on a box without it
 	hang   string        // this one's calls get no answer until held closes, as a broker that can't start
@@ -50,6 +52,9 @@ func (f *fakeSvcs) call(svc string, req map[string]any) (map[string]any, error) 
 	if tr, ok := req["trace"]; ok {
 		f.traces = append(f.traces, svc+" "+tr.(string))
 	}
+	if l, ok := req["login"]; ok {
+		f.logins = append(f.logins, svc+" "+l.(string))
+	}
 	if req["call"] == "register" && svc == f.refuse {
 		return map[string]any{"ok": false, "error": "refused by the test"}, nil
 	}
@@ -58,7 +63,7 @@ func (f *fakeSvcs) call(svc string, req map[string]any) (map[string]any, error) 
 
 func (f *fakeSvcs) log() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.events) }
 
-func (f *fakeSvcs) reset() { f.mu.Lock(); f.events, f.traces = nil, nil; f.mu.Unlock() }
+func (f *fakeSvcs) reset() { f.mu.Lock(); f.events, f.traces, f.logins = nil, nil, nil; f.mu.Unlock() }
 
 // listed is what task.list_live on sock gives.
 func listed(t *testing.T, s *server, sock string) []liveRow {
@@ -75,7 +80,9 @@ func listed(t *testing.T, s *server, sock string) []liveRow {
 // both; keys alone gets the trace rootd mints for it. task.list_live gives it to the proxy and keys, with that trace and
 // no canary, and never to the gate or git. Its end revokes both and removes the dirs. A service that is not installed
 // is skipped, as task.start skips it. #531: so is a register that is refused, or that gets no answer in sessionSvcWait,
-// as from a broker that can't start: the session goes on without that socket, and openSession names it.
+// as from a broker that can't start: the session goes on without that socket, and openSession names it. #370: the hash
+// of the Claude login a session uses goes to keys alone, in the register and in task.list_live, so a keys that restarts
+// still asks for it.
 func TestSessionSockets(t *testing.T) {
 	r := newRig(t)
 	f := &fakeSvcs{}
@@ -87,7 +94,7 @@ func TestSessionSockets(t *testing.T) {
 	}
 	s := &server{db: r.db, tasks: r.t}
 	id := ids.New(ids.Session)
-	if missing, err := r.t.openSession(id, "claude"); err != nil || len(missing) != 0 {
+	if missing, err := r.t.openSession(id, "claude", ""); err != nil || len(missing) != 0 {
 		t.Fatal(missing, err)
 	}
 	g := os.Getgid() // fakeAccounts' gid for claude
@@ -98,8 +105,8 @@ func TestSessionSockets(t *testing.T) {
 		t.Fatalf("calls %q, want %q", f.log(), want)
 	}
 	trace, _ := strings.CutPrefix(f.traces[0], "keys ")
-	if len(f.traces) != 1 || !ids.Is(ids.Trace, trace) {
-		t.Fatalf("traces %q: want one, for keys", f.traces)
+	if len(f.traces) != 1 || !ids.Is(ids.Trace, trace) || len(f.logins) != 0 {
+		t.Fatalf("traces %q, want one, for keys; logins %q, want none", f.traces, f.logins)
 	}
 	for _, sock := range []string{"resolve-proxy", "resolve-keys"} {
 		if l := listed(t, s, sock); len(l) != 1 || l[0].Task != id || l[0].Agent != "claude" || l[0].Trace != trace || l[0].Canary != "" || len(l[0].Chain) != 0 {
@@ -121,9 +128,22 @@ func TestSessionSockets(t *testing.T) {
 	}
 
 	f.reset()
+	id = ids.New(ids.Session)
+	hash := strings.Repeat("a1", 32)
+	if missing, err := r.t.openSession(id, "claude", hash); err != nil || len(missing) != 0 || !slices.Equal(f.logins, []string{"keys " + hash}) {
+		t.Fatalf("a session with a login: %q %v, logins %q", missing, err, f.logins)
+	}
+	for sock, want := range map[string]string{"resolve-keys": hash, "resolve-proxy": ""} {
+		if l := listed(t, s, sock); len(l) != 1 || l[0].Task != id || l[0].Login != want {
+			t.Errorf("%s: %+v, want login %q", sock, l, want)
+		}
+	}
+	r.t.closeSession(id)
+
+	f.reset()
 	f.refuse = "keys"
 	id = ids.New(ids.Session)
-	if missing, err := r.t.openSession(id, "claude"); err != nil || !slices.Equal(missing, []string{"keys register: refused: refused by the test"}) {
+	if missing, err := r.t.openSession(id, "claude", ""); err != nil || !slices.Equal(missing, []string{"keys register: refused: refused by the test"}) {
 		t.Fatalf("a refused register: %q %v", missing, err)
 	}
 	if want := []string{"proxy register " + id, "keys register " + id}; !slices.Equal(f.log(), want) || len(listed(t, s, "resolve-proxy")) != 1 {
@@ -138,7 +158,7 @@ func TestSessionSockets(t *testing.T) {
 	f.refuse, f.hang, f.held = "", "keys", make(chan struct{})
 	id = ids.New(ids.Session)
 	t0 := time.Now()
-	missing, err := r.t.openSession(id, "claude")
+	missing, err := r.t.openSession(id, "claude", "")
 	if err != nil || !slices.Equal(missing, []string{"keys register: no answer in 50ms"}) || time.Since(t0) > 5*time.Second {
 		t.Fatalf("a register that keys never answers: %q %v after %v", missing, err, time.Since(t0))
 	}
@@ -154,7 +174,7 @@ func TestSessionSockets(t *testing.T) {
 	f.reset()
 	f.hang, f.noSvc = "", "proxy"
 	id = ids.New(ids.Session)
-	if missing, err := r.t.openSession(id, "claude"); err != nil || len(missing) != 0 {
+	if missing, err := r.t.openSession(id, "claude", ""); err != nil || len(missing) != 0 {
 		t.Fatalf("no proxy on the box: %q %v", missing, err)
 	}
 	if want := []string{"keys register " + id}; !slices.Equal(f.log(), want) || len(listed(t, s, "resolve-keys")) != 1 {
@@ -162,7 +182,7 @@ func TestSessionSockets(t *testing.T) {
 	}
 	// the dirs' group is the agent's account's, as a task's: an agent rootd has no account for gets none
 	f.reset()
-	if _, err := r.t.openSession(ids.New(ids.Session), "nobody"); err == nil || len(f.log()) != 0 || len(listed(t, s, "resolve-keys")) != 1 {
+	if _, err := r.t.openSession(ids.New(ids.Session), "nobody", ""); err == nil || len(f.log()) != 0 || len(listed(t, s, "resolve-keys")) != 1 {
 		t.Fatalf("an agent with no account: %v, calls %q", err, f.log())
 	}
 }

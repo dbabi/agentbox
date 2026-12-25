@@ -507,9 +507,11 @@ func TestApproverImport(t *testing.T) {
 	if first != "[agentbox: no approver]" || all != first || name != "boxadmin" || line != sshsig.Line(k.PublicKey()) {
 		t.Errorf("the retry: alerts %s then %s, row %q %q", first, all, name, line)
 	}
-	ch := g.chain()
-	if strings.Count(ch, `"name":"approver.add"`) != 1 || !strings.Contains(ch, `"reason":"approver_import"`) || !strings.Contains(ch, `"reason":"no_approver"`) {
-		t.Errorf("the chain:\n%s", ch)
+	if !eventually(func() bool { // each ALERT record goes out on its own goroutine
+		ch := g.chain()
+		return strings.Count(ch, `"name":"approver.add"`) == 1 && strings.Contains(ch, `"reason":"approver_import"`) && strings.Contains(ch, `"reason":"no_approver"`)
+	}) {
+		t.Errorf("the chain:\n%s", g.chain())
 	}
 	if have, err := s.importApprover(); !have || err != nil || strings.Count(g.chain(), `"name":"approver.add"`) != 1 {
 		t.Errorf("with a row, nothing to import: %v, %v", have, err)

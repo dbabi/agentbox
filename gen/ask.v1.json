@@ -573,6 +573,7 @@
               "live_apps",
               "llm",
               "llm_vendor",
+              "login",
               "max_tokens",
               "memory",
               "memory_bytes",

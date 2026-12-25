@@ -161,7 +161,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
+	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
 		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema} {
 		if _, err := db.Exec(schema); err != nil {
@@ -632,6 +632,8 @@ type server struct {
 
 	llm    llmState   // llm.recycle and the model watch (llm.go, #287)
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time
+	// loginMu guards the saved Claude logins (attachlogin.go, #370): a row and its file in session-home change together
+	loginMu sync.Mutex
 
 	alertMu sync.Mutex // taskAlert and cacheAlert: one decision at a time
 
@@ -822,7 +824,7 @@ type request struct {
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key
 	Budgets *string `json:"budgets,omitempty"`
-	// secret.set (#108): the value, which rootd encrypts and never logs or audits
+	// secret.set (#108): the value, which rootd encrypts and never logs or audits; attach.login (#370): the Claude login
 	Value *string `json:"value,omitempty"`
 	// task new --ack-secrets (#104): the credential count the admin acknowledges
 	AckSecrets int `json:"ackSecrets,omitempty"`
@@ -997,6 +999,10 @@ func (s *server) admin(r request, p peer) reply {
 		return s.cachePurge(r)
 	case "secret.set":
 		return s.secretSet(r)
+	case "attach.login":
+		return s.attachLogin(r)
+	case "attach.logout":
+		return s.attachLogout(r)
 	case "budget.set":
 		return s.budgetSet(r)
 	case "remote.set":
@@ -1099,7 +1105,13 @@ func (s *server) admin(r request, p peer) reply {
 		if err != nil {
 			return reply{"ok": false, "error": err.Error()}
 		}
-		return reply{"ok": true, "blocks": l}
+		rep := reply{"ok": true, "blocks": l}
+		if ls, err := attach.Logins(s.db); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		} else if len(ls) > 0 {
+			rep["logins"] = ls
+		}
+		return rep
 	case "attach.rescan":
 		return s.rescan(r.Name, r.AckRestart)
 	case "attach.changes":

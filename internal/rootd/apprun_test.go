@@ -750,6 +750,14 @@ func eventually(ok func() bool) bool {
 	return true
 }
 
+// untilEnough calls read until it has enough of what goroutines send, for at most 10 s, and once more a moment later, for
+// one too many.
+func untilEnough(read func() bool) {
+	eventually(read)
+	time.Sleep(50 * time.Millisecond)
+	read()
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	if !eventually(ok) {
@@ -1043,17 +1051,18 @@ func TestStoresFull(t *testing.T) {
 	g := newGitRig(t)
 	var use uint64
 	g.s.qparent = func() (uint64, uint64, error) { return use, 1000, nil }
-	n := func() int {
-		time.Sleep(50 * time.Millisecond) // the ALERT goes to auditd in the background
-		return strings.Count(g.chain(), `"reason":"shared_stores_full"`)
-	}
 	for _, c := range []struct {
 		use  uint64
 		want int
 	}{{910, 0}, {920, 1}, {990, 1}, {860, 1}, {849, 1}, {930, 2}} {
 		use = c.use
 		g.s.storesFull()
-		if got := n(); got != c.want {
+		var got int
+		untilEnough(func() bool { // the ALERT goes to auditd in the background
+			got = strings.Count(g.chain(), `"reason":"shared_stores_full"`)
+			return got >= c.want
+		})
+		if got != c.want {
 			t.Errorf("at %d‰: %d ALERTs, want %d", c.use, got, c.want)
 		}
 	}
