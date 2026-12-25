@@ -21,12 +21,22 @@ import (
 // npmPackage is an entry of a lockfile's packages, npmDep one of its dependencies. Each has only the names that npm
 // reads there: a link in dependencies, for one, means nothing.
 type npmPackage struct {
-	Name      string  `json:"name"`
-	Version   string  `json:"version"`
-	Resolved  npmText `json:"resolved"`
-	Integrity string  `json:"integrity"`
-	Link      bool    `json:"link"`
-	InBundle  bool    `json:"inBundle"`
+	// npm never writes these three, but it goes by them: it clones a git source in _resolved and checks no integrity
+	OldResolved   npmNever `json:"_resolved"`
+	OldIntegrity  npmNever `json:"_integrity"`
+	OldShrinkwrap npmNever `json:"_hasShrinkwrap"`
+
+	Name          string            `json:"name"`
+	Version       string            `json:"version"`
+	Resolved      npmText           `json:"resolved"`
+	Integrity     string            `json:"integrity"`
+	Link          bool              `json:"link"`
+	InBundle      bool              `json:"inBundle"`
+	HasShrinkwrap bool              `json:"hasShrinkwrap"`
+	Requests      map[string]string `json:"dependencies"`
+	Dev           map[string]string `json:"devDependencies"`
+	Optional      map[string]string `json:"optionalDependencies"`
+	Peer          map[string]string `json:"peerDependencies"`
 }
 
 type npmDep struct {
@@ -35,7 +45,15 @@ type npmDep struct {
 	Integrity    string             `json:"integrity"`
 	From         string             `json:"from"`
 	Bundled      bool               `json:"bundled"`
+	Requests     map[string]string  `json:"requires"`
 	Dependencies map[string]*npmDep `json:"dependencies"`
+}
+
+// npmNever makes a file that has its name an error.
+type npmNever struct{}
+
+func (*npmNever) UnmarshalJSONFrom(*jsontext.Decoder) error {
+	return errors.New("npm never writes this name")
 }
 
 // npmText is a text that can be missing. false counts as missing, as in npm.
@@ -74,7 +92,11 @@ func unmarshal(b []byte, to any) error {
 
 // NPMLock reads a package-lock.json or an npm-shrinkwrap.json of version 1, 2 or 3. A package's File is its folder,
 // relative to the lockfile's. The source "bundled" is only the lockfile's word that the package comes with another one:
-// npm fetches it if that one doesn't bring it.
+// npm can fetch it if that one doesn't bring it.
+//
+// A request for anything but a version or a range is a pin of its own, with no File: for a tarball, a folder, a git
+// repository or a tag. If the package's entry comes from elsewhere, npm can take what the request names, and "npm ci" goes
+// on when the version is the same.
 func NPMLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).npmLock) }
 
 func (l *list) npmLock(b []byte) error {
@@ -96,7 +118,7 @@ func (l *list) npmLock(b []byte) error {
 	if err := unmarshal(b, &in); err != nil {
 		return err
 	}
-	t := &npmTree{list: l, packages: in.Packages, at: map[string]Pin{}}
+	t := &npmTree{list: l, packages: in.Packages, at: map[string]Pin{}, requested: map[Pin]bool{}}
 	if err := t.addPackages(); err != nil {
 		return err
 	}
@@ -104,10 +126,12 @@ func (l *list) npmLock(b []byte) error {
 }
 
 // npmTree is a lockfile's packages, and the pins so far by their folder, in lower case from its first node_modules on.
+// requested has the requests that are pins.
 type npmTree struct {
 	*list
-	packages map[string]*npmPackage
-	at       map[string]Pin
+	packages  map[string]*npmPackage
+	at        map[string]Pin
+	requested map[Pin]bool
 }
 
 // put adds the pin of the package in a folder. Two links to one folder can both list what lies in it, which is then one
@@ -115,6 +139,9 @@ type npmTree struct {
 func (t *npmTree) put(folder string, p Pin) error {
 	if inside(strings.TrimSuffix(folder, "/")) {
 		p.File = folder
+	}
+	if t.inShrinkwrap(folder) {
+		p.Hash = ""
 	}
 	at := strings.Index("/"+folder, "/node_modules/")
 	key := folder[:at] + strings.ToLower(folder[at:])
@@ -128,6 +155,47 @@ func (t *npmTree) put(folder string, p Pin) error {
 	return t.add(0, p)
 }
 
+// inShrinkwrap says whether a package around a folder has an npm-shrinkwrap.json in its tarball. npm goes by that one for
+// all that lies below the package, and checks no hash of this lockfile there.
+func (t *npmTree) inShrinkwrap(folder string) bool {
+	for {
+		at := strings.LastIndex(folder, "/node_modules/")
+		if at < 0 {
+			return false
+		}
+		folder = folder[:at]
+		if p := t.packages[folder]; p != nil && p.HasShrinkwrap {
+			return true
+		}
+	}
+}
+
+// addRequests adds the requests of a package that aren't for a version or a range, each once.
+func (t *npmTree) addRequests(lists ...map[string]string) error {
+	for _, requests := range lists {
+		for _, name := range slices.Sorted(maps.Keys(requests)) {
+			p := Pin{Name: name, Version: from("", requests[name])}
+			if isRange(requests[name]) || t.requested[p] {
+				continue
+			}
+			t.requested[p] = true
+			if !npmName(name) {
+				return &Error{Reason: syntax}
+			}
+			if err := t.add(0, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isRange says whether a request is surely for a version or a range, of the package or of another one by an alias. npm
+// takes a version of more than 256 bytes for a tag.
+func isRange(request string) bool {
+	return request == "" || len(request) <= 256 && reRange.MatchString(request) && !reTarball.MatchString(request)
+}
+
 // addPackages adds the entries of packages. The key of each is the path of its folder.
 func (t *npmTree) addPackages() error {
 	bad := &Error{Reason: syntax}
@@ -136,6 +204,9 @@ func (t *npmTree) addPackages() error {
 		p := t.packages[key]
 		if p == nil || key != "" && path.Clean(key) != key || key == "." || strings.HasPrefix(key, "/") {
 			return bad
+		}
+		if err := t.addRequests(p.Requests, p.Dev, p.Optional, p.Peer); err != nil {
+			return err
 		}
 		at := strings.LastIndex("/"+key, "/node_modules/")
 		target := "" // of a link
@@ -169,7 +240,7 @@ func (t *npmTree) addPackages() error {
 			}
 			pin.Version, pin.Hash = from(p.Version, source), hash
 		}
-		if !npmName(name) {
+		if !npmName(name) || len(key) >= maxText {
 			return bad
 		}
 		if err := t.put(key+"/", pin); err != nil {
@@ -217,6 +288,9 @@ func (t *npmTree) addDeps(in string, outer *npmDep, deps map[string]*npmDep) err
 				below = strings.TrimPrefix(d.Version, "file:")
 			}
 		}
+		if err := t.addRequests(d.Requests); err != nil {
+			return err
+		}
 		if err := t.addDeps(below, top, d.Dependencies); err != nil {
 			return err
 		}
@@ -241,8 +315,8 @@ func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 	} else if !npmVersion(version) {
 		version, source = "", version
 	}
-	// then npm goes by the from, unless the version is a git source, or the from names the registry, which is an error here.
-	// It does so for a bundled package too, if the parent's tarball lacks it
+	// then npm goes by the from, unless the version is a git source. It does so for a bundled package too, if the parent's
+	// tarball lacks it. Beside a plain version, a from that names the registry is an error here
 	byFrom := d.From != "" && d.Resolved.text == "" && d.Integrity == ""
 	switch {
 	case source == "":
@@ -273,7 +347,11 @@ func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 	return p, nil
 }
 
-const npmPart = `[A-Za-z0-9_~!*'()-][A-Za-z0-9_~!*'().-]*`
+const (
+	npmPart = `[A-Za-z0-9_~!*'()-][A-Za-z0-9_~!*'().-]*`
+	npmNum  = `(?:0|[1-9][0-9]{0,14})` // npm takes a version for a tag if it has a number from 2^53 on
+	npmIs   = `(?:~>?|\^|[<>]=?|=)? ?v?(?:(?:` + npmNum + `\.){0,2}(?:` + npmNum + `|[*xX])|` + npmNum + `(?:\.[*xX]){2}|(?:` + npmNum + `\.){2}` + npmNum + `-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
+)
 
 var (
 	reNPMName = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `$`)
@@ -282,6 +360,8 @@ var (
 	// what a version can look like. A package.json can also say 1.0 or 1.0rc1, which npm looks up in the registry
 	reNPMVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	reTarball    = regexp.MustCompile(`(?i)\.(?:tgz|tar\.gz|tar)$`)
+	// what npm surely takes for a version or a range. It knows more of them, but 1.x.7 for one is a tag
+	reRange = regexp.MustCompile(`^(?:(?i:npm:)(?:@` + npmPart + `/)?` + npmPart + `@)?` + npmIs + `(?:(?: | - | ?\|\| ?)` + npmIs + `)*$`)
 )
 
 func npmName(s string) bool { return len(s) <= maxText && reNPMName.MatchString(s) }
@@ -391,7 +471,8 @@ var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384"
 
 // hashes are the parts of an integrity that npm compares a package with: those of its strongest algorithm, sorted and
 // without their options. There are none if the digests of that algorithm have fewer bytes than least. There are none
-// either if no part can be right, because the install then always fails. Of another kind, such as MD5, there are none too.
+// either if none of them can be right: npm then always fails, or takes the text for no integrity at all. Of another
+// kind, such as MD5, there are none too.
 func hashes(integrity string, least int) string {
 	var out []string
 	strongest := least // in bytes of a digest

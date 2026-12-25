@@ -169,16 +169,18 @@ func FuzzLockfile(f *testing.F) {
 			"a.b/c|v1.2.3\nd.e/f|v0.0.0-20260102030405-0123456789ab\na.b/c|v1.2.3 => ../c\nd.e/f|=> g.h/i v1.0.0\n"},
 		{"go.work", "go 1.26\n\nuse (\n\t.\n\t./x\n)\n\nreplace a.b/c v1.0.0 => ../c\n", "a.b/c|v1.0.0 => ../c\n"},
 		{"package.json", `{"name":"r","dependencies":{"a":"^1.0.0","@s/b":"npm:c@1"},"devDependencies":{"d":"*"}}`, "@s/b||||direct\na||||direct\nd||||direct\n"},
-		{"package-lock.json", `{"lockfileVersion":3,"packages":{"":{"name":"r"},"node_modules/a":{"version":"1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"{sha512} {sha1}"},` +
+		{"package-lock.json", `{"lockfileVersion":3,"packages":{"":{"name":"r","dependencies":{"a":"^1.0.0","l":"file:lib"}},"node_modules/a":{"version":"1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"{sha512} {sha1}"},` +
 			`"node_modules/a/node_modules/@s/b":{"name":"c","version":"1.10.0-rc.1","resolved":"https://npm.example/c/-/c-1.10.0-rc.1.tgz","integrity":"{sha256}"},` +
 			`"node_modules/a/node_modules/d":{"version":"1.9.0","inBundle":true},"node_modules/l":{"resolved":"lib","link":true},"lib":{}}}`,
-			"a|1.0.0|{sha512}|node_modules/a/\nc|1.10.0-rc.1 => https://npm.example|{sha256}|node_modules/a/node_modules/@s/b/\nd|1.9.0 => bundled||node_modules/a/node_modules/d/\nl|=> file:lib||node_modules/l/\n"},
-		{"package-lock.json", `{"lockfileVersion":1,"dependencies":{"a":{"version":"npm:@s/b@1.0.0","integrity":"{sha512}","dependencies":{"c":{"version":"1.0.0","bundled":true}}},` +
+			"l|=> file:lib\na|1.0.0|{sha512}|node_modules/a/\nc|1.10.0-rc.1 => https://npm.example|{sha256}|node_modules/a/node_modules/@s/b/\nd|1.9.0 => bundled||node_modules/a/node_modules/d/\nl|=> file:lib||node_modules/l/\n"},
+		{"package-lock.json", `{"lockfileVersion":1,"dependencies":{"a":{"version":"npm:@s/b@1.0.0","integrity":"{sha512}","requires":{"c":"x/c","d":"npm:e@next"},"dependencies":{"c":{"version":"1.0.0","bundled":true}}},` +
 			`"g":{"version":"git+ssh://git@github.com/x/g.git#0123","from":"g@github:x/g"},"l":{"version":"file:lib","dependencies":{"d":{"version":"1.10.0"}}},"t":{"version":"https://e.example/t.tgz","integrity":"{sha384}"}}}`,
-			"@s/b|1.0.0|{sha512}|node_modules/a/\nc|1.0.0 => bundled||node_modules/a/node_modules/c/\ng|=> git+ssh://git@github.com/x/g.git#0123 g@github:x/g||node_modules/g/\n" +
+			"@s/b|1.0.0|{sha512}|node_modules/a/\nc|=> x/c\nd|=> npm:e@next\nc|1.0.0 => bundled||node_modules/a/node_modules/c/\ng|=> git+ssh://git@github.com/x/g.git#0123 g@github:x/g||node_modules/g/\n" +
 				"l|=> file:lib||node_modules/l/\nd|1.10.0||lib/node_modules/d/\nt|=> https://e.example/t.tgz|{sha384}|node_modules/t/\n"},
 		{"package-lock.json", `{"lockfileVersion":2,"packages":{"":{},"lib":{},"node_modules/l":{"resolved":"lib","link":true}},"dependencies":{"l":{"version":"file:lib","dependencies":{"a":{"version":"1.0.0","resolved":"https://github.com/x/a","integrity":"{sha512}"}}}}}`,
 			"l|=> file:lib||node_modules/l/\na|1.0.0 => https://github.com/x/a||lib/node_modules/a/\n"},
+		{"package-lock.json", `{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0","integrity":"{sha512}","hasShrinkwrap":true},"node_modules/a/node_modules/b":{"version":"1.0.0","integrity":"{sha512}"}}}`,
+			"a|1.0.0|{sha512}|node_modules/a/\nb|1.0.0||node_modules/a/node_modules/b/\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]

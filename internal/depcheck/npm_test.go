@@ -73,7 +73,13 @@ l|=> file:lib||node_modules/l/
 		{"a word for a version", `"version": "1.0.0", "resolved"`, `"version": "1.0rc1", "resolved"`, "a|1.0.0|", "a|1.0rc1 => https://registry.npmjs.org/a/-/a-1.0.0.tgz|"},
 		{"a version that ends nearly like a tarball", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tgz1", "resolved"`, "a|1.0.0|", "a|1.0.0-x.tgz1 => https://registry.npmjs.org/a/-/a-1.0.0.tgz|"},
 
-		// what npm checks. Of a package with no resolved it takes the registry's own sha512 over a weaker hash
+		// what npm checks. Below a package with hasShrinkwrap it goes by the npm-shrinkwrap.json in that one's tarball
+		{"a package with a shrinkwrap of its own", `"dev": true`, `"hasShrinkwrap": true`, "|{sha1}|", "||"},
+		{"a package below two others, the outer one with a shrinkwrap", `"dev": true}`, `"hasShrinkwrap": true}, "node_modules/a/node_modules/c/node_modules/d": {"version": "1.0.0", "integrity": "{sha512}"}`,
+			"|{sha1}|node_modules/a/node_modules/@s/b/\nc|3.0.0 => bundled||node_modules/a/node_modules/c/\n",
+			"||node_modules/a/node_modules/@s/b/\nc|3.0.0 => bundled||node_modules/a/node_modules/c/\nd|1.0.0||node_modules/a/node_modules/c/node_modules/d/\n"},
+		{"a hasShrinkwrap of false", `"dev": true`, `"hasShrinkwrap": false`, "", ""},
+		// Of a package with no resolved it takes the registry's own sha512 over a weaker hash
 		{"a hash of a git host's page", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "https://github.com/x/a", "a|1.0.0|{sha512}", "a|1.0.0 => https://github.com/x/a|"},
 		{"sha1 with no resolved", `"resolved": "https://registry.npmjs.org/@s/b/-/b-2.0.0.tgz", `, "", "|{sha1}|", "||"},
 		{"sha256 with no resolved", `"resolved": "https://registry.npmjs.org/real/-/real-4.0.0.tgz", `, "", "|{sha256}|", "||"},
@@ -100,6 +106,7 @@ l|=> file:lib||node_modules/l/
 
 		// which entries are pins
 		{"a package outside the project", `"lib": {`, `"../x/node_modules/y": {"version": "1.0.0"}, "lib": {`, "a|1.0.0|{sha512}|node_modules/a/\n", "y|1.0.0\na|1.0.0|{sha512}|node_modules/a/\n"},
+		{"such a package with a folder of 1,024 bytes", `"lib": {`, `"../` + long(1005) + `/node_modules/y": {"version": "1.0.0"}, "lib": {`, "a|1.0.0|{sha512}|node_modules/a/\n", "y|1.0.0\na|1.0.0|{sha512}|node_modules/a/\n"},
 		{"packages of two workspaces that differ in case", `"lib": {`, `"LIB/node_modules/x": {"version": "1.0.0"}, "Lib/node_modules/x": {"version": "2.0.0"}, "lib": {`,
 			"a|1.0.0|{sha512}|node_modules/a/\n", "x|1.0.0||LIB/node_modules/x/\nx|2.0.0||Lib/node_modules/x/\na|1.0.0|{sha512}|node_modules/a/\n"},
 		{"a folder that came with its package", `"node_modules/al": {`, `"node_modules/a/packages/p": {}, "node_modules/@s/q/p": {"version": "x y"}, "node_modules/al": {`, "", ""},
@@ -135,6 +142,7 @@ l|=> file:lib||node_modules/l/
 		{"two folders that differ in case", `"node_modules/al": {`, `"node_modules/A": {"version": "1.0.0"}, "node_modules/al": {`, "", "syntax"},
 		{"two folders in one package that differ in case", `"node_modules/al": {`, `"node_modules/a/node_modules/C": {"version": "1.0.0"}, "node_modules/al": {`, "", "syntax"},
 		{"an entry of null", `"lib": {"name": "l", "version": "5.0.0"}`, `"lib": null`, "", "syntax"},
+		{"a package outside the project with a folder of 1,025 bytes", `"lib": {`, `"../` + long(1006) + `/node_modules/y": {"version": "1.0.0"}, "lib": {`, "", "syntax"},
 		{"a folder of 1,025 bytes in a package", `"node_modules/al": {`, `"node_modules/a/` + long(1023) + `": {}, "node_modules/al": {`, "", "syntax"},
 		{"a tarball for a version", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tgz", "resolved"`, "", "syntax"},
 		{"a tarball of another kind", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tar.gz", "resolved"`, "", "syntax"},
@@ -161,6 +169,9 @@ l|=> file:lib||node_modules/l/
 		{"a number for a resolved", `"https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, "1", "", "syntax at line 8"},
 		{"a truth for a resolved", `"https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, "true", "", "syntax at line 8"},
 		{"a number for a version", `"version": "1.0.0", "resolved"`, `"version": 1, "resolved"`, "", "syntax at line 8"},
+		{"a source that npm reads and never writes", `"dev": true`, `"_resolved": "git+ssh://git@github.com/x/a.git"`, "", "syntax at line 8"},
+		{"a hash that npm reads and never writes", `"dev": true`, `"_integrity": "{sha512}"`, "", "syntax at line 8"},
+		{"another name that npm reads and never writes", `"dev": true`, `"_hasShrinkwrap": null`, "", "syntax at line 8"},
 		{"a list for an integrity", `"integrity": "{sha512}"`, `"integrity": ["{sha512}"]`, "", "syntax at line 8"},
 		{"a list for an entry", `"": {"name": "r", "version": "1.0.0", "workspaces": ["lib"]}`, `"": []`, "", "syntax at line 6"},
 		{"a list of packages", `"packages": {`, `"packages": [], "x": {`, "", "syntax at line 5"},
@@ -370,9 +381,77 @@ only|4.0.0||node_modules/only/
 		{"packages has it too", `"node_modules/l": {`, `"node_modules/a/node_modules/b": {"version": "2.0.1"}, "node_modules/l": {`, "l|=> file:lib||node_modules/l/\nb|2.0.0||node_modules/a/node_modules/b/\n",
 			"b|2.0.1||node_modules/a/node_modules/b/\nl|=> file:lib||node_modules/l/\n"},
 		{"version 3 with dependencies", `"lockfileVersion": 2`, `"lockfileVersion": 3`, "", ""},
+		{"a hash in dependencies", `{"b": {"version": "2.0.0"}}`, `{"b": {"version": "2.0.0", "integrity": "{sha512}"}}`, "b|2.0.0|", "b|2.0.0|{sha512}"},
+		{"such a hash below a package with a shrinkwrap of its own", `{"version": "1.0.0"},
+    "node_modules/l": {"resolved": "lib", "link": true}
+  },
+  "dependencies": {
+    "a": {"version": "9.9.9", "dependencies": {"b": {"version": "2.0.0"}}}`, `{"version": "1.0.0", "hasShrinkwrap": true},
+    "node_modules/l": {"resolved": "lib", "link": true}
+  },
+  "dependencies": {
+    "a": {"version": "9.9.9", "dependencies": {"b": {"version": "2.0.0", "integrity": "{sha512}"}}}`, "", ""},
 		{"packages has it in another case", `"node_modules/a": {`, `"node_modules/A": {`, "", "syntax"},
 		{"no name in dependencies", `"l": {"version"`, `".l": {"version"`, "", "syntax"},
 	})
+}
+
+// TestNPMRequests: a request for anything but a version or a range is a pin of its own. npm 11.21.3 can take what it names
+// if the package's entry comes from elsewhere, and "npm ci" goes on when the version is the same (#952).
+func TestNPMRequests(t *testing.T) {
+	sample{"npm", NPMLock, `{
+  "lockfileVersion": 2,
+  "packages": {
+    "": {"dependencies": {"a": "^1.0.0"}},
+    "node_modules/a": {"version": "1.0.0"}
+  },
+  "dependencies": {
+    "a": {"version": "1.0.0", "requires": {}}
+  }
+}
+`, "a|1.0.0||node_modules/a/\n"}.check(t, []change{
+		{"a package's request", `"1.0.0"}
+  },`, `"1.0.0", "dependencies": {"b": "x/b", "c": "^1.0.0"}}
+  },`, "a|", "b|=> x/b\na|"},
+		{"the project's request", `"^1.0.0"`, `"file:a.tgz"`, "a|1", "a|=> file:a.tgz\na|1"},
+		{"a request in version 1", `"requires": {}`, `"requires": {"b": "x/b", "c": "^1.0.0"}`, "a/\n", "a/\nb|=> x/b\n"},
+		{"the other lists", `"dependencies": {"a": "^1.0.0"}}`, `"peerDependencies": {"p": "x/p"}, "optionalDependencies": {"o": "x/o"}, "devDependencies": {"d": "x/d"}, "dependencies": {"b": "x/b", "a": "x/a"}}`,
+			"a|", "a|=> x/a\nb|=> x/b\nd|=> x/d\no|=> x/o\np|=> x/p\na|"},
+		{"one request in three places", `{"a": "^1.0.0"}}`, `{"a": "x/a"}, "devDependencies": {"a": "x/a"}}, "lib": {"dependencies": {"a": "x/a"}}`, "a|", "a|=> x/a\na|"},
+		{"two requests for one package", `{"a": "^1.0.0"}}`, `{"a": "x/a"}}, "lib": {"dependencies": {"a": "x/a#v1"}}`, "a|", "a|=> x/a\na|=> x/a#v1\na|"},
+		{"one request for two packages", `{"a": "^1.0.0"}`, `{"a": "next", "b": "next"}`, "a|", "a|=> next\nb|=> next\na|"},
+		{"a request in a folder that came with a package", `"node_modules/a": {`, `"node_modules/a/p": {"dependencies": {"b": "x/b"}}, "node_modules/a": {`, "a/\n", "a/\nb|=> x/b\n"},
+		{"a list of null", `{"a": "^1.0.0"}`, `null`, "", ""},
+
+		{"a request for no name", `{"a": "^1.0.0"}`, `{".a": "x/a"}`, "", "syntax"},
+		{"a request of a number", `"^1.0.0"`, `1`, "", "syntax at line 4"},
+		{"a list of requests", `{"a": "^1.0.0"}`, `["a"]`, "", "syntax at line 4"},
+		{"a truth for the requests of version 1", `"requires": {}`, `"requires": true`, "", "syntax at line 8"},
+	})
+	for want, requests := range map[string][]string{
+		"b|=> %s\n": {
+			"https://e.example/b.tgz", "HTTP://e.example/b", "git+ssh://git@github.com/x/b.git#v1", "git://e.example/b", "github:x/b", "x/b", "x/b#semver:^1.0.0", "git@github.com:x/b.git", "gist:0123",
+			"file:../b", "FILE:b", "../b", "./b", ".b", "..", "/b", "~/b", "C:b", "b.tgz", "b.TAR.GZ", "1.0.0-b.tar", "workspace:*",
+			// tags, one of them in an alias
+			"latest", "next-14", "npm:c@latest", "1.0rc1", "x.1", "1.x.0", "1.x.x.x", "1.0.0.x", "1.0.0-a..b", "~~1.0.0", "9007199254740992.0.0", "1.0.0-" + strings.Repeat("a", 251), strings.Repeat("a", 1021),
+			// ranges and aliases that the pattern leaves out, and texts that npm refuses
+			"1000000000000000.0.0", "01.0.0", "1.0.0-", "1.0.0+b", ">=1.0.0 || next", "1.0.0 ", "1|2", "npm:c", "npm:c1", "npm:.c@1.0.0", "npm:npm:c@1.0.0", " npm:c@1.0.0", "xnpm:c@1.0.0",
+		},
+		"": {
+			"", "*", "x", "X", "1", "1.10", "1.10.0", "100000000000000.0.0", "1.x", "1.2.x", "1.x.x", "1.*.*", "1.0.0-rc.1", "1.0.0--0.x-y", "1.0.0-" + strings.Repeat("a", 250),
+			"v1", "^1.0.0", "~1.2", "~>1.2", "~> 1.2", "=1.0.0", ">1", ">=1", "<1", "<=1", "^v1", " 1.0.0", "1.0.0 - 2.0.0", ">=1 <2", "1||2", "1 || 2", "1 ||2", "~1.2 || >=3.0.0-rc.1 <4 || 5.x",
+			"npm:c@^1.0.0", "NPM:@s/c@1.0.0", "npm:c@1 || 2",
+		},
+		"syntax": {"https://e.example/\u0001", "^1.0.0\n", strings.Repeat("a", 1022)},
+	} {
+		for _, r := range requests {
+			request, _ := json.Marshal(r)
+			ps, err := NPMLock(fmt.Appendf(nil, `{"lockfileVersion":3,"packages":{"lib":{"dependencies":{"b":%s}}}}`, request))
+			if got := show("npm", ps, err); got != strings.Replace(want, "%s", r, 1) {
+				t.Errorf("%q gives %q, want %q", r, got, want)
+			}
+		}
+	}
 }
 
 // TestNPMSources: a pin has a hash only where npm checks it. So the sources are those that npm fetches as a tarball, or
@@ -452,7 +531,7 @@ func TestPackageJSON(t *testing.T) {
 }
 
 // TestRealLockfiles: NPMLock's pins of three real lockfiles are the packages that a Python script reads in the same
-// bytes: path, name, version, source and hash (#952).
+// bytes: path, name, version, source and hash. So are the requests that are pins (#952).
 //
 // npm 11.21.3 made the files from one project, with "npm install --package-lock-only --lockfile-version=" 1, 2 and 3.
 // Its package.json is the "" entry of version 3's packages. packages/a is a workspace, lnk a folder with a dependency on
@@ -462,7 +541,7 @@ func TestRealLockfiles(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 not installed")
 	}
-	for _, name := range []string{"npm-v1.json", "npm-v2.json", "npm-v3.json"} {
+	for name, pins := range map[string]int{"npm-v1.json": 40, "npm-v2.json": 44, "npm-v3.json": 44} { // version 1 has no request of the project
 		b, err := os.ReadFile("testdata/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -480,8 +559,8 @@ func TestRealLockfiles(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%s gives\n%s\nand Python reads\n%s", name, strings.Join(got, ""), strings.Join(want, ""))
 		}
-		if len(ps) != 40 {
-			t.Errorf("%s: %d pins, want 40", name, len(ps))
+		if len(ps) != pins {
+			t.Errorf("%s: %d pins, want %d", name, len(ps), pins)
 		}
 		for _, kind := range []string{"is-even|1.0.0|sha512-", "=> git+ssh://", "=> file:local-1.0.0.tgz|sha512-", "lnk|=> file:lnk||", "@ws/a|=> file:packages/a||", "inner|1.2.3 => bundled||"} {
 			if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, kind) }) {
