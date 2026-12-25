@@ -230,15 +230,12 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 		}
 		return nil
 	}
-	// follow takes what the instruction file d of tree t imports (#210, #921). A dir is no import: Claude Code reads no file
-	// in it, and gives a command only their names, which any session can list. Nor is what isn't there: the next attach
-	// looks again.
-	follow := func(t int, d string) error {
-		at := trees[t].Abs(d)
-		in, b := path.Dir(at), w.text(t, d)
-		if err := w.spend(at, controlpaths.OpenCost(d)+len(b)); err != nil {
-			return err
-		}
+	// follow takes what an instruction file imports, given its path and its text (#210, #921). Claude Code puts the path of a
+	// skill's dir before its text, so the path can import too, and is all that a link has. A dir is no import: Claude Code
+	// reads no file in it, and gives a command only their names, which any session can list. Nor is what isn't there: the
+	// next attach looks again.
+	follow := func(at string, text []byte) error {
+		in := path.Dir(at)
 		// an import is from the file's dir, or that of a link that leads to it, or, in a command or a skill, the working dir:
 		// the workspace, or the dir whose .claude has the file
 		var bases []string
@@ -254,15 +251,13 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 		}
 		found, tried := map[string]bool{}, map[string]bool{} // the names that lead to a file; whether each can be a dir's
 		// look takes what is at p, which the import name can mean, and says whether it can be a dir
-		look := func(name, p string, slash bool) (dir bool, err error) {
+		look := func(name, p string) (dir bool, err error) {
 			t, rel, via, err := controlpaths.Resolve(p, trees, at, w.spend)
 			switch {
 			case err != nil:
 				return false, w.err // nil if the work isn't over: the session can't open p either
-			case t < 0: // the image, where nothing here tells a dir from a file
-				if dir = true; slash {
-					return true, take(at, t, rel, via)
-				}
+			case t < 0: // the image, where nothing changes, and nothing here tells a dir from a file
+				return true, take(at, t, rel, via)
 			case trees[t].Opaque:
 				if len(via) > 0 || t == controlpaths.TreeHome || perProcess.MatchString(path.Clean(p)) {
 					return false, fmt.Errorf("%q leads to %q, in %s", at, p, trees[t].Why)
@@ -283,10 +278,11 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 			if found[name] = true; len(found) > maxExtra {
 				return false, refuse(at, "has more than %d different imports", maxExtra)
 			}
-			return dir, take(at, t, rel, via)
+			return false, take(at, t, rel, via)
 		}
 		prefix := in + "/" // once: a dir's path can take 64 KiB, and a file can have millions of imports
-		return imports(b, in, func(n int) error { return w.spend(at, n) }, func(b []byte, slash bool) (dir bool, err error) {
+		spend := func(n int) error { return w.spend(at, n) }
+		try := func(b []byte) (dir bool, err error) {
 			if err := w.spend(at, 64+8*len(b)); err != nil {
 				return false, err
 			}
@@ -304,7 +300,7 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 				return dir, nil
 			}
 			err = names(at, name, bases, func(p string) error {
-				d, err := look(name, p, slash)
+				d, err := look(name, p)
 				dir = dir || d
 				return err
 			})
@@ -313,7 +309,8 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 			}
 			tried[name] = dir
 			return dir, err
-		})
+		}
+		return cmp.Or(imports(text, in, spend, try), imports([]byte(at), in, spend, try))
 	}
 	if home != "" {
 		for _, hp := range HomePaths { // as a CLI opens them: through any link on the way
@@ -407,7 +404,7 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 				ok, err := recorded(at, t, rel)
 				if ok {
 					seen[v] = true
-					err = add(at, at)
+					err = cmp.Or(add(at, at), follow(at, nil))
 				}
 				if err != nil {
 					return nil, err
@@ -419,10 +416,12 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 				if seen[v] {
 					continue
 				}
-				ok, err := recorded(trees[t].Abs(d), t, d)
+				at := trees[t].Abs(d)
+				ok, err := recorded(at, t, d)
 				if ok {
 					seen[v] = true
-					err = follow(t, d)
+					b := w.text(t, d)
+					err = cmp.Or(w.spend(at, controlpaths.OpenCost(d)+len(b)), follow(at, b))
 				}
 				if err != nil {
 					return nil, err

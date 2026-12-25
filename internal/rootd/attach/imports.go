@@ -9,20 +9,22 @@ import (
 )
 
 // imports passes to try each name that the text b of an instruction file in dir can import, as Claude Code 2.1.330 reads
-// one: the table it was checked against is in TestImportNames (#921). try says whether the name, which a "/" follows if
-// slash is set, can be a dir.
+// one: the table it was checked against is in TestImportNames (#921). try says whether the name can be a dir.
 //
 // Claude Code takes the imports of a CLAUDE.md or a rule from its Markdown, once the HTML comments are out, and those of a
 // command or a skill from its text, once the placeholders are filled. Which of these b is, and what a Markdown parser
-// makes of it, is not worked out here. Each "@" starts an import, but one in a mail address. A name ends at white space, at
-// a "/", and at each character that ends it somewhere. So a name can come here that Claude Code doesn't take: if no file
-// has it, it costs a look, and if one has, the file is a control path that needn't be one.
+// makes of it, is not worked out here. Each "@" starts an import, also one in a mail address: Claude Code's parser can cut
+// a text in the middle of a word. A name ends at white space, at a "/", and at each character that ends it somewhere. So a
+// name can come here that Claude Code doesn't take: if no file has it, it costs a look, and if one has, the file is a
+// control path that needn't be one.
 //
 // shortcut: a command's or a skill's import isn't seen if its name depends on what a person types after the command, on
-// the arguments it declares, on the session's id, or on a "[" after an "@" in quotes, or if the skill's dir is in the middle
-// of the name and a link leads to that dir. Nor is one that a session takes from another working dir than follow tries. Then
-// a change to what it imports asks nothing, though the command or the skill itself did. Add those once a session needs it.
-func imports(b []byte, dir string, spend func(n int) error, try func(name []byte, slash bool) (dir bool, err error)) error {
+// the arguments it declares, on what a shell command in it prints, on the session's id, or on a "[" after an "@" in quotes.
+// Nor is one whose name is in both the text and the path of the skill's dir, if white space, a "#", a quote, U+FFFE or
+// U+FFFF is in that path, or if a link leads to the dir and the name doesn't start with it. Nor is one that a session
+// takes from another working dir than follow tries. Then a change to what it imports asks nothing, though the command or
+// the skill itself did. Add those once a session needs it.
+func imports(b []byte, dir string, spend func(n int) error, try func(name []byte) (dir bool, err error)) error {
 	if err := spend(4 * len(b)); err != nil {
 		return err
 	}
@@ -32,10 +34,16 @@ func imports(b []byte, dir string, spend func(n int) error, try func(name []byte
 	if has(`\[`) || has(`\]`) {
 		bare = append(bare, view{up: raw.up, brackets: true})
 	}
-	if has("$ARGUMENTS") || has("${CLAUDE_") || has(`\$`) {
+	if has("$ARGUMENTS") || has("${CLAUDE_") || has(`\$`) || has("\ufffe") || has("\uffff") {
+		skill := has(skillDir)
 		for _, e := range efforts {
 			fill := view{up: true, fill: true, dir: []byte(dir), effort: []byte(e)}
-			if bare, quoted = append(bare, fill), append(quoted, fill); !has(effort) {
+			bare, quoted = append(bare, fill), append(quoted, fill)
+			if skill {
+				fill.dir = nil // a command has none, and keeps the placeholder
+				bare, quoted = append(bare, fill), append(quoted, fill)
+			}
+			if !has(effort) {
 				break
 			}
 		}
@@ -69,7 +77,7 @@ type view struct {
 	up       bool // a "/.." can follow, so a name goes on where its dir isn't there: Claude Code cleans it before it opens it
 	comments int  // unless 0: without the HTML comments, the last of which ends here
 	brackets bool // with "\[" and "\]" as "[" and "]", as in a link's text
-	fill     bool // with nothing for $ARGUMENTS, and these two for the skill's dir and the session's effort
+	fill     bool // with nothing for $ARGUMENTS, and these two for the skill's dir, unless nil, and the session's effort
 	dir      []byte
 	effort   []byte
 	quoted   bool // between quotes, where white space is part of the name
@@ -100,8 +108,15 @@ func (v *view) next(b []byte, j int) (c []byte, n int) {
 	rest := b[j:]
 	starts := func(s string) bool { return bytes.HasPrefix(rest, []byte(s)) }
 	switch {
-	case rest[0] == '\\' && !v.quoted && starts(`\ `):
-		return rest[1:2], 2
+	case rest[0] == '\\' && !v.quoted && (v.comments > 0 || starts(`\ `)):
+		n := 1
+		for j+n+4 <= v.comments && bytes.HasPrefix(rest[n:], []byte("<!--")) { // comments in the "\ "
+			n += 4 + bytes.Index(rest[n+4:], []byte("-->")) + 3
+		}
+		if n < len(rest) && rest[n] == ' ' {
+			return rest[n : n+1], n + 1
+		}
+		return rest[:1], 1
 	case rest[0] == '\\' && v.brackets:
 		n := len(rest) - len(bytes.TrimLeft(rest, `\`))
 		if n < len(rest) && (rest[n] == '[' || rest[n] == ']') {
@@ -115,7 +130,7 @@ func (v *view) next(b []byte, j int) (c []byte, n int) {
 	case rest[0] != '$' || !v.fill:
 	case starts(projectDir):
 		return workspace, len(projectDir)
-	case starts(skillDir):
+	case v.dir != nil && starts(skillDir):
 		return v.dir, len(skillDir)
 	case starts(effort):
 		return v.effort, len(effort)
@@ -128,6 +143,8 @@ func (v *view) next(b []byte, j int) (c []byte, n int) {
 	case r == utf8.RuneError && n == 1: // one for each start of a character that goes on wrong, as JavaScript's decoder has it
 		for n = min(3, len(rest)); n > 1 && utf8.FullRune(rest[:n]); n-- {
 		}
+		return replacement, n
+	case v.fill && (r == '\ufffe' || r == '\uffff'): // Claude Code marks with these what it fills in
 		return replacement, n
 	case !v.quoted && isSpace(r):
 		return nil, 0
@@ -157,25 +174,19 @@ func ends(c []byte) bool { return len(c) > 0 && strings.IndexByte(" /\\*_`[]<!#"
 
 type scan struct {
 	spend func(n int) error
-	try   func(name []byte, slash bool) (dir bool, err error)
+	try   func(name []byte) (dir bool, err error)
 	name  []byte
 }
 
 // bare tries the names that no quotes hold.
 func (s *scan) bare(v view, b []byte) error {
-	for i := -1; ; {
-		n := bytes.IndexByte(b[i+1:], '@')
+	for j := 0; ; {
+		n := bytes.IndexByte(b[j:], '@')
 		if n < 0 {
 			return nil
 		}
-		if err := s.spend(16); err != nil {
-			return err
-		}
-		// a mail address, which a placeholder before the "@" is not
-		if i += 1 + n; i > 0 && b[i-1] != '_' && isWord(b[i-1]) && !bytes.HasSuffix(b[:i], []byte("$ARGUMENTS")) {
-			continue
-		}
-		if err := s.at(v, b, i+1); err != nil {
+		j += n + 1
+		if err := s.at(v, b, j); err != nil {
 			return err
 		}
 	}
@@ -192,14 +203,14 @@ func (s *scan) at(v view, b []byte, j int) error {
 		}
 		slash := n > 0 && len(c) > 0 && c[0] == '/'
 		if (n == 0 || ends(c)) && len(s.name) > part && (dir || slash) {
-			d, err := s.try(s.name, slash)
+			d, err := s.try(s.name)
 			// a command's import ends with a letter, a digit or a "_"
 			t := len(s.name)
 			for t > part && !isWord(s.name[t-1]) {
 				t--
 			}
 			if err == nil && t > part && t < len(s.name) {
-				_, err = s.try(s.name[:t], false)
+				_, err = s.try(s.name[:t])
 			}
 			if err != nil {
 				return err
@@ -225,9 +236,19 @@ func (s *scan) at(v view, b []byte, j int) error {
 // inQuotes tries the names in quotes, as in @"a b.md", which only a command or a skill can import.
 func (s *scan) inQuotes(v view, b []byte) error {
 	for {
-		_, rest, ok := bytes.Cut(b, []byte(`@"`))
+		_, rest, ok := bytes.Cut(b, []byte("@"))
+		if !ok {
+			return nil
+		}
+		b = rest
+		for c, n := v.next(rest, 0); n > 0 && len(c) == 0; c, n = v.next(rest, 0) {
+			rest = rest[n:] // $ARGUMENTS, which is nothing
+		}
+		if rest, ok = bytes.CutPrefix(rest, []byte(`"`)); !ok {
+			continue
+		}
 		end := bytes.IndexByte(rest, '"')
-		if !ok || end < 0 {
+		if end < 0 {
 			return nil
 		}
 		s.name = s.name[:0]
@@ -244,11 +265,10 @@ func (s *scan) inQuotes(v view, b []byte) error {
 				if len(name) == 0 {
 					continue
 				}
-				if _, err := s.try(name, false); err != nil {
+				if _, err := s.try(name); err != nil {
 					return err
 				}
 			}
 		}
-		b = rest
 	}
 }

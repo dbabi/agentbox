@@ -1174,7 +1174,7 @@ func TestManifestLinks(t *testing.T) {
 }
 
 // #210: a file an instruction file imports with @path is a control path too, through further imports, in the
-// workspace and in session-home; "\ " is a space; an e-mail address is no import. Imports nested too deep refuse.
+// workspace and in session-home; "\ " is a space; an e-mail address leads to no file. Imports nested too deep refuse.
 func TestManifestImports(t *testing.T) {
 	ws, home := t.TempDir(), t.TempDir()
 	for f, b := range map[string]string{"CLAUDE.md": "See @docs/agent.md and @~/mine.md, or mail me@example.com.\n@docs/with\\ space.md\n",

@@ -239,7 +239,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the files the CLIs obey and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
-- A command or a skill can import a file by a name that depends on what you type after it, on the arguments it declares, on the session's ID or on the folder the session is in.
+- A command or a skill can import a file by a name that depends on what you type after it, on the arguments it declares, on what a shell command in it prints, on the session's ID or on the folder the session is in.
   The command or skill is a control path, but that file is not. A later change to the file asks you nothing at the next attach.
 - The milestone 4 gates ran in `none` mode, with stand-in brokers. Only the accounts, tasks and agent CLI gates also ran on amd64.
 - Each agent's Go module cache outlives its tasks. A tainted task can learn which public module versions its agent's cache holds. A task that turns Go's checksum checks off, with `GOSUMDB=off`, trusts whatever files a compromised proxy serves it.

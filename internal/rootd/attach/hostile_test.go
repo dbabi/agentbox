@@ -292,8 +292,9 @@ func TestHostileImports(t *testing.T) {
 		name, at, why string
 		files         map[string]string
 	}{
-		{"maxExtra different imports, twice", "", "", map[string]string{claude: strings.Repeat(lines("@/usr/%d", maxExtra), 2)}},
-		{"one more", claude, "has more than 1000 different imports", map[string]string{claude: lines("@/usr/%d", maxExtra+1)}},
+		{"maxExtra different imports, twice", "", "", map[string]string{claude: strings.Repeat(lines("@%d/../CLAUDE.md", maxExtra), 2)}},
+		{"one more", claude, "has more than 1000 different imports", map[string]string{claude: lines("@%d/../CLAUDE.md", maxExtra+1)}},
+		{"any number in the image", "", "", map[string]string{claude: lines("@/usr/%d", 3*maxExtra)}},
 		{"many files", "docs", "brings what control-path links, imports and includes lead to over 1000 paths", many},
 		{"a chain", "d/03.md", "is at the end of a chain of control-path links, imports and includes more than 16 deep", chain},
 		{"a config of 1 MiB", "", "", map[string]string{config: strings.Repeat("#", 1<<20)}},

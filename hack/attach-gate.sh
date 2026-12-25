@@ -621,7 +621,7 @@ peak0
 check "#915 a CLAUDE.md of 16 MiB that repeats one import: attach status --changes lists it; rootd's memory stays under 384 MiB" '
   text "@a " 5592405 && [ "$(stat -c %s $BW/CLAUDE.md)" = 16777215 ] && $B attach status --agent big --changes >/tmp/gate-f7; r=$?; cat /tmp/gate-f7; [ $r = 0 ] && grep -qF CLAUDE.md /tmp/gate-f7 && peak'
 check "  ... one with 1,001 different imports refuses the attach, with the command that deletes it; once that ran, the attach starts" '
-  text "@/usr/%d " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
+  text "@%d/../CLAUDE.md " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
   sh -c "$(way /tmp/gate-f8)" && [ ! -e $BW/CLAUDE.md ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f9 2>&1; cat -v /tmp/gate-f9; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f9'
 # #920: what a check does is bounded too: work names|links puts what once kept one busy for too long into big's workspace
 cat > /tmp/gate-work.py <<'PY'

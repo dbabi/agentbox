@@ -68,6 +68,10 @@ var importNames = []struct{ in, text, file string }{
 	{memory, "<!-- a -->@ev<!-- b -->il<!-- c\rd -->", "evil<!--"},
 	{memory, "<!-- a -->@ev<!-- b -->il<!-- c", "evil<!--"},
 	{memory, "<!-- a -->@x/<!-- b -->../evil.md", "evil.md"},
+	{memory, "<!-- a -->@ev\\<!-- b --><!-- c --> il.md", "ev il.md"},
+	{memory, "<!-- a -->@evil.md\\<!--", "evil.md"},
+	{memory, "<!--\n<!-->@ev<!-- a -->il.md", "evil.md"},
+	{memory, "[](          a@evil.md#) )", "evil.md"}, // cut in the middle of "a@evil.md"
 	// names
 	{memory, `@a\ b.md`, "a b.md"},
 	{memory, `[@ev\[il\].md](x)`, "ev[il].md"},
@@ -112,9 +116,18 @@ var importNames = []struct{ in, text, file string }{
 	{command, `@ev\$1.md`, "ev$1.md"},
 	{command, `@a\$ARGUMENTS.md`, "a$ARGUMENTS.md"},
 	{command, `@a\\$ARGUMENTS.md`, `a\\.md`},
+	{command, "---\narguments: who\n---\n$who@evil.md", "evil.md"},
+	{command, `@$ARGUMENTS$ARGUMENTS"evil b.md"`, "evil b.md"},
+	{command, "@ev\uffffil.md", "ev\ufffdil.md"},
+	{command, "@\"ev\ufffeil.md\"", "ev\ufffdil.md"},
+	{command, "@a$ARGUMENTS${CLAUDE_SKILL_DIR}.md", "a${CLAUDE_SKILL_DIR}.md"},
 	{command, "@${CLAUDE_EFFORT}.md", "medium.md"},
 	{command, `@"a ${CLAUDE_EFFORT}.md"`, "a medium.md"},
 	{skill, "@${CLAUDE_SKILL_DIR}/../../../evil.md", "evil.md"},
+	// a skill's text has the path of its dir before it
+	{".claude/skills/x @evil.md y/SKILL.md", "---\nname: x\n---", "evil.md"},
+	{`.claude/skills/x @"evil b.md" y/SKILL.md`, "---\nname: x\n---", "evil b.md"},
+	{".claude/skills/x @ev$ARGUMENTSil.md y/SKILL.md", "---\nname: x\n---", "evil.md"},
 }
 
 // #921: what Claude Code imports is a control path, however the text names it. A text that imports nothing adds none and
@@ -138,7 +151,7 @@ func TestImportNames(t *testing.T) {
 	ws := t.TempDir()
 	put(ws, "evil.md", "")
 	put(ws, "d/evil.md", "")
-	text := "mail a@evil.md, x.y_1@evil.md or git@github.com:evil.md; @d and @d/ hold it\n" +
+	text := "mail a@example.com, x.y_1@example.org or git@github.com:evil/evil.md; @d and @d/ hold it\n" +
 		"`npm i @types/node@20 @d/evil`, [@evil](https://github.com/evil), @evil.mdx\n" +
 		"```\n@app.route(\"/\")\n@media (min-width: 1px) {}\nimport x from \"@/evil\"\n{\"@d/x\":\"^1\"}\n```\n" +
 		"@/dev/null " + strings.Repeat("@-", 30_000) + "\n" + strings.Repeat(`"@types/node":"^1",`, 10_000) + "\n"
@@ -164,6 +177,8 @@ func TestImportNames(t *testing.T) {
 	put(ws, "long.md", "")
 	os.MkdirAll(filepath.Join(ws, ".claude", "skills"), 0o755)
 	os.Symlink("../../a/b/c/d/x", filepath.Join(ws, ".claude", "skills", "x"))
+	os.Symlink("x", filepath.Join(ws, ".claude", "skills", "x @linked.md y"))
+	put(ws, "linked.md", "")
 	put(ws, "evil.md", "")
 	put(ws, "a/b/evil.md", "")
 	// a command of a repo in the workspace, for a session that a person starts in the repo
@@ -174,7 +189,7 @@ func TestImportNames(t *testing.T) {
 	put(ws, "docs/home.md", "")
 	put(home, "own.md", "")
 	m, err := controls(t.Context(), ws, home)
-	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "docs/home.md", "a/kernel.md", "long.md", Home + "/own.md"} {
+	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "docs/home.md", "a/kernel.md", "long.md", "linked.md", Home + "/own.md"} {
 		if err != nil || m[f] == "" {
 			t.Errorf("%v, %v, want %s in it", m, err, f)
 		}
@@ -194,8 +209,8 @@ func TestImportsInAnyText(t *testing.T) {
 		return s
 	}
 	for range 50_000 {
-		text, found := junk()+"\n@evil.md\n"+junk(), false
-		err := imports([]byte(text), Workspace+"/.claude/skills/x", func(int) error { return nil }, func(name []byte, _ bool) (bool, error) {
+		text, found := junk()+"@evil.md\n"+junk(), false
+		err := imports([]byte(text), Workspace+"/.claude/skills/x", func(int) error { return nil }, func(name []byte) (bool, error) {
 			found = found || string(name) == "evil.md"
 			return rnd.IntN(2) == 0, nil
 		})
