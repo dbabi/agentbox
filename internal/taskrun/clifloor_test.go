@@ -27,6 +27,7 @@ func TestCLIVersion(t *testing.T) {
 		{"claude", "2.1.330 (Claude Code)", "2.1.330"},
 		{"claude", "0.0.0 (Claude Code)\n", "0.0.0"},
 		{"codex", "codex-cli 0.171.0\n", "0.171.0"},
+		{"opencode", "opencode v2.6.6\n", "2.6.6"},
 		{"claude", "", ""},
 		{"claude", "2.1.330\n", ""},
 		{"claude", "v2.1.330 (Claude Code)\n", ""},
@@ -43,6 +44,8 @@ func TestCLIVersion(t *testing.T) {
 		{"claude", "codex-cli 0.171.0\n", ""},
 		{"codex", "2.1.330 (Claude Code)\n", ""},
 		{"codex", "codex-cli 0.171.0 (dev)\n", ""},
+		{"opencode", "opencode 2.6.6\n", ""},
+		{"opencode", "2.6.6\n", ""},
 		{"aider", "9.9.9\n", ""},
 	} {
 		if got := parseVersion(c.cli, []byte(c.out)); got != c.want {
@@ -182,9 +185,10 @@ func TestCLIFloors(t *testing.T) {
 // holds it whole.
 func FuzzCLIVersion(f *testing.F) {
 	for _, s := range []string{"2.1.330 (Claude Code)\n", "codex-cli 0.171.0\n", "2.1.316 (Claude Code)", "2.1.330-beta.1 (Claude Code)\n",
-		"v2.1.330\n", "2.1.330 (Claude Code)\nmore\n", "\x1b[1m2.1.330 (Claude Code)\n", "2.1.00 (Claude Code)", "codex-cli 0.171.0\r\n", ""} {
+		"v2.1.330\n", "2.1.330 (Claude Code)\nmore\n", "\x1b[1m2.1.330 (Claude Code)\n", "2.1.00 (Claude Code)", "codex-cli 0.171.0\r\n", "opencode v2.6.6\n", ""} {
 		f.Add("claude", []byte(s))
 		f.Add("codex", []byte(s))
+		f.Add("opencode", []byte(s))
 	}
 	f.Fuzz(func(t *testing.T, cli string, out []byte) {
 		v := parseVersion(cli, out)
@@ -198,7 +202,7 @@ func FuzzCLIVersion(f *testing.F) {
 		if !version.MatchString(v) || !s.Valid() || strings.Count(string(out), v) != 1 {
 			t.Fatalf("%q printed %q: version %q", cli, out, v)
 		}
-		if line := strings.TrimSuffix(string(out), "\n"); line != v+" (Claude Code)" && line != "codex-cli "+v {
+		if line := strings.TrimSuffix(string(out), "\n"); line != v+" (Claude Code)" && line != "codex-cli "+v && line != "opencode v"+v {
 			t.Fatalf("%q printed %q: version %q from another line", cli, out, v)
 		}
 	})

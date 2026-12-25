@@ -955,11 +955,11 @@ ended() { [ "$(field $(cat $G/last) end_reason)" = failed ] && none; }
 echo hi > $G/hi
 F=$(st claude floor)
 check "#122 agentbox status has each agent CLI with its floor, before a task has run one" '$B status; echo "$F" | grep -Eqx "[0-9]+\.[0-9]+\.[0-9]+" && [ -n "$(st codex floor)" ] &&
-  [ "$(st claude state), $(st codex state)" = "not seen, not seen" ]'
+  [ -n "$(st opencode floor)" ] && [ "$(st claude state), $(st codex state), $(st opencode state)" = "not seen, not seen, not seen" ]'
 k=$(n keys)
-check "#122 the pinned Claude Code and Codex each run in a task, and agentbox status has their versions" 'run claude 3m < $G/hi && run codex 3m < $G/hi &&
-  tail -n +$((k + 1)) $G/keys.jsonl > $G/kf && grep -q "\"line\": \"POST /anthropic/" $G/kf && grep -q "\"line\": \"POST /openai/" $G/kf && $B status &&
-  [ "$(st claude state) $(st claude version), $(st codex state) $(st codex version)" = "ok 2.1.330, ok 0.171.0" ]'
+check "#122 the pinned Claude Code, Codex and opencode each run in a task, and agentbox status has their versions" 'run claude 3m < $G/hi && run codex 3m < $G/hi &&
+  run opencode 3m < $G/hi && tail -n +$((k + 1)) $G/keys.jsonl > $G/kf && for u in claude-cli codex_exec opencode; do grep -qi "\"user-agent: $u/" $G/kf || exit 1; done && $B status &&
+  [ "$(st claude state) $(st claude version), $(st codex state) $(st codex version), $(st opencode state) $(st opencode version)" = "ok 2.1.330, ok 0.171.0, ok 2.6.6" ]'
 cat > $G/p <<'P'
 agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probeMs":1,"cliBelowFloor":{"cli":"claude","version":"2.1.1"}}}'
 P

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,44 +21,59 @@ import (
 
 var now = time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 
-// checkout is a repository whose image/task pins these CLI versions, as mise writes its lock.
+// checkout is a repository whose image/task pins these CLI versions: in mise.lock, as mise writes it, or in archives.
 func checkout(t *testing.T, versions map[string]string) string {
 	t.Helper()
 	root, sum := t.TempDir(), strings.Repeat("a", 64)
-	var lock strings.Builder
+	var lock, pins strings.Builder
 	lock.WriteString("lockfile_version = 4\n")
+	fmt.Fprintf(&pins, "%s all https://e.example/npm-1.0.0.tgz\n", sum)
 	for _, c := range clis {
 		v := versions[c.name]
+		if c.tag == "" {
+			fmt.Fprintf(&pins, "%s arm64 %s\n%s amd64 %s\n", sum, asset(c, v, "linux-arm64"), sum, asset(c, v, "linux-x64-baseline"))
+			continue
+		}
 		fmt.Fprintf(&lock, "\n[[tools.%s]]\nversion = %q\n", c.name, v)
 		for _, p := range []string{"linux-arm64", "linux-x64"} {
 			fmt.Fprintf(&lock, "\n[tools.%s.\"platforms.%s\"]\nchecksum = \"sha256:%s\"\nurl = %q\n", c.name, p, sum, asset(c, v, p))
 		}
 	}
 	if err := errors.Join(os.MkdirAll(filepath.Join(root, "image/task"), 0o755), os.WriteFile(filepath.Join(root, "image/task/mise.lock"), []byte(lock.String()), 0o644),
-		os.WriteFile(filepath.Join(root, "image/task/archives"), []byte(sum+" all https://e.example/npm-1.0.0.tgz\n"), 0o644)); err != nil {
+		os.WriteFile(filepath.Join(root, "image/task/archives"), []byte(pins.String()), 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	return root
 }
 
 func asset(c cli, version, platform string) string {
+	if c.tag == "" {
+		return registry + c.npm[0] + "-" + platform + "/-/" + path.Base(c.npm[0]) + "-" + platform + "-" + version + ".tgz"
+	}
 	return "https://github.com/" + c.repo + "/releases/download/" + c.tag + version + "/" + c.name + "-" + platform + ".tar.gz"
 }
 
 // replies serves the advisories saved in dir, and in place of a file in edit its text. Each CLI's release is one of
-// version v[name] whose archives and release came out at out.
+// version v[name] whose archives and release came out at out, or packages that npm got then.
 func replies(dir string, v map[string]string, out time.Time, edit map[string]string) reader {
-	return func(file, path string) ([]byte, error) {
+	return func(file, url string) ([]byte, error) {
 		if s, ok := edit[file]; ok {
 			return []byte(s), nil
 		}
 		name, kind, _ := strings.Cut(strings.TrimSuffix(file, ".json"), "-")
-		if kind != "release" {
+		pkg, npm := strings.CutPrefix(kind, "npm-")
+		if kind != "release" && !npm {
 			return os.ReadFile(filepath.Join(dir, file))
 		}
 		c := clis[slices.IndexFunc(clis, func(c cli) bool { return c.name == name })]
-		if want := "repos/" + c.repo + "/releases/tags/" + c.tag + v[name]; path != want {
-			return nil, fmt.Errorf("%s asks for %s, want %s", file, path, want)
+		if npm {
+			if want := registry + path.Dir(c.npm[0]) + "/" + pkg; url != want {
+				return nil, fmt.Errorf("%s asks for %s, want %s", file, url, want)
+			}
+			return json.Marshal(map[string]any{"name": pkg, "time": map[string]time.Time{"created": now.Add(-9999 * time.Hour), "0.0.1": now, v[name]: out}})
+		}
+		if want := "repos/" + c.repo + "/releases/tags/" + c.tag + v[name]; url != want {
+			return nil, fmt.Errorf("%s asks for %s, want %s", file, url, want)
 		}
 		r := release{Published: out}
 		for _, p := range []string{"linux-arm64", "linux-x64", "darwin-arm64"} {
@@ -71,7 +87,8 @@ const saved20261224 = "testdata/2026-12-24" // what GitHub answered that day, cu
 
 // #122: the check reads both advisory sources, keeps the high and critical ones that concern the CLI on Linux, and
 // fails when the pin or the compiled floor is below the highest fix. That day's fixes are 2.1.179 for Claude Code, as
-// the one of 2.1.251 is for macOS alone and the one of 1.15962.0 for Claude Desktop, and 0.39.0 for Codex.
+// the one of 2.1.251 is for macOS alone and the one of 1.15962.0 for Claude Desktop, 0.39.0 for Codex, and 2.2.6 for
+// opencode, whose npm package had another name before 2.0.0.
 func TestAdvisoryFloor(t *testing.T) {
 	entry := func(id, severity, pkg, affected, fixed string) string {
 		return fmt.Sprintf(`{"ghsa_id":%q,"severity":%q,"withdrawn_at":null,"vulnerabilities":[{"package":{"ecosystem":"npm","name":%q},"vulnerable_version_range":%q,"patched_versions":%q}]}`,
@@ -81,7 +98,7 @@ func TestAdvisoryFloor(t *testing.T) {
 		return strings.Replace(entry(id, severity, pkg, affected, fixed), "patched_versions", "first_patched_version", 1)
 	}
 	const cc, id = "@anthropic-ai/claude-code", "GHSA-2222-3333-4444"
-	pins, floors := map[string]string{"claude": "2.1.330", "codex": "0.171.0"}, map[string]string{"claude": "2.1.317", "codex": "0.171.0"}
+	pins, floors := map[string]string{"claude": "2.1.330", "codex": "0.171.0", "opencode": "2.6.6"}, map[string]string{"claude": "2.1.317", "codex": "0.171.0", "opencode": "2.6.6"}
 	for _, c := range []struct {
 		name         string
 		pins, floors map[string]string // the ones above, but for these
@@ -89,10 +106,14 @@ func TestAdvisoryFloor(t *testing.T) {
 		want         []string          // in the errors, one line each; none: the check passes
 	}{
 		{name: "that day's advisories, today's pins"},
-		{name: "pins and floors at the highest fixes", pins: map[string]string{"claude": "2.1.179", "codex": "0.39.0"}, floors: map[string]string{"claude": "2.1.179", "codex": "0.39.0"}},
+		{name: "pins and floors at the highest fixes", pins: map[string]string{"claude": "2.1.179", "codex": "0.39.0", "opencode": "2.2.6"},
+			floors: map[string]string{"claude": "2.1.179", "codex": "0.39.0", "opencode": "2.2.6"}},
 		{name: "a pin below", pins: map[string]string{"claude": "2.1.178"}, floors: map[string]string{"claude": "2.1.179"},
 			want: []string{"claude: image/task pins 2.1.178, below 2.1.179, which fixes GHSA-pq7j-f95f-qfcv"}},
 		{name: "a floor below", floors: map[string]string{"codex": "0.38.9"}, want: []string{"codex: taskrun.CLIFloors has 0.38.9, below 0.39.0, which fixes GHSA-w5fx-fh39-j5rw"}},
+		{name: "a pin below, from npm", pins: map[string]string{"opencode": "2.2.5"}, want: []string{"opencode: image/task pins 2.2.5, below 2.2.6, which fixes GHSA-6rrh-crf8-pfvx"}},
+		{name: "a new one under the CLI's old name", edit: map[string]string{"opencode-database.json": "[" + db(id, "high", "opencode-ai", "< 2.6.7", "2.6.7") + "]"},
+			want: []string{"opencode: image/task pins 2.6.6, below 2.6.7", "opencode: taskrun.CLIFloors has 2.6.6, below 2.6.7"}},
 		{name: "a lower number that sorts higher as text", floors: map[string]string{"claude": "2.1.99"}, want: []string{"claude: taskrun.CLIFloors has 2.1.99, below 2.1.179"}},
 		{name: "a new one from the vendor alone", edit: map[string]string{"claude-vendor.json": "[" + entry(id, "high", cc, "< 2.1.331", "2.1.331") + "]"},
 			want: []string{"claude: image/task pins 2.1.330, below 2.1.331, which fixes " + id, "claude: taskrun.CLIFloors has 2.1.317, below 2.1.331, which fixes " + id}},
@@ -190,7 +211,7 @@ func TestBreachFixture(t *testing.T) {
 // #122: a pin waits until its version is 72 hours old, unless it is the lowest version with every fix. The newest of
 // the release and its archives counts, as an archive can be put in an old release.
 func TestCooldown(t *testing.T) {
-	pins := map[string]string{"claude": "2.1.331", "codex": "0.171.0"}
+	pins := map[string]string{"claude": "2.1.331", "codex": "0.171.0", "opencode": "2.6.6"}
 	fix := `[{"ghsa_id":"GHSA-2222-3333-4444","severity":"high","vulnerabilities":[{"package":{"name":"@anthropic-ai/claude-code"},"vulnerable_version_range":"< 2.1.331","patched_versions":"2.1.331"}]}]`
 	edit := func(f func(r *release)) map[string]string {
 		c := clis[slices.IndexFunc(clis, func(c cli) bool { return c.name == "claude" })]
@@ -205,7 +226,7 @@ func TestCooldown(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
-		out  time.Duration // how long ago both CLIs' releases came out
+		out  time.Duration // how long ago Claude Code's release came out; the others' came out 96 hours ago
 		edit map[string]string
 		want string // the only error, by its start; "": the check passes
 	}{
@@ -220,14 +241,22 @@ func TestCooldown(t *testing.T) {
 		{name: "an archive with no time", edit: edit(func(r *release) { r.Assets[0].Updated = time.Time{} }), want: "claude: release: "},
 		{name: "a pinned archive that isn't in the release", edit: edit(func(r *release) { r.Assets = r.Assets[1:] }), want: "claude: release: "},
 		{name: "no release", edit: map[string]string{"claude-release.json": "not json"}, want: "claude: release: "},
+		{name: "one platform's package on npm for an hour", edit: map[string]string{"opencode-npm-cli-linux-x64-baseline.json": `{"time":{"2.6.6":"2026-12-24T11:00:00Z"}}`}, want: "opencode: image/task pins 2.6.6, which came out 2026-12-24T11:00:00Z"},
+		{name: "a package without that version", edit: map[string]string{"opencode-npm-cli-linux-arm64.json": `{"time":{"2.6.5":"2026-12-01T00:00:00Z"}}`}, want: "opencode: release: https://registry.npmjs.org/@opencode/cli-linux-arm64 has no time for 2.6.6"},
+		{name: "no package", edit: map[string]string{"opencode-npm-cli-linux-arm64.json": "not json"}, want: "opencode: release: "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.out == 0 {
 				c.out = 96 * time.Hour
 			}
-			edit := map[string]string{"codex-release.json": string(must(replies("", pins, now.Add(-96*time.Hour), nil)("codex-release.json", "repos/openai/codex/releases/tags/rust-v0.171.0")))}
+			old, edit := replies("", pins, now.Add(-96*time.Hour), nil), map[string]string{}
+			for file, url := range map[string]string{"codex-release.json": "repos/openai/codex/releases/tags/rust-v0.171.0",
+				"opencode-npm-cli-linux-arm64.json":        "https://registry.npmjs.org/@opencode/cli-linux-arm64",
+				"opencode-npm-cli-linux-x64-baseline.json": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline"} {
+				edit[file] = string(must(old(file, url)))
+			}
 			maps.Copy(edit, c.edit)
-			err := check(io.Discard, checkout(t, pins), map[string]string{"claude": "2.1.331", "codex": "0.171.0"}, replies(saved20261224, pins, now.Add(-c.out), edit), now)
+			err := check(io.Discard, checkout(t, pins), pins, replies(saved20261224, pins, now.Add(-c.out), edit), now)
 			if (err == nil) != (c.want == "") || err != nil && (!strings.HasPrefix(err.Error(), c.want) || strings.Contains(err.Error(), "\n")) {
 				t.Errorf("got %v, want %q", err, c.want)
 			}
@@ -245,8 +274,10 @@ func must(b []byte, err error) []byte {
 // The check reads the pins as rootd does, from both architectures' archives: one that is missing, or of another
 // version, fails it.
 func TestPins(t *testing.T) {
-	good := map[string]string{"claude": "2.1.330", "codex": "0.171.0"}
+	good := map[string]string{"claude": "2.1.330", "codex": "0.171.0", "opencode": "2.6.6"}
 	for name, c := range map[string]struct{ from, to, want string }{
+		"two versions, npm":    {"-x64-baseline-2.6.6.tgz", "-x64-baseline-2.6.7.tgz", "opencode: image/task pins 2.6.7 and 2.6.6"},
+		"another npm package":  {"/@opencode/cli-linux-arm64/", "/@opencode/sdk-linux-arm64/", "opencode: image/task pins 1 archives"},
 		"two versions":         {"/v2.1.330/claude-linux-x64", "/v2.1.331/claude-linux-x64", "claude: image/task pins 2.1.331 and 2.1.330"},
 		"another vendor's":     {"https://github.com/openai/codex/", "https://github.com/someone/codex/", "codex: image/task pins 0 archives"},
 		"another product's":    {"/rust-v0.171.0/", "/ts-v0.171.0/", "codex: image/task pins 0 archives"},
@@ -256,6 +287,9 @@ func TestPins(t *testing.T) {
 	} {
 		root := checkout(t, good)
 		p := filepath.Join(root, "image/task/mise.lock")
+		if strings.HasPrefix(c.want, "opencode") {
+			p = filepath.Join(root, "image/task/archives")
+		}
 		if c.from == "" {
 			os.Remove(p)
 		} else {
@@ -280,27 +314,34 @@ func TestPins(t *testing.T) {
 	}
 }
 
-// gh reads GitHub page by page, and a read that fails is tried again, three times in all.
-func TestGitHub(t *testing.T) {
+// gh reads GitHub page by page, and curl the npm registry. A read that fails is tried again, three times in all.
+func TestLive(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	defer func(d []time.Duration) { delays = d }(delays)
 	delays = []time.Duration{0, 0}
 	for _, c := range []struct {
-		fails int
-		want  string // "" is an error
-	}{{0, "[1][2]"}, {2, "[1][2]"}, {3, ""}} {
+		fails            int
+		tool, path, args string
+		want             string // "" is an error
+	}{
+		{0, "gh", "advisories?affects=@a/b", "api --paginate advisories?affects=@a/b", "[1][2]"},
+		{2, "gh", "advisories?affects=@a/b", "api --paginate advisories?affects=@a/b", "[1][2]"},
+		{3, "gh", "advisories?affects=@a/b", "api --paginate advisories?affects=@a/b", ""},
+		{2, "curl", "https://registry.npmjs.org/@a/b", "-fsS https://registry.npmjs.org/@a/b", "[1][2]"},
+		{3, "curl", "https://registry.npmjs.org/@a/b", "-fsS https://registry.npmjs.org/@a/b", ""},
+	} {
 		os.Remove(log)
-		script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %q\n[ $(wc -l < %q) -gt %d ] || { echo 'gh: HTTP 502' >&2; exit 1; }\nprintf '[1][2]'\n", log, log, c.fails)
-		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %q\n[ $(wc -l < %q) -gt %d ] || { echo 'HTTP 502' >&2; exit 1; }\nprintf '[1][2]'\n", log, log, c.fails)
+		if err := os.WriteFile(filepath.Join(bin, c.tool), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		b, err := github("x.json", "advisories?affects=@a/b")
-		if string(b) != c.want || (err == nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), "gh: HTTP 502") {
-			t.Errorf("%d failures: %q, %v", c.fails, b, err)
+		b, err := live("x.json", c.path)
+		if string(b) != c.want || (err == nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), "HTTP 502") {
+			t.Errorf("%s, %d failures: %q, %v", c.tool, c.fails, b, err)
 		}
-		if l := string(must(os.ReadFile(log))); l != strings.Repeat("api --paginate advisories?affects=@a/b\n", min(c.fails+1, 3)) {
-			t.Errorf("%d failures: gh ran %q", c.fails, l)
+		if l := string(must(os.ReadFile(log))); l != strings.Repeat(c.args+"\n", min(c.fails+1, 3)) {
+			t.Errorf("%s, %d failures: it ran %q", c.tool, c.fails, l)
 		}
 	}
 }

@@ -7,8 +7,8 @@
 //
 //	go run ./hack/clifloor [-fixtures dir]
 //
-// gh reads GitHub, with the token in GH_TOKEN. With -fixtures, saved replies stand in for it: those in testdata/breach
-// hold a made-up advisory above any version for each CLI, so that run must fail.
+// gh reads GitHub, with the token in GH_TOKEN, and curl the npm registry. With -fixtures, saved replies stand in for
+// both: those in testdata/breach hold a made-up advisory above any version for each CLI, so that run must fail.
 package main
 
 import (
@@ -39,14 +39,15 @@ import (
 type cli struct {
 	name  string   // its key in taskrun.CLIFloors
 	repo  string   // the vendor's: its security advisories, and the releases image/task pins archives of
-	tag   string   // a release's tag, before the version
-	npm   []string // its names in the advisory database, over the years
+	tag   string   // a release's tag, before the version; "": image/task pins the npm package of each platform
+	npm   []string // its names in the advisory database, over the years, today's first
 	other []string // the names of other products in the vendor's advisories; any name not here counts as the CLI's
 }
 
 var clis = []cli{
 	{"claude", "anthropics/claude-code", "v", []string{"@anthropic-ai/claude-code"}, []string{"Claude Desktop", "Claude Code for VSCode", "Claude Code [Beta]"}},
 	{"codex", "openai/codex", "rust-v", []string{"@openai/codex"}, []string{"Codex IDE Extension"}},
+	{"opencode", "anomalyco/opencode", "", []string{"@opencode/cli", "opencode-ai"}, nil},
 }
 
 // leftOut are the advisories that don't count, each with the reason, once a person has read them. No advisory has a
@@ -57,17 +58,18 @@ var leftOut = map[string]string{
 
 const cooldown = 72 * time.Hour
 
-// reader gives GitHub's reply to a GET of path. file is the name the reply has among saved ones.
+// reader gives GitHub's reply to a GET of path, or the npm registry's of a URL there. file is the name the reply has
+// among saved ones.
 type reader func(file, path string) ([]byte, error)
 
 func main() {
-	fixtures := flag.String("fixtures", "", "read the replies saved in this directory, not GitHub")
+	fixtures := flag.String("fixtures", "", "read the replies saved in this directory, not GitHub and npm")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	read := github
+	read := live
 	if *fixtures != "" {
 		read = saved(*fixtures)
 	}
@@ -112,11 +114,7 @@ func (c cli) check(out io.Writer, as []build.Archive, floor string, read reader,
 	if len(bad) > 0 || pin == fix {
 		return bad
 	}
-	b, err := read(c.name+"-release.json", "repos/"+c.repo+"/releases/tags/"+c.tag+pin)
-	if err != nil {
-		return []error{fmt.Errorf("release: %w", err)}
-	}
-	at, err := cameOut(b, urls)
+	at, err := c.cameOut(read, pin, urls)
 	if err != nil {
 		return []error{fmt.Errorf("release: %w", err)}
 	}
@@ -156,6 +154,9 @@ func archives(root string) ([]build.Archive, error) {
 // pin is the version of c that as holds, one archive for each architecture, and their URLs.
 func (c cli) pin(as []build.Archive) (version string, urls []string, err error) {
 	re := regexp.MustCompile(`^https://github\.com/` + regexp.QuoteMeta(c.repo+"/releases/download/"+c.tag) + `(` + xyz + `)/`)
+	if c.tag == "" {
+		re = regexp.MustCompile(`^` + regexp.QuoteMeta(registry+c.npm[0]) + `-linux-[a-z0-9-]+/-/[a-z0-9-]+-(` + xyz + `)\.tgz$`)
+	}
 	for _, a := range as {
 		if m := re.FindStringSubmatch(a.URL); m != nil {
 			if version != "" && m[1] != version {
@@ -165,7 +166,7 @@ func (c cli) pin(as []build.Archive) (version string, urls []string, err error) 
 		}
 	}
 	if len(urls) != 2 {
-		return "", nil, fmt.Errorf("image/task pins %d archives from %s releases, want one for each of amd64 and arm64", len(urls), c.repo)
+		return "", nil, fmt.Errorf("image/task pins %d archives of it, want one for each of amd64 and arm64", len(urls))
 	}
 	return version, urls, nil
 }
@@ -305,9 +306,16 @@ type releaseAsset struct {
 	Updated time.Time `json:"updated_at"`
 }
 
-// cameOut is when the release in b came out with the archives at urls: the newest of its own time and theirs, since a
-// vendor's account can put an archive in an old release.
-func cameOut(b []byte, urls []string) (time.Time, error) {
+// cameOut is when version v of c came out with the archives at urls: the newest of its GitHub release's own time and
+// theirs, since a vendor's account can put an archive in an old release, or of the packages' times on npm.
+func (c cli) cameOut(read reader, v string, urls []string) (time.Time, error) {
+	if c.tag == "" {
+		return c.onNPM(read, v, urls)
+	}
+	b, err := read(c.name+"-release.json", "repos/"+c.repo+"/releases/tags/"+c.tag+v)
+	if err != nil {
+		return time.Time{}, err
+	}
 	var r release
 	if err := json.Unmarshal(b, &r); err != nil {
 		return time.Time{}, err
@@ -328,6 +336,33 @@ func cameOut(b []byte, urls []string) (time.Time, error) {
 	return at, nil
 }
 
+const registry = "https://registry.npmjs.org/"
+
+// onNPM is when npm got the newest of version v of the packages at urls. npm takes a version once, so it is of these bytes.
+func (c cli) onNPM(read reader, v string, urls []string) (at time.Time, err error) {
+	for _, u := range urls {
+		pkg, _, _ := strings.Cut(u, "/-/")
+		b, err := read(c.name+"-npm-"+pkg[strings.LastIndexByte(pkg, '/')+1:]+".json", pkg)
+		if err != nil {
+			return at, err
+		}
+		var p struct {
+			Time map[string]time.Time `json:"time"`
+		}
+		if err := json.Unmarshal(b, &p); err != nil {
+			return at, err
+		}
+		t := p.Time[v]
+		if t.IsZero() {
+			return at, fmt.Errorf("%s has no time for %s", pkg, v)
+		}
+		if t.After(at) {
+			at = t
+		}
+	}
+	return at, nil
+}
+
 func saved(dir string) reader {
 	return func(file, _ string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, file)) }
 }
@@ -335,16 +370,21 @@ func saved(dir string) reader {
 // delays are the waits before a second and a third try.
 var delays = []time.Duration{5 * time.Second, 20 * time.Second}
 
-func github(_, path string) ([]byte, error) {
+// live reads GitHub with gh, and the npm registry, which wants no token, with curl.
+func live(_, path string) ([]byte, error) {
+	args := []string{"gh", "api", "--paginate", path}
+	if strings.HasPrefix(path, registry) {
+		args = []string{"curl", "-fsS", path}
+	}
 	for i := 0; ; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		b, err := exec.CommandContext(ctx, "gh", "api", "--paginate", path).Output()
+		b, err := exec.CommandContext(ctx, args[0], args[1:]...).Output()
 		cancel()
 		if err == nil {
 			return b, nil
 		}
 		if x := (*exec.ExitError)(nil); errors.As(err, &x) {
-			err = fmt.Errorf("gh api %s: %w: %.500q", path, err, x.Stderr)
+			err = fmt.Errorf("%s: %w: %.500q", strings.Join(args, " "), err, x.Stderr)
 		}
 		if i == len(delays) {
 			return nil, err

@@ -431,9 +431,9 @@ Each service runs as its own Linux user, with only the access it needs.
   To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.
-  If its Claude Code or Codex is below the new release's floor, tasks and sessions of that CLI end before it starts until then.
+  If one of its agent CLIs is below the new release's floor, tasks and sessions of that CLI end before it starts until then.
 - The image pins one version of each agent CLI. Their vendors often fix security holes in them.
-  So a nightly check on GitHub reads the advisories that Anthropic and OpenAI publish, and GitHub's own database of them.
+  So a nightly check on GitHub reads the advisories that the three vendors publish, and GitHub's own database of them.
   It fails when a high or critical one about Linux is fixed in a version above the pin or above the floor.
   It also fails when a pinned version came out less than 72 hours ago, so a bad release has time to be found. Only the lowest version with every fix doesn't have to wait.
   `agentbox status` lists each CLI's floor, and the version that the newest task found.
@@ -1262,7 +1262,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
-| The task image's Claude Code or Codex is below the release's floor | Tasks and interactive sessions of that CLI end before it starts, and say why. The box sends one alert for the release, and `agentbox status` shows the CLI's version and floor. They work again once the box has built the release's image. | Built (milestone 7) |
+| One of the task image's agent CLIs is below the release's floor | Tasks and interactive sessions of that CLI end before it starts, and say why. The box sends one alert for the release, and `agentbox status` shows the CLI's version and floor. They work again once the box has built the release's image. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |

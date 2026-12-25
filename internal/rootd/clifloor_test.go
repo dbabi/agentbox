@@ -162,7 +162,7 @@ func TestCLIStatus(t *testing.T) {
 	}
 	check := func(when string, claude, codex map[string]any) {
 		t.Helper()
-		if got, want := clis(), (map[string]any{"claude": claude, "codex": codex}); !reflect.DeepEqual(got, want) {
+		if got, want := clis(), (map[string]any{"claude": claude, "codex": codex, "opencode": row("opencode", "not seen", "")}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: %v, want %v", when, got, want)
 		}
 	}

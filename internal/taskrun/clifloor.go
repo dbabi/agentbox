@@ -25,8 +25,9 @@ const CLIBelowFloor = "cli_below_floor"
 // A floor is at least the highest version that fixes a known high or critical advisory, which hack/clifloor checks each
 // night. Each is higher than that today, for what else the box needs of the CLI:
 var CLIFloors = map[string]string{
-	"claude": "2.1.317", // from it on, no request carries the account's email address (#137)
-	"codex":  "0.171.0", // the oldest one hack/cli-gate.sh proved requirements.toml on: an older Codex may skip one of its keys
+	"claude":   "2.1.317", // from it on, no request carries the account's email address (#137)
+	"codex":    "0.171.0", // the oldest one hack/cli-gate.sh proved requirements.toml on: an older Codex may skip one of its keys
+	"opencode": "2.6.6",   // the same, for opencode.json (#164)
 }
 
 const xyz = `(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}`
@@ -36,8 +37,9 @@ var version = regexp.MustCompile(`^` + xyz + `$`)
 
 // versionLines are all that each agent CLI prints for --version.
 var versionLines = map[string]*regexp.Regexp{
-	"claude": regexp.MustCompile(`^(` + xyz + `) \(Claude Code\)\n?$`),
-	"codex":  regexp.MustCompile(`^codex-cli (` + xyz + `)\n?$`),
+	"claude":   regexp.MustCompile(`^(` + xyz + `) \(Claude Code\)\n?$`),
+	"codex":    regexp.MustCompile(`^codex-cli (` + xyz + `)\n?$`),
+	"opencode": regexp.MustCompile(`^opencode v(` + xyz + `)\n?$`),
 }
 
 // CLISeen is a CLI and the version it printed: "" for one that taskrun could not read, and for a shell, which is no
