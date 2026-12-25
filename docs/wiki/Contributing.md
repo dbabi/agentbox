@@ -225,8 +225,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `ciskips/` | Fails CI if a test skips that `testdata/ci-skips.txt` does not list. |
 | `cvewatch/` | The weekly CVE watch for the packages the box runs. `triage.txt` holds the decision on each open advisory. |
 | `SHA256SUMS` | Pins the Ubuntu ISOs, the UEFI firmware, and the Claude Code and Codex packages that some gates install. |
-| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` selects milestone 6's fuzz tests. The rest are inputs for the tests here. |
-| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, milestone 6's fuzz list and that the release ships no test hook. |
+| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` and `fuzz-m7.ere` select the fuzz tests of milestone 6's and milestone 7's gates, and `fuzz-m6-rc2.txt` names those that the tag `m6-rc2` has. The rest are inputs for the tests here. |
+| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, the fuzz lists of milestones 6 and 7, and that the release ships no test hook. |
 
 ## Code style
 

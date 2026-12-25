@@ -396,12 +396,12 @@ func TestLateCall(t *testing.T) {
 	}
 }
 
-// #31 TestDecideReplyFuzzSeeds is FuzzDecideReply's seeds, held as a table until #745's pull request 2 makes it a
-// target: to make it one, f.Add each of decideReplySeeds, then f.Fuzz(func(t *testing.T, b []byte) { checkDecideReply(t, b) }).
-func TestDecideReplyFuzzSeeds(t *testing.T) {
+// FuzzDecideReply reads any bytes as the model's reply (#31).
+func FuzzDecideReply(f *testing.F) {
 	for _, b := range decideReplySeeds() {
-		checkDecideReply(t, b)
+		f.Add(b)
 	}
+	f.Fuzz(checkDecideReply)
 }
 
 func decideReplySeeds() [][]byte {

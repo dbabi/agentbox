@@ -388,8 +388,7 @@ func TestPhoneCheckApps(t *testing.T) {
 	}
 }
 
-// serveAppsSeeds are FuzzServeApps' seeds (#745 makes the target): a serve config, and the rows, one "<m> <kind> <service>"
-// a line.
+// serveAppsSeeds are FuzzServeApps' seeds: a serve config, and the rows, one "<m> <kind> <service>" a line.
 var serveAppsSeeds = [][2]string{
 	{string(tsServeJSON(nil)), ""},
 	{string(withApps(nil)), "1 tailnet\n2 service svc:claude-api"},
@@ -454,10 +453,11 @@ func checkServeApps(t *testing.T, serve, rows string) {
 	}
 }
 
-func TestServeAppsFuzzSeeds(t *testing.T) {
+func FuzzServeApps(f *testing.F) {
 	for _, s := range serveAppsSeeds {
-		checkServeApps(t, s[0], s[1])
+		f.Add(s[0], s[1])
 	}
+	f.Fuzz(checkServeApps)
 }
 
 // serveRig is the build rig with a tailscaled the fake CLI stands for. Each write lands among the runtime's calls, with the
