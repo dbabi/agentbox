@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
 )
 
 // Schema is state.db's table of tasks, one row for each task that a person, the triage loop or an agent started. Times
@@ -58,16 +59,17 @@ type Task struct {
 }
 
 // Result is what a task answered, as its row keeps it. Output is the end of what the CLI printed, and OutputLen how much
-// that was. SHA256 and Len are those of the bytes the task posted. Probe is the isolation check that failed, if rootd must
-// alert on it.
+// that was. SHA256 and Len are those of the bytes the task posted. Probe is the isolation check that failed, and
+// CLIBelowFloor the CLI that taskrun did not run (#122), if rootd must alert on it.
 type Result struct {
-	Exit      int            `json:"exit"`
-	Output    string         `json:"output"`
-	OutputLen int64          `json:"outputLen"`
-	SHA256    string         `json:"sha256"`
-	Len       int            `json:"len"`
-	Denials   []ops.Reported `json:"denials"`
-	Probe     string         `json:"probe,omitempty"`
+	Exit          int              `json:"exit"`
+	Output        string           `json:"output"`
+	OutputLen     int64            `json:"outputLen"`
+	SHA256        string           `json:"sha256"`
+	Len           int              `json:"len"`
+	Denials       []ops.Reported   `json:"denials"`
+	Probe         string           `json:"probe,omitempty"`
+	CLIBelowFloor *taskrun.CLISeen `json:"cliBelowFloor,omitempty"`
 }
 
 // Row is a *sql.DB or a *sql.Tx.

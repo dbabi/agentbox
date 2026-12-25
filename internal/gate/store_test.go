@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/taskrun"
 )
 
 const okReply = `{"ok":true}`
@@ -210,7 +211,7 @@ func TestPostAfterEnd(t *testing.T) {
 // next agentboxd sends the stop all the same, once, though rootd doesn't list the task.
 func TestStopOwed(t *testing.T) {
 	s, tk := newServer(t, func(map[string]any) ([]byte, error) { return nil, errors.New("i/o timeout") }, func(s *Server) { s.stopEvery = time.Hour })
-	if r := call(t, s, tk, post(`{"exit":0,"output":"done","outputLen":4,"probe":"route"}`)); r.Error != nil {
+	if r := call(t, s, tk, post(`{"exit":0,"output":"done","outputLen":4,"probe":"route","cliBelowFloor":{"cli":"claude","version":""}}`)); r.Error != nil {
 		t.Fatalf("the post: %+v", r)
 	}
 	owed := func(s *Server) int {
@@ -236,7 +237,8 @@ func TestStopOwed(t *testing.T) {
 		if len(st) != want {
 			t.Fatalf("start %d sent %v", i+1, st)
 		}
-		if want == 1 && (st[0]["reason"] != "failed" || st[0]["probe"] != "route" || st[0]["result"].(map[string]any)["len"] != 56) {
+		if want == 1 && (st[0]["reason"] != "failed" || st[0]["probe"] != "route" || st[0]["result"].(map[string]any)["len"] != 102 ||
+			!reflect.DeepEqual(st[0]["cliBelowFloor"], &taskrun.CLISeen{CLI: "claude"})) {
 			t.Errorf("task.stop %v", st[0])
 		}
 	}

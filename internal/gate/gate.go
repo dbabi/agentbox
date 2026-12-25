@@ -4,10 +4,10 @@
 // nothing before auditd ACKs its INTENT.
 //
 // It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt in state.db (store.go),
-// and serves it to the task's taskrun (task.fetch); task.probed marks the end of its isolation probe, task.taint_self
-// records the Go module filter's taint with auditd (§6.2), and task.result stores the result and ends the task through
-// rootd's task.stop. At start, agentboxd re-registers rootd's live tasks (task.list_live), so a running task survives an
-// agentboxd restart (§2.1).
+// and serves it to the task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and
+// version it runs next (#122), task.taint_self records the Go module filter's taint with auditd (§6.2), and task.result
+// stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
+// (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
 // shortcut: no agentboxd-executed ops (bus, memory: weeks 7-8).
 package gate
@@ -713,14 +713,14 @@ func (s *Server) answer(t *task, line []byte) []byte {
 }
 
 // taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the CLI and the prompt in the
-// task's row, task.probed says the isolation probe passed, just before the CLI starts, and goes on to rootd, and
+// task's row, task.probed says the isolation probe passed and which CLI and version starts now, and goes on to rootd, and
 // task.result ends the task: its row gets the result and the end (completed for exit 0, failed otherwise) first, then
 // rootd's task.stop goes out, then the answer. A second result changes nothing and gets the first one's answer. A failed
-// isolation probe goes on to rootd, which audits it and alerts, unless it comes after task.probed: then the CLI sent it,
-// and the task just fails. The row and the stop carry the sha256 and len of the params, which taskrun wrote to the witness
-// as END (§5.6), and the id, code, what, op and subject of each of its denials that passes ParseDenial, at most
-// ops.MaxReported (#355). While state.db fails, task.fetch and task.result get BROKER_UNAVAILABLE{gate}, and taskrun
-// sends them again.
+// isolation probe, or a CLI that taskrun did not run because it is below its floor (#122), goes on to rootd, which audits
+// it and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails. The row and the stop
+// carry the sha256 and len of the params, which taskrun wrote to the witness as END (§5.6), and the id, code, what, op and
+// subject of each of its denials that passes ParseDenial, at most ops.MaxReported (#355). While state.db fails, task.fetch
+// and task.result get BROKER_UNAVAILABLE{gate}, and taskrun sends them again.
 func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte) []byte {
 	ok := func(v any) []byte {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": v})
@@ -747,15 +747,16 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		return ok(res)
 	}
 	if r.Method == "task.probed" {
-		if r.Params == nil || d.Decode(&struct{}{}) != nil {
+		var c taskrun.CLISeen
+		if r.Params == nil || d.Decode(&c) != nil || !c.Valid() {
 			return rpcError(r.ID, -32602, "invalid params", nil)
 		}
 		t.mu.Lock()
 		t.probed = true
 		t.mu.Unlock()
-		// rootd keeps it, for an agentboxd that restarts, and alerts on no probe failure after it (#221). Not kept, the
-		// call fails, and taskrun stops before the CLI.
-		rep, err := s.Forward(map[string]any{"op": "task.probed", "task": t.id})
+		// rootd keeps it, for an agentboxd that restarts, and alerts on no probe failure after it (#221). It checks the
+		// CLI's floor again itself. Refused or not kept, the call fails, and taskrun stops before the CLI.
+		rep, err := s.Forward(map[string]any{"op": "task.probed", "task": t.id, "cli": c.CLI, "version": c.Version})
 		var rr struct{ OK bool }
 		if err == nil && (json.Unmarshal(rep, &rr) != nil || !rr.OK) {
 			err = fmt.Errorf("refused: %s", bytes.TrimSpace(rep))
@@ -786,15 +787,17 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		return ok(map[string]any{})
 	}
 	var res struct {
-		Exit      int               `json:"exit"`
-		Output    string            `json:"output"`
-		OutputLen int64             `json:"outputLen"`
-		Probe     string            `json:"probe"`
-		ProbeMS   int64             `json:"probeMs"`
-		Denials   []json.RawMessage `json:"denials"`
+		Exit          int               `json:"exit"`
+		Output        string            `json:"output"`
+		OutputLen     int64             `json:"outputLen"`
+		Probe         string            `json:"probe"`
+		ProbeMS       int64             `json:"probeMs"`
+		CLIBelowFloor *taskrun.CLISeen  `json:"cliBelowFloor"`
+		Denials       []json.RawMessage `json:"denials"`
 	}
 	// an exit code has 8 bits, and rootd's JSON reader keeps whole numbers up to 2^53
-	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.OutputLen > 1<<53 {
+	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.OutputLen > 1<<53 ||
+		res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() {
 		return rpcError(r.ID, -32602, "invalid params", nil)
 	}
 	state := bus.Completed
@@ -812,15 +815,24 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 	if probe != "" && !slices.Contains(taskrun.ProbeChecks, probe) {
 		probe = "unknown"
 	}
+	t.mu.Lock()
+	forged := t.probed
+	t.mu.Unlock()
 	if probe != "" {
 		state = bus.Failed
-		t.mu.Lock()
-		forged := t.probed
-		t.mu.Unlock()
 		if forged {
 			log.Printf("task %s: a probe failure %q after task.probed: not forwarded", t.id, probe)
 		} else {
 			result.Probe = probe
+		}
+	}
+	if c := res.CLIBelowFloor; c != nil {
+		state = bus.Failed
+		if forged {
+			log.Printf("task %s: a CLI below its floor after task.probed: not forwarded", t.id)
+		} else {
+			log.Printf("task %s: %s %q is below its floor: the task ended before it ran", t.id, c.CLI, c.Version)
+			result.CLIBelowFloor = c
 		}
 	}
 	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it

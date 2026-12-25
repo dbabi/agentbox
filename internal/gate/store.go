@@ -203,8 +203,8 @@ func (s *Server) stopTask(task, reason string) {
 }
 
 // sendStop is one task.stop, with what the row keeps of the task's result: the hash and length of the post, its denials,
-// and the isolation check that failed. So a stop sent after a restart is the one that the restart cut short. A row that is
-// gone has nothing left to send.
+// and the isolation check that failed or the CLI below its floor. So a stop sent after a restart is the one that the restart
+// cut short. A row that is gone has nothing left to send.
 func (s *Server) sendStop(task, reason string) error {
 	t, err := bus.Get(s.state.Read(), task)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -222,6 +222,9 @@ func (s *Server) sendStop(task, reason string) error {
 		stop["result"], stop["reported"] = map[string]any{"sha256": r.SHA256, "len": r.Len}, r.Denials
 		if r.Probe != "" {
 			stop["probe"] = r.Probe
+		}
+		if r.CLIBelowFloor != nil {
+			stop["cliBelowFloor"] = r.CLIBelowFloor
 		}
 	}
 	line, err := s.Forward(stop)

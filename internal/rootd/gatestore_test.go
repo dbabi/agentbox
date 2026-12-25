@@ -12,6 +12,7 @@ import (
 
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/taskrun"
 )
 
 // What agentboxd's row of a task gets from rootd (#950): the user who asked for it, its deadline, at its start and again
@@ -93,7 +94,7 @@ func TestStopAgain(t *testing.T) {
 		return id
 	}
 	stop := func(id string) reply {
-		return s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route",
+		return s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route", CLIBelowFloor: &taskrun.CLISeen{CLI: "claude", Version: "2.1.316"},
 			Result: json.RawMessage(`{"sha256":"` + strings.Repeat("ab", 32) + `","len":5}`), Reported: json.RawMessage(`[]`)})
 	}
 	kept := func(id string) (n int) {
@@ -105,6 +106,13 @@ func TestStopAgain(t *testing.T) {
 		if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts != 1 {
 			t.Fatalf("%v, %d results, %d alerts", rep, kept(id), alerts)
 		}
+		// a newer task finds a newer CLI, which the same stop again must not hide (#122)
+		if _, err := r.db.Exec(`UPDATE cli_seen SET version='9.9.9' WHERE cli='claude'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := s.cliStatus()["claude"].(map[string]any); st["version"] != "9.9.9" {
+		t.Fatalf("agentbox status: %v", st)
 	}
 	id = start()
 	if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE UPDATE OF result_sha256 ON task_registry BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {

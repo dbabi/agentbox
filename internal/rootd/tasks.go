@@ -187,6 +187,8 @@ type tasks struct {
 	// server.taskEnded; nil: none (tests)
 	ended func(task string)
 	boot  string // this boot's id (fw.Clock), which each task's row keeps (#136); "": none (tests)
+	// release is this rootd's version: a CLI below its floor alerts once for each (#122)
+	release string
 }
 
 type auditReply struct {
@@ -697,19 +699,6 @@ func (t *tasks) probeFailed(id, check string) {
 			log.Printf("alert not queued: %v", err)
 		}
 	}
-}
-
-// probed is agentboxd's task.probed (§4.2): the task's isolation probe passed, and its CLI may run. The registry row
-// keeps it, so task.list_live gives it to a restarted agentboxd, and probeFailed alerts on nothing after it (#221).
-func (t *tasks) probed(id string) reply {
-	res, err := t.db.Exec(`UPDATE task_registry SET probed=1 WHERE task=? AND ended_at IS NULL`, id)
-	if err != nil {
-		return fail("registry")
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return fail("no_task")
-	}
-	return reply{"ok": true}
 }
 
 // stopLock is id's task.stop mutex: one stop at a time, and none while task.start is between register and launch's end.
