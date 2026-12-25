@@ -80,15 +80,20 @@ func CheckDebs(dir string, debs []Deb) error {
 		}
 	}
 	for _, d := range debs {
-		_, sum, n, err := gens.HashFile(filepath.Join(dir, d.File), aptHash[d.Algo])
-		if err != nil {
+		if err := d.Check(dir); err != nil {
 			return err
-		}
-		if n != d.Size || sum != d.Hash {
-			return fmt.Errorf("debs: %s does not match the signed index (%d bytes, want %d)", d.File, n, d.Size)
 		}
 	}
 	return Mkdirs(dir, "partial")
+}
+
+// Check checks d's file in dir against the signed index: its size, and its SHA-512 or SHA-256.
+func (d Deb) Check(dir string) error {
+	_, sum, n, err := gens.HashFile(filepath.Join(dir, d.File), aptHash[d.Algo])
+	if err == nil && (n != d.Size || sum != d.Hash) {
+		err = fmt.Errorf("debs: %s does not match the signed index (%d bytes, want %d)", d.File, n, d.Size)
+	}
+	return err
 }
 
 // Etc makes dir the apt config dir a plan reads as /etc/apt, and its build after it: a copy of the release's apt/ and,

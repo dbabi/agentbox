@@ -54,8 +54,10 @@ type imageRig struct {
 	refuse  func(a Account, args []string) error // podman's error; nil: none
 }
 
-func newImageRig(t *testing.T, names ...string) *imageRig {
-	r := &imageRig{rig: newRig(t), dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}}
+func newImageRig(t *testing.T, names ...string) *imageRig { return imageRigOn(t, newRig(t), names...) }
+
+func imageRigOn(t *testing.T, on *rig, names ...string) *imageRig {
+	r := &imageRig{rig: on, dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}}
 	for i, n := range names {
 		r.agents[n] = uint32(70001 + i)
 	}
@@ -97,7 +99,7 @@ func (r *imageRig) touch(t *testing.T) {
 
 // boot is a start of rootd at release version: the same rootd.db, image dir and podmans, with nothing in memory.
 func (r *imageRig) boot(version string) {
-	r.m = &taskImages{t: r.t, dir: filepath.Join(r.dir, "task"), version: version, release: func() (string, error) { return r.rel, nil },
+	r.m = &taskImages{t: r.t, dir: filepath.Join(r.dir, "task"), benches: filepath.Join(r.dir, "workbench"), version: version, release: func() (string, error) { return r.rel, nil },
 		build: func(_ context.Context, _ string, c *build.Context) (build.Image, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -108,7 +110,7 @@ func (r *imageRig) boot(version string) {
 			os.MkdirAll(r.m.dir, 0o755)
 			im := build.Image{ID: c.ID, Archive: filepath.Join(r.m.dir, c.ID+".tar")}
 			err := os.WriteFile(im.Archive, []byte(r.text), 0o600)
-			im.SHA256, im.Config = sumHex(r.text), "sha256:"+sumHex("config of "+r.text)
+			im.SHA256, im.Config = sumHex(r.text), cfgIn(im.Archive)
 			return im, err
 		},
 		podman: r.runPodman,
@@ -121,7 +123,7 @@ func (r *imageRig) boot(version string) {
 			slices.Sort(out)
 			return out, nil
 		},
-		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, failed: map[uint32]error{}, loads: map[uint32]*imageLoad{}, state: "checking"}
+		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, bench: map[uint32]string{}, failed: map[uint32]error{}, loads: map[uint32]*imageLoad{}, state: "checking"}
 	r.t.images = r.m
 }
 
@@ -130,6 +132,15 @@ func sumHex(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeT
 // cfgOf is the config digest of the image a build of text gives, and nameOf the name an agent's podman has it by.
 func cfgOf(text string) string  { return "sha256:" + sumHex("config of "+text) }
 func nameOf(text string) string { return "localhost/agentbox-task:" + sumHex("config of " + text)[:12] }
+
+// cfgIn is the config digest of the archive at p: its own if it is a real one (#758), else cfgOf its text.
+func cfgIn(p string) string {
+	if cfg, err := image.ArchiveCheck(p); err == nil {
+		return cfg
+	}
+	b, _ := os.ReadFile(p)
+	return cfgOf(string(b))
+}
 
 func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 	r.mu.Lock()
@@ -170,11 +181,10 @@ func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 			return errors.New("no such image")
 		}
 	case "load":
-		b, err := os.ReadFile(args[3])
-		if err != nil {
+		if _, err := os.Stat(args[3]); err != nil {
 			return err
 		}
-		id := sumHex("config of " + string(b))
+		id := strings.TrimPrefix(cfgIn(args[3]), "sha256:")
 		ims[id] = []string{"localhost/sha256:" + id} // the name podman gives an image whose archive has none
 	case "run":
 		if !has(strings.TrimPrefix(args[len(args)-2], "sha256:")) {

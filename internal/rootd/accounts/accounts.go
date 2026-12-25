@@ -108,6 +108,17 @@ func (a Agent) Cache() string { return CacheDir + "/" + a.Name }
 // CacheDir is data/cache: root-owned, mode 0711, so the proxy can reach each agent's store but never rename one.
 const CacheDir = quota.Data + "/cache"
 
+// Workbench is where rootd keeps and builds the agent's workbench images (§4.2, #758): a subvolume in 1/N that only root
+// writes and only the agent may enter, as its podman opens an archive there by its path. Removal deletes it.
+func (a Agent) Workbench() string { return WorkbenchDir + "/" + a.Name }
+
+// WorkbenchDir is data/images/workbench: root-owned, mode 0711, as data/cache.
+const WorkbenchDir = quota.Data + "/images/workbench"
+
+// rootStores are the agent's subvolumes that aren't its own user's, each by name in a root-owned dir: a removal deletes
+// them.
+func (a Agent) rootStores() []string { return []string{a.Cache(), a.Workbench()} }
+
 // ProxyUser owns every cache store.
 const ProxyUser = "agentbox-proxy"
 
@@ -267,7 +278,7 @@ func (a Agent) StorageConf() string {
 
 // EnsureStore makes a's persistent state, idempotently: the root-owned home and XDG dirs with storage.conf, and the
 // workspace, storage and session-home subvolumes, each in qgroup 1/N (limit as in quota.EnsureAgent) before the agent
-// owns them, and the Go module cache in 1/N with its own limit, owned by the proxy.
+// owns them, the Go module cache in 1/N with its own limit, owned by the proxy, and the workbench images' dir in 1/N.
 // A uid or gid 70000+N that another user or group has, or a store still owned by another uid (a retired agent of the
 // same name that is not archived yet), is an error, before anything changes.
 func EnsureStore(a Agent, limit uint64) error {
@@ -302,10 +313,10 @@ func EnsureStore(a Agent, limit uint64) error {
 			return err
 		}
 	}
-	if err := ensureCache(a); err != nil {
+	if err := ensureRootStores(a); err != nil {
 		return err
 	}
-	if err := quota.EnsureAgent(a.N, limit, append(stores, a.Cache())...); err != nil {
+	if err := quota.EnsureAgent(a.N, limit, append(stores, a.rootStores()...)...); err != nil {
 		return err
 	}
 	for _, p := range stores {
@@ -316,25 +327,40 @@ func EnsureStore(a Agent, limit uint64) error {
 			return err
 		}
 	}
+	if err := os.Lchown(a.Workbench(), 0, a.UID()); err != nil {
+		return err
+	}
+	if err := os.Chmod(a.Workbench(), 0o710); err != nil {
+		return err
+	}
 	return limitCache(a)
 }
 
-// ensureCache makes data/cache/<name>. A store there that another agent's 1/N holds is a retired agent's that its
-// removal didn't get to delete, so it goes first: a new agent's cache starts empty, as its workspace starts clean.
-func ensureCache(a Agent) error {
-	if err := mkdirRoot(CacheDir, 0o711); err != nil {
-		return err
-	}
-	if _, err := os.Lstat(a.Cache()); err == nil {
-		if n, err := quota.Owner(a.Cache()); err != nil {
+// ensureRootStores makes a's root stores. One there that another agent's 1/N holds is a retired agent's that its removal
+// didn't get to delete, so it goes first: a new agent's cache starts empty, as its workspace starts clean.
+func ensureRootStores(a Agent) error {
+	for _, p := range a.rootStores() {
+		// never the dir above: a plain data/images in the place of reconcile's subvolume would be outside 2/0
+		if err := os.Mkdir(filepath.Dir(p), 0o711); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
-		} else if n != 0 && n != a.N {
-			if _, err := quota.Run("btrfs", "subvolume", "delete", a.Cache()); err != nil {
+		}
+		if err := mkdirRoot(filepath.Dir(p), 0o711); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(p); err == nil {
+			if n, err := quota.Owner(p); err != nil {
 				return err
+			} else if n != 0 && n != a.N {
+				if _, err := quota.Run("btrfs", "subvolume", "delete", p); err != nil {
+					return err
+				}
 			}
 		}
+		if err := quota.EnsureSubvol(p); err != nil {
+			return err
+		}
 	}
-	return quota.EnsureSubvol(a.Cache())
+	return nil
 }
 
 // limitCache gives the cache its own limit and hands it to the proxy, after it is in 1/N.
@@ -354,21 +380,26 @@ func limitCache(a Agent) error {
 	return os.Chmod(a.Cache(), 0o700)
 }
 
-// RemoveCache deletes a removed agent's cache, by name in the root-owned data/cache, unless another agent's 1/N holds
-// it (a new agent of the same name). It is not archived: it holds only public module files.
-func RemoveCache(a Agent) error {
-	if _, err := os.Lstat(a.Cache()); errors.Is(err, os.ErrNotExist) {
-		return nil
+// removeRootStores deletes a removed agent's root stores, each by name in its root-owned dir, unless another agent's 1/N
+// holds it (a new agent of the same name). They are not archived: they hold only public module files, and images built
+// from public packages.
+func removeRootStores(a Agent) error {
+	for _, p := range a.rootStores() {
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		n, err := quota.Owner(p)
+		if err != nil {
+			return err
+		}
+		if n != 0 && n != a.N {
+			continue
+		}
+		if _, err := quota.Run("btrfs", "subvolume", "delete", p); err != nil {
+			return err
+		}
 	}
-	n, err := quota.Owner(a.Cache())
-	if err != nil {
-		return err
-	}
-	if n != 0 && n != a.N {
-		return nil
-	}
-	_, err = quota.Run("btrfs", "subvolume", "delete", a.Cache())
-	return err
+	return nil
 }
 
 // snapshots are a's workspace snapshots and undo leftovers (§5.3) whose root a's uid owns: each went into 1/N with

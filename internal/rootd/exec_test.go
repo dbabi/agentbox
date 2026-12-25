@@ -141,7 +141,6 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		// UNKNOWN_OP is the gate's code: what the floor never runs (an op the gate should have refused, or one with no
 		// effect yet) is FLOOR_NEVER{never_available}, by floor
 		{request{Op: "task.op", Name: "secret.set", Task: t1, Agent: "claude", Args: json.RawMessage(`{"name":"k","value":"v"}`)}, "FLOOR_NEVER"},
-		{request{Op: "task.op", Name: "workbench.add_package", Task: t1, Agent: "claude", Args: json.RawMessage(`{"packages":["pandoc"]}`)}, "FLOOR_NEVER"},
 		// #949: rootd answers the agents' names (#953), and a claim stays its own while no agent's list of tools has it
 		{request{Op: "task.op", Name: "bus.agents.list", Task: t1, Agent: "claude", Args: json.RawMessage(`{}`)}, "FLOOR_NEVER"},
 		{request{Op: "task.op", Name: "bus.task.claim", Task: t1, Agent: "claude", Args: json.RawMessage(`{"taskId":"` + t1 + `"}`)}, "FLOOR_NEVER"},
