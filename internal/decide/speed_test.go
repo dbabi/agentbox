@@ -76,8 +76,8 @@ func (b *box) run(c *Client) {
 var quiet, rare = []time.Duration{0, 45 * time.Second}, []time.Duration{10 * time.Minute, 45 * time.Second}
 
 // #983 TestMeasure: the first typical question that is answered within 450 ms leaves decide on, however busy the box is.
-// Three slow answers, each after 30 to 60 s of quiet, here 45, and with too little other work to explain it, turn decide
-// off: Risk then asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never
+// Three slow answers in a row, each after 30 to 60 s of quiet, here 45, and with too little other work to explain it, turn
+// decide off: Risk then asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never
 // counts as slow. While others keep the CPUs busy, flood them with interrupts or push the model out of memory, or while
 // nothing says how busy the box is, no number of slow answers turns decide off; after 20 of them the questions get rare.
 func TestMeasure(t *testing.T) {
@@ -105,7 +105,9 @@ func TestMeasure(t *testing.T) {
 		{"a little work between the questions", box{load: 9, answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
 		{"slow twice, then in time", box{answers: []answer{{900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}, {440 * ms, 0, 0, 0}}}, Speed{Known: true, Took: 440 * ms}, 4, nil},
 		{"slow, with an answer that doesn't count", box{answers: []answer{{900 * ms, 0, 0, 0}, {700 * ms, 0, 0, 0}, {800 * ms, 900 * ms, 0, 0}, {800 * ms, 0, 0, 0}}},
-			Speed{Known: true, Slow: true, Took: 700 * ms}, 5, slices.Repeat(quiet, 4)},
+			Speed{Known: true, Slow: true, Took: 700 * ms}, 6, slices.Repeat(quiet, 5)},
+		{"slow twice, then an answer that doesn't count, again and again", box{answers: slices.Repeat([]answer{{800 * ms, 900 * ms, 0, 0}, {900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}}, 40)},
+			Speed{Took: 800 * ms}, many, nil},
 	} {
 		cl := c.b.measure(t)
 		if v := cl.Speed(); v != c.want || c.b.asked != c.asked && (c.asked < many || c.b.asked < many) {

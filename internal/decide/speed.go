@@ -20,7 +20,7 @@ import (
 const Limit = Cap * 3 / 4
 
 const (
-	slowAnswers = 3                     // the slow answers that turn decide off
+	slowAnswers = 3                     // the slow answers in a row that turn decide off
 	quietFor    = 30 * time.Second      // how long the box must have been quiet before one of them, and up to twice that
 	quietShare  = 10                    // quiet: the CPUs worked for less than a tenth of that time
 	retryAfter  = 10 * time.Minute      // the longest wait for quiet, and the wait before each question once they get rare
@@ -50,8 +50,9 @@ func (c *Client) Speed() Speed {
 }
 
 // Measure asks the typical question until it knows whether this box is fast enough for decide, or ctx ends. The first
-// answer within Limit says that it is, however busy the box was. slowAnswers slow ones that count say that it is not:
-// decide is then off until agentboxd starts again, which measures again.
+// answer within Limit says that it is, however busy the box was. slowAnswers slow ones that count, in a row, say that it
+// is not: decide is then off until agentboxd starts again, which measures again. In a row, since a fast box has such an
+// answer now and then too, 1 in 50 in a VM on a busy host, and an agent that keeps the others late could wait for three.
 //
 // No agent may turn decide off this way, and its task or its app can keep every CPU busy each time agentboxd measures.
 // So a slow answer counts only if the box itself must be slow (sample), and only after quietFor of quiet or more: a
@@ -78,6 +79,9 @@ func (c *Client) Measure(ctx context.Context) {
 			if tries++; tries >= soonTries {
 				wait = retryAfter
 			}
+		}
+		if err != nil {
+			slow = 0
 		}
 		c.mu.Lock()
 		c.speed = s
