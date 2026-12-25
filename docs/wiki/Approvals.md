@@ -5,7 +5,7 @@ No real tailnet, phone or hardware security key has run them yet.
 [Testing and Gates](Testing-and-Gates.md#milestone-6-gates) lists what each gate checks.
 
 This page explains how an agent's request becomes an ask, and how you approve or deny it.
-Commands on the box run as its admin, who is in the `agentbox-admin` group. The `agentbox` binary there is at `/var/lib/agentbox/current/bin/agentbox`, which is not on `PATH`.
+Commands on the box run as its admin, who is in the `agentbox-admin` group. The `agentbox` binary there is at `/var/lib/agentbox/current/bin/agentbox`, and it is on `PATH`.
 
 Contents:
 
@@ -144,12 +144,12 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 ## Approve on your phone
 
-A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write that replaces one of an app's files, a memory write or forget, and a restore of an untainted workspace snapshot. Everything else needs your laptop.
+A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write that replaces one of its app's files ([Architecture](Architecture.md#apps)), or a restore of an untainted workspace snapshot ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)). Everything else needs your laptop.
 
-Of those, a box runs an agent's restore of a clean snapshot ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)) and an agent's write to its app's file ([Architecture](Architecture.md#apps)) so far. Memory comes in milestone 8. [Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
+[Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
 
 ## Not built yet
 
-- Memory writes and forgets, the last operations a phone may approve (milestone 8).
+- The operations that clear taint, and that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
 - Delegation, where one agent's task hands work to another, with part of its ask budget (milestone 8).
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

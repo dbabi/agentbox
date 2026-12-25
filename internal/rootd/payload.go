@@ -375,7 +375,8 @@ func traceQuotes(tx *sql.Tx, trace string, q *approval.Quotes) error {
 // matchKey is §5.4 step 5's key of a binding: approval.MatchKey over the op's args minus its free text, and the bound
 // inputs minus the op marker, net.allow_domain's credential count (#359), so a new count is the same question, and a
 // restore's pre-restore id, which rootd makes new at each bind (#30), so the same restore of the same tree is too. A
-// body's hash in them is taken before rootd appends the marker.
+// merge's taintsMain is for the reader alone (#949): a denied merge stays denied when its branch is tainted or cleared
+// after that. A body's hash in them is taken before rootd appends the marker.
 func matchKey(o ops.Op, b binding) (string, error) {
 	args := map[string]any{}
 	for k, v := range b.args {
@@ -395,6 +396,8 @@ func matchKey(o ops.Op, b binding) (string, error) {
 		bound = nil
 	case "workspace.restore":
 		delete(bound, "preRestore")
+	case "repo.merge":
+		delete(bound, "taintsMain")
 	}
 	return approval.MatchKey(o.Name, args, bound)
 }

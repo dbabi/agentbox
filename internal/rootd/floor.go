@@ -973,11 +973,12 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 }
 
 // boundOf is gb as op's P binds it (#347): exactly the bound keys of op's registry template, none left out, so the
-// renderer places each one (§5.4). dstOid is "" while main doesn't exist.
+// renderer places each one (§5.4). dstOid is "" while main doesn't exist. taintsMain, whether the merge taints main, is
+// for the approver alone: "" until rootd finds it out (#959), and Recheck doesn't compare it.
 func boundOf(op string, gb git.Bound) map[string]any {
 	all := map[string]any{"remote": gb.Remote, "remoteUrl": gb.URL, "ghNodeId": gb.NodeID, "visibility": gb.Visibility, "project": gb.Project,
 		"oid": gb.OID, "ref": gb.Ref, "base": gb.Base, "number": gb.Number, "marker": gb.Marker, "bodySha256": gb.BodyHash, "srcOid": gb.SrcOID,
-		"dstOid": gb.DstOID}
+		"dstOid": gb.DstOID, "taintsMain": ""}
 	o, _ := ops.Lookup(op)
 	b := map[string]any{}
 	for _, f := range o.Fields {

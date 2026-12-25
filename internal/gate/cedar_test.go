@@ -19,11 +19,22 @@ import (
 	"agentbox/internal/policy"
 )
 
-// argsFor is a request's params for o that pass its schema where its types alone decide: each field set.
+// busValue is a value of each kind that an arg of a bus or memory op has (#949), where its type's alone doesn't pass.
+var busValue = map[ops.Kind]any{ops.KindTask: "task_01JF0000000000000000000000", ops.KindMessage: "msg_01JF0000000000000000000000",
+	ops.KindFact: "fact_01JF0000000000000000000000", ops.KindScope: "agent/claude", ops.KindCLI: "claude", ops.KindTime: 1_800_000_000_000,
+	ops.KindUpdateState: "TASK_STATE_WORKING", ops.KindParts: []any{map[string]any{"text": "hi"}},
+	ops.KindBusMessage: map[string]any{"parts": []any{map[string]any{"text": "hi"}}},
+	ops.KindArtifacts:  []any{map[string]any{"parts": []any{map[string]any{"text": "hi"}}}}}
+
+// argsFor is a request's params for o that pass its schema where its types, or a bus or memory op's kinds, decide: each
+// field set.
 func argsFor(o ops.Op) json.RawMessage {
 	m := map[string]any{}
 	for _, f := range o.Args {
 		m[f.Name] = map[string]any{"string": "a", "integer": 1, "boolean": true, "array": []any{"a"}, "object": map[string]any{}}[f.Type]
+		if v, ok := busValue[f.Kind]; ok {
+			m[f.Name] = v
+		}
 	}
 	b, _ := json.Marshal(m)
 	return b

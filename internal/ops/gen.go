@@ -41,7 +41,8 @@ const (
 	// Not in §5.1's list: the signature rule its three lines misstate (workspace.restore).
 	askAlwaysPhone = "Always asks (1 of your task's ask budget); CLI or phone."
 	askPush        = "Asks unless a standing push policy covers this private remote and the task is clean; CLI only. Send it with its PR as one ask.batch."
-	// memory.write: agentboxd carries out its Ask as quarantine, released by memory review, never as an ask (§8).
+	// memory.write: agentboxd carries out its Ask as quarantine, released by memory review, never as an ask (§8). A
+	// memory.forget that policy would ask about is refused, so its line is askNever.
 	askQuarantine = "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it."
 )
 
@@ -76,8 +77,12 @@ func Validate(reg []Op) error {
 		if (o.Group == "") != (len(o.Resource) == 0) {
 			bad(o, "a Cedar action needs a resource type, and an admin op has none")
 		}
-		if tool := o.Group != "" && !o.Human; tool == (o.Desc == "") {
+		tool := o.Group != "" && !o.Human
+		if tool == (o.Desc == "") {
 			bad(o, "every op an agent may submit needs a description, and no other op has one")
+		}
+		if o.Hidden && !tool {
+			bad(o, "only an op an agent may submit is hidden from its tool list")
 		}
 		switch o.Class {
 		case Read, Coord, Safe:
@@ -129,9 +134,9 @@ func Validate(reg []Op) error {
 				if !slices.Contains([]Audit{Keep, Hash, Drop, Members}, f.Audit) {
 					bad(o, "field %s: unknown audit class %q", f.Name, f.Audit)
 				}
-				// a kind is a keep-class value's grammar, of the field's own type
-				if d, ok := kinds[f.Kind]; f.Kind != "" && (!ok || d.schema["type"] != f.Type || f.Audit != Keep) {
-					bad(o, "field %s: kind %q is no grammar of a keep-class %s", f.Name, f.Kind, f.Type)
+				// a kind is a value's grammar, of the field's own type; a hash-class value is checked before it is hashed
+				if d, ok := kinds[f.Kind]; f.Kind != "" && (!ok || d.schema["type"] != f.Type || f.Audit != Keep && f.Audit != Hash) {
+					bad(o, "field %s: kind %q is no grammar of a keep-class or hash-class %s", f.Name, f.Kind, f.Type)
 				}
 				if (f.Audit == Members) != (f.Name == "ops") || f.Audit == Members && f.Type != "array" {
 					bad(o, "field %s: an array of other ops (ops) is members class, and nothing else is (§9)", f.Name)
@@ -150,13 +155,18 @@ func sorted(reg []Op) []Op {
 	return s
 }
 
-// cedarOps are the Cedar actions: every op with a group. mcpOps are the MCP tools: those an agent may submit.
+// cedarOps are the Cedar actions: every op with a group. mcpOps are those an agent may submit, and toolOps the MCP tools:
+// mcpOps but the hidden ones.
 func cedarOps(reg []Op) []Op {
 	return slices.DeleteFunc(sorted(reg), func(o Op) bool { return o.Group == "" })
 }
 
 func mcpOps(reg []Op) []Op {
 	return slices.DeleteFunc(cedarOps(reg), func(o Op) bool { return o.Human })
+}
+
+func toolOps(reg []Op) []Op {
+	return slices.DeleteFunc(mcpOps(reg), func(o Op) bool { return o.Hidden })
 }
 
 func names(reg []Op) []string {
@@ -285,7 +295,7 @@ func schemas(reg []Op) []byte {
 // askLine is the op's ask-cost line. A reversible op is the only kind a phone may approve (§5.4).
 func askLine(o Op) string {
 	switch {
-	case o.Sig == SigNone:
+	case o.Sig == SigNone, o.Name == "memory.forget":
 		return askNever
 	case o.Sig == SigPolicy:
 		return askPush
@@ -310,7 +320,7 @@ func mcp(reg []Op) []byte {
 		Comment string `json:"$comment"`
 		Tools   []tool `json:"tools"`
 	}{Comment: header + " ARCHITECTURE.md §5.1: the MCP tools/list entries."}
-	for _, o := range mcpOps(reg) {
+	for _, o := range toolOps(reg) {
 		doc.Tools = append(doc.Tools, tool{o.Name, askLine(o) + " " + o.Desc, objSchema(o.Args, false)})
 	}
 	return marshal(doc)
@@ -346,7 +356,7 @@ func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
 
 func docs(reg []Op, digest string) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "<!-- %s -->\n# Op registry\n\nEvery op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees.\n\n", header)
+	fmt.Fprintf(&b, "<!-- %s -->\n# Op registry\n\nEvery op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.\n\n", header)
 	fmt.Fprintf(&b, "Registry digest: `%s`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).\n\n", digest)
 	b.WriteString("| Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
@@ -376,7 +386,11 @@ func docs(reg []Op, digest string) []byte {
 				ask = append(ask, f.name)
 			}
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", o.Name, o.Class, g, res, fieldList(o.Args),
+		name := "`" + o.Name + "`"
+		if o.Hidden {
+			name += " (hidden)"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, o.Class, g, res, fieldList(o.Args),
 			fieldList(o.Out), o.Sig, bound, o.Rollback, yes(o.Reversible), yes(o.TaintsOutput), yes(o.WorkspaceBindable), yes(o.Rootd), strings.Join(ask, "; "),
 			strings.Join(o.FreeText, ", "), o.Resolution)
 	}
@@ -396,7 +410,7 @@ func docs(reg []Op, digest string) []byte {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", o.Name, strings.Join(fs, ", "), strings.Join(o.Critical, ", "), strings.Join(o.Target, ", "))
 	}
-	b.WriteString("\n## Kinds\n\nThe grammar each template field's value passes before a human sees it, each arg with a kind passes before any check reads it, and each output with a kind passes before a task sees it. An optional template field may be empty, and renders as `none`.\n\n")
+	b.WriteString("\n## Kinds\n\nThe grammar each template field's value passes before a human sees it, each arg with a kind passes before any check reads it, and each output with a kind passes before a task sees it. An optional template field may be empty, and renders as `none`. An object's key with a `?` may be missing, and it has no other keys.\n\n")
 	b.WriteString("| Kind | Grammar |\n|---|---|\n")
 	for _, k := range slices.Sorted(maps.Keys(kinds)) {
 		sc := kinds[k].schema
@@ -412,9 +426,13 @@ func docs(reg []Op, digest string) []byte {
 			g = append(g, "`true` or `false`")
 		case sc["type"] == "array":
 			g = append(g, arrayGrammar(sc))
-		case sc["type"] == "object": // lists
+		case sc["propertyNames"] != nil: // lists
 			g = append(g, fmt.Sprintf("%v to %v keys, each `%s`, each to a string `%s`", sc["minProperties"], sc["maxProperties"],
 				cell(sc["propertyNames"].(js)["pattern"].(string)), cell(sc["additionalProperties"].(js)["pattern"].(string))))
+		case sc["properties"] != nil:
+			g = append(g, "an object of exactly "+keysGrammar(sc))
+		default:
+			g = append(g, fmt.Sprintf("any %s", sc["type"]))
 		}
 		if d, ok := sc["description"].(string); ok {
 			g = append(g, d)
@@ -441,27 +459,55 @@ func docs(reg []Op, digest string) []byte {
 
 // arrayGrammar is an array kind's grammar for the docs: its item count, and its items' pattern or columns.
 func arrayGrammar(sc js) string {
-	n := fmt.Sprintf("at most %v", sc["maxItems"])
+	n, hi := "any number of", sc["maxItems"]
+	if hi != nil {
+		n = fmt.Sprintf("at most %v", hi)
+	}
 	if lo, ok := sc["minItems"]; ok {
-		n = fmt.Sprintf("%v to %v", lo, sc["maxItems"])
+		n = fmt.Sprintf("%v to %v", lo, hi)
 	}
 	it := sc["items"].(js)
 	if p, ok := it["pattern"].(string); ok {
 		return n + " strings, each `" + cell(p) + "`"
 	}
-	var cols []string
-	for _, c := range it["required"].([]string) {
-		col := it["properties"].(js)[c].(js)
-		switch {
-		case col["pattern"] != nil:
-			cols = append(cols, c+" `"+cell(col["pattern"].(string))+"`")
-		case col["type"] == "integer":
-			cols = append(cols, fmt.Sprintf("%s an integer from %d to %d", c, col["minimum"], col["maximum"]))
-		default:
-			cols = append(cols, c+" a boolean")
+	return n + " objects of exactly " + keysGrammar(it)
+}
+
+// keysGrammar is an object's keys and their grammars for the docs: the ones it needs in their order, then the others,
+// each with a ?.
+func keysGrammar(sc js) string {
+	need, props := sc["required"].([]string), sc["properties"].(js)
+	var out []string
+	for _, k := range need {
+		out = append(out, k+" "+valueGrammar(props[k].(js)))
+	}
+	for _, k := range slices.Sorted(maps.Keys(props)) {
+		if !slices.Contains(need, k) {
+			out = append(out, k+"? "+valueGrammar(props[k].(js)))
 		}
 	}
-	return n + " objects of exactly " + strings.Join(cols, ", ")
+	return strings.Join(out, ", ")
+}
+
+// valueGrammar is the grammar of a key's value for the docs, in brackets where it has commas of its own.
+func valueGrammar(sc js) string {
+	desc := ""
+	if d, ok := sc["description"].(string); ok {
+		desc = ", " + d
+	}
+	switch {
+	case sc["pattern"] != nil:
+		return "`" + cell(sc["pattern"].(string)) + "`"
+	case sc["type"] == "integer":
+		return fmt.Sprintf("an integer from %d to %d", sc["minimum"], sc["maximum"])
+	case sc["type"] == "boolean":
+		return "a boolean"
+	case sc["type"] == "array":
+		return "(" + arrayGrammar(sc) + desc + ")"
+	case sc["properties"] != nil:
+		return "(an object of exactly " + keysGrammar(sc) + desc + ")"
+	}
+	return fmt.Sprintf("(any %s%s)", sc["type"], desc)
 }
 
 // shipped is every file a release ships in gen/, as reg generates them.
@@ -579,7 +625,7 @@ func CheckFiles(reg []Op, dir string) error {
 		return fmt.Errorf("registry: %w", err)
 	}
 	gen := Generate(reg)
-	want := map[string][]string{CedarFile: names(cedarOps(reg)), SchemaFile: names(sorted(reg)), MCPFile: names(mcpOps(reg))}
+	want := map[string][]string{CedarFile: names(cedarOps(reg)), SchemaFile: names(sorted(reg)), MCPFile: names(toolOps(reg))}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return err
