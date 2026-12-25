@@ -354,7 +354,7 @@ func (s *server) holdNight(n *night, held []osplan.Entry, hash, why, detail stri
 	all := len(names)
 	names = names[:min(all, heldRecords)]
 	sent := n.Why == why && slices.Equal(n.Held, names)
-	if n.Why, n.Held = why, names; sent {
+	if n.Why, n.Held = why, names; sent || all == 0 {
 		return
 	}
 	go s.audit(map[string]any{"type": "ALERT", "reason": "os_update_held", "held": names, "closureHash": hash, "why": why})

@@ -533,6 +533,20 @@ func TestNightlyStaleBase(t *testing.T) {
 		t.Errorf("%d alerts: %q", n, m.alerts)
 	}
 
+	// what the first plan held and the second doesn't have needs no second alert
+	m = newNightSim(t)
+	m.sims = map[string]string{osplan.ModeUpgrade: helloUp, osplan.ModeFull: helloUp + "Remv jq [1.6]\n"}
+	m.on("03:30", func() { edit(); m.sims[osplan.ModeFull] = helloUp })
+	m.stopAtReboot()
+	recs := len(m.records("ALERT", 0))
+	m.maint()
+	if h := m.heldAlerts(recs + 1); len(h) != 1 || m.alerted("holds") != 1 {
+		t.Errorf("held alerts: %v, %q", h, m.alerts)
+	}
+	if l := m.last(t); l.OS != "started" || l.Why != "" || len(l.Held) != 0 {
+		t.Errorf("lastMaint: %+v", l)
+	}
+
 	// and once more only: a second change leaves it to the next night, with one alert
 	m = newNightSim(t)
 	m.upgrades(helloUp)
