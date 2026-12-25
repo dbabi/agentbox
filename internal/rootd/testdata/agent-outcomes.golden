@@ -346,8 +346,22 @@ ask.status row gh.pr.comment executed result{remote}
 ask.status row gh.pr.comment expired ASK_EXPIRED
 ask.status row gh.pr.comment pending
 ask.status row gh.pr.comment refused STALE{taint_moved}
-bus.agents.list FLOOR_NEVER{never_available} floor
+bus.agents.list ok result{agents}
 bus.task.claim FLOOR_NEVER{never_available} floor
+bus.task.send ASK_CAP{task_budget} floor
+bus.task.send AUDIT_UNAVAILABLE floor
+bus.task.send BUSY floor
+bus.task.send BUS_REFUSED{children} floor
+bus.task.send BUS_REFUSED{cycle} floor
+bus.task.send BUS_REFUSED{deadline} floor
+bus.task.send BUS_REFUSED{hop} cedar
+bus.task.send BUS_REFUSED{hop} floor
+bus.task.send BUS_REFUSED{parent_ended} floor
+bus.task.send EFFECT_FAILED floor
+bus.task.send FLOOR_NEVER{never_available} floor
+bus.task.send NOT_FOUND_OR_NOT_OWNED floor
+bus.task.send TASK_ENDED floor
+bus.task.send ok result{deadline,taskId}
 disk.usage FLOOR_NEVER{never_available} floor
 disk.usage TASK_ENDED floor
 file.write ADMISSION_REJECTED{file_too_large} floor
