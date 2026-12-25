@@ -24,7 +24,8 @@ jobs:
         env:
           NAMES: ${{ github.event_name == 'pull_request' && '^(dup-serial-abort|w4-registry)$' || inputs.suites || '.' }}
         run: |
-          # "fails" names the open issue that fails a suite on these runners: it runs only when NAMES asks for it
+          # "fails" says why a suite can't pass on these runners, an open issue or time bounds that need an idle host:
+          # it runs only when NAMES asks for it
           jq -r '.[] | select(.fails) | "\(.name) fails here: \(.fails)"' hack/suites.json
           s=$(jq -c --arg n "$NAMES" 'map(select((.name | test($n)) and ($n != "." or .fails == null)))' hack/suites.json)
           [ "$s" != '[]' ] || { echo "no suite's name matches $NAMES"; exit 1; }

@@ -359,7 +359,7 @@ func TestSuites(t *testing.T) {
 	}
 	var suites []struct {
 		Name, Run string
-		Fails     string // the open issue that fails it on GitHub's runners, so gates.yml's weekly run leaves it out
+		Fails     string // why gates.yml's weekly run leaves it out: the open issue that fails it on GitHub's runners, or time bounds that need an idle host
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
@@ -372,8 +372,8 @@ func TestSuites(t *testing.T) {
 			t.Errorf("suite name %q: used twice, or not of a-z, 0-9 and -", s.Name)
 		}
 		names[s.Name] = true
-		if !regexp.MustCompile(`^(#[0-9]+)?$`).MatchString(s.Fails) {
-			t.Errorf("%s fails because of %q, not an issue's number", s.Name, s.Fails)
+		if !regexp.MustCompile(`^(#[0-9]+|time bounds)?$`).MatchString(s.Fails) {
+			t.Errorf("%s fails because of %q, not an issue's number or its time bounds", s.Name, s.Fails)
 		}
 		m := regexp.MustCompile(`^(?:[A-Z_]+=[a-z0-9.:]+ )*hack/([a-z0-9-]*gate\.sh)((?: [a-z0-9+-]+)*)$`).FindStringSubmatch(s.Run)
 		if m == nil {
