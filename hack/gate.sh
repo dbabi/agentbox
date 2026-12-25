@@ -5,8 +5,9 @@
 #                                                  check, power off
 #   hack/gate.sh dup-serial                        two disks with the same ID_SERIAL: the install must stop before any
 #                                                  disk write
-# uefi (default) is the arm64 VM with Secure Boot on (SECUREBOOT=0 turns it off); bios is the amd64 VM under TCG, about
-# five times slower. The installer boots the zero-touch ISO through the firmware unless DIRECT_KERNEL=1 (see vm.sh).
+# uefi (default) is a VM of the host's own architecture with Secure Boot on (SECUREBOOT=0 turns it off); bios is the amd64
+# VM, on the Mac under TCG, about five times slower. The installer boots the zero-touch ISO through the firmware unless
+# DIRECT_KERNEL=1 (see vm.sh).
 # tpm2+tang runs a throwaway Tang container (vm.sh tang) on 127.0.0.1:7500+ID; the VM reaches it as 10.0.2.2:7500+ID. It then
 # boots with Tang down: no unlock and a reboot after the LUKS prompt times out, a typed recovery key unlocks, and the box
 # unlocks by itself once Tang is back.
@@ -44,7 +45,8 @@ command -v minisign >/dev/null || die "minisign not installed (brew install mini
 # vm.sh's default disk per boot mode, the factor for the waits below, and the watchdog the seed must find: vm.sh gives
 # only the amd64 VM an i6300esb, so the arm64 one boots the softdog fallback
 case $BOOT in uefi) SLOW=1 TAG=$MODE B=${DISKBUS:-nvme} WD=softdog WDID="Software Watchdog" ;;
-  bios) SLOW=5 TAG=$MODE-bios B=${DISKBUS:-sata} WD=i6300esb WDID="i6300ESB timer" ;; esac
+  bios) TAG=$MODE-bios B=${DISKBUS:-sata} ;; esac
+[ "$BOOT/$(hack/vm.sh arch)" = uefi/arm64 ] || SLOW=5 WD=i6300esb WDID="i6300ESB timer" # TCG, or a CI runner's nested KVM
 # the disk's udev ID_SERIAL, and the loadable modules of its driver chain that the seed records (virtio_blk is built in;
 # on amd64 sd_mod and libata are too, ahci is not)
 case $B in
@@ -238,6 +240,12 @@ elif [ "$SB" = 1 ]; then
   check "Secure Boot on (mokutil)"       'mokutil --sb-state | grep -q "SecureBoot enabled"'
 else
   check "Secure Boot off (mokutil)"      'mokutil --sb-state | grep -q "SecureBoot disabled"'
+fi
+# #742: a boot-chain step finds the boot disk by this record, and a box whose ESP doesn't mount boots all the same
+if [ "$BOOT" = bios ]; then
+  check "control/boot-disk names the install disk, by its by-id link and its serial" 'read -r l s < /var/lib/agentbox/control/boot-disk; d=\$(readlink -f "\$l"); [ "\${l#/dev/disk/by-id/}" != "\$l" ] && [ "\$d" = "/dev/\$(lsblk -dno PKNAME "\$(findmnt -n -o SOURCE /bootpart)")" ] && [ -n "\$s" ] && [ "\$s" = "\$(lsblk -dno SERIAL "\$d")" ]'
+else
+  check "the ESP: mounted with nofail, and checked first" 'findmnt -n -o FSTYPE /boot/efi | grep -qx vfat && awk "\\\$1 !~ /^#/ && \\\$2 == \"/boot/efi\" {n++; ok = \\\$4 ~ /(^|,)nofail(,|\\\$)/ && \\\$6 > 0} END {exit !(n == 1 && ok)}" /etc/fstab && journalctl -b -o cat | grep -q "^fsck.fat "'
 fi
 # under Secure Boot shim refuses an unsigned kernel, so its menu entries can't boot (ARCHITECTURE §3.3 post-commit step 1)
 [ "$BOOT" = bios ] || check "shim accepts every kernel (is-not-revoked)" 'for k in /bootpart/agentbox/gens/*/vmlinuz-*; do /usr/lib/shim/is-not-revoked "\$k" || exit 1; done'

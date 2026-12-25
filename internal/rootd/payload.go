@@ -389,10 +389,10 @@ func matchKey(o ops.Op, b binding) (string, error) {
 	switch o.Name {
 	case "net.allow_domain":
 		delete(bound, "secrets")
-	case "os.pkg.install", "os.pkg.remove", "os.unit.enable", "os.unit.disable", "os.rollback":
-		// the words, not the closure (#739) or the base (#743): a quote plans nothing and reads no generation, so only the
-		// words give it the submit's key, and a human's denial of the words holds in the task whatever snapshot or base a
-		// retry would bind
+	case "os.pkg.install", "os.pkg.remove", "os.unit.enable", "os.unit.disable", "os.rollback", benchOp:
+		// the words, not the closure (#739) or the base (#743, #758): a quote plans nothing and reads no generation or
+		// image, so only the words give it the submit's key, and a human's denial of the words holds in the task whatever
+		// snapshot or base a retry would bind
 		bound = nil
 	case "workspace.restore":
 		delete(bound, "preRestore")
@@ -413,6 +413,7 @@ type pendingP struct {
 	args, bound map[string]any
 	due         time.Time // when a reply waits on its effect and any reconcile of it: a run push's (#605); zero for any other
 	noReboot    bool      // root's os.plan leaves the reboot into the trial to root (#740); pending.json keeps it across a rootd restart
+	signed      bool      // an approver signed the row, so its OS change may write the boot loader (#742)
 }
 
 // errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.

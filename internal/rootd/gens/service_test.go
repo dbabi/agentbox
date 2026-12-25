@@ -621,7 +621,7 @@ func (b *box) buildable(pkg string) string {
 	const status = "Package: ntfy\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.11.0\n"
 	root := filepath.Join(b.top, "@gen-2")
 	dpkgStatus = filepath.Join(root, "var/lib/dpkg/status")
-	for f, c := range map[string]string{dpkgStatus: status, filepath.Join(root, "etc/fstab"): "/bootpart/agentbox/gens/gen-2 /boot none bind\n",
+	for f, c := range map[string]string{dpkgStatus: status, filepath.Join(root, "etc/fstab"): "/bootpart/agentbox/gens/gen-2 /boot none bind\nUUID=E /boot/efi vfat defaults 0 1\n",
 		filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.dep"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.builtin"): ""} {
 		b.write(f, c)
 	}
@@ -635,13 +635,13 @@ func (b *box) buildable(pkg string) string {
 }
 
 // TestBuildServices: a build's start deletes the service snapshots that no trial needs, before it clones anything, and what
-// it built says whether the plan moves a service, for the arm (#573). One that can't be deleted builds nothing. The box's
-// tools are stand-ins, and apt installs what is there.
+// it built says whether the plan moves a service (#573) or the boot loader (#742), for the arm. One that can't be deleted
+// builds nothing. The box's tools are stand-ins, and apt installs what is there.
 func TestBuildServices(t *testing.T) {
 	for _, tc := range []struct {
 		pkg   string
 		fails bool
-	}{{"ntfy", false}, {"hello", false}, {"ntfy", true}} {
+	}{{"ntfy", false}, {"hello", false}, {"shim-signed", false}, {"ntfy", true}} {
 		t.Run(fmt.Sprintf("%s, a delete fails: %v", tc.pkg, tc.fails), func(t *testing.T) {
 			b := newBox(t)
 			base := b.buildable(tc.pkg)
@@ -660,8 +660,12 @@ func TestBuildServices(t *testing.T) {
 				}
 				return
 			}
-			if want := (Built{Gen: "gen-4", Kernel: "7.0-1", Entry: "agentbox-gen-4-7.0-1", ServiceState: tc.pkg == "ntfy"}); err != nil || got != want {
+			if want := (Built{Gen: "gen-4", Kernel: "7.0-1", Entry: "agentbox-gen-4-7.0-1", ServiceState: tc.pkg == "ntfy", BootMarks: BootMarks{BootChain: tc.pkg == "shim-signed"}}); err != nil || got != want {
 				t.Fatalf("%+v, %v, want %+v", got, err, want)
+			}
+			fstab, err := os.ReadFile(filepath.Join(b.top, "@gen-4/etc/fstab"))
+			if want := filepath.Join(GensDir, "gen-4") + " /boot none bind\nUUID=E /boot/efi vfat defaults,nofail 0 1\n"; string(fstab) != want {
+				t.Errorf("the new generation's fstab: %q, %v, want %q", fstab, err, want)
 			}
 			if !slices.Equal(b.names(), []string{"ntfy-failed-gen-3"}) || slices.Index(c, "snapshot_@gen-4") < slices.Index(c, "delete_tailscale-pre-gen-3") {
 				t.Errorf("left %q, after %q", b.names(), c)

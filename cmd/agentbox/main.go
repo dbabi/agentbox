@@ -49,7 +49,8 @@ const usage = `usage:
   agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF | --archives   (an osbuild-pull@ unit's command; --props: its properties)
-  agentbox osbuild image build-task --arch A --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
+  agentbox osbuild image build-task --arch A --base sha256:HEX | build-workbench --closure HEX --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
+  agentbox osbuild image install-debs   (the one step of a workbench image's build, in its container)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, and the OS lock, then the test hooks agentbox's units run with; --banner: only an OS change under way and those hooks, as the login banner shows them)
@@ -91,6 +92,7 @@ const usage = `usage:
   agentbox onfailure set --agent A [--cli claude|codex] | --off   (admin: onfailure.set, the agent whose tainted tasks triage each failed agentbox unit; --off: alerts only)
   agentbox app list | stop --agent A --app NAME | remove --agent A --app NAME   (admin: every app on the box; stop one now; the signed removal of one, an approver runs agentbox approve on the laptop)
   agentbox app base add REF | remove REF | list   (admin: the image bases an app build may start FROM, each <registry>/<repo>[:<tag>]@sha256:<hex>; add pulls and checks first)
+  agentbox workbench plan --agent A --install PKG ... | rollback --agent A [--task-image]   (admin: packages added to an agent's image, signed as its own ask; or its tasks back on the image before that, or on the task image)
   agentbox file revert ID   (admin: the signed write that puts back the file write ID replaced; an approver runs agentbox approve on the laptop)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)
   agentbox budget set [--file budgets.toml] | --task ID --asks N   (admin: budget.set: budgets.toml, default stdin; or a live task's ask budget)
@@ -270,6 +272,8 @@ func run(args []string) error {
 		return cmdOnfailure(args[1:])
 	case "app":
 		return cmdApp(args[1:])
+	case "workbench":
+		return cmdWorkbench(args[1:])
 	case "file":
 		return cmdFile(args[1:])
 	case "model":

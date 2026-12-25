@@ -303,7 +303,7 @@ func TestDockerMirror(t *testing.T) {
 			}
 		}
 	}
-	if n < 4 { // unit and bios in ci.yml, fidelity and cuts in powercut.yml
+	if n < 4 { // unit and bios in ci.yml, fidelity and apply in powercut.yml
 		t.Errorf("%d jobs use podman, want 4 or more", n)
 	}
 }
@@ -369,7 +369,7 @@ echo "$1 $2 from" $(grep -o '//[a-z.]*' "$SRC")
 
 // TestPowercutWorkflow: TestPowercutCheck needs root, so the unprivileged run skips it and ci-skips.txt allows that.
 // ci.yml's root step then builds the image and fails unless the test passed, so the skip never hides it (#127).
-// powercut.yml runs both power-cut suites under KVM: vm.sh cut needs nc, and powercut.sh writes needs Go.
+// powercut.yml runs the three power-cut suites under KVM: vm.sh cut needs nc, and powercut.sh writes needs Go.
 func TestPowercutWorkflow(t *testing.T) {
 	ci, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -392,7 +392,8 @@ func TestPowercutWorkflow(t *testing.T) {
 		"\npermissions:\n  contents: read\n", "\n  workflow_dispatch:\n", "\n  schedule:\n", " netcat-openbsd podman\n",
 		"uses: actions/setup-go@", "sudo chmod 666 /dev/kvm && test -w /dev/kvm\n", "hack/gate.sh none bios\n",
 		"hack/powercut.sh writes 100 | tee ", "hack/powercut.sh check 0 ", "hack/powercut.sh boot $(",
-		"hack/apply-gate.sh tpm2 bios install setup cuts\n",
+		"hack/apply-gate.sh ${{ matrix.mode }} bios install setup ${{ matrix.scenario }}\n",
+		"          - {scenario: cuts, mode: tpm2}\n", "          - {scenario: bootchain, mode: none}\n",
 	} {
 		if !strings.Contains(string(pc), want) {
 			t.Errorf("powercut.yml lacks %q", strings.TrimSpace(want))

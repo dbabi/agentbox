@@ -68,7 +68,7 @@ func TestAttach(t *testing.T) {
 		return nil
 	}
 	// a box with no broker installed: the session's sockets are skipped, as on one without the proxy or keys
-	tk := &tasks{db: db, audit: logAudit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+	tk := &tasks{db: db, audit: logAudit, query: auditAnswers, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
 		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
 	s := &server{db: db, tasks: tk, audit: logAudit, cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
 		Alert: func(_, m string) error { alerts = append(alerts, m); return nil }}}
@@ -547,7 +547,7 @@ func TestAttachSessionNotGone(t *testing.T) {
 		f.add(strings.TrimSpace("audit " + r["type"].(string) + " " + st))
 		return nil
 	}
-	tk := &tasks{db: db, audit: logAudit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())}, Svc: f.call,
+	tk := &tasks{db: db, audit: logAudit, query: auditAnswers, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())}, Svc: f.call,
 		MakeDir: func(string, string, uint32) error { return nil }}}
 	var alerts []string
 	cgRoot := filepath.Join(root, "cg")
