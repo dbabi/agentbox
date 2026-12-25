@@ -133,7 +133,7 @@ func (s *server) appImages(a accounts.App) string {
 // Recheck is the deploy's re-check, before its INTENT (§5.2): cas/ctx/<casDigest> is there and re-hashes to its
 // digest, else STALE{cas_changed}; its Containerfile, rendered with the bases system.info lists now, is the one P binds,
 // with the same base digest, else STALE{stale_base} (a bound base left bases.list or lost its archive). While the quota
-// fence is up, BUSY: the build writes inside 2/0, and the fence freezes app slices.
+// fence is up, BUSY: the build writes inside 2/0, and the fence freezes the apps' user managers.
 func (appDeploy) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
 	stale := func(what, why string) reply {
 		return s.refusal(id, ops.Deny(ops.Stale, what, ops.Slots{Op: p.Name, By: "floor"}), why)

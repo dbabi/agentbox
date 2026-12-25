@@ -68,11 +68,10 @@ func TestGateRefusalStatus(t *testing.T) {
 	sec := `ab() { echo '{"error":"credentials in the workspace: notes/creds.txt:2 (github-pat)","ok":false,"reason":"secrets_in_workspace"}'; return $R0; }`
 	t.Run("cli-gate", func(t *testing.T) {
 		runRefusals(t, "cli-gate.sh", "B=ab", []string{"digest"}, []refusal{
-			{"#77 task new refuses --cli opencode", `ab() { echo '{"error":"bad dispatch: agent, request, prompt size or CLI","ok":false}'; return $R0; }`,
-				map[string]string{"hi": "hi\n"}, []int{1}},
 			{"#77 attach refuses --dangerously-bypass-hook-trust", `attach() { case $* in
   *--ack-control-changes=*) echo "agentbox: attach: refused: --dangerously-bypass-hook-trust is not allowed in an attach"; return $R1 ;; esac
   echo '` + changed(`".codex/hooks.json"`) + `'; return $R0; }`, nil, []int{1, 1}},
+			{"#164 attach refuses --cli opencode", `attach() { echo 'agentbox: attach: refused: unknown cli "opencode" (claude, codex or bash)'; return $R0; }`, nil, []int{1}},
 			{"  ... the next attach is refused, naming each", `attach() { echo '` + changed(`".vscode/tasks.json", "bare.git/config", "bin/evil.pth", "common/config", `+
 				`"env/bin/python", "env/pyvenv.cfg", "pyvenv.cfg", "sub/.git/config"`) + `'; return $R0; }`, nil, []int{1}},
 		})
