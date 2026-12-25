@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pending ops gate (PLAN.md row 9-10; ARCHITECTURE.md §5.2, §5.3, §5.4; issues #350 and #351) on the local arm64 QEMU
+# Pending ops gate (PLAN.md row 9-10; ARCHITECTURE.md §5.2, §5.3, §5.4; issues #350 and #351) on the local QEMU
 # VM, none mode, through the real rootd, agentboxd, auditd and agentbox-git.
 #   hack/pending-gate.sh [install|release|checks|recover ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline.
@@ -75,7 +75,7 @@ upfwd() { [ -f "$VM/pending-gate.fwd" ] && running && return 0; ! running || vm_
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :
   touch "$VM/pending-gate.fwd"; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/pg/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/pg/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() { if { echo ". /run/pg/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
 # hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0

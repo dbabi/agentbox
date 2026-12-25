@@ -5,8 +5,9 @@
 #                                                  check, power off
 #   hack/gate.sh dup-serial                        two disks with the same ID_SERIAL: the install must stop before any
 #                                                  disk write
-# uefi (default) is the arm64 VM with Secure Boot on (SECUREBOOT=0 turns it off); bios is the amd64 VM under TCG, about
-# five times slower. The installer boots the zero-touch ISO through the firmware unless DIRECT_KERNEL=1 (see vm.sh).
+# uefi (default) is a VM of the host's own architecture with Secure Boot on (SECUREBOOT=0 turns it off); bios is the amd64
+# VM, on the Mac under TCG, about five times slower. The installer boots the zero-touch ISO through the firmware unless
+# DIRECT_KERNEL=1 (see vm.sh).
 # tpm2+tang runs a throwaway Tang container (vm.sh tang) on 127.0.0.1:7500+ID; the VM reaches it as 10.0.2.2:7500+ID. It then
 # boots with Tang down: no unlock and a reboot after the LUKS prompt times out, a typed recovery key unlocks, and the box
 # unlocks by itself once Tang is back.
@@ -44,7 +45,8 @@ command -v minisign >/dev/null || die "minisign not installed (brew install mini
 # vm.sh's default disk per boot mode, the factor for the waits below, and the watchdog the seed must find: vm.sh gives
 # only the amd64 VM an i6300esb, so the arm64 one boots the softdog fallback
 case $BOOT in uefi) SLOW=1 TAG=$MODE B=${DISKBUS:-nvme} WD=softdog WDID="Software Watchdog" ;;
-  bios) SLOW=5 TAG=$MODE-bios B=${DISKBUS:-sata} WD=i6300esb WDID="i6300ESB timer" ;; esac
+  bios) TAG=$MODE-bios B=${DISKBUS:-sata} ;; esac
+[ "$BOOT/$(hack/vm.sh arch)" = uefi/arm64 ] || SLOW=5 WD=i6300esb WDID="i6300ESB timer" # TCG, or a CI runner's nested KVM
 # the disk's udev ID_SERIAL, and the loadable modules of its driver chain that the seed records (virtio_blk is built in;
 # on amd64 sd_mod and libata are too, ahci is not)
 case $B in

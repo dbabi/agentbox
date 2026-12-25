@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS plan gates (#739, milestone 7; ARCHITECTURE.md §2, §3.3, §5.2, Appendix B) on the local QEMU VM, arm64 UEFI, none
+# OS plan gates (#739, milestone 7; ARCHITECTURE.md §2, §3.3, §5.2, Appendix B) on the local QEMU VM, UEFI, none
 # mode, with internet: the Ubuntu archive and Tailscale's repository.
 #   hack/osplan-gate.sh [uefi|bios] [install|lists|plan|reads|admission|maint|fill ...]
 #   default: install lists plan reads admission maint (m7-osplan); fill runs only when named (m7-osplan-fill)
