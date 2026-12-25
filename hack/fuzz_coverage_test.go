@@ -35,33 +35,111 @@ var m6Fuzz = []string{
 	"agentbox/internal/webauthn FuzzRegistration",
 }
 
+// m7Fuzz are the fuzz tests of milestone 7's 24 h gate (#745): each one that is new since m6-rc2, and each older one
+// whose fuzzed input runs through a function or a table that changed since then.
+var m7Fuzz = []string{
+	"agentbox/cmd/agentbox FuzzPendingReply",
+	"agentbox/internal/applog FuzzAppLog",
+	"agentbox/internal/approval FuzzParseP",
+	"agentbox/internal/appspec FuzzContainerfile",
+	"agentbox/internal/appspec FuzzManifest",
+	"agentbox/internal/audit FuzzHandle",
+	"agentbox/internal/broker FuzzAdmission",
+	"agentbox/internal/broker FuzzReadBody",
+	"agentbox/internal/budgets FuzzParse",
+	"agentbox/internal/controlpaths FuzzFindRoots",
+	"agentbox/internal/decide FuzzDecideReply",
+	"agentbox/internal/fw FuzzParseTable",
+	"agentbox/internal/gate FuzzAppControl",
+	"agentbox/internal/gate FuzzCall",
+	"agentbox/internal/gate FuzzConnAdmission",
+	"agentbox/internal/gate FuzzControl",
+	"agentbox/internal/git FuzzWants",
+	"agentbox/internal/image FuzzCheck",
+	"agentbox/internal/image FuzzCheckParts",
+	"agentbox/internal/image FuzzPlatform",
+	"agentbox/internal/image FuzzRef",
+	"agentbox/internal/image/pull FuzzChallenge",
+	"agentbox/internal/keys FuzzValidate",
+	"agentbox/internal/mcp FuzzServe",
+	"agentbox/internal/onfailure FuzzShow",
+	"agentbox/internal/onfailure FuzzStruct",
+	"agentbox/internal/ops FuzzBatchArgs",
+	"agentbox/internal/ops FuzzCheckArgs",
+	"agentbox/internal/ops FuzzCheckDenial",
+	"agentbox/internal/ops FuzzDenialHeader",
+	"agentbox/internal/ops FuzzDeny",
+	"agentbox/internal/ops FuzzDenyRecord",
+	"agentbox/internal/ops FuzzParseDenial",
+	"agentbox/internal/ops FuzzQuoteReply",
+	"agentbox/internal/ops FuzzStatusReply",
+	"agentbox/internal/proxy/gocache FuzzSumdb",
+	"agentbox/internal/proxy/gocache FuzzZip",
+	"agentbox/internal/render FuzzRender",
+	"agentbox/internal/rootd FuzzApproveLine",
+	"agentbox/internal/rootd FuzzBuildP",
+	"agentbox/internal/rootd FuzzPhoneCheck",
+	"agentbox/internal/rootd FuzzRequest",
+	"agentbox/internal/rootd FuzzRootdDeny",
+	"agentbox/internal/rootd FuzzServeApps",
+	"agentbox/internal/rootd/attach FuzzFilter",
+	"agentbox/internal/rootd/attach FuzzInPack",
+	"agentbox/internal/rootd/gens FuzzDefaultRoute",
+	"agentbox/internal/rootd/gens FuzzEndState",
+	"agentbox/internal/rootd/gens FuzzParseSim",
+	"agentbox/internal/rootd/gens FuzzServiceSnapshotName",
+	"agentbox/internal/rootd/gens FuzzUnitExecs",
+	"agentbox/internal/rootd/osfloor FuzzParseStatus",
+	"agentbox/internal/rootd/osfloor/units FuzzUnitState",
+	"agentbox/internal/rootd/osplan FuzzOrigin",
+	"agentbox/internal/rootd/resolve FuzzAppLists",
+	"agentbox/internal/rootd/resolve FuzzLoadLists",
+	"agentbox/internal/secrets FuzzFind",
+	"agentbox/internal/seed FuzzValidate",
+	"agentbox/internal/wsfs FuzzWritePath",
+}
+
+// fuzzListErrs says what is wrong with list, the fuzz tests of a milestone's 24 h gate, and filter, the regular
+// expression that picks them for the gate's runs. all are the repo's fuzz tests, and old those that may stay off the list.
+func fuzzListErrs(all, old, list []string, filter string) (errs []string) {
+	re, err := regexp.CompilePOSIX(strings.TrimSpace(filter))
+	if err != nil {
+		return []string{err.Error()}
+	}
+	for _, l := range list {
+		if !slices.Contains(all, l) {
+			errs = append(errs, "no fuzz test "+l)
+		}
+	}
+	for _, l := range all {
+		on := slices.Contains(list, l)
+		if !on && !slices.Contains(old, l) {
+			errs = append(errs, "the list lacks "+l)
+		}
+		if re.MatchString(l) != on {
+			errs = append(errs, fmt.Sprintf("the filter picks %s: %v, the list has it: %v", l, !on, on))
+		}
+	}
+	return errs
+}
+
+// readList reads a file of testdata/: the lines of a list, or a filter.
+func readList(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
 // TestFuzzCoverage: each of milestone 6's fuzz tests stays, under its name and in its package, so the nightly and the
 // 24 h gate fuzz it. hack/testdata/fuzz-m6.ere, the filter of the gate's runs, selects exactly those tests. FuzzRequest
 // in internal/rootd keeps rootd.sock in its sockets and the shapes of its task ops in its seeds (#361).
 func TestFuzzCoverage(t *testing.T) {
 	all, _ := fuzzTargets(t)
-	for _, w := range m6Fuzz {
-		if !slices.Contains(all, w) {
-			t.Errorf("no fuzz test %s", w)
-		}
-	}
-	b, err := os.ReadFile("testdata/fuzz-m6.ere")
-	if err != nil {
-		t.Fatal(err)
-	}
-	re, err := regexp.CompilePOSIX(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, l := range all {
-		if re.MatchString(l) {
-			got = append(got, l)
-		}
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, m6Fuzz) {
-		t.Errorf("fuzz-m6.ere selects %q, want %q", got, m6Fuzz)
+	for _, e := range fuzzListErrs(all, all, m6Fuzz, readList(t, "fuzz-m6.ere")) {
+		t.Errorf("m6Fuzz and fuzz-m6.ere: %s", e)
 	}
 	src, err := os.ReadFile("../internal/rootd/fuzz_test.go")
 	if err != nil {
@@ -77,6 +155,40 @@ func TestFuzzCoverage(t *testing.T) {
 	for _, s := range []string{`"cedar":`, `"taintEpochs":{`, `"itemsCedar":[`, `"membersCedar":[`, `"name":"ask.quote"`, `"name":"ask.batch"`, `"name":"ask.status"`} {
 		if !strings.Contains(string(body[1]), s) {
 			t.Errorf("internal/rootd's FuzzRequest has no seed with %s", s)
+		}
+	}
+}
+
+// TestFuzzCoverageM7: milestone 7's 24 h gate fuzzes each fuzz test that hack/testdata/fuzz-m6-rc2.txt, the tests of
+// the tag m6-rc2, does not name. A new one fails here until m7Fuzz has it and hack/testdata/fuzz-m7.ere, the filter of
+// the gate's runs, selects it. The filter selects exactly m7Fuzz. No test sees that the code an older one fuzzes
+// changed: the pull request that changes it adds that test to both lists (docs/wiki/Testing-and-Gates.md, #745).
+func TestFuzzCoverageM7(t *testing.T) {
+	all, _ := fuzzTargets(t)
+	old := strings.Split(readList(t, "fuzz-m6-rc2.txt"), "\n")
+	if len(old) != 85 {
+		t.Errorf("fuzz-m6-rc2.txt has %d tests, and m6-rc2 has 85", len(old))
+	}
+	for _, e := range fuzzListErrs(all, old, m7Fuzz, readList(t, "fuzz-m7.ere")) {
+		t.Errorf("m7Fuzz and fuzz-m7.ere: %s", e)
+	}
+	// a test that is new since the old list, FuzzNewParser, must be in the list and in the filter
+	old, all = []string{"x/a FuzzOld"}, []string{"x/a FuzzOld", "x/b FuzzNewParser"}
+	lacks, off, on := "the list lacks x/b FuzzNewParser", "the filter picks x/b FuzzNewParser: false, the list has it: true",
+		"the filter picks x/b FuzzNewParser: true, the list has it: false"
+	for _, c := range []struct {
+		list   []string
+		filter string
+		want   []string
+	}{
+		{nil, "^$", []string{lacks}},
+		{[]string{"x/b FuzzNewParser"}, "^$", []string{off}},
+		{nil, "^x/b FuzzNewParser$", []string{lacks, on}},
+		{[]string{"x/b FuzzNewParser"}, "^x/b FuzzNewParser$", nil},
+		{[]string{"x/b FuzzGone", "x/b FuzzNewParser"}, "^x/b FuzzNewParser$", []string{"no fuzz test x/b FuzzGone"}},
+	} {
+		if got := fuzzListErrs(all, old, c.list, c.filter); !slices.Equal(got, c.want) {
+			t.Errorf("list %q, filter %q: %q, want %q", c.list, c.filter, got, c.want)
 		}
 	}
 }
@@ -138,7 +250,7 @@ func TestFuzzWorkflowFilter(t *testing.T) {
 	if out, err := lists("^agentbox/z "); err == nil || !strings.Contains(err.Error(), "fuzz: no target matches the filter ^agentbox/z ") {
 		t.Errorf("a filter that matches no target: %v\n%s", err, out)
 	}
-	// the corpus key: FUZZ_REF's is the nightly's, fuzz-<pkg>-<target>-; another ref's begins with that ref
+	// the corpus key: the nightly's is fuzz-<pkg>-<target>-; the ref input's begins with that ref
 	corpus := step("corpus")
 	for ref, want := range map[string]string{"": "key=fuzz-agentbox/x/a-FuzzA-\n", "m6-rc1": "key=fuzz-m6-rc1-agentbox/x/a-FuzzA-\n"} {
 		dir := t.TempDir()

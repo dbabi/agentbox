@@ -82,6 +82,23 @@ func withRuntime(t *testing.T, s *server, dir string) *fakeRuntime {
 		return gid(name)
 	}
 	t.Cleanup(func() { lookupGID = gid })
+	// no app's watch outlives the test, or it would write into the temp dir while that is removed: one that handles a
+	// failure has the app's lock and ends first, and any other finds a later start and does nothing
+	t.Cleanup(func() {
+		apps, err := accounts.ListApps(s.db)
+		if err != nil {
+			t.Error(err)
+		}
+		for _, a := range apps {
+			unlock := s.appLocks.lockWithin(appLockKey(a.Owner, a.Name), 10*time.Second)
+			if unlock == nil {
+				t.Errorf("the test left %s's lock held", a.User())
+				continue
+			}
+			s.appGen(a.M, true)
+			unlock()
+		}
+	})
 	return f
 }
 

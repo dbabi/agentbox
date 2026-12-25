@@ -98,8 +98,8 @@ func hosts(n int) string {
 	return "[" + strings.Join(h, ",") + "]"
 }
 
-// checkManifest is FuzzManifest's body (#745 lands the target): a refusal is typed; a manifest that parses has its
-// fields in the grammar P binds them in, and its hash is the SHA-256 of its JCS, which parses to the same manifest.
+// checkManifest is FuzzManifest's body: a refusal is typed; a manifest that parses has its fields in the grammar P
+// binds them in, and its hash is the SHA-256 of its JCS, which parses to the same manifest.
 func checkManifest(t *testing.T, b []byte) {
 	m, h, err := ParseManifest(b)
 	var e *Error
@@ -132,10 +132,11 @@ var manifestSeeds = []string{`{"v":1,"port":8000,"exposure":"none","egress":[]}`
 	`{"v":1,"port":9000,"exposure":"service","egress":["api.example.com:443","b.example:80"]}`, `{"v":1}`, `{}`, `null`, `[]`, ``,
 	`{"v":1,"port":8000,"exposure":"none","egress":["proxy.golang.org:443"]}`, `{"v":1,"port":8000,"exposure":"none","egress":[1]}`}
 
-func TestManifestFuzzSeeds(t *testing.T) {
+func FuzzManifest(f *testing.F) {
 	for _, s := range manifestSeeds {
-		checkManifest(t, []byte(s))
+		f.Add([]byte(s))
 	}
+	f.Fuzz(checkManifest)
 }
 
 func TestRender(t *testing.T) {
@@ -212,9 +213,9 @@ func TestRender(t *testing.T) {
 	}
 }
 
-// checkContainerfile is FuzzContainerfile's body (#745 lands the target): a refusal is typed and names an instruction
-// a denial's pointer can carry; a file that renders has only the grammar's instructions, one a line, none a line
-// continuation, a heredoc, a RUN flag or a USER, a FROM of each base by its config digest, and renders to itself.
+// checkContainerfile is FuzzContainerfile's body: a refusal is typed and names an instruction a denial's pointer can
+// carry; a file that renders has only the grammar's instructions, one a line, none a line continuation, a heredoc, a RUN
+// flag or a USER, a FROM of each base by its config digest, and renders to itself.
 func checkContainerfile(t *testing.T, b []byte) {
 	r, err := Render(b, bases)
 	var e *Error
@@ -254,8 +255,9 @@ var containerfileSeeds = []string{"FROM " + ubuntu + "\nCMD [\"/app\"]\n", "FROM
 	"\nCOPY --from=b /a /a\n", "FROM " + ubuntu + "\nUSER x\n", "FROM " + ubuntu + "\nRUN <<EOF\nx\nEOF\n", "ARG X\nFROM " + ubuntu + " AS a\nFROM a\n",
 	"from " + ubuntu + "\r\nrun x\\\r\n\r\n y\r\n", "\\\n", "FROM", ""}
 
-func TestContainerfileFuzzSeeds(t *testing.T) {
+func FuzzContainerfile(f *testing.F) {
 	for _, s := range containerfileSeeds {
-		checkContainerfile(t, []byte(s))
+		f.Add([]byte(s))
 	}
+	f.Fuzz(checkContainerfile)
 }

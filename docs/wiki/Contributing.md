@@ -1,5 +1,5 @@
 agentbox is early alpha. It is not for production use.
-Milestones 1, 2 and 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), agent accounts and task containers. Milestone 3, the request checks, is built and waits for its 24-hour fuzz run.
+Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
 No real hardware has run it yet.
 The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. The agent bus and shared memory are designed but not built.
 
@@ -121,7 +121,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans every package change with it, and the build unit reads the plan rootd stored through it. |
 | `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
-| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot and how it is taken back, commit, the repair of GRUB's files, failed trials and retention. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
+| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot of a new generation or of one to roll back to, how that boot is taken back, commit, the repair of GRUB's files, failed trials and retention. `enable.go` enables or disables a unit in a new generation. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
@@ -225,8 +225,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `ciskips/` | Fails CI if a test skips that `testdata/ci-skips.txt` does not list. |
 | `cvewatch/` | The weekly CVE watch for the packages the box runs. `triage.txt` holds the decision on each open advisory. |
 | `SHA256SUMS` | Pins the Ubuntu ISOs, the UEFI firmware, and the Claude Code and Codex packages that some gates install. |
-| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` selects milestone 6's fuzz tests. The rest are inputs for the tests here. |
-| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, milestone 6's fuzz list and that the release ships no test hook. |
+| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` and `fuzz-m7.ere` select the fuzz tests of milestone 6's and milestone 7's gates, and `fuzz-m6-rc2.txt` names those that the tag `m6-rc2` has. The rest are inputs for the tests here. |
+| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, the fuzz lists of milestones 6 and 7, and that the release ships no test hook. |
 
 ## Code style
 
@@ -382,6 +382,7 @@ Then run the gate that covers what you changed:
 | `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard. |
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
 | The OS executor in `internal/rootd/`, `cmd/agentbox/osbuild.go` | `hack/osexec-gate.sh` |
+| `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
 | `internal/rootd/gens/service.go`, `internal/rootd/osservices.go`, `cmd/agentbox/service.go`, or the order of reconcile's steps | `hack/service-state-gate.sh none` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |

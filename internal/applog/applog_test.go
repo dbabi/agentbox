@@ -150,8 +150,8 @@ func TestLines(t *testing.T) {
 	}
 }
 
-// appLogSeeds are FuzzAppLog's seeds (#745 makes the target): the bytes of a build log and of an app log, whether each
-// is the end of a longer file, and how many lines are asked for.
+// appLogSeeds are FuzzAppLog's seeds: the bytes of a build log and of an app log, whether each is the end of a longer
+// file, and how many lines are asked for.
 var appLogSeeds = []struct {
 	build, app string
 	cut        bool
@@ -228,8 +228,9 @@ func checkAppLog(t *testing.T, build, app string, cut bool, lines int) {
 	}
 }
 
-func TestAppLogFuzzSeeds(t *testing.T) {
+func FuzzAppLog(f *testing.F) {
 	for _, s := range appLogSeeds {
-		checkAppLog(t, s.build, s.app, s.cut, s.lines)
+		f.Add(s.build, s.app, s.cut, s.lines)
 	}
+	f.Fuzz(checkAppLog)
 }

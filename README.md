@@ -26,7 +26,7 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 
 - **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key, its canary. A task that sends its canary in a model request or a push raises an alert.
 - **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
-- **You sign risky actions (built in part).** A write to GitHub, a new egress host or an agent's change to the OS's packages waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed.
+- **You sign risky actions (built in part).** A write to GitHub, a new egress host or an agent's change to the OS waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy.
 
 ## Status
@@ -44,7 +44,7 @@ Where it has run, all in QEMU:
 **Works today:**
 
 - An unattended install of Ubuntu Server 26.04.1 from one seed (the autoinstall config), with disk encryption and a recovery key.
-- OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy.
+- OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy. You can roll back to an older generation.
 - Agent accounts and sealed tasks. The box builds the image tasks run in, with Claude Code and Codex. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
 - Brokers that keep secrets out of tasks. The keys broker adds the API key to model requests. The git service holds the GitHub token.
 - Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature.
@@ -215,11 +215,11 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 
 1. **Installer and safe OS updates: done in VMs.** Left: the install and OS-change checks on a real x86 PC (#41).
 2. **Firewall and audit log: done in VMs.**
-3. **Checks for agent requests: in progress.** Built and tested in VMs. Left: a 24-hour fuzz run.
+3. **Checks for agent requests: done in VMs.**
 4. **Isolated tasks: done in VMs.**
-5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
+5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and package changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: other OS changes by agents, and nightly updates.
+7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: nightly updates.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 

@@ -18,8 +18,7 @@ const (
 	route6Def  = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000002 00000064 00000005 00000000 00450003   enp0s1\n"
 )
 
-// defaultRouteSeeds are FuzzDefaultRoute's seeds, held as a table until #745's pull request 2 makes it a target:
-// f.Add each pair, then f.Fuzz(func(t *testing.T, v4, v6 []byte) { checkDefaultRoute(t, v4, v6) }).
+// defaultRouteSeeds are TestDefaultRoute's cases and FuzzDefaultRoute's seeds.
 var defaultRouteSeeds = []struct {
 	name, v4, v6 string
 	want         bool
@@ -60,8 +59,8 @@ func TestDefaultRoute(t *testing.T) {
 	}
 }
 
-// checkDefaultRoute is FuzzDefaultRoute's body (#745 lands the target): hasDefault never panics, and it finds a default
-// route exactly when one line alone holds it, with the up flag, whatever stands around that line.
+// checkDefaultRoute is FuzzDefaultRoute's body: hasDefault never panics, and it finds a default route exactly when one
+// line alone holds it, with the up flag, whatever stands around that line.
 func checkDefaultRoute(t *testing.T, v4, v6 []byte) {
 	t.Helper()
 	one := func(b []byte, f func(l []byte) bool) bool {
@@ -77,10 +76,11 @@ func checkDefaultRoute(t *testing.T, v4, v6 []byte) {
 	}
 }
 
-func TestDefaultRouteFuzzSeeds(t *testing.T) {
+func FuzzDefaultRoute(f *testing.F) {
 	for _, tc := range defaultRouteSeeds {
-		checkDefaultRoute(t, []byte(tc.v4), []byte(tc.v6))
+		f.Add([]byte(tc.v4), []byte(tc.v6))
 	}
+	f.Fuzz(checkDefaultRoute)
 }
 
 // Lost names each part of the network that the base had and the trial has not, and nothing the base had not either.

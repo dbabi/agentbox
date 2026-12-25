@@ -5,7 +5,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"agentbox/internal/ops"
@@ -84,15 +83,10 @@ func TestBound(t *testing.T) {
 		t.Errorf("the job's .debs %+v", j.Debs)
 	}
 	snap := filepath.Join("/os/lists", p.Snapshot)
-	if j.BaseGen != "gen-3" || j.BaseDpkg != p.BaseDpkg || j.DebsDir != "/cas/debs/d" || j.ListsDir != snap+"/lists" || j.EtcDir != snap+"/etc" {
+	if j.Gen != "gen-9" || j.BaseGen != "gen-3" || j.BaseDpkg != p.BaseDpkg || j.DebsDir != "/cas/debs/d" || j.ListsDir != snap+"/lists" || j.EtcDir != snap+"/etc" {
 		t.Errorf("the job %+v", j)
 	}
 	if !j.End(p.EndState) || j.End([]string{"hello:arm64=2.10-6"}) || j.End(nil) {
 		t.Error("the job's end state is not the bound one")
-	}
-	for last, ok := range map[int]bool{8: true, 0: true, 9: false, 12: false} {
-		if gen, err := j.Take(last); (err == nil) != ok || ok && gen != "gen-9" || !ok && !strings.Contains(err.Error(), "not above") {
-			t.Errorf("gen-9 after %d on disk: %q, %v", last, gen, err)
-		}
 	}
 }

@@ -137,6 +137,15 @@ func osApply(args []string) error {
 	if err != nil {
 		return err
 	}
+	dir, err := os.MkdirTemp("", "agentbox-os-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	cursor := filepath.Join(dir, "cursor")
+	if g, ok := req["args"].(map[string]any)["gen"].(int); ok { // a kept generation's unit has run before: osFollow goes on from here
+		unitJournal(gens.UnitName(gens.Gen(g)), cursor)
+	}
 	line, err := adminLine(req, "os apply")
 	var rep struct {
 		Op    string `json:"op"`
@@ -148,9 +157,12 @@ func osApply(args []string) error {
 	} else if err != nil {
 		return err
 	}
-	gen := gens.Gen(rep.Gen)
-	fmt.Printf("%s builds %s\n", rep.Op, gen)
-	if err := osFollow(rep.Op, gen); err != nil {
+	gen, does, done := gens.Gen(rep.Gen), "builds", "built"
+	if req["target"] == "os.rollback" {
+		does, done = "goes back to", "armed"
+	}
+	fmt.Printf("%s %s %s\n", rep.Op, does, gen)
+	if err := osFollow(rep.Op, gen, cursor); err != nil {
 		return fmt.Errorf("os apply: %w", err)
 	}
 	p, err := gens.ReadPending()
@@ -160,23 +172,18 @@ func osApply(args []string) error {
 	if p == nil || p.Op != rep.Op {
 		return fmt.Errorf("os apply: %s has no trial of %s pending", rep.Op, gen)
 	}
-	fmt.Printf("built %s: the next boot tries %s once; it commits once healthy, anything else falls back\n", p.Gen, p.Entry)
+	fmt.Printf("%s %s: the next boot tries %s once; it commits once healthy, anything else falls back\n", done, p.Gen, p.Entry)
 	return nil
 }
 
 // osPoll is how often osFollow looks, and how long it waits for a rootd that doesn't answer, as one that restarts.
 var osPoll, osPatience = 500 * time.Millisecond, 2 * time.Minute
 
-// osFollow prints what gen's osbuild-apply@ units say, its os: and agentbox: lines alone, until op's trial is armed. The
-// rest of the journal there is apt's and the packages'. An error says how the row ended before that.
-func osFollow(op, gen string) error {
-	dir, err := os.MkdirTemp("", "agentbox-os-apply-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
+// osFollow prints what gen's osbuild-apply@ units say after cursor, its os: and agentbox: lines alone, until op's trial is
+// armed. The rest of the journal there is apt's and the packages'. An error says how the row ended before that.
+func osFollow(op, gen, cursor string) error {
 	show := func() {
-		out, err := unitJournal(gens.UnitName(gen), filepath.Join(dir, "cursor"))
+		out, err := unitJournal(gens.UnitName(gen), cursor)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentbox: the journal of %s: %v\n", gens.UnitName(gen), err)
 		}
@@ -450,12 +457,12 @@ func osHoldDir() string {
 	return os.Getenv("AGENTBOX_TEST_OS_HOLD")
 }
 
-// holdRestore has reconcile wait before each step of a restore of a service's state while osHoldDir has a file by the
-// step's name (gens.Hold), so that a gate can cut the power there.
-func holdRestore() {
+// holdSteps has who, reconcile or an osbuild-apply@ unit, wait before each step that gens.Hold names while osHoldDir has a
+// file by the step's name, so that a gate can cut the power there.
+func holdSteps(who string) {
 	if dir := osHoldDir(); dir != "" {
 		gens.Hold = func(point string) {
-			rootd.HoldWhile(filepath.Join(dir, point), "reconcile holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
+			rootd.HoldWhile(filepath.Join(dir, point), who+" holds before "+point+" (AGENTBOX_TEST_OS_HOLD)")
 		}
 	}
 }

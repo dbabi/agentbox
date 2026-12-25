@@ -649,7 +649,8 @@ var (
 
 // generations is os.generations' rows (ops.KindGenerations), from the records on disk: each generation's boot dir on
 // /bootpart with its newest kernel, whether it is the committed one, and whether it runs, oldest first, at most the
-// newest 64. A failed trial, which the next build prunes, and a dir with no kernel are left out.
+// newest 64. One that the next build prunes, as a failed trial, and a dir with no kernel are left out: a rollback can't go
+// to them (#743).
 func (s *server) generations() ([]map[string]any, error) {
 	es, err := os.ReadDir(gensDir)
 	if err != nil {
@@ -661,13 +662,14 @@ func (s *server) generations() ([]map[string]any, error) {
 		n int
 		k string
 	}
+	doomed, err := s.box().doomed(genNums(es))
+	if err != nil {
+		log.Printf("os.generations: which ones the next build prunes: %v", err) // it lists them too
+	}
 	var all []gen
 	for _, e := range es {
 		n, ok := gens.GenNum(e.Name())
-		if !ok || !e.IsDir() {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(failedDir, e.Name()+".json")); err == nil {
+		if !ok || !e.IsDir() || slices.Contains(doomed, n) {
 			continue
 		}
 		ns, err := os.ReadDir(filepath.Join(gensDir, e.Name()))

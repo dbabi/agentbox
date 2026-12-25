@@ -20,8 +20,7 @@ import (
 
 func hexsum(b string) string { h := sha256.Sum256([]byte(b)); return hex.EncodeToString(h[:]) }
 
-// writePathSeeds are FuzzWritePath's seeds (#28), held as a table until #745's pull request 2 makes it a target:
-// f.Add each, then f.Fuzz(func(t *testing.T, p string) { checkWritePath(t, p) }).
+// writePathSeeds are FuzzWritePath's seeds (#28).
 var writePathSeeds = []string{
 	"/srv/web/index.html", "/srv/web/a/b/c.txt", "/srv/a0/x", "/srv/web/...", "/srv/web/.agentbox-x.tmp", "/srv/web/~!$%&'()*+,-.:;<=>?@[]^_`{|}",
 	"/srv/web/../x", "/srv/web/./x", "/srv/web/x/..", "/srv/web/x/.", "/srv/web//x", "/srv/web/x/", "/srv/web", "/srv/web/", "/srv//x",
@@ -58,10 +57,11 @@ func checkWritePath(t *testing.T, p string) {
 	}
 }
 
-func TestWritePathFuzzSeeds(t *testing.T) {
+func FuzzWritePath(f *testing.F) {
 	for _, s := range writePathSeeds {
-		checkWritePath(t, s)
+		f.Add(s)
 	}
+	f.Fuzz(checkWritePath)
 }
 
 func TestSplitWritePath(t *testing.T) {

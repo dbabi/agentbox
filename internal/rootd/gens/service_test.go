@@ -239,8 +239,8 @@ func TestRestoreTop(t *testing.T) {
 // restoreSteps are the points at which a power cut stops a restore: before its record, and before each step after it.
 var restoreSteps = []string{"record", "unmount", "copy", "exchange", "move", "mount"}
 
-// cutAt runs reconcile's first step until the power goes at point.
-func (b *box) cutAt(point string) {
+// cutAt runs f until the power goes at point.
+func (b *box) cutAt(point string, f func() error) {
 	b.t.Helper()
 	type cut struct{}
 	Hold = func(p string) {
@@ -254,7 +254,7 @@ func (b *box) cutAt(point string) {
 			b.t.Fatalf("no cut at %s: %v", point, r)
 		}
 	}()
-	SettleServices()
+	f()
 }
 
 // TestRestoreCuts: a power cut at any step of a restore, of either service, leaves a box whose next boot ends it: the UUID
@@ -269,7 +269,7 @@ func TestRestoreCuts(t *testing.T) {
 				b.boot("gen-3", "boot-2")
 				b.runs("trial")
 				b.boot("gen-2", "boot-3")
-				b.cutAt(point)
+				b.cutAt(point, SettleServices)
 				b.boot("gen-2", "boot-4")
 				if done := step == "mount"; slices.Contains(b.down(), Services[i].Name+" it owes the restore") == done {
 					t.Errorf("after the cut: down %q", b.down())
@@ -313,7 +313,7 @@ func TestTrialBootsAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				b.cutAt("ntfy-" + step)
+				b.cutAt("ntfy-"+step, SettleServices)
 			}
 			begun := slices.Contains(b.names(), "ntfy-pre-gen-3.restore") || slices.Contains(b.names(), "ntfy-failed-gen-3")
 			b.boot("gen-3", "boot-4")
@@ -481,7 +481,7 @@ func TestRestoreRefuses(t *testing.T) {
 		set, undo func(b *box)
 	}{
 		{"another snapshot than the recorded one", "nothing is swapped", []string{"trial", "before"}, func(b *box) {
-			b.cutAt("ntfy-unmount")
+			b.cutAt("ntfy-unmount", SettleServices)
 			b.boot("gen-2", "boot-4")
 			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "other\n")
 		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3/.uuid"), "uuid-1\n") }},
@@ -503,7 +503,7 @@ func TestRestoreRefuses(t *testing.T) {
 			}
 		}},
 		{"another subvolume at the copy's name after the swap", "it stays there", both("before"), func(b *box) {
-			b.cutAt("ntfy-move")
+			b.cutAt("ntfy-move", SettleServices)
 			b.boot("gen-2", "boot-4")
 			b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3.restore/.uuid"), "other\n")
 		}, func(b *box) { b.write(filepath.Join(SnapshotsDir, "ntfy-pre-gen-3.restore/.uuid"), "ntfy-live\n") }},
@@ -615,29 +615,36 @@ func TestPruneServices(t *testing.T) {
 	}
 }
 
+// buildable gives gen-2, which runs, what a build reads of its base, and the box stand-ins for the tools a build runs: apt
+// plans pkg at the version it has. It returns the dpkg status' hash.
+func (b *box) buildable(pkg string) string {
+	const status = "Package: ntfy\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.11.0\n"
+	root := filepath.Join(b.top, "@gen-2")
+	dpkgStatus = filepath.Join(root, "var/lib/dpkg/status")
+	for f, c := range map[string]string{dpkgStatus: status, filepath.Join(root, "etc/fstab"): "/bootpart/agentbox/gens/gen-2 /boot none bind\n",
+		filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.dep"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.builtin"): ""} {
+		b.write(f, c)
+	}
+	for f, c := range map[string]string{"dpkg": "", "dpkg-divert": "", "lsinitrd": "echo '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/modules/7.0-1/btrfs.ko.zst'",
+		"systemd-nspawn": `echo nspawn >> "$BOX/calls"; case "$*" in *" -s install "*) echo "Inst ` + pkg + ` [2.11.0] (2.11.0 x [arm64])" ;; esac`,
+		"cp":             `[ "$2" != --one-file-system ] || { shift 2; set -- -R "$@"; }; exec /bin/cp "$@"`} { // macOS' cp has no such flag
+		b.write(filepath.Join(b.dir, "bin", f), "#!/bin/sh\n"+c+"\n")
+		os.Chmod(filepath.Join(b.dir, "bin", f), 0o755)
+	}
+	return Hash([]byte(status))
+}
+
 // TestBuildServices: a build's start deletes the service snapshots that no trial needs, before it clones anything, and what
 // it built says whether the plan moves a service, for the arm (#573). One that can't be deleted builds nothing. The box's
 // tools are stand-ins, and apt installs what is there.
 func TestBuildServices(t *testing.T) {
-	const status = "Package: ntfy\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.11.0\n"
 	for _, tc := range []struct {
 		pkg   string
 		fails bool
 	}{{"ntfy", false}, {"hello", false}, {"ntfy", true}} {
 		t.Run(fmt.Sprintf("%s, a delete fails: %v", tc.pkg, tc.fails), func(t *testing.T) {
 			b := newBox(t)
-			root := filepath.Join(b.top, "@gen-2")
-			dpkgStatus = filepath.Join(root, "var/lib/dpkg/status")
-			for f, c := range map[string]string{dpkgStatus: status, filepath.Join(root, "etc/fstab"): "/bootpart/agentbox/gens/gen-2 /boot none bind\n",
-				filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.dep"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.builtin"): ""} {
-				b.write(f, c)
-			}
-			for f, c := range map[string]string{"dpkg": "", "dpkg-divert": "", "lsinitrd": "echo '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/modules/7.0-1/btrfs.ko.zst'",
-				"systemd-nspawn": `case "$*" in *" -s install "*) echo "Inst ` + tc.pkg + ` [2.11.0] (2.11.0 x [arm64])" ;; esac`,
-				"cp":             `[ "$2" != --one-file-system ] || { shift 2; set -- -R "$@"; }; exec /bin/cp "$@"`} { // macOS' cp has no such flag
-				b.write(filepath.Join(b.dir, "bin", f), "#!/bin/sh\n"+c+"\n")
-				os.Chmod(filepath.Join(b.dir, "bin", f), 0o755)
-			}
+			base := b.buildable(tc.pkg)
 			for _, n := range []string{"ntfy-failed-gen-1", "ntfy-failed-gen-3", "ntfy-pre-gen-3", "tailscale-pre-gen-3"} {
 				b.write(filepath.Join(SnapshotsDir, n, "state"), "")
 			}
@@ -645,8 +652,7 @@ func TestBuildServices(t *testing.T) {
 				b.write(filepath.Join(b.dir, "fails-ntfy-pre-gen-3"), "")
 			}
 			acts := []Action{{Op: "Inst", Package: tc.pkg, Old: "2.11.0", Version: "2.11.0", Arch: "arm64"}}
-			got, err := Build(Job{BaseGen: "gen-2", BaseDpkg: Hash([]byte(status)), Actions: acts, End: func([]string) bool { return true },
-				Take: func(int) (string, error) { return "gen-4", nil }}, b.top)
+			got, err := Build(Job{Gen: "gen-4", BaseGen: "gen-2", BaseDpkg: base, Actions: acts, End: func([]string) bool { return true }}, b.top)
 			c := b.calls()
 			if tc.fails {
 				if err == nil || !strings.Contains(err.Error(), "ntfy-pre-gen-3") || slices.Contains(c, "snapshot_@gen-4") {
@@ -683,8 +689,8 @@ func TestMovesServices(t *testing.T) {
 	}
 }
 
-// checkServiceSnapshotName is FuzzServiceSnapshotName's body (#745 lands the target): a name parses only if it is exactly
-// one that agentbox writes, so a prune deletes nothing else.
+// checkServiceSnapshotName is FuzzServiceSnapshotName's body: a name parses only if it is exactly one that agentbox
+// writes, so a prune deletes nothing else.
 func checkServiceSnapshotName(t *testing.T, name string) {
 	svc, failed, gen, ok := parseServiceSnapshot(name)
 	var made []string
@@ -706,13 +712,19 @@ var serviceSnapshotSeeds = map[string]bool{"ntfy-pre-gen-3": true, "ntfy-pre-gen
 	"ntfy-pre-gen-+1": false, "ntfy-pre-gen-3/../../@gen-1": false, "../ntfy-pre-gen-3": false, "ntfy-pre-": false, "ntfy-pre-gen-3\n": false, "NTFY-pre-gen-3": false,
 	"ntfy-failed-gen-99999999999999999999": false, "ntfy": false, "": false, "ntfy-pre-gen-٣": false, "ntfy-pre-ntfy-pre-gen-3": false}
 
-func TestServiceSnapshotNameFuzzSeeds(t *testing.T) {
+func TestServiceSnapshotName(t *testing.T) {
 	for n, want := range serviceSnapshotSeeds {
-		checkServiceSnapshotName(t, n)
 		if _, _, _, ok := parseServiceSnapshot(n); ok != want {
 			t.Errorf("%q parses: %v", n, ok)
 		}
 	}
+}
+
+func FuzzServiceSnapshotName(f *testing.F) {
+	for n := range serviceSnapshotSeeds {
+		f.Add(n)
+	}
+	f.Fuzz(checkServiceSnapshotName)
 }
 
 // TestRestoreRecord: the record names both services' swaps for one trial, and a later trial's starts anew (#573).

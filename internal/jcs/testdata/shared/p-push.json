@@ -4,7 +4,7 @@
   "expiresAt": 1796000000000,
   "args": { "remote": "origin", "ref": "refs\/heads\/agent\/claude\/fix", "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
   "bound": { "remoteUrl": "https:\/\/github.com\/acme\/app", "ghNodeId": "R_kgDOAbc", "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-             "project": "app", "visibility": "private", "number": 0 },
+             "project": "app", "visibility": "private", "remote": "origin", "ref": "refs\/heads\/agent\/claude\/fix" },
   "agent": "\u0063laude",
   "task": "task_01JF0000000000000000000000",
   "chain": [ "human:boxadmin", "agent:claude" ],
