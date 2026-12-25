@@ -1777,11 +1777,11 @@ func TestNewestFollowsTheClose(t *testing.T) {
 	}
 }
 
-// #211 R91: a best-effort record type comes only from the producers §9 names: WITNESS, GATE_MISMATCH, PAD_OVERRUN,
-// PAUSE_PID_STALE, QUOTE and PASSKEY (#353) from rootd, ALERT from rootd and keys (a milestone 7 reason from rootd
-// alone, TestAlertReasons), cache records and an app's CONNECT (#736) from the proxy, LLM from keys, and DENY and
-// DENY_FLOOD by any enforcer but floor (TestRootdOnlyRecords) from all five. Any other sender is refused NOT_ALLOWED,
-// with a journal line.
+// #211 R91: a best-effort record type comes only from the producers §9 names: WITNESS, GATE_MISMATCH, PAUSE_PID_STALE,
+// QUOTE and PASSKEY (#353) from rootd, PAD_OVERRUN from rootd and agentboxd, BUS_STRIP from agentboxd (#949), ALERT from
+// rootd and keys (a milestone 7 reason from rootd alone, TestAlertReasons), cache records and an app's CONNECT (#736)
+// from the proxy, LLM from keys, and DENY and DENY_FLOOD by any enforcer but floor (TestRootdOnlyRecords) from all five.
+// Any other sender is refused NOT_ALLOWED, with a journal line.
 func TestBestEffortProducers(t *testing.T) {
 	b := newBox(t)
 	var logged []string
@@ -1791,7 +1791,8 @@ func TestBestEffortProducers(t *testing.T) {
 	for rec, from := range map[string][]string{
 		`{"type":"WITNESS","task":"task:T1","lines":1,"dropped":0}`:                                             {rootdProducer},
 		`{"type":"GATE_MISMATCH","task":"task:T1","kinds":["forged"]}`:                                          {rootdProducer},
-		`{"type":"PAD_OVERRUN","op":"ask.quote","code":"BUSY","ms":3}`:                                          {rootdProducer},
+		`{"type":"PAD_OVERRUN","op":"ask.quote","code":"BUSY","ms":3}`:                                          {rootdProducer, "agentboxd"},
+		`{"type":"BUS_STRIP","task":"task_01JF0000000000000000000001","op":"bus.task.send","count":2}`:          {"agentboxd"},
 		`{"type":"PAUSE_PID_STALE","agent":"alice","reason":"wrong_userns"}`:                                    {rootdProducer},
 		`{"type":"QUOTE","task":"task:T1","agent":"alice","items":[]}`:                                          {rootdProducer},
 		`{"type":"ALERT","reason":"reflect","task":"task:T1"}`:                                                  {rootdProducer, "keys"},
@@ -1872,7 +1873,8 @@ func TestOpProducers(t *testing.T) {
 			`{"type":"INTENT","opId":"op-x","name":"app.start"}`,                                                // reaches rootd
 			`{"type":"INTENT","opId":"op-x","name":"egress.allow","args":{"svc":"keys","entry":"example.com"}}`, // rootd's own edit
 			`{"type":"INTENT","opId":"op-x","name":"no.such.op"}`,
-			`{"type":"TAINT","subject":"task:T1","source":"x","origin":"admin"}`}
+			`{"type":"TAINT","subject":"task:T1","source":"x","origin":"admin"}`,
+			`{"type":"TAINT","subject":"task:T1","source":"x","signer":"boxadmin:ssh"}`} // who approved: rootd's to say (#949)
 		switch p {
 		case "agentboxd":
 			recs = append(recs, strings.Replace(ack, `"args"`, `"origin":"gate","args"`, 1)) // its own op, with an origin
