@@ -32,8 +32,10 @@
 #          leaves nothing. From inside a unit with the pull's properties, rootd-admin.sock and /run/systemd/private
 #          refuse it, agentbox's state is out of view, and 127.0.0.2 and approvald's port are unreachable while the gate
 #          registry answers; an io_uring_setup call ends with SIGSYS there, as io_uring makes sockets that the unit's
-#          limit on socket() never sees (#876), and returns outside it. The release's own base can't be removed; the
-#          good one can, and its archive goes.
+#          limit on socket() never sees (#876), and returns outside it. With the gate registry stopped, 20 pulls of the
+#          good base fail, and systemctl --failed, asked all the while, never lists a unit, while it lists at least one
+#          of 20 units that fail; app base add, app base list and the unit's journal each say why (#919). The release's
+#          own base can't be removed; the good one can, and its archive goes.
 # hub      within 5 min of the boot after install, the release's own base, pulled from Docker Hub, is ready, its
 #          config the pinned index's for the box's architecture, and podman loads it; with its archive gone, a rootd restart
 #          pulls it again within 5 min. Needs the internet.
@@ -165,9 +167,9 @@ hexof() { ref "$1" | sed 's/.*@sha256://'; }
 # blobs N: the registry's blob requests for repo N; layer N: those for its layer
 blobs() { grep -c "^/v2/gate/$1/blobs/" $R/requests || :; }
 layer() { grep -c "^/v2/gate/$1/blobs/$(awk -v n="$1-layer" '$1 == n {print $2}' $R/refs)\$" $R/requests || :; }
-# state REF: its state in app base list
+# state REF [KEY]: its state in app base list, or what the list gives for KEY
 state() { $B app base list | python3 -c 'import json,sys
-b=[x for x in json.load(sys.stdin)["bases"] if x["ref"]==sys.argv[1]]; print(b[0]["state"] if b else "unlisted")' "$1"; }
+b=[x for x in json.load(sys.stdin)["bases"] if x["ref"]==sys.argv[1]]; print(b[0].get(sys.argv[2],"") if b else "unlisted")' "$1" "${2:-state}"; }
 add() { $B app base add "$(ref "$1")" > /tmp/ig-add 2>&1; r=$?; cat /tmp/ig-add; return $r; }
 # none N: no archive or list line of repo N, no pull dir and no half-written archive left
 none() { [ ! -e "$IMG/bases/$(hexof "$1").tar" ] && [ ! -e "$IMG/bases/$(hexof "$1").config" ] && ! grep -qF "gate/$1:" $LIST &&
@@ -176,6 +178,9 @@ none() { [ ! -e "$IMG/bases/$(hexof "$1").tar" ] && [ ! -e "$IMG/bases/$(hexof "
 refused() { ! add "$1" && grep -q "\"code\":\"$2\"" /tmp/ig-add && none "$1"; }
 # unitlog SINCE: the pull units' journal since then, where a pull's own error goes
 unitlog() { journalctl -q -u 'osbuild-pull@*' --since "$1"; }
+# fail20 CMD: 20 runs of CMD, each of which fails; /tmp/ig-listed gets what systemctl --failed, run over and over, listed
+fail20() { touch /run/ig-loop; while [ -e /run/ig-loop ]; do systemctl --failed --no-legend --plain; done > /tmp/ig-listed & l=$! k=0
+  for i in $(seq 20); do "$@" || k=$((k+1)); done; rm /run/ig-loop; wait $l; echo "$k failed, listed: $(sort /tmp/ig-listed | uniq -c)"; [ $k = 20 ]; }
 # inpull: the probe below in a unit with an osbuild-pull@ unit's properties, the gate registry admitted
 inpull() { $B osbuild pull --props --test-registry $REG > /tmp/ig-props || return 1
   set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < /tmp/ig-props
@@ -265,6 +270,16 @@ check "from inside a unit with osbuild-pull@'s properties, as agentbox-pull: roo
   grep -q "^refused /var/lib/agentbox/control" /tmp/ig-probe.out && grep -q "^refused /run/agentbox-rootd " /tmp/ig-probe.out &&
   grep -qx "refused 127.0.0.2 5443" /tmp/ig-probe.out && grep -qx "refused 127.0.0.1 43100" /tmp/ig-probe.out && grep -qx "connected 127.0.0.1 5443" /tmp/ig-probe.out'
 check "  ... an io_uring_setup call ends with SIGSYS there, and returns outside the unit" 'grep -qx "io_uring SIGSYS" /tmp/ig-probe.out && /usr/bin/python3 -I $P | grep -qx "io_uring status 0"'
+# #919: the good base's archive goes aside, so that it is pulled again and app base list says how that ended
+mkdir -p /run/ig-aside && mv $IMG/bases/$G.tar $IMG/bases/$G.config /run/ig-aside/
+systemctl stop ig-registry.service; T0=$(date "+%Y-%m-%d %H:%M:%S"); sleep 1
+check "a registry that refuses the connection: app base add fails 20 times, and systemctl --failed, asked all the while, lists no unit (#919)" '
+  fail20 add good && [ ! -s /tmp/ig-listed ] && [ -z "$(ls -A $IMG/pull)" ]'
+check "  ... it lists at least one of 20 units that fail under systemd-run --wait --collect" 'fail20 systemd-run --wait --quiet --collect false && grep -q "^run-" /tmp/ig-listed'
+check "  ... app base add, app base list and the unit's journal each say why the pull failed, and that journal holds no failed unit" '
+  w="connection refused"; grep -q "$w" /tmp/ig-add && [ "$(state "$(ref good)")" = failed ] && state "$(ref good)" error | grep "$w" &&
+  unitlog "$T0" | grep -q "$w" && ! unitlog "$T0" | grep "Failed with result" && journalctl -q -u "run-*" --since "$T0" | grep -q "Failed with result"'
+mv /run/ig-aside/$G.tar /run/ig-aside/$G.config $IMG/bases/ && rmdir /run/ig-aside
 check "app base remove keeps the release's own base" '! $B app base remove "$REL" && grep -qxF "$REL" $LIST'
 check "app base remove of the good base unlists it, and its archive goes" '$B app base remove "$(ref good)" && ! grep -qF "gate/good:" $LIST &&
   [ ! -e $IMG/bases/$G.tar ] && [ ! -e $IMG/bases/$G.config ]'

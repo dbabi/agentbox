@@ -22,6 +22,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/task"
 )
 
@@ -89,15 +90,13 @@ func copyDir(t *testing.T, from, to string) {
 }
 
 // baseRig is a gitRig whose rootd keeps its bases in the test's dirs. Its pull units are fakes: each copies the
-// layout served[ref] into the unit's dir, or fails with fail[ref] after writing refused[ref] there, and units records
-// each unit rootd started.
+// layout served[ref] into the unit's dir, or fails with fail[ref], and units records each unit rootd started.
 type baseRig struct {
 	*gitRig
 	list, dir, pulls string
 	mu               sync.Mutex
 	served           map[string]string // ref: a layout dir
 	fail             map[string]error
-	refused          map[string]string // ref: what the unit writes in refused.json
 	units            []pull.Unit
 	hold             chan struct{} // when set, a unit waits on it
 }
@@ -107,18 +106,15 @@ func newBaseRig(t *testing.T) *baseRig {
 	d := t.TempDir()
 	os.MkdirAll(filepath.Join(d, "images"), 0o755)
 	b := &baseRig{gitRig: g, list: filepath.Join(d, "control/apps/bases.list"), dir: filepath.Join(d, "images/bases"), pulls: filepath.Join(d, "images/pull"),
-		served: map[string]string{}, fail: map[string]error{}, refused: map[string]string{}}
+		served: map[string]string{}, fail: map[string]error{}}
 	g.s.cfg.BasesList, g.s.cfg.BasesDir, g.s.cfg.PullDir = b.list, b.dir, b.pulls
 	g.s.basePull = func(ctx context.Context, u pull.Unit) error {
 		b.mu.Lock()
 		b.units = append(b.units, u)
-		src, err, ref, hold := b.served[u.Ref.String()], b.fail[u.Ref.String()], b.refused[u.Ref.String()], b.hold
+		src, err, hold := b.served[u.Ref.String()], b.fail[u.Ref.String()], b.hold
 		b.mu.Unlock()
 		if hold != nil {
 			<-hold
-		}
-		if ref != "" {
-			os.WriteFile(filepath.Join(u.Work, pull.Refusal), []byte(ref), 0o600)
 		}
 		if err != nil {
 			return err
@@ -306,15 +302,15 @@ func TestBaseAdd(t *testing.T) {
 			t.Errorf("%s: audit records %s", name, recs)
 		}
 	}
-	// the unit's own typed refusal: its code in the reply; a code that is none of image's, or a refused.json that is a
-	// symlink, is no code
+	// an error the unit names: its reason in the reply and the audit log, and its code if that is one of image's
 	onbuild := image.Ref{Registry: "registry.example", Repo: "gate/onbuild", Digest: shaOf([]byte("onbuild"))}
-	for refusal, want := range map[string]string{`{"code":"IMAGE_CONFIG","detail":"\"OnBuild\" in \"config\"\u001b[2J"}`: image.ConfigKey,
-		`{"code":"ROOT_PLEASE","detail":"x"}`: "", `not json`: ""} {
-		b.refused[onbuild.String()], b.fail[onbuild.String()] = refusal, errors.New("exit status 1")
+	for code, want := range map[string]any{image.ConfigKey: image.ConfigKey, "ROOT_PLEASE": nil, "": nil} {
+		b.fail[onbuild.String()] = &fetchunit.Failed{Unit: "osbuild-pull@b1.service", Code: code, Detail: "connection refused"}
+		chain := b.chain()
 		rep := b.admin("apps.base.add", onbuild.String())
-		if rep["ok"] != false || (rep["code"] != nil) != (want != "") || want != "" && rep["code"] != want || strings.Contains(fmt.Sprint(rep["error"]), "\x1b") {
-			t.Errorf("refused.json %s: %v", refusal, rep)
+		if rep["ok"] != false || rep["code"] != want || !strings.Contains(fmt.Sprint(rep["error"]), "connection refused") ||
+			!strings.Contains(strings.TrimPrefix(b.chain(), chain), "connection refused") {
+			t.Errorf("code %q: %v", code, rep)
 		}
 	}
 	// the cap
