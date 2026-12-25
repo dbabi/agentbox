@@ -59,10 +59,11 @@ type podmanRun func(ctx context.Context, a accounts.App, unit string, out io.Wri
 // those copies count in its owner's 1/N.
 //
 // The call shares the app's part of RAM with the app's pod, and must never be why the kernel ends the pod (#926). left,
-// what the part has left (appMem), is its MemoryMax=, 0 for none: a call that needs more is ended in its own cgroup. If
-// the app grows meanwhile and the part fills up, OOMScoreAdjust= has the kernel end podman, however little it holds: 1000
-// counts as a whole part more, and the pod's units have 0 (apprun.Files). But not for ps: it makes the pause process
-// (appPause), which keeps the value and would be the first to go whenever the part is full.
+// what the part has left (appMem), is its MemoryMax=, 0 for none: a call that needs more is ended in its own cgroup, and
+// waits for the disk before that, as the slice does (inPart). If the app grows meanwhile and the part fills up,
+// OOMScoreAdjust= has the kernel end podman, however little it holds: 1000 counts as a whole part more, and the pod's
+// units have 0 (apprun.Files). But not for ps: it makes the pause process (appPause), which keeps the value and would be
+// the first to go whenever the part is full.
 func podmanArgv(a accounts.App, unit string, left uint64, args ...string) []string {
 	max := podmanMax
 	if unit != "" {
@@ -71,7 +72,7 @@ func podmanArgv(a accounts.App, unit string, left uint64, args ...string) []stri
 	argv := []string{"systemd-run", "--user", "-M", a.User() + "@", "--pipe", "--wait", "--collect", "--quiet",
 		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(max.Seconds())), "--setenv=TMPDIR=" + a.Storage()}
 	if left > 0 {
-		argv = append(argv, "-p", "MemoryMax="+strconv.FormatUint(left, 10))
+		argv = append(argv, "-p", "MemoryMax="+strconv.FormatUint(left, 10), "-p", "MemoryHigh="+highUnder(left))
 	}
 	if args[0] != "ps" {
 		argv = append(argv, "-p", "OOMScoreAdjust=1000")
@@ -158,11 +159,23 @@ func (s *server) appMem(a accounts.App) (part, left uint64) {
 // errPartFull is in the error of an app's step that the kernel ended for its part of RAM: EFFECT_FAILED{memory} (failWhat).
 var errPartFull = errors.New("the kernel ended it, as the app's part of RAM is full")
 
-// inPart runs a step of app a that needs memory of the app's part: a podman call, or the start of its pod. When it fails
-// and the kernel ended a process of the slice meanwhile because the slice, or a call's own limit in it, was full, its
-// error is errPartFull too. The slice's counts hold those of all below it, a unit's that is gone too; a kill because the
-// whole box is out of RAM raises oom_kill alone.
+// inPart runs a step of app a that needs memory of the app's part: a podman call, or the start of its pod. The caller has
+// the app's lock (appLockKey). When the step fails and the kernel ended a process of the slice meanwhile because the
+// slice, or a call's own limit in it, was full, its error is errPartFull too. The slice's counts hold those of all below
+// it, a unit's that is gone too; a kill because the whole box is out of RAM raises oom_kill alone.
+//
+// podman writes an image into the page cache faster than a slow disk takes it, and the kernel can free no such page before
+// the disk has it. At memory.max it doesn't wait for the disk, it ends podman. So for the step the slice has a memory.high
+// a little below the part (highUnder): past it the kernel takes back what it can from the whole slice, dentries and inodes
+// too, which a write to btrfs can't free, and then has whoever takes memory wait. Outside a step a slice has no
+// memory.high (accounts.AppSliceDropIn): it would slow an app down that ought to end. systemd doesn't know of this one, so
+// its reload sets max again, for what is left of the step.
 func (s *server) inPart(a accounts.App, step func() error) error {
+	ownPodman()
+	if part, _ := s.appMem(a); part > 0 {
+		s.partHigh(a, highUnder(part))
+		defer s.partHigh(a, "max")
+	}
 	before := cgroupKeys(s.appSlice(a), "memory.events")
 	err := step()
 	if err == nil {
@@ -173,6 +186,36 @@ func (s *server) inPart(a accounts.App, step func() error) error {
 		err = fmt.Errorf("%w: %w (%d MiB)", err, errPartFull, part>>20)
 	}
 	return err
+}
+
+// ownPodman reads podman's program, so that its pages of the page cache count as rootd's: a page counts in the cgroup that
+// read it from the disk. In an app's part these 40 MB would go whenever the part is short, and podman would wait for the
+// disk to read them again. Those that are in the page cache stay whose they are, so rootd reads them at its start too,
+// before the apps' own starts do (reconcileApps).
+func ownPodman() {
+	if f, err := os.Open(task.Podman); err == nil {
+		io.Copy(io.Discard, f)
+		f.Close()
+	}
+}
+
+// highUnder is the memory.high below a limit of max bytes that has its processes wait for the disk (inPart): a sixteenth
+// less, at most 64 MiB.
+func highUnder(max uint64) string {
+	return strconv.FormatUint(max-min(max/16, 64<<20), 10)
+}
+
+// partHigh sets the memory.high of app a's slice. O_NONBLOCK: without it the write takes pages back itself, for as long as
+// the app takes them again, and rootd would hang in it.
+func (s *server) partHigh(a accounts.App, v string) {
+	f, err := os.OpenFile(filepath.Join(s.appSlice(a), "memory.high"), os.O_WRONLY|os.O_TRUNC|syscall.O_NONBLOCK, 0)
+	if err == nil {
+		_, err = f.WriteString(v)
+		f.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) { // no slice: no process
+		log.Printf("%s: memory.high: %v", a.User(), err)
+	}
 }
 
 // failWhat is the EFFECT_FAILED what of an effect that failed with err.

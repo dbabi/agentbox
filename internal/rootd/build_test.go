@@ -756,7 +756,7 @@ func TestPodmanArgv(t *testing.T) {
 	// stages its image copies in TMPDIR, the host's /var/tmp unless set
 	tmp := "--setenv=TMPDIR=" + a.Storage()
 	for _, w := range []string{"systemd-run --user -M app-7@ --pipe --wait --collect --quiet", "--unit=agentbox-build-pnd_1", "-p Delegate=yes",
-		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", tmp, "-p MemoryMax=52428800 -p OOMScoreAdjust=1000 ",
+		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", tmp, "-p MemoryMax=52428800 -p MemoryHigh=49152000 -p OOMScoreAdjust=1000 ",
 		task.Podman + " --cgroup-manager=cgroupfs build ctx"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("the build's argv %q lacks %q", got, w)
@@ -764,10 +764,10 @@ func TestPodmanArgv(t *testing.T) {
 	}
 	got = strings.Join(podmanArgv(a, "", 0, "save", "x"), " ")
 	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.Contains(got, tmp) || !strings.HasSuffix(got, " -p OOMScoreAdjust=1000 "+task.Podman+" save x") ||
-		strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") || strings.Contains(got, "MemoryMax") {
+		strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") || strings.Contains(got, "Memory") {
 		t.Errorf("a save's argv %q", got)
 	}
-	if got = strings.Join(podmanArgv(a, "", 1<<20, "ps", "-q"), " "); !strings.Contains(got, "-p MemoryMax=1048576 ") || strings.Contains(got, "OOMScoreAdjust") {
+	if got = strings.Join(podmanArgv(a, "", 1<<20, "ps", "-q"), " "); !strings.Contains(got, "-p MemoryMax=1048576 -p MemoryHigh=983040 ") || strings.Contains(got, "OOMScoreAdjust") {
 		t.Errorf("a ps's argv %q", got)
 	}
 }
@@ -778,7 +778,9 @@ func setPart(t *testing.T, s *server, a accounts.App, part string, held uint64) 
 	t.Helper()
 	must(t, os.MkdirAll(s.appSlice(a), 0o755))
 	stat := fmt.Sprintf("anon %d\nfile 68157440\nkernel 3145728\nshmem 1048576\nsock 0\nslab_reclaimable 1048576\nslab_unreclaimable 1048576\n", held-3<<20)
-	must(t, os.WriteFile(filepath.Join(s.appSlice(a), "memory.max"), []byte(part+"\n"), 0o644), os.WriteFile(filepath.Join(s.appSlice(a), "memory.stat"), []byte(stat), 0o644))
+	for f, v := range map[string]string{"memory.max": part + "\n", "memory.high": "max\n", "memory.stat": stat} {
+		must(t, os.WriteFile(filepath.Join(s.appSlice(a), f), []byte(v), 0o644))
+	}
 }
 
 // oomEvent counts an OOM in app a's slice, as the kernel does: full, when the slice or a cgroup in it was at its limit,
@@ -843,6 +845,38 @@ func TestInPart(t *testing.T) {
 		if got != c.want || failWhat(err) != what || c.err != nil && !errors.Is(err, own) {
 			t.Errorf("%s: %q, what %q", c.name, got, failWhat(err))
 		}
+	}
+}
+
+// #926: while a step runs in an app's part, the app's slice has a memory.high a sixteenth of the part below it, at
+// most 64 MiB, so a podman call that writes faster than the disk waits for it. After the step the slice has none again, also
+// when it failed. A slice with no part gets none. rootd never waits in the write.
+func TestInPartHigh(t *testing.T) {
+	s, a := &server{}, accounts.App{M: 7}
+	s.cfg.Tasks.Cgroup = t.TempDir()
+	high := func() string {
+		b, _ := os.ReadFile(filepath.Join(s.appSlice(a), "memory.high"))
+		return strings.TrimSpace(string(b))
+	}
+	for _, c := range []struct{ max, during string }{
+		{"max", "max"}, {"75497472", "70778880"}, {"536870912", "503316480"}, {"2147483648", "2080374784"},
+	} {
+		setPart(t, s, a, c.max, 20<<20)
+		for _, want := range []error{nil, errors.New("exit status 1")} {
+			var during string
+			if err := s.inPart(a, func() error { during = high(); return want }); err != want || during != c.during || high() != "max" {
+				t.Errorf("a part of %s: memory.high %q during the step, %q after it (%v); want %q and max", c.max, during, high(), err, c.during)
+			}
+		}
+	}
+	// the write never waits: O_NONBLOCK, without which the open of a pipe that nobody reads would wait too
+	p, done := filepath.Join(s.appSlice(a), "memory.high"), make(chan bool)
+	must(t, os.Remove(p), syscall.Mkfifo(p, 0o600))
+	go func() { s.partHigh(a, "max"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the write of a memory.high waits")
 	}
 }
 

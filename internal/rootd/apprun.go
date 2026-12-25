@@ -755,6 +755,9 @@ func (s *server) reconcileApps() {
 		log.Printf("apps at start: %v", err)
 		return
 	}
+	if slices.ContainsFunc(apps, accounts.App.Live) {
+		ownPodman()
+	}
 	for _, a := range apps {
 		if a.State != "running" {
 			if err := resolve.RemoveAppList(s.cfg.EgressDir, a.M); err != nil {

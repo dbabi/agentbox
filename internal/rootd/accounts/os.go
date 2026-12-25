@@ -109,7 +109,8 @@ func SliceDropIn(n, apps int) string {
 }
 
 // AppSliceDropIn is the slice limits of each of n live apps (#746): equal parts of 15% of RAM, the agents' limits
-// otherwise, so an app's pods and builds can't take an agent's part or the box's own.
+// otherwise, so an app's pods and builds can't take an agent's part or the box's own. While a podman call or a start runs
+// in a slice, rootd sets its memory.high by hand (rootd's inPart).
 func AppSliceDropIn(n int) string {
 	return sliceDropIn(fmt.Sprintf("Live apps: %d, each with an equal part of 15%% of RAM and no swap.", n), appsPart/n)
 }
