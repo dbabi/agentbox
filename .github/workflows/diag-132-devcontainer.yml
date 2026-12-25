@@ -1,0 +1,61 @@
+# Temporary, never merged, for #132: the devcontainer gate and the tasks gate on amd64 boxes with BIOS under KVM. The tasks
+# gate names the arm64 VM's parts, so this swaps those names for amd64's. This branch is deleted once its results are read.
+name: diag-132
+on:
+  push:
+    branches: [diag-132-devcontainer]
+permissions:
+  contents: read
+jobs:
+  gate:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: devcontainer, run: hack/devcontainer-gate.sh bios install devcontainer}
+          - {name: tasks, run: hack/tasks-gate.sh install checks}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      # the runner's own DNS must give the address of every origin: no gate here may look one up another way
+      - run: getent hosts pkgs.tailscale.com archive.ubuntu.com security.ubuntu.com snapshot.ubuntu.com github.com
+      - run: hack/ci-apt.sh qemu-system-x86 qemu-utils ovmf swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd podman
+      - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h .
+      - run: |
+          f=ubuntu-26.04.1-live-server-amd64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      - name: amd64's names in the tasks gate, and the amd64 CLI's SHA-256
+        run: |
+          sed -i 's|hack/gate.sh none >>|hack/gate.sh none bios >>|
+            s|claude-code-linux-arm64|claude-code-linux-x64|g
+            s|linux/arm64|linux/amd64|g
+            s|GOARCH=arm64|GOARCH=amd64|g
+            s|-arch arm64|-arch amd64|g
+            s|image/linux-arm64/|image/linux-amd64/|g
+            s|sha256:bbf0c3acf77c22871590aa7e904b993b20c780696ecf5aa7c04ca1fc0ed1496d|sha256:a8acf325a119cb4859b1ceb593341dd917bfdad2114561165e91a607ea2ba0c3|' hack/tasks-gate.sh
+          echo '40ff30c5768723958032132065e6fcdd1e2dc3a2b3ff9a0bf36c6620ef1c40ef  anthropic-ai-claude-code-linux-x64-2.1.330.tgz' >> hack/SHA256SUMS
+          git diff -U0 hack | grep '^[-+]' | cut -c1-170
+      # a Mac's sh is bash in this mode, and the gates are written for it
+      - run: timeout 8400 bash --posix -O xpg_echo ${{ matrix.run }} </dev/null
+      - if: always()
+        run: tail -n 200 .vm/*-gate.txt; for f in .vm/*-gate.log; do echo "=== $f"; tail -n 60 "$f"; done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag-132-${{ matrix.name }}
+          retention-days: 14
+          include-hidden-files: true # .vm is a dot dir; only these logs go up, never .vm/keys or .vm/id_vm
+          path: |
+            .vm/*-gate*.txt
+            .vm/*-gate*.log
+            .vm/gate-*.txt
+            .vm/install.log
+            .vm/boot-*.log
