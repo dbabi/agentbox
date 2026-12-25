@@ -294,7 +294,8 @@ func checkWitness(t *testing.T, got, want []string) {
 	}
 }
 
-// tools/list is gen/mcp-tools.json's tools, from the compiled registry, with x-agentbox-audit dropped: 48 of them.
+// tools/list is gen/mcp-tools.json's tools, from the compiled registry, with x-agentbox-audit dropped: 44 of them, and
+// none of the four that a later release runs (#949).
 func TestToolsList(t *testing.T) {
 	b, err := os.ReadFile("../../gen/mcp-tools.json")
 	if err != nil {
@@ -320,8 +321,13 @@ func TestToolsList(t *testing.T) {
 		drop(tl)
 	}
 	want, _ := json.Marshal(doc.Tools)
-	if !bytes.Equal(want, ops.MCPTools()) || bytes.Contains(ops.MCPTools(), []byte("x-agentbox-audit")) || len(doc.Tools) != 48 {
+	if !bytes.Equal(want, ops.MCPTools()) || bytes.Contains(ops.MCPTools(), []byte("x-agentbox-audit")) || len(doc.Tools) != 44 {
 		t.Fatalf("%d tools; MCPTools is not gen/mcp-tools.json less its audit classes", len(doc.Tools))
+	}
+	for _, name := range []string{"bus.task.claim", "bus.lease.acquire", "bus.lease.heartbeat", "bus.lease.release"} {
+		if bytes.Contains(ops.MCPTools(), []byte(`"`+name+`"`)) {
+			t.Errorf("%s is listed", name)
+		}
 	}
 }
 

@@ -194,7 +194,20 @@ func osInstallP() approval.P {
 
 func mergeP() approval.P {
 	return taskP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": dstOid},
-		map[string]any{"project": "app", "srcOid": srcOid, "dstOid": dstOid})
+		map[string]any{"project": "app", "srcOid": srcOid, "dstOid": dstOid, "taintsMain": ""})
+}
+
+// clearP is a workspace clear (#949) with n high-risk items, of which mismatch don't match what they should be, and
+// its diff.
+func clearP(n, mismatch string) (approval.P, map[string]string) {
+	const diff = "change .claude/settings.json\nadd 40 entries: node_modules/left-pad/"
+	p := humanStarted("taint.clear", map[string]any{"subject": "workspace:claude#2", "contentId": "snap_01M90Q8680Y1Y2C05BDH67YDC1"},
+		map[string]any{"epoch": json.Number("7"), "base": "", "treeDigest": strings.Repeat("7", 64), "controlPaths": json.Number("1"),
+			"controlDigest": strings.Repeat("8", 64), "added": json.Number("40"), "changed": json.Number("1"), "deleted": json.Number("0"),
+			"notShown": json.Number("0"), "gitMoves": json.Number("0"), "commits": json.Number("0"), "report": strings.Repeat("9", 64),
+			"highRisk": json.Number(n), "mismatch": json.Number(mismatch), "diff": hashed(diff)})
+	p.Agent = "claude"
+	return p, map[string]string{"diff": diff}
 }
 
 func prP() (approval.P, map[string]string) {
@@ -319,6 +332,12 @@ func TestLaptopRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	flip := func(s string, at int) string { b := []byte(s); b[at] ^= 1; return string(b) }
+	digit := func(s string) string { // s with another last hex digit
+		if s[63] == '0' {
+			return s[:63] + "1"
+		}
+		return s[:63] + "0"
+	}
 	for _, c := range []struct {
 		name, reply, word string
 	}{
@@ -330,6 +349,7 @@ func TestLaptopRefusals(t *testing.T) {
 		{"a missing plaintext", getLine(t, p, map[string]string{"title": "fix it"}, nil), "hash_mismatch"},
 		{"an extra plaintext", getLine(t, p, map[string]string{"title": "fix it", "body": "the body", "base": "main"}, nil), "hash_mismatch"},
 		{"another digest", getLine(t, p, plain, func(m map[string]any) { m["registryDigest"] = strings.Repeat("0", 64) }), "registry_mismatch"},
+		{"a digest with one other digit", getLine(t, p, plain, func(m map[string]any) { m["registryDigest"] = digit(ops.Digest()) }), "registry_mismatch"},
 		{"a re-spaced p with a matching h", getLine(t, p, plain, func(m map[string]any) { m["p"], m["h"] = spaced.String(), approval.HashHex(spaced.Bytes()) }), "not_canonical"},
 		{"two lines", good + good, "bad_reply"},
 		{"no line end", strings.TrimSuffix(good, "\n"), "bad_reply"},
@@ -343,7 +363,7 @@ func TestLaptopRefusals(t *testing.T) {
 		{"an expired row", getLine(t, p, plain, func(m map[string]any) { m["state"], m["reason"] = "expired", "ASK_EXPIRED" }), "approval_stale"},
 		{"members with a single's P", getLine(t, p, plain, func(m map[string]any) { m["members"] = []any{} }), "bad_reply"},
 		{"an ask.batch's P with no members", getLine(t, p, map[string]string{}, func(m map[string]any) { m["p"], m["h"] = string(bc), approval.HashHex(bc) }), "bad_reply"},
-		{"a P no template places", getLine(t, taskP("procedural.set", map[string]any{"body": "x"}, map[string]any{}), map[string]string{}, nil), "render_refused"},
+		{"a P no template places", getLine(t, taskP("procedural.set", map[string]any{"body": hashed("x")}, map[string]any{}), map[string]string{"body": "x"}, nil), "render_refused"},
 		{"the box's not_found", `{"ok":false,"reason":"not_found"}` + "\n", "not_found"},
 		{"a reason the registry lists no reply for", `{"ok":false,"reason":"quota_fence","error":"wait"}` + "\n", "refused"},
 	} {
@@ -374,6 +394,8 @@ func TestLaptopPrompts(t *testing.T) {
 		map[string]any{"name": "alice", "sshPub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop",
 			"fingerprint": "SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo"})
 	pr, plain := prP()
+	normal, diff := clearP("0", "0")
+	risky, _ := clearP("51", "1")
 	for _, c := range []struct {
 		name  string
 		p     approval.P
@@ -406,6 +428,15 @@ func TestLaptopPrompts(t *testing.T) {
 		{"  ... y", pr, plain, "y\n", false},
 		{"  ... YES", pr, plain, "YES\n", false},
 		{"  ... yes and more", pr, plain, "yes please\n", false},
+		// #949: a clear asks for the high-risk items, then for those that don't match, and for yes when there are none
+		{"taint.clear with no high-risk item: yes", normal, diff, "yes\n", true},
+		{"  ... 0", normal, diff, "0\n", false},
+		{"taint.clear with 51 high-risk items, 1 of which doesn't match: 51, then 1", risky, diff, "51\n1\n", true},
+		{"  ... only 51", risky, diff, "51\n", false},
+		{"  ... 1, then 51", risky, diff, "1\n51\n", false},
+		{"  ... 50, then 1", risky, diff, "50\n1\n", false},
+		{"  ... 051, then 1", risky, diff, "051\n1\n", false},
+		{"  ... yes, then yes", risky, diff, "yes\nyes\n", false},
 	} {
 		if c.plain == nil {
 			c.plain = map[string]string{}
@@ -722,8 +753,10 @@ func TestLaptopPasskeyConfirm(t *testing.T) {
 // holds exactly P's texts, and whose Doc renders with only printable lines and at least one prompt.
 func FuzzPendingReply(f *testing.F) {
 	pr, plain := prP()
+	risky, diff := clearP("51", "1")
 	for _, s := range []string{
 		getLine(f, mergeP(), map[string]string{}, nil),
+		getLine(f, risky, diff, nil),
 		getLine(f, pr, plain, nil),
 		getLine(f, allowP("2"), map[string]string{}, nil),
 		getLine(f, confirmP(regID), map[string]string{}, nil),

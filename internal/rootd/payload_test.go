@@ -464,7 +464,8 @@ func TestPAuditHead(t *testing.T) {
 	}
 }
 
-// #347 TestMatchKey: the match key is approval.MatchKey(name, args minus the free text, bound minus the marker), pinned
+// #347 TestMatchKey: the match key is approval.MatchKey(name, args minus the free text, bound minus the marker and a
+// merge's taintsMain), pinned
 // per git op. It holds no task, no marker and no free text: a new title alone is the same question, a new body a new
 // one (its hash, taken before the marker, is in bound).
 func TestMatchKey(t *testing.T) {
@@ -500,6 +501,15 @@ func TestMatchKey(t *testing.T) {
 			}
 		}
 		delete(bound, "marker")
+		if v, ok := bound["taintsMain"]; ok { // #949: whether the merge taints main is no part of the question
+			delete(bound, "taintsMain")
+			for _, v := range []any{v, true, false} {
+				b := binding{args: p.Args, bound: with(bound, "taintsMain", v)}
+				if k, err := matchKey(o, b); err != nil || k != key {
+					t.Errorf("%s with taintsMain %v: match key %s, want %s (%v)", c.name, v, k, key, err)
+				}
+			}
+		}
 		if k, err := approval.MatchKey(c.name, structural, bound); err != nil || k != key {
 			t.Errorf("%s: match key %s, approval.MatchKey of its P %s (%v)", c.name, key, k, err)
 		}
@@ -1045,15 +1055,96 @@ func m7Cases() []pCase {
 	}
 }
 
-// buildSeeds are FuzzBuildP's seeds: each golden case and milestone 7's, as JSON.
+// m8Cases are milestone 8's templated ops (#949), with no executor yet, as their binders will bind them: a clear of a
+// workspace and one of a branch, a release, a purge, and a merge that taints main.
+func m8Cases() []pCase {
+	clear := map[string]any{"epoch": int64(7), "base": "snap_01JF0000000000000000000001", "treeDigest": sha("tree"), "controlPaths": int64(1),
+		"controlDigest": sha("control"), "added": int64(40), "changed": int64(3), "deleted": int64(0), "notShown": int64(1), "gitMoves": int64(2),
+		"commits": int64(4), "report": sha("report"), "highRisk": int64(51), "mismatch": int64(1), "diff": "change .claude/settings.json\nchange src/app.js"}
+	return []pCase{
+		{"taint.clear", true, map[string]any{"subject": "workspace:claude#2", "contentId": "snap_01JF0000000000000000000000"}, clear},
+		{"taint.clear", true, map[string]any{"subject": "ref:claude/app:refs/heads/fix", "contentId": oidA},
+			with(clear, "base", "", "treeDigest", "", "controlDigest", "", "report", "", "highRisk", int64(0), "mismatch", int64(0))},
+		{"memory.review", true, map[string]any{"factId": "fact_01JF0000000000000000000000", "decision": "release", "bodyHash": sha("Run make.")},
+			map[string]any{"scope": "agent/claude", "author": "claude", "tainted": true, "wsBound": false, "title": "Build", "body": "Run make."}},
+		{"memory.purge", true, map[string]any{"factId": "fact_01JF0000000000000000000000"},
+			map[string]any{"bodyHash": sha("Run make."), "scope": "project/app", "state": "forgotten"}},
+		{"repo.merge", false, map[string]any{"p": "app", "srcOid": oidB, "dstOid": oidA},
+			map[string]any{"project": "app", "srcOid": oidB, "dstOid": oidA, "taintsMain": true}},
+	}
+}
+
+// TestBuildPMilestone8 (#949): the builder makes each of milestone 8's approvals from a full set of bound keys, and a
+// human can read it. With one key less, one more or a value outside its kind it makes none.
+func TestBuildPMilestone8(t *testing.T) {
+	wrong := map[string][]any{"epoch": {int64(-1), "7"}, "base": {"main", "snap_1"}, "treeDigest": {"abc"}, "controlPaths": {int64(-1)}, "controlDigest": {"abc"},
+		"added": {int64(-1)}, "changed": {int64(-1)}, "deleted": {int64(-1)}, "notShown": {int64(-1)}, "gitMoves": {int64(-1)}, "commits": {int64(-1)},
+		"report": {"abc"}, "highRisk": {int64(-1), "", "51"}, "mismatch": {int64(-1), "", true}, "diff": {int64(1)}, "scope": {"agent/Claude", "project/", ""},
+		"author": {"Claude", ""}, "tainted": {"true", ""}, "wsBound": {int64(0), ""}, "title": {int64(1)}, "body": {true}, "bodyHash": {"abc", ""},
+		"state": {"purged", ""}, "project": {"a b", ""}, "srcOid": {"abc", ""}, "dstOid": {"abc"}, "taintsMain": {"true", int64(1)}}
+	for _, c := range m8Cases() {
+		build := func(bound map[string]any) (storedP, error) { return buildP(fixedIn(c.name, c.args, bound, c.human)) }
+		st, err := build(c.bound)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		lp, err := loadP(st.op, st.h, sql.NullString{String: st.plaintext, Valid: true}, true)
+		if err == nil {
+			o, _ := ops.Lookup(c.name)
+			_, err = render.Single(o, &lp.P, lp.plain, false)
+		}
+		if err != nil {
+			t.Errorf("%s: no human can read it: %v", c.name, err)
+		}
+		if st, err := build(with(c.bound, "extra", "x")); err == nil {
+			t.Errorf("%s with a key more: built %s", c.name, st.op)
+		}
+		for k := range c.bound {
+			less := maps.Clone(c.bound)
+			delete(less, k)
+			if st, err := build(less); err == nil {
+				t.Errorf("%s without %s: built %s", c.name, k, st.op)
+			}
+			if len(wrong[k]) == 0 {
+				t.Errorf("%s: no wrong value for %s", c.name, k)
+			}
+			for _, v := range wrong[k] {
+				if st, err := build(with(c.bound, k, v)); err == nil {
+					t.Errorf("%s with %s %v: built %s", c.name, k, v, st.op)
+				}
+			}
+		}
+	}
+}
+
+// buildCases are what FuzzBuildP starts from: each golden case, milestone 7's and milestone 8's.
+func buildCases() []pCase { return slices.Concat(goldenCases(), m7Cases(), m8Cases()) }
+
+// buildSeeds are FuzzBuildP's seeds: each of buildCases, as JSON.
 func buildSeeds() [][3]any {
 	var out [][3]any
-	for i, c := range slices.Concat(goldenCases(), m7Cases()) {
+	for i, c := range buildCases() {
 		a, _ := json.Marshal(c.args)
 		b, _ := json.Marshal(c.bound)
 		out = append(out, [3]any{uint8(i), a, b})
 	}
 	return out
+}
+
+// TestBuildSeeds (#949): a seed that the builder refuses proves nothing, so each one makes a P, as FuzzBuildP reads it.
+func TestBuildSeeds(t *testing.T) {
+	for i, s := range buildSeeds() {
+		args, err := ops.Decode(s[1].([]byte))
+		bound, err2 := ops.Decode(s[2].([]byte))
+		if err != nil || err2 != nil {
+			t.Fatal(err, err2)
+		}
+		c := buildCases()[i]
+		if _, err := buildP(fixedIn(c.name, args.(map[string]any), bound.(map[string]any), false)); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
 }
 
 // FuzzBuildP (#347): whatever args and bound inputs reach the one builder for any op with an executor, it refuses them
@@ -1066,7 +1157,7 @@ func FuzzBuildP(f *testing.F) {
 	}
 	f.Add(uint8(7), []byte(`{"name":"alice","sshPub":"`+sshKey+`"}`), []byte(`{"name":"alice","sshPub":"`+sshKey+`","fingerprint":"`+sshFinger+`"}`), true)
 	f.Add(uint8(2), []byte(`{"remote":"origin","number":7,"body":"\ud800"}`), []byte(`{}`), false)
-	cases := slices.Concat(goldenCases(), m7Cases())
+	cases := buildCases()
 	f.Fuzz(func(t *testing.T, sel uint8, args, bound []byte, human bool) {
 		c := cases[int(sel)%len(cases)]
 		a, err := ops.Decode(args)
