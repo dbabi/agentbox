@@ -12,8 +12,8 @@ import (
 )
 
 // MaxDepth and MaxValues cap a request body's JSON before keys builds its tree (#315): the tree costs tens of bytes a
-// value whatever the body's size, and the checks recurse once a level. The recorded Claude Code and Codex requests
-// nest 10 and 16 levels deep, in their tool schemas; a long session adds values, not levels.
+// value whatever the body's size, and the checks recurse once a level. The recorded requests of Claude Code, Codex and
+// opencode nest 12, 16 and 12 levels deep, in their tool schemas; a long session adds values, not levels.
 const (
 	MaxDepth  = 64
 	MaxValues = 1 << 18
