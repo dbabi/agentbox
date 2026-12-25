@@ -52,6 +52,7 @@ func (a App) sliceDropIn() string   { return sliceDropInPath(a.UID()) }
 // CONTAINERS_STORAGE_CONF makes podman read only the root-owned storage.conf, no storage.conf.d drop-in (podman 6).
 // Each explicit restart of one of those three restarts the user manager through Requires=, so it has no start limit,
 // as ntfy's drop-in: systemd's default of 5 starts in 10 s left it failed after five rootd restarts in a row (#409).
+// While the quota fence is up it starts no user manager (quota.FenceAssert): rootd starts them after the thaw (#898).
 func (a Agent) UserDropIn() string { return userDropIn(a.XDG(), "") }
 
 // UserDropIn is an app's user@<uid> drop-in (#746): an agent's, and after the proxy too, which serves the app's egress
@@ -70,7 +71,7 @@ func userDropIn(xdg, unit string) string {
 Requires=agentbox-firewall.service agentbox-reconcile.service agentbox-rootd.service
 After=agentbox-firewall.service agentbox-reconcile.service agentbox-rootd.service
 StartLimitIntervalSec=0
-` + unit + `[Service]
+` + quota.FenceAssert + "\n" + unit + `[Service]
 Environment=XDG_CONFIG_HOME=` + xdg + `/config XDG_DATA_HOME=` + xdg + `/data
 Environment=CONTAINERS_STORAGE_CONF=` + xdg + `/config/containers/storage.conf
 UnsetEnvironment=CONTAINERS_STORAGE_CONF_OVERRIDE

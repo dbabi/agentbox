@@ -308,13 +308,17 @@ func TestDropIns(t *testing.T) {
 	if unit, _, _ := strings.Cut(a.UserDropIn(), "[Service]\n"); !strings.Contains(unit, "\n[Unit]\n") || !strings.Contains(unit, "\nStartLimitIntervalSec=0\n") {
 		t.Errorf("user@ drop-in: no StartLimitIntervalSec=0 in [Unit]:\n%s", unit)
 	}
+	// #898: PID 1 hangs on a start in a cgroup the quota fence froze, so systemd starts no user manager while it is up
+	if unit, _, _ := strings.Cut(a.UserDropIn(), "[Service]\n"); !strings.Contains(unit, "\nAssertPathExists=!/run/agentbox-gate/quota-fence\n") {
+		t.Errorf("user@ drop-in: a start passes the quota fence:\n%s", unit)
+	}
 	if c := a.StorageConf(); c != "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/agentbox/data/agents/claude/storage\"\nrunroot = \"/run/user/70001/containers\"\n" {
 		t.Errorf("storage.conf:\n%s", c)
 	}
 	// #746: an app's user@ drop-in is an agent's with its own XDG dirs, and Wants= and After= the proxy in [Unit]
 	app := App{M: 7, Owner: "claude", OwnerN: 1, Name: "web", State: "stopped"}
 	want = strings.ReplaceAll(a.UserDropIn(), "/xdg/claude/", "/xdg/app-7/")
-	want = strings.Replace(want, "StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nWants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n", 1)
+	want = strings.Replace(want, "[Service]\n", "Wants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n[Service]\n", 1)
 	// Quadlet reads only the app's root-owned dir: never /run/user/<uid>/containers/systemd, which the app's uid writes,
 	// nor /etc/containers/systemd/users
 	want += "Environment=QUADLET_UNIT_DIRS=/var/lib/agentbox/control/xdg/app-7/config/containers/systemd\n"

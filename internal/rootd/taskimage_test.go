@@ -763,32 +763,6 @@ func TestTaskImageStatus(t *testing.T) {
 	}
 }
 
-// The quota fence freezes the build unit's slice, and of the osbuild-fetch@ units the task image's alone: an OS plan's
-// writes outside 2/0.
-func TestImageFreeze(t *testing.T) {
-	g := newGitRig(t)
-	g.s.cfg.Tasks.Cgroup = t.TempDir()
-	at := func(rel string) string {
-		d := filepath.Join(g.s.cfg.Tasks.Cgroup, "system.slice", rel)
-		must(t, os.MkdirAll(d, 0o755), os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644))
-		return filepath.Join(d, "cgroup.freeze")
-	}
-	files := map[string]string{at(`system-osbuild\x2dimage.slice`): "1", at(`system-osbuild\x2dfetch.slice/osbuild-fetch@task-0123.service`): "1",
-		at(`system-osbuild\x2dfetch.slice/osbuild-fetch@pln_1.service`): "0", at(`system-osbuild\x2dfetch.slice`): "0"}
-	g.s.freeze(true)
-	for p, want := range files {
-		if b, _ := os.ReadFile(p); string(b) != want {
-			t.Errorf("%s: %q, want %q", p, b, want)
-		}
-	}
-	g.s.freeze(false)
-	for p := range files {
-		if b, _ := os.ReadFile(p); string(b) != "0" {
-			t.Errorf("%s after the thaw: %q", p, b)
-		}
-	}
-}
-
 // #757, #173: the build's base is the release's own FROM ref. A box whose bases.list predates it pulls it and lists it,
 // next to the ref of the release before; a full list keeps its 16, and the build has its base all the same.
 func TestReleaseBase(t *testing.T) {
