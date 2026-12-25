@@ -257,6 +257,11 @@ func TestBootChain(t *testing.T) {
 			b.write(filepath.Join(espDir, live[loaderShim]), string(w[loaderShim]))
 			chainRecord{Written: &written{"gen-3", "boot-1", w.digest()}}.save()
 		}, updated, "written gen-3 boot-2", nil, []string{"gen-2", "gen-3"}, nil, ""},
+		{"a run that was cut while it took the fallback program out", signed, func(b *box) {
+			readLoader(live).put(kept)
+			b.write(filepath.Join(espDir, oldFallback), "fb#1")
+			b.write(filepath.Join(espDir, fallbackEFI), "")
+		}, updated, "written gen-3 boot-2", nil, []string{"gen-2", "gen-3"}, nil, ""},
 		{"a generation that a cut left half deleted", signed, func(b *box) { os.RemoveAll(filepath.Join(GensDir, "gen-2")) }, updated, "written gen-3 boot-2", nil, []string{"gen-3"}, []int{3}, ""},
 
 		{"the newest shim is below the SBAT level", signed, func(b *box) {
@@ -691,9 +696,10 @@ func TestLoaderCuts(t *testing.T) {
 			}
 		})
 	}
-	for _, via := range []string{viaLive, viaDisk} {
-		for _, next := range []string{viaLive, viaDisk} {
-			// a cut before the record says so: both paths have the one that booted, and the fallback program starts EFI/ubuntu
+	for via, waits := range map[string]string{viaLive: newFallback, viaDisk: oldFallback} {
+		for next, left := range map[string]string{viaLive: "", viaDisk: "fb"} {
+			// a cut before the record says so: both paths have the one that booted, and the fallback program starts EFI/ubuntu.
+			// FAT kept the name of that program's copy, and not all of its content
 			b, alerts := uefiBox(t, BootMarks{BootChain: true, Signed: true})
 			if err := Commit("gen-3", b.top); err != nil {
 				t.Fatal(err)
@@ -705,6 +711,7 @@ func TestLoaderCuts(t *testing.T) {
 			}
 			*alerts = nil
 			settled := b.esp()
+			b.write(filepath.Join(espDir, waits), left)
 			b.boots("boot-4", next)
 			if err := SettleBoot(); err != nil || b.esp() != settled || (b.chain() == "") != (via == viaLive) || len(*alerts) != map[string]int{viaLive: 0, viaDisk: 1}[via] {
 				t.Errorf("a cut after settling a boot by %q, then one by %q: %v; the ESP has %s; %s; alerts %q", via, next, err, b.esp(), b.chain(), *alerts)
@@ -744,11 +751,16 @@ func TestLoaderVerify(t *testing.T) {
 			if p, _ := ReadPending(); p != nil || b.esp() != tc.esp || b.chain() != tc.chain || !slices.Equal(*alerts, []string{"bootchain_failed"}) {
 				t.Errorf("pending %+v; the ESP has %s; %s; alerts %q", p, b.esp(), b.chain(), *alerts)
 			}
+			// EFI/BOOT boots the box then. That says nothing of a loader that was never whole: its write stays owed
+			b.boots("boot-3", viaDisk)
+			if err := SettleBoot(); err != nil || b.esp() != back1 || b.chain() != "failed gen-3" || len(*alerts) != 1 {
+				t.Errorf("the next boot: %v; the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
+			}
 			// a cut before the record has it: the next run writes nothing to EFI/ubuntu before EFI/BOOT boots the box by itself
-			if err := (chainRecord{Written: &written{"gen-3", "boot-2", "x"}}).save(); err != nil {
+			if err := (chainRecord{Written: &written{"gen-3", "boot-3", "x"}}).save(); err != nil {
 				t.Fatal(err)
 			}
-			b.boots("boot-3", viaLive)
+			b.boots("boot-4", viaLive)
 			b.power("esp "+live[loaderShim], func() { bootChain(p, b.top) })
 			if got := b.esp(); !strings.HasSuffix(got, "| 1 1 1 - (1 2)") {
 				t.Errorf("the next run: the ESP has %s", got)

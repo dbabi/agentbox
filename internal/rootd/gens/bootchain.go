@@ -439,7 +439,8 @@ func moveLoader(from, to names, fallback string) error {
 	return SyncDir(filepath.Join(espDir, "EFI/BOOT"))
 }
 
-// moveESP moves the ESP's file from to the name to, if it is there. A cut leaves it whole at one of the two.
+// moveESP moves the ESP's file from to the name to, if it is there. A cut leaves it whole at one of the two. One while from
+// is removed can leave that name with less of the file, or nothing: then to has all of it, and stays.
 func moveESP(from, to string) error {
 	b, err := os.ReadFile(filepath.Join(espDir, from))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -448,8 +449,10 @@ func moveESP(from, to string) error {
 	if err != nil {
 		return err
 	}
-	if err := putESP(to, b); err != nil {
-		return err
+	if have, _ := os.ReadFile(filepath.Join(espDir, to)); !bytes.HasPrefix(have, b) {
+		if err := putESP(to, b); err != nil {
+			return err
+		}
 	}
 	return errors.Join(os.Remove(filepath.Join(espDir, from)), SyncDir(filepath.Join(espDir, filepath.Dir(from))))
 }
@@ -523,7 +526,7 @@ func LoaderWaits() (bool, error) {
 }
 
 // settleESP ends the wait of a new loader. The one that this boot came through goes to both paths. If that was the kept
-// one, the new loader did not boot, and no commit writes it again.
+// one, the new loader did not boot, and no commit writes it again. But one whose write failed says nothing: it stays owed.
 func settleESP(r *chainRecord) error {
 	if _, err := mountRoot(espDir); err != nil {
 		return err
@@ -543,9 +546,12 @@ func settleESP(r *chainRecord) error {
 	if err != nil {
 		return err
 	}
-	if booted {
+	switch {
+	case booted:
 		logf("the new boot loader of %s booted the box", r.Written.Gen)
-	} else {
+	case r.Gen == r.Written.Gen: // its own commit could not write all of it
+		logf("the write of %s's boot loader failed: the one before it is back in its place", r.Written.Gen)
+	default:
 		alertRecord("bootchain_failed", nil, "the new boot loader did not boot the box, which came up through the one before it. That one is back in its place, and the new one is not tried again")
 		r.DidNotBoot = r.Written.SHA256
 	}

@@ -363,7 +363,7 @@ Its phases:
        1. Copy the loader that boots the box now to `EFI/BOOT`. Store the new loader's fallback program there under another name, then move the old one's to another name too. `EFI/BOOT` now boots the box by itself.
        2. Record the new loader in `os/bootchain.json`.
        3. Write GRUB, MokManager, the boot entry's text and shim to `EFI/ubuntu`, shim last. Only a file whose bytes differ is written: to a temp name, synced, renamed, and its directory synced. Then each one is read back from the disk.
-       4. If a write or a read-back fails, put the files of `EFI/BOOT` back, and send `ALERT bootchain_failed`.
+       4. If a write or a read-back fails, put the files of `EFI/BOOT` back, and send `ALERT bootchain_failed`. If that fails too, `EFI/BOOT` boots the box, and the settle (item 5) puts them back. Either way the write stays owed.
        5. The next boot says whether the new loader works, and rootd starts `--settle` (step 8). If the firmware's `BootCurrent` is an entry for `EFI/ubuntu`, the new loader goes to `EFI/BOOT` too. If it isn't, the old one goes back to `EFI/ubuntu`, with `ALERT bootchain_failed`, and no commit writes the same bytes again. Either way that loader's own fallback program, stored in item 1, comes back last. So the settle takes nothing from the packages of that boot, which can be a rollback's or an unsigned change's.
        - A boot that the firmware did not start by an entry for `EFI/ubuntu` would not start a new loader there either. Its commit writes nothing, with `ALERT bootchain_failed`.
        - The step copies the packages' signed files itself. Ubuntu's `grub-install` writes each one in place ✓, so a power cut could tear it. As with its `--no-nvram`, no boot entry changes.
