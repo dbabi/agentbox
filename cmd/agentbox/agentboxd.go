@@ -80,7 +80,7 @@ func cmdAgentboxd(args []string) error {
 	deny := &audit.Coalescer{Send: send} // Cedar's and the gate's own DENY records (§9, #457), flushed at each task's revoke
 	go deny.Run(context.Background())
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
-		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex"},
+		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex", "opencode"},
 		Taint: send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
 		// Cedar's context (§5.2): each request's taint view from auditd and spend left from rootd, 2 s per hop
 		TaintGet: func(holder string) ([]byte, error) {

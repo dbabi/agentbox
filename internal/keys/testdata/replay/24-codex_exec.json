@@ -392,10 +392,6 @@
      {
       "text": "x",
       "type": "input_text"
-     },
-     {
-      "text": "x",
-      "type": "input_text"
      }
     ],
     "id": "x",
@@ -422,21 +418,6 @@
     ],
     "id": "x",
     "role": "developer",
-    "type": "message"
-   },
-   {
-    "content": [
-     {
-      "text": "x",
-      "type": "input_text"
-     },
-     {
-      "text": "x",
-      "type": "input_text"
-     }
-    ],
-    "id": "x",
-    "role": "user",
     "type": "message"
    },
    {
@@ -475,7 +456,5 @@
    "verbosity": "low"
   },
   "tool_choice": "auto"
- },
- "compaction": "after",
- "mcp": "offered"
+ }
 }
