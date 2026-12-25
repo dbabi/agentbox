@@ -129,7 +129,7 @@ func TestKernelStale(t *testing.T) {
 	step(15)
 	step(15.01, "kernel 7.0.0-43-generic is old", "14 days ago", "agentbox os update")
 	r.s.cfg.KernelFloor = "7.0.0-44"
-	r.refused(t, "below the floor too", "below this release's floor 7.0.0-44")
+	r.refused(t, "below the floor too", "below this release's floor 7.0.0-44: no agent starts until agentbox os update")
 	r.s.cfg.KernelFloor = ""
 	var rows string
 	must(t, r.s.db.QueryRow(`SELECT group_concat(flavor || ' ' || version || ' ' || ((first_seen_ms - ?) / 86400000), ', ' ORDER BY first_seen_ms) FROM kernel_seen`,
