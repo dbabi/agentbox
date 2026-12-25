@@ -469,6 +469,7 @@ os.rollback ASK_DENIED floor
 os.rollback BUSY floor
 os.rollback DENIED_POLICY cedar
 os.rollback EFFECT_FAILED floor
+os.rollback FLOOR_NEVER{kernel_floor} floor
 os.rollback INDETERMINATE floor
 os.rollback INVALID_ARGS floor
 os.rollback NEEDS_SIGNATURE floor
