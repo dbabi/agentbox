@@ -166,7 +166,7 @@ func TestImagePins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		npm := map[string]string{"amd64": "x64", "arm64": "arm64"}[arch]
+		npm := map[string]string{"amd64": "x64-baseline", "arm64": "arm64"}[arch] // opencode's x64 build needs AVX2, which old PCs lack
 		for tool, re := range map[string]string{"claude": `^claude-linux-`, "codex": `^codex-package-`, "opencode": `^cli-linux-` + npm + `-[0-9.]+\.tgz$`, "uv": `^uv-`, "ast-grep": `^app-.*-linux-gnu\.zip$`, "go": `^go[0-9.]+\.linux-` + arch,
 			"Chromium": `^chrome-headless-shell-linux`, "playwright-mcp": `^mcp-[0-9]`, "markitdown": `^markitdown-[0-9].*\.whl$`, "npm": `^npm-[0-9]`} {
 			if n := len(slices.DeleteFunc(slices.Clone(as), func(a Archive) bool { return !regexp.MustCompile(re).MatchString(a.Name) })); n != 1 {
