@@ -17,9 +17,8 @@ import (
 // Kind is a template field's grammar (ARCHITECTURE.md §5.4 CLI rendering step 2): P's value for the field must pass
 // it, or the renderer refuses the P. An arg's kind is its grammar too (ValidateArgs), and an output's the in-task
 // check's (CheckResult). gen/ops.schema.json's x-agentbox-kinds declares each one; the checks here are the ones
-// enforced. Every grammar that a template field has but text's is ASCII, so no control, format, mark or space character
-// passes one. A kind that holds an agent's words, such as title or parts, takes any character, and no template field has
-// one.
+// enforced. Every grammar of a template field but text's is ASCII, so no control, format, mark or space character passes
+// one. A kind that holds an agent's words, such as title or parts, takes any character, and no template has it.
 type Kind string
 
 const (
