@@ -753,7 +753,7 @@ ntfy sends each of these, and the audit log has it under this reason:
 | `bootchain_deferred` | A change that nobody signed has a new boot loader. The next change that you sign writes it. |
 | `bootchain_refused` | The new shim refuses the kernel that runs now, so nothing was written. |
 | `bootchain_retired` | A generation was deleted, because the new shim refuses its kernel. |
-| `bootchain_failed` | The boot loader could not be written, or the new one did not start the box. The one before it boots the box. |
+| `bootchain_failed` | A kernel could not be checked, the boot loader could not be written, or the new one did not start the box. The one before it boots the box. |
 | `grubenv_reset` | `grubenv` was damaged. A fresh one took its place, with the committed entry as its default. |
 
 For the cause of a failed write, on the box as its admin:

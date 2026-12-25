@@ -1247,7 +1247,7 @@ EOF
 
   garbage
   again "damaged grubenv"
-  check "damaged grubenv: GRUB boots the committed $C with no input, and rootd has a fresh one name it, with one alert" '[ "$(booted)" = "$C" ] && wait_root 300 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C" && audited grubenv_reset 2'
+  check "damaged grubenv: GRUB boots the committed $C with no input, and rootd has a fresh one name it, with one alert; no earlier alert came twice" '[ "$(booted)" = "$C" ] && wait_root 300 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C" && audited grubenv_reset 2 && audited bootchain_deferred 1 && audited bootchain_failed 1'
 }
 
 : >"$LOG"

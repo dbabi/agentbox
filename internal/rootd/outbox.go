@@ -145,7 +145,16 @@ func (t *tasks) drainAudit() {
 			q = append(q, x)
 		}
 	}
-	rows.Close()            // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	if len(q) == 0 {
+		return
+	}
+	// a question first: auditd writes a record that waited on its socket even when the send has timed out, as in a new
+	// boot, whose first request waits until rootd serves the seal; sent again, it would be in the chain twice (#742)
+	if _, err := t.query(map[string]any{"type": "audit.head"}); err != nil {
+		log.Printf("audit outbox: auditd is down, the records stay queued: %v", err)
+		return
+	}
 	waits := map[any]bool{} // the ops whose INTENT stays
 	for _, x := range q {
 		op := x.rec["opId"]
