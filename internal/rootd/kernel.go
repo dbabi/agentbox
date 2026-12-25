@@ -203,7 +203,7 @@ func (s *server) nextKernels() (map[string]string, time.Time, error) {
 		if err != nil {
 			return nil, time.Time{}, err
 		}
-		defer os.RemoveAll(w)
+		defer removeWork("the kernel step", w)
 		if x, listed, err = p.testKernels(w); err != nil {
 			return nil, time.Time{}, err
 		}

@@ -567,7 +567,9 @@ func TestUnitArgv(t *testing.T) {
 			"PrivatePIDs=yes",
 			// RestrictAddressFamilies sees no io_uring socket (@aio) and no call of the 32-bit x86 ABI; root's keyring may
 			// hold the disk's passphrase
-			"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native"} {
+			"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native",
+			// Run could not install its own filter without it, and the call would kill the unit (#903)
+			"SystemCallFilter=seccomp"} {
 			if !slices.Contains(props, w) {
 				t.Errorf("%s unit lacks %s: %q", m, w, props)
 			}

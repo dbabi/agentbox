@@ -300,17 +300,20 @@ func TestDecideWatch(t *testing.T) {
 			return nil
 		}},
 		audit: func(r map[string]any) error { mu.Lock(); defer mu.Unlock(); recs = append(recs, r); return nil }}
-	count := func() (int, int) {
-		time.Sleep(50 * time.Millisecond) // the alert goes out on its own goroutine
-		mu.Lock()
-		defer mu.Unlock()
-		return len(recs), len(alerts)
+	count := func(want int) (a, n int) {
+		untilEnough(func() bool { // the alert goes out on its own goroutine
+			mu.Lock()
+			defer mu.Unlock()
+			a, n = len(recs), len(alerts)
+			return min(a, n) >= want
+		})
+		return a, n
 	}
 	tick := func(after time.Duration, want int) {
 		t.Helper()
 		now = now.Add(after)
 		s.checkDecide()
-		if a, n := count(); a != want || n != want {
+		if a, n := count(want); a != want || n != want {
 			t.Fatalf("after %v more: %d records, %d alerts, want %d", after, a, n, want)
 		}
 	}

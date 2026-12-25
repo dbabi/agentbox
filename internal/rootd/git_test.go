@@ -459,10 +459,10 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if d := denialOf(t, "gh.pr.comment", bad, g.op("gh.pr.comment", bad)); d.Code != "EXFIL_CANARY" || d.By != "floor" {
 		t.Fatalf("canary comment: %s", d.JSON())
 	}
-	for i := 0; i < 50 && !strings.Contains(g.chain(), `"reason":"exfil_canary"`); i++ {
-		time.Sleep(20 * time.Millisecond) // the ALERT record goes out on its own goroutine
+	hits := func(n int) bool { // the ALERT records go out on a goroutine of their own
+		return eventually(func() bool { return strings.Count(g.chain(), `"reason":"exfil_canary"`) == n })
 	}
-	if !strings.Contains(g.chain(), `"subject":"task:`+g.task+`"`) || !strings.Contains(g.chain(), `"reason":"exfil_canary"`) {
+	if !hits(1) || !strings.Contains(g.chain(), `"subject":"task:`+g.task+`"`) {
 		t.Fatalf("no taint or alert: %s", g.chain())
 	}
 	// the canary counts first: an attempt through a remote the agent doesn't have is still an attempt
@@ -471,11 +471,8 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		t.Fatalf("canary to a missing remote: %s", d.JSON())
 	}
 	// one alert for the task's two hits: the second waits out the hour (F3.13), and audit records each
-	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "canary") || strings.Count(g.chain(), `"reason":"exfil_canary"`) != 2 {
-		t.Errorf("alerts %v", g.alerts)
+	if !hits(2) || len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "canary") {
+		t.Errorf("alerts %v, chain: %s", g.alerts, g.chain())
 	}
 	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b64 " + g.c}
 	if d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr)); d.Code != "EXFIL_CANARY" {
@@ -506,10 +503,10 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if ap["state"] != "failed" || ap["reason"] != "REMOTE_REJECTED:not_found" {
 		t.Fatalf("refused at GitHub: %v", ap)
 	}
-	time.Sleep(100 * time.Millisecond) // the DENY record goes out on its own goroutine
 	// the DENY detail is GitHub's text alone, with no <nil> for the error a refusal doesn't set (#546)
-	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, `"detail":"POST: 404 secret-github-text"`) ||
-		strings.Contains(ch, "LGTM") {
+	const detail = `"detail":"POST: 404 secret-github-text"`
+	eventually(func() bool { return strings.Contains(g.chain(), detail) }) // the DENY record goes out the same way
+	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, detail) || strings.Contains(ch, "LGTM") {
 		t.Fatalf("chain: %s", ch)
 	}
 	// the task asks again (F2.18): the stored REMOTE_REJECTED{not_found}, and no new ask; GitHub's text is in no byte of

@@ -181,7 +181,7 @@ func (p *osPlanner) refreshLocked() error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(w)
+	defer removeWork("os plan", w)
 	etc := filepath.Join(w, "etc")
 	if err := osplan.Etc(p.aptDir, etc, p.tests); err != nil {
 		return err
@@ -284,7 +284,7 @@ func (p *osPlanner) prune(keep []string) {
 	for _, e := range es {
 		if n := e.Name(); e.IsDir() && n != cur && n != prev && !slices.Contains(keep, n) {
 			if err := os.RemoveAll(filepath.Join(p.dir, n)); err != nil {
-				log.Printf("os plan: %s: %v", n, err)
+				log.Printf("os plan: %s: %s", n, trunc(escaped(err.Error()), 1024)) // n may be a lists unit's work dir
 			}
 		}
 	}
@@ -312,6 +312,15 @@ func (p *osPlanner) temp(kind string) (string, error) {
 		return "", err
 	}
 	return os.MkdirTemp(p.work, kind+"-")
+}
+
+// removeWork deletes a unit's work dir. The journal names what can't go: it takes disk space until an admin deletes it.
+func removeWork(what, dir string) (gone bool) {
+	err := os.RemoveAll(dir)
+	if err != nil {
+		log.Printf("%s: can't delete a work dir: %s", what, trunc(escaped(err.Error()), 1024)) // the unit chose the names in it
+	}
+	return err == nil
 }
 
 // unitID is a fresh osbuild-fetch@ instance name of kind.
@@ -367,7 +376,7 @@ func (s *server) startPlanner() {
 	}
 	s.osp = newPlanner(filepath.Dir(SnapshotRecord), filepath.Join(gens.StateDir, "fetch"), apt, exe, runtime.GOARCH, s.cfg.TestOrigins)
 	s.osp.kernelIndex = s.cfg.TestKernelIndex
-	os.RemoveAll(s.osp.work)
+	removeWork("os plan", s.osp.work)
 	s.osp.load()
 	if keep := s.boundSnapshots(); keep != nil {
 		s.osp.prune(keep)
@@ -540,7 +549,7 @@ func (p *osPlanner) plan(words []string, reinstall bool, snap *osplan.Snapshot, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	defer os.RemoveAll(w)
+	defer removeWork("os plan", w)
 	if err := p.writeBase(w, status); err != nil {
 		return nil, nil, nil, err
 	}
