@@ -21,7 +21,8 @@ func populated(cg string) (bool, error) {
 // waitEmpty blocks until cg has no processes ("") or until backstop ("deadline"). watchEvents, when it works, wakes it on
 // each cgroup.events change (inotify); the 1 s poll covers a cgroup that is not there yet or a missed event.
 func waitEmpty(cg string, backstop time.Time) string {
-	wake := watchEvents(filepath.Join(cg, "cgroup.events"))
+	wake, stop := watchEvents(filepath.Join(cg, "cgroup.events"))
+	defer stop()
 	for {
 		if p, _ := populated(cg); !p {
 			return ""
