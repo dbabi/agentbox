@@ -69,9 +69,9 @@
 #          that deletes them. A check ends once its admin gives up. A session leaves a chain of 200,000 dirs in its
 #          CODEX_HOME (#979): the next attach starts, nothing of the chain is left a minute later, and rootd never has
 #          1,000 files open. Such a chain in big's workspace refuses its task, and one in its session-home its attach, and
-#          each starts once the command that the refusal gives ran. rootd starts as fast as ever with one that an earlier
-#          rootd had moved aside, and deletes it. agent remove takes big away with one in its workspace and one in its
-#          session-home. With 16 MiB left under rootd's
+#          each starts once the command that the refusal gives ran. rootd starts at most 5 s later with one in each dir
+#          that it clears then, and one that an earlier rootd had moved aside, and deletes them all. agent remove takes big
+#          away with one in its workspace and one in its session-home. With 16 MiB left under rootd's
 #          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
 #          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
 #          RESULT; no session unit is left; the chain verifies.
@@ -701,10 +701,14 @@ check "  ... rootd ran through all of it with less than 1 GiB mapped, half of it
 # What Go says then depends on what it can't get: 4 times in 100 its garbage collector uses it all the same, a SIGSEGV
 check "#914 rootd's unit has LimitDATA=2G and GOMEMLIMIT=1536MiB, and its cgroup has no memory.max" 'grep -E "^Max data size +2147483648 +2147483648 " /proc/$RP/limits &&
   tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB && [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.max)" = max ]'
+# what a download, a pull or an unpacked .deb left, and in session-home a dir that rootd was deleting as it ended
+L=/var/lib/agentbox
+left() { find $BH $L/os $L/os/fetch $L/os/lists $L/cas/.stage $L/data/images/pull -maxdepth 1 \( -name x -o -name ".agentbox-gone-*" \) 2>/dev/null; }
 t=$(date +%s); systemctl restart agentbox-rootd.service; T0=$(( $(date +%s) - t ))
-check "#979 rootd starts with such a chain that an earlier rootd had moved aside: at most 2 s later than without; a task of at's starts, and within a minute the chain is gone" '
-  deep $BH/x && chown root: $BH/x && chmod 1700 $BH/x && t=$(date +%s) && systemctl restart agentbox-rootd.service && e=$(( $(date +%s) - t )) && echo "ready after $e s, and after $T0 s without" && [ $e -le $((T0 + 2)) ] &&
-  ran at && i=0 && while [ -e $BH/x ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done'
+check "#979 rootd starts with such a chain in each of the four dirs that it clears then, and one that an earlier rootd had moved aside: at most 5 s later than without; a task of at's starts, within two minutes all are gone, and rootd never has 1,000 files open" '
+  deep $BH/x && chown root: $BH/x && chmod 1700 $BH/x && for d in os/fetch os/lists cas/.stage data/images/pull; do python3 $BW/deep.py $L/$d/x || exit 1; done && [ "$(left | wc -l)" = 5 ] &&
+  t=$(date +%s) && systemctl restart agentbox-rootd.service && e=$(( $(date +%s) - t )) && echo "ready after $e s, and after $T0 s without" && [ $e -le $((T0 + 5)) ] &&
+  p=$(systemctl show -P MainPID agentbox-rootd.service) && ran at && i=0 && while left | grep .; do i=$((i+1)); n=$(ls /proc/$p/fd | wc -l); echo "$n files open"; [ $i -lt 120 ] && [ "$n" -lt 1000 ] || exit 1; sleep 1; done'
 systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
 for a in at big; do for i in $(seq 50); do systemctl is-active -q user@$(id -u ag-$a).service && break; sleep 0.2; done; done
 echo 'while :; do date +%s > /workspace/.gate-beat; sleep 1; done' | newtask big >/tmp/gate-m1 2>&1; T1=$(tid /tmp/gate-m1)
