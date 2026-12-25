@@ -20,6 +20,7 @@ On this page:
 - [Where generations live](#where-generations-live)
 - [How GRUB boots a generation](#how-grub-boots-a-generation)
 - [Change packages](#change-packages)
+- [Update the OS](#update-the-os)
 - [Enable or disable a unit](#enable-or-disable-a-unit)
 - [Roll back to an older generation](#roll-back-to-an-older-generation)
 - [Changes that an agent asks for](#changes-that-an-agent-asks-for)
@@ -39,7 +40,8 @@ On this page:
 4. On that boot, rootd commits the new generation as soon as the health check passes. It has 15 minutes.
 5. If the trial fails to boot or stays unhealthy, the box boots the last committed generation again.
 
-You [enable or disable a unit](#enable-or-disable-a-unit), or [go back to an older generation](#roll-back-to-an-older-generation), in the same steps.
+You [update the whole OS](#update-the-os), [enable or disable a unit](#enable-or-disable-a-unit), or [go back to an older generation](#roll-back-to-an-older-generation) in the same steps.
+The box can also update itself at night, once you have signed a policy for that. It never does so by default.
 
 Root on the box can also change the OS at once, with no signature. Each such change sends an alert ([below](#change-packages-as-root-with-no-signature)).
 
@@ -212,7 +214,7 @@ What rootd does:
 
 1. It checks that no other OS change is under way.
 2. It works out the change with apt, which runs only in short-lived `osbuild-fetch@` units, never on the host. A plan unit, with no network, runs the dry run, `apt-get -s install`, and `apt-get --print-uris`. Each package to install takes its origin from the signed lists: a suite and the key that signed it, `resolute-security` first when two pockets hold the same file.
-3. It refuses a change that touches a [protected package](../../docs/ops.md#protected-floor), such as the kernel, systemd, `openssh-server` or `podman`. It also refuses every downgrade and every purge. No signature allows one.
+3. It refuses a change that touches a [protected package](../../docs/ops.md#protected-floor), such as the kernel, systemd, `openssh-server` or `podman`. Only an [update of the OS](#update-the-os) upgrades those. It also refuses every downgrade and every purge. No signature allows one.
 4. It stores the change as a pending operation: the running generation, the SHA-256 of its dpkg status, every package with its versions and origin, every `.deb` with its size and hash, and the package set the change ends with.
 
 Nothing is downloaded, built or changed yet. The request ends after 15 minutes if nobody signs it.
@@ -312,7 +314,7 @@ The first unit logs the build's steps. The second is the container, and has what
 | `os: unit check` | The units that guard the box must be as they were before apt ran: each one's name, its mask and what enables it. These are agentbox's own units, `nftables.service`, `ssh.service`, `ssh.socket`, `tailscaled.service`, `systemd-journald.service`, `systemd-resolved.service`, and every unit the install masks, such as `debug-shell.service`. [`docs/ops.md`](../../docs/ops.md#protected-floor) lists them. The check reads what enables a unit, not what its file or drop-ins say. |
 | `os: GRUB writer check` | No unit or SysV script in the new generation may run a tool that rewrites GRUB's files in place: `grub-editenv`, `grub-reboot`, `grub-set-default`, `update-grub`, `update-grub2`, `grub-mkconfig` or `grub-install`. Units are judged by what their `Exec` lines and drop-ins run, not by name. Only a masked unit passes. A disabled one still counts, because another unit can start it. The check reads unit files and scripts, not the programs they start. |
 | `os: name check` | Every file name in the new boot directory must match `[0-9A-Za-z.+~_-]`. |
-| `os: initrd gate` | Every kernel's initrd must hold `btrfs.ko` and the disk and watchdog drivers recorded at install. The box is in an encrypted mode while its root's LUKS mapping, `croot`, is open, whatever `/etc/crypttab` says. Those modes also need a `croot` line in the initrd's `etc/crypttab`, `clevis-luks-askpass`, `systemd-cryptsetup` and `clevis-decrypt-tpm2`. `tpm2+tang` also needs `clevis-decrypt-sss` and `clevis-decrypt-tang`. Each must be a file of that name. A module may have a compression suffix, such as `.zst`. A systemd unit or a link of the same name does not count. |
+| `os: initrd gate` | Every kernel's initrd must hold `btrfs.ko` and the disk and watchdog drivers recorded at install. The box is in an encrypted mode while its root's LUKS mapping, `croot`, is open, whatever `/etc/crypttab` says. A driver that a newer kernel renamed counts under its new name, if the kernel lists the old one as an alias. Those modes also need a `croot` line in the initrd's `etc/crypttab`, `clevis-luks-askpass`, `systemd-cryptsetup` and `clevis-decrypt-tpm2`. `tpm2+tang` also needs `clevis-decrypt-sss` and `clevis-decrypt-tang`. Each must be a file of that name. A module may have a compression suffix, such as `.zst`. A systemd unit or a link of the same name does not count. |
 | `os: snapshot ntfy-pre-gen-M`, then `os: snapshot tailscale-pre-gen-M` | Only for a change that has `ntfy` or `tailscale`. Both services are stopped, and `/.snapshots` gets a read-only snapshot of each one's state. With `--no-reboot`, nothing stops here: the trial's own boot takes both snapshots, before either service starts. |
 | `os: update-grub` | `grub.cfg` is regenerated and must list the new entry. It is made from the running generation's GRUB settings, so the trial boots with those. |
 | `os: boot once: <entry>` | Everything is flushed to disk, the pending trial is recorded, and `next_entry` is set. |
@@ -457,7 +459,8 @@ rootd never runs a change a second time. To try again, ask for it again.
 
 ### One OS change at a time
 
-While a change holds the OS lock, every other one is refused with `BUSY`: another ask, one that you had already signed, and root's `os apply`. The nightly maintenance run skips its OS step.
+While a change holds the OS lock, every other one is refused with `BUSY`: another ask, one that you had already signed, and root's `os apply`. No [nightly update](#at-night) starts that night.
+A nightly update holds the lock too, from its build soon after 03:00 until its trial ends. To get the lock back before the reboot, [turn nightly updates off](#turn-it-off).
 `agentbox os status` shows the lock. So do `agentbox status` and the login banner:
 
 ```
@@ -478,6 +481,102 @@ A change of a unit needs room for one more boot directory. A rollback needs none
 - Edits to `/etc` made after that stay in the old generation only. The new generation does not have them. `agentbox status` and the login banner warn you while a change is under way.
 - Running `apt` by hand changes the running generation in place, outside A/B. It also changes the dpkg status, so a change planned before it is refused with `STALE`. Use `os plan` instead.
 - The seed masks apt's daily timers and snapd, because they would change the OS in place.
+
+## Update the OS
+
+An update installs the newer version of every package on the box, from Ubuntu's `resolute`, `resolute-updates` and `resolute-security` repositories.
+That includes the [protected packages](../../docs/ops.md#protected-floor), such as the kernel and `openssh-server`. No other agentbox command can upgrade those.
+You can ask for an update by hand, and you can have the box update itself at night.
+Either way it is a new generation with a trial boot, like any other change.
+
+agentbox never updates Tailscale. Keep it up to date yourself ([Phone](Phone.md#not-built-yet)).
+
+### By hand
+
+1. On the box, as its admin, ask for the update:
+
+   ```sh
+   /var/lib/agentbox/current/bin/agentbox os update
+   ```
+
+   If it answers `INVALID_ARGS: nothing to update`, the box is up to date.
+   Ubuntu gives some updates to a growing share of all boxes over several days. This box then gets them when its turn comes.
+
+2. On your laptop, read the change and sign it with `agentbox approve`, as in [step 2](#step-2-sign-it-on-your-laptop) above.
+
+**The box reboots as soon as the new generation is built.** It does not wait for the night.
+
+apt works the change out as its `dist-upgrade`, so it can also add and remove packages. The text that you sign lists each one.
+Old kernels go too, all but the two newest.
+rootd refuses an update that would remove any other protected package.
+A very large update comes in parts, with the security updates first. After the first part, ask again.
+
+As root, at once and with no signature: `sudo /var/lib/agentbox/current/bin/agentbox os apply update`. It takes `--no-reboot` too.
+
+### At night
+
+Nightly updates are off until an approver signs a policy for them.
+
+1. On the box, as its admin, ask for the policy:
+
+   ```sh
+   /var/lib/agentbox/current/bin/agentbox os update-policy --policy delta
+   ```
+
+2. On your laptop, sign it with `agentbox approve`. You type `delta`.
+
+From then on, no update inside the policy needs a signature. **The box reboots by itself on each night that has one.** The times are in the box's own time zone:
+
+| Time | What happens |
+|---|---|
+| 03:00 | The box fetches the package lists, works out the update and builds the new generation. Everything else keeps running. |
+| 04:00 | No new task or session starts: each is refused with `os_reboot_pending`. The box waits for those that run, and reboots as soon as none does. |
+| 05:50 | The box stops the tasks and sessions that still run, and reboots. |
+
+If no task or session runs at 04:00, the reboot comes right then. It stops every app until the box is back.
+Just before it, the box checks once more that the policy still holds and that nothing else has changed the OS.
+If the reboot can't come by 06:00, the box deletes the new generation, and builds again the next night.
+A box that is off at 03:00 skips that night.
+
+A nightly update can install a new shim or GRUB package. [The boot loader](#the-boot-loader) itself changes only with the next change that you sign.
+
+### What the policy covers
+
+- Newer versions of packages that the box already has, from Ubuntu's three `resolute` repositories.
+- New packages that such an upgrade or a new kernel needs.
+- The removal of old kernels, all but the two newest.
+
+The rules come with the agentbox release. You sign them as they are, and can't change them.
+
+### What waits for you
+
+The box never installs anything else by itself. What it leaves waits for `agentbox os update` and your signature.
+On each night that something waits, you get one alert with the packages and the reason. `agentbox os status` shows them too:
+
+| Reason | Why it waits |
+|---|---|
+| `outside_delta` | The policy doesn't cover it. An example is an upgrade that would remove another package. |
+| `disk` | The disk or `/bootpart` has no room for the build. |
+| `fallback` | The box fell back from two nightly updates that had this version of the package. No nightly update runs until a newer version is out, or until you install this one by hand. |
+| `rollback` | You rolled the OS back after you signed the policy. No nightly update runs until you sign the policy again. |
+
+### Turn it off
+
+On the box, as its admin:
+
+```sh
+/var/lib/agentbox/current/bin/agentbox os update-policy --policy off
+```
+
+It needs no signature and works at once. An update that waits for its reboot is dropped too.
+
+The policy also ends by itself in these cases:
+
+- The approver who signed it is removed.
+- An OS rollback commits, so that the next night does not undo it.
+- The box gets another agentbox release, whose rules you have not signed.
+
+The box then reminds you at night, until you sign the policy again or turn it off.
 
 ## Enable or disable a unit
 
@@ -695,7 +794,7 @@ shim and GRUB run before any generation does. On UEFI, shim checks GRUB's signat
 All generations share them, so no trial can test a new one.
 A commit writes a new boot loader instead, and on UEFI the old one stays on the disk until the new one has started the box.
 
-> **Status:** built and tested in VMs, but no change can bring a new shim or GRUB yet. Both are protected packages, and the nightly update job, which may change them, is not built.
+> **Status:** built and tested in VMs. A new shim or GRUB comes only with an [update of the OS](#update-the-os), since both are protected packages.
 
 ### When it is written
 
@@ -779,7 +878,8 @@ Example, right after root's `os apply --no-reboot`:
 booted:      agentbox-gen-1-<kernel>
 committed:   agentbox-gen-1-<kernel>
 OS lock:     pnd_<id> (os.pkg.install) for gen-2: armed, since <time>
-updates:     off
+updates:     off: no approver has signed it
+last maint:  <time>: off: no approver has signed it
 gen-1   kernel=<kernel>
 gen-2   kernel=<kernel>
 ```
@@ -789,7 +889,9 @@ gen-2   kernel=<kernel>
 | `booted` | The entry running now. |
 | `committed` | The entry the box boots by default. |
 | `OS lock` | `free`, or the change under way, its generation and its step: `build`, `built`, or `armed` once its one-time boot is set up. |
-| `updates` | The policy for nightly OS updates. It is `off` until that job is built. |
+| `updates` | The policy for [nightly updates](#at-night): `delta`, or `off` and why. |
+| `last maint` | The last nightly maintenance: its time, and what it did about updates. That is `started`, with the update's id and how it ended, `held`, `nothing` when the box is up to date, `off`, `busy` when another change held the OS lock, `outside_window` when it ran too late for a reboot by 06:00, or `failed`. |
+| `held` | The packages that [wait for you](#what-waits-for-you), and the reason. An update would remove each one with a `-` after its name. |
 | `gen-N` | Each generation, with its newest kernel. |
 
 The failure record of each trial is `/var/lib/agentbox/os/failed/gen-M.json`, readable by root:
@@ -903,12 +1005,12 @@ Control:
 
 Protection:
 
-- Nothing on the box upgrades a protected package yet, such as the kernel, shim, GRUB, systemd, podman or `openssh-server`. The nightly update job will.
 - A/B fallback covers crashes and bad builds, not hostile code. A signed but malicious package in a change you approve runs as root at the trial boot. See [Security Model](Security-Model.md).
 
 Upkeep:
 
-- There are no automatic updates. The nightly job fetches the package lists and changes no package yet. `agentbox os update` answers `FLOOR_NEVER` until it can.
+- You can't choose other hours for the nightly reboot.
+- Nothing updates the firmware, or Secure Boot's list of revoked keys (dbx).
 - An OS change updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. See [Release Pipeline](Release-Pipeline.md).
 
 [Roadmap](Roadmap.md) lists when these are planned.
@@ -923,16 +1025,17 @@ The commands in the first group run as the box's admin, with no `sudo`.
 | `agentbox os plan --install PKG[=VER] ...` or `--remove PKG ...` | Asks for a package change, which an approver signs on the laptop. |
 | `agentbox os unit enable\|disable UNIT` | Asks for one [unit](#enable-or-disable-a-unit) to be enabled or disabled. |
 | `agentbox os rollback GEN` | Asks for a [rollback](#roll-back-to-an-older-generation) to an older generation. |
-| `agentbox os update` | Asks for an update of the OS. rootd refuses it until it is built. |
-| `agentbox os status` | Prints the booted and committed entries, the OS lock, the update policy and every generation with its kernel. |
+| `agentbox os update` | Asks for an [update of the whole OS](#update-the-os), which an approver signs on the laptop. |
+| `agentbox os update-policy --policy delta\|off` | Asks for [nightly updates](#at-night), or turns them off at once. |
+| `agentbox os status` | Prints the booted and committed entries, the OS lock, the update policy, the last nightly maintenance and every generation with its kernel. |
 
 As root:
 
 | Command | What it does |
 |---|---|
 | `agentbox os apply --install PKG[=VER] ...` or `--remove PKG ...`, with `[--reinstall] [--no-reboot]` | Makes a change at once, with no signature and one alert, and follows its build. Reboots unless `--no-reboot` is given. |
-| `agentbox os apply unit enable\|disable UNIT` or `rollback GEN`, with `[--no-reboot]` | The same, for a unit or an older generation. |
-| `agentbox maint` | Runs the nightly maintenance now: it fetches the package lists. |
+| `agentbox os apply unit enable\|disable UNIT`, `rollback GEN` or `update`, with `[--no-reboot]` | The same, for a unit, an older generation or an update of the whole OS. |
+| `agentbox maint` | Runs the nightly maintenance now: it fetches the package lists. With nightly updates on, it also starts an update, unless it is too late in the day for a reboot by 06:00. |
 | `agentbox os health` | Checks the box and tells rootd what it found. `agentbox-health.timer` runs it every 50 seconds. |
 | `agentbox os mark-last-good` | Firstboot's own command, for generation 1. It refuses once firstboot is done. |
 | `agentbox os service-state check ntfy\|tailscale` | Says whether that service may start in this boot. Each one's unit runs it first ([above](#ntfy-and-tailscale-after-a-fallback)). It changes nothing. |

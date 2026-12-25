@@ -206,7 +206,7 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 |---|---|---|
 | 1 | Tasks have no network. | **Built** and gate-proven for task containers (milestone 4) and for the proxy, the keys broker and the git service (milestone 5). The firewall that confines the brokers is built (milestone 2). |
 | 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
-| 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes, unit changes and rollbacks. Nightly updates are designed. |
+| 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes, unit changes, rollbacks and nightly updates. |
 | 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), and for package changes, unit changes and rollbacks (milestone 7). Root on the box can still change a package, add an approver key or run an admin command with no signature. |
 | 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). The rest of what sets taint is designed. |
 | 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
@@ -261,10 +261,11 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Updates**
 
-- There are no automatic security updates. The seed masks apt's daily timers. Packages do not change on their own. Change them only by signing a change that you or an agent asked for. A direct `apt` run changes the running generation in place, outside A/B, and makes a change planned before it fail with `STALE`. The nightly `os.update` is planned for milestone 7.
-- No agentbox command updates the packages it protects yet, such as the kernel, systemd, podman and OpenSSH. A package change that touches one is refused, even as root. The nightly `os.update` will update them. Until it is built, a security fix in one of them needs a direct `apt` run or a reinstall.
+- Nightly updates are off until an approver signs a policy for them. The seed masks apt's daily timers, so until then a security fix waits for you: run `agentbox os update` and sign it.
+- With that policy, nobody reads each nightly update. The box installs what the keys of Ubuntu's archive signed, and only upgrades, the new packages these need and the removal of old kernels. Anyone who can sign with those keys can run code as root on the box. The same holds for an update that you sign without reading it.
+- A direct `apt` run changes the running generation in place, outside A/B, and makes a change planned before it fail with `STALE`.
 - agentbox itself has no update path on an installed box. A fix to agentbox needs a reinstall. Do not run `install.sh` by hand: that skips the SHA-256 pin and the signature check. A release-update path is out of scope for v1.
-- The boot loader, shim and GRUB, is outside A/B: all generations share it, so no trial tests a new one. A commit writes a new one only for a change that you signed. On UEFI the old one stays on the disk until the new one has started the box. On BIOS there is no such second path, and a new GRUB that does not start needs rescue media. No change can bring a new shim or GRUB before `os.update` is built. [Generations and Updates](Generations-and-Updates.md#the-boot-loader) has the details.
+- The boot loader, shim and GRUB, is outside A/B: all generations share it, so no trial tests a new one. A commit writes a new one only for a change that you signed. On UEFI the old one stays on the disk until the new one has started the box. On BIOS there is no such second path, and a new GRUB that does not start needs rescue media. A nightly update has no signature of its own, so it never writes one. [Generations and Updates](Generations-and-Updates.md#the-boot-loader) has the details.
 - Firmware and Secure Boot revocation (dbx) updates do not run on their own. `secureboot-db.service` is masked, and `fwupd` only refreshes its metadata.
 
 **Packages and approvals**
@@ -349,10 +350,10 @@ After the install:
 
 6. Remove the install stick and the seed stick. Keep any copies of `user-data` and `seed.iso` private.
 7. Keep the box on a network you trust. The host firewall accepts SSH from every private LAN range unless you narrow `--ssh-from`, and everything from your tailnet once Tailscale runs.
-8. Update packages yourself, and read every change before you sign it. `os plan` takes package names. It has no option yet to plan every pending update at once. Run the first command on the box, and the second on your laptop. The box builds the change and reboots into the trial generation:
+8. Keep the packages up to date, and read every change before you sign it. Run the first command on the box, and the second on your laptop. The box builds the update and reboots into the trial generation. Or let it [update itself at night](Generations-and-Updates.md#at-night).
 
    ```sh
-   /var/lib/agentbox/current/bin/agentbox os plan --install <package>
+   /var/lib/agentbox/current/bin/agentbox os update
    agentbox approve --box <box> --key ~/.ssh/id_ed25519 pnd_<id>
    ```
 
