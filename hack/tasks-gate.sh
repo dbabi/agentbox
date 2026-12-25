@@ -35,7 +35,8 @@
 #            the new process on the same socket path, with no relaunch;
 #          - 20 consecutive launches each take under 300 ms over the user bus, open one login session, and run no
 #            update-motd.d; the check's line holds all 20 times, and the host's load average is logged before and
-#            after the checks, so a failure on a busy host can be told apart from a slow launch (#455);
+#            after the checks, so a failure on a busy host can be told apart from a slow launch (#455); after them
+#            rootd holds no inotify instance (#934);
 #          - a btrfs ioctl from a task fails with EOPNOTSUPP, also with high cmd bits set (#14); copy_file_range
 #            from the bind-mounted agentbox binary gets ENOSYS, and cp still copies it, sharing no extent (#205);
 #          - a task opens only AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets, on the low 32 bits of the family,
@@ -620,6 +621,8 @@ check "  ... each under 300 ms over the user bus, in ms: $ms20" 'n=0; for ms in 
   [ $n = 20 ]'
 check "  ... each opened exactly one login session for ag-gt" '[ "$(journalctl --since "$since" -o cat | grep -c "^pam_unix(login:session): session opened for user ag-gt(")" = 20 ]'
 check "  ... and none ran update-motd.d" '[ ! -e /run/tg-motd-ran ]'
+check "  ... and rootd, which waited for each one's cgroup to empty, holds no inotify instance (#934)" 'p=$(systemctl show -P MainPID agentbox-rootd)
+  for i in $(seq 20); do n=$(ls -l /proc/$p/fd | grep -c "anon_inode:inotify"); [ "$n" != 0 ] || exit 0; sleep 0.5; done; echo "it holds $n"; false'
 rm -f /etc/update-motd.d/00-tg-marker /run/tg-motd-ran
 
 # --- #124: one storage.conf, whatever drop-ins exist ---

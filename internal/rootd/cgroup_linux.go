@@ -3,45 +3,38 @@ package rootd
 import (
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// watchEvents sends on the channel after each IN_MODIFY of path, until path goes (IN_IGNORED). The fd stays open only that long.
-func watchEvents(path string) <-chan struct{} {
+// watchEvents sends on ev after each change of path, until stop, which gives the inotify instance back: root has only 128
+// for the whole box, and no event says that a cgroup went (#934). With no instance left, or no path yet, ev stays silent.
+func watchEvents(path string) (ev <-chan struct{}, stop func()) {
 	ch := make(chan struct{}, 1)
-	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC)
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
-		return ch
+		return ch, func() {}
 	}
+	f := os.NewFile(uintptr(fd), "inotify") // nonblocking, so Close wakes a pending Read
 	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_MODIFY); err != nil {
-		unix.Close(fd)
-		return ch
+		f.Close()
+		return ch, func() {}
 	}
 	go func() {
-		defer unix.Close(fd)
 		b := make([]byte, 4096)
 		for {
-			n, err := unix.Read(fd, b)
-			if err != nil || n <= 0 {
+			if _, err := f.Read(b); err != nil {
 				return
 			}
 			select {
 			case ch <- struct{}{}:
 			default:
 			}
-			for off := 0; off+unix.SizeofInotifyEvent <= n; {
-				ev := (*unix.InotifyEvent)(unsafe.Pointer(&b[off]))
-				if ev.Mask&unix.IN_IGNORED != 0 {
-					return
-				}
-				off += unix.SizeofInotifyEvent + int(ev.Len)
-			}
 		}
 	}()
-	return ch
+	return ch, func() { f.Close() }
 }
 
 // makeTaskDir is §2.1's per-task dir: mkdirat in the parent's dirfd, fchownat without following symlinks, then mode
