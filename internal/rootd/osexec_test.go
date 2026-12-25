@@ -709,7 +709,7 @@ func TestOSExecute(t *testing.T) {
 	}
 }
 
-// TestOSUnsigned: a row that runs without an approver's signature, as the nightly update's is to (#744), arms a trial that
+// TestOSUnsigned: a row that runs without an approver's signature, as the nightly update's does (#744), arms a trial that
 // is not signed either, so its commit writes no boot loader (#742).
 func TestOSUnsigned(t *testing.T) {
 	m := newOSSim(t)

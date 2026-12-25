@@ -27,7 +27,6 @@ func (m *osSim) offer(t *testing.T, suite, name, old, ver string) {
 	m.vers[name] = [2]string{ver, body}
 	if old != "" {
 		was = "[" + old + "] "
-		m.inst[name] = old
 		f, err := os.OpenFile(m.s.osp.status, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)

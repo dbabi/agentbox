@@ -43,16 +43,9 @@ func (s *server) osPlan(r request, p peer) reply {
 	case r.Reinstall && o.Name != "os.pkg.install":
 		return bad("reinstall goes with os.pkg.install")
 	}
-	refused := func(rep reply) reply {
-		d, why := s.humanRefused("", rep)
-		if d.Code == ops.Busy.String() {
-			return reply{"ok": false, "denial": d, "reason": "busy", "error": "busy: " + why}
-		}
-		return reply{"ok": false, "denial": d, "error": d.Code + ": " + why}
-	}
 	ex := s.executor(o.Name)
 	if ex == nil {
-		return refused(denyBecause(floor(ops.FloorNever, "never_available", o.Name), "floor.never", "this release has no executor for "+o.Name))
+		return s.planRefused("", denyBecause(floor(ops.FloorNever, "never_available", o.Name), "floor.never", "this release has no executor for "+o.Name))
 	}
 	name := "root"
 	if !r.Now {
@@ -66,12 +59,22 @@ func (s *server) osPlan(r request, p peer) reply {
 	defer func() { c.ticket.Close() }()
 	b, rep := ex.Bind(s, c, args)
 	if rep != nil {
-		return refused(rep)
+		return s.planRefused("", rep)
 	}
 	if r.Now {
 		return s.osNow(o, ex, c, b, osRun{human: "root", noReboot: r.NoReboot})
 	}
 	return s.humanPRow(c.id, c.ticket, o, name, "", b.args, b.bound, nil, 0)
+}
+
+// planRefused is a human's answer when the binder refuses their closure, for agent's workbench or, with "", the OS: the
+// denial and its whole reason.
+func (s *server) planRefused(agent string, rep reply) reply {
+	d, why := s.humanRefused(agent, rep)
+	if d.Code == ops.Busy.String() {
+		return reply{"ok": false, "denial": d, "reason": "busy", "error": "busy: " + why}
+	}
+	return reply{"ok": false, "denial": d, "error": d.Code + ": " + why}
 }
 
 // osRun is how osNow runs a change of the OS that no approver signs: root's, or the nightly's under the update policy.

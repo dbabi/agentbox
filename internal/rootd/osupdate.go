@@ -136,7 +136,7 @@ func (p *osPlanner) upgrades(b updateBase, mode string) ([]string, error) {
 		return nil, err
 	}
 	defer removeWork("os plan", w)
-	if err := p.writeBase(w, b.status); err != nil {
+	if err := p.writeBase(w, b.status, true); err != nil {
 		return nil, err
 	}
 	acts, err := osplan.Upgrades(p.run, osplan.Unit{Mode: mode, ID: unitID(mode), Work: w, Etc: filepath.Join(b.dir, "etc"),
@@ -146,7 +146,7 @@ func (p *osPlanner) upgrades(b updateBase, mode string) ([]string, error) {
 
 // planWords is the closure of words on b, or nil if P can't hold it.
 func (s *server) planWords(b updateBase, words []string) (*updatePlan, error) {
-	es, debs, acts, err := s.osp.plan(words, false, b.snap, b.x, b.dir, b.status, b.inst)
+	es, debs, acts, err := s.osp.plan(words, planIn{kind: osfloor.Update, status: b.status, x: b.x, dir: b.dir}, b.inst)
 	if errors.Is(err, errNothing) {
 		return &updatePlan{}, nil
 	}
@@ -213,7 +213,7 @@ func (k osUpdate) Bind(s *server, c *bindCtx, args map[string]any) (binding, rep
 	case len(u.Entries) == 0:
 		return b, denyBecause(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor"}), "floor.os_nothing", "nothing to update")
 	case len(u.no) > 0:
-		return b, k.refused(u.no, nil)
+		return b, refusedClosure(k.name, u.no, nil)
 	}
 	if err := t.Add(u.Bytes()); err != nil {
 		return b, casRefusal(k.name, err)
