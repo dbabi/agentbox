@@ -21,6 +21,8 @@
 #           15 task new, task.start and attach get kernel_stale, naming agentbox os update, while day 8's task still
 #           runs. kernel.stale_deny_days at 90 lets tasks start again. An index 8 days old sends one ALERT lists_stale{days:
 #           8} and one ntfy alert. The clock goes back at the end.
+# fallback's maint run and all of lag have no DNS: a maint run refreshes the release's lists too, Tailscale's among them, and
+# a network may block that host. So neither block needs the internet.
 # PASS/FAIL/ENV lines go to .vm/kernel-gate.txt, command output to .vm/kernel-gate.log; exit 1 on any FAIL or ABORT, and 3
 # before the install where index can't reach that repository. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and
 # gate.sh. DEADLINE is the boot deadline in seconds (default 180). Test VMs only (password "x").
@@ -114,6 +116,11 @@ rootpid() { systemctl show -P MainPID agentbox-rootd.service; }
 again() { [ "$(rootpid)" != 0 ] && [ "$(rootpid)" != "$1" ] && $B gate list >/dev/null 2>&1; }
 # maint: a maint run whose kernel step could tell which kernel is newest
 maint() { $B maint > $N/maint.out; r=$?; cat $N/maint.out; [ $r = 0 ] && grep -q '"kernel":"checked"' $N/maint.out; }
+# offline: the box resolves no name, until online or its next boot. So a maint run asks no host for the release's lists, and
+# their refresh fails at once
+nic() { ip -o route show default | awk '{print $5; exit}'; }
+offline() { resolvectl dns "$(nic)" '' && resolvectl flush-caches && ! getent hosts archive.ubuntu.com; }
+online() { resolvectl revert "$(nic)"; }
 # nofence OUT CMD: CMD < $N/in > OUT 2>&1, with its exit status, and again while the quota fence, which a snapshot's delete
 # raises for a while (#230), is what refuses it
 nofence() {
@@ -250,7 +257,7 @@ nohold; jl -b -1 -u agentbox-boot-deadline.service | grep -F "$(entry) is not co
 [ "$(booted)" = "agentbox-$(cat $N/g)-$(oldest)" ] && [ "$(booted)" = "$(committed)" ] && refused "$(cat $N/why): no agent starts until agentbox os update installs Ubuntu's newest"
 EOF
   vcheck "  ... with one ALERT kernel_floor, which names the entry and why, and one ntfy alert, also after rootd's restart and a maint run" <<'EOF'
-floored "$(cat $N/why)" && restart && $B maint && sleep 5 && floored "$(cat $N/why)"
+floored "$(cat $N/why)" && restart && offline && $B maint && online && sleep 5 && floored "$(cat $N/why)"
 EOF
   vcheck "  ... the change's row ends failed EFFECT_FAILED, with nothing left of its generation, and status says why agents are stopped" <<'EOF'
 ends fall 300 "failed EFFECT_FAILED " && within 300 idle && unarmed && [ "$(gens)" = "$(cat $N/gens)" ] || exit 1
@@ -310,8 +317,9 @@ rm -rf $N/gnupg $W; mkdir -m 0700 $N/gnupg; mkdir -p $D
 gpg --homedir $N/gnupg --batch --quiet --passphrase '' --quick-gen-key 'agentbox kernel gate' ed25519 sign never
 gpg --homedir $N/gnupg --export > $N/index.gpg
 printf '{"uri":"http://127.0.0.53:8099/ubuntu","keyFile":"%s"}\n' $N/index.gpg > $N/index.json
-timedatectl set-ntp false; echo 0 > $N/days; publish 0
-systemctl stop fwupd-refresh.timer # each step makes it due, and Ubuntu's unit fails now and then, which says nothing about agentbox
+timedatectl set-ntp false; offline; echo 0 > $N/days; publish 0
+# each step makes every timer due. Ubuntu's own say nothing about agentbox, and its fwupd-refresh fails now and then
+systemctl list-units --no-legend --plain '*.timer' | awk '$1 !~ /^agentbox-/ {print $1}' | xargs systemctl stop
 python3 -c "import sqlite3; c = sqlite3.connect('$M/rootd.db', timeout=10); c.execute('delete from kernel_seen'); c.commit()" # an earlier run's
 systemctl stop gate-index.service 2>/dev/null || :
 systemd-run --quiet --collect --unit=gate-index --property=DynamicUser=yes python3 -m http.server --bind 127.0.0.53 --directory $W 8099
@@ -348,7 +356,7 @@ EOF
 ! systemctl --failed --no-legend --plain | grep . && $B fwcheck && $B audit verify
 EOF
   vcheck "the clock is back, with no hook and no index served" <<'EOF'
-hook; systemctl stop gate-index.service; gpgconf --homedir $N/gnupg --kill all; rm -rf $W $N/gnupg; date -s "@$(( $(date +%s) - $(cat $N/days) * 86400 ))"; timedatectl set-ntp true; ! ss -Hltn 'sport = :8099' | grep .
+hook; systemctl stop gate-index.service; gpgconf --homedir $N/gnupg --kill all; rm -rf $W $N/gnupg; date -s "@$(( $(date +%s) - $(cat $N/days) * 86400 ))"; timedatectl set-ntp true; online; ! ss -Hltn 'sport = :8099' | grep .
 EOF
   ;;
 *) die "unknown scenario $s (install, setup, index, fallback or lag)" ;;
