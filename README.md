@@ -135,7 +135,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | OS generations and releases | Each OS version is a btrfs subvolume. A package change you sign builds offline and boots once, and the box keeps it only if healthy. First boot installs a release you built and signed. See [Generations and updates][gens] and [Release pipeline][rel]. |
 | Firewall, audit log and disk limits | Each agentbox service may reach only its allowed destinations. The audit log stores each record before it acknowledges it, in a hash chain you can verify. Agent data has a disk cap. |
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
-| Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. `agentbox task undo` restores the workspace once you sign it. |
+| Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. With your signature, it adds the Ubuntu packages an agent asks for to that agent's image. `agentbox task undo` restores the workspace once you sign it. |
 | Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. |
 | Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests, and fronts a small local model that has no network. The git service hosts each agent's git repos on the box and holds the GitHub token. See [Git and GitHub][git]. |
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
@@ -187,7 +187,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 1. Tasks have no network. | Built and tested. The brokers carry a task's traffic. |
 | 2. No credential exists inside a task. | Built and tested for the LLM API keys and the GitHub token. |
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Built and tested for package changes. |
-| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores and OS package changes. Root on the box can change its packages at once, with no signature. Each such change sends an alert. |
+| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores, OS package changes and packages added to an agent's image. Root on the box can change the OS's packages at once, with no signature. Each such change sends an alert. |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. Untrusted reads mark the task, and the mark follows its workspace, its pushes and their merges. |
 | 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos and its read-only Go module cache also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested. The seed holds the password hash, so keep it private. |
@@ -219,7 +219,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: nightly updates.
+7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, the task image with the agent CLIs, and packages that you add to an agent's image. Left: nightly updates.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
