@@ -91,7 +91,7 @@ func TestBuildUnit(t *testing.T) {
 			b.units(filepath.Join(b.top, "@gen-2"), "", tc.does)
 			got, err := Build(bound.Job("gen-4", "enable"), b.top)
 			c := b.calls()
-			if c = c[max(0, slices.Index(c, "snapshot_@gen-4")):]; len(c) < 2 || !strings.HasPrefix(c[1], "systemctl_") || tc.want == "" && len(c) > 2 || slices.Contains(c, "nspawn") {
+			if c = c[max(0, slices.Index(c, "snapshot_@gen-4")):]; len(c) < 2 || c[1] != "systemctl_nosysv_--root="+filepath.Join(b.top, "@gen-4")+"_enable_--_a.service" || tc.want == "" && len(c) > 2 || slices.Contains(c, "nspawn") {
 				t.Errorf("the build ran %q", c)
 			}
 			if _, err := os.Lstat(filepath.Join(b.top, "@gen-2/etc/systemd/system/multi-user.target.wants/a.service")); err == nil {
