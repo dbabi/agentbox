@@ -45,7 +45,7 @@ func TestGoldenSets(t *testing.T) {
 		keep func(Op) bool
 		want string
 	}{
-		{"phone-eligible (reversible)", func(o Op) bool { return o.Reversible }, "file.write memory.forget memory.write workspace.restore"},
+		{"phone-eligible (reversible)", func(o Op) bool { return o.Reversible }, "file.write workspace.restore"},
 		{"taintsOutput", func(o Op) bool { return o.TaintsOutput }, "app.logs gh.issue.read gh.pr.read"},
 		{"workspaceBindable", func(o Op) bool { return o.WorkspaceBindable }, "memory.forget memory.write"},
 		{"bus and memory ops", func(o Op) bool { return strings.HasPrefix(o.Name, "bus.") || strings.HasPrefix(o.Name, "memory.") },
@@ -62,23 +62,28 @@ func TestGoldenSets(t *testing.T) {
 		{"signed only to set allow", func(o Op) bool { return o.Sig == SigAllow }, "push.policy.set"},
 		// #744: a signed delta lets nightlies run unsigned, so only an approver turns it on; off runs at once
 		{"signed only to set delta", func(o Op) bool { return o.Sig == SigDeltaOn }, "update.policy.set"},
+		{"signed only to release", func(o Op) bool { return o.Sig == SigRelease }, "memory.review"},
 		{"shared resolution", func(o Op) bool { return o.Resolution == Shared }, "bus.task.cancel bus.task.claim bus.task.get bus.task.update"},
 		{"owned resolution", func(o Op) bool { return o.Resolution == Owned },
 			"app.deploy app.logs app.remove app.restart app.rollback app.start app.status app.stop ask.status bus.inbox.ack bus.lease.heartbeat " +
 				"bus.lease.release file.write gh.issue.comment gh.issue.read gh.pr.comment gh.pr.create gh.pr.read memory.forget repo.merge repo.push " +
 				"workspace.restore"},
-		// every op with an effect, repo.create's included (a Cedar Ask on it is signable), milestone 7's before their
-		// binders (#737); taint.clear, memory.review and memory.purge have no executor yet, and the memory writes are agentboxd's
+		// every op with an effect, repo.create's included (a Cedar Ask on it is signable), milestone 7's (#737) and the clear's,
+		// the release's and the purge's (#949) before their binders; the memory writes are agentboxd's and never ask (§8)
 		{"approval templates", func(o Op) bool { return len(o.Fields) > 0 },
 			"app.deploy app.remove app.restart app.rollback app.start app.stop approver.add file.write gh.issue.comment gh.pr.comment " +
-				"gh.pr.create net.allow_domain os.pkg.install os.pkg.remove os.rollback os.unit.disable os.unit.enable os.update passkey.confirm " +
-				"push.policy.set repo.create repo.merge repo.push update.policy.set workbench.add_package workspace.restore workspace.snapshot"},
+				"gh.pr.create memory.purge memory.review net.allow_domain os.pkg.install os.pkg.remove os.rollback os.unit.disable os.unit.enable " +
+				"os.update passkey.confirm push.policy.set repo.create repo.merge repo.push taint.clear update.policy.set workbench.add_package " +
+				"workspace.restore workspace.snapshot"},
 		{"signed unless inside the update delta", func(o Op) bool { return o.Sig == SigDelta }, "os.update"},
-		{"Cedar but no MCP tool", func(o Op) bool { return o.Group != "" && !slices.Contains(names(mcpOps(Registry)), o.Name) }, "os.update"},
+		{"Cedar but no MCP tool", func(o Op) bool { return o.Group != "" && !slices.Contains(names(toolOps(Registry)), o.Name) },
+			"bus.lease.acquire bus.lease.heartbeat bus.lease.release bus.task.claim os.update"},
+		{"hidden from an agent's tools (#949)", func(o Op) bool { return o.Hidden },
+			"bus.lease.acquire bus.lease.heartbeat bus.lease.release bus.task.claim"},
 		{"remote writes", func(o Op) bool { return o.Rollback == CovExternal || o.Name == "repo.push" }, "gh.issue.comment gh.pr.comment gh.pr.create repo.push"},
 		// #221: a clean reader skips tainted rows unless it passes raise: true (§5.3), and the tool says so
 		{"clean reader's raise", func(o Op) bool {
-			return slices.Contains(o.Args, flag("raise").opt()) && strings.Contains(o.Desc, "raise: true")
+			return slices.Contains(o.Args, flag("raise").opt().is(KindBool)) && strings.Contains(o.Desc, "raise: true")
 		}, "bus.inbox.read bus.task.get memory.read"},
 	} {
 		if got := strings.Join(set(Registry, c.keep), " "); got != c.want {
@@ -86,7 +91,7 @@ func TestGoldenSets(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"ask.quote", "ask.status", "ask.batch"} {
-		if !slices.Contains(names(mcpOps(Registry)), n) {
+		if !slices.Contains(names(toolOps(Registry)), n) {
 			t.Errorf("%s is not an MCP tool", n)
 		}
 	}
@@ -107,9 +112,11 @@ func TestAuditClasses(t *testing.T) {
 			}
 		}
 	}
-	want := "app.logs.out.log=hash ask.batch.ops=members ask.quote.ops=members attach.login.value=drop file.write.content=hash gh.issue.comment.body=hash gh.issue.read.out.issue=hash gh.pr.comment.body=hash gh.pr.create.title=hash " +
-		"gh.pr.create.body=hash gh.pr.read.out.pr=hash memory.write.title=hash memory.write.body=hash phone.setup.out.token=drop policy.set.policy=hash " +
-		"secret.set.value=drop"
+	want := "app.logs.out.log=hash ask.batch.ops=members ask.quote.ops=members attach.login.value=drop bus.inbox.read.out.messages=hash bus.message.send.parts=hash " +
+		"bus.task.get.out.task=hash bus.task.send.message=hash bus.task.update.message=hash bus.task.update.artifacts=hash file.write.content=hash " +
+		"gh.issue.comment.body=hash gh.issue.read.out.issue=hash gh.pr.comment.body=hash gh.pr.create.title=hash gh.pr.create.body=hash " +
+		"gh.pr.read.out.pr=hash memory.read.query=hash memory.read.out.facts=hash memory.write.title=hash memory.write.body=hash " +
+		"phone.setup.out.token=drop policy.set.policy=hash procedural.set.body=hash secret.set.value=drop"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("non-keep fields:\n got %s\nwant %s", g, want)
 	}
@@ -122,9 +129,9 @@ func TestAuditClasses(t *testing.T) {
 			}
 		}
 	}
-	want = "agent.skills.set.skills attach.rescan.tasks budget.set.budgets bus.message.send.parts bus.task.send.skills bus.task.send.message " +
-		"bus.task.update.message bus.task.update.artifacts os.generations.generations os.pkg.install.packages os.pkg.remove.packages os.plan.args " +
-		"pending.deny.strike pkg.search.packages system.info.appBases workbench.add_package.packages workbench.plan.packages"
+	want = "agent.skills.set.skills attach.rescan.tasks budget.set.budgets bus.agents.list.agents os.generations.generations os.pkg.install.packages " +
+		"os.pkg.remove.packages os.plan.args pending.deny.strike pkg.search.packages system.info.appBases workbench.add_package.packages " +
+		"workbench.plan.packages"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("keep-class arrays and objects:\n got %s\nwant %s", g, want)
 	}
@@ -138,9 +145,10 @@ func TestAuditClasses(t *testing.T) {
 }
 
 func TestAskLines(t *testing.T) {
-	// #221: agentboxd carries out memory.write's Ask as quarantine, released by memory review, never as an ask (§8)
+	// #221: agentboxd carries out memory.write's Ask as quarantine, released by memory review, never as an ask (§8), and
+	// refuses a memory.forget that policy would ask about (#949)
 	quarantine := "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it."
-	for name, want := range map[string]string{"app.status": askNever, "bus.task.send": askNever, "file.write": askPhone, "memory.forget": askPhone,
+	for name, want := range map[string]string{"app.status": askNever, "bus.task.send": askNever, "file.write": askPhone, "memory.forget": askNever,
 		"memory.write": quarantine, "workspace.restore": askAlwaysPhone, "app.deploy": askAlways, "gh.pr.create": askAlways, "ask.batch": askAlways,
 		"repo.push": askPush} {
 		i := slices.IndexFunc(Registry, func(o Op) bool { return o.Name == name })
@@ -181,16 +189,26 @@ func TestValidateRefuses(t *testing.T) {
 		"signed op binds nothing":     edit("taint.clear", func(o *Op) { o.Bound = nil }),
 		"members off an ops array":    edit("ask.batch", func(o *Op) { o.Args = fields(str("shape"), list("ops")) }),
 		"members on a non-ops field":  edit("file.write", func(o *Op) { o.Args = fields(str("path"), members("content")) }),
-		// #736: a kind is the grammar of a keep-class field of its own type
-		"a kind of another type": edit("app.status", func(o *Op) { o.Args = fields(str("app").is(KindPackages)) }),
-		"a kind on a hash field": edit("file.write", func(o *Op) { o.Args = fields(str("path").is(KindPath), str("content").hash().is(KindIdent)) }),
-		"an unknown kind":        edit("app.status", func(o *Op) { o.Args = fields(str("app").is("appname")) }),
-		"duplicate op":           append(slices.Clone(Registry), Registry[0]),
-		"bad name":               append(slices.Clone(Registry), admin("Bad", SigNone)),
+		// #736, #949: a kind is the grammar of a keep-class or hash-class field of its own type
+		"a kind of another type":              edit("app.status", func(o *Op) { o.Args = fields(str("app").is(KindPackages)) }),
+		"a hash field's kind of another type": edit("file.write", func(o *Op) { o.Args = fields(str("path"), str("content").hash().is(KindParts)) }),
+		"a kind on a drop field":              edit("secret.set", func(o *Op) { o.Args = fields(str("name"), str("value").drop().is(KindIdent)) }),
+		"a kind on a members field":           edit("ask.batch", func(o *Op) { o.Args = fields(str("shape"), members("ops").is(KindParts)) }),
+		"an unknown kind":                     edit("app.status", func(o *Op) { o.Args = fields(str("app").is("appname")) }),
+		"a hidden admin op":                   edit("taint.clear", func(o *Op) { o.Hidden = true }),
+		"a hidden op that only a human calls": edit("os.update", func(o *Op) { o.Hidden = true }),
+		"duplicate op":                        append(slices.Clone(Registry), Registry[0]),
+		"bad name":                            append(slices.Clone(Registry), admin("Bad", SigNone)),
 	} {
 		if err := Validate(reg); err == nil {
 			t.Errorf("%s: Validate passed", name)
 		}
+	}
+	if err := Validate(edit("file.write", func(o *Op) { o.Args = fields(str("path").is(KindPath), str("content").hash().is(KindIdent)) })); err != nil {
+		t.Errorf("a kind on a hash field: %v", err)
+	}
+	if err := Validate(edit("app.start", func(o *Op) { o.Hidden = true })); err != nil {
+		t.Errorf("a hidden op of an agent: %v", err)
 	}
 	// B-G2: the bindable set is exactly memory.write and memory.forget. A memory.note that passes every other rule is
 	// refused only once it is bindable.

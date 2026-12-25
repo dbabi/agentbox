@@ -10,6 +10,10 @@ import (
 // code, and the member may be asked again.
 const BatchDenied = "batch_denied"
 
+// signedReasons are pending.reason for a row that a human signed and that then failed: a clear, a release or a purge
+// (§7, §8). They are words for humans and no codes, so the row's RESULT has the code EFFECT_FAILED (§9).
+var signedReasons = []string{"CACHE_PURGE_FAILED", "no_agent", "no_fact", "not_quarantined", "gate_unavailable", "purge_incomplete"}
+
 // PendingReason is pending.reason for a row that ends with denial d: its code, then ":" and its what when it has one.
 func PendingReason(d Denial) string {
 	if d.What != "" {
@@ -19,9 +23,9 @@ func PendingReason(d Denial) string {
 }
 
 // ParsePendingReason reads pending.reason strictly: a code in the table alone, or a code, ":" and one of that code's
-// whats; or BatchDenied, which gives the zero Code and no what.
+// whats; or BatchDenied or one of signedReasons, which gives the zero Code and no what.
 func ParsePendingReason(s string) (Code, string, error) {
-	if s == BatchDenied {
+	if s == BatchDenied || slices.Contains(signedReasons, s) {
 		return Code{}, "", nil
 	}
 	name, what, hasWhat := strings.Cut(s, ":")
@@ -50,3 +54,28 @@ var LaptopRefusals = []string{"hash_mismatch", "registry_mismatch", "not_canonic
 // signed (#132). Append-only.
 var StartRefusals = []string{"kernel_stale", "os_reboot_pending", "restore_pending", "disk_full", "onfailure_cap", "task_image_pending",
 	"cli_below_floor", "import_pending"}
+
+// ReviewRefusals are the words that a review of tainted content, its clear and a review or purge of a fact are refused
+// with (§7, §8), each with its sentence: the reply has the word as reason and the sentence as error. After the sentence
+// a caller may add a colon and a detail: an id, escaped paths, a limit or a command. MemoryRefusals are the words that
+// only a fact's review or purge has. Append-only.
+var ReviewRefusals = map[string]string{
+	"bad_subject":        "the subject is not a workspace or a branch of this box",
+	"no_agent":           "no such active agent",
+	"holder":             "the workspace is in use; end the task or session, or wait",
+	"control_paths":      "control paths changed; read them, then accept them with the digest that the review prints",
+	"control_unresolved": "the control paths can't be listed",
+	"too_many_paths":     "there is too much to review; have a task delete what you don't need, then review again",
+	"nested_subvolume":   "the workspace holds a nested subvolume",
+	"audit_unavailable":  "auditd doesn't answer; try again",
+	"git_unavailable":    "agentbox-git doesn't answer; try again",
+	"quota_fence":        "qgroups are inconsistent: writing ops wait for the rescan", // as every op that the fence stops says
+	"review_ended":       "the review ended; a newer one began, or 2 hours passed",
+}
+
+var MemoryRefusals = map[string]string{
+	"no_fact":          "no such fact",
+	"not_quarantined":  "the state of the fact doesn't allow this",
+	"gate_unavailable": "agentboxd doesn't answer; try again",
+	"purge_incomplete": "old bytes may remain, run it again",
+}

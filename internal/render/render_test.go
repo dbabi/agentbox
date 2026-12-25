@@ -58,9 +58,17 @@ var (
 	labels = []string{"Type yes to approve", "Type the host:port to allow", "Type the number of workspace credentials that work against this host",
 		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id",
 		countPrompt, numberPrompt, closurePrompt, unitPrompt, genPrompt, casPrompt, egressPrompt, secretsPrompt, exposePrompt, servicePrompt,
-		appPrompt, imagePrompt, policyPrompt}
+		appPrompt, imagePrompt, policyPrompt, highRiskPrompt, mismatchPrompt}
 	// fixedLines are the fixed lines a template adds before a field (§5.4 step 2)
-	fixedLines = []string{deputyLine, actionsLine, rebootLine, rollbackLine, exposedLine, reusedLine}
+	fixedLines = []string{deputyLine, actionsLine, rebootLine, rollbackLine, exposedLine, reusedLine, dontMatch, oneReads, allRead, taintsMain}
+)
+
+// The fixed lines of milestone 8 (#949) as a human reads them, with agent claude.
+const (
+	dontMatch  = "SOME ITEMS DON'T MATCH: a normal install doesn't do that. Look at them first."
+	oneReads   = "after a release only claude can read it"
+	allRead    = "after a release every agent on this box can read it"
+	taintsMain = "this merge taints main; to avoid it, clear the branch first: agentbox taint review claude"
 )
 
 func hashOf(s string) approval.Hashed {
@@ -121,9 +129,9 @@ func fixtures() []fixture {
 			"body": hashOf(reply)}, remote("internal", "number", num(12), "marker", marker, "bodySha256", hexOf("3"))),
 			plaintext: map[string]string{"body": reply}},
 		{name: "repo.merge", p: agentP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": oidA},
-			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": oidA})},
+			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": oidA, "taintsMain": ""})},
 		{name: "repo.merge with no main yet", p: agentP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": oidA},
-			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": ""})},
+			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": "", "taintsMain": false})},
 		{name: "repo.create", p: agentP("repo.create", map[string]any{"name": "tools"}, map[string]any{"agent": "claude", "project": "tools"})},
 		{name: "net.allow_domain", p: agentP("net.allow_domain", map[string]any{"host": "registry.npmjs.org", "port": num(443),
 			"reason": "npm install needs the registry"}, map[string]any{"host": "registry.npmjs.org", "port": num(443), "agent": "claude",
@@ -147,7 +155,7 @@ func fixtures() []fixture {
 		{name: "passkey.confirm", p: humanP("passkey.confirm", map[string]any{"regId": "reg_01JF0000000000000000000000"},
 			map[string]any{"regId": "reg_01JF0000000000000000000000", "credIdHash": hexOf("9"), "coseKeyHash": hexOf("a"),
 				"createdAt": num(1796000000000), "aaguid": "ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4"})},
-	}, m7Fixtures()...)
+	}, append(m7Fixtures(), m8Fixtures()...)...)
 }
 
 // keyFpr is the OpenPGP fingerprint milestone 7's fixtures' signed suites name.
@@ -242,6 +250,47 @@ func m7Fixtures() []fixture {
 				b["previousLen"] = num(0)
 				return b
 			}()), plaintext: map[string]string{"content": content, "diff": "+<h1>hello</h1>"}},
+	}
+}
+
+// clearing is a taint.clear's P (#910), started by a human: the subject's epoch is its only taint epoch and is bound
+// too, for the human to read. kv changes its bound inputs.
+func clearing(subject, contentID, diff string, kv ...any) *approval.P {
+	m := map[string]any{"epoch": num(7), "base": "", "treeDigest": "", "controlPaths": num(0), "controlDigest": "", "added": num(40),
+		"changed": num(3), "deleted": num(6), "notShown": num(1), "gitMoves": num(2), "commits": num(4), "report": "", "highRisk": num(0),
+		"mismatch": num(0), "diff": hashOf(diff)}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	p := humanP("taint.clear", map[string]any{"subject": subject, "contentId": contentID}, m)
+	p.Agent, p.TaintEpochs = "claude", map[string]int64{subject: 7}
+	return p
+}
+
+// m8Fixtures are milestone 8's templated ops (#949), each with the values its binder will bind: a clear of a workspace
+// where one of 51 high-risk items doesn't match, a clear of a branch with none, a release to one agent and one to every
+// agent, a purge, and a merge that taints main.
+func m8Fixtures() []fixture {
+	const factID, title, body = "fact_01JF0000000000000000000000", "Build with make", "Run make test first.\nIt needs Go."
+	const diff, branchDiff = "change .claude/settings.json\nadd 40 entries: node_modules/left-pad/\nchange src/app.js", "add src/parse.go\nchange src/app.go"
+	release := func(scope string, tainted, wsBound bool) *approval.P {
+		p := humanP("memory.review", map[string]any{"factId": factID, "decision": "release", "bodyHash": hashOf(body).SHA256},
+			map[string]any{"scope": scope, "author": "claude", "tainted": tainted, "wsBound": wsBound, "title": hashOf(title), "body": hashOf(body)})
+		return p
+	}
+	fact := map[string]string{"title": title, "body": body}
+	return []fixture{
+		{name: "taint.clear of a workspace", p: clearing("workspace:claude#2", snap, diff, "base", preSnap, "treeDigest", hexOf("7"),
+			"controlPaths", num(1), "controlDigest", hexOf("8"), "report", hexOf("9"), "highRisk", num(51), "mismatch", num(1)),
+			plaintext: map[string]string{"diff": diff}},
+		{name: "taint.clear of a branch", p: clearing("ref:claude/app:"+ref, srcOid, branchDiff, "base", oidA, "added", num(1), "changed", num(1),
+			"deleted", num(0), "notShown", num(0), "gitMoves", num(0)), plaintext: map[string]string{"diff": branchDiff}},
+		{name: "memory.review of an agent's own fact", p: release("agent/claude", true, true), plaintext: maps.Clone(fact)},
+		{name: "memory.review of a project's fact", p: release("project/app", false, false), plaintext: maps.Clone(fact)},
+		{name: "memory.purge", p: humanP("memory.purge", map[string]any{"factId": factID},
+			map[string]any{"bodyHash": hexOf("a"), "scope": "project/app", "state": "forgotten"})},
+		{name: "repo.merge that taints main", p: agentP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": oidA},
+			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": oidA, "taintsMain": true})},
 	}
 }
 
@@ -368,7 +417,7 @@ func TestRefusals(t *testing.T) {
 		edit     func(f *fixture) ops.Op
 	}{
 		{"another op's P", "/name", func(f *fixture) ops.Op { return lookup(t, "repo.push") }},
-		{"an op with no template", "/name", func(f *fixture) ops.Op { f.p.Name = "taint.clear"; return lookup(t, "taint.clear") }},
+		{"an op with no template", "/name", func(f *fixture) ops.Op { f.p.Name = "memory.read"; return lookup(t, "memory.read") }},
 		{"an ask.batch", "/batch", func(f *fixture) ops.Op { return lookup(t, "ask.batch") }},
 		{"a batch member", "/batch", func(f *fixture) ops.Op {
 			f.p.Batch = &approval.Batch{ID: marker, Idx: 1, N: 2}
@@ -484,6 +533,8 @@ func TestPrompts(t *testing.T) {
 		"app.deploy as a reused Service": {{casPrompt, "c0ffee12"}, {exposePrompt, "service"}, {servicePrompt, "svc:claude-web"}},
 		"app.remove":                     {{appPrompt, "web"}},
 		"app.rollback":                   {{imagePrompt, "beef5678"}},
+		"repo.merge that taints main":    {{labels[3], "01234567"}},
+		"taint.clear of a workspace":     {{highRiskPrompt, "51"}, {mismatchPrompt, "1"}},
 	}
 	for _, f := range fs {
 		w, ok := want[f.name]
@@ -513,6 +564,51 @@ func TestPrompts(t *testing.T) {
 	delete(f.p.Bound, "srcOid")
 	if d, err := Single(o, f.p, nil, false); err == nil || !strings.Contains(err.Error(), "/bound/srcOid") {
 		t.Errorf("a merge with no bound srcOid: %q, %v", d.Prompts, err)
+	}
+}
+
+// TestClearNumbers (#949): a number can be bound and not shown. So each of the two that a human types changes alone, and
+// the new one is in its line, in the footer and the answer to its prompt, while nothing else on the page moves. A 0
+// asks for nothing, and with no high-risk item the human types yes.
+func TestClearNumbers(t *testing.T) {
+	at := slices.IndexFunc(fixtures(), func(f fixture) bool { return f.name == "taint.clear of a workspace" })
+	page := func(key string, n int64) Doc {
+		f := fixtures()[at]
+		if key != "" {
+			f.p.Bound[key] = num(n)
+		}
+		return render(t, f)
+	}
+	for key, was := range map[string]string{"highRisk": "51", "mismatch": "1"} {
+		want := page("", 0)
+		n := 0
+		for _, ls := range [][]string{want.Fields, want.Footer} {
+			if i := slices.Index(ls, "bound "+key+": "+was); i >= 0 {
+				ls[i], n = "bound "+key+": 29", n+1
+			}
+		}
+		if i := slices.IndexFunc(want.Prompts, func(p Prompt) bool { return p.Want == was }); i >= 0 {
+			want.Prompts[i].Want, n = "29", n+1
+		}
+		if got := page(key, 29); n != 3 || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s 29, %d places: %+v\nwant %+v", key, n, got, want)
+		}
+	}
+	const high, other = "Type the number of high-risk items to sign", "Type the number of items that don't match what they should be"
+	for _, c := range []struct {
+		high, mismatch int64
+		want           []Prompt
+	}{
+		{0, 0, []Prompt{{"Type yes to approve", "yes"}}},
+		{3, 0, []Prompt{{high, "3"}}},
+		{3, 2, []Prompt{{high, "3"}, {other, "2"}}},
+		{0, 2, []Prompt{{"Type yes to approve", "yes"}, {other, "2"}}}, // no binder counts so, and the hand still stops
+	} {
+		f := fixtures()[at]
+		f.p.Bound["highRisk"], f.p.Bound["mismatch"] = num(c.high), num(c.mismatch)
+		if d := render(t, f); !slices.Equal(d.Prompts, c.want) {
+			t.Errorf("highRisk %d, mismatch %d: prompts %q, want %q", c.high, c.mismatch, d.Prompts, c.want)
+		}
 	}
 }
 
@@ -563,6 +659,7 @@ func TestDeputyHost(t *testing.T) {
 // TestFixedLines: a non-private remote shows DELIVERS TO before its visibility and in the footer, and push.policy.set
 // shows ACTIONS the same way. #737: an os op but workbench.add_package shows REBOOT before its first footer field, an
 // os.rollback the unattended-updates line after it, and an exposed or reused-Service deploy EXPOSED or SERVICE REUSED.
+// #949: a clear with items that don't match, a release and a merge that taints main have a line of their own.
 func TestFixedLines(t *testing.T) {
 	fs := fixtures()
 	by := func(name string) fixture {
@@ -590,6 +687,10 @@ func TestFixedLines(t *testing.T) {
 		{by("app.deploy of a new app, exposed with egress"), []string{exposedLine}, "bound exposure: tailnet", "bound exposure: tailnet"},
 		{by("app.deploy as a reused Service"), []string{exposedLine}, "bound exposure: service", "bound exposure: service"},
 		{by("app.deploy as a reused Service"), []string{reusedLine}, "bound serviceReused: svc:claude-web", "bound serviceReused: svc:claude-web"},
+		{by("taint.clear of a workspace"), []string{dontMatch}, "bound mismatch: 1", "bound mismatch: 1"},
+		{by("memory.review of an agent's own fact"), []string{oneReads}, "bound scope: agent/claude", "bound scope: agent/claude"},
+		{by("memory.review of a project's fact"), []string{allRead}, "bound scope: project/app", "bound scope: project/app"},
+		{by("repo.merge that taints main"), []string{taintsMain}, "bound taintsMain: true", "bound taintsMain: true"},
 	} {
 		d := render(t, c.f)
 		// the fixed lines, then the field's, once each
@@ -615,6 +716,53 @@ func TestFixedLines(t *testing.T) {
 		if d := render(t, c.f); slices.ContainsFunc(lines(d), func(l string) bool { return strings.HasPrefix(l, c.line) }) {
 			t.Errorf("%s: %q", c.f.name, lines(d))
 		}
+	}
+	// #949: a line that is always there says nothing. A twin that differs in the one value has the other line or none, in
+	// both places, and nothing else on its page moves
+	for _, c := range []struct {
+		name, key string
+		twin      any
+		line, not string
+		was, is   string
+	}{
+		{"taint.clear of a workspace", "mismatch", num(0), dontMatch, "", "bound mismatch: 1", "bound mismatch: 0"},
+		{"memory.review of an agent's own fact", "scope", "project/app", oneReads, allRead, "bound scope: agent/claude", "bound scope: project/app"},
+		{"memory.review of an agent's own fact", "scope", "procedural", oneReads, allRead, "bound scope: agent/claude", "bound scope: procedural"},
+		{"memory.review of a project's fact", "scope", "agent/claude", allRead, oneReads, "bound scope: project/app", "bound scope: agent/claude"},
+		{"repo.merge that taints main", "taintsMain", false, taintsMain, "", "bound taintsMain: true", "bound taintsMain: false"},
+		{"repo.merge that taints main", "taintsMain", "", taintsMain, "", "bound taintsMain: true", "bound taintsMain: none"},
+	} {
+		f, n := by(c.name), 0
+		var want []string
+		for _, l := range lines(render(t, f)) {
+			switch {
+			case l == c.was:
+				l = c.is
+			case l == c.line && c.not == "":
+				n++
+				continue
+			case l == c.line:
+				l, n = c.not, n+1
+			}
+			want = append(want, l)
+		}
+		was := f.p.Bound[c.key]
+		f.p.Bound[c.key] = c.twin
+		if got := lines(render(t, f)); n != 2 || !slices.Equal(got, want) {
+			t.Errorf("%s with %s %v: %q, want %q", c.name, c.key, c.twin, got, want)
+		}
+		f.p.Bound[c.key] = was
+	}
+	// the two that name an agent take it from the scope and from the head line
+	f := by("memory.review of an agent's own fact")
+	f.p.Bound["scope"] = "agent/codex"
+	if d := render(t, f); !slices.Contains(d.Fields, "after a release only codex can read it") {
+		t.Errorf("a release to codex: %q", d.Fields)
+	}
+	f = by("repo.merge that taints main")
+	f.p.Agent, f.p.Chain = "codex", []string{"agent:codex"}
+	if d := render(t, f); !slices.Contains(d.Header, "agent codex") || !slices.Contains(d.Fields, strings.Replace(taintsMain, "claude", "codex", 1)) {
+		t.Errorf("codex's merge: %q", lines(d))
 	}
 }
 

@@ -63,8 +63,8 @@ func TestValidateArgs(t *testing.T) {
 		{"ask.quote", `{}`, "/ops", "present"},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","oid":"x"}}]}`, "/ops/0/args/ref", "present"},
 		// #221: the keep cap covers object keys too
-		{"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep+1) + `":"x"}}`, "/message", "valid"},
-		{"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep) + `":"x"}}`, "", ""},
+		{"budget.set", `{"budgets":{"` + strings.Repeat("k", MaxKeep+1) + `":1}}`, "/budgets", "valid"},
+		{"budget.set", `{"budgets":{"` + strings.Repeat("k", MaxKeep) + `":1}}`, "", ""},
 		{"ask.quote", `{"ops":[{"name":"os.pkg.install","args":{"packages":[{"` + strings.Repeat("k", MaxKeep+1) + `":1}]}}]}`, "/ops/0/args/packages", "valid"},
 		// #221: a member is an op the quote check prices (§5.1). #357: an ask.batch member is any op an agent may call, with
 		// that op's whole args: its role, order and count are ops.CheckBatch's, at admission
@@ -72,9 +72,9 @@ func TestValidateArgs(t *testing.T) {
 		{"ask.quote", `{"ops":[{"name":"ask.status","args":{}}]}`, "/ops/0/name", "valid"},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"repo.push","args":{"remote":"o","ref":"refs/heads/agent/a/x","oid":"x"}}]}`, "", ""},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"os.pkg.install","args":{"packages":["hello"]}}]}`, "", ""},
-		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s","title":"t","body":"b"}}]}`, "", ""},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"procedural","title":"t","body":"b"}}]}`, "", ""},
 		{"ask.batch", `{"shape":"push+pr","ops":[{"name":"gh.issue.comment","args":{"remote":"o","number":7,"body":"b"}},{"name":"app.logs","args":{"app":"a"}}]}`, "", ""},
-		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"s"}}]}`, "/ops/0/args/title", "present"},
+		{"ask.batch", `{"shape":"x","ops":[{"name":"memory.write","args":{"scope":"procedural"}}]}`, "/ops/0/args/title", "present"},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"secret.set","args":{"name":"n","value":"v"}}]}`, "/ops/0/name", "valid"},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"os.update","args":{}}]}`, "/ops/0/name", "valid"},
 		{"ask.batch", `{"shape":"x","ops":[{"name":"ask.quote","args":{"ops":[]}}]}`, "/ops/0/name", "valid"},
@@ -83,9 +83,9 @@ func TestValidateArgs(t *testing.T) {
 		{"memory.read", `{"scope":"agent/a","raise":true}`, "", ""},
 		{"memory.read", `{"scope":"agent/a"}`, "", ""},
 		{"bus.inbox.read", `{"raise":false}`, "", ""},
-		{"bus.task.get", `{"taskId":"t","raise":true}`, "", ""},
-		{"bus.task.get", `{"taskId":"t","raise":"yes"}`, "/raise", "boolean"},
-		{"bus.inbox.ack", `{"messageId":"m","raise":true}`, "/raise", "absent"},
+		{"bus.task.get", `{"taskId":"task_01JF0000000000000000000000","raise":true}`, "", ""},
+		{"bus.task.get", `{"taskId":"task_01JF0000000000000000000000","raise":"yes"}`, "/raise", "boolean"},
+		{"bus.inbox.ack", `{"messageId":"msg_01JF0000000000000000000000","raise":true}`, "/raise", "absent"},
 		// #736: an arg with a kind passes its grammar, or INVALID_ARGS names its field with expect valid, at the gate for
 		// a read (w4-agentboxd's app.status) and at the floor too
 		{"app.status", `{"app":"Bad-Name"}`, "/app", "valid"},

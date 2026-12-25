@@ -218,7 +218,8 @@ func TestGateQuoteControlChars(t *testing.T) {
 	})
 	value := map[string]any{"string": "x", "integer": 7, "boolean": false, "array": []any{"curl"}, "object": map[string]any{}}
 	// #736: a field with a kind gets a value in its grammar
-	kindValue := map[ops.Kind]any{ops.KindPath: "/srv/web/x", ops.KindDigest: strings.Repeat("d", 64), ops.KindUnit: "x.service"}
+	kindValue := map[ops.Kind]any{ops.KindPath: "/srv/web/x", ops.KindDigest: strings.Repeat("d", 64), ops.KindUnit: "x.service",
+		ops.KindScope: "agent/claude", ops.KindFact: "fact_01JF0000000000000000000000"}
 	valueOf := func(f ops.Field) any {
 		if v, ok := kindValue[f.Kind]; ok {
 			return v
@@ -267,7 +268,7 @@ func TestGateQuoteControlChars(t *testing.T) {
 				a[f.Name] = fmt.Sprint(valueOf(f)) + p
 				return a
 			}
-			if f.Kind != "" {
+			if f.Kind != "" && f.Kind != ops.KindTitle { // a title takes any character (#949)
 				// a rune in a field with a kind fails the gate's schema check, before Cedar or rootd: INVALID_ARGS at the
 				// field, which holds no byte of it, and the gate forwards nothing
 				for _, p := range payloads {

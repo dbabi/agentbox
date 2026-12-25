@@ -75,7 +75,8 @@ ask.status member repo.push failed REMOTE_REJECTED
 ask.status ok
 ask.status row ask.batch failed REMOTE_REJECTED{other}
 ask.status row gh.pr.create pending
-bus.agents.list UNKNOWN_OP gate
+bus.agents.list DENIED_POLICY cedar
+bus.agents.list ok
 bus.inbox.ack UNKNOWN_OP gate
 bus.inbox.read UNKNOWN_OP gate
 bus.lease.acquire UNKNOWN_OP gate
@@ -84,6 +85,7 @@ bus.lease.release UNKNOWN_OP gate
 bus.message.send UNKNOWN_OP gate
 bus.task.cancel UNKNOWN_OP gate
 bus.task.claim DENIED_POLICY cedar
+bus.task.claim FLOOR_NEVER{never_available} floor
 bus.task.claim ok
 bus.task.get UNKNOWN_OP gate
 bus.task.send DENIED_POLICY cedar
