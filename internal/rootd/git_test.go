@@ -127,7 +127,7 @@ func newGitRig(t *testing.T) *gitRig {
 	t.Cleanup(cancel)
 	go g.s.denyHour.Run(ctx)
 	go g.s.denyTask.Run(ctx)
-	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, flushDeny: g.s.denyTask.Flush, ended: g.s.quoteEnded, query: func(r map[string]any) (*auditReply, error) {
+	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, audit: g.s.audit, flushDeny: g.s.denyTask.Flush, ended: g.s.quoteEnded, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
 		rep := auditd(b)
 		var ar auditReply

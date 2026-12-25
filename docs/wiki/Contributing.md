@@ -123,6 +123,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans every package change with it, and the build unit reads the plan rootd stored through it. |
 | `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
+| `internal/rootd/kernelfloor/` | How far a box's kernel is behind, and which boots may run agents. The release's oldest allowed kernel is here. |
 | `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot of a new generation or of one to roll back to, how that boot is taken back, commit, the repair of GRUB's files, failed trials and retention. `enable.go` enables or disables a unit in a new generation. `bootchain.go` and `bios.go` are the commit's boot-chain step, which writes shim and GRUB. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
@@ -130,6 +131,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/ntfy/` | ntfy's config, ACLs, unit drop-in, the phone's ntfy token and fwcheck's ntfy check. |
 | `internal/ops/`, `gen/`, `docs/ops.md`, `docs/denials.md` | The operation registry and the denial codes table. `go generate ./internal/ops` runs `opsgen/`, which writes the files made from them: `gen/`, `internal/ops/codes_gen.go`, `docs/ops.md` and `docs/denials.md`. `gen/` holds the Cedar schema, the JSON schemas and the MCP tool list. It also holds `codes.golden`, the pinned list of denial codes, which may only grow. |
 | `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
+| `internal/bus/` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
@@ -389,6 +391,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
 | The OS executor in `internal/rootd/`, `cmd/agentbox/osbuild.go` | `hack/osexec-gate.sh` |
 | `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
+| `internal/rootd/kernelfloor/`, `internal/rootd/kernel.go` | `hack/kernel-gate.sh` |
 | `internal/rootd/gens/service.go`, `internal/rootd/osservices.go`, `cmd/agentbox/service.go`, or the order of reconcile's steps | `hack/service-state-gate.sh none` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
@@ -397,11 +400,11 @@ Then run the gate that covers what you changed:
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |
 | `internal/ops/`, `gen/` | `hack/registry-gate.sh` |
-| `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh` |
+| `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh`, and `hack/tasks-gate.sh` for `internal/gate/store.go` |
 | `internal/decide/` | `hack/agentboxd-gate.sh install decide`, then `hack/v53-gate.sh install setup decide`. Both time replies, so they need a quiet Mac: run no other VM beside them. |
 | `internal/sockets/`, `tmpfiles.d/` | `hack/sockets-gate.sh` |
 | `internal/rootd/accounts/` | `hack/accounts-gate.sh` |
-| `internal/task/`, `internal/seccomp/`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
+| `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |

@@ -41,7 +41,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 ## Accepted residuals (v1)
 | Residual | Upgrade path |
 |---|---|
-| Shared-kernel exploits | v2: microVM tasks |
+| Shared-kernel exploits. A box whose kernel is more than 14 days behind Ubuntu's newest starts no new task, but a bug with no fix yet is open on every box | v2: microVM tasks |
 | Whole-machine theft in `tpm2` mode | Use `tpm2+tang`; v2: UKI with a signed PCR 11 policy |
 | An attacker who stays on your LAN with physical access (`tpm2+tang`) | |
 | Updates of shim and GRUB aren't A/B: all generations share them, so no trial boot tests a new one. A commit writes them only for a change that you signed, and on UEFI the old boot loader stays until the new one has started the box | |
@@ -88,6 +88,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 | `agentbox approve` pins the ssh options that would forward your agent, ports or X11 to the box, but your ssh config's `ProxyCommand`, `Match exec` and `KnownHostsCommand` lines still run on your laptop | Keep your ssh config yours, or pass one with `--ssh-config` |
 | The per-task canary is a detection aid: a task can send it out encoded in a way the scan doesn't cover, or through a proxy tunnel. In a model request it only alerts, and the request still reaches the vendor. Bus messages and memory writes aren't scanned for it yet. A credential pattern in a push only alerts | Issue #292: bus and memory refuse it (milestone 8) |
 | In `none` mode, the host key that encrypts the brokers' credentials (the LLM API keys and the GitHub token) sits on the same unencrypted disk | Use a `tpm2` mode |
+| Each task's prompt and answer stay on the box for 7 days after the task's end, until the next daily sweep. The sweep doesn't overwrite them, so the disk can hold them for longer. Only the disk's encryption keeps them from someone who takes the disk, and in `none` mode nothing does | Use a `tpm2` mode |
 | Every process of `agentbox-git` can read the GitHub token, including git's own code that parses an agent's push: a git bug an agent reaches could use the token to write to registered remotes without an approval | v2: smart HTTP under its own uid, without the token |
 | A crash dump of rootd, keys, git or a program of an attach session keeps no memory pages, but it keeps the crashed threads' registers, which can hold part of a credential in use | |
 | After a cleared TPM or a new mainboard, the brokers' stored credentials no longer decrypt: each broker stays down until its credentials are set again. rootd alerts for each one | |

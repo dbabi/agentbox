@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/kernelfloor"
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/resolve"
 )
@@ -88,6 +89,17 @@ func cmdRootd(args []string) error {
 			return err
 		}
 		cfg.TestOrigins = t
+	}
+	// hack/kernel-gate.sh (#116): the kernel floor in place of the release's, and a signed index the kernel step reads in
+	// place of resolute-security's; test VMs only. One it can't read refuses the start, so a typo never passes as no hook.
+	cfg.KernelFloor = os.Getenv("AGENTBOX_TEST_KERNEL_FLOOR")
+	if v, _, _ := kernelfloor.Release(cfg.KernelFloor + "-generic"); v != cfg.KernelFloor {
+		return fmt.Errorf("rootd: AGENTBOX_TEST_KERNEL_FLOOR %q is no kernel version, %w", cfg.KernelFloor, rootd.ErrRefused)
+	}
+	if f := os.Getenv("AGENTBOX_TEST_KERNEL_INDEX"); f != "" {
+		if cfg.TestKernelIndex, err = osplan.ReadTestIndex(f); err != nil {
+			return fmt.Errorf("rootd: AGENTBOX_TEST_KERNEL_INDEX: %v, %w", err, rootd.ErrRefused)
+		}
 	}
 	// hack/image-gate.sh's registry (#173): the one private <ip>:<port> a pull unit may reach; test VMs only, as hookGuard
 	// checked. One that is no address refuses the start, so a typo never passes as a box with no gate registry.

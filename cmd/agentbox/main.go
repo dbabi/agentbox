@@ -19,7 +19,6 @@ import (
 
 	"agentbox/internal/escape"
 	"agentbox/internal/fw"
-	"agentbox/internal/git"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/quota"
@@ -42,7 +41,7 @@ const usage = `usage:
   agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses update)
   agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN   [--no-reboot]
                 (as root: at once, with an alert and no signature)
-  agentbox os status   (admin: the generations, what holds the OS, and the update policy)
+  agentbox os status   (admin: the generations, how far behind the kernel is, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
@@ -78,6 +77,7 @@ const usage = `usage:
   agentbox task new --agent A [--cli claude|codex|opencode] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
   agentbox task stop --task T | list   (admin, on the box)
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check)
+  agentbox task result --task T   (admin, on the box: what the task answered, the end of what its CLI printed; exits 1 when it has no result)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S [--login] -- CLI [ARGS...]   (an attach session container's PID 1)
@@ -384,7 +384,7 @@ func cmdSeed(args []string) error {
 // cmdReconcile is agentbox-reconcile.service (ARCHITECTURE.md §3.2): it re-applies the persistent control store to
 // whichever generation booted, before every agentbox unit: ntfy's and Tailscale's state from before a trial (§3.3), the
 // sshd drop-in that keeps agent forwarding off (§5.4),
-// the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
+// the disk reserve (§4.1), the owners of git/, state/ and memory/, the agent accounts from rootd's
 // ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the login
 // banner, agentbox on PATH, the networkd drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) (err error) {
@@ -405,8 +405,8 @@ func cmdReconcile(args []string) (err error) {
 	if err := quota.Ensure(); err != nil {
 		return err
 	}
-	if err := ownGitStore(git.Root); err != nil {
-		return fmt.Errorf("%s: %v", git.Root, err)
+	if err := ownStores(); err != nil {
+		return err
 	}
 	if err := applyAccounts(false); err != nil {
 		return err
