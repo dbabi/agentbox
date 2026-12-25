@@ -54,8 +54,7 @@ func TestUnitExecs(t *testing.T) {
 	}
 }
 
-// unitExecsSeeds are FuzzUnitExecs' seeds. The fuzz test lands with the milestone's fuzz list (#745); until then
-// TestUnitExecsFuzzSeeds runs its check on each.
+// unitExecsSeeds are FuzzUnitExecs' seeds, beside grub2-common's two units.
 var unitExecsSeeds = []string{
 	"[Service]\nExecStart=grub-editenv /boot/grub/grubenv unset recordfail\n",
 	"[Service]\rExecStart=grub-editenv x\r",
@@ -68,22 +67,21 @@ var unitExecsSeeds = []string{
 	"",
 }
 
-// TestUnitExecsFuzzSeeds runs FuzzUnitExecs' check on its seeds and on grub2-common's two units.
-func TestUnitExecsFuzzSeeds(t *testing.T) {
-	seeds := slices.Clone(unitExecsSeeds)
-	for _, f := range []string{"testdata/units/grub2-common.service", "testdata/units/grub-initrd-fallback.service"} {
-		b, err := os.ReadFile(f)
+func FuzzUnitExecs(f *testing.F) {
+	for _, s := range unitExecsSeeds {
+		f.Add([]byte(s))
+	}
+	for _, p := range []string{"testdata/units/grub2-common.service", "testdata/units/grub-initrd-fallback.service"} {
+		b, err := os.ReadFile(p)
 		if err != nil {
-			t.Fatal(err)
+			f.Fatal(err)
 		}
-		seeds = append(seeds, string(b))
+		f.Add(b)
 	}
-	for _, s := range seeds {
-		checkUnitExecs(t, []byte(s))
-	}
+	f.Fuzz(checkUnitExecs)
 }
 
-// checkUnitExecs is FuzzUnitExecs' check: each assignment has an Exec key, a value with no line end and no blanks
+// checkUnitExecs is FuzzUnitExecs' body: each assignment has an Exec key, a value with no line end and no blanks
 // around it, and a line of its own, in order; and a writer that follows any text is found.
 func checkUnitExecs(t *testing.T, b []byte) {
 	t.Helper()

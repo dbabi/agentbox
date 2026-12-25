@@ -484,8 +484,8 @@ func TestChallenge(t *testing.T) {
 	}
 }
 
-// checkChallenge is FuzzChallenge's body (#745 lands the target): ParseChallenge never panics, and a challenge it takes
-// has an https realm with a host and no user, both values printable ASCII, and its canonical form parses the same.
+// checkChallenge is FuzzChallenge's body: ParseChallenge never panics, and a challenge it takes has an https realm with a
+// host and no user, both values printable ASCII, and its canonical form parses the same.
 func checkChallenge(t *testing.T, h string) {
 	realm, service, err := ParseChallenge(h)
 	if err != nil {
@@ -518,8 +518,9 @@ var challengeSeeds = []string{
 	`Basic realm="x"`, `Bearer realm="https://[::1]:5443/t"`, `Bearer realm="https://127.0.0.1:5443/token",service="gate.test"`,
 }
 
-func TestChallengeFuzzSeeds(t *testing.T) {
+func FuzzChallenge(f *testing.F) {
 	for _, s := range challengeSeeds {
-		checkChallenge(t, s)
+		f.Add(s)
 	}
+	f.Fuzz(checkChallenge)
 }

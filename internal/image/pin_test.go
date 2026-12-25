@@ -488,8 +488,8 @@ func platformCases(real []byte) map[string][]byte {
 	}
 }
 
-// checkPlatform is FuzzPlatform's body (#745 lands the target): Platform never panics and returns a typed refusal, or
-// the one OCI image manifest entry of the index for linux/<arch>, within the caps.
+// checkPlatform is FuzzPlatform's body: Platform never panics and returns a typed refusal, or the one OCI image manifest
+// entry of the index for linux/<arch>, within the caps.
 func checkPlatform(t *testing.T, b []byte, arch string) {
 	d, size, err := Platform(b, arch)
 	if err != nil {
@@ -524,7 +524,7 @@ func checkPlatform(t *testing.T, b []byte, arch string) {
 }
 
 // platformSeeds are FuzzPlatform's seeds: the pinned ubuntu:26.04 index and the indexes made from it.
-func platformSeeds(t *testing.T) [][]byte {
+func platformSeeds(t testing.TB) [][]byte {
 	real, err := os.ReadFile("testdata/ubuntu/index.json")
 	if err != nil {
 		t.Fatal(err)
@@ -536,10 +536,10 @@ func platformSeeds(t *testing.T) [][]byte {
 	return out
 }
 
-func TestPlatformFuzzSeeds(t *testing.T) {
-	for _, b := range platformSeeds(t) {
-		for _, arch := range []string{"arm64", "amd64"} {
-			checkPlatform(t, b, arch)
-		}
+func FuzzPlatform(f *testing.F) {
+	for _, b := range platformSeeds(f) {
+		f.Add(b, "arm64")
+		f.Add(b, "amd64")
 	}
+	f.Fuzz(checkPlatform)
 }
