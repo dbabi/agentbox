@@ -22,9 +22,10 @@
 #           dir: Operation not supported (#903). With the unit's properties alone it makes one and sets it read-only, which
 #           rootd can't delete at its next start, as its journal says.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
-#           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. boxadmin's
-#           os plan, with no sudo, binds the same closure in a row that waits for an approver's signature (#740): nothing
-#           is downloaded or built, and no apt output reaches the terminal.
+#           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. A request
+#           that apt can't meet is EFFECT_FAILED: its plan unit is no failed unit, and rootd's log says which apt-get call
+#           failed (#919). boxadmin's os plan, with no sudo, binds the same closure in a row that waits for an approver's
+#           signature (#740): nothing is downloaded or built, and no apt output reaches the terminal.
 # reads     os.generations lists the booted, committed generation; pkg.search gives hello's newest version and suite,
 #           and at most 50 rows, each in its grammar.
 # admission PLAN-6: with os.plan_max_bytes at 256 MiB, texlive-full gets closure_too_large, and a second task's ask of an
@@ -277,10 +278,17 @@ check "  ... its CAS reservation is the .deb's size" '[ "$(sq "select bytes from
 T2=$(tnew ob)
 check "a word the lists don't hold is INVALID_ARGS at its pointer, before any unit" 'u=$(units); rpc ob $T2 os.pkg.install "{\"packages\":[\"hello\",\"no-such-package-x\"]}" > $G/p2.out; cat $G/p2.out;
   grep -q "\"code\":\"INVALID_ARGS\"" $G/p2.out && grep -q "\"pointer\":\"/packages/1\"" $G/p2.out && [ "$(units)" = "$u" ]'
+S=$(date "+%Y-%m-%d %H:%M:%S")
+check "a request that apt can't meet, for two mail servers that conflict, is EFFECT_FAILED, and its plan unit is no failed unit (#919)" '
+  rpc ob $T2 os.pkg.install "{\"packages\":[\"exim4-daemon-light\",\"postfix\"]}" > $G/p3.out; cat $G/p3.out; journalctl --sync
+  journalctl -b --since "$S" -o cat --no-pager -u "osbuild-fetch@plan-*" > $G/p3.log; cat $G/p3.log; grep -q "\"code\":\"EFFECT_FAILED\"" $G/p3.out &&
+  grep -q "^E: " $G/p3.log && ! grep -q "Failed with result" $G/p3.log'
+check "  ... and rootd's log says which apt-get call failed" 'journalctl -b --since "$S" -o cat --no-pager -u agentbox-rootd.service |
+  grep "os.pkg.install: plan: osbuild-fetch@plan-[^ ]*: plan mode, apt-get call 1: exit status 100"'
 check "boxadmin's os plan, with no sudo, runs a plan unit and leaves a row that waits for an approver's signature" 'u=$(units); runuser -u boxadmin -- $A os plan --install hello > $G/rp.out 2> $G/rp.err; cat $G/rp.out $G/rp.err
   sed -n "s/^\(pnd_[0-9A-Z]*\) waits for an approver.s signature: .*/\1/p" $G/rp.out > $G/rp.id; [ -s $G/rp.id ] && [ "$(units)" -gt "$u" ] && [ "$(sq "select state from pending where id=?" $(cat $G/rp.id))" = pending ]'
 check "  ... it binds the closure that the task's ask binds" 'q="select json_extract(bound, \"\$.closureHash\") from pending where id=?"; a=$(sq "$q" $(cat $G/p1.id)) b=$(sq "$q" $(cat $G/rp.id)); echo "$a $b"; [ -n "$a" ] && [ "$a" = "$b" ]'
-check "  ... nothing is downloaded or built, and the OS lock is free" '[ "$(casls)" = "$C0" ] && ! journalctl -b -o cat --no-pager | grep -Eq "^Started osbuild-(fetch@debs|apply@)" && runuser -u boxadmin -- $A os status | tee /dev/stderr | grep -qx "OS lock:     free"'
+check "  ... nothing is downloaded or built, and the OS lock is free" '[ "$(casls)" = "$C0" ] && ! journalctl -b -o cat --no-pager | grep -Eq "^Started osbuild-(fetch@debs|apply@)" && runuser -u boxadmin -- $A os status | tee -a /dev/stderr | grep -qx "OS lock:     free"'
 check "  ... no apt output reached the terminal" '! grep -Eq "^(Get|Hit|Ign|Err|Reading|Building|Fetched|W:|E:)" $G/rp.out $G/rp.err'
 check "the host's apt config, lists and archives did not change" '[ "$(hostapt)" = "$H0" ]'
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log

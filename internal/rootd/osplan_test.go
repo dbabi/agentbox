@@ -22,6 +22,7 @@ import (
 	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/cas"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
@@ -445,8 +446,8 @@ func TestOSPkgFloor(t *testing.T) {
 			t.Errorf("%s %s: %+v after %d plan units", op, pkg, d, r.count(osplan.ModePlan)-n)
 		}
 		out, _ := json.Marshal(rep)
-		if strings.Contains(string(out), "nftables") || strings.Contains(string(out), "libc-bin") || strings.Contains(string(out), "detail") {
-			t.Errorf("%s %s: the agent's denial names what the floor refused: %s", op, pkg, out)
+		if strings.Contains(string(out), "nftables") || strings.Contains(string(out), "libc-bin") || strings.Contains(string(out), "apt-get") || strings.Contains(string(out), "detail") {
+			t.Errorf("%s %s: the agent's denial names what the floor refused, or what failed: %s", op, pkg, out)
 		}
 		if l := r.records("DENY", recs+1); len(l) != recs+1 || l[recs]["detail"] != detail {
 			t.Errorf("%s %s: DENY records %v, want one more, with detail %q", op, pkg, l[min(recs, len(l)):], detail)
@@ -464,6 +465,9 @@ func TestOSPkgFloor(t *testing.T) {
 	refuse("os.pkg.install", "libssl", "FLOOR_NEVER", "Inst hello 2.10-5 -> 2.10-4: a downgrade", 1)
 	refuse("os.pkg.install", "hello=2.10-6", "FLOOR_NEVER", "Inst nftables 1.1.6-1 -> 1.1.6-2: a protected package", 1)
 	refuse("os.pkg.install", "libssl=3", "EFFECT_FAILED", `osfloor: Inst libssl:arm64 [2]: the base has ""`, 1)
+	r.fail = &fetchunit.Failed{Unit: "osbuild-fetch@plan-1.service", Detail: "plan mode, apt-get call 1: exit status 100"} // #919
+	refuse("os.pkg.install", "jq", "EFFECT_FAILED", r.fail.Error(), 1)
+	r.fail = nil
 	osfloor.Older = func(a, b string) (bool, error) { return false, errors.New("no dpkg") }
 	refuse("os.pkg.install", "hello", "EFFECT_FAILED", "no dpkg", 1)
 	refuse("os.pkg.install", "hello=2.10-6", "EFFECT_FAILED", "no dpkg", 0)
