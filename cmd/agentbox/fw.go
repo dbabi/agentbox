@@ -237,6 +237,18 @@ func alert(key, title, msg string) {
 // alertClear ends key's condition, so its next ALERT goes out.
 func alertClear(key string) { os.Remove(filepath.Join(alertDir, key)) }
 
+// auditRecord has rootd append rec to the audit log, from its outbox (ARCHITECTURE.md §9).
+func auditRecord(rec map[string]any) {
+	db, err := rootd.OpenDB(alertDB)
+	if err == nil {
+		defer db.Close()
+		err = rootd.QueueAudit(db, rec)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: the audit log misses the ALERT %v: %v\n", rec["reason"], err)
+	}
+}
+
 // queueAlert puts one alert in rootd.db's outbox (ARCHITECTURE.md §11).
 func queueAlert(title, msg string) error {
 	db, err := rootd.OpenDB(alertDB)

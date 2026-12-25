@@ -25,6 +25,7 @@ On this page:
 - [Changes that an agent asks for](#changes-that-an-agent-asks-for)
 - [Unattended fallback](#unattended-fallback)
 - [Retention](#retention)
+- [The boot loader](#the-boot-loader)
 - [Check the state](#check-the-state)
 - [Power-cut safety](#power-cut-safety)
 - [Not built yet](#not-built-yet)
@@ -108,7 +109,7 @@ Each generation's `/etc/fstab` binds its own boot directory at `/boot`:
 
 So a kernel update in a new generation writes only to that generation's boot directory.
 Older generations keep the kernels and initrds they booted with.
-On UEFI, the EFI system partition is mounted at `/boot/efi`. It is shared too.
+On UEFI, the EFI system partition is mounted at `/boot/efi`. It holds the boot loader, and every generation shares it. On BIOS, the boot loader is on the boot disk outside any file system, and shared too ([The boot loader](#the-boot-loader)).
 
 The kernel command line picks the generation with `rootflags=subvol=@gen-N`.
 To see which generation runs:
@@ -170,7 +171,7 @@ The seed sets `GRUB_DEFAULT=saved`.
 |---|---|
 | `next_entry` is set | That entry, once. GRUB clears `next_entry` before it boots. |
 | `saved_entry` names an entry | That entry, normally the committed one. |
-| `grubenv` is empty or lost | The committed entry, through the last line of 09_agentbox. |
+| `grubenv` is empty, lost or damaged | The committed entry, through the last line of 09_agentbox. |
 | `saved_entry` names no entry in `grub.cfg`, for example a damaged value | The committed entry, through the last line of 09_agentbox. |
 | Neither `saved_entry` nor the committed id names an entry | Entry 0: the oldest generation's newest kernel, never the newest trial. |
 
@@ -395,21 +396,22 @@ Apart from that reboot, health changes nothing itself. The first run that passes
 In the test gates, that came about a minute after boot. If rootd does not run, nothing commits the trial, and the box falls back.
 The commit does this, in order:
 
-1. It makes a `grub.cfg` from the trial's own GRUB settings, without installing it. The trial's entry in it must have the kernel command line the trial booted with.
+1. It makes a `grub.cfg` from the trial's own GRUB settings, without installing it. GRUB must be able to read it, and the trial's entry in it must have the kernel command line the trial booted with. `/bootpart` must have 16 MiB free.
 2. It sets `saved_entry` to the trial, then reads `grubenv` back to confirm it.
 3. It writes the trial's id to `/bootpart/agentbox/committed`, then the generation it replaces, and the one before that, to `/var/lib/agentbox/os/previous`.
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
-5. It deletes the saved state of ntfy and Tailscale, if there is any.
-6. It clears the pending record.
-7. It applies [retention](#retention).
+5. If there is a new shim or GRUB to install, it writes [the boot loader](#the-boot-loader).
+6. It deletes the saved state of ntfy and Tailscale, if there is any.
+7. It clears the pending record. A power cut before this step runs the commit again.
+8. It applies [retention](#retention).
 
 The unit's journal shows `os: committed agentbox-gen-M-<kernel>`, then one `os: prune gen-N` line per deleted generation.
 
 Step 1 is there because the trial booted with the running generation's GRUB settings, and step 4 uses the trial's own, for every entry.
-A package can change those settings, for example with a file in `/etc/default/grub.d` that adds a kernel argument.
-Without step 1, that argument would reach every entry, the older generations included, and no boot would have tested it.
-If step 5 can't delete a snapshot, the commit stands. The unit prints `agentbox: ALERT: <entry> is committed, but not all of its service snapshots went: ...` and sends an ntfy alert. The snapshot takes some space until the next build deletes it.
-When the command lines in step 1 differ, the unit does not commit. It prints this line, at each health run that finds the trial healthy:
+A package can change those settings, for example with a file in `/etc/default/grub.d` that adds a kernel argument, or with a script in `/etc/grub.d`.
+Without step 1, that change would reach every entry, the older generations included, and no boot would have tested it.
+If step 6 can't delete a snapshot, the commit stands. The unit prints `agentbox: ALERT: <entry> is committed, but not all of its service snapshots went: ...` and sends an ntfy alert. The snapshot takes some space until the next build deletes it.
+If step 1 finds something wrong, the unit does not commit. It prints a line that says what, at each health run that finds the trial healthy. For another command line it is:
 
 ```
 agentbox: ALERT: not committing agentbox-gen-M-<kernel>: with its own GRUB settings, grub.cfg boots agentbox-gen-M-<kernel> with "<arguments>", not with the booted "<arguments>"; the boot deadline falls back
@@ -433,6 +435,7 @@ After each of those runs, rootd looks at the boot state and repairs it in an `os
 
 - If `grubenv` was emptied, or its `saved_entry` names another entry, it writes the committed entry back.
 - If `grub.cfg` lists an entry whose kernel or initrd is gone, it regenerates `grub.cfg`.
+- If an earlier boot wrote a new boot loader, it looks at whether this boot came through it ([The boot loader](#on-uefi)).
 
 The same holds while a trial built with `os apply --no-reboot` waits for its boot.
 If such a repair fails, rootd sends one ntfy alert.
@@ -582,7 +585,7 @@ No path back needs console input.
 | The initrd cannot find root, for example btrfs missing from the initrd | The initrd gives up after `rd.timeout=600` and reboots. | about 10.5 minutes |
 | A mount fails and systemd enters emergency mode | The emergency shell reboots after 120 s. | about 4 minutes |
 | The trial boots but never gets healthy, or a unit blocks boot forever | The commit deadline reboots after 900 s. | the deadline plus one reboot |
-| The trial's own GRUB settings change its kernel command line | It is not committed, and the commit deadline reboots after 900 s. | the deadline plus one reboot |
+| The trial's own GRUB settings change its kernel command line, or make a `grub.cfg` that GRUB can't read | It is not committed, and the commit deadline reboots after 900 s. | the deadline plus one reboot |
 | rootd does not run in the trial | Nothing commits it, and the commit deadline reboots after 900 s. | the deadline plus one reboot |
 | The commit deadline does not run in the trial | The first health check, about a minute after boot, reboots. | not measured |
 | PID 1 hangs | The watchdog resets the box after 60 s (`RuntimeWatchdogSec=60s`). | not measured |
@@ -665,6 +668,8 @@ Retention runs after every commit and at the start of every build. It keeps:
 - the one that the box ran before those two;
 - any generation that is booted, named by `saved_entry`, or pending.
 
+One case deletes a generation sooner: a new boot loader that would refuse its kernel ([below](#a-new-shim-that-refuses-a-kernel)).
+
 Everything else is deleted, including failed trials and builds that a power cut interrupted.
 The start of a build also deletes the saved states of ntfy and Tailscale that no trial needs any more, and what failed trials left of them, but the newest of each. A rollback deletes those saved states too. The journal shows `os: delete <name>` for each one.
 A generation's boot directory and subvolume are deleted together. Then `grub.cfg` is regenerated.
@@ -683,6 +688,82 @@ If an error or a power cut leaves `grub.cfg` listing a deleted generation, rootd
 
 A new generation's number is above every generation on disk and every failed trial on record.
 rootd also keeps the last number that any build took, a discarded one's too. So no number is used twice, and gaps in the numbers are normal.
+
+## The boot loader
+
+shim and GRUB run before any generation does. On UEFI, shim checks GRUB's signature and the kernel's. GRUB shows the menu and starts the kernel.
+All generations share them, so no trial can test a new one.
+A commit writes a new boot loader instead, and on UEFI the old one stays on the disk until the new one has started the box.
+
+> **Status:** built and tested in VMs, but no change can bring a new shim or GRUB yet. Both are protected packages, and the nightly update job, which may change them, is not built.
+
+### When it is written
+
+- A build never writes the boot loader. The commit does, once the new generation is the default.
+- Only a change that you signed writes it. Nothing but the old boot loader catches a new one that fails at its first boot, so a person has to agree to that boot.
+- A change with no signature, such as a nightly update or root's `os apply`, leaves the boot loader as it is and sends one alert. The next change that you sign writes the new one, whatever else it changes.
+- A rollback never writes it. The newer boot loader stays, and starts the older generations too. A new one that still waits for your signature then waits until a change brings its packages back.
+- If the write fails, the change stays committed and the old boot loader stays. The next change that you sign tries again.
+
+### On UEFI
+
+The firmware's boot entry starts the files in `EFI/ubuntu` on the EFI system partition.
+If they fail, the firmware starts the ones in `EFI/BOOT`, the path that it looks for on any disk.
+
+1. The commit copies the boot loader that started the box to `EFI/BOOT`.
+2. It writes the new one to `EFI/ubuntu`. Each file is written under a temporary name and renamed, then read back from the disk. If one is wrong, the old files go back.
+3. The next boot shows whether the new one works. If it started the box, it goes to `EFI/BOOT` too.
+4. If the box came up through `EFI/BOOT`, the old boot loader goes back to `EFI/ubuntu`. You get an alert, and the same new files are not tried again.
+
+A new GRUB that starts and then hangs does not fall back by itself. A PC's own firmware may also stop after a boot entry that fails: only VMs have been tested.
+In both cases, pick the disk itself in the firmware's boot menu. That starts the old boot loader, unless the new shim has revoked it.
+
+If the EFI system partition can't be mounted, the box still boots. The mount is then a failed unit, so no change commits until you repair it.
+
+### A new shim that refuses a kernel
+
+A new shim can refuse the kernel of an older generation, because the key that signed it was revoked.
+Before it writes anything, the commit checks the kernel of each generation that stays, with `is-not-revoked` from Ubuntu's `shim-signed` package.
+
+| The new shim refuses | What happens |
+|---|---|
+| no kernel | It is installed. |
+| the kernel that runs now | Nothing is written. |
+| only the kernels of other generations | The box gets the shim before the new one instead, which Ubuntu ships beside it. A box that has run a newer shim often no longer starts that one. In that case the new shim is installed, and those generations are deleted: they could not boot any more. |
+
+If the check fails for any other reason, nothing is written, no generation is deleted, and you get an alert.
+
+The check looks at the kernel that a generation starts by itself. GRUB's menu also lists that generation's older kernels, and the new shim may refuse one of those when you pick it.
+
+### On BIOS
+
+GRUB is in the first sector of the boot disk and in a 1 MiB partition of its own.
+
+1. The commit writes the new GRUB to the half of that partition that is not in use, and reads it back.
+2. One write of the first sector then switches to it.
+
+It writes only to the disk that the installer recorded in `/var/lib/agentbox/control/boot-disk`, by its link in `/dev/disk/by-id` and its serial.
+If that disk has another serial, or the `grub-pc` package is set to install to another one, nothing is written and you get an alert.
+
+BIOS has no second path to the old GRUB. If a new one does not start the box, you need rescue media.
+
+### Boot loader alerts
+
+ntfy sends each of these, and the audit log has it under this reason:
+
+| Reason | What happened |
+|---|---|
+| `bootchain_deferred` | A change that nobody signed has a new boot loader. The next change that you sign writes it. |
+| `bootchain_refused` | The new shim refuses the kernel that runs now, so nothing was written. |
+| `bootchain_retired` | A generation was deleted, because the new shim refuses its kernel. |
+| `bootchain_failed` | A kernel could not be checked, the boot loader could not be written, or the new one did not start the box. The one before it boots the box. |
+| `grubenv_reset` | `grubenv` was damaged. A fresh one took its place, with the committed entry as its default. |
+
+For the cause of a failed write, on the box as its admin:
+
+```sh
+sudo journalctl -u 'osbuild-apply@*' --grep 'boot-chain step'
+```
 
 ## Check the state
 
@@ -755,6 +836,7 @@ The aim: a power cut at any moment leaves a box that boots on its own, into the 
 - A cut before `next_entry` is set boots the committed entry. rootd deletes the unfinished build at its next start, and the change ends `failed`. If the pending record was already written, that trial is first marked failed.
 - A cut after rootd stopped ntfy and Tailscale for the reboot, and before `next_entry` is set, boots the committed entry, where both start as in any boot.
 - A cut after `next_entry` is set boots the trial once. Everything was flushed to disk before the trial was recorded, so it is complete. It commits if it is healthy.
+- A cut while a commit writes [the boot loader](#the-boot-loader) leaves the old one or the new one to start the box. The commit then runs again.
 - agentbox writes `committed`, `pending.json`, the failure records and the new fstab with a temp file, fsync, rename, then a directory fsync.
 
 ### How GRUB reads the disk
@@ -780,12 +862,12 @@ At every point, GRUB finds either the old file or the new one.
 Other rules:
 
 - `grub.cfg` is generated into a temp file with `grub-mkconfig -o`, checked with `grub-script-check`, then replaced as above. Plain `update-grub` rewrites `grub.cfg` in place.
-- `grubenv` is changed on a copy with `grub-editenv`, replaced as above, then read back with `grub-editenv list`.
+- `grubenv` is changed on a copy with `grub-editenv`, replaced as above, then read back with `grub-editenv list`. If `grub-editenv` can't read the file, a fresh one takes its place, with the committed entry as its default, and you get one alert.
 - agentbox never calls `grub-reboot` or `grub-set-default`. They rewrite `grubenv` in place, and a cut can leave it empty.
 - The seed masks `grub2-common.service` and `grub-initrd-fallback.service`. Both would rewrite `grubenv` in place at every boot.
 - Unit names change between releases, so every build also looks for such units by what they run. A unit, drop-in or SysV script in the new generation that runs a GRUB tool fails the build until its unit is masked (`os: GRUB writer check` above).
 - GRUB itself still writes `grubenv` in place when it clears `next_entry`. That is upstream GRUB behavior.
-- If `grubenv` ends up empty anyway, the last line of 09_agentbox boots the committed entry.
+- If `grubenv` ends up empty or damaged anyway, the last line of 09_agentbox boots the committed entry.
 
 A cut in the middle of a `grubenv` replace can still leave GRUB reading the old values while Linux reads the new ones.
 When that happens and the trial did not boot, rootd's unit puts `next_entry` and `saved_entry` back before it records the failure.
@@ -801,6 +883,7 @@ At the time of writing, in QEMU VMs:
 - The `breaks` scenario breaks trials on purpose: in GRUB, in the initrd, in fstab, and with a unit that blocks boot forever. Each one fell back with no console input.
 - The initrd gate refused a build that made its own initrd without clevis, or without btrfs in `none` mode. It sent one alert and left nothing of the new generation.
 - The `cycles` scenario removes a kernel, then upgrades it back together with systemd, and a third cycle prunes the oldest generation. The initrd built inside the container unlocked LUKS.
+- The `bootchain` scenario logs a commit that writes a new boot loader, and boots the disk as it was at each flush of that write. On UEFI it also cuts the new GRUB file in half: the box then boots the old one.
 - A separate suite logs a VM's disk writes and runs `btrfs check --readonly` on the disk as it was at each flush (`none` mode only). None failed.
 
 Limits:
@@ -820,8 +903,7 @@ Control:
 
 Protection:
 
-- Nothing on the box upgrades a protected package yet, such as the kernel, systemd, podman or `openssh-server`. The nightly update job will.
-- The boot loader is not part of a generation. An OS change never runs `grub-install` and never writes the EFI system partition. A post-commit boot-loader step is designed.
+- Nothing on the box upgrades a protected package yet, such as the kernel, shim, GRUB, systemd, podman or `openssh-server`. The nightly update job will.
 - A/B fallback covers crashes and bad builds, not hostile code. A signed but malicious package in a change you approve runs as root at the trial boot. See [Security Model](Security-Model.md).
 
 Upkeep:
