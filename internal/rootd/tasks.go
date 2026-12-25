@@ -570,6 +570,7 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 			req["trace"] = si.trace // keys bills the task's trace (§6.3); the proxy and git take no trace
 		case "gate":
 			req["trace"], req["skills"] = si.trace, noSkills // the provenance Cedar's request takes (§5.2)
+			req["deadline"] = si.deadline                    // for the task's row in state.db (#950)
 		}
 		if (v.Name == "gate" || v.Name == "git" || v.Name == "keys") && si.canary != "" {
 			req["canary"] = si.canary // the gate plants it; git and keys watch pushes and model requests for it (#105)
@@ -670,32 +671,87 @@ func (t *tasks) ancestors(id string, parent sql.NullString) error {
 	return nil
 }
 
-// probeFailed records a task whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd and ntfy. The
-// check name comes from the task, so only a known one is passed on. The id goes into the alert text, so only a task in
-// the registry alerts (#222). After task.probed the CLI may be running, so a probe failure then is forged: no alert,
-// whatever agentboxd sent (#221).
-func (t *tasks) probeFailed(id, check string) {
+// gateStop is agentboxd's task.stop (§4.2). agentboxd sends it again until it gets ok or no_task (#950). A task that has
+// ended isn't stopped again: a service that hangs would hold up each of those stops too. While rootd.db can't keep what
+// the stop says, the task is stopped all the same, but the answer isn't ok.
+func (t *tasks) gateStop(r request) reply {
+	ended, err := t.keepStop(r)
+	if err != nil {
+		log.Printf("task %.40q: what its task.stop says is not kept: %v", r.Task, err)
+	}
+	rep := reply{"ok": true, "task": r.Task, "stopped": false}
+	if !ended {
+		rep = t.stop(r.Task, r.Reason)
+	}
+	if err != nil && rep["ok"] == true {
+		return fail("registry")
+	}
+	return rep
+}
+
+// keepStop keeps what agentboxd's task.stop says of its task in one transaction: the result, and the alerts of a failed
+// isolation probe and of a CLI below its floor. So a stop that comes again raises none twice, and loses none. ended says
+// that the task has ended. It keeps nothing for a task that isn't in the registry.
+func (t *tasks) keepStop(r request) (ended bool, err error) {
+	tx, err := t.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var agent string
+	var probed, again bool
+	switch err := tx.QueryRow(`SELECT agent, probed, ended_at IS NOT NULL, result_sha256 IS NOT NULL FROM task_registry WHERE task=?`, r.Task).
+		Scan(&agent, &probed, &ended, &again); {
+	case errors.Is(err, sql.ErrNoRows):
+		log.Printf("task.stop: an id that is no registered task: nothing it says is kept")
+		return false, nil
+	case err != nil || again:
+		return ended, err
+	}
+	if c := r.CLIBelowFloor; probed && (r.Probe != "" || c != nil) {
+		log.Printf("task %s: a failed isolation probe, or a CLI below its floor, after task.probed: no alert", r.Task)
+	} else {
+		if r.Probe != "" {
+			err = t.probeFailed(tx, r.Task, agent, r.Probe)
+		}
+		if err == nil && c != nil {
+			_, err = t.queueBelowFloor(tx, r.Task, *c)
+		}
+	}
+	if err == nil {
+		err = keepResult(tx, r.Task, r.Result, r.Reported)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return ended, err
+	}
+	if r.Probe != "" || r.CLIBelowFloor != nil { // an alert may be queued
+		go t.drainAudit()
+		if t.wake != nil {
+			t.wake()
+		}
+	}
+	return ended, nil
+}
+
+// probeFailed queues, in tx, what a task raises whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd
+// and one to ntfy. The check name comes from the task, so only a known one is passed on. The id goes into the alert text,
+// so only a task in the registry alerts (#222). After task.probed the CLI may be running, so a probe failure then is
+// forged: no alert, whatever agentboxd sent (#221).
+func (t *tasks) probeFailed(tx *sql.Tx, id, agent, check string) error {
 	if !slices.Contains(taskrun.ProbeChecks, check) {
 		check = "unknown"
 	}
-	var agent string
-	var probed bool
-	if !ids.Is(ids.Task, id) || t.db.QueryRow(`SELECT agent, probed FROM task_registry WHERE task=?`, id).Scan(&agent, &probed) != nil {
-		log.Printf("task.stop: an isolation probe failure for an id that is no registered task: no alert")
-		return
-	}
-	if probed {
-		log.Printf("task %s: an isolation probe failure after task.probed: no alert", id)
-		return
-	}
 	msg := fmt.Sprintf("task %s (agent %s): %s: the %s check failed inside the task; it stopped before the CLI started", id, agent, taskrun.ProbeFailed, check)
 	log.Printf("ALERT %s", msg)
-	t.auditLater(map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})
 	if t.alert != nil {
-		if err := t.alert("agentbox: task "+agent, msg); err != nil {
-			log.Printf("alert not queued: %v", err)
+		if err := queuePhone(tx, "agentbox: task "+agent, msg); err != nil {
+			return err
 		}
 	}
+	return queueAudit(tx, map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})
 }
 
 // stopLock is id's task.stop mutex: one stop at a time, and none while task.start is between register and launch's end.
@@ -736,8 +792,11 @@ func (t *tasks) stop(id, reason string) reply {
 	}
 	var agent string
 	var uid uint32
-	if err := t.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=?`, id).Scan(&agent, &uid); err != nil {
+	if err := t.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=?`, id).Scan(&agent, &uid); errors.Is(err, sql.ErrNoRows) {
 		return fail("no_task")
+	} else if err != nil {
+		log.Printf("task %s: registry: %v", id, err)
+		return fail("registry") // no_task would end agentboxd's tries (#950)
 	}
 	m := t.stopLock(id)
 	m.Lock()
@@ -790,8 +849,12 @@ func (t *tasks) stop(id, reason string) reply {
 	// as it does a call rootd stopped waiting for (#425)
 	fenced := t.fenced != nil && t.fenced()
 	for _, v := range task.Svcs {
+		req := map[string]any{"call": "revoke", "task": id}
+		if v.Name == "gate" {
+			req["reason"] = reason // the task's row in state.db ends with it (#950); the others refuse a field they don't know
+		}
 		revoke := func() {
-			if _, err := t.cfg.Svc(v.Name, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
+			if _, err := t.cfg.Svc(v.Name, req); err != nil && !errors.Is(err, ErrNoSvc) {
 				log.Printf("task %s: %s revoke: %v", id, v.Name, err)
 			}
 		}
@@ -915,8 +978,9 @@ type liveRow struct {
 	Canary string   `json:"canary,omitempty"`
 	Probed bool     `json:"probed,omitempty"` // the gate's: the probe passed (§4.2); the other services ignore it
 	Login  string   `json:"login,omitempty"`  // keys': the SHA-256 of an attach session's Claude login (#370)
-	uid    uint32
-	dl     int64
+	// Deadline is the gate's too, in Unix ms, for the task's row in state.db (#950). An attach session has none.
+	Deadline int64 `json:"deadline,omitempty"`
+	uid      uint32
 }
 
 // noSkills is every agent's skills, for Cedar's Agent entity (Appendix D).
@@ -934,7 +998,7 @@ func (t *tasks) live() ([]liveRow, error) {
 	for rows.Next() {
 		r := liveRow{Skills: noSkills}
 		var c string
-		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.dl, &r.Canary, &r.Probed); err != nil {
+		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.Deadline, &r.Canary, &r.Probed); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(c), &r.Chain)
@@ -1002,6 +1066,22 @@ func (t *tasks) list() reply {
 	return reply{"ok": true, "tasks": out}
 }
 
+// result answers `agentbox task result` (admin) with agentboxd's own row of the task (#950): its state, and its result
+// with the end of what its CLI printed.
+func (t *tasks) result(id string) reply {
+	if !ids.Is(ids.Task, id) {
+		return fail("bad_request")
+	}
+	rep, err := t.cfg.Svc("gate", map[string]any{"call": "task.result", "task": id})
+	if err == nil && rep == nil {
+		err = errors.New("no reply object")
+	}
+	if err != nil {
+		return reply{"ok": false, "error": "agentboxd: " + err.Error()}
+	}
+	return rep
+}
+
 // resume runs after a rootd restart. It sends the task.stop records auditd has not ACKed, deletes the denial ids of
 // ended tasks, and watches every live task again; a task whose cgroup is gone is stopped as failed. A rootd killed in a parent's task.stop between steps 5 and 7
 // left its children live: each live child of an ended parent is stopped as parent_stopped (#222).
@@ -1017,7 +1097,7 @@ func (t *tasks) resume() {
 		return
 	}
 	for _, r := range l {
-		t.watchTask(r.Task, r.uid, r.dl)
+		t.watchTask(r.Task, r.uid, r.Deadline)
 	}
 	go t.stopKids(`SELECT c.task FROM task_registry c JOIN task_registry p ON p.task = c.parent
 		WHERE c.ended_at IS NULL AND p.ended_at IS NOT NULL`)
@@ -1122,7 +1202,17 @@ func svcLine(req map[string]any) []byte {
 
 // svcCall sends one line to svc-<svc>.sock (uid 0 only, §2.1) and decodes the reply.
 func svcCall(svc string, req map[string]any) (map[string]any, error) {
-	return svcCallFor(svc, req, 60*time.Second) // dispatch waits for task.start
+	return svcCallFor(svc, req, svcWait(req))
+}
+
+// svcWait is svcCall's timeout. In a dispatch agentboxd itself waits 60 s for task.start, and up to 10 s for each of its two
+// writes of the task's row, before and after that. Its answer has to come first: else a person reads that a task was
+// refused, and it runs (#950).
+func svcWait(req map[string]any) time.Duration {
+	if req["call"] == "dispatch" {
+		return 90 * time.Second
+	}
+	return 60 * time.Second
 }
 
 // svcDir holds the svc-<svc>.sock sockets (§2.1). A var: tests point it at a temp dir.
