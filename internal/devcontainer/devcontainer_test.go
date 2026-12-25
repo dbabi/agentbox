@@ -74,6 +74,7 @@ var bad = []struct{ name, in, why string }{
 	{"half a surrogate pair", `{"name":"\ud800"}`, "not JSON with comments, at line 1"},
 	{"a repeated key", "{\"image\":\"ubuntu:24.04\",\n\"image\":\"ubuntu:26.04\"}", "a repeated key, at line 2"},
 	{"a repeated key, once escaped", "{\"image\":\"ubuntu:24.04\",\n\n\"\\u0069mage\":\"ubuntu:26.04\"}", "a repeated key, at line 3"},
+	{"a repeated key after a comment of two lines", "/*\n*/ {\"a\":1,\n\"a\":2}", "a repeated key, at line 3"},
 	{"a repeated key further down", `{"customizations":{"vscode":[{"a":1,"a":2}]}}`, "a repeated key, at line 1"},
 	{"a file that is too big", "{}" + strings.Repeat(" ", MaxBytes-1), "it is over 65536 bytes"},
 	{"a report that would be: one long name, many times", `{"postCreateCommand":{"` + strings.Repeat("n", 1<<14) + `":[` + strings.Repeat(`"${",`, 1<<13) + `""]}}`, "its report would be over 65536 bytes"},

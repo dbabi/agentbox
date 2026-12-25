@@ -218,7 +218,7 @@ func TestWorkbenchImportRefused(t *testing.T) {
 	r.put(t, "claude/twice/"+dotFile, "{\"postCreateCommand\":\"true\",\n\"postCreateCommand\":\"id\"}")
 	r.put(t, "claude/text/"+dotFile, "FROM ubuntu")
 	r.put(t, "claude/nosuch/"+dotFile, recipe("hello,nosuch"))
-	r.put(t, "claude/long/"+dotFile, `{"postCreateCommand":["`+strings.Repeat("'", 1<<14)+`"]}`)
+	r.put(t, "claude/long/"+dotFile, `{"postCreateCommand":"`+strings.Repeat(`\"`, 32300)+`"}`) // half of the limit, but twice as long in a request line
 	r.put(t, "claude/dir/"+dotFile+"/x", "")
 	must(t, os.MkdirAll(filepath.Join(r.ws, "claude/linked"), 0o755), os.Symlink(secret, filepath.Join(r.ws, "claude/linked/.devcontainer")),
 		os.Symlink(filepath.Join(secret, "devcontainer.json"), filepath.Join(r.ws, "claude/linked", dotFile)), os.Symlink("linked", filepath.Join(r.ws, "claude/project")),
@@ -486,7 +486,7 @@ func testSetupScript(t *testing.T, shell string) {
 		cmd.Run()
 		return o.String(), e.String(), cmd.ProcessState.ExitCode()
 	}
-	odd := []string{"a b", "", "$HOME `id` \"x\"", "it's", "-n", "two\nlines", `\n%s`}
+	odd := []string{"a b", "", "$HOME `id` \"x\"", "it's", "-n", "two\nlines", `\n%s`, "ÁÂÃÄÆÇÈ"} // the last has the bytes that dash marks its own words with
 	out, errs, status := run("it's",
 		devcontainer.Step{At: "/onCreateCommand", Sh: "cd /; X=1; export X; set -f; pwd"},
 		devcontainer.Step{At: "/updateContentCommand/it's", Sh: "-x 2>/dev/null; pwd; echo \"X=$X\"; cat; exit 0"},

@@ -138,8 +138,8 @@ func Parse(b []byte) (Report, error) {
 	return p.r, nil
 }
 
-// Check reads a report that came from the sandbox unit, and takes only one that Parse can write: its one encoding, with the
-// same bounds, names and order.
+// Check reads a report that came from the sandbox unit, and takes only one of the form that Parse writes: its one encoding,
+// with the same bounds, names and order.
 func Check(b []byte) (Report, error) {
 	var r Report
 	if len(b) > MaxBytes {
