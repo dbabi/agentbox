@@ -413,6 +413,7 @@ type pendingP struct {
 	args, bound map[string]any
 	due         time.Time // when a reply waits on its effect and any reconcile of it: a run push's (#605); zero for any other
 	noReboot    bool      // root's os.plan leaves the reboot into the trial to root (#740); pending.json keeps it across a rootd restart
+	signed      bool      // an approver signed the row, so its OS change may write the boot loader (#742)
 }
 
 // errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.

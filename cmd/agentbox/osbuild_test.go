@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osplan"
 )
@@ -20,9 +21,9 @@ import (
 func TestOsbuildApply(t *testing.T) {
 	saved := applyBox
 	defer func() { applyBox = saved }()
-	ad, al, st := gens.AfterDelete, gens.Alert, gens.Settled
-	defer func() { gens.AfterDelete, gens.Alert, gens.Settled = ad, al, st }()
-	gens.AfterDelete, gens.Alert, gens.Settled = nil, nil, nil // an earlier test's os command left them set
+	ad, al, st, re := gens.AfterDelete, gens.Alert, gens.Settled, gens.Record
+	defer func() { gens.AfterDelete, gens.Alert, gens.Settled, gens.Record = ad, al, st, re }()
+	gens.AfterDelete, gens.Alert, gens.Settled, gens.Record = nil, nil, nil, nil // an earlier test's os command left them set
 	var steps []string
 	step := func(s string) { steps = append(steps, s) }
 	var private, mount, lock, work error
@@ -40,8 +41,12 @@ func TestOsbuildApply(t *testing.T) {
 		return work
 	}
 	applyBox.arm = func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error) {
-		step(strings.TrimSpace(fmt.Sprintf("%s %s %s %s %s %.5s %v %v %s %s", map[bool]string{true: "back to", false: "arm"}[b.Rollback], b.Gen, b.Kernel, b.Entry, op, plan, *b.Base, noReboot, top,
-			map[bool]string{true: "with its services' state"}[b.ServiceState])))
+		s := strings.TrimSpace(fmt.Sprintf("%s %s %s %s %s %.5s %v %v %s %s", map[bool]string{true: "back to", false: "arm"}[b.Rollback], b.Gen, b.Kernel, b.Entry, op, plan, *b.Base, noReboot, top,
+			map[bool]string{true: "with its services' state"}[b.ServiceState]))
+		if b.BootMarks != (gens.BootMarks{}) {
+			s += fmt.Sprintf(" %+v", b.BootMarks)
+		}
+		step(s)
 		return nil, work
 	}
 	applyBox.disarm = func(gen, op, top string) error { step("disarm " + gen + " " + op + " " + top); return work }
@@ -69,6 +74,8 @@ func TestOsbuildApply(t *testing.T) {
 		{"arm on a base with a network", append(arm[:len(arm):len(arm)], "--base-route", "--base-dns", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {true true true} false /top, unlock"},
 		{"arm on a base that lacks DNS", append(arm[:len(arm):len(arm)], "--base-route", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {true false true} false /top, unlock"},
 		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top with its services' state, unlock"},
+		{"arm of a signed plan that has shim", append(arm[:len(arm):len(arm)], "--boot-chain", "--signed"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top {BootChain:true NewKernel:false Signed:true}, unlock"},
+		{"arm of an unsigned plan that has a kernel", append(arm[:len(arm):len(arm)], "--new-kernel"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top {BootChain:false NewKernel:true Signed:false}, unlock"},
 		{"build that enables a unit", unit, nil, "private, mount, lock, build gen-4 pnd_1 enable a.service /top, unlock"},
 		{"build that disables a unit", append(id[:6:6], "--disable", "a.service"), nil, "private, mount, lock, build gen-4 pnd_1 disable a.service /top, unlock"},
 		{"arm of a unit's build", append(id[:6:6], "--arm", "--entry", "agentbox-gen-4-7.0-1"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 pnd_1 {false false false} false /top, unlock"},
@@ -94,6 +101,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"no reboot without an arm", append(disarm[:len(disarm):len(disarm)], "--no-reboot"), nil, ""},
 		{"a base without an arm", append(disarm[:len(disarm):len(disarm)], "--base-dns"), nil, ""},
 		{"services' state without an arm", append(disarm[:len(disarm):len(disarm)], "--service-state"), nil, ""},
+		{"a signed commit", append(commit[:len(commit):len(commit)], "--signed"), nil, ""},
 		{"service snapshots that name a row", append(id[:6:6], "--service-snapshots"), nil, ""},
 		{"two units", append(unit[:len(unit):len(unit)], "--disable", "b.service"), nil, ""},
 		{"a unit and a closure", append(build[:len(build):len(build)], "--enable", "a.service"), nil, ""},
@@ -101,6 +109,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"a unit's path", append(id[:6:6], "--enable", "/etc/a.service"), nil, ""},
 		{"a rollback and --gen", append(back[:len(back):len(back)], "--gen", "gen-1"), nil, ""},
 		{"a rollback and an arm", append(back[:len(back):len(back)], "--arm"), nil, ""},
+		{"a signed rollback", append(back[:len(back):len(back)], "--signed"), nil, ""},
 		{"a rollback with no entry", back[:6], nil, ""},
 		{"no words", id[:2], nil, ""},
 		{"a build with no closure", id, nil, ""},
@@ -117,8 +126,8 @@ func TestOsbuildApply(t *testing.T) {
 			t.Errorf("%s: %v, steps %q; want %q", tc.name, err, got, tc.want)
 		}
 	}
-	if gens.AfterDelete == nil || gens.Alert == nil || gens.Settled == nil {
-		t.Error("the modes tell rootd of no delete, alert or settled trial")
+	if gens.AfterDelete == nil || gens.Alert == nil || gens.Settled == nil || gens.Record == nil {
+		t.Error("the modes tell rootd of no delete, alert, settled trial or audit record")
 	}
 	// the closure on disk is not the one the row binds: nothing is built, and rootd reads why in the result
 	defer func(d string) { gens.StateDir = d }(gens.StateDir)
@@ -192,5 +201,21 @@ func TestNoGrubReboot(t *testing.T) {
 	}
 	if n < 300 {
 		t.Errorf("only %d files read", n)
+	}
+}
+
+// TestAuditRecord: a unit's ALERT waits in rootd.db's audit outbox, from which rootd sends it to the audit log (#742).
+func TestAuditRecord(t *testing.T) {
+	defer func(db string) { alertDB = db }(alertDB)
+	alertDB = filepath.Join(t.TempDir(), "rootd.db")
+	auditRecord(map[string]any{"type": "ALERT", "reason": "bootchain_retired", "gen": 7})
+	db, err := rootd.OpenDB(alertDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var recs string
+	if err := db.QueryRow(`SELECT group_concat(rec) FROM audit_outbox`).Scan(&recs); err != nil || recs != `{"gen":7,"reason":"bootchain_retired","type":"ALERT"}` {
+		t.Errorf("the outbox has %s, %v", recs, err)
 	}
 }

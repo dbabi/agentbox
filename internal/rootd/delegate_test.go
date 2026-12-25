@@ -89,7 +89,7 @@ func newBusRig(t *testing.T) *busRig {
 		f := b.onTaint
 		b.bmu.Unlock()
 		rep, err := query(m)
-		if f != nil {
+		if f != nil && m["type"] == "taint.get" {
 			f()
 		}
 		return rep, err
@@ -845,7 +845,7 @@ func TestSendCrash(t *testing.T) {
 		}
 		var mu sync.Mutex
 		var sent []map[string]any
-		tk := &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, audit: func(rec map[string]any) error {
+		tk := &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, query: auditAnswers, audit: func(rec map[string]any) error {
 			mu.Lock()
 			defer mu.Unlock()
 			sent = append(sent, rec)
@@ -886,6 +886,7 @@ func TestSendAudit(t *testing.T) {
 		}
 	}
 	down := func(map[string]any) error { return errors.New("connect: connection refused") }
+	b.s.tasks.outMu.Lock() // no drain of a call before still runs
 	query := b.s.tasks.query
 	fails("auditd down", "AUDIT_UNAVAILABLE", func() {
 		b.audits(down)
@@ -900,7 +901,6 @@ func TestSendAudit(t *testing.T) {
 	if l := b.left(); l.intents != 0 {
 		t.Errorf("%d INTENTs, and nothing ran", l.intents)
 	}
-	b.s.tasks.outMu.Lock() // no drain of a call before still runs
 	b.s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?) INSERT INTO audit_outbox(rec, queued_at) SELECT '{}', 0 FROM n`, auditMax)
 	fails("the outbox full", "AUDIT_UNAVAILABLE", func() {}, func() {
 		if r := b.results(1); r["failed AUDIT_UNAVAILABLE"] != 1 {

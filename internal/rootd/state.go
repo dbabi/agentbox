@@ -506,6 +506,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 	if rep != nil {
 		return rep
 	}
+	p.signed = row.Sig != ""
 	s.crash("pending.claimed") // executing with no INTENT: recovery refuses it BUSY, a batch member BATCH_ABORTED
 	ex := s.executor(p.Name)
 	if ex == nil {
