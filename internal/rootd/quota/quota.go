@@ -1,7 +1,7 @@
 // Package quota sets up the disk reserve (ARCHITECTURE.md §3.2, §4.1, §12): btrfs quotas in full mode, one parent
 // qgroup 2/0 over every store agents or apps can fill, limited so that max(10%, 4 GiB) of the file system stays free
-// when 2/0 is full, and the CAS cap. Control state (releases, control/, rootd.db, audit/ with taint.db) and the OS
-// generations stay outside 2/0, so they always keep the reserve.
+// when 2/0 is full, and the CAS cap. Control state (releases, control/, rootd.db, audit/ with taint.db), the OS
+// generations and the stores with a limit of their own (owned) stay outside 2/0, so they always keep the reserve.
 package quota
 
 import (
@@ -33,12 +33,18 @@ const (
 	// slack is how far 2/0's limit may drift before Refresh moves it. The limit is set slack below its bound, so a
 	// drift never eats into the reserve.
 	slack = 64 << 20
-	// ntfyDir is ntfy's own subvolume, @var_lib_ntfy, outside 2/0: alerts must still go out when 2/0 is full. Its
-	// own exclusive limit keeps a compromised _ntfy from filling the pool: its sandbox lets it write nothing else
-	// there (#220).
-	ntfyDir = "/var/lib/ntfy"
-	ntfyMax = 256 << 20
+	// StoreMax is the most each of state/ and memory/ may hold.
+	StoreMax = 1 << 30
 )
+
+// owned are the subvolumes with an exclusive limit of their own, outside 2/0: each belongs to a service that must go on
+// when agents have filled 2/0, and that must not fill the pool itself.
+//   - ntfy's, @var_lib_ntfy: alerts still go out. A compromised _ntfy can write nothing else in the pool (#220).
+//   - state/ and memory/, agentboxd's databases: without them no agent has a gate (#950).
+var owned = []struct {
+	dir string
+	max uint64
+}{{"/var/lib/ntfy", 256 << 20}, {Agentbox + "/state", StoreMax}, {Agentbox + "/memory", StoreMax}}
 
 // FenceFlag is there while rootd's quota fence is up. FenceAssert is the [Unit] line of the user managers and of every
 // unit that writes inside 2/0 for rootd: while the file is there, systemd refuses to start them. PID 1 hangs when it
@@ -48,8 +54,8 @@ const (
 	FenceAssert = "AssertPathExists=!" + FenceFlag
 )
 
-// Fillable are the nested subvolumes this package creates.
-var Fillable = []string{Agentbox + "/state", Agentbox + "/memory", gens.CASDir, Agentbox + "/git", Data + "/images"}
+// Fillable are the nested subvolumes this package creates in 2/0.
+var Fillable = []string{gens.CASDir, Agentbox + "/git", Data + "/images"}
 
 // Members are the subvolumes assigned to 2/0 here. Agent subvolumes join through their 1/N, which rootd assigns at
 // agent.add. @var_lib_agentbox_data itself is a member too, so nothing an agent fills in data/ escapes the cap.
@@ -268,19 +274,26 @@ func Ensure() error {
 			return err
 		}
 	}
-	if err := ensureSubvol(ntfyDir); err != nil { // rootid names the subvolume of any path: never limit @gen-N
-		return err
-	}
-	ntfy, err := rootID(ntfyDir)
-	if err != nil {
-		return err
-	}
-	if qs[ntfy].MaxExcl != ntfyMax {
-		if _, err := run("btrfs", "qgroup", "limit", "-e", strconv.FormatUint(ntfyMax, 10), ntfy, Agentbox); err != nil {
+	for _, o := range owned {
+		if err := ensureSubvol(o.dir); err != nil { // rootid names the subvolume of any path: never limit @gen-N
 			return err
 		}
+		id, err := rootID(o.dir)
+		if err != nil {
+			return err
+		}
+		if qs[id].MaxExcl != o.max {
+			if _, err := run("btrfs", "qgroup", "limit", "-e", strconv.FormatUint(o.max, 10), id, Agentbox); err != nil {
+				return err
+			}
+		}
+		if qs[id].hasParent(Parent) { // state/ and memory/, on a box from before #950: never without a limit
+			if _, err := run("btrfs", "qgroup", "remove", "--no-rescan", id, Parent, Agentbox); err != nil {
+				return err
+			}
+		}
 	}
-	// an assign can leave the numbers inconsistent; Refresh needs them right
+	// an assign or a remove can leave the numbers inconsistent; Refresh needs them right
 	if err := Settle(); err != nil {
 		return err
 	}
@@ -416,12 +429,31 @@ func Verify() error {
 	if qs[cas].MaxExcl != CASMax(size) {
 		return fmt.Errorf("quota: cas %s max exclusive %d, want %d", cas, qs[cas].MaxExcl, CASMax(size))
 	}
-	ntfy, err := rootID(ntfyDir)
+	return checkOwned(qs, rootID)
+}
+
+// CheckOwned is the part of Verify that holds at any time, for `agentbox quota check`: what Verify checks below data/
+// fails for a moment during an agent add or an app deploy.
+func CheckOwned() error {
+	qs, err := Show()
 	if err != nil {
 		return err
 	}
-	if qs[ntfy].MaxExcl != ntfyMax {
-		return fmt.Errorf("quota: %s %s max exclusive %d, want %d", ntfyDir, ntfy, qs[ntfy].MaxExcl, ntfyMax)
+	return checkOwned(qs, rootID)
+}
+
+func checkOwned(qs map[string]Qgroup, rootID func(string) (string, error)) error {
+	for _, o := range owned {
+		id, err := rootID(o.dir)
+		if err != nil {
+			return err
+		}
+		if under(qs, id, Parent) {
+			return fmt.Errorf("quota: %s (%s) is under %s, so agents that fill %s stop its service", o.dir, id, Parent, Parent)
+		}
+		if qs[id].MaxExcl != o.max {
+			return fmt.Errorf("quota: %s %s max exclusive %d, want %d", o.dir, id, qs[id].MaxExcl, o.max)
+		}
 	}
 	return nil
 }

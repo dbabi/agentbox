@@ -287,7 +287,9 @@ func isolation(t *testing.T, dirty, quoted bool) isoRun {
 		reported = []byte("[]")
 	}
 	b, _ := json.Marshal(map[string]any{"sha256": sha("the result"), "len": 10})
-	x.s.tasks.keepResult(task, b, reported)
+	if _, err := x.s.tasks.keepStop(request{Task: task, Result: b, Reported: reported}); err != nil {
+		t.Fatalf("the result is not kept: %v", err)
+	}
 	if !x.s.tasks.closeWitness(task) {
 		t.Fatal("the witness check is not recorded")
 	}

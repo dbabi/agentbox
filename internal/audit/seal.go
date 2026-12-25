@@ -83,7 +83,7 @@ func (fs *Files) Seal(seg uint64, lastHash string) error {
 	if err := syncFile(f); err != nil {
 		return fmt.Errorf("fsync %s: %w", p, err)
 	}
-	if err := addFlags(f, flagImmutable); err != nil {
+	if err := AddFlags(f, flagImmutable); err != nil {
 		return fmt.Errorf("chattr +i %s: %w", p, err)
 	}
 	fs.crash("immutable-set")
@@ -120,7 +120,7 @@ func (fs *Files) createSeg(n uint64) error {
 		return err
 	}
 	defer f.Close()
-	fl, err := getFlags(f)
+	fl, err := GetFlags(f)
 	if err != nil {
 		return err
 	}
@@ -128,7 +128,7 @@ func (fs *Files) createSeg(n uint64) error {
 		if err := errors.Join(f.Chown(fs.UID, fs.GID), f.Chmod(0o640)); err != nil {
 			return err
 		}
-		if err := addFlags(f, flagAppend); err != nil {
+		if err := AddFlags(f, flagAppend); err != nil {
 			return fmt.Errorf("chattr +a %s: %w", p, err)
 		}
 	}
