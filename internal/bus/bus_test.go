@@ -1,0 +1,256 @@
+package bus
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// open is a new state.db in a temp dir, with its table.
+func open(t *testing.T) *DB {
+	t.Helper()
+	d, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	exec(t, d, Schema)
+	return d
+}
+
+func exec(t *testing.T, d *DB, q string, args ...any) {
+	t.Helper()
+	if err := d.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(q, args...); return err }); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+// #950: each connection of both pools has the settings of rootd.db and the ones the caller adds, the read pool can't
+// write, and the file is 0600 even if it was there as 0644.
+func TestOpen(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.db")
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(p, "secure_delete=ON", "temp_store=MEMORY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	exec(t, d, Schema)
+	for _, s := range []string{"", "-wal", "-shm"} {
+		if fi, err := os.Stat(p + s); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("state.db%s: %v %v, want 0600", s, fi, err)
+		}
+	}
+	want := map[string]string{"journal_mode": "wal", "synchronous": "2", "busy_timeout": "10000", "secure_delete": "1", "temp_store": "2"}
+	for _, c := range []struct {
+		name      string
+		db        *sql.DB
+		n         int
+		queryOnly string
+	}{{"write", d.w, 1, "0"}, {"read", d.r, 4, "1"}} {
+		want["query_only"] = c.queryOnly
+		for i := range c.n { // each holds a connection of its own until the pool is done
+			tx, err := c.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			for k, v := range want {
+				var got string
+				if err := tx.QueryRow("PRAGMA " + k).Scan(&got); err != nil || got != v {
+					t.Errorf("%s connection %d: %s = %q (%v), want %s", c.name, i, k, got, err, v)
+				}
+			}
+		}
+		if n := c.db.Stats().OpenConnections; n != c.n {
+			t.Errorf("the %s pool has %d connections, want %d", c.name, n, c.n)
+		}
+	}
+}
+
+func TestReadPoolCantWrite(t *testing.T) {
+	d := open(t)
+	if _, err := d.Read().Exec(`DELETE FROM swept`); err == nil || !strings.Contains(err.Error(), "readonly") {
+		t.Fatalf("a write through the read pool: %v", err)
+	}
+	exec(t, d, `DELETE FROM swept`) // the control: the same statement as a write
+}
+
+// What a start's journal line tells a person: the file and, where that mends it, agentbox reconcile or the wiki.
+func TestOpenErrors(t *testing.T) {
+	dir := t.TempDir()
+	damaged := filepath.Join(dir, "state.db")
+	if err := os.WriteFile(damaged, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, path string
+		more       []string
+		want       []string
+		setting    bool
+	}{
+		{"no directory", filepath.Join(dir, "none", "state.db"), nil, []string{"/none/state.db", "agentbox reconcile"}, false},
+		{"a damaged file", damaged, nil, []string{damaged, "When things fail"}, false},
+		{"a setting that another one undoes", filepath.Join(dir, "other.db"), []string{"synchronous=OFF"}, []string{"other.db", "synchronous is 0"}, true},
+	} {
+		d, err := Open(c.path, c.more...)
+		if err == nil {
+			d.Close()
+			t.Errorf("%s: opened", c.name)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: %q lacks %q", c.name, err, w)
+			}
+		}
+		if errors.Is(err, ErrSetting) != c.setting {
+			t.Errorf("%s: ErrSetting is %v: %v", c.name, !c.setting, err)
+		}
+	}
+	if os.Getuid() == 0 {
+		return // root opens any file
+	}
+	mine := filepath.Join(dir, "mine")
+	if err := os.Mkdir(mine, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(filepath.Join(mine, "state.db")); err == nil || !strings.Contains(err.Error(), "agentbox reconcile") {
+		t.Errorf("a directory it can't write: %v", err)
+	}
+}
+
+// A page that is damaged later than the header shows at a query: Write names the wiki then too.
+func TestWriteNamesDamage(t *testing.T) {
+	d := open(t)
+	for range 200 {
+		exec(t, d, `INSERT INTO tasks(id, chain, hop, executor, originator_kind, originator_id, prompt, state, created_at, updated_at)
+			VALUES(hex(randomblob(8)), '[]', 0, 'gt#1', 'human', 'me', hex(randomblob(2000)), 'working', 1, 1)`)
+	}
+	exec(t, d, `DELETE FROM swept`)
+	d.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	path := d.path
+	d.Close()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 5 * 4096; i < len(b); i++ {
+		b[i] = 0xff
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = Open(path); err == nil {
+		defer d.Close()
+		err = d.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(`UPDATE tasks SET hop = hop + 1`); return err })
+	}
+	if err == nil || !strings.Contains(err.Error(), "When things fail") {
+		t.Fatalf("a query on damaged pages: %v", err)
+	}
+}
+
+// #950: the table refuses what its CHECKs and STRICT name. Each case is a row that is stored but for one value.
+func TestTableRefuses(t *testing.T) {
+	d := open(t)
+	good := map[string]any{"id": "t1", "chain": `["human:me","agent:gt"]`, "hop": 0, "executor": "gt#1", "skill": nil, "originator_kind": "human",
+		"originator_id": "me", "state": "working", "a2a": nil, "result": nil, "result_taint": 0, "deadline": 5, "created_at": 1, "updated_at": 1, "ended_at": nil}
+	insert := func(set map[string]any) error {
+		var cols, marks []string
+		var args []any
+		for k, v := range good {
+			if x, ok := set[k]; ok {
+				v = x
+			}
+			cols, marks, args = append(cols, k), append(marks, "?"), append(args, v)
+		}
+		return d.Write(context.Background(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`DELETE FROM tasks`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`INSERT INTO tasks(`+strings.Join(cols, ",")+`) VALUES(`+strings.Join(marks, ",")+`)`, args...)
+			return err
+		})
+	}
+	for name, set := range map[string]map[string]any{"as it is": nil, "a skill and no executor": {"executor": nil, "skill": "review"},
+		"ended": {"state": "failed", "ended_at": 9}, "with a result": {"result": `{"exit":0}`, "a2a": `{}`}} {
+		if err := insert(set); err != nil {
+			t.Fatalf("a row %s: %v", name, err)
+		}
+	}
+	for name, set := range map[string]map[string]any{
+		"no executor and no skill": {"executor": nil}, "a time as text": {"deadline": "2026-12-25"}, "an unknown state": {"state": "running"},
+		"a final state with no end": {"state": "completed"}, "an open state with an end": {"ended_at": 9}, "a broken chain": {"chain": `["a"`},
+		"a broken a2a": {"a2a": `{`}, "a broken result": {"result": `{"exit":`}, "an unknown originator": {"originator_kind": "robot"},
+		"a taint that is no flag": {"result_taint": 2}, "no chain": {"chain": nil}} {
+		if err := insert(set); err == nil {
+			t.Errorf("a row with %s was stored", name)
+		}
+	}
+}
+
+// InUse leaves out the free pages: a delete makes it lower, though the file is as large as before.
+func TestInUse(t *testing.T) {
+	d := open(t)
+	for range 64 {
+		exec(t, d, `INSERT INTO tasks(id, chain, hop, executor, originator_kind, originator_id, prompt, state, created_at, updated_at)
+			VALUES(hex(randomblob(8)), '[]', 0, 'gt#1', 'human', 'me', hex(randomblob(16384)), 'working', 1, 1)`)
+	}
+	size := func() int64 {
+		if _, err := d.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(d.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+	full, err := d.InUse()
+	if err != nil || full != size() || full < 64*32768 {
+		t.Fatalf("64 rows of 32 KiB: %d bytes in use of %d (%v), want all of them", full, size(), err)
+	}
+	exec(t, d, `DELETE FROM tasks WHERE rowid % 2 = 0`)
+	half, err := d.InUse()
+	if err != nil || size() != full || half > full*6/10 || half < full*4/10 {
+		t.Fatalf("after a delete of half the rows: %d bytes in use of %d (%v), %d before", half, size(), err, full)
+	}
+}
+
+// Sweep's guard against a wrong clock: it only stores the time at the first sweep, before the last one's time, and more
+// than 48 hours after it. The next sweep counts from what it stored.
+func TestSweepGuard(t *testing.T) {
+	d := open(t)
+	t0 := time.UnixMilli(1_800_000_000_000)
+	for i, c := range []struct {
+		at   time.Duration // from t0
+		runs bool
+	}{{0, false}, {0, true}, {48 * time.Hour, true}, {48*time.Hour - time.Millisecond, false}, {96 * time.Hour, false}, {96 * time.Hour, true},
+		{144*time.Hour + time.Millisecond, false}, {145 * time.Hour, true}} {
+		ran := false
+		if err := d.Sweep(t0.Add(c.at), func(*sql.Tx) error { ran = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if ran != c.runs {
+			t.Errorf("sweep %d, %v after the first: ran %v", i, c.at, ran)
+		}
+	}
+	// one that fails stores no time either: the next is as far from the last good one
+	if err := d.Sweep(t0.Add(146*time.Hour), func(*sql.Tx) error { return errors.New("no") }); err == nil {
+		t.Fatal("a sweep that fails")
+	}
+	var at int64
+	if err := d.Read().QueryRow(`SELECT at FROM swept`).Scan(&at); err != nil || at != t0.Add(145*time.Hour).UnixMilli() {
+		t.Fatalf("the last sweep is %d (%v)", at, err)
+	}
+}
