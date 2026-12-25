@@ -21,6 +21,9 @@ import (
 // in a child, as systemd starts it: its socket on fd 3, and the service filter, which can't be lifted. agentboxd asks a
 // stand-in rootd. The proxy and the broker stand-in ask rootd's real socket path, which this host lacks. keys and git
 // open their stores under /var/lib/agentbox first, which needs the box.
+//
+// #950: agentboxd opens state.db before it asks for the list, and doesn't start without it. What it prints names the file
+// and what mends it. Exit status 78, for a setting that reads back wrong, is the one systemd doesn't start again.
 func TestServiceStartNeedsLiveTasks(t *testing.T) {
 	if a := os.Getenv("AGENTBOX_START_CHILD"); a != "" {
 		var args []string
@@ -29,8 +32,9 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 			os.Exit(2)
 		}
 		os.Setenv("LISTEN_PID", strconv.Itoa(os.Getpid())) // systemd sets it to the service's own pid
-		fmt.Println("start:", run(args))
-		os.Exit(1)
+		err := run(args)
+		fmt.Println("start:", err)
+		os.Exit(exitStatus(err))
 	}
 	if _, err := os.Stat("/run/agentbox-rootd"); err == nil {
 		t.Skip("this host runs rootd: the proxy and broker stand-in starts would ask it")
@@ -59,7 +63,18 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 			c.Close()
 		}
 	}()
-	gen := filepath.Join("..", "..", "gen")
+	gen, err := filepath.Abs(filepath.Join("..", "..", "gen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state.db")
+	agentboxd := func(rootd, state string, more ...string) []string {
+		return append([]string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd, "--state-db", state}, more...)
+	}
+	damaged := filepath.Join(dir, "damaged.db")
+	if err := os.WriteFile(damaged, []byte(strings.Repeat("no database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// §5.2: a custom.cedar that doesn't load stops agentboxd before it asks rootd, naming the fix; here its dir is
 	// group-writable and, unless the test runs as root, not root's, which ReadCustom checks first
 	pdir := filepath.Join(dir, "policy")
@@ -73,17 +88,24 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 	for i, tc := range []struct {
 		name, fd, reply string
 		args            []string
-		ready           bool
+		status          int    // the exit status, or ready
 		want            string // printed: a refusal's start error, or for a start that sends READY=1 a log line
 	}{
-		{"agentboxd, rootd refuses the list", "svc-gate", `{"ok":false,"error":"registry"}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, false, ""},
-		{"agentboxd, no rootd", "svc-gate", "", []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", filepath.Join(dir, "none.sock")}, false, ""},
-		{"agentboxd, rootd lists no task", "svc-gate", `{"ok":true,"tasks":[]}`, []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd}, true,
+		{"agentboxd, rootd refuses the list", "svc-gate", `{"ok":false,"error":"registry"}`, agentboxd(rootd, state), 1, ""},
+		{"agentboxd, no rootd", "svc-gate", "", agentboxd(filepath.Join(dir, "none.sock"), state), 1, ""},
+		{"agentboxd, rootd lists no task", "svc-gate", `{"ok":true,"tasks":[]}`, agentboxd(rootd, state), ready,
 			"policy set loaded from /var/lib/agentbox/control/policy/custom.cedar: 26 Appendix D and 0 custom policies, policyDigest "},
-		{"agentboxd, a custom.cedar that doesn't load", "svc-gate", "", []string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd, "--policy", pol}, false,
+		{"agentboxd, a custom.cedar that doesn't load", "svc-gate", "", agentboxd(rootd, state, "--policy", pol), 1,
 			"start: the Cedar policy set does not load, refusing to start (§5.2): " + pdir + ": " + why + "; fix or remove " + pol + " as root; agentbox policy check --file " + pol + " lists its problems"},
-		{"the proxy, no rootd", "svc-proxy", "", []string{"proxy"}, false, ""},
-		{"the broker stand-in, no rootd", "svc-keys", "", []string{"broker-stub", "--svc", "keys"}, false, ""},
+		// none of these asks rootd: no reply waits for them
+		{"agentboxd, no directory for its database", "svc-gate", "", agentboxd(rootd, filepath.Join(dir, "none", "state.db")), 1,
+			"start: agentboxd does not start without its database: " + filepath.Join(dir, "none", "state.db") + ": open "},
+		{"agentboxd, a damaged database", "svc-gate", "", agentboxd(rootd, damaged), 1,
+			"start: agentboxd does not start without its database: " + damaged + " is damaged: "},
+		{"agentboxd, a database that has no WAL", "svc-gate", "", agentboxd(rootd, ":memory:"), 78,
+			"start: agentboxd: :memory:: a database setting reads back wrong: journal_mode is memory after journal_mode=WAL, refusing to start"},
+		{"the proxy, no rootd", "svc-proxy", "", []string{"proxy"}, 1, ""},
+		{"the broker stand-in, no rootd", "svc-keys", "", []string{"broker-stub", "--svc", "keys"}, 1, ""},
 	} {
 		if tc.reply != "" {
 			replies <- tc.reply
@@ -91,16 +113,23 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 		if tc.want == "" {
 			tc.want = "start: task.list_live: "
 		}
-		ready, out := startChild(t, filepath.Join(dir, strconv.Itoa(i)), tc.fd, tc.args)
-		if ready != tc.ready || !strings.Contains(out, tc.want) {
-			t.Errorf("%s: READY=1 %v, want %v and %q; it printed:\n%s", tc.name, ready, tc.ready, tc.want, out)
+		status, out := startChild(t, filepath.Join(dir, strconv.Itoa(i)), tc.fd, tc.args)
+		if status != tc.status || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: status %d, want %d and %q; it printed:\n%s", tc.name, status, tc.status, tc.want, out)
 		}
+	}
+	if fi, err := os.Stat(state); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("state.db: %v %v, want mode 0600", fi, err)
 	}
 }
 
+// ready is startChild's status for a child that sent READY=1.
+const ready = -1
+
 // startChild runs `agentbox args...` in a child, as systemd starts its unit: the socket named fd on fd 3, and a notify
-// socket. It returns whether the child sent READY=1, then killed it, and what it printed.
-func startChild(t *testing.T, at, fd string, args []string) (bool, string) {
+// socket. Its directory is at's, for a file that a child makes there. It returns ready for a child that sent READY=1,
+// then killed it, or the child's exit status, and what it printed.
+func startChild(t *testing.T, at, fd string, args []string) (int, string) {
 	t.Helper()
 	ln, err := net.Listen("unix", at+".sock")
 	if err != nil {
@@ -120,7 +149,7 @@ func startChild(t *testing.T, at, fd string, args []string) (bool, string) {
 	a, _ := json.Marshal(args)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestServiceStartNeedsLiveTasks$")
 	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Dir, cmd.Stdout, cmd.Stderr = filepath.Dir(at), &out, &out
 	cmd.Env = append(os.Environ(), "AGENTBOX_START_CHILD="+string(a), "LISTEN_FDS=1", "LISTEN_FDNAMES="+fd, "NOTIFY_SOCKET="+at+".notify")
 	cmd.ExtraFiles = []*os.File{f}
 	if err := cmd.Start(); err != nil {
@@ -128,23 +157,26 @@ func startChild(t *testing.T, at, fd string, args []string) (bool, string) {
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	ready := make(chan bool, 1)
+	up := make(chan bool, 1)
 	go func() {
 		b := make([]byte, 512)
 		n, err := nc.Read(b)
-		ready <- err == nil && strings.Contains(string(b[:n]), "READY=1")
+		up <- err == nil && strings.Contains(string(b[:n]), "READY=1")
 	}()
 	select {
 	case <-exited:
-		return false, out.String()
-	case r := <-ready:
+		return cmd.ProcessState.ExitCode(), out.String()
+	case r := <-up:
 		cmd.Process.Kill()
 		<-exited
-		return r, out.String()
+		if !r {
+			t.Errorf("%q: a notification without READY=1", args)
+		}
+		return ready, out.String()
 	case <-time.After(30 * time.Second):
 		cmd.Process.Kill()
 		<-exited
 		t.Errorf("%q: no exit and no READY=1 in 30 s", args)
-		return false, out.String()
+		return 0, out.String()
 	}
 }

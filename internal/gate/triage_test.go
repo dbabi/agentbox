@@ -1,16 +1,18 @@
 package gate
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
 
+	"agentbox/internal/bus"
 	"agentbox/internal/ids"
 	"agentbox/internal/onfailure"
 )
 
 // #755: agentboxd's triage loop: rootd's claim becomes a task.start of that task id, origin daemon, whose prompt is the
-// fixed text and the struct's JCS, nothing of the reply else; a start rootd refuses leaves no prompt. A claim it can't
+// fixed text and the struct's JCS, nothing of the reply else; a start rootd refuses ends its row. A claim it can't
 // start (a CLI it doesn't run, a struct that fails its check, a unit the struct doesn't name) starts nothing, and an
 // answer that isn't rootd's ok waits before the next.
 func TestTriage(t *testing.T) {
@@ -54,20 +56,27 @@ func TestTriage(t *testing.T) {
 	if sent[1]["op"] != "task.start" || sent[1]["task"] != task || sent[1]["agent"] != "claude" || sent[1]["origin"] != "daemon" || len(sent[1]) != 4 {
 		t.Fatalf("task.start: %v", sent[1])
 	}
-	if jb := s.jobs[task]; jb.cli != "claude" || jb.prompt != onfailure.Prompt(j) {
-		t.Fatalf("job %+v, want the prompt %q", jb, onfailure.Prompt(j))
+	if r := row(t, s, task); r.CLI != "claude" || r.Prompt != onfailure.Prompt(j) || r.State != bus.Working || r.OriginatorKind != "system" || r.OriginatorID != "onfailure" {
+		t.Fatalf("row %+v, want the prompt %q", r, onfailure.Prompt(j))
 	}
-	delete(s.jobs, task)
-	if !run(string(claim("agentbox-proxy.service", "codex", j)), `{"ok":false,"reason":"onfailure_cap"}`) || len(sent) != 2 || len(s.jobs) != 0 {
-		t.Fatalf("a refused start leaves its prompt: %v %v", sent, s.jobs)
+	task = ids.New(ids.Task)
+	if !run(string(claim("agentbox-proxy.service", "codex", j)), `{"ok":false,"reason":"onfailure_cap"}`) || len(sent) != 2 {
+		t.Fatalf("a refused start: %v", sent)
 	}
+	if r := row(t, s, task); r.State != bus.Failed || r.Reason != "start_refused" {
+		t.Fatalf("the row of a refused start: %+v", r)
+	}
+	task = ids.New(ids.Task)
 	for name, c := range map[string][]byte{
 		"a CLI agentboxd doesn't run": claim("agentbox-proxy.service", "sh", j),
 		"a struct that fails":         claim("agentbox-proxy.service", "claude", json.RawMessage(`{"unit":"agentbox-proxy.service","result":"nope","exit_code":0,"signal":0,"timestamps":{"activeEnter":0,"inactiveEnter":0,"restarts":0}}`)),
 		"another unit":                claim("agentbox-keys.service", "claude", j),
 	} {
-		if !run(string(c)) || len(sent) != 1 || len(s.jobs) != 0 {
-			t.Errorf("%s: %v %v", name, sent, s.jobs)
+		if !run(string(c)) || len(sent) != 1 {
+			t.Errorf("%s: %v", name, sent)
+		}
+		if _, err := bus.Get(s.state.Read(), task); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("%s left a row: %v", name, err)
 		}
 	}
 }

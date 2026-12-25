@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"agentbox/internal/bus"
 	"agentbox/internal/ids"
 	"agentbox/internal/onfailure"
 )
@@ -55,28 +56,15 @@ func (s *Server) triageOnce(wait time.Duration) bool {
 		log.Printf("onfailure.wait: a claim this agentboxd can't start (agent, task, CLI or struct): %v", err)
 		return true
 	}
-	s.mu.Lock()
-	if s.jobs == nil {
-		s.jobs = map[string]job{}
-	}
-	s.jobs[r.Task] = job{r.CLI, onfailure.Prompt(j)}
-	s.mu.Unlock()
-	rep, err := s.Forward(map[string]any{"op": "task.start", "task": r.Task, "agent": r.Agent, "origin": "daemon"})
-	var start struct {
-		OK      bool
-		Reason  string
-		Tainted bool
-	}
+	uid, _, err := s.AgentIDs(r.Agent)
 	if err == nil {
-		err = json.Unmarshal(rep, &start)
+		err = s.startTask(bus.Task{ID: r.Task, Executor: executor(r.Agent, uid), OriginatorKind: "system", OriginatorID: "onfailure", CLI: r.CLI,
+			Prompt: onfailure.Prompt(j), Origin: "daemon"})
 	}
-	if err != nil || !start.OK {
-		s.mu.Lock()
-		delete(s.jobs, r.Task)
-		s.mu.Unlock()
-		log.Printf("triage of %s: task %s (agent %s) not started: %v %s", r.Unit, r.Task, r.Agent, err, start.Reason)
+	if err != nil {
+		log.Printf("triage of %s: task %s (agent %s) not started: %v", r.Unit, r.Task, r.Agent, err)
 		return true
 	}
-	log.Printf("triage of %s: task %s (agent %s, %s) started, tainted %v", r.Unit, r.Task, r.Agent, r.CLI, start.Tainted)
+	log.Printf("triage of %s: task %s (agent %s, %s) started", r.Unit, r.Task, r.Agent, r.CLI)
 	return true
 }

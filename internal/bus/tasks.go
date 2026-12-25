@@ -104,9 +104,14 @@ func Get(q Row, task string) (Task, error) {
 	return t, json.Unmarshal([]byte(chain), &t.Chain)
 }
 
+// ErrEnded and ErrOther are Register's refusals: the row is final, or it is another agent's. Such a task gets no socket.
+var (
+	ErrEnded = errors.New("the task has ended")
+	ErrOther = errors.New("the task is another agent's")
+)
+
 // Register takes over what rootd knows of a task it registered: t's chain, trace and deadline, for an open row that has
-// none yet. A task with no row gets one as working: a release before this table started it, or a script did. It refuses a
-// row that is final, and one of another agent, because such a task must get no socket.
+// none yet. A task with no row gets one as working: a release before this table started it, or a script did.
 func Register(tx *sql.Tx, t Task) error {
 	var executor, state string
 	switch err := tx.QueryRow(`SELECT coalesce(executor,''), state FROM tasks WHERE id = ?`, t.ID).Scan(&executor, &state); {
@@ -128,9 +133,9 @@ func Register(tx *sql.Tx, t Task) error {
 	case err != nil:
 		return err
 	case executor != t.Executor:
-		return fmt.Errorf("task %s is %s's, not %s's", t.ID, executor, t.Executor)
+		return fmt.Errorf("%w: %s, not %s", ErrOther, executor, t.Executor)
 	case state == Completed || state == Failed || state == Canceled:
-		return fmt.Errorf("task %s has ended (%s)", t.ID, state)
+		return fmt.Errorf("%w (%s)", ErrEnded, state)
 	}
 	chain, _ := json.Marshal(t.Chain)
 	_, err := tx.Exec(`UPDATE tasks SET chain = CASE chain WHEN '[]' THEN ? ELSE chain END, trace_id = coalesce(trace_id, nullif(?,'')),

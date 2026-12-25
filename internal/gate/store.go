@@ -1,0 +1,304 @@
+package gate
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"agentbox/internal/bus"
+	"agentbox/internal/rootd/accounts"
+)
+
+// resultKeep is how long the row of a task stays after its end, with the prompt and the answer.
+const resultKeep = 7 * 24 * time.Hour
+
+// errStore marks a registration that failed at state.db: a start that went on would leave the task without its socket.
+var errStore = errors.New("the task's row")
+
+// storePart is what one of agentboxd's stores does at the end of a task, for agent.retire, and at a sweep. Each store
+// adds its own to Server.parts before agentboxd starts. A func that is nil does nothing.
+type storePart struct {
+	ended  func(tx *sql.Tx, task string) error // runs in the transaction that ends a row
+	retire func(agent string, n int) error     // a part of agent.retire; an error refuses agent.add
+	sweep  func(now time.Time) error           // at the start and once a day
+}
+
+// taskEnd is how a task ended: a final state of its row, and why.
+type taskEnd struct{ state, reason string }
+
+// UseState has s keep its tasks in db, which is state.db.
+func (s *Server) UseState(db *bus.DB) error {
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(bus.Schema); return err }); err != nil {
+		return err
+	}
+	s.state, s.ends, s.stopEvery, s.endEvery = db, map[string]taskEnd{}, time.Second, 30*time.Second
+	s.parts = append(s.parts, storePart{
+		retire: func(agent string, n int) error {
+			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
+				if t.Executor != executor(agent, uint32(accounts.UIDBase+n)) {
+					return nil
+				}
+				_, err := s.end(tx, t.ID, bus.Failed, "")
+				return err
+			})
+		},
+		sweep: func(now time.Time) error {
+			return db.Sweep(now, func(tx *sql.Tx) error { return bus.Drop(tx, now.Add(-resultKeep).UnixMilli()) })
+		},
+	})
+	return nil
+}
+
+// executor is the agent in a task's row, <agent>#<N>. N comes from its uid: a new agent of a removed one's name has another.
+func executor(agent string, uid uint32) string {
+	return strings.TrimPrefix(accounts.WorkspaceSubject(agent, int(uid)), "workspace:")
+}
+
+// start stores t's row, with its prompt, before it asks rootd to start the task with origin t.Origin, and returns rootd's
+// answer. No transaction is open while it waits, because rootd registers the task in that time, and revokes it if the
+// start fails. A task that rootd refuses ends as start_refused. So does one with no answer, which rootd may still start:
+// agentboxd stops it.
+func (s *Server) start(t bus.Task) (map[string]any, error) {
+	t.State = bus.Submitted
+	if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Insert(tx, t) }); err != nil {
+		return nil, fmt.Errorf("the task can't be stored, so it doesn't start: %w", err)
+	}
+	agent, _, _ := strings.Cut(t.Executor, "#")
+	line, err := s.Forward(map[string]any{"op": "task.start", "task": t.ID, "agent": agent, "origin": t.Origin})
+	var r map[string]any
+	if err == nil {
+		err = json.Unmarshal(line, &r)
+	}
+	if err == nil && r["ok"] == true {
+		// a row that stays submitted loses nothing: its prompt is served all the same
+		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Started(tx, t.ID) }); err != nil {
+			log.Printf("task %s: its row still says submitted: %v", t.ID, err)
+		}
+		return r, nil
+	}
+	s.settle(t.ID, func(tx *sql.Tx) error {
+		if _, err := s.end(tx, t.ID, bus.Failed, "start_refused"); err != nil {
+			return err
+		}
+		return bus.NotStarted(tx, t.ID)
+	})
+	if err != nil {
+		go s.stopAgain(t.ID)
+		return nil, fmt.Errorf("rootd: %w", err)
+	}
+	return r, nil
+}
+
+// startTask is start for a caller that only needs to know whether the task runs.
+func (s *Server) startTask(t bus.Task) error {
+	r, err := s.start(t)
+	if err == nil && r["ok"] != true {
+		err = fmt.Errorf("rootd refused it: %v", r)
+	}
+	return err
+}
+
+// end ends task's row in tx, and with it each store's part of the task. The first end wins. It reports false for a row
+// that was final already, and where a revoke named an end that isn't in the row yet: that one goes in instead.
+func (s *Server) end(tx *sql.Tx, task, state, reason string) (bool, error) {
+	s.mu.Lock()
+	first, named := s.ends[task]
+	s.mu.Unlock()
+	if named {
+		state, reason = first.state, first.reason
+	}
+	ended, err := bus.End(tx, task, state, reason)
+	for _, p := range s.parts {
+		if err == nil && ended && p.ended != nil {
+			err = p.ended(tx, task)
+		}
+	}
+	return ended && !named, err
+}
+
+// eachOpen runs f on each open row that has an executor, in one transaction.
+func (s *Server) eachOpen(f func(*sql.Tx, bus.Task) error) error {
+	return s.state.Write(context.Background(), func(tx *sql.Tx) error {
+		open, err := bus.Unended(tx)
+		for _, t := range open {
+			if err == nil {
+				err = f(tx, t)
+			}
+		}
+		return err
+	})
+}
+
+// restarted brings the open rows up to date with live, the tasks that rootd has after a restart: a task that isn't there
+// ended while agentboxd was down, and one that is there was started.
+func (s *Server) restarted(live map[string]bool) error {
+	return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
+		if live[t.ID] {
+			return bus.Started(tx, t.ID)
+		}
+		_, err := s.end(tx, t.ID, bus.Failed, "agentboxd_restart")
+		return err
+	})
+}
+
+// settle writes f, which ends task's row, and returns after the first try. rootd says how a task ended only once, so a
+// write that fails is tried again every endEvery.
+func (s *Server) settle(task string, f func(*sql.Tx) error) {
+	if err := s.state.Write(context.Background(), f); err != nil {
+		log.Printf("task %s: its end isn't stored, again in %v: %v", task, s.endEvery, err)
+		time.AfterFunc(s.endEvery, func() { s.settle(task, f) })
+		return
+	}
+	s.mu.Lock()
+	delete(s.ends, task) // the row has it
+	s.mu.Unlock()
+}
+
+// revoked ends task's row for the reason that rootd's revoke names. It keeps the end and writes it in the background:
+// rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
+func (s *Server) revoked(task, reason string) {
+	e := taskEnd{state: bus.Failed} // failed, or no reason
+	switch reason {
+	case "completed":
+		e.state = bus.Completed
+	case "canceled":
+		e.state = bus.Canceled
+	case "parent_stopped":
+		e = taskEnd{bus.Canceled, reason}
+	case "timeout", "deadline":
+		e.reason = reason
+	}
+	s.mu.Lock()
+	if _, ok := s.ends[task]; !ok {
+		s.ends[task] = e
+	}
+	s.mu.Unlock()
+	go s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+}
+
+// stopTask has rootd stop task, whose row is final. It returns after the first try, and sends the stop again every
+// stopEvery until rootd answers ok or no_task. Each task has its own loop, so a slow stop holds up no other.
+func (s *Server) stopTask(task, reason string) {
+	err := s.sendStop(task, reason)
+	if err == nil {
+		return
+	}
+	log.Printf("task %s: task.stop: %v; again every %v until rootd has it", task, err, s.stopEvery)
+	go func() {
+		for err != nil {
+			time.Sleep(s.stopEvery)
+			err = s.sendStop(task, reason)
+		}
+		log.Printf("task %s: task.stop: rootd has it", task)
+	}()
+}
+
+// sendStop is one task.stop, with what the row keeps of the task's result: the hash and length of the post, its denials,
+// and the isolation check that failed. So a stop sent after a restart is the one that the restart cut short.
+func (s *Server) sendStop(task, reason string) error {
+	t, err := bus.Get(s.state.Read(), task)
+	if err != nil {
+		return err
+	}
+	stop := map[string]any{"op": "task.stop", "task": task, "reason": reason}
+	if t.Result != nil {
+		var r bus.Result
+		if err := json.Unmarshal(t.Result, &r); err != nil {
+			return err
+		}
+		stop["result"], stop["reported"] = map[string]any{"sha256": r.SHA256, "len": r.Len}, r.Denials
+		if r.Probe != "" {
+			stop["probe"] = r.Probe
+		}
+	}
+	line, err := s.Forward(stop)
+	var rep struct {
+		OK     bool
+		Reason string
+	}
+	if err == nil && (json.Unmarshal(line, &rep) != nil || !rep.OK && rep.Reason != "no_task") {
+		err = fmt.Errorf("rootd answered %.200s", line)
+	}
+	return err
+}
+
+// stopAgain is the task.stop of a task that rootd may still run though its row is final, with the reason in its row.
+func (s *Server) stopAgain(task string) {
+	reason := bus.Failed
+	switch t, err := bus.Get(s.state.Read(), task); {
+	case err != nil:
+	case t.Reason == "timeout" || t.Reason == "deadline" || t.Reason == "parent_stopped":
+		reason = t.Reason
+	case t.Ended != 0:
+		reason = t.State
+	}
+	s.stopTask(task, reason)
+}
+
+// Keep is agentboxd's own upkeep once it is ready, until ctx ends: the task.stop of each task that Rebind found ended,
+// then a sweep of each store, now and once a day. A timer runs on the monotonic clock, as bus.DB.Sweep needs.
+func (s *Server) Keep(ctx context.Context) {
+	for _, id := range s.owed {
+		go s.stopAgain(id)
+	}
+	for ctx.Err() == nil {
+		s.sweep(time.Now())
+		select {
+		case <-time.After(24 * time.Hour):
+		case <-ctx.Done():
+		}
+	}
+}
+
+// sweep deletes from each store what is too old at now.
+func (s *Server) sweep(now time.Time) {
+	for _, p := range s.parts {
+		if p.sweep == nil {
+			continue
+		}
+		if err := p.sweep(now); err != nil {
+			log.Printf("sweep: %v", err)
+		}
+	}
+}
+
+// retire is rootd's agent.retire{agent, n}, sent when it removes the agent: each store lets go of what it holds for it.
+func (s *Server) retire(agent string, n int) error {
+	for _, p := range s.parts {
+		if p.retire == nil {
+			continue
+		}
+		if err := p.retire(agent, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// result is rootd's task.result{task}, for `agentbox task result`: task's state, and its result once it has one.
+func (s *Server) result(task string) map[string]any {
+	t, err := bus.Get(s.state.Read(), task)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]any{"ok": false, "reason": "no_task"}
+	}
+	if err != nil {
+		log.Printf("task.result %s: %v", task, err)
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	rep := map[string]any{"ok": true, "state": t.State}
+	if t.Reason != "" {
+		rep["reason"] = t.Reason
+	}
+	if t.Ended != 0 {
+		rep["endedAt"] = t.Ended
+	}
+	if t.Result != nil {
+		rep["result"] = t.Result
+	}
+	return rep
+}
