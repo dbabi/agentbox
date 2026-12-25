@@ -41,7 +41,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 ## Accepted residuals (v1)
 | Residual | Upgrade path |
 |---|---|
-| Shared-kernel exploits | v2: microVM tasks |
+| Shared-kernel exploits. A box whose kernel is more than 14 days behind Ubuntu's newest starts no new task, but a bug with no fix yet is open on every box | v2: microVM tasks |
 | Whole-machine theft in `tpm2` mode | Use `tpm2+tang`; v2: UKI with a signed PCR 11 policy |
 | An attacker who stays on your LAN with physical access (`tpm2+tang`) | |
 | Updates of shim and GRUB aren't A/B: all generations share them, so no trial boot tests a new one. A commit writes them only for a change that you signed, and on UEFI the old boot loader stays until the new one has started the box | |
