@@ -21,6 +21,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osplan"
+	"agentbox/internal/rootd/rmtree/rmtreetest"
 )
 
 // benchBox stands in for what a box's workbenches need (#758): the image rig's release and podmans, with a task image
@@ -907,6 +908,10 @@ func TestWorkbenchFails(t *testing.T) {
 				r.s.db.Exec(`INSERT INTO task_images SELECT 'later', archive_sha256, 'sha256:later', release, built_at+1 FROM task_images`)
 			}
 		}, "STALE:stale_base", "the box has another task image than"},
+		{"the unit with a very deep tree left", func(r *benchRig) {
+			rmtreetest.FewFiles(t, 1024)
+			r.box.during = func(u build.Unit) error { rmtreetest.Chain(t, u.Work, 20_000, 1); return errors.New("apt-get says no") }
+		}, "EFFECT_FAILED", "apt-get says no"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newBenchRig(t)
@@ -920,6 +925,9 @@ func TestWorkbenchFails(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(r.box.m.benches, "claude", id)); err == nil {
 				t.Error("the build's dir stayed")
+			}
+			if left, _ := asides(t, filepath.Join(r.box.m.benches, "claude")); len(left) != 0 {
+				t.Errorf("the build's dir still takes space, as %q", left)
 			}
 			if l := r.records("DENY", 2); len(l) < 2 || !strings.Contains(fmt.Sprint(l[len(l)-1]["detail"]), c.says) {
 				t.Errorf("DENY records %v, want one that says %q", l, c.says)

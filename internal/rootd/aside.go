@@ -17,7 +17,7 @@ import (
 // sweepAside deletes what a removal of an agent's or an app's tree left aside (rmtree, §4.1), as it gave up or an earlier
 // rootd ended, and what a removed agent's podman store still holds. It runs after READY=1 and hourly, once at a time: a
 // large tree can take it hours, and no request waits for it. The dirs whose own sweep takes every name it doesn't know
-// (the apt lists, the base pulls, the content store, the task image's) are not here.
+// (the apt lists, the base pulls, the content store, the images') are not here.
 func (s *server) sweepAside() {
 	if !s.asideMu.TryLock() {
 		return
@@ -26,7 +26,7 @@ func (s *server) sweepAside() {
 	if err := quota.Past(func() error { return nil }); err != nil { // an earlier rootd that ended in its own left it on
 		log.Printf("quota override: %v", err)
 	}
-	dirs := []string{s.appRun(), gens.StateDir}
+	dirs := []string{s.appRun(), gens.StateDir, s.bench.dir}
 	for _, v := range task.Svcs {
 		dirs = append(dirs, filepath.Dir(task.SockDir(v.Name, "")))
 	}

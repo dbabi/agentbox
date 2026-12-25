@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/approval"
+	"agentbox/internal/image/build"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/rmtree"
@@ -45,6 +47,12 @@ func TestDeepTrees(t *testing.T) {
 	run := userRun
 	userRun = filepath.Join(b.dir, "user")
 	t.Cleanup(func() { userRun = run })
+	w := newBenchRig(t)
+	claude, err := w.box.agents.Lookup("claude")
+	must(t, err)
+	rel, err := build.ReadContext(w.box.rel)
+	must(t, err)
+	bench := w.box.m.benchDir(claude)
 	for _, tc := range []struct {
 		name string
 		dir  string // step frees name in it
@@ -59,6 +67,12 @@ func TestDeepTrees(t *testing.T) {
 		{"a base pull's dir", b.pulls, "b1", "blobs", func() error { b.s.sweepPulls(); return nil }},
 		{"a download's staging dir", filepath.Join(store, ".stage"), "x.p", "w/debs", func() error { b.s.sweepCAS(); return nil }},
 		{"an unfinished image's inputs", img, "1", "fetch", func() error { (&taskImages{dir: img}).prune(); return nil }},
+		{"what a workbench's build left", bench, "1", "build", func() error { w.box.m.pruneBench(claude); return nil }},
+		{"a workbench's build that rootd's stop cut", bench, "2", "build", func() error {
+			benchAdd{}.Reconcile(w.s, pendingRow{ID: "2"}, pendingP{P: approval.P{Agent: "claude"}})
+			return nil
+		}},
+		{"the lists unit's work dir of a workbench", w.s.bench.dir, ".new-1", "w", func() error { return w.s.putBenchLists(rel, benchSnap, []byte(planBase)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deep := filepath.Join(tc.dir, tc.free, tc.deep)

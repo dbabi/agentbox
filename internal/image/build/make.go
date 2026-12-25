@@ -71,7 +71,7 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 		return im, err
 	}
 	defer func() { // a failed build's store: gigabytes that no later attempt reads
-		if err := discard(filepath.Join(work, buildDir)); err != nil {
+		if err := Discard(filepath.Join(work, buildDir)); err != nil {
 			m.Logf("can't delete the build's work dir: %v", err)
 		}
 	}()
@@ -103,15 +103,15 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	if err := os.Rename(out, im.Archive); err != nil {
 		return im, err
 	}
-	return im, discard(work)
+	return im, Discard(work)
 }
 
 // buildDir is the build unit's work dir, in an image's <ID>/.
 const buildDir = "build"
 
-// discard deletes dir, in a dir of root's own, with whatever tree a unit made in it. It waits for that: what comes next
+// Discard deletes dir, in a dir of root's own, with whatever tree a unit made in it. It waits for that: what comes next
 // needs the space.
-func discard(dir string) error {
+func Discard(dir string) error {
 	if err := rmtree.Empty(dir, 10*time.Minute, nil); err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func discard(dir string) error {
 // Clear removes the store that a build left in work, an image's <ID>/, when a restart or a power cut ended it. It returns
 // the bytes of the checked inputs there, which the next attempt takes.
 func Clear(work string) (kept uint64, err error) {
-	if err := discard(filepath.Join(work, buildDir)); err != nil {
+	if err := Discard(filepath.Join(work, buildDir)); err != nil {
 		return 0, err
 	}
 	for _, d := range []string{debsDir, archivesDir} {
@@ -330,7 +330,7 @@ func take(src, dst, sum string) error {
 // build runs the one offline build, in a new dir: it reads nothing an earlier attempt's containers wrote.
 func (m Maker) build(ctx context.Context, c *Context, work, base, cfg string) error {
 	w := filepath.Join(work, buildDir)
-	if err := discard(w); err != nil {
+	if err := Discard(w); err != nil {
 		return err
 	}
 	if err := os.Mkdir(w, 0o700); err != nil {
