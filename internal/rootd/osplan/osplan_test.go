@@ -378,6 +378,17 @@ func TestIndex(t *testing.T) {
 	if rows := x.Search("l", 2); len(rows) != 2 || rows[0].Name != "libfoo" {
 		t.Errorf("Search(l, 2) = %+v", rows)
 	}
+	for _, c := range []struct{ name, suite, version, from string }{ // the newest a suite lists (#116); "" is any suite
+		{"hello", "", "2.10-6", "ubuntu/resolute-security"},
+		{"hello", "ubuntu/resolute-updates", "2.10-6", "ubuntu/resolute-updates"},
+		{"hello", "ubuntu/resolute", "2.10-5", "ubuntu/resolute"},
+		{"libfoo", "ubuntu/resolute-security", "", ""},
+		{"nosuch", "", "", ""},
+	} {
+		if v, ok := x.Newest(c.name, c.suite); ok != (c.version != "") || v.Version != c.version || ok && x.Origins[v.Origin].Suite != c.from {
+			t.Errorf("Newest(%s, %q) = %+v, %v; want %s of %s", c.name, c.suite, v, ok, c.version, c.from)
+		}
+	}
 	// a file changed since its snapshot: an InRelease left empty, a Packages file with other bytes
 	srcs, _ := Sources(aptDir, "arm64", nil)
 	for f, b := range map[string]string{ListName(srcs[3], "InRelease"): "", s.Origins[1].Packages[0]: "Package: evil\n"} {
@@ -778,6 +789,32 @@ func TestReadTestOrigins(t *testing.T) {
 	}
 }
 
+// TestReadTestIndex: AGENTBOX_TEST_KERNEL_INDEX's file is one repository and its key, whose resolute-security suite may give
+// the kernel step linux-image-generic (#116).
+func TestReadTestIndex(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "i.json")
+	for js, ok := range map[string]bool{
+		`{"uri":"http://192.0.2.1:8000/ubuntu","keyFile":"/k.gpg"}`:                     true,
+		`{"uri":"file:/srv/repo","keyFile":"/k.gpg"}`:                                   false,
+		`{"uri":"http://m/../x","keyFile":"/k.gpg"}`:                                    false,
+		`{"uri":"http://m/x","keyFile":"k.gpg"}`:                                        false,
+		`{"uri":"http://m/x","keyFile":"/a/../k.gpg"}`:                                  false,
+		`{"uri":"http://m/x"}`:                                                          false,
+		`{"uri":"http://m/x","keyFile":"/k.gpg","suite":"resolute"}`:                    false,
+		`[{"uri":"http://m/x","keyFile":"/k.gpg"}]`:                                     false,
+		`{"uri":"http://m/x","keyFile":"/k.gpg","packages":["linux-image-7.0.0-99-x"]}`: false,
+	} {
+		os.WriteFile(p, []byte(js), 0o644)
+		x, err := ReadTestIndex(p)
+		if (err == nil) != ok || ok && (x.Suite != "resolute-security" || !slices.Equal(x.Packages, []string{"linux-image-generic"})) {
+			t.Errorf("ReadTestIndex(%s): %+v, %v", js, x, err)
+		}
+	}
+	if _, err := ReadTestIndex(p + ".none"); err == nil {
+		t.Error("a missing file passed")
+	}
+}
+
 // TestKeep: once verified, a lists dir holds only what its snapshot checked, and an empty partial dir. The build binds
 // the dir read-only, and an upgrade of apt, whose package has that dir, fails there without it.
 func TestKeep(t *testing.T) {
@@ -846,6 +883,12 @@ var originSeeds = []string{
 	"Package: hello\nVersion: 2.10-6\nArchitecture: arm64\nSize: 6\nInstalled-Size: 12\nSHA512: 00\n",
 	"Package: x\nSize: -1\n", "Package: x\n continued\nSize: 1\n", " lead\n", "Date: \x00\n", "SHA256:\n " + strings.Repeat("f", 64) + " 99999999999999999 x\n",
 	"\x99\x00\x01\x04", "\xc6\x01\x04", "\x98\x05\x06abcde",
+	// what the kernel floor reads (#116): resolute-security's Date, and a kernel metapackage's Source and Depends
+	"Origin: Ubuntu\nSuite: resolute-security\nVersion: 26.04\nCodename: resolute\nDate: Fri, 25 Dec 2026  5:27:56 UTC\nSHA256:\n " + strings.Repeat("b", 64) +
+		"          1154039 main/binary-arm64/Packages.gz\n",
+	"Package: linux-image-generic\nSource: linux-meta\nArchitecture: arm64\nVersion: 7.0.0-48.48\nProvides: wireguard-modules (= 1.0.0)\n" +
+		"Depends: linux-image-7.0.0-48-generic, linux-modules-7.0.0-48-generic, linux-main-modules-zfs-7.0.0-48-generic, linux-firmware\nSize: 2482\n",
+	"Package: linux-image-generic\nSource: linux-meta (7.0.0-48.48)\nDepends: linux-image-7.0.0-48-generic |\n linux-image-unsigned-7.0.0-48-generic\nSize: 1\n",
 }
 
 func FuzzOrigin(f *testing.F) {
