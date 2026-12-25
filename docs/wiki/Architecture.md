@@ -524,7 +524,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   - a byte that isn't UTF-8, or the character U+FFFD, which stands for such a byte;
   - a control or hidden character. Newline and tab are fine, and so are the two joiners that Persian and many emoji need;
   - an `@` path into or through the workspace, such as `@/workspace/notes.md`. Claude Code would load that file as a part of the text, and an agent can write it. Write the path without the `@`.
-    An `@` path below `/proc` is refused too, because it can lead there.
+    An `@` path below `/proc` or `/dev/fd` is refused too, because it can lead there.
 - If rootd can't read the stored text, no task and no session starts, and the error names the file.
 
 ### Stopping a task

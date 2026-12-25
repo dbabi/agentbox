@@ -94,7 +94,8 @@ func importPath(s string) string {
 }
 
 // inWorkspace reports whether p passes through a file or directory in the workspace. That it only ends elsewhere is not
-// enough, because Markdown can end an import before the end of p. /proc leads there too, by a task's working directory.
+// enough, because Markdown can end an import before the end of p. /proc leads there too, by a task's working directory, and
+// so does /dev/fd, a link to /proc/self/fd: Claude Code keeps the workspace open.
 func inWorkspace(p string) bool {
 	at := []string{"opt", "agentbox", "exports"} // a relative path starts at the directory of INSTRUCTIONS.md in a task
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
@@ -108,7 +109,8 @@ func inWorkspace(p string) bool {
 		case "..":
 			at = at[:max(0, len(at)-1)]
 		default:
-			if at = append(at, name); len(at) > 1 && (at[0] == "workspace" || at[0] == "proc") {
+			at = append(at, name)
+			if len(at) > 1 && (at[0] == "workspace" || at[0] == "proc") || len(at) > 2 && at[0] == "dev" && at[1] == "fd" {
 				return true
 			}
 		}

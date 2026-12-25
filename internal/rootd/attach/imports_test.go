@@ -229,9 +229,10 @@ func TestImportsInAnyText(t *testing.T) {
 }
 
 // #954: procedural.set refuses a standing text exactly if this scan finds an import in it that leads into the workspace, or
-// below /proc. The two are written apart. No text here has a quote or a placeholder: only a command or a skill has those.
+// below /proc or /dev/fd. The two are written apart. No text here has a quote or a placeholder: only a command or a skill
+// has those.
 func TestStandingTextImports(t *testing.T) {
-	parts := []string{"@", "@", "@", "/workspace/", "/workspace/", "workspace", "/proc/self/", "proc", "/", "/", "../", "../", "../", "..", "~/", "~", ".", "x", "x",
+	parts := []string{"@", "@", "@", "/workspace/", "/workspace/", "workspace", "/proc/self/", "proc", "/dev/fd/", "/", "/", "../", "../", "../", "..", "~/", "~", ".", "x", "x",
 		" ", "\\ ", "\\", "\\[", "[", "](x)", "#", "*", "`", "<", "<!--", "-->", "<!-- a -->", "\u00a0", "\u3002"}
 	rnd, led := rand.New(rand.NewPCG(9, 54)), 0
 	for range 100_000 {
@@ -246,7 +247,7 @@ func TestStandingTextImports(t *testing.T) {
 			} else if !path.IsAbs(p) {
 				p = "/opt/agentbox/exports/" + p
 			}
-			if p = path.Clean(p); strings.HasPrefix(p, Workspace+"/") || strings.HasPrefix(p, "/proc/") {
+			if p = path.Clean(p); strings.HasPrefix(p, Workspace+"/") || strings.HasPrefix(p, "/proc/") || strings.HasPrefix(p, "/dev/fd/") {
 				in = p
 			}
 			return true, nil

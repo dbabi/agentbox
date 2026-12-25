@@ -38,13 +38,14 @@ func TestCheck(t *testing.T) {
 		{"<!-->@/work<!-- a -->space/a.md", imports("@/workspace/a.md")},
 		// each @ starts a path, also one in a path
 		{"me@x@/workspace/a.md", imports("@/workspace/a.md")},
-		// a task's working directory is the workspace
+		// a task's working directory is the workspace, and Claude Code has it open too
 		{"@/proc/self/cwd/a.md", imports("@/proc/self/cwd/a.md")},
+		{"@/dev/fd/10/a.md", imports("@/dev/fd/10/a.md")},
 		// a path that leads elsewhere, or only looks like one of these
 		{"@/workspace and @/workspace/ and @/workspace/.. are the directory, not a file in it", ""},
 		{"@/workspaces/a.md @/workspace-2/a.md @workspace/a.md @../../workspace/a.md", ""},
 		{"git@host:/workspace/a.md, /workspace/a.md and `cp a@b /workspace/a.md`", ""},
-		{"@/etc/hosts @~/notes.md @/opt/agentbox/exports/mcp.json @/process/a.md", ""},
+		{"@/etc/hosts @~/notes.md @/opt/agentbox/exports/mcp.json @/process/a.md @/dev/fd.ts @/dev/fds/a.ts", ""},
 		{"@", ""},
 	} {
 		got := ""
