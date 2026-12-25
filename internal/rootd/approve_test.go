@@ -85,19 +85,22 @@ func newApproveRig(t *testing.T) *approveRig {
 	return x
 }
 
-// alertCounts waits a moment for the ALERTs, which go out on their own goroutines, then returns each one's count and
-// method, in no fixed order, and the ntfy alerts.
-func (x *approveRig) alertCounts() (counts []string, ntfy int) {
-	time.Sleep(50 * time.Millisecond)
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	for _, r := range x.recs {
-		if r["type"] == "ALERT" && r["reason"] == "approve_method" {
-			counts = append(counts, fmt.Sprint(r["count"], " ", r["method"]))
+// alertCounts waits for n ALERTs, which go out on their own goroutines, then returns each one's count and method, in no
+// fixed order, and the ntfy alerts.
+func (x *approveRig) alertCounts(n int) (counts []string, ntfy int) {
+	untilEnough(func() bool {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		counts, ntfy = nil, len(x.alerts)
+		for _, r := range x.recs {
+			if r["type"] == "ALERT" && r["reason"] == "approve_method" {
+				counts = append(counts, fmt.Sprint(r["count"], " ", r["method"]))
+			}
 		}
-	}
+		return len(counts) >= n
+	})
 	slices.Sort(counts)
-	return counts, len(x.alerts)
+	return counts, ntfy
 }
 
 // #353: each approve.sock reply holds fixed words only: pending.get of a row rootd doesn't hold is not_found,
@@ -122,13 +125,14 @@ func TestApproveSockReplies(t *testing.T) {
 			t.Errorf("%s: not a fixed-word reply: %s", c.line, out)
 		}
 	}
-	if counts, n := x.alertCounts(); fmt.Sprint(counts) != "[1 pending.approve]" || n != 2 {
+	if counts, n := x.alertCounts(1); fmt.Sprint(counts) != "[1 pending.approve]" || n != 2 {
 		t.Errorf("ALERTs %v, ntfy %d", counts, n)
 	}
-	x.mu.Lock()
-	ineligible := slices.ContainsFunc(x.recs, func(r map[string]any) bool { return r["reason"] == "phone_ineligible" && r["id"] == approvePnd })
-	x.mu.Unlock()
-	if !ineligible {
+	if !eventually(func() bool {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		return slices.ContainsFunc(x.recs, func(r map[string]any) bool { return r["reason"] == "phone_ineligible" && r["id"] == approvePnd })
+	}) {
 		t.Error("no ALERT phone_ineligible for the approval of a row rootd doesn't hold")
 	}
 	// a stopping rootd answers a fixed word too
@@ -168,30 +172,30 @@ func TestApproveAlerts(t *testing.T) {
 	for _, l := range bad {
 		x.s.lineFrom(sockApprove, peer{}, []byte(l))
 	}
-	if counts, n := x.alertCounts(); fmt.Sprint(counts) != "[1 pending.approve]" || n != 1 {
+	if counts, n := x.alertCounts(1); fmt.Sprint(counts) != "[1 pending.approve]" || n != 1 {
 		t.Fatalf("after %d refused lines: ALERTs %v, ntfy %d", len(bad), counts, n)
 	}
 	x.clk.add(59_000)
 	x.s.flushApprove()
-	if counts, _ := x.alertCounts(); len(counts) != 1 {
+	if counts, _ := x.alertCounts(1); len(counts) != 1 {
 		t.Errorf("a count sent before its minute: %v", counts)
 	}
 	x.clk.add(1_000)
 	x.s.flushApprove()
 	x.s.flushApprove()
-	if counts, n := x.alertCounts(); fmt.Sprint(counts) != "[1 pending.approve 6 <nil>]" || n != 1 {
+	if counts, n := x.alertCounts(2); fmt.Sprint(counts) != "[1 pending.approve 6 <nil>]" || n != 1 {
 		t.Errorf("after the minute: ALERTs %v, ntfy %d", counts, n)
 	}
 	// the next refused line, right after that count, waits for its own minute; a new one after it names its method
 	x.s.lineFrom(sockApprove, peer{}, []byte(`{"op":"x"}`))
 	x.clk.add(60_000)
 	x.s.lineFrom(sockApprove, peer{}, []byte(`{"op":"task.stop"}`))
-	if counts, n := x.alertCounts(); fmt.Sprint(counts) != "[1 pending.approve 2 task.stop 6 <nil>]" || n != 1 {
+	if counts, n := x.alertCounts(3); fmt.Sprint(counts) != "[1 pending.approve 2 task.stop 6 <nil>]" || n != 1 {
 		t.Errorf("a minute later: ALERTs %v, ntfy %d", counts, n)
 	}
 	x.clk.add(int64(time.Hour/time.Millisecond) - 120_000)
 	x.s.lineFrom(sockApprove, peer{}, []byte(`{"op":"x"}`))
-	if _, n := x.alertCounts(); n != 2 {
+	if _, n := x.alertCounts(4); n != 2 {
 		t.Errorf("an hour after the first: %d ntfy alerts", n)
 	}
 	if after := dump(); after != before {
