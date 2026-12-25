@@ -276,6 +276,24 @@ lpids() { for a in $(lapps); do echo "$a $(pgrep -u "$(auid rl "$a")" -f '^/app/
 parts() { for d in /sys/fs/cgroup/user.slice/user-71[0-9][0-9][0-9].slice; do u=${d##*-}; sed "s/^/${u%.slice} /" "$d/$1"; done; }
 room() { _u=$(auid rl "$1") && { echo "max $(cat "/sys/fs/cgroup/user.slice/user-$_u.slice/memory.max")"; cat "/sys/fs/cgroup/user.slice/user-$_u.slice/memory.stat"; } |
   awk '{v[$1] = $2} END {print int((v["max"] - v["anon"] - v["shmem"] - v["sock"] - v["kernel"] + v["slab_reclaimable"]) / 1048576)}'; }
+# podmanout: the page cache has podman's program, and counts it in no app's part (rootd's ownPodman). It prints the KiB that
+# count in each cgroup: /proc/kpagecgroup has the inode of each page's
+podmanout() { python3 - <<'EOF'
+import ctypes, mmap, os, struct, sys
+f = open("/usr/bin/podman", "rb"); n = os.fstat(f.fileno()).st_size; P = mmap.PAGESIZE; m = mmap.mmap(f.fileno(), n, mmap.MAP_PRIVATE)
+a = ctypes.addressof(ctypes.c_char.from_buffer(m)); cached = (ctypes.c_ubyte * (n // P + 1))()
+if ctypes.CDLL(None).mincore(ctypes.c_void_p(a), ctypes.c_size_t(n), cached): sys.exit("mincore failed")
+pagemap, kpagecgroup = (os.open("/proc/" + x, os.O_RDONLY) for x in ("self/pagemap", "kpagecgroup"))
+u64 = lambda fd, i: struct.unpack("Q", os.pread(fd, 8, i * 8))[0]
+cgroup = {os.stat(d).st_ino: d for d, _, _ in os.walk("/sys/fs/cgroup")}; kib = {}
+for i in range(0, n, P):
+    if cached[i // P] & 1:
+        m[i] # maps the page, so that pagemap has it
+        c = cgroup.get(u64(kpagecgroup, u64(pagemap, (a + i) // P) & (1 << 55) - 1), "?"); kib[c] = kib.get(c, 0) + P // 1024
+print(kib)
+sys.exit(sum(kib.values()) < 30000 or sum(k for c, k in kib.items() if "/user-71" in c) > 1000)
+EOF
+}
 # partfull ID: row ID failed because the kernel ended its podman call: EFFECT_FAILED{memory}, and why in rootd's journal, the
 # line's first words in $G/why
 partfull() { echo "row $1: $(st "$1") $(rsn "$1")"; journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -F "pending $1: app.deploy: " | tee /dev/stderr |

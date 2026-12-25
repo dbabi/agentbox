@@ -964,6 +964,9 @@ s=$(sock ra net) && stat -c '%U %G %a %n' ${s%/*} $s && [ "$(stat -c '%U %G %a' 
 a=$(journalctl -b -u agentbox-proxy.service -o short-unix --no-pager | grep "app-$m of ra#[0-9]* registered: $s\$" | head -1) b=$(journalctl -b _UID=$u -o short-unix --no-pager | grep "Starting app-$m-pod" | head -1); echo "$a"; echo "$b"
 [ -n "$a" ] && [ -n "$b" ] && awk "BEGIN {exit !(${a%% *} < ${b%% *})}" && [ "$(journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep -c ' task task_.* registered: ')" = 0 ]
 EOF
+  vcheck "  ... podman's own program, in the page cache since this boot, counts in no app's part (#926)" <<'EOF'
+podmanout
+EOF
   vcheck "  ... and it goes out again, TLS end to end, with its CONNECT record, once this boot's resolver and route to the registry are back" <<'EOF'
 m=$(app ra net m) && c0=$(arec CONNECT $m | wc -l) && enet && touch $G/enet && m0=$(rmark) && i=0 || exit 1; until hello ra net; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done
 rsince $m0 req | grep ' host=reg.gate.test GET /hello' && [ "$(arec CONNECT $m | wc -l)" -gt "$c0" ] && [ "$(con ra net common.gate.test:443)" = "403 EGRESS_NOT_ALLOWLISTED app fix" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
@@ -1414,11 +1417,11 @@ parts memory.max | awk -v n="\$(sq "select count(*) from apps where state!='reti
 EOF
 
   # --- with all of them live ---
-  # redeploy NAME APP WHAT CONTEXT: rl's redeploy of APP from the context that the command CONTEXT makes asks, and a human
-  # approves it; its id is in $G/NAME.id, its task in $G/NAME.task, and APP's image and every app's process in $G/img and $G/pids
+  # redeploy NAME APP WHAT CONTEXT [THEN]: rl's redeploy of APP from the context that the command CONTEXT makes asks, THEN runs, and
+  # a human approves it; its id is in $G/NAME.id, its task in $G/NAME.task, and APP's image and every app's process in $G/img and $G/pids
   redeploy() {
     vcheck "limit: with all of them live, $3 asks" <<EOF
-$4 && app rl $2 image_digest > \$G/img && lpids > \$G/pids && deploy rl $2 $2 > /dev/null && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$1.id && echo \$t > \$G/$1.task
+$4 && app rl $2 image_digest > \$G/img && lpids > \$G/pids && deploy rl $2 $2 > /dev/null && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$1.id && echo \$t > \$G/$1.task && ${5:-:}
 EOF
     approve "  ... a human approves it" "$(rowid "$1")"
   }
@@ -1436,8 +1439,11 @@ id=\$(cat \$G/$1.id) && waitst \$id executed 900 && [ "\$(built \$id)" = 1 ] && 
   grep -v '^$2 ' \$G/pids > \$G/others && lpids | grep -v '^$2 ' | diff \$G/others -
 EOF
   }
-  redeploy r1 a2 "a redeploy of a2 with another marker, and nothing in the page cache," "gctx a2 marker=two && sync && echo 3 > /proc/sys/vm/drop_caches"
+  redeploy r1 a2 "a redeploy of a2 with another marker, which is to start with nothing in the page cache," "gctx a2 marker=two" "sync && echo 3 > /proc/sys/vm/drop_caches"
   ran r1 a2
+  vcheck "  ... podman's own program, in the page cache again since that deploy, counts in no app's part" <<'EOF'
+podmanout
+EOF
   redeploy r2 a2 "a redeploy of a2 whose RUN takes 200 MiB" 'gctx a2 "Containerfile=$(cf "COPY . /app" "RUN perl -e '"'"'\$x = q(x) x 209715200'"'"'" "CMD [\"/app/run\"]")"'
   ended r2 a2
   redeploy r3 a1 "a redeploy of a1 whose RUN sleeps" 'gctx a1 "Containerfile=$(cf "COPY . /app" "RUN sleep 86" "CMD [\"/app/run\"]")" && echo $(($(room a1) - 12)) > $G/grow'

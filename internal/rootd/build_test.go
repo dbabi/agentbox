@@ -137,6 +137,9 @@ func (f *fakePodman) run(_ context.Context, a accounts.App, unit string, out io.
 		_, err := fmt.Fprintln(out, f.tags[args[len(args)-1]])
 		return err
 	case "save":
+		if !slices.Contains(args, "--uncompressed") { // its gzip takes more than a small part of RAM (#926)
+			return errors.New("podman save: gzipped")
+		}
 		f.mu.Lock()
 		b := f.images[args[len(args)-1]]
 		if f.swap != nil {
