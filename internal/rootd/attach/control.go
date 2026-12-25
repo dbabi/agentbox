@@ -291,6 +291,8 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 				name = Home + name[1:]
 			} else if rest, ok := strings.CutPrefix(name, prefix); ok {
 				name = "./" + rest // from ${CLAUDE_SKILL_DIR}, maybe: Claude Code then takes the dir's name from the link that it came by
+			} else if rest, ok := strings.CutPrefix(name, Workspace+"/"); ok {
+				name = "./" + rest // from ${CLAUDE_PROJECT_DIR}, maybe: the working dir
 			}
 			if len(name) >= controlpaths.PathMax { // the kernel takes none as long, but Claude Code cleans it first
 				name = path.Clean(name)

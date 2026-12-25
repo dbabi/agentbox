@@ -124,6 +124,7 @@ var importNames = []struct{ in, text, file string }{
 	{command, "@${CLAUDE_EFFORT}.md", "medium.md"},
 	{command, `@"a ${CLAUDE_EFFORT}.md"`, "a medium.md"},
 	{skill, "@${CLAUDE_SKILL_DIR}/../../../evil.md", "evil.md"},
+	{skill, "@evil${CLAUDE_SKILL_DIR}/../../..#L1", "evil/workspace"},
 	// a skill's text has the path of its dir before it
 	{".claude/skills/x @evil.md y/SKILL.md", "---\nname: x\n---", "evil.md"},
 	{`.claude/skills/x @"evil b.md" y/SKILL.md`, "---\nname: x\n---", "evil b.md"},
@@ -179,17 +180,21 @@ func TestImportNames(t *testing.T) {
 	os.Symlink("../../a/b/c/d/x", filepath.Join(ws, ".claude", "skills", "x"))
 	os.Symlink("x", filepath.Join(ws, ".claude", "skills", "x @linked.md y"))
 	put(ws, "linked.md", "")
+	// a skill whose dir has no letter in its name: the import ends before that
+	put(ws, ".claude/skills/-/SKILL.md", "@~${CLAUDE_SKILL_DIR}")
+	put(home, "workspace/.claude/skills", "")
 	put(ws, "evil.md", "")
 	put(ws, "a/b/evil.md", "")
 	// a command of a repo in the workspace, for a session that a person starts in the repo
-	put(ws, "repo/.claude/commands/x.md", "@docs/evil.md")
+	put(ws, "repo/.claude/commands/x.md", "@docs/evil.md @${CLAUDE_PROJECT_DIR}/docs/project.md")
 	put(ws, "repo/docs/evil.md", "")
+	put(ws, "repo/docs/project.md", "")
 	// a command of the person's own
 	put(home, command, "@docs/home.md @~/../"+long+"agent/own.md")
 	put(ws, "docs/home.md", "")
 	put(home, "own.md", "")
 	m, err := controls(t.Context(), ws, home)
-	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "docs/home.md", "a/kernel.md", "long.md", "linked.md", Home + "/own.md"} {
+	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "repo/docs/project.md", "docs/home.md", "a/kernel.md", "long.md", "linked.md", Home + "/workspace/.claude/skills", Home + "/own.md"} {
 		if err != nil || m[f] == "" {
 			t.Errorf("%v, %v, want %s in it", m, err, f)
 		}

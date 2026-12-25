@@ -222,6 +222,15 @@ func (s *scan) at(v view, b []byte, j int) error {
 		if n == 0 {
 			return nil
 		}
+		// a name can end at a part of the path of the skill's dir, if no isWord comes after it or a "/.." leads back to it
+		for i := 1; dir && i < len(c); i++ {
+			if c[i] == '/' {
+				var err error
+				if dir, err = s.try(append(s.name, c[:i]...)); err != nil {
+					return err
+				}
+			}
+		}
 		s.name, j = append(s.name, c...), j+n
 		if i := bytes.LastIndexByte(c, '/'); i >= 0 {
 			part = len(s.name) - len(c) + i + 1
