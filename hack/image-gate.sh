@@ -179,8 +179,8 @@ refused() { ! add "$1" && grep -q "\"code\":\"$2\"" /tmp/ig-add && none "$1"; }
 # unitlog SINCE: the pull units' journal since then, where a pull's own error goes
 unitlog() { journalctl -q -u 'osbuild-pull@*' --since "$1"; }
 # fail20 CMD: 20 runs of CMD, each of which fails; /tmp/ig-listed gets what systemctl --failed, run over and over, listed
-fail20() { touch /run/ig-loop; while [ -e /run/ig-loop ]; do systemctl --failed --no-legend --plain; done > /tmp/ig-listed & l=$! r=0
-  for i in $(seq 20); do "$@" && r=1; done; rm /run/ig-loop; wait $l; echo "listed: $(sort /tmp/ig-listed | uniq -c)"; return $r; }
+fail20() { touch /run/ig-loop; while [ -e /run/ig-loop ]; do systemctl --failed --no-legend --plain; done > /tmp/ig-listed & l=$! k=0
+  for i in $(seq 20); do "$@" || k=$((k+1)); done; rm /run/ig-loop; wait $l; echo "$k failed, listed: $(sort /tmp/ig-listed | uniq -c)"; [ $k = 20 ]; }
 # inpull: the probe below in a unit with an osbuild-pull@ unit's properties, the gate registry admitted
 inpull() { $B osbuild pull --props --test-registry $REG > /tmp/ig-props || return 1
   set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < /tmp/ig-props
