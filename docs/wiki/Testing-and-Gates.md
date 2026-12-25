@@ -56,6 +56,8 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Go module cache live tests | `go test -tags livegoproxy -count=1 -run '^TestLive' ./internal/proxy/gocache/` | Linux or macOS on a network that reaches `proxy.golang.org` and `sum.golang.org`, or the `gofacts` workflow | under 1 min |
 | Fuzz tests | `hack/fuzz-all.sh [DURATION]` | macOS or Linux | 24 h by default |
 
+An amd64 Linux machine with KVM runs the gates too. The UEFI VM has the machine's own architecture, so a Mac tests arm64 and a PC tests amd64. Each week the [`gates` workflow](#ci) runs all of them on amd64.
+
 The times come from one Apple Silicon Mac. The milestone 2 and 3 times come from runs with four VMs at once.
 
 ### Where each part has run
@@ -280,9 +282,9 @@ Don't start a run with `--ref m6-rc2`. It would take the tag's own `fuzz.yml`, w
 
 ## Before you run a gate
 
-[Getting Started](Getting-Started.md) walks through the full setup. In short, you need:
+[Getting Started](Getting-Started.md) walks through the full setup on a Mac. For an amd64 Linux machine, take the packages that [Contributing](Contributing.md#linux) lists, and the amd64 ISO only. In short, you need:
 
-1. An Apple Silicon Mac. The UEFI VM uses Apple's Hypervisor framework (HVF), which only macOS has.
+1. An Apple Silicon Mac. Its UEFI VM is arm64 and uses Apple's Hypervisor framework (HVF).
 2. The tools from [Getting Started, step 1](Getting-Started.md#step-1-install-the-tools), including `swtpm` and `podman`: `brew install go qemu xorriso minisign uv pkg-config swtpm podman`. You also need `git` and `make`. The Xcode Command Line Tools provide both.
 3. A podman machine for `tpm2+tang` gates and power-cut replays: `podman machine init && podman machine start`.
 4. The pinned Ubuntu Server 26.04.1 ISOs in `.vm/`, under their exact file names.
@@ -299,10 +301,10 @@ curl -fL -o .vm/ubuntu-26.04.1-live-server-amd64.iso \
   https://releases.ubuntu.com/26.04.1/ubuntu-26.04.1-live-server-amd64.iso
 ```
 
-- The UEFI gates use the arm64 ISO. The BIOS gates use the amd64 ISO.
+- On a Mac, the UEFI gates use the arm64 ISO and the BIOS gates use the amd64 ISO. On amd64 Linux, both use the amd64 ISO.
 - Every install checks the ISO against `hack/SHA256SUMS` first.
 - Both download hosts drop a point release once the next one ships. Both ISOs then live under `https://old-releases.ubuntu.com/releases/26.04.1/`, with the same file names.
-- The first arm64 install also downloads the pinned UEFI firmware into `.vm/fw`.
+- The first UEFI install also downloads the pinned UEFI firmware into `.vm/fw`.
 - The scripts also call `sha256sum`. Check that it is on your `PATH`: `command -v sha256sum`.
 
 Keep these in mind:
@@ -316,13 +318,13 @@ Keep these in mind:
 ## Install gate: `hack/gate.sh`
 
 ```sh
-hack/gate.sh none         # arm64 UEFI VM, Secure Boot on, no disk encryption
+hack/gate.sh none         # UEFI VM, Secure Boot on, no disk encryption
 hack/gate.sh tpm2         # LUKS2, unlocked by a software TPM
 hack/gate.sh tpm2+tang    # TPM and Tang, then the Tang-down boots
 hack/gate.sh tpm2 bios    # the amd64 legacy BIOS VM
 ```
 
-The first argument is the encryption mode. The second picks the VM: `uefi` (the default) or `bios`.
+The first argument is the encryption mode. The second picks the VM: `uefi` (the default) or `bios`. The UEFI VM is arm64 on a Mac and amd64 on a PC.
 
 One run goes like this:
 
@@ -423,7 +425,7 @@ In the VM you ran, they prove:
 ### What they do not prove
 
 - **Real hardware.** The firmware, disks and network card are QEMU's. The TPM is `swtpm`, a software TPM. [Installing on Real Hardware](Installing-on-Real-Hardware.md) covers the first real run, which has not happened yet.
-- **amd64 UEFI.** The UEFI VM is arm64, and the amd64 VM boots legacy BIOS only. An amd64 UEFI install has run only in a VM that a test branch added, in all three modes.
+- **The other architecture.** A run on a Mac proves nothing for amd64 with UEFI, and a run on a PC nothing for arm64.
 - **A release host of your own.** The normal install gates use `--dev`, which accepts a plain-http URL on the Mac. Firstboot still checks the SHA-256 pin and the signature. The release gate downloads over HTTPS from GitHub only, and has not yet installed a release that way.
 - **A real Tang server.** The gate's Tang is a container on the Mac's loopback.
 - **The install's other stops.** No gate makes the Ubuntu archive unreachable before the install starts, or removes the TPM. Unit tests only check that the rendered seed contains those checks.
@@ -435,20 +437,20 @@ The gate's `uefi` or `bios` argument sets the seed's `--boot` flag, and that pic
 
 | | UEFI leg (default) | BIOS leg |
 |---|---|---|
-| Machine | arm64 `virt` under HVF | amd64 `q35` |
-| Firmware | Ubuntu's AAVMF, pinned in `hack/SHA256SUMS`, with Microsoft's keys enrolled | SeaBIOS, QEMU's own |
+| Machine | arm64 `virt` on a Mac, amd64 `q35` on a PC | amd64 `q35` |
+| Firmware | Ubuntu's AAVMF (arm64) or OVMF (amd64), pinned in `hack/SHA256SUMS`, with Microsoft's keys enrolled | SeaBIOS, QEMU's own |
 | Disk | NVMe | SATA |
-| Watchdog | `softdog` (the VM has no watchdog device) | `i6300esb` |
-| Speed | hardware virtualization | KVM on Linux (CI, `none`, `tpm2` and `tpm2+tang`, every push to main). Software emulation (TCG) on a Mac, about five times slower. |
+| Watchdog | arm64: `softdog` (the VM has no watchdog device). amd64: `i6300esb` | `i6300esb` |
+| Speed | hardware virtualization: HVF on a Mac, KVM on Linux | KVM on Linux (CI, `none`, `tpm2` and `tpm2+tang`, every push to main). Software emulation (TCG) on a Mac, about five times slower. |
 | Extra checks | Secure Boot on, per `mokutil`. shim's revocation check passes for every installed kernel. | The box booted with no EFI. |
 
 The **Secure Boot leg** proves:
 
-- On arm64 with Microsoft's keys enrolled, the installer boots through shim and GRUB.
+- With Microsoft's keys enrolled, the installer boots through shim and GRUB.
 - The installed box boots with Secure Boot on, and shim accepts every installed kernel.
 - With `SECUREBOOT=0`, the box also boots with no Secure Boot keys enrolled.
 
-It does not prove Secure Boot on amd64, or on firmware with other keys. agentbox uses no TPM PCR policy, so no gate tests one.
+Each run proves this for its own architecture. It does not prove Secure Boot on firmware with other keys. agentbox uses no TPM PCR policy, so no gate tests one.
 
 This variant boots the installer's kernel directly instead of through the firmware. On UEFI it needs Secure Boot off:
 
@@ -1235,7 +1237,7 @@ These environment variables change the harness. Set them before the command, as 
 |---|---|---|
 | `AGENTBOX_VM_ID` | `0` | 0-9. Picks the ports and names above. |
 | `AGENTBOX_ISO_DIR` | `.vm` | Where the stock ISOs live. |
-| `SECUREBOOT` | `1` | arm64 only. `0` boots with no Secure Boot keys enrolled. |
+| `SECUREBOOT` | `1` | UEFI only. `0` boots with no Secure Boot keys enrolled. |
 | `DIRECT_KERNEL` | `0` | `1` boots the stock ISO's kernel with `-kernel`, not through the firmware. On UEFI it needs `SECUREBOOT=0`. |
 | `DISKBUS` | `nvme` (UEFI), `sata` (BIOS) | `nvme`, `sata` or `virtio`. UEFI takes `nvme` or `virtio`. BIOS takes `sata` or `virtio`. The gates seed the matching disk serial. |
 | `DUP_DISK` | `0` | `1` attaches a second disk with the same serial. `dup-serial` sets it. |
@@ -1292,18 +1294,19 @@ Share only the `.txt` and `.log` files. `.vm/keys`, `.vm/id_vm` and `.vm/gate-se
 - **`test`** passes only if all four `unit` jobs, the `cedar` job, the `darwin` job and the `deps` job passed. The repository's ruleset for `main` requires `test` and `lint`, on a branch that is up to date with `main`.
 - **`bios`** runs after `test` passes, on every event but a pull request: pushes, the weekly run and manual dispatch. It runs `hack/gate.sh` with `none bios`, `tpm2 bios` and `tpm2+tang bios` under KVM, each with a 120-minute limit. If `/dev/kvm` is missing, the job fails instead of falling back to slow software emulation.
 - **`host-gates`** (`.github/workflows/host-gates.yml`) runs every Saturday, on manual dispatch, and on a pull request that changes it. On `ubuntu-26.04` under KVM, it installs one amd64 BIOS box with `hack/sockets-gate.sh bios install check`. The install seeds the `--ssh-from` prefixes that the firewall gate's checks expect, the ones `hack/fw-gate.sh` seeds itself. Then it runs the registry, agentboxd, firewall, audit, rootd, quota-ntfy and pinned dialing gates' checks on that box. The dialing gate goes last because it adds an agent, and the quota-ntfy gate's checks expect a box with none. A failing gate does not stop the next one. It uploads `.vm/*-gate.txt`, `.vm/*-gate.log` and the dialing gate's journal as the `host-gates-amd64-bios` artifact.
+- **`gates`** (`.github/workflows/gates.yml`) runs every suite of VM gates each Sunday, on `ubuntu-26.04` under KVM, on amd64 with UEFI and Secure Boot on. `hack/suites.json` lists the suites, and each one is a job that installs its own VM. At most 9 run at once, so pull request CI still gets runners. A manual run takes a regular expression that picks the suites. A pull request that changes the workflow, the list, `hack/vm.sh` or `hack/gate.sh` runs two short ones. `TestSuites` fails when a gate, or a stage that its usage line names, is in no suite. Each job uploads the gate's results and logs, kept for 30 days.
 - **`release-gate`** (`.github/workflows/release-gate.yml`) runs every Wednesday and on manual dispatch. It checks out the latest published release's tag and runs `RELEASE_TAG=<tag> hack/gate.sh none bios` under KVM. It fails at once if that tag's `hack/gate.sh` has no `RELEASE_TAG` mode. v0.1.0 has none, so the job fails until a later release is out. It uploads the gate's logs as the `release-gate-none-bios` artifact.
 - **`fuzz`** (`.github/workflows/fuzz.yml`) runs every fuzz test of `main` every night, each in its own job, at most 9 jobs at a time, so pull request CI still gets runners. A manual run can fuzz another tag or commit. [Fuzz tests](#fuzz-tests) says how long a run takes, what a manual run can set, and what a crash leaves.
 - **`powercut`** (`.github/workflows/powercut.yml`) runs every Sunday, on manual dispatch, and on a pull request that changes it, `hack/powercut.sh` or `hack/powercut/`. Two jobs run on `ubuntu-26.04` under KVM, on amd64 BIOS, with replays under `sudo podman`. `fidelity` installs a `none` box and logs a boot with `writes 100`, then kills QEMU. It runs `check` at about 400 flushes spread over the log, and boots the disk at a quarter, half and three quarters of the flushes and at the last. `cuts` runs `hack/apply-gate.sh tpm2 bios install setup cuts`. The work directory goes to `/mnt` when that disk has more room. Each job uploads its results and logs, kept for 30 days.
 - **`gofacts`** (`.github/workflows/gofacts.yml`) runs on manual dispatch and on a pull request that changes it or its tests. The VM gates use a fake `proxy.golang.org`, and GitHub-hosted runners reach the real one. So this job runs the Go module cache's live tests against it, with `go test -tags livegoproxy` in `internal/proxy/gocache`. Their requests take a Go task's path: the filter inside the task, the proxy, and the cache. The cache checks every file with the real checksum database key. Only rootd's pinned dial, auditd and the filter's taint record are stand-ins. `TestLiveFacts` checks the three facts the cache relies on: a `.zip` answers `200` with no redirect, HTTP/2 works through the tunnel, and a version the Go team took down never answers `200` on `.info`. `TestLiveFill` fills the cache with one module in one task. A second task then gets the same bytes from the store with no upstream request. The step fails unless both tests passed. The cache reads the checksum database at `sum.golang.org` itself, since `proxy.golang.org` does not serve it (issue #445). No other job runs these tests, so the `lint` job vets them.
 - **`task-image`** (`.github/workflows/task-image.yml`) runs on manual dispatch and on a pull request that changes the task image's files or the code that builds it. It builds the amd64 image as rootd does on a box, with the same units and checks. A user with no root then loads the archive, as each agent's podman does, and `hack/taskimage-tools.sh` tries every tool in a container with a task's limits. A new push cancels the run of the push before it.
 - **`cve-watch`** (`.github/workflows/cve-watch.yml`) runs every Thursday, on manual dispatch, and on a pull request that changes it or `hack/cvewatch`. On a schedule or a dispatch on `main`, its `watch` job runs `go run ./hack/cvewatch -open` with a token that may write issues. When an advisory for a watched package opened, changed or closed since the newest watch issue, it opens one issue with the `cve-watch` label, which lists every open advisory with its line in `hack/cvewatch/triage.txt`. On a pull request, its `check` job reads every package's advisories with a read-only token and prints the issue it would open. Runs of the `watch` job queue, so two never open an issue for one change.
-- The `ci` and `fuzz` jobs cache Go modules and builds, keyed on `go.sum`. The release build, `deps`, `host-gates`, `release-gate`, `gofacts`, `task-image` and `cve-watch` start from a clean module download.
+- The `ci` and `fuzz` jobs cache Go modules and builds, keyed on `go.sum`. The release build, `deps`, `gates`, `host-gates`, `release-gate`, `gofacts`, `task-image` and `cve-watch` start from a clean module download.
 - `bios` uploads `.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log` and `.vm/boot-*.log` as artifacts named `gate-<mode>-bios`, kept for 14 days. It never uploads `.vm/keys` or `.vm/id_vm`.
 
 The `lint` job runs on the same events. It runs gofmt, `go vet` (also with the `livegoproxy` tag), staticcheck, shellcheck on every shell script in the repo, `hack/docs-lint.sh` and govulncheck. Its last step fails if `gen/codes.golden` drops a line of its base, or changes one other than by adding to its end. Each line is a denial code and its `next`, then the code's `what` values, each with its own `next`. The base is a pull request's base branch, or the commit before a push.
 
-CI cannot run the arm64 UEFI gates as written, because they need HVF on macOS. The milestone 2 and 3 host-service gates and the pinned dialing gate run on amd64 BIOS in `host-gates` instead. Each takes `uefi` (the default) or `bios` as its first argument, which picks the box `install` makes. The power-cut suites run on amd64 BIOS in `powercut`.
+CI cannot run the arm64 VM, because it needs HVF on macOS. Every suite runs on amd64 UEFI in `gates` instead. The milestone 2 and 3 host-service gates and the pinned dialing gate also run on amd64 BIOS in `host-gates`. Each takes `uefi` (the default) or `bios` as its first argument, which picks the box `install` makes. The power-cut suites run on amd64 BIOS in `powercut`.
 
 The `ubuntu-26.04-arm` runner has no `/dev/kvm`. The probe step in `unit` printed `ls: cannot access '/dev/kvm': No such file or directory` on 2026-11-22, in ci run 44975721818. So arm64 VM gates cannot run there under KVM either.
 

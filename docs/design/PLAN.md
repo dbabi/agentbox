@@ -10,7 +10,7 @@
 | Name | `agentbox` |
 | License | Apache-2.0 open-source core |
 | Team and time | 2 engineers, about 20 weeks (1 engineer: about 34 weeks). v5.3 adds about 39 engineer-days for proposals A–D (`PROPOSALS-v5.3.md`, section 10.3). Row labels name phases, not calendar weeks. |
-| Dev machine | An Apple Silicon Mac: QEMU arm64 UEFI VMs with HVF acceleration, plus swtpm for TPM tests |
+| Dev machine | An Apple Silicon Mac: QEMU arm64 UEFI VMs with HVF acceleration, plus swtpm for TPM tests. An amd64 Linux machine with KVM runs the same gates in amd64 UEFI VMs, as the weekly `gates` workflow does (#947) |
 | amd64 testing | An old x86 PC from week 2, plus CI on GitHub-hosted Linux runners with KVM (BIOS needs an amd64 guest: grub-pc has no arm64 build. Run it under KVM in GitHub CI, under TCG on the Mac (slow), or on the old PC.) |
 | Admin user | `boxadmin` (`admin` is reserved by subiquity) |
 | TPM binding | `tpm2 '{}'`, no PCR policy (decided 2026-11-16, ARCHITECTURE §3.1). To revert: `{"pcr_bank":"sha256","pcr_ids":"7"}` |
