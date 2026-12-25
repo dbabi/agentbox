@@ -96,7 +96,7 @@ func TestAdvisoryFloor(t *testing.T) {
 		{name: "a lower number that sorts higher as text", floors: map[string]string{"claude": "2.1.99"}, want: []string{"claude: taskrun.CLIFloors has 2.1.99, below 2.1.179"}},
 		{name: "a new one from the vendor alone", edit: map[string]string{"claude-vendor.json": "[" + entry(id, "high", cc, "< 2.1.331", "2.1.331") + "]"},
 			want: []string{"claude: image/task pins 2.1.330, below 2.1.331, which fixes " + id, "claude: taskrun.CLIFloors has 2.1.317, below 2.1.331, which fixes " + id}},
-		{name: "a new one in the database alone", edit: map[string]string{"codex-database.json": "[" + db(id, "critical", "@openai/codex", "< 0.172.0", "0.172.0") + "]"},
+		{name: "a new one in the database alone", edit: map[string]string{"codex-database.json": "[" + db(id, "critical", "@openai/codex", "<= 0.171.0", "0.172.0") + "]"},
 			want: []string{"codex: image/task pins 0.171.0, below 0.172.0", "codex: taskrun.CLIFloors has 0.171.0, below 0.172.0"}},
 		{name: "with no fixed version yet, one past the last bad one", edit: map[string]string{"codex-database.json": "[" + db(id, "critical", "@openai/codex", "<= 0.171.0", "") + "]"},
 			want: []string{"codex: image/task pins 0.171.0, below 0.171.1", "codex: taskrun.CLIFloors has 0.171.0, below 0.171.1"}},
@@ -115,6 +115,7 @@ func TestAdvisoryFloor(t *testing.T) {
 		{name: "an id in no form it reads", edit: map[string]string{"codex-database.json": "[" + db("x\n", "high", "@openai/codex", "< 1.0.0", "1.0.0") + "]"}, want: []string{`codex: database advisory "x\n"`}},
 		{name: "a reply that is no list", edit: map[string]string{"codex-database.json": `{"message":"Not Found"}`}, want: []string{"codex: database: "}},
 		{name: "an empty reply", edit: map[string]string{"codex-vendor.json": ""}, want: []string{"codex: vendor: "}},
+		{name: "null", edit: map[string]string{"codex-vendor.json": "null"}, want: []string{"codex: vendor: null, not a list"}},
 		{name: "a second page", edit: map[string]string{"codex-vendor.json": "[]\n[" + entry(id, "high", "@openai/codex", "< 0.171.1", "0.171.1") + "]"},
 			want: []string{"codex: image/task pins 0.171.0, below 0.171.1", "codex: taskrun.CLIFloors has 0.171.0, below 0.171.1"}},
 	} {
@@ -136,6 +137,32 @@ func TestAdvisoryFloor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// versionTexts are what advisories say of the versions with a hole and with the fix, as both sources write it, and the
+// version clifloor reads as fixed.
+var versionTexts = []struct{ affected, fixed, want string }{
+	{"< 2.1.331", "2.1.331", "2.1.331"}, {">= 2.1.38, < 2.1.163", "2.1.163", "2.1.163"}, {"< v2.0.57", "v2.0.57", "2.0.57"}, {"<v1.0.93", "v1.0.93", "1.0.93"},
+	{"> 0.2.116 < 1.0.24", "1.0.24 and above", "1.0.24"}, {"> 0.1.1 [Beta] < 0.1.9 [Beta]", " 0.1.9 [Beta] and above", "0.1.9"}, {"0.2.0 <= 0.38.0", "0.39.0", "0.39.0"},
+	{">=1.14.30", "1.18.22", "1.18.22"},
+	{"<= 0.23.0", "", "0.23.1"}, {"= 1.2.3", "", "1.2.4"}, {"1.2.3", "", "1.2.4"}, {"", "> 1.2.3", "1.2.4"}, {"", ">= 1.2.3", "1.2.3"}, // no fix named: the next patch
+	{"< 1.0.5, >= 1.1.0, < 1.1.7", "1.0.5, 1.1.7", "1.1.7"}, {">= 1.1.0, < 1.1.7, < 1.0.5", "1.1.7, 1.0.5", "1.1.7"}, {"<= 1.2.9", "1.2.3", "1.2.10"}, // the highest
+	{"", "< 1.2.3", ""}, {"", "<= 1.2.3", ""}, {">= 1.2.3", "", ""}, {"", "", ""}, {"*", "", ""}, // no end
+	{"< 2.1", "2.1", ""}, {"< 1.2.3.4", "", ""}, {"< 1.2.3-rc.1", "", ""}, {"< 1.2.3", "1.2.3-rc.1", ""}, {"< 99999999999.0.0", "", ""}, {"<= 1.2.999999999", "", "1.2.1000000000"}, // another form
+}
+
+func TestFixOf(t *testing.T) {
+	for _, c := range versionTexts {
+		if got := fixOf(c.fixed, c.affected); got != c.want {
+			t.Errorf("%q, fixed %q: %q, want %q", c.affected, c.fixed, got, c.want)
+		}
+	}
+	// this release's floors, against that day's advisories
+	for _, c := range clis {
+		if fix, id, _, err := c.fix(io.Discard, saved(saved20261224)); err != nil || fix == "" || below(taskrun.CLIFloors[c.name], fix) {
+			t.Errorf("%s: floor %s, and %s fixes %s (%v)", c.name, taskrun.CLIFloors[c.name], fix, id, err)
+		}
 	}
 }
 
@@ -220,9 +247,11 @@ func must(b []byte, err error) []byte {
 func TestPins(t *testing.T) {
 	good := map[string]string{"claude": "2.1.330", "codex": "0.171.0"}
 	for name, c := range map[string]struct{ from, to, want string }{
-		"two versions":         {"/v2.1.330/claude-linux-x64", "/v2.1.331/claude-linux-x64", "claude: "},
-		"another vendor's":     {"https://github.com/openai/codex/", "https://github.com/someone/codex/", "codex: "},
-		"a version in no form": {"/rust-v0.171.0/", "/rust-v0.171.0-alpha.1/", "codex: "},
+		"two versions":         {"/v2.1.330/claude-linux-x64", "/v2.1.331/claude-linux-x64", "claude: image/task pins 2.1.331 and 2.1.330"},
+		"another vendor's":     {"https://github.com/openai/codex/", "https://github.com/someone/codex/", "codex: image/task pins 0 archives"},
+		"another product's":    {"/rust-v0.171.0/", "/ts-v0.171.0/", "codex: image/task pins 0 archives"},
+		"a version in no form": {"/rust-v0.171.0/", "/rust-v0.171.0-alpha.1/", "codex: image/task pins 0 archives"},
+		"one architecture":     {"/rust-v0.171.0/codex-linux-x64", "/x/codex-linux-x64", "codex: image/task pins 1 archives"},
 		"no lock at all":       {"", "", "open "},
 	} {
 		root := checkout(t, good)
@@ -284,10 +313,8 @@ func FuzzAdvisoryFloor(f *testing.F) {
 			f.Add(c.name, must(os.ReadFile(filepath.Join(dir, c.name+"-vendor.json"))), must(os.ReadFile(filepath.Join(dir, c.name+"-database.json"))), "< 2.1.331", "2.1.331")
 		}
 	}
-	for _, s := range [][2]string{{">= 2.1.38, < 2.1.163", "2.1.163"}, {"< v2.0.57", "v2.0.57"}, {"<v1.0.93", "v1.0.93"}, {"> 0.2.116 < 1.0.24", "1.0.24 and above"},
-		{"> 0.1.1 [Beta] < 0.1.9 [Beta]", " 0.1.9 [Beta] and above"}, {"0.2.0 <= 0.38.0", "0.39.0"}, {">=1.14.30", "1.18.22"}, {"<= 0.23.0", ""}, {"= 1.2.3", ""},
-		{"", ""}, {"< 2.1", "2.1"}, {"< 1.2.3.4", ""}, {"< 1.2.3-rc.1", ""}, {"*", ""}, {"< 99999999999.0.0", ""}, {"<= 1.2.999999999", ""}} {
-		f.Add("claude", []byte("[]"), []byte("[]"), s[0], s[1])
+	for _, c := range versionTexts {
+		f.Add("claude", []byte("[]"), []byte("[]"), c.affected, c.fixed)
 	}
 	f.Fuzz(func(t *testing.T, name string, vendor, database []byte, affected, fixed string) {
 		affected, fixed = strings.ToValidUTF8(affected, "?"), strings.ToValidUTF8(fixed, "?") // as JSON carries them

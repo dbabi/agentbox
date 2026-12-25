@@ -109,13 +109,11 @@ func runVersion(cli string) (string, error) {
 	cmd := exec.CommandContext(ctx, cli, "--version")
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = home, append(os.Environ(), "HOME="+home, "CODEX_HOME="+home), out, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	end := func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.Cancel = end
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
 	err = cmd.Wait()
-	end()
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if err != nil {
 		return "", err
 	}

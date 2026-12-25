@@ -32,10 +32,9 @@ func (r *rig) live(t *testing.T) string {
 	return id
 }
 
-// floorAlerts are the cli_below_floor records and messages so far.
+// floorAlerts are the cli_below_floor records that auditd has, and the messages in the outbox.
 func (r *rig) floorAlerts(t *testing.T) (recs []map[string]any, msgs []string) {
 	t.Helper()
-	r.t.drainAudit()
 	for _, m := range r.recs() {
 		if m["reason"] == taskrun.CLIBelowFloor {
 			recs = append(recs, m)
@@ -84,11 +83,13 @@ func TestCLIBelowFloor(t *testing.T) {
 	if recs, msgs = r.floorAlerts(t); len(recs) != 1 || len(msgs) != 1 {
 		t.Fatalf("a second task of the same release alerted: %v %q", recs, msgs)
 	}
-	// another CLI has its own, and so has the next release
+	// another CLI has its own, and so has the next release. Both go out at once: here no task.stop sends them on.
 	report(r.live(t), "codex", "")
 	r.t.release = "0.7.1"
-	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: r.live(t), CLI: "claude", Version: "2.1.1"}); rep["ok"] == true || rep["reason"] != "cli_below_floor" {
-		t.Fatalf("task.probed below the floor: %v", rep)
+	id, woken := r.live(t), 0
+	r.t.wake = func() { woken++ }
+	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: id, CLI: "claude", Version: "2.1.1"}); rep["ok"] == true || rep["reason"] != "cli_below_floor" || woken != 1 {
+		t.Fatalf("task.probed below the floor: %v, the outbox woken %d times", rep, woken)
 	}
 	recs, msgs = r.floorAlerts(t)
 	if len(recs) != 3 || recs[1]["cli"] != "codex" || recs[1]["version"] != "" || recs[1]["release"] != "0.7.0" || recs[2]["cli"] != "claude" || recs[2]["release"] != "0.7.1" ||
@@ -186,6 +187,10 @@ func TestCLIStatus(t *testing.T) {
 		t.Fatal(rep)
 	}
 	check("a task ran sh", row("claude", "below floor", "2.1.316"), row("codex", "unreadable", ""))
+	var n int
+	if err := r.db.QueryRow(`SELECT count(*) FROM cli_seen WHERE cli='sh'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d rows for sh, %v", n, err)
+	}
 
 	// every agent CLI that an attach session or a triage task can run has a floor: the others never run
 	for _, cli := range append(slices.Collect(maps.Keys(attach.CLIs)), triageCLIs...) {

@@ -451,7 +451,12 @@ func TestTaskrunFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		var calls []string
-		var res Result
+		var res struct { // as agentboxd reads it
+			Exit, ProbeMS int
+			Output, Probe string
+			OutputLen     int
+			CLIBelowFloor *taskrun.CLISeen `json:"cliBelowFloor"`
+		}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -488,7 +493,10 @@ func TestTaskrunFloor(t *testing.T) {
 		if !slices.Equal(calls, c.calls) || !reflect.DeepEqual(res.CLIBelowFloor, c.below) {
 			t.Errorf("%s: calls %q, cliBelowFloor %+v", c.name, calls, res.CLIBelowFloor)
 		}
-		if c.below != nil && (code != 1 || res.Exit != 1 || res.ProbeMS != 3 || res.Probe != "" || !strings.HasPrefix(res.Output, "cli_below_floor: "+c.cli) || res.OutputLen != int64(len(res.Output))) {
+		if c.below != nil && (code != 1 || res.Exit != 1 || res.Probe != "" || !strings.HasPrefix(res.Output, "cli_below_floor: "+c.cli) || res.OutputLen != len(res.Output)) {
+			t.Errorf("%s: exit %d, result %+v", c.name, code, res)
+		}
+		if slices.Contains(calls, "task.result") && (res.Exit != code || res.ProbeMS != 3) {
 			t.Errorf("%s: exit %d, result %+v", c.name, code, res)
 		}
 		if b, _ := os.ReadFile(ran); c.below != nil && len(b) > 0 && string(b) != "--version\n" {

@@ -49,7 +49,20 @@ func TestCLIVersion(t *testing.T) {
 		}
 	}
 
-	// the run itself: the check's own empty HOME, no config of the task's or the session's, and one bounded wait
+	// the run itself: the check's own empty HOME, no config of the task's or the session's, none of what the admin typed
+	// ahead, and one bounded wait. Nothing of it is left.
+	tmp, typed := t.TempDir(), filepath.Join(t.TempDir(), "typed")
+	t.Setenv("TMPDIR", tmp)
+	if err := os.WriteFile(typed, []byte("ls\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := os.Open(typed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
+	os.Stdin = stdin
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", home)
@@ -87,6 +100,9 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 		if d := time.Since(start); d > 20*time.Second {
 			t.Errorf("%s: took %v", name, d)
 		}
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) > 0 {
+		t.Errorf("the check left %v (%v)", left, err)
 	}
 	t.Setenv("PATH", t.TempDir())
 	if s, err := CheckCLI("codex"); err == nil || s != (CLISeen{"codex", ""}) || !strings.Contains(err.Error(), "executable file not found") {
