@@ -294,7 +294,8 @@ func checkWitness(t *testing.T, got, want []string) {
 	}
 }
 
-// tools/list is gen/mcp-tools.json's tools, from the compiled registry, with x-agentbox-audit dropped: 48 of them.
+// tools/list is gen/mcp-tools.json's tools, from the compiled registry, with x-agentbox-audit dropped: 44 of them, and
+// none of the four that a later release runs (#949). A call of one of those four still goes to the gate, which refuses it.
 func TestToolsList(t *testing.T) {
 	b, err := os.ReadFile("../../gen/mcp-tools.json")
 	if err != nil {
@@ -320,8 +321,31 @@ func TestToolsList(t *testing.T) {
 		drop(tl)
 	}
 	want, _ := json.Marshal(doc.Tools)
-	if !bytes.Equal(want, ops.MCPTools()) || bytes.Contains(ops.MCPTools(), []byte("x-agentbox-audit")) || len(doc.Tools) != 48 {
+	if !bytes.Equal(want, ops.MCPTools()) || bytes.Contains(ops.MCPTools(), []byte("x-agentbox-audit")) || len(doc.Tools) != 44 {
 		t.Fatalf("%d tools; MCPTools is not gen/mcp-tools.json less its audit classes", len(doc.Tools))
+	}
+	g := newGate(t, honest)
+	c := serve(t, &Server{Gate: NewGate(g.sock), Version: "test"})
+	var hidden []string
+	for _, h := range []struct{ name, args, code string }{
+		{"bus.task.claim", `{"taskId":"` + opID + `"}`, "NEEDS_SIGNATURE"},
+		{"bus.lease.acquire", `{"resource":"repo:app:main","ttlMs":60000}`, "UNKNOWN_OP"},
+		{"bus.lease.heartbeat", `{"resource":"repo:app:main","epoch":1,"ttlMs":60000}`, "UNKNOWN_OP"},
+		{"bus.lease.release", `{"resource":"repo:app:main","epoch":1}`, "UNKNOWN_OP"},
+	} {
+		hidden = append(hidden, h.name, h.name)
+		if bytes.Contains(ops.MCPTools(), []byte(`"`+h.name+`"`)) {
+			t.Errorf("%s is listed", h.name)
+		}
+		for args, code := range map[string]string{`{}`: "INVALID_ARGS", h.args: h.code} { // honest's own answers
+			r := c.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{`+meta(Modern)+`,"name":"`+h.name+`","arguments":`+args+`}}`, 2*time.Second)
+			if !strings.Contains(r, `"isError":true`) || !strings.Contains(r, code) {
+				t.Errorf("%s with %s: the gate's refusal comes out as %q, want %s", h.name, args, r, code)
+			}
+		}
+	}
+	if got := g.methods(); !slices.Equal(got, hidden) {
+		t.Errorf("the gate got %v, want %v", got, hidden)
 	}
 }
 

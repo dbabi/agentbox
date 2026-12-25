@@ -104,9 +104,9 @@ func TestLoginDenials(t *testing.T) {
 	}
 }
 
-// issues-119 (C-G1, #736), TestGoldenAppendOnly's milestone 7 half: milestone 7 appends whats and no code. m6-rc2's list
-// begins each line of this one, and once this list is the golden, a rename or a drop of one of its new whats is
-// refused, as opsgen and ci.yml refuse it.
+// issues-119 (C-G1, #736), TestGoldenAppendOnly's half for what came after m6-rc2: milestones 7 and 8 append whats and no
+// code. m6-rc2's list begins each line of this one, and once this list is the golden, a rename or a drop of one of its
+// new whats is refused, as opsgen and ci.yml refuse it.
 func milestone7AppendOnly(t *testing.T) {
 	m6, err := os.ReadFile("testdata/codes-m6-rc2.golden")
 	if err != nil {
@@ -114,16 +114,17 @@ func milestone7AppendOnly(t *testing.T) {
 	}
 	g := golden(CodeTable)
 	if err := AppendOnly(m6, g); err != nil {
-		t.Fatalf("m6-rc2 to milestone 7: %v", err)
+		t.Fatalf("m6-rc2 to now: %v", err)
 	}
 	if n := bytes.Count(m6, []byte("\n")); n != len(CodeTable) {
-		t.Fatalf("m6-rc2 has %d codes, the table %d: milestone 7 adds no code", n, len(CodeTable))
+		t.Fatalf("m6-rc2 has %d codes, the table %d: no milestone after it adds one", n, len(CodeTable))
 	}
 	added := 0
 	for _, w := range []string{"snapshots_task:human", "file_too_large:fix", "kernel_floor:stop", "image_env:fix", "image_label:fix",
-		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "login:human"} {
+		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "login:human",
+		"chain:stop"} { // milestone 8's one (#949)
 		if bytes.Contains(m6, []byte(" "+w)) || !bytes.Contains(g, []byte(" "+w)) {
-			t.Errorf("%s: not a what milestone 7 appends", w)
+			t.Errorf("%s: not a new what", w)
 			continue
 		}
 		added++
@@ -141,8 +142,8 @@ func milestone7AppendOnly(t *testing.T) {
 			}
 		}
 	}
-	if added != 12 {
-		t.Errorf("%d new whats, want 12", added)
+	if added != 13 {
+		t.Errorf("%d new whats, want 13", added)
 	}
 }
 

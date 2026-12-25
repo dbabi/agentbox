@@ -202,7 +202,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   On UEFI, the old one stays until the new one has started the box ([Generations and Updates](Generations-and-Updates.md#the-boot-loader)).
   No change can bring a new shim or GRUB until nightly updates are built, since both are protected packages.
 
-On the box, as its admin. The binary is not on PATH:
+On the box, as its admin:
 
 ```sh
 /var/lib/agentbox/current/bin/agentbox os plan --install <package>
@@ -772,7 +772,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). The operations of milestone 8 are in the registry too, with their argument checks and approval templates, and none of them runs yet. [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -849,11 +849,11 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
 
-**On your phone (four reversible operations only).** Of the four, a box runs `workspace.restore` and `file.write` so far. Memory comes in milestone 8.
+**On your phone (two reversible operations only).**
 
-- Phone approvals cover only four operations whose data changes can be reverted.
+- Phone approvals cover only two operations whose data changes can be reverted.
   A revert does not undo what happened before it, such as an app serving a file that a phone approval wrote.
-  They are `memory.write`, `memory.forget`, `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
+  They are `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
 - ntfy sends a link with fixed text: the operation name, the agent and the op ID.
 - The link opens approvald's page on your tailnet, through `tailscale serve`.
   It is never exposed with `tailscale funnel`.
@@ -1102,7 +1102,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 
 #### Setting the keys
 
-Run these as root on the box. The binary is not on `PATH`, so give its full path.
+Run these as root on the box.
 First let the keys broker reach the vendors. rootd resolves these names for it, and it can reach no other address:
 
 ```sh
@@ -1202,7 +1202,7 @@ It decides when a task's actions need a human signature.
 
 ## The agent bus
 
-**Status:** Designed (milestone 8).
+**Status:** Designed (milestone 8). The claim board (issue #971) and leases (issue #972) come after it.
 
 - Agents hand work to each other over an internal bus.
   Its objects follow the A2A v1 shapes: Task, Message and AgentCard.
@@ -1242,7 +1242,9 @@ It decides when a task's actions need a human signature.
 - A task's tainted write to its own scope binds to its workspace's current taint epoch instead, at most 50 per epoch and within 7 days of the taint.
   Only tasks that hold the workspace at that epoch can read a bound fact, and the next epoch move (a `taint.clear` or a signed restore) quarantines it.
   Every other tainted write goes into quarantine.
-- A human releases a quarantined fact with a signed `memory.review`.
+- No memory operation waits for a human while a task runs.
+  A write that policy would ask about goes into quarantine, and a forget that policy would ask about is refused.
+- A human releases a quarantined fact with a signed `memory.review`, on the laptop.
   Release never clears the fact's taint.
 - Policy checks every read, per scope.
   Reading a tainted fact taints the reader first.

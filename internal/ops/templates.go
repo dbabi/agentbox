@@ -130,9 +130,10 @@ var templates = map[string]template{
 	"gh.pr.comment":    ghComment,
 	"gh.issue.comment": ghComment,
 	"repo.merge": {
+		// dstOid is "" while main doesn't exist; taintsMain is for the reader alone, and "" until rootd fills it (#959)
 		fields: []RenderField{av("p", KindIdent), av("srcOid", KindOID), av("dstOid", KindOID), bv("project", KindIdent), bv("srcOid", KindOID),
-			bv("dstOid", KindOID).opt()}, // "" while main doesn't exist
-		critical: []string{"project", "srcOid", "dstOid"}, target: []string{"p"},
+			bv("dstOid", KindOID).opt(), bv("taintsMain", KindBool).opt()},
+		critical: []string{"project", "srcOid", "dstOid", "taintsMain"}, target: []string{"p"},
 	},
 	"repo.create": {fields: []RenderField{av("name", KindIdent), bv("agent", KindAgent), bv("project", KindIdent)},
 		critical: []string{"agent", "project"}, target: []string{"name"}},
@@ -161,6 +162,26 @@ var templates = map[string]template{
 	},
 	"passkey.confirm": {fields: []RenderField{av("regId", KindIdent), bv("regId", KindIdent), bv("credIdHash", KindDigest),
 		bv("coseKeyHash", KindDigest), bv("createdAt", KindNumber), bv("aaguid", KindIdent)}, critical: []string{"regId", "credIdHash", "aaguid"}},
+	// a clear of a workspace or a branch (§7): contentId is what the human reviewed and base what it is compared with, ""
+	// for the empty tree; treeDigest is a workspace's; report is the dependency report's. gitMoves counts moved refs, HEAD
+	// and stash entries. highRisk counts the items a person has to look at, and mismatch those of them that don't match
+	// what they should be (#35). The diff has paths only, as a restore's, since the human read the content on the box.
+	"taint.clear": {
+		fields: []RenderField{av("subject", KindSubject), av("contentId", KindContentID), bv("epoch", KindNumber), bv("base", KindContentID).opt(),
+			bv("treeDigest", KindDigest).opt(), bv("controlPaths", KindCount), bv("controlDigest", KindDigest).opt(), bv("added", KindCount),
+			bv("changed", KindCount), bv("deleted", KindCount), bv("notShown", KindCount), bv("gitMoves", KindCount), bv("commits", KindCount),
+			bv("report", KindDigest).opt(), bv("highRisk", KindCount), bv("mismatch", KindCount), bv("diff", KindText)},
+		critical: []string{"subject", "contentId", "epoch", "controlPaths", "highRisk", "mismatch", "notShown"}, target: []string{"subject"},
+	},
+	// a release of a quarantined fact (§8), with its text; a reject needs no signature, so it makes no approval
+	"memory.review": {
+		fields: []RenderField{av("factId", KindFact), av("decision", KindDecision), av("bodyHash", KindDigest), bv("scope", KindScope),
+			bv("author", KindAgent), bv("tainted", KindBool), bv("wsBound", KindBool), bv("title", KindText), bv("body", KindText)},
+		critical: []string{"factId", "decision", "scope", "bodyHash"}, target: []string{"factId"},
+	},
+	// a purge deletes the fact's text, so its approval holds none (§8)
+	"memory.purge": {fields: []RenderField{av("factId", KindFact), bv("bodyHash", KindDigest), bv("scope", KindScope), bv("state", KindFactState)},
+		critical: []string{"factId", "scope", "bodyHash"}},
 }
 
 func withTemplates(reg []Op) []Op {

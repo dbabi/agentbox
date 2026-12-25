@@ -184,7 +184,7 @@ cat /bootpart/agentbox/committed
 
 ## Change packages
 
-The `agentbox` binary is at `/var/lib/agentbox/current/bin/agentbox`. It is not on `PATH`.
+The `agentbox` binary is at `/var/lib/agentbox/current/bin/agentbox`. It is also on `PATH`, so the name `agentbox` alone works.
 Firstboot installs it from the agentbox release and starts the health timer. Before that step, there is no `os` command and no health timer.
 
 rootd does all of the work below. The commands only ask it.
@@ -914,7 +914,7 @@ Upkeep:
 
 ## Command reference
 
-These commands run on the box. Call the binary by its full path, `/var/lib/agentbox/current/bin/agentbox`.
+These commands run on the box. The binary is `/var/lib/agentbox/current/bin/agentbox`. The name `agentbox` alone works too, unless you keep a file of your own at `/usr/local/bin/agentbox`.
 The commands in the first group run as the box's admin, with no `sudo`.
 
 | Command | What it does |

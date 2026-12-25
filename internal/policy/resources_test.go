@@ -167,6 +167,31 @@ func TestResourcesFor(t *testing.T) {
 	}
 }
 
+// #949: memory.read takes exactly the scopes that Cedar gets a resource for: one that only its args took would be a
+// POLICY_ERROR, and one that they refuse without need could never be read.
+func TestScopeKind(t *testing.T) {
+	o, _ := ops.Lookup("memory.read")
+	taken := 0
+	scopes := []string{"", "human", "procedural", "procedural/", "procedural/x", "agent", "agent/", "agent/a", "agent/a-1", "agent/A", "agent/1a", "agent/a/b",
+		"agent/" + strings.Repeat("a", 32), "agent/" + strings.Repeat("a", 33), "project", "project/", "project/x", "project/X_1.y-z", "project/.", "project/..",
+		"project/.x", "project/-x", "project/x/y", "project/" + strings.Repeat("p", 64), "project/" + strings.Repeat("p", 65), "session/x", "agent/a\n", " agent/a"}
+	for _, s := range scopes {
+		args := map[string]any{"scope": s}
+		raw, _ := json.Marshal(args)
+		_, bad := o.ValidateArgs(raw)
+		_, err := ResourcesFor("memory.read", args, "a", nil)
+		if (bad == nil) != (err == nil) {
+			t.Errorf("scope %q: its args %v, its resource %v", s, bad, err)
+		}
+		if err == nil {
+			taken++
+		}
+	}
+	if taken < 6 || taken == len(scopes) {
+		t.Errorf("%d of %d scopes are taken: this test compares nothing", taken, len(scopes))
+	}
+}
+
 // TestStrictest: Deny over Ask over Run, POLICY_ERROR over any other Deny, the first of equals; nothing, or an unknown
 // outcome, is POLICY_ERROR.
 func TestStrictest(t *testing.T) {
