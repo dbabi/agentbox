@@ -1,7 +1,7 @@
 // Package budgets is control/budgets.toml (ARCHITECTURE.md App. E): the box's caps, which the admin op budget.set
 // replaces as a whole, and the per-agent LLM day shares rootd derives from it (§6.3). rootd, the proxy and keys read
-// it. It takes a strict subset of TOML: one `key = <non-negative integer>` per line, each within its key's range,
-// `#` comments and blank lines, and only keys this release knows.
+// it. It takes a strict subset of TOML: one `key = <integer>` per line, each within its key's range, `#` comments and
+// blank lines, and only keys this release knows.
 package budgets
 
 import (
@@ -49,33 +49,66 @@ var Defaults = map[string]int64{
 	"os.plan_max_bytes": 2 << 30, "deploy.ctx_max_bytes": 512 << 20, "cas.max_bytes": 0, "workspace.snapshots_task": 3,
 	"onfailure.tasks_per_day": 5, "kernel.stale_alert_days": 7, "kernel.stale_deny_days": 14,
 	"alerts.task_ends_hour": 6, // the alerts an hour that say a task ended (#136); 0 sends none
+	// milestone 8's (#949), each read by its issue: what one agent sends on the bus in a UTC day and the text it has stored
+	// there, and the days a bus task stays after its end (#33); an author's facts and their bytes (#34); how many facts one
+	// taint epoch may bind, 0 for none, and the age of the taint up to which a write is bound (#961); the time between two
+	// digests, 0 for none (#963)
+	"bus.messages_day": 500, "bus.artifact_bytes": 64 << 20, "bus.keep_days": 7,
+	"memory.agent_max_rows": 2000, "memory.agent_max_bytes": 4 << 20, "memory.bound_max_per_epoch": 50,
+	"memory.bound_stale_ms": 7 * dayMs, digestKey: dayMs,
 }
+
+const (
+	digestKey = "memory.digest_interval_ms"
+	dayMs     = 24 * 3600 * 1000
+)
 
 // SharePrefix keys an explicit day share: keys.agent_day_share.<agent>, in cents.
 const SharePrefix = "keys.agent_day_share."
 
-// most is key's largest value, so no reader's arithmetic wraps (#364): keys counts cents as nanodollars (1e7 a cent)
-// in an int64, the proxy turns idle days into a time.Duration, and sizes and counts stop at 2^50.
-func most(key string) int64 {
+// ends are key's smallest and largest value. The largest keeps each reader's arithmetic from wrapping (#364): keys counts
+// cents as nanodollars (1e7 a cent) in an int64, the proxy turns idle days into a time.Duration, and sizes and counts
+// stop at 2^50.
+func ends(key string) (least, most int64) {
 	switch {
 	case strings.HasPrefix(key, "keys."):
-		return math.MaxInt64 / 10_000_000
+		return 0, math.MaxInt64 / 10_000_000
 	case key == "cache.max_idle_days":
-		return 36500
+		return 0, 36500
 	case key == "ask.per_task" || key == "ask.per_daemon_task":
-		return 10 // task_registry.asks_budget's own range (App. E)
+		return 0, 10 // task_registry.asks_budget's own range (App. E)
 	case key == "workspace.snapshots_task":
-		return 10 // each one a subvolume in the agent's 1/N for as long as it is kept (#30)
+		return 0, 10 // each one a subvolume in the agent's 1/N for as long as it is kept (#30)
 	case key == "kernel.stale_alert_days" || key == "kernel.stale_deny_days":
-		return 90 // a kernel floor a quarter behind is no floor (#116)
+		return 0, 90 // a kernel floor a quarter behind is no floor (#116)
 	case key == "alerts.task_ends_hour":
-		return 10 // 240 a day: ntfy.sh takes 250 a day from one address, and each of the box's alerts is one (#136)
+		return 0, 10 // 240 a day: ntfy.sh takes 250 a day from one address, and each of the box's alerts is one (#136)
+	case key == "bus.messages_day":
+		return 0, 100_000
+	case key == "bus.keep_days":
+		return 1, 365
+	case key == "memory.agent_max_rows":
+		return 0, 20_000
+	case key == "memory.agent_max_bytes":
+		return 0, 16 << 20 // a read takes about 27 ms for each MiB of facts (#34)
+	case key == "memory.bound_max_per_epoch":
+		return 0, 1000
+	case key == "memory.bound_stale_ms":
+		return 60_000, 30 * dayMs
+	case key == digestKey:
+		return 60_000, 7 * dayMs // or 0
 	}
-	return 1 << 50
+	return 0, 1 << 50
+}
+
+// inRange: v is one that key takes, so between its ends, or 0 for no digest.
+func inRange(key string, v int64) bool {
+	least, most := ends(key)
+	return v >= least && v <= most || v == 0 && key == digestKey
 }
 
 var (
-	reLine  = regexp.MustCompile(`^([a-z][a-z0-9_]*(?:\.[a-z0-9_-]+)+)[ \t]*=[ \t]*([0-9]{1,19})$`)
+	reLine  = regexp.MustCompile(`^([a-z][a-z0-9_]*(?:\.[a-z0-9_-]+)+)[ \t]*=[ \t]*(-?[0-9]+)$`)
 	reAgent = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 )
 
@@ -100,8 +133,13 @@ func Parse(s string) (Budgets, error) {
 			return nil, fmt.Errorf("budgets: line %d: unknown key %s", i+1, k)
 		}
 		v, err := strconv.ParseInt(m[2], 10, 64)
-		if err != nil || v > most(k) {
-			return nil, fmt.Errorf("budgets: line %d: %s is out of range: at most %d", i+1, k, most(k))
+		if err != nil || !inRange(k, v) {
+			least, most := ends(k)
+			or0 := ""
+			if k == digestKey {
+				or0 = ", or 0 for none"
+			}
+			return nil, fmt.Errorf("budgets: line %d: %s is out of range: %d to %d%s", i+1, k, least, most, or0)
 		}
 		if _, dup := b[k]; dup {
 			return nil, fmt.Errorf("budgets: line %d: %s is set twice", i+1, k)

@@ -123,13 +123,18 @@ func TestCacheAlert(t *testing.T) {
 	}
 }
 
-// budget.set (C-G4): refused, with nothing written, when explicit shares pass the box cap; otherwise the file, each
-// active agent's cache limit and the recomputed day shares.
+// budget.set (C-G4): refused, with nothing written, when explicit shares pass the box cap or a value is outside its key's
+// range, whose ends the error names (#949); otherwise the file, each active agent's cache limit and the recomputed day
+// shares.
 func TestBudgetSet(t *testing.T) {
 	x := newCacheFix(t)
 	over := "keys.day_cap_cents = 1000\nkeys.agent_day_share.ga = 700\nkeys.agent_day_share.gb = 400\n"
 	if rep := x.s.budgetSet(request{Budgets: &over}); rep["ok"] != false || len(x.recs) != 0 {
 		t.Fatalf("shares above the cap: %v", rep)
+	}
+	short := "bus.keep_days = 0\n"
+	if rep := x.s.budgetSet(request{Budgets: &short}); rep["ok"] != false || len(x.recs) != 0 || !strings.Contains(fmt.Sprint(rep["error"]), "bus.keep_days is out of range: 1 to 365") {
+		t.Fatalf("a value below its key's range: %v", rep)
 	}
 	if _, err := os.Stat(x.s.cfg.Budgets); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a refused budget.set wrote the file")

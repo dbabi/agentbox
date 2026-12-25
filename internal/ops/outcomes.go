@@ -7,7 +7,8 @@ import (
 )
 
 // The codes each op an agent may call can get back in this release (ARCHITECTURE.md §5.6, X-G2), from where its
-// request goes: the gate (gate.go call), and for an op rootd runs, the floor and its executor (floor.go). Registry
+// request goes: the gate (gate.go call), and for an op rootd runs, the floor and its executor (floor.go). An op of the
+// bus or of shared memory declares the codes of its handler before that lands, beside UNKNOWN_OP (gateCodes). Registry
 // sets Op.Codes from the lists below, Validate checks them, and the outcome recorders in rootd's and the gate's tests
 // fail on a reply whose code its op doesn't declare (#26).
 
@@ -23,8 +24,10 @@ var effectOps = []string{"app.deploy", "app.remove", "app.restart", "app.rollbac
 var (
 	// every op: the gate's line cap and schema check, and an ended task
 	anyCodes = []Code{CapReached, InvalidArgs, TaskEnded}
-	// an op only agentboxd runs: none is built in this release, so the gate refuses it after its schema check
+	// an op only agentboxd runs: none is built yet, so the gate refuses it after its schema check
 	unbuiltCodes = []Code{UnknownOp}
+	// and once it runs (gateCodes): Cedar's denials, and a gate or a store that doesn't answer
+	builtCodes = []Code{DeniedPolicy, PolicyError, BrokerUnavailable}
 	// an op the gate forwards to rootd: the forwarder's, Cedar's denials, a stopping rootd's, the quota fence's or a
 	// policy reload's BUSY, never_available, and rootd.db's failure
 	rootdCodes = []Code{BrokerUnavailable, NotFoundOrNotOwned, BusRefused, DeniedPolicy, PolicyError, Busy, FloorNever, EffectFailed}
@@ -37,6 +40,20 @@ var (
 	readCodes = []Code{Stale, RemoteRejected}
 )
 
+// gateCodes are what each op of the bus and of shared memory that agentboxd runs adds of its own (§7, §8), beside anyCodes
+// and builtCodes. A lease's op has none until it is built (#972).
+var gateCodes = map[string][]Code{
+	"bus.inbox.ack":    {NotFoundOrNotOwned},
+	"bus.inbox.read":   {AuditUnavailable},
+	"bus.message.send": {NotFoundOrNotOwned, AuditUnavailable, ExfilCanary},
+	"bus.task.cancel":  {NotFoundOrNotOwned, BusRefused},
+	"bus.task.get":     {NotFoundOrNotOwned, AuditUnavailable},
+	"bus.task.update":  {NotFoundOrNotOwned, AuditUnavailable, ExfilCanary},
+	"memory.forget":    {NotFoundOrNotOwned, AuditUnavailable},
+	"memory.read":      {NotFoundOrNotOwned, AuditUnavailable},
+	"memory.write":     {MemoryQuarantined, ExfilCanary},
+}
+
 // opCodes are the codes o may get back, in table order.
 func opCodes(o Op) []Code {
 	if !o.AgentCallable() || o.Group == "" {
@@ -45,7 +62,12 @@ func opCodes(o Op) []Code {
 	c := slices.Clone(anyCodes)
 	switch {
 	case !o.Rootd:
+		if own, ok := gateCodes[o.Name]; ok {
+			c = slices.Concat(c, builtCodes, own)
+		}
 		return order(append(c, unbuiltCodes...))
+	case o.Name == "bus.task.send":
+		c = append(c, AuditUnavailable, AskCap, ExfilCanary) // its INTENT, the asks it gives and a planted credential (§7)
 	case o.Name == "ask.quote":
 		c = append(c, AuditUnavailable) // the quote's one taint read; its items' prices are their own ops' codes
 	case o.TaintsOutput:
