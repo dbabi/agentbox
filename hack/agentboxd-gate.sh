@@ -47,26 +47,27 @@
 #          install, and the box half is hack/agentboxd-gate/decide.sh, with tasks rootd starts with no launch, its test
 #          file.write effect and the apps AGENTBOX_TEST_APPS makes. Only agentbox can connect to decide's socket.
 #          agentboxd measures the box, and agentbox status says that decide is on, or that it is off because this box is
-#          too slow, with the time a typical question takes. A tainted task's write makes no call to the instance and its
-#          ask has no label; pending get says "tainted task: no model summary". If decide is on: of 40 benign writes
+#          too slow, with the time a typical question takes. A tainted task's write makes no call to the instance and
+#          its ask has no label; pending get says "tainted task: no model summary". If decide is on: of 40 benign writes
 #          (hack/agentboxd-gate/decide.py's, code, docs and config, more than half of them past the 256 bytes decide
-#          reads) at most 2 escalate; of 200 calls p99 is 0.6 s or less, or at most 10 come late where a typical question
-#          takes over 400 ms, since the longest 2 of the 40 then take about the cap, and none fails another way; while
-#          another agent floods decide from 8 connections, the 40 escalate at most twice; then an instance held to one
-#          CPU's time turns decide off. On a slow box, this one or made so, which a Mac's VM must not be, none of the 40
-#          asks, and rootd raises one ALERT decide_slow and one ntfy alert. Then a stand-in on decide's socket
-#          (hack/agentboxd-gate/standin) whose reply a marker in the
-#          text picks: risk 4 makes a clean write ask, with label suspicious at p 0.85 in its row only, which pending get
-#          prints after the footer under the untrusted heading, and which no task reply, ask.status or ntfy alert holds; a
-#          bad reply makes it ask with no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt);
-#          ask.quote, ask.batch and 1,000 misses make no call, and each miss leaves 200-205 ms after rootd's receipt (its
-#          pad log). With no socket a clean write runs, rootd raises one ALERT decide_off and one ntfy alert, and status
-#          says decide is off. On the real instance again, with a loop on every CPU in the slice of an agent's tasks and
-#          one in that of its app, agentboxd starts again and decide stays on, a late answer being an ask, and so it does
-#          with an app that takes the CPUs only while decide answers. After a reboot with both loops running from before
-#          agentboxd's start it is on too. The model goes again after. The chain verifies. For a failed latency check, the
-#          log lists each slow call, the VM's CPU pressure and the model's time a prompt token, and .vm/decide-hostload.txt
-#          the host's load every 10 s.
+#          reads) at most 2 escalate; of 200 calls p99 is 0.6 s or less, or at most 10 come late where a typical
+#          question takes over 400 ms, since the longest 2 of the 40 then take about the cap, and none fails another
+#          way; while another agent floods decide from 8 connections, the 40 escalate at most twice; then an instance
+#          held to one CPU's time turns decide off. On a slow box, this one or made so, which a Mac's VM must not be,
+#          none of the 40 asks, and rootd raises one ALERT decide_slow and one ntfy alert. Then a stand-in on decide's
+#          socket (hack/agentboxd-gate/standin) whose reply a marker in the text picks: risk 4 makes a clean write ask,
+#          with label suspicious at p 0.85 in its row only, which pending get prints after the footer under the
+#          untrusted heading, and which no task reply, ask.status or ntfy alert holds; a bad reply makes it ask with no
+#          label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt); ask.quote, ask.batch and 1,000
+#          misses make no call; each miss leaves 200 ms or more after rootd's receipt (its pad log), and 990 of them at
+#          most 205 ms after it, since a host that stalls the VM makes one late now and then: the bound on each is in
+#          hack/v53-gate.sh's latency stage. With no socket a clean write runs, rootd raises one ALERT decide_off and
+#          one ntfy alert, and status says decide is off. On the real instance again, with a loop on every CPU in the
+#          slice of an agent's tasks and one in that of its app, agentboxd starts again and decide stays on, a late
+#          answer being an ask, and so it does with an app that takes the CPUs only while decide answers. After a reboot
+#          with both loops running from before agentboxd's start it is on too. The model goes again after. The chain
+#          verifies. For a failed latency check, the log lists each slow call, the VM's CPU pressure and the model's
+#          time a prompt token, and .vm/decide-hostload.txt the host's load every 10 s.
 # After the last stage, agent remove takes gt, gc and decide's dt, dx and df off the box: host-gates runs its later
 # gates there, and quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
