@@ -294,7 +294,7 @@ func locked(resolved, integrity, name, version string, bundled bool) (source, ha
 	}
 	registry, isForm := strings.CutSuffix(resolved, "/"+name+"/-/"+name[strings.LastIndexByte(name, '/')+1:]+"-"+version+".tgz")
 	switch {
-	case !isForm || version == "" || !checked || !reHTTP.MatchString(registry):
+	case !isForm || version == "" || !checked || !reHTTP.MatchString(registry) || strings.ContainsAny(registry, "?#"):
 		return resolved, hash, true
 	case registry == "https://registry.npmjs.org":
 		return "", hash, true
