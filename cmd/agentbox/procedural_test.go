@@ -22,8 +22,13 @@ func TestProceduralSetCLI(t *testing.T) {
 		}
 		return p
 	}
-	answer := `{"bytes":3,"ok":true,"sha256":"ab"}`
-	got := fakeAdminFunc(t, func(string) string { return answer + "\n" })
+	const done, failed = `{"bytes":3,"ok":true,"sha256":"ab"}`, `{"error":"audit: the INTENT was not ACKed, nothing changed: x","ok":false}`
+	got := fakeAdminFunc(t, func(line string) string {
+		if strings.Contains(line, `"fail"`) {
+			return failed + "\n"
+		}
+		return done + "\n"
+	})
 	set := func(args ...string) (string, error) {
 		out, err := stdout(t, func() error { return run(append([]string{"procedural", "set"}, args...)) })
 		return string(out), err
@@ -38,7 +43,7 @@ func TestProceduralSetCLI(t *testing.T) {
 		if text != "" {
 			file = write("text", text)
 		}
-		if out, err := set("--file", file); out != answer+"\n" || err != nil {
+		if out, err := set("--file", file); out != done+"\n" || err != nil {
 			t.Errorf("set --file %s: %q, %v", file, out, err)
 		}
 		n++
@@ -47,8 +52,7 @@ func TestProceduralSetCLI(t *testing.T) {
 			t.Fatalf("set of %.60q: rootd got %.300q", text, g)
 		}
 	}
-	answer = `{"error":"audit: the INTENT was not ACKed, nothing changed: x","ok":false}`
-	if out, err := set("--file", write("text", "a")); out != answer+"\n" || err == nil || err.Error() != "procedural set: refused" {
+	if out, err := set("--file", write("text", "fail")); out != failed+"\n" || err == nil || err.Error() != "procedural set: refused" {
 		t.Errorf("a set that rootd refuses: %q, %v", out, err)
 	}
 	n++

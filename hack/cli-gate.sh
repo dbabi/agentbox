@@ -509,7 +509,8 @@ import json, sys
 log, ok = [json.loads(l) for l in open(sys.argv[1])], True
 for ua in sys.argv[3:]:
     has = ["CANARY-cli-gate-4b1d" in r["body"] for r in log
-           if r["line"].startswith("POST /") and any(h.lower().startswith("user-agent: " + ua) for h in r["headers"])]
+           if r["line"].startswith(("POST /anthropic/v1/messages?", "POST /openai/v1/responses ")) and
+           any(h.lower().startswith("user-agent: " + ua) for h in r["headers"])]
     print("%s %d model requests, %d with the canary" % (ua, len(has), sum(has)))
     ok = ok and has != [] and (all(has) if sys.argv[2] == "all" else not any(has))
 sys.exit(not ok)
@@ -704,7 +705,7 @@ check "#954 the text is in every model request of the Claude Code and the Codex 
   python3 $G/said.py $G/kses all claude-cli/ codex_exec/ && [ "$(stat -c "%U %a" $X/claude-settings-attach.json)" = "root 644" ]'
 k=$(n keys)
 check "#954 set --file /dev/null: show prints nothing, and the next --cli claude and codex tasks send model requests without the text" '
-  $B procedural set --file /dev/null && s=$($B procedural show) && [ -z "$s" ] && run claude 3m < $G/hi && run codex 3m < $G/hi && sleep 2 && tail -n +$((k + 1)) $G/keys.jsonl > $G/knone &&
+  $B procedural set --file /dev/null && $B procedural show > $G/shown && [ ! -s $G/shown ] && run claude 3m < $G/hi && run codex 3m < $G/hi && sleep 2 && tail -n +$((k + 1)) $G/keys.jsonl > $G/knone &&
   python3 $G/said.py $G/knone none claude-cli/ codex_exec/'
 
 EOF

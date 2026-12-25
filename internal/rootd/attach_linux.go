@@ -185,8 +185,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	if err == nil {
 		sess, err = attach.Prepare(root, id, r.Name, r.CLI, r.Argv, uid, gid, slave.Name(), r.Term)
 	}
-	defer attach.RemoveRun(p)
 	if err != nil {
+		attach.RemoveRun(p)
 		if master != nil {
 			master.Close()
 			slave.Close()
@@ -270,6 +270,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
+	attach.RemoveRun(p) // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
 
 	tokens, serr := seen.All()
 	serr = errors.Join(werr, serr)

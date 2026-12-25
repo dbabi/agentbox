@@ -971,6 +971,70 @@ func TestAttachTextUnreadable(t *testing.T) {
 	}
 }
 
+// #954: an attach removes its CODEX_HOME while the agent is still blocked. After that the agent's next attach can have its own
+// there, with the standing text, while this one still waits for its client to close.
+func TestAttachKeepsNextCodexHome(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	p, file := attach.AgentPaths(root, "at", "x"), procedural.File(filepath.Join(root, "control"))
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	os.MkdirAll(filepath.Dir(file), 0o755)
+	os.WriteFile(file, []byte("Answer in German.\n"), 0o644)
+	audit := func(map[string]any) error { return nil }
+	tk := &tasks{db: db, audit: audit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	n, running, end := 0, make(chan bool), make(chan bool)
+	s := &server{db: db, tasks: tk, audit: audit, cfg: Config{AttachRoot: root, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
+		Attach: &fakeRunner{run: func(attach.Session) error {
+			if n++; n == 2 { // the first session ends at once, the second when the test says so
+				running <- true
+				<-end
+			}
+			return nil
+		}}}}
+	start := func() (*net.UnixConn, chan bool) {
+		cli, srv := pair(t)
+		done := make(chan bool)
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+			close(done)
+		}()
+		return cli, done
+	}
+	one, done1 := start()
+	if out, _ := io.ReadAll(one); !strings.Contains(string(out), "session exited 0") {
+		t.Fatalf("the first attach: %s", out)
+	}
+	two, done2 := start()
+	select {
+	case <-running:
+	case <-done2:
+		out, _ := io.ReadAll(two)
+		t.Fatalf("the second attach: %s", out)
+	}
+	one.CloseWrite()
+	<-done1
+	if b, err := os.ReadFile(filepath.Join(p.Codex, "AGENTS.md")); string(b) != "Answer in German.\n" {
+		t.Errorf("once the first attach is over, the second session's standing text is %q, %v", b, err)
+	}
+	close(end)
+	io.Copy(io.Discard, two)
+	two.CloseWrite()
+	<-done2
+	if _, err := os.Lstat(p.Codex); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("CODEX_HOME after both sessions: %v", err)
+	}
+}
+
 // #757: an attach before the box has a task image for the agent is refused with task_image_pending, before the session
 // blocks the agent's tasks or registers a writer.
 func TestAttachImagePending(t *testing.T) {

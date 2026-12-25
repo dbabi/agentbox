@@ -307,6 +307,27 @@ func TestProceduralSetWaitsForStart(t *testing.T) {
 	b.exported(t, "claude", two)
 }
 
+// One set runs at a time: of 20 sent at once, each has its INTENT, its text in the file and its RESULT before the next one's
+// INTENT.
+func TestProceduralSetsTakeTurns(t *testing.T) {
+	b := newTextRig(t)
+	b.atAudit = map[string]any{"INTENT": func() { time.Sleep(time.Millisecond) }} // time for another set to come in between
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() { b.s.lineFrom(sockAdmin, peer{}, []byte(setText(fmt.Sprintf("text %d", i)))) })
+	}
+	wg.Wait()
+	if len(b.events) != 40 {
+		t.Fatalf("%d audit lines", len(b.events))
+	}
+	for i := 0; i < len(b.events); i += 2 {
+		result, text, _ := strings.Cut(b.events[i+1], " file=")
+		if result != `{"opId":"OP","status":"executed","type":"RESULT"}` || !strings.Contains(b.events[i], fmt.Sprintf("%x", sha256.Sum256([]byte(text)))) {
+			t.Fatalf("not one set's INTENT and RESULT: %q", b.events[i:i+2])
+		}
+	}
+}
+
 // Only rootd-admin.sock takes the request that sets a text. It works there, so what refuses it on each of rootd's other
 // sockets is not its form. (A task's call never gets this far: TestGateRefusesBeforeRootd.)
 func TestProceduralOneWriter(t *testing.T) {
