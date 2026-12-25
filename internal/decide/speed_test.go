@@ -26,6 +26,7 @@ type answer struct {
 type box struct {
 	usage
 	load    int      // how busy the CPUs are between two questions, in percent
+	hidden  bool     // nothing says how busy they are
 	answers []answer // one for each question, the last one for all after it
 	asked   int
 	waits   []time.Duration // Measure's, 100 at most
@@ -50,7 +51,12 @@ func (b *box) run(c *Client) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b.usage = usage{at: time.Now(), cpus: 4}
-	c.usage = func() (usage, error) { return b.usage, nil }
+	c.usage = func() (usage, error) {
+		if b.hidden {
+			return usage{}, errors.New("no cgroup")
+		}
+		return b.usage, nil
+	}
 	c.below = func(d time.Duration) time.Duration { return d / 2 }
 	c.sleep = func(ctx context.Context, d time.Duration) bool {
 		b.waits = append(b.waits, d)
@@ -69,8 +75,8 @@ func (b *box) run(c *Client) {
 // #983 TestMeasure: the first typical question that is answered within 450 ms leaves decide on, however busy the box is.
 // Three slow answers, each after 30 to 60 s of quiet, here 45, and with too little other work to explain it, turn decide
 // off: Risk then asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never
-// counts as slow. While others keep the CPUs busy, flood them with interrupts or push the model out of memory, no number
-// of slow answers turns decide off.
+// counts as slow. While others keep the CPUs busy, flood them with interrupts or push the model out of memory, or while
+// nothing says how busy the box is, no number of slow answers turns decide off.
 func TestMeasure(t *testing.T) {
 	const ms, many = time.Millisecond, 40
 	quiet := []time.Duration{0, 45 * time.Second}
@@ -89,6 +95,7 @@ func TestMeasure(t *testing.T) {
 		{"the model read from the disk again", box{answers: []answer{{812 * ms, 5 * ms, 1, 0}}}, Speed{Took: 812 * ms}, many, nil},
 		{"a flood of interrupts", box{answers: []answer{{812 * ms, 5 * ms, 0, 8121}}}, Speed{Took: 812 * ms}, many, nil},
 		{"as many interrupts as may be", box{answers: []answer{{812 * ms, 5 * ms, 0, 8120}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
+		{"no word of how busy it is", box{hidden: true, answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Took: 812 * ms}, many, nil},
 		{"busy between the questions", box{load: 10, answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Took: 812 * ms}, 7, nil},
 		{"in time on a busy box, 10 minutes on", box{load: 100, answers: []answer{{900 * ms, 1800 * ms, 0, 0}, {440 * ms, 880 * ms, 0, 0}}},
 			Speed{Known: true, Took: 440 * ms}, 2, append([]time.Duration{0}, slices.Repeat(quiet[1:], 14)...)},
