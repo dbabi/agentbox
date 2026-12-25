@@ -104,8 +104,9 @@ func (s *server) agentOp(r request) reply {
 			oerr = fmt.Errorf("%v; the agent is retired, so agent remove can't retry the teardown: systemctl start %s, any later agent add or remove, or a reboot redoes it",
 				oerr, accounts.Unit)
 		}
-		err = errors.Join(lerr, oerr, s.gitRetire(a)) // the repos move once the OS half has killed the agent's tasks
-		s.keysRetire(a)                               // and so does the spend: none of them reserves after it
+		// the repos move and the tasks' rows go once the OS half has killed the agent's tasks
+		err = errors.Join(lerr, oerr, s.gitRetire(a), s.gateRetire(a))
+		s.keysRetire(a) // and so does the spend: none of them reserves after it
 	}
 	if err == nil {
 		s.refreshShares() // §6.3: the day shares are recomputed at agent.add and agent.remove
@@ -236,10 +237,26 @@ func (s *server) gitRetire(a accounts.Agent) error {
 	return nil
 }
 
+// gateRetire has agentboxd end removed agent a's open tasks in its own databases (agent.retire, #950), so none of them
+// waits for an agent that is gone.
+func (s *server) gateRetire(a accounts.Agent) error {
+	if s.tasks == nil || s.tasks.cfg.Svc == nil {
+		return nil
+	}
+	rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N})
+	if err == nil && rep["ok"] != true {
+		err = fmt.Errorf("%v", rep["error"])
+	}
+	if err != nil {
+		return fmt.Errorf("agentboxd did not end the tasks of %s#%d: %v; the next agent add %s asks it again, and is refused while it can't", a.Name, a.N, err, a.Name)
+	}
+	return nil
+}
+
 // leftovers is agent.add's step before a new agent takes a removed agent's name: the removed agent's list and
-// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-keys and
-// agentbox-git retire its spend and move its repos if its removal could not. An active agent of the name is a rerun
-// that repairs it, so nothing of its own goes.
+// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-keys,
+// agentbox-git and agentboxd retire its spend, move its repos and end its tasks if its removal could not. An active
+// agent of the name is a rerun that repairs it, so nothing of its own goes.
 func (s *server) leftovers(name string) error {
 	old, err := s.removedOf(name)
 	if err != nil || old.N == 0 {
@@ -260,7 +277,7 @@ func (s *server) leftovers(name string) error {
 		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
 	}
 	s.keysRetire(old)
-	return s.gitRetire(old)
+	return errors.Join(s.gitRetire(old), s.gateRetire(old))
 }
 
 // removedOf is the newest removed agent of name, whose leftovers an add of the name clears first, or none (N 0). An

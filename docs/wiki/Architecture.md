@@ -154,7 +154,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   Persistent data is outside the generations, so it survives a fallback.
   The one exception is the state of ntfy and Tailscale: a failed change of either package gets it back as it was before the trial.
 - Each generation keeps its kernels and initrds in `/bootpart/agentbox/gens/gen-N/`, bind-mounted at `/boot`.
-- *Built (milestone 2):* btrfs quotas. One parent quota group, `2/0`, caps every store that agents and apps can fill. Its limit leaves max(10%, 4 GiB) of the file system free, and it moves with the space the OS, agentbox's control state and the generations use. Those stay outside `2/0`, so they always keep the reserve. The content store (`cas`) has its own cap, `cas.max_bytes` in `budgets.toml`, 10% of the pool by default. Per-agent quota groups come with agent accounts (milestone 4).
+- *Built (milestone 2):* btrfs quotas. One parent quota group, `2/0`, caps every store that agents and apps can fill. Its limit leaves max(10%, 4 GiB) of the file system free, and it moves with the space the OS, agentbox's control state and the generations use. Those stay outside `2/0`, so they always keep the reserve. agentboxd's databases stay outside it too, with a limit of 1 GiB each *(milestone 8)*, so agents that fill the disk can't stop agentboxd. The content store (`cas`) has its own cap, `cas.max_bytes` in `budgets.toml`, 10% of the pool by default. Per-agent quota groups come with agent accounts (milestone 4).
 
 ### Generations
 
@@ -248,13 +248,13 @@ More: [Release Pipeline](Release-Pipeline.md).
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the signed release once. Retries every 60 s until it succeeds. |
 | `agentbox-boot-deadline.service` | the seed | Reboots an uncommitted generation after 900 s. |
-| `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the git service's ownership of its repos, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
+| `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the owners of the git service's repos and of agentboxd's databases, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
 | `agentbox-accounts.service` | the release | Writes the agent and app accounts from rootd's `ids` and `apps` tables into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
 | `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
-| `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. |
+| `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. It keeps each task's prompt and answer in `/var/lib/agentbox/state/state.db`, for 7 days after the task's end. |
 | `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task, and one per running app that may reach a host. The first task or app starts it. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
@@ -291,7 +291,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | Service | Runs as | Job | Status |
 |---|---|---|---|
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and memory are designed (milestone 8). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built (milestone 8). The agent bus and memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
@@ -375,7 +375,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - An admin starts a task with `agentbox task new --agent <name>`, with the prompt on stdin.
   The task records the admin's user name, so an admin with no entry in `/etc/passwd` can't start or undo a task.
 - A top-level task has a 2-hour deadline by default.
-  The design caps its output at 50 MB; today the result keeps the last 16 KiB.
+  Of what its CLI prints, the task holds the newest 50 MB in memory. Its answer is the end of that, at most 64 KiB.
+  A task with more to say writes a file in its workspace.
   A child task never outlives its parent's deadline.
 
 ### Inside the container
@@ -519,6 +520,11 @@ Each service runs as its own Linux user, with only the access it needs.
   It lists the task's asks with their final states, fine reasons and results, its ask and quote counters, its denial counts, and each witness line with its verdict.
   It prints `result_altered` when the result agentboxd passed on is not the one the task posted.
   `--json` prints the same answer as JSON.
+- `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: the end of what its CLI printed.
+  The first line says how the task ended, and how many bytes of how many you see.
+  The task wrote the text, so read it as untrusted. Control characters print escaped.
+  A task with no answer prints its state instead, such as `no result (working)`, and the command exits 1.
+- The box keeps a task's prompt and answer for 7 days after its end, until the next daily sweep, also across restarts of agentboxd and reboots.
 
 ### Undoing a task
 
@@ -1233,7 +1239,7 @@ It decides when a task's actions need a human signature.
 
 ## The agent bus
 
-**Status:** Designed (milestone 8). The claim board (issue #971) and leases (issue #972) come after it.
+**Status:** Designed (milestone 8). The table that keeps each task's prompt, state and answer is built. The claim board (issue #971) and leases (issue #972) come after the bus.
 
 - Agents hand work to each other over an internal bus.
   Its objects follow the A2A v1 shapes: Task, Message and AgentCard.
@@ -1361,7 +1367,8 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | A new boot loader does not start the box | On UEFI, the firmware starts the old one from the disk's own path. rootd has it put back, and the new one is not tried again. On BIOS, the box needs rescue media. | Built (milestone 7) |
 | The boot loader can't be written | The change stays committed, and the old boot loader starts the box. An alert goes out, and the next change that you sign tries again. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
-| agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
+| agentboxd is down | Running tasks keep running. A task's result still arrives once agentboxd is back: the task sends it again until a minute before its deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
+| agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
@@ -1373,7 +1380,29 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | One of the task image's agent CLIs is below the release's floor | Tasks and interactive sessions of that CLI end before it starts, and say why. The box sends one alert for the release, and `agentbox status` shows the CLI's version and floor. They work again once the box has built the release's image. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
-| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. | Built (milestone 7) |
+
+### A damaged database of agentboxd
+
+`journalctl -u agentboxd` says that `/var/lib/agentbox/state/state.db is damaged`. Nothing on the box moves the file away by itself, because that loses what it holds:
+
+- the prompts and answers of the last 7 days;
+- the open tasks between agents, once agents can send tasks to each other (planned).
+
+Running tasks go on, except one that has not fetched its prompt yet: it fails.
+What rootd and the audit service know of each task stays, its taint included.
+
+Run these commands as root on the box. They keep the damaged file in a directory that only root can read:
+
+```sh
+systemctl stop agentboxd.service agentboxd-svc-gate.socket
+mkdir -m 700 /var/lib/agentbox/damaged-state
+mv /var/lib/agentbox/state/state.db* /var/lib/agentbox/damaged-state/
+systemctl start agentboxd-svc-gate.socket agentboxd.service
+```
+
+agentboxd then makes a new, empty database.
+The old file still holds prompts and answers, so delete `/var/lib/agentbox/damaged-state` once you no longer need it.
 
 ## Security model in brief
 
@@ -1411,6 +1440,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/ntfy` | ntfy's config, ACLs, unit drop-in and fwcheck's ntfy check | Built (milestone 2) |
 | `internal/ops`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list | Built (milestone 3) |
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
+| `internal/bus` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer | Built (milestone 8) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
@@ -1427,9 +1457,9 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
-| `internal/{bus,memory,decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/{memory,decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
+Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
 
 ## Read more
 
