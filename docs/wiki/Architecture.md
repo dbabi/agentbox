@@ -1222,6 +1222,7 @@ The claim board (issue #971) and leases (issue #972) come after it.
   - A chain has at most 4 hops below its first agent.
   - No agent sends work back to an agent above it. A task may send work to its own agent.
   - A task has at most 5 children in its whole life. One that ended or was canceled still counts.
+    Only the removal of an agent frees the places of tasks that it hadn't started.
   - One agent runs at most 8 tasks of the same trace at once. A trace is a first task and everything started below it.
   - A child's deadline is the one its parent asks for, but never later than the parent's own or 2 hours from now. A send that leaves it less than 10 seconds is refused.
 - A child gets no asks for approval unless its parent gives it some of its own, and they never come back.

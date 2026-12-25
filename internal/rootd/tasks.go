@@ -420,10 +420,10 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 	} else if on {
 		return "restore_pending"
 	}
+	var x int
 	if si.parent.Valid {
 		// provenance's checks again, in this transaction: a parent's task.stop (end) or the delegation's expiry since
 		// then refuses the child. BEGIN IMMEDIATE on rootd.db's one connection orders this against end() (#222)
-		var x int
 		if tx.QueryRow(`SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL`, si.parent.String).Scan(&x) != nil {
 			return "parent_ended"
 		}
@@ -431,6 +431,8 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 			id, si.parent.String, acct.Name, t.now()).Scan(&x) != nil {
 			return "no_delegation"
 		}
+	} else if err := tx.QueryRow(`SELECT 1 FROM delegations WHERE task=?`, id).Scan(&x); !errors.Is(err, sql.ErrNoRows) {
+		return "bad_origin" // a send made this id (#953): its task starts as the sender's child or not at all
 	}
 	if si.request != "" {
 		res, err := tx.Exec(`UPDATE task_requests SET task=? WHERE id=? AND task IS NULL`, id, si.request)
@@ -518,6 +520,9 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 			return si, "no_delegation"
 		}
 		json.Unmarshal([]byte(pchain), &si.chain)
+		if len(resolve.ChainAgents(si.chain)) == 0 {
+			return si, "registry" // the child of a chain that can't be read would reach every host of its own agent (§6.2)
+		}
 		si.chain = append(si.chain, "agent:"+agent)
 		si.parent = sql.NullString{String: p, Valid: true}
 		si.trace, si.deadline, si.asks = ptrace, min(pdl, until), asks // the delegation's expiry is the child's deadline

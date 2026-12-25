@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 type busRig struct {
 	*gitRig
 	dir  string
+	gate func(line []byte) []byte   // rootd's reply to a line of agentboxd's
 	auth func(map[string]any) error // the real auditd
 
 	bmu      sync.Mutex
@@ -58,11 +60,19 @@ func (b busAccounts) Lookup(agent string) (Account, error) {
 	return a, err
 }
 
+// gateSock is rootd.sock with this process as uid agentbox, the only one it takes: its peer check, its framing and its
+// limits (delegate_linux_test.go). nil where rootd can't read a peer's uid: there rootd gets the line itself.
+var gateSock func(t *testing.T, s *server) func(line []byte) []byte
+
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
 	g, dir := agentRig(t)
 	s := g.s
 	b := &busRig{gitRig: g, dir: dir, auth: s.audit, launched: map[string]string{}, svc: map[string]map[string]any{}}
+	b.gate = func(line []byte) []byte { return s.line(sockGate, line) }
+	if gateSock != nil {
+		b.gate = gateSock(t, s)
+	}
 	s.handlers = map[string]func(taskRow, map[string]any, cedarOutcome, string) reply{"bus.task.send": s.busSend}
 	s.audit = func(rec map[string]any) error {
 		b.bmu.Lock()
@@ -148,7 +158,7 @@ func (b *busRig) line(t *testing.T, r request) map[string]any {
 	l, err := json.Marshal(r)
 	var rep map[string]any
 	if err == nil {
-		err = json.Unmarshal(b.s.line(sockGate, l), &rep)
+		err = json.Unmarshal(b.gate(l), &rep)
 	}
 	if err != nil {
 		t.Errorf("%s: %v", l, err)
@@ -307,7 +317,7 @@ func TestSendAsks(t *testing.T) {
 	}
 	status := func(task string) (asks ops.Asks, text string) {
 		l, _ := json.Marshal(b.request(task, "ask.status", map[string]any{}))
-		out := b.s.line(sockGate, l)
+		out := b.gate(l)
 		var rep struct{ Result ops.StatusReply }
 		if err := json.Unmarshal(out, &rep); err != nil {
 			t.Fatal(err)
@@ -326,14 +336,17 @@ func TestSendAsks(t *testing.T) {
 	if a, _ := status(kid); a.Max != 1 || a.Left != 1 {
 		t.Fatalf("the child: %+v", a)
 	}
-	if d := comment(kid, "mirror", 1); d.Code != "NEEDS_SIGNATURE" {
-		t.Fatalf("D-G11.2: the child's first ask: %s", d.JSON())
+	first := comment(kid, "mirror", 1)
+	if first.Code != "NEEDS_SIGNATURE" {
+		t.Fatalf("D-G11.2: the child's first ask: %s", first.JSON())
 	}
 	if d := comment(kid, "mirror", 2); d.Code != "ASK_CAP" || d.What != "task_budget" {
 		t.Fatalf("D-G11.2: the child's second ask: %s", d.JSON())
 	}
-	if n := b.counts(kid); n[0] != 1 || n[3] != 1 {
-		t.Fatalf("D-G11.2, .3: the child used %d asks and has %d rows", n[0], n[3])
+	var state string
+	b.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, first.ID).Scan(&state)
+	if n := b.counts(kid); n[0] != 1 || n[3] != 1 || state != "pending" {
+		t.Fatalf("D-G11.2, .3: the child used %d asks and has %d rows, the first of them %q", n[0], n[3], state)
 	}
 	if _, after := status(p); after != before {
 		t.Fatalf("D-G11.3: the parent's ask.status\n%s\nbefore the child's asks\n%s", after, before)
@@ -539,17 +552,19 @@ func TestSendBrokenGate(t *testing.T) {
 			t.Fatalf("the child's chain %q and trace %s, the parent's %q and %s", chain, b.traceOf(id), up, b.traceOf(root))
 		}
 	}
-	for _, c := range []struct{ what, agent, parent, want string }{
-		{"another agent", "claude", root, "no_delegation"},
-		{"another parent", "codex", other, "no_delegation"},
+	id, _ := b.send(t, root, to("codex", "asks", 1))
+	asks := 5
+	own := b.s.admin(request{Op: "task.new", Agent: "codex", Asks: &asks}, peer{uid: uint32(os.Getuid())}) // a person's, for a task of its own
+	for _, c := range []struct{ what, agent, origin, want string }{
+		{"another agent", "claude", "parent:" + root, "no_delegation"},
+		{"another parent", "codex", "parent:" + other, "no_delegation"},
+		{"no parent", "codex", "daemon", "bad_origin"},
+		{"a person's request", "codex", fmt.Sprint("admin:", own["request"]), "bad_origin"},
 	} {
-		id, _ := b.send(t, root, to("codex"))
-		if why := b.start(t, id, c.agent, "parent:"+c.parent); why != c.want {
+		if why := b.start(t, id, c.agent, c.origin); why != c.want {
 			t.Errorf("%s: %s, want %s", c.what, why, c.want)
 		}
-		right(id)
 	}
-	id, _ := b.send(t, root, to("codex", "asks", 1))
 	for _, form := range []string{strings.ToLower(id), id[len("task_"):], id + "0", "T42", ""} {
 		if why := b.start(t, form, "codex", "parent:"+root); why != "bad_task_id" {
 			t.Errorf("the id %q: %s", form, why)
@@ -666,13 +681,20 @@ func TestChildStates(t *testing.T) {
 // send passed the first check before one of them wrote its row. It is how many sends got each answer.
 func (b *busRig) race(t *testing.T, task string, args map[string]any, n int, meanwhile func()) map[string]int {
 	t.Helper()
-	var all, done sync.WaitGroup
-	all.Add(n)
+	var done sync.WaitGroup
+	var there atomic.Int32
+	all := make(chan struct{})
 	b.audits(func(rec map[string]any) error {
 		err := b.auth(rec)
 		if rec["type"] == "INTENT" && rec["name"] == "bus.task.send" {
-			all.Done()
-			all.Wait()
+			if int(there.Add(1)) == n {
+				close(all)
+			}
+			select {
+			case <-all:
+			case <-time.After(10 * time.Second):
+				t.Errorf("only %d of %d sends have an INTENT", there.Load(), n)
+			}
 			if meanwhile != nil {
 				meanwhile()
 			}
@@ -1140,7 +1162,7 @@ func TestAgentsListAndRemoval(t *testing.T) {
 		b.s.tasks.drainAudit() // the calls before it send their RESULTs in the background
 		was := b.chain()
 		l, _ := json.Marshal(b.request(b.task, "bus.agents.list", map[string]any{}))
-		out := strings.TrimSpace(string(b.s.line(sockGate, l)))
+		out := strings.TrimSpace(string(b.gate(l)))
 		if b.chain() != was {
 			t.Error("bus.agents.list wrote an audit record")
 		}
@@ -1230,8 +1252,8 @@ func TestSendOneBudget(t *testing.T) {
 	}
 }
 
-// ChainAgents' callers fail closed: a task whose chain is not §4.2's form reaches nothing and sends nothing, and one that is
-// not live has no agents.
+// ChainAgents' callers fail closed: a task whose chain is not §4.2's form reaches nothing, sends nothing and gets no child
+// that it sent before, and one that is not live has no agents.
 func TestAgentsOf(t *testing.T) {
 	b := newBusRig(t)
 	p := b.human(t, "claude", 0, "")
@@ -1240,10 +1262,14 @@ func TestAgentsOf(t *testing.T) {
 	if !slices.Equal(of(p), []string{"claude"}) || !slices.Equal(of(kid), []string{"claude", "codex"}) || of(ids.New(ids.Task)) != nil {
 		t.Errorf("agents: %q, %q, %q", of(p), of(kid), of(ids.New(ids.Task)))
 	}
+	sent, _ := b.send(t, kid, to("codex"))
 	for _, chain := range []string{`[]`, `["codex"]`, `["agent:claude","human:x","agent:codex"]`, `["human:x"]`, `{}`} {
 		b.s.db.Exec(`UPDATE task_registry SET chain=? WHERE task=?`, chain, kid)
 		if a := of(kid); len(a) != 0 {
 			t.Errorf("chain %s: %q", chain, a)
+		}
+		if why := b.start(t, sent, "codex", "parent:"+kid); why != "registry" {
+			t.Errorf("chain %s: a child of it starts: %q", chain, why)
 		}
 	}
 	b.s.db.Exec(`UPDATE task_registry SET chain='["agent:claude","human:x","agent:codex"]' WHERE task=?`, kid)
