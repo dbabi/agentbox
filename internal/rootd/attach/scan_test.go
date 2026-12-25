@@ -269,11 +269,16 @@ func (f failing) ReadAt(p []byte, off int64) (int, error) {
 	return n, f.err
 }
 
-// Packs that a session writes to hide a token from inPack, or to make it work without end. They are seeds for a fuzz
-// target of the milestone 7 list (#745).
-func TestInPackHostile(t *testing.T) {
-	defer func(c, m int64) { inflateCap, inflateMax = c, m }(inflateCap, inflateMax)
-	inflateCap, inflateMax = 4<<20, 1<<30
+type hostilePack struct {
+	name  string
+	f     file
+	found bool
+	err   error
+}
+
+// hostilePacks are packs that a session writes to hide a token from inPack, or to make it work without end, and what
+// inPack says of each: TestInPackHostile's cases, and seeds of FuzzInPack.
+func hostilePacks() []hostilePack {
 	head := []byte("PACK\x00\x00\x00\x02\x00\x00\x00\x01")
 	blob := func(at int, b []byte, level int) []byte { // a pack whose one object's stream starts at the byte at
 		return slices.Concat(head, make([]byte, at-len(head)-1), []byte{3 << 4}, deflate(b, level), make([]byte, 20))
@@ -287,13 +292,8 @@ func TestInPackHostile(t *testing.T) {
 	}
 	// each 7 bytes start a stream, whose stored block of 65,529 bytes ends where a later one's block starts: so each stream
 	// covers the rest of the pack
-	nest := append(head, bytes.Repeat([]byte("\x78\x01\x00\xf9\xff\x06\x00"), 1<<20/7)...)
-	for _, tc := range []struct {
-		name  string
-		f     file
-		found bool
-		err   error
-	}{
+	nest := append(head, bytes.Repeat([]byte("\x78\x01\x00\xf9\xff\x06\x00"), 1<<19/7)...)
+	return []hostilePack{
 		{"a stream that starts before the window's last byte", memFile(blob(chunk-2, []byte(access), 6)), true, nil},
 		{"a stream that starts at the window's last byte", memFile(blob(chunk-1, []byte(access), 6)), true, nil},
 		{"a stream that starts at the next window", memFile(blob(chunk, []byte(access), 6)), true, nil},
@@ -309,7 +309,13 @@ func TestInPackHostile(t *testing.T) {
 		{"a disk that fails inside an object", failing{memFile(blob(100, long, zlib.HuffmanOnly)), 2 * chunk, errDisk}, false, errDisk},
 		{"a pack cut while it is read", failing{memFile(blob(3*chunk, []byte(access), 6)), 2*chunk + 1, io.EOF}, false, nil},
 		{"a pack cut inside an object while it is read", failing{memFile(blob(100, long, zlib.HuffmanOnly)), 2 * chunk, io.EOF}, false, nil},
-	} {
+	}
+}
+
+func TestInPackHostile(t *testing.T) {
+	defer func(c, m int64) { inflateCap, inflateMax = c, m }(inflateCap, inflateMax)
+	inflateCap, inflateMax = 4<<20, 1<<30
+	for _, tc := range hostilePacks() {
 		m := newMatcher([]string{access})
 		if found, err := m.inPack(tc.f, inflateCap); found != tc.found || err != tc.err {
 			t.Errorf("%s: %v %v, want %v %v", tc.name, found, err, tc.found, tc.err)

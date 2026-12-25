@@ -188,9 +188,7 @@ func TestResolveApp(t *testing.T) {
 	}
 }
 
-// appListsSeeds are FuzzAppLists' seeds: an app list's file name and its bytes. They are held as a table until #745's
-// pull request 2 makes it a target: to make it one, f.Add each of them, then
-// f.Fuzz(func(t *testing.T, name string, b []byte) { checkAppLists(t, name, b) }).
+// appListsSeeds are FuzzAppLists' seeds: an app list's file name and its bytes.
 var appListsSeeds = []struct{ name, body string }{
 	{"app-7", "own.example.com:443\n"}, {"app-7", "# app 7\n\nOwn.Example.COM:8443 # note\n"}, {"app-999", "a.example.com:443\nb.example.com:443\n"},
 	{"app-1", "api.anthropic.com:443\nproxy.golang.org:443\n"}, {"app-7", "1.2.3.4:443\n"}, {"app-7", "own.example.com:0443\n"},
@@ -199,8 +197,9 @@ var appListsSeeds = []struct{ name, body string }{
 	{"app-7 ", "own.example.com:443\n"}, {"app-99999999999999999999", "own.example.com:443\n"}, {"app-7.list", "own.example.com:443\n"},
 }
 
-// checkAppLists: whatever an app list file holds, the load fails or its entries go to the one app its name spells, never
-// to an agent, common.list or a broker, no vendor or deputy host passes, and the entries write back to the same list.
+// checkAppLists is FuzzAppLists' body: whatever an app list file holds, the load fails or its entries go to the one app
+// its name spells, never to an agent, common.list or a broker, no vendor or deputy host passes, and the entries write
+// back to the same list.
 func checkAppLists(t *testing.T, name string, b []byte) {
 	if strings.ContainsAny(name, "/\x00") || !strings.HasPrefix(name, "app-") || len(name) > 200 {
 		return
@@ -237,8 +236,9 @@ func checkAppLists(t *testing.T, name string, b []byte) {
 	}
 }
 
-func TestAppListsFuzzSeeds(t *testing.T) {
+func FuzzAppLists(f *testing.F) {
 	for _, s := range appListsSeeds {
-		checkAppLists(t, s.name, []byte(s.body))
+		f.Add(s.name, []byte(s.body))
 	}
+	f.Fuzz(checkAppLists)
 }

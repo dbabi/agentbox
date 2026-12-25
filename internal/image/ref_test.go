@@ -68,8 +68,8 @@ func TestParseRef(t *testing.T) {
 	}
 }
 
-// checkRef is FuzzRef's body (#745 lands the target): a ref ParseRef takes prints back to its input, which system.info's
-// grammar (ops.KindBases) takes too, and it names a host, a repo and a sha256.
+// checkRef is FuzzRef's body: a ref ParseRef takes prints back to its input, which system.info's grammar (ops.KindBases)
+// takes too, and it names a host, a repo and a sha256.
 func checkRef(t *testing.T, s string) {
 	r, err := ParseRef(s)
 	if err != nil {
@@ -91,8 +91,9 @@ var refSeeds = []string{pinned, "localhost:5000/a/b_c@sha256:" + strings.Repeat(
 	"r.example:65536/x@sha256:" + strings.Repeat("0", 64), "r.example/x:t@sha256:" + strings.Repeat("0", 63), "", "@", "a/b@sha256:",
 	"r.example/a__b--c.d/e:" + strings.Repeat("Z", 128) + "@sha256:" + strings.Repeat("f", 64)}
 
-func TestRefFuzzSeeds(t *testing.T) {
+func FuzzRef(f *testing.F) {
 	for _, s := range refSeeds {
-		checkRef(t, s)
+		f.Add(s)
 	}
+	f.Fuzz(checkRef)
 }
