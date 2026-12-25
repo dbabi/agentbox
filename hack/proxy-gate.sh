@@ -1,6 +1,6 @@
 #!/bin/sh
 # Milestone 5 gate for the egress proxy (#17; PLAN.md row 7-8; ARCHITECTURE.md §2, §2.1, §5.6, §6.1, §6.2, §6.3,
-# Appendix B) on the local arm64 QEMU VM, none mode.
+# Appendix B) on the local QEMU VM, none mode.
 #   hack/proxy-gate.sh [install|release|checks ...]   default: install checks
 # install  hack/gate.sh none: make release, the unattended install and firstboot, so agentbox-proxy, its socket unit,
 #          rootd and the task image arrive the real way.

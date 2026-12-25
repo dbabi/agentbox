@@ -1,6 +1,6 @@
 #!/bin/sh
 # App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747,
-# #748, #27, #750, #749, #752) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
+# #748, #27, #750, #749, #752) on the local QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
 # with a fake agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress, then its
 # exposure on the tailnet, then its logs, rollback and removal.
 #   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure|lifecycle ...]

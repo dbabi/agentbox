@@ -1,8 +1,8 @@
 #!/bin/sh
-# Cedar policy gate (PLAN.md row 9-10; ARCHITECTURE.md §5.2, Appendix D; issue #345) on the local QEMU VM, arm64 UEFI,
+# Cedar policy gate (PLAN.md row 9-10; ARCHITECTURE.md §5.2, Appendix D; issue #345) on the local QEMU VM, UEFI,
 # none mode, through the real install and release pipeline.
 #   hack/policy-gate.sh [uefi|bios] [install|release|checks ...]   default: install checks
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so both daemons reach the box the real
 #          way, with Appendix D in their binary and no policy file.
 # release  installs this checkout as a new release on the running VM with its own install.sh and restarts rootd and

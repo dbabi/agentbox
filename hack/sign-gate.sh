@@ -1,5 +1,5 @@
 #!/bin/sh
-# Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local arm64 QEMU VM, none
+# Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local QEMU VM, none
 # mode, through the real seed, firstboot, reconcile and sshd.
 #   hack/sign-gate.sh [install|release|checks|sshsig|laptop|heads ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the seed's approver file, the

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Weeks 5-6 gate for the v5.3 task additions (PLAN.md row 5-6; PROPOSALS-v5.3 A-G1, A-G2, C-G2; ARCHITECTURE.md §4.2,
-# §5.6, §8 Exports, Appendix C) on the local arm64 QEMU VM, none mode.
+# §5.6, §8 Exports, Appendix C) on the local QEMU VM, none mode.
 #   hack/taskenv-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, the CLI and the units arrive
 #          the real way.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # OS executor gate (#29, milestone 7; ARCHITECTURE.md §3.3 steps 3 to 7, §5.2, §15 row 11-12) on the local QEMU VM,
-# arm64 UEFI, none mode, with internet: the Ubuntu archive and Tailscale's repository. Agents oa and ob ask for
+# UEFI, none mode, with internet: the Ubuntu archive and Tailscale's repository. Agents oa and ob ask for
 # packages; every approval is ssh-keygen -Y sign on the Mac by approver #1, the VM key, over the row's H.
 #   hack/osexec-gate.sh [uefi|bios] [install|release|refused|stops|fallback|trial|room ...]
 #   default: install refused stops fallback trial room (m7-os-exec)

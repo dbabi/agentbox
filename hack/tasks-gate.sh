@@ -1,6 +1,6 @@
 #!/bin/sh
 # Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106 and #155) on the local QEMU
-# VM, arm64 UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
+# VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/tasks-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so podman, the units, the seccomp
 #          profile and the PAM line arrive the real way.

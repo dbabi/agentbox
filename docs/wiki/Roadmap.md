@@ -27,7 +27,7 @@ agentbox is built in nine milestones, in this order. Each one ends with a gate: 
 
 ## Milestone 1: what passed
 
-All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with Secure Boot on. The BIOS gates ran on amd64 under software emulation, and they now also run under KVM in CI.
+All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with Secure Boot on. The BIOS gates ran on amd64 under software emulation, and they now also run under KVM in CI. So do the UEFI gates, on amd64 with Secure Boot on.
 
 - Unattended install in all three encryption modes: `none`, `tpm2` and `tpm2+tang`.
 - With Tang down, the disk stays locked. With Tang back, it unlocks with no input. A typed recovery key also unlocks it.
@@ -42,8 +42,6 @@ All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with S
 | Item | State |
 |---|---|
 | The install and `os apply` checks on a real x86 PC, the last step of the milestone 1 gate | Not run. No real hardware has run agentbox. |
-| amd64 UEFI install | Not run on `main`. It ran in VMs on a test branch, in all three modes. |
-| `os apply` on amd64 | Its power cuts run in CI on the amd64 BIOS VM. Its other gates ran there and on amd64 UEFI on branches only. |
 | Power cuts during `os apply` in `none` and `tpm2+tang` modes | Not run. QMP power cuts ran in `tpm2` mode only. |
 
 ## Milestone 2: what passed

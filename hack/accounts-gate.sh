@@ -1,5 +1,5 @@
 #!/bin/sh
-# Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, arm64 UEFI, none mode.
+# Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, UEFI, none mode.
 #   hack/accounts-gate.sh [install|checks|apps ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentbox-accounts.service and
 #          the regenerated gen/ reach the box by the real path (make release, install.sh).

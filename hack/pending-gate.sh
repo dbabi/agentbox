@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pending ops gate (PLAN.md row 9-10; ARCHITECTURE.md §5.2, §5.3, §5.4; issues #350 and #351) on the local arm64 QEMU
+# Pending ops gate (PLAN.md row 9-10; ARCHITECTURE.md §5.2, §5.3, §5.4; issues #350 and #351) on the local QEMU
 # VM, none mode, through the real rootd, agentboxd, auditd and agentbox-git.
 #   hack/pending-gate.sh [install|release|checks|recover ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline.

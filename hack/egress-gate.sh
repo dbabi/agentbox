@@ -1,5 +1,5 @@
 #!/bin/sh
-# Egress grants gate (PLAN.md row 9-10; ARCHITECTURE.md §4.2, §5.3, §5.4, §6.2; issue #359) on the local arm64 QEMU
+# Egress grants gate (PLAN.md row 9-10; ARCHITECTURE.md §4.2, §5.3, §5.4, §6.2; issue #359) on the local QEMU
 # VM, none mode, through the real rootd, agentboxd and auditd, with the Mac as the laptop that signs.
 #   hack/egress-gate.sh [install|release|egress ...]   default: install egress
 # install  hack/gate.sh none: the unattended install and the release pipeline, whose CLI for the Mac the laptop runs.

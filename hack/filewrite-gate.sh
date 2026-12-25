@@ -1,5 +1,5 @@
 #!/bin/sh
-# file.write gate (PLAN.md row 11-12; ARCHITECTURE.md §5.2, §5.3, §5.4; issue #28) on the local arm64 QEMU VM, none
+# file.write gate (PLAN.md row 11-12; ARCHITECTURE.md §5.2, §5.3, §5.4; issue #28) on the local QEMU VM, none
 # mode, through the real rootd, auditd and agentboxd: a write under an agent's own app's store.
 #   hack/filewrite-gate.sh [install|release|checks|races|recover ...]   default: install checks races recover
 # install  hack/gate.sh none: the unattended install and the release pipeline.

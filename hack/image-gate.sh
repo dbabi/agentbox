@@ -1,6 +1,6 @@
 #!/bin/sh
 # Task image integrity and config lint gate (issues #102 and #109; ARCHITECTURE.md §4.2), and the image bases gate
-# (#173, §5.3), on the local QEMU VM, arm64 UEFI, none mode, through the real rootd, agentboxd and auditd and podman.
+# (#173, §5.3), on the local QEMU VM, UEFI, none mode, through the real rootd, agentboxd and auditd and podman.
 #   hack/image-gate.sh [install|checks|bases|hub ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the task image and SHA256SUMS
 #          reach the box inside the signed release (install.sh).

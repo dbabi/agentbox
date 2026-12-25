@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unit and rollback gate (#743, milestone 7; ARCHITECTURE.md §3.3, §5.2, §5.3, §15 row 11-12) on the local QEMU VM, arm64
+# Unit and rollback gate (#743, milestone 7; ARCHITECTURE.md §3.3, §5.2, §5.3, §15 row 11-12) on the local QEMU VM,
 # UEFI. Agent ua asks, boxadmin plans, and root applies. Every approval is ssh-keygen -Y sign on the Mac by approver #1,
 # the VM key, over the row's H.
 #   hack/unit-rollback-gate.sh none|tpm2 [uefi|bios] [install|setup|refusals|units|rollback|packages ...]

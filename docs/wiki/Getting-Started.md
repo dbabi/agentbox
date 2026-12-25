@@ -276,7 +276,6 @@ Know this before you install on real hardware:
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed (`--ssh-from`) and Tailscale traffic. Put the box on a network you trust.
 - There are no automatic security updates. Nothing updates packages by itself. An admin can upgrade a named package with `os plan --install PKG` and a signature on the laptop. There is no upgrade-all command yet, and no agentbox command updates the packages it protects, such as the kernel and OpenSSH.
 - The agentbox release on the box cannot be updated. A new release means a reinstall.
-- On amd64, the VM tests boot legacy BIOS. UEFI has run only on a test branch.
 
 ### What you need
 

@@ -5,7 +5,7 @@
 # audit chain and once to ntfy, and how rootd's row of the change ended.
 #   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health|bootchain ...]
 #   default: the first five, in order; proposed, signed, health and bootchain run only when named
-# uefi (default) is the arm64 VM, bios the amd64 one under TCG (hack/gate.sh's boot modes).
+# uefi (default) is the host's arch, bios amd64 under TCG (hack/gate.sh's boot modes).
 # install  hack/gate.sh's unattended install and install checks.
 # setup    checks what firstboot left (gate.sh's release as /var/lib/agentbox/current, agentbox-health.timer enabled,
 #          `os mark-last-good` run, which refuses from then on), and refreshes the apt lists that a change is planned

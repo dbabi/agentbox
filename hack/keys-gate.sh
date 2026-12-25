@@ -1,6 +1,6 @@
 #!/bin/sh
 # Milestone 5 gate for the keys broker (issues #18, #108, #115, #164; PLAN.md row 7-8; PROPOSALS-v5.3 C-G4's keys half, A-G13
-# for agentbox-keys; ARCHITECTURE.md §4.3, §6.3) on the local arm64 QEMU VM, none mode (AGENTBOX_KEYS_MODE=tpm2: tpm2).
+# for agentbox-keys; ARCHITECTURE.md §4.3, §6.3) on the local QEMU VM, none mode (AGENTBOX_KEYS_MODE=tpm2: tpm2).
 #   hack/keys-gate.sh [install|checks|apply ...]   default: install checks
 # install  hack/gate.sh none (or tpm2): the unattended install and the release pipeline.
 # checks   installs this checkout's release on the box (make release, install.sh, a reboot), so agentbox-keys, its

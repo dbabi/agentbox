@@ -1,5 +1,5 @@
 #!/bin/sh
-# Workspace ops gate (PLAN.md row 11-12; ARCHITECTURE.md §4.1, §5.3, §5.4; issue #30) on the local arm64 QEMU VM, none
+# Workspace ops gate (PLAN.md row 11-12; ARCHITECTURE.md §4.1, §5.3, §5.4; issue #30) on the local QEMU VM, none
 # mode, through the real rootd, agentboxd, auditd and the proxy: an agent's workspace.snapshot and workspace.restore,
 # and the one lock per workspace they share with a task's start snapshot and an undo's restore.
 #   hack/workspace-gate.sh [install|release|hold|restore|phone ...]   default: install hold restore phone

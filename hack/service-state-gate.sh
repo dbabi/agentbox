@@ -1,6 +1,6 @@
 #!/bin/sh
 # Service-state gate (#573, milestone 7; ARCHITECTURE.md §3.2, §3.3 steps 5 to 7, §15 row 11-12) on the local QEMU VM,
-# arm64 UEFI, none mode, with internet: the Ubuntu archive, Tailscale's repository, which every plan needs, and GitHub for
+# UEFI, none mode, with internet: the Ubuntu archive, Tailscale's repository, which every plan needs, and GitHub for
 # upstream's ntfy 2.14.0, which hack/SHA256SUMS pins.
 #   hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone ...]
 #   default: all five, in order (m7-service-state)

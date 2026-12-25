@@ -1,5 +1,5 @@
 #!/bin/sh
-# Task image gate (#757; ARCHITECTURE.md §2, §4.2, §13) on the local QEMU VM, arm64 UEFI, none mode, through the real
+# Task image gate (#757; ARCHITECTURE.md §2, §4.2, §13) on the local QEMU VM, UEFI, none mode, through the real
 # rootd, agentboxd and auditd: the box builds its own task image, and its tasks and attach sessions run it. It needs the
 # internet and takes about an hour.
 #   hack/taskimage-gate.sh [uefi|bios] [install|build|checks|fetch|clis ...]   default: all five, in order

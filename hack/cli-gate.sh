@@ -1,5 +1,5 @@
 #!/bin/sh
-# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #122, #164; ARCHITECTURE.md §4.2) on the local arm64 QEMU
+# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #122, #164; ARCHITECTURE.md §4.2) on the local QEMU
 # VM, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/cli-gate.sh [install|checks|mcp|floor ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline.

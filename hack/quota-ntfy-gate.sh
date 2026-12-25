@@ -1,8 +1,8 @@
 #!/bin/sh
 # Week 3 gates for the disk reserve and packaged ntfy (PLAN.md row 3, ARCHITECTURE.md §2, §2.1, §3.2, §4.1, §6.1) on
-# the local QEMU VM, arm64 UEFI, none mode.
+# the local QEMU VM, UEFI, none mode.
 #   hack/quota-ntfy-gate.sh [uefi|bios] [install|quota|ntfy|cas ...]   default: install quota ntfy, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline; firstboot's install.sh puts in the
 #          ntfy package and agentbox-reconcile sets up quotas and ntfy.
 # quota    full-mode quotas, 2/0 over every fillable store, limited so that max(10%, 4 GiB) stays free when it is full;
