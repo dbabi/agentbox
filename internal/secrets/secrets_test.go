@@ -336,10 +336,11 @@ func TestScanNames(t *testing.T) {
 	if r, err := Scan(big, Input{}); err == nil || r.Stopped == nil || r.Stopped.Why != wsfs.TooMany {
 		t.Errorf("too many dirs with a path that isn't shown: %.200v", err)
 	}
-	for _, bad := range []Stop{{[]byte("a"), "why"}, {nil, wsfs.TooDeep}, {[]byte("/a"), wsfs.TooDeep}, {[]byte("../a"), wsfs.TooMany}, {[]byte("a/.."), wsfs.TooMany}, {[]byte(".."), wsfs.TooMany}, {[]byte("a\x00b"), wsfs.TooMany}} {
+	for _, bad := range []Stop{{[]byte("a"), "why"}, {nil, wsfs.TooDeep}, {[]byte("/a"), wsfs.TooDeep}, {[]byte("../a"), wsfs.TooMany}, {[]byte("a/.."), wsfs.TooMany}, {[]byte(".."), wsfs.TooMany}, {[]byte("a\x00b"), wsfs.TooMany},
+		{[]byte(strings.Repeat("a/", 1<<15-1) + "aa"), wsfs.TooMany}} { // 64 KiB, one byte more than a walk's longest
 		var te *wsfs.TreeError
 		if err := bad.Err("/w"); err == nil || errors.As(err, &te) {
-			t.Errorf("a stop no walk makes, %q: %v", bad, err)
+			t.Errorf("a stop no walk makes, %.200q: %.200v", bad, err)
 		}
 	}
 }

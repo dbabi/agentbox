@@ -60,10 +60,11 @@ type Stop struct {
 	Why  string `json:"why"`
 }
 
-// Err is the walk's error again, for the tree at root, which the scan had at a path of its own.
+// Err is the walk's error again, for the tree at root, which the scan had at a path of its own. A walk's path has at most
+// wsfs.MaxDepth names, of up to 255 bytes each.
 func (s *Stop) Err(root string) error {
 	p := string(s.Path)
-	if s.Why != wsfs.TooMany && s.Why != wsfs.TooDeep || p == "" || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "\x00") {
+	if s.Why != wsfs.TooMany && s.Why != wsfs.TooDeep || p == "" || len(p) >= 256*wsfs.MaxDepth || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "\x00") {
 		return fmt.Errorf("the scan report has a bad stop %.200q %.200q", p, s.Why)
 	}
 	return &wsfs.TreeError{Root: root, Path: p, Why: s.Why}
