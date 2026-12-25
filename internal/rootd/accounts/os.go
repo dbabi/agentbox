@@ -411,7 +411,12 @@ func endUser(name string, id int) error {
 // agent's snapshots and undo leftovers in its 1/N, an archive straight under 2/0, since its 1/N is gone, and a retired
 // app's archive in its owner's 1/N while the owner is active, else under 2/0 too. One rescan then counts what any
 // assign left inconsistent (#209).
+//
+// Before any of it, cron becomes root's alone (ensureCron), so no user it makes can use crontab.
 func Reconcile(db *sql.DB, live bool) error {
+	if err := ensureCron(); err != nil {
+		return err
+	}
 	all, err := List(db)
 	if err != nil {
 		return err
