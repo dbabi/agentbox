@@ -587,8 +587,8 @@ func floorOf(d ops.Denial) time.Duration {
 }
 
 // #23: task_denials keeps each denial rootd returns to a live task (task, id, code, what, op, by), before the reply,
-// but not TASK_ENDED or NEEDS_SIGNATURE. The stop that ends the task deletes its rows, and rootd's start deletes the
-// rows of tasks that ended.
+// but not TASK_ENDED or NEEDS_SIGNATURE. The stop that ends the task deletes its rows, a denial that gets the writer
+// after the stop adds none, and rootd's start deletes the rows of tasks that ended.
 func TestTaskDenials(t *testing.T) {
 	g := newGitRig(t)
 	rows := func(task string) []string {
@@ -620,6 +620,10 @@ func TestTaskDenials(t *testing.T) {
 	}
 	if got := rows(g.task); len(got) != 0 || len(rows(other)) != 1 {
 		t.Fatalf("after the stop: %q, the other task's %q", got, rows(other))
+	}
+	g.s.recordDenial(g.task, reply{"ok": false, "denial": d1})
+	if got := rows(g.task); len(got) != 0 {
+		t.Fatalf("a denial after the stop: %q", got)
 	}
 	// a row of a task that ended, which no stop deleted, goes at rootd's start
 	g.s.db.Exec(`INSERT INTO task_denials VALUES(?, 'dn_LEFT', 'BUSY', '', 'repo.push', 'floor', 1)`, g.task)
