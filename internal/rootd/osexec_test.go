@@ -906,18 +906,11 @@ func TestOSReconcile(t *testing.T) {
 			if st != tc.state || l.state != tc.after || st == "failed" && (reason != "EFFECT_FAILED" || slices.Contains(m.disk, 4) || m.trial != nil) {
 				t.Errorf("%s %s, the lock %+v, disk %v; want %s with the lock %q", st, reason, l, m.disk, tc.state, tc.after)
 			}
-			if tc.detail != "" {
-				found := false
-				for i := 0; i < 200 && !found; i++ { // the DENY record goes to auditd on its own goroutine
-					m.s.denyTask.Flush(ids.Task)
-					for _, r := range m.records("DENY", 0) {
-						found = found || strings.Contains(fmt.Sprint(r["detail"]), tc.detail)
-					}
-					time.Sleep(time.Millisecond)
-				}
-				if !found {
-					t.Errorf("no DENY record says %q", tc.detail)
-				}
+			if tc.detail != "" && !eventually(func() bool { // the DENY record goes to auditd on its own goroutine
+				m.s.denyTask.Flush(ids.Task)
+				return slices.ContainsFunc(m.records("DENY", 0), func(r map[string]any) bool { return strings.Contains(fmt.Sprint(r["detail"]), tc.detail) })
+			}) {
+				t.Errorf("no DENY record says %q", tc.detail)
 			}
 		})
 	}

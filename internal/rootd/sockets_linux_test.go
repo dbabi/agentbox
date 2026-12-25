@@ -110,7 +110,7 @@ func TestApproveServe(t *testing.T) {
 	if b, err := io.ReadAll(rd); len(b) != 0 || err != nil {
 		t.Errorf("after the long line: %q, %v", b, err)
 	}
-	if counts, _ := x.alertCounts(); len(counts) != 1 || counts[0] != "1 <nil>" {
+	if counts, _ := x.alertCounts(1); len(counts) != 1 || counts[0] != "1 <nil>" {
 		t.Errorf("the long line's ALERT: %v", counts)
 	}
 	// SCM_RIGHTS: the connection ends, with no reply

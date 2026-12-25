@@ -350,3 +350,25 @@ func TestMakeHold(t *testing.T) {
 		}
 	}
 }
+
+// A failed build's store that can't be deleted is gigabytes on the disk: the log names it (#903).
+func TestMakeStoreStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root deletes a file in a 0500 dir")
+	}
+	r := newMakeRig(t)
+	var stuck, said string
+	r.Logf = func(f string, a ...any) { said += fmt.Sprintf(f, a...) + "\n" }
+	r.buildErr = errors.New("the unit failed")
+	r.built = func(work string) {
+		stuck = filepath.Join(work, "sub")
+		os.Mkdir(stuck, 0o700)
+		os.WriteFile(filepath.Join(stuck, "a\nb"), nil, 0o600)
+		os.Chmod(stuck, 0o500)
+	}
+	_, err := r.Make(context.Background(), r.c)
+	os.Chmod(stuck, 0o700)
+	if err != r.buildErr || !strings.Contains(said, `can't delete the build's work dir: "unlinkat `+stuck+`/a\nb: `) {
+		t.Errorf("%v; the log says:\n%s", err, said)
+	}
+}
