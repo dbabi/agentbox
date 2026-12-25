@@ -457,9 +457,8 @@ func TestClaim(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	// a claim that comes once the row has run says executed too: the one INTENT and the one add show one run
-	if st, _ := g.state(id); ran.Load() == 0 || st != "executed" || g.intents(id) != 1 || added("c-ok") != 1 {
-		t.Errorf("20 claims at once: %d say executed, row %s, %d INTENTs, %d adds", ran.Load(), st, g.intents(id), added("c-ok"))
+	if st, _ := g.state(id); ran.Load() != 1 || st != "executed" || g.intents(id) != 1 || added("c-ok") != 1 {
+		t.Errorf("20 claims at once: %d ran, row %s, %d INTENTs, %d adds", ran.Load(), st, g.intents(id), added("c-ok"))
 	}
 	k := g.approver(t, "rev")
 	for _, c := range []struct {
