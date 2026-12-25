@@ -543,6 +543,9 @@ EOF
   vcheck "  ... the box rebooted before 06:00, and the trial commits" <<'EOF'
 hour && trialed shim && commits shim && once && here $(cat $N/m) && ! ver nano | grep '~gate$' && ! ver shim-signed | grep '~gate$'
 EOF
+  vcheck "  ... agentbox task result says that the reboot ended the task" <<'EOF'
+o=$($B task result --task $(cat $N/live) 2>&1) && exit 1; echo "$o"; echo "$o" | grep -xF "$(cat $N/live): no result (failed, reboot)"
+EOF
   vcheck "  ... the ESP and the MBR are as they were, with one alert that the loader's write waits for a signed change" <<'EOF'
 one() { [ "$(alerts bootchain_deferred | wc -l)" = $(( $(cat $N/deferred) + 1 )) ]; }
 loaders | diff $N/loaders - && within 60 one && cat $M/os/bootchain.json && [ "$(jl -b -u osbuild-apply@$(cat $N/m).service | grep -c '^agentbox: alert sent: an OS change that nobody signed has a boot loader update')" = 1 ]
