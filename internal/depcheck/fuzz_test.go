@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 )
 
@@ -59,7 +60,7 @@ func held(t *testing.T, eco string, ps []Pin, err error) bool {
 			t.Fatalf("%+v", p)
 		}
 		for _, s := range []string{p.Name, p.Version, p.File} {
-			if len(s) > 1024 || !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) {
+			if len(s) > 1024 || !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) || strings.ContainsAny(s, "\u2028\u2029") {
 				t.Fatalf("%+v", p)
 			}
 		}
@@ -124,7 +125,39 @@ func turns(t *testing.T, ps []Pin) {
 	}
 }
 
-// FuzzLockfile reads a go.mod, a go.work, a package.json or an npm lockfile twice and wants one answer.
+// modfiles checks the pins of a go.mod or a go.work against what modfile reads in the whole file. The reader gives it a
+// copy without the comments.
+func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
+	t.Helper()
+	var requires []*modfile.Require
+	var replaces []*modfile.Replace
+	if name == "go.mod" {
+		f, err := modfile.Parse(name, b, nil)
+		if err != nil {
+			t.Fatalf("pins of a file that modfile refuses: %v", err)
+		}
+		requires, replaces = f.Require, f.Replace
+	} else {
+		f, err := modfile.ParseWork(name, b, nil)
+		if err != nil {
+			t.Fatalf("pins of a file that modfile refuses: %v", err)
+		}
+		replaces = f.Replace
+	}
+	var want []Pin
+	for _, r := range requires {
+		want = append(want, Pin{Eco: "go", Name: r.Mod.Path, Version: r.Mod.Version})
+	}
+	for _, r := range replaces {
+		want = append(want, Pin{Eco: "go", Name: r.Old.Path, Version: from(r.Old.Version, strings.TrimSpace(r.New.Path+" "+r.New.Version))})
+	}
+	if !slices.Equal(ps, want) {
+		t.Fatalf("the pins are %+v, and modfile reads %+v", ps, want)
+	}
+}
+
+// FuzzLockfile reads a go.mod, a go.work, a package.json or an npm lockfile twice and wants one answer. That of the first
+// two is modfile's.
 func FuzzLockfile(f *testing.F) {
 	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock}}
 	add(f, kinds, []seed{
@@ -152,13 +185,16 @@ func FuzzLockfile(f *testing.F) {
 		}
 		if held(t, k.eco, ps, err) {
 			turns(t, ps)
+			if k.eco == "go" && len(b) < 1<<16 { // modfile can take gigabytes for a large file with comments
+				modfiles(t, k.name, b, ps)
+			}
 		}
 	})
 }
 
 // FuzzGoSum reads a go.sum, a modules.txt or a Go file's imports. No line of a file that is read may be lost, and no
-// path and no version leaves its grammar. The seeds hold a module inside another one's path, a replaced module and a
-// module in two versions, so there are paths to contest.
+// path and no version leaves its grammar. The imports are those that go/parser finds. The seeds hold a module inside
+// another one's path, a replaced module and a module in two versions, so there are paths to contest.
 func FuzzGoSum(f *testing.F) {
 	kinds := []kind{{"go.sum", "go", GoSum}, {"modules.txt", "go", ModulesTxt}, {"x.go", "go", GoImports}}
 	add(f, kinds, []seed{
@@ -167,10 +203,14 @@ func FuzzGoSum(f *testing.F) {
 			"a.b/c|v1.0.0 => ../c||vendor/a.b/c/\na.b/c/d|v1.1.0||vendor/a.b/c/d/\ne.f/g|v1.0.0\n"},
 		{"modules.txt", "# a.b/c v1.0.0\na.b/c\n# a.b/c v1.1.0\na.b/c\n# a.b v1.0.0\na.b\n", "a.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.1.0||vendor/a.b/c/\na.b|v1.0.0||vendor/a.b/\n"},
 		{"x.go", "package p\n\nimport (\n\t\"fmt\"\n\tx \"a.b/c/d\"\n)\nimport \"C\"\nvar _ = 1\n", "fmt||||direct\na.b/c/d||||direct\n"},
+		{"x.go", "package p; import (`a`; . \"\\x62\"); import _ \"a\" // x\nfunc f() {}\n", "a||||direct\nb||||direct\na||||direct\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]
 		ps, err := k.read(b)
+		if k.name == "x.go" {
+			imports(t, b, ps, err)
+		}
 		if !held(t, k.eco, ps, err) {
 			return
 		}
@@ -198,15 +238,48 @@ func FuzzGoSum(f *testing.F) {
 	})
 }
 
-// lostLine is a line of a file that no pin stands for, or "".
+// imports checks an answer of GoImports against go/parser. That takes every file with pins and finds the same imports in
+// it. And if it takes the whole of a file without pins, then a path in it is none that go takes.
+func imports(t *testing.T, b []byte, ps []Pin, err error) {
+	t.Helper()
+	mode := parser.ImportsOnly
+	if err != nil {
+		mode = 0
+	}
+	file, err2 := parser.ParseFile(token.NewFileSet(), "", b, mode)
+	if err2 != nil {
+		if err == nil {
+			t.Fatalf("pins of a file that go/parser refuses: %v", err2)
+		}
+		return
+	}
+	var want []Pin
+	good := true
+	for _, i := range file.Imports {
+		p, _ := strconv.Unquote(i.Path.Value)
+		if first, _, _ := strings.Cut(p, "/"); p != "C" && first != "." && first != ".." {
+			want = append(want, Pin{Eco: "go", Name: p, Direct: true})
+			good = good && len(p) <= 1024 && module.CheckImportPath(p) == nil
+		}
+	}
+	if err == nil && !slices.Equal(ps, want) || err != nil && good {
+		t.Fatalf("the pins are %+v, %v, and go/parser reads %+v", ps, err, want)
+	}
+}
+
+// lostLine is a line of a go.sum or a modules.txt that no pin stands for, or "".
 func lostLine(name string, b []byte, ps []Pin) string {
+	sums := map[Pin]bool{}
+	for _, p := range ps {
+		sums[p] = true
+	}
 	module := -1 // of modules.txt
 	for line := range strings.Lines(string(b)) {
 		fields := strings.Fields(line)
 		switch {
 		case len(fields) == 0:
 		case name == "go.sum":
-			if fields[2] != noGoMod && !slices.Contains(ps, Pin{Eco: "go", Name: fields[0], Version: fields[1], Hash: fields[2]}) {
+			if fields[2] != noGoMod && !sums[Pin{Eco: "go", Name: fields[0], Version: fields[1], Hash: fields[2]}] {
 				return line
 			}
 		case name == "modules.txt" && fields[0] == "#":
@@ -218,20 +291,6 @@ func lostLine(name string, b []byte, ps []Pin) string {
 			if module < 0 || ps[module].File == "" || !strings.HasPrefix("vendor/"+fields[0]+"/", ps[module].File) {
 				return line
 			}
-		}
-	}
-	if name != "x.go" {
-		return ""
-	}
-	// the imports of the whole file, if all of it parses
-	file, err := parser.ParseFile(token.NewFileSet(), "", b, 0)
-	if err != nil {
-		return ""
-	}
-	for _, i := range file.Imports {
-		p, _ := strconv.Unquote(i.Path.Value)
-		if first, _, _ := strings.Cut(p, "/"); p != "C" && first != "." && first != ".." && !slices.Contains(ps, Pin{Eco: "go", Name: p, Direct: true}) {
-			return p
 		}
 	}
 	return ""
@@ -291,10 +350,7 @@ func rows(t *testing.T, b []byte) (out [][]string) {
 		return out
 	}
 	for line := range strings.Lines(string(b)) {
-		if line = strings.TrimRight(line, "\r\n"); line == "" {
-			continue
-		}
-		row := strings.Split(line, ",")
+		row := strings.Split(strings.TrimRight(line, "\r\n"), ",")
 		if len(row) != 3 || row[0] == "" {
 			t.Fatalf("pins of a file with the row %q", line)
 		}

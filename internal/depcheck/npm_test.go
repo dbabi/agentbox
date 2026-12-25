@@ -51,6 +51,7 @@ l|=> file:lib||node_modules/l/
 		{"a tarball with a query", "/a/-/a-1.0.0.tgz", "/a/-/a-1.0.0.tgz?x", "a|1.0.0|", "a|1.0.0 => https://registry.npmjs.org/a/-/a-1.0.0.tgz?x|"},
 		{"a tarball outside a registry", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "https://e.example/a-1.0.0.tgz", "a|1.0.0|", "a|1.0.0 => https://e.example/a-1.0.0.tgz|"},
 		{"npm's form behind a fragment", "https://registry.npmjs.org/a/-/", "https://e.example/evil.tgz#/a/-/", "a|1.0.0|", "a|1.0.0 => https://e.example/evil.tgz#/a/-/a-1.0.0.tgz|"},
+		{"npm's form behind a query", "https://registry.npmjs.org/a/-/", "https://e.example/evil.tgz?/a/-/", "a|1.0.0|", "a|1.0.0 => https://e.example/evil.tgz?/a/-/a-1.0.0.tgz|"},
 		{"npm's form without a host", "https://registry.npmjs.org/a/-/", "https://a/-/", "a|1.0.0|", "a|1.0.0 => https://a/-/a-1.0.0.tgz|"},
 		{"npm's form in a file", "https://registry.npmjs.org/a/-/", "file:x/a/-/", "a|1.0.0|", "a|1.0.0 => file:x/a/-/a-1.0.0.tgz|"},
 		{"npm's form in 1,024 bytes", "https://registry.npmjs.org/a/-/", "https://e.example/" + long(990) + "/a/-/", "a|1.0.0|", "a|1.0.0 => https://e.example/" + long(990) + "|"},
@@ -92,6 +93,8 @@ l|=> file:lib||node_modules/l/
 
 		// which entries are pins
 		{"a package outside the project", `"lib": {`, `"../x/node_modules/y": {"version": "1.0.0"}, "lib": {`, "a|1.0.0|{sha512}|node_modules/a/\n", "y|1.0.0\na|1.0.0|{sha512}|node_modules/a/\n"},
+		{"packages of two workspaces that differ in case", `"lib": {`, `"LIB/node_modules/x": {"version": "1.0.0"}, "Lib/node_modules/x": {"version": "2.0.0"}, "lib": {`,
+			"a|1.0.0|{sha512}|node_modules/a/\n", "x|1.0.0||LIB/node_modules/x/\nx|2.0.0||Lib/node_modules/x/\na|1.0.0|{sha512}|node_modules/a/\n"},
 		{"a folder that came with its package", `"node_modules/al": {`, `"node_modules/a/packages/p": {}, "node_modules/@s/q/p": {"version": "x y"}, "node_modules/al": {`, "", ""},
 		{"such a folder of 1,024 bytes", `"node_modules/al": {`, `"node_modules/a/` + long(1022) + `": {}, "node_modules/al": {`, "", ""},
 		{"a package in such a folder", `"node_modules/al": {`, `"node_modules/a/packages/p/node_modules/q": {"version": "1.0.0"}, "node_modules/al": {`,
@@ -123,6 +126,7 @@ l|=> file:lib||node_modules/l/
 		{"an alias that is no name", `"name": "real"`, `"name": "re al"`, "", "syntax"},
 		{"an alias with two slashes", `"name": "real"`, `"name": "@s/re/al"`, "", "syntax"},
 		{"two folders that differ in case", `"node_modules/al": {`, `"node_modules/A": {"version": "1.0.0"}, "node_modules/al": {`, "", "syntax"},
+		{"two folders in one package that differ in case", `"node_modules/al": {`, `"node_modules/a/node_modules/C": {"version": "1.0.0"}, "node_modules/al": {`, "", "syntax"},
 		{"an entry of null", `"lib": {"name": "l", "version": "5.0.0"}`, `"lib": null`, "", "syntax"},
 		{"a folder of 1,025 bytes in a package", `"node_modules/al": {`, `"node_modules/a/` + long(1023) + `": {}, "node_modules/al": {`, "", "syntax"},
 		{"a tarball for a version", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tgz", "resolved"`, "", "syntax"},
@@ -151,7 +155,8 @@ l|=> file:lib||node_modules/l/
 		{"a truth for a resolved", `"https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, "true", "", "syntax at line 8"},
 		{"a number for a version", `"version": "1.0.0", "resolved"`, `"version": 1, "resolved"`, "", "syntax at line 8"},
 		{"a list for an integrity", `"integrity": "{sha512}"`, `"integrity": ["{sha512}"]`, "", "syntax at line 8"},
-		{"a list of packages", `"": {"name": "r", "version": "1.0.0", "workspaces": ["lib"]}`, `"": []`, "", "syntax at line 6"},
+		{"a list for an entry", `"": {"name": "r", "version": "1.0.0", "workspaces": ["lib"]}`, `"": []`, "", "syntax at line 6"},
+		{"a list of packages", `"packages": {`, `"packages": [], "x": {`, "", "syntax at line 5"},
 		{"version 0", `"lockfileVersion": 3`, `"lockfileVersion": 0`, "", "version"},
 		{"version 4", `"lockfileVersion": 3`, `"lockfileVersion": 4`, "", "version"},
 		{"version 3.0", `"lockfileVersion": 3`, `"lockfileVersion": 3.0`, "", "version"},
@@ -172,8 +177,9 @@ func TestNPMLinks(t *testing.T) {
 `, "l|=> file:lib||node_modules/l/\n"}.check(t, []change{
 		{"a folder outside the project", `"lib": {"name": "real"}, "node_modules/l": {"resolved": "lib"`, `"../lib/x y": {}, "node_modules/l": {"resolved": "../lib/x y"`, "file:lib", "file:../lib/x y"},
 		{"the project", `"resolved": "lib"`, `"resolved": ""`, "=> file:lib", "=> file:"},
-		{"a target that isn't in its shortest form", `"resolved": "lib"`, `"resolved": "./x/../lib/"`, "file:lib", "file:./x/../lib/"},
-		{"a name, a version and a hash of its own", `"link": true`, `"link": true, "name": "x", "version": "1.0.0", "integrity": "{sha384}"`, "", ""},
+		{"the project, as a period", `"resolved": "lib"`, `"resolved": "."`, "=> file:lib", "=> file:"},
+		{"a target that isn't in its shortest form", `"resolved": "lib"`, `"resolved": "./x/../lib/"`, "", ""},
+		{"a name, a version and a hash of its own", `"link": true`, `"link": true, "name": ".x y", "version": "^1 2", "integrity": "{sha384}"`, "", ""},
 		{"a package beside the link", `"link": true}`, `"link": true}, "node_modules/l0": {"version": "1.0.0"}`, "node_modules/l/\n", "node_modules/l/\nl0|1.0.0||node_modules/l0/\n"},
 		{"a package below the target", `"link": true}`, `"link": true}, "lib/node_modules/x": {"version": "1.0.0"}`, "l|", "x|1.0.0||lib/node_modules/x/\nl|"},
 		{"a target of 1,016 bytes, 1,024 in the pin", `"lib": {"name": "real"}, "node_modules/l": {"resolved": "lib"`, `"` + long(1016) + `": {}, "node_modules/l": {"resolved": "` + long(1016) + `"`,
@@ -184,6 +190,7 @@ func TestNPMLinks(t *testing.T) {
 		{"itself", `"resolved": "lib"`, `"resolved": "node_modules/l"`, "", "syntax"},
 		{"another link", `"resolved": "lib", "link": true}`, `"resolved": "node_modules/k", "link": true}, "node_modules/k": {"resolved": "lib", "link": true}`, "", "syntax"},
 		{"an absolute target", `"resolved": "lib"`, `"resolved": "/lib"`, "", "syntax"},
+		{"a target with a line end of Unicode", `"lib": {"name": "real"}, "node_modules/l": {"resolved": "lib"`, `"l\u2028b": {}, "node_modules/l": {"resolved": "l\u2028b"`, "", "syntax"},
 		{"no target", `"resolved": "lib", `, "", "", "syntax"},
 		{"a target of false", `"resolved": "lib"`, `"resolved": false`, "", "syntax"},
 		{"a target of null", `"resolved": "lib"`, `"resolved": null`, "", "syntax"},
@@ -264,8 +271,7 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"an alias for a name without a scope", `npm:@s/real@4.0.0", "resolved": "https://registry.npmjs.org/@s/real/`, `npm:real@4.0.0", "resolved": "https://registry.npmjs.org/real/`, "@s/real|", "real|"},
 		{"an alias for a name of one letter", `npm:@s/real@4.0.0", "resolved": "https://registry.npmjs.org/@s/real/-/real-`, `npm:r@4.0.0", "resolved": "https://registry.npmjs.org/r/-/r-`, "@s/real|", "r|"},
 		{"a version of 1,024 bytes", `"5.0.0"`, `"` + long(1024) + `"`, "d|5.0.0|", "d|" + long(1024) + "|"},
-		{"git with a hash", `"from": "g@github:x/g"`, `"integrity": "{sha512}"`, " g@github:x/g|", "|"},
-		{"git with a hash and a from", `"from": "g@github:x/g"`, `"from": "g@github:x/g", "integrity": "{sha512}"`, " g@github:x/g|", "|"},
+		{"git without a from", `, "from": "g@github:x/g"`, "", " g@github:x/g|", "|"},
 		{"a tarball without a hash", `t.tgz", "integrity": "{sha384}"`, `t.tgz"`, "|{sha384}|", "||"},
 		{"a tarball in a file", "https://e.example/t.tgz", "file:t/t.TGZ", "https://e.example/t.tgz", "file:t/t.TGZ"},
 		{"a link to a folder outside", "file:lib", "file:../lib", "l|=> file:lib||node_modules/l/\nd|5.0.0||lib/node_modules/d/", "l|=> file:../lib||node_modules/l/\nd|5.0.0"},
@@ -275,6 +281,7 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a link to the project, with its own packages again", `"file:lib", "dependencies": {"d": {"version": "5.0.0"}}`, `"file:", "dependencies": {"t": {"version": "https://e.example/t.tgz", "integrity": "{sha384}"}}`,
 			"l|=> file:lib||node_modules/l/\nd|5.0.0||lib/node_modules/d/\nt|=> https://e.example/t.tgz|{sha384}|node_modules/t/\n", "l|=> file:||node_modules/l/\nt|=> https://e.example/t.tgz|{sha384}|node_modules/t/\n"},
 		{"two links to one folder", `"t": {`, `"m": {"version": "file:./lib", "dependencies": {"d": {"version": "5.0.0"}}}, "t": {`, "t|", "m|=> file:./lib||node_modules/m/\nt|"},
+		{"a folder with a ~ in its name", "file:lib", "file:~x/l~", "l|=> file:lib||node_modules/l/\nd|5.0.0||lib/node_modules/d/", "l|=> file:~x/l~||node_modules/l/\nd|5.0.0||~x/l~/node_modules/d/"},
 		{"a link that isn't one", `"bundled": true`, `"bundled": true, "link": true`, "", ""},
 		{"a list of null", `"dependencies": {"d": {"version": "5.0.0"}}`, `"dependencies": null`, "d|5.0.0||lib/node_modules/d/\n", ""},
 
@@ -286,7 +293,9 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a name that is too long in its folder", `"@s/b": {`, `"` + long(997) + `": {`, "", "syntax"},
 		{"a folder of 1,025 bytes outside", `"file:lib", "dependencies": {"d"`, `"file:../lib", "dependencies": {"` + long(1004) + `"`, "", "syntax"},
 		{"an entry of null", `{"version": "5.0.0"}`, "null", "", "syntax"},
+		{"a list of packages", "\"dependencies\": {\n    \"a\"", "\"dependencies\": [], \"x\": {\n    \"a\"", "", "syntax at line 3"},
 		{"a from with no version", `"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"from": "github:x/a"`, "", "syntax"},
+		{"a resolved with no version", `"version": "1.0.0", `, "", "", "syntax"},
 		{"a from of a folder", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`, `"from": "file:../a"`, "", "syntax"},
 		{"a from with no scheme", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`, `"from": "x/a"`, "", "syntax"},
 		{"a folder for a resolved", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "file:a", "", "syntax"},
@@ -295,6 +304,8 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"an alias with an empty version", "npm:@s/real@4.0.0", "npm:@s/real@", "", "syntax"},
 		{"an alias with a range", "npm:@s/real@4.0.0", "npm:@s/real@^4.0.0", "", "syntax"},
 		{"an alias that is no name", "npm:@s/real@4.0.0", "npm:.real@4.0.0", "", "syntax"},
+		{"git with a hash", `"from": "g@github:x/g"`, `"integrity": "{sha512}"`, "", "syntax"},
+		{"git with a hash and a from", `"from": "g@github:x/g"`, `"from": "g@github:x/g", "integrity": "{sha512}"`, "", "syntax"},
 		{"git with a resolved", `"from": "g@github:x/g"`, `"resolved": "https://registry.npmjs.org/g/-/g-1.0.0.tgz"`, "", "syntax"},
 		{"a tarball with a resolved", `t.tgz", "integrity"`, `t.tgz", "resolved": "https://registry.npmjs.org/t/-/t-1.0.0.tgz", "integrity"`, "", "syntax"},
 		{"a tarball with a from", `t.tgz", "integrity"`, `t.tgz", "from": "github:x/t", "integrity"`, "", "syntax"},
@@ -303,15 +314,18 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a folder without file:", "file:lib", "../lib", "", "syntax"},
 		{"an absolute folder", "file:lib", "file:/lib", "", "syntax"},
 		{"a folder at home", "file:lib", "file:~/lib", "", "syntax"},
-		{"a folder on a drive", "file:lib", "file:C:lib", "", "syntax"},
+		{"a folder at home, written in another way", "file:lib", "file:x/../../~/lib", "", "syntax"},
+		{"the home folder", "file:lib", "file:~", "", "syntax"},
+		{"a folder on a drive", "file:lib", "file:C:/lib", "", "syntax"},
+		{"a folder with a : in its name", "file:lib", "file:x:y", "", "syntax"},
 		{"a folder with a backslash", "file:lib", `file:lib\\x`, "", "syntax"},
 		{"a range for a version", `"version": "3.0.0"`, `"version": "~3.0.0"`, "", "syntax"},
 		{"a version of 1,025 bytes", `"5.0.0"`, `"` + long(1025) + `"`, "", "syntax"},
 	})
 }
 
-// TestNPMLock2: version 2 has both lists. A package comes from packages, and one that it lacks from dependencies, as in
-// arborist's Shrinkwrap.get (#952).
+// TestNPMLock2: version 2 has both lists. A package comes from packages, and one that it lacks from dependencies. What is
+// nested below a link lies in the folder that packages names (#952).
 func TestNPMLock2(t *testing.T) {
 	sample{"npm", NPMLock, `{
   "lockfileVersion": 2,
@@ -337,7 +351,7 @@ only|4.0.0||node_modules/only/
 			"b|2.0.1||node_modules/a/node_modules/b/\nl|=> file:lib||node_modules/l/\n"},
 		{"version 3 with dependencies", `"lockfileVersion": 2`, `"lockfileVersion": 3`, "", ""},
 		{"packages has it in another case", `"node_modules/a": {`, `"node_modules/A": {`, "", "syntax"},
-		{"no name in an entry that packages has", `"l": {"version"`, `".l": {"version"`, "", "syntax"},
+		{"no name in dependencies", `"l": {"version"`, `".l": {"version"`, "", "syntax"},
 	})
 }
 

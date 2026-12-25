@@ -102,7 +102,7 @@ func (l *list) npmLock(b []byte) error {
 	return t.addDeps("", in.Dependencies)
 }
 
-// npmTree is a lockfile's packages, and the pins so far by their folder, in lower case.
+// npmTree is a lockfile's packages, and the pins so far by their folder, in lower case from its first node_modules on.
 type npmTree struct {
 	*list
 	packages map[string]*npmPackage
@@ -110,12 +110,13 @@ type npmTree struct {
 }
 
 // put adds the pin of the package in a folder. Two links to one folder can both list what lies in it, which is then one
-// pin. Of two folders that differ only in case npm keeps one, so they are an error.
+// pin. Of two packages in one node_modules whose names differ only in case npm keeps one, so they are an error.
 func (t *npmTree) put(folder string, p Pin) error {
 	if inside(strings.TrimSuffix(folder, "/")) {
 		p.File = folder
 	}
-	key := strings.ToLower(folder)
+	at := strings.Index("/"+folder, "/node_modules/")
+	key := folder[:at] + strings.ToLower(folder[at:])
 	if q, ok := t.at[key]; ok {
 		if p != q {
 			return &Error{Reason: syntax}
@@ -136,15 +137,15 @@ func (t *npmTree) addPackages() error {
 			return bad
 		}
 		at := strings.LastIndex("/"+key, "/node_modules/")
+		target := "" // of a link
 		if p.Link {
+			if target = path.Clean(p.Resolved.text); target == "." {
+				target = "" // the project
+			}
 			// npm fails on a link whose target has no entry or is a link. It installs none outside a node_modules, and it
 			// drops an entry below a link: what lies there is below the link's target
-			to := path.Clean(p.Resolved.text)
-			if to == "." {
-				to = "" // the project
-			}
-			target := t.packages[to]
-			if at < 0 || !p.Resolved.ok || target == nil || target.Link || holds(keys, key) {
+			to := t.packages[target]
+			if at < 0 || !p.Resolved.ok || to == nil || to.Link || holds(keys, key) {
 				return bad
 			}
 		}
@@ -155,18 +156,17 @@ func (t *npmTree) addPackages() error {
 		if len(name) <= maxText && reInPackage.MatchString(name) {
 			continue // a folder that came with the package around it: npm makes links to it, but never fetches it
 		}
-		if !npmName(name) || p.Name != "" && !npmName(p.Name) || !npmVersion(p.Version) {
-			return bad
-		}
-		pin := Pin{Name: cmp.Or(p.Name, name)}
-		if p.Link {
-			pin = Pin{Name: name, Version: from("", "file:"+p.Resolved.text)} // npm reads no name in this entry
-		} else {
+		pin := Pin{Name: name, Version: from("", "file:"+target)}
+		if !p.Link { // npm reads no name, no version and no integrity in the entry of a link
+			pin.Name = cmp.Or(p.Name, name)
 			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, p.InBundle)
-			if !ok {
+			if !ok || !npmName(pin.Name) || !npmVersion(p.Version) {
 				return bad
 			}
 			pin.Version, pin.Hash = from(p.Version, source), hash
+		}
+		if !npmName(name) {
+			return bad
 		}
 		if err := t.put(key+"/", pin); err != nil {
 			return err
@@ -219,38 +219,40 @@ func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
 
 // pin is the entry's pin, without its File.
 //
-// npm never wrote a from beside no version or beside a source other than git, or a resolved beside a source. Which of
-// them npm takes then depends on the rest of the entry, so such an entry is refused.
+// Four kinds of entry are refused, because what npm takes from them depends on the rest of the entry: a from or a
+// resolved beside no version, a resolved beside a source, a from beside a source other than git, and an integrity beside
+// git, for which npm drops the commit.
 func (d *npmDep) pin(name string) (Pin, error) {
 	p, bad := Pin{Name: name}, &Error{Reason: syntax}
 	version, source := d.Version, ""
 	if alias, ok := strings.CutPrefix(version, "npm:"); ok {
 		at := strings.LastIndexByte(alias, '@')
-		if at < 1 || !npmName(alias[:at]) || alias[at+1:] == "" || !npmVersion(alias[at+1:]) {
+		if at < 0 || !npmName(alias[:at]) || alias[at+1:] == "" || !npmVersion(alias[at+1:]) {
 			return p, bad
 		}
 		p.Name, version = alias[:at], alias[at+1:]
 	} else if !npmVersion(version) {
 		version, source = "", version
 	}
-	unlocked := d.Resolved.text == "" && d.Integrity == "" // then npm takes the from, if there is one
+	unlocked := d.Resolved.text == "" && d.Integrity == "" // then npm takes the from, unless the version is a git source
 	switch {
 	case source == "":
 		var ok bool
 		source, p.Hash, ok = locked(d.Resolved.text, d.Integrity, p.Name, version, d.Bundled)
-		if !ok || isFolder(d.Resolved.text) || d.From != "" && (version == "" || unlocked && !isPlainSource(d.From)) {
+		if !ok || isFolder(d.Resolved.text) || version == "" && d.Resolved.text+d.From != "" || unlocked && d.From != "" && !isPlainSource(d.From) {
 			return p, bad
 		}
 	case isFolder(source):
-		// npm reads /./x as x, ~ as the home folder, C: as a drive and \ as /
-		folder := strings.TrimPrefix(source, "file:")
-		if d.Resolved.text != "" || d.From != "" || strings.HasPrefix(folder, "/") || strings.HasPrefix(folder, "~") ||
+		// npm takes /x and C:/x for absolute folders and ~/x for one in the home folder, and it reads \ as /. A : elsewhere
+		// is refused with them
+		folder := "/" + strings.TrimPrefix(source, "file:")
+		if d.Resolved.text != "" || d.From != "" || strings.HasPrefix(folder, "//") || strings.HasPrefix(path.Clean(folder)+"/", "/~/") ||
 			strings.ContainsAny(folder, `:\`) {
 			return p, bad
 		}
 	default:
 		checked, ok := fetched(source)
-		if !ok || d.Resolved.text != "" || checked && d.From != "" {
+		if !ok || d.Resolved.text != "" || checked && d.From != "" || !checked && d.Integrity != "" {
 			return p, bad
 		}
 		if checked {
@@ -270,14 +272,15 @@ var (
 	reNPMName = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `$`)
 	// a path in a package's folder that isn't in a node_modules of its own, with the package's name before it
 	reInPackage = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `/`)
-	// a version, or a word that npm looks up in the registry as one: a package.json can also say 1.0 or 1.0.0rc1
+	// what a version can look like. A package.json can also say 1.0 or 1.0rc1, which npm looks up in the registry as a tag
 	reNPMVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	reTarball    = regexp.MustCompile(`(?i)\.(?:tgz|tar\.gz|tar)$`)
 )
 
 func npmName(s string) bool { return len(s) <= maxText && reNPMName.MatchString(s) }
 
-// npmVersion says whether s is a plain version, or none. npm takes one with the ending of a tarball for a file.
+// npmVersion says whether s is a plain version, or none. Where npm looks one up, it takes one with the ending of a
+// tarball for a file.
 func npmVersion(s string) bool {
 	return s == "" || len(s) <= maxText && reNPMVersion.MatchString(s) && !reTarball.MatchString(s)
 }
@@ -318,9 +321,9 @@ var (
 )
 
 // fetched says what npm does with a source. checked is whether it compares what it gets with the integrity beside the
-// source: it does for a tarball or a folder, and never for git. A hash that npm doesn't check must not reach a pin,
-// where it would hide that the source changed. ok is false for a text that npm reads in another way than it looks, such
-// as a folder with no "file:".
+// source: it does for a tarball or a folder, and never for git. Any other scheme counts as not checked. A hash that npm
+// doesn't check must not reach a pin, where it would hide that the source changed. ok is false for a text that npm reads
+// in another way than it looks, such as a folder with no "file:".
 func fetched(source string) (checked, ok bool) {
 	if len(source) > maxText || !reAddress.MatchString(source) {
 		return false, false
@@ -342,8 +345,8 @@ func fetched(source string) (checked, ok bool) {
 }
 
 // isRepository says whether npm takes an address for a git repository. It does on these five hosts, unless the path is
-// one of a tarball. If the path has no user or no project, npm fetches it after all and checks it. The answer is still
-// true then, which costs the pin its hash and hides nothing.
+// one of a tarball. npm fetches and checks a few of the others after all, such as one with no user or no project. The
+// answer is still true then, which costs the pin its hash and hides nothing.
 func isRepository(scheme, host, p string) bool {
 	third := append(strings.Split(p, "/"), "", "")[2]
 	switch host {
@@ -378,8 +381,9 @@ func isPlainSource(source string) bool {
 var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}
 
 // hashes are the parts of an integrity that npm can check, sorted, without their options, and without digests of fewer
-// bytes than least. With none of them npm checks nothing, or only MD5. If no digest of the strongest algorithm can be
-// right, the install always fails. A weaker hash then says nothing about the package, so there is none.
+// bytes than least. With none of them npm checks nothing, or a hash of a kind that it doesn't write, such as MD5. If no
+// digest of the strongest algorithm can be right, the install always fails. A weaker hash then says nothing about the
+// package, so there is none.
 func hashes(integrity string, least int) string {
 	var out []string
 	strongest, checked := 0, 0 // in bytes of a digest

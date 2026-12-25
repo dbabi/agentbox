@@ -78,6 +78,7 @@ var hostiles = []struct {
 	{"go.mod", "replaces", filled("module m\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
 	{"go.mod", "excludes", filled("module m\n", "exclude e.co/%0*d v1.0.0\n", "", 199_999), "0 pins"},
 	{"go.mod", "retracts", filled("module m\n", "retract [v1.0.0, v1.0.1] // %0*d\n", "", 199_999), "0 pins"},
+	{"go.mod", "retracts in a block with a long comment", numbered("module m\n"+strings.Repeat("//"+strings.Repeat("x", 1021)+"\n", 2048)+"retract (\n", "v1.0.%d\n", ")\n", 1000), "0 pins"},
 	{"go.mod", "lines", repeated("module m\n", "\n", ""), "too_many at line 200001"},
 	{"go.mod", "comments", repeated("", "//\n", ""), "too_many at line 200001"},
 	{"go.mod", "blocks opened again and again", numbered("", "require ( // %d\n", "", 200_000), "syntax at line 200001"},
@@ -114,6 +115,10 @@ var hostiles = []struct {
 	{"x.go", "more pins", numbered("package p\n", "import \"e%d\"\n", "", all), "too_many at line 200002"},
 	{"x.go", "the shortest imports", repeated("package p;import(", `"e";`, ")\n"), "too_many at line 1"},
 	{"x.go", "the shortest imports with a name", repeated("package p;import(", "a\"e\"\n", ")\n"), "too_many at line 200001"},
+	{"x.go", "signs that Go doesn't have", repeated("package p\nimport ", "#", "\n"), "syntax at line 2"},
+	{"x.go", "bad bytes in a comment", repeated("package p\n/*", "\x00", "*/\n"), "syntax at line 2"},
+	{"x.go", "bad escapes in a path", repeated("package p\nimport \"", `\q`, "\"\n"), "syntax at line 2"},
+	{"x.go", "comments that name another line", repeated("package p\n", "//line x:1\n", ""), "0 pins"},
 	{"x.go", "lines", repeated("", "\n", "package p\n"), "0 pins"},
 	{"x.go", "comments", repeated("", "//\n", "package p\n"), "0 pins"},
 	{"x.go", "an open comment", repeated("package p\n/*", "\n", ""), "syntax at line 2"},
@@ -166,7 +171,7 @@ var hostiles = []struct {
 	{"RECORD", "lines of commas", repeated("", strings.Repeat(",", 4096)+"\n", ""), "syntax at line 1"},
 	{"RECORD", "commas in quotes over many lines", repeated(`"`, "\n\""+strings.Repeat(",", 4000)+`"`, ""), "syntax at line 1"},
 	{"RECORD", "paths that leave", repeated("", "../../../../x,,\n", ""), "0 pins"},
-	{"RECORD", "lines", repeated("", "\n", ""), "0 pins"},
+	{"RECORD", "lines", repeated("", "\n", ""), "syntax at line 1"},
 	{"deep RECORD", "all its pins", numbered("", "%d,,\n", "", 200_000), "200000 pins"},
 
 	{"pyvenv.cfg", "all its pins", repeated("home = /usr/bin\n", "a=b\n", ""), "1 pins"},
@@ -206,7 +211,8 @@ func TestHostileFiles(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // for a reader that never ends
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHostileFiles$")
 		cmd.Env = append(os.Environ(), "GOMAXPROCS=2", "DEPCHECK_READER="+h.reader, "DEPCHECK_FILE="+file)
-		out, err := cmd.CombinedOutput()
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
 		cancel()
 		if err != nil {
 			t.Errorf("%s: %s: %v: %.500s", h.reader, h.what, err, out)

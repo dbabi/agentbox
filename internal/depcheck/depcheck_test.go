@@ -33,7 +33,11 @@ func show(eco string, ps []Pin, err error) string {
 		if p.Eco != eco {
 			direct += " of " + p.Eco
 		}
-		b.WriteString(strings.TrimRight(strings.Join([]string{p.Name, p.Version, p.Hash, p.File, direct}, "|"), "|") + "\n")
+		fields := []string{p.Name, p.Version, p.Hash, p.File, direct}
+		for len(fields) > 1 && fields[len(fields)-1] == "" {
+			fields = fields[:len(fields)-1]
+		}
+		b.WriteString(strings.Join(fields, "|") + "\n")
 	}
 	return b.String()
 }
@@ -120,14 +124,18 @@ a.b/c|=> ../c
 		{"a replaced path without a dot", "replace a.b/c", "replace nodot", "a.b/c|=>", "nodot|=>"},
 		{"a path of 1,024 bytes", "\ta.b/c ", "\ta.b/" + long(1020) + " ", "a.b/c|v", "a.b/" + long(1020) + "|v"},
 		{"a line of 4,096 bytes", "go 1.26\n", "go 1.26 //" + long(4086) + "\n", "", ""},
+		{"a comment right behind a word", "v1.2.3\n", "v1.2.3//x\n", "", ""},
 
 		{"a version with two parts", "v1.2.3", "v1.2", "", "syntax at line 6"},
+		{"an empty version", "v1.2.3", `""`, "", "syntax at line 6"},
 		{"a branch", "v1.2.3", "main", "", "syntax at line 6"},
 		{"no version", " v1.2.3", "", "", "syntax at line 6"},
 		{"a version of another major", "v1.2.3", "v2.0.0", "", "syntax at line 6"},
 		{"no import path", "a.b/c v", "a.b/c. v", "", "syntax at line 6"},
 		{"a path of 1,025 bytes", "\ta.b/c ", "\ta.b/" + long(1021) + " ", "", "syntax at line 6"},
 		{"a target with a version with two parts", "=> ../c", "=> x.y/z v1.0", "", "syntax at line 10"},
+		{"a target with an empty version", "=> ../c", `=> x.y/z ""`, "", "syntax at line 10"},
+		{"a target with two slashes in quotes", "=> ../c", `=> "..//c"`, "", "syntax at line 10"},
 		{"a target that is no import path", "=> ../c", "=> x.y/z. v1.0.0", "", "syntax at line 10"},
 		{"a target that is no folder", "=> ../c", "=> x.y/z", "", "syntax at line 10"},
 		{"two targets for one module", "=> ../c\n", "=> ../c\n\nreplace a.b/c => ../d\n", "", "syntax at line 12"},
@@ -158,6 +166,7 @@ replace a.b/c v1.0.0 => ../c
 
 		{"a version with two parts", "v1.0.0", "v1.0", "", "syntax at line 8"},
 		{"a target with a version with two parts", "=> ../c", "=> x.y/z v1.0", "", "syntax at line 8"},
+		{"a target with an empty version", "=> ../c", `=> x.y/z ""`, "", "syntax at line 8"},
 		{"a target that is no import path", "=> ../c", "=> x.y/z. v1.0.0", "", "syntax at line 8"},
 		{"no import path", "a.b/c", "a.b/c.", "", "syntax at line 8"},
 		{"a word of go.mod", "go 1.26\n", "go 1.26\n\nrequire a.b/c v1.0.0\n", "", "syntax at line 3"},
@@ -228,6 +237,8 @@ l.m/n|=> ../n
 		{"another module is the target", "=> ../g", "=> x.y/z v2.0.0+incompatible", "=> ../g", "=> x.y/z v2.0.0+incompatible"},
 		{"a target with a space", "=> ../g", "=> ../g h", "=> ../g", "=> ../g h"},
 		{"a module without a dot", "# l.m/n", "# nodot", "l.m/n", "nodot"},
+		{"one module twice", "=> ../n\n", "=> ../n\n# l.m/n => ../n\n", "=> ../n\n", "=> ../n\nl.m/n|=> ../n\n"},
+		{"another target for one version", "=> ../n\n", "=> ../n\n# l.m/n v1.0.0 => ../o\n", "=> ../n\n", "=> ../n\nl.m/n|v1.0.0 => ../o\n"},
 		{"a package of 1,024 bytes", "a.b/c/x\n", "a.b/c/" + long(1018) + "\n", "", ""},
 		{"a version of 1,024 bytes", "k v1.0.0", "k v1.0.0-" + long(1017), "k|v1.0.0", "k|v1.0.0-" + long(1017)},
 		{"a path of 1,016 bytes, 1,024 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1012) + " v1.0.0\ni.j/" + long(1012) + "\n",
@@ -245,6 +256,7 @@ l.m/n|=> ../n
 		{"a package of 1,025 bytes", "a.b/c/x\n", "a.b/c/" + long(1019) + "\n", "", "syntax at line 5"},
 		{"a version of 1,025 bytes", "k v1.0.0", "k v1.0.0-" + long(1018), "", "syntax at line 11"},
 		{"two versions", "c v1.0.0", "c v1.0.0 v1.0.1", "", "syntax at line 2"},
+		{"two targets for one module", "=> ../n\n", "=> ../n\n# l.m/n => ../o\n", "", "syntax at line 14"},
 		{"a module that is no import path", "# i.j/k", "# i.j//k", "", "syntax at line 11"},
 		{"a target that is no folder", "=> ../g", "=> x.y/z", "", "syntax at line 8"},
 		{"a target with a version with two parts", "=> ../g", "=> x.y/z v1.0", "", "syntax at line 8"},
@@ -273,15 +285,29 @@ func f( {
 		{"C, and paths from the file's own folder", `"fmt"`, "\"fmt\"\n\t\"C\"\n\t\".\"\n\t\"..\"\n\t\"./y\"\n\t\"../y\"", "", ""},
 		{"a raw string", `"a.b/c/d"`, "`a.b/c/d`", "", ""},
 		{"an escape", `"a.b/c/d"`, `"a.b/c/\x64"`, "", ""},
-		{"no more than the imports", "\nvar _ = fmt.Sprint\n\nfunc f( {\n", "", "", ""},
+		{"nothing after the imports", "\nvar _ = fmt.Sprint\n\nfunc f( {\n", "", "", ""},
 		{"an import after the first declaration", "Sprint\n", "Sprint\n\nimport \"y\"\n", "", ""},
+		{"a bad byte after the first word", "Sprint\n", "Sprint\x00\n", "", ""},
+		{"imports in one line", `import _ "embed"`, `import _ "embed"; import ("x"; . "y"); import ()`, "embed||||direct\n", "embed||||direct\nx||||direct\ny||||direct\n"},
 
 		{"no import path", `"fmt"`, `"a b"`, "", "syntax at line 5"},
 		{"an empty path", `"fmt"`, `""`, "", "syntax at line 5"},
 		{"no string", `"fmt"`, "fmt", "", "syntax at line 5"},
+		{"a character", `"fmt"`, "'f'", "", "syntax at line 5"},
+		{"a comma after an import", `"fmt"`, `"fmt",`, "", "syntax at line 5"},
+		{"two paths in one import", `"fmt"`, `"fmt" "x"`, "", "syntax at line 5"},
+		{"two names in one import", "x \"a", "x y \"a", "", "syntax at line 6"},
+		{"a word after a list", ")\n", ") x\n", "", "syntax at line 7"},
+		{"a word after an import", "\"embed\"\n", "\"embed\" x\n", "", "syntax at line 9"},
+		{"an escape that Go doesn't have", `"fmt"`, `"\q"`, "", "syntax at line 5"},
+		{"a bad byte in a comment", "Package p.", "Package \x00.", "", "syntax at line 1"},
+		{"two bad bytes", "Package p.\n", "Package \x00.\n//\x00\n", "", "syntax at line 1"},
+		{"a bad byte before the first word", "var _", "/*\n\xff*/ var _", "", "syntax at line 12"},
 		{"a path of 1,025 bytes", `"fmt"`, `"` + long(1025) + `"`, "", "syntax at line 5"},
-		{"the end is cut off", ")\n\nimport _ \"embed\"\n\nvar _ = fmt.Sprint\n\nfunc f( {\n", "", "", "syntax at line 7"},
+		{"the end is cut off", ")\n\nimport _ \"embed\"\n\nvar _ = fmt.Sprint\n\nfunc f( {\n", "", "", "syntax at line 6"},
 		{"no package", "package p\n", "", "", "syntax at line 3"},
+		{"no name of the package", "package p\n", "package\n", "", "syntax at line 4"},
+		{"a word after the package", "package p\n", "package p x\n", "", "syntax at line 2"},
 		{"a name for another line", `"a.b/c/d"`, "`a.b/c/d` x\n//line x.go:100\n", "", "syntax at line 6"},
 		{"a comment that names another line", "\t\"fmt\"\n", "//line x.go:100\n\t\"a b\"\n", "", "syntax at line 6"},
 		{"a comment that names another line, before what doesn't parse", "\t\"fmt\"\n", "//line x.go:100\n\tx y\n", "", "syntax at line 6"},
@@ -307,7 +333,6 @@ foo-bar|1.0||lib/python3.14/site-packages/foo/a,"b".py
 foo-bar|1.0||bin/foo
 foo-bar|1.0||lib/python3.14/site-packages/Foo_.Bar-1.0.dist-info/RECORD
 `}.check(t, []change{
-		{"an empty line", "/etc", "\n/etc", "", ""},
 		{"a line end of Windows", "/etc/x,,\n", "/etc/x,,\r\n", "", ""},
 		{"a path that isn't in its shortest form", "foo/__init__.py", "./foo//y/../__init__.py", "", ""},
 		{"the environment itself", "/etc/x", "../../..", "", ""},
@@ -315,6 +340,7 @@ foo-bar|1.0||lib/python3.14/site-packages/Foo_.Bar-1.0.dist-info/RECORD
 		{"every printed sign but a comma and a quote", "/etc/x", "../../../bin/x !#$%&'()*+-./:;<=>?@[\\]^_`{|}~", "|bin/foo\n", "|bin/foo\nfoo-bar|1.0||bin/x !#$%&'()*+-./:;<=>?@[\\]^_`{|}~\n"},
 		{"a line of 4,096 bytes", "/etc/x", "/etc/" + long(4089), "", ""},
 
+		{"an empty line", "/etc", "\n/etc", "", "syntax at line 5"},
 		{"two fields", "/etc/x,,", "/etc/x,", "", "syntax at line 5"},
 		{"two fields in the first row", "SuFU,0\n", "SuFU\n", "", "syntax at line 1"},
 		{"four fields", "/etc/x,,", "/etc/x,,,", "", "syntax at line 5"},
@@ -389,6 +415,7 @@ command = /usr/bin/python3 -m venv /x
 		{"version_info twice", "command", "version_info = 3.14.4\nversion_info = 3.14.4\ncommand", "", "syntax at line 5"},
 		{"a version with a space", "3.14.4", "3.14.4 => x", "", "syntax at line 3"},
 		{"a control character", "/usr/bin\ni", "/usr/\x1bbin\ni", "", "syntax at line 1"},
+		{"a line end of Unicode", "/usr/bin\ni", "/usr/\u2028bin\ni", "", "syntax at line 1"},
 		{"bad UTF-8", "false", "\xff", "", "syntax at line 2"},
 		{"a home over 1,024 bytes", "/usr/bin\ni", long(1025) + "\ni", "", "syntax"},
 	})
@@ -418,9 +445,14 @@ func TestParsersDisagree(t *testing.T) {
 		{"npm 11.21.3 clones a page of github.com and checks nothing", "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz", "https://github.com/x/foo", "1.0.0|{sha512}|", "1.0.0 => https://github.com/x/foo||"},
 		{"npm 11.21.3 keeps the last of two names that differ in case", `"node_modules/foo": {`, `"node_modules/Foo": {"version": "6.6.6"}, "node_modules/foo": {`, "", "syntax"},
 	})
+	sample{"npm", NPMLock, `{"lockfileVersion": 1, "dependencies": {"foo": {"version": "git+ssh://git@github.com/x/foo.git#0123"}}}
+`, "foo|=> git+ssh://git@github.com/x/foo.git#0123||node_modules/foo/\n"}.check(t, []change{
+		{"npm 11.21.3 takes the default branch if there is an integrity", `#0123"`, `#0123", "integrity": "{sha512}"`, "", "syntax"},
+		{"npm 11.21.3 takes the default branch if there is no version", `"version"`, `"resolved"`, "", "syntax"},
+	})
 	sample{"go", GoMod, "module m\n\nrequire a.b/c v1.2.0\n", "a.b/c|v1.2.0\n"}.check(t, []change{
 		{"go 1.26.12 asks for the newest v1.2, and modfile without a fixer takes v1.2.0", "v1.2.0", "v1.2", "", "syntax at line 3"},
-		{"go 1.26.12 takes an older version in a workspace if this one is excluded", "v1.2.0\n", "v1.2.0 // indirect\n\nexclude a.b/c v1.2.0\n", "", "syntax at line 3"},
+		{"go 1.26.12 takes another version in a workspace if this one is excluded", "v1.2.0\n", "v1.2.0 // indirect\n\nexclude a.b/c v1.2.0\n", "", "syntax at line 3"},
 	})
 	sample{"go", GoMod, "module m\n\nrequire gopkg.in/c.v1 v1.2.5\n", "gopkg.in/c.v1|v1.2.5\n"}.check(t, []change{
 		{"go 1.26.12 takes v1.2.0", "v1.2.5", "v1.2.5-gopkgin-v1.2.0", "", "syntax at line 3"},
@@ -430,6 +462,7 @@ func TestParsersDisagree(t *testing.T) {
 	})
 	sample{"go", ModulesTxt, "# a.b/c v1.0.0\na.b/c/x\n", "a.b/c|v1.0.0||vendor/a.b/c/\n"}.check(t, []change{
 		{"go 1.26.12 takes a package outside its module's path", "a.b/c/x", "x.y/z", "", "syntax at line 2"},
+		{"go 1.26.12 takes the last of two targets for one module", "v1.0.0\na.b/c/x\n", "v1.0.0 => ../x\na.b/c/x\n# a.b/c v1.0.0 => ../y\n", "", "syntax at line 3"},
 	})
 	sample{"python", PyVenv, "home = /usr/bin\nversion = 3.14.4\n", "python|3.14.4 => /usr/bin\n"}.check(t, []change{
 		{"Python 3.14.7 starts from the first home, and its site module reads the last", "version", "home = /x\nversion", "", "syntax at line 2"},
@@ -437,6 +470,7 @@ func TestParsersDisagree(t *testing.T) {
 	sample{"python", recordOf("a-1.0.dist-info"), "x.py,,\n", "a|1.0||lib/python3.14/site-packages/x.py\n"}.check(t, []change{
 		{"Python 3.14.7 reads a name in quotes as one field", "x.py", `"x,y.py"`, "/x.py", "/x,y.py"},
 		{"Python 3.14.7 ends a line at U+2028, and encoding/csv doesn't", "x.py", "x\u2028.py", "", "syntax at line 1"},
+		{"Python 3.14.7 fails on an empty line, and encoding/csv skips it", "x.py,,\n", "x.py,,\n\n", "", "syntax at line 2"},
 	})
 }
 

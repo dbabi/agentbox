@@ -95,8 +95,10 @@ func (l *list) add(line int, p Pin) error {
 	return nil
 }
 
-// plain says whether s is UTF-8 without control characters.
-func plain(s string) bool { return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) }
+// plain says whether s is UTF-8 without control characters and without Unicode's own two line ends.
+func plain(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) && !strings.ContainsAny(s, "\u2028\u2029")
+}
 
 // inside says whether p is a relative path in its shortest form that stays below its root.
 func inside(p string) bool { return fs.ValidPath(p) && p != "." }
@@ -202,7 +204,7 @@ func Compare(eco, a, b string) (order int, ok bool) {
 	return semver.Compare(va, vb), true
 }
 
-// full says whether v is a whole semantic version. semver takes "v1.2" for v1.2.0 too, and npm and go don't.
+// full says whether v is a whole semantic version. semver takes "v1.2" for v1.2.0 too, which npm and a go.mod don't.
 func full(v string) bool {
 	c := semver.Canonical(v)
 	return c != "" && strings.HasPrefix(v, c)

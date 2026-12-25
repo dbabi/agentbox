@@ -1,9 +1,9 @@
 package depcheck
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
-	"go/parser"
 	"go/scanner"
 	"go/token"
 	"strconv"
@@ -18,7 +18,8 @@ import (
 func GoMod(b []byte) ([]Pin, error) { return read("go", b, (*list).goMod) }
 
 func (l *list) goMod(b []byte) error {
-	if err := shortLines(b); err != nil {
+	b, err := code(b)
+	if err != nil {
 		return err
 	}
 	f, err := modfile.Parse("go.mod", b, canonical)
@@ -44,7 +45,8 @@ func (l *list) goMod(b []byte) error {
 func GoWork(b []byte) ([]Pin, error) { return read("go", b, (*list).goWork) }
 
 func (l *list) goWork(b []byte) error {
-	if err := shortLines(b); err != nil {
+	b, err := code(b)
+	if err != nil {
 		return err
 	}
 	f, err := modfile.ParseWork("go.work", b, canonical)
@@ -54,24 +56,28 @@ func (l *list) goWork(b []byte) error {
 	return l.goReplaces(f.Replace)
 }
 
-// shortLines refuses a file on which modfile would take too much memory: it keeps every token and every error.
-func shortLines(b []byte) error {
+// code is a go.mod or a go.work without its comments, or an error for a file that would take modfile too much memory. It
+// keeps every token and every error, and for each retract in a block a copy of the block's comments.
+func code(b []byte) ([]byte, error) {
+	out := make([]byte, 0, len(b)+1)
 	for n, s := range lines(b) {
 		if n > maxLines {
-			return &Error{tooMany, n}
+			return nil, &Error{tooMany, n}
 		}
 		if len(s) > maxLine {
-			return &Error{syntax, n}
+			return nil, &Error{syntax, n}
 		}
+		s, _, _ = strings.Cut(s, "//") // in quotes this starts no comment, but it leaves an open quote, which is an error
+		out = append(append(out, s...), '\n')
 	}
-	return nil
+	return out, nil
 }
 
-// canonical refuses a version that go takes for another one. It looks up a branch, or one such as v1.2, in the network,
-// where modfile without a fixer takes v1.2 for v1.2.0 (x/mod v0.44.0). And it takes an old form of gopkg.in's, such as
-// v2.4.0-gopkgin-v2.2.1, for v2.2.1.
+// canonical refuses a version that go takes for another one in a go.mod. It looks up a branch, or one such as v1.2, in
+// the network, where modfile without a fixer takes v1.2 for v1.2.0 (x/mod v0.44.0). And it takes an old form of
+// gopkg.in's, such as v2.4.0-gopkgin-v2.2.1, for v2.2.1. A go.work has the same rule here, though go has no fixer there.
 func canonical(_, version string) (string, error) {
-	if module.CanonicalVersion(version) != version || strings.Contains(version, "-gopkgin-") {
+	if !goVersion(version) || strings.Contains(version, "-gopkgin-") {
 		return "", errors.New("the version isn't canonical")
 	}
 	return version, nil
@@ -173,15 +179,17 @@ func isDigest(s string, n int) bool {
 func ModulesTxt(b []byte) ([]Pin, error) { return read("go", b, (*list).modulesTxt) }
 
 func (l *list) modulesTxt(b []byte) error {
+	targets := map[module.Version]string{}
 	for n, s := range lines(b) {
 		if s == "" || strings.HasPrefix(s, "## ") {
 			continue
 		}
 		if s, ok := strings.CutPrefix(s, "# "); ok {
 			m, target, ok := vendored(s)
-			if !ok {
-				return &Error{syntax, n}
+			if other, twice := targets[m]; !ok || twice && other != target {
+				return &Error{syntax, n} // of two targets for one module go takes the last
 			}
+			targets[m] = target
 			if err := l.goModule(n, m, target); err != nil {
 				return err
 			}
@@ -217,28 +225,67 @@ func goVersion(s string) bool { return s != "" && len(s) <= maxText && module.Ca
 // word after the imports, so the first part of a file will do, if it holds that much: an import after its end isn't seen.
 func GoImports(b []byte) ([]Pin, error) { return read("go", b, (*list).goImports) }
 
+// goImports takes its words from go/scanner, as go/parser does, and ends at the first error. go/parser keeps an error for
+// each bad byte: 485 MiB of them for a file of 4 MiB (go 1.26.12).
 func (l *list) goImports(b []byte) error {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", b, parser.ImportsOnly|parser.SkipObjectResolution)
-	if err != nil {
-		var es scanner.ErrorList
-		if errors.As(err, &es) && len(es) > 0 {
-			return &Error{syntax, lineAt(b, es[0].Pos.Offset)} // not Pos.Line, which a //line comment sets
+	var (
+		words     scanner.Scanner
+		word      token.Token // the last one that was read, its text and its place
+		text      string
+		at, wrong token.Pos // wrong is the place of the first error
+	)
+	file := token.NewFileSet().AddFile("", -1, len(b))
+	words.Init(file, b, func(p token.Position, _ string) { wrong = cmp.Or(wrong, file.Pos(p.Offset)) }, 0)
+	next := func() token.Token {
+		if at, word, text = words.Scan(); wrong != token.NoPos {
+			at, word = wrong, token.ILLEGAL
 		}
-		return &Error{Reason: syntax}
+		return word
 	}
-	for _, i := range f.Imports {
-		line := fset.PositionFor(i.Pos(), false).Line
-		p, _ := strconv.Unquote(i.Path.Value) // the parser has read it, so it is a string
-		if p == "C" || p == "." || p == ".." || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
-			continue
+	line := func() int { return file.PositionFor(at, false).Line } // false: a //line comment doesn't count
+
+	if next() != token.PACKAGE || next() != token.IDENT || next() != token.SEMICOLON {
+		return &Error{syntax, line()}
+	}
+	for next() == token.IMPORT {
+		several := next() == token.LPAREN
+		if several {
+			next()
 		}
-		if !goPath(p) {
-			return &Error{syntax, line}
+		for !several || word != token.RPAREN {
+			if word == token.IDENT || word == token.PERIOD {
+				next()
+			}
+			p, err := strconv.Unquote(text)
+			if word != token.STRING || err != nil {
+				return &Error{syntax, line()}
+			}
+			if p != "C" && p != "." && p != ".." && !strings.HasPrefix(p, "./") && !strings.HasPrefix(p, "../") {
+				if !goPath(p) {
+					return &Error{syntax, line()}
+				}
+				if err := l.add(line(), Pin{Name: p, Direct: true}); err != nil {
+					return err
+				}
+			}
+			if next(); !several {
+				break
+			}
+			if word == token.SEMICOLON {
+				next()
+			} else if word != token.RPAREN {
+				return &Error{syntax, line()}
+			}
 		}
-		if err := l.add(line, Pin{Name: p, Direct: true}); err != nil {
-			return err
+		if several {
+			next()
 		}
+		if word != token.SEMICOLON {
+			return &Error{syntax, line()}
+		}
+	}
+	if word == token.ILLEGAL {
+		return &Error{syntax, line()}
 	}
 	return nil
 }

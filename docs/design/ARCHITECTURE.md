@@ -1212,7 +1212,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   - **High-risk items**, in this order, each with its content diff through the §5.4 escaper and pager:
     1. Drift: changed files in a package whose pin didn't change, unless verified.
     2. Pin anomalies: a downgrade, the same version with a new hash, a pin with no hash, a lockfile that fails to parse or is over 16 MiB, or a depcheck failure.
-    3. New packages with installed code. Packages the main module imports come first (Go: the import lines of the main module's own `.go` files, parsed with `go/parser`, imports only; npm: `package.json`; Python: the `uv.lock` root).
+    3. New packages with installed code. Packages the main module imports come first (Go: the import lines of the main module's own `.go` files, read with `go/scanner`; npm: `package.json`; Python: the `uv.lock` root).
     4. Changed pins with installed code.
   - **Routine changes** are summarized: pin changes with no installed code (a later fetch of them taints), verified Go vendored files, removals and reorders. Direct changes are listed one per line; the rest are counted; the pager has the full list.
   - **At the clear.** The existing acknowledgement covers control paths and routine changes. If there are high-risk items, the human also types their count before the key signs. `taint.clear` binds the report's SHA-256 and the high-risk count into H. The full file diff still follows the report. To avoid trusting high-risk code, have a task delete those trees and review again; the next task reinstalls them, and that fetch taints like any other.
