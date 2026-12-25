@@ -1056,8 +1056,13 @@ if [ -d /sys/firmware/efi ]; then
   cd /boot/efi
 else
   d=/dev/$(lsblk -dno PKNAME "$(findmnt -n -o SOURCE /bootpart)")
-  dd if="$d" iflag=direct bs=512 count=1 status=none | sha256sum
-  dd if="$(lsblk -nrpo NAME,PARTTYPE "$d" | sed -n 's/ 21686148-6449-6e6f-744e-656564454649$//p')" iflag=direct bs=64k status=none | sha256sum
+  # GNU's dd, into a file: the box's own dd, of uutils, can't read a device past the page cache, and a pipe hides that
+  t=$(mktemp)
+  gnudd if="$d" of="$t" iflag=direct bs=512 count=1 status=none
+  sha256sum <"$t"
+  gnudd if="$(lsblk -nrpo NAME,PARTTYPE "$d" | sed -n 's/ 21686148-6449-6e6f-744e-656564454649$//p')" of="$t" iflag=direct bs=64k status=none
+  sha256sum <"$t"
+  rm "$t"
   cd /boot/grub/i386-pc
 fi
 find . -type f -exec sha256sum {} + | sort -k 2
@@ -1110,7 +1115,7 @@ again() { old=$(bootid); reboot_vm; wait_boot "$old" 900 || die "$1: no SSH"; }
 # garbage: grubenv is random bytes. health has rootd put a damaged one right, so its timer is off until the next boot
 garbage() { echo 'systemctl stop agentbox-health.timer agentbox-health.service && head -c 1024 /dev/urandom >/boot/grub/grubenv && sync && ! grub-editenv /boot/grub/grubenv list' | root >>"$LOG" 2>&1 || die "could not damage grubenv"; }
 
-# shellcheck disable=SC2034 # B, G, W1 and W2 are read by the check strings, which check evals
+# shellcheck disable=SC2034 # B, G, NOW, W1 and W2 are read by the check strings, which check evals
 sc_bootchain() {
   r=$(hack/powercut.sh room 2>&1) || die "bootchain: $r"
   up
@@ -1175,7 +1180,8 @@ EOF
     check "$N: the newest shim refuses the kernel of $G, and this box does not start the shim before it: $G is gone, with one alert" 'step | grep "^os: no previous shim: shim has SBAT generation " && M=$G && gone && audited bootchain_retired 1'
     check "$N: EFI/ubuntu has the packages' loader, and EFI/BOOT the one that booted the box, with no fallback program" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/shim" "$HOLD/grub" && ! esp_fallback && owed | grep "^{\"written\":{\"gen\":\"$M\","'
   else
-    check "$N: the boot sector loads the packages' GRUB from the other half of the BIOS boot partition, and /bootpart has its modules" 'step | grep "^os: boot disk: core.img at sector " && step | grep -x "os: boot disk: the boot sector" && [ "$(loaders | head -n 2)" != "$(printf "%s\n" "$B" | head -n 2)" ] && echo "diff -rq /usr/lib/grub/i386-pc /boot/grub/i386-pc" | root && [ "$(owed)" = none ]'
+    NOW=$(loaders) || die "$N: could not read the boot loader's files"
+    check "$N: the boot sector loads the packages' GRUB from the other half of the BIOS boot partition, and /bootpart has its modules" 'step | grep "^os: boot disk: core.img at sector " && step | grep -x "os: boot disk: the boot sector" && for i in 1 2; do [ "$(echo "$NOW" | sed -n ${i}p)" != "$(echo "$B" | sed -n ${i}p)" ] || exit 1; done && echo "diff -rq /usr/lib/grub/i386-pc /boot/grub/i386-pc" | root && [ "$(owed)" = none ]'
   fi
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
