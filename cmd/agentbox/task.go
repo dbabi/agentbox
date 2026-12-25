@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/bus"
 	"agentbox/internal/gate"
 	"agentbox/internal/rootd"
 	"agentbox/internal/secrets"
@@ -21,7 +22,7 @@ import (
 // cmdTask is the human side of tasks (§4.2), on rootd-admin.sock: new reads the prompt on stdin.
 func cmdTask(args []string) error {
 	if len(args) == 0 {
-		return errors.New("task: expected new, stop, list, show or undo")
+		return errors.New("task: expected new, stop, list, show, result or undo")
 	}
 	fs := flag.NewFlagSet("task "+args[0], flag.ContinueOnError)
 	req := map[string]any{"op": "task." + args[0]}
@@ -68,6 +69,12 @@ func cmdTask(args []string) error {
 			return err
 		}
 		return taskShow(os.Stdout, *id, *asJSON)
+	case "result":
+		id := fs.String("task", "", "task id")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		return taskResult(*id)
 	case "undo":
 		id := fs.String("task", "", "the task whose start snapshot the workspace goes back to, once an approver signs it")
 		if err := parse(fs, args[1:]); err != nil {
@@ -98,6 +105,38 @@ func taskShow(out io.Writer, id string, asJSON bool) error {
 	for _, l := range showLines(v) {
 		fmt.Fprintln(out, l)
 	}
+	return nil
+}
+
+// taskResult is `agentbox task result --task T` (#950): the end of what the task's CLI printed, from agentboxd's row of the
+// task. The task wrote it, so it comes last, below a line that says so. A task with no result gets one line on stderr.
+func taskResult(id string) error {
+	line, err := adminLineFor(map[string]any{"op": "task.result", "id": id}, "task result", time.Minute)
+	if err != nil {
+		fmt.Print(printable(string(line)))
+		return err
+	}
+	var v struct {
+		State, Reason string
+		Result        *bus.Result
+	}
+	if err := json.Unmarshal(line, &v); err != nil {
+		return fmt.Errorf("task result: rootd's answer does not decode: %v", err)
+	}
+	if v.Result == nil {
+		if v.Reason != "" {
+			v.State += ", " + v.Reason
+		}
+		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)\n", id, v.State)))
+		return exitCode(1)
+	}
+	text := v.Result.Output
+	of := max(v.Result.OutputLen, int64(len(text))) // the task's own count, and U+FFFD is longer than the byte it stands for
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	fmt.Print(printable(fmt.Sprintf("%s: %s, exit %d, the last %d of %d bytes\nwritten by the task: read it as untrusted text\n\n%s",
+		id, v.State, v.Result.Exit, len(v.Result.Output), of, text)))
 	return nil
 }
 
