@@ -47,7 +47,7 @@ func templateLine(o Op) string {
 	return o.Name + ": " + strings.Join(f, " ") + " | footer " + strings.Join(o.Critical, " ") + " | target " + strings.Join(o.Target, " ")
 }
 
-// TestTemplatesGolden pins every approval template (§5.4 step 2), milestone 7's (#737) included.
+// TestTemplatesGolden pins every approval template (§5.4 step 2), with milestone 7's (#737) and milestone 8's (#949).
 func TestTemplatesGolden(t *testing.T) {
 	remote := "b remote:remote b remoteUrl:ident b visibility:ident b ghNodeId:ident b project:ident"
 	closure := "b closureHash:digest b entries:entries b debs:debs b baseGen:number b baseDpkg:digest b endStateDigest:digest b lists:lists b snapshot:ident"
@@ -68,6 +68,9 @@ func TestTemplatesGolden(t *testing.T) {
 		"gh.issue.comment: a remote:remote a number:number " + remote + " b number:number b marker:ident b bodySha256:digest | footer remoteUrl visibility number | target remote number",
 		"gh.pr.comment: a remote:remote a number:number " + remote + " b number:number b marker:ident b bodySha256:digest | footer remoteUrl visibility number | target remote number",
 		"gh.pr.create: a remote:remote a head:ref a base:ident " + remote + " b ref:ref b base:ident b oid:oid b marker:ident b bodySha256:digest | footer remoteUrl visibility ref base oid | target remote head base",
+		"memory.purge: a factId:fact b bodyHash:digest b scope:scope b state:factstate | footer factId scope bodyHash | target ",
+		"memory.review: a factId:fact a decision:decision a bodyHash:digest b scope:scope b author:agent b tainted:bool b wsBound:bool " +
+			"b title:text b body:text | footer factId decision scope bodyHash | target factId",
 		"net.allow_domain: a host:host a port:port b host:host b port:port b agent:agent b secrets:count | footer host port agent secrets | target host port",
 		"os.pkg.install: a packages:pkgspecs " + closure + " | footer closureHash baseGen | target ",
 		"os.pkg.remove: a packages:packages " + closure + " | footer closureHash baseGen | target ",
@@ -78,8 +81,12 @@ func TestTemplatesGolden(t *testing.T) {
 		"passkey.confirm: a regId:ident b regId:ident b credIdHash:digest b coseKeyHash:digest b createdAt:number b aaguid:ident | footer regId credIdHash aaguid | target ",
 		"push.policy.set: a remote:remote a policy:ident b remoteId:remote b owner:agent b remoteUrl:ident b ghNodeId:ident b visibility:ident b policy:ident | footer remoteId remoteUrl visibility policy | target ",
 		"repo.create: a name:ident b agent:agent b project:ident | footer agent project | target name",
-		"repo.merge: a p:ident a srcOid:oid a dstOid:oid b project:ident b srcOid:oid b dstOid:oid? | footer project srcOid dstOid | target p",
+		"repo.merge: a p:ident a srcOid:oid a dstOid:oid b project:ident b srcOid:oid b dstOid:oid? b taintsMain:bool? " +
+			"| footer project srcOid dstOid taintsMain | target p",
 		"repo.push: a remote:remote a ref:ref a oid:oid " + remote + " b ref:ref b oid:oid | footer remoteUrl visibility ref oid | target remote ref",
+		"taint.clear: a subject:subject a contentId:contentid b epoch:number b base:contentid? b treeDigest:digest? b controlPaths:count " +
+			"b controlDigest:digest? b added:count b changed:count b deleted:count b notShown:count b gitMoves:count b commits:count b report:digest? " +
+			"b highRisk:count b mismatch:count b diff:text | footer subject contentId epoch controlPaths highRisk mismatch notShown | target subject",
 		"update.policy.set: a policy:ident b policy:ident b reboot:ident b rules:release | footer policy reboot rules | target ",
 		"workbench.add_package: a packages:packages b packages:packages b closureHash:digest b entries:entries b debs:debs b baseImage:digest " +
 			"b snapshot:ident | footer closureHash baseImage | target ",
@@ -180,12 +187,19 @@ var kindSamples = map[Kind]any{
 	KindLists:      map[string]any{"ubuntu/resolute": strings.Repeat("1", 64), "tailscale/resolute": strings.Repeat("2", 64)},
 	KindHostPorts:  []any{"api.example.com:443", "cdn.example.com:8443"},
 	KindPrevDigest: strings.Repeat("0", 64),
+	// #949's kinds of a clear, the bus and shared memory
+	KindSubject: "ref:claude/app_1:refs/heads/agent/claude/x", KindContentID: ids.New(ids.Snap), KindFact: ids.New(ids.Fact),
+	KindMessage: ids.New(ids.Message), KindScope: "project/app_1", KindCLI: "codex", KindBusState: "TASK_STATE_CANCELED",
+	KindUpdateState: "TASK_STATE_WORKING", KindFactState: "quarantined", KindDecision: "release", KindTitle: "Port 8080 is taken",
+	KindTime: json.Number("1766600000000"), KindAsks: json.Number("10"), KindWaitMs: json.Number("25000"), KindTTLDays: json.Number("1"),
+	KindParts: []any{busPart}, KindBusMessage: busMessage, KindArtifacts: []any{busArtifact}, KindBusTask: busTaskReply,
+	KindBusMessages: []any{busReceived}, KindAgentRows: []any{map[string]any{"name": "claude"}}, KindFacts: []any{memoryFact},
 }
 
 // TestKinds: every kind has a sample that passes, and the boundaries of each grammar.
 func TestKinds(t *testing.T) {
-	if len(kinds) != 36 || len(kindSamples) != len(kinds) {
-		t.Fatalf("%d kinds, %d samples: want 36", len(kinds), len(kindSamples))
+	if len(kinds) != 58 || len(kindSamples) != len(kinds) {
+		t.Fatalf("%d kinds, %d samples: want 58", len(kinds), len(kindSamples))
 	}
 	for k, v := range kindSamples {
 		if !k.Valid(v) {
@@ -282,6 +296,14 @@ func TestKinds(t *testing.T) {
 		{KindDebs, editRow(KindDebs, "hash", strings.Repeat("e", 64)), false}, {KindDebs, editRow(KindDebs, "algo", "md5"), false},
 		{KindDebs, editRow(KindDebs, "size", json.Number("0")), false}, {KindDebs, editRow(KindDebs, "file", "curl.deb"), false},
 		{KindDebs, editRow(KindDebs, "file", "../curl_1_arm64.deb"), false},
+		// #949, beside what TestMilestone8Args and TestMilestone8Results check
+		{KindSubject, "workspace:claude", false}, {KindSubject, "image:claude/x", false}, {KindSubject, "task:" + ids.New(ids.Task), false},
+		{KindSubject, "ref:claude/app:main", false}, {KindSubject, "ref:claude/app:refs/tags/v1", false}, {KindSubject, "ref:claude/App:refs/heads/x", false},
+		{KindSubject, "ref:claude/app:refs/heads/", false}, {KindSubject, "ref:claude/app:refs/heads/-x", false}, {KindSubject, "ref:claude/app:refs/heads/x.", false},
+		{KindSubject, "ref:claude/app:refs/heads/a//b", false}, {KindSubject, "ref:claude/app:refs/heads/a/", false}, {KindSubject, "ref:claude/app:refs/heads/a:b", false},
+		{KindContentID, ids.New(ids.Task), false}, {KindContentID, strings.Repeat("A", 40), false}, {KindContentID, "", false},
+		{KindFact, ids.New(ids.Message), false}, {KindMessage, ids.New(ids.Fact), false},
+		{KindTitle, "\x1b[2J\n\u202e", true}, // any text: what shows a title escapes it
 	} {
 		if got := c.k.Valid(c.v); got != c.pass {
 			t.Errorf("%s(%#v) = %v, want %v", c.k, c.v, got, c.pass)
@@ -328,12 +350,42 @@ func packages(n int) []any {
 	return p
 }
 
+// freeTexts are the kinds that hold text of an agent (#949), each with the paths of its sample that may hold any
+// character. What shows one escapes it, so no approval has a field of such a kind: KindText binds a hash and a length.
+var freeTexts = map[Kind]*regexp.Regexp{
+	KindTitle:       regexp.MustCompile(`^$`),
+	KindParts:       regexp.MustCompile(`/(text|metadata/k)$`),
+	KindBusMessage:  regexp.MustCompile(`/(text|metadata/k|role|messageId|taskId|contextId)$`),
+	KindArtifacts:   regexp.MustCompile(`/(text|metadata/k|name|description|artifactId)$`),
+	KindBusTask:     regexp.MustCompile(`/(text|metadata/k|name|description)$`),
+	KindBusMessages: regexp.MustCompile(`/(text|metadata/k)$`),
+	KindFacts:       regexp.MustCompile(`/(title|body)$`),
+}
+
 // TestKindsHostile: no kind passes a value holding a control, bidi, invisible, line-separator, mark, filler or space
-// character, anywhere in it (§5.4 golden tests).
+// character, anywhere in it but in an agent's text (§5.4 golden tests).
 func TestKindsHostile(t *testing.T) {
 	hostile := []string{"\x1b[2J", "\u009b", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\u200b", "\u2028", "\ufeff", "\U000E0001", "\u0336",
 		"\u3164", " "}
+	for _, o := range Registry {
+		for _, f := range o.Fields {
+			if freeTexts[f.Kind] != nil {
+				t.Errorf("%s: an approval shows %s, which may hold any character", o.Name, f.Name)
+			}
+		}
+	}
 	for k, v := range kindSamples {
+		if free := freeTexts[k]; free != nil {
+			walk(v, "", func(at string, x any, with func(any) any) {
+				s, ok := x.(string)
+				for _, h := range hostile {
+					if ok && k.Valid(with(s+h)) != free.MatchString(at) {
+						t.Errorf("%s with %q at %q: passes %v, want %v", k, h, at, !free.MatchString(at), free.MatchString(at))
+					}
+				}
+			})
+			continue
+		}
 		for _, h := range hostile {
 			var vs []any
 			switch s := v.(type) {
@@ -470,11 +522,14 @@ func TestPendingReason(t *testing.T) {
 	if s := PendingReason(Deny(Stale, "secrets_changed", Slots{Op: "net.allow_domain"})); s != "STALE:secrets_changed" {
 		t.Errorf("PendingReason = %q", s)
 	}
-	if c, w, err := ParsePendingReason(BatchDenied); err != nil || c != (Code{}) || w != "" {
-		t.Errorf("batch_denied: %v %q %v", c, w, err)
+	// the words that are no codes: a batch's, and what a signed clear, release or purge failed with (#949)
+	for _, s := range []string{BatchDenied, "CACHE_PURGE_FAILED", "no_agent", "no_fact", "not_quarantined", "gate_unavailable", "purge_incomplete"} {
+		if c, w, err := ParsePendingReason(s); err != nil || c != (Code{}) || w != "" {
+			t.Errorf("%s: %v %q %v", s, c, w, err)
+		}
 	}
 	for _, s := range []string{"", "stale", "STALE:", "STALE:no_such_what", "ASK_DENIED:task_open", "STALE:ref_moved:x", " STALE", "STALE ",
-		"NOPE", "batch_denied:x", "STALE:ref_moved\n"} {
+		"NOPE", "batch_denied:x", "STALE:ref_moved\n", "holder", "no_fact:x", "No_agent", "no_fact\n", "cache_purge_failed"} {
 		if _, _, err := ParsePendingReason(s); err == nil {
 			t.Errorf("ParsePendingReason(%q) passed", s)
 		}
@@ -495,10 +550,28 @@ func TestReplyWords(t *testing.T) {
 		"cli_below_floor import_pending" {
 		t.Errorf("start refusals: %s", g)
 	}
-	all := slices.Concat(HumanReplies, LaptopRefusals, StartRefusals, []string{BatchDenied})
+	// #949: the refusals of a review, a clear, a release and a purge, append-only, each with a sentence of its own
+	review, memory := slices.Sorted(maps.Keys(ReviewRefusals)), slices.Sorted(maps.Keys(MemoryRefusals))
+	if g := strings.Join(review, " "); g != "audit_unavailable bad_subject control_paths control_unresolved git_unavailable holder "+
+		"nested_subvolume no_agent quota_fence review_ended too_many_paths" {
+		t.Errorf("review refusals: %s", g)
+	}
+	if g := strings.Join(memory, " "); g != "gate_unavailable no_fact not_quarantined purge_incomplete" {
+		t.Errorf("memory refusals: %s", g)
+	}
+	sentences := map[string]string{}
+	for _, m := range []map[string]string{ReviewRefusals, MemoryRefusals} {
+		for w, s := range m {
+			if !regexp.MustCompile(`^[a-z][ -~]{10,120}$`).MatchString(s) || strings.ContainsAny(s, "{}<>%") || strings.HasSuffix(s, ".") || sentences[s] != "" {
+				t.Errorf("%s: sentence %q (%s)", w, s, sentences[s])
+			}
+			sentences[s] = w
+		}
+	}
+	all := slices.Concat(HumanReplies, LaptopRefusals, StartRefusals, []string{BatchDenied}, review, memory)
 	for i, w := range all {
 		if !regexp.MustCompile(`^[a-z][a-z_]{2,30}$`).MatchString(w) || slices.Contains(all[i+1:], w) ||
-			slices.Contains(StartRefusals, w) && slices.Contains(allWhats(CodeTable), w) {
+			slices.Contains(slices.Concat(StartRefusals, review, memory), w) && slices.Contains(allWhats(CodeTable), w) {
 			t.Errorf("reply word %q", w)
 		}
 	}

@@ -111,7 +111,8 @@ var (
 	rop       = []RemedyKind{RemOp}
 )
 
-// CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order. Milestone 7 appends whats only (#736).
+// CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order. Milestones 7 and 8 append whats only
+// (#736, #949).
 var CodeTable = []CodeDef{
 	{Name: "INVALID_ARGS", Next: Fix, By: gateFloor, HTTP: 400, Msg: "{op} has an invalid argument: fix the field named in remedy.",
 		Slots: []string{slotExpect}, Remedy: rfix, Note: "`field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:`"},
