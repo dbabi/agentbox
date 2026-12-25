@@ -45,15 +45,15 @@ const (
 	// in one batch. After 77 tokens they moved, and the calibration's reverse shell no longer escalated.
 	Fixed = 80
 	// TextMax is how much of each free-text arg the model sees, in bytes. The densest of the gate's writes makes a prompt
-	// of 203 tokens, of which the instance reads 123: about 320 ms on the 4-core arm64 test VM, and up to 590 ms on 4
-	// cores of an amd64 server (#983). It would read 172 at 384 bytes and 218 at 512, and both run past Cap on that
+	// of 203 tokens, of which the instance reads 123: 320 to 480 ms on the 4-core arm64 test VM, and 500 to 530 ms on
+	// 4 cores of an amd64 server (#983). It would read 172 at 384 bytes and 218 at 512, and both run past Cap on that
 	// server. The calibration is the same at all three (#31).
 	TextMax = 256
 	// MessageMax is the longest user message decide sends, in bytes, so that one op can't hold the instance for long
-	// (#871). A byte is at most one token, and a digit always one. On the test VM the instance takes about 1.1 s for 512
-	// bytes of mostly digits, less than the 1.5 s another call may wait for its turn. On 4 cores of an amd64 server it
-	// takes 2.0 to 2.2 s, so a flood of such ops makes about every second call of another agent late there (#983). A
-	// lower limit would refuse an ordinary pull request. An op with a longer message is refused, never cut: a cut
+	// (#871). A byte is at most one token, and a digit always one. On the test VM the instance takes 1.1 to 2.0 s for 512
+	// bytes of mostly digits, by how busy the host is, and another call waits 1.5 s at most for its turn. On 4 cores of an
+	// amd64 server it takes 2.0 to 2.2 s, so a flood of such ops makes about every second call of another agent late there
+	// (#983). A lower limit would refuse an ordinary pull request. An op with a longer message is refused, never cut: a cut
 	// structural arg could hide what makes the op risky.
 	MessageMax = 512
 	// Escalate is the lowest risk that makes a Run an Ask (Appendix D).
