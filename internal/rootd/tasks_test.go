@@ -322,17 +322,17 @@ func TestTaskStop(t *testing.T) {
 	os.MkdirAll(cg, 0o755)
 	os.WriteFile(filepath.Join(cg, "cgroup.events"), []byte("populated 0\nfrozen 0\n"), 0o644)
 	os.WriteFile(filepath.Join(cg, "cgroup.kill"), nil, 0o644)
-	// the resolver's TaskAgent: a proxy resolution for a live task is checked against its agent's list (§6.2)
-	if a, ok := r.t.agentOf(p); !ok || a != "claude" {
-		t.Fatalf("agentOf a live task: %q %v", a, ok)
+	// the resolver's TaskAgents: a proxy resolution for a live task is checked against its agents' lists (§6.2)
+	if a, ok := r.t.agentOf(p); !ok || a != "claude" || !slices.Equal(r.t.agentsOf(p), []string{"claude"}) || !slices.Equal(r.t.agentsOf(c), []string{"claude", "claude"}) {
+		t.Fatalf("agentOf a live task: %q %v, agentsOf it %q and its child %q", a, ok, r.t.agentsOf(p), r.t.agentsOf(c))
 	}
 	rep := r.t.stop(p, "canceled")
 	if rep["ok"] != true || rep["stopped"] != true || rep["empty"] != true {
 		t.Fatalf("stop: %v", rep)
 	}
 	for _, id := range []string{p, c, "task_01JD000000000000000000000Z"} {
-		if a, ok := r.t.agentOf(id); ok {
-			t.Fatalf("agentOf %s, ended or unknown: %q", id, a)
+		if a, ok := r.t.agentOf(id); ok || r.t.agentsOf(id) != nil {
+			t.Fatalf("agentOf %s, ended or unknown: %q, agentsOf %q", id, a, r.t.agentsOf(id))
 		}
 	}
 	var why1, why2 string

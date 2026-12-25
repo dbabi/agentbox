@@ -38,6 +38,7 @@ const (
 // Refusal reasons a broker sees (§6.2 step 2). Addresses and the failed check never go to the broker.
 const (
 	NotAllowlisted = "not_allowlisted"
+	NotInChain     = "not_in_chain" // the task's own agent may reach it, and one above it in its chain may not
 	NonPublic      = "non_public"
 	NoSuchName     = "no_such_name"
 	Unavailable    = "unavailable"

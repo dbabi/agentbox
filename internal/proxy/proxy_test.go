@@ -145,11 +145,18 @@ func (r *rig) do(t *testing.T, agent, head string) (*http.Response, *bufio.Reade
 	return r.doAs(t, tid, agent, head)
 }
 
-// doAs is do on the socket rootd registered for id, a task or an attach session.
+// doAs is do on the socket rootd registered for id, a task a person started or an attach session, which has no chain.
 func (r *rig) doAs(t *testing.T, id, agent, head string) (*http.Response, *bufio.Reader, net.Conn) {
 	t.Helper()
-	return send(t, func(c net.Conn) { r.s.Serve(id, agent, c) }, head)
+	chain := human(agent)
+	if ids.Is(ids.Session, id) {
+		chain = nil
+	}
+	return send(t, func(c net.Conn) { r.s.Serve(id, agent, chain, c) }, head)
 }
+
+// human is the chain of a task that a person started for agent.
+func human(agent string) []string { return []string{"human:boxadmin", "agent:" + agent} }
 
 // send is do on a connection that serve gets.
 func send(t *testing.T, serve func(net.Conn), head string) (*http.Response, *bufio.Reader, net.Conn) {
@@ -200,7 +207,7 @@ func denied(t *testing.T, resp *http.Response, status int, code string) ops.Deni
 func (r *rig) refusal(t *testing.T, agent, head string, status int, code string) (ops.Denial, []byte) {
 	t.Helper()
 	c, s := pair(t)
-	go r.s.Serve(tid, agent, s)
+	go r.s.Serve(tid, agent, human(agent), s)
 	if _, err := io.WriteString(c, head); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +430,7 @@ func TestDenyRecords(t *testing.T) {
 	headTimeout = 200 * time.Millisecond
 	n = len(r.denies())
 	cl, s := pair(t)
-	go r.s.Serve(tid, "ga", s)
+	go r.s.Serve(tid, "ga", human("ga"), s)
 	io.WriteString(cl, "CONNECT registry.example.com:443 HTTP/1.1\r\nX: a\r\n")
 	resp, err := http.ReadResponse(bufio.NewReader(cl), &http.Request{Method: http.MethodConnect})
 	if err != nil {
@@ -544,7 +551,7 @@ func TestTunnelEndsWithTask(t *testing.T) {
 	r.dial.set(func(resolve.Entry) (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
 	c, s := pair(t)
 	done := make(chan struct{})
-	go func() { r.s.Serve(tid, "ga", s); close(done) }()
+	go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
 	io.WriteString(c, connect("registry.example.com:443"))
 	resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "CONNECT"})
 	if err != nil || resp.StatusCode != 200 {
@@ -588,7 +595,7 @@ func TestHalfClosedTunnelEnds(t *testing.T) {
 			r.dial.set(func(resolve.Entry) (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
 			c, s := pair(t)
 			done := make(chan struct{})
-			go func() { r.s.Serve(tid, "ga", s); close(done) }()
+			go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
 			io.WriteString(c, connect("registry.example.com:443"))
 			br := bufio.NewReader(c)
 			if resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"}); err != nil || resp.StatusCode != 200 {
@@ -749,15 +756,15 @@ func TestNotConnect(t *testing.T) {
 	}
 }
 
-// fakeCache answers 299 to every request it gets and logs "task agent method uri".
+// fakeCache answers 299 to every request it gets and logs "task agents method uri".
 type fakeCache struct {
 	mu    sync.Mutex
 	calls []string
 }
 
-func (f *fakeCache) Serve(w io.Writer, task, agent string, req *http.Request) {
+func (f *fakeCache) Serve(w io.Writer, task string, chain []string, req *http.Request) {
 	f.mu.Lock()
-	f.calls = append(f.calls, task+" "+agent+" "+req.Method+" "+req.RequestURI)
+	f.calls = append(f.calls, task+" "+strings.Join(chain, " ")+" "+req.Method+" "+req.RequestURI)
 	f.mu.Unlock()
 	io.WriteString(w, "HTTP/1.1 299 Cached\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
@@ -841,7 +848,7 @@ func TestFailClosed(t *testing.T) {
 	} {
 		cl, s := pair(t)
 		done := make(chan struct{})
-		go func() { r.s.Serve(tid, "ga", s); close(done) }()
+		go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
 		go func() {
 			io.WriteString(cl, c.head)
 			if c.closeWrite {
@@ -905,7 +912,7 @@ func TestHeadCapMemory(t *testing.T) {
 	var m0, m1 runtime.MemStats
 	for _, chunks := range []int{1, 256} { // a 64 KiB head first: what the first refusal sets up once is not counted
 		c, s := upair(t)
-		go r.s.Serve(tid, "ga", s)
+		go r.s.Serve(tid, "ga", human("ga"), s)
 		runtime.ReadMemStats(&m0)
 		io.WriteString(c, pre)
 		for range chunks { // until the proxy hangs up
@@ -934,7 +941,7 @@ func TestHeadCapMemory(t *testing.T) {
 	cs := make([]net.Conn, MaxConns)
 	for i := range cs {
 		c, s := upair(t)
-		go r.s.Serve(tid, "ga", s)
+		go r.s.Serve(tid, "ga", human("ga"), s)
 		if _, err := io.WriteString(c, slow); err != nil {
 			t.Fatal(err)
 		}

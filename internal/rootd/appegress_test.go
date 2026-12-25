@@ -460,7 +460,7 @@ func TestResolveForApp(t *testing.T) {
 	g := newGitRig(t)
 	g.s.cfg.EgressDir = filepath.Join(g.dir, "egress")
 	must(t, resolve.WriteAppList(g.s.cfg.EgressDir, 7, []string{"api.example.com:443"}))
-	g.s.svc = &resolve.Service{DB: g.s.db, Dir: g.s.cfg.EgressDir, Now: time.Now, Clock: fw.Clock, Resolver: noName{}, TaskAgent: g.s.tasks.agentOf}
+	g.s.svc = &resolve.Service{DB: g.s.db, Dir: g.s.cfg.EgressDir, Now: time.Now, Clock: fw.Clock, Resolver: noName{}, TaskAgents: g.s.tasks.agentsOf}
 	for _, c := range []struct {
 		sock, want string
 		r          request

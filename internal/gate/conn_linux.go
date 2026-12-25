@@ -207,7 +207,7 @@ func (s *Server) serve(t *task, c *net.UnixConn) {
 		return
 	}
 	if s.Conn != nil {
-		s.Conn(t.id, t.agent, &fdFree{UnixConn: c})
+		s.Conn(t.id, t.agent, t.chain, &fdFree{UnixConn: c})
 		return
 	}
 	idle := cmp.Or(s.Idle, 10*time.Minute)

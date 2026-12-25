@@ -29,8 +29,10 @@ CREATE TABLE IF NOT EXISTS workspace_snapshots(id TEXT PRIMARY KEY, workspace TE
 CREATE INDEX IF NOT EXISTS workspace_snapshots_ws ON workspace_snapshots(workspace, kind, id);
 `
 
-// KeepTaskStart and KeepAgent are how many task-start and agent snapshots each workspace keeps (#103, #30). Only those
-// two kinds are pruned: clean-baseline and pre-restore snapshots stay until a human removes them.
+// KeepTaskStart and KeepAgent are how many task-start and agent snapshots each workspace keeps (#103, #30). The
+// task-start snapshots of tasks that another task started have a KeepTaskStart of their own, so the work that tasks send
+// takes no one's undo point (#953). Only those two kinds are pruned: clean-baseline and pre-restore snapshots stay until
+// a human removes them.
 const (
 	KeepTaskStart = 5
 	KeepAgent     = 10
@@ -201,7 +203,8 @@ func (t *tasks) dropFailed(acct Account, id string) {
 }
 
 // prune deletes the workspace's snapshots of kind past its newest KeepTaskStart or KeepAgent, in the order their rows
-// went in: ids and created_at come from the wall clock, which can step back (#222). It spares each that an open
+// went in: ids and created_at come from the wall clock, which can step back (#222). A task-start snapshot counts among
+// those of tasks with a parent, or among the others, as task_registry has its task. It spares each that an open
 // workspace.restore row names, which its restore must still find (#30); the caller holds the workspace's lock. A row
 // goes only once its subvolume's delete is durable, and one whose subvolume is gone goes at the next prune.
 func (t *tasks) prune(acct Account, kind string) {
@@ -210,8 +213,9 @@ func (t *tasks) prune(acct Account, kind string) {
 		keep = KeepAgent
 	}
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
-	rows, err := t.db.Query(`SELECT s.id FROM (SELECT id FROM workspace_snapshots WHERE workspace=? AND kind=? ORDER BY rowid DESC LIMIT -1 OFFSET ?) s
-		WHERE NOT EXISTS(SELECT 1 FROM pending p WHERE p.state IN ('pending','approved','executing') AND json_extract(p.op, '$.name') = 'workspace.restore'
+	rows, err := t.db.Query(`SELECT s.id FROM (SELECT id, row_number() OVER (PARTITION BY kind='task-start' AND EXISTS(SELECT 1 FROM task_registry t
+		WHERE t.task=workspace_snapshots.task AND t.parent IS NOT NULL) ORDER BY rowid DESC) n FROM workspace_snapshots WHERE workspace=? AND kind=?) s
+		WHERE s.n > ? AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.state IN ('pending','approved','executing') AND json_extract(p.op, '$.name') = 'workspace.restore'
 		AND json_extract(p.op, '$.args.id') = s.id)`, ws, kind, keep)
 	if err != nil {
 		log.Printf("snapshot prune %s: %v", ws, err)

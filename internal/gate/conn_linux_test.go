@@ -275,14 +275,14 @@ func TestReadErrorEndsConnection(t *testing.T) {
 	}
 }
 
-// A Conn handler (the proxy) gets each task connection past the peer check, with its task and agent: bytes flow both
+// A Conn handler (the proxy) gets each task connection past the peer check, with its task, agent and chain: bytes flow both
 // ways, Conns caps how many it serves at once and Busy answers one more (#115), ancillary data closes the connection,
 // and so does revoke.
 func TestConnHandler(t *testing.T) {
 	who := make(chan string, 8)
 	s, _ := newServer(t, nil, func(s *Server) {
-		s.Conn = func(task, agent string, c net.Conn) {
-			who <- task + " " + agent
+		s.Conn = func(task, agent string, chain []string, c net.Conn) {
+			who <- task + " " + agent + " " + strings.Join(chain, " ")
 			io.Copy(c, c) // echo until the connection ends
 		}
 		s.Conns = 2
@@ -297,7 +297,7 @@ func TestConnHandler(t *testing.T) {
 		return err == nil && string(b) == "ping"
 	}
 	c1, c2 := dial(t, tk.path), dial(t, tk.path)
-	if !echo(c1, 5*time.Second) || !echo(c2, 5*time.Second) || <-who != "T2 claude" {
+	if !echo(c1, 5*time.Second) || !echo(c2, 5*time.Second) || <-who != "T2 claude agent:claude" {
 		t.Fatal("the handler did not serve the task's connections")
 	}
 	c3 := dial(t, tk.path) // over Conns: Busy's answer, then the close

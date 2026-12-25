@@ -73,7 +73,7 @@ func cmdProxy(args []string) error {
 	}
 	cache := gocache.New(gocache.Config{Root: proxyCacheRoot, Key: key, Audit: send, Limits: cacheLimits, Live: s.Live,
 		// a fill dials as a CONNECT does (§6.3): rootd's answers for the task, which must still be live, and for host's
-		// own entry, which rootd checks on the task's agent's lists
+		// own entry, which rootd checks on the lists of its chain's agents
 		Upstream: func(ctx context.Context, task, host string) (net.Conn, error) {
 			if !s.Live(task) {
 				return nil, errors.New("no live task")

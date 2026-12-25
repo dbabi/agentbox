@@ -138,7 +138,7 @@ func (x *fixture) do(t *testing.T, task, agent, line string) (int, []byte) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	x.c.Serve(&out, task, agent, req)
+	x.c.Serve(&out, task, []string{agent}, req)
 	resp, err := http.ReadResponse(bufio.NewReader(&out), req)
 	if err != nil {
 		t.Fatalf("%s: reply %q: %v", line, out.String(), err)
@@ -414,7 +414,7 @@ func TestTaintFirstOnHit(t *testing.T) {
 	}
 	req, _ := http.ReadRequest(bufio.NewReader(strings.NewReader(zipA + " HTTP/1.1\r\nHost: proxy\r\n\r\n")))
 	w := &firstWrite{ev: &ev}
-	x.c.Serve(w, "T2", "ga", req)
+	x.c.Serve(w, "T2", []string{"ga"}, req)
 	if strings.Join(ev, ",") != "taint task:T2,write" || !strings.HasPrefix(w.String(), "HTTP/1.1 200 ") {
 		t.Errorf("events %q, reply %.40q", ev, w.String())
 	}

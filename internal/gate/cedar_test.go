@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -549,12 +550,12 @@ func TestCedarRebind(t *testing.T) {
 // the gate's, and keeps neither: rootd's register to it after the rebind is the same registration, with no trace (the
 // proxy's) or with the task's trace, which rootd sends the keys stand-in as it does keys.
 func TestCedarRebindBroker(t *testing.T) {
-	s, _ := newServer(t, nil, func(s *Server) { s.Conn = func(string, string, net.Conn) {} })
+	s, _ := newServer(t, nil, func(s *Server) { s.Conn = func(string, string, []string, net.Conn) {} })
 	s.revoke("T1")
 	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"],"trace":"` + trace + `","skills":[]}]}`)); err != nil {
 		t.Fatal(err)
 	}
-	if tk := s.tasks["T1"]; tk == nil || tk.trace != "" || tk.skills != nil {
+	if tk := s.tasks["T1"]; tk == nil || tk.trace != "" || tk.skills != nil || !slices.Equal(tk.chain, []string{"agent:claude"}) { // the proxy reads the chain (#953)
 		t.Fatalf("rebound %+v", tk)
 	}
 	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {

@@ -50,6 +50,37 @@ func (l *Lists) Allowed(svc, agent string, e Entry) bool {
 	return slices.Contains(l.Service[svc], e)
 }
 
+// ChainAgents is the agents of a task's chain, the task's own last (§4.2: human:<name> first or not at all, then an
+// agent:<name> each), or nil for a chain of any other form, so no caller skips a member it can't read.
+func ChainAgents(chain []string) []string {
+	var out []string
+	for i, m := range chain {
+		a, ok := strings.CutPrefix(m, "agent:")
+		if !ok && (i > 0 || !strings.HasPrefix(m, "human:")) {
+			return nil
+		}
+		if ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// RefusedChain is why the proxy may not resolve e for a task whose chain has agents (ChainAgents), or "": a task reaches
+// only what every agent of its chain may, so one with a short list can't have another send its data on (§6.2). It is
+// NotAllowlisted when the task's own agent lacks e, as for a task with no agent above it, and NotInChain when only one
+// above lacks it. No agents: NotAllowlisted.
+func (l *Lists) RefusedChain(agents []string, e Entry) string {
+	lacks := func(a string) bool { return !l.Allowed("proxy", a, e) }
+	switch n := len(agents) - 1; {
+	case n < 0 || lacks(agents[n]):
+		return NotAllowlisted
+	case slices.ContainsFunc(agents[:n], lacks):
+		return NotInChain
+	}
+	return ""
+}
+
 // AllowedApp reports whether app m may reach e: its own list names it, and nothing else counts, so neither common.list
 // nor its owner's list opens a way out for it (§5.3: egress is a signed field of the deploy). A vendor or deputy host
 // passes from no list.
