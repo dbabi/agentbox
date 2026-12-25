@@ -1462,6 +1462,9 @@ func TestSinkCheck(t *testing.T) {
 	// keys' record of a model request (§6.3): ACKed like the other best-effort records, before keys forwards
 	b.ok("keys", `{"type":"LLM","task":"task_01JAAAAAAAAAAAAAAAAAAAAAAA","agent":"ga","trace":"trace_01JAAAAAAAAAAAAAAAAAAAAAAA","vendor":"anthropic",`+
 		`"endpoint":"/v1/messages","model":"claude-opus-5-5","reservedNanos":12,"server":[],"body":`+h+`}`)
+	// one sent with a session's Claude login (#370): the record says so, and holds no part of the login
+	b.ok("keys", `{"type":"LLM","task":"ses_01JAAAAAAAAAAAAAAAAAAAAAAA","agent":"ga","trace":"trace_01JAAAAAAAAAAAAAAAAAAAAAAB","vendor":"anthropic",`+
+		`"endpoint":"/v1/messages","model":"claude-opus-5-5","reservedNanos":0,"login":true,"server":[],"body":`+h+`}`)
 	for _, r := range b.verify() {
 		data, _ := os.ReadFile(filepath.Join(b.dir, SegName(r.Seg)))
 		if strings.Contains(string(data), "sk-live") || strings.Contains(string(data), `"hello"`) {

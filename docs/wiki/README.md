@@ -60,7 +60,7 @@ Built:
 - Agent accounts (milestone 4). `agentbox agent add` makes one Linux account per agent, with its own uid, sub-id range, disk quota and limits.
 - Task containers (milestone 4). `agentbox task new` runs each task in a disposable rootless podman container with no network, no capabilities, a seccomp profile and a fresh home. Nothing but the workspace, the agent's git repos on the box and its read-only Go module cache reaches the next task.
 - The task image (milestone 7). Each box builds it offline, from inputs the signed release pins: Claude Code, Codex, opencode, a headless browser and common developer tools. [Architecture](Architecture.md#the-task-image) explains it.
-- Interactive sessions (milestone 4). `agentbox attach` opens a session with a separate, persistent home. Planted hooks don't run in it, and its output is filtered.
+- Interactive sessions (milestone 4). `agentbox attach` opens a session with a separate, persistent home. Planted hooks don't run in it, and its output is filtered. Claude Code there can use [your own Claude login](Architecture.md#your-own-claude-login).
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
 - The git service (milestone 5). It hosts each agent's git repos on the box and holds the GitHub token. Each write to GitHub waits for your signature. [Git and GitHub](Git-and-GitHub.md) explains it.

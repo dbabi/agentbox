@@ -51,10 +51,10 @@ func TestGoldenSets(t *testing.T) {
 		{"bus and memory ops", func(o Op) bool { return strings.HasPrefix(o.Name, "bus.") || strings.HasPrefix(o.Name, "memory.") },
 			"bus.agents.list bus.inbox.ack bus.inbox.read bus.lease.acquire bus.lease.heartbeat bus.lease.release bus.message.send " +
 				"bus.task.cancel bus.task.claim bus.task.get bus.task.send bus.task.update memory.forget memory.purge memory.read memory.review memory.write"},
-		// #736: milestone 7's seven admin ops, whose handlers are their issues'
+		// #736: milestone 7's seven admin ops, whose handlers are their issues'; #370: attach.login and attach.logout
 		{"not Cedar-gated", func(o Op) bool { return o.Group == "" },
 			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove apps.base.add apps.base.remove apps.stop " +
-				"attach.rescan budget.set cache.purge egress.allow egress.remove go.private.set memory.purge memory.review onfailure.set op.resolve " +
+				"attach.login attach.logout attach.rescan budget.set cache.purge egress.allow egress.remove go.private.set memory.purge memory.review onfailure.set op.resolve " +
 				"os.plan passkey.confirm passkey.register passkey.revoke pending.deny phone.setup policy.set procedural.set push.policy.set " +
 				"remote.set secret.set taint.clear update.policy.set workbench.plan workbench.rollback"},
 		{"signed admin ops (§5.3 admin trust)", func(o Op) bool { return o.Class == Admin && o.Sig != SigNone && len(o.Bound) > 0 },
@@ -107,7 +107,7 @@ func TestAuditClasses(t *testing.T) {
 			}
 		}
 	}
-	want := "app.logs.out.log=hash ask.batch.ops=members ask.quote.ops=members file.write.content=hash gh.issue.comment.body=hash gh.issue.read.out.issue=hash gh.pr.comment.body=hash gh.pr.create.title=hash " +
+	want := "app.logs.out.log=hash ask.batch.ops=members ask.quote.ops=members attach.login.value=drop file.write.content=hash gh.issue.comment.body=hash gh.issue.read.out.issue=hash gh.pr.comment.body=hash gh.pr.create.title=hash " +
 		"gh.pr.create.body=hash gh.pr.read.out.pr=hash memory.write.title=hash memory.write.body=hash phone.setup.out.token=drop policy.set.policy=hash " +
 		"secret.set.value=drop"
 	if g := strings.Join(got, " "); g != want {

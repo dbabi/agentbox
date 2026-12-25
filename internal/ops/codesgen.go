@@ -332,6 +332,11 @@ func validateCodes(t []CodeDef, gen []Code) []error {
 				bad("remedy for unknown what %q", k)
 			}
 		}
+		for k := range c.WhatAdmin {
+			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) {
+				bad("human command for unknown what %q", k)
+			}
+		}
 		for k, m := range c.WhatMsg {
 			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) {
 				bad("message for unknown what %q", k)
