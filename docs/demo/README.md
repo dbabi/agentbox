@@ -21,7 +21,7 @@ The two title lines come from the demo shell's startup file, and the `#` lines a
 ### demo.gif: a sealed task and a signed egress grant
 
 1. **The first frame** says what agentbox is, and that this runs on a QEMU VM.
-2. **A sealed task.** `agentbox task new --agent demo --cli sh` starts a task of agent `demo`. It runs in a container with no network, no capabilities and no credentials. `--cli sh` runs the task's prompt, `probe.sh`, as a shell script, in place of an agent CLI. The box keeps only a hash of a task's output, so the script writes what it prints to a file in its workspace. `sudo cat -v` reads that file on the box, and `-v` shows any control character in it as text.
+2. **A sealed task.** `agentbox task new --agent demo --cli sh` starts a task of agent `demo`. It runs in a container with no network, no capabilities and no credentials. `--cli sh` runs the task's prompt, `probe.sh`, as a shell script, in place of an agent CLI. The script writes what it prints to a file in its workspace, since the recording is older than `agentbox task result`, which prints a task's answer. `sudo cat -v` reads that file on the box, and `-v` shows any control character in it as text.
    - `ip -br addr` shows only the loopback interface.
    - The model key slot, `ANTHROPIC_API_KEY`, holds the task's canary: a fake key, a decoy that works nowhere. A push or a GitHub write that carries it is refused. A real key would stay in the keys broker, outside the container. This box has none.
    - The canary has the shape of a real Anthropic key, so `cut -c1-50` cuts it short. A secret scanner would take the whole key for a leaked one.
