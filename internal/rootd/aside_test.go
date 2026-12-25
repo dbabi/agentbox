@@ -81,7 +81,7 @@ func TestDeepTrees(t *testing.T) {
 			rmtreetest.FewFiles(t, 1024)
 			t0 := time.Now()
 			must(t, tc.step())
-			if d := time.Since(t0); d > 5*time.Second {
+			if d := time.Since(t0); d > 30*time.Second { // one step syncs the disk, which takes a busy machine seconds
 				t.Errorf("it took %v", d)
 			}
 			if _, err := os.Lstat(filepath.Join(tc.dir, tc.free)); !errors.Is(err, fs.ErrNotExist) {
