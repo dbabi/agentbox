@@ -1,7 +1,7 @@
 // Package sockets is the §2.1 socket inventory as code (ARCHITECTURE.md §2.1, A-arch-runtime-network-07): every
-// runtime dir, Unix socket and FIFO, declared once with its owner, group, mode and creator. It generates the release's
-// tmpfiles.d/agentbox.conf, ntfy's tmpfiles and the systemd .socket units (go test ./internal/sockets -update), and
-// Check compares a live box with it (agentbox sockets check).
+// runtime dir, Unix socket and FIFO, and the one plain file beside them, declared once with its owner, group, mode and
+// creator. It generates the release's tmpfiles.d/agentbox.conf, ntfy's tmpfiles and the systemd .socket units
+// (go test ./internal/sockets -update), and Check compares a live box with it (agentbox sockets check).
 package sockets
 
 import (
@@ -36,7 +36,7 @@ const (
 // app): Check matches live entries against it but never requires one.
 type Entry struct {
 	Path        string      // the path, or a TCP listener's address, 127.0.0.1:<port> (TCP)
-	Type        fs.FileMode // fs.ModeDir, fs.ModeSocket or fs.ModeNamedPipe; a TCP listener is a socket
+	Type        fs.FileMode // fs.ModeDir, fs.ModeSocket, fs.ModeNamedPipe, or 0: a plain file; a TCP listener is a socket
 	User, Group string      // a TCP listener has only its owner, PID 1's root
 	Mode        uint32      // permission bits plus setgid
 	By          string      // Tmpfiles, NtfyTmpfiles, a .socket unit, or the process that makes it at runtime
@@ -109,6 +109,8 @@ func Inventory() []Entry {
 		{Path: "/run/agentbox-witness/t", Type: d, User: "root", Group: "root", Mode: 0o711, By: Tmpfiles},
 		{Path: "/run/agentbox-witness/t/<task>", Type: d, User: "root", Group: "ag-<agent>", Mode: 0o750, By: "rootd (task.start)"},
 		{Path: "/run/agentbox-witness/t/<task>/witness", Type: fs.ModeNamedPipe, User: "root", Group: "ag-<agent>", Mode: 0o620, By: "rootd (task.start)", Peers: "written by the task's agent, read by rootd (§5.6)"},
+		// #898: while it is there, systemd starts no unit that has quota.FenceAssert
+		{Path: "/run/agentbox-gate/quota-fence", User: "root", Group: "root", Mode: 0o600, By: "rootd (while the quota fence is up)"},
 		// §2.1 gives the llm and app dirs no owner or mode: each llm dir lets only its peer group traverse it, and
 		// /run/agentbox-apps holds rootd's per-app dirs, like /run/agentbox-<svc>/t
 		{Path: "/run/agentbox-llm", Type: d, User: "agentbox-llm", Group: "agentbox-keys", Mode: 0o750, By: Tmpfiles},

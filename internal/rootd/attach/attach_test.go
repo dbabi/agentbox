@@ -27,6 +27,7 @@ import (
 	"agentbox/internal/broker"
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/task"
+	"agentbox/internal/wsfs"
 
 	_ "modernc.org/sqlite"
 )
@@ -184,14 +185,41 @@ func TestManifestCap(t *testing.T) {
 	if m, err := Manifest(ws); err != nil || len(m) != 4 {
 		t.Fatalf("at the cap: %d %v", len(m), err)
 	}
-	maxEntries = 3
-	if _, err := Manifest(ws); err != ErrTooMany {
-		t.Fatalf("past the entry cap: %v", err)
+	refused := func(what, dir string) {
+		t.Helper()
+		var te *wsfs.TreeError
+		if _, err := Manifest(ws); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: ws, Path: dir, Why: tooMany}) {
+			t.Fatalf("past the %s cap: %v", what, err)
+		}
 	}
+	maxEntries = 3
+	refused("entry", ".claude/rules")
+	os.WriteFile(filepath.Join(ws, ".claude", "zz"), nil, 0o644) // the one past the cap, after the dir that has most
+	maxEntries = 4
+	refused("entry", ".claude/rules")
+	os.Remove(filepath.Join(ws, ".claude", "zz"))
 	maxEntries, maxBytes = 100, 100
-	os.Symlink(strings.Repeat("x", 200), filepath.Join(ws, ".claude", "rules", "long"))
-	if _, err := Manifest(ws); err != ErrTooMany {
-		t.Fatalf("past the byte cap: %v", err)
+	first := filepath.Join(ws, ".claude", "rules", "!")
+	os.Symlink(strings.Repeat("x", 200), first)
+	refused("byte", ".claude/rules")
+	os.Remove(first)
+	// a name and a link's target count as a reply prints them, where a control character takes five bytes (#914)
+	maxBytes = 600
+	for what, put := range map[string]func(s string) string{
+		"name": func(s string) string {
+			os.WriteFile(filepath.Join(ws, ".claude", "rules", s), nil, 0o644)
+			return filepath.Join(ws, ".claude", "rules", s)
+		},
+		"target": func(s string) string { os.Symlink(s+s, first); return first },
+	} {
+		p := put(strings.Repeat("x", 50))
+		if _, err := Manifest(ws); err != nil {
+			t.Fatalf("a %s of letters: %v", what, err)
+		}
+		os.Remove(p)
+		p = put(strings.Repeat("\x01", 50))
+		refused("printed byte ("+what+")", ".claude/rules")
+		os.Remove(p)
 	}
 }
 

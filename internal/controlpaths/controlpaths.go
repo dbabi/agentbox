@@ -5,6 +5,7 @@
 package controlpaths
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -67,6 +68,9 @@ type Roots struct {
 	Venvs, GitDirs []string
 	Links          map[string]string
 	Docs, Configs  []string
+
+	ws       string // the workspace dir
+	gitBytes int    // of GitDirs' paths
 }
 
 // Is reports whether p is a control path by name or under a root: in a venv its pyvenv.cfg, bin/ (the interpreter
@@ -129,8 +133,10 @@ func Under(p, root string) (string, bool) {
 // workspace's links. A git dir outside the workspace is not one (the task can't write there, or it doesn't persist),
 // except in session-home, /proc or /dev: FindRoots fails on one there, and on any path to one that passes through them.
 // It also fails on a .git or commondir file it can't read in full (gitFileCap) or whose path is not plain (gitPath).
+// The agent picks how many of all these the workspace has, so FindRoots fails with a *wsfs.TreeError once what it keeps
+// of them passes the walk's bound (wsfs.Entry.Keep), or maxGitDirs.
 func FindRoots(ws string) (Roots, error) {
-	r := Roots{Links: map[string]string{}}
+	r := Roots{Links: map[string]string{}, ws: ws}
 	common := map[string]string{} // dir: the path the commondir file in it names
 	head, objects, refs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	type gitfile struct{ g, file, dir string } // a gitdir: line g in file, in the workspace dir dir
@@ -146,12 +152,14 @@ func FindRoots(ws string) (Roots, error) {
 	}
 	err := wsfs.Walk(ws, func(e wsfs.Entry) error {
 		dir, link := path.Dir(e.Rel), e.Mode&fs.ModeSymlink != 0
+		kept := len(e.Rel) + EntryCost
 		if link {
 			l, err := e.Readlink()
 			if err != nil {
 				return err
 			}
 			r.Links[e.Rel] = l
+			kept += len(l)
 		}
 		switch {
 		case (e.IsDir() || link) && e.Name == "objects":
@@ -162,29 +170,38 @@ func FindRoots(ws string) (Roots, error) {
 			head[dir] = true
 		case link && (e.Name == ".git" || e.Name == "commondir" || e.Name == "pyvenv.cfg"):
 			linked = append(linked, e.Rel)
+			if e.Name == "commondir" {
+				kept += PathMax // the path in the file it leads to, read after the walk and kept in common
+			}
 		case (e.Mode.IsRegular() || link) && (e.Name == "config" || e.Name == "config.worktree"):
 			r.Configs = append(r.Configs, e.Rel) // only a git dir's, below
+		case link:
 		case !e.Mode.IsRegular():
+			return nil
 		case strings.HasSuffix(e.Name, ".md"):
 			r.Docs = append(r.Docs, e.Rel)
+			kept = len(e.Rel) + DocCost
 		case e.Name == "pyvenv.cfg":
 			r.Venvs = append(r.Venvs, dir)
 		case e.Name == ".git" || e.Name == "commondir":
 			b, err := read(e)
 			if err != nil {
-				return fmt.Errorf("%q can't be read in full, so the git dir it names is not known: %v", e.Rel, err)
+				return r.unread(e.Rel, err)
 			}
 			g, ok, err := gitPath(b, e.Name == ".git")
 			switch {
 			case err != nil:
-				return fmt.Errorf("%q: %v", e.Rel, err)
+				return r.stop(e.Rel, err)
 			case ok && e.Name == ".git":
 				gitfiles = append(gitfiles, gitfile{g, e.Rel, dir})
 			case ok:
 				common[dir] = g
 			}
+			kept += len(g)
+		default:
+			return nil
 		}
-		return nil
+		return e.Keep(kept)
 	})
 	if err != nil {
 		return r, err
@@ -202,7 +219,7 @@ func FindRoots(ws string) (Roots, error) {
 		t, rel, _, err := Resolve(Workspace+"/"+l, trees)
 		switch {
 		case err != nil:
-			return r, fmt.Errorf("%q: %v", l, err)
+			return r, r.stop(l, err)
 		case t > TreeWorkspace:
 			return r, fmt.Errorf("%q leads into %s: point it into the workspace", l, trees[t].Why)
 		case t < 0:
@@ -214,17 +231,19 @@ func FindRoots(ws string) (Roots, error) {
 		b, err := wsfs.ReadFile(ws, rel, gitFileCap)
 		switch {
 		case errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, fs.ErrNotExist):
-			if name == ".git" {
-				r.GitDirs = append(r.GitDirs, rel) // a dir: the git dir itself
+			if name == ".git" { // a dir: the git dir itself
+				if err := r.gitDir(l, rel); err != nil {
+					return r, err
+				}
 			}
 			continue // a commondir git can't read: git fails
 		case err != nil:
-			return r, fmt.Errorf("%q can't be read in full, so the git dir it names is not known: %v", l, err)
+			return r, r.unread(l, err)
 		}
 		g, ok, err := gitPath(b, name == ".git")
 		switch {
 		case err != nil:
-			return r, fmt.Errorf("%q: %v", l, err)
+			return r, r.stop(l, err)
 		case ok && name == ".git":
 			if err := r.add(trees, g, l, dir); err != nil {
 				return r, err
@@ -266,29 +285,73 @@ func (r *Roots) add(trees []Tree, g, file, dir string) error {
 	t, rel, _, err := Resolve(p, trees)
 	switch {
 	case err != nil:
-		return fmt.Errorf("%q names %q: %v", file, g, err)
+		return r.stop(file, err)
 	case t > TreeWorkspace:
 		return fmt.Errorf("%q names %q, a git dir in %s: point it into the workspace", file, g, trees[t].Why)
 	case t == TreeWorkspace:
-		r.GitDirs = append(r.GitDirs, rel)
+		return r.gitDir(file, rel)
 	}
 	return nil // t < 0: the session's image, where nothing a session writes persists
 }
+
+// stop is FindRoots' refusal of the file or link at p: err is errGitBig, or one of gitPath's or Resolve's, in fixed words.
+func (r *Roots) stop(p string, err error) error {
+	return &wsfs.TreeError{Root: r.ws, Path: p, Why: err.Error()}
+}
+
+// unread is FindRoots' refusal of the .git or commondir file at p, for the err of reading it.
+func (r *Roots) unread(p string, err error) error {
+	if errors.Is(err, wsfs.ErrTooLarge) {
+		return r.stop(p, errGitBig)
+	}
+	return fmt.Errorf("%q can't be read in full, so the git dir it names is not known: %v", p, err)
+}
+
+// gitDir records rel, the git dir that the .git or commondir file or the link at file leads to.
+func (r *Roots) gitDir(file, rel string) error {
+	if r.gitBytes += len(rel); r.gitBytes > maxGitDirs {
+		return &wsfs.TreeError{Root: r.ws, Path: file, Why: "leads to a git dir, and the git dirs' paths take more than the 16 MiB agentbox holds"}
+	}
+	r.GitDirs = append(r.GitDirs, rel)
+	return nil
+}
+
+// EntryCost is what an entry that FindRoots keeps takes beside its strings: a link's place in Links, and in the maps of
+// a caller that follows it (internal/rootd/attach). DocCost is the same of one in Docs, of which each npm package has
+// one or two.
+const (
+	EntryCost = 256
+	DocCost   = 128
+)
+
+// maxGitDirs bounds GitDirs' paths, which the walk can't count: a .git file of ten bytes can lead through the
+// workspace's links to one of 64 KiB (a var: a test lowers it).
+var maxGitDirs = 16 << 20
+
+// PathMax is the longest path the session's kernel takes (Linux's PATH_MAX), its NUL included. No program there opens a
+// longer one as it is written, but one that cleans it first may.
+const PathMax = 4096
 
 // gitFileCap is the largest .git or commondir file FindRoots reads: git's own limit for a .git file. A larger one fails
 // FindRoots, as one it can't read does: the git dir it names would be no control path.
 const gitFileCap = 1 << 20
 
+// errGitBig is a .git or commondir file over gitFileCap.
+var errGitBig = errors.New("can't be read in full, as it is over 1 MiB, so the git dir it names is not known")
+
 // errGitPath is a .git or commondir file whose path git and other readers could read differently: git keeps all of
 // the line but its trailing CRs and LFs, libgit2 and go-git trim spaces or take the first line, and C code stops at a
 // NUL.
-var errGitPath = errors.New(`not one line "gitdir: <path>" (.git) or "<path>" (commondir) with no space at either end and no NUL, ` +
+var errGitPath = errors.New(`is not one line "gitdir: <path>" (.git) or "<path>" (commondir) with no space at either end and no NUL, ` +
 	"as git writes them: git and other readers could take different git dirs from it")
+
+// errGitLong is a .git or commondir file whose path is over PathMax.
+var errGitLong = fmt.Errorf("names a path of over %d bytes, which git can't open, but another reader may take a shorter one from it", PathMax-1)
 
 // gitPath is the path a .git file (gitfile) or a commondir file with content b names, as git reads it. ok is false
 // for a .git file that does not start "gitdir:": git refuses it.
 func gitPath(b []byte, gitfile bool) (string, bool, error) {
-	p := strings.TrimRight(string(b), "\r\n")
+	p := string(bytes.TrimRight(b, "\r\n")) // of the trimmed bytes alone: a path is kept, and its file can be 1 MiB
 	if gitfile {
 		rest, ok := strings.CutPrefix(p, "gitdir:")
 		if !ok {
@@ -300,6 +363,9 @@ func gitPath(b []byte, gitfile bool) (string, bool, error) {
 	}
 	if p == "" || strings.ContainsAny(p, "\x00\r\n") || strings.TrimSpace(p) != p {
 		return "", false, errGitPath
+	}
+	if len(p) >= PathMax {
+		return "", false, errGitLong
 	}
 	return p, true, nil
 }
@@ -494,12 +560,27 @@ func Trees(ws, home map[string]string) []Tree {
 // MaxLinks is how many symlinks Resolve follows for one path, as the kernel does (MAXSYMLINKS).
 const MaxLinks = 40
 
+// maxNames and maxResolved are how many names a path that Resolve follows can have, and how many bytes: a walk of a tree
+// goes wsfs.MaxDepth dirs deep, below a mount of two names, and a name has at most 255 bytes.
+const (
+	maxNames    = wsfs.MaxDepth + 2
+	maxResolved = maxNames * 256
+)
+
+// The two that Resolve can't follow, in words for the link or file that names the path.
+var (
+	errLinks = fmt.Errorf("leads through more than %d symlinks", MaxLinks)
+	errFar   = fmt.Errorf("leads to a path of more than %d names or %d bytes", maxNames, maxResolved)
+)
+
 // Resolve follows p, an absolute path in a session, one name at a time through the trees' symlinks, the way the
 // session's kernel opens it: a ".." after a link climbs from the link's target. It returns the tree p ends in, or the
 // opaque tree it enters first (-1 for neither: the session's image), the path in that tree ("." for its root), and
-// the session path of each link it followed. More than MaxLinks links is an error, as it is for the kernel.
+// the session path of each link it followed. More than MaxLinks links is an error, as it is for the kernel, and so is a
+// path that passes through one of more than maxNames names or maxResolved bytes: no tree that a walk took in has it, and
+// a link of a few bytes can lead to one of 160 KiB.
 func Resolve(p string, trees []Tree) (int, string, []string, error) {
-	todo, cur := strings.Split(p, "/"), "/"
+	todo, cur, names := strings.Split(p, "/"), "/", 0
 	var via []string
 	for len(todo) > 0 {
 		c := todo[0]
@@ -508,26 +589,28 @@ func Resolve(p string, trees []Tree) (int, string, []string, error) {
 		case "", ".":
 			continue
 		case "..":
-			cur = path.Dir(cur)
+			cur, names = cur[:max(1, strings.LastIndexByte(cur, '/'))], max(0, names-1)
 			continue
 		}
-		next := path.Join(cur, c)
+		next := strings.TrimSuffix(cur, "/") + "/" + c // cur is clean and c one name: path.Join would read all of cur again
 		t, rel := Where(next, trees)
 		if t >= 0 && trees[t].Opaque {
 			return t, rel, via, nil
 		}
 		if l, ok := linkAt(trees, t, rel); ok {
 			if len(via) == MaxLinks {
-				return -1, "", via, fmt.Errorf("%q: more than %d symlinks", p, MaxLinks)
+				return -1, "", via, errLinks
 			}
 			via = append(via, next)
 			if path.IsAbs(l) {
-				cur = "/"
+				cur, names = "/", 0
 			}
 			todo = append(strings.Split(l, "/"), todo...)
 			continue
 		}
-		cur = next
+		if cur, names = next, names+1; names > maxNames || len(cur) > maxResolved {
+			return -1, "", via, errFar
+		}
 	}
 	t, rel := Where(cur, trees)
 	return t, rel, via, nil

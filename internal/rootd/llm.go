@@ -97,10 +97,15 @@ func (s *server) recycleLLM() error {
 
 // systemctl runs systemctl with args: the config's for tests.
 func (s *server) systemctl(args ...string) ([]byte, error) {
+	return s.systemctlIn(context.Background(), args...)
+}
+
+// systemctlIn is systemctl, killed once ctx ends.
+func (s *server) systemctlIn(ctx context.Context, args ...string) ([]byte, error) {
 	if s.cfg.Systemctl != nil {
 		return s.cfg.Systemctl(args...)
 	}
-	out, err := exec.Command("systemctl", args...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
 	if err != nil {
 		return out, fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
 	}
@@ -117,13 +122,18 @@ func (s *server) unitProps(unit string, props ...string) (map[string]string, err
 	if err != nil {
 		return nil, err
 	}
+	return showProps(string(out)), nil
+}
+
+// showProps are the properties of one unit in systemctl show's output, by name.
+func showProps(out string) map[string]string {
 	m := map[string]string{}
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range strings.Split(out, "\n") {
 		if k, v, ok := strings.Cut(l, "="); ok {
 			m[k] = v
 		}
 	}
-	return m, nil
+	return m
 }
 
 // cgroupEmpty waits up to d for the unit cgroup cg (ControlGroup=, "" for a unit that never ran) to hold no process:

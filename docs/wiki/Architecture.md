@@ -329,13 +329,23 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
-- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
+- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
   Run them again once `agentbox quota check` reports `"fenced":false`.
   A task stop does not wait for the frozen services.
+  No agent or app starts meanwhile. A restart of rootd or of the firewall stops the frozen ones, and rootd starts them again after the repair.
   It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
   Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
+- rootd reads the workspace before a task, an attach or a restore, and holds at most 64 MiB of its file names and links.
+  That is about 230,000 files with the longest names in one folder, or a million with short names.
+  A workspace with more, or with folders more than 256 levels deep, is refused: no task, attach or restore starts there.
+  Other agents run on. Only `agentbox egress allow` without `--agent`, which scans every workspace, is refused too.
+  The refusal names the folder and prints the command that deletes it, `sudo -u ag-<name> rm -rf -- '<path>'`.
+  That deletes the folder for good, so look at what it holds first.
+  Run it in a shell on the box. It works while the agent's tasks are blocked, too.
+  A few million files, or many large ones, can also take the credential scan before a task longer than its 45 seconds.
+  Then the agent's tasks are refused, and the refusal says how to find what takes the most.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
   The agent's copy of the task image is no data of its own: it goes, and frees its 2.3 GB.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
@@ -585,8 +595,10 @@ Each service runs as its own Linux user, with only the access it needs.
   A git dir in `session-home` refuses the attach, whether a `.git` file, a `.git` symlink or a relative path leads there, since a session could change it unseen.
   So does a `.git` or `commondir` file over 1 MiB, or one whose path git and other tools could read differently, such as one with a space at either end.
   So does a control file's symlink, import or git include that leads through `/proc` or `/dev`.
-  So does a repo's git config that git can't parse.
+  So does a repo's git config that git can't parse, or one over 1 MiB.
+  So does a `CLAUDE.md` with more than 1,000 different imports.
   So does a `~/.claude.json` that isn't a regular JSON file of at most 1 MiB, since rootd can't tell what its `env` map sets.
+  So does a workspace or `session-home` with more files or links than rootd holds ([Accounts](#accounts)).
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
@@ -612,6 +624,7 @@ Each service runs as its own Linux user, with only the access it needs.
   `agentbox attach status` lists it as `not read to its end`. Delete the file, then run `agentbox attach rescan`.
   A scan stops at 100 hits. The next rescan lists the rest.
   If the workspace's git objects inflate past 256 GiB in all, the scan fails, and tasks stay blocked too.
+  So they do if the session left more files than rootd holds. Delete the folder that the end line names, then run `agentbox attach rescan`.
   A login file the scan can't read, such as a symlink, refuses the attach.
   A session that leaves one so keeps tasks blocked until it is a regular file again and `agentbox attach rescan` runs.
 - `agentbox attach` ends with one line from rootd that gives the scan's result and the session's exit status.
@@ -834,7 +847,7 @@ Built today (milestone 2): `agentbox fw load` adds the table in two add-only tra
 `fwcheck` runs from the health timer every 50 s, and from each agent-side unit's `ExecStartPre=`.
 On a mismatch it prints `agentbox: ALERT: firewall altered`, sends an ntfy alert, and restarts the firewall unit, which restarts every unit that `Requires=` it.
 A failed firewall unit counts as a mismatch too. After the restart, `fwcheck` starts rootd, auditd, agentboxd and ntfy, so the ones a failed load stopped come back.
-An agent's user manager comes back with its next task or attach.
+rootd starts the user managers of the agents and apps itself.
 An input chain drops inbound traffic by default.
 It accepts loopback, replies to the box's own connections, the `tailscale0` interface, Tailscale's direct UDP port 41641, IPv6 neighbor discovery and DHCP replies.
 It accepts SSH only from the prefixes in `/etc/agentbox/ssh-from`, which the seed's `--ssh-from` writes.

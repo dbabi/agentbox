@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/llm/fetch"
+	"agentbox/internal/rootd/quota"
 	"agentbox/internal/seccomp"
 )
 
@@ -83,7 +84,8 @@ var (
 //     clock, raw I/O, reboot, swap or debug call. Run takes btrfs's ioctls away too;
 //   - no io_uring (@aio), which makes sockets that RestrictAddressFamilies=, a filter of socket(2) only, never sees (#876).
 //     It answers ENOSYS, as the task seccomp profile has it do, so a program in a RUN step falls back;
-//   - a cgroup tree of its own (Delegate), so the unit's stop and the quota fence's freeze reach every RUN step.
+//   - a cgroup tree of its own (Delegate), so the unit's stop and the quota fence's freeze reach every RUN step. While the
+//     fence is up no build starts: it writes inside 2/0 (quota.FenceAssert).
 //
 // ProtectKernelTunables, ProtectKernelLogs and ProtectControlGroups stay off: each mounts over a part of /proc or /sys,
 // and the kernel then refuses a RUN step's own /proc in its user namespace. PrivateNetwork alone replaces /sys.
@@ -99,7 +101,7 @@ func Props() []string {
 		// podman gives each RUN step these two limits, and raising one would take CAP_SYS_RESOURCE
 		"LimitNOFILE=1048576", "LimitNPROC=1048576",
 		"Delegate=yes", "DelegateSubgroup=podman", "MemoryMax=3G", "TasksMax=4096", "CPUWeight=20", "IOWeight=20",
-		"RuntimeMaxSec=" + strconv.Itoa(int(buildTime.Seconds()))}
+		"RuntimeMaxSec=" + strconv.Itoa(int(buildTime.Seconds())), quota.FenceAssert}
 }
 
 // Argv is the build unit's one systemd-run, its output to the unit's journal.

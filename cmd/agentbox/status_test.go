@@ -182,7 +182,8 @@ func TestEnsureBanner(t *testing.T) {
 
 // #736: rootd's sandbox, pinned. Its ReadWritePaths may gain only /run/agentbox-apps (the app sockets), with or without
 // systemd's - prefix, and keeps /srv, where it makes each app's data store (#746); every other sandbox line stays as it
-// is, and [Service] gains no key but ExecStopPost=, whose one line TestRootdRefusalStopsSockets runs (#814).
+// is, and [Service] gains no key but ExecStopPost=, whose one line TestRootdRefusalStopsSockets runs (#814), and the
+// two of its memory limit (#914).
 func TestRootdUnitSandbox(t *testing.T) {
 	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-rootd.service"))
 	if err != nil {
@@ -206,6 +207,8 @@ func TestRootdUnitSandbox(t *testing.T) {
 		"loses NoNewPrivileges":        {"NoNewPrivileges=yes\n", "", false},
 		"ProtectSystem full":           {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
 		"AF_INET too":                  {"RestrictAddressFamilies=AF_UNIX AF_NETLINK\n", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET\n", false},
+		"loses LimitDATA":              {"LimitDATA=2G\n", "", false},
+		"gains MemoryMax":              {"LimitDATA=2G\n", "LimitDATA=2G\nMemoryMax=2G\n", false}, // btrfs can go read-only at it (§4.1)
 	} {
 		if !strings.Contains(string(u), c.old) {
 			t.Fatalf("%s: no %q", name, c.old)
@@ -291,7 +294,8 @@ func rootdSandbox(unit string) error {
 		"/srv"}
 	pinned := []string{"UMask=0077", "CoredumpFilter=elf-headers", "RestrictAddressFamilies=AF_UNIX AF_NETLINK", "InaccessiblePaths=/home /root",
 		"ProtectKernelModules=yes", "ProtectSystem=strict", "PrivateTmp=yes", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=mknodat", "SystemCallArchitectures=native"}
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=mknodat", "SystemCallArchitectures=native",
+		"LimitDATA=2G", "Environment=GOMEMLIMIT=1536MiB"}
 	var rw [][]string
 	lines := strings.Split(unit, "\n")
 	for _, l := range lines {
