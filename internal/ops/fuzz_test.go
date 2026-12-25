@@ -3,6 +3,7 @@ package ops
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,19 +20,66 @@ var hostile = []string{"\x1b[2J\x1b]0;x\x07", "\u009b31m", "\u202eevil", "\u2066
 	"https://evil.example/x?y=1", "aGVsbG8gd29ybGQ=", "sk-ant-api03-" + strings.Repeat("x", 40), "ghp_" + strings.Repeat("Z", 36),
 	"-----BEGIN OPENSSH PRIVATE KEY-----", "192.168.1.10", "example.com", "refs/heads/agent/a/x", strings.Repeat("a", 40), "\U000E0001"}
 
+// m8Denials have each sender and each word that milestone 8 gives a code (#949), for an op that gets the denial.
+var m8Denials = []struct {
+	code         Code
+	what, by, op string
+}{
+	{BusRefused, "hop", "floor", "bus.task.send"}, {BusRefused, "parent_ended", "floor", "bus.agents.list"},
+	{BusRefused, "not_cancelable", "gate", "bus.task.cancel"}, {AuditUnavailable, "", "gate", "bus.task.update"},
+	{AuditUnavailable, "", "gate", "memory.read"}, {EgressNotAllowlisted, "chain", "proxy", "net.connect"},
+}
+
+// picked are the code, the what and the op that FuzzDeny takes from its input; a code with no list of words gets other.
+func picked(ci uint8, n int64, other string) (Code, string, Op) {
+	c := genCodes[int(ci)%len(genCodes)]
+	if ws := codeDefs[c.name].Whats; len(ws) > 0 {
+		other = ws[int(n&0xff)%len(ws)].Name
+	}
+	return c, other, Registry[int(uint64(n)%uint64(len(Registry)))]
+}
+
+// TestDenialSeeds: FuzzDeny's seed of each of m8Denials makes that denial, with its own sender and word, and the in-task
+// check takes it for an op of an agent, as FuzzCheckDenial does.
+func TestDenialSeeds(t *testing.T) {
+	for _, d := range m8Denials {
+		ci, n := denySeed(d.code, d.what, d.op)
+		c, what, o := picked(ci, n, "")
+		got := Deny(c, what, Slots{Op: o.Name, By: d.by})
+		if got.Code != d.code.name || got.What != d.what || got.By != d.by || o.Name != d.op && d.op != "net.connect" {
+			t.Errorf("%s{%s} by %s: the seed makes %s", d.code.name, d.what, d.by, got.JSON())
+		}
+		if _, err := ParseDenial(got.JSON()); err != nil {
+			t.Error(err)
+		}
+		if _, _, ok := CheckDenial(d.op, []byte(`{}`), Sent{}, got.JSON()); !ok && d.op != "net.connect" {
+			t.Errorf("the in-task check refuses %s", got.JSON())
+		}
+	}
+}
+
+// denySeed finds the input from which FuzzDeny picks code, what and op. net.connect is no op, so any will do for it.
+func denySeed(code Code, what, op string) (uint8, int64) {
+	ci := uint8(slices.IndexFunc(genCodes, func(c Code) bool { return c.name == code.name }))
+	for n := int64(0); ; n++ {
+		if _, w, o := picked(ci, n, what); w == what && (o.Name == op || op == "net.connect") {
+			return ci, n
+		}
+	}
+}
+
 func FuzzDeny(f *testing.F) {
 	for i, s := range hostile {
 		f.Add(uint8(i), s, s, s, s, int64(i), s)
 	}
 	f.Add(uint8(10), "x.example", "origin", "refs/heads/agent/a/b", "/path", int64(443), "")
+	for _, d := range m8Denials {
+		ci, n := denySeed(d.code, d.what, d.op)
+		f.Add(ci, "x.example", d.by, "refs/heads/agent/a/b", "/path", n, "")
+	}
 	f.Fuzz(func(t *testing.T, ci uint8, host, remote, ref, ptr string, n int64, free string) {
-		c := genCodes[int(ci)%len(genCodes)]
+		c, what, o := picked(ci, n, host)
 		def := codeDefs[c.name]
-		what := host
-		if len(def.Whats) > 0 {
-			what = def.Whats[int(n&0xff)%len(def.Whats)].Name
-		}
-		o := Registry[int(uint64(n)%uint64(len(Registry)))]
 		op := o.Name
 		build := func(free string) Denial {
 			args := map[string]json.RawMessage{}
@@ -89,22 +137,32 @@ func FuzzCheckDenial(f *testing.F) {
 	for _, s := range hostile {
 		f.Add([]byte(s))
 	}
-	req := []byte(`{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"}`)
+	// each denial of m8Denials answers its own op, whose args are of no matter here, so the body asks for those ops too
+	reqs := map[string][]byte{"repo.push": []byte(`{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"` + strings.Repeat("a", 40) + `"}`)}
+	for _, d := range m8Denials {
+		f.Add(Deny(d.code, d.what, Slots{Op: d.op, By: d.by}).JSON())
+		if d.op != "net.connect" {
+			reqs[d.op] = []byte(`{}`)
+		}
+	}
+	asked := slices.Sorted(maps.Keys(reqs))
 	f.Fuzz(func(t *testing.T, reply []byte) {
-		d, w, ok := CheckDenial("repo.push", req, Sent{}, reply)
-		b := d.JSON()
-		if len(b) > MaxDenial || !printable(b) {
-			t.Fatalf("shape %q", b)
-		}
-		if _, err := ParseWitness(w); err != nil {
-			t.Fatalf("witness %q: %v", w, err)
-		}
-		if ok {
-			if _, err := ParseDenial(b); err != nil {
-				t.Fatal(err)
+		for _, op := range asked {
+			d, w, ok := CheckDenial(op, reqs[op], Sent{}, reply)
+			b := d.JSON()
+			if len(b) > MaxDenial || !printable(b) {
+				t.Fatalf("%s: shape %q", op, b)
 			}
-		} else if d.Code != "BROKER_UNAVAILABLE" || !strings.HasSuffix(w, " malformed") {
-			t.Fatalf("a failed reply shows %s", b)
+			if _, err := ParseWitness(w); err != nil {
+				t.Fatalf("%s: witness %q: %v", op, w, err)
+			}
+			if ok {
+				if _, err := ParseDenial(b); err != nil {
+					t.Fatal(err)
+				}
+			} else if d.Code != "BROKER_UNAVAILABLE" || !strings.HasSuffix(w, " malformed") {
+				t.Fatalf("%s: a failed reply shows %s", op, b)
+			}
 		}
 	})
 }
@@ -282,7 +340,8 @@ func FuzzDenyRecord(f *testing.F) {
 
 // FuzzCheckArgs is the gate's and the floor's schema check for every registry op, not just the ask ops, and the live
 // sink check behind it: a refusal is an INVALID_ARGS the in-task check accepts, and args it passes, with classes
-// applied, pass auditd's CheckAudit, so the INTENT rootd sends for them is never NACKed.
+// applied, pass auditd's CheckAudit, so the INTENT rootd sends for them is never NACKed. The in-task check of a result
+// gets the same bytes (#949): what it takes comes out the same a second time, and anything else is a malformed reply.
 func FuzzCheckArgs(f *testing.F) {
 	h := `{"sha256":"` + strings.Repeat("a", 64) + `","len":3}`
 	f.Add(uint16(0), []byte(`{"remote":"origin","ref":"refs/heads/agent/a/x","oid":"`+strings.Repeat("a", 40)+`"}`))
@@ -308,6 +367,19 @@ func FuzzCheckArgs(f *testing.F) {
 			f.Add(at(n), []byte(a))
 		}
 	}
+	// #949: good and bad values of each arg of the bus, of shared memory and of a clear, and a whole result of each op;
+	// TestMilestone8Args and TestMilestone8Results show that each good one passes. A long one would slow the fuzzer down
+	for _, a := range m8Args() {
+		for _, v := range slices.Concat(a.good, a.bad) {
+			if args := a.args(v); len(args) < 4<<10 {
+				f.Add(at(a.op), args)
+			}
+		}
+	}
+	for op, res := range m8Results() {
+		f.Add(at(op), reply(res))
+		f.Add(at(op), reply(with(res, "x", 1)))
+	}
 	for i, s := range hostile {
 		f.Add(uint16(i), []byte(s))
 	}
@@ -321,6 +393,13 @@ func FuzzCheckArgs(f *testing.F) {
 			if err := CheckAudit(o, o.Args, v, "/args"); err != nil {
 				t.Fatalf("%s %q passes the gate, but its INTENT args %s fail the sink: %v", o.Name, args, b, err)
 			}
+		}
+		if out, d, w, ok := CheckResult(o.Name, args); ok {
+			if again, _, _, ok := CheckResult(o.Name, out); !ok || !bytes.Equal(again, out) {
+				t.Fatalf("%s: the result %q is not a fixed point: %q", o.Name, out, again)
+			}
+		} else if d.Code != "BROKER_UNAVAILABLE" || d.What != "gate" || !strings.HasSuffix(w, " malformed") {
+			t.Fatalf("%s: a failed result shows %s, witness %q", o.Name, d.JSON(), w)
 		}
 		for _, a := range []string{"ask.quote", "ask.status"} {
 			if out, _, _, ok := CheckAskReply(a, args, args); ok && !printable(out) {
@@ -363,6 +442,7 @@ func FuzzDenialHeader(f *testing.F) {
 	f.Add(DenialHeader(Deny(BrokerUnavailable, "llm", Slots{By: "forwarder"})))
 	f.Add(DenialHeader(Deny(CapReached, "connections", Slots{By: "proxy", Limit: &lim})))
 	f.Add(DenialHeader(Deny(EgressNotAllowlisted, "deputy_host", Slots{By: "proxy"})))
+	f.Add(DenialHeader(Deny(EgressNotAllowlisted, "chain", Slots{By: "proxy"}))) // #949
 	f.Add("v1 code=NOPE next=retry id=dn_00000000000000000000000000")
 	f.Add("v1 code=TASK_ENDED next=stop id=dn_00000000000000000000000000 what=connections limit=64")
 	f.Fuzz(func(t *testing.T, v string) {

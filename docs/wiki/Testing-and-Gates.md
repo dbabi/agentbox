@@ -216,13 +216,13 @@ PLAN milestone row 4 asks for "24 h of fuzzing, no crash". It passes at a commit
 - Each fuzz test of the milestone has fuzzed for at least 24 CPU-hours (86400 CPU seconds) in total, over runs at that commit, with the corpus carried from each run to the next.
 - No run at that commit crashed.
 
-Milestone 5's gate took every test that `hack/fuzz-all.sh -l` listed. Milestone 6's took the tests of the parsers that milestone added. Milestone 7's takes each fuzz test that is new since `m6-rc2`, and each older one whose fuzzed code has changed since then.
+Milestone 5's gate took every test that `hack/fuzz-all.sh -l` listed. Milestone 6's took the tests of the parsers that milestone added. Milestone 7's takes each fuzz test that is new since `m6-rc2`, and each older one whose fuzzed code has changed since then. Milestone 8's does the same, for what is new or changed since milestone 7.
 
-Two lists name milestone 7's tests: `m7Fuzz` in `hack/fuzz_coverage_test.go`, and `hack/testdata/fuzz-m7.ere`, the filter of the gate's runs. A pull request keeps them right:
+Two lists name milestone 8's tests: `m8Fuzz` in `hack/fuzz_coverage_test.go`, and `hack/testdata/fuzz-m8.ere`, the filter of the gate's runs. Milestone 7's are `m7Fuzz` and `fuzz-m7.ere`. A pull request keeps the lists of its milestone right:
 
 - If it adds a fuzz test, or changes the code an older one fuzzes, it adds that test to both lists. Its text names the test among the tests and gates run.
 - The code a test fuzzes has changed when its input runs through a changed function, or is checked against a changed table. Code that only makes the test's seeds does not count. If you are not sure, add the test.
-- `TestFuzzCoverageM7` fails while a new test is not in both lists, or the lists differ. A test is new if `hack/testdata/fuzz-m6-rc2.txt` does not name it.
+- `TestFuzzCoverageM8` fails while a new test is not in both lists, or the lists differ. A test is new if neither `hack/testdata/fuzz-m6-rc2.txt` nor `m7Fuzz` names it. `TestFuzzCoverageM7` compares only milestone 7's two lists.
 - No test sees a change in the code of an older fuzz test, so check that yourself.
 
 The gate has passed twice. All 68 fuzz tests that milestone 5 ends with passed it at `m5-rc4` ([Milestone 5](#milestone-5), issue #550). The 18 tests of milestone 6's parsers passed it at `m6-rc2` ([Milestone 6](#milestone-6), issue #361).
@@ -242,7 +242,7 @@ The fastest way is a Linux machine with many CPUs. It also leaves GitHub's runne
 FUZZ_PARALLEL=4 FUZZ_JOBS=15 hack/fuzz-all.sh 8h
 ```
 
-At `m5-rc4`, a test got 3.1 to 3.6 CPU-hours per hour that way. So 8 hours give a test its 24 CPU-hours, and 45 tests take a day. To take only milestone 7's tests, also set `FUZZ_FILTER="$(cat hack/testdata/fuzz-m7.ere)"`.
+At `m5-rc4`, a test got 3.1 to 3.6 CPU-hours per hour that way. So 8 hours give a test its 24 CPU-hours, and 45 tests take a day. To take only milestone 7's tests, also set `FUZZ_FILTER="$(cat hack/testdata/fuzz-m7.ere)"`, and `fuzz-m8.ere` for milestone 8's.
 
 Eight tests need longer, because they don't keep their workers busy (issue #368). An hour with 4 workers on GitHub's runners gives them this much:
 

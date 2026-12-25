@@ -99,6 +99,30 @@ var m7Fuzz = []string{
 	"agentbox/internal/wsfs FuzzWritePath",
 }
 
+// m8Fuzz are the fuzz tests of milestone 8's 24 h gate (#949): each one that is new since milestone 7, and each older one
+// whose fuzzed input runs through a function or a table that changed since then.
+var m8Fuzz = []string{
+	"agentbox/cmd/agentbox FuzzPendingReply",
+	"agentbox/internal/approval FuzzParseP",
+	"agentbox/internal/audit FuzzHandle",
+	"agentbox/internal/budgets FuzzParse",
+	"agentbox/internal/gate FuzzCall",
+	"agentbox/internal/mcp FuzzServe",
+	"agentbox/internal/ops FuzzBatchArgs",
+	"agentbox/internal/ops FuzzCheckArgs",
+	"agentbox/internal/ops FuzzCheckDenial",
+	"agentbox/internal/ops FuzzDenialHeader",
+	"agentbox/internal/ops FuzzDeny",
+	"agentbox/internal/ops FuzzDenyRecord",
+	"agentbox/internal/ops FuzzParseDenial",
+	"agentbox/internal/ops FuzzQuoteReply",
+	"agentbox/internal/ops FuzzStatusReply",
+	"agentbox/internal/render FuzzRender",
+	"agentbox/internal/rootd FuzzBuildP",
+	"agentbox/internal/rootd FuzzRequest",
+	"agentbox/internal/rootd FuzzRootdDeny",
+}
+
 // fuzzListErrs says what is wrong with list, the fuzz tests of a milestone's 24 h gate, and filter, the regular
 // expression that picks them for the gate's runs. all are the repo's fuzz tests, and old those that may stay off the list.
 func fuzzListErrs(all, old, list []string, filter string) (errs []string) {
@@ -159,18 +183,34 @@ func TestFuzzCoverage(t *testing.T) {
 	}
 }
 
-// TestFuzzCoverageM7: milestone 7's 24 h gate fuzzes each fuzz test that hack/testdata/fuzz-m6-rc2.txt, the tests of
-// the tag m6-rc2, does not name. A new one fails here until m7Fuzz has it and hack/testdata/fuzz-m7.ere, the filter of
-// the gate's runs, selects it. The filter selects exactly m7Fuzz. No test sees that the code an older one fuzzes
-// changed: the pull request that changes it adds that test to both lists (docs/wiki/Testing-and-Gates.md, #745).
+// TestFuzzCoverageM7: each of milestone 7's fuzz tests stays, and hack/testdata/fuzz-m7.ere, the filter of its 24 h
+// gate's runs, selects exactly m7Fuzz (#745). A new fuzz test is TestFuzzCoverageM8's to ask for (#949).
 func TestFuzzCoverageM7(t *testing.T) {
+	all, _ := fuzzTargets(t)
+	for _, e := range fuzzListErrs(all, all, m7Fuzz, readList(t, "fuzz-m7.ere")) {
+		t.Errorf("m7Fuzz and fuzz-m7.ere: %s", e)
+	}
+}
+
+// TestFuzzCoverageM8: milestone 8's 24 h gate fuzzes each fuzz test that milestone 7 did not have: hack/testdata/
+// fuzz-m6-rc2.txt names the tests of the tag m6-rc2, and m7Fuzz those that milestone 7 added. A new one fails here until
+// m8Fuzz has it and hack/testdata/fuzz-m8.ere, the filter of the gate's runs, selects it. The filter selects exactly
+// m8Fuzz. No test sees that the code an older one fuzzes changed: the pull request that changes it adds that test to both
+// lists (docs/wiki/Testing-and-Gates.md, #745, #949).
+func TestFuzzCoverageM8(t *testing.T) {
 	all, _ := fuzzTargets(t)
 	old := strings.Split(readList(t, "fuzz-m6-rc2.txt"), "\n")
 	if len(old) != 85 {
 		t.Errorf("fuzz-m6-rc2.txt has %d tests, and m6-rc2 has 85", len(old))
 	}
-	for _, e := range fuzzListErrs(all, old, m7Fuzz, readList(t, "fuzz-m7.ere")) {
-		t.Errorf("m7Fuzz and fuzz-m7.ere: %s", e)
+	old = append(old, m7Fuzz...)
+	filter := readList(t, "fuzz-m8.ere")
+	for _, e := range fuzzListErrs(all, old, m8Fuzz, filter) {
+		t.Errorf("m8Fuzz and fuzz-m8.ere: %s", e)
+	}
+	const dummy = "agentbox/internal/x FuzzNewParser" // on neither milestone's list
+	if got := fuzzListErrs(append(slices.Clone(all), dummy), old, m8Fuzz, filter); !slices.Equal(got, []string{"the list lacks " + dummy}) {
+		t.Errorf("a new fuzz test that is on no list: %q", got)
 	}
 	// a test that is new since the old list, FuzzNewParser, must be in the list and in the filter
 	old, all = []string{"x/a FuzzOld"}, []string{"x/a FuzzOld", "x/b FuzzNewParser"}
