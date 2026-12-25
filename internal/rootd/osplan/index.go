@@ -17,7 +17,8 @@ import (
 
 // Index is a snapshot's packages for this box's architecture (#739): each version its Packages files list, with the
 // origin that gives it. A version's stanza is read again from the lists dir when a closure needs its file, hashes,
-// Depends or Installed-Size ({{os-floor}} #126, #116), so the index itself holds only names and places.
+// Depends or Installed-Size (#126), or the kernel floor its Depends (#116), so the index itself holds only names and
+// places.
 type Index struct {
 	Dir     string
 	Origins []SnapOrigin // in source order, the order a version two of them list takes its origin from
@@ -138,6 +139,18 @@ func (x *Index) Lookup(name, version, arch string) []Ver {
 	return vs
 }
 
+// Newest is the newest version (CompareVersions) of package name that suite's origin lists, or for suite "" any origin,
+// the first that lists it.
+func (x *Index) Newest(name, suite string) (best Ver, ok bool) {
+	for _, i := range x.byName[name] {
+		v := x.vers[i]
+		if (suite == "" || x.Origins[v.Origin].Suite == suite) && (!ok || CompareVersions(v.Version, best.Version) > 0) {
+			best, ok = v, true
+		}
+	}
+	return best, ok
+}
+
 // Skipped is how many stanzas of this box's architecture the index left out.
 func (x *Index) Skipped() int { return x.skipped }
 
@@ -241,13 +254,7 @@ func (x *Index) Search(q string, n int) []Row {
 		if len(rows) == n {
 			break
 		}
-		var best *Ver
-		for _, i := range x.byName[name] {
-			v := &x.vers[i]
-			if best == nil || CompareVersions(v.Version, best.Version) > 0 || v.Version == best.Version && v.Origin < best.Origin {
-				best = v
-			}
-		}
+		best, _ := x.Newest(name, "")
 		rows = append(rows, Row{Name: best.Name, Version: best.Version, Arch: best.Arch, Suite: x.Origins[best.Origin].Suite})
 	}
 	return rows

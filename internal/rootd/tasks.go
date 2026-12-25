@@ -160,7 +160,8 @@ type tasks struct {
 	watch   map[string]time.Time   // each watched task's deadline, on the monotonic clock (watchTask, due)
 	noWatch bool                   // tests: no cgroup to watch
 	nested  func(string) ([]string, error)
-	fenced  func() bool // the qgroup fence (fence.go); nil: none
+	fenced  func() bool   // the qgroup fence (fence.go); nil: none
+	kernel  func() string // why no agent may start on the running kernel (server.kernelWhy); nil: none (tests)
 	witMu   sync.Mutex
 	wit     map[string]*witness.W // the live tasks' witnesses, by task id
 	outMu   sync.Mutex            // one drain of audit_outbox at a time
@@ -298,7 +299,10 @@ func (t *tasks) start(id, agent, origin string) reply {
 		why = "disk_full"
 	}
 	if why == "" {
-		rep := t.imageGate("task.start", acct)
+		rep := t.kernelGate()
+		if rep == nil {
+			rep = t.imageGate("task.start", acct)
+		}
 		if rep == nil {
 			rep = t.secretGate(acct, 0)
 		}

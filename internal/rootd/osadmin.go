@@ -172,8 +172,8 @@ func (s *server) alertTitled(title, msg string) {
 	}
 }
 
-// osState is os.status: the generations as os.generations lists them, what holds the OS, the update policy, with why it is
-// off, and what the last maint.run did (lastMaint). kernelLag is null until #116.
+// osState is os.status: the generations as os.generations lists them, what holds the OS, how far behind the kernel is
+// (#116), the update policy, with why it is off, and what the last maint.run did (lastMaint).
 func (s *server) osState() reply {
 	rows, err := s.generations()
 	l, lerr := readOSLock(s.reader())
@@ -181,7 +181,7 @@ func (s *server) osState() reply {
 	if err := errors.Join(err, lerr, merr); err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	rep := reply{"ok": true, "generations": rows, "osLock": nil, "updatePolicy": "delta", "lastMaint": last, "kernelLag": nil}
+	rep := reply{"ok": true, "generations": rows, "osLock": nil, "updatePolicy": "delta", "lastMaint": last, "kernelLag": s.kernelLag()}
 	if _, err := s.updatePolicy(); err != nil {
 		rep["updatePolicy"], rep["updatePolicyWhy"] = "off", err.Error()
 	}

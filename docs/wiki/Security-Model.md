@@ -232,7 +232,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Tasks and interactive sessions**
 
-- All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
+- All tasks share the host kernel. A kernel exploit escapes the container. The box alerts you once its kernel is 7 days behind Ubuntu's newest, and past 14 days it starts no new task ([An old kernel](Generations-and-Updates.md#an-old-kernel)). Nothing helps against a bug that has no fix yet. The v2 plan is microVM tasks.
 - The token scan after a session looks for each token as written, in every file and in what the git objects there inflate to.
   It misses an encoded token, one compressed in another format, such as in a `.tar.gz`, one kept beside a file's content in an extended attribute, and one spliced together inside a git delta.
   It misses a token version that the CLI replaced before rootd read it.

@@ -34,6 +34,8 @@
   {"name": "m7-os-rollback-none", "run": "hack/unit-rollback-gate.sh none install setup units rollback packages"},
   {"name": "gates-tpm2-tang", "run": "hack/gate.sh tpm2+tang"},
   {"name": "m7-os-units", "run": "hack/unit-rollback-gate.sh none install setup refusals units"},
+  {"name": "m7-kernel", "run": "hack/kernel-gate.sh install fallback lag"},
+  {"name": "m7-kernel-index", "run": "hack/kernel-gate.sh install index"},
   {"name": "m4-taskenv", "run": "hack/taskenv-gate.sh install checks"},
   {"name": "m5-gocache", "run": "hack/gocache-gate.sh install checks"},
   {"name": "m5-keys", "run": "hack/keys-gate.sh install checks apply"},

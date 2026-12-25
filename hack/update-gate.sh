@@ -404,7 +404,7 @@ EOF
 go commit; commits night && once && here $(cat $N/m) && [ "$(prev)" = "$(cat $N/from)" ] && [ "$(ver openssh-server)" = "$(cand openssh-server)" ] && [ "$(ver linux-image-$(uname -r))" = "$(cand linux-image-$(uname -r))" ]
 EOF
   vcheck "  ... os status says what the night did, and audit who under which policy" <<'EOF'
-$B os status | tee /dev/stderr | grep "^last maint: .*: started: $(cat $N/night): .*(executed)$" && $B audit who $(cat $N/night) | tee /dev/stderr | grep " policy=$(cat $N/delta) policy.inForce=yes "
+$B os status > $N/status.out; cat $N/status.out; grep "^last maint: .*: started: $(cat $N/night): .*(executed)$" $N/status.out && grep -x "kernel:      $(uname -r), no newer signed one seen" $N/status.out && $B audit who $(cat $N/night) | tee /dev/stderr | grep " policy=$(cat $N/delta) policy.inForce=yes "
 EOF
   vcheck "  ... no unit failed, fwcheck passes, and the audit chain verifies" <<'EOF'
 sound

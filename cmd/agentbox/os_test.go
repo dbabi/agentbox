@@ -259,13 +259,14 @@ func TestOSApply(t *testing.T) {
 	}
 }
 
-// TestOSStatusCLI: agentbox os status is os.status for a human: the entries that run and boot by default, what holds the
-// OS, the update policy and each generation (#740).
+// TestOSStatusCLI: agentbox os status is os.status for a human: the entries that run and boot by default, how far behind
+// the kernel is (#116), what holds the OS, the update policy and each generation (#740).
 func TestOSStatusCLI(t *testing.T) {
 	got := fakeAdmin(t, `{"generations":[{"booted":false,"committed":false,"gen":2,"kernel":"7.0.0-42-generic"},{"booted":true,"committed":true,"gen":3,"kernel":"7.0.0-43-generic"}],`+
-		`"kernelLag":null,"lastMaint":null,"ok":true,"osLock":{"gen":4,"name":"os.pkg.install","op":"pnd_1","state":"armed","time":1798000000000},"updatePolicy":"off"}`)
+		`"kernelLag":{"days":9,"kernel":"7.0.0-43-generic","newest":"7.0.0-48"},"lastMaint":null,"ok":true,"osLock":{"gen":4,"name":"os.pkg.install","op":"pnd_1","state":"armed","time":1798000000000},"updatePolicy":"off"}`)
 	out, err := stdout(t, func() error { return run([]string{"os", "status"}) })
 	if want := "booted:      agentbox-gen-3-7.0.0-43-generic\ncommitted:   agentbox-gen-3-7.0.0-43-generic\n" +
+		"kernel:      7.0.0-43-generic, 9 days behind (the newest signed one seen is 7.0.0-48)\n" +
 		"OS lock:     pnd_1 (os.pkg.install) for gen-4: armed, since " + utcMs(1798000000000) + "\nupdates:     off\n" +
 		"gen-2   kernel=7.0.0-42-generic\ngen-3   kernel=7.0.0-43-generic\n"; err != nil || string(out) != want {
 		t.Errorf("%v, printed\n%s\nwant\n%s", err, out, want)
@@ -273,10 +274,12 @@ func TestOSStatusCLI(t *testing.T) {
 	if l := got(); !slices.Equal(l, []string{`{"op":"os.status"}`}) {
 		t.Errorf("sent %q", l)
 	}
-	fakeAdmin(t, `{"generations":[],"kernelLag":null,"lastMaint":null,"ok":true,"osLock":null,"updatePolicy":"off"}`)
-	if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err != nil ||
-		string(out) != "booted:      unknown\ncommitted:   unknown\nOS lock:     free\nupdates:     off\n" {
-		t.Errorf("nothing listed: %v, %s", err, out)
+	for lag, kernel := range map[string]string{"null": "unknown", `{"days":0,"kernel":"7.0.0-43-generic","newest":null}`: "7.0.0-43-generic, no newer signed one seen"} {
+		fakeAdmin(t, `{"generations":[],"kernelLag":`+lag+`,"lastMaint":null,"ok":true,"osLock":null,"updatePolicy":"off"}`)
+		if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err != nil ||
+			string(out) != "booted:      unknown\ncommitted:   unknown\nkernel:      "+kernel+"\nOS lock:     free\nupdates:     off\n" {
+			t.Errorf("nothing listed, kernelLag %s: %v, %s", lag, err, out)
+		}
 	}
 	for _, tc := range []struct{ rep, want string }{ // the policy and the last night (#744)
 		{`"updatePolicy":"off","updatePolicyWhy":"no approver has signed it","lastMaint":{"at":1798000000000,"lists":"refreshed","os":"off","detail":"no approver has signed it"}`,
@@ -287,7 +290,7 @@ func TestOSStatusCLI(t *testing.T) {
 	} {
 		fakeAdmin(t, `{"generations":[],"kernelLag":null,"ok":true,"osLock":null,`+tc.rep+`}`)
 		if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err != nil ||
-			string(out) != "booted:      unknown\ncommitted:   unknown\nOS lock:     free\n"+tc.want {
+			string(out) != "booted:      unknown\ncommitted:   unknown\nkernel:      unknown\nOS lock:     free\n"+tc.want {
 			t.Errorf("%v, printed\n%s\nwant\n%s", err, out, tc.want)
 		}
 	}

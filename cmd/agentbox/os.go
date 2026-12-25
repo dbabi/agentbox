@@ -249,8 +249,8 @@ var unitJournal = func(unit, cursor string) ([]byte, error) {
 
 var journalSync = func() { exec.Command("journalctl", "--sync").Run() }
 
-// osStatus prints os.status: which generation runs and which is the default, what holds the OS, the update policy, and what
-// the last night's maint did.
+// osStatus prints os.status: which generation runs and which is the default, how far behind the kernel is, what holds the
+// OS, the update policy, and what the last night's maint did.
 func osStatus() error {
 	line, err := adminLine(map[string]any{"op": "os.status"}, "os status")
 	if err != nil {
@@ -268,6 +268,10 @@ func osStatus() error {
 			Gen             int
 			Time            int64
 		}
+		KernelLag *struct {
+			Kernel, Newest string
+			Days           int
+		}
 		UpdatePolicy, UpdatePolicyWhy string
 		LastMaint                     *struct {
 			At                             int64
@@ -278,7 +282,7 @@ func osStatus() error {
 	if err := json.Unmarshal(line, &st); err != nil {
 		return err
 	}
-	booted, committed, lock := "unknown", "unknown", "free"
+	booted, committed, lock, kernel := "unknown", "unknown", "free", "unknown"
 	for _, g := range st.Generations {
 		if g.Booted {
 			booted = gens.Entry(gens.Gen(g.Gen), g.Kernel)
@@ -290,11 +294,17 @@ func osStatus() error {
 	if l := st.OSLock; l != nil {
 		lock = fmt.Sprintf("%s (%s) for %s: %s, since %s", l.Op, l.Name, gens.Gen(l.Gen), l.State, utcMs(l.Time))
 	}
+	if k := st.KernelLag; k != nil {
+		kernel = k.Kernel + ", no newer signed one seen"
+		if k.Newest != "" {
+			kernel = fmt.Sprintf("%s, %d days behind (the newest signed one seen is %s)", k.Kernel, k.Days, k.Newest)
+		}
+	}
 	updates := st.UpdatePolicy
 	if st.UpdatePolicyWhy != "" {
 		updates += ": " + st.UpdatePolicyWhy
 	}
-	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, lock, updates)))
+	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nkernel:      %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, kernel, lock, updates)))
 	if n := st.LastMaint; n != nil {
 		ended := ""
 		if n.State != "" {

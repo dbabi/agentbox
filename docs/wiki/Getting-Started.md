@@ -275,6 +275,7 @@ Know this before you install on real hardware:
 
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed (`--ssh-from`) and Tailscale traffic. Put the box on a network you trust.
 - Security updates are not automatic by default. Install them with `agentbox os update` and a signature on the laptop, or sign a policy that lets the box [update itself at night](Generations-and-Updates.md#at-night).
+- The box alerts you once its kernel is 7 days behind Ubuntu's newest. Past 14 days it starts no new task ([what to do](Generations-and-Updates.md#get-a-newer-kernel)).
 - The agentbox release on the box cannot be updated. A new release means a reinstall.
 
 ### What you need

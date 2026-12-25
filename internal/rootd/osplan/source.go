@@ -56,23 +56,16 @@ var (
 // ReadTestOrigins parses AGENTBOX_TEST_OS_ORIGINS's file: 1 to 4 origins of distinct suites, each with an http or https
 // URI, an absolute key file and 1 to 64 packages.
 func ReadTestOrigins(path string) ([]TestOrigin, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var ts []TestOrigin
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&ts); err != nil {
-		return nil, fmt.Errorf("%s: %v", path, err)
+	if err := readStrict(path, &ts); err != nil {
+		return nil, err
 	}
 	if len(ts) < 1 || len(ts) > 4 {
 		return nil, fmt.Errorf("%s: want 1 to 4 test origins, not %d", path, len(ts))
 	}
 	seen := map[string]bool{}
 	for _, t := range ts {
-		ok := reTestURI.MatchString(t.URI) && !strings.Contains(t.URI, "..") && reDist.MatchString(t.Suite) && !seen[t.Suite] &&
-			filepath.IsAbs(t.KeyFile) && filepath.Clean(t.KeyFile) == t.KeyFile && len(t.Packages) >= 1 && len(t.Packages) <= 64
+		ok := t.located() && reDist.MatchString(t.Suite) && !seen[t.Suite] && len(t.Packages) >= 1 && len(t.Packages) <= 64
 		for _, p := range t.Packages {
 			ok = ok && rePackage.MatchString(p)
 		}
@@ -82,6 +75,42 @@ func ReadTestOrigins(path string) ([]TestOrigin, error) {
 		seen[t.Suite] = true
 	}
 	return ts, nil
+}
+
+// ReadTestIndex parses AGENTBOX_TEST_KERNEL_INDEX's file (#116): {uri, keyFile}, a repository with a resolute-security suite
+// that keyFile's key signs. The kernel step reads it in place of Ubuntu's, for the one package a test box follows.
+func ReadTestIndex(path string) (*TestOrigin, error) {
+	var f struct {
+		URI     string `json:"uri"`
+		KeyFile string `json:"keyFile"`
+	}
+	if err := readStrict(path, &f); err != nil {
+		return nil, err
+	}
+	t := &TestOrigin{URI: f.URI, Suite: "resolute-security", KeyFile: f.KeyFile, Packages: []string{"linux-image-generic"}}
+	if !t.located() {
+		return nil, fmt.Errorf("%s: want an http(s) uri and an absolute keyFile", path)
+	}
+	return t, nil
+}
+
+// located reports whether t's URI and key file are in the grammar of apt's lists and a clean absolute path.
+func (t TestOrigin) located() bool {
+	return reTestURI.MatchString(t.URI) && !strings.Contains(t.URI, "..") && filepath.IsAbs(t.KeyFile) && filepath.Clean(t.KeyFile) == t.KeyFile
+}
+
+// readStrict decodes path's JSON into v, and refuses a field v doesn't have.
+func readStrict(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
+	return nil
 }
 
 // Sources are this box's sources: the release's origins for arch, keyrings under aptDir, then the test origins, each

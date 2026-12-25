@@ -87,9 +87,10 @@ func boxZone() (*time.Location, error) {
 }
 
 // maintRun is maint.run from uid 0 (#739): agentbox-maint.timer's root oneshot at 03:00. Its first step refreshes the
-// lists snapshot; an unreachable mirror fails no unit, it is logged, and a snapshot that stays stale is #116's
-// lists_stale to report. Then comes the night's os.update (nightly). While another OS change runs (osBusy, #29) it changes
-// nothing after the lists, and says busy: the next night's run tries again.
+// lists snapshot; an unreachable mirror fails no unit, it is logged, and the kernel step after it (watchKernel, #116)
+// alerts once the lists are too old. That step changes nothing in the OS, so it runs whatever else does. Then comes the
+// night's os.update (nightly). While another OS change runs (osBusy, #29) it changes nothing, and says busy: the next
+// night's run tries again.
 func (s *server) maintRun(p peer) reply {
 	if p.uid != 0 {
 		return fail("bad_request")
@@ -102,8 +103,12 @@ func (s *server) maintRun(p peer) reply {
 			n.Lists = "failed"
 		}
 	}
+	kernel := "checked"
+	if s.watchKernel() != nil {
+		kernel = "failed"
+	}
 	s.tonight(n, true)
-	rep := reply{"ok": true, "lists": n.Lists, "os": n.OS}
+	rep := reply{"ok": true, "lists": n.Lists, "kernel": kernel, "os": n.OS}
 	if n.Op != "" {
 		rep["op"] = n.Op
 	}

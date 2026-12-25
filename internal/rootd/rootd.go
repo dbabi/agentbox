@@ -109,6 +109,10 @@ type Config struct {
 	// test box
 	AptDir      string
 	TestOrigins []osplan.TestOrigin
+	// the kernel floor (kernel.go, #116) on a test box: AGENTBOX_TEST_KERNEL_FLOOR's version in place of the release's, and
+	// AGENTBOX_TEST_KERNEL_INDEX's index in place of resolute-security's; "" and nil in production
+	KernelFloor     string
+	TestKernelIndex *osplan.TestOrigin
 	// the image bases (bases.go, #173): bases.list, the archives and the pull dirs ("" is BasesList, BasesDir and
 	// PullDir), and AGENTBOX_TEST_REGISTRY's <ip>:<port>, the one private address a pull may reach on a test box
 	BasesList, BasesDir, PullDir string
@@ -163,7 +167,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -405,7 +409,8 @@ func Run(cfg Config) error {
 	}
 	boot, _ := fw.Clock()
 	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, rebooting: s.rebooting.Load, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
-		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset, release: cfg.Version}
+		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset, release: cfg.Version,
+		kernel: s.kernelWhy}
 	if ob != nil {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
@@ -463,6 +468,7 @@ func Run(cfg Config) error {
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket: ALERT model_missing, decide_off (#287, #31)
+	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
 	s.refreshShares()
@@ -613,6 +619,8 @@ type server struct {
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner
+	// kernelMu runs one watchKernel at a time (kernel.go, #116)
+	kernelMu sync.Mutex
 	// the OS executor (osexec.go, #29): what it reads and runs on the box (nil: hostOS, tests replace it), and when the
 	// sweep last alerted that a trial waits for its reboot
 	osb     *osBox
@@ -1042,10 +1050,10 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// the triage agent (#755), the OS lock (#29), the task image (#757), the agent CLIs' floors (#122), the local LLM's
-		// model and instances (#287), and decide's socket (#31)
+		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
+		// the local LLM's model and instances (#287), and decide's socket (#31)
 		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"os": s.osStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
+			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
@@ -1261,6 +1269,9 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	if gate.PromptLen(r.Prompt) > gate.MaxPrompt {
 		// the CLI's and agentboxd's dispatch limit, checked here too: a rootd-admin.sock line holds twice as much (#357)
 		return reply{"ok": false, "error": fmt.Sprintf("the prompt is over %d bytes as JSON, where a newline or quote counts 2 bytes and another control byte 6", gate.MaxPrompt)}
+	}
+	if rep := s.tasks.kernelGate(); rep != nil { // here too, so a refused task leaves no request and never reaches agentboxd
+		return rep
 	}
 	if acct, err := s.tasks.cfg.Accounts.Lookup(r.Agent); err == nil {
 		// here, not only in task.start: the first scan can take longer than agentboxd waits for task.start

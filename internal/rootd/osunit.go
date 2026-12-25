@@ -13,6 +13,7 @@ import (
 
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/kernelfloor"
 	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osfloor/units"
 )
@@ -161,7 +162,8 @@ type rollbackBound struct {
 }
 
 // Bind binds a generation that retention keeps, but not the committed one, with its kernel and boot entry: any other is
-// INVALID_ARGS at /gen (gens.Target).
+// INVALID_ARGS at /gen (gens.Target). One whose kernel is below the release's floor, which would boot with every agent
+// stopped, is FLOOR_NEVER{kernel_floor}, root's own too (#116).
 func (osRollback) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	const op = "os.rollback"
 	b := binding{args: maps.Clone(args)}
@@ -184,8 +186,21 @@ func (osRollback) Bind(s *server, c *bindCtx, args map[string]any) (binding, rep
 	case why != "":
 		return b, osBadArg(op, "/gen", why)
 	}
+	if d, why := s.belowFloor(op, gen, k); why != "" {
+		log.Printf("%s: %s", op, why)
+		return b, denyBecause(d, "floor.kernel_floor", why)
+	}
 	b.bound = map[string]any{"gen": n, "kernel": k, "entry": gens.Entry(gen, k), "baseGen": int64(m)}
 	return b, nil
+}
+
+// belowFloor is op's denial of a rollback to gen, whose kernel k is below the release's floor, with why, "" if it isn't.
+func (s *server) belowFloor(op, gen, k string) (ops.Denial, string) {
+	why := kernelfloor.Below(k, s.kernelMin())
+	if why != "" {
+		why = gen + ": " + why
+	}
+	return floor(ops.FloorNever, "kernel_floor", op), why
 }
 
 // stale says how the box differs from what b binds, "" if it doesn't: the committed generation runs and is the one b leaves,
@@ -205,13 +220,15 @@ func (b rollbackBound) stale(s *server) string {
 	return why
 }
 
-// Recheck is an os.rollback row's: only the base can refuse it, as it builds nothing.
+// Recheck is an os.rollback row's: it builds nothing, so the base can refuse it, and the floor, also for a P an approver
+// signed before the release that raised it.
 func (osRollback) Recheck(s *server, id string, p pendingP, raw json.RawMessage) reply {
 	var b rollbackBound
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), err.Error())
 	}
-	return s.osRecheck(id, p, id, int(b.Gen), func() (ops.Denial, string) { return staleBase(p.Name), b.stale(s) })
+	return s.osRecheck(id, p, id, int(b.Gen), func() (ops.Denial, string) { return staleBase(p.Name), b.stale(s) },
+		func() (ops.Denial, string) { return s.belowFloor(p.Name, gens.Gen(int(b.Gen)), b.Kernel) })
 }
 
 // Effect arms the generation's trial and reboots the box into it (osEffect). It takes no snapshot of a service's state, and
