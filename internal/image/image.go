@@ -57,6 +57,7 @@ const (
 	RecordSha256 = "IMAGE_RECORD_SHA256"
 	ConfigKey    = "IMAGE_CONFIG"
 	Label        = "IMAGE_LABEL"
+	OwnPath      = "IMAGE_OWN_PATH" // a workbench image that changes one of agentbox's own paths in its base (#758, CheckOn)
 )
 
 // The caps on what an archive or a pull may hold (#173): a JSON blob is at most maxJSON, a layer entry's name at most
@@ -610,9 +611,7 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 		src = z
 	}
 	f := &layerFacts{set: map[string]byte{}, deleted: map[string]bool{}, opaque: map[string]bool{}}
-	// the layer's symlinks and hard links (a hard link can name a symlink), by a hash of each path: a collision can only
-	// refuse a layer, never pass one
-	links, seed := map[uint64]bool{}, maphash.MakeSeed()
+	links := newLinkSet()
 	tee := io.TeeReader(&unpacked{src, left}, h)
 	tr := tar.NewReader(tee)
 	for {
@@ -639,16 +638,11 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 		// The overlay driver (accounts.StorageConf) unpacks each layer into a dir of its own and follows that layer's
 		// links on the way, so an entry below one lands where its name does not say. A build writes none there.
 		if wd != "" {
-			for q := path.Dir(p); q != "/" && f.through == ""; q = path.Dir(q) {
-				if links[maphash.String(seed, q)] {
-					f.through = p
-				}
+			if f.through == "" && links.above(p) {
+				f.through = p
 			}
-			if hd.Typeflag == tar.TypeSymlink || hd.Typeflag == tar.TypeLink {
-				if len(links) == maxLinks {
-					return nil, refuse(Workdir, "a layer of more than %d links, with WORKDIR %.80q: its check keeps each", maxLinks, wd)
-				}
-				links[maphash.String(seed, p)] = true
+			if (hd.Typeflag == tar.TypeSymlink || hd.Typeflag == tar.TypeLink) && !links.add(p) {
+				return nil, refuse(Workdir, "a layer of more than %d links, with WORKDIR %.80q: its check keeps each", maxLinks, wd)
 			}
 		}
 		dir, base := path.Split(p)
@@ -690,6 +684,34 @@ func scanLayer(r io.Reader, gz bool, wd string, left *int64) (*layerFacts, error
 	}
 	f.diffID = "sha256:" + hex.EncodeToString(h.Sum(nil))
 	return f, nil
+}
+
+// linkSet is one layer's symlinks and hard links (a hard link can name a symlink), by a hash of each path: a collision
+// can only refuse a layer, never pass one.
+type linkSet struct {
+	seed maphash.Seed
+	at   map[uint64]bool
+}
+
+func newLinkSet() linkSet { return linkSet{maphash.MakeSeed(), map[uint64]bool{}} }
+
+// add puts p in the set; false: it holds maxLinks already.
+func (l linkSet) add(p string) bool {
+	if len(l.at) == maxLinks {
+		return false
+	}
+	l.at[maphash.String(l.seed, p)] = true
+	return true
+}
+
+// above reports whether a dir above p is in the set.
+func (l linkSet) above(p string) bool {
+	for q := path.Dir(p); q != "/"; q = path.Dir(q) {
+		if l.at[maphash.String(l.seed, q)] {
+			return true
+		}
+	}
+	return false
 }
 
 // unpacked refuses the layers past *n bytes ungzipped, which it counts down, so small gzips can't keep the check

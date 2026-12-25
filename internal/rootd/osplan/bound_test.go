@@ -63,6 +63,30 @@ func TestBound(t *testing.T) {
 	if _, err := LoadPlan(raw(func(m map[string]any) { m["snapshot"] = "" }), b.ClosureHash); err == nil {
 		t.Error("LoadPlan took a closure ParseBound refuses")
 	}
+	// a workbench's row binds its base image, whose digest names a file, and nothing of the host (#758)
+	w := p
+	w.Kind, w.BaseImage = KindWorkbench, sumOf("image")
+	if m, err = w.Bound(); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, []string{"baseImage", "closureHash", "debs", "entries", "snapshot"}) {
+		t.Errorf("a workbench binds %q", got)
+	}
+	if got, err := ParseWorkbench(raw(func(map[string]any) {})); err != nil || got.BaseImage != w.BaseImage || got.Snapshot != w.Snapshot ||
+		!slices.Equal(got.Entries, w.Entries) || !slices.Equal(got.Debs, w.Debs) || !slices.Equal(got.Actions(), b.Actions()) {
+		t.Errorf("ParseWorkbench = %+v, %v", got, err)
+	}
+	for _, img := range []any{nil, "", "sha256:" + sumOf("image"), sumOf("image")[:62] + "/a", 7} {
+		if got, err := ParseWorkbench(raw(func(m map[string]any) { m["baseImage"] = img })); err == nil {
+			t.Errorf("base image %v: ParseWorkbench = %+v", img, got)
+		}
+	}
+	if _, err := ParseWorkbench(raw(func(m map[string]any) { m["closureHash"] = sumOf("x") })); err == nil {
+		t.Error("ParseWorkbench took a closure under another hash")
+	}
+	if _, err := ParseBound(raw(func(map[string]any) {})); err == nil {
+		t.Error("ParseBound took a workbench's closure")
+	}
 	// the stanza of hello says 12 KiB; sha256only's says nothing, so its .deb's 4 bytes count
 	if n, err := b.InstalledBytes(x); err != nil || n != 12<<10+4 {
 		t.Errorf("InstalledBytes = %d, %v", n, err)
