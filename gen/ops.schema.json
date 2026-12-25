@@ -382,6 +382,39 @@
       },
       "additionalProperties": false
     },
+    "attach.login": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "value": {
+          "type": "string",
+          "x-agentbox-audit": "drop"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "attach.logout": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
     "attach.rescan": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2108,6 +2141,16 @@
       "additionalProperties": false
     },
     "ask.status": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "attach.login": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "attach.logout": {
       "type": "object",
       "properties": {},
       "additionalProperties": false
@@ -5604,6 +5647,18 @@
         "EFFECT_FAILED",
         "BROKER_UNAVAILABLE"
       ]
+    },
+    "attach.login": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "attach.logout": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
     },
     "attach.rescan": {
       "class": "admin",

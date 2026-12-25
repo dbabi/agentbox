@@ -571,8 +571,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - `agentbox attach --agent <name>` opens an interactive Claude Code, Codex or bash session.
   It runs in the agent's rootless podman with a task's hardening and no network of its own.
   Like a task, it reaches its model only through the keys broker, with the box's API key, under the agent's daily share and a trace budget of its own.
+  Claude Code can use [your own Claude login](#your-own-claude-login) there instead. A line at the start of each session says which of the two it uses.
   Its egress proxy socket refuses every host, so the session reaches nothing else.
-- The session uses a persistent `session-home`. A login the CLIs saved there is not used.
+- The session uses a persistent `session-home`. A login that a CLI saved there by itself, as Claude Code's `/login` does, is not used.
   `session-home` is never mounted into automated tasks.
 - Hooks, MCP servers and git hooks don't run in a session, and a bash session reads no shell startup file.
   Claude's Bash tool still reads `~/.bashrc`, so the startup files are control files (below).
@@ -650,7 +651,60 @@ Each service runs as its own Linux user, with only the access it needs.
   The block stays until `agentbox attach rescan --ack-restart`.
   Each rescan that changes a block is audited: it records the ack and the number of hits, never a file name.
   If the audit service is down, the block stays.
-- A subscription login can't be used in a session yet. A Claude `setup-token` login through the keys broker is planned (issue #370).
+
+#### Your own Claude login
+
+**Status:** Built. It has run only against a stand-in for Anthropic, with a made-up token.
+
+Claude Code in a session can use your own Claude subscription instead of the box's API key.
+You sign in with Anthropic's own tool, on your own computer. agentbox takes no part in that.
+
+1. Let the keys broker reach `api.anthropic.com`, if it can't yet ([Setting the keys](#setting-the-keys) has the command). The box needs no API key for this.
+2. On your computer, run `claude setup-token` and approve it in your browser. It needs a paid Claude plan. It prints a token that lasts one year.
+3. On the box, save the token for one agent. The command asks for it without showing it, or reads it from standard input:
+
+   ```sh
+   sudo /var/lib/agentbox/current/bin/agentbox attach login --agent <name>
+   ```
+
+4. Open a session of that agent with `agentbox attach`. The line at its start says that Claude Code uses your login. In Claude Code, `/status` shows `CLAUDE_CODE_OAUTH_TOKEN`.
+   The first time, Claude Code asks whether you trust the folder. Pick "Yes, I trust this folder": the answer it offers first ends the session.
+
+To go back to the box's API key, remove the login:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox attach logout --agent <name>
+```
+
+What you give up:
+
+- agentbox can't limit what such a session spends. No budget of the box counts it. Your plan's own limits apply, and so do Anthropic's terms.
+- Any admin of the box who opens a session of that agent uses your login. So save it only for an agent that only you attach to.
+- Every program in that agent's sessions can read the token, `codex` sessions included. A session has no network of its own, and the keys broker takes the token for Anthropic only.
+  But a program can write it into the text of a model request to Anthropic or OpenAI. The broker doesn't see that.
+  A copy in the workspace blocks the agent's tasks after the session, until it is gone.
+
+How it works:
+
+- The token is in one file of the agent's `session-home`, `.agentbox-claude-login.json`. Only the agent's account and root can read it.
+  The keys broker and rootd's database hold only its SHA-256. rootd also keeps the token in memory, to find copies of it after a session.
+- `claude` and `bash` sessions use it. A `codex` session keeps the box's OpenAI key.
+  If you start opencode by hand in a bash session, it can't use Anthropic's models while the agent has a login.
+- The keys broker takes your login only on that session's socket, and takes nothing else for Anthropic there. It never adds the box's key.
+  On a task's socket it refuses your login. The audit log marks each request that used it.
+- If the file is gone, or holds another login, the next attach is refused. Save the login again, or remove it.
+  You can't do either while a session of that agent runs.
+- `agentbox attach status` lists the agents that have a login, and since when.
+- `attach logout` and `agent remove` delete the file. They don't find a copy that a session made elsewhere in `session-home`.
+  To end the login itself, revoke it with Anthropic: `claude setup-token` prints where.
+
+Tasks can't use your login. A task holds no credential, so the keys broker would have to keep your login and use it while you are away.
+[Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to Claude Code with your own subscription, also on a platform that hosts it. They don't let a developer collect or store your login.
+Anthropic has not said in writing that this use would be allowed. So tasks use an API key or the box's local model.
+
+Codex can't use a ChatGPT login in a session. Codex renews that login itself, about every 8 days, at `auth.openai.com`, and a session can't reach that host.
+The keys broker can't send the renewal on: its closed list of requests has none for it, and OpenAI documents no way to point Codex at a broker for it.
+OpenAI offers no long-lasting token for a personal plan. So a `codex` session uses the box's OpenAI API key.
 
 ### Apps
 
@@ -1003,7 +1057,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   The advisor bills its own model's tokens, which the reply leaves out of its totals.
   Anthropic bills code execution by its run time, except beside a `_20260209` or later web search or web fetch tool.
   So keys allows code execution only beside one of those.
-- It strips the client's auth and adds the real key.
+- It strips the client's auth and adds the real key. Only an interactive session on [your own Claude login](#your-own-claude-login) sends its own, and gets no key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
   The daily cap is split among the agents, and each agent is refused only past its own share.
@@ -1067,7 +1121,7 @@ With `--encryption none`, it is a file on the same disk, so the encryption only 
 Tasks use API keys only.
 `claude setup-token` and other subscription logins don't work in tasks, and Codex tasks use an OpenAI API key.
 Interactive sessions use these keys too, through the same broker.
-No subscription login is used yet (issue #370).
+For Claude Code in a session, you can save [your own Claude login](#your-own-claude-login) instead.
 
 ### The git broker
 
@@ -1099,7 +1153,7 @@ No subscription login is used yet (issue #370).
 |---|---|---|
 | LUKS disk key | Unlocked through clevis: the TPM, plus Tang in `tpm2+tang`. The 48-digit install key opens its own key slot. It is kept only in `recovery.bin`, encrypted to your offline recovery key. | Built |
 | LLM API keys | `agentbox-keys` only, encrypted on disk with `systemd-creds` (see [Setting the keys](#setting-the-keys)) | Built |
-| Subscription logins | Not used: interactive sessions use the LLM API keys through `agentbox-keys` | Planned for Claude's `setup-token` (issue #370) |
+| Your own Claude login | One file in the agent's `session-home`, which no task has. `agentbox-keys` passes it on for that agent's interactive sessions, and keeps only its SHA-256 (see [Your own Claude login](#your-own-claude-login)) | Built |
 | GitHub token | `agentbox-git` only, scoped to registered repos, encrypted on disk with `systemd-creds` | Built |
 | Approval keys | Your laptop (SSH key) and your phone (passkey). Never on the box. | Built (milestone 6) |
 

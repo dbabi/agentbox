@@ -227,7 +227,7 @@ func (s *server) pullBase(ctx context.Context, r image.Ref) (cfg string, err err
 	if err := os.Mkdir(work, 0o700); err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(work)
+	defer removeWork("bases", work)
 	if err := os.Lchown(work, uid, gid); err != nil {
 		return "", err
 	}
@@ -335,10 +335,9 @@ func (s *server) sweepPulls() {
 	n := 0
 	ents, _ := os.ReadDir(pulls)
 	for _, e := range ents {
-		if err := os.RemoveAll(filepath.Join(pulls, e.Name())); err != nil {
-			log.Printf("bases: %v", err)
+		if removeWork("bases", filepath.Join(pulls, e.Name())) {
+			n++
 		}
-		n++
 	}
 	ents, _ = os.ReadDir(dir)
 	for _, e := range ents {

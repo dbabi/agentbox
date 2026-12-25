@@ -135,8 +135,14 @@ func (s *server) agentOp(r request) reply {
 }
 
 // retire is agent.remove's transaction, which retires the agent's live apps with it (#746) and queues their teardowns
-// (retireApps, #752). It returns those apps too.
+// (retireApps, #752). It returns those apps too. The agent's saved Claude login goes first (#370): the OS half keeps
+// session-home in the archive, and no login may stay there.
 func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, err error) {
+	s.loginMu.Lock() // an attach.login that waits here then finds no agent
+	defer s.loginMu.Unlock()
+	if err := attach.RemoveLogin(s.db, attach.AgentPaths(s.attachRoot(), name, "").SessionHome, name); err != nil {
+		return ag, nil, fmt.Errorf("the agent's saved Claude login was not deleted, so the agent stays: %s", escaped(err.Error()))
+	}
 	if apps, err = accounts.ListApps(s.db); err != nil {
 		return ag, nil, err
 	}

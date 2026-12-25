@@ -221,6 +221,8 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	rd("ask.status", "Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change. "+
 		"Wait for an ask with this, or end the task normally: the ask stays open. If your tool calls can't wait 25 s, "+
 		"run agentbox ask wait <id> in the shell instead.", host, "", str("id").opt(), num("waitMs").opt()),
+	admin("attach.login", SigNone, str("name"), str("value").drop()), // a person's own Claude login, for attach sessions only (#370)
+	admin("attach.logout", SigNone, str("name")),                     // back to the box's API key (#370)
 	func() Op {
 		o := admin("attach.rescan", SigNone, str("name"), flag("ackRestart"))
 		o.Out = fields(num("hits").opt(), list("tasks").opt()) // the token scan's hit count, or the leftover tasks it lifted

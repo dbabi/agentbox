@@ -1,11 +1,13 @@
 package rootd
 
 import (
+	"context"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,8 @@ import (
 	"time"
 
 	"agentbox/internal/budgets"
+	"agentbox/internal/image"
+	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/gens"
@@ -613,6 +617,49 @@ func TestMaintRun(t *testing.T) {
 	for i, want := range []bool{false, true} {
 		if _, err := os.Stat(filepath.Join(r.s.osp.dir, ids[i])); (err == nil) != want {
 			t.Errorf("snapshot %d of 3: kept %v, want %v", i+1, err == nil, want)
+		}
+	}
+}
+
+// TestWorkDirStays: each cleanup of a unit's work dir names in the journal what it can't delete (#903), here a file in a
+// 0500 dir, as in a read-only subvolume. The unit chose the file's name, which can't start a line of its own there, and a
+// long path is cut.
+func TestWorkDirStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root deletes a file in a 0500 dir")
+	}
+	r, b := newOSRig(t), newBaseRig(t)
+	task := r.taskFor(t, "claude", 5)
+	if err := r.s.refreshLists(); err != nil {
+		t.Fatal(err)
+	}
+	writeBases(b.list, []image.Ref{b.serve(t, image.Config{})})
+	var stuck string
+	leave := func(work string) error {
+		d := filepath.Join(work, "sub")
+		stuck = d
+		t.Cleanup(func() { os.Chmod(d, 0o700) })
+		return errors.Join(os.Mkdir(d, 0o700), os.WriteFile(filepath.Join(d, "a\nb"+strings.Repeat("\x01", 250)), nil, 0o600), os.Chmod(d, 0o500), errors.New("the unit failed"))
+	}
+	r.s.osp.run = func(u osplan.Unit) error { return leave(u.Work) }
+	b.s.basePull = func(_ context.Context, u pull.Unit) error { return leave(u.Work) }
+	var logs logBuf
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	for _, tc := range []struct {
+		name  string
+		clean func()
+	}{
+		{"a plan", func() { r.ask(task, "claude", "os.pkg.install", "hello") }},
+		{"a lists refresh", func() { r.s.osp.refreshLocked() }},
+		{"the prune after it", func() { r.s.osp.prune(nil) }},
+		{"a pull", func() { b.s.pullMissing(context.Background()) }},
+		{"the next start's sweep of the pulls", b.s.sweepPulls},
+	} {
+		from := len(logs.String())
+		tc.clean()
+		if l := logs.String()[from:]; !strings.Contains(l, "unlinkat "+stuck+`/a\nb\x01`) || strings.Contains(l, strings.Repeat(`\x01`, 250)) || strings.Contains(l, "are gone") {
+			t.Errorf("%s left %s, and the journal says:\n%s", tc.name, stuck, l)
 		}
 	}
 }

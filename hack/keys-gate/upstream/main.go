@@ -1,20 +1,22 @@
 // Command upstream is hack/keys-gate.sh's stand-in for the LLM vendors, run on the host: api.anthropic.com and
 // api.openai.com over TLS from a test CA, on 127.0.0.1 only (vm.sh forwards the port to the guest as 10.0.2.2,
 // AGENTBOX_VM_FWD). It answers the keys broker's endpoints with well-formed replies (SSE when asked), checks the
-// injected key on every request, and logs each request with that verdict, never the key. Under /_ctl/<token>/ the
-// gate sets the keys it accepts (a rotation revokes the old one) and reads the log. A GATE-MODE:<mode> marker in a
-// request body picks a hostile reply instead (see reply). A CLI's first turn gets a tool call (see toolTurn), so the
-// replay corpus holds a tool turn of each CLI; OpenAI replies come as a reasoning model's (see responses), and Codex
-// spawns a sub-agent, so the corpus also holds what Codex sends back from those. A GATE-COMPACT marker in a request
-// makes its reply report a full context window, so Codex compacts before its next request (see compaction), a
-// GATE-SCAN marker makes a CLI's tool call run the task secret scan (see scanMarker), and a GATE-ASK marker makes it
-// write a file (see askMarker). Test fixture: never shipped.
+// injected key on every request, or the Claude login that an attach session sends in its place (#370), and logs each
+// request with that verdict, never the key. Under /_ctl/<token>/ the gate sets the keys it accepts (a rotation revokes
+// the old one) and reads the log. A GATE-MODE:<mode> marker in a request body picks a hostile reply instead (see
+// reply). A CLI's first turn gets a tool call (see toolTurn), so the replay corpus holds a tool turn of each CLI;
+// OpenAI replies come as a reasoning model's (see responses), and Codex spawns a sub-agent, so the corpus also holds
+// what Codex sends back from those. A GATE-COMPACT marker in a request makes its reply report a full context window, so
+// Codex compacts before its next request (see compaction), a GATE-SCAN marker makes a CLI's tool call run the task
+// secret scan (see scanMarker), and a GATE-ASK marker makes it write a file (see askMarker). Test fixture: never
+// shipped.
 //
-//	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2] [-record FILE]   over TLS
-//	upstream -listen 127.0.0.1:7901 -plain [-record FILE]                                             plain HTTP
+//	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2,login=L] [-record FILE]   over TLS
+//	upstream -listen 127.0.0.1:7901 -plain [-record FILE]   plain HTTP
 //
-// -record keeps what the CLIs sent, for the replay corpus (internal/keys/testdata/replay, go test ./internal/keys
-// -run TestReplay -record FILE). The local LLM has no stand-in: the gate runs the real agentbox-llm@task (#287).
+// -record keeps what the CLIs sent with a key, for the replay corpus (internal/keys/testdata/replay, go test
+// ./internal/keys -run TestReplay -record FILE). The local LLM has no stand-in: the gate runs the real
+// agentbox-llm@task (#287).
 package main
 
 import (
@@ -61,7 +63,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:7901", "the listener (loopback only)")
 	token := flag.String("token", "", "the control path's secret, 16 or more characters")
 	out := flag.String("out", "", "where ca.pem goes")
-	keys := flag.String("keys", "", "vendor=key,... accepted at start")
+	keys := flag.String("keys", "", "vendor=key,... accepted at start; login=token is a Claude login")
 	plain := flag.Bool("plain", false, "plain HTTP and no key check: a local recording run")
 	record := flag.String("record", "", "append every request, body included and auth headers left out, to this file")
 	flag.Parse()
@@ -231,7 +233,7 @@ func (s *state) vendor(plain bool) http.Handler {
 		e["n"] = s.seq
 		line, _ := json.Marshal(e)
 		s.log = append(s.log, string(line))
-		if s.record != nil {
+		if s.record != nil && !strings.HasPrefix(auth, "login:") { // the corpus is replayed as a task's requests
 			hs := map[string]string{}
 			for k := range r.Header {
 				if lk := strings.ToLower(k); lk != "x-api-key" && lk != "authorization" {
@@ -269,21 +271,29 @@ func names(h http.Header) []string {
 	return n
 }
 
-// check is the key verdict: ok:<the first 8 hex digits of the key's sha256>, bad or none. The gate compares the
-// fingerprint with the key it set; the key itself never reaches the log.
+// check is the key verdict: ok:<the first 8 hex digits of the key's sha256>, login:<the same of a Claude login's>, bad
+// or none. A login comes to api.anthropic.com as a Bearer token with the OAuth beta and no key beside it, as the vendor
+// wants it (#370). The gate compares the fingerprint with the key it set; the key itself never reaches the log.
 func (s *state) check(vendor string, h http.Header) (string, string) {
-	got := h.Get("x-api-key")
-	if vendor == "openai" {
-		got, _ = strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+	bearer, _ := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+	kind, set, got := "ok:", vendor, h.Get("x-api-key")
+	switch {
+	case vendor == "openai":
+		got = bearer
+	case bearer != "":
+		if got != "" || !strings.Contains(strings.Join(h.Values("anthropic-beta"), ","), "oauth-2025-04-20") {
+			return "bad", ""
+		}
+		kind, set, got = "login:", "login", bearer
 	}
 	if got == "" {
 		return "none", ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slices.Contains(s.keys[vendor], got) {
+	if slices.Contains(s.keys[set], got) {
 		fp := sha256.Sum256([]byte(got))
-		return "ok:" + hex.EncodeToString(fp[:4]), got
+		return kind + hex.EncodeToString(fp[:4]), got
 	}
 	return "bad", ""
 }

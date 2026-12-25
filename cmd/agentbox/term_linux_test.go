@@ -65,3 +65,39 @@ func TestUTF8Term(t *testing.T) {
 		t.Errorf("no terminal: utf8 %v, typed %q", u8, typed)
 	}
 }
+
+// #370: a token that is pasted over two lines arrives whole and unshown, and nothing of it is left for the shell. The
+// terminal's mode is restored.
+func TestReadLoginPasted(t *testing.T) {
+	const a, b = "sk-ant-oat01-MADEUP-0123456789", "abcdefghijklmnopqrstuvwxyz"
+	for _, paste := range []string{a + b + "\r", a + "\r" + b, a + "\r" + b + "\r", a + "\r\r" + b} {
+		m, s, err := attach.OpenPTY(os.Getuid(), 24, 80)
+		if err != nil {
+			t.Skip("no PTY:", err)
+		}
+		before, _ := unix.IoctlGetTermios(int(s.Fd()), unix.TCGETS)
+		go func() {
+			for { // a paste that comes before the echo is off would show: noEcho is quick, a person is not
+				if n, _ := unix.IoctlGetTermios(int(s.Fd()), unix.TCGETS); n.Lflag&unix.ECHO == 0 {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			m.WriteString(paste)
+		}()
+		got, err := readLogin(s)
+		after, _ := unix.IoctlGetTermios(int(s.Fd()), unix.TCGETS)
+		if got != a+b || err != nil || *after != *before {
+			t.Errorf("%q: got %q, %v; mode restored %v", paste, got, err, *after == *before)
+		}
+		if n, err := unix.IoctlGetInt(int(s.Fd()), unix.TIOCINQ); n != 0 || err != nil {
+			t.Errorf("%q: %d bytes left for the shell, %v", paste, n, err)
+		}
+		m.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if shown, _ := io.ReadAll(m); bytes.Contains(shown, []byte("MADEUP")) || bytes.Contains(shown, []byte(b)) {
+			t.Errorf("%q: the terminal shows %q", paste, shown)
+		}
+		m.Close()
+		s.Close()
+	}
+}

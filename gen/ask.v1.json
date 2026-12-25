@@ -573,6 +573,7 @@
               "kernel_floor",
               "llm",
               "llm_vendor",
+              "login",
               "max_tokens",
               "memory_bytes",
               "memory_rows",

@@ -492,9 +492,10 @@ func TestTokensMany(t *testing.T) {
 	var ts []string
 	var err error
 	took := cpu(func() { ts, err = Tokens(home) })
-	t.Logf("credential files of 90,000 strings: %v of CPU", took)
-	if err != nil || len(ts) != 90_000 || took > 2*time.Second {
-		t.Fatalf("%d tokens, %v, in %v, want 90,000 within 2 s", len(ts), err, took)
+	want := len(CredFiles) * 45_000
+	t.Logf("credential files of %d strings: %v of CPU", want, took)
+	if err != nil || len(ts) != want || took > 2*time.Second {
+		t.Fatalf("%d tokens, %v, in %v, want %d within 2 s", len(ts), err, took, want)
 	}
 }
 

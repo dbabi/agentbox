@@ -30,8 +30,8 @@ EGRESS_WRONG_ROUTE fix llm_vendor:fix plain_http:fix
 EGRESS_NAME_REJECTED stop non_public:stop
 EGRESS_RESOLVE_FAILED retry no_such_name:fix unavailable:retry
 EGRESS_DIAL_FAILED retry timeout:retry refused:retry blocked:retry
-KEYS_REQUEST_REJECTED human max_tokens:fix server_tool:fix dropped_field:fix endpoint:human field:human block_type:human tool_type:human url_field:human source_type:human beta_header:human model:human
+KEYS_REQUEST_REJECTED human max_tokens:fix server_tool:fix dropped_field:fix endpoint:human field:human block_type:human tool_type:human url_field:human source_type:human beta_header:human model:human login:human
 KEYS_BUDGET human agent:human trace:human
-KEYS_UPSTREAM retry unreachable:retry timeout:retry auth:human reflect:human
+KEYS_UPSTREAM retry unreachable:retry timeout:retry auth:human reflect:human login:human
 BROKER_UNAVAILABLE retry gate:retry egress:retry llm:retry git:retry
 EXFIL_CANARY human

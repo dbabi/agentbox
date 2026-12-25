@@ -463,6 +463,7 @@
         "kernel_floor",
         "llm",
         "llm_vendor",
+        "login",
         "max_tokens",
         "memory_bytes",
         "memory_rows",
@@ -1065,6 +1066,7 @@
         "dropped_field": "fix",
         "endpoint": "human",
         "field": "human",
+        "login": "human",
         "max_tokens": "fix",
         "model": "human",
         "server_tool": "fix",
@@ -1089,6 +1091,7 @@
       ],
       "whats": {
         "auth": "human",
+        "login": "human",
         "reflect": "human",
         "timeout": "retry",
         "unreachable": "retry"

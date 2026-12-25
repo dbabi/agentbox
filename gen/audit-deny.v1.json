@@ -901,6 +901,7 @@
                 "dropped_field",
                 "endpoint",
                 "field",
+                "login",
                 "max_tokens",
                 "model",
                 "server_tool",
@@ -958,6 +959,7 @@
             "what": {
               "enum": [
                 "auth",
+                "login",
                 "reflect",
                 "timeout",
                 "unreachable"
@@ -1132,6 +1134,8 @@
           "ask.batch",
           "ask.quote",
           "ask.status",
+          "attach.login",
+          "attach.logout",
           "attach.rescan",
           "budget.set",
           "bus.agents.list",
@@ -1305,6 +1309,7 @@
           "kernel_floor",
           "llm",
           "llm_vendor",
+          "login",
           "max_tokens",
           "memory_bytes",
           "memory_rows",
