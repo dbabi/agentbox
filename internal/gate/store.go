@@ -36,7 +36,7 @@ func (s *Server) UseState(db *bus.DB) error {
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(bus.Schema); return err }); err != nil {
 		return err
 	}
-	s.state, s.ends, s.stopEvery, s.endEvery, s.storeWait = db, map[string]taskEnd{}, time.Second, 30*time.Second, 10*time.Second
+	s.state, s.ends, s.stopEvery, s.endEvery, s.oweEvery, s.storeWait = db, map[string]taskEnd{}, time.Second, 30*time.Second, 10*time.Second, 10*time.Second
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
 			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
@@ -238,15 +238,7 @@ func (s *Server) sendStop(task, reason string) error {
 			stop["cliBelowFloor"] = r.CLIBelowFloor
 		}
 	}
-	line, err := s.Forward(stop)
-	var rep struct {
-		OK     bool
-		Reason string
-	}
-	if err == nil && (json.Unmarshal(line, &rep) != nil || !rep.OK && rep.Reason != "no_task") {
-		err = fmt.Errorf("rootd answered %.200s", line)
-	}
-	if err == nil && t.Result != nil {
+	if err = taken(s.Forward(stop)); err == nil && t.Result != nil {
 		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Stopped(tx, task) }); err != nil {
 			log.Printf("task %s: rootd gets its task.stop once more after the next start: %v", task, err)
 		}
@@ -267,16 +259,29 @@ func (s *Server) stopAgain(task string) {
 	s.stopTask(task, reason)
 }
 
-// Keep is agentboxd's own upkeep once it is ready, until ctx ends: the task.stop of each task in owed, then a sweep of
-// each store, now and once a day. A timer runs on the monotonic clock, as bus.DB.Sweep needs.
+// Keep is agentboxd's own upkeep once it is ready, until ctx ends: what the last run still owed rootd, which is the
+// task.stop of each task in owed and each canary report, then the RESULTs that auditd doesn't have, every 10 s, and a
+// sweep of each store, now and once a day.
 func (s *Server) Keep(ctx context.Context) {
 	for _, id := range s.owed {
 		go s.stopAgain(id)
 	}
+	s.hitsMu.Lock()
+	for _, h := range s.owedHits {
+		s.report(h)
+	}
+	s.hitsMu.Unlock()
+	go every(ctx, s.oweEvery, s.sendResults)
+	every(ctx, 24*time.Hour, func() { s.sweep(time.Now()) })
+}
+
+// every runs f now and each time d has passed since, until ctx ends. A timer runs on the monotonic clock, as bus.DB.Sweep
+// needs.
+func every(ctx context.Context, d time.Duration, f func()) {
 	for ctx.Err() == nil {
-		s.sweep(time.Now())
+		f()
 		select {
-		case <-time.After(24 * time.Hour):
+		case <-time.After(d):
 		case <-ctx.Done():
 		}
 	}

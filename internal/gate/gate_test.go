@@ -731,7 +731,7 @@ func TestTaintSelf(t *testing.T) {
 	}
 	var got []map[string]any
 	var nack error
-	s.Taint = func(rec map[string]any) error { got = append(got, rec); return nack }
+	s.Audit = func(rec map[string]any) error { got = append(got, rec); return nack }
 	for _, p := range []string{`{}`, `{"source":"proxy:evil.example:443"}`, `{"source":"cache:go","subject":"task:T2"}`, `{"source":"cache:go","x":1}`} {
 		if r := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.taint_self","params":`+p+`}`); r.Error == nil || r.Error.Code != -32602 {
 			t.Errorf("params %s: %+v", p, r)

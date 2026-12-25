@@ -87,7 +87,7 @@ func cmdAgentboxd(args []string) error {
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) },
 		CLIs:     slices.Sorted(maps.Keys(taskrun.CLIFloors)), // a task runs no agent CLI that has no floor (#122)
-		Taint:    send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
+		Audit:    send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
 		// Cedar's context (§5.2): each request's taint view from auditd and spend left from rootd, 2 s per hop
 		TaintGet: func(holder string) ([]byte, error) {
 			return lineCall(auditAgentboxdSock, map[string]any{"type": "taint.get", "holder": holder}, cedarWait)
