@@ -243,7 +243,10 @@ func (s *server) benchSetup(r request, user string) reply {
 	if err != nil {
 		return importRefused(r.Op, err)
 	}
-	if rep := s.tasks.secretGate(a, r.AckSecrets); rep != nil { // here too, as for task.new
+	if rep = s.tasks.kernelGate(); rep == nil { // both here too, as for task.new
+		rep = s.tasks.secretGate(a, r.AckSecrets)
+	}
+	if rep != nil {
 		return rep
 	}
 	req, err := s.tasks.newTaintedRequest(user, a.Name, 0, DefaultDeadline, setupTaint)

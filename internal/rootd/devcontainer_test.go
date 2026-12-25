@@ -391,6 +391,11 @@ func TestWorkbenchSetup(t *testing.T) {
 		t.Errorf("under the quota fence: %v", rep)
 	}
 	r.s.fenced.Store(false)
+	r.s.tasks.kernel = func() string { return "kernel 7.0.0-43-generic is old" }
+	if rep := refused("on a kernel that no agent may start on", "7.0.0-43-generic is old"); rep["reason"] != "kernel_stale" {
+		t.Errorf("on a kernel that no agent may start on: %v", rep)
+	}
+	r.s.tasks.kernel = nil
 	r.s.tasks.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) {
 		return []secrets.Hit{{Path: "app/.env", Rule: "github-pat", Line: 1}}, 0, nil
 	}
