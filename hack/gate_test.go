@@ -149,13 +149,17 @@ func cliPins(dir string) []string {
 	var errs []string
 	pin := regexp.MustCompile(`(?m)^CC=(anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz)`)
 	xpin := regexp.MustCompile(`CX=(openai-codex-([0-9.]+)-linux-arm64\.tgz)`)
+	opin := regexp.MustCompile(`OC=(opencode-cli-linux-arm64-([0-9.]+)\.tgz)`)
 	cli := read("cli-gate.sh")
-	want, cx := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli)
+	want, cx, oc := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli), opin.FindStringSubmatch(cli)
 	if want == nil || !strings.Contains(cli, "@anthropic-ai/claude-code-linux-arm64@"+want[2]) {
 		return []string{"cli-gate.sh: no Claude Code pin"}
 	}
 	if cx == nil || !strings.Contains(cli, "@openai/codex@"+cx[2]+"-linux-arm64") {
 		return []string{"cli-gate.sh: no Codex pin"}
+	}
+	if oc == nil || !strings.Contains(cli, "@opencode/cli-linux-arm64@"+oc[2]) {
+		return []string{"cli-gate.sh: no opencode pin"}
 	}
 	var v [3]int
 	if _, err := fmt.Sscanf(want[2], "%d.%d.%d", &v[0], &v[1], &v[2]); err != nil || slices.Compare(v[:], []int{2, 1, 317}) < 0 {
@@ -169,8 +173,11 @@ func cliPins(dir string) []string {
 		if m := xpin.FindStringSubmatch(src); m != nil && (m[1] != cx[1] || !strings.Contains(src, "@openai/codex@"+cx[2]+"-linux-arm64")) {
 			errs = append(errs, g+" pins another Codex than cli-gate.sh ("+cx[1]+")")
 		}
+		if m := opin.FindStringSubmatch(src); m != nil && (m[1] != oc[1] || !strings.Contains(src, "@opencode/cli-linux-arm64@"+oc[2])) {
+			errs = append(errs, g+" pins another opencode than cli-gate.sh ("+oc[1]+")")
+		}
 	}
-	for _, f := range []string{want[1], cx[1]} {
+	for _, f := range []string{want[1], cx[1], oc[1]} {
 		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(f) + `$`).MatchString(read("SHA256SUMS")) {
 			errs = append(errs, "SHA256SUMS has no "+f)
 		}
@@ -196,6 +203,7 @@ func TestCLIPins(t *testing.T) {
 	}{
 		{"keys-gate.sh pins another Claude Code", []string{"keys-gate.sh"}, "2.1.330", "2.1.331", "keys-gate.sh pins another Claude Code"},
 		{"keys-gate.sh pins another Codex", []string{"keys-gate.sh"}, "0.171.0", "0.171.1", "keys-gate.sh pins another Codex"},
+		{"keys-gate.sh pins another opencode", []string{"keys-gate.sh"}, "2.6.6", "2.6.7", "keys-gate.sh pins another opencode"},
 		{"every gate pins 2.1.316", files, "2.1.330", "2.1.316", "older than 2.1.317"},
 	} {
 		dir := t.TempDir()

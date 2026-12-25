@@ -28,7 +28,7 @@ func cmdTask(args []string) error {
 	switch args[0] {
 	case "new":
 		agent := fs.String("agent", "", "the agent that runs it")
-		cli := fs.String("cli", "claude", "claude or codex")
+		cli := fs.String("cli", "claude", "claude, codex or opencode")
 		asks := fs.Int("asks", 0, "the task's ask budget, 0 to 10 (default: budgets.toml's ask.per_task, 3)")
 		deadline := fs.Duration("deadline", rootd.DefaultDeadline, "how long it may run, at most 2h")
 		ack := fs.Int("ack-secrets", 0, "start although the workspace scan found this many credentials (the count it reported)")

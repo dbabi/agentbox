@@ -337,7 +337,7 @@ Each service runs as its own Linux user, with only the access it needs.
   It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
   Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
-  The agent's copy of the task image is no data of its own: it goes, and frees its 2 GB.
+  The agent's copy of the task image is no data of its own: it goes, and frees its 2.3 GB.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
@@ -371,22 +371,23 @@ Each service runs as its own Linux user, with only the access it needs.
   The task must see no network device but `lo`, no default route, `ENETUNREACH` for a public IP, only `127.0.0.1` in `resolv.conf`, no other task's sockets and no abstract socket.
   A tunnel device that the kernel adds, switched off, to every network namespace doesn't count until it is switched on.
   Any failure stops the task with `TASK_ISOLATION_PROBE`, an audit record and an ntfy alert.
-- Tasks run two agent CLIs: Claude Code and Codex.
+- Tasks run three agent CLIs: Claude Code, Codex and opencode.
   Their configs, flags and system policy files are built.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
   They turn off workspace hooks, every MCP server but `agentbox mcp`, plugins, web search, updates and telemetry.
-  The [task image](#the-task-image) holds both, each at a pinned version.
+  The [task image](#the-task-image) holds all three, each at a pinned version.
 - Each CLI's one MCP server is `agentbox mcp`, which offers the box's operations as tools.
   It speaks MCP 2026-07-28 and 2025-11-25 on stdio.
   The policy files admit only that command, so a server that a workspace names starts nothing.
   Every reply from the gate passes the in-task check before the CLI sees it.
   A CLI whose tool calls can't wait 25 s runs `agentbox ask wait <id>` in the shell instead.
-- opencode is not supported yet.
-  Version 1.19.6 has no setting that stops a plugin named in a workspace `opencode.json` from running.
-  From version 2.2.3, policies in `/etc/opencode/opencode.json` can deny plugins, MCP servers and skills.
-  User and project config can't override them.
-  Support is planned, with `agentbox mcp` as the one MCP server that file allows.
-  A gate will test each deny first (issue #164).
+- opencode's policy file is `/etc/opencode/opencode.json`, which user and project config can't override.
+  It denies every plugin, MCP server, skill, web search and model provider, then allows `agentbox mcp`, Anthropic and OpenAI.
+  A policy can't stop a formatter, or an instruction file that a config names by URL.
+  So formatters are off, and opencode reads no config from the workspace or the home directory.
+  It still reads the repo's `AGENTS.md`, at the top of the workspace only: the policy file names it.
+  An opencode task runs Claude Opus 5.5, so the box needs an Anthropic API key for it.
+  Interactive sessions run Claude Code or Codex, not opencode.
 - The forwarders listen on `127.0.0.1:8080` for egress, `:8081` for LLM APIs and `:8082` for git.
   A CONNECT on `:8081` or `:8082` gets a plain `405`, which names the egress forwarder: only `:8080` opens tunnels.
 - The forwarders lead to the task's own Unix sockets for the proxy, keys and git.
@@ -404,9 +405,9 @@ Each service runs as its own Linux user, with only the access it needs.
 ### The task image
 
 - Tasks and interactive sessions run in one image.
-  It holds Claude Code, Codex, Go, Python with `uv`, Node.js, git, a C compiler, search tools such as `ripgrep`, SQLite, a headless Chromium, and tools that read documents, images and audio.
+  It holds Claude Code, Codex, opencode, Go, Python with `uv`, Node.js, git, a C compiler, search tools such as `ripgrep`, SQLite, a headless Chromium, and tools that read documents, images and audio.
   Nothing of the host's `/usr` is in it.
-- Each box builds this image itself: at 1.2 GB, it is too large to ship in a release.
+- Each box builds this image itself: at 1.4 GB, it is too large to ship in a release.
   The release holds the build's `Containerfile` and a pin for every input. Your signature on the release covers them.
 - The box fetches the inputs first: the `ubuntu:26.04` base, about 400 packages and about 50 archives.
   Units with no access to agentbox's state download them, from public addresses only.
@@ -424,8 +425,8 @@ Each service runs as its own Linux user, with only the access it needs.
   To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.
-- The build needs about 12 GB of free disk, and gives all but the image's 1.2 GB back.
-  Each agent's own copy takes about 2 GB of that agent's disk limit, and 4.5 GB while it is loaded.
+- The build needs about 12 GB of free disk, and gives all but the image's 1.4 GB back.
+  Each agent's own copy takes about 2.3 GB of that agent's disk limit, and 5.1 GB while it is loaded.
   So an agent with a smaller `--disk-bytes` can't run tasks.
 - The VM test suites, but for the task image's own, skip the build and run a small stub image on the host's `/usr`.
 
