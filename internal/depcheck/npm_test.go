@@ -203,6 +203,7 @@ func TestNPMLinks(t *testing.T) {
 		{"a package below the target", `"link": true}`, `"link": true}, "lib/node_modules/x": {"version": "1.0.0"}`, "l|", "x|1.0.0||lib/node_modules/x/\nl|"},
 		{"a target of 1,016 bytes, 1,024 in the pin", `"lib": {"name": "real"}, "node_modules/l": {"resolved": "lib"`, `"` + long(1016) + `": {}, "node_modules/l": {"resolved": "` + long(1016) + `"`,
 			"file:lib", "file:" + long(1016)},
+		{"a way of 1,024 bytes to the target", `"resolved": "lib"`, `"resolved": "` + strings.Repeat("./", 510) + `/lib"`, "", ""},
 		{"another package", `"resolved": "lib", "link": true}`, `"resolved": "node_modules/x", "link": true}, "node_modules/x": {"version": "1.0.0"}`, "file:lib||node_modules/l/\n", "file:node_modules/x||node_modules/l/\nx|1.0.0||node_modules/x/\n"},
 
 		{"a target with no entry", `"resolved": "lib"`, `"resolved": "lib/x"`, "", "syntax"},
@@ -215,6 +216,7 @@ func TestNPMLinks(t *testing.T) {
 		{"a target of null", `"resolved": "lib"`, `"resolved": null`, "", "syntax"},
 		{"a link outside node_modules", `"node_modules/l"`, `"l"`, "", "syntax"},
 		{"a package below the link", `"link": true}`, `"link": true}, "node_modules/l/node_modules/x": {"version": "1.0.0"}`, "", "syntax"},
+		{"a way of 1,025 bytes to the target", `"resolved": "lib"`, `"resolved": "` + strings.Repeat("./", 511) + `lib"`, "", "syntax"},
 		{"a target of 1,017 bytes, 1,025 in the pin", `"lib": {"name": "real"}, "node_modules/l": {"resolved": "lib"`, `"` + long(1017) + `": {}, "node_modules/l": {"resolved": "` + long(1017) + `"`, "", "syntax"},
 	})
 }
@@ -416,12 +418,13 @@ func TestNPMRequests(t *testing.T) {
   },`, "a/\n", "a/\na|=> x/a for node_modules/a\n"},
 		{"the project's request", `"^1.0.0"`, `"file:a.tgz"`, "a/\n", "a/\na|=> file:a.tgz\n"},
 		{"each list", `"dependencies": {"a": "^1.0.0"}}`, `"devDependencies": {"d": "x/d"}, "optionalDependencies": {"o": "x/o"}, "dependencies": {"b": "x/b", "a": "x/a"}, "peerDependencies": {"p": "x/p"}}`,
-			"a/\n", "a/\na|=> x/a\nb|=> x/b\no|=> x/o\nd|=> x/d\np|=> x/p\n"},
+			"a/\n", "a/\np|=> x/p\na|=> x/a\nb|=> x/b\no|=> x/o\nd|=> x/d\n"},
 		{"each list of an installed package", `"version": "1.0.0"}
   },`, `"version": "1.0.0", "devDependencies": {"d": "x/d"}, "optionalDependencies": {"o": "x/o"}, "peerDependencies": {"p": "x/p"}}
-  },`, "a/\n", "a/\no|=> x/o for node_modules/a\nd|=> x/d for node_modules/a\np|=> x/p for node_modules/a\n"},
+  },`, "a/\n", "a/\np|=> x/p for node_modules/a\no|=> x/o for node_modules/a\nd|=> x/d for node_modules/a\n"},
 		{"a name in all lists", `{"a": "^1.0.0"}}`, `{"a": "x/a"}, "optionalDependencies": {"a": "x/o"}, "devDependencies": {"a": "x/a"}, "peerDependencies": {"a": "x/o"}}`,
-			"a/\n", "a/\na|=> x/a\na|=> x/o\n"},
+			"a/\n", "a/\na|=> x/o\na|=> x/a\n"},
+		{"an empty request and a star", `{"a": "^1.0.0"}}`, `{"b": ""}, "devDependencies": {"b": "*"}}`, "a/\n", "a/\nb|=> *\n"},
 		{"the same request of the project and of two folders", `{"a": "^1.0.0"}}`, `{"a": "x/a"}}, "lib": {"dependencies": {"a": "x/a"}}, "node_modules/a/p": {"dependencies": {"a": "x/a"}}`,
 			"a/\n", "a/\na|=> x/a\na|=> x/a for lib\na|=> x/a for node_modules/a/p\n"},
 		{"one request for two packages", `{"a": "^1.0.0"}`, `{"a": "next", "b": "next"}`, "a/\n", "a/\na|=> next\nb|=> next\n"},
@@ -488,6 +491,9 @@ func TestNPMRequests(t *testing.T) {
 		{"a package in one folder that asks for two things", `{"n": {"version": "1.0.0"}}`, `{"n": {"version": "1.0.0"}, "l": {"version": "file:l", "dependencies": {"x": {"requires": {"b": "x/1"}}}}, "m": {"version": "file:l", "dependencies": {"x": {"requires": {"b": "x/2"}}}}}`,
 			"n|1.0.0||node_modules/a/node_modules/n/\nb|=> x/b for node_modules/a\n", "l|=> file:l||node_modules/a/node_modules/l/\nx|||l/node_modules/x/\nm|=> file:l||node_modules/a/node_modules/m/\nn|1.0.0||node_modules/a/node_modules/n/\n" +
 				"b|=> x/b for node_modules/a\nb|=> x/1 for l/node_modules/x\nb|=> x/2 for l/node_modules/x\n"},
+		{"a package in one folder that asks for one thing twice", `{"n": {"version": "1.0.0"}}`, `{"n": {"version": "1.0.0"}, "l": {"version": "file:l", "dependencies": {"x": {"requires": {"b": "x/1"}}}}, "m": {"version": "file:l", "dependencies": {"x": {"requires": {"b": "x/1"}}}}}`,
+			"n|1.0.0||node_modules/a/node_modules/n/\nb|=> x/b for node_modules/a\n", "l|=> file:l||node_modules/a/node_modules/l/\nx|||l/node_modules/x/\nm|=> file:l||node_modules/a/node_modules/m/\nn|1.0.0||node_modules/a/node_modules/n/\n" +
+				"b|=> x/b for node_modules/a\nb|=> x/1 for l/node_modules/x\n"},
 		{"a request for no name in version 1", `"b": "x/b"`, `".b": "x/b"`, "", "syntax"},
 		{"packages of null", `"lockfileVersion": 1,`, `"lockfileVersion": 1, "packages": null,`, "", ""},
 		{"packages with nothing in it", `"lockfileVersion": 1,`, `"lockfileVersion": 1, "packages": {},`, "b|=> x/b for node_modules/a\n", ""},

@@ -145,6 +145,7 @@ var hostiles = []struct {
 	{"package-lock.json", "more pins of version 1", numbered(lock1, `"%d":{},`, `"z":{}}}`, all), "too_many"},
 	{"package-lock.json", "links", numbered(lock3, `"node_modules/%d":{"link":true,"resolved":""},`, `"":{}}}`, 200_000), "200000 pins"},
 	{"package-lock.json", "all its pins are requests", filled(lock3+`"":{"dependencies":{`, `"%0*d":"/",`, `"z":"/"}}}}`, 199_999), "200000 pins"},
+	{"package-lock.json", "all its pins are requests of a package with a path near 1,024 bytes", numbered(lock3+`"`+strings.Repeat("n", 1000)+`":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, 199_999), "200000 pins"},
 	{"package-lock.json", "more requests", numbered(lock3+`"":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, all), "too_many"},
 	{"package-lock.json", "requests for many ranges", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":"`+strings.Repeat("1 ", 127)+`1"}},`, `"":{}}}`, all), "1 pins"},
 	{"package-lock.json", "six requests for each package", sixfold(lock3+`"node_modules/z":{},`, `"node_modules/%d":{},`, `"%d":{"dependencies":{`, `"":{}}}`), "150001 pins"},
@@ -155,6 +156,8 @@ var hostiles = []struct {
 	{"package-lock.json", "one long request", repeated(lock3+`"":{"dependencies":{"a":"`, "1", `"}}}}`), "syntax"},
 	{"package-lock.json", "entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, all), "0 pins"},
 	{"package-lock.json", "packages and dependencies", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"node_modules/%d":{"version":"1.0.0"},`, `"":{}},"dependencies":{`, 100_000)(), `"p%d":{"version":"1.0.0"},`, `"z":{}}}`, 99_999), "200000 pins"},
+	{"package-lock.json", "a long way to the target of a link with many packages below it", numbered(`{"lockfileVersion":2,"packages":{"lib":{},"node_modules/l":{"link":true,"resolved":"`+strings.Repeat("./", 4<<20)+
+		`lib"}},"dependencies":{"l":{"dependencies":{`, `"%d":{},`, `"z":{}}}}}`, all), "syntax"},
 	{"package-lock.json", "all pins below 60 packages", nested(60, "a", `"%d":{"version":"1.0.0"},`, 199_939), "200000 pins"},
 	{"package-lock.json", "all pins with a path near 1,024 bytes", nested(4, strings.Repeat("n", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 199_995), "200000 pins"},
 	{"package-lock.json", "all pins with such a path in upper case", nested(4, strings.Repeat("N", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 199_995), "200000 pins"},

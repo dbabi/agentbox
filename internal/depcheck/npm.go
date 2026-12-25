@@ -96,13 +96,14 @@ func unmarshal(b []byte, to any) error {
 }
 
 // NPMLock reads a package-lock.json or an npm-shrinkwrap.json of version 1, 2 or 3. A package's File is its folder,
-// relative to the lockfile's. The source "bundled" is only the lockfile's word that the package comes with another one:
-// npm can fetch it if that one doesn't bring it.
+// relative to the lockfile's, or nothing if it lies outside that one. The source "bundled" is only the lockfile's word
+// that the package comes with another one: npm can fetch it if that one doesn't bring it.
 //
-// What a package asks for is a pin of its own too, unless it is a version or a range of the package that the lockfile has
-// under that name. Such a pin has no File, and its source ends with the folder of the package that asks. npm can take what
-// a request names and not the entry, and "npm ci" goes on when the version is the same. "npm install" also fetches what
-// has no entry. So the pins have every package, and every source but the registry, that the lockfile can make npm take.
+// What a package asks for is a pin of its own too. It has no File, and its source ends with the folder of the package
+// that asks, unless that is the project. Left out are only versions and ranges: of the package that the lockfile has
+// under that name, and of an optional peer that the lockfile lacks, which npm doesn't install. npm can take what a
+// request names and not the entry, and "npm ci" goes on when the version is the same. "npm install" also fetches what has
+// no entry. So the pins have every package, and every source but the registry, that the lockfile can make npm take.
 //
 // Three things change no pin. If nobody asks for the source of an entry from elsewhere, npm can take the registry's
 // package of the same name and version. If an entry doesn't fit a range, "npm install" can take another version. And the
@@ -119,7 +120,7 @@ func (l *list) npmLock(b []byte) error {
 	switch string(v.LockfileVersion) {
 	case "1", "2", "3":
 	default:
-		return &Error{Reason: badFormat} // before the rest is read, which a newer version can hold in another form
+		return &Error{Reason: badFormat} // before the rest is decoded, which a newer version can hold in another form
 	}
 	var in struct {
 		Packages     map[string]*npmPackage `json:"packages"`
@@ -144,8 +145,8 @@ type npmTree struct {
 	packages map[string]*npmPackage
 	at       map[string]Pin
 
-	// what the packages ask for, and the package under each name, or "" if there are several. Both are of dependencies
-	// only if the file has no packages: beside packages npm reads no requires
+	// The packages that can ask for others, and which package each name stands for, "" if it is more than one. Both are
+	// of dependencies only if the file has no packages: beside packages npm reads no requires
 	askers []npmAsker
 	has    map[string]string
 }
@@ -156,7 +157,8 @@ type npmAsker struct {
 }
 
 // put adds the pin of the package in a folder. Two links to one folder can both list what lies in it, which is then one
-// pin. Of two packages in one node_modules whose names differ only in case npm keeps one, so they are an error.
+// pin. Of two packages in one node_modules whose names differ only in case npm keeps one, so two different pins are an
+// error.
 func (t *npmTree) put(folder string, p Pin) error {
 	if inside(strings.TrimSuffix(folder, "/")) {
 		p.File = folder
@@ -199,30 +201,28 @@ func (t *npmTree) have(name, pkg string) {
 	t.has[name] = pkg
 }
 
-// addRequests adds what the packages ask for, unless it is surely a version or a range of the package that the lockfile
-// has under that name. If a name is in several lists of a package, npm goes by one of them, but all count here.
+// addRequests adds what the packages ask for, each once, as NPMLock says. If a name is in several lists of a package, npm
+// goes by one of them, but all count here.
 func (t *npmTree) addRequests() error {
-	for _, p := range t.askers {
-		lists := []map[string]string{p.Requests, p.Optional, p.Dev, p.Peer}
-		for i, requests := range lists {
+	seen := map[[3]string]bool{}
+	for _, a := range t.askers {
+		for i, requests := range []map[string]string{a.Peer, a.Requests, a.Optional, a.Dev} {
 			for _, name := range slices.Sorted(maps.Keys(requests)) {
-				request := requests[name]
-				if slices.ContainsFunc(lists[:i], func(l map[string]string) bool { r, ok := l[name]; return ok && r == request }) {
-					continue
-				}
+				request := cmp.Or(requests[name], "*")
 				known, ok := t.has[name]
-				if !ok && i == len(lists)-1 && p.PeerMeta[name].Optional {
-					known = name // npm doesn't install it
+				if !ok && i == 0 && a.PeerMeta[name].Optional {
+					known = name
 				}
-				if known != "" && ranged(name, request) == known {
+				key := [3]string{a.folder, name, request}
+				if seen[key] || known != "" && ranged(name, request) == known {
 					continue
 				}
+				seen[key] = true
 				if !npmName(name) || strings.Contains(request+" ", " for ") {
 					return &Error{Reason: syntax} // or one text could stand for the requests of two packages
 				}
-				request = cmp.Or(request, "*")
-				if p.folder != "" {
-					request += " for " + p.folder
+				if a.folder != "" {
+					request += " for " + a.folder
 				}
 				if err := t.add(0, Pin{Name: name, Version: from("", request)}); err != nil {
 					return err
@@ -236,10 +236,7 @@ func (t *npmTree) addRequests() error {
 // ranged is the package that a request is for, itself or by an alias, if it is surely for a version or a range. Else it is
 // "". npm takes a version of more than 256 bytes for a tag.
 func ranged(name, request string) string {
-	switch {
-	case request == "":
-		return name
-	case len(request) > 256 || !reRange.MatchString(request) || reTarball.MatchString(request):
+	if len(request) > 256 || !reRange.MatchString(request) || reTarball.MatchString(request) {
 		return ""
 	}
 	if at := strings.LastIndexByte(request, '@'); at > 0 {
@@ -259,7 +256,7 @@ func (t *npmTree) addPackages() error {
 			return bad
 		}
 		if path.Base(key) == "node_modules" {
-			return bad // npm never writes one. With it, no package in the folder is the answer to a request any more
+			return bad // with such an entry, no package in the folder is the answer to a request any more
 		}
 		if p.HasShrinkwrap && strings.HasPrefix(key, "../") {
 			return bad // in a folder called x, ../x/node_modules/a is node_modules/a, and inShrinkwrap can't know that
@@ -272,9 +269,10 @@ func (t *npmTree) addPackages() error {
 				target = "" // the project
 			}
 			// npm fails on a link whose target has no entry or is a link. It installs none outside a node_modules, and it
-			// drops an entry below a link: what lies there is below the link's target
+			// drops an entry below a link: what lies there is below the link's target. The text of the target has a limit
+			// before it is cleaned too, because addDeps cleans it again for each package below the link
 			to := t.packages[target]
-			if at < 0 || !p.Resolved.ok || to == nil || to.Link || holds(keys, key) {
+			if at < 0 || !p.Resolved.ok || len(p.Resolved.text) > maxText || to == nil || to.Link || holds(keys, key) {
 				return bad
 			}
 		}
