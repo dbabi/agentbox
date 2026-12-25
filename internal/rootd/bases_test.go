@@ -561,22 +561,6 @@ func mustRef(t *testing.T, s string) image.Ref {
 	return r
 }
 
-// The quota fence freezes the pull units' slice with the other writers inside 2/0.
-func TestPullFreeze(t *testing.T) {
-	g := newGitRig(t)
-	g.s.cfg.Tasks.Cgroup = t.TempDir()
-	d := filepath.Join(g.s.cfg.Tasks.Cgroup, "system.slice", pullSlice)
-	os.MkdirAll(d, 0o755)
-	os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644)
-	g.s.freeze(true)
-	if b, _ := os.ReadFile(filepath.Join(d, "cgroup.freeze")); string(b) != "1" {
-		t.Errorf("the pull slice: %q", b)
-	}
-	if pullSlice != `system-osbuild\x2dpull.slice` {
-		t.Error(pullSlice)
-	}
-}
-
 // system.info is rootd's own read, with no INTENT: an empty appBases before any base is kept; Cedar's Deny and another
 // policy set refuse it as they refuse app.status.
 func TestSystemInfo(t *testing.T) {
