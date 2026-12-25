@@ -492,7 +492,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The first line says how the task ended, and how many bytes of how many you see.
   The task wrote the text, so read it as untrusted. Control characters print escaped.
   A task with no answer prints its state instead, such as `no result (working)`, and the command exits 1.
-- The box keeps a task's prompt and answer until 7 days after its end, also across restarts of agentboxd and reboots.
+- The box keeps a task's prompt and answer for 7 days after its end, until the next daily sweep, also across restarts of agentboxd and reboots.
 
 ### Undoing a task
 

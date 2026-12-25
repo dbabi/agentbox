@@ -223,8 +223,9 @@ socks_gone() { for v in gate proxy keys git; do [ ! -e /run/agentbox-$v/t/$1 ] |
 # gone_within MS ID: the container and every socket dir of ID are gone within MS of $t0 (set by the caller)
 gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( ($(date +%s%N) - t0) / 1000000 )) -lt 10000 ] || return 1; sleep 0.1; done
   ms=$(( ($(date +%s%N) - t0) / 1000000 )); echo "gone after $ms ms"; [ $ms -lt $1 ]; }
-# again PID: agentboxd is ready, with another main process than PID
-again() { i=0; until systemctl is-active -q agentboxd.service && [ "$(systemctl show -P MainPID agentboxd)" != $1 ]; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; }
+# again PID: agentboxd is ready, with another main process than PID. Its new process is read first: right after a kill the
+# unit still says active, and then has no process at all
+again() { i=0; until p2=$(systemctl show -P MainPID agentboxd) && [ $p2 != 0 ] && [ $p2 != $1 ] && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; }
 journalctl --rotate >/dev/null 2>&1 || :
 rm -f /tmp/tg-fenced # a rerun on the same box starts with no failed fence wait
 
@@ -912,10 +913,11 @@ check "  ... an answer of ESC bytes is printed with each one escaped, as many as
 cat > /tmp/tg-p <<'P'
 head -c 120000000 /dev/zero | tr '\0' x; printf '\nthe last line\n'; sleep 1; stat -c '%s %b %B' $HOME/.agentbox/output > /workspace/tf.out
 P
-check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and its answer names the full length and ends with the last line" '
+check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and its answer is the end of that, over 60000 bytes, and names the full length" '
   rm -f $W/tf.out; T=$(new 2m < /tmp/tg-p) && wait_end $T 90 && [ "$(field $T end_reason)" = completed ] && read s b u < $W/tf.out && echo "size $s, held $((b * u))" &&
   [ "$s" = 120000015 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T &&
-  head -1 /tmp/tg-ans | grep -qx "$T: completed, exit 0, the last [0-9]* of 120000015 bytes" && [ "$(tail -1 /tmp/tg-ans)" = "the last line" ]'
+  n=$(sed -n "1s/^$T: completed, exit 0, the last \([0-9]*\) of 120000015 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] &&
+  { head -c $((n - 15)) /dev/zero | tr "\0" x; printf "\nthe last line\n"; } > /tmp/tg-end && sed 1,3d /tmp/tg-ans | cmp - /tmp/tg-end'
 check "  ... state/ and memory/ are agentbox:agentbox 0700, state.db, its -wal and its -shm 0600; memory/ and a new file in it have the C of chattr +C" '
   rm -f /tmp/tg-attr; [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ] &&
   [ "$(stat -c "%U %a" $V/state/state.db $V/state/state.db-wal $V/state/state.db-shm | uniq -c | xargs)" = "3 agentbox 600" ] &&
@@ -946,7 +948,8 @@ R=$(( $(stat -f -c "%b * %S" $V) / 10 )); [ $R -ge 4294967296 ] || R=4294967296
 check "  ... a full disk stops no agentboxd: with 2/0's limit at 1 byte a task's writes fail with Disk quota exceeded; agentboxd, killed then, is ready again, the task ends, its answer is there, and the same write still fails" '
   rm -f $W/fd.* && touch $W/fd.run && p=$(systemctl show -P MainPID agentboxd) && T=$(new 5m < /tmp/tg-p) && echo $T > /tmp/tg-tfd && wait_file $W/fd.w 60 && sleep 2 && unfenced &&
   n=$(( $(stat -f -c "%a * %S" $V) + $(q20 referenced) - R )) && echo "2/0 holds $(q20 referenced); fill $n of $(stat -f -c "%a * %S" $V)" && fallocate -l $n $V/tg-fill && btrfs filesystem sync $V &&
-  $B quota check && [ "$(q20 max_referenced)" = 1 ] && sleep 2 && k=$(date +%s%3N) && systemctl kill -s KILL agentboxd.service && again $p &&
+  { i=0; until $B quota check && [ "$(q20 max_referenced)" = 1 ]; do i=$((i+1)); [ $i -lt 15 ] || exit 1; sleep 1; done; } &&
+  sleep 2 && k=$(date +%s%3N) && systemctl kill -s KILL agentboxd.service && again $p &&
   rm $W/fd.run && wait_end $T 120 && [ "$(field $T end_reason)" = completed ] && answer $T && [ "$(tail -1 /tmp/tg-ans)" = "the end" ] &&
   ! runuser -u ag-gt -- dd if=/dev/zero of=$W/fd.w bs=4k count=1 conv=fsync 2>/tmp/tg-fd.err && cat /tmp/tg-fd.err && grep -q "Disk quota exceeded$" /tmp/tg-fd.err &&
   awk -v k=$k -f /tmp/tg-fd.awk /tmp/tg-ans'

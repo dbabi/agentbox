@@ -74,8 +74,8 @@ func TestOpen(t *testing.T) {
 				}
 			}
 		}
-		if n := c.db.Stats().OpenConnections; n != c.n {
-			t.Errorf("the %s pool has %d connections, want %d", c.name, n, c.n)
+		if n := c.db.Stats(); n.OpenConnections != c.n || n.MaxOpenConnections != c.n {
+			t.Errorf("the %s pool has %d connections of %d, want %d", c.name, n.OpenConnections, n.MaxOpenConnections, c.n)
 		}
 	}
 }
@@ -124,11 +124,19 @@ func TestOpenErrors(t *testing.T) {
 		return // root opens any file
 	}
 	mine := filepath.Join(dir, "mine")
-	if err := os.Mkdir(mine, 0o500); err != nil {
+	if err := os.Mkdir(mine, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(filepath.Join(mine, "state.db")); err == nil || !strings.Contains(err.Error(), "agentbox reconcile") {
-		t.Errorf("a directory it can't write: %v", err)
+	for _, file := range []string{"none yet", "there"} { // the second is for SQLite to refuse: the file itself opens
+		if err := os.Chmod(mine, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(filepath.Join(mine, "state.db")); err == nil || !strings.Contains(err.Error(), "agentbox reconcile") {
+			t.Errorf("a directory it can't write, the file %s: %v", file, err)
+		}
+		if err := errors.Join(os.Chmod(mine, 0o700), os.WriteFile(filepath.Join(mine, "state.db"), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

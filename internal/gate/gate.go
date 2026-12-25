@@ -803,7 +803,8 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		CLIBelowFloor *taskrun.CLISeen  `json:"cliBelowFloor"`
 		Denials       []json.RawMessage `json:"denials"`
 	}
-	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() {
+	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() ||
+		len(res.Output) > MaxRequest { // a byte that is no UTF-8 is read as 3; taskrun sends none
 		return rpcError(r.ID, -32602, "invalid params", nil)
 	}
 	// rootd's JSON reader keeps whole numbers up to 2^53. The CLI's output is a file, and one with a hole can be longer

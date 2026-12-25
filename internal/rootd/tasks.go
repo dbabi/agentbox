@@ -1193,7 +1193,16 @@ func svcLine(req map[string]any) []byte {
 
 // svcCall sends one line to svc-<svc>.sock (uid 0 only, §2.1) and decodes the reply.
 func svcCall(svc string, req map[string]any) (map[string]any, error) {
-	return svcCallFor(svc, req, 60*time.Second) // dispatch waits for task.start
+	return svcCallFor(svc, req, svcWait(req))
+}
+
+// svcWait is svcCall's timeout. In a dispatch agentboxd itself waits 60 s for task.start, and stores the task's row before
+// and after that. Its answer has to come first: else a person reads that a task was refused, and it runs (#950).
+func svcWait(req map[string]any) time.Duration {
+	if req["call"] == "dispatch" {
+		return 70 * time.Second
+	}
+	return 60 * time.Second
 }
 
 // svcDir holds the svc-<svc>.sock sockets (§2.1). A var: tests point it at a temp dir.

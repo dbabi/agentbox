@@ -127,8 +127,8 @@ func TestResultOrder(t *testing.T) {
 	if atStop.ResultTaint {
 		t.Error("the result of a clean task is marked tainted")
 	}
-	if strings.Contains(string(atStop.Result), "msg") || strings.Contains(string(atStop.Result), "remedy") {
-		t.Errorf("the row has a denial's own text: %s", atStop.Result)
+	if strings.Contains(string(atStop.Result), "msg") || strings.Contains(string(atStop.Result), "remedy") || !strings.Contains(string(atStop.Result), "a <b> ") {
+		t.Errorf("the row has a denial's own text, or 6 bytes for a <: %s", atStop.Result)
 	}
 	if r := call(t, s, tk, post(`{"exit":0,"output":"another","outputLen":7}`)); r.Error != nil || r.Result["stopped"] != "failed" {
 		t.Fatalf("the second post: %+v", r)
@@ -166,16 +166,20 @@ func TestResultOrder(t *testing.T) {
 	}
 }
 
-// A post for a row that is final without a result changes nothing, and a canceled one's answer is failed.
+// A post for a row that is final without a result changes nothing, and a canceled one's answer is failed. A fetch gets no prompt.
 func TestPostAfterEnd(t *testing.T) {
 	s, _ := newServer(t, func(r map[string]any) ([]byte, error) { t.Errorf("sent to rootd: %v", r); return []byte(okReply), nil })
 	for id, c := range map[string]struct{ state, reason, word string }{"T2": {bus.Canceled, "", "failed"}, "T3": {bus.Failed, "timeout", "failed"},
 		"T4": {bus.Completed, "", "completed"}} {
 		tk := addTask(t, s, id)
+		exec(t, s, `UPDATE tasks SET cli = 'claude', prompt = 'do it' WHERE id = ?`, id)
 		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { _, err := s.end(tx, id, c.state, c.reason); return err }); err != nil {
 			t.Fatal(err)
 		}
 		before := row(t, s, id)
+		if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`); r.Error == nil || r.Result != nil {
+			t.Errorf("%s: a fetch gets %+v", c.state, r)
+		}
 		if r := call(t, s, tk, post(`{"exit":0,"output":"late","outputLen":4}`)); r.Error != nil || r.Result["stopped"] != c.word {
 			t.Errorf("%s: %+v", c.state, r)
 		}
@@ -407,6 +411,9 @@ func TestStarts(t *testing.T) {
 		{"a result and no answer", func(s *Server, id string) {
 			call(t, s, register(s, id), post(`{"exit":0,"output":"quick","outputLen":5}`))
 		}, "", "completed ", "completed"},
+		{"a failed result and no answer", func(s *Server, id string) {
+			call(t, s, register(s, id), post(`{"exit":3,"output":"quick","outputLen":5}`))
+		}, "", "failed ", "failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for range 5 { // the row's two writers race
@@ -472,7 +479,9 @@ func TestLateRegister(t *testing.T) {
 			return nil, errors.New("i/o timeout")
 		}
 		return []byte(`{"ok":false,"reason":"no_task"}`), nil
-	}, func(s *Server) { s.CLIs, s.endEvery = []string{"claude"}, 10*time.Millisecond })
+	}, func(s *Server) {
+		s.CLIs, s.endEvery, s.stopEvery = []string{"claude"}, 10*time.Millisecond, 5*time.Millisecond
+	})
 	exec(t, s, `CREATE TRIGGER no BEFORE UPDATE OF ended_at ON tasks BEGIN SELECT RAISE(ABORT, 'no room'); END`)
 	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","human":"boxadmin","agent":"claude","cli":"claude","prompt":"do it"}`)); rep["ok"] != false {
 		t.Fatalf("dispatch: %v", rep)
@@ -496,8 +505,8 @@ func TestLateRegister(t *testing.T) {
 		defer s.mu.Unlock()
 		return len(s.ends) == 0
 	})
-	if r := row(t, s, id); r.State+" "+r.Reason != "failed start_refused" {
-		t.Fatalf("the row is %+v", r)
+	if r := row(t, s, id); r.State+" "+r.Reason != "failed start_refused" || len(sent.stops(id)) != 1 {
+		t.Fatalf("the row is %+v, sent %v", r, sent.stops(id))
 	}
 	refused()
 }
@@ -622,13 +631,15 @@ func TestStoreFull(t *testing.T) {
 	unavailable("a fetch with no database", `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`)
 }
 
-// A post whose exit is no exit code is refused. A length that rootd's JSON reader would round is cut, so `agentbox task
-// result` can read it back: the CLI's output can be a file with a hole, and that task keeps its result too.
+// A post whose exit is no exit code is refused, and so is one whose output takes more than 64 KiB once it is read. A length
+// that rootd's JSON reader would round is cut, so `agentbox task result` can read it back: the CLI's output can be a file
+// with a hole, and that task keeps its result too.
 func TestResultNumbers(t *testing.T) {
 	s, tk := newServer(t, func(map[string]any) ([]byte, error) { return []byte(okReply), nil })
-	for _, p := range []string{`{"exit":-1,"output":"","outputLen":0}`, `{"exit":256,"output":"","outputLen":0}`} {
+	for _, p := range []string{`{"exit":-1,"output":"","outputLen":0}`, `{"exit":256,"output":"","outputLen":0}`,
+		`{"exit":0,"output":"` + strings.Repeat("\xff", MaxRequest/3+1) + `","outputLen":0}`} {
 		if r := call(t, s, tk, post(p)); r.Error == nil || r.Error.Code != -32602 || row(t, s, "T1").State != bus.Working {
-			t.Errorf("%s: %+v, the row is %s", p, r, row(t, s, "T1").State)
+			t.Errorf("%.80q: %+v, the row is %s", p, r, row(t, s, "T1").State)
 		}
 	}
 	for n, want := range map[string]int64{"7": 7, "9007199254740992": 1 << 53, "9223372036854775807": 1 << 53, "-9223372036854775808": 0} {

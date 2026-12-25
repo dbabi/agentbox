@@ -532,6 +532,17 @@ func TestRunAsBounded(t *testing.T) {
 	}
 }
 
+// #950: a dispatch waits longer than the 60 s that agentboxd gives task.start in it (cmd/agentbox, forwardWait), so
+// agentboxd's answer comes first. Any other call to a service has 60 s.
+func TestSvcWait(t *testing.T) {
+	if d := svcWait(map[string]any{"call": "dispatch"}); d < 65*time.Second {
+		t.Errorf("a dispatch waits %v", d)
+	}
+	if d := svcWait(map[string]any{"call": "revoke"}); d != time.Minute {
+		t.Errorf("a revoke waits %v", d)
+	}
+}
+
 // #222 R187: rootd reads at most 1 MiB of a reply line, its newline included, from a service and from auditd. A longer
 // one fails the call at once with "reply over 1 MiB": it is never read whole, and the call doesn't wait for its deadline.
 func TestReplyCap(t *testing.T) {

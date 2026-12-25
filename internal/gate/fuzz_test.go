@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
 )
 
 func quietLog(f *testing.F) {
@@ -81,13 +82,15 @@ func FuzzCall(f *testing.F) {
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
-	// #950: the prompt, and results: with a denial, with more than 20 of them and one with text of its own, with a failed
-	// probe, and with text that needs escapes
+	// #950: the prompt, the CLI that starts, and results: with a denial, with more than 20 of them and one with text of its
+	// own, with a failed probe, with a CLI below its floor, and with text that needs escapes
 	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.fetch","params":{}}`), []byte(`{"ok":true}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.probed","params":{"cli":"claude","version":"2.1.90"}}`), []byte(`{"ok":true}`))
 	many := strings.TrimSuffix(strings.Repeat(string(d)+",", 25), ",")
 	own := strings.Replace(string(d), `"msg":"`, `"msg":"x `, 1)
 	for _, p := range []string{`{"exit":0,"output":"done","outputLen":4,"probeMs":3,"denials":[` + string(d) + `]}`, `{"exit":3,"output":"","outputLen":0,"denials":[` + own + `,` + many + `]}`,
-		`{"exit":1,"output":"route","outputLen":5,"probe":"route","probeMs":3}`, `{"exit":255,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`} {
+		`{"exit":1,"output":"route","outputLen":5,"probe":"route","probeMs":3}`, `{"exit":1,"output":"old","outputLen":3,"cliBelowFloor":{"cli":"claude","version":"1.0.0"}}`,
+		`{"exit":255,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`} {
 		line := []byte(`{"jsonrpc":"2.0","id":15,"method":"task.result","params":` + p + `}`)
 		if run(f, line, nil); row(f, s, "T1").Result == nil {
 			f.Fatalf("the seed %s stores no result", line)
@@ -125,6 +128,7 @@ func FuzzCall(f *testing.F) {
 					ID, Code, What, Op string
 					Subject            *ops.Subject
 				}
+				CLIBelowFloor *taskrun.CLISeen
 			}
 			d := json.NewDecoder(bytes.NewReader(kept.Result))
 			d.DisallowUnknownFields()
@@ -137,7 +141,7 @@ func FuzzCall(f *testing.F) {
 			return
 		}
 		if fwd["op"] == "task.probed" {
-			if len(fwd) != 2 || fwd["task"] != "T1" {
+			if len(fwd) != 4 || fwd["task"] != "T1" || !(taskrun.CLISeen{CLI: fwd["cli"].(string), Version: fwd["version"].(string)}).Valid() {
 				t.Fatalf("%s forwarded %v", line, fwd)
 			}
 			return
