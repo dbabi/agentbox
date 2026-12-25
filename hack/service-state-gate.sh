@@ -3,7 +3,7 @@
 # arm64 UEFI, none mode, with internet: the Ubuntu archive, Tailscale's repository, which every plan needs, and GitHub for
 # upstream's ntfy 2.14.0, which hack/SHA256SUMS pins.
 #   hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone|update ...]
-#   default: the first five, in order (m7-service-state). m7-update runs install update.
+#   default: the first five, in order (m7-service-state). m7-service-update runs install update.
 # Each change is root's own os apply of the ntfy package over itself, so its plan has ntfy. Once its generation is built,
 # the gate puts into it what an update would bring: ntfy 2.14.0, which moves user.db from schema 5 to 6, and the next
 # release of the stand-in for Tailscale's daemon, which moves its own state too. A trial that must not commit also gets a
@@ -74,7 +74,7 @@ vcheck() {
 
 # approve NAME: the row that the box noted as NAME, signed here by the VM key and approved through pending approve's stdin
 approve() {
-  id=$(box "cat \$N/$1") || die "no request to approve for $1"
+  id=$(box "cat \$N/$1") && [ -n "$id" ] || die "no request to approve for $1"
   printf %s "$(box "sq 'select h from pending where id=?' $id")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$VM/service-state.sig"
   r=$(hack/vm.sh ssh "/var/lib/agentbox/current/bin/agentbox pending approve --id $id" < "$VM/service-state.sig" 2>>"$LOG" || :)
   if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS   ... $id is approved"; else log "FAIL   ... $id is approved: $r"; fi
