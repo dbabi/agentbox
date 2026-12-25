@@ -214,7 +214,7 @@ func TestEnsurePodmanReset(t *testing.T) {
 			}
 			r.t.podmanReset = s.agentReset
 			s.cfg.Systemctl = func(args ...string) ([]byte, error) {
-				// an account step's enable-linger would start the manager, and the quota fence would freeze its slice
+				// an account step's enable-linger would start the manager, and the quota fence would let none start
 				for name, mu := range map[string]*sync.Mutex{"agentMu": &s.agentMu, "fenceMu": &s.fenceMu} {
 					if mu.TryLock() {
 						mu.Unlock()
