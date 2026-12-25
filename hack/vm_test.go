@@ -84,7 +84,7 @@ func TestVMArgv(t *testing.T) {
 		{"arm64", "nvme", "qemu-system-aarch64", true, []string{"virt-11.0", "hvf", "if=pflash,format=raw,readonly=on,file=" + q + "/fw/AAVMF_CODE.ms.fd",
 			"if=pflash,format=raw,file=" + q + "/vars.fd", "nvme,drive=d0,serial=QM00001", "tpm-tis-device,tpmdev=tpm0,ppi=off",
 			"nvme,id=dupctl,serial=QM00001,subsys=dupsys", "if=none,id=d1,format=qcow2,file=" + q + "/disk2.qcow2"}},
-		{"amd64", "nvme", "qemu-system-x86_64", true, []string{"q35", "smm=on", "driver=cfi.pflash01,property=secure,value=on",
+		{"amd64", "nvme", "qemu-system-x86_64", true, []string{"q35", "kvm", "tcg", "smm=on", "driver=cfi.pflash01,property=secure,value=on",
 			"if=pflash,format=raw,readonly=on,file=" + q + "/fw/OVMF_CODE_4M.ms.fd", "if=pflash,format=raw,file=" + q + "/vars.fd",
 			"nvme,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
 		{"amd64", "sata", "qemu-system-x86_64", false, []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
@@ -242,8 +242,13 @@ func TestVMFirmwareFallback(t *testing.T) {
 			}
 			log := filepath.Join(t.TempDir(), "curl.log")
 			c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
-			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "LOG="+log, "SECUREBOOT=1", "DIRECT_KERNEL=0")
+			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "LOG="+log, "SECUREBOOT=", "DIRECT_KERNEL=0")
 			out, _ := c.CombinedOutput()
+			c = exec.Command(dash, filepath.Join(hack, "vm.sh"), "arch")
+			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			if a, _ := c.Output(); string(a) != h.arch+"\n" {
+				t.Errorf("%s: vm.sh arch says %q, want %s", h.machine, a, h.arch)
+			}
 			urls, _ := os.ReadFile(log)
 			if want := "https://launchpad.net/ubuntu/+archive/primary/+files/" + h.deb + "\n" +
 				"http://archive.ubuntu.com/ubuntu/pool/main/e/edk2/" + h.deb + "\n"; string(urls) != want {
@@ -259,7 +264,7 @@ func TestVMFirmwareFallback(t *testing.T) {
 						t.Errorf(".vm/fw/%s = %q, want %q", f, b, want)
 					}
 				}
-				if b, _ := os.ReadFile(filepath.Join(vm, "vars.fd")); string(b) != "vars-ms\n" { // Secure Boot on
+				if b, _ := os.ReadFile(filepath.Join(vm, "vars.fd")); string(b) != "vars-ms\n" { // Secure Boot on, the default
 					t.Errorf("%s: .vm/vars.fd = %q, want %s", h.machine, b, h.sb)
 				}
 			} else if !strings.Contains(string(out), h.deb+" does not match hack/SHA256SUMS") || len(got) != 0 {
@@ -289,6 +294,7 @@ func vmInstall(t *testing.T) (vm, bin string, run func() (string, error)) {
 	os.WriteFile(filepath.Join(hack, "vm.sh"), src, 0o755)
 	fakeVMNet(root)
 	os.WriteFile(filepath.Join(vm, iso), []byte("iso\n"), 0o644)
+	os.WriteFile(filepath.Join(vm, "vars.fd"), nil, 0o644) // an earlier UEFI install's
 	h := sha256.Sum256([]byte("iso\n"))
 	os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(hex.EncodeToString(h[:])+"  "+iso+"\n"), 0o644)
 	os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=bios\nserial: \"QEMU_HARDDISK_QM00001\"\n"), 0o644)
@@ -391,6 +397,9 @@ cat "console-$n" >> "`+vm+`/install.log"
 			if !strings.Contains(out, w) {
 				t.Errorf("%s: vm.sh does not print %q:\n%s", tc.name, w, out)
 			}
+		}
+		if _, err := os.Stat(filepath.Join(vm, "vars.fd")); err == nil { // the BIOS VM would boot with UEFI firmware
+			t.Errorf("%s: an earlier UEFI install's vars.fd is still there", tc.name)
 		}
 		b, _ := os.ReadFile(first)
 		if want := tc.consoles[0]; tc.runs == 2 && string(b) != want || tc.runs == 1 && b != nil {
