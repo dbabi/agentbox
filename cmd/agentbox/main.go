@@ -75,6 +75,7 @@ const usage = `usage:
   agentbox task new --agent A [--cli claude|codex|opencode] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
   agentbox task stop --task T | list   (admin, on the box)
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check)
+  agentbox task result --task T   (admin, on the box: what the task answered, the end of what its CLI printed; exits 1 when it has no result)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)
