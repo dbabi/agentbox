@@ -451,7 +451,7 @@ func TestClaim(t *testing.T) {
 	var ran atomic.Int32
 	for range 20 {
 		wg.Go(func() {
-			if g.s.execute(id)["state"] == "executed" {
+			if g.s.execute(id)["ok"] == true { // a claim after the run also reads "executed", with ok false
 				ran.Add(1)
 			}
 		})
