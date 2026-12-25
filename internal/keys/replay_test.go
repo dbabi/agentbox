@@ -212,27 +212,17 @@ func writeReplay(t *testing.T, dir string) {
 	t.Logf("recorded %d requests into %s", n, dir)
 }
 
-// TestReplayPins: the corpus was recorded with the CLI versions hack/keys-gate.sh and hack/cli-gate.sh pin.
+// TestReplayPins: the corpus was recorded with the CLI versions that hack/clis.sh pins for the gates.
 func TestReplayPins(t *testing.T) {
-	pins := map[string]string{}
-	for _, g := range []string{"keys-gate.sh", "cli-gate.sh"} {
-		b, err := os.ReadFile(filepath.Join("..", "..", "hack", g))
-		if err != nil {
-			t.Fatal(err)
-		}
-		cc := regexp.MustCompile(`CC=anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz`).FindSubmatch(b)
-		cx := regexp.MustCompile(`CX=openai-codex-([0-9.]+)-linux-arm64\.tgz`).FindSubmatch(b)
-		oc := regexp.MustCompile(`OC=opencode-cli-linux-arm64-([0-9.]+)\.tgz`).FindSubmatch(b)
-		if cc == nil || cx == nil || oc == nil {
-			t.Fatalf("%s: no CC=, CX= or OC= pin", g)
-		}
-		for k, v := range map[string]string{"claude-cli": string(cc[1]), "codex": string(cx[1]), "opencode": string(oc[1])} {
-			if p, ok := pins[k]; ok && p != v {
-				t.Fatalf("%s pins %s %s, another gate %s", g, k, v, p)
-			}
-			pins[k] = v
-		}
+	b, err := os.ReadFile(filepath.Join("..", "..", "hack", "clis.sh"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	m := regexp.MustCompile(`(?m)^CLAUDE=([0-9.]+) CODEX=([0-9.]+) OPENCODE=([0-9.]+)$`).FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatal("hack/clis.sh: no line with the three versions")
+	}
+	pins := map[string]string{"claude-cli": m[1], "codex": m[2], "opencode": m[3]}
 	files, _ := filepath.Glob(filepath.Join("testdata", "replay", "*.json"))
 	for _, f := range files {
 		var r replayed

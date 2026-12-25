@@ -1,8 +1,8 @@
 #!/bin/sh
 # rootd gates (PLAN.md milestone row 3: rootd skeleton, resolver, log sealing; ARCHITECTURE.md §2, §2.1, §6.1, §6.3, §9,
-# Appendix B) on the local arm64 QEMU VM.
+# Appendix B) on the local QEMU VM.
 #   hack/rootd-gate.sh [uefi|bios] [install] [release] [checks]   default: install checks
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: make release, an unattended install and firstboot, so rootd's units, sysusers.d and
 #          tmpfiles.d files reach the box by the real path (install.sh). Then boots the VM.
 # release  installs this checkout as a new release version on the running VM with that release's own install.sh (for

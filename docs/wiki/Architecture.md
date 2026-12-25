@@ -118,8 +118,8 @@ These eight rules shape the whole design.
 
 **Status:** Built, except where a line says Designed.
 
-At the time of writing, it has run in QEMU VMs on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
-OS changes through rootd have passed their gates on amd64 UEFI with Secure Boot on, on a test branch.
+At the time of writing, it has run in QEMU VMs on arm64 and amd64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
+OS changes through rootd have passed their gates on amd64 UEFI with Secure Boot on.
 On arm64 UEFI, the gates passed with milestone 1's `os apply`, which built the generation itself.
 Power cuts during an OS change were tested in `tpm2` mode only.
 Real hardware has not run yet.

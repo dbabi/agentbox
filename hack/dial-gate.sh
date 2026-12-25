@@ -1,8 +1,8 @@
 #!/bin/sh
 # Pinned dialing gate (PLAN.md milestone row 7-8, issues #20 and #145; ARCHITECTURE.md §6.1, §6.2 step 3, §6.3,
-# Appendix B) on the local arm64 QEMU VM.
+# Appendix B) on the local QEMU VM.
 #   hack/dial-gate.sh [uefi|bios] [install] [release] [checks]   default: install checks
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: make release, an unattended install and firstboot, so rootd and its resolver reach the
 #          box by the real path (install.sh). Then boots the VM.
 # release  installs this checkout as a new release version on the running VM with that release's own install.sh (for

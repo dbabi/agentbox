@@ -1,0 +1,80 @@
+# The suites of VM gates on amd64 with UEFI and Secure Boot, as most PCs are: each suite of hack/suites.json installs its
+# own VM. The arm64 runs of the same list are on the Mac's VM (HVF). Weekly, but for those that can't pass on these
+# runners ("fails" in the list), so a change that breaks a gate on amd64 shows up within days.
+name: gates
+on:
+  schedule:
+    - cron: '17 14 * * 0' # Sunday, once the nightly fuzz run is over, also when GitHub started that one 6 hours late
+  workflow_dispatch:
+    inputs:
+      suites: {description: "suites to run: a regular expression on hack/suites.json's names", default: '.'}
+  pull_request: # a change to these runs two short suites before it merges
+    paths: [.github/workflows/gates.yml, hack/suites.json, hack/vm.sh, hack/gate.sh, hack/remaster-iso.sh, hack/SHA256SUMS, 'hack/vmnet/**']
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs: {suites: '${{ steps.list.outputs.suites }}'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: list
+        env:
+          NAMES: ${{ github.event_name == 'pull_request' && '^(dup-serial-abort|w4-registry)$' || inputs.suites || '.' }}
+        run: |
+          # "fails" says why a suite can't pass on these runners, an open issue or time bounds that need an idle host:
+          # it runs only when NAMES asks for it
+          jq -r '.[] | select(.fails) | "\(.name) fails here: \(.fails)"' hack/suites.json
+          s=$(jq -c --arg n "$NAMES" 'map(select((.name | test($n)) and ($n != "." or .fails == null)))' hack/suites.json)
+          [ "$s" != '[]' ] || { echo "no suite's name matches $NAMES"; exit 1; }
+          echo "suites=$s" >> "$GITHUB_OUTPUT"
+  gate:
+    name: ${{ matrix.name }}
+    needs: list
+    runs-on: ubuntu-26.04 # 24.04's swtpm 0.7 has no --ctrl terminate, which vm.sh uses
+    timeout-minutes: 345 # under the hosted runner's 6 h cap
+    strategy:
+      fail-fast: false
+      max-parallel: 9 # an account gets 20 runners at once: this leaves 11 for pull requests
+      matrix:
+        include: ${{ fromJSON(needs.list.outputs.suites) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      # hack/vmnet: libslirp-dev, libglib2.0-dev, pkgconf. podman: Tang, and the power cuts' replays. netcat-openbsd: nc -U
+      # to the VM's console and QMP
+      - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf podman netcat-openbsd
+      - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
+      # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run for hours under TCG
+      - run: sudo chmod 666 /dev/kvm && echo quit | qemu-system-x86_64 -machine none -accel kvm -display none -monitor stdio
+      # the sandbox of m6-phone's and m7-app-exposure's Chrome makes a user namespace, which Ubuntu gives only to programs
+      # it has a profile for
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # .vm stays in the checkout: swtpm's AppArmor profile lets it write only under $HOME
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h .
+      - run: |
+          f=ubuntu-26.04.1-live-server-amd64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      - run: ${{ matrix.run }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gates-${{ matrix.name }}
+          retention-days: 30
+          include-hidden-files: true # .vm is a dot dir; only these logs go up, never .vm/keys or .vm/id_vm
+          path: |
+            .vm/*-gate*.txt
+            .vm/*-gate*.log
+            .vm/gate-*.txt
+            .vm/gate-*.log
+            .vm/apply.out
+            .vm/plan.out
+            .vm/powercut-*.txt
+            .vm/install.log
+            .vm/boot-*.log

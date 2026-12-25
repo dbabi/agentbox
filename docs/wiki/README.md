@@ -73,12 +73,10 @@ Not built yet:
 - Automatic security updates. Today a package changes only when someone asks for it. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
-Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on CI's amd64 Linux runners.
-Most gates ran on an arm64 UEFI VM with Secure Boot on.
-Some gates also ran on an amd64 legacy BIOS VM.
-The milestone 2 and 3 gates ran in `none` mode only: on arm64 UEFI, and on amd64 BIOS in a weekly CI job.
-The milestone 4, 5 and 6 gates ran in `none` mode on arm64 UEFI. The keys broker's also ran in `tpm2` mode, and the pinned dialing gate also on amd64 BIOS, in CI.
-On amd64 UEFI, the install, OS changes, the keys broker and apps across a reboot have run, on a test branch only.
+Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
+Every gate ran on an amd64 UEFI VM with Secure Boot on. One check fails there, because the runner is slow: one of the audit log ([#878](https://github.com/dbabi/agentbox/issues/878)).
+Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
+The milestone 2 to 6 gates ran in `none` mode only, except the keys broker's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.
 
 ## Pages
