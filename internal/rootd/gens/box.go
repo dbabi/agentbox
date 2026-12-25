@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,21 +192,39 @@ func ReadGrubEnv() (map[string]string, error) {
 }
 
 // SetGrubEnv sets one grubenv variable by atomic replacement (§3.3 step 8). grub-reboot and grub-set-default
-// truncate grubenv in place, so a power cut could leave it empty.
+// truncate grubenv in place, so a power cut could leave it empty. A file that grub-editenv can't list, which GRUB
+// doesn't read either, gives way to a fresh block that names the committed entry again, with one ALERT (#742).
 func SetGrubEnv(key, val string) error {
 	env := filepath.Join(GrubDir, "grubenv")
 	tmp := env + ".new"
 	os.Remove(tmp) // a leftover from a cut
 	b, err := os.ReadFile(env)
+	there := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if len(b) > 0 {
+	if there {
 		if err := os.WriteFile(tmp, b, 0o644); err != nil {
 			return err
 		}
 	}
-	if _, err := run("grub-editenv", tmp, "set", key+"="+val); err != nil {
+	set := func(kv string) error { _, err := run("grub-editenv", tmp, "set", kv); return err }
+	err = set(key + "=" + val)
+	reset := false
+	if err != nil && there {
+		if _, lerr := run("grub-editenv", tmp, "list"); lerr != nil {
+			reset = true
+			os.Remove(tmp) // set makes a new 1024-byte block when there is no file
+			err = nil
+			if c, cerr := CommittedEntry(); cerr == nil && key != "saved_entry" {
+				err = set("saved_entry=" + c)
+			}
+			if err == nil {
+				err = set(key + "=" + val)
+			}
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if err := replaceForGrub(tmp, env); err != nil {
@@ -218,6 +237,9 @@ func SetGrubEnv(key, val string) error {
 	if !slices.Contains(strings.Split(string(out), "\n"), key+"="+val) {
 		return fmt.Errorf("grubenv does not show %s=%s after the write", key, val)
 	}
+	if reset {
+		alertRecord("grubenv_reset", nil, "grubenv, which GRUB reads at each boot, was damaged: a fresh one took its place, with the committed generation as the default")
+	}
 	return nil
 }
 
@@ -225,16 +247,23 @@ func SetGrubEnv(key, val string) error {
 func UpdateGrub() error {
 	cfg := filepath.Join(GrubDir, "grub.cfg")
 	tmp := cfg + ".agentbox-new"
-	os.Remove(tmp)
-	if _, err := run("grub-mkconfig", "-o", tmp); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if _, err := run("grub-script-check", tmp); err != nil {
-		os.Remove(tmp)
+	if err := makeGrubCfg(tmp); err != nil {
 		return err
 	}
 	return replaceForGrub(tmp, cfg)
+}
+
+// makeGrubCfg writes the grub.cfg that this generation's GRUB settings make to tmp, and checks it.
+func makeGrubCfg(tmp string) error {
+	os.Remove(tmp)
+	_, err := run("grub-mkconfig", "-o", tmp)
+	if err == nil {
+		_, err = run("grub-script-check", tmp)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // replaceForGrub renames tmp over dst so that GRUB, too, finds the old or the new file after a power cut at any point.
@@ -311,7 +340,8 @@ func GrubHasEntry(id string) error {
 // rootd's os_lock, "" for one that an earlier release's root armed, and Replaces the generation that ran when it was armed
 // (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). Base is what the network gave
 // that generation, and what health holds the trial to; with none recorded the trial never commits (#741). ServiceState
-// says that the plan has one of Services, whose state a fallback restores (#573).
+// says that the plan has one of Services, whose state a fallback restores (#573), and BootMarks what it changes of the
+// boot loader (#742).
 type Pending struct {
 	Gen          string `json:"gen"`
 	Kernel       string `json:"kernel"`
@@ -323,6 +353,7 @@ type Pending struct {
 	NoReboot     bool   `json:"noReboot,omitempty"`
 	Base         *Net   `json:"base,omitempty"`
 	ServiceState bool   `json:"serviceState,omitempty"`
+	BootMarks
 }
 
 func ReadPending() (*Pending, error) {
@@ -537,6 +568,20 @@ func alert(key, title, msg string) {
 	}
 }
 
+// Record, if set, has rootd append rec, an ALERT, to the audit log (§9). Nil, as in tests, records nothing.
+var Record func(rec map[string]any)
+
+// alertRecord is an ALERT that the audit log has too, by its reason and the keys that go with it (#742).
+func alertRecord(reason string, keys map[string]any, msg string) {
+	fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s: %s\n", reason, msg)
+	alert("", "agentbox: os apply", msg)
+	if Record != nil {
+		rec := map[string]any{"type": "ALERT", "reason": reason}
+		maps.Copy(rec, keys)
+		Record(rec)
+	}
+}
+
 // Settled, if set, is told the generation of each trial that ended, committed or failed, once pending.json is gone: a
 // commit tells rootd, whose row waits for it (#29) and needn't for the prune. Nil, as in tests, tells nothing.
 var Settled func(gen string)
@@ -568,6 +613,11 @@ func PruneGens(top string) error {
 	if err != nil || len(drop) == 0 {
 		return err
 	}
+	return dropGens(top, all, drop)
+}
+
+// dropGens deletes the generations drop of all, as PruneGens says.
+func dropGens(top string, all, drop []int) error {
 	if err := stillBound(top, all, drop); err != nil {
 		return err
 	}
@@ -711,9 +761,50 @@ func mountRoot(mp string) (string, error) {
 	return root, nil
 }
 
+// commitRoom is what a commit needs free on /bootpart: a new grub.cfg and grubenv beside the old ones, and the modules
+// that a BIOS box's boot-chain step writes.
+var commitRoom uint64 = 16 << 20
+
+// dryRun is what a commit checks before it writes anything (§3.3 step 6). The trial booted the entry that the build's
+// update-grub made from its parent's GRUB settings. The commit's update-grub runs the trial's own settings, for every
+// entry, so they must make a grub.cfg that GRUB can read (#742) and give the trial the command line it booted with (#215).
+// /bootpart must have the room.
+func dryRun(entry string) error {
+	dir, err := os.MkdirTemp("", "agentbox-grub-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	tmp := filepath.Join(dir, "grub.cfg")
+	if err := makeGrubCfg(tmp); err != nil {
+		return err
+	}
+	cfg, err := os.ReadFile(tmp)
+	if err != nil {
+		return err
+	}
+	cmdline, err := readTrim(filepath.Join(procDir, "cmdline"))
+	if err != nil {
+		return err
+	}
+	if err := CheckEntryArgs(cfg, entry, cmdline); err != nil {
+		return err
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(GrubDir, &st); err != nil {
+		return err
+	}
+	if free := uint64(st.Bavail) * uint64(st.Bsize); free < commitRoom {
+		return fmt.Errorf("/bootpart has %d bytes free of the %d a commit needs", free, commitRoom)
+	}
+	return nil
+}
+
 // Commit makes gen, the booted trial, the default (§3.3 step 6), after checking that it is the pending one and really
-// booted, with the command line that its own GRUB settings give it. Its last step deletes the snapshots that a fallback
-// would have restored. One that stays only takes space: no pending trial names it any more, and the next build deletes it.
+// booted, and dryRun. In order: grubenv's saved_entry; the committed file and grub.cfg; the boot loader, if the trial's
+// plan or an earlier one's changed it (bootChain, #742); and the snapshots that a fallback would have restored, of which
+// one that stays only takes space, as no pending trial names it any more and the next build deletes it. pending.json goes
+// last, so a cut anywhere before runs the commit again.
 func Commit(gen, top string) error {
 	p, err := ReadPending()
 	if err != nil {
@@ -729,19 +820,13 @@ func Commit(gen, top string) error {
 	if cur != p.Gen || k != p.Kernel {
 		return fmt.Errorf("booted %s, not the trial %s: not committing", Entry(cur, k), p.Entry)
 	}
-	// The trial booted the entry that the build's update-grub made from its parent's GRUB settings. The update-grub
-	// below runs the trial's own settings, for every entry, so they must give it the command line it booted with (#215).
-	// This comes before the saved_entry write: the boot deadline leaves up any boot that saved_entry names.
-	cfg, err := run("grub-mkconfig")
-	if err != nil {
-		return err
+	// before the saved_entry write: the boot deadline leaves up any boot that saved_entry names. Once committed names the
+	// trial too, this runs again after a cut, whose half-made copy may take the room on /bootpart
+	if c, _ := CommittedEntry(); c != p.Entry {
+		err = dryRun(p.Entry)
 	}
-	cmdline, err := readTrim(filepath.Join(procDir, "cmdline"))
 	if err != nil {
-		return err
-	}
-	if err := CheckEntryArgs(cfg, p.Entry, cmdline); err != nil {
-		alert("trial-grub", "agentbox: os apply", "os apply did not commit the trial: its own GRUB settings make a different boot entry for it than the one it booted, and the boot deadline falls back")
+		alert("trial-grub", "agentbox: os apply", "os apply did not commit the trial: its own GRUB settings make another boot entry for it than the one it booted or a grub.cfg that GRUB can't read, or /bootpart is full. The boot deadline falls back")
 		return fmt.Errorf("ALERT: not committing %s: with its own GRUB settings, %v; the boot deadline falls back", p.Entry, err)
 	}
 	if err := SetGrubEnv("saved_entry", p.Entry); err != nil {
@@ -764,6 +849,10 @@ func Commit(gen, top string) error {
 	if err := UpdateGrub(); err != nil { // the empty-grubenv fallback must name the new committed entry
 		return err
 	}
+	left, err := bootChain(p, top) // left has alerted: the commit stands, and the write is the next signed one's
+	if err != nil {
+		return err // no file has what is left to do
+	}
 	ids, derr := pruneServices(false)
 	if derr != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s is committed, but not all of its service snapshots went: %v\n", p.Entry, derr)
@@ -777,7 +866,7 @@ func Commit(gen, top string) error {
 	}
 	logf("committed %s", p.Entry)
 	settled(p.Gen)
-	return errors.Join(derr, PruneGens(top), afterDelete(ids...))
+	return errors.Join(left, derr, PruneGens(top), afterDelete(ids...))
 }
 
 // MarkLastGood asserts the booted generation, gen-1, as committed: firstboot's own write, before rootd first starts. It

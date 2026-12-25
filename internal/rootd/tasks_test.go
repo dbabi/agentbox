@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,6 +77,9 @@ func newRig(t *testing.T) *rig {
 			return nil
 		},
 		query: func(m map[string]any) (*auditReply, error) {
+			if m["type"] == "audit.head" { // a drain's own goroutine asks this, so it reads nothing that a test sets
+				return auditAnswers(m)
+			}
 			rep := &auditReply{OK: true}
 			rep.View = &struct {
 				Subjects []taintSubject `json:"subjects"`
@@ -277,18 +281,21 @@ func TestTaskStartAncestors(t *testing.T) {
 			t.Fatalf("%s: the refused task is live", why)
 		}
 	}
-	r.refuse = "SUBJECT_ADD"
-	refused("a SUBJECT_ADD auditd doesn't ACK")
-	r.refuse = ""
-	query := r.t.query // the parent's view answers; the child's own taint.get fails
+	query := r.t.query // set before the first stop, whose drain reads it
+	var down atomic.Bool
 	r.t.query = func(m map[string]any) (*auditReply, error) {
-		if m["holder"] != "task:"+d {
+		if down.Load() && m["type"] == "taint.get" && m["holder"] != "task:"+d {
 			return nil, errors.New("auditd down")
 		}
 		return query(m)
 	}
+	refuse := func(typ string) { r.mu.Lock(); r.refuse = typ; r.mu.Unlock() }
+	refuse("SUBJECT_ADD")
+	refused("a SUBJECT_ADD auditd doesn't ACK")
+	refuse("")
+	down.Store(true) // the parent's view answers; the child's own taint.get fails
 	refused("the child's taint.get fails")
-	r.t.query = query
+	down.Store(false)
 
 	g := newGitRig(t)
 	g.s.tasks.audit = g.s.audit
