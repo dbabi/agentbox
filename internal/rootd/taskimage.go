@@ -40,7 +40,7 @@ const imageSchema = `CREATE TABLE IF NOT EXISTS task_images(id TEXT NOT NULL, ar
 const (
 	imageEvery  = 24 * time.Hour  // the recorded archive is hashed again, and each agent's podman asked for the image
 	imageRetry  = 5 * time.Minute // after a failed build; each next retry waits twice as long, at most imageEvery
-	imageRoom   = 12 << 30        // what 2/0 must have free for a build: it took 9.5 GiB at its peak on a test VM
+	imageRoom   = 12 << 30        // what 2/0 must have free for a build: it took 9.9 GiB at its peak on a test VM
 	loadMax     = 10 * time.Minute
 	imageFailed = "task_image_failed" // the ALERT
 )

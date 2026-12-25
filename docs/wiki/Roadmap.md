@@ -99,7 +99,7 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
   - `agentbox task undo` restores a workspace from the snapshot taken when a task started.
   - Each task checks its own network boundary from inside before the agent CLI starts.
   - The seccomp profile allows only the socket families tasks need.
-  - System policy files keep Claude Code and Codex from running workspace hooks, MCP servers and plugins.
+  - System policy files keep Claude Code, Codex and opencode from running workspace hooks, MCP servers and plugins.
   - rootd pauses the agents while btrfs repairs its quota counts.
   - rootd scans the workspace for credentials before an agent's first task and at each egress grant to the proxy. A hit blocks the task, or refuses a grant for a host it works against, until an admin acknowledges it.
   - rootd checks the task image against the release's checksums before it loads it, and refuses an image with unsafe settings. Fuzz tests cover this check.
@@ -109,7 +109,7 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
 | Item | State |
 |---|---|
 | Brokers | The milestone 4 gates use stand-ins that bind the same per-task sockets. They stop each release broker that a stand-in replaces while the stand-ins run. |
-| The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run a small root file system with the host's `/usr`, read-only, and Claude Code and Codex from the host. opencode is not supported yet. Version 1.19.6 can't stop a workspace plugin. From version 2.2.3, opencode has a system policy file that can. Support is planned, with a gate that tests that file (issue #164). |
+| The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run a small root file system with the host's `/usr`, read-only, and the agent CLIs from the host. |
 | A skill's frontmatter hook in a task | Not provable yet: it needs a model reply. The gate checks only the setting that turns hooks off. |
 | The milestone 4 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
 
@@ -119,7 +119,7 @@ Every milestone 5 gate that needs a box ran on a fresh arm64 UEFI install with S
 
 - No credential of any kind is inside a task. The keys broker holds the LLM API keys and the git service the GitHub token, each encrypted on disk and readable only by its own service. A task holds only a fake key, its canary.
 - A task's HTTPS goes only through the egress proxy, to its agent's allowlisted hosts. Rebinding, raw IP addresses, UDP, IPv6, LAN and metadata addresses fail. rootd refuses a name that answers with the box's own addresses, a LAN address, a private address wrapped in NAT64 or 6to4, or an `/etc/hosts` entry.
-- The keys broker refuses requests that would make the vendor fetch a URL, such as URL images and PDFs and MCP servers. Claude Code and Codex tasks ran with 0 refusals, each through a tool turn. So did attach sessions, which reach their model only through the keys broker. An agent over its daily share gets a typed `429`, and other agents' replies don't change.
+- The keys broker refuses requests that would make the vendor fetch a URL, such as URL images and PDFs and MCP servers. Claude Code, Codex and opencode tasks ran with 0 refusals, each through a tool turn. So did attach sessions, which reach their model only through the keys broker. An agent over its daily share gets a typed `429`, and other agents' replies don't change.
 - The git service keeps each agent's pushes in its own branches. Each write to GitHub waits for a human's approval and runs once, also when rootd is killed between the write and its record. Merging a tainted branch taints `main`.
 - Against a stand-in for the Go module proxy, each agent's Go module cache cut a second Go task's `go mod download` from about 11 s to under 0.2 s. Tasks can't write it, and it stores only files that match Go's signed checksum database.
 - Each fuzz test of the brokers' parsers and connection limits fuzzed for 24 CPU-hours or more on Linux, with no crash ([the 24 h gate](Testing-and-Gates.md#the-24-h-gate)).
@@ -152,7 +152,7 @@ Every milestone 6 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | An operation a phone may approve that a box runs | Built in milestone 7 for an agent's restore of a clean workspace snapshot and an agent's `file.write` that replaces a file. Memory comes in milestone 8. |
 | Signed OS changes, and the binders for build snapshots and `.deb` hashes | Built in milestone 7 for agents' OS changes and app deploys. |
 | Delegation between agents, with the part of a task's ask budget it passes on | Moved to milestone 8, with the agent bus. |
-| opencode in the batch gate | Not run while `agentbox task new` refuses opencode (issue #164). |
+| opencode's 25 s wait for an ask | Ran in milestone 7, with opencode itself (issue #164). |
 | The milestone 6 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run, except the host services' checks, which also ran on amd64 BIOS in CI. The milestone 6 code doesn't touch unlock or boot. |
 
 ## Known gaps

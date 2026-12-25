@@ -214,11 +214,11 @@ f=/etc/ssl/certs/ca-certificates.crt
 { echo "usr $(awk '$5 ~ "^/(usr|etc/ssl|etc/alternatives|etc/ld)" {print $5}' /proc/self/mountinfo | xargs)"
   echo "ca $(stat -Lc '%u:%g %a' $f) $(stat -c '%u:%g' /etc/ssl/certs) $(( $(grep -c BEGIN $f) > 100 ))"
   echo "write $( [ ! -w $f ] && ! (echo x >> $f) 2>/dev/null && ! (: > /etc/ssl/certs/new.pem) 2>/dev/null && echo refused)"
-  echo "claude $(command -v claude) codex $(command -v codex)"; } > /workspace/look 2>&1
+  echo "clis $(for c in claude codex opencode; do command -v $c; done | xargs)"; } > /workspace/look 2>&1
 touch /workspace/looked
 SH
 # saw: that look is an image of the box's own: no mount of the host's /usr or /etc, and its own CLIs
-saw() { cat $W/look && grep -qx "usr /usr/local/bin/agentbox" $W/look && grep -qx "claude /usr/local/bin/claude codex /usr/local/bin/codex" $W/look; }
+saw() { cat $W/look && grep -qx "usr /usr/local/bin/agentbox" $W/look && grep -qx "clis /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/opencode" $W/look; }
 wait_for() { i=0; until [ -e "$1" ]; do i=$((i+1)); [ $i -lt 240 ] || return 1; sleep 0.5; done; }
 check "a task's container is the recorded image by its config digest, with --pull=never" 'rm -f $W/look $W/looked; new ti "sh /workspace/look.sh; sleep 600" && T=$(cat $G/id) && wait_for $W/looked &&
   upod ti container inspect --format "{{.Image}} {{.Config.CreateCommand}}" "task-$T" > $G/ctr; r=$?
@@ -226,7 +226,7 @@ check "a task's container is the recorded image by its config digest, with --pul
   [ $r = 0 ] && grep -q "^${CFG#sha256:} " $G/ctr && grep -q -- " --pull=never " $G/ctr && grep -qF " $CFG /usr/local/bin/agentbox taskrun]" $G/ctr'
 check "  ... podman removes no image that a live task runs, but with -f, which rootd leaves out then" '
   cat $G/rmi; grep -q "^exit [1-9]" $G/rmi && grep -qx "task-$(cat $G/id)" $G/rmi'
-check "  ... it mounts nothing of the host's /usr or /etc: its claude and codex are the image's" 'saw'
+check "  ... it mounts nothing of the host's /usr or /etc: its claude, codex and opencode are the image's" 'saw'
 check "  ... #522: its CA bundle and /etc/ssl/certs are root's, and the task can't write either" 'grep -qx "ca 0:0 644 0:0 1" $W/look && grep -qx "write refused" $W/look'
 check "an attach session's container is the same image, with no mount of the host's /usr or /etc" '
   trap "" PIPE; rm -f $W/look $W/looked $G/tty; mkfifo $G/tty; { timeout 180 $B attach --agent ti --cli bash < $G/tty > $G/at 2>&1 & } ; exec 3> $G/tty
