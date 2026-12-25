@@ -16,6 +16,7 @@ import (
 	"log"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -108,8 +109,9 @@ type Client struct {
 	served map[string]time.Time // each agent's last turn
 	speed  Speed                // Measure's
 
-	usage func() (usage, error)                     // readUsage; tests replace both
+	usage func() (usage, error)                     // readUsage; tests replace all three
 	sleep func(context.Context, time.Duration) bool // sleep
+	below func(time.Duration) time.Duration         // rand.N
 }
 
 type waiter struct {
@@ -121,7 +123,7 @@ type waiter struct {
 // New is a Client of the instance behind socket, llm.DecideSock on a box.
 func New(socket string) *Client {
 	d := net.Dialer{}
-	return &Client{Socket: socket, served: map[string]time.Time{}, usage: readUsage, sleep: sleep, http: &http.Client{Transport: &http.Transport{
+	return &Client{Socket: socket, served: map[string]time.Time{}, usage: readUsage, sleep: sleep, below: rand.N[time.Duration], http: &http.Client{Transport: &http.Transport{
 		// a connection per call: a kept-alive one the proxy dropped would fail the next call, and fail it closed
 		DisableKeepAlives:  true,
 		DisableCompression: true,

@@ -37,7 +37,7 @@ alerts() { grep -h '"type":"ALERT"' $A/seg-*.jsonl | grep -c "\"reason\":\"$1\""
 said() { sq $DB "select count(*) from alert_outbox where instr(title, ?) > 0 or instr(msg, ?) > 0" "$1" "$1"; }
 sect() { awk -v s="$1" '$0 == s {f = 1; next} /^[^ ]/ {f = 0} f'; } # agentbox status's section $1
 # measured: agentbox status's decide section, in $G/sd, once agentboxd knows if this box is fast enough (#983): at once on a
-# fast box, about 2 min after its start on a slow one, which must be quiet for 30 s before each of three slow answers, and
+# fast box, 2 to 3 min after its start on a slow one, which must be quiet for 30 to 60 s before each of three slow answers, and
 # 10 min later for each of them that something else on the box, or its host, may have slowed
 measured() { i=0; until $B status > $G/st && sect decide < $G/st > $G/sd && grep -q "^  speed: a typical question takes " $G/sd; do
   i=$((i+1)); [ $i -lt 240 ] || return 1; sleep 5; done; }
@@ -244,7 +244,7 @@ check "agentboxd, started again on that box, asks decide about each of dt's 40 b
   systemctl restart $U && [ -n "$T1" ] && dc $T1 benign dt 1 > $G/bb && lines $T1 > $G/lb && [ "$(grep -c " risk=[1-5] label=" $G/lb)" = 40 ] &&
   echo "late: $(grep -c " failed: " $G/lb || :) of 40" && ! grep " failed: " $G/lb | grep -v " risk=5 label=none "'
 note "^late: "
-check "  ... and 3 min on, by when a quiet slow box is off, decide is still on, with no ALERT" 'sleep 180; still'
+check "  ... and 200 s on, by when a quiet slow box is off, decide is still on, with no ALERT" 'sleep 200; still'
 note "^  (state|speed): "
 systemctl disable --now $LOOPS
 # an app that waits for the question: it sleeps, and once half the CPUs are busy it takes them all for 1.5 s. On a box
@@ -284,7 +284,7 @@ n=$(alerts decide_slow)
 check "after a reboot both loops run, from before agentboxd's start, and no CPU idles" '
   systemctl is-active $LOOPS $U && [ "$(echo $LOOPS | wc -w)" = 2 ] && i=$(idling 5) && echo "idle $i%" && [ "$i" -le 1 ] && for l in $LOOPS; do
   [ "$(systemctl show -P ActiveEnterTimestampMonotonic $l)" -lt "$(systemctl show -P ExecMainStartTimestampMonotonic $U)" ] || exit 1; done'
-check "  ... and 3 min on decide is on, with no ALERT" 'sleep 180; still'
+check "  ... and 200 s on decide is on, with no ALERT" 'sleep 200; still'
 note "^  (state|speed): "
 systemctl disable --now $LOOPS; rm -f /etc/systemd/system/gate-busy@.service; systemctl daemon-reload
 check "with the loops gone, agentboxd, started again, finds this box as it was before them: $(cat $BOXF)" '

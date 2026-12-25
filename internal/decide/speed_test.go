@@ -19,6 +19,7 @@ type answer struct {
 	took   time.Duration // the instance's own time, which its reply tells
 	others time.Duration // the CPU time that everything else used meanwhile
 	faults int64         // the pages the instance read from the disk
+	irqs   int64         // the interrupts of all CPUs
 }
 
 // box is a box of 4 CPUs with a clock of its own, which only its waits and its answers move.
@@ -37,7 +38,7 @@ func (b *box) measure(t *testing.T) *Client {
 	s.Typical = func() []byte {
 		a := b.answers[min(b.asked, len(b.answers)-1)]
 		b.asked++
-		b.at, b.own, b.faults = b.at.Add(a.took), b.own+2*a.took, b.faults+a.faults // the instance works on two of the CPUs
+		b.at, b.own, b.faults, b.irqs = b.at.Add(a.took), b.own+2*a.took, b.faults+a.faults, b.irqs+a.irqs // the instance works on two of the CPUs
 		b.idle += 2*a.took - a.others
 		return decidetest.Timed(decidetest.Digit(1, 0.95), Fixed, a.took)
 	}
@@ -50,6 +51,7 @@ func (b *box) run(c *Client) {
 	defer cancel()
 	b.usage = usage{at: time.Now(), cpus: 4}
 	c.usage = func() (usage, error) { return b.usage, nil }
+	c.below = func(d time.Duration) time.Duration { return d / 2 }
 	c.sleep = func(ctx context.Context, d time.Duration) bool {
 		b.waits = append(b.waits, d)
 		b.at, b.idle = b.at.Add(d), b.idle+4*d*time.Duration(100-b.load)/100
@@ -65,12 +67,13 @@ func (b *box) run(c *Client) {
 }
 
 // #983 TestMeasure: the first typical question that is answered within 450 ms leaves decide on, however busy the box is.
-// Three slow answers, each after 30 s of quiet and with too little other work to explain it, turn decide off: Risk then
-// asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never counts as slow.
-// While others keep the CPUs busy or push the model out of memory, no number of slow answers turns decide off.
+// Three slow answers, each after 30 to 60 s of quiet, here 45, and with too little other work to explain it, turn decide
+// off: Risk then asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never
+// counts as slow. While others keep the CPUs busy, flood them with interrupts or push the model out of memory, no number
+// of slow answers turns decide off.
 func TestMeasure(t *testing.T) {
 	const ms, many = time.Millisecond, 40
-	quiet := []time.Duration{0, 30 * time.Second}
+	quiet := []time.Duration{0, 45 * time.Second}
 	for _, c := range []struct {
 		name  string
 		b     box
@@ -78,19 +81,21 @@ func TestMeasure(t *testing.T) {
 		asked int             // or more, for many
 		waits []time.Duration // nil: not checked
 	}{
-		{"in time on a busy box", box{load: 100, answers: []answer{{450 * ms, 900 * ms, 9}}}, Speed{Known: true, Took: 450 * ms}, 1, []time.Duration{}},
-		{"slow", box{answers: []answer{{812 * ms, 5 * ms, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, slices.Concat(quiet, quiet, quiet)},
-		{"slow by a hair", box{answers: []answer{{511 * ms, 10 * ms, 0}}}, Speed{Known: true, Slow: true, Took: 511 * ms}, 4, nil},
-		{"others may be why it is slow, by a hair", box{answers: []answer{{510 * ms, 10 * ms, 0}}}, Speed{Took: 510 * ms}, many, nil},
-		{"busy during each question", box{answers: []answer{{812 * ms, 1600 * ms, 0}}}, Speed{Took: 812 * ms}, many, nil},
-		{"the model read from the disk again", box{answers: []answer{{812 * ms, 5 * ms, 1}}}, Speed{Took: 812 * ms}, many, nil},
-		{"busy between the questions", box{load: 10, answers: []answer{{812 * ms, 5 * ms, 0}}}, Speed{Took: 812 * ms}, 5, nil},
-		{"in time on a busy box, 10 minutes on", box{load: 100, answers: []answer{{900 * ms, 1800 * ms, 0}, {440 * ms, 880 * ms, 0}}},
-			Speed{Known: true, Took: 440 * ms}, 2, append([]time.Duration{0}, slices.Repeat(quiet[1:], 20)...)},
-		{"a little work between the questions", box{load: 9, answers: []answer{{812 * ms, 5 * ms, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
-		{"slow twice, then in time", box{answers: []answer{{900 * ms, 0, 0}, {900 * ms, 0, 0}, {900 * ms, 0, 0}, {440 * ms, 0, 0}}}, Speed{Known: true, Took: 440 * ms}, 4, nil},
-		{"slow, with an answer that doesn't count", box{answers: []answer{{900 * ms, 0, 0}, {700 * ms, 0, 0}, {800 * ms, 900 * ms, 0}, {800 * ms, 0, 0}}},
-			Speed{Known: true, Slow: true, Took: 700 * ms}, 5, slices.Concat(quiet, quiet, []time.Duration{10 * time.Minute, 30 * time.Second}, quiet)},
+		{"in time on a busy box", box{load: 100, answers: []answer{{450 * ms, 900 * ms, 9, 9000}}}, Speed{Known: true, Took: 450 * ms}, 1, []time.Duration{}},
+		{"slow", box{answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, slices.Concat(quiet, quiet, quiet)},
+		{"slow by a hair", box{answers: []answer{{511 * ms, 10 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 511 * ms}, 4, nil},
+		{"others may be why it is slow, by a hair", box{answers: []answer{{510 * ms, 10 * ms, 0, 0}}}, Speed{Took: 510 * ms}, many, nil},
+		{"busy during each question", box{answers: []answer{{812 * ms, 1600 * ms, 0, 0}}}, Speed{Took: 812 * ms}, many, nil},
+		{"the model read from the disk again", box{answers: []answer{{812 * ms, 5 * ms, 1, 0}}}, Speed{Took: 812 * ms}, many, nil},
+		{"a flood of interrupts", box{answers: []answer{{812 * ms, 5 * ms, 0, 8121}}}, Speed{Took: 812 * ms}, many, nil},
+		{"as many interrupts as may be", box{answers: []answer{{812 * ms, 5 * ms, 0, 8120}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
+		{"busy between the questions", box{load: 10, answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Took: 812 * ms}, 7, nil},
+		{"in time on a busy box, 10 minutes on", box{load: 100, answers: []answer{{900 * ms, 1800 * ms, 0, 0}, {440 * ms, 880 * ms, 0, 0}}},
+			Speed{Known: true, Took: 440 * ms}, 2, append([]time.Duration{0}, slices.Repeat(quiet[1:], 14)...)},
+		{"a little work between the questions", box{load: 9, answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
+		{"slow twice, then in time", box{answers: []answer{{900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}, {440 * ms, 0, 0, 0}}}, Speed{Known: true, Took: 440 * ms}, 4, nil},
+		{"slow, with an answer that doesn't count", box{answers: []answer{{900 * ms, 0, 0, 0}, {700 * ms, 0, 0, 0}, {800 * ms, 900 * ms, 0, 0}, {800 * ms, 0, 0, 0}}},
+			Speed{Known: true, Slow: true, Took: 700 * ms}, 5, slices.Concat(quiet, quiet, []time.Duration{10 * time.Minute, 45 * time.Second}, quiet)},
 	} {
 		cl := c.b.measure(t)
 		if v := cl.Speed(); v != c.want || c.b.asked != c.asked && (c.asked < many || c.b.asked < many) {
@@ -124,7 +129,7 @@ func TestMeasureNoAnswer(t *testing.T) {
 			os.Symlink(up, sock)
 		}
 	}
-	if b.run(c); c.Speed() != (Speed{Known: true, Took: 100 * time.Millisecond}) || asked != 1 || len(b.waits) != 52 || slices.Max(b.waits) != 30*time.Second {
+	if b.run(c); c.Speed() != (Speed{Known: true, Took: 100 * time.Millisecond}) || asked != 1 || len(b.waits) != 52 || slices.Max(b.waits) != 45*time.Second {
 		t.Errorf("a socket that comes late: %+v after %d questions and %d waits of up to %v", c.Speed(), asked, len(b.waits), slices.Max(b.waits))
 	}
 
@@ -137,7 +142,7 @@ func TestMeasureNoAnswer(t *testing.T) {
 		b := box{}
 		c := New(serve(t, h))
 		b.run(c)
-		if v := c.Speed(); v.Known || v.Slow || !slices.Equal(b.waits[:4], []time.Duration{0, 30 * time.Second, 10 * time.Minute, 30 * time.Second}) {
+		if v := c.Speed(); v.Known || v.Slow || !slices.Equal(b.waits[:4], []time.Duration{0, 45 * time.Second, 10 * time.Minute, 45 * time.Second}) {
 			t.Errorf("%s: %+v, waits %v", name, v, b.waits[:4])
 		}
 	}
@@ -173,17 +178,18 @@ func TestMeasureTurn(t *testing.T) {
 	}
 }
 
-// #983 TestUsage: the idle time is that of all CPUs, their waits for a disk included; the instance's CPU time and its
-// pages read from the disk come from its cgroup. A file without them is an error.
+// #983 TestUsage: the idle time is that of all CPUs, their waits for a disk included, and so are the interrupts; the
+// instance's CPU time and its pages read from the disk come from its cgroup. A file without them is an error.
 func TestUsage(t *testing.T) {
 	const stat = "cpu  4705 356 584 3699 23 23 0 7 0 0\ncpu0 1393 280 32 1848 11 10 0 3 0 0\ncpu1 3312 76 552 1851 12 13 0 4 0 0\nintr 114930548 113199788 3 0\nctxt 1990473\n"
 	const cpu = "usage_usec 815000\nuser_usec 800000\nsystem_usec 15000\n"
 	const mem = "anon 1048576\nfile 675713024\npgfault 1234\npgmajfault 12\n"
 	u, err := usageOf([]byte(stat), []byte(cpu), []byte(mem))
-	if want := (usage{cpus: 2, idle: 37220 * time.Millisecond, own: 815 * time.Millisecond, faults: 12}); err != nil || u != want {
+	if want := (usage{cpus: 2, idle: 37220 * time.Millisecond, own: 815 * time.Millisecond, faults: 12, irqs: 114930548}); err != nil || u != want {
 		t.Errorf("%+v, %v; want %+v", u, err, want)
 	}
-	for _, f := range [][3]string{{"", cpu, mem}, {stat, "", mem}, {stat, cpu, "anon 1\n"}, {strings.Replace(stat, "3699", "x", 1), cpu, mem}} {
+	for _, f := range [][3]string{{"", cpu, mem}, {stat, "", mem}, {stat, cpu, "anon 1\n"}, {strings.Replace(stat, "3699", "x", 1), cpu, mem},
+		{strings.Replace(stat, "intr", "x", 1), cpu, mem}} {
 		if u, err := usageOf([]byte(f[0]), []byte(f[1]), []byte(f[2])); err == nil {
 			t.Errorf("%.40q, %.40q, %.40q: %+v and no error", f[0], f[1], f[2], u)
 		}

@@ -645,7 +645,7 @@ check "the fetch unit installs the pinned model the Mac staged, with no download
   systemctl start agentbox-model-fetch.service && [ "$(stat -c "%U %a" $LM)" = "root 444" ] || exit 1
   i=0; until [ -S $DS ] && systemctl is-active -q agentbox-llm@decide.service; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done'
 rm -f /etc/agentbox/gate-model-fetch
-# agentboxd measured the relay. On a box too slow for the model decide is off (#983), which takes 2 min to find out
+# agentboxd measured the relay. On a box too slow for the model decide is off (#983), which takes 2 to 3 min to find out
 check "agentboxd, started again, measures this box on the real instance: decide is on, or off because this box is too slow" '
   systemctl restart agentboxd.service || exit 1
   i=0; until decides speed | grep "^a typical question takes "; do i=$((i+1)); [ $i -lt 240 ] || exit 1; sleep 5; done
