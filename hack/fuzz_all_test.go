@@ -187,14 +187,12 @@ esac`,
 	}
 }
 
-// #185, #294: the nightly fuzz run fits in a day however many targets there are, so runs don't overlap and every job
-// starts within 24 h of the run (GitHub cancels a self-hosted job queued for 24 h; we assume hosted jobs alike): the
-// time step gives each of the ceil(targets / max-parallel) waves 24 h / waves, less 15 min for the build and
-// queueing, at most 330 min, and the concurrency group fuzz queues a run that is late anyway. A dispatch that sets a
-// filter, such as a gate's run at its regression tag, has a group of its own, fuzz-filtered, and runs beside the
-// nightly: in fuzz, the next nightly run would cancel it while it waits (#780). At main's count each target gets at
-// least 125 min, so three nights give a target that keeps its 4 workers busy the 24 CPU-hours of the 24 h gate
-// (docs/wiki/Testing-and-Gates.md).
+// #185, #294, #550: the nightly fuzz run ends within half a day at main's count of targets, so pull requests have every
+// runner for the other half, and within a day at 256 targets, the most a matrix can hold. So no two nights overlap, and
+// every job starts within 24 h of its run (GitHub cancels a self-hosted job queued for 24 h; we assume hosted jobs
+// alike). The concurrency group fuzz queues a run that is late anyway. A dispatch that sets a filter, such as a gate's
+// run at its regression tag, has a group of its own, fuzz-filtered, and runs beside the nightly: in fuzz, the next
+// nightly run would cancel it while it waits (#780).
 func TestFuzzWorkflowDay(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -220,8 +218,10 @@ func TestFuzzWorkflowDay(t *testing.T) {
 	if par < 1 {
 		t.Fatal("max-parallel is 0")
 	}
-	if env := find(`(?m)^\s+PAR: (\d+)\b`); env != strconv.Itoa(par) {
-		t.Fatalf("the time step's PAR is %s, max-parallel %d", env, par)
+	// a dispatch's minutes default to the nightly's
+	night := find(`(?m)^\s+MINUTES: \$\{\{ inputs\.minutes \|\| '(\d+)' \}\}`)
+	if d := find(`(?m)^      minutes:\n(?:        .*\n)*?        default: '(\d+)'$`); d != night {
+		t.Fatalf("a dispatch's minutes default to %s, the nightly's are %s", d, night)
 	}
 	// the fuzz jobs take their time and timeout from the time step
 	if find(`(?m)^    timeout-minutes: (.+?)(?: #.*)?$`) != "${{ fromJSON(needs.targets.outputs.timeout) }}" ||
@@ -233,12 +233,14 @@ func TestFuzzWorkflowDay(t *testing.T) {
 		t.Fatal("fuzz.yml has no time step")
 	}
 	script := regexp.MustCompile(`(?m)^ {10}`).ReplaceAllString(string(m[1]), "")
-	// minutes runs the step as GitHub does (bash -e) for n targets, with the dispatch input in
-	minutes := func(n int, in string) (mins, timeout int, err error) {
+	l, _ := fuzzTargets(t)
+	n := len(l)
+	// minutes runs the step as GitHub does (bash -e), with MINUTES in
+	minutes := func(in string) (mins, timeout int, err error) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "targets"), []byte(strings.Repeat("x/a FuzzA\n", n)), 0o644)
+		os.WriteFile(filepath.Join(dir, "targets"), []byte(strings.Join(l, "\n")+"\n"), 0o644)
 		cmd := exec.Command(bash, "-e", "-c", script)
-		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+filepath.Join(dir, "out"), "PAR="+strconv.Itoa(par), "MINUTES="+in)
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+filepath.Join(dir, "out"), "MINUTES="+in)
 		b, err := cmd.CombinedOutput()
 		if err != nil {
 			return 0, 0, fmt.Errorf("%v: %s", err, b)
@@ -248,52 +250,48 @@ func TestFuzzWorkflowDay(t *testing.T) {
 			return 0, 0, fmt.Errorf("output %q: %v", out, err)
 		}
 		// the log shows them too: GitHub does not log what a step writes to $GITHUB_OUTPUT
-		if want := fmt.Sprintf("%d targets, %d at a time: %d min each, timeout %d min\n", n, par, mins, timeout); !strings.Contains(string(b), want) {
+		if want := fmt.Sprintf("%d targets, %d min each, timeout %d min\n", n, mins, timeout); !strings.Contains(string(b), want) {
 			return 0, 0, fmt.Errorf("the step's log lacks %q: %q", want, b)
 		}
 		return mins, timeout, nil
 	}
-	for n := 1; n <= 256; n += par { // one count for each number of waves; a matrix makes at most 256 jobs
-		mins, timeout, err := minutes(n, "")
-		if waves := (n + par - 1) / par; err != nil || mins < 1 || mins > 330 || timeout != mins+20 || waves*(mins+15) > 24*60 {
-			t.Fatalf("%d targets, %d at a time: %d min each, timeout %d, %v", n, par, mins, timeout, err)
+	mins, _, err := minutes(night)
+	if n == 0 || err != nil {
+		t.Fatalf("%d targets, %d min each: %v", n, mins, err)
+	}
+	for targets, limit := range map[int]int{n: 12, 256: 24} {
+		if h := float64((targets+par-1)/par*(mins+15)) / 60; h > float64(limit) { // 15 min a job for the build and queueing
+			t.Errorf("a night of %d targets, %d at a time, %d min each, takes %.1f h, over %d h", targets, par, mins, h, limit)
+		} else {
+			t.Logf("a night of %d targets, %d at a time, %d min each, takes at most %.1f h", targets, par, mins, h)
 		}
 	}
-	if mins, _, err := minutes(63, "10"); err != nil || mins != 10 {
-		t.Errorf("a dispatch's 10 minutes gave %d: %v", mins, err)
+	for in, want := range map[string]int{"10": 10, "330": 330} {
+		if mins, timeout, err := minutes(in); err != nil || mins != want || timeout != want+20 {
+			t.Errorf("a dispatch's %s minutes gave %d, timeout %d: %v", in, mins, timeout, err)
+		}
 	}
 	for _, in := range []string{"0", "010", "1h", "-5", "331", "3 0"} {
-		if _, _, err := minutes(63, in); err == nil {
+		if _, _, err := minutes(in); err == nil {
 			t.Errorf("a dispatch's %q minutes passed", in)
 		}
 	}
-	l, _ := fuzzTargets(t)
-	n := len(l)
-	mins, _, err := minutes(n, "")
-	t.Logf("%d targets, %d at a time: %d min each a night", n, par, mins)
-	if n == 0 || err != nil || mins < 125 {
-		t.Fatalf("%d targets, %d at a time get %d min each a night, so three nights give under 24 CPU-hours: %v", n, par, mins, err)
-	}
 }
 
-// #550: the nightly fuzzes the one ref FUZZ_REF names, a tag held until the 24 h gate passes at its commit, so the
-// nights add up there while main moves on. Both jobs check it out, so the matrix lists the tests the jobs build; a
-// manual run's ref input stands in for it in both (#361).
+// #361, #550: both jobs check out the ref input, so the matrix lists the tests the jobs build. It is empty for the
+// nightly, and then a checkout takes the commit its run started on, also when main moves meanwhile.
 func TestFuzzWorkflowRef(t *testing.T) {
 	y, err := os.ReadFile("../.github/workflows/fuzz.yml")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`(?m)^env:\n(?:  .*\n)*?  FUZZ_REF: \S+`).Match(y) {
-		t.Fatal("fuzz.yml has no top-level FUZZ_REF")
 	}
 	co := regexp.MustCompile(`(?m)^      - uses: actions/checkout@.*\n        with: (.*)$`).FindAllSubmatch(y, -1)
 	if len(co) != 2 {
 		t.Fatalf("fuzz.yml has %d checkouts, want one in each of its two jobs", len(co))
 	}
 	for _, m := range co {
-		if !strings.Contains(string(m[1]), "ref: '${{ inputs.ref || env.FUZZ_REF }}'") {
-			t.Errorf("a checkout takes %s, not the ref input or FUZZ_REF", m[1])
+		if !strings.Contains(string(m[1]), " ref: '${{ inputs.ref }}'") {
+			t.Errorf("a checkout takes %s, not the ref input", m[1])
 		}
 	}
 }

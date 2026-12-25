@@ -215,9 +215,9 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 
 1. **Installer and safe OS updates: done in VMs.** Left: the install and OS-change checks on a real x86 PC (#41).
 2. **Firewall and audit log: done in VMs.**
-3. **Checks for agent requests: in progress.** Built and tested in VMs. Left: a 24-hour fuzz run.
+3. **Checks for agent requests: done in VMs.**
 4. **Isolated tasks: done in VMs.**
-5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: a 24-hour fuzz run, and runs with a real LLM API key and a real GitHub token (#336).
+5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
 7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: nightly updates.
 8. **Agent bus and shared memory: planned.**
