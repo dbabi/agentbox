@@ -315,9 +315,8 @@ func TestReleaseUnits(t *testing.T) {
 	}
 }
 
-// checkShow is FuzzShow's body (#745 lands the target): ParseShow never panics; what it takes holds only valid units,
-// each once, prints back to output that parses the same, and every struct Diff makes of it passes Check, with a JCS
-// that parses back.
+// checkShow is FuzzShow's body: ParseShow never panics; what it takes holds only valid units, each once, prints back to
+// output that parses the same, and every struct Diff makes of it passes Check, with a JCS that parses back.
 func checkShow(t *testing.T, b []byte) {
 	us, err := ParseShow(b)
 	if err != nil {
@@ -366,14 +365,15 @@ var showSeeds = []string{showOut, "", "\n\n\n", "Id=a.service\n", "Id=a.service\
 	"Id=a.service\nActiveState=inactive\nResult=success\nConditionTimestamp=Sat 2026-12-19 09:00:00.000001 UTC\nConditionResult=no\n",
 	"Id=a.service\r\nNRestarts=1\r\n", "Id=a.service\nNRestarts=4294967295\n", "Id=a.service\nNRestarts=99999999999999999999\n", "Id==\n", "=\n"}
 
-func TestShowFuzzSeeds(t *testing.T) {
+func FuzzShow(f *testing.F) {
 	for _, s := range showSeeds {
-		checkShow(t, []byte(s))
+		f.Add([]byte(s))
 	}
+	f.Fuzz(checkShow)
 }
 
-// checkStruct is FuzzStruct's body (#745 lands the target): ParseStruct never panics, and what it takes has a JCS
-// that is canonical (JCS of its parse is itself) and parses back to the same struct.
+// checkStruct is FuzzStruct's body: ParseStruct never panics, and what it takes has a JCS that is canonical (JCS of its
+// parse is itself) and parses back to the same struct.
 func checkStruct(t *testing.T, b []byte) {
 	s, err := ParseStruct(b)
 	if err != nil {
@@ -403,8 +403,9 @@ var structSeeds = []string{
 	`{}`, `[]`, `"x"`, `{"unit":null}`,
 }
 
-func TestStructFuzzSeeds(t *testing.T) {
+func FuzzStruct(f *testing.F) {
 	for _, s := range structSeeds {
-		checkStruct(t, []byte(s))
+		f.Add([]byte(s))
 	}
+	f.Fuzz(checkStruct)
 }

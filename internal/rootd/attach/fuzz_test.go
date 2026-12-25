@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"io"
 	"testing"
 )
 
@@ -61,6 +62,10 @@ func memFile(b []byte) mem { return mem{bytes.NewReader(b)} }
 
 func (m mem) NextData(off int64) (int64, int64, error) { return min(off, m.Size()), m.Size(), nil }
 
+// fuzzPack is the longest input FuzzInPack takes.
+// shortcut: a longer input only runs slower
+const fuzzPack = 1 << 20
+
 // FuzzInPack: a session writes the packs that the post-attach scan reads in rootd, so inPack takes any bytes. It never
 // panics, and in a pack that git reads, a token in a blob or in what a delta inserts is found, and only then: inPack
 // reads every object as both.
@@ -68,14 +73,19 @@ func FuzzInPack(f *testing.F) {
 	f.Add([]byte(nil), []byte(access))
 	f.Add(packOf(20, packObj{3, []byte("x " + access)}), []byte("no token"))
 	f.Add(packOf(32, packObj{3, []byte("base")}, packObj{6, bytes.Repeat([]byte(access), 9)}, packObj{7, []byte(access)}), []byte(access[:10]))
+	for _, p := range hostilePacks() {
+		if m, ok := p.f.(mem); ok && m.Len() <= fuzzPack {
+			raw, _ := io.ReadAll(m)
+			f.Add(raw, []byte(nil))
+		}
+	}
 	m := newMatcher([]string{access})
 	// every object of a pack counts against the inflate budget (#224), so with it at 4 MiB an input of any length
 	// inflates at most that, and a body of 1 MiB still fits whole
 	defer func(n int64) { inflateCap = n }(inflateCap)
 	inflateCap = 4 << 20
 	f.Fuzz(func(t *testing.T, raw, body []byte) {
-		// shortcut: a longer input only runs slower
-		if len(raw)+len(body) > 1<<20 {
+		if len(raw)+len(body) > fuzzPack {
 			return
 		}
 		m.left, m.near = inflateMax, nearMax // each input is a scan of its own: the inputs of a long run would use them up
