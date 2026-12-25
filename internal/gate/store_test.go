@@ -539,8 +539,12 @@ func TestStartWaits(t *testing.T) {
 		}()
 		<-locked
 	}
-	s, _ = newServer(t, func(r map[string]any) ([]byte, error) { sent.add(r); hold(); return []byte(okReply), nil },
-		func(s *Server) { s.CLIs, s.storeWait = []string{"claude"}, 50*time.Millisecond })
+	s, _ = newServer(t, func(r map[string]any) ([]byte, error) {
+		sent.add(r)
+		hold()
+		s.storeWait = 50 * time.Millisecond // only for the writes that are held up: a slow disk may take longer for the first
+		return []byte(okReply), nil
+	}, func(s *Server) { s.CLIs = []string{"claude"} })
 	dispatch := func() map[string]any {
 		return s.Control([]byte(`{"call":"dispatch","request":"req_1","human":"boxadmin","agent":"claude","cli":"claude","prompt":"do it"}`))
 	}
