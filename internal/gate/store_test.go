@@ -614,7 +614,7 @@ func TestSweep(t *testing.T) {
 		aged(t, s, "past", t0.Add(-time.Millisecond).UnixMilli(), false)
 		aged(t, s, "not yet", t0.Add(time.Millisecond).UnixMilli(), false)
 		aged(t, s, "open", t0.Add(-90*day).UnixMilli(), true)
-		s.sweep(now.Add(-time.Hour))
+		s.sweep(now.Add(-day))
 		if n := left(t, s); n != 3 {
 			t.Fatalf("the first sweep of a file left %d rows of 3", n)
 		}
@@ -627,7 +627,8 @@ func TestSweep(t *testing.T) {
 		s := fresh(t)
 		s.sweep(t0)
 		aged(t, s, "a", t0.UnixMilli(), false)
-		s.sweep(t0.Add(60 * day)) // the start of agentboxd
+		s.sweep(t0.Add(60 * day))             // the start of agentboxd
+		s.sweep(t0.Add(60*day + time.Minute)) // and the next one, before the clock is right
 		s.sweep(t0.Add(day))
 		if n := left(t, s); n != 1 {
 			t.Fatal("the row is gone")

@@ -274,16 +274,17 @@ func TestInUse(t *testing.T) {
 	}
 }
 
-// Sweep's guard against a wrong clock: it only stores the time at the first sweep, before the last one's time, and more
-// than 48 hours after it. The next sweep counts from what it stored.
+// Sweep's guard against a wrong clock: at the first sweep, at one before the last one's time and at one more than 48 hours
+// after it, a day starts in which no sweep deletes. Each sweep counts from the time that the one before it stored.
 func TestSweepGuard(t *testing.T) {
 	d := open(t)
 	t0 := time.UnixMilli(1_800_000_000_000)
 	for i, c := range []struct {
 		at   time.Duration // from t0
 		runs bool
-	}{{0, false}, {0, true}, {48 * time.Hour, true}, {48*time.Hour - time.Millisecond, false}, {96 * time.Hour, false}, {96 * time.Hour, true},
-		{144*time.Hour + time.Millisecond, false}, {145 * time.Hour, true}} {
+	}{{0, false}, {0, false}, {24*time.Hour - time.Millisecond, false}, {24 * time.Hour, true}, {24 * time.Hour, true}, {72 * time.Hour, true},
+		{72*time.Hour - time.Millisecond, false}, {96*time.Hour - 2*time.Millisecond, false}, {96*time.Hour - time.Millisecond, true},
+		{144 * time.Hour, false}, {145 * time.Hour, false}, {168 * time.Hour, true}} {
 		ran := false
 		if err := d.Sweep(t0.Add(c.at), func(*sql.Tx) error { ran = true; return nil }); err != nil {
 			t.Fatal(err)
@@ -293,11 +294,11 @@ func TestSweepGuard(t *testing.T) {
 		}
 	}
 	// one that fails stores no time either: the next is as far from the last good one
-	if err := d.Sweep(t0.Add(146*time.Hour), func(*sql.Tx) error { return errors.New("no") }); err == nil {
+	if err := d.Sweep(t0.Add(169*time.Hour), func(*sql.Tx) error { return errors.New("no") }); err == nil {
 		t.Fatal("a sweep that fails")
 	}
 	var at int64
-	if err := d.Read().QueryRow(`SELECT at FROM swept`).Scan(&at); err != nil || at != t0.Add(145*time.Hour).UnixMilli() {
+	if err := d.Read().QueryRow(`SELECT at FROM swept`).Scan(&at); err != nil || at != t0.Add(168*time.Hour).UnixMilli() {
 		t.Fatalf("the last sweep is %d (%v)", at, err)
 	}
 }

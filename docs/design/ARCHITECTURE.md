@@ -1178,7 +1178,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   - **The first end wins.** An end comes with a result, a cancel or rootd's `revoke`, which names the reason. `completed` and `canceled` keep their names, `parent_stopped` is `canceled`, and every other reason is `failed`. The row keeps `timeout`, `deadline` and `parent_stopped` as its reason.
   - **A start that fails** ends the row as `failed` (`start_refused`). With no answer from rootd, agentboxd also stops the task.
   - **Reading it.** `agentbox task result --task T`, for admins, prints the end of what the CLI printed, below a line that says the task wrote it. rootd gets it from agentboxd (svc-gate `task.result{task}`).
-  - **How long.** agentboxd deletes a row, with its prompt and result, 7 days after the task's end, at a sweep that runs at its start and once a day. Each database stores the time of its last sweep. One that comes before that time, or more than 2 days after it, only stores the new time. So the clock has to be wrong for a day before a row goes.
+  - **How long.** agentboxd deletes a row, with its prompt and result, 7 days after the task's end, at a sweep that runs at its start and once a day. Each database stores the time of its last sweep. One that comes before that time, or more than 2 days after it, deletes nothing, and neither does any other in the day after it. So the clock has to be wrong for a day before a row goes, however often agentboxd starts in that time.
 - **Limits:** hop ≤ 4, no cycles, deadline default 2 h, at most 5 children, per-trace budgets. A parent can grant asks to a `to:` child with `asks: k` in `bus.task.send` (default 0). The grant leaves the parent's budget at send and is never returned. A `skills:` child gets 0. Quote counters roll up per trace, so a grant or a fan-out can't multiply silent recon; a trace's counters and `asks_created` drive the recon alerts (§9).
   - **Child deadline** = `min(parent.deadline, now + 2h)`. The child's delegation `expires_at` equals that deadline, and its unit's `RuntimeMaxSec` is `deadline − now`.
   - Per-trace budgets come from `budgets.toml` and are enforced by `agentbox-keys` against the rootd-registered trace (§6.3). This caps a delegation fan-out as a whole.
@@ -2239,7 +2239,7 @@ CREATE TABLE tasks(id TEXT PRIMARY KEY, trace_id TEXT, chain TEXT NOT NULL CHECK
                    CHECK(executor IS NOT NULL OR skill IS NOT NULL),
                    CHECK((ended_at IS NOT NULL) = (state IN ('completed','failed','canceled')))) STRICT;
 CREATE INDEX tasks_ended ON tasks(ended_at);
-CREATE TABLE swept(id INTEGER PRIMARY KEY CHECK(id = 1), at INTEGER NOT NULL) STRICT;  -- the time of the last sweep (§7); memory.db has this table too
+CREATE TABLE swept(id INTEGER PRIMARY KEY CHECK(id = 1), since INTEGER NOT NULL, at INTEGER NOT NULL) STRICT;  -- at: the last sweep; since: the last one that came too early or too late, or the first (§7); memory.db has this table too
 CREATE TABLE messages(id TEXT PRIMARY KEY, task_id TEXT, sender TEXT, recipient TEXT, a2a TEXT CHECK(json_valid(a2a)), taint INTEGER NOT NULL,
                       acked_at INTEGER, created_at INTEGER) STRICT;
 CREATE TABLE leases(resource TEXT PRIMARY KEY, holder_task TEXT NOT NULL, epoch INTEGER NOT NULL, expires_at INTEGER NOT NULL, max_until INTEGER NOT NULL) STRICT;  -- advisory (§7)

@@ -20,8 +20,9 @@ import (
 // (quota.StoreMax) is for what must always find room: a person's prompt, a result, the end of a task, a purge.
 const TextMax = 768 << 20
 
-// maxGap is the longest time between two sweeps on a right clock: a day, and a day more for a box that was off.
-const maxGap = 48 * time.Hour
+// maxGap is the longest time between two sweeps on a right clock: a day, and a day more for a box that was off. settled is
+// how long the sweeps must follow one another before one deletes.
+const maxGap, settled = 48 * time.Hour, 24 * time.Hour
 
 // ErrSetting marks a database that reads one of its settings back as another value. The next start would find the same.
 var ErrSetting = errors.New("a database setting reads back wrong")
@@ -54,7 +55,7 @@ func Open(path string, more ...string) (*DB, error) {
 		return nil, explain(path, err)
 	}
 	if err := d.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS swept(id INTEGER PRIMARY KEY CHECK(id = 1), at INTEGER NOT NULL) STRICT`)
+		_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS swept(id INTEGER PRIMARY KEY CHECK(id = 1), since INTEGER NOT NULL, at INTEGER NOT NULL) STRICT`)
 		return err
 	}); err != nil {
 		d.Close()
@@ -152,22 +153,27 @@ func (d *DB) InUse() (int64, error) {
 	return n, err
 }
 
-// Sweep runs f, which deletes what is too old at now. It only stores now if the clock may have jumped: at the first sweep
-// of a file, at one before the last one's time, and at one more than maxGap after it. The caller's next sweep comes a day
-// later on the monotonic clock, so a wall clock has to be wrong for a day before a row goes.
+// Sweep runs f, which deletes what is too old at now, unless the clock may have jumped. The file keeps the time of its last
+// sweep, and since when its sweeps follow one another. That starts again at the first sweep of a file, at one before the
+// last one's time, and at one more than maxGap after it, and f runs only once it is a day ago. So a wall clock has to be
+// wrong for a day before a row goes, however often agentboxd starts in that time.
 func (d *DB) Sweep(now time.Time, f func(*sql.Tx) error) error {
 	return d.Write(context.Background(), func(tx *sql.Tx) error {
-		var last int64
-		err := tx.QueryRow(`SELECT at FROM swept`).Scan(&last)
+		var since, last int64
+		at := now.UnixMilli()
+		err := tx.QueryRow(`SELECT since, at FROM swept`).Scan(&since, &last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if gap := now.UnixMilli() - last; err == nil && gap >= 0 && gap <= maxGap.Milliseconds() {
+		if err != nil || at < last || at-last > maxGap.Milliseconds() {
+			since = at
+		}
+		if at-since >= settled.Milliseconds() {
 			if err := f(tx); err != nil {
 				return err
 			}
 		}
-		_, err = tx.Exec(`INSERT INTO swept(id, at) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at`, now.UnixMilli())
+		_, err = tx.Exec(`INSERT INTO swept(id, since, at) VALUES(1, ?, ?) ON CONFLICT(id) DO UPDATE SET since = excluded.since, at = excluded.at`, since, at)
 		return err
 	})
 }
