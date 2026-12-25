@@ -273,11 +273,8 @@ func each(d *os.File, fn func(name string) bool) error {
 // unlink deletes name in d: a file, a link or an empty dir. Of another dir, its error is full.
 func unlink(d *os.File, name string) error {
 	err := unix.Unlinkat(int(d.Fd()), name, 0)
-	if !is(err, unix.EISDIR, unix.EPERM) { // EPERM: a dir on a Mac, or a file that nobody may delete
-		return err
-	}
-	if derr := unix.Unlinkat(int(d.Fd()), name, unix.AT_REMOVEDIR); is(err, unix.EISDIR) || !is(derr, unix.ENOTDIR) {
-		return derr
+	if is(err, unix.EISDIR, unix.EPERM) { // EPERM: a dir on a Mac. Of a file that nobody may delete, rmdir says it too
+		err = unix.Unlinkat(int(d.Fd()), name, unix.AT_REMOVEDIR)
 	}
 	return err
 }

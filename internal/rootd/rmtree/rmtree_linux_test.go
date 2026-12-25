@@ -30,6 +30,9 @@ func TestRemoveRaces(t *testing.T) {
 		at = append(at, open(t, unix.AT_FDCWD, p), open(t, unix.AT_FDCWD, sub), open(t, unix.AT_FDCWD, filepath.Dir(sub)))
 		rmtreetest.Chain(t, sub, 2*maxOpen, 1)
 	}
+	// one dir that can't go keeps the tree's own dir there, for as long as the writer goes on
+	stuck := filepath.Join(p, "stuck")
+	must(t, os.Mkdir(stuck, 0o700), os.WriteFile(filepath.Join(stuck, "f"), nil, 0o600), os.Chmod(stuck, 0o500))
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for w := range width {
@@ -59,12 +62,19 @@ func TestRemoveRaces(t *testing.T) {
 	if _, err := os.Lstat(p); err == nil {
 		t.Error("the tree is still at its name")
 	}
-	time.Sleep(2 * time.Second)
+	logged(t, "", func() {
+		for t0 := time.Now(); time.Since(t0) < 2*time.Second; {
+			Sweep(dir)
+		}
+	})
 	intact()
 	close(stop)
 	wg.Wait()
 	for _, fd := range at {
 		unix.Close(fd)
+	}
+	for _, name := range names(t, dir) {
+		os.Chmod(filepath.Join(dir, name, "stuck"), 0o700)
 	}
 	until(t, func() bool {
 		if len(names(t, dir)) == 0 {
@@ -90,7 +100,13 @@ func TestRemoveMount(t *testing.T) {
 	if err := unix.Mount(other, in, "", unix.MS_BIND, ""); err != nil {
 		t.Skipf("no mount here: %v", err)
 	}
-	said := logged(func() { must(t, Remove(p)) })
+	above, err := os.Open(filepath.Dir(in))
+	must(t, err)
+	defer above.Close()
+	if _, err := openDir(above, "mnt"); err != unix.EXDEV { // a removal gets here only if the mount came after its rmdir
+		t.Errorf("openDir of the mount: %v", err)
+	}
+	said := logged(t, " stays: ", func() { must(t, Remove(p)) })
 	left := names(t, dir)
 	if len(left) != 1 || !strings.HasPrefix(left[0], Aside) {
 		t.Fatalf("left: %q", left)

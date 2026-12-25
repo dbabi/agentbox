@@ -17,8 +17,8 @@ import (
 // does, a call far down takes milliseconds.
 func Chain(t testing.TB, dir string, n, size int) {
 	t.Helper()
-	if runtime.GOOS != "linux" && n >= 10_000 { // a Mac takes ten times as long
-		n /= 10
+	if runtime.GOOS != "linux" { // a Mac takes ten times as long, and no test lets the process have 1,200 files open
+		n = min(n, 1200)
 	}
 	must := func(errs ...error) {
 		if err := errors.Join(errs...); err != nil {

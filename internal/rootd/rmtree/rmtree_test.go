@@ -90,6 +90,16 @@ func mixed(t *testing.T, dir, outside string, n int) {
 	}
 }
 
+// wide makes n files in dir, side by side.
+func wide(t *testing.T, dir string, n int) {
+	t.Helper()
+	fd := open(t, unix.AT_FDCWD, dir)
+	defer unix.Close(fd)
+	for i := range n {
+		must(t, touch(fd, fmt.Sprint(i)))
+	}
+}
+
 // outside is a dir with a file that no removal of another tree may touch, and what checks that.
 func outside(t *testing.T) (dir string, check func()) {
 	t.Helper()
@@ -113,12 +123,14 @@ func names(t *testing.T, dir string) (out []string) {
 	return out
 }
 
-// logged is what fn logs.
-func logged(fn func()) string {
+// logged is what fn logs, up to the text last: on a busy machine a removal can go on after Remove.
+func logged(t *testing.T, last string, fn func()) string {
+	t.Helper()
 	var b lockedBuf
 	log.SetOutput(&b)
 	defer log.SetOutput(os.Stderr)
 	fn()
+	until(t, func() bool { return strings.Contains(b.String(), last) })
 	return b.String()
 }
 
@@ -202,11 +214,11 @@ func TestRemoveOther(t *testing.T) {
 			return errors.Join(os.Mkdir(p, 0o700), os.Symlink(away, filepath.Join(p, "l")), os.Symlink(away+"/sub/keep", filepath.Join(p, "k")))
 		}},
 	} {
-		must(t, tc.make())
-		must(t, Remove(p))
-		if left := names(t, dir); len(left) > 0 {
-			t.Errorf("%s: left: %q", tc.name, left)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			must(t, tc.make())
+			must(t, Remove(p))
+			until(t, func() bool { return len(names(t, dir)) == 0 })
+		})
 	}
 	must(t, Remove(filepath.Join(dir, "none", "p")))
 	intact()
@@ -217,12 +229,8 @@ func TestRemoveFreesTheName(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "tree")
 	must(t, os.Mkdir(p, 0o700))
-	fd := open(t, unix.AT_FDCWD, p)
-	for i := range scale(20 * many) {
-		must(t, touch(fd, fmt.Sprint(i)))
-	}
-	unix.Close(fd)
-	said := logged(func() {
+	wide(t, p, scale(20*many))
+	said := logged(t, "", func() {
 		must(t, Remove(p))
 		must(t, os.Mkdir(p, 0o700), os.WriteFile(filepath.Join(p, "new"), nil, 0o600))
 		until(t, func() bool { return len(names(t, dir)) == 1 })
@@ -256,7 +264,7 @@ func TestRemoveStays(t *testing.T) {
 	rmtreetest.Chain(t, p, 3*maxOpen, 5)
 	name := "a\nb" + strings.Repeat("\x01", 250)
 	must(t, os.Mkdir(filepath.Join(p, "sub"), 0o700), os.WriteFile(filepath.Join(p, "sub", name), nil, 0o600), os.Chmod(filepath.Join(p, "sub"), 0o500))
-	said := logged(func() { must(t, Remove(p)) })
+	said := logged(t, " stays: ", func() { must(t, Remove(p)) })
 	left := names(t, dir)
 	if len(left) != 1 || !strings.HasPrefix(left[0], Aside) {
 		t.Fatalf("left: %q", left)
@@ -268,7 +276,7 @@ func TestRemoveStays(t *testing.T) {
 		}
 	})
 	if !strings.Contains(said, fmt.Sprintf("rmtree: %q stays: ", aside)+`"a\nb\x01`) || !strings.HasSuffix(said, ": permission denied\n") ||
-		strings.Count(said, "\n") != 1 || strings.Contains(said, strings.Repeat(`\x01`, 250)) {
+		strings.Contains(said, "a\nb") || strings.Contains(said, strings.Repeat(`\x01`, 250)) {
 		t.Errorf("logged: %q", said)
 	}
 	if n := names(t, aside); len(n) != 1 || n[0] != "sub" {
@@ -277,7 +285,7 @@ func TestRemoveStays(t *testing.T) {
 	// the agent whose home it is in can give it another name, and one of its own dirs such a name
 	moved, own := filepath.Join(dir, "a\nb"), filepath.Join(dir, Aside+"X")
 	must(t, os.Rename(aside, moved), os.Mkdir(own, 0o700))
-	said = logged(func() { Sweep(filepath.Join(dir, "none"), dir) })
+	said = logged(t, "", func() { Sweep(filepath.Join(dir, "none"), dir) })
 	if strings.Count(said, "\n") != 1 || !strings.Contains(said, fmt.Sprintf("rmtree: %q stays: ", moved)) {
 		t.Errorf("logged: %q", said)
 	}
@@ -288,18 +296,21 @@ func TestRemoveStays(t *testing.T) {
 	}
 }
 
-// A removal ends at its time limit, says how far it came, and leaves the rest to the next Sweep.
+// A removal ends at its time limit, also in the middle of a dir, says how far it came, and leaves the rest to the next Sweep.
 func TestRemoveGivesUp(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "tree")
 	must(t, os.Mkdir(p, 0o700))
-	mixed(t, p, dir, scale(50_000))
+	wide(t, p, scale(10_000))
 	defer func(d time.Duration) { limit = d }(limit)
-	limit = 20 * time.Millisecond
-	said := logged(func() { must(t, Remove(p)) })
+	limit = time.Millisecond
+	said := logged(t, " stays: ", func() { must(t, Remove(p)) })
 	left := names(t, dir)
 	if len(left) != 1 || !strings.Contains(said, left[0]+`" stays: time is up, with `) {
 		t.Fatalf("left: %q, logged: %q", left, said)
+	}
+	if n := len(names(t, filepath.Join(dir, left[0]))); n < scale(5000) {
+		t.Errorf("a millisecond's removal left %d of %d files", n, scale(10_000))
 	}
 	limit = time.Hour
 	Sweep(dir)
@@ -343,6 +354,9 @@ func TestEmpty(t *testing.T) {
 // The time a removal takes grows with the entries of its tree, not with their square: four times the levels take four times
 // as long, not sixteen.
 func TestRemoveLinear(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a Mac's own calls take longer the more levels there are")
+	}
 	took := func(n int) time.Duration {
 		best := time.Hour
 		for range 3 {

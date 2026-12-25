@@ -670,6 +670,7 @@ func TestWorkDirStays(t *testing.T) {
 		from := len(logs.String())
 		tc.clean()
 		stays := regexp.MustCompile(`(?m) rmtree: "` + regexp.QuoteMeta(filepath.Join(tc.dir, rmtree.Aside)) + `\w+" stays: "a\\nb(\\x01)+": permission denied$`)
+		eventually(func() bool { return stays.MatchString(logs.String()[from:]) }) // on a busy machine it can outlast clean
 		if l := logs.String()[from:]; !stays.MatchString(l) || strings.Contains(l, strings.Repeat(`\x01`, 250)) {
 			t.Errorf("%s: want %s in the journal, which says:\n%s", tc.name, stays, l)
 		}
