@@ -73,7 +73,7 @@ agg rendered the GIFs, and ffmpeg made the MP4s from the GIFs. Each pause over 2
 
 Before it records, the script sets up these things. The recordings do not show them.
 
-- On the box: a `PATH` line at the top of the admin's `~/.bashrc`, so `agentbox` runs by name. A stock box keeps the binary at `/var/lib/agentbox/current/bin/agentbox`, which is not on the `PATH`. For fallback.gif, the same line in root's `~/.bashrc`.
+- On the box: a `PATH` line at the top of the admin's `~/.bashrc`, so `agentbox` runs by name. The release in the recordings put no `agentbox` on the `PATH`. A box does that itself now. For fallback.gif, the same line in root's `~/.bashrc`.
 - For demo.gif and undo.gif: `AGENTBOX_TEST_CLI=sh` in a drop-in for agentboxd, and a restart of agentboxd. Then a new agent `demo`, made with `agentbox agent add --name demo`. If the box has an agent `demo` from an earlier recording, the script removes it first. For undo.gif, the agent's three files, written as the agent's own user.
 - For fallback.gif: if demo.gif or undo.gif left the test CLI's drop-in, the script removes it and restarts agentboxd.
 - On the Mac: the `agentbox` CLI for macOS from the box's own release, checked with minisign. An ssh config that names the VM `box`. A small `ssh` first on the `PATH` reads it, as a `Host box` entry in `~/.ssh/config` would. `AGENTBOX_BOX=box`, and `AGENTBOX_KEY` set to the approver key's file, so `agentbox approve` needs no flags. A `HOME` of its own, so the heads file that `agentbox approve` writes is new. That `HOME` holds `probe.sh` and `fetch.sh`.

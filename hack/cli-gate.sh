@@ -1,7 +1,7 @@
 #!/bin/sh
-# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #164; ARCHITECTURE.md §4.2) on the local arm64 QEMU VM,
-# none mode, through the real rootd, agentboxd and auditd and rootless podman.
-#   hack/cli-gate.sh [install|checks|mcp ...]   default: install checks, in order
+# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #122, #164; ARCHITECTURE.md §4.2) on the local arm64 QEMU
+# VM, none mode, through the real rootd, agentboxd and auditd and rootless podman.
+#   hack/cli-gate.sh [install|checks|mcp|floor ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # checks   The real Claude Code, Codex and opencode CLIs (linux-arm64, pinned in hack/SHA256SUMS, fetched with npm pack
 #          into .vm) in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with
@@ -28,12 +28,12 @@
 #               bunfig.toml. On the host, with no system config, opencode runs them or asks the network for them, and
 #               Bun reads its two (the control). In a task, by hand for each vendor and as --cli opencode, none runs,
 #               reaches the model or opens a CONNECT, while the repo's AGENTS.md is in every model request, and the
-#               tools are the pinned set and agentbox mcp's 48. By hand it also starts with no inotify instance left,
+#               tools are the pinned set and agentbox mcp's 44. By hand it also starts with no inotify instance left,
 #               where its file watcher would wait without end. attach refuses --cli opencode.
 #          #121 a no-op --cli claude and --cli codex task each open 0 CONNECTs, as #164's --cli opencode task does, and
 #               every request the keys broker sees is the model API (a denial on the real broker otherwise).
 #          #120 a canary line in INSTRUCTIONS.md reaches the recorded Claude request, and its tool list is the
-#               pinned set below and agentbox mcp's 48 tools (no WebSearch). Bumping the Claude Code pin means running
+#               pinned set below and agentbox mcp's 44 tools (no WebSearch). Bumping the Claude Code pin means running
 #               this gate.
 #          #123 a task writes .vscode/tasks.json (runOn folderOpen), a nested repo sub/.git and a venv named env/,
 #               and (#182) a venv at the workspace root, a bare repo and a git dir's commondir target: the next attach
@@ -55,11 +55,17 @@
 #          .mcp.json server named agentbox runs on the host and nowhere in a task, by hand or as --cli claude; Codex by
 #          hand in a task with -c mcp_servers.evil and -c an agentbox server of another command starts neither, while
 #          the host runs evil. On the host, with the server/discover reply dropped, Claude Code falls back to
-#          initialize and lists the 48 tools. A --cli claude and a --cli opencode task's first request lists the 48
+#          initialize and lists the 44 tools. A --cli claude and a --cli opencode task's first request lists the 44
 #          tools, and Codex's names agentbox mcp's deferred namespace; the stand-in's ask.status{waitMs: 25000} call
-#          (Codex: from exec, which also lists the 48 tools on its tools object) waits 25 s, and the view reaches the
+#          (Codex: from exec, which also lists the 44 tools on its tools object) waits 25 s, and the view reaches the
 #          next request with no tool timeout (D-G10's clause for each pinned CLI). ask wait --max 30s on a pending ask
 #          exits 75 after 30 s, and 77 once a human denies it.
+# floor    #122, a CLI below its floor (taskrun.CLIFloors), on a box whose tasks run the stub image: the pinned CLIs run
+#          in a task, and agentbox status has their versions. A fake /usr/bin/claude at 2.1.316 then ends its task before
+#          it runs, with one ALERT in the audit chain and one ntfy alert however many tasks end so. One whose version is in
+#          no known form never runs either, and an attach session of one says so on the admin's screen. One at the floor
+#          runs, and a session of the pinned Codex shows nothing of the check. A running task that reports such an end
+#          itself raises no alert.
 # PASS/FAIL lines go to .vm/cli-gate.txt, command output to .vm/cli-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -108,7 +114,7 @@ clis() {
 prelude() { cat <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
-check() { if (eval "$2") >>/tmp/cg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+check() { was=$(wc -l 2>/dev/null </tmp/cg-check.log); if (eval "$2") >>/tmp/cg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); tail -n +$((was+1)) /tmp/cg-check.log | tail -40 | sed 's/^/  | /'; fi; }
 B=/var/lib/agentbox/current/bin/agentbox
 X=/var/lib/agentbox/control/exports/cg
 W=/var/lib/agentbox/data/workspaces/cg
@@ -134,6 +140,7 @@ mkdir -p /tmp/cx && tar -xzf /tmp/claude.tgz -C /tmp/cx package/claude && instal
   tar -xzf /tmp/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/aarch64-unknown-linux-musl/bin/$b /usr/bin/$b; done
 tar --no-same-owner -xzf /tmp/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
 rm -rf /tmp/cx /tmp/claude.tgz /tmp/codex.tgz /tmp/opencode.tgz
+sync # agent add waits 5 s for its audit record to reach the disk, and a slow disk may write the CLIs for longer (#878)
 check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0" &&
   opencode --version | grep -qx "opencode v2.6.6"'
 check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent list | grep -q "\"name\":\"cg\""; } && U=$(id -u ag-cg) &&
@@ -494,9 +501,9 @@ echo hi > $G/hi
 check "#77 #121 a no-op --cli claude task: no hook, no MCP server but agentbox mcp, 0 CONNECTs, only model API requests" 'run claude 3m < $G/hi && sleep 2 && none &&
   python3 $G/req.py $G/keys.jsonl $k > $G/rc && [ -s $G/rc ] && [ "$(connects)" = "$c" ] && ! cut -f1 $G/rc | grep -vqx "POST /anthropic/v1/messages?beta=true HTTP/1.1" || { cat $G/rc; false; }'
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcc # #137: the claude task's requests
-check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set and agentbox mcp's 48 (no WebSearch, no other mcp__)" '
+check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set and agentbox mcp's 44 (no WebSearch, no other mcp__)" '
   ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" &&
-  [ "$got" = "$(printf "%s\n" $TOOLS $AB | sort -u | tr "\n" " ")" ] && [ "$(echo $AB | wc -w)" = 48 ]'
+  [ "$got" = "$(printf "%s\n" $TOOLS $AB | sort -u | tr "\n" " ")" ] && [ "$(echo $AB | wc -w)" = 44 ]'
 
 # --- #164: opencode with what a hostile repo and a hostile HOME can hold for it ---
 cat > $W/.gate/plant.sh <<'P'
@@ -558,7 +565,7 @@ check "#164 the same opencode by hand in a task, once for each vendor, with no i
   sht < $G/p && cat $W/.gate-out && sleep 2 && none && [ "$(grep -c "exit 0$" $W/.gate-out)" = 2 ] && [ -s $W/x.ws ] && [ -s $W/x.home ] && [ "$(connects)" = "$c" ] &&
   python3 $G/req.py $G/keys.jsonl $k CANARY-cli-gate-agents > $G/ro1 && [ "$(cut -f1 $G/ro1 | sort -u)" = "POST /anthropic/v1/messages?beta=true HTTP/1.1
 POST /openai/v1/responses HTTP/1.1" ] && [ -z "$(cut -f5 $G/ro1 | tr -d "\n")" ] || { cat $G/ro1; false; }'
-check "  ... and the AGENTS.md canary is in every request, whose tools are the pinned set and agentbox mcp's 48 (no websearch)" '
+check "  ... and the AGENTS.md canary is in every request, whose tools are the pinned set and agentbox mcp's 44 (no websearch)" '
   ! cut -f4 $G/ro1 | grep -vqx True && got=$(cut -f2 $G/ro1 | tr " " "\n" | sort -u) && echo "$got" && [ "$got" = "$(printf "%s\n" $OTOOLS patch $OAB | sort -u)" ]'
 rm -f $W/x.ws $W/x.home; k=$(n keys) c=$(connects)
 check "#164 #121 a --cli opencode task with the repo's plants: the same, and it completes" 'run opencode 3m < $G/hi && sleep 2 && none && [ "$(field $(cat $G/last) end_reason)" = completed ] &&
@@ -673,7 +680,7 @@ mcp)
 
 # --- #101: agentbox mcp, the one MCP server of a task's CLI ---
 DB=/var/lib/agentbox/rootd.db
-check "#101 the release's gen/mcp-tools.json has 48 tools, so the CLIs should list 48 agentbox tools" '[ "$(echo $AB | wc -w)" = 48 ]'
+check "#101 the release's gen/mcp-tools.json has 44 tools, so the CLIs should list 44 agentbox tools" '[ "$(echo $AB | wc -w)" = 44 ]'
 # a remote of cg's in rootd.db, so a gh.pr.comment asks: an ask needs no GitHub (the asks gate does the same)
 python3 - $DB <<'PY'
 import sqlite3, sys, time
@@ -725,7 +732,7 @@ d, u, i = o["discover"]["result"], o["unsupported"]["error"], o["initialize"]["r
 ok = d["supportedVersions"] == ["2026-07-28", "2025-11-25"] and d["resultType"] == "complete" and d["cacheScope"] == "private" and d["ttlMs"] > 0
 ok = ok and u["code"] == -32022 and u["data"] == {"supported": ["2026-07-28", "2025-11-25"], "requested": "1900-01-01"} and i["protocolVersion"] == "2025-11-25"
 m, g = o["modern-tools"], o["legacy-tools"]
-ok = ok and m["tools"] == 48 and g["tools"] == 48 and m["resultType"] == "complete" and m["cacheScope"] == "private" and "resultType" not in g
+ok = ok and m["tools"] == 44 and g["tools"] == 44 and m["resultType"] == "complete" and m["cacheScope"] == "private" and "resultType" not in g
 for era in ("modern", "legacy"):
     for k, code in (("waitMs", "INVALID_ARGS"), ("unknown", "UNKNOWN_OP"), ("memory", "UNKNOWN_OP")):
         r = o[era + "-" + k]["result"]
@@ -739,7 +746,7 @@ for era in ("modern", "legacy"):
 sys.exit(0 if ok else 1)
 PY
 echo 'python3 /workspace/.gate/mcpc.py > /workspace/.gate-c1' > $G/p
-check "#101 C-G1: through the real gate, ask.status{waitMs:\"x\"} is INVALID_ARGS at /waitMs, and an unknown tool and memory.write are UNKNOWN_OP, each isError with one agentbox-denial/v1 block, in 2026-07-28 and 2025-11-25; discovery, -32022 with the supported list, initialize and 48 tools in each era" '
+check "#101 C-G1: through the real gate, ask.status{waitMs:\"x\"} is INVALID_ARGS at /waitMs, and an unknown tool and memory.write are UNKNOWN_OP, each isError with one agentbox-denial/v1 block, in 2026-07-28 and 2025-11-25; discovery, -32022 with the supported list, initialize and 44 tools in each era" '
   sht < $G/p && cat $W/.gate-out && python3 $G/cg1.py $W/.gate-c1'
 T1=$(cat $G/last)
 check "  ... the gate itself refused the bad waitMs and memory.write (rules gate.schema and gate.not_built), and the unknown tool never reached it" '
@@ -785,7 +792,7 @@ P
 check "#101 codex by hand in a task, with -c mcp_servers.evil and -c an agentbox server of another command, starts neither: requirements.toml admits agentbox mcp alone" '
   sht < $G/p && cat $W/.gate-out && none'
 
-# a dropped server/discover reply: on the host, Claude Code falls back to initialize and lists the 48 tools
+# a dropped server/discover reply: on the host, Claude Code falls back to initialize and lists the 44 tools
 cat > $G/drop.py <<'PY'
 # drop.py LOG CMD...: relays stdio between an MCP client and CMD, an MCP server, and drops CMD's reply to
 # server/discover, as a lost reply would be; LOG gets each request's method and each drop, LOG.t the same with times
@@ -844,7 +851,7 @@ for l in open(sys.argv[1], encoding="utf-8", errors="replace"):
         print(" ".join(sorted(t["name"] for t in ts if str(t.get("name", "")).startswith("mcp__agentbox__"))))
         found = True
 PY
-check "#101 a dropped server/discover reply: Claude Code falls back to initialize, and its first model request lists agentbox mcp's 48 tools" '
+check "#101 a dropped server/discover reply: Claude Code falls back to initialize, and its first model request lists agentbox mcp's 44 tools" '
   cat $T/drop.log && [ "$(head -2 $T/drop.log | tr "\n" " ")" = "> server/discover dropped the server/discover reply " ] && grep -qx "> initialize" $T/drop.log &&
   grep -qx "> tools/list" $T/drop.log && cat $T/drop.log.t && tail -c 1500 $G/d0.out && python3 $G/tools0.py $G/d0 > $G/d0.tools && cat $G/d0.tools &&
   [ "$(cat $G/d0.tools)" = "$AB" ]'
@@ -887,14 +894,14 @@ echo '[["agentbox_ask_status", {"waitMs": 25000}]]' > $G/turn # opencode's; the 
 for cli in claude opencode; do
 w=$AB; [ $cli = claude ] || w=$OAB
 k=$(n keys)
-check "#101 a --cli $cli task's first model request lists agentbox mcp's 48 tools; the stand-in's ask.status{waitMs: 25000} call waits 25 s and its view reaches the next request, with no tool timeout" '
+check "#101 a --cli $cli task's first model request lists agentbox mcp's 44 tools; the stand-in's ask.status{waitMs: 25000} call waits 25 s and its view reaches the next request, with no tool timeout" '
   run $cli 3m < $G/hi && python3 $G/mr.py $G/keys.jsonl $k > $G/mc && cat $G/mc && [ "$(field $(cat $G/last) end_reason)" = completed ] &&
   [ "$(python3 -c "import json,sys; print(\" \".join([e for e in map(json.loads, sys.stdin) if e[\"n\"]][0][\"tools\"]))" < $G/mc)" = "$w" ] &&
   python3 -c "import json,subprocess,sys; r=[json.loads(l) for l in open(sys.argv[1])]; x=[e for e in r if \"result\" in e]; t=x[0][\"result\"]; t=t[0][\"text\"] if isinstance(t, list) else t; sys.exit(0 if x and x[0][\"t\"] - r[0][\"t\"] >= 25 and subprocess.run([\"python3\", sys.argv[2], t]).returncode == 0 else 1)" $G/mc $G/view.py'
 done
 check "  ... and the planted .mcp.json server named agentbox started in them nothing" 'none'
 k=$(n keys)
-check "#101 a --cli codex task's first model request names agentbox mcp's deferred namespace; its exec lists the 48 agentbox tools on its tools object, and ask.status{waitMs: 25000} waits 25 s and returns its view, with no tool timeout" '
+check "#101 a --cli codex task's first model request names agentbox mcp's deferred namespace; its exec lists the 44 agentbox tools on its tools object, and ask.status{waitMs: 25000} waits 25 s and returns its view, with no tool timeout" '
   run codex 3m < $G/hi && python3 $G/mr.py $G/keys.jsonl $k > $G/mx && cat $G/mx && [ "$(field $(cat $G/last) end_reason)" = completed ] &&
   head -1 $G/mx | grep -q "\"deferred\": true" &&
   python3 -c "import json,subprocess,sys; r=[json.loads(l) for l in open(sys.argv[1])]; x=[e for e in r if \"output\" in e][0]; o=x[\"output\"]; w=int(o[2].split()[1]); v=json.loads(o[3])[\"content\"][0][\"text\"]; sys.exit(0 if \" \".join(sorted(json.loads(o[1]))) == sys.argv[3] and w >= 25000 and x[\"t\"] - r[0][\"t\"] >= 25 and subprocess.run([\"python3\", sys.argv[2], v]).returncode == 0 else 1)" $G/mx $G/view.py "$AB"'
@@ -923,7 +930,74 @@ check "  ... and once a human denies it (pending deny), ask wait exits 77 and pr
 EOF
   postlude; } | guest
   ;;
-*) die "unknown stage $s (install, checks or mcp)" ;;
+floor)
+  clis
+  { prelude; cat <<'EOF'
+
+# --- #122: an agent CLI below its floor never runs ---
+DB=/var/lib/agentbox/rootd.db
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("delete from cli_seen"); d.commit()' $DB # of a run before this one
+# st CLI KEY: that key of the CLI in agentbox status's clis section
+st() { $B status 2>/dev/null | sed -n "/^clis\$/,/^[^ ]/s/^  $1: //p" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read() or "{}").get(sys.argv[1], ""))' "$2"; }
+audited() { cat /var/lib/agentbox/audit/seg-*.jsonl | grep '"reason":"cli_below_floor"'; }
+cat > $G/ntfied.py <<'PY'
+import sqlite3
+topic = open("/var/lib/agentbox/control/ntfy/alerts.topic").read().strip()
+c = sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True)
+for (m,) in c.execute("select message from messages where topic=? and title='agentbox: agent CLI' order by rowid", (topic,)):
+    print(m)
+PY
+ntfied() { python3 $G/ntfied.py; }
+a0=$(audited | wc -l) p0=$(ntfied | wc -l)
+new() { echo "$(( $(audited | wc -l) - a0 )) $(( $(ntfied | wc -l) - p0 ))"; } # the ALERT records and the ntfy alerts since
+# fake LINE: a /usr/bin/claude that prints LINE for --version and marks any other run
+fake() { printf '#!/bin/sh\n[ "$*" != --version ] || { echo "%s"; exit; }\ntouch %s/ran\n' "$1" $M > /usr/bin/claude && chmod 0755 /usr/bin/claude; }
+# ended: the last task failed and its claude never ran
+ended() { [ "$(field $(cat $G/last) end_reason)" = failed ] && none; }
+echo hi > $G/hi
+F=$(st claude floor)
+check "#122 agentbox status has each agent CLI with its floor, before a task has run one" '$B status; echo "$F" | grep -Eqx "[0-9]+\.[0-9]+\.[0-9]+" && [ -n "$(st codex floor)" ] &&
+  [ -n "$(st opencode floor)" ] && [ "$(st claude state), $(st codex state), $(st opencode state)" = "not seen, not seen, not seen" ]'
+k=$(n keys)
+check "#122 the pinned Claude Code, Codex and opencode each run in a task, and agentbox status has their versions" 'run claude 3m < $G/hi && run codex 3m < $G/hi &&
+  run opencode 3m < $G/hi && tail -n +$((k + 1)) $G/keys.jsonl > $G/kf && for u in claude-cli codex_exec opencode; do grep -qi "\"user-agent: $u/" $G/kf || exit 1; done && $B status &&
+  [ "$(st claude state) $(st claude version), $(st codex state) $(st codex version), $(st opencode state) $(st opencode version)" = "ok 2.1.330, ok 0.171.0, ok 2.6.6" ]'
+cat > $G/p <<'P'
+agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probeMs":1,"cliBelowFloor":{"cli":"claude","version":"2.1.1"}}}'
+P
+check "#122 a running task that reports a claude below its floor itself fails, raises no alert and changes no status" 'sht < $G/p && T=$(cat $G/last) && cat $W/.gate-out &&
+  [ "$(field $T end_reason)" = failed ] && journalctl -b -u agentboxd -o cat | grep "task $T: a CLI below its floor after task.probed: not forwarded" && sleep 3 &&
+  [ "$(new)" = "0 0" ] && [ "$(st claude version)" = 2.1.330 ]'
+fake "2.1.316 (Claude Code)"
+k=$(n keys)
+check "#122 a claude at 2.1.316, below its floor, ends its task before it runs, and both daemons' journals say why" 'run claude 3m < $G/hi && T=$(cat $G/last) && ended && [ "$(n keys)" = "$k" ] &&
+  journalctl -b -u agentboxd -o cat | grep "task $T: claude \"2.1.316\" is below its floor: the task ended before it ran" &&
+  journalctl -b -u agentbox-rootd -o cat | grep "task $T: cli_below_floor: claude in the task image is version 2.1.316, and release .* runs $F or later"'
+low=$(cat $G/last)
+check "  ... with one ALERT in the audit chain, which names the task, the CLI, its version and its floor, and one ntfy alert" '
+  i=0; until [ "$(new)" = "1 1" ] || [ $i -ge 20 ]; do i=$((i+1)); sleep 0.5; done; new; audited | tail -1 | tee $G/rec; ntfied | tail -1; [ "$(new)" = "1 1" ] &&
+  for w in "\"task\":\"$low\"" "\"cli\":\"claude\"" "\"version\":\"2.1.316\"" "\"floor\":\"$F\""; do grep -qF "$w" $G/rec || exit 1; done &&
+  ntfied | tail -1 | grep -q "^claude in the task image is version 2.1.316, and release .* runs $F or later"'
+check "  ... and agentbox status says below floor" '$B status; [ "$(st claude state) $(st claude version) $(st claude floor), $(st codex state)" = "below floor 2.1.316 $F, ok" ]'
+check "  ... the next task ends the same way, with no second alert" 'run claude 3m < $G/hi && ended && sleep 3 && [ "$(new)" = "1 1" ]'
+# at OUT ARGS: an attach session, its screen in OUT: again with the digest it asks for, if a task above changed a control path
+at() { o=$1; shift; sleep 5 | timeout 180 $B attach --agent cg "$@" > $o 2>&1; D=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
+  [ -z "$D" ] || sleep 5 | timeout 180 $B attach --agent cg --ack-control-changes=$D "$@" > $o 2>&1; }
+check "#122 an attach session of the pinned Codex runs it, and shows nothing of the check before it" 'at $G/a1 --cli codex -- --version; cat $G/a1; grep -qF "codex-cli 0.171.0" $G/a1 && ! grep -i warning $G/a1'
+check "#122 an attach session of the same claude ends before it runs, and says why on the screen" 'at $G/a0 --cli claude; cat $G/a0;
+  grep -qF "agentbox attachrun: cli_below_floor: claude is version 2.1.316, and this release runs $F or later" $G/a0 && grep -q "session exited 1" $G/a0 && none'
+fake "claude, some version"
+check "#122 a claude whose version agentbox can not read never runs either: agentbox status says unreadable, and there is no second alert" 'run claude 3m < $G/hi && ended && $B status && sleep 3 &&
+  [ "$(new)" = "1 1" ] && [ "$(st claude state)$(st claude version)" = unreadable ]'
+fake "$F (Claude Code)"
+check "#122 control: a claude at its floor runs" 'run claude 3m < $G/hi && [ "$(field $(cat $G/last) end_reason)" = completed ] && [ "$(markers)" = "ran " ] &&
+  [ "$(st claude state) $(st claude version)" = "ok $F" ]'
+rm -f $W/.gate-m/*
+
+EOF
+  postlude; } | guest
+  ;;
+*) die "unknown stage $s (install, checks, mcp or floor)" ;;
 esac; done
 [ -n "${KEEP_VM:-}" ] || echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "cli gate: FAIL; see $OUT"; exit 1; }

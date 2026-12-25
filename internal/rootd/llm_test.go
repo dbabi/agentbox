@@ -212,11 +212,14 @@ func TestModelWatch(t *testing.T) {
 			return nil
 		}},
 		audit: func(r map[string]any) error { mu.Lock(); defer mu.Unlock(); recs = append(recs, r); return nil }}
-	count := func() (int, int) {
-		time.Sleep(50 * time.Millisecond) // the alert goes out on its own goroutine
-		mu.Lock()
-		defer mu.Unlock()
-		return len(recs), len(alerts)
+	count := func(want int) (a, n int) {
+		untilEnough(func() bool { // the alert goes out on its own goroutine
+			mu.Lock()
+			defer mu.Unlock()
+			a, n = len(recs), len(alerts)
+			return min(a, n) >= want
+		})
+		return a, n
 	}
 	for _, step := range []struct {
 		after  time.Duration
@@ -224,7 +227,7 @@ func TestModelWatch(t *testing.T) {
 	}{{0, 0}, {59 * time.Minute, 0}, {time.Minute, 1}, {time.Hour, 1}, {23 * time.Hour, 2}} {
 		now = now.Add(step.after)
 		s.checkModel()
-		if a, n := count(); a != step.alerts || n != step.alerts {
+		if a, n := count(step.alerts); a != step.alerts || n != step.alerts {
 			t.Fatalf("after %v more: %d records, %d alerts, want %d", step.after, a, n, step.alerts)
 		}
 	}
@@ -248,7 +251,7 @@ func TestModelWatch(t *testing.T) {
 		now = now.Add(d)
 		s.checkModel()
 	}
-	if a, _ := count(); a != 2 {
+	if a, _ := count(2); a != 2 {
 		t.Errorf("missing again for 59 min: %d records, want still 2", a)
 	}
 }

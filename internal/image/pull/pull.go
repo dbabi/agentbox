@@ -31,7 +31,9 @@ import (
 
 	"agentbox/internal/fw"
 	"agentbox/internal/image"
+	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/seccomp"
 )
 
 // A unit's fixed paths, in its own /tmp (PrivateTmp): the layout it writes, the agentbox binary it runs, and the file
@@ -63,7 +65,9 @@ const Timeout = 20 * time.Minute
 // Props are the unit's properties (#173): its own user and no capability; agentbox's state, rootd's sockets and
 // systemd's private socket out of view, and no AF_UNIX socket at all; IPv4 and IPv6 only, never to a private range but
 // resolved's stub, or, on a test box, the one gate registry test names (an IP literal and port). RestrictAddressFamilies=
-// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876).
+// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876). The command
+// takes btrfs's ioctls away with seccomp(2), which @system-service leaves out. No pull starts while the quota fence is up:
+// it writes inside 2/0 (quota.FenceAssert).
 func Props(test string) []string {
 	allow := "127.0.0.53"
 	if ap, err := netip.ParseAddrPort(test); err == nil {
@@ -73,11 +77,11 @@ func Props(test string) []string {
 		"NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
 		"ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "ProtectProc=invisible",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native", "UMask=0077",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=seccomp", "SystemCallArchitectures=native", "UMask=0077",
 		"InaccessiblePaths=/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus",
 		"RestrictAddressFamilies=AF_INET AF_INET6",
 		"IPAddressDeny=" + strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "), "IPAddressAllow=" + allow,
-		"MemoryMax=512M", "TasksMax=256", "RuntimeMaxSec=" + strconv.Itoa(int(Timeout.Seconds()))}
+		"MemoryMax=512M", "TasksMax=256", "RuntimeMaxSec=" + strconv.Itoa(int(Timeout.Seconds())), quota.FenceAssert}
 }
 
 // Unit is one osbuild-pull@<ID> run: the host's pull dir it binds at /tmp/w, the agentbox binary, the box's
@@ -153,8 +157,13 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Run is `agentbox osbuild pull` in its unit: the pull into /tmp/w, with the system's roots.
+// Run is `agentbox osbuild pull` in its unit: the pull into /tmp/w, with the system's roots. First it takes the services'
+// filter (§2 Common hardening): a subvolume made in the pull dir could lie outside 2/0, and rootd can't delete the files
+// of a read-only one (#903).
 func Run(ref, arch, test string) error {
+	if _, _, err := seccomp.InstallService(); err != nil {
+		return err
+	}
 	r, err := image.ParseRef(ref)
 	if err == nil {
 		err = TestRegistry(test)

@@ -360,17 +360,19 @@ func (x *phoneServer) calls() string {
 	return string(b)
 }
 
-// records waits a moment for the ALERT records phoneStatus sends without waiting, then returns every record.
-func (x *phoneServer) records(typ string) []map[string]any {
-	time.Sleep(50 * time.Millisecond)
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	var out []map[string]any
-	for _, r := range x.recs {
-		if r["type"] == typ {
-			out = append(out, r)
+// records waits for n records of type typ, as phoneStatus sends its ALERTs without waiting, then returns them all.
+func (x *phoneServer) records(typ string, n int) (out []map[string]any) {
+	untilEnough(func() bool {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		out = nil
+		for _, r := range x.recs {
+			if r["type"] == typ {
+				out = append(out, r)
+			}
 		}
-	}
+		return len(out) >= n
+	})
 	return out
 }
 
@@ -395,7 +397,7 @@ func TestPhoneSetup(t *testing.T) {
 	if p, err := ntfy.ReadPhone(ntfy.PhonePath); err != nil || p.Box != tsBox || x.ntfyCalls != 1 {
 		t.Errorf("phone.json %+v, %v; ntfy step ran %d times", p, err, x.ntfyCalls)
 	}
-	in, res := x.records("INTENT"), x.records("RESULT")
+	in, res := x.records("INTENT", 1), x.records("RESULT", 1)
 	if len(in) != 1 || in[0]["name"] != "phone.setup" || in[0]["origin"] != "admin" || fmt.Sprint(in[0]["args"]) != "map[rotateToken:true]" ||
 		len(res) != 1 || res[0]["opId"] != in[0]["opId"] || res[0]["status"] != "executed" || fmt.Sprint(res[0]["outputs"]) != "map[box:"+tsBox+"]" {
 		t.Errorf("audit: %v %v", in, res)
@@ -551,7 +553,7 @@ func TestPhoneSetupFails(t *testing.T) {
 		x := newPhoneServer(t)
 		c.prep(x, t)
 		rep := x.s.admin(request{Op: "phone.setup"}, peer{})
-		res := x.records("RESULT")
+		res := x.records("RESULT", 1)
 		_, perr := os.Stat(ntfy.PhonePath)
 		if rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), c.want) || len(res) != 1 || res[0]["status"] != "failed" ||
 			!strings.Contains(fmt.Sprint(res[0]["detail"]), c.want) || len(fmt.Sprint(res[0]["detail"])) > 1024 || res[0]["outputs"] != nil ||
@@ -605,9 +607,8 @@ func TestPhoneStatusAlerts(t *testing.T) {
 	if n := strings.Count(logs.String(), "ALERT phone_serve: ssh: "); n != 1 {
 		t.Errorf("%d ssh ALERTs, want 1", n)
 	}
-	recs := x.records("ALERT")
 	var whats []string
-	for _, r := range recs {
+	for _, r := range x.records("ALERT", 3) {
 		whats = append(whats, fmt.Sprint(r["reason"], " ", r["what"]))
 	}
 	slices.Sort(whats) // each record has a goroutine of its own, so they come in any order
@@ -617,7 +618,7 @@ func TestPhoneStatusAlerts(t *testing.T) {
 	if len(x.alerts) != 1 || !strings.HasPrefix(x.alerts[0], "agentbox: phone: the Tailscale serve check failed (port)") {
 		t.Errorf("ntfy alerts, one an hour: %q", x.alerts)
 	}
-	if x.calls() != "" || len(x.records("INTENT")) != 0 {
+	if x.calls() != "" || len(x.records("INTENT", 0)) != 0 {
 		t.Errorf("phone.status wrote: calls %q", x.calls())
 	}
 	// a record for another box is bad even with the config exact: phone setup must run again
@@ -666,7 +667,7 @@ func TestPhoneStatusWaitsForSetup(t *testing.T) {
 	x.mu.Lock()
 	alerts := x.alerts
 	x.mu.Unlock()
-	if a := x.records("ALERT"); len(a) > 0 || len(alerts) > 0 {
+	if a := x.records("ALERT", 0); len(a) > 0 || len(alerts) > 0 {
 		t.Errorf("a setup that succeeded raised ALERT records %v and ntfy alerts %q", a, alerts)
 	}
 }

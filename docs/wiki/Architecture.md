@@ -198,7 +198,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
 - rootd starts every unit that writes to `/bootpart`, GRUB's files included: its own sandbox can't write there.
   After a fallback, or when `grubenv` was emptied, it starts one that puts the boot files right.
 
-On the box, as its admin. The binary is not on PATH:
+On the box, as its admin:
 
 ```sh
 /var/lib/agentbox/current/bin/agentbox os plan --install <package>
@@ -329,11 +329,12 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
-- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
+- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
   Run them again once `agentbox quota check` reports `"fenced":false`.
   A task stop does not wait for the frozen services.
+  No agent or app starts meanwhile. A restart of rootd or of the firewall stops the frozen ones, and rootd starts them again after the repair.
   It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
   Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
 - rootd reads the workspace before a task, an attach or a restore, and holds at most 64 MiB of its file names and links.
@@ -380,6 +381,12 @@ Each service runs as its own Linux user, with only the access it needs.
   The task must see no network device but `lo`, no default route, `ENETUNREACH` for a public IP, only `127.0.0.1` in `resolv.conf`, no other task's sockets and no abstract socket.
   A tunnel device that the kernel adds, switched off, to every network namespace doesn't count until it is switched on.
   Any failure stops the task with `TASK_ISOLATION_PROBE`, an audit record and an ntfy alert.
+- Then taskrun asks the agent CLI for its version.
+  Each release has a floor for each CLI: the lowest version it runs. The floor is part of the binary, so no file or setting lowers it.
+  A CLI below its floor doesn't run, and neither does one whose version taskrun can't read.
+  The task's result says why, starting with `cli_below_floor`. For each CLI, the first such task of a release also gets an audit record and an ntfy alert.
+  An interactive session makes the same check, and says why on your screen.
+  A CLI that you start yourself in a `bash` session isn't checked.
 - Tasks run three agent CLIs: Claude Code, Codex and opencode.
   Their configs, flags and system policy files are built.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
@@ -434,6 +441,12 @@ Each service runs as its own Linux user, with only the access it needs.
   To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.
+  If one of its agent CLIs is below the new release's floor, tasks and sessions of that CLI end before it starts until then.
+- The image pins one version of each agent CLI. Their vendors often fix security holes in them.
+  So a nightly check on GitHub reads the advisories that the three vendors publish, and GitHub's own database of them.
+  It fails when a high or critical one about Linux is fixed in a version above the pin or above the floor.
+  It also fails when a pinned version came out less than 72 hours ago, so a bad release has time to be found. Only the lowest version with every fix doesn't have to wait.
+  `agentbox status` lists each CLI's floor, and the version that the newest task found.
 - The build needs about 12 GB of free disk, and gives all but the image's 1.4 GB back.
   Each agent's own copy takes about 2.3 GB of that agent's disk limit, and 5.1 GB while it is loaded.
   So an agent with a smaller `--disk-bytes` can't run tasks.
@@ -558,8 +571,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - `agentbox attach --agent <name>` opens an interactive Claude Code, Codex or bash session.
   It runs in the agent's rootless podman with a task's hardening and no network of its own.
   Like a task, it reaches its model only through the keys broker, with the box's API key, under the agent's daily share and a trace budget of its own.
+  Claude Code can use [your own Claude login](#your-own-claude-login) there instead. A line at the start of each session says which of the two it uses.
   Its egress proxy socket refuses every host, so the session reaches nothing else.
-- The session uses a persistent `session-home`. A login the CLIs saved there is not used.
+- The session uses a persistent `session-home`. A login that a CLI saved there by itself, as Claude Code's `/login` does, is not used.
   `session-home` is never mounted into automated tasks.
 - Hooks, MCP servers and git hooks don't run in a session, and a bash session reads no shell startup file.
   Claude's Bash tool still reads `~/.bashrc`, so the startup files are control files (below).
@@ -640,7 +654,60 @@ Each service runs as its own Linux user, with only the access it needs.
   The block stays until `agentbox attach rescan --ack-restart`.
   Each rescan that changes a block is audited: it records the ack and the number of hits, never a file name.
   If the audit service is down, the block stays.
-- A subscription login can't be used in a session yet. A Claude `setup-token` login through the keys broker is planned (issue #370).
+
+#### Your own Claude login
+
+**Status:** Built. It has run only against a stand-in for Anthropic, with a made-up token.
+
+Claude Code in a session can use your own Claude subscription instead of the box's API key.
+You sign in with Anthropic's own tool, on your own computer. agentbox takes no part in that.
+
+1. Let the keys broker reach `api.anthropic.com`, if it can't yet ([Setting the keys](#setting-the-keys) has the command). The box needs no API key for this.
+2. On your computer, run `claude setup-token` and approve it in your browser. It needs a paid Claude plan. It prints a token that lasts one year.
+3. On the box, save the token for one agent. The command asks for it without showing it, or reads it from standard input:
+
+   ```sh
+   sudo /var/lib/agentbox/current/bin/agentbox attach login --agent <name>
+   ```
+
+4. Open a session of that agent with `agentbox attach`. The line at its start says that Claude Code uses your login. In Claude Code, `/status` shows `CLAUDE_CODE_OAUTH_TOKEN`.
+   The first time, Claude Code asks whether you trust the folder. Pick "Yes, I trust this folder": the answer it offers first ends the session.
+
+To go back to the box's API key, remove the login:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox attach logout --agent <name>
+```
+
+What you give up:
+
+- agentbox can't limit what such a session spends. No budget of the box counts it. Your plan's own limits apply, and so do Anthropic's terms.
+- Any admin of the box who opens a session of that agent uses your login. So save it only for an agent that only you attach to.
+- Every program in that agent's sessions can read the token, `codex` sessions included. A session has no network of its own, and the keys broker takes the token for Anthropic only.
+  But a program can write it into the text of a model request to Anthropic or OpenAI. The broker doesn't see that.
+  A copy in the workspace blocks the agent's tasks after the session, until it is gone.
+
+How it works:
+
+- The token is in one file of the agent's `session-home`, `.agentbox-claude-login.json`. Only the agent's account and root can read it.
+  The keys broker and rootd's database hold only its SHA-256. rootd also keeps the token in memory, to find copies of it after a session.
+- `claude` and `bash` sessions use it. A `codex` session keeps the box's OpenAI key.
+  If you start opencode by hand in a bash session, it can't use Anthropic's models while the agent has a login.
+- The keys broker takes your login only on that session's socket, and takes nothing else for Anthropic there. It never adds the box's key.
+  On a task's socket it refuses your login. The audit log marks each request that used it.
+- If the file is gone, or holds another login, the next attach is refused. Save the login again, or remove it.
+  You can't do either while a session of that agent runs.
+- `agentbox attach status` lists the agents that have a login, and since when.
+- `attach logout` and `agent remove` delete the file. They don't find a copy that a session made elsewhere in `session-home`.
+  To end the login itself, revoke it with Anthropic: `claude setup-token` prints where.
+
+Tasks can't use your login. A task holds no credential, so the keys broker would have to keep your login and use it while you are away.
+[Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to Claude Code with your own subscription, also on a platform that hosts it. They don't let a developer collect or store your login.
+Anthropic has not said in writing that this use would be allowed. So tasks use an API key or the box's local model.
+
+Codex can't use a ChatGPT login in a session. Codex renews that login itself, about every 8 days, at `auth.openai.com`, and a session can't reach that host.
+The keys broker can't send the renewal on: its closed list of requests has none for it, and OpenAI documents no way to point Codex at a broker for it.
+OpenAI offers no long-lasting token for a personal plan. So a `codex` session uses the box's OpenAI API key.
 
 ### Apps
 
@@ -704,7 +771,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). The operations of milestone 8 are in the registry too, with their argument checks and approval templates, and none of them runs yet. [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -781,11 +848,11 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
 
-**On your phone (four reversible operations only).** Of the four, a box runs `workspace.restore` and `file.write` so far. Memory comes in milestone 8.
+**On your phone (two reversible operations only).**
 
-- Phone approvals cover only four operations whose data changes can be reverted.
+- Phone approvals cover only two operations whose data changes can be reverted.
   A revert does not undo what happened before it, such as an app serving a file that a phone approval wrote.
-  They are `memory.write`, `memory.forget`, `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
+  They are `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
 - ntfy sends a link with fixed text: the operation name, the agent and the op ID.
 - The link opens approvald's page on your tailnet, through `tailscale serve`.
   It is never exposed with `tailscale funnel`.
@@ -849,7 +916,7 @@ Built today (milestone 2): `agentbox fw load` adds the table in two add-only tra
 `fwcheck` runs from the health timer every 50 s, and from each agent-side unit's `ExecStartPre=`.
 On a mismatch it prints `agentbox: ALERT: firewall altered`, sends an ntfy alert, and restarts the firewall unit, which restarts every unit that `Requires=` it.
 A failed firewall unit counts as a mismatch too. After the restart, `fwcheck` starts rootd, auditd, agentboxd and ntfy, so the ones a failed load stopped come back.
-An agent's user manager comes back with its next task or attach.
+rootd starts the user managers of the agents and apps itself.
 An input chain drops inbound traffic by default.
 It accepts loopback, replies to the box's own connections, the `tailscale0` interface, Tailscale's direct UDP port 41641, IPv6 neighbor discovery and DHCP replies.
 It accepts SSH only from the prefixes in `/etc/agentbox/ssh-from`, which the seed's `--ssh-from` writes.
@@ -993,7 +1060,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   The advisor bills its own model's tokens, which the reply leaves out of its totals.
   Anthropic bills code execution by its run time, except beside a `_20260209` or later web search or web fetch tool.
   So keys allows code execution only beside one of those.
-- It strips the client's auth and adds the real key.
+- It strips the client's auth and adds the real key. Only an interactive session on [your own Claude login](#your-own-claude-login) sends its own, and gets no key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
   The daily cap is split among the agents, and each agent is refused only past its own share.
@@ -1034,7 +1101,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 
 #### Setting the keys
 
-Run these as root on the box. The binary is not on `PATH`, so give its full path.
+Run these as root on the box.
 First let the keys broker reach the vendors. rootd resolves these names for it, and it can reach no other address:
 
 ```sh
@@ -1057,7 +1124,7 @@ With `--encryption none`, it is a file on the same disk, so the encryption only 
 Tasks use API keys only.
 `claude setup-token` and other subscription logins don't work in tasks, and Codex tasks use an OpenAI API key.
 Interactive sessions use these keys too, through the same broker.
-No subscription login is used yet (issue #370).
+For Claude Code in a session, you can save [your own Claude login](#your-own-claude-login) instead.
 
 ### The git broker
 
@@ -1089,7 +1156,7 @@ No subscription login is used yet (issue #370).
 |---|---|---|
 | LUKS disk key | Unlocked through clevis: the TPM, plus Tang in `tpm2+tang`. The 48-digit install key opens its own key slot. It is kept only in `recovery.bin`, encrypted to your offline recovery key. | Built |
 | LLM API keys | `agentbox-keys` only, encrypted on disk with `systemd-creds` (see [Setting the keys](#setting-the-keys)) | Built |
-| Subscription logins | Not used: interactive sessions use the LLM API keys through `agentbox-keys` | Planned for Claude's `setup-token` (issue #370) |
+| Your own Claude login | One file in the agent's `session-home`, which no task has. `agentbox-keys` passes it on for that agent's interactive sessions, and keeps only its SHA-256 (see [Your own Claude login](#your-own-claude-login)) | Built |
 | GitHub token | `agentbox-git` only, scoped to registered repos, encrypted on disk with `systemd-creds` | Built |
 | Approval keys | Your laptop (SSH key) and your phone (passkey). Never on the box. | Built (milestone 6) |
 
@@ -1134,7 +1201,7 @@ It decides when a task's actions need a human signature.
 
 ## The agent bus
 
-**Status:** Designed (milestone 8).
+**Status:** Designed (milestone 8). The claim board (issue #971) and leases (issue #972) come after it.
 
 - Agents hand work to each other over an internal bus.
   Its objects follow the A2A v1 shapes: Task, Message and AgentCard.
@@ -1174,7 +1241,9 @@ It decides when a task's actions need a human signature.
 - A task's tainted write to its own scope binds to its workspace's current taint epoch instead, at most 50 per epoch and within 7 days of the taint.
   Only tasks that hold the workspace at that epoch can read a bound fact, and the next epoch move (a `taint.clear` or a signed restore) quarantines it.
   Every other tainted write goes into quarantine.
-- A human releases a quarantined fact with a signed `memory.review`.
+- No memory operation waits for a human while a task runs.
+  A write that policy would ask about goes into quarantine, and a forget that policy would ask about is refused.
+- A human releases a quarantined fact with a signed `memory.review`, on the laptop.
   Release never clears the fact's taint.
 - Policy checks every read, per scope.
   Reading a tainted fact taints the reader first.
@@ -1265,6 +1334,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
+| One of the task image's agent CLIs is below the release's floor | Tasks and interactive sessions of that CLI end before it starts, and say why. The box sends one alert for the release, and `agentbox status` shows the CLI's version and floor. They work again once the box has built the release's image. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |
@@ -1307,7 +1377,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
-| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
+| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |

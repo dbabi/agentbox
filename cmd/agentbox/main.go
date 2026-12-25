@@ -65,6 +65,7 @@ const usage = `usage:
   agentbox rootd [--element-timeout 10m] [--refill-interval 5m]   (agentbox-rootd.service, on the box)
   agentbox sockets check [--root /]   (the live box against the §2.1 socket inventory)
   agentbox attach --agent A [--cli claude|codex|bash] [-- ARGS...] | status [--agent A --changes] | rescan --agent A   (admin, on the box)
+  agentbox attach login --agent A | logout --agent A   (admin, on the box; login reads the token of claude setup-token from stdin)
   agentbox egress allow [--agent A] HOST:PORT [--ack-secrets N]   (admin: an approver signs the grant on the laptop; no --agent: common.list)
   agentbox egress remove [--agent A] HOST:PORT | allow|remove --svc keys|git --entry HOST:PORT | list | refill   (admin, on the box)
   agentbox quota check   (admin: read qgroups/inconsistent now; fenced while a rescan repairs them)
@@ -78,7 +79,7 @@ const usage = `usage:
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
-  agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)
+  agentbox attachrun --session S [--login] -- CLI [ARGS...]   (an attach session container's PID 1)
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
   agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
@@ -380,8 +381,8 @@ func cmdSeed(args []string) error {
 // whichever generation booted, before every agentbox unit: ntfy's and Tailscale's state from before a trial (§3.3), the
 // sshd drop-in that keeps agent forwarding off (§5.4),
 // the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
-// ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
-// drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
+// ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the login
+// banner, agentbox on PATH, the networkd drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) (err error) {
 	if err := parse(flag.NewFlagSet("reconcile", flag.ContinueOnError), args); err != nil {
 		return err
@@ -415,6 +416,7 @@ func cmdReconcile(args []string) (err error) {
 	if err := ensureBanner("/etc/update-motd.d"); err != nil { // the login banner's test hooks (#736)
 		return fmt.Errorf("the login banner: %v", err)
 	}
+	ensurePath("/usr/local/bin/agentbox", task.Binary)
 	ch, err := resolve.WritePref64DropIns(resolve.NetworkDirs)
 	if err != nil {
 		return fmt.Errorf("networkd PREF64 drop-ins: %v", err)

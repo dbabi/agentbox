@@ -27,6 +27,11 @@
           "type": "string",
           "x-agentbox-audit": "keep"
         },
+        "ackDependencyChanges": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
         "name": {
           "type": "string",
           "x-agentbox-audit": "keep"
@@ -377,6 +382,39 @@
       },
       "additionalProperties": false
     },
+    "attach.login": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "value": {
+          "type": "string",
+          "x-agentbox-audit": "drop"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "attach.logout": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
     "attach.rescan": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -426,6 +464,7 @@
       "type": "object",
       "properties": {
         "messageId": {
+          "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -441,6 +480,12 @@
       "properties": {
         "raise": {
           "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "waitMs": {
+          "maximum": 25000,
+          "minimum": 0,
+          "type": "integer",
           "x-agentbox-audit": "keep"
         }
       },
@@ -513,14 +558,36 @@
       "type": "object",
       "properties": {
         "parts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels",
+                "type": "object"
+              },
+              "text": {
+                "description": "at most 65536 bytes",
+                "maxLength": 65536,
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "maxItems": 16,
+          "minItems": 1,
           "type": "array",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         },
         "taskId": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         },
         "to": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -536,6 +603,7 @@
       "type": "object",
       "properties": {
         "taskId": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -568,7 +636,14 @@
           "x-agentbox-audit": "keep"
         },
         "taskId": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "waitMs": {
+          "maximum": 25000,
+          "minimum": 0,
+          "type": "integer",
           "x-agentbox-audit": "keep"
         }
       },
@@ -582,27 +657,88 @@
       "type": "object",
       "properties": {
         "asks": {
+          "maximum": 10,
+          "minimum": 0,
           "type": "integer",
           "x-agentbox-audit": "keep"
         },
+        "cli": {
+          "pattern": "^(claude|codex|opencode)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
         "deadline": {
+          "description": "Unix time in ms",
+          "maximum": 4102444800000,
+          "minimum": 1000000000000,
           "type": "integer",
           "x-agentbox-audit": "keep"
         },
         "message": {
+          "additionalProperties": false,
+          "properties": {
+            "contextId": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "messageId": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "metadata": {
+              "description": "at most 4096 bytes of JSON and 4 levels",
+              "type": "object"
+            },
+            "parts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "metadata": {
+                    "description": "at most 4096 bytes of JSON and 4 levels",
+                    "type": "object"
+                  },
+                  "text": {
+                    "description": "at most 65536 bytes",
+                    "maxLength": 65536,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "role": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "taskId": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          "required": [
+            "parts"
+          ],
           "type": "object",
-          "x-agentbox-audit": "keep"
-        },
-        "skills": {
-          "type": "array",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         },
         "to": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
       },
       "required": [
+        "to",
         "message"
       ],
       "additionalProperties": false
@@ -612,18 +748,126 @@
       "type": "object",
       "properties": {
         "artifacts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "artifactId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "description": {
+                "description": "at most 1024 bytes",
+                "maxLength": 1024,
+                "type": "string"
+              },
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels",
+                "type": "object"
+              },
+              "name": {
+                "description": "at most 200 bytes",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "parts": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "metadata": {
+                      "description": "at most 4096 bytes of JSON and 4 levels",
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "at most 65536 bytes",
+                      "maxLength": 65536,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "parts"
+            ],
+            "type": "object"
+          },
+          "maxItems": 16,
+          "minItems": 1,
           "type": "array",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         },
         "message": {
+          "additionalProperties": false,
+          "properties": {
+            "contextId": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "messageId": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "metadata": {
+              "description": "at most 4096 bytes of JSON and 4 levels",
+              "type": "object"
+            },
+            "parts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "metadata": {
+                    "description": "at most 4096 bytes of JSON and 4 levels",
+                    "type": "object"
+                  },
+                  "text": {
+                    "description": "at most 65536 bytes",
+                    "maxLength": 65536,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "role": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "taskId": {
+              "description": "ignored: the box sets its own",
+              "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          "required": [
+            "parts"
+          ],
           "type": "object",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         },
         "state": {
+          "pattern": "^(TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED)$",
           "type": "string",
           "x-agentbox-audit": "keep"
         },
         "taskId": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -878,6 +1122,7 @@
       "type": "object",
       "properties": {
         "factId": {
+          "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -892,6 +1137,7 @@
       "type": "object",
       "properties": {
         "factId": {
+          "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -907,13 +1153,14 @@
       "properties": {
         "query": {
           "type": "string",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         },
         "raise": {
           "type": "boolean",
           "x-agentbox-audit": "keep"
         },
         "scope": {
+          "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -928,14 +1175,17 @@
       "type": "object",
       "properties": {
         "bodyHash": {
+          "pattern": "^[0-9a-f]{64}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         },
         "decision": {
+          "pattern": "^(release|reject)$",
           "type": "string",
           "x-agentbox-audit": "keep"
         },
         "factId": {
+          "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -956,14 +1206,20 @@
           "x-agentbox-audit": "hash"
         },
         "scope": {
+          "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
           "type": "string",
           "x-agentbox-audit": "keep"
         },
         "title": {
+          "description": "1 to 200 bytes",
+          "maxLength": 200,
+          "minLength": 1,
           "type": "string",
           "x-agentbox-audit": "hash"
         },
         "ttlDays": {
+          "maximum": 3650,
+          "minimum": 1,
           "type": "integer",
           "x-agentbox-audit": "keep"
         }
@@ -1277,7 +1533,7 @@
       "properties": {
         "body": {
           "type": "string",
-          "x-agentbox-audit": "keep"
+          "x-agentbox-audit": "hash"
         }
       },
       "required": [
@@ -1425,10 +1681,14 @@
       "type": "object",
       "properties": {
         "contentId": {
+          "pattern": "^(snap_[0-7][0-9A-HJKMNP-TV-Z]{25}|[0-9a-f]{40}|[0-9a-f]{64})$",
           "type": "string",
           "x-agentbox-audit": "keep"
         },
         "subject": {
+          "description": "at most 512 bytes; a branch has no '..' or '//', and no trailing '/', '.' or '.lock'",
+          "maxLength": 512,
+          "pattern": "^(workspace:[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,2}|ref:[a-z][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}:refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]*)$",
           "type": "string",
           "x-agentbox-audit": "keep"
         }
@@ -1885,6 +2145,16 @@
       "properties": {},
       "additionalProperties": false
     },
+    "attach.login": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "attach.logout": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "attach.rescan": {
       "type": "object",
       "properties": {},
@@ -2256,7 +2526,28 @@
     },
     "memory.purge": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "bodyHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "scope": {
+          "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "state": {
+          "pattern": "^(active|quarantined|forgotten)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "bodyHash",
+        "scope",
+        "state"
+      ],
       "additionalProperties": false
     },
     "memory.read": {
@@ -2266,7 +2557,74 @@
     },
     "memory.review": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "author": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "scope": {
+          "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "tainted": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "title": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "wsBound": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "scope",
+        "author",
+        "tainted",
+        "wsBound",
+        "title",
+        "body"
+      ],
       "additionalProperties": false
     },
     "memory.write": {
@@ -3012,12 +3370,24 @@
           "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
           "type": "string",
           "x-agentbox-audit": "keep"
+        },
+        "taintsMain": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "x-agentbox-audit": "keep"
         }
       },
       "required": [
         "project",
         "srcOid",
-        "dstOid"
+        "dstOid",
+        "taintsMain"
       ],
       "additionalProperties": false
     },
@@ -3084,7 +3454,153 @@
     },
     "taint.clear": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "added": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^(snap_[0-7][0-9A-HJKMNP-TV-Z]{25}|[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        },
+        "changed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "commits": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "controlDigest": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        },
+        "controlPaths": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "deleted": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "diff": {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "len"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        },
+        "epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "gitMoves": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "highRisk": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "mismatch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "notShown": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "report": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        },
+        "treeDigest": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "epoch",
+        "base",
+        "treeDigest",
+        "controlPaths",
+        "controlDigest",
+        "added",
+        "changed",
+        "deleted",
+        "notShown",
+        "gitMoves",
+        "commits",
+        "report",
+        "highRisk",
+        "mismatch",
+        "diff"
+      ],
       "additionalProperties": false
     },
     "update.policy.set": {
@@ -3471,6 +3987,384 @@
       },
       "additionalProperties": false
     },
+    "bus.agents.list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "agents": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "maxItems": 999,
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "additionalProperties": false
+    },
+    "bus.inbox.read": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "messages": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "maximum": 4102444800000,
+                "minimum": 1000000000000,
+                "type": "integer"
+              },
+              "from": {
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "message": {
+                "additionalProperties": false,
+                "properties": {
+                  "messageId": {
+                    "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                    "type": "object"
+                  },
+                  "parts": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "metadata": {
+                          "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                          "type": "object"
+                        },
+                        "text": {
+                          "description": "at most 65536 bytes",
+                          "maxLength": 65536,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 16,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "role": {
+                    "pattern": "^(ROLE_USER|ROLE_AGENT)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "messageId",
+                  "role",
+                  "parts"
+                ],
+                "type": "object"
+              },
+              "taskId": {
+                "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "at",
+              "taskId",
+              "message"
+            ],
+            "type": "object"
+          },
+          "maxItems": 512,
+          "type": "array",
+          "x-agentbox-audit": "hash"
+        }
+      },
+      "required": [
+        "messages"
+      ],
+      "additionalProperties": false
+    },
+    "bus.message.send": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "messageId"
+      ],
+      "additionalProperties": false
+    },
+    "bus.task.cancel": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "state": {
+          "pattern": "^(TASK_STATE_SUBMITTED|TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED|TASK_STATE_CANCELED)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "bus.task.get": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "task": {
+          "additionalProperties": false,
+          "properties": {
+            "artifacts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "artifactId": {
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "at most 1024 bytes",
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                    "type": "object"
+                  },
+                  "name": {
+                    "description": "at most 200 bytes",
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "parts": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "metadata": {
+                          "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                          "type": "object"
+                        },
+                        "text": {
+                          "description": "at most 65536 bytes",
+                          "maxLength": 65536,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 16,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "artifactId",
+                  "parts"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "contextId": {
+              "pattern": "^trace_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+              "type": "string"
+            },
+            "id": {
+              "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+              "type": "string"
+            },
+            "metadata": {
+              "additionalProperties": false,
+              "properties": {
+                "agentbox.dev/provenance/v1": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "chain": {
+                      "items": {
+                        "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                        "type": "string"
+                      },
+                      "maxItems": 6,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "deadline": {
+                      "maximum": 4102444800000,
+                      "minimum": 1000000000000,
+                      "type": "integer"
+                    },
+                    "executor": {
+                      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "pattern": "^[a-z][a-z_]{2,30}$",
+                      "type": "string"
+                    },
+                    "tainted": {
+                      "type": "boolean"
+                    },
+                    "withheld": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "chain",
+                    "deadline"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "agentbox.dev/provenance/v1"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "messageId": {
+                      "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                      "type": "object"
+                    },
+                    "parts": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "metadata": {
+                            "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                            "type": "object"
+                          },
+                          "text": {
+                            "description": "at most 65536 bytes",
+                            "maxLength": 65536,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 16,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "role": {
+                      "pattern": "^(ROLE_USER|ROLE_AGENT)$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "messageId",
+                    "role",
+                    "parts"
+                  ],
+                  "type": "object"
+                },
+                "state": {
+                  "pattern": "^(TASK_STATE_SUBMITTED|TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED|TASK_STATE_CANCELED)$",
+                  "type": "string"
+                },
+                "timestamp": {
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state",
+                "timestamp"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "contextId",
+            "status",
+            "metadata"
+          ],
+          "type": "object",
+          "x-agentbox-audit": "hash"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "bus.task.send": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "deadline": {
+          "description": "Unix time in ms",
+          "maximum": 4102444800000,
+          "minimum": 1000000000000,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "taskId": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "taskId",
+        "deadline"
+      ],
+      "additionalProperties": false
+    },
+    "bus.task.update": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "state": {
+          "pattern": "^(TASK_STATE_SUBMITTED|TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED|TASK_STATE_CANCELED)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
     "gh.issue.comment": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3571,6 +4465,114 @@
       },
       "required": [
         "pr"
+      ],
+      "additionalProperties": false
+    },
+    "memory.read": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "facts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "approved": {
+                "type": "boolean"
+              },
+              "author": {
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "type": "string"
+              },
+              "body": {
+                "description": "at most 16384 bytes",
+                "maxLength": 16384,
+                "type": "string"
+              },
+              "bound": {
+                "type": "boolean"
+              },
+              "createdAt": {
+                "maximum": 4102444800000,
+                "minimum": 1000000000000,
+                "type": "integer"
+              },
+              "expiresAt": {
+                "maximum": 4102444800000,
+                "minimum": 1000000000000,
+                "type": "integer"
+              },
+              "id": {
+                "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                "type": "string"
+              },
+              "scope": {
+                "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
+                "type": "string"
+              },
+              "tainted": {
+                "type": "boolean"
+              },
+              "title": {
+                "description": "1 to 200 bytes",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "scope",
+              "title",
+              "body",
+              "author",
+              "createdAt",
+              "tainted",
+              "approved",
+              "bound"
+            ],
+            "type": "object"
+          },
+          "maxItems": 40,
+          "type": "array",
+          "x-agentbox-audit": "hash"
+        },
+        "more": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "queryCut": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "facts"
+      ],
+      "additionalProperties": false
+    },
+    "memory.write": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "bound": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "id": {
+          "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "state": {
+          "pattern": "^(active|quarantined|forgotten)$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "bound"
       ],
       "additionalProperties": false
     },
@@ -4646,6 +5648,18 @@
         "BROKER_UNAVAILABLE"
       ]
     },
+    "attach.login": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "attach.logout": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
     "attach.rescan": {
       "class": "admin",
       "sig": "none",
@@ -4666,11 +5680,19 @@
       ],
       "sig": "none",
       "rollback": "n/a",
+      "rootd": true,
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BUSY",
+        "FLOOR_NEVER",
+        "EFFECT_FAILED",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "bus.inbox.ack": {
@@ -4686,7 +5708,11 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "bus.inbox.read": {
@@ -4701,7 +5727,11 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "bus.lease.acquire": {
@@ -4713,6 +5743,7 @@
       "resourceFrom": "resource",
       "sig": "none",
       "rollback": "none",
+      "hidden": true,
       "codes": [
         "INVALID_ARGS",
         "UNKNOWN_OP",
@@ -4729,6 +5760,7 @@
       "resourceFrom": "resource",
       "sig": "none",
       "rollback": "none",
+      "hidden": true,
       "resolution": "owned",
       "codes": [
         "INVALID_ARGS",
@@ -4746,6 +5778,7 @@
       "resourceFrom": "resource",
       "sig": "none",
       "rollback": "none",
+      "hidden": true,
       "resolution": "owned",
       "codes": [
         "INVALID_ARGS",
@@ -4770,7 +5803,13 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "bus.task.cancel": {
@@ -4787,7 +5826,12 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "BUS_REFUSED",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "bus.task.claim": {
@@ -4800,6 +5844,7 @@
       "sig": "none",
       "rollback": "none",
       "rootd": true,
+      "hidden": true,
       "resolution": "shared",
       "codes": [
         "INVALID_ARGS",
@@ -4829,7 +5874,12 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "bus.task.send": {
@@ -4853,10 +5903,13 @@
         "POLICY_ERROR",
         "CAP_REACHED",
         "BUS_REFUSED",
+        "ASK_CAP",
         "BUSY",
         "FLOOR_NEVER",
         "EFFECT_FAILED",
-        "BROKER_UNAVAILABLE"
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "bus.task.update": {
@@ -4877,7 +5930,13 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "cache.purge": {
@@ -5439,7 +6498,6 @@
       ],
       "sig": "if tainted",
       "rollback": "logical",
-      "reversible": true,
       "workspaceBindable": true,
       "quotable": true,
       "exact": true,
@@ -5448,18 +6506,51 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "memory.purge": {
       "class": "admin",
       "bound": [
-        "fact ID",
-        "body hash"
+        "bodyHash",
+        "scope",
+        "state"
       ],
       "sig": "always",
       "rollback": "none",
-      "rootd": true
+      "rootd": true,
+      "fields": [
+        {
+          "name": "factId",
+          "from": "arg",
+          "kind": "fact"
+        },
+        {
+          "name": "bodyHash",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "scope",
+          "from": "bound",
+          "kind": "scope"
+        },
+        {
+          "name": "state",
+          "from": "bound",
+          "kind": "factstate"
+        }
+      ],
+      "critical": [
+        "factId",
+        "scope",
+        "bodyHash"
+      ]
     },
     "memory.read": {
       "class": "read",
@@ -5477,18 +6568,83 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "NOT_FOUND_OR_NOT_OWNED",
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "CAP_REACHED",
+        "AUDIT_UNAVAILABLE",
+        "BROKER_UNAVAILABLE"
       ]
     },
     "memory.review": {
       "class": "admin",
       "bound": [
-        "fact ID",
-        "body hash"
+        "scope",
+        "author",
+        "tainted",
+        "wsBound",
+        "title",
+        "body"
       ],
-      "sig": "always",
+      "sig": "to release; reject is unsigned",
       "rollback": "none",
-      "rootd": true
+      "rootd": true,
+      "fields": [
+        {
+          "name": "factId",
+          "from": "arg",
+          "kind": "fact"
+        },
+        {
+          "name": "decision",
+          "from": "arg",
+          "kind": "decision"
+        },
+        {
+          "name": "bodyHash",
+          "from": "arg",
+          "kind": "digest"
+        },
+        {
+          "name": "scope",
+          "from": "bound",
+          "kind": "scope"
+        },
+        {
+          "name": "author",
+          "from": "bound",
+          "kind": "agent"
+        },
+        {
+          "name": "tainted",
+          "from": "bound",
+          "kind": "bool"
+        },
+        {
+          "name": "wsBound",
+          "from": "bound",
+          "kind": "bool"
+        },
+        {
+          "name": "title",
+          "from": "bound",
+          "kind": "text"
+        },
+        {
+          "name": "body",
+          "from": "bound",
+          "kind": "text"
+        }
+      ],
+      "critical": [
+        "factId",
+        "decision",
+        "scope",
+        "bodyHash"
+      ],
+      "target": [
+        "factId"
+      ]
     },
     "memory.write": {
       "class": "agentboxd",
@@ -5502,7 +6658,6 @@
       ],
       "sig": "if tainted",
       "rollback": "logical",
-      "reversible": true,
       "workspaceBindable": true,
       "quotable": true,
       "exact": true,
@@ -5514,7 +6669,12 @@
         "INVALID_ARGS",
         "UNKNOWN_OP",
         "TASK_ENDED",
-        "CAP_REACHED"
+        "DENIED_POLICY",
+        "POLICY_ERROR",
+        "MEMORY_QUARANTINED",
+        "CAP_REACHED",
+        "BROKER_UNAVAILABLE",
+        "EXFIL_CANARY"
       ]
     },
     "net.allow_domain": {
@@ -6351,7 +7511,8 @@
       ],
       "resourceFrom": "p",
       "bound": [
-        "source and target OIDs"
+        "source and target OIDs",
+        "taintsMain"
       ],
       "sig": "always",
       "rollback": "revert commit",
@@ -6389,12 +7550,19 @@
           "from": "bound",
           "kind": "oid",
           "opt": true
+        },
+        {
+          "name": "taintsMain",
+          "from": "bound",
+          "kind": "bool",
+          "opt": true
         }
       ],
       "critical": [
         "project",
         "srcOid",
-        "dstOid"
+        "dstOid",
+        "taintsMain"
       ],
       "target": [
         "p"
@@ -6567,13 +7735,128 @@
     "taint.clear": {
       "class": "admin",
       "bound": [
-        "contentId",
-        "the subject's taint epoch",
-        "for workspace: the dependency report's SHA-256 and its high-risk count"
+        "epoch",
+        "base",
+        "treeDigest",
+        "controlPaths",
+        "controlDigest",
+        "added",
+        "changed",
+        "deleted",
+        "notShown",
+        "gitMoves",
+        "commits",
+        "report",
+        "highRisk",
+        "mismatch",
+        "diff"
       ],
       "sig": "always",
       "rollback": "none",
-      "rootd": true
+      "rootd": true,
+      "fields": [
+        {
+          "name": "subject",
+          "from": "arg",
+          "kind": "subject"
+        },
+        {
+          "name": "contentId",
+          "from": "arg",
+          "kind": "contentid"
+        },
+        {
+          "name": "epoch",
+          "from": "bound",
+          "kind": "number"
+        },
+        {
+          "name": "base",
+          "from": "bound",
+          "kind": "contentid",
+          "opt": true
+        },
+        {
+          "name": "treeDigest",
+          "from": "bound",
+          "kind": "digest",
+          "opt": true
+        },
+        {
+          "name": "controlPaths",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "controlDigest",
+          "from": "bound",
+          "kind": "digest",
+          "opt": true
+        },
+        {
+          "name": "added",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "changed",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "deleted",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "notShown",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "gitMoves",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "commits",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "report",
+          "from": "bound",
+          "kind": "digest",
+          "opt": true
+        },
+        {
+          "name": "highRisk",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "mismatch",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "diff",
+          "from": "bound",
+          "kind": "text"
+        }
+      ],
+      "critical": [
+        "subject",
+        "contentId",
+        "epoch",
+        "controlPaths",
+        "highRisk",
+        "mismatch",
+        "notShown"
+      ],
+      "target": [
+        "subject"
+      ]
     },
     "update.policy.set": {
       "class": "admin",
@@ -6877,6 +8160,23 @@
       "pattern": "^[a-z][a-z0-9-]{0,31}$",
       "type": "string"
     },
+    "agentrows": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "maxItems": 999,
+      "type": "array"
+    },
     "app": {
       "pattern": "^[a-z][a-z0-9]{0,31}$",
       "type": "string"
@@ -6888,6 +8188,67 @@
     "arch": {
       "pattern": "^(amd64|arm64)$",
       "type": "string"
+    },
+    "artifacts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactId": {
+            "description": "ignored: the box sets its own",
+            "maxLength": 65536,
+            "type": "string"
+          },
+          "description": {
+            "description": "at most 1024 bytes",
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "metadata": {
+            "description": "at most 4096 bytes of JSON and 4 levels",
+            "type": "object"
+          },
+          "name": {
+            "description": "at most 200 bytes",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "metadata": {
+                  "description": "at most 4096 bytes of JSON and 4 levels",
+                  "type": "object"
+                },
+                "text": {
+                  "description": "at most 65536 bytes",
+                  "maxLength": 65536,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "type": "object"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "type": "array"
+    },
+    "asks": {
+      "maximum": 10,
+      "minimum": 0,
+      "type": "integer"
     },
     "bases": {
       "description": "\u003cregistry\u003e/\u003crepo\u003e[:\u003ctag\u003e]@sha256:\u003chex\u003e",
@@ -6901,6 +8262,334 @@
     },
     "bool": {
       "type": "boolean"
+    },
+    "busmessage": {
+      "additionalProperties": false,
+      "properties": {
+        "contextId": {
+          "description": "ignored: the box sets its own",
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "messageId": {
+          "description": "ignored: the box sets its own",
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "metadata": {
+          "description": "at most 4096 bytes of JSON and 4 levels",
+          "type": "object"
+        },
+        "parts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels",
+                "type": "object"
+              },
+              "text": {
+                "description": "at most 65536 bytes",
+                "maxLength": 65536,
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "role": {
+          "description": "ignored: the box sets its own",
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "taskId": {
+          "description": "ignored: the box sets its own",
+          "maxLength": 65536,
+          "type": "string"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "type": "object"
+    },
+    "busmessages": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "maximum": 4102444800000,
+            "minimum": 1000000000000,
+            "type": "integer"
+          },
+          "from": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "message": {
+            "additionalProperties": false,
+            "properties": {
+              "messageId": {
+                "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                "type": "string"
+              },
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                "type": "object"
+              },
+              "parts": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "metadata": {
+                      "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "at most 65536 bytes",
+                      "maxLength": 65536,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              },
+              "role": {
+                "pattern": "^(ROLE_USER|ROLE_AGENT)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "messageId",
+              "role",
+              "parts"
+            ],
+            "type": "object"
+          },
+          "taskId": {
+            "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "at",
+          "taskId",
+          "message"
+        ],
+        "type": "object"
+      },
+      "maxItems": 512,
+      "type": "array"
+    },
+    "busstate": {
+      "pattern": "^(TASK_STATE_SUBMITTED|TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED|TASK_STATE_CANCELED)$",
+      "type": "string"
+    },
+    "bustask": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "artifactId": {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              "description": {
+                "description": "at most 1024 bytes",
+                "maxLength": 1024,
+                "type": "string"
+              },
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                "type": "object"
+              },
+              "name": {
+                "description": "at most 200 bytes",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "parts": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "metadata": {
+                      "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "at most 65536 bytes",
+                      "maxLength": 65536,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "artifactId",
+              "parts"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "contextId": {
+          "pattern": "^trace_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": false,
+          "properties": {
+            "agentbox.dev/provenance/v1": {
+              "additionalProperties": false,
+              "properties": {
+                "chain": {
+                  "items": {
+                    "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                    "type": "string"
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "deadline": {
+                  "maximum": 4102444800000,
+                  "minimum": 1000000000000,
+                  "type": "integer"
+                },
+                "executor": {
+                  "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                  "type": "string"
+                },
+                "reason": {
+                  "pattern": "^[a-z][a-z_]{2,30}$",
+                  "type": "string"
+                },
+                "tainted": {
+                  "type": "boolean"
+                },
+                "withheld": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "chain",
+                "deadline"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "agentbox.dev/provenance/v1"
+          ],
+          "type": "object"
+        },
+        "status": {
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "additionalProperties": false,
+              "properties": {
+                "messageId": {
+                  "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                  "type": "string"
+                },
+                "metadata": {
+                  "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                  "type": "object"
+                },
+                "parts": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "metadata": {
+                        "description": "at most 4096 bytes of JSON and 4 levels, and no key that starts with agentbox.dev/",
+                        "type": "object"
+                      },
+                      "text": {
+                        "description": "at most 65536 bytes",
+                        "maxLength": 65536,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "role": {
+                  "pattern": "^(ROLE_USER|ROLE_AGENT)$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "messageId",
+                "role",
+                "parts"
+              ],
+              "type": "object"
+            },
+            "state": {
+              "pattern": "^(TASK_STATE_SUBMITTED|TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED|TASK_STATE_CANCELED)$",
+              "type": "string"
+            },
+            "timestamp": {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "timestamp"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "contextId",
+        "status",
+        "metadata"
+      ],
+      "type": "object"
+    },
+    "cli": {
+      "pattern": "^(claude|codex|opencode)$",
+      "type": "string"
+    },
+    "contentid": {
+      "pattern": "^(snap_[0-7][0-9A-HJKMNP-TV-Z]{25}|[0-9a-f]{40}|[0-9a-f]{64})$",
+      "type": "string"
     },
     "context": {
       "description": "\".\" or 1 to 16 components of at most 128 bytes, none starting with a dot",
@@ -6946,6 +8635,10 @@
       },
       "maxItems": 1024,
       "type": "array"
+    },
+    "decision": {
+      "pattern": "^(release|reject)$",
+      "type": "string"
     },
     "digest": {
       "pattern": "^[0-9a-f]{64}$",
@@ -7002,6 +8695,77 @@
     },
     "exposure": {
       "pattern": "^(none|tailnet|service)$",
+      "type": "string"
+    },
+    "fact": {
+      "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+    },
+    "facts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "author": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "body": {
+            "description": "at most 16384 bytes",
+            "maxLength": 16384,
+            "type": "string"
+          },
+          "bound": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "maximum": 4102444800000,
+            "minimum": 1000000000000,
+            "type": "integer"
+          },
+          "expiresAt": {
+            "maximum": 4102444800000,
+            "minimum": 1000000000000,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "scope": {
+            "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
+            "type": "string"
+          },
+          "tainted": {
+            "type": "boolean"
+          },
+          "title": {
+            "description": "1 to 200 bytes",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "title",
+          "body",
+          "author",
+          "createdAt",
+          "tainted",
+          "approved",
+          "bound"
+        ],
+        "type": "object"
+      },
+      "maxItems": 40,
+      "type": "array"
+    },
+    "factstate": {
+      "pattern": "^(active|quarantined|forgotten)$",
       "type": "string"
     },
     "fingerprint": {
@@ -7078,6 +8842,10 @@
       },
       "type": "object"
     },
+    "message": {
+      "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+    },
     "number": {
       "maximum": 9007199254740991,
       "minimum": 1,
@@ -7097,6 +8865,29 @@
       "minItems": 1,
       "type": "array",
       "uniqueItems": true
+    },
+    "parts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "metadata": {
+            "description": "at most 4096 bytes of JSON and 4 levels",
+            "type": "object"
+          },
+          "text": {
+            "description": "at most 65536 bytes",
+            "maxLength": 65536,
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "type": "array"
     },
     "path": {
       "description": "no . or .. component",
@@ -7173,6 +8964,10 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
       "type": "string"
     },
+    "scope": {
+      "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
+      "type": "string"
+    },
     "snapshot": {
       "pattern": "^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
       "type": "string"
@@ -7180,6 +8975,12 @@
     "sshkey": {
       "description": "strict base64 of at most 512 bytes",
       "pattern": "^(ssh-ed25519|sk-ssh-ed25519@openssh\\.com) [A-Za-z0-9+/]{4,684}={0,2}$",
+      "type": "string"
+    },
+    "subject": {
+      "description": "at most 512 bytes; a branch has no '..' or '//', and no trailing '/', '.' or '.lock'",
+      "maxLength": 512,
+      "pattern": "^(workspace:[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,2}|ref:[a-z][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}:refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]*)$",
       "type": "string"
     },
     "task": {
@@ -7205,9 +9006,35 @@
       ],
       "type": "object"
     },
+    "time": {
+      "description": "Unix time in ms",
+      "maximum": 4102444800000,
+      "minimum": 1000000000000,
+      "type": "integer"
+    },
+    "title": {
+      "description": "1 to 200 bytes",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ttldays": {
+      "maximum": 3650,
+      "minimum": 1,
+      "type": "integer"
+    },
     "unit": {
       "pattern": "^[A-Za-z0-9:_.@-]{1,240}\\.(service|socket|timer|path|mount|target)$",
       "type": "string"
+    },
+    "updatestate": {
+      "pattern": "^(TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED)$",
+      "type": "string"
+    },
+    "waitms": {
+      "maximum": 25000,
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "x-agentbox-deputy-hosts": [

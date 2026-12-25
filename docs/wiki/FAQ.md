@@ -16,7 +16,7 @@ At the time of writing:
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
-- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change one, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. The binary is not on the box's `PATH`, so give its full path there, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
+- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change one, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. This wiki gives the binary's full path on the box, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. The name `agentbox` alone works too. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - An installed box cannot update its agentbox release. A new release means a reinstall.
 
 ### Which agents run in it?
@@ -33,7 +33,17 @@ Policy and signed approvals were built in milestone 6, and the agent bus and sha
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
-No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Claude Code and opencode tasks use an Anthropic API key, and Codex tasks an OpenAI one. Interactive sessions use the same API keys, through the keys broker. A Claude `setup-token` login for them is planned (issue #370).
+No. Tasks use API keys only, which the keys broker holds and adds to each request. Claude Code and opencode tasks use an Anthropic API key, and Codex tasks an OpenAI one.
+
+A task holds no credential, so the keys broker would have to keep your login and use it while you are away. Anthropic has not said in writing that this would be allowed. [Its rules](https://code.claude.com/docs/en/legal-and-compliance) say that a developer may not collect or store your login.
+
+### Can my own sessions use my Claude subscription?
+
+Yes. You make a token with `claude setup-token` on your own computer, and save it with `agentbox attach login` for one agent. Claude Code then uses it in that agent's interactive sessions. agentbox can't limit what such a session spends: your plan's limits and Anthropic's terms apply. [Your own Claude login](Architecture.md#your-own-claude-login) has the steps, and what else you give up. It has run only against a stand-in for Anthropic.
+
+Without a login, sessions use the box's API keys.
+
+A ChatGPT login for Codex isn't supported. Codex has to renew it about every 8 days at OpenAI's sign-in site, which a session can't reach. `codex` sessions use the box's OpenAI API key.
 
 ### Does the whole agent run in the container, or only its shell?
 

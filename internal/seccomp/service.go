@@ -7,6 +7,9 @@ import "fmt"
 // NoNewPrivileges, and exits if that fails. systemd's SystemCallFilter= can't match ioctl arguments, so the binary
 // installs it itself. An ioctl whose type byte is 0x94 gets EOPNOTSUPP, as in seccomp-task.json, so no service can
 // create a subvolume outside 2/0 in data/cache/, git/, state/ or memory/; another architecture kills the process.
+//
+// The commands of osbuild-fetch@, osbuild-pull@ and osbuild-image@, which work on downloads, install it too (#757, #903).
+// osbuild-apply@ needs btrfs's ioctls: it makes and deletes the generations' subvolumes itself.
 
 // Insn is one classic BPF instruction (struct sock_filter).
 type Insn struct {

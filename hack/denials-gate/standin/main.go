@@ -40,6 +40,7 @@ import (
 
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
 )
 
 const (
@@ -155,7 +156,11 @@ func answer(line []byte) []byte {
 	case "task.fetch":
 		return result(r.ID, map[string]any{"task": task, "cli": "sh", "prompt": prompt})
 	case "task.probed":
-		rootd(map[string]any{"op": "task.probed", "task": task})
+		var c taskrun.CLISeen
+		if err := json.Unmarshal(r.Params, &c); err != nil {
+			return rpcError(r.ID, -32602, "invalid params")
+		}
+		rootd(map[string]any{"op": "task.probed", "task": task, "cli": c.CLI, "version": c.Version})
 		return result(r.ID, map[string]any{})
 	case "task.taint_self":
 		if _, err := call(auditSock, map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "cache:go"}); err != nil {

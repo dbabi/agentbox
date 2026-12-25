@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"regexp"
 	"time"
@@ -52,6 +53,23 @@ func noEcho(f *os.File) (func(), bool) {
 		return func() {}, false
 	}
 	return func() { unix.IoctlSetTermios(fd, unix.TCSETS, old) }, true
+}
+
+// pasted is what a paste left on terminal f after the line that was read (#370): the terminal would hand it to the shell,
+// which shows it and keeps it in its history. It waits 0.2 s for more. The caller restores the terminal (noEcho).
+func pasted(f *os.File) []byte {
+	fd := int(f.Fd())
+	t, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		return nil
+	}
+	t.Lflag &^= unix.ICANON // the rest has no line end yet
+	t.Cc[unix.VMIN], t.Cc[unix.VTIME] = 0, 2
+	if unix.IoctlSetTermios(fd, unix.TCSETS, t) != nil {
+		return nil
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, 64<<10)) // a read that times out returns 0 bytes: the end
+	return b
 }
 
 // utf8Term reports whether the admin's terminal decodes UTF-8, and returns what the admin typed meanwhile (#497). With

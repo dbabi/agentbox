@@ -707,6 +707,14 @@ func eventually(ok func() bool) bool {
 	return true
 }
 
+// untilEnough calls read until it has enough of what goroutines send, for at most 10 s, and once more a moment later, for
+// one too many.
+func untilEnough(read func() bool) {
+	eventually(read)
+	time.Sleep(50 * time.Millisecond)
+	read()
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	if !eventually(ok) {
@@ -816,7 +824,8 @@ func TestAppRunReconcile(t *testing.T) {
 
 // rootd's app step after READY=1: a running app is started and a pod still up for a stopped one stops, each once, with
 // one ingress step for them all; a stopped app with no pod is left alone. While the quota fence is up, which freezes
-// the app slices, no app is touched.
+// the apps' user managers, no app is touched. One that comes up again just before the start lets no user manager start:
+// the step waits for the thaw, and the app doesn't fail (#898).
 func TestAppsUp(t *testing.T) {
 	g := newGitRig(t)
 	f := withRuntime(t, g.s, g.dir)
@@ -859,6 +868,21 @@ func TestAppsUp(t *testing.T) {
 	g.s.appsUp()
 	if got := f.take(); len(got) != 0 {
 		t.Errorf("two stopped apps: %q", got)
+	}
+	g.s.db.Exec(`UPDATE apps SET state='running' WHERE m=?`, a.M)
+	refused := false
+	g.s.cfg.Systemctl = func(args ...string) ([]byte, error) {
+		if !refused && args[0] == "start" && strings.HasPrefix(args[1], "user@") {
+			refused = true
+			g.s.fenced.Store(true)
+			time.AfterFunc(50*time.Millisecond, func() { g.s.fenced.Store(false) })
+			return nil, errors.New("Assertion failed on job for " + args[1])
+		}
+		return f.systemctl(args...)
+	}
+	g.s.appsUp()
+	if cur, err := accounts.LookupApp(g.s.db, a.OwnerN, "a"); err != nil || cur.State != "running" || !g.s.appLive(a) || !refused {
+		t.Errorf("a fence just before the start: %v, state %s, live %v, refused %v", err, cur.State, g.s.appLive(a), refused)
 	}
 }
 
@@ -984,17 +1008,18 @@ func TestStoresFull(t *testing.T) {
 	g := newGitRig(t)
 	var use uint64
 	g.s.qparent = func() (uint64, uint64, error) { return use, 1000, nil }
-	n := func() int {
-		time.Sleep(50 * time.Millisecond) // the ALERT goes to auditd in the background
-		return strings.Count(g.chain(), `"reason":"shared_stores_full"`)
-	}
 	for _, c := range []struct {
 		use  uint64
 		want int
 	}{{910, 0}, {920, 1}, {990, 1}, {860, 1}, {849, 1}, {930, 2}} {
 		use = c.use
 		g.s.storesFull()
-		if got := n(); got != c.want {
+		var got int
+		untilEnough(func() bool { // the ALERT goes to auditd in the background
+			got = strings.Count(g.chain(), `"reason":"shared_stores_full"`)
+			return got >= c.want
+		})
+		if got != c.want {
 			t.Errorf("at %d‰: %d ALERTs, want %d", c.use, got, c.want)
 		}
 	}

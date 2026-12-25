@@ -2,7 +2,8 @@
 // keys.sock (internal/broker) with a placeholder key, its canary (#105). keys checks each request against a closed
 // schema, reserves its worst-case price against the agent's day share and the task's trace, audits it, swaps in the
 // real key and sends it to the vendor over pinned dialing. On the way back it strips what only the box may say, turns
-// an auth failure into its own denial, and refuses any reply that carries the key back (#18).
+// an auth failure into its own denial, and refuses any reply that carries the key back (#18). An attach session may
+// bring its person's own Claude login instead (#370, login.go): it goes to Anthropic in place of the key, unmetered.
 package keys
 
 import (
@@ -226,6 +227,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		s.refuse(w, t, d, http.StatusForbidden, "")
 		return
 	}
+	token, ok := login(r, t, ep.vendor)
+	if !ok {
+		s.reject(w, t, &rej{what: "login"})
+		return
+	}
 	free, sent, ok := s.slot(r.Context(), t.Agent)
 	if !ok {
 		return
@@ -274,8 +280,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		return
 	}
 	allow, hdr := betas, "anthropic-beta"
-	if ep.vendor == "openai" {
+	switch {
+	case ep.vendor == "openai":
 		allow, hdr = openaiBetas, "openai-beta"
+	case token != "":
+		allow = loginBetas
 	}
 	allow = slices.DeleteFunc(slices.Clone(allow), func(b string) bool { return slices.Contains(s.DenyBetas, b) })
 	if rj := checkBetas(r.Header.Values(hdr), allow); rj != nil {
@@ -286,14 +295,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		s.reject(w, t, rj)
 		return
 	}
-	key := s.Key(ep.vendor)
-	if key == "" {
+	cr := credential{token, token != ""}
+	if !cr.login {
+		cr.secret = s.Key(ep.vendor)
+	}
+	if cr.secret == "" {
 		s.upstreamFail(w, t, "auth", "no key is set") // a human runs agentbox secret set
 		return
 	}
-	id := ids.New(ids.Denial)[3:] // a ULID for the ledger row, never shown to the task
+	metered := !ep.free && !cr.login // a login spends its person's plan, which keys can't price or cap
+	id := ids.New(ids.Denial)[3:]    // a ULID for the ledger row, never shown to the task
 	reserved := int64(0)
-	if !ep.free {
+	if metered {
 		reserved = c.price.reserve(c.maxOut, int64(len(c.body)), c.searches, c.fileSearches)
 		if !s.reserve(w, t, id, c.model, reserved) {
 			return
@@ -301,7 +314,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	}
 	settled := false
 	settle := func(n int64) {
-		if ep.free || settled {
+		if !metered || settled {
 			return
 		}
 		settled = true
@@ -327,9 +340,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		s.canaryHit(t)
 	}
 	sum := sha256.Sum256(c.body)
-	if err := s.Audit(map[string]any{"type": "LLM", "task": t.ID, "agent": t.Agent, "trace": t.Trace, "vendor": ep.vendor,
+	rec := map[string]any{"type": "LLM", "task": t.ID, "agent": t.Agent, "trace": t.Trace, "vendor": ep.vendor,
 		"endpoint": ep.path, "model": c.model, "reservedNanos": reserved, "server": c.server,
-		"body": map[string]any{"sha256": hex.EncodeToString(sum[:]), "len": len(c.body)}}); err != nil {
+		"body": map[string]any{"sha256": hex.EncodeToString(sum[:]), "len": len(c.body)}}
+	if cr.login {
+		rec["login"] = true // which credential it went with, and why nothing is reserved
+	}
+	if err := s.Audit(rec); err != nil {
 		log.Printf("task %s: LLM record not ACKed: %v", t.ID, err)
 		settle(0)
 		s.auditDown(w, t)
@@ -337,7 +354,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	}
 	out := c.body
 	c.body = nil // the request takes the bytes, and lets go of them once sent; relay needs only the price (#364)
-	resp, wrote, err := s.send(r, ep, out, c.stream, key, sent)
+	resp, wrote, err := s.send(r, ep, out, c.stream, cr, sent)
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
@@ -358,13 +375,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 		return
 	}
 	defer resp.Body.Close()
-	settle(s.relay(w, t, ep, c, key, resp, reserved))
+	settle(s.relay(w, t, ep, c, cr, resp, reserved))
 }
 
 // carriesCanary is #105's check of what leaves for the vendor: the forwarded headers, the checked body, and each
 // string of tree, the body decoded. A canary that a tool result folds across lines, or base64 wraps at 76 columns, is
 // whole only there: in the body's bytes each line break is a \n escape, whose n the scan keeps (#364). Never the
-// client's auth headers: the canary is the task's key slot, so they always hold it, and they never leave. With r nil
+// client's auth headers: the canary is the task's key slot, so they always hold it, and no task's leave. With r nil
 // it checks what keys sends the local LLM, the rebuilt body and its tree, with no header (#287).
 func carriesCanary(r *http.Request, t *broker.Task, body []byte, tree any) bool {
 	sc := canary.New(t.Canary)
@@ -467,22 +484,22 @@ func (s *Server) BudgetLeft(agent, trace string) (int64, error) {
 }
 
 // forwardHeaders are the client headers keys passes on, besides its own auth: the API version, the checked betas, and
-// the content negotiation. Client auth never goes: the placeholder key, an Authorization header, a cookie. Nor does
-// Codex's x-codex-beta-features: it advertises remote compaction, which keys refuses; tasks' Codex compacts locally
-// (#295).
+// the content negotiation. Client auth is not one of them: the placeholder key and a cookie never go, and a login that
+// matched its session's (#370) goes as the request's credential. Nor does Codex's x-codex-beta-features: it advertises
+// remote compaction, which keys refuses; tasks' Codex compacts locally (#295).
 var (
 	forwardHeaders = []string{"Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta", "Openai-Beta", "User-Agent",
 		"X-Openai-Internal-Codex-Responses-Lite"} // Codex's request format; keys passes only "true"
 	reVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
-// send is the upstream request: the checked body b, the forwarded headers and the injected key. sent runs once keys
+// send is the upstream request: the checked body b, the forwarded headers and the credential. sent runs once keys
 // holds b no more: once the transport has read all of it, a stream's once the reply head is in or the request failed,
 // and at once for a request with no body. Its error names the step that failed, for keys' log line (#668): resolve
 // (rootd's answer on resolve-keys.sock), connect (the pinned dial), tls (the handshake) or request (the request and
 // the reply head, on a connection that was up). wrote is whether the transport wrote the request's head: until then
 // the vendor got no request it could run or bill (#407).
-func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key string, sent func()) (_ *http.Response, wrote bool, _ error) {
+func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, cr credential, sent func()) (_ *http.Response, wrote bool, _ error) {
 	u := s.Upstream[ep.vendor] + ep.path
 	if r.URL.RawQuery != "" {
 		u += "?" + r.URL.RawQuery // only beta=true reaches here
@@ -515,10 +532,10 @@ func (s *Server) send(r *http.Request, ep endpoint, b []byte, stream bool, key s
 			req.Header.Add(k, v)
 		}
 	}
-	if ep.vendor == "anthropic" {
-		req.Header.Set("X-Api-Key", key)
+	if ep.vendor == "anthropic" && !cr.login {
+		req.Header.Set("X-Api-Key", cr.secret)
 	} else {
-		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Authorization", "Bearer "+cr.secret)
 	}
 	req.Header.Set("Accept-Encoding", "identity") // the reply is scanned for the key as sent: no compressed bytes
 	var resp *http.Response
@@ -604,18 +621,22 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Pro
 	"Upgrade", "Content-Length", "Set-Cookie"}
 
 // relay sends the vendor's reply on to the task (§6.3 Upstream responses) and returns what the request spent. A 401
-// or 403 is KEYS_UPSTREAM{auth} with no upstream byte; Agentbox-* headers and a non-2xx body's agentbox member go; a
-// reply that carries the key in any form never reaches the task: KEYS_UPSTREAM{reflect} if it is found before the
-// head goes out, else the stream is cut and an ALERT is audited (#18).
-func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c checked, key string, resp *http.Response, reserved int64) int64 {
+// or 403 is KEYS_UPSTREAM{auth}, or {login} for a session's login, with no upstream byte; Agentbox-* headers and a
+// non-2xx body's agentbox member go; a reply that carries the credential in any form never reaches the task:
+// KEYS_UPSTREAM{reflect} if it is found before the head goes out, else the stream is cut and an ALERT is audited (#18).
+func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c checked, cr credential, resp *http.Response, reserved int64) int64 {
+	kind, what := "key", "auth" // kind is for the log: no line gets cr, which holds the secret
+	if cr.login {
+		kind, what = "login", "login" // its person makes a new one: no key of the box's is at fault
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		log.Printf("task %s: %s %s: upstream %d: the key was refused", t.ID, ep.vendor, ep.path, resp.StatusCode)
-		s.upstreamFail(w, t, "auth", fmt.Sprintf("upstream %d", resp.StatusCode))
+		log.Printf("task %s: %s %s: upstream %d: the %s was refused", t.ID, ep.vendor, ep.path, resp.StatusCode, kind)
+		s.upstreamFail(w, t, what, fmt.Sprintf("upstream %d", resp.StatusCode))
 		return 0
 	}
-	m := newMatcher(key)
+	m := newMatcher(cr.secret)
 	reflected := func(where string) int64 {
-		log.Printf("ALERT keys: task %s: the %s reply held the injected key (%s); none of it reached the task", t.ID, ep.vendor, where)
+		log.Printf("ALERT keys: task %s: the %s reply held the injected %s (%s); none of it reached the task", t.ID, ep.vendor, kind, where)
 		go s.Audit(map[string]any{"type": "ALERT", "source": "keys", "reason": "reflect", "task": t.ID, "agent": t.Agent, "where": where})
 		return reserved
 	}

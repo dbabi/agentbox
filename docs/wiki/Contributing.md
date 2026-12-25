@@ -133,10 +133,10 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
 | `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. The workspace credential scan, and the image check before every `podman load`. |
-| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. |
+| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
 | `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
-| `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
+| `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key or a session's own Claude login, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
 | `internal/llm/` | The local LLM's pinned model: its fetch in `fetch/`, and the root step that installs it. It also waits until the two instances that load the model are ready. No release ships the model. |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | The Go module cache the proxy keeps for each agent, and its in-task filter. |
 | `internal/git/`, `internal/canary/` | The git service: local repos, the push hook, the remotes, GitHub writes and their reconcile, and taint. Each task's canary and the scan that finds it. |
@@ -161,7 +161,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `docs/STYLE.md`, `AGENTS.md`, `.claude/skills/docs-review/` | The docs standard, the rules for AI agents in this repo, and the skill an agent follows to review a docs change. |
 | `docs/demo/` | The README's terminal recordings, and `record.py`, which makes them. |
 | `mascot/` | Snib, the mascot: its art, the scripts that draw it and its style guide. |
-| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the amd64 build of the task image, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
+| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the amd64 build of the task image, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the nightly check of the agent CLIs' versions, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
 | `Makefile` | `make release`. |
 | `README.md`, `LICENSE`, `go.mod`, `go.sum`, `.gitignore` | The README, the license, the Go module with its checksums, and the files git ignores. |
 | `bin/`, `dist/`, `.vm/`, `.fuzz/` | Build output, release output, the test VM, and the output of `hack/fuzz-all.sh`. Git ignores them. |
@@ -178,8 +178,9 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `sockets.go` | `sockets` |
 | `agentboxd.go` | `agentboxd` and `gate` |
 | `attach.go` | `attach` |
+| `attachlogin.go` | `attach login` and `attach logout` |
 | `attachrun.go` | `attachrun`, an attach session's PID 1 |
-| `term_linux.go`, `term_other.go` | The terminal settings that `attach` and `secret set` use, and their stand-ins off Linux |
+| `term_linux.go`, `term_other.go` | The terminal settings that `attach`, `attach login` and `secret set` use, and their stand-ins off Linux |
 | `task.go` | `task`, `taskrun` (a task container's PID 1), `secretscan` and `broker-stub` |
 | `tasks.go` | `goprivate`, `cache`, `budget` and `why` |
 | `onfailure.go` | `onfailure` |
@@ -224,9 +225,10 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `ci-apt.sh` | Installs a CI job's Ubuntu packages. It leaves the runner's first package mirror when that is slow. |
 | `ciskips/` | Fails CI if a test skips that `testdata/ci-skips.txt` does not list. |
 | `cvewatch/` | The weekly CVE watch for the packages the box runs. `triage.txt` holds the decision on each open advisory. |
+| `clifloor/` | The nightly check of the agent CLIs' pins and floors against their security advisories. `leftOut` in `main.go` names the advisories that don't count, each with the reason. |
 | `SHA256SUMS` | Pins the Ubuntu ISOs, the UEFI firmware, and the Claude Code, Codex and opencode packages that some gates install. |
-| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` and `fuzz-m7.ere` select the fuzz tests of milestone 6's and milestone 7's gates, and `fuzz-m6-rc2.txt` names those that the tag `m6-rc2` has. The rest are inputs for the tests here. |
-| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, the fuzz lists of milestones 6 and 7, and that the release ships no test hook. |
+| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere`, `fuzz-m7.ere` and `fuzz-m8.ere` select the fuzz tests of the gates of milestones 6, 7 and 8, and `fuzz-m6-rc2.txt` names those that the tag `m6-rc2` has. The rest are inputs for the tests here. |
+| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, the fuzz lists of milestones 6, 7 and 8, and that the release ships no test hook. |
 
 ## Code style
 
@@ -399,11 +401,12 @@ Then run the gate that covers what you changed:
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
+| `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
 | `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
 | `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh`, and `hack/app-gate.sh`'s `egress` for an app's socket |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |
-| `internal/keys/`, `internal/broker/`, `cmd/agentbox/keys.go`, `secret.set` in `internal/rootd/` | `hack/keys-gate.sh`, and `AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh` if it touches the credentials |
+| `internal/keys/`, `internal/broker/`, `cmd/agentbox/keys.go`, `secret.set` and `attach.login` in `internal/rootd/` | `hack/keys-gate.sh`, and `AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh` if it touches the credentials |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | `hack/gocache-gate.sh`, then `hack/proxy-gate.sh` |
 | `internal/git/`, `cmd/agentbox/git.go`, the git service's ops in `internal/rootd/` | `hack/git-gate.sh` |
 | `internal/canary/` | `hack/git-gate.sh` and `hack/keys-gate.sh` |

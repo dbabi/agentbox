@@ -69,7 +69,7 @@ func TestAskRegistry(t *testing.T) {
 	pin("always-exact", set(Registry, func(o Op) bool { return o.Exact }), strings.Join(exactOps, " "))
 	pin("batch members", set(Registry, func(o Op) bool { return len(o.Batch) > 0 }), "gh.pr.comment gh.pr.create repo.push")
 	pin("CAS binders", set(Registry, func(o Op) bool { return o.CASBinder }), "app.deploy file.write os.pkg.install os.pkg.remove os.update workbench.add_package")
-	pin("phone-eligible", set(Registry, func(o Op) bool { return o.Reversible }), "file.write memory.forget memory.write workspace.restore")
+	pin("phone-eligible", set(Registry, func(o Op) bool { return o.Reversible }), "file.write workspace.restore")
 }
 
 var asks1 = Asks{Max: 3, Used: 1, Open: 1, Left: 2}

@@ -217,12 +217,13 @@ func (s *server) rescanTask(b attach.BlockRow, ack bool) reply {
 
 // openSession gives attach session id of agent the proxy's and keys' socket dirs and registers it with both (§2.1,
 // §4.2, #90), as task.start does a task: the dirs' group is the agent's account's, and keys gets a trace rootd mints, so
-// the session has its own trace cap. It is in the live set before the registers, so a broker that restarts meanwhile
-// rebinds it (task.list_live). A service that is not installed is skipped, its dir still made. So is one whose register
-// is refused or gets no answer within sessionSvcWait: the session runs without that socket, as a task does while a
-// broker is down (§10), and missing names each such register for the admin's screen (#531). A dir that can't be made
-// closes the session's sockets again, and fails.
-func (t *tasks) openSession(id, agent string) (missing []string, err error) {
+// the session has its own trace cap. keys also gets login, the hash of the Claude login the session uses, or "" (#370).
+// The session is in the live set before the registers, so a broker that restarts meanwhile rebinds it (task.list_live). A
+// service that is not installed is skipped, its dir still made. So is one whose register is refused or gets no answer
+// within sessionSvcWait: the session runs without that socket, as a task does while a broker is down (§10), and missing
+// names each such register for the admin's screen (#531). A dir that can't be made closes the session's sockets again,
+// and fails.
+func (t *tasks) openSession(id, agent, login string) (missing []string, err error) {
 	if t == nil {
 		return nil, nil // no task registry (tests): no broker either
 	}
@@ -230,7 +231,7 @@ func (t *tasks) openSession(id, agent string) (missing []string, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent %s: %v", agent, err)
 	}
-	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace)}
+	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace), Login: login}
 	t.sessions.Store(id, l)
 	for _, svc := range attach.Svcs {
 		if err := t.cfg.MakeDir(task.SockDir(svc, id), task.SvcUser[svc], acct.GID); err != nil {
@@ -240,6 +241,9 @@ func (t *tasks) openSession(id, agent string) (missing []string, err error) {
 		req := map[string]any{"call": "register", "task": id, "agent": agent}
 		if svc == "keys" {
 			req["trace"] = l.Trace
+			if login != "" {
+				req["login"] = login
+			}
 		}
 		rep, err := t.sessionSvc(svc, req)
 		if errors.Is(err, ErrNoSvc) {

@@ -19,6 +19,9 @@ import (
 // cmdAttach is the admin side of agent.attach (ARCHITECTURE.md §4.2): rootd runs the session on a PTY it owns and
 // relays the filtered output here. status and rescan show and lift the task block the token scan leaves.
 func cmdAttach(args []string) error {
+	if len(args) > 0 && (args[0] == "login" || args[0] == "logout") {
+		return cmdAttachLogin(args)
+	}
 	if len(args) > 0 && (args[0] == "status" || args[0] == "rescan") {
 		fs := flag.NewFlagSet("attach "+args[0], flag.ContinueOnError)
 		agent := fs.String("agent", "", "agent name")

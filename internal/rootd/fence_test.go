@@ -1,37 +1,306 @@
 package rootd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/image/build"
+	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 )
 
-// #79: inconsistent qgroups freeze every agent slice and refuse writing ops BUSY with one alert; a failed rescan keeps
-// the fence; only a rescan that leaves the flag at 0 thaws, and reads still pass while it is up. #311: agentbox-git
-// freezes too, and the admin ops whose effect runs in it, an approval and remote.set, are BUSY with no call to it.
-// #746: so does every live app's slice, and a retired app's is left alone.
+// fenceBox stands in for systemd and its cgroup tree. A service with a cgroup runs, with a main process and no other
+// command, but for those pids names.
+type fenceBox struct {
+	t      *testing.T
+	cg     string // Tasks.Cgroup
+	flag   string // QuotaFlag
+	mu     sync.Mutex
+	pids   map[string]string // unit -> its MainPID= and ControlPID= lines
+	onShow func(n int)       // before the nth answer
+	shows  int
+	starts []string // each systemctl start's units
+}
+
+func newFenceBox(t *testing.T) *fenceBox {
+	return &fenceBox{t: t, cg: t.TempDir(), flag: filepath.Join(t.TempDir(), "quota-fence"), pids: map[string]string{}}
+}
+
+func (b *fenceBox) config() Config {
+	return Config{Tasks: TaskConfig{Cgroup: b.cg}, QuotaFlag: b.flag, Systemctl: b.systemctl}
+}
+
+// manager is the cgroup of uid's user manager.
+func manager(uid int) string { return fmt.Sprintf("user.slice/user-%d.slice/user@%[1]d.service", uid) }
+
+// set makes each cgroup that isn't there and writes v to its cgroup.freeze.
+func (b *fenceBox) set(v string, cgs ...string) {
+	b.t.Helper()
+	for _, cg := range cgs {
+		d := filepath.Join(b.cg, cg)
+		if err := os.MkdirAll(d, 0o755); err != nil || os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte(v), 0o644) != nil {
+			b.t.Fatal(cg, err)
+		}
+	}
+}
+
+// not are the cgroups whose cgroup.freeze doesn't read v.
+func (b *fenceBox) not(v string, cgs ...string) (out []string) {
+	for _, cg := range cgs {
+		if got, _ := os.ReadFile(filepath.Join(b.cg, cg, "cgroup.freeze")); string(got) != v {
+			out = append(out, cg+" "+string(got))
+		}
+	}
+	return out
+}
+
+// frozen is what the cgroup.freeze of all of cgs reads, or those that don't read 0 when they differ.
+func (b *fenceBox) frozen(cgs ...string) string {
+	if b.not("1", cgs...) == nil {
+		return "1"
+	}
+	if bad := b.not("0", cgs...); bad != nil {
+		return fmt.Sprintf("%q", bad)
+	}
+	return "0"
+}
+
+func (b *fenceBox) systemctl(args ...string) ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if args[0] == "start" {
+		b.starts = append(b.starts, strings.Join(args[1:], " "))
+		return nil, nil
+	}
+	b.shows++
+	if b.onShow != nil {
+		b.onShow(b.shows)
+	}
+	var out strings.Builder
+	filepath.WalkDir(b.cg, func(p string, d fs.DirEntry, err error) error {
+		if d.IsDir() && strings.HasSuffix(p, ".service") {
+			fmt.Fprintf(&out, "Id=%s\n%s\n\n", d.Name(), cmp.Or(b.pids[d.Name()], "MainPID=42\nControlPID=0"))
+		}
+		return nil
+	})
+	return []byte(out.String()), nil
+}
+
+// started waits for the thaw's start of the user managers, and returns its arguments.
+func (b *fenceBox) started() string {
+	b.t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		b.mu.Lock()
+		n := b.starts
+		b.starts = nil
+		b.mu.Unlock()
+		if len(n) > 0 {
+			return strings.Join(n, "; ")
+		}
+	}
+	return "no start"
+}
+
+// #898: PID 1 hangs when it starts a process in a frozen cgroup. The fence freezes no slice of PID 1's, and no unit that
+// PID 1 still starts something in. The flag file, which keeps systemd from starting a user manager or a pull, comes
+// first. What agents and apps already run freezes before systemd is asked anything. The thaw reaches it all, and starts
+// the user managers only then.
+func TestFreezeSparesStarts(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	accounts.Add(db, "claude", 0, time.Now()) // 70001, and its app 71001; 70002 and 71002 are gone
+	testApp(t, db, "claude", "a")
+	accounts.Add(db, "gone", 0, time.Now())
+	testApp(t, db, "gone", "old")
+	if _, err := accounts.Retire(db, "gone", time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	b := newFenceBox(t)
+	s := &server{db: db, cfg: b.config()}
+	const pulls, fetches, builds = `system.slice/system-osbuild\x2dpull.slice`, `system.slice/system-osbuild\x2dfetch.slice`, `system.slice/system-osbuild\x2dimage.slice`
+	groups := []string{manager(70001) + "/app.slice", manager(70001) + "/background.slice", manager(70001) + "/session.slice", manager(70001) + "/user.slice",
+		manager(71999) + "/app.slice", "user.slice/user-70001.slice/session-7.scope"}
+	running := []string{manager(70001), manager(71999), "system.slice/" + ProxyUnit, "system.slice/" + GitUnit,
+		pulls + "/osbuild-pull@b1.service", fetches + "/osbuild-fetch@task-1.service", builds + "/osbuild-image@task-1.service"}
+	starting, down, late := manager(70002), manager(71002), manager(71001)
+	pid1 := []string{"user.slice", "user.slice/user-70001.slice", "user.slice/user-70002.slice", "user.slice/user-71001.slice", "system.slice", pulls, fetches, builds}
+	// own.slice is one that the agent made: it freezes with its user manager, not by itself, as an agent with a million of
+	// them would hold the fence up. So the fence doesn't look through the user manager's cgroup either: it can't be read here
+	others := []string{manager(1000), manager(1000) + "/app.slice", "user.slice/user-1000.slice/session-4.scope", manager(69999), manager(72000),
+		"system.slice/agentbox-rootd.service", fetches + "/osbuild-fetch@plan-1.service", manager(70001) + "/own.slice"}
+	b.set("0", slices.Concat(groups, running, []string{starting, down}, pid1, others)...)
+	os.Chmod(filepath.Join(b.cg, manager(70001)), 0o311)
+	defer os.Chmod(filepath.Join(b.cg, manager(70001)), 0o755)
+	b.pids["user@70002.service"] = "MainPID=0\nControlPID=43" // its fwcheck
+	b.pids["user@71002.service"] = "MainPID=0\nControlPID=0"  // failed, with a cgroup that a stuck process keeps
+	b.onShow = func(n int) {
+		if _, err := os.Stat(b.flag); err != nil {
+			t.Errorf("answer %d with no flag file: %v", n, err)
+		}
+		if bad := b.not("1", groups...); bad != nil {
+			t.Errorf("answer %d before what they run froze: %q", n, bad)
+		}
+		if bad := b.not("0", starting); bad != nil {
+			t.Errorf("answer %d: frozen while it starts: %q", n, bad)
+		}
+		proxy := "system.slice/" + ProxyUnit
+		if n == 1 { // the proxy restarts: this answer names its old main process, and PID 1 starts the new one in a new cgroup
+			os.RemoveAll(filepath.Join(b.cg, proxy))
+			b.set("0", proxy)
+		} else if bad := b.not("0", proxy); n == 2 && bad != nil {
+			t.Errorf("the answer for the old process froze the new cgroup: %q", bad)
+		}
+		if n == 3 {
+			b.pids["user@70002.service"] = "ControlPID=0\nMainPID=44"
+		}
+	}
+	s.freeze(true)
+	if bad := b.not("1", slices.Concat(groups, running, []string{starting})...); bad != nil {
+		t.Errorf("not frozen: %q", bad)
+	}
+	if bad := b.not("0", slices.Concat([]string{down}, pid1, others)...); bad != nil {
+		t.Errorf("frozen: %q", bad)
+	}
+	if b.shows != 3 {
+		t.Errorf("%d questions to systemd, want 3: the start ended by the third", b.shows)
+	}
+
+	// down too: a dead rootd's fence froze it while it ran
+	b.set("1", slices.Concat([]string{down}, pid1, others)...)
+	s.agentMu.Lock() // the start waits for an account step
+	s.freeze(false)
+	if _, err := os.Stat(b.flag); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the flag file after the thaw: %v", err)
+	}
+	if bad := b.not("0", slices.Concat(groups, running, []string{starting, down})...); bad != nil {
+		t.Errorf("not thawed: %q", bad)
+	}
+	if bad := b.not("1", slices.Concat(pid1, others)...); bad != nil {
+		t.Errorf("thawed, though the fence never freezes them: %q", bad)
+	}
+	time.Sleep(20 * time.Millisecond)
+	b.mu.Lock()
+	if len(b.starts) != 0 {
+		t.Errorf("started beside an account step: %q", b.starts)
+	}
+	b.mu.Unlock()
+	s.agentMu.Unlock()
+	if got := b.started(); got != "--no-block user@70001.service user@71001.service" {
+		t.Errorf("started after the thaw: %s", got)
+	}
+
+	// a start that systemd let through just before the flag file: its cgroup comes after the fence opened the files
+	b.onShow = func(n int) {
+		if n == 4 {
+			b.set("0", late)
+		}
+	}
+	s.freeze(true)
+	if bad := b.not("1", late); bad != nil {
+		t.Errorf("not frozen: %q", bad)
+	}
+
+	// with no answer from systemd the fence still comes up, and soon when systemctl hangs. A user manager that comes up
+	// while the fence waits for the answer freezes too
+	bin, wait, meanwhile := t.TempDir(), fenceAsk, manager(71003)
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexec sleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	fenceAsk = 100 * time.Millisecond
+	defer func() { fenceAsk = wait }()
+	for name, ctl := range map[string]func(...string) ([]byte, error){"none": nil, "an error": func(...string) ([]byte, error) {
+		b.set("0", meanwhile)
+		return nil, errors.New("Connection timed out")
+	}} {
+		s.cfg.Systemctl = ctl
+		all := slices.Concat(groups, running, []string{starting, late, down})
+		b.set("0", all...)
+		t0 := time.Now()
+		s.freeze(true)
+		if bad := b.not("1", all...); bad != nil || time.Since(t0) > 10*time.Second {
+			t.Errorf("systemd's answer %s: not frozen after %v: %q", name, time.Since(t0), bad)
+		}
+	}
+	if bad := b.not("1", meanwhile); bad != nil {
+		t.Errorf("not frozen: %q", bad)
+	}
+}
+
+// The fence's uid pattern is the band of agents and apps. None of the units that it freezes has a command that PID 1
+// starts after the main process: PID 1 would hang on it in a frozen unit (#898). While the fence is up systemd starts none
+// of them but the two brokers. An OS plan's fetch, which writes outside 2/0, starts then too.
+func TestFencedUnits(t *testing.T) {
+	for uid := range 100000 {
+		in, err := filepath.Match(fencedUIDs, strconv.Itoa(uid))
+		if err != nil || in != (uid >= accounts.UIDBase && uid < accounts.UIDEnd) {
+			t.Fatalf("uid %d: %v %v", uid, in, err)
+		}
+	}
+	fetch := func(id string) string {
+		a, err := osplan.Unit{Mode: osplan.ModeLists, ID: id, Work: "/w", Etc: "/e", Exe: "/x", Arch: "arm64"}.Argv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(a, "\n")
+	}
+	units := map[string]string{"an agent's user@": accounts.Agent{N: 1, Name: "a"}.UserDropIn(), "an app's user@": accounts.App{M: 1}.UserDropIn(),
+		"osbuild-pull@": strings.Join(pull.Props(""), "\n"), "osbuild-fetch@task-": fetch("task-1"), "osbuild-image@": strings.Join(build.Props(), "\n")}
+	for u, text := range units {
+		if !strings.Contains(text, "\n"+quota.FenceAssert) {
+			t.Errorf("%s starts while the fence is up", u)
+		}
+	}
+	if strings.Contains(fetch("plan-1"), quota.FenceAssert) {
+		t.Error("an OS plan's fetch doesn't start while the fence is up")
+	}
+	for _, u := range frozenSvcs {
+		b, err := os.ReadFile(filepath.Join("../../systemd", u))
+		if err != nil {
+			t.Fatal(err)
+		}
+		units[u] = string(b)
+	}
+	later := regexp.MustCompile(`(?m)^(ExecStartPost|ExecReload|ExecStop|ExecStopPost)=.*$`)
+	for u, text := range units {
+		if m := later.FindString(text); m != "" {
+			t.Errorf("%s: %s", u, m)
+		}
+	}
+}
+
+// #79: inconsistent qgroups freeze every agent's user manager and refuse writing ops BUSY with one alert; a failed rescan
+// keeps the fence; only a rescan that leaves the flag at 0 thaws, and reads still pass while it is up. #311:
+// agentbox-git freezes too, and the admin ops whose effect runs in it, an approval and remote.set, are BUSY with no call
+// to it. #746: so does every app's user manager, also one that an app's removal still stops.
 func TestQuotaFence(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	cg := t.TempDir()
 	a, err := accounts.Add(db, "claude", 0, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -42,32 +311,11 @@ func TestQuotaFence(t *testing.T) {
 	if _, err := accounts.Retire(db, "gone", time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
-	sliceOf := func(uid int) string { return filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(uid)+".slice") }
-	slice, appSlice, oldSlice := sliceOf(a.UID()), sliceOf(web.UID()), sliceOf(old.UID())
-	for _, d := range []string{slice, appSlice, oldSlice} {
-		if err := os.MkdirAll(d, 0o755); err != nil || os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644) != nil {
-			t.Fatal(err)
-		}
-	}
-	proxy := filepath.Join(cg, "system.slice", ProxyUnit) // the proxy fills data/cache (§6.2), so it freezes too
-	gitcg := filepath.Join(cg, "system.slice", GitUnit)   // and agentbox-git writes git/ (#311)
-	for _, d := range []string{proxy, gitcg} {
-		if err := os.MkdirAll(d, 0o755); err != nil || os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0"), 0o644) != nil {
-			t.Fatal(err)
-		}
-	}
-	frozen := func() string {
-		b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze"))
-		p, _ := os.ReadFile(filepath.Join(proxy, "cgroup.freeze"))
-		w, _ := os.ReadFile(filepath.Join(appSlice, "cgroup.freeze"))
-		if o, _ := os.ReadFile(filepath.Join(oldSlice, "cgroup.freeze")); string(o) != "0" {
-			return "the retired app's slice " + string(o)
-		}
-		if g, _ := os.ReadFile(filepath.Join(gitcg, "cgroup.freeze")); string(p) != string(b) || string(g) != string(b) || string(w) != string(b) {
-			return "slice " + string(b) + ", app " + string(w) + ", proxy " + string(p) + ", git " + string(g)
-		}
-		return string(b)
-	}
+	box := newFenceBox(t)
+	// the proxy fills data/cache (§6.2) and agentbox-git writes git/ (#311), so they freeze too
+	writers := []string{manager(a.UID()), manager(web.UID()), manager(old.UID()), "system.slice/" + ProxyUnit, "system.slice/" + GitUnit}
+	box.set("0", writers...)
+	frozen := func() string { return box.frozen(writers...) }
 	flag, rescanErr, rescans, limits := true, errors.New("no space"), 0, 0
 	var alerts atomic.Int32
 	var gitCalls []any
@@ -76,8 +324,11 @@ func TestQuotaFence(t *testing.T) {
 			Subjects []taintSubject `json:"subjects"`
 		}{}}, nil
 	}
-	s := &server{db: db, tasks: &tasks{query: clean}, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil },
-		TestWrite: func(string, map[string]any) (map[string]any, error) { return nil, nil }, Version: "0.6.0", UpdatePolicy: filepath.Join(cg, "update-policy")},
+	cfg := box.config()
+	cfg.Alert = func(_, _ string) error { alerts.Add(1); return nil }
+	cfg.TestWrite = func(string, map[string]any) (map[string]any, error) { return nil, nil }
+	cfg.Version, cfg.UpdatePolicy = "0.6.0", filepath.Join(t.TempDir(), "update-policy")
+	s := &server{db: db, tasks: &tasks{query: clean}, cfg: cfg,
 		audit: func(map[string]any) error { return nil },
 		auditQ: func(map[string]any) (map[string]any, error) { // the head a run row's P names (#351)
 			return map[string]any{"ok": true, "head": map[string]any{"segment": 1, "seq": 1, "hash": strings.Repeat("a", 64)}}, nil
@@ -145,9 +396,7 @@ func TestQuotaFence(t *testing.T) {
 	if rep := s.admin(set, peer{}); rep["ok"] != true || fmt.Sprint(gitCalls) != "[remote.lookup repo.create]" {
 		t.Fatalf("remote.set after the thaw: %v, agentbox-git calls %v", rep, gitCalls)
 	}
-	for _, d := range []string{slice, appSlice, proxy, gitcg} { // someone else's freeze: a consistent check keeps it
-		os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("1"), 0o644)
-	}
+	box.set("1", writers...) // someone else's freeze: a consistent check keeps it
 	s.checkQuota()
 	if frozen() != "1" || alerts.Load() != 1 || limits != 2 {
 		t.Fatalf("consistent check: freeze %q, %d alerts, %d limit moves", frozen(), alerts.Load(), limits)
@@ -156,10 +405,25 @@ func TestQuotaFence(t *testing.T) {
 	if f, _ := s.checkQuota(); f || frozen() != "0" {
 		t.Fatalf("start: fenced %v, freeze %q", f, frozen())
 	}
+	// #898: appsUp starts the apps' user managers once the fence is down, and systemd starts none before the whole thaw.
+	// A FIFO with no reader yet holds the thaw.
+	fifo, done := filepath.Join(box.cg, writers[0], "cgroup.freeze"), make(chan struct{})
+	if err := errors.Join(os.Remove(fifo), syscall.Mkfifo(fifo, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	s.fenced.Store(true)
+	os.WriteFile(box.flag, nil, 0o600)
+	go func() { s.checkQuota(); close(done) }()
+	time.Sleep(20 * time.Millisecond)
+	if _, err := os.Stat(box.flag); err != nil || !s.fenced.Load() {
+		t.Errorf("the fence is down before its thaw ends: fenced %v, flag file %v", s.fenced.Load(), err)
+	}
+	os.ReadFile(fifo)
+	<-done
 }
 
 // #209: a check that reads the flag 0 ends the episode, also when a rescan rootd did not run cleared it, so the next
-// one alerts again. A flag that can't be read (quotas off) fences as a set one does: slices frozen, writing ops BUSY,
+// one alerts again. A flag that can't be read (quotas off) fences as a set one does: agents frozen, writing ops BUSY,
 // one ALERT; the rescan fails while quotas are off, so the fence holds until a check reads the flag 0.
 func TestQuotaFenceUnreadable(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
@@ -171,15 +435,14 @@ func TestQuotaFenceUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cg := t.TempDir()
-	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
-	if err := os.MkdirAll(slice, 0o755); err != nil || os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("0"), 0o644) != nil {
-		t.Fatal(err)
-	}
-	frozen := func() string { b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze")); return string(b) }
+	box := newFenceBox(t)
+	box.set("0", manager(a.UID()))
+	frozen := func() string { return box.frozen(manager(a.UID())) }
 	flag, readErr := true, error(nil)
 	var alerts atomic.Int32
-	s := &server{db: db, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, _ string) error { alerts.Add(1); return nil }},
+	cfg := box.config()
+	cfg.Alert = func(_, _ string) error { alerts.Add(1); return nil }
+	s := &server{db: db, cfg: cfg,
 		audit:        func(map[string]any) error { return nil },
 		inconsistent: func() (bool, error) { return flag, readErr },
 		qrescan:      func() error { return errors.New("btrfs quota rescan: quota not enabled") }}
@@ -226,16 +489,15 @@ func TestQuotaFenceCounting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cg := t.TempDir()
-	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
-	if err := os.MkdirAll(slice, 0o755); err != nil || os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("1"), 0o644) != nil {
-		t.Fatal(err) // a freeze a dead rootd left
-	}
-	frozen := func() string { b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze")); return string(b) }
+	box := newFenceBox(t)
+	box.set("1", manager(a.UID())) // a freeze a dead rootd left
+	frozen := func() string { return box.frozen(manager(a.UID())) }
 	counted, rescans, probes := false, 0, 0
 	var rescanErr, probeErr error
 	var alerts []string
-	s := &server{db: db, cfg: Config{Tasks: TaskConfig{Cgroup: cg}, Alert: func(_, m string) error { alerts = append(alerts, m); return nil }},
+	cfg := box.config()
+	cfg.Alert = func(_, m string) error { alerts = append(alerts, m); return nil }
+	s := &server{db: db, cfg: cfg,
 		audit:        func(map[string]any) error { return nil },
 		inconsistent: func() (bool, error) { return false, nil },
 		qrescan: func() error {
@@ -277,7 +539,9 @@ func TestQuotaFenceCounting(t *testing.T) {
 
 // #516: rootd's first check runs before READY=1, and a repair can take minutes. A flag at 0 whose probe write goes
 // uncounted needs one, so it runs after the start returns, as a set flag's does, with writing ops refused until a
-// probe counts. With accounting on, the start's own check thaws a freeze a dead rootd left before it returns.
+// probe counts. The fence is up when the start returns: the user managers start after READY=1 (#898). With accounting
+// on, the start's own check thaws a freeze a dead rootd left before it returns, and starts the user managers that the
+// dead one's fence kept down.
 func TestQuotaStartRepairsLate(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -288,21 +552,12 @@ func TestQuotaStartRepairsLate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cg := t.TempDir()
-	slice := filepath.Join(cg, "user.slice", "user-"+strconv.Itoa(a.UID())+".slice")
-	left := func() {
-		if err := os.WriteFile(filepath.Join(slice, "cgroup.freeze"), []byte("1"), 0o644); err != nil {
-			t.Fatal(err) // a freeze a dead rootd left
-		}
-	}
-	if err := os.MkdirAll(slice, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	left()
-	frozen := func() string { b, _ := os.ReadFile(filepath.Join(slice, "cgroup.freeze")); return string(b) }
+	box := newFenceBox(t)
+	box.set("0", manager(a.UID()))
+	frozen := func() string { return box.frozen(manager(a.UID())) }
 	var counted atomic.Bool
 	release := make(chan struct{})
-	s := &server{db: db, cfg: Config{Tasks: TaskConfig{Cgroup: cg}},
+	s := &server{db: db, cfg: box.config(),
 		audit:        func(map[string]any) error { return nil },
 		inconsistent: func() (bool, error) { return false, nil },
 		qrescan:      func() error { <-release; counted.Store(true); return nil },
@@ -328,9 +583,19 @@ func TestQuotaStartRepairsLate(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s.fenceMu.Unlock()
-	left() // accounting on
+	if got := box.started(); got != "--no-block user@70001.service" {
+		t.Errorf("after the repair: started %s", got)
+	}
+	box.set("1", manager(a.UID())) // accounting on, and a fence a dead rootd left
+	os.WriteFile(box.flag, nil, 0o600)
 	if s.startQuota(); s.fenced.Load() || frozen() != "0" {
 		t.Fatalf("accounting on: fenced %v, freeze %q", s.fenced.Load(), frozen())
+	}
+	if _, err := os.Stat(box.flag); err == nil {
+		t.Error("the dead rootd's flag file is still there")
+	}
+	if got := box.started(); got != "--no-block user@70001.service" {
+		t.Errorf("a start with accounting on: started %s", got)
 	}
 }
 
@@ -368,7 +633,9 @@ func TestSnapshotFences(t *testing.T) {
 		rescanned := make(chan struct{}, 1)
 		hold := filepath.Join(t.TempDir(), "hold")
 		os.WriteFile(hold, nil, 0o600)
-		s := &server{db: r.db, tasks: r.t, cfg: Config{Tasks: TaskConfig{Cgroup: t.TempDir()}, QuotaHold: hold},
+		cfg := newFenceBox(t).config()
+		cfg.QuotaHold = hold
+		s := &server{db: r.db, tasks: r.t, cfg: cfg,
 			audit:        func(map[string]any) error { return nil },
 			inconsistent: func() (bool, error) { return flag.Load(), c.readErr },
 			qrescan:      func() error { flag.Store(false); rescanned <- struct{}{}; return nil }}
@@ -593,5 +860,13 @@ func TestFenceDenyLogs(t *testing.T) {
 	d, _ := rep["denial"].(ops.Denial)
 	if l := fenceLines(); d.Code != "BUSY" || len(l) != 1 || !strings.HasSuffix(l[0], "DENY by=floor op=task.new code=BUSY rule=floor.quota_fence id="+d.ID) {
 		t.Fatalf("task.new while fenced: %v; logged %q", rep, l)
+	}
+}
+
+// #949: a clear or a review that the fence stops is refused with the sentence that every other op gets.
+func TestFenceSentence(t *testing.T) {
+	const want = "qgroups are inconsistent: writing ops wait for the rescan"
+	if got := fenceReply("taint.clear")["error"]; got != want || ops.ReviewRefusals["quota_fence"] != want {
+		t.Errorf("rootd says %q, and ops.ReviewRefusals %q", got, ops.ReviewRefusals["quota_fence"])
 	}
 }

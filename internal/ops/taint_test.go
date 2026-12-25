@@ -3,6 +3,7 @@ package ops
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,12 +12,40 @@ import (
 	"testing"
 )
 
+func taintLike(k string) bool { return strings.Contains(strings.ToLower(k), "taint") }
+
+// taintKeys are the keys inside o's agent-visible outputs whose name says taint, each with its path and its type. A key of
+// free metadata is another agent's own text, so it has no schema to be in.
+func taintKeys(o Op) []string {
+	var got []string
+	var in func(at string, s js)
+	in = func(at string, s js) {
+		if it, ok := s["items"].(js); ok {
+			in(at, it)
+		}
+		props, _ := s["properties"].(js)
+		for _, k := range slices.Sorted(maps.Keys(props)) {
+			p := props[k].(js)
+			if taintLike(k) {
+				got = append(got, fmt.Sprintf("%s/%s %s", at, k, p["type"]))
+			}
+			in(at+"/"+k, p)
+		}
+	}
+	for _, f := range o.Out {
+		if d, ok := kinds[f.Kind]; ok {
+			in(o.Name+" "+f.Name, d.schema)
+		}
+	}
+	return got
+}
+
 // X-G1, one taint shape: in gen/denial.v1.json, gen/ask.v1.json and gen/mcp-tools.json, in the Go types of every reply
 // a task reads (a denial, an ask.quote's and an ask.status's), and in every result field CheckResult lets an op's reply
 // carry, the only field whose name says taint is taint, which is exactly {tainted, workspaceBound}, two booleans that
-// are always there. A denial (the NEEDS_SIGNATURE), ask.quote and ask.status each carry it.
+// are always there. A denial (the NEEDS_SIGNATURE), ask.quote and ask.status each carry it. Inside a result, a fact and a
+// bus task's provenance have tainted, a boolean: the item's own mark, not the task's (#949).
 func TestOneTaintShape(t *testing.T) {
-	taintLike := func(k string) bool { return strings.Contains(strings.ToLower(k), "taint") }
 	const shape = `{"additionalProperties":false,"properties":{"tainted":{"type":"boolean"},"workspaceBound":{"type":"boolean"}},` +
 		`"required":["tainted","workspaceBound"],"type":"object"}`
 	carried := map[string]bool{}
@@ -110,6 +139,10 @@ func TestOneTaintShape(t *testing.T) {
 		names := slices.Clone(resultFields(o.Name))
 		for _, f := range o.Out {
 			names = append(names, f.Name)
+			// one with a kind passes only in its grammar, which the values below may miss
+			if f.Kind != "" && taintLike(f.Name) {
+				t.Errorf("%s's result has the output %s", o.Name, f.Name)
+			}
 		}
 		for _, k := range names {
 			for _, v := range []string{`true`, `1`, `"origin"`, `"` + oid + `"`, `"` + digest + `"`, `{}`, `[]`} {
@@ -121,6 +154,19 @@ func TestOneTaintShape(t *testing.T) {
 				}
 			}
 		}
+	}
+	// and every key inside such a field, at any depth
+	var inside []string
+	for _, o := range mcpOps(Registry) {
+		inside = append(inside, taintKeys(o)...)
+	}
+	if want := []string{"bus.task.get task/metadata/agentbox.dev/provenance/v1/tainted boolean", "memory.read facts/tainted boolean"}; !slices.Equal(inside, want) {
+		t.Errorf("keys inside a result that say taint:\n got %q\nwant %q", inside, want)
+	}
+	kinds["nested"] = object(nil, col{"notes", listOf(0, 1, object(nil, col{"from?", object(nil, col{"taintSource", title})}), "")})
+	t.Cleanup(func() { delete(kinds, "nested") })
+	if got := taintKeys(Op{Name: "x.y", Out: []Field{obj("z").is("nested")}}); !slices.Equal(got, []string{"x.y z/notes/from/taintSource string"}) {
+		t.Errorf("a nested taintSource: %q", got)
 	}
 	// the probe finds the outputs a task does see
 	for _, w := range []string{"repo.push oid", "gh.pr.create headOid", "net.allow_domain alreadyAllowed", "gh.pr.read pr", "repo.merge oid"} {

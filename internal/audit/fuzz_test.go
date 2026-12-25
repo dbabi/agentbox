@@ -77,6 +77,26 @@ func fakeServer(tb testing.TB, dir string, segmentBytes int64) *Server {
 	return s
 }
 
+// m8Seeds are records of milestone 8, which auditd takes from agentboxd in this order (#949): the two that are only
+// logged, then an op of agentboxd with its text hashed, and its RESULT. TestHandleSeeds shows that it takes them.
+var m8Seeds = []string{
+	`{"type":"BUS_STRIP","task":"task_01JF0000000000000000000000","op":"bus.task.send","count":2}`,
+	`{"type":"PAD_OVERRUN","op":"bus.task.get","code":"NOT_FOUND_OR_NOT_OWNED","ms":7}`,
+	`{"type":"INTENT","opId":"op_01JF0000000000000000000001","name":"memory.write","agent":"a","args":{"scope":"agent/a","title":{"sha256":"` +
+		strings.Repeat("4", 64) + `","len":9},"body":{"sha256":"` + strings.Repeat("5", 64) + `","len":40}},"taintEpochs":{}}`,
+	`{"type":"RESULT","opId":"op_01JF0000000000000000000001","name":"memory.write","status":"executed","outputs":{"id":` +
+		`"fact_01JF0000000000000000000000","state":"active","bound":false}}`,
+}
+
+func TestHandleSeeds(t *testing.T) {
+	s := fakeServer(t, t.TempDir(), 4096)
+	for _, l := range m8Seeds {
+		if rep := s.Handle("agentboxd", 1000, 42, []byte(l)); !rep.OK {
+			t.Errorf("%s: %+v", l, rep)
+		}
+	}
+}
+
 // FuzzHandle sends a short history of request lines (one per input line; sel[i] picks line i's producer) to a fresh
 // auditd, so a crasher holds every line that built the state it needs (writers, subjects, ops, rotation) and replays
 // the same way under go test. After every line the chain must still verify.
@@ -118,6 +138,14 @@ func FuzzHandle(f *testing.F) {
 		`{"type":"TAINT","subject":"task:task_01JF0000000000000000000000","source":"connect:example.com"}`,
 		`{"type":"LLM","task":"task_01JF0000000000000000000000","agent":"a","vendor":"local","requestTainted":true}`,
 	}
+	// #949: a record with a key more, one that counts nothing, and an INTENT whose signer only rootd may name
+	for _, l := range append(slices.Clone(m8Seeds), strings.Replace(m8Seeds[0], `"op"`, `"agent":"a","op"`, 1), strings.Replace(m8Seeds[0], `:2`, `:0`, 1),
+		strings.Replace(m8Seeds[2], `"agent"`, `"signer":"boxadmin:ssh","agent"`, 1)) {
+		for i := range producers {
+			f.Add([]byte{uint8(i)}, []byte(l))
+		}
+	}
+	f.Add([]byte{1}, []byte(strings.Join(m8Seeds, "\n")))
 	for _, l := range seeds {
 		for i := range producers {
 			f.Add([]byte{uint8(i)}, []byte(l))

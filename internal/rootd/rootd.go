@@ -43,6 +43,7 @@ import (
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/taskrun"
 
 	_ "modernc.org/sqlite"
 )
@@ -67,6 +68,7 @@ type Config struct {
 	ArchiveDir     string        // the removed agents' archives (the dir of accounts.Agent.Archive) unless a test sets it
 	Alert          func(title, msg string) error
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
+	QuotaFlag      string        // the file that exists while the quota fence is up; "" is quota.FenceFlag: tests set it
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	OSHold         string        // AGENTBOX_TEST_OS_HOLD: while <dir>/<step> exists, an os row waits before that step (osStep; test VMs only)
@@ -158,9 +160,9 @@ func OpenDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
+	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -401,7 +403,7 @@ func Run(cfg Config) error {
 	}
 	boot, _ := fw.Clock()
 	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
-		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset}
+		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset, release: cfg.Version}
 	if ob != nil {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
@@ -631,6 +633,8 @@ type server struct {
 
 	llm    llmState   // llm.recycle and the model watch (llm.go, #287)
 	credMu sync.Mutex // secret.set and the placeholders: one credential write and its unit restart at a time
+	// loginMu guards the saved Claude logins (attachlogin.go, #370): a row and its file in session-home change together
+	loginMu sync.Mutex
 
 	alertMu sync.Mutex // taskAlert and cacheAlert: one decision at a time
 
@@ -796,6 +800,9 @@ type request struct {
 	Origin string `json:"origin,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	Probe  string `json:"probe,omitempty"` // gate task.stop: the isolation check a task failed (taskrun.ProbeChecks)
+	// gate task.stop: the CLI a task ended on before it ran; gate task.probed: the version of cli, which runs now (#122)
+	CLIBelowFloor *taskrun.CLISeen `json:"cliBelowFloor,omitempty"`
+	Version       string           `json:"version,omitempty"`
 	// gate task.stop (#355): the digest and length of the result the task posted, as agentboxd got it, and its
 	// task-reported denials. Raw: rootd checks them itself, and a bad one never refuses the stop (keepResult)
 	Result   json.RawMessage `json:"result,omitempty"`
@@ -818,7 +825,7 @@ type request struct {
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key
 	Budgets *string `json:"budgets,omitempty"`
-	// secret.set (#108): the value, which rootd encrypts and never logs or audits
+	// secret.set (#108): the value, which rootd encrypts and never logs or audits; attach.login (#370): the Claude login
 	Value *string `json:"value,omitempty"`
 	// task new --ack-secrets (#104): the credential count the admin acknowledges
 	AckSecrets int `json:"ackSecrets,omitempty"`
@@ -936,10 +943,13 @@ func (s *server) handle(sock string, p peer, r request) reply {
 	case sock == sockGate && r.Op == "onfailure.wait":
 		return s.onfailureWait(r)
 	case sock == sockGate && r.Op == "task.probed":
-		return s.tasks.probed(r.Task)
+		return s.tasks.probed(r.Task, taskrun.CLISeen{CLI: r.CLI, Version: r.Version})
 	case sock == sockGate && r.Op == "task.stop":
 		if r.Probe != "" {
 			s.tasks.probeFailed(r.Task, r.Probe)
+		}
+		if r.CLIBelowFloor != nil {
+			s.tasks.cliBelowFloor(r.Task, *r.CLIBelowFloor)
 		}
 		s.tasks.keepResult(r.Task, r.Result, r.Reported)
 		return s.tasks.stop(r.Task, r.Reason)
@@ -991,6 +1001,10 @@ func (s *server) admin(r request, p peer) reply {
 		return s.cachePurge(r)
 	case "secret.set":
 		return s.secretSet(r)
+	case "attach.login":
+		return s.attachLogin(r)
+	case "attach.logout":
+		return s.attachLogout(r)
 	case "budget.set":
 		return s.budgetSet(r)
 	case "remote.set":
@@ -1025,10 +1039,10 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// the triage agent (#755), the OS lock (#29), the task image (#757), the local LLM's model and instances (#287), and
-		// decide's socket (#31)
+		// the triage agent (#755), the OS lock (#29), the task image (#757), the agent CLIs' floors (#122), the local LLM's
+		// model and instances (#287), and decide's socket (#31)
 		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"os": s.osStatus(), "image": s.imageStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
+			"os": s.osStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
@@ -1093,7 +1107,13 @@ func (s *server) admin(r request, p peer) reply {
 		if err != nil {
 			return reply{"ok": false, "error": err.Error()}
 		}
-		return reply{"ok": true, "blocks": l}
+		rep := reply{"ok": true, "blocks": l}
+		if ls, err := attach.Logins(s.db); err != nil {
+			return reply{"ok": false, "error": err.Error()}
+		} else if len(ls) > 0 {
+			rep["logins"] = ls
+		}
+		return rep
 	case "attach.rescan":
 		return s.rescan(r.Name, r.AckRestart)
 	case "attach.changes":

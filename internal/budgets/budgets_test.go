@@ -1,6 +1,7 @@
 package budgets
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,6 +153,52 @@ func TestMilestone7Keys(t *testing.T) {
 		"workspace.snapshots_task": 3, "onfailure.tasks_per_day": 5, "kernel.stale_alert_days": 7, "kernel.stale_deny_days": 14} {
 		if _, ok := Defaults[k]; !ok || none.Get(k) != v {
 			t.Errorf("%s defaults to %d, want %d", k, none.Get(k), v)
+		}
+	}
+}
+
+// #949: the keys of the bus and memory, each with its default and its ends. A value one step outside is refused, and the
+// error names both ends; every value read back differs from the default, so a key that Parse drops fails. An earlier key
+// still starts at 0.
+func TestMilestone8Keys(t *testing.T) {
+	day := int64(24 * 3600 * 1000)
+	keys := map[string][3]int64{ // the default, the smallest and the largest value
+		"bus.messages_day": {500, 0, 100000}, "bus.artifact_bytes": {64 << 20, 0, 1 << 50}, "bus.keep_days": {7, 1, 365},
+		"memory.agent_max_rows": {2000, 0, 20000}, "memory.agent_max_bytes": {4 << 20, 0, 16 << 20}, "memory.bound_max_per_epoch": {50, 0, 1000},
+		"memory.bound_stale_ms": {7 * day, 60000, 30 * day}, "memory.digest_interval_ms": {day, 60000, 7 * day},
+	}
+	reads := func(k string, v int64) {
+		t.Helper()
+		if b, err := Parse(fmt.Sprintf("%s = %d", k, v)); err != nil || b.Get(k) != v {
+			t.Errorf("%s = %d: %v, %v", k, v, b, err)
+		}
+	}
+	// a file of the release before has none of these keys: it still parses, and each of them has its default
+	old, err := Parse("# Written by budget.set (ARCHITECTURE.md App. E); replace it with `agentbox budget set`.\n" +
+		"ask.per_task = 5\ncache.agent_max_bytes = 1073741824\nkeys.agent_day_share.claude = 200\nkeys.day_cap_cents = 500\n")
+	if err != nil || old.Get("ask.per_task") != 5 || old.Get("keys.day_cap_cents") != 500 || old.Get("keys.trace_cents") != 2000 {
+		t.Fatalf("the file of the release before reads as %v, %v", old, err)
+	}
+	for k, c := range keys {
+		if v := old.Get(k); v != c[0] {
+			t.Errorf("%s defaults to %d, want %d", k, v, c[0])
+		}
+		reads(k, c[1])
+		reads(k, c[2])
+		for _, v := range []int64{c[1] - 1, c[2] + 1} {
+			_, err := Parse(fmt.Sprintf("%s = %d", k, v))
+			if ends := fmt.Sprintf("%s is out of range: %d to %d", k, c[1], c[2]); err == nil || !strings.Contains(err.Error(), ends) {
+				t.Errorf("%s = %d: %v, want %q", k, v, err, ends)
+			}
+		}
+	}
+	reads("memory.digest_interval_ms", 0) // no digest
+	if _, err := Parse("memory.bound_stale_ms = 0"); err == nil {
+		t.Error("memory.bound_stale_ms = 0 parsed")
+	}
+	for k := range Defaults {
+		if _, ok := keys[k]; !ok {
+			reads(k, 0)
 		}
 	}
 }

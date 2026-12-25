@@ -21,11 +21,13 @@ import (
 	"time"
 
 	"agentbox/internal/broker"
+	"agentbox/internal/task"
 	"agentbox/internal/wsfs"
 )
 
-// CredFiles are the session-home files that hold subscription logins (§4.3): Claude's OAuth tokens and Codex's.
-var CredFiles = []string{".claude/.credentials.json", ".codex/auth.json"}
+// CredFiles are the session-home files that hold subscription logins (§4.3): the Claude login a person saved for their
+// attach sessions (#370), and the files Claude Code and Codex keep their own in.
+var CredFiles = []string{task.LoginFile, ".claude/.credentials.json", ".codex/auth.json"}
 
 // minToken keeps short values (ids, expiry times written as strings) out of the scan.
 const minToken = 20
