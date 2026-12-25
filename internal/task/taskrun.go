@@ -210,9 +210,9 @@ func (r *Runner) Decoys(c string) error {
 }
 
 // Taskrun is the container's PID 1 (§4.2): set up HOME, clean the env and start the forwarders (and the Go module
-// filter when rootd set the cache GOPROXY), fetch the task, probe
-// the isolation from inside, check the CLI's version against its floor and tell the gate that both passed, run the CLI
-// with the prompt on stdin, post the result with its END witness line. SIGTERM (the unit stopping) goes on to the CLI's process group; systemd SIGKILLs the rest after
+// filter when rootd set the cache GOPROXY), fetch the task, probe the isolation from inside, check the CLI's version
+// against its floor and tell the gate that both passed, run the CLI with the prompt on stdin, post the result with its
+// END witness line. SIGTERM (the unit stopping) goes on to the CLI's process group; systemd SIGKILLs the rest after
 // TimeoutStopSec, and the payload is inside the unit's cgroup.
 func Taskrun() int {
 	dl, _ := strconv.ParseInt(os.Getenv("AGENTBOX_DEADLINE"), 10, 64)
@@ -287,10 +287,10 @@ func (r *Runner) cli(rec *taskrun.Recorder, job Job, probeMS int64) int {
 }
 
 // Attachrun is an attach session's PID 1 (§4.2, #90): the task env cleaned, the egress and LLM forwarders to the
-// session's proxy and keys sockets (it has no git socket), a task's isolation probe and check of the CLI's version (#122),
-// then the CLI in the foreground of the session's terminal. A failure of either ends the session before the CLI starts,
-// on the admin's screen: a session has no gate socket to report it on. As PID 1 it
-// passes SIGTERM, SIGINT and SIGHUP on to the CLI's process group, reaps every orphan, and returns the CLI's exit code.
+// session's proxy and keys sockets (it has no git socket), a task's isolation probe and its check of the CLI's version
+// (#122), then the CLI in the foreground of the session's terminal. A failure of either ends the session before the CLI
+// starts, on the admin's screen: a session has no gate socket to report it on. As PID 1 it passes SIGTERM, SIGINT and
+// SIGHUP on to the CLI's process group, reaps every orphan, and returns the CLI's exit code.
 func Attachrun(session string, argv []string) int {
 	taskenv.Clean()
 	// no witness: rootd reads no attach session's denial lines; the log is for agentbox why

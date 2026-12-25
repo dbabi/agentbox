@@ -4,10 +4,10 @@
 // nothing before auditd ACKs its INTENT.
 //
 // It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt, and serves it to the
-// task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and version it is
-// about to run (#122), task.taint_self records the Go module
-// filter's taint with auditd (§6.2), and task.result ends the task through rootd's task.stop. At start, agentboxd re-registers
-// rootd's live tasks (task.list_live), so a running task survives an agentboxd restart (§2.1).
+// task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and version it runs
+// next (#122), task.taint_self records the Go module filter's taint with auditd (§6.2), and task.result ends the task
+// through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks (task.list_live), so a running task
+// survives an agentboxd restart (§2.1).
 //
 // shortcut: no agentboxd-executed ops (bus, memory: weeks 7-8). Prompts live in memory, so a task dispatched before an
 // agentboxd restart can't fetch its prompt after it (weeks 7-8 keep them in the bus tables).
@@ -688,12 +688,12 @@ func (s *Server) answer(t *task, line []byte) []byte {
 }
 
 // taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the job, task.probed says the
-// isolation probe passed and which CLI and version starts now, and goes on to rootd, and task.result ends the task through
-// rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe, or a CLI that
-// taskrun did not run as it is below its floor (#122), goes on to
-// rootd, which audits it and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails.
-// The stop carries result{sha256, len} of the params, which taskrun wrote to the witness as END (§5.6), and reported:
-// the id, code, what, op and subject of each of its denials that passes ParseDenial, at most ops.MaxReported (#355).
+// isolation probe passed and which CLI and version starts now, and goes on to rootd, and task.result ends the task
+// through rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe, or a
+// CLI that taskrun did not run because it is below its floor (#122), goes on to rootd, which audits it and alerts,
+// unless it comes after task.probed: then the CLI sent it, and the task just fails. The stop carries result{sha256, len}
+// of the params, which taskrun wrote to the witness as END (§5.6), and reported: the id, code, what, op and subject of
+// each of its denials that passes ParseDenial, at most ops.MaxReported (#355).
 //
 // shortcut: the result itself is only logged; the bus result rows of weeks 7-8 keep it.
 func (s *Server) taskCall(t *task, r rpcReq) []byte {

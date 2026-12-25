@@ -529,10 +529,9 @@ func TestTaskStopReport(t *testing.T) {
 }
 
 // #221: task.probed goes on to rootd with the CLI and its version (#122), and rootd keeps it on the task's registry row
-// and lists it in task.list_live. A task
-// rebound after an agentboxd restart takes it from that list, so a probe failure the CLI sends then is still not passed
-// on, and one sent before the probe passed still is. A task.probed rootd did not record is an error: taskrun stops
-// before the CLI.
+// and lists it in task.list_live. A task rebound after an agentboxd restart takes it from that list, so a probe failure
+// the CLI sends then is still not passed on, and one sent before the probe passed still is. A task.probed rootd did not
+// record is an error: taskrun stops before the CLI.
 func TestProbedRebind(t *testing.T) {
 	var sent []map[string]any
 	reply := `{"ok":true}`
