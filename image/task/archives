@@ -1,12 +1,15 @@
-# The task image's pinned archives that mise.lock does not hold (ARCHITECTURE.md §13, #757): npm, playwright-mcp with the
-# two Playwright packages it needs, the headless Chromium that Playwright version names, and markitdown with every wheel
-# it needs. Each line: SHA-256, architecture (amd64, arm64 or all), https URL, whose last element names the file. rootd
-# fetches the ones for its architecture from public addresses only, and nothing unpacks one whose bytes differ.
-# A new pin is at least 72 hours old. To bump Playwright, take playwright and playwright-core at the version
+# The task image's pinned archives that mise.lock does not hold (ARCHITECTURE.md §13, #757): npm, opencode, playwright-mcp
+# with the two Playwright packages it needs, the headless Chromium that Playwright version names, and markitdown with
+# every wheel it needs. Each line: SHA-256, architecture (amd64, arm64 or all), https URL, whose last element names the
+# file. rootd fetches the ones for its architecture from public addresses only, and nothing unpacks one whose bytes differ.
+# A new pin is at least 72 hours old. opencode is one binary per platform (#164): a new version passes hack/cli-gate.sh
+# first, with the arm64 one in hack/SHA256SUMS. To bump Playwright, take playwright and playwright-core at the version
 # playwright-mcp's package.json names, and Chromium at the version of chromium-headless-shell in playwright-core's
 # browsers.json. To bump markitdown, resolve markitdown[docx,outlook,pdf,pptx,xls,xlsx] for the image's Python with
 # only binary wheels, on both architectures.
 ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 all https://registry.npmjs.org/npm/-/npm-11.21.3.tgz
+c501695409f4150bcb26d4af4aca28692785c0927cc3a93a29c0c1eeb0ba2b44 arm64 https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.6.6.tgz
+9523a559ceaedf0479e3c41e4ab9c1e35d4ad979b63d9389266e9a1b064638a5 amd64 https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.6.6.tgz
 65a5a2034dadf3f21950a132027e93d8b88f18237caee0f34eee3d347b09c4a7 all https://registry.npmjs.org/@playwright/mcp/-/mcp-0.0.88.tgz
 63f4d0babb0b7669fb53ff5155dab1557f8ca33bee17bb0478d4771d0bfd8931 all https://registry.npmjs.org/playwright/-/playwright-1.67.0-alpha-2026-12-17.tgz
 4cd0cba24275f0d7fbda71e441642005e8f7f0fc937f09ed7bf3d53c5ed899f1 all https://registry.npmjs.org/playwright-core/-/playwright-core-1.67.0-alpha-2026-12-17.tgz

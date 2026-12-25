@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// The replay corpus (#18): the requests the pinned Claude Code and Codex sent in hack/keys-gate.sh, through the
+// The replay corpus (#18): the requests the pinned Claude Code, Codex and opencode sent in hack/keys-gate.sh, through the
 // in-task forwarder to keys and on to the vendors' stand-in, which keeps each body. -record turns that file into
 // testdata/replay: the shape of each request with its text replaced (every string but the closed-vocabulary ones the
 // schema reads), so the corpus holds no prompt, tool description or system text. TestReplay checks that keys passes
@@ -63,7 +63,8 @@ func scrub(v any, parent string) any {
 	return v
 }
 
-var reUA = regexp.MustCompile(`^(claude-cli|codex_cli_rs|codex_exec)/([0-9][0-9.]*)`)
+// opencode's User-Agent is opencode/latest/<version>/cli.
+var reUA = regexp.MustCompile(`^(claude-cli|codex_cli_rs|codex_exec|opencode)/(?:latest/)?([0-9][0-9.]*)`)
 
 func TestReplay(t *testing.T) {
 	dir := filepath.Join("testdata", "replay")
@@ -126,10 +127,13 @@ func TestReplay(t *testing.T) {
 				clis["an agent_message item"]++
 			}
 		}
-		// #101: each CLI's first turn calls agentbox mcp's ask.status, so the corpus lists its tools and carries its view
+		// #101: each CLI's first turn calls agentbox mcp's ask.status, so the corpus lists its tools and carries its view;
+		// opencode's on both vendors' APIs (#164)
 		if cli := "codex"; r.MCP != "" {
 			if strings.HasPrefix(r.CLI, "claude-cli ") {
 				cli = "claude"
+			} else if strings.HasPrefix(r.CLI, "opencode ") {
+				cli = "opencode " + r.Path
 			}
 			clis[cli+" mcp "+r.MCP]++
 		}
@@ -141,8 +145,8 @@ func TestReplay(t *testing.T) {
 			clis["a request after a compaction"]++
 		}
 	}
-	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 {
-		t.Errorf("the corpus needs both CLIs: %v", clis)
+	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 || clis["opencode"] == 0 {
+		t.Errorf("the corpus needs all three CLIs: %v", clis)
 	}
 	for _, typ := range []string{"tool_use", "tool_result", "thinking", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"} {
 		if clis[typ] == 0 {
@@ -159,7 +163,8 @@ func TestReplay(t *testing.T) {
 			t.Errorf("the corpus has no Codex request tagged as %s: record it again from a keys gate run whose Codex task compacted", k)
 		}
 	}
-	for _, k := range []string{"claude mcp offered", "claude mcp result", "codex mcp offered", "codex mcp result"} {
+	for _, k := range []string{"claude mcp offered", "claude mcp result", "codex mcp offered", "codex mcp result", "opencode /v1/messages mcp offered",
+		"opencode /v1/messages mcp result", "opencode /v1/responses mcp offered", "opencode /v1/responses mcp result"} {
 		if clis[k] == 0 {
 			t.Errorf("the corpus has no %s request: record it again from a keys gate run whose CLIs took agentbox mcp's tool turn (#101)", k)
 		}
@@ -217,10 +222,11 @@ func TestReplayPins(t *testing.T) {
 		}
 		cc := regexp.MustCompile(`CC=anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz`).FindSubmatch(b)
 		cx := regexp.MustCompile(`CX=openai-codex-([0-9.]+)-linux-arm64\.tgz`).FindSubmatch(b)
-		if cc == nil || cx == nil {
-			t.Fatalf("%s: no CC= or CX= pin", g)
+		oc := regexp.MustCompile(`OC=opencode-cli-linux-arm64-([0-9.]+)\.tgz`).FindSubmatch(b)
+		if cc == nil || cx == nil || oc == nil {
+			t.Fatalf("%s: no CC=, CX= or OC= pin", g)
 		}
-		for k, v := range map[string]string{"claude-cli": string(cc[1]), "codex": string(cx[1])} {
+		for k, v := range map[string]string{"claude-cli": string(cc[1]), "codex": string(cx[1]), "opencode": string(oc[1])} {
 			if p, ok := pins[k]; ok && p != v {
 				t.Fatalf("%s pins %s %s, another gate %s", g, k, v, p)
 			}

@@ -14,9 +14,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"agentbox/internal/image"
+	"agentbox/internal/keys"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/taskenv"
@@ -107,7 +109,7 @@ func Argv(s Spec) []string {
 	}
 	a = append(a, "-e", "HOME=/home/agent", "-e", "CODEX_HOME=/home/agent/.codex", "-e", "ANTHROPIC_BASE_URL="+LLM+"/anthropic",
 		"-e", "ANTHROPIC_API_KEY="+LLMKey)
-	for _, e := range append(slices.Clone(ClaudeQuiet), ClaudeKeys...) {
+	for _, e := range slices.Concat(ClaudeQuiet, ClaudeKeys, OpencodeQuiet) {
 		a = append(a, "-e", e)
 	}
 	a = append(a, "-e", "AGENTBOX_DEADLINE="+strconv.FormatInt(s.Deadline.UnixMilli(), 10),
@@ -182,6 +184,55 @@ enabled = false
 [mcp_servers.agentbox.identity]
 command = { executable = "/usr/local/bin/agentbox", args = [{ match = "exact", value = "mcp" }] }
 `
+
+// OpencodeQuiet leaves opencode its system config alone (OpencodeJSON): no config from the workspace, no update, no model
+// list from the network and nothing of Claude Code's (#164; opencode.ai/docs/config). The exports take the place of its
+// config dir in HOME: a task can't write there, and the one file opencode reads in them is agentbox's AGENTS.md (§8).
+var OpencodeQuiet = []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
+	"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_CONFIG_DIR=/opt/agentbox/exports"}
+
+// OpencodeJSON is opencode's system config, /etc/opencode/opencode.json in the task image. From 2.2.3 on it outranks user
+// and project config, and its policies stop a denied plugin, MCP server or skill before anything of it is installed,
+// started or read (opencode.ai/docs/policies). The last policy that matches decides. A provider needs an allow of its
+// integration's too.
+//
+// No policy covers these, so they are settings: a formatter or language server runs a program of the workspace's or one
+// from the network, and AGENTS.md is named here since OpencodeQuiet turns off the search that finds it. The rest keeps a
+// task's requests inside keys' closed schema (#18): no thinking block binding, whose beta keys refuses, and HTTP, as
+// OpenAI's models get a WebSocket by default. No title request and no snapshots: nobody sees the one or undoes with the
+// others, which copy each file that changes into HOME, and so into memory.
+func OpencodeJSON() string {
+	var policies []any
+	for _, p := range []string{"deny plugin.use *", "deny mcp.use *", "allow mcp.use agentbox", "deny skill.use *", "deny websearch.use *",
+		"deny integration.connect *", "deny integration.use *", "allow integration.use anthropic", "allow integration.use openai",
+		"deny provider.use *", "allow provider.use anthropic", "allow provider.use openai"} {
+		f := strings.Fields(p)
+		policies = append(policies, map[string]string{"effect": f[0], "action": f[1], "resource": f[2]})
+	}
+	claude := map[string]any{}
+	for _, m := range keys.Models("anthropic") {
+		claude[m] = map[string]any{"compatibility": map[string]any{"supportsThinkingBlockBinding": false}}
+	}
+	b, _ := json.MarshalIndent(map[string]any{
+		"$schema":      "https://opencode.ai/config.json",
+		"model":        "anthropic/claude-opus-5-5", // Claude Code's in a task
+		"instructions": []string{"/workspace/AGENTS.md"},
+		"policies":     policies,
+		"mcp": map[string]any{"servers": map[string]any{ // codemode false: the model gets the tools themselves
+			"agentbox": map[string]any{"type": "local", "command": MCPCommand, "codemode": false}}},
+		"providers": map[string]any{
+			"anthropic": map[string]any{"settings": map[string]any{"baseURL": LLM + "/anthropic/v1"}, "models": claude},
+			"openai":    map[string]any{"settings": map[string]any{"baseURL": LLM + "/openai/v1", "apiKey": LLMKey, "transport": "http"}},
+		},
+		"agents":    map[string]any{"title": map[string]any{"disabled": true}},
+		"formatter": false,
+		"lsp":       false,
+		"share":     "disabled",
+		"snapshots": false,
+		"update":    "disable",
+	}, "", "  ")
+	return string(b) + "\n"
+}
 
 // CodexQuiet is the top of every generated Codex config, task and attach: the same switches, plus no analytics and
 // no OpenTelemetry export (#121).
@@ -283,7 +334,7 @@ func Skeleton() []byte {
 		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: n, Mode: 0o644, Size: int64(len(c)), ModTime: mt})
 		tw.Write([]byte(c))
 	}
-	for _, d := range []string{"dev", "etc", "etc/alternatives", "etc/claude-code", "etc/codex", "etc/ssl", "etc/ssl/certs", "home", "home/agent", "opt", "opt/agentbox", "opt/agentbox/exports",
+	for _, d := range []string{"dev", "etc", "etc/alternatives", "etc/claude-code", "etc/codex", "etc/opencode", "etc/ssl", "etc/ssl/certs", "home", "home/agent", "opt", "opt/agentbox", "opt/agentbox/exports",
 		"proc", "root", "run", "sys", "usr", "usr/bin", "usr/lib", "usr/lib64", "usr/libexec", "usr/local", "usr/local/bin", "usr/sbin",
 		"usr/share", "var", "workspace"} {
 		dir(d, 0o755)
@@ -302,6 +353,7 @@ func Skeleton() []byte {
 	file("etc/resolv.conf", taskenv.ResolvConf) // podman leaves it as it is under --network=none
 	file("etc/claude-code/managed-settings.json", ClaudeManagedJSON())
 	file("etc/codex/requirements.toml", CodexRequirements)
+	file("etc/opencode/opencode.json", OpencodeJSON())
 
 	tw.Close()
 	return b.Bytes()
@@ -331,8 +383,8 @@ var DeniedFlags = []string{"--dangerously-bypass-hook-trust", "--trust"}
 //
 // Claude runs without --bare: bare mode skips CLAUDE.md, so INSTRUCTIONS.md would not reach the model, and limits the
 // tools to Bash, Read and Edit, which --tools can't widen. hack/cli-gate.sh checks the instructions canary and the tool
-// list against each pinned Claude Code, in case a release makes bare the -p default (#120). No opencode yet (#164):
-// 1.19.6 can't block a workspace plugin (#77), and no gate proves 2.x's /etc/opencode/opencode.json yet.
+// list against each pinned Claude Code, in case a release makes bare the -p default (#120). opencode's --standalone gives
+// the run a server of its own, on 127.0.0.1 in the task, and --auto approves its tool calls, as the others' flags do.
 func CLIArgv(cli string) ([]string, error) {
 	switch cli {
 	case "claude":
@@ -340,6 +392,8 @@ func CLIArgv(cli string) ([]string, error) {
 			"--strict-mcp-config", "--settings", "/opt/agentbox/exports/claude-settings.json", "--mcp-config", "/opt/agentbox/exports/mcp.json"}, nil
 	case "codex":
 		return []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-C", "/workspace", "-"}, nil
+	case "opencode":
+		return []string{"opencode", "run", "--standalone", "--format", "json", "--auto"}, nil
 	case "sh":
 		return []string{"/bin/sh", "-s"}, nil
 	}
