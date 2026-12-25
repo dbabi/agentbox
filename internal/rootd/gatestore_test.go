@@ -146,7 +146,7 @@ func TestStopAgain(t *testing.T) {
 		`INSERT ON audit_outbox WHEN NEW.rec LIKE '%"TASK_ISOLATION_PROBE"%'`, `INSERT ON audit_outbox WHEN NEW.rec LIKE '%"cli_below_floor"%'`,
 		`INSERT ON alert_outbox WHEN NEW.msg LIKE '%TASK_ISOLATION_PROBE%'`, `INSERT ON alert_outbox WHEN NEW.title = 'agentbox: agent CLI'`} {
 		id, r.t.release = start(), fmt.Sprint("0.8.", i)
-		if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE ` + write + ` BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
+		if _, err := r.db.Exec(`UPDATE cli_seen SET version='9.9.9' WHERE cli='claude'; CREATE TRIGGER no BEFORE ` + write + ` BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
@@ -154,6 +154,9 @@ func TestStopAgain(t *testing.T) {
 				t.Fatalf("%s fails: %v", write, rep)
 			}
 			has(id, 0, 0, 0, 0)
+			if st := s.cliStatus()["claude"].(map[string]any); st["version"] != "9.9.9" {
+				t.Fatalf("%s fails, and agentbox status says %v", write, st)
+			}
 		}
 		if n := count(`SELECT count(*) FROM task_registry WHERE task=? AND end_reason='failed'`, id); n != 1 {
 			t.Fatalf("%s fails, and the task still runs", write)

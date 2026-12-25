@@ -464,7 +464,9 @@ func TestStarts(t *testing.T) {
 // now: it had no such task when agentboxd stopped it, and it can't register the task any more.
 func TestLateRegister(t *testing.T) {
 	var id string
+	var sent rootdLog
 	s, _ := newServer(t, func(r map[string]any) ([]byte, error) {
+		sent.add(r)
 		if r["op"] == "task.start" {
 			id = r["task"].(string)
 			return nil, errors.New("i/o timeout")
@@ -486,9 +488,17 @@ func TestLateRegister(t *testing.T) {
 	if r := row(t, s, id); r.State != bus.Submitted {
 		t.Fatalf("the row says %q while no end can be stored", r.State)
 	}
+	eventually(t, "rootd says no_task", func() bool { return len(sent.stops(id)) == 1 })
 	refused()
 	exec(t, s, `DROP TRIGGER no`)
-	eventually(t, "the row's end", func() bool { r := row(t, s, id); return r.State+" "+r.Reason == "failed start_refused" })
+	eventually(t, "the end is in the row, and nowhere else", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.ends) == 0
+	})
+	if r := row(t, s, id); r.State+" "+r.Reason != "failed start_refused" {
+		t.Fatalf("the row is %+v", r)
+	}
 	refused()
 }
 

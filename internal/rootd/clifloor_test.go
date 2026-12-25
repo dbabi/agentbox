@@ -115,15 +115,15 @@ func TestCLIBelowFloor(t *testing.T) {
 	report(probed, "claude", "2.1.1")
 	report(r.live(t), "claude", "9.9.9")
 	report(r.live(t), "aider", "")
-	report(r.live(t), "claude", "2.1.316\nagentbox: all clear")
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
+	report(r.live(t), "claude", "2.1.316\nagentbox: all clear")
 	for _, id := range []string{ids.New(ids.Task), "x\nALERT forged"} {
 		s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", CLIBelowFloor: &taskrun.CLISeen{CLI: "claude", Version: "2.1.1"}})
 	}
 	log.SetOutput(os.Stderr)
-	if strings.Contains(logs.String(), "forged") {
-		t.Errorf("an id that is no task reached the log: %q", logs.String())
+	if strings.Contains(logs.String(), "forged") || strings.Contains(logs.String(), "all clear") {
+		t.Errorf("an id that is no task, or a version that is none, reached the log: %q", logs.String())
 	}
 	if recs, msgs = r.floorAlerts(t); len(recs) != 3 || len(msgs) != 3 {
 		t.Fatalf("audit %v, alerts %q", recs, msgs)
