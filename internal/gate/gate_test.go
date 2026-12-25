@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -165,6 +166,48 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		if r := call(t, s, tk, bad); r.Error == nil || r.Error.Code == ops.RPCDenial {
 			t.Fatalf("%s: want a JSON-RPC error, got %+v", bad, r)
 		}
+	}
+}
+
+// #949: an agent's list of tools leaves out the four ops that a later release runs, and a call of one is answered as
+// before. The gate answers a lease UNKNOWN_OP by the rule for a registry op that isn't built. An op that the registry
+// lacks gets that code too, by another rule, so the log tells the two apart. A claim that Cedar runs goes to rootd,
+// which refuses it (TestTaskOpIntentBeforeEffect).
+func TestHiddenOps(t *testing.T) {
+	var sent []string
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
+		sent = append(sent, r["name"].(string))
+		return []byte(`{"ok":false,"denial":` + string(ops.Deny(ops.FloorNever, "never_available", ops.Slots{Op: r["name"].(string), By: "floor"}).JSON()) + `}`), nil
+	}, func(s *Server) {
+		s.Decide = func(*policy.Set, policy.Input) policy.Decision { return policy.Decision{Outcome: policy.Run} }
+	})
+	var lb strings.Builder
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
+	hidden := 0
+	for _, o := range ops.Registry {
+		if o.Hidden {
+			hidden++
+		}
+	}
+	for _, c := range []struct{ method, params, code, rule string }{
+		{"bus.lease.acquire", `{"resource":"repo:app:main","ttlMs":60000}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
+		{"bus.lease.heartbeat", `{"resource":"repo:app:main","epoch":1,"ttlMs":60000}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
+		{"bus.lease.release", `{"resource":"repo:app:main","epoch":1}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
+		{"bus.task.claim", `{"taskId":"task_01JF0000000000000000000000"}`, "FLOOR_NEVER", ""},
+		{"bus.lease.steal", `{"resource":"repo:app:main"}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.unknown_op"},
+	} {
+		lb.Reset()
+		r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)
+		if r.Error == nil || r.Error.Message != c.code || c.rule != "" && !strings.Contains(lb.String(), c.rule) {
+			t.Errorf("%s: %+v, log %q, want %s by %q", c.method, r.Error, lb.String(), c.code, c.rule)
+		}
+		if o, _ := ops.Lookup(c.method); o.Hidden {
+			hidden--
+		}
+	}
+	if hidden != 0 || !slices.Equal(sent, []string{"bus.task.claim"}) {
+		t.Errorf("%d hidden ops have no row here; rootd got %q, want the claim alone", hidden, sent)
 	}
 }
 

@@ -40,9 +40,11 @@ var alertKeys = map[string][]string{
 // no taint subject; class is always untrusted.
 var connectKeys = []string{"app", "owner", "host", "port", "class"}
 
-// checkRecord is the schema of the record types milestone 7 adds or widens (#736), for producer p: an ALERT of a reason
-// in alertKeys from rootd only with exactly its keys, and a CONNECT from the proxy only with exactly connectKeys. The
-// detail names a key, never a value. A non-empty code refuses the record.
+// checkRecord is the schema of the record types milestones 7 (#736) and 8 (#949) add or widen, for producer p: an ALERT
+// of a reason in alertKeys from rootd only with exactly its keys, and a CONNECT, a PAD_OVERRUN and a BUS_STRIP with
+// exactly theirs: a PAD_OVERRUN is a padded reply that left ms late, with its code or ok (§5.6), and a BUS_STRIP the
+// number of agentbox's own metadata keys that agentboxd took out of a text task sent with op (§7). The detail names a
+// key, never a value. A non-empty code refuses the record.
 func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail string) {
 	keys := slices.Sorted(maps.Keys(raw)) // type is gone already
 	switch typ {
@@ -71,6 +73,28 @@ func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail st
 			r.App < 1 || r.App > ops.MaxApp || !ops.ValidOwner(r.Owner) || !ops.ValidHost(r.Host) || r.Port < 1 || r.Port > 65535 ||
 			r.Class != "untrusted" {
 			return CodeBadRecord, "CONNECT is {app, owner, host, port, class: untrusted}, each in its grammar"
+		}
+	case "PAD_OVERRUN":
+		var r struct {
+			Op   string `json:"op"`
+			Code string `json:"code"`
+			Ms   *int64 `json:"ms"` // nil for null, which is no number: 0 is one
+		}
+		exact := slices.Equal(keys, []string{"code", "ms", "op"}) && json.Unmarshal(mapJSON(raw), &r) == nil
+		_, op := ops.Lookup(r.Op)
+		_, code := ops.LookupCode(r.Code)
+		if !exact || !op || !code && r.Code != "ok" || r.Ms == nil || *r.Ms < 0 {
+			return CodeBadRecord, "PAD_OVERRUN is {op, code, ms}, each in its grammar"
+		}
+	case "BUS_STRIP":
+		var r struct {
+			Task  string `json:"task"`
+			Op    string `json:"op"`
+			Count int64  `json:"count"`
+		}
+		exact := slices.Equal(keys, []string{"count", "op", "task"}) && json.Unmarshal(mapJSON(raw), &r) == nil
+		if _, op := ops.Lookup(r.Op); !exact || !op || !ids.Is(ids.Task, r.Task) || r.Count < 1 {
+			return CodeBadRecord, "BUS_STRIP is {task, op, count}, each in its grammar"
 		}
 	}
 	return "", ""
