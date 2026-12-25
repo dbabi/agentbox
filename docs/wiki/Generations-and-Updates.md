@@ -25,6 +25,7 @@ On this page:
 - [Changes that an agent asks for](#changes-that-an-agent-asks-for)
 - [Unattended fallback](#unattended-fallback)
 - [Retention](#retention)
+- [An old kernel](#an-old-kernel)
 - [Check the state](#check-the-state)
 - [Power-cut safety](#power-cut-safety)
 - [Not built yet](#not-built-yet)
@@ -549,6 +550,7 @@ What comes back is everything in that generation: its packages, its `/etc`, its 
 | `INVALID_ARGS: gen-<n>: the committed generation` | The box boots it already. |
 | `INVALID_ARGS: gen-<n>: not kept` | The box has no such generation. [Retention](#retention) deleted it, or its trial failed. |
 | `INVALID_ARGS: gen-<n>: no kernel`, `no initrd.img-<kernel>` or `no menu entry` | Its boot files are not complete. Pick another one. |
+| `FLOOR_NEVER: gen-<n>: kernel <kernel> is below this release's floor <version>` | No agent may run on that kernel ([why](#the-oldest-kernel-for-agents)), so no signature allows this rollback, and root can't make it either. Pick another one. |
 
 If the GRUB settings of the two generations give that kernel different arguments, the rollback is not committed ([why](#step-4-health-check-and-commit)).
 
@@ -684,6 +686,74 @@ If an error or a power cut leaves `grub.cfg` listing a deleted generation, rootd
 A new generation's number is above every generation on disk and every failed trial on record.
 rootd also keeps the last number that any build took, a discarded one's too. So no number is used twice, and gaps in the numbers are normal.
 
+## An old kernel
+
+All tasks share the box's one kernel, so a bug in it can give a task root on the box.
+Ubuntu fixes such bugs often and quickly. A box that doesn't take the fixes is open to them.
+So rootd counts for how many days Ubuntu has had a newer kernel than the one that runs:
+
+| Days behind | What happens |
+|---|---|
+| 7 | You get one alert. |
+| More than 14 | No new task or attach session starts. `task new` and `attach` are refused with `kernel_stale`. What runs already goes on. |
+
+The `kernel` line of `agentbox os status` shows the count.
+
+rootd reads Ubuntu's signed list of security updates every night at 03:00.
+The count starts when rootd first sees a newer kernel there, by the box's own clock. It ends once the box runs the newest one.
+
+### Get a newer kernel
+
+No agentbox command installs a kernel yet. The nightly update job will. Until then, do it as root on the box, in two steps:
+
+1. Install Ubuntu's newest kernel into the running generation:
+
+   ```sh
+   sudo apt-get update
+   sudo apt-get install --only-upgrade linux-generic linux-image-generic
+   ```
+
+   This does not change which kernel boots: the box still boots the committed entry, with the old one.
+
+2. Make any OS change. **The box reboots by itself once the new generation is built.** For example:
+
+   ```sh
+   sudo /var/lib/agentbox/current/bin/agentbox maint
+   sudo /var/lib/agentbox/current/bin/agentbox os apply --reinstall --install base-files
+   ```
+
+   The new generation boots its newest kernel, and rootd commits it if the box is healthy.
+
+If you need new tasks before that, give the box more time, at most 90 days. Run this on the box:
+
+```sh
+F=/var/lib/agentbox/control/budgets.toml
+{ grep -v '^kernel.stale_deny_days' $F; echo 'kernel.stale_deny_days = 90'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+```
+
+Until you get the newer kernel, every task can then use the bugs that it fixes.
+`kernel.stale_alert_days` moves the day of the alert in the same way.
+
+### If the list is too old
+
+Once the newest list that the box has is over 7 days old, the box can't tell how old its kernel is. You get one alert. Tasks still start.
+To see what fails, run `sudo journalctl -u agentbox-rootd.service | grep 'lists refresh'` on the box.
+
+### The oldest kernel for agents
+
+Each agentbox release names the oldest kernel that its agents may run on. This release names 7.0.0-30, the one that the Ubuntu Server 26.04.1 installer brings.
+A later release can name a newer one, to shut out a kernel with a bad bug.
+
+After a boot, agents start only on the committed generation or on a trial, and only on that kernel or a newer one.
+On any other boot, such as a fallback to a generation with an older kernel, the box comes up with its agents stopped.
+Everything else runs, so you can log in and change the OS. You get one alert, `Agents are stopped: <why>`, and `agentbox status` shows why too:
+
+| Why | What to do |
+|---|---|
+| `kernel <kernel> is below this release's floor <version>` | [Get a newer kernel](#get-a-newer-kernel), or [roll back](#roll-back-to-an-older-generation) to a generation that has one. |
+| `the box booted <entry>, not the committed <entry>` | Wait. The box reboots into the committed entry by itself, about 15 minutes after the boot. |
+| `the boot can't be checked: <error>` | The error names what rootd can't read, such as `/bootpart/agentbox/committed`. Reboot, and look again. |
+
 ## Check the state
 
 On the box, as its admin:
@@ -697,6 +767,7 @@ Example, right after root's `os apply --no-reboot`:
 ```
 booted:      agentbox-gen-1-<kernel>
 committed:   agentbox-gen-1-<kernel>
+kernel:      <kernel>, no newer signed one seen
 OS lock:     pnd_<id> (os.pkg.install) for gen-2: armed, since <time>
 updates:     off
 gen-1   kernel=<kernel>
@@ -707,9 +778,10 @@ gen-2   kernel=<kernel>
 |---|---|
 | `booted` | The entry running now. |
 | `committed` | The entry the box boots by default. |
+| `kernel` | The running kernel, and for how many days it has been [behind Ubuntu's newest](#an-old-kernel). |
 | `OS lock` | `free`, or the change under way, its generation and its step: `build`, `built`, or `armed` once its one-time boot is set up. |
 | `updates` | The policy for nightly OS updates. It is `off` until that job is built. |
-| `gen-N` | Each generation, with its newest kernel. |
+| `gen-N` | Each generation, with the kernel that it boots. |
 
 The failure record of each trial is `/var/lib/agentbox/os/failed/gen-M.json`, readable by root:
 
@@ -820,13 +892,13 @@ Control:
 
 Protection:
 
-- Nothing on the box upgrades a protected package yet, such as the kernel, systemd, podman or `openssh-server`. The nightly update job will.
+- Nothing on the box upgrades a protected package yet, such as the kernel, systemd, podman or `openssh-server`. The nightly update job will. For the kernel, see [Get a newer kernel](#get-a-newer-kernel).
 - The boot loader is not part of a generation. An OS change never runs `grub-install` and never writes the EFI system partition. A post-commit boot-loader step is designed.
 - A/B fallback covers crashes and bad builds, not hostile code. A signed but malicious package in a change you approve runs as root at the trial boot. See [Security Model](Security-Model.md).
 
 Upkeep:
 
-- There are no automatic updates. The nightly job fetches the package lists and changes no package yet. `agentbox os update` answers `FLOOR_NEVER` until it can.
+- There are no automatic updates. The nightly job fetches the package lists, checks how old the kernel is, and changes no package yet. `agentbox os update` answers `FLOOR_NEVER` until it can.
 - An OS change updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. See [Release Pipeline](Release-Pipeline.md).
 
 [Roadmap](Roadmap.md) lists when these are planned.
@@ -842,7 +914,7 @@ The commands in the first group run as the box's admin, with no `sudo`.
 | `agentbox os unit enable\|disable UNIT` | Asks for one [unit](#enable-or-disable-a-unit) to be enabled or disabled. |
 | `agentbox os rollback GEN` | Asks for a [rollback](#roll-back-to-an-older-generation) to an older generation. |
 | `agentbox os update` | Asks for an update of the OS. rootd refuses it until it is built. |
-| `agentbox os status` | Prints the booted and committed entries, the OS lock, the update policy and every generation with its kernel. |
+| `agentbox os status` | Prints the booted and committed entries, how far behind the kernel is, the OS lock, the update policy and every generation with its kernel. |
 
 As root:
 
@@ -850,7 +922,7 @@ As root:
 |---|---|
 | `agentbox os apply --install PKG[=VER] ...` or `--remove PKG ...`, with `[--reinstall] [--no-reboot]` | Makes a change at once, with no signature and one alert, and follows its build. Reboots unless `--no-reboot` is given. |
 | `agentbox os apply unit enable\|disable UNIT` or `rollback GEN`, with `[--no-reboot]` | The same, for a unit or an older generation. |
-| `agentbox maint` | Runs the nightly maintenance now: it fetches the package lists. |
+| `agentbox maint` | Runs the nightly maintenance now: it fetches the package lists, then checks [how old the kernel is](#an-old-kernel). |
 | `agentbox os health` | Checks the box and tells rootd what it found. `agentbox-health.timer` runs it every 50 seconds. |
 | `agentbox os mark-last-good` | Firstboot's own command, for generation 1. It refuses once firstboot is done. |
 | `agentbox os service-state check ntfy\|tailscale` | Says whether that service may start in this boot. Each one's unit runs it first ([above](#ntfy-and-tailscale-after-a-fallback)). It changes nothing. |

@@ -41,7 +41,7 @@ Source of truth: [`docs/design/ARCHITECTURE.md`](design/ARCHITECTURE.md), §10. 
 ## Accepted residuals (v1)
 | Residual | Upgrade path |
 |---|---|
-| Shared-kernel exploits | v2: microVM tasks |
+| Shared-kernel exploits. A box whose kernel is more than 14 days behind Ubuntu's newest starts no new task, but a bug with no fix yet is open on every box | v2: microVM tasks |
 | Whole-machine theft in `tpm2` mode | Use `tpm2+tang`; v2: UKI with a signed PCR 11 policy |
 | An attacker who stays on your LAN with physical access (`tpm2+tang`) | |
 | Boot-chain package updates aren't A/B | |

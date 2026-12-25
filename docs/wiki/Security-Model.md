@@ -231,7 +231,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 
 **Tasks and interactive sessions**
 
-- All tasks share the host kernel. A kernel exploit escapes the container. The v2 plan is microVM tasks.
+- All tasks share the host kernel. A kernel exploit escapes the container. The box alerts you once its kernel is 7 days behind Ubuntu's newest, and past 14 days it starts no new task ([An old kernel](Generations-and-Updates.md#an-old-kernel)). Nothing helps against a bug that has no fix yet. The v2 plan is microVM tasks.
 - The token scan after a session looks for each token as written, in every file and in what the git objects there inflate to.
   It misses an encoded token, one compressed in another format, such as in a `.tar.gz`, one kept beside a file's content in an extended attribute, and one spliced together inside a git delta.
   It misses a token version that the CLI replaced before rootd read it.
@@ -256,7 +256,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Updates**
 
 - There are no automatic security updates. The seed masks apt's daily timers. Packages do not change on their own. Change them only by signing a change that you or an agent asked for. A direct `apt` run changes the running generation in place, outside A/B, and makes a change planned before it fail with `STALE`. The nightly `os.update` is planned for milestone 7.
-- No agentbox command updates the packages it protects yet, such as the kernel, systemd, podman and OpenSSH. A package change that touches one is refused, even as root. The nightly `os.update` will update them. Until it is built, a security fix in one of them needs a direct `apt` run or a reinstall.
+- No agentbox command updates the packages it protects yet, such as the kernel, systemd, podman and OpenSSH. A package change that touches one is refused, even as root. The nightly `os.update` will update them. Until it is built, a security fix in one of them needs a direct `apt` run or a reinstall. A new kernel then needs one more OS change before the box boots it ([Get a newer kernel](Generations-and-Updates.md#get-a-newer-kernel)).
 - agentbox itself has no update path on an installed box. A fix to agentbox needs a reinstall. Do not run `install.sh` by hand: that skips the SHA-256 pin and the signature check. A release-update path is out of scope for v1.
 - An OS change regenerates `grub.cfg`, but it never runs `grub-install` and never writes the EFI system partition. So shim and GRUB package updates do not reach the boot loader. The design adds a boot-chain step after a commit that changes boot packages, outside A/B. It is not built.
 - Firmware and Secure Boot revocation (dbx) updates do not run on their own. `secureboot-db.service` is masked, and `fwupd` only refreshes its metadata.

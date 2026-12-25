@@ -240,7 +240,8 @@ var unitJournal = func(unit, cursor string) ([]byte, error) {
 
 var journalSync = func() { exec.Command("journalctl", "--sync").Run() }
 
-// osStatus prints os.status: which generation runs and which is the default, what holds the OS, and the update policy.
+// osStatus prints os.status: which generation runs and which is the default, how far behind the kernel is, what holds the
+// OS, and the update policy.
 func osStatus() error {
 	line, err := adminLine(map[string]any{"op": "os.status"}, "os status")
 	if err != nil {
