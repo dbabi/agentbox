@@ -267,6 +267,7 @@ func TestParseManifest(t *testing.T) {
 		"an encrypted layer":  {layerGzip, "application/vnd.oci.image.layer.v1.tar+gzip+encrypted"},
 		"a config over 1 MiB": {`"size": 4467`, `"size": 1048577`},
 		"a layer over 8 GiB":  {`"size": 41145813`, `"size": 8589934593`},
+		"an overflowing sum":  {`"size": 41145813`, `"size": 9223372036854775807`},
 		"a short digest":      {`"sha256:7f2c2ca81066ea08302554fea387f3df4b714e7d98ea9c9d1994683b4668b905"`, `"sha256:7f2c"`},
 	} {
 		b := bytes.Replace(real, []byte(c.old), []byte(c.new), 1)
@@ -293,6 +294,9 @@ func TestParseManifest(t *testing.T) {
 		manifestType, configType, strings.Repeat("b", 64), strings.Replace(many[0], `"size":1`, `"size":4294967296`, 1), strings.Replace(many[0], `"size":1`, `"size":4294967297`, 1))
 	if _, err := ParseManifest(over); code(err) != BadArchive {
 		t.Errorf("layers over 8 GiB in all: %v", err)
+	}
+	if _, err := readManifest(over); err != nil { // #926: the cap is a pull's: podman saves an app's image ungzipped
+		t.Errorf("an archive's layers over 8 GiB in all: %v", err)
 	}
 }
 

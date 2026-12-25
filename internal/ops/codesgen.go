@@ -291,6 +291,11 @@ func denialDocs(t []CodeDef) []byte {
 			}
 			rem = append(rem, s)
 		}
+		for _, x := range c.Whats {
+			if a := c.WhatAdmin[x.Name]; a != "" {
+				rem = append(rem, fmt.Sprintf("`%s`: human{%s}", x.Name, a))
+			}
+		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s | %d | %s | %s | %s | %s |\n", c.Name, c.Next, strings.Join(c.By, ", "), c.HTTP, msg,
 			strings.Join(wh, ", "), strings.Join(rem, ", "), c.Note)
 	}
@@ -338,6 +343,11 @@ func validateCodes(t []CodeDef, gen []Code) []error {
 			}
 			if m == "" || len(m) > MaxMsg || !printable([]byte(m)) {
 				bad("what %q needs a printable message of 1 to %d bytes", k, MaxMsg)
+			}
+		}
+		for k, a := range c.WhatAdmin {
+			if !slices.ContainsFunc(c.Whats, func(x What) bool { return x.Name == k }) || !strings.HasPrefix(a, "agentbox ") {
+				bad("admin command %q for what %q", a, k)
 			}
 		}
 		if slices.Contains(c.Remedy, RemRetry) && c.AfterMs == 0 {

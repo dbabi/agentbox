@@ -3,11 +3,13 @@ package rootd
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"agentbox/internal/image"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/task"
@@ -490,6 +493,70 @@ func TestDeployBuildRefusals(t *testing.T) {
 	}
 }
 
+// #926: the kernel ends a podman call of a redeploy, as the app's part of RAM is full. The deploy is EFFECT_FAILED{memory},
+// which its agent sees with ask.status, and rootd's log, the reply and the DENY record say which call it was and how big
+// the part is. The app keeps its image and runs on. The same failure with no kill is EFFECT_FAILED alone. The box holds as
+// many apps as its RAM allows, which stops no redeploy.
+func TestDeployPartFull(t *testing.T) {
+	g := newBuildRig(t)
+	if _, _, rep := g.approved(t, "web", "ctx"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	first := g.appRow(t, "web")
+	a, err := accounts.LookupApp(g.s.db, 1, "web")
+	must(t, err)
+	live, err := accounts.LiveApps(g.s.db)
+	must(t, err)
+	g.setRAM(t, ramFor(live))
+	setPart(t, g.s, a, "75497472", 33<<20)
+	var logs logBuf
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	podman := g.s.podman
+	for _, c := range []struct {
+		call string
+		full bool
+		what string
+	}{{"load", true, "memory"}, {"build", true, "memory"}, {"image", true, "memory"}, {"save", true, "memory"}, {"load", false, ""}} {
+		g.s.podman = func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
+			if args[0] != c.call {
+				return podman(ctx, a, unit, out, args...)
+			}
+			oomEvent(t, g.s, a, c.full, c.full)
+			return fmt.Errorf("podman %s as %s: exit status 1", args[0], a.User())
+		}
+		rel := fmt.Sprintf("%s%v", c.call, c.full)
+		g.context(t, rel, map[string]string{"run": "#!/bin/sh\necho " + rel + "\n"})
+		task := g.startTaskID(t)
+		d := denialOf(t, "app.deploy", nil, g.deploy(task, "web", rel, "run"))
+		rep := g.approve(t, d.ID)
+		g.s.podman = podman
+		want, reason := "podman "+c.call+" as "+a.User()+": exit status 1", "EFFECT_FAILED"
+		if c.full {
+			want, reason = want+": the kernel ended it, as the app's part of RAM is full (72 MiB)", reason+":memory"
+		}
+		if c.call == "build" {
+			want = "unit agentbox-build-" + d.ID + ": " + want + " (logs/build.log)"
+		}
+		if rep["ok"] != false || rep["reason"] != reason || rep["error"] != want {
+			t.Errorf("%s, full %v: %v", c.call, c.full, rep)
+		}
+		if st, _ := g.opIn(task, "ask.status", map[string]any{"id": d.ID})["result"].(ops.StatusReply); st.Ask == nil || st.Ask.State != "failed" ||
+			st.Ask.Code != "EFFECT_FAILED" || st.Ask.What != c.what {
+			t.Errorf("%s, full %v: ask.status %+v", c.call, c.full, st.Ask)
+		}
+		if l := "pending " + d.ID + ": app.deploy: " + want + "\n"; !strings.Contains(logs.String(), l) {
+			t.Errorf("%s, full %v: the log lacks %q:\n%s", c.call, c.full, l, logs.String())
+		}
+		if !eventually(func() bool { return strings.Contains(g.chain(), `"detail":"`+want+`"`) }) {
+			t.Errorf("%s, full %v: no DENY record says %q", c.call, c.full, want)
+		}
+		if row := g.appRow(t, "web"); fmt.Sprint(row) != fmt.Sprint(first) || !g.s.appLive(a) {
+			t.Errorf("%s, full %v: live %v, row %v, want %v", c.call, c.full, g.s.appLive(a), row, first)
+		}
+	}
+}
+
 // #748: the re-check before the INTENT, which refuses with no INTENT, no build and no M: a context object changed in
 // cas/ctx/ after the approval, or gone, is STALE{cas_changed}; a base that left bases.list is STALE{stale_base}; the
 // quota fence is BUSY. A workspace file changed while the claim waits doesn't reach the build (ARCH15-1).
@@ -539,6 +606,35 @@ func TestDeployRecheck(t *testing.T) {
 				t.Errorf("the build got run as %q", g.pod.seen["run"])
 			}
 		})
+	}
+}
+
+// #926: a new app's deploy that waited for its human while the box filled up is refused at its re-check with
+// CAP_REACHED{live_apps}: no INTENT, no M, no build. One that runs beside the deploy that took the last place, both past
+// their re-checks, fails with the same code in the transaction that would make its M.
+func TestDeployAppLimitLate(t *testing.T) {
+	g := newBuildRig(t)
+	live, err := accounts.LiveApps(g.s.db)
+	must(t, err)
+	g.setRAM(t, ramFor(live+1))
+	d := denialOf(t, "app.deploy", nil, g.deploy(g.startTaskID(t), "web", "ctx", "run"))
+	var op, h string
+	var plain sql.NullString
+	must(t, g.s.db.QueryRow(`SELECT op, h, plaintext FROM pending WHERE id=?`, d.ID).Scan(&op, &h, &plain))
+	p, err := loadP(op, h, plain, true)
+	must(t, err)
+	testApp(t, g.s.db, "codex", "theirs")
+	rep := g.approve(t, d.ID)
+	if rep["ok"] != false || g.rowKind(d.ID) != "ask refused CAP_REACHED:live_apps -" || g.intents(d.ID) != 0 {
+		t.Errorf("the re-check on a full box: %v, %q, %d INTENTs", rep, g.rowKind(d.ID), g.intents(d.ID))
+	}
+	out := appDeploy{}.Effect(g.s, d.ID, p, nil)
+	if out.err == nil || out.d.Code != "CAP_REACHED" || out.d.What != "live_apps" || out.d.Limit == nil || *out.d.Limit != int64(live+1) || !strings.Contains(out.detail, "apps are live") {
+		t.Errorf("the effect on a full box: %s, %q, %v", out.d.JSON(), out.detail, out.err)
+	}
+	if n, _ := accounts.LiveApps(g.s.db); n != live+1 || g.appRow(t, "web") != nil || g.pod.builds != 0 || len(g.stepsNow()) != 0 ||
+		g.n(t, `SELECT count(*) FROM ids WHERE name='claude/web'`) != 0 {
+		t.Errorf("a full box took the app: %d live, row %v, %d builds, steps %v", n, g.appRow(t, "web"), g.pod.builds, g.stepsNow())
 	}
 }
 
@@ -650,24 +746,103 @@ func TestCopyTree(t *testing.T) {
 
 // #748: a build unit runs in the app's user manager as a task's does (task.Argv): delegated, so podman keeps each RUN
 // container in the unit, and stopped, timed out or OOM-killed whole; any other podman call is bounded too, and none
-// names a unit. Every call stages its image copies in the app's own store, not the host's /var/tmp.
+// names a unit. Every call stages its image copies in the app's own store, not the host's /var/tmp. #926: each has what
+// the app's part of RAM has left as its own limit, and is what the kernel ends first if the part fills up; but not ps,
+// which makes the app's pause process.
 func TestPodmanArgv(t *testing.T) {
 	a := accounts.App{M: 7}
-	got := strings.Join(podmanArgv(a, "agentbox-build-pnd_1", "build", "ctx"), " ")
+	got := strings.Join(podmanArgv(a, "agentbox-build-pnd_1", 50<<20, "build", "ctx"), " ")
 	// on the VM, podman's default put each RUN in a scope in app.slice, which the unit's stop left running; and podman
 	// stages its image copies in TMPDIR, the host's /var/tmp unless set
 	tmp := "--setenv=TMPDIR=" + a.Storage()
 	for _, w := range []string{"systemd-run --user -M app-7@ --pipe --wait --collect --quiet", "--unit=agentbox-build-pnd_1", "-p Delegate=yes",
-		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", tmp,
+		"-p DelegateSubgroup=build", "-p KillMode=mixed", "-p OOMPolicy=kill", "-p RuntimeMaxSec=3600", tmp, "-p MemoryMax=52428800 -p OOMScoreAdjust=1000 ",
 		task.Podman + " --cgroup-manager=cgroupfs build ctx"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("the build's argv %q lacks %q", got, w)
 		}
 	}
-	got = strings.Join(podmanArgv(a, "", "save", "x"), " ")
-	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.Contains(got, tmp) || !strings.HasSuffix(got, task.Podman+" save x") ||
-		strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") {
+	got = strings.Join(podmanArgv(a, "", 0, "save", "x"), " ")
+	if !strings.Contains(got, "-p RuntimeMaxSec=600") || !strings.Contains(got, tmp) || !strings.HasSuffix(got, " -p OOMScoreAdjust=1000 "+task.Podman+" save x") ||
+		strings.Contains(got, "--unit") || strings.Contains(got, "Delegate") || strings.Contains(got, "cgroup") || strings.Contains(got, "MemoryMax") {
 		t.Errorf("a save's argv %q", got)
+	}
+	if got = strings.Join(podmanArgv(a, "", 1<<20, "ps", "-q"), " "); !strings.Contains(got, "-p MemoryMax=1048576 ") || strings.Contains(got, "OOMScoreAdjust") {
+		t.Errorf("a ps's argv %q", got)
+	}
+}
+
+// setPart writes app a's slice's cgroup files, as the kernel has them: its part of RAM is part, of which it holds held
+// bytes that can't be taken back, beside 64 MiB of page cache and 1 MiB of slab that can.
+func setPart(t *testing.T, s *server, a accounts.App, part string, held uint64) {
+	t.Helper()
+	must(t, os.MkdirAll(s.appSlice(a), 0o755))
+	stat := fmt.Sprintf("anon %d\nfile 68157440\nkernel 3145728\nshmem 1048576\nsock 0\nslab_reclaimable 1048576\nslab_unreclaimable 1048576\n", held-3<<20)
+	must(t, os.WriteFile(filepath.Join(s.appSlice(a), "memory.max"), []byte(part+"\n"), 0o644), os.WriteFile(filepath.Join(s.appSlice(a), "memory.stat"), []byte(stat), 0o644))
+}
+
+// oomEvent counts an OOM in app a's slice, as the kernel does: full, when the slice or a cgroup in it was at its limit,
+// and killed, when the killer ended a process of it.
+func oomEvent(t *testing.T, s *server, a accounts.App, full, killed bool) {
+	t.Helper()
+	m := cgroupKeys(s.appSlice(a), "memory.events")
+	for k, on := range map[string]bool{"oom": full, "oom_kill": killed} {
+		if on {
+			m[k]++
+		}
+	}
+	must(t, os.MkdirAll(s.appSlice(a), 0o755))
+	must(t, os.WriteFile(filepath.Join(s.appSlice(a), "memory.events"), fmt.Appendf(nil, "low 0\nhigh 0\nmax 9\noom %d\noom_kill %d\noom_group_kill 0\n", m["oom"], m["oom_kill"]), 0o644))
+}
+
+// #926: what an app's part has left for a podman call is its limit less what the kernel can't take back, so not the page
+// cache, and at least 1 MiB; with no slice yet, or no limit, a call has none.
+func TestAppMem(t *testing.T) {
+	s, a := &server{}, accounts.App{M: 7}
+	s.cfg.Tasks.Cgroup = t.TempDir()
+	if part, left := s.appMem(a); part != 0 || left != 0 {
+		t.Errorf("no slice: a part of %d, %d left", part, left)
+	}
+	for _, c := range []struct {
+		max              string
+		held, part, left uint64
+	}{{"max", 20 << 20, 0, 0}, {"75497472", 20 << 20, 72 << 20, 52 << 20}, {"75497472", 72<<20 - 1, 72 << 20, 1 << 20}, {"75497472", 80 << 20, 72 << 20, 1 << 20}} {
+		setPart(t, s, a, c.max, c.held)
+		if part, left := s.appMem(a); part != c.part || left != c.left {
+			t.Errorf("a limit of %s with %d held: a part of %d, %d left; want %d and %d", c.max, c.held, part, left, c.part, c.left)
+		}
+	}
+}
+
+// #926: a step of an app that fails while the kernel ends a process of its slice because the app's part is full says so,
+// for EFFECT_FAILED{memory}. A failure of its own doesn't, nor does one for which the whole box was out of RAM, and a
+// step that works in spite of a kill is no failure.
+func TestInPart(t *testing.T) {
+	s, a := &server{}, accounts.App{M: 7}
+	s.cfg.Tasks.Cgroup = t.TempDir()
+	setPart(t, s, a, "75497472", 20<<20)
+	oomEvent(t, s, a, true, true) // one before the step is not the step's
+	own := errors.New("exit status 1")
+	for _, c := range []struct {
+		name         string
+		full, killed bool
+		err          error
+		want         string
+	}{
+		{"the part is full", true, true, own, "exit status 1: the kernel ended it, as the app's part of RAM is full (72 MiB)"},
+		{"a failure of its own", false, false, own, "exit status 1"},
+		{"the whole box is out of RAM", false, true, own, "exit status 1"},
+		{"a full part, but nothing ended", true, false, own, "exit status 1"},
+		{"a kill the step outlived", true, true, nil, ""},
+	} {
+		err := s.inPart(a, func() error { oomEvent(t, s, a, c.full, c.killed); return c.err })
+		got, what := "", map[bool]string{true: "memory"}[c.full && c.killed && c.err != nil]
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want || failWhat(err) != what || c.err != nil && !errors.Is(err, own) {
+			t.Errorf("%s: %q, what %q", c.name, got, failWhat(err))
+		}
 	}
 }
 
@@ -690,7 +865,9 @@ func TestRunPodmanOneWriter(t *testing.T) {
 		in.Add(-1)
 		return len(b), nil
 	})
-	if err := runPodman(context.Background(), accounts.App{M: 7}, "agentbox-build-pnd_1", w, "build"); err != nil {
+	s := &server{}
+	s.cfg.Tasks.Cgroup = bin // no slice in it
+	if err := s.runPodman(context.Background(), accounts.App{M: 7}, "agentbox-build-pnd_1", w, "build"); err != nil {
 		t.Fatal(err)
 	}
 	if two.Load() || n.Load() != 8<<20 {

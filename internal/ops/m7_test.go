@@ -49,6 +49,7 @@ func TestMilestone7Codes(t *testing.T) {
 		args, next string
 	}{
 		{CapReached, "snapshots_task", "workspace.snapshot", `{}`, "human"},
+		{CapReached, "live_apps", "app.deploy", `{"app":"web","context":"."}`, "human"},
 		{AdmissionRejected, "file_too_large", "file.write", `{"path":"/srv/web/a","content":"x"}`, "fix"},
 		{FloorNever, "kernel_floor", "os.rollback", `{"gen":3}`, "stop"},
 		{EffectFailed, "image_env", "app.deploy", `{"app":"web","context":"."}`, "fix"},
@@ -58,6 +59,7 @@ func TestMilestone7Codes(t *testing.T) {
 		{EffectFailed, "image_checkpoint", "app.deploy", `{"app":"web","context":"."}`, "fix"},
 		{EffectFailed, "image_layers", "app.deploy", `{"app":"web","context":"."}`, "fix"},
 		{EffectFailed, "image_config", "app.deploy", `{"app":"web","context":"."}`, "fix"},
+		{EffectFailed, "memory", "app.start", `{"app":"web"}`, "fix"},
 	} {
 		d := Deny(c.code, c.what, Slots{Op: c.op, By: "floor", Limit: &limit})
 		got, w, ok := CheckDenial(c.op, []byte(c.args), Sent{}, d.JSON())
@@ -93,7 +95,7 @@ func milestone7AppendOnly(t *testing.T) {
 	}
 	added := 0
 	for _, w := range []string{"snapshots_task:human", "file_too_large:fix", "kernel_floor:stop", "image_env:fix", "image_label:fix",
-		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix"} {
+		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "live_apps:human", "memory:fix"} {
 		if bytes.Contains(m6, []byte(" "+w)) || !bytes.Contains(g, []byte(" "+w)) {
 			t.Errorf("%s: not a what milestone 7 appends", w)
 			continue
@@ -113,8 +115,8 @@ func milestone7AppendOnly(t *testing.T) {
 			}
 		}
 	}
-	if added != 11 {
-		t.Errorf("%d new whats, want 11", added)
+	if added != 13 {
+		t.Errorf("%d new whats, want 13", added)
 	}
 }
 

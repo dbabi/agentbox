@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,13 +57,25 @@ type podmanRun func(ctx context.Context, a accounts.App, unit string, out io.Wri
 // and an OOM kill (OOMPolicy=kill) end every process the build started. podman stages each image it loads, commits or
 // saves in TMPDIR, by default the host's /var/tmp, outside every qgroup (§4.1): TMPDIR is the app's own store, so
 // those copies count in its owner's 1/N.
-func podmanArgv(a accounts.App, unit string, args ...string) []string {
+//
+// The call shares the app's part of RAM with the app's pod, and must never be why the kernel ends the pod (#926). left,
+// what the part has left (appMem), is its MemoryMax=, 0 for none: a call that needs more is ended in its own cgroup. If
+// the app grows meanwhile and the part fills up, OOMScoreAdjust= has the kernel end podman, however little it holds: 1000
+// counts as a whole part more, and the pod's units have 0 (apprun.Files). But not for ps: it makes the pause process
+// (appPause), which keeps the value and would be the first to go whenever the part is full.
+func podmanArgv(a accounts.App, unit string, left uint64, args ...string) []string {
 	max := podmanMax
 	if unit != "" {
 		max = buildMax
 	}
 	argv := []string{"systemd-run", "--user", "-M", a.User() + "@", "--pipe", "--wait", "--collect", "--quiet",
 		"-p", "RuntimeMaxSec=" + strconv.Itoa(int(max.Seconds())), "--setenv=TMPDIR=" + a.Storage()}
+	if left > 0 {
+		argv = append(argv, "-p", "MemoryMax="+strconv.FormatUint(left, 10))
+	}
+	if args[0] != "ps" {
+		argv = append(argv, "-p", "OOMScoreAdjust=1000")
+	}
 	if unit == "" {
 		return append(append(argv, task.Podman), args...)
 	}
@@ -73,14 +86,15 @@ func podmanArgv(a accounts.App, unit string, args ...string) []string {
 
 // runPodman is podmanRun on the box. A build's stderr goes to its log with its stdout; any other call's stays out of
 // its output, a saved archive's above all, and goes into the error.
-func runPodman(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
+func (s *server) runPodman(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
 	max := podmanMax
 	if unit != "" {
 		max = buildMax
 	}
 	ctx, cancel := context.WithTimeout(ctx, max+time.Minute) // the unit's own bound, and the client's past it
 	defer cancel()
-	argv := podmanArgv(a, unit, args...)
+	_, left := s.appMem(a)
+	argv := podmanArgv(a, unit, left, args...)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var errb strings.Builder
 	cmd.Stdout, cmd.Stderr = out, &capWriter{w: &errb, left: 4096}
@@ -108,11 +122,65 @@ func stopBuildUnits(a accounts.App, start bool) error {
 	return runFor(2*time.Minute, "systemctl", "--user", "-M", a.User()+"@", "stop", "agentbox-build-*.service")
 }
 
+// podmanFn is how rootd runs podman as an app: each call in the app's part of RAM (inPart).
 func (s *server) podmanFn() podmanRun {
+	run := s.runPodman
 	if s.podman != nil {
-		return s.podman
+		run = s.podman
 	}
-	return runPodman
+	return func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
+		return s.inPart(a, func() error { return run(ctx, a, unit, out, args...) })
+	}
+}
+
+// appSlice is app a's slice's cgroup, whose MemoryMax= is the app's part of RAM (§3.3): its pod and its podman calls run
+// in it.
+func (s *server) appSlice(a accounts.App) string {
+	return filepath.Join(s.cgroupRoot(), "user.slice", fmt.Sprintf("user-%d.slice", a.UID()))
+}
+
+// appMem is app a's part of RAM in bytes and what is left of it: less what the slice holds now that the kernel can't
+// take back, so not its page cache. Both are 0 while there is no slice, as before a new app's first start, or no limit.
+func (s *server) appMem(a accounts.App) (part, left uint64) {
+	b, _ := os.ReadFile(filepath.Join(s.appSlice(a), "memory.max"))
+	part, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return 0, 0
+	}
+	m := cgroupKeys(s.appSlice(a), "memory.stat")
+	held := m["anon"] + m["shmem"] + m["sock"] + m["kernel"] - m["slab_reclaimable"]
+	if held+1<<20 > part { // a full part leaves a call 1 MiB, which ends it at once
+		return part, 1 << 20
+	}
+	return part, part - held
+}
+
+// errPartFull is in the error of an app's step that the kernel ended for its part of RAM: EFFECT_FAILED{memory} (failWhat).
+var errPartFull = errors.New("the kernel ended it, as the app's part of RAM is full")
+
+// inPart runs a step of app a that needs memory of the app's part: a podman call, or the start of its pod. When it fails
+// and the kernel ended a process of the slice meanwhile because the slice, or a call's own limit in it, was full, its
+// error is errPartFull too. The slice's counts hold those of all below it, a unit's that is gone too; a kill because the
+// whole box is out of RAM raises oom_kill alone.
+func (s *server) inPart(a accounts.App, step func() error) error {
+	before := cgroupKeys(s.appSlice(a), "memory.events")
+	err := step()
+	if err == nil {
+		return nil
+	}
+	if now := cgroupKeys(s.appSlice(a), "memory.events"); now["oom"] > before["oom"] && now["oom_kill"] > before["oom_kill"] {
+		part, _ := s.appMem(a)
+		err = fmt.Errorf("%w: %w (%d MiB)", err, errPartFull, part>>20)
+	}
+	return err
+}
+
+// failWhat is the EFFECT_FAILED what of an effect that failed with err.
+func failWhat(err error) string {
+	if errors.Is(err, errPartFull) {
+		return "memory"
+	}
+	return ""
 }
 
 func (s *server) stopBuildsFn() func(accounts.App, bool) error {
@@ -133,13 +201,18 @@ func (s *server) appImages(a accounts.App) string {
 // Recheck is the deploy's re-check, before its INTENT (§5.2): cas/ctx/<casDigest> is there and re-hashes to its
 // digest, else STALE{cas_changed}; its Containerfile, rendered with the bases system.info lists now, is the one P binds,
 // with the same base digest, else STALE{stale_base} (a bound base left bases.list or lost its archive). While the quota
-// fence is up, BUSY: the build writes inside 2/0, and the fence freezes app slices.
+// fence is up, BUSY: the build writes inside 2/0, and the fence freezes app slices. A new app still has room (appLimit).
 func (appDeploy) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
 	stale := func(what, why string) reply {
 		return s.refusal(id, ops.Deny(ops.Stale, what, ops.Slots{Op: p.Name, By: "floor"}), why)
 	}
 	if s.fenced.Load() {
 		return s.refusal(id, floor(ops.Busy, "", p.Name), "the quota fence is up: no build writes inside 2/0 until the rescan ends")
+	}
+	if p.bound["new"] == true {
+		if full := s.appLimit(s.db, p.Name); full != nil {
+			return s.refusal(id, full.d, full.detail)
+		}
 	}
 	digest := str(p.bound, "casDigest")
 	if s.cas == nil {
@@ -209,7 +282,7 @@ func (s *server) taskOwner(task string) (int, error) {
 // the recording transaction (deployServe), and the start (appStart), which first removes the entry the deploy dropped. A
 // failed build or serve write keeps the app's image, and a new app whose first build fails keeps its M, failed.
 // Refusals of the image check are EFFECT_FAILED{image_*} to the agent, with the IMAGE_* code in the detail for the
-// human.
+// human; a podman call that the kernel ended for the app's part of RAM is EFFECT_FAILED{memory} (inPart).
 func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	fail := func(d ops.Denial, err error) effectOut {
 		log.Printf("pending %s: app.deploy: %v", id, err)
@@ -245,10 +318,14 @@ func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 	if err != nil {
 		s.buildFailed(id, a)
 		var r *image.Refused
-		if errors.As(err, &r) {
+		var full *effectDenial
+		switch {
+		case errors.As(err, &r):
 			return fail(floor(ops.EffectFailed, imageWhat(r.Code), p.Name), fmt.Errorf("%v; the app keeps its image", err))
+		case errors.As(err, &full):
+			return fail(full.d, err)
 		}
-		return fail(floor(ops.EffectFailed, "", p.Name), err)
+		return fail(floor(ops.EffectFailed, failWhat(err), p.Name), err)
 	}
 	s.crash("app.deploy.recorded") // recorded, with no RESULT: the reconcile finds the row and settles executed
 	// then the entry the deploy dropped goes, and the new image runs: a failed start is the app's failure (appFailure), not
@@ -297,6 +374,39 @@ func imageWhat(code string) string {
 		image.LayerName: "image_layers", image.ConfigKey: "image_config"}[code]
 }
 
+// boxRAM is the box's RAM in bytes, as /proc/meminfo's MemTotal has it: what systemd takes a MemoryMax= percentage of.
+func (s *server) boxRAM() (uint64, error) {
+	b, err := os.ReadFile(cmp.Or(s.cfg.MemInfo, "/proc/meminfo"))
+	var kib uint64
+	if err == nil {
+		_, err = fmt.Sscanf(string(b), "MemTotal: %d kB", &kib)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("the box's RAM: %v", err)
+	}
+	return kib << 10, nil
+}
+
+// appLimit refuses a new app's deploy (op) while as many apps are live as the box's RAM holds (accounts.MaxApps, #926):
+// CAP_REACHED{live_apps} with that limit. nil: there is room. The bind asks first, before it reads or keeps anything,
+// then the re-check, and last deployApp in q, its transaction, as two approved deploys can run at once.
+func (s *server) appLimit(q cas.Querier, op string) *effectDenial {
+	ram, err := s.boxRAM()
+	var n int
+	if err == nil {
+		n, err = accounts.LiveApps(q)
+	}
+	if err != nil {
+		return &effectDenial{floor(ops.EffectFailed, "", op), err.Error()}
+	}
+	max := int64(accounts.MaxApps(ram))
+	if int64(n) < max {
+		return nil
+	}
+	return &effectDenial{ops.Deny(ops.CapReached, "live_apps", ops.Slots{Op: op, By: "floor", Limit: &max}),
+		fmt.Sprintf("%d apps are live, and with one more each would have less than %d MiB of the box's %d MiB of RAM", n, accounts.MinAppPart>>20, ram>>20)}
+}
+
 // deployApp is the deploy's app: for a new one (§4.1), its M, allocated only now, after the INTENT's ACK, so a denied,
 // expired or refused first deploy makes none: Alloc, its row building, then the account step (#746), under agentMu as
 // agent.add's are; else the owner's live app the deploy bound, by its M. Owner n is the deploy's task's.
@@ -319,6 +429,9 @@ func (s *server) deployApp(n int, p pendingP) (accounts.App, error) {
 		return accounts.App{}, err
 	}
 	defer tx.Rollback()
+	if full := s.appLimit(tx, p.Name); full != nil {
+		return accounts.App{}, full
+	}
 	a, err := accounts.Alloc(tx, n, p.Agent, name)
 	if err == nil {
 		err = tx.Commit()
@@ -402,7 +515,7 @@ func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error)
 	log.Printf("pending %s: %s builds cas/ctx/%s in unit %s", id, a.User(), digest, unit) // the gates count builds by this line
 	if err := s.runBuild(ctx, a, unit, logw, "build", "--network=none", "--pull=never", "--no-cache", "--layers=false", "--format", "oci",
 		"--security-opt=seccomp="+s.seccompPath(), "-f", cf, "-t", buildTag, tree); err != nil {
-		return "", fmt.Errorf("unit %s: %v (logs/build.log)", unit, err)
+		return "", fmt.Errorf("unit %s: %w (logs/build.log)", unit, err)
 	}
 	var idb strings.Builder
 	if err := podman(ctx, a, "", &capWriter{w: &idb, left: 256}, "image", "inspect", "--format", "{{.Id}}", buildTag); err != nil {
@@ -440,7 +553,8 @@ func (s *server) runBuild(ctx context.Context, a accounts.App, unit string, w io
 }
 
 // saveCheck saves image img of app a into a root-owned file in dir through systemd-run --pipe, then checks a reflink
-// of it: its config digest must be img.
+// of it: its config digest must be img. The layers stay uncompressed: podman's gzip holds some MiB for each CPU, more
+// than any other step of a deploy (#926), and the file system compresses the file.
 func (s *server) saveCheck(ctx context.Context, a accounts.App, dir, img string) error {
 	saved, check := filepath.Join(dir, "image.tar"), filepath.Join(dir, "image.check")
 	for _, p := range []string{saved, check} {
@@ -453,7 +567,7 @@ func (s *server) saveCheck(ctx context.Context, a accounts.App, dir, img string)
 	if err != nil {
 		return err
 	}
-	err = s.podmanFn()(ctx, a, "", f, "save", "--format", "oci-archive", img)
+	err = s.podmanFn()(ctx, a, "", f, "save", "--uncompressed", "--format", "oci-archive", img)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}

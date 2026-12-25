@@ -41,6 +41,33 @@ func TestCodesTable(t *testing.T) {
 			t.Errorf("the message %.20q for what %q: %v", msg, what, errs)
 		}
 	}
+	// #926: a what's own admin command is one of agentbox's, for a what of the code
+	e = slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "CAP_REACHED" })
+	for what, admin := range map[string]string{"live_app": "agentbox app remove", "live_apps": "podman rm"} {
+		c := slices.Clone(CodeTable)
+		c[e].WhatAdmin = map[string]string{what: admin}
+		if errs := validateCodes(c, genCodes); len(errs) != 1 {
+			t.Errorf("the admin command %q for what %q: %v", admin, what, errs)
+		}
+	}
+}
+
+// #926: a cap on live apps isn't one that a budget sets, so its denial names the command that makes room; every other
+// cap a human lifts keeps its code's own.
+func TestWhatAdmin(t *testing.T) {
+	eight := int64(8)
+	for what, want := range map[string]string{"live_apps": "agentbox app remove", "snapshots_task": "agentbox budget set"} {
+		d := Deny(CapReached, what, Slots{Op: "app.deploy", By: "floor", Limit: &eight})
+		if len(d.Remedy) != 1 || d.Remedy[0].Kind != RemHuman || d.Remedy[0].Admin != want {
+			t.Errorf("%s: %s", what, d.JSON())
+		}
+	}
+	if d := Deny(CapReached, "live_apps", Slots{Op: "app.deploy", Limit: &eight}); d.Msg != "This box's RAM holds at most 8 live apps, and it has no room for a new one." {
+		t.Errorf("%s", d.Msg)
+	}
+	if b := denialDocs(CodeTable); !bytes.Contains(b, []byte("human{agentbox budget set}, `live_apps`: human{agentbox app remove}")) {
+		t.Errorf("docs/denials.md doesn't give the command:\n%s", b)
+	}
 }
 
 // #221 R167: the golden list pins each code's next and each of its whats with its next, so opsgen and CI refuse a

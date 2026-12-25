@@ -332,6 +332,7 @@ func TestAppRollbackFails(t *testing.T) {
 		}
 		return n
 	}
+	reason := "EFFECT_FAILED"
 	check := func(what string, want int, live bool) {
 		t.Helper()
 		was := g.appRow(t, "web")
@@ -339,12 +340,19 @@ func TestAppRollbackFails(t *testing.T) {
 		id := g.asked(t, "app.rollback", args)
 		rep := g.approve(t, id)
 		a, _ := accounts.LookupApp(g.s.db, 1, "web")
-		if n := stops(); rep["state"] != "failed" || rep["reason"] != "EFFECT_FAILED" || n != want || g.s.appLive(a) != live || fmt.Sprint(g.appRow(t, "web")) != fmt.Sprint(was) {
+		if n := stops(); rep["state"] != "failed" || rep["reason"] != reason || n != want || g.s.appLive(a) != live || fmt.Sprint(g.appRow(t, "web")) != fmt.Sprint(was) {
 			t.Errorf("%s: %v, %d stops, live %v, row %v", what, rep, n, g.s.appLive(a), g.appRow(t, "web"))
 		}
 	}
 	check("podman lacks the older image", 0, true)
-	g.s.podman = podman
+	lacks := g.s.podman
+	g.s.podman = func(ctx context.Context, a accounts.App, unit string, out io.Writer, argv ...string) error {
+		oomEvent(t, g.s, a, true, true)
+		return lacks(ctx, a, unit, out, argv...)
+	}
+	reason = "EFFECT_FAILED:memory" // #926
+	check("the kernel ends podman, as the app's part of RAM is full", 0, true)
+	g.s.podman, reason = podman, "EFFECT_FAILED"
 	if _, err := g.s.db.Exec(`CREATE TRIGGER no_swap BEFORE UPDATE OF image_digest ON apps BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"agentbox/internal/apprun"
 	"agentbox/internal/fw"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 )
 
@@ -517,6 +518,48 @@ func TestAppStartFails(t *testing.T) {
 	g.op("app.start", map[string]any{"app": "a"})
 	if len(g.alerts) != 2 || !strings.HasSuffix(g.alerts[1], "(2 more since the last alert)") {
 		t.Errorf("an hour later: %q", g.alerts)
+	}
+}
+
+// #926: a start or restart that fails as the kernel ends one of its processes for the app's part of RAM is
+// EFFECT_FAILED{memory}, whether that was podman's read of the image or a unit's, and the app's triage row says oom-kill,
+// which systemd gives no unit of a pod.
+func TestAppStartPartFull(t *testing.T) {
+	g := newGitRig(t)
+	f := withRuntime(t, g.s, g.dir)
+	g.s.applyOS = func() error { return nil }
+	a := deployed(t, g, "a")
+	setPart(t, g.s, a, "75497472", 20<<20)
+	if rep := g.s.admin(request{Op: "onfailure.set", Args: []byte(`{"agent":"claude"}`)}, peer{}); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	podman, systemctl := imagePodman("/app/run"), g.s.cfg.Systemctl
+	unit := func(args ...string) ([]byte, error) {
+		if slices.Contains(args, "start") && slices.Contains(args, apprun.AppUnit(a)) {
+			oomEvent(t, g.s, a, true, true)
+		}
+		return systemctl(args...)
+	}
+	inspect := func(context.Context, accounts.App, string, io.Writer, ...string) error {
+		oomEvent(t, g.s, a, true, true)
+		return errors.New("podman image as app-1: exit status 1")
+	}
+	f.fail[apprun.AppUnit(a)] = 137
+	for _, c := range []struct {
+		op        string
+		podman    podmanRun
+		systemctl func(...string) ([]byte, error)
+	}{{"app.start", podman, unit}, {"app.restart", podman, unit}, {"app.start", inspect, systemctl}} {
+		g.s.podman, g.s.cfg.Systemctl = c.podman, c.systemctl
+		d := denialOf(t, c.op, map[string]any{"app": "a"}, g.op(c.op, map[string]any{"app": "a"}))
+		if cur, _ := accounts.LookupApp(g.s.db, 1, "a"); d.Code != "EFFECT_FAILED" || d.What != "memory" || d.Next != ops.Fix || cur.State != "failed" {
+			t.Errorf("%s: %s, row %s", c.op, d.JSON(), cur.State)
+		}
+		var st string
+		g.s.db.QueryRow(`SELECT struct FROM onfailure_queue WHERE m=? ORDER BY rowid DESC`, a.M).Scan(&st)
+		if !strings.Contains(st, `"result":"oom-kill"`) {
+			t.Errorf("%s: triage row %s", c.op, st)
+		}
 	}
 }
 

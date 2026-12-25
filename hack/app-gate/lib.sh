@@ -260,3 +260,23 @@ gone() { for x in "[ \"\$(sq 'select state from apps where m=?' $1)\" = retired 
   "! systemctl is-active -q agentbox-ingress@$1.socket agentbox-ingress@$1.service" "! getent passwd app-$1" "! pgrep -U $((71000 + $1))" "[ ! -e /run/agentbox-apps/$1 ]" \
   "! grep -q ':$((10000 + $1))\"' \$TS/serve.json" "[ ! -e /srv/app-$1 ] && [ -d /srv/.archive/app-$1 ]" "[ ! -e \$M/data/images/app-$1 ] && [ -s \$M/data/archive/app-$1/images/logs/build.log ]"; do
   eval "$x" || { echo "app-$1 is not gone: $x"; return 1; }; done; }
+
+# --- the limit stage (#926) ---
+# gctx APP [FILE=TEXT...]: a context for rl's app APP: the probe, and a process that takes as many MiB as /srv/APP/grow
+# says once it is there; each FILE=TEXT as bctx takes it
+gctx() { _a=$1; shift; bctx rl "$_a" "run=$(printf '#!/bin/sh\n{ until [ -s /srv/%s/grow ]; do sleep 1; done; exec perl -e \047push @a, "x" x (1 << 20) . $_ for 1 .. <>; sleep\047 /srv/%s/grow; } &\nexec /app/probe serve 8000 /srv/none\n' "$_a" "$_a")" "$@"; }
+# lapps: the names of rl's live apps, on one line; lserve: within 30 s each of them runs and answers; lpids: each with its
+# probe's pid, one a line
+lapps() { sq "select group_concat(name, ' ') from apps where owner='rl' and state!='retired'"; }
+lserve() { for a in $(lapps); do i=0; until [ "$(app rl "$a" state)" = running ] && get "http://127.0.0.1:$(aport rl "$a")/" | grep -qx 'probe ok'; do
+  i=$((i+1)); [ $i -lt "${1:-30}" ] || { echo "$a: row $(app rl "$a" state), units $(units rl "$a")"; return 1; }; sleep 1; done; done; }
+lpids() { for a in $(lapps); do echo "$a $(pgrep -u "$(auid rl "$a")" -f '^/app/probe serve' | xargs)"; done; }
+# parts FILE: FILE of every app's slice, its cgroup, "<uid> <line>" a line; room APP: the MiB its part has left, as rootd
+# counts them (appMem)
+parts() { for d in /sys/fs/cgroup/user.slice/user-71[0-9][0-9][0-9].slice; do u=${d##*-}; sed "s/^/${u%.slice} /" "$d/$1"; done; }
+room() { _u=$(auid rl "$1") && { echo "max $(cat "/sys/fs/cgroup/user.slice/user-$_u.slice/memory.max")"; cat "/sys/fs/cgroup/user.slice/user-$_u.slice/memory.stat"; } |
+  awk '{v[$1] = $2} END {print int((v["max"] - v["anon"] - v["shmem"] - v["sock"] - v["kernel"] + v["slab_reclaimable"]) / 1048576)}'; }
+# partfull ID: row ID failed because the kernel ended its podman call: EFFECT_FAILED{memory}, and why in rootd's journal, the
+# line's first words in $G/why
+partfull() { echo "row $1: $(st "$1") $(rsn "$1")"; journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -F "pending $1: app.deploy: " | tee /dev/stderr |
+  grep -E "the kernel ended it, as the app's part of RAM is full \([0-9]+ MiB\)" | sed -n 's/.* app\.deploy: \([^:]*\):.*/\1/p' > $G/why && [ -s $G/why ] && [ "$(st "$1") $(rsn "$1")" = "failed EFFECT_FAILED:memory" ]; }
