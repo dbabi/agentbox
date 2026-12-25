@@ -17,7 +17,8 @@ import (
 // PATH, and the work dir with a log and a base disk. Every fake appends its argv to the file in $CALLS.
 //   - uname answers $FAKE_UNAME (Darwin unless set); sudo runs the rest of its argv;
 //   - podman: `run ... image <entry>` writes the replayed image and "$WANT saved_entry $GG" (the entry GRUB boots and
-//     GRUB's agentbox_powercut) to the dir mounted at /w; `run ... marks` prints $MARKS; $FAIL_REPLAY fails a run;
+//     GRUB's agentbox_powercut) to the dir mounted at /w; `run ... marks` prints $MARKS, and then fails with $FAIL_MARKS;
+//     $FAIL_REPLAY fails a run;
 //   - df reports $DF_AVAIL KiB free; go build -o <file> writes "ELF-$GOARCH" there;
 //   - vm.sh boot records the disk it got and runs until poweroff (with AGENTBOX_BLKLOG set it returns at once);
 //     vm.sh ssh answers true and `uname -m` ($VMARCH), and keeps the command and stdin of any other call in
@@ -60,7 +61,7 @@ case " $* " in *" run "*) ;; *) exit 0 ;; esac
 for a; do case $a in *:/w) w=${a%:/w} ;; esac; done
 case " $* " in
 *" image "*) echo image > "$w/image.qcow2"; echo "$WANT saved_entry $GG" > "$w/image.expect" ;;
-*" marks "*) printf '%b\n' "$MARKS" ;;
+*" marks "*) printf '%b\n' "$MARKS"; [ -z "$FAIL_MARKS" ] || exit 1 ;;
 esac`,
 		filepath.Join(f.root, "hack", "vm.sh"): `VM=$(cd "$(dirname "$0")/../.vm" && pwd)
 echo "vm.sh $*" >> "$CALLS"
@@ -88,7 +89,7 @@ func (f *pcFake) run(env []string, args ...string) (string, error) {
 	os.Remove(f.calls)
 	c := exec.Command(f.dash, append([]string{filepath.Join(f.root, "hack", "powercut.sh")}, args...)...)
 	c.Env = append(os.Environ(), "PATH="+f.bin+":"+os.Getenv("PATH"), "TMPDIR="+f.tmp, "AGENTBOX_VM_ID=3", "CALLS="+f.calls,
-		"PODMAN=", "FAKE_UNAME=", "FAIL_REPLAY=", "WANT=agentbox-gen-1-7.0.0-43-generic", "GG=5", "CHECKS=PASS boots\\nfails=0",
+		"PODMAN=", "FAKE_UNAME=", "FAIL_REPLAY=", "FAIL_MARKS=", "WANT=agentbox-gen-1-7.0.0-43-generic", "GG=5", "CHECKS=PASS boots\\nfails=0",
 		"MARKS=", "DF_AVAIL="+fmt.Sprint(100<<20), "VMARCH=x86_64")
 	c.Env = append(c.Env, env...)
 	out, err := c.CombinedOutput()
@@ -293,6 +294,9 @@ func TestPowercutWindow(t *testing.T) {
 		if (err == nil) != c.ok || c.ok && out != c.want || !c.ok && !strings.Contains(out, c.want) {
 			t.Errorf("powercut.sh %s: %v %q, want %q (ok %v)", c.args, err, out, c.want, c.ok)
 		}
+	}
+	if out, err := f.run([]string{marks, "FAIL_MARKS=1"}, "window", "6", "21"); err == nil || !strings.Contains(out, "could not be read") {
+		t.Errorf("window on a log that ends in an entry it can't read: %v %q", err, out)
 	}
 }
 

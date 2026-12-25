@@ -1,5 +1,5 @@
 #!/bin/sh
-# Protected-floor gate (#126, milestone 7; ARCHITECTURE.md §3.3, §5.3, §15 row 11-12) on the local QEMU VM, arm64 UEFI,
+# Protected-floor gate (#126, milestone 7; ARCHITECTURE.md §3.3, §5.3, §15 row 11-12) on the local QEMU VM, UEFI,
 # none mode, with internet: the Ubuntu archive and Tailscale's repository.
 #   hack/osfloor-gate.sh [uefi|bios] [install|floor ...]      default: install floor (m7-osfloor)
 # install  hack/gate.sh none: the unattended install and the release pipeline; debug-shell.service is masked.

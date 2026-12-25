@@ -1,5 +1,5 @@
 #!/bin/sh
-# Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, arm64 UEFI, none mode.
+# Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, UEFI, none mode.
 #   hack/accounts-gate.sh [install|checks|apps ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentbox-accounts.service and
 #          the regenerated gen/ reach the box by the real path (make release, install.sh).
@@ -134,7 +134,7 @@ checks)
   { echo x; cat "$VM/sigpolicy"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/ag-gate && cat > /run/ag-gate/sigpolicy && chmod 0755 /run/ag-gate/sigpolicy"' ||
     die "copy sigpolicy to the VM"
   rm -f "$VM/sigpolicy"
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 # names unique per run, so the checks also pass on a box that ran them before
 X=$(date +%s | tail -c 6) QA=qa$X QB=qb$X QC=qc$X
 check "agent add $QA --disk-bytes 64 MiB: rootd answers ok" 'ag add --name $QA --disk-bytes $((64 << 20)) && [ "$(f name)" = $QA ]'
@@ -443,7 +443,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 QA=$(cat /var/tmp/accounts-gate.qa) && UA=$(id -u ag-$QA)
 check "after a reboot, reconcile brings back the same agent users and uids" '[ -s /var/tmp/accounts-gate.users ] && [ "$(users)" = "$(cat /var/tmp/accounts-gate.users)" ]'
 check "  ... and the same /etc/subuid and /etc/subgid" '[ "$(cat /etc/subuid /etc/subgid)" = "$(cat /var/tmp/accounts-gate.subids)" ]'
@@ -457,7 +457,7 @@ EOF
   ;;
 apps)
   up
-  { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE" "$APPS"; cat <<'EOF'; } | guest
 # #746: the AGENTBOX_TEST_APPS hook makes apps as a deploy's Alloc does: rows, stores in the owner's 1/N, then the
 # accounts. Names are unique per run, so the checks also pass on a box that ran them before.
 X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X PD=pd$X W=web$X AP=api$X
@@ -547,7 +547,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE" "$APPS"; cat <<'EOF'; } | guest
 read -r PA PB PC W AP M1 M2 M3 NA NB < /var/tmp/accounts-gate.names
 check "after a reboot, reconcile brings back the same app users, uids and apps rows" '[ -s /var/tmp/accounts-gate.appusers ] && [ "$(appusers)" = "$(cat /var/tmp/accounts-gate.appusers)" ] &&
   [ "$(sq "select m, owner, owner_n, name, state from apps order by m")" = "$(cat /var/tmp/accounts-gate.apps)" ]'

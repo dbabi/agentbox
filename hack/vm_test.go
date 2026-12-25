@@ -78,15 +78,23 @@ func TestVMArgv(t *testing.T) {
 	}
 	for _, m := range []struct {
 		arch, bus, qemu string
+		uefi            bool // a uefi install leaves its firmware's variables in vars.fd
 		want            []string
 	}{
-		{"arm64", "nvme", "qemu-system-aarch64", []string{"virt-11.0", "hvf", "if=pflash,format=raw,readonly=on,file=" + q + "/fw/AAVMF_CODE.ms.fd",
+		{"arm64", "nvme", "qemu-system-aarch64", true, []string{"virt-11.0", "hvf", "if=pflash,format=raw,readonly=on,file=" + q + "/fw/AAVMF_CODE.ms.fd",
 			"if=pflash,format=raw,file=" + q + "/vars.fd", "nvme,drive=d0,serial=QM00001", "tpm-tis-device,tpmdev=tpm0,ppi=off",
 			"nvme,id=dupctl,serial=QM00001,subsys=dupsys", "if=none,id=d1,format=qcow2,file=" + q + "/disk2.qcow2"}},
-		{"amd64", "sata", "qemu-system-x86_64", []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
+		{"amd64", "nvme", "qemu-system-x86_64", true, []string{"q35", "kvm", "tcg", "smm=on", "driver=cfi.pflash01,property=secure,value=on",
+			"if=pflash,format=raw,readonly=on,file=" + q + "/fw/OVMF_CODE_4M.ms.fd", "if=pflash,format=raw,file=" + q + "/vars.fd",
+			"nvme,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
+		{"amd64", "sata", "qemu-system-x86_64", false, []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
 	} {
 		os.WriteFile(filepath.Join(vm, "arch"), []byte(m.arch+"\n"), 0o644)
 		os.WriteFile(filepath.Join(vm, "diskbus"), []byte(m.bus+"\n"), 0o644)
+		os.Remove(filepath.Join(vm, "vars.fd"))
+		if m.uefi {
+			os.WriteFile(filepath.Join(vm, "vars.fd"), nil, 0o644)
+		}
 		if out, err := boot("7", ""); err != nil {
 			t.Fatalf("vm.sh boot (%s): %v\n%s", m.arch, err, out)
 		}
@@ -103,8 +111,8 @@ func TestVMArgv(t *testing.T) {
 		if wd := slices.Contains(qemu, "i6300esb"); wd != (m.arch == "amd64") { // arm64 virt boots the softdog fallback
 			t.Errorf("%s QEMU argv has an i6300esb: %v, want %v", m.arch, wd, m.arch == "amd64")
 		}
-		if pf := slices.ContainsFunc(qemu, func(s string) bool { return strings.HasPrefix(s, "if=pflash") }); pf != (m.arch == "arm64") {
-			t.Errorf("%s QEMU argv has pflash drives: %v, want %v", m.arch, pf, m.arch == "arm64")
+		if pf := slices.ContainsFunc(qemu, func(s string) bool { return strings.HasPrefix(s, "if=pflash") }); pf != m.uefi {
+			t.Errorf("%s QEMU argv has pflash drives: %v, want %v", m.arch, pf, m.uefi)
 		}
 		if s := strings.Join(qemu[len(qemu)-4:], " "); !strings.HasPrefix(s, "-chardev socket,id=con,path="+q+"/console.sock,server=on,wait=off,logfile="+q+"/boot-") ||
 			!strings.HasSuffix(s, ".log -serial chardev:con") {
@@ -181,9 +189,10 @@ func TestVMInstallPin(t *testing.T) {
 	}
 }
 
-// TestVMFirmwareFallback runs vm.sh install for an arm64 seed with a fake curl for which launchpad.net does not answer:
-// fw fetches the AAVMF .deb from the Ubuntu archive pool instead, after launchpad.net, and the install goes on to the
-// seed ISO with the three firmware files in .vm/fw. A .deb that fails its pin is refused, and nothing reaches .vm/fw (#307).
+// TestVMFirmwareFallback runs vm.sh install for a UEFI seed, on an arm64 and on an amd64 host, with a fake curl for which
+// launchpad.net does not answer: fw fetches the host's firmware .deb from the Ubuntu archive pool instead, after
+// launchpad.net, and the install goes on to the seed ISO with the three firmware files in .vm/fw. A .deb that fails its
+// pin is refused, and nothing reaches .vm/fw (#307).
 func TestVMFirmwareFallback(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -194,58 +203,74 @@ func TestVMFirmwareFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
-	fw := map[string]string{"AAVMF_CODE.ms.fd": "code\n", "AAVMF_VARS.ms.fd": "vars-ms\n", "AAVMF_VARS.fd": "vars\n"}
-	for _, pinned := range []bool{true, false} {
-		root, bin, seed := t.TempDir(), t.TempDir(), t.TempDir()
-		hack, vm := filepath.Join(root, "hack"), filepath.Join(root, ".vm")
-		os.MkdirAll(hack, 0o755)
-		os.MkdirAll(vm, 0o755)
-		os.WriteFile(filepath.Join(hack, "vm.sh"), src, 0o755)
-		iso := "ubuntu-26.04.1-live-server-arm64.iso"
-		os.WriteFile(filepath.Join(vm, iso), []byte("iso\n"), 0o644)
-		os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=uefi\nserial: \"QEMU_NVMe_Ctrl_QM00001_1\"\n"), 0o644)
-		os.WriteFile(filepath.Join(seed, "meta-data"), nil, 0o644)
-		pins := sum("iso\n") + "  " + iso + "\n"
-		for f, c := range fw {
-			pins += sum(c) + "  " + f + "\n"
-		}
-		deb := sum("deb\n")
-		if !pinned {
-			deb = strings.Repeat("0", 64)
-		}
-		os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(pins+deb+"  qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb\n"), 0o644)
-		fakes := map[string]string{
-			// each URL it is asked for goes to $LOG; launchpad.net times out, the archive pool serves the .deb
-			"curl": "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\necho \"$1\" >> \"$LOG\"\n" +
-				"case $1 in https://launchpad.net/*) exit 28 ;; http://archive.ubuntu.com/ubuntu/pool/main/e/edk2/*) printf 'deb\\n' > \"$out\" ;; *) exit 22 ;; esac\n",
-			"ar":      "#!/bin/sh\n: > data.tar.zst\n",
-			"tar":     "#!/bin/sh\nmkdir -p usr/share/AAVMF && cd usr/share/AAVMF && printf 'code\\n' > AAVMF_CODE.ms.fd && printf 'vars-ms\\n' > AAVMF_VARS.ms.fd && printf 'vars\\n' > AAVMF_VARS.fd\n",
-			"xorriso": "#!/bin/sh\necho fake xorriso >&2; exit 1\n",
-		}
-		for b, s := range fakes {
-			os.WriteFile(filepath.Join(bin, b), []byte(s), 0o755)
-		}
-		log := filepath.Join(t.TempDir(), "curl.log")
-		c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
-		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "LOG="+log, "SECUREBOOT=1", "DIRECT_KERNEL=0")
-		out, _ := c.CombinedOutput()
-		urls, _ := os.ReadFile(log)
-		if want := "https://launchpad.net/ubuntu/+archive/primary/+files/qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb\n" +
-			"http://archive.ubuntu.com/ubuntu/pool/main/e/edk2/qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb\n"; string(urls) != want {
-			t.Errorf("pinned=%v: curl was asked for\n%s, want\n%s", pinned, urls, want)
-		}
-		got, _ := os.ReadDir(filepath.Join(vm, "fw"))
-		if pinned {
-			if !strings.Contains(string(out), "fake xorriso") || len(got) != len(fw) {
-				t.Errorf("the archive's pinned .deb did not get the install to the seed ISO with %d firmware files (%d):\n%s", len(fw), len(got), out)
+	for _, h := range []struct{ machine, arch, deb, dir, code, sb, none string }{
+		{"Darwin arm64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"},
+		{"Darwin x86_64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"}, // under Rosetta
+		{"Linux x86_64", "amd64", "ovmf-generic_2025.11-3ubuntu7.4_all.deb", "OVMF", "OVMF_CODE_4M.ms.fd", "OVMF_VARS_4M.ms.fd", "OVMF_VARS_4M.fd"},
+	} {
+		fw := map[string]string{h.code: "code\n", h.sb: "vars-ms\n", h.none: "vars\n"}
+		for _, pinned := range []bool{true, false} {
+			root, bin, seed := t.TempDir(), t.TempDir(), t.TempDir()
+			hack, vm := filepath.Join(root, "hack"), filepath.Join(root, ".vm")
+			os.MkdirAll(hack, 0o755)
+			os.MkdirAll(vm, 0o755)
+			os.WriteFile(filepath.Join(hack, "vm.sh"), src, 0o755)
+			iso := "ubuntu-26.04.1-live-server-" + h.arch + ".iso"
+			os.WriteFile(filepath.Join(vm, iso), []byte("iso\n"), 0o644)
+			os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=uefi\nserial: \"QEMU_NVMe_Ctrl_QM00001_1\"\n"), 0o644)
+			os.WriteFile(filepath.Join(seed, "meta-data"), nil, 0o644)
+			pins := sum("iso\n") + "  " + iso + "\n"
+			for f, c := range fw {
+				pins += sum(c) + "  " + f + "\n"
 			}
-			for f, want := range fw {
-				if b, _ := os.ReadFile(filepath.Join(vm, "fw", f)); string(b) != want {
-					t.Errorf(".vm/fw/%s = %q, want %q", f, b, want)
+			deb := sum("deb\n")
+			if !pinned {
+				deb = strings.Repeat("0", 64)
+			}
+			os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(pins+deb+"  "+h.deb+"\n"), 0o644)
+			fakes := map[string]string{
+				"uname": "#!/bin/sh\necho " + h.machine + "\n",
+				// each URL it is asked for goes to $LOG; launchpad.net times out, the archive pool serves the .deb
+				"curl": "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\necho \"$1\" >> \"$LOG\"\n" +
+					"case $1 in https://launchpad.net/*) exit 28 ;; http://archive.ubuntu.com/ubuntu/pool/main/e/edk2/*) printf 'deb\\n' > \"$out\" ;; *) exit 22 ;; esac\n",
+				"ar": "#!/bin/sh\n: > data.tar.zst\n",
+				"tar": "#!/bin/sh\nmkdir -p usr/share/" + h.dir + " && cd usr/share/" + h.dir + " && printf 'code\\n' > " + h.code +
+					" && printf 'vars-ms\\n' > " + h.sb + " && printf 'vars\\n' > " + h.none + "\n",
+				"xorriso": "#!/bin/sh\necho fake xorriso >&2; exit 1\n",
+			}
+			for b, s := range fakes {
+				os.WriteFile(filepath.Join(bin, b), []byte(s), 0o755)
+			}
+			log := filepath.Join(t.TempDir(), "curl.log")
+			c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
+			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "LOG="+log, "DISKBUS=nvme", "SECUREBOOT=", "DIRECT_KERNEL=0")
+			out, _ := c.CombinedOutput()
+			c = exec.Command(dash, filepath.Join(hack, "vm.sh"), "arch")
+			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			if a, _ := c.Output(); string(a) != h.arch+"\n" {
+				t.Errorf("%s: vm.sh arch says %q, want %s", h.machine, a, h.arch)
+			}
+			urls, _ := os.ReadFile(log)
+			if want := "https://launchpad.net/ubuntu/+archive/primary/+files/" + h.deb + "\n" +
+				"http://archive.ubuntu.com/ubuntu/pool/main/e/edk2/" + h.deb + "\n"; string(urls) != want {
+				t.Errorf("%s, pinned=%v: curl was asked for\n%s, want\n%s", h.machine, pinned, urls, want)
+			}
+			got, _ := os.ReadDir(filepath.Join(vm, "fw"))
+			if pinned {
+				if !strings.Contains(string(out), "fake xorriso") || len(got) != len(fw) {
+					t.Errorf("%s: the archive's pinned .deb did not get the install to the seed ISO with %d firmware files (%d):\n%s", h.machine, len(fw), len(got), out)
 				}
+				for f, want := range fw {
+					if b, _ := os.ReadFile(filepath.Join(vm, "fw", f)); string(b) != want {
+						t.Errorf(".vm/fw/%s = %q, want %q", f, b, want)
+					}
+				}
+				if b, _ := os.ReadFile(filepath.Join(vm, "vars.fd")); string(b) != "vars-ms\n" { // Secure Boot on, the default
+					t.Errorf("%s: .vm/vars.fd = %q, want %s", h.machine, b, h.sb)
+				}
+			} else if !strings.Contains(string(out), h.deb+" does not match hack/SHA256SUMS") || len(got) != 0 {
+				t.Errorf("%s: an unpinned .deb was not refused, or left firmware in .vm/fw (%d files):\n%s", h.machine, len(got), out)
 			}
-		} else if !strings.Contains(string(out), "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb does not match hack/SHA256SUMS") || len(got) != 0 {
-			t.Errorf("an unpinned .deb was not refused, or left firmware in .vm/fw (%d files):\n%s", len(got), out)
 		}
 	}
 }
@@ -270,6 +295,7 @@ func vmInstall(t *testing.T) (vm, bin string, run func() (string, error)) {
 	os.WriteFile(filepath.Join(hack, "vm.sh"), src, 0o755)
 	fakeVMNet(root)
 	os.WriteFile(filepath.Join(vm, iso), []byte("iso\n"), 0o644)
+	os.WriteFile(filepath.Join(vm, "vars.fd"), nil, 0o644) // an earlier UEFI install's
 	h := sha256.Sum256([]byte("iso\n"))
 	os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(hex.EncodeToString(h[:])+"  "+iso+"\n"), 0o644)
 	os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=bios\nserial: \"QEMU_HARDDISK_QM00001\"\n"), 0o644)
@@ -372,6 +398,9 @@ cat "console-$n" >> "`+vm+`/install.log"
 			if !strings.Contains(out, w) {
 				t.Errorf("%s: vm.sh does not print %q:\n%s", tc.name, w, out)
 			}
+		}
+		if _, err := os.Stat(filepath.Join(vm, "vars.fd")); err == nil { // the BIOS VM would boot with UEFI firmware
+			t.Errorf("%s: an earlier UEFI install's vars.fd is still there", tc.name)
 		}
 		b, _ := os.ReadFile(first)
 		if want := tc.consoles[0]; tc.runs == 2 && string(b) != want || tc.runs == 1 && b != nil {

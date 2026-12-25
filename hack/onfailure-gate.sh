@@ -1,5 +1,5 @@
 #!/bin/sh
-# Failure triage gate (PLAN.md row 11-12; ARCHITECTURE.md §4.2, §5.4, §7, Appendix E; issue #755) on the local arm64
+# Failure triage gate (PLAN.md row 11-12; ARCHITECTURE.md §4.2, §5.4, §7, Appendix E; issue #755) on the local
 # QEMU VM, none mode, through the real health check, rootd, agentboxd and auditd.
 #   hack/onfailure-gate.sh [install|release|triage ...]   default: install triage
 # install  hack/gate.sh none: the unattended install and the release pipeline.

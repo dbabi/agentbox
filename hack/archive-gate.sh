@@ -1,5 +1,5 @@
 #!/bin/sh
-# Failed install gate (#891; ARCHITECTURE.md §3.1) on the local arm64 QEMU VM: what the console says when an install stops,
+# Failed install gate (#891; ARCHITECTURE.md §3.1) on the local QEMU VM: what the console says when an install stops,
 # and hack/vm.sh's one second install.
 #   hack/archive-gate.sh [seed|cut ...]   default: both, in that order
 # seed   hack/gate.sh none with a package in the seed that Ubuntu doesn't have: the gate fails on the first install, and its
