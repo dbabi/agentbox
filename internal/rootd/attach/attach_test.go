@@ -467,7 +467,7 @@ func TestPrepare(t *testing.T) {
 	}
 	// #90: the model route is keys, as a task's: the placeholder token (no approval prompt, no saved login sent), the
 	// task's ClaudeKeys, and the task proxy env with GOPROXY=off
-	for _, e := range append(append(append(GitEnv, sessionEnv...), task.ClaudeKeys...), "TERM=screen", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODEX_HOME="+CodexHome,
+	for _, e := range append(slices.Concat(GitEnv, sessionEnv, task.ClaudeKeys, task.OpencodeQuiet), "TERM=screen", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODEX_HOME="+CodexHome,
 		"DISABLE_UPDATES=1", "ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic", "ANTHROPIC_AUTH_TOKEN=agentbox-placeholder",
 		"HTTPS_PROXY=http://127.0.0.1:8080", "https_proxy=http://127.0.0.1:8080", "NO_PROXY=127.0.0.1,localhost,::1", "GOPROXY=off", "GOTOOLCHAIN=local") {
 		if !slices.Contains(s.Env, e) {
@@ -572,8 +572,10 @@ func TestPrepare(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(target, "s")); err == nil {
 		t.Fatal("rootd created the symlink's target")
 	}
-	if _, err := Prepare(root, "ses_4", "at", "vim", nil, uid, gid, "/dev/pts/9", ""); err == nil {
-		t.Fatal("an unknown cli must be refused")
+	for _, cli := range []string{"vim", "opencode"} { // opencode is a task CLI alone (#164)
+		if _, err := Prepare(root, "ses_4", "at", cli, nil, uid, gid, "/dev/pts/9", ""); err == nil || !strings.Contains(err.Error(), "unknown cli") {
+			t.Fatalf("%s must be refused as an unknown cli: %v", cli, err)
+		}
 	}
 }
 

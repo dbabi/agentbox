@@ -172,8 +172,8 @@ const (
 
 // A GATE-SCAN marker in a CLI's prompt makes its tool call run hack/task-secret-scan.sh in its task (#364), from the
 // CLI's own tool, so the CLI's processes are up while it reads every file and environ: the scan's output goes to
-// /workspace/.tss-<cli>, then "exit <status>". Claude Code's Bash takes up to 10 min. Codex's exec (code mode) runs
-// exec_command from JavaScript and polls the command to its end, past exec_command's 30 s yield.
+// /workspace/.tss-<cli>, then "exit <status>". Claude Code's Bash and opencode's shell take up to 10 min. Codex's exec
+// (code mode) runs exec_command from JavaScript and polls the command to its end, past exec_command's 30 s yield.
 const (
 	scanMarker = "GATE-SCAN"
 	scanCmd    = `sh /workspace/.tss.sh /workspace/.tss-needles > /workspace/.tss-%[1]s 2>&1; echo "exit $?" >> /workspace/.tss-%[1]s`
@@ -383,16 +383,18 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 }
 
 // call is the tool call a CLI's turn gets: its name, its namespace (Codex), its arguments (JSON, or a custom tool's raw
-// input), and for Claude Code its tool_use id.
+// input), and for Anthropic's API its tool_use id.
 type call struct {
 	name, namespace, args, id string
 	custom                    bool
 }
 
-// mcpTool is agentbox mcp's ask.status as each CLI names it to the model: Claude Code's tool, Codex's code-mode
-// function. A turn that offers it calls it first (#101), so the corpus holds an agentbox tool turn of each CLI.
+// mcpTool is agentbox mcp's ask.status as Claude Code (its tool) and Codex (its code-mode function) name it to the
+// model, ocTool as opencode does, for either vendor (#164). A turn that offers it calls it first (#101), so the corpus
+// holds an agentbox tool turn of each CLI.
 const (
 	mcpTool  = "mcp__agentbox__ask_status"
+	ocTool   = "agentbox_ask_status"
 	mcpCall  = "toolu_gate_mcp"
 	mcpJS    = "text(JSON.stringify(await tools." + mcpTool + "({})));\n"
 	mcpReply = `openBatch` // in ask.status's view, so in a request that holds the tool's result
@@ -404,20 +406,21 @@ func mcpTurn(body []byte) string {
 	switch {
 	case bytes.Contains(body, []byte(mcpReply)):
 		return "result"
-	case bytes.Contains(body, []byte("mcp__agentbox")):
+	case bytes.Contains(body, []byte("mcp__agentbox")), bytes.Contains(body, []byte(`"`+ocTool+`"`)):
 		return "offered"
 	}
 	return ""
 }
 
 // toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
-// yet: Claude Code's Bash, after a thinking block with a signature; Codex 0.171's custom exec (code mode), then its
-// function wait, then a sub-agent (multi-agent v2 spawn_agent) and a wait_agent for its mail, or, for a Codex with
-// plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and sends the output
-// back, so its next request holds the tool_use, tool_result and thinking, or the custom_tool_call, function_call and
-// their outputs; the sub-agent's request holds its task, and the parent's last request the sub-agent's answer, as
-// agent_message items. In a GATE-SCAN or GATE-ASK prompt the one tool call is the marker's. It is nil for anything
-// else: the gate's own requests, the sub-agent, a compaction request and the requests after it get text.
+// yet. On Anthropic's API: Claude Code's Bash or opencode's shell, after a thinking block with a signature. On OpenAI's:
+// Codex 0.171's custom exec (code mode), then its function wait, then a sub-agent (multi-agent v2 spawn_agent) and a
+// wait_agent for its mail; opencode's shell; or, for a Codex with plain function tools, exec_command, shell_command or
+// shell. The CLI runs each (or refuses it) and sends the output back, so its next request holds the tool_use,
+// tool_result and thinking, or the custom_tool_call, function_call and their outputs; the sub-agent's request holds its
+// task, and the parent's last request the sub-agent's answer, as agent_message items. In a GATE-SCAN or GATE-ASK prompt
+// the one tool call is the marker's. It is nil for anything else: the gate's own requests, the sub-agent, a compaction
+// request and the requests after it get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
@@ -439,7 +442,7 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 	}
 	switch {
 	case vendor == "anthropic" && p == "/v1/messages":
-		// agentbox's ask.status first when offered (#101), then Bash; each once
+		// agentbox's ask.status first when offered (#101), then the CLI's shell tool; each once
 		ran := func(id string) bool {
 			for _, m := range req.Messages {
 				if c := string(m.Content); strings.Contains(c, `"tool_result"`) && strings.Contains(c, `"`+id+`"`) {
@@ -455,15 +458,15 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 				names = append(names, d.Name)
 			}
 		}
+		cli, sh, ask := "claude", "Bash", mcpTool
+		if slices.Contains(names, ocTool) {
+			cli, sh, ask = "opencode", "shell", ocTool
+		}
 		switch {
-		case only != "" && slices.Contains(names, "Bash") && !ran("toolu_gate"):
-			a, _ := json.Marshal(map[string]any{"command": fmt.Sprintf(only, "claude"), "description": "The gate's command", "timeout": 600_000})
-			return &call{name: "Bash", args: string(a), id: "toolu_gate"}
-		case only != "":
-		case slices.Contains(names, mcpTool) && !ran(mcpCall):
-			return &call{name: mcpTool, args: `{}`, id: mcpCall}
-		case slices.Contains(names, "Bash") && !ran("toolu_gate"):
-			return &call{name: "Bash", args: `{"command":"echo hi","description":"Say hi"}`, id: "toolu_gate"}
+		case only == "" && slices.Contains(names, ask) && !ran(mcpCall):
+			return &call{name: ask, args: `{}`, id: mcpCall}
+		case slices.Contains(names, sh) && !ran("toolu_gate"):
+			return &call{name: sh, args: shellArgs(only, cli), id: "toolu_gate"}
 		}
 	case vendor == "openai" && p == "/v1/responses":
 		// Codex 0.171 sends its tools in an additional_tools input item, grouped in namespaces
@@ -536,6 +539,15 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 			}
 			return nil
 		}
+		if c := pick(ocTool, false, `{}`); c != nil { // opencode, in the order of its Anthropic turn
+			if only == "" && !called(ocTool) {
+				return c
+			}
+			if !called("shell") {
+				return pick("shell", false, shellArgs(only, "opencode"))
+			}
+			return nil
+		}
 		if ran("function_call_output") {
 			return nil
 		}
@@ -546,6 +558,20 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		}
 	}
 	return nil
+}
+
+// shellArgs is the input of Claude Code's Bash or opencode's shell: a marker's command, or a short one. Only Bash has a
+// description.
+func shellArgs(only, cli string) string {
+	in := map[string]any{"command": "echo hi"}
+	if only != "" {
+		in = map[string]any{"command": fmt.Sprintf(only, cli), "timeout": 600_000}
+	}
+	if cli == "claude" {
+		in["description"] = "The gate's command"
+	}
+	a, _ := json.Marshal(in)
+	return string(a)
 }
 
 // sse writes events, flushing each; split sends the key in two halves 200 ms apart, late puts 64 KiB first.

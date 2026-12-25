@@ -246,7 +246,9 @@ func Prepare(root, id, agent, cli string, extra []string, uid, gid int, tty, ter
 		// the model route is keys, as a task's (#90). The token takes over at once, with no approval prompt, so Claude
 		// Code never sends a login saved in session-home
 		"ANTHROPIC_BASE_URL=" + task.LLM + "/anthropic", "ANTHROPIC_AUTH_TOKEN=" + task.LLMKey,
-	}, slices.Concat(sessionEnv, task.ClaudeQuiet, task.ClaudeKeys, taskenv.Env(false, ""), GitEnv)...)
+		// OpencodeQuiet: no attach runs opencode, but the task image has it, so one the admin starts by hand in a bash
+		// attach reads no config a session can write
+	}, slices.Concat(sessionEnv, task.ClaudeQuiet, task.ClaudeKeys, task.OpencodeQuiet, taskenv.Env(false, ""), GitEnv)...)
 	s := Session{
 		ID: id, Agent: agent, UID: uid, GID: gid, TTY: tty, Dir: Workspace, Env: env,
 		// PID 1 runs the probe and the forwarders, then the CLI (#90)

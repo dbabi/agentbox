@@ -1,5 +1,5 @@
 #!/bin/sh
-# Milestone 5 gate for the keys broker (issues #18, #108, #115; PLAN.md row 7-8; PROPOSALS-v5.3 C-G4's keys half, A-G13
+# Milestone 5 gate for the keys broker (issues #18, #108, #115, #164; PLAN.md row 7-8; PROPOSALS-v5.3 C-G4's keys half, A-G13
 # for agentbox-keys; ARCHITECTURE.md §4.3, §6.3) on the local arm64 QEMU VM, none mode (AGENTBOX_KEYS_MODE=tpm2: tpm2).
 #   hack/keys-gate.sh [install|checks|apply ...]   default: install checks
 # install  hack/gate.sh none (or tpm2): the unattended install and the release pipeline.
@@ -12,8 +12,8 @@
 #          nat table sends that address and port to 10.0.2.2, and one allow_private4 tuple lets agentbox-keys reach it
 #          (§6.1), so keys dials only rootd's answer and the gate counts its dials; keys trusts the test CA through
 #          SSL_CERT_FILE. Tasks are `agentbox task new`: sh scripts (AGENTBOX_TEST_CLI=sh) with curl and python3, and
-#          the real pinned Claude Code and Codex CLIs (hack/cli-gate.sh's pins) in /usr/bin, which the stub task image
-#          mounts. Each gate item:
+#          the real pinned Claude Code, Codex and opencode CLIs (hack/cli-gate.sh's pins) in /usr/bin, which the stub
+#          task image mounts. Each gate item:
 #          #108  secret.set stores ciphertext only, root 0600, under control/credstore.encrypted/keys, and restarts
 #                agentbox-keys; systemd's executor decrypts it into that unit's /run/credentials, which agentbox-keys
 #                alone reads (not agentbox-proxy, agentbox-git, agentbox, agentbox-llm, the agent uid or nobody); the
@@ -25,15 +25,16 @@
 #                pages); rootd's start check finds that every stored credential decrypts (F3.2).
 #          #18   a POST /v1/messages from a task succeeds with the injected key, and the keys nft drop counters stay
 #                at 0 for the whole run; no credential in a task: the placeholder and the canary in the key slot, no
-#                /run/credentials, and hack/task-secret-scan.sh, run in a sh, a Claude Code and a Codex task (the
+#                /run/credentials, and hack/task-secret-scan.sh, run in a sh task and one of each CLI (the
 #                CLI's own tool runs it) with every key the box got as its needles, the rotated one too, finds none, raw
 #                or encoded, in any file the task can read or any process's environ or cmdline (#364); URL images, URL
 #                PDFs, mcp_servers, an http image_url, an input_image URL, an input_file file_url and an unknown block
 #                type each get 403 in the vendor envelope with the refused field's pointer and reach no vendor, and a
-#                mark in every other field of theirs is in no reply byte (C-G4, #364); Claude Code and Codex tasks each
-#                take tool turns (the stand-in answers the first requests with tool calls: agentbox mcp's ask.status,
-#                which Codex calls from exec, then Bash, #101), run with 0 rejections, and their requests, which list
-#                the agentbox tools and then carry the ask.status view back,
+#                mark in every other field of theirs is in no reply byte (C-G4, #364); Claude Code, Codex and opencode
+#                tasks, opencode's on both vendors (#164), each take tool turns (the stand-in answers the first
+#                requests with tool calls: agentbox mcp's ask.status, which Codex calls from exec, then the CLI's
+#                shell tool, #101), run with 0 rejections, and their requests, which list the agentbox tools and then
+#                carry the ask.status view back,
 #                reach the vendor with the key (their bodies go to the replay corpus, TestReplay); the stand-in
 #                answers Codex as a reasoning model (a reasoning item without content, phased messages) and has it
 #                spawn a sub-agent, and keys passes what Codex sends back: the reasoning items with "content": null,
@@ -51,8 +52,8 @@
 #          C-G4  an upstream 401 or 403 is 502 KEYS_UPSTREAM{auth} with no upstream byte; an upstream Agentbox-Denial
 #                header and agentbox member are stripped; an agent at its own day share gets 429 KEYS_BUDGET{agent}
 #                with x-should-retry: false, while another agent's reply, its headers too, doesn't change (the first
-#                idle, at its share, or holding reservations up to its share); Claude Code and Codex each stop within
-#                their own retries and the task result carries the denial.
+#                idle, at its share, or holding reservations up to its share); Claude Code, Codex and opencode each
+#                stop within their own retries and the task result carries the denial.
 #          last, the real vendors (#336): with the gate's DNS answers, NAT table, allow_private4 tuple and CA gone,
 #                rootd resolves the real api.anthropic.com and api.openai.com into keys_dst4 or keys_dst6, a task's
 #                requests reach them, each vendor refuses the gate's fake key, keys answers 502 KEYS_UPSTREAM{auth} in
@@ -104,7 +105,7 @@ OUT="$VM/keys-gate.txt" LOG="$VM/keys-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0}))
 MODE=${AGENTBOX_KEYS_MODE:-none}
 case $MODE in none|tpm2) ;; *) echo "AGENTBOX_KEYS_MODE is none or tpm2" >&2; exit 2 ;; esac
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz CX=openai-codex-0.171.0-linux-arm64.tgz
+CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz CX=openai-codex-0.171.0-linux-arm64.tgz OC=opencode-cli-linux-arm64-2.6.6.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -185,6 +186,7 @@ install)
 checks)
   pkg "$CC" @anthropic-ai/claude-code-linux-arm64@2.1.330
   pkg "$CX" @openai/codex@0.171.0-linux-arm64
+  pkg "$OC" @opencode/cli-linux-arm64@2.6.6
   rm -f "$K/env" "$K/requests.jsonl"
   start_upstream
   up
@@ -192,7 +194,7 @@ checks)
   tar -C "$K" -cf - ca.pem gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
   model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
   model_stage || die "copying the pinned model into the box's stage dir"
-  hack/vm.sh ssh 'cat > /tmp/kg/claude.tgz' < "$VM/cli/$CC" && hack/vm.sh ssh 'cat > /tmp/kg/codex.tgz' < "$VM/cli/$CX" || die "copying the CLIs"
+  for f in "claude $CC" "codex $CX" "opencode $OC"; do hack/vm.sh ssh "cat > /tmp/kg/${f% *}.tgz" < "$VM/cli/${f#* }" || die "copying the CLIs"; done
   hack/vm.sh ssh 'cat > /tmp/kg/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the task secret scan"
   guest "$KFORMS" <<'EOF'
 fails=0
@@ -262,8 +264,10 @@ ask() { echo "$M -d @/workspace/$1.json \"http://127.0.0.1:8081/${2:-anthropic/v
 # --- setup: the CLIs, the vendors' DNS, NAT and CA, the agents ---
 mkdir -p /tmp/cx && tar -xzf /tmp/kg/claude.tgz -C /tmp/cx package/claude && install -m 0755 /tmp/cx/package/claude /usr/bin/claude &&
   tar -xzf /tmp/kg/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/aarch64-unknown-linux-musl/bin/$b /usr/bin/$b; done
+tar --no-same-owner -xzf /tmp/kg/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
 rm -rf /tmp/cx
-check "the pinned Claude Code and Codex CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0"'
+check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0" &&
+  opencode --version | grep -qx "opencode v2.6.6"'
 check "agentbox-keys runs as agentbox-keys from its socket unit, enabled, Type=notify, and loads exactly the two vendor credentials" '
   systemctl is-active -q agentbox-keys.service agentbox-keys-svc.socket && systemctl is-enabled -q agentbox-keys.service agentbox-keys-svc.socket &&
   [ "$(stat -c %U /proc/$(systemctl show -P MainPID agentbox-keys.service))" = agentbox-keys ] && [ "$(systemctl show -P Type agentbox-keys.service)" = notify ] &&
@@ -518,6 +522,16 @@ check "#18 a Codex task (--cli codex) runs to completed with 0 rejections; its r
   [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && uplog > $G/lcx && cat $G/lcx &&
   grep -q "\"path\":\"/v1/responses\"" $G/lcx && ! grep -v "\"auth\":\"ok:$FO\"" $G/lcx | grep -q . && [ "$(calerts $T)" = 0 ]'
 TCX=$(cat $G/last)
+check "#18 #164 an opencode task (--cli opencode) runs to completed with 0 rejections; its requests reach the vendor with the key, and raise no canary alert (#291)" '
+  cli ka opencode < $G/hi; T=$(cat $G/last); journalctl -b -u agentbox-keys -o cat | grep "task=$T"
+  [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && uplog > $G/loa && cat $G/loa &&
+  grep -q "\"path\":\"/v1/messages\"" $G/loa && ! grep -v "\"auth\":\"ok:$F1\"" $G/loa | grep -q . && [ "$(calerts $T)" = 0 ]'
+TOA=$(cat $G/last)
+check "  ... and so does opencode with a GPT model, run by hand in a task" '
+  task ka "cd /workspace; echo say hi | opencode run --standalone --format json --auto -m openai/gpt-6.2-sol" > $G/roo; r=$?; tail -c 2000 $G/roo; T=$(cat $G/last)
+  journalctl -b -u agentbox-keys -o cat | grep "task=$T"; [ $r = 0 ] && [ "$(deny $T)" = 0 ] && uplog > $G/loo && cat $G/loo &&
+  grep -q "\"path\":\"/v1/responses\"" $G/loo && ! grep -v "\"auth\":\"ok:$FO\"" $G/loo | grep -q . && [ "$(calerts $T)" = 0 ]'
+TOO=$(cat $G/last)
 # #295: the stand-in answers a GATE-COMPACT task's first request with a full context window's usage, and tags each
 # request by its place in a compaction (the compaction request, or one that holds the summary)
 echo "say hi GATE-COMPACT" > $G/compact
@@ -527,11 +541,11 @@ check "#295 a Codex task that fills its context window compacts locally (the com
   grep "\"path\":\"/v1/responses\"" $G/lcp | grep -q "\"compaction\":\"request\"" && grep "\"path\":\"/v1/responses\"" $G/lcp | grep -q "\"compaction\":\"after\"" &&
   ! grep -v "\"auth\":\"ok:$FO\"" $G/lcp | grep -q .'
 # the proxy logs each tunnel, cache request line and refusal with its task; the register and revoke lines are rootd's
-check "C-G3 with HTTPS_PROXY and NO_PROXY set, the Claude Code and Codex tasks sent the proxy no request, so none for 127.0.0.1" '
-  [ -n "$TCC" ] && [ -n "$TCX" ] && [ "$TCC" != "$TCX" ] && { journalctl --sync 2>/dev/null || :; } &&
+check "C-G3 with HTTPS_PROXY and NO_PROXY set, the Claude Code, Codex and opencode tasks sent the proxy no request, so none for 127.0.0.1" '
+  [ "$(printf "%s\n" "$TCC" "$TCX" "$TOA" "$TOO" | grep . | sort -u | wc -l)" = 4 ] && { journalctl --sync 2>/dev/null || :; } &&
   j=$(journalctl -b -u agentbox-proxy.service -o cat | sed "s|^[0-9]*/[0-9]*/[0-9]* [0-9:]* ||") &&
-  echo "$j" | grep -q "^task $TCC (agent ka) registered" && echo "$j" | grep -q "^task $TCX (agent ka) registered" &&
-  ! echo "$j" | grep -E "^task ($TCC|$TCX) (CONNECT |[A-Z]+ \")|^DENY by=proxy task=($TCC|$TCX) "'
+  for t in $TCC $TCX $TOA $TOO; do echo "$j" | grep -q "^task $t (agent ka) registered" || exit 1; done &&
+  ! echo "$j" | grep -E "^task ($TCC|$TCX|$TOA|$TOO) (CONNECT |[A-Z]+ \")|^DENY by=proxy task=($TCC|$TCX|$TOA|$TOO) "'
 # the first beta Claude Code sent, other than claude-code-20250219: keys refuses it, and Claude Code must retry without it
 DB1=$(tr -d '"[]' < $G/ccbeta | sed 's/^beta://' | tr ',' '\n' | grep -v '^claude-code-' | head -1)
 echo "Claude Code's betas: $(cat $G/ccbeta); refusing $DB1"
@@ -594,6 +608,10 @@ check "C-G4 Codex at its share stops within its own retries, and the task result
   cli ka codex < $G/hi; T=$(cat $G/last); echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
   budgeted $T /v1/responses'
+check "C-G4 opencode at its share stops within its own retries, and the task result carries KEYS_BUDGET" '
+  cli ka opencode < $G/hi; T=$(cat $G/last); echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
+  journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
+  budgeted $T /v1/messages'
 printf "keys.day_cap_cents = 0\n" | $B budget set >/dev/null
 # keys' line for a failed request names its step (resolve, connect, tls or request), and rootd's DENY a refusal (#668)
 echo "keys' journal for the C-G4 block, and rootd's lines on keys:"
@@ -816,7 +834,7 @@ check "  ... the next request succeeds with the new key, in the same task (no ta
   cat $G/rot $WS/ka/r0 $WS/ka/r2; head -1 $WS/ka/r0 | grep -qx 200 && head -1 $WS/ka/r2 | grep -qx 200 && grep -qx done $G/rot &&
   [ "$(cat $G/last)" = "$TR" ] && uplog > $G/lrot && cat $G/lrot && grep "\"auth\":\"ok:$F2\"" $G/lrot | grep -q .'
 
-# --- #18: no credential of any kind inside a task: hack/task-secret-scan.sh in a sh, a Claude Code and a Codex task ---
+# --- #18: no credential of any kind inside a task: hack/task-secret-scan.sh in a sh task and one of each CLI ---
 # Its needles are every key the box got, KEY2 since the rotation, and the pieces of KEY1 and OKEY this gate's own grep
 # of a task looked for before (#364). In a CLI task the CLI's own tool runs the scan (the stand-in's GATE-SCAN tool
 # call), so the scan reads the CLI's processes and files too. While the needles are in ka's workspace it holds the
@@ -833,7 +851,7 @@ grep -Ex 'ANTHROPIC_API_KEY=sk-ant-api03-[A-Za-z0-9_-]{93}AA' /tmp/env0 >/dev/nu
 sh /workspace/.tss.sh /workspace/.tss-needles > /workspace/.tss-sh 2>&1; echo "exit $?" >> /workspace/.tss-sh
 echo scanned
 S
-chown ag-ka:ag-ka $WS/ka/scan.sh; rm -f $WS/ka/.tss-sh $WS/ka/.tss-claude $WS/ka/.tss-codex
+chown ag-ka:ag-ka $WS/ka/scan.sh; rm -f $WS/ka/.tss-sh $WS/ka/.tss-claude $WS/ka/.tss-codex $WS/ka/.tss-opencode
 echo "say hi GATE-SCAN" > $G/scanp
 # tss CLI: that task's scan ran to its end and found no needle in any form; its mounts are the task's own
 tss() { cat $WS/ka/.tss-$1 && [ "$(tail -1 $WS/ka/.tss-$1)" = "exit 0" ] &&
@@ -845,8 +863,10 @@ check "  ... nor in a Claude Code task (--cli claude), whose Bash tool runs it w
   cli ka claude < $G/scanp; T=$(cat $G/last); [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && tss claude'
 check "  ... nor in a Codex task (--cli codex), whose exec runs it while codex runs; 0 rejections" '
   cli ka codex < $G/scanp; T=$(cat $G/last); [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && tss codex'
+check "  ... nor in an opencode task (--cli opencode), whose shell tool runs it while opencode runs; 0 rejections" '
+  cli ka opencode < $G/scanp; T=$(cat $G/last); [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && tss opencode'
 rm -f $WS/ka/.tss.sh $WS/ka/.tss-needles
-for c in sh claude codex; do echo "the scan in the $c task:"; cat $WS/ka/.tss-$c; done # for the log: paths only, no key
+for c in sh claude codex opencode; do echo "the scan in the $c task:"; cat $WS/ka/.tss-$c; done # for the log: paths only, no key
 
 # --- G:keys:realvendor: the real api.anthropic.com and api.openai.com, with the gate's fake keys (#336 A) ---
 # So far every dial of keys' went to the stand-in, through gate-dns' answers, the keysgate NAT table and the
@@ -923,15 +943,15 @@ seen = set()
 for l in open(sys.argv[1]):
     r = json.loads(l)
     ua = r.get("headers", {}).get("user-agent", "")
-    cli = "claude" if ua.startswith("claude-cli/") else "codex" if ua.startswith("codex_") else ""
+    cli = "claude" if ua.startswith("claude-cli/") else "codex" if ua.startswith("codex_") else "opencode " + r["path"] if ua.startswith("opencode/") else ""
     if cli and r.get("mcp"):
         seen.add(cli + " " + r["mcp"])
-sys.exit(0 if seen >= {"claude offered", "claude result", "codex offered", "codex result"} else 1)
+sys.exit(0 if seen >= {c + s for c in ("claude", "codex", "opencode /v1/messages", "opencode /v1/responses") for s in (" offered", " result")} else 1)
 PY
   then
-    log "PASS #101 through keys, Claude Code's and Codex's requests listed agentbox mcp's tools, and each took a tool turn of its ask.status and sent the view back"
+    log "PASS #101 through keys, Claude Code's, Codex's and, for both vendors, opencode's requests listed agentbox mcp's tools, and each took a tool turn of its ask.status and sent the view back"
   else
-    log "FAIL #101 the vendor got no Claude Code or no Codex request that listed the agentbox tools, or none with an ask.status view (see $K/requests.jsonl)"
+    log "FAIL #101 the vendor got no Claude Code, Codex or opencode request (for each vendor) that listed the agentbox tools, or none with an ask.status view (see $K/requests.jsonl)"
   fi
   reboot_vm
   guest "$KFORMS" <<'EOF'

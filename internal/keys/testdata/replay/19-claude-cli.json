@@ -3,7 +3,7 @@
  "path": "/v1/messages",
  "query": "beta=true",
  "beta": [
-  "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24"
+  "claude-code-20250219,effort-2025-11-24"
  ],
  "body": {
   "max_tokens": 128000,
@@ -761,9 +761,13 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       },
       "context": {
+       "description": "x",
+       "maxLength": 1024,
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -781,9 +785,12 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       },
       "lines": {
+       "maximum": 9007199254740991,
+       "minimum": 1,
        "type": "integer"
       }
      },
@@ -800,6 +807,7 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -816,6 +824,7 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -832,9 +841,11 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       },
       "imageDigest": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -852,6 +863,7 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -868,6 +880,7 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -884,6 +897,7 @@
      "additionalProperties": false,
      "properties": {
       "app": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -1226,6 +1240,9 @@
        "type": "string"
       },
       "path": {
+       "description": "x",
+       "maxLength": 1024,
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -1461,7 +1478,15 @@
      "additionalProperties": false,
      "properties": {
       "packages": {
-       "type": "array"
+       "description": "x",
+       "items": {
+        "pattern": "x",
+        "type": "string"
+       },
+       "maxItems": 64,
+       "minItems": 1,
+       "type": "array",
+       "uniqueItems": true
       }
      },
      "required": [
@@ -1477,7 +1502,15 @@
      "additionalProperties": false,
      "properties": {
       "packages": {
-       "type": "array"
+       "description": "x",
+       "items": {
+        "pattern": "x",
+        "type": "string"
+       },
+       "maxItems": 64,
+       "minItems": 1,
+       "type": "array",
+       "uniqueItems": true
       }
      },
      "required": [
@@ -1493,6 +1526,8 @@
      "additionalProperties": false,
      "properties": {
       "gen": {
+       "maximum": 9007199254740991,
+       "minimum": 1,
        "type": "integer"
       }
      },
@@ -1509,6 +1544,7 @@
      "additionalProperties": false,
      "properties": {
       "unit": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -1525,6 +1561,7 @@
      "additionalProperties": false,
      "properties": {
       "unit": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -1541,6 +1578,7 @@
      "additionalProperties": false,
      "properties": {
       "query": {
+       "pattern": "x",
        "type": "string"
       }
      },
@@ -1629,8 +1667,16 @@
     "input_schema": {
      "additionalProperties": false,
      "properties": {
-      "package": {
-       "type": "string"
+      "packages": {
+       "description": "x",
+       "items": {
+        "pattern": "x",
+        "type": "string"
+       },
+       "maxItems": 64,
+       "minItems": 1,
+       "type": "array",
+       "uniqueItems": true
       }
      },
      "required": [

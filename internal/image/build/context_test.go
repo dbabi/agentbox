@@ -2,6 +2,7 @@ package build
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 )
 
 const repo = "../../../"
+
+var update = flag.Bool("update", false, "rewrite image/task/opencode.json with the one internal/task writes now")
 
 // release is a release dir as far as a build reads it: the repo's image/task, apt/ and a SHA256SUMS of the former. edit
 // changes a context file before it is summed, and removes one it gives "" for.
@@ -138,6 +141,11 @@ func TestReadContext(t *testing.T) {
 // archives give each archive's SHA-256 on both architectures. The Containerfile fetches nothing, and has no line that
 // rootd's ArchiveCheck would refuse.
 func TestImagePins(t *testing.T) {
+	if *update {
+		if err := os.WriteFile(repo+Dir+"/opencode.json", []byte(task.OpencodeJSON()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c := readContext(t, nil)
 	cf := string(c.Files[Containerfile])
 	if from := regexp.MustCompile(`(?m)^FROM .*`).FindAllString(cf, -1); len(from) != 1 || from[0] != "FROM "+task.Base {
@@ -148,25 +156,39 @@ func TestImagePins(t *testing.T) {
 			t.Errorf("Containerfile: %q", m)
 		}
 	}
+	sums, err := os.ReadFile(repo + "hack/SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// §13's tools, each from exactly one pinned archive, or from apt
 	for _, arch := range []string{"amd64", "arm64"} {
 		as, err := c.Archives(arch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for tool, re := range map[string]string{"claude": `^claude-linux-`, "codex": `^codex-package-`, "uv": `^uv-`, "ast-grep": `^app-.*-linux-gnu\.zip$`, "go": `^go[0-9.]+\.linux-` + arch,
+		npm := map[string]string{"amd64": "x64-baseline", "arm64": "arm64"}[arch] // the baseline build is for a CPU without AVX2
+		for tool, re := range map[string]string{"claude": `^claude-linux-`, "codex": `^codex-package-`, "opencode": `^cli-linux-` + npm + `-[0-9.]+\.tgz$`, "uv": `^uv-`, "ast-grep": `^app-.*-linux-gnu\.zip$`, "go": `^go[0-9.]+\.linux-` + arch,
 			"Chromium": `^chrome-headless-shell-linux`, "playwright-mcp": `^mcp-[0-9]`, "markitdown": `^markitdown-[0-9].*\.whl$`, "npm": `^npm-[0-9]`} {
 			if n := len(slices.DeleteFunc(slices.Clone(as), func(a Archive) bool { return !regexp.MustCompile(re).MatchString(a.Name) })); n != 1 {
 				t.Errorf("%s: %d archives for %s, want one", arch, n, tool)
 			}
 		}
+		// opencode's policies cover web search from 2.2.6 on (#164). The gates run the arm64 archive that boxes do
+		for _, a := range as {
+			var v [3]int
+			if n, _ := fmt.Sscanf(a.Name, "cli-linux-"+npm+"-%d.%d.%d.tgz", &v[0], &v[1], &v[2]); n != 3 {
+				continue
+			}
+			if slices.Compare(v[:], []int{2, 2, 6}) < 0 {
+				t.Errorf("%s: opencode %v, whose policies don't cover web search, want 2.2.6 or later", arch, v)
+			}
+			if arch == "arm64" && !strings.Contains(string(sums), a.SHA256+"  opencode-"+a.Name+"\n") {
+				t.Errorf("hack/SHA256SUMS has no opencode-%s with its SHA-256, which hack/cli-gate.sh runs", a.Name)
+			}
+		}
 	}
 	// mise.toml, which a person edits, names the versions the lock holds; the agent CLIs' are the ones the CLI gate pins
 	_, tools, _ := strings.Cut(string(c.Files["mise.toml"]), "\n[tools]\n")
-	sums, err := os.ReadFile(repo + "hack/SHA256SUMS")
-	if err != nil {
-		t.Fatal(err)
-	}
 	pins := regexp.MustCompile(`(?m)^(\S+) = "(.+)"$`).FindAllStringSubmatch(tools, -1)
 	for _, p := range pins {
 		if !strings.Contains(string(c.Files[miseLock]), "\n[[tools."+p[1]+"]]\nversion = \""+p[2]+"\"\n") {
@@ -201,10 +223,15 @@ func TestImagePins(t *testing.T) {
 			t.Errorf("source %+v, InRelease %q", s, sha[s.Suite])
 		}
 	}
-	// the policy files and resolv.conf are the bytes the Go code holds (§4.2)
-	for n, want := range map[string]string{"managed-settings.json": task.ClaudeManagedJSON(), "requirements.toml": task.CodexRequirements, "resolv.conf": taskenv.ResolvConf} {
+	// the policy files and resolv.conf are the bytes the Go code holds (§4.2), each where its reader looks
+	for f, want := range map[string]string{"claude-code/managed-settings.json": task.ClaudeManagedJSON(), "codex/requirements.toml": task.CodexRequirements,
+		"opencode/opencode.json": task.OpencodeJSON(), "resolv.conf": taskenv.ResolvConf} {
+		n := filepath.Base(f)
 		if string(c.Files[n]) != want {
-			t.Errorf("%s is %q, the code has %q", n, c.Files[n], want)
+			t.Errorf("%s is %q, the code has %q (opencode.json: -run TestImagePins -update writes it)", n, c.Files[n], want)
+		}
+		if !strings.Contains(cf, "\nCOPY --chmod=0644 "+n+" /etc/"+f+"\n") {
+			t.Errorf("the Containerfile doesn't put %s at /etc/%s, mode 0644", n, f)
 		}
 	}
 }
