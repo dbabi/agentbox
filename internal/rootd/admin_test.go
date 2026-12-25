@@ -491,7 +491,7 @@ func TestStatusReply(t *testing.T) {
 	rep := s.admin(request{Op: "status"}, peer{})
 	b, _ := json.Marshal(rep)
 	model := `{"bytes":675710816,"decide":"inactive","name":"Qwen2.5-0.5B-Instruct Q8_0","sha256":"` + llm.ModelSHA256 + `","state":"missing","task":"inactive","url":"` + llm.ModelURL + `"}`
-	clis := `{"claude":{"floor":"` + taskrun.CLIFloors["claude"] + `","state":"not seen"},"codex":{"floor":"` + taskrun.CLIFloors["codex"] + `","state":"not seen"}}`
+	clis := `{"claude":{"floor":"` + taskrun.CLIFloors["claude"] + `","state":"not seen"},"codex":{"floor":"` + taskrun.CLIFloors["codex"] + `","state":"not seen"},"opencode":{"floor":"` + taskrun.CLIFloors["opencode"] + `","state":"not seen"}}`
 	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","state":"off"},"image":{"image":"stub","state":"test image"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
 		ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)

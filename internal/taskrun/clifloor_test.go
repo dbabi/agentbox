@@ -45,6 +45,8 @@ func TestCLIVersion(t *testing.T) {
 		{"codex", "2.1.330 (Claude Code)\n", ""},
 		{"codex", "codex-cli 0.171.0 (dev)\n", ""},
 		{"opencode", "opencode 2.6.6\n", ""},
+		{"opencode", "opencode v2.6.6 (dev)\n", ""},
+		{"opencode", "new: opencode v2.6.6\n", ""},
 		{"opencode", "2.6.6\n", ""},
 		{"aider", "9.9.9\n", ""},
 	} {
@@ -163,6 +165,8 @@ func TestCLIFloors(t *testing.T) {
 		{CLISeen{"claude", "10.0.0"}, true, false},
 		{CLISeen{"claude", "2.1.316"}, true, true},
 		{CLISeen{"claude", "2.0.999"}, true, true},
+		{CLISeen{"codex", "0.170.999"}, true, true},
+		{CLISeen{"opencode", "2.6.5"}, true, true},
 		{CLISeen{"claude", ""}, true, true},
 		{CLISeen{"claude", "2.1.317-rc.1"}, false, true},
 		{CLISeen{"claude", "v2.1.330"}, false, true},

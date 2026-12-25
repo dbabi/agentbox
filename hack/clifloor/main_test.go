@@ -278,6 +278,9 @@ func TestPins(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
 		"two versions, npm":    {"-x64-baseline-2.6.6.tgz", "-x64-baseline-2.6.7.tgz", "opencode: image/task pins 2.6.7 and 2.6.6"},
 		"another npm package":  {"/@opencode/cli-linux-arm64/", "/@opencode/sdk-linux-arm64/", "opencode: image/task pins 1 archives"},
+		"another system's":     {"/@opencode/cli-linux-arm64/", "/@opencode/cli-darwin-arm64/", "opencode: image/task pins 1 archives"},
+		"another registry":     {"https://registry.npmjs.org/@opencode/cli-linux-arm64/", "https://npm.example/@opencode/cli-linux-arm64/", "opencode: image/task pins 1 archives"},
+		"a beta, npm":          {"-linux-arm64-2.6.6.tgz", "-linux-arm64-2.6.6-beta.1.tgz", "opencode: image/task pins 1 archives"},
 		"two versions":         {"/v2.1.330/claude-linux-x64", "/v2.1.331/claude-linux-x64", "claude: image/task pins 2.1.331 and 2.1.330"},
 		"another vendor's":     {"https://github.com/openai/codex/", "https://github.com/someone/codex/", "codex: image/task pins 0 archives"},
 		"another product's":    {"/rust-v0.171.0/", "/ts-v0.171.0/", "codex: image/task pins 0 archives"},
