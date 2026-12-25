@@ -159,7 +159,10 @@ func (t *npmTree) addPackages() error {
 		pin := Pin{Name: name, Version: from("", "file:"+target)}
 		if !p.Link { // npm reads no name, no version and no integrity in the entry of a link
 			pin.Name = cmp.Or(p.Name, name)
-			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, p.InBundle && at > 0)
+			top, _, _ := strings.Cut(key, "/node_modules/")
+			outer := t.packages[top] // p itself, if it lies in no other package
+			bundled := p.InBundle && (outer == nil || !outer.InBundle)
+			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, bundled)
 			if !ok || !npmName(pin.Name) || !npmVersion(p.Version) {
 				return bad
 			}
@@ -199,7 +202,7 @@ func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
 				below = p.Resolved.text
 			}
 		} else {
-			pin, err := d.pin(name, d.Bundled && in != "")
+			pin, err := d.pin(name, d.Bundled && path.Clean(in) != ".")
 			if err != nil {
 				return err
 			}
@@ -234,7 +237,8 @@ func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 	} else if !npmVersion(version) {
 		version, source = "", version
 	}
-	// then npm goes by the from, also for a bundled package, unless the version is a git source
+	// then npm goes by the from, unless the version is a git source. It does so for a bundled package too, if the parent's
+	// tarball lacks it
 	byFrom := d.From != "" && d.Resolved.text == "" && d.Integrity == ""
 	switch {
 	case source == "":
@@ -285,8 +289,8 @@ func npmVersion(s string) bool {
 }
 
 // locked is the source and the hash of a package that has a plain version, or none. The source is nothing for npm's own
-// registry, the registry for another one, and else all of resolved. bundled is for a package that another one bundles:
-// npm fetches what the project itself bundles.
+// registry, the registry for another one, and else all of resolved. bundled is for a package that comes in the tarball of
+// another one. What the project itself bundles, and what lies below that, npm fetches.
 func locked(resolved, integrity, name, version string, bundled bool) (source, hash string, ok bool) {
 	if resolved == "" && bundled {
 		return "bundled", "", true // it comes in its parent's tarball, and npm checks that one's hash
@@ -313,22 +317,21 @@ func locked(resolved, integrity, name, version string, bundled bool) (source, ha
 }
 
 var (
-	// npm's own pattern for an address, but in lower case and without its one-letter schemes, which are drives
-	reAddress = regexp.MustCompile(`^(?:git\+)?[a-z]{2,}:`)
 	// an address in which every parser sees the same host, 1, and the same path, 3. 2 is the port
 	reHTTP = regexp.MustCompile(`^https?://(?:[^/?#\\\s]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]*))?(/[^?#\\\s]*)?(?:[?#]\S*)?$`)
 	reDots = regexp.MustCompile(`(?i)/(?:\.|%2e){1,2}(?:/|$)`)
 )
 
 // fetched says what npm does with a source. checked is whether it compares what it gets with the integrity beside the
-// source: it does for a tarball or a folder, and never for git. Any other scheme counts as not checked. A hash that npm
-// doesn't check must not reach a pin, where it would hide that the source changed. ok is false for a text that npm reads
-// in another way than it looks, such as a folder with no "file:".
+// source: it does for a tarball or a folder, and never for git. A hash that npm doesn't check must not reach a pin, where
+// it would hide that the source changed. ok is false for a text that npm reads in another way than it looks, such as a
+// folder with no "file:", and for a scheme that npm doesn't write, such as npm: or ssh:.
 func fetched(source string) (checked, ok bool) {
-	if len(source) > maxText || !reAddress.MatchString(source) {
+	scheme, _, isAddress := strings.Cut(source, ":")
+	if len(source) > maxText || !isAddress {
 		return false, false
 	}
-	switch scheme, _, _ := strings.Cut(source, ":"); scheme {
+	switch scheme {
 	case "file":
 		return true, true
 	case "http", "https":
@@ -340,8 +343,10 @@ func fetched(source string) (checked, ok bool) {
 			return false, false // npm makes the port a part of the path
 		}
 		return !isRepository(scheme, strings.TrimPrefix(strings.ToLower(m[1]), "www."), strings.TrimPrefix(m[3], "/")), true
+	case "git", "git+ssh", "git+https", "git+http", "git+file", "git+rsync", "git+ftp", "github", "gitlab", "bitbucket", "gist":
+		return false, true
 	}
-	return false, true
+	return false, false
 }
 
 // isRepository says whether npm takes an address for a git repository. It does on these five hosts, unless the path is
@@ -376,17 +381,17 @@ func isPlainSource(source string) bool {
 	return ok && !isFolder(source)
 }
 
-// digestSize are the algorithms that npm checks, weakest first, with the bytes of a digest. sha224 has to be here too: it
-// wins over sha1.
+// digestSize are the algorithms that a pin's hash can have, weakest first, with the bytes of a digest. sha224 has to be
+// here too: for npm it wins over sha1.
 var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}
 
 // hashes are the parts of an integrity that npm compares a package with: those of its strongest algorithm, sorted and
-// without their options. There are none if a digest of that algorithm has fewer bytes than least. There are none either
-// if no part can be right, because the install then always fails. Of a kind that npm doesn't write, such as MD5, there
-// are none too.
+// without their options. There are none if the digests of that algorithm have fewer bytes than least. There are none
+// either if no part can be right, because the install then always fails. Of a kind that npm doesn't write, such as MD5,
+// there are none too.
 func hashes(integrity string, least int) string {
 	var out []string
-	strongest := 0 // in bytes of a digest
+	strongest := least // in bytes of a digest
 	for _, s := range strings.FieldsFunc(integrity, jsSpace) {
 		s, _, _ = strings.Cut(s, "?")
 		algorithm, digest, _ := strings.Cut(s, "-")
@@ -400,9 +405,6 @@ func hashes(integrity string, least int) string {
 		if isDigest(digest, n) {
 			out = append(out, s)
 		}
-	}
-	if strongest < least {
-		return ""
 	}
 	slices.Sort(out)
 	return strings.Join(slices.Compact(out), " ")

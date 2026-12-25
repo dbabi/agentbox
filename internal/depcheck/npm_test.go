@@ -65,7 +65,11 @@ l|=> file:lib||node_modules/l/
 		// npm checks this hash if the project bundles a, and not if a bundles c. Then it checks only the hash of a
 		{"a bundled package with a resolved", `"3.0.0",`, `"3.0.0", "resolved": "https://registry.npmjs.org/c/-/c-3.0.0.tgz", "integrity": "{sha384}",`, "c|3.0.0 => bundled|", "c|3.0.0|{sha384}"},
 		{"a bundled package with a hash", `"3.0.0",`, `"3.0.0", "integrity": "{sha512}",`, "", ""},
-		{"a package that the project bundles", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"inBundle": true`, "", ""},
+		{"a package that the project bundles, and one below it", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"inBundle": true`, "c|3.0.0 => bundled|", "c|3.0.0|"},
+		{"a package below a bundled one", `"inBundle": true},`, `"inBundle": true}, "node_modules/a/node_modules/c/node_modules/d": {"version": "1.0.0", "inBundle": true},`,
+			"real|", "d|1.0.0 => bundled||node_modules/a/node_modules/c/node_modules/d/\nreal|"},
+		{"a bundled package in one without an entry", `"inBundle": true},`, `"inBundle": true}, "node_modules/x/node_modules/y": {"version": "1.0.0", "inBundle": true},`,
+			"node_modules/l/\n", "node_modules/l/\ny|1.0.0 => bundled||node_modules/x/node_modules/y/\n"},
 		{"a word for a version", `"version": "1.0.0", "resolved"`, `"version": "1.0rc1", "resolved"`, "a|1.0.0|", "a|1.0rc1 => https://registry.npmjs.org/a/-/a-1.0.0.tgz|"},
 		{"a version that ends nearly like a tarball", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tgz1", "resolved"`, "a|1.0.0|", "a|1.0.0-x.tgz1 => https://registry.npmjs.org/a/-/a-1.0.0.tgz|"},
 
@@ -284,6 +288,8 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a folder of 1,024 bytes outside", `"file:lib", "dependencies": {"d"`, `"file:../lib", "dependencies": {"` + long(1003) + `"`,
 			"l|=> file:lib||node_modules/l/\nd|5.0.0||lib/node_modules/d/", "l|=> file:../lib||node_modules/l/\n" + long(1003) + "|5.0.0"},
 		{"a link to the project", "file:lib", "file:", "l|=> file:lib||node_modules/l/\nd|5.0.0||lib/", "l|=> file:||node_modules/l/\nd|5.0.0||"},
+		{"a link to the project, with a package that it bundles", `"file:lib", "dependencies": {"d": {"version": "5.0.0"`, `"file:.", "dependencies": {"d": {"version": "5.0.0", "bundled": true`,
+			"l|=> file:lib||node_modules/l/\nd|5.0.0||lib/", "l|=> file:.||node_modules/l/\nd|5.0.0||"},
 		{"a link to the project, with its own packages again", `"file:lib", "dependencies": {"d": {"version": "5.0.0"}}`, `"file:", "dependencies": {"t": {"version": "https://e.example/t.tgz", "integrity": "{sha384}"}}`,
 			"l|=> file:lib||node_modules/l/\nd|5.0.0||lib/node_modules/d/\nt|=> https://e.example/t.tgz|{sha384}|node_modules/t/\n", "l|=> file:||node_modules/l/\nt|=> https://e.example/t.tgz|{sha384}|node_modules/t/\n"},
 		{"two links to one folder", `"t": {`, `"m": {"version": "file:./lib", "dependencies": {"d": {"version": "5.0.0"}}}, "t": {`, "t|", "m|=> file:./lib||node_modules/m/\nt|"},
@@ -303,6 +309,7 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a from with no version", `"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"from": "github:x/a"`, "", "syntax"},
 		{"a resolved with no version", `"version": "1.0.0", `, "", "", "syntax"},
 		{"a from of a folder", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`, `"from": "file:../a"`, "", "syntax"},
+		{"a from of another package", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`, `"from": "npm:b@2.0.0"`, "", "syntax"},
 		{"a from with no scheme", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`, `"from": "x/a"`, "", "syntax"},
 		{"a folder for a resolved", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "file:a", "", "syntax"},
 		{"an alias without a version", "npm:@s/real@4.0.0", "npm:@s/real", "", "syntax"},
@@ -378,8 +385,8 @@ func TestNPMSources(t *testing.T) {
 			"http://bitbucket.org/x/foo", "http://gist.github.com/x/0123", "http://git.sr.ht/~x/foo",
 		},
 		"foo|1.0.0 => %s||node_modules/foo/\n": {
-			"git+ssh://git@github.com/x/foo.git#0123", "git+https://github.com/x/foo.git", "git+file:///x/foo.git", "git://github.com/x/foo.git", "ssh://git@github.com/x/foo.git",
-			"github:x/foo", "gitlab:x/foo", "bitbucket:x/foo", "gist:0123", "npm:foo@1.0.0", "npm:evil@1.0.0",
+			"git+ssh://git@github.com/x/foo.git#0123", "git+https://github.com/x/foo.git", "git+http://e.example/x/foo.git", "git+file:///x/foo.git", "git+rsync://e.example/x/foo.git", "git+ftp://e.example/x/foo.git",
+			"git://github.com/x/foo.git", "github:x/foo", "gitlab:x/foo", "bitbucket:x/foo", "gist:0123",
 			"https://github.com/x/foo", "https://github.com/x/foo/", "https://github.com/x/foo.git#v1", "https://github.com/x/foo.tgz", "https://github.com/x/foo/tree/v1", "http://github.com/x/foo",
 			"https://www.github.com/x/foo", "https://GitHub.com/x/foo", "https://github.com:443/x/foo", "https://u:p@github.com/x/foo", "https://e.example@github.com/x/foo",
 			"https://github.com/x/foo?a=/archive/b", "https://github.com/x/foo#/archive/b",
@@ -389,7 +396,9 @@ func TestNPMSources(t *testing.T) {
 			"https://github.com", "https://github.com/x", "https://github.com/x/.git", "https://gitlab.com/x", "https://bitbucket.org/x", "https://git.sr.ht/~x",
 		},
 		"syntax": {
-			"foo", "x/foo", "../foo", "./foo", "/foo", "~/foo", "foo-1.0.0.tgz", "C:/foo", "git@github.com:x/foo.git", "File:foo", "HTTPS://e.example/foo.tgz", "bundled",
+			"foo", "x/foo", "../foo", "./foo", "/foo", "~/foo", "foo-1.0.0.tgz", "C:/foo", "git@github.com:x/foo.git", "File:foo", "HTTPS://e.example/foo.tgz", "bundled", "file", "git",
+			// schemes that npm doesn't write. For npm: it takes another package, for ssh: a git repository, and it fails on the rest
+			"npm:foo@1.0.0", "npm:evil@1.0.0", "ftp://e.example/foo.tgz", "git+x://e.example/foo.git", "ssh://git@github.com/x/foo.git",
 			"https:", "https:e.example/foo", "https:/e.example/foo", "https:///e.example/foo", "https://", "https://:80/foo", `https://e.example\foo`, `https:\\e.example\foo`,
 			"https:/https://e.example/foo", `https://e.example\@github.com/x/foo`, "https://e x@github.com/x/foo", "https://[]/foo", `https://e.example/a\foo`,
 			"https://e.example/a b", "https://e.example/foo.tgz ", " https://e.example/foo.tgz", "https://e.example/a\tb",
