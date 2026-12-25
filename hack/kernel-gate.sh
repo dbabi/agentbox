@@ -310,6 +310,7 @@ gpg --homedir $N/gnupg --batch --quiet --passphrase '' --quick-gen-key 'agentbox
 gpg --homedir $N/gnupg --export > $N/index.gpg
 printf '{"uri":"http://127.0.0.53:8099/ubuntu","keyFile":"%s"}\n' $N/index.gpg > $N/index.json
 timedatectl set-ntp false; echo 0 > $N/days; publish 0
+systemctl stop fwupd-refresh.timer # each step makes it due, and Ubuntu's unit fails now and then, which says nothing about agentbox
 python3 -c "import sqlite3; c = sqlite3.connect('$M/rootd.db', timeout=10); c.execute('delete from kernel_seen'); c.commit()" # an earlier run's
 systemctl stop gate-index.service 2>/dev/null || :
 systemd-run --quiet --collect --unit=gate-index --property=DynamicUser=yes python3 -m http.server --bind 127.0.0.53 --directory $W 8099
