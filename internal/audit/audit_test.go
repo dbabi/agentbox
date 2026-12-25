@@ -1668,6 +1668,34 @@ func TestEmptyFirstSegmentCreatedAgain(t *testing.T) {
 	b.verify()
 }
 
+// The ledger is the file that its path names, also by a relative path and with characters that end a name in a file: URI.
+func TestTaintDBPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"audit", "a#b?c%41 d"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "taint.db")
+		db, err := openTaintDB(path, false)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		defer db.Close()
+		rdb, err := openTaintReader(path)
+		if err != nil {
+			t.Fatalf("%s: the read pool: %v", path, err)
+		}
+		defer rdb.Close()
+		var n int
+		if err := rdb.QueryRow("SELECT count(*) FROM taint").Scan(&n); err != nil {
+			t.Errorf("%s: the read pool: %v", path, err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the ledger is another file: %v", err)
+		}
+	}
+}
+
 // #211 R87: taint.db holds the taint the chain records. auditd does not start when taint.db is missing or empty beside
 // a chain, which would clear every taint; restored with its chain, it starts and the taint is still there.
 func TestTaintDBMissingBesideChain(t *testing.T) {

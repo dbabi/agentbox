@@ -33,9 +33,9 @@ CREATE TRIGGER IF NOT EXISTS taint_never_deleted BEFORE DELETE ON taint BEGIN SE
 `
 
 // openSQLite opens the database at path. The path is escaped, since a '#' in a file: URI ends the file's name: a fuzz seed's
-// directory has one, and all of them would share one database.
+// directory has one, and all of them would share one database. With no "//", a relative path's first part is no host.
 func openSQLite(path string, pragmas ...string) (*sql.DB, error) {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: url.Values{"_pragma": pragmas}.Encode()}
+	u := url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: url.Values{"_pragma": pragmas}.Encode()}
 	return sql.Open("sqlite", u.String())
 }
 
