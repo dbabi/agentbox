@@ -180,6 +180,8 @@ d.e/f/v2|v2.0.1|{h1}
 		{"one line twice", "d.e", "a.b/c v1.0.0 {h1}\nd.e", "", ""},
 		{"the hash of a go.mod that isn't there", "d.e", "x.y/z v1.0.0/go.mod h1:G7mAYYxgmS0lVkHyy2hEOLQCFB0DlQFTMLWggykrydY=\nd.e", "", ""},
 		{"a pseudo-version", "v2.0.1", "v2.0.2-0.20260102030405-0123456789ab", "v2.0.1", "v2.0.2-0.20260102030405-0123456789ab"},
+		{"a path of 1,024 bytes", "d.e/f/v2", "d.e/" + long(1017) + "/v2", "d.e/f/v2", "d.e/" + long(1017) + "/v2"},
+		{"a version of 1,024 bytes", "v2.0.1", "v2.0.1-" + long(1017), "v2.0.1", "v2.0.1-" + long(1017)},
 
 		{"another hash", "d.e", "a.b/c v1.0.0 {h2}\nd.e", "", "syntax at line 3"},
 		{"another hash of the go.mod", "d.e", "a.b/c v1.0.0/go.mod {h1}\nd.e", "", "syntax at line 3"},
@@ -195,6 +197,7 @@ d.e/f/v2|v2.0.1|{h1}
 		{"no version", "v2.0.1", "/go.mod", "", "syntax at line 3"},
 		{"a path without a dot", "d.e/f/v2", "de/f/v2", "", "syntax at line 3"},
 		{"a path of 1,025 bytes", "d.e/f/v2", "d.e/" + long(1018) + "/v2", "", "syntax at line 3"},
+		{"a version of 1,025 bytes", "v2.0.1", "v2.0.1-" + long(1018), "", "syntax at line 3"},
 	})
 }
 
@@ -309,6 +312,7 @@ foo-bar|1.0||lib/python3.14/site-packages/Foo_.Bar-1.0.dist-info/RECORD
 		{"a path that isn't in its shortest form", "foo/__init__.py", "./foo//y/../__init__.py", "", ""},
 		{"the environment itself", "/etc/x", "../../..", "", ""},
 		{"one file twice", "/etc/x", "../../../bin/foo", "|bin/foo\n", "|bin/foo\nfoo-bar|1.0||bin/foo\n"},
+		{"every printed sign but a comma and a quote", "/etc/x", "../../../bin/x !#$%&'()*+-./:;<=>?@[\\]^_`{|}~", "|bin/foo\n", "|bin/foo\nfoo-bar|1.0||bin/x !#$%&'()*+-./:;<=>?@[\\]^_`{|}~\n"},
 		{"a line of 4,096 bytes", "/etc/x", "/etc/" + long(4089), "", ""},
 
 		{"two fields", "/etc/x,,", "/etc/x,", "", "syntax at line 5"},
@@ -570,13 +574,13 @@ func TestOwners(t *testing.T) {
 	} {
 		for _, order := range []string{"as read", "reversed"} {
 			owner := Owners(c.pins)
+			slices.Reverse(c.pins) // which changes nothing for this owner
 			for path, want := range c.owner {
 				p, ok := owner(path)
 				if got := strings.TrimSpace(p.Name + " " + p.Version); got != want || ok != (want != "") {
 					t.Errorf("%s, %s: %q belongs to %q, %v, want %q", c.name, order, path, got, ok, want)
 				}
 			}
-			slices.Reverse(c.pins)
 		}
 	}
 }

@@ -14,7 +14,7 @@ import (
 )
 
 // GoMod reads a go.mod. Each require is a pin. So is each replace, with its target as the source, because which version
-// go takes depends on the whole module graph. "// indirect" and every other line change nothing.
+// go takes depends on the whole module graph. "// indirect" changes nothing, and no other line gives a pin.
 func GoMod(b []byte) ([]Pin, error) { return read("go", b, (*list).goMod) }
 
 func (l *list) goMod(b []byte) error {

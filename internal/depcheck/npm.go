@@ -137,13 +137,14 @@ func (t *npmTree) addPackages() error {
 		}
 		at := strings.LastIndex("/"+key, "/node_modules/")
 		if p.Link {
-			// npm fails on a link that is no package, or whose target has no entry. An entry below a link it drops: what
-			// lies there is below the link's target
+			// npm fails on a link whose target has no entry or is a link. It installs none outside a node_modules, and it
+			// drops an entry below a link: what lies there is below the link's target
 			to := path.Clean(p.Resolved.text)
 			if to == "." {
 				to = "" // the project
 			}
-			if at < 0 || !p.Resolved.ok || t.packages[to] == nil || holds(keys, key) {
+			target := t.packages[to]
+			if at < 0 || !p.Resolved.ok || target == nil || target.Link || holds(keys, key) {
 				return bad
 			}
 		}
@@ -377,15 +378,26 @@ func isPlainSource(source string) bool {
 var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}
 
 // hashes are the parts of an integrity that npm can check, sorted, without their options, and without digests of fewer
-// bytes than least. With none of them npm checks nothing, or only MD5.
+// bytes than least. With none of them npm checks nothing, or only MD5. If no digest of the strongest algorithm can be
+// right, the install always fails. A weaker hash then says nothing about the package, so there is none.
 func hashes(integrity string, least int) string {
 	var out []string
+	strongest, checked := 0, 0 // in bytes of a digest
 	for _, s := range strings.FieldsFunc(integrity, jsSpace) {
 		s, _, _ = strings.Cut(s, "?")
 		algorithm, digest, _ := strings.Cut(s, "-")
-		if n := digestSize[algorithm]; n > 0 && n >= least && isDigest(digest, n) {
+		n := digestSize[algorithm]
+		if digest == "" {
+			continue // npm skips it
+		}
+		strongest = max(strongest, n)
+		if n > 0 && n >= least && isDigest(digest, n) {
+			checked = max(checked, n)
 			out = append(out, s)
 		}
+	}
+	if checked < strongest {
+		return ""
 	}
 	slices.Sort(out)
 	return strings.Join(slices.Compact(out), " ")

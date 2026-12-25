@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"io/fs"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -156,7 +157,8 @@ func Reader(path string) func([]byte) ([]Pin, error) {
 // different pins have has no owner, and neither has what lies in it. pins are those of one modules.txt, of one npm
 // lockfile, or of every RECORD of one environment.
 func Owners(pins []Pin) func(path string) (Pin, bool) {
-	at := map[string]*Pin{} // nil for a File of two different pins
+	pins = slices.Clone(pins) // the caller may sort or change its own
+	at := map[string]*Pin{}   // nil for a File of two different pins
 	for i := range pins {
 		p := &pins[i]
 		if q, ok := at[p.File]; ok && (q == nil || *q != *p) {

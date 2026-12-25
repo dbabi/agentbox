@@ -85,6 +85,10 @@ l|=> file:lib||node_modules/l/
 		{"a digest of another kind", "{sha512}", "sha512-" + digest(1, 20), "|{sha512}|", "||"},
 		{"no base64", "{sha512}", "sha512-" + strings.Replace(digest(1, 64), "E", "_", 1), "|{sha512}|", "||"},
 		{"a hash without its kind", "{sha512}", digest(1, 64), "|{sha512}|", "||"},
+		{"a stronger hash that can't match", "{sha512}", "{sha1} sha512-AA==", "|{sha512}|", "||"},
+		{"a weaker hash that can't match", "{sha512}", "sha1-AA== {sha512}", "", ""},
+		{"one of the same kind that can't match", "{sha512}", "{sha512} sha512-AA==", "", ""},
+		{"stronger kinds without a digest", "{sha512}", "{sha1} sha256 sha384- sha512-?x", "{sha512}", "{sha1}"},
 
 		// which entries are pins
 		{"a package outside the project", `"lib": {`, `"../x/node_modules/y": {"version": "1.0.0"}, "lib": {`, "a|1.0.0|{sha512}|node_modules/a/\n", "y|1.0.0\na|1.0.0|{sha512}|node_modules/a/\n"},
@@ -159,7 +163,7 @@ l|=> file:lib||node_modules/l/
 }
 
 // TestNPMLinks: a link is a pin with the name of its folder and its target as the source. npm fails on one whose target
-// has no entry (#952).
+// has no entry, or is a link (#952).
 func TestNPMLinks(t *testing.T) {
 	sample{"npm", NPMLock, `{"lockfileVersion": 3, "packages": {
   "": {},
@@ -174,8 +178,11 @@ func TestNPMLinks(t *testing.T) {
 		{"a package below the target", `"link": true}`, `"link": true}, "lib/node_modules/x": {"version": "1.0.0"}`, "l|", "x|1.0.0||lib/node_modules/x/\nl|"},
 		{"a target of 1,016 bytes, 1,024 in the pin", `"lib": {"name": "real"}, "node_modules/l": {"resolved": "lib"`, `"` + long(1016) + `": {}, "node_modules/l": {"resolved": "` + long(1016) + `"`,
 			"file:lib", "file:" + long(1016)},
+		{"another package", `"resolved": "lib", "link": true}`, `"resolved": "node_modules/x", "link": true}, "node_modules/x": {"version": "1.0.0"}`, "file:lib||node_modules/l/\n", "file:node_modules/x||node_modules/l/\nx|1.0.0||node_modules/x/\n"},
 
 		{"a target with no entry", `"resolved": "lib"`, `"resolved": "lib/x"`, "", "syntax"},
+		{"itself", `"resolved": "lib"`, `"resolved": "node_modules/l"`, "", "syntax"},
+		{"another link", `"resolved": "lib", "link": true}`, `"resolved": "node_modules/k", "link": true}, "node_modules/k": {"resolved": "lib", "link": true}`, "", "syntax"},
 		{"an absolute target", `"resolved": "lib"`, `"resolved": "/lib"`, "", "syntax"},
 		{"no target", `"resolved": "lib", `, "", "", "syntax"},
 		{"a target of false", `"resolved": "lib"`, `"resolved": false`, "", "syntax"},
@@ -358,6 +365,8 @@ func TestNPMSources(t *testing.T) {
 			"https://github.com/x/foo?a=/archive/b", "https://github.com/x/foo#/archive/b",
 			"https://gitlab.com/x/foo", "https://gitlab.com/x/y/foo.tgz", "https://gitlab.com/-/foo",
 			"https://bitbucket.org/x/foo", "https://bitbucket.org/x/foo/downloads/foo.tgz", "https://gist.github.com/x/0123", "https://git.sr.ht/~x/foo",
+			// npm fetches these after all, and checks them. The pin still has no hash, which is the safe side
+			"https://github.com", "https://github.com/x", "https://github.com/x/.git", "https://gitlab.com/x", "https://bitbucket.org/x", "https://git.sr.ht/~x",
 		},
 		"syntax": {
 			"foo", "x/foo", "../foo", "./foo", "/foo", "~/foo", "foo-1.0.0.tgz", "C:/foo", "git@github.com:x/foo.git", "File:foo", "HTTPS://e.example/foo.tgz", "bundled",
