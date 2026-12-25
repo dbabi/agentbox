@@ -1,8 +1,8 @@
 // Package opstest is the agent outcome recorder that rootd's and the gate's tests run (ARCHITECTURE.md §5.6, X-G2):
 // every reply to an agent's op that a package's tests produce goes through the in-task checks, ops.CheckDenial,
-// ops.CheckAskReply and ops.CheckResult. A reply that holds a code its op doesn't declare (ops.Op.Codes) fails the run,
-// and what the tests saw, a malformed reply too, is pinned in the package's testdata/agent-outcomes.golden, which holds
-// every outcome X-G2 names.
+// ops.CheckAskReply and ops.CheckResult. A reply that holds a code its op doesn't declare (ops.Op.Codes), or an app's
+// account or number (AppID, C-G7), fails the run, and what the tests saw, a malformed reply too, is pinned in the
+// package's testdata/agent-outcomes.golden, which holds every outcome X-G2 names.
 package opstest
 
 import (
@@ -12,12 +12,15 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 )
 
 // XG2 are the outcomes X-G2 names: the ask budget and caps, the quote caps, the batch refusals and aborts, the strike
@@ -29,6 +32,33 @@ var XG2 = []string{
 	"ask.batch ADMISSION_REJECTED{batch_text_cap} floor", "ask.batch ADMISSION_REJECTED{batch_member_open} floor",
 	" ADMISSION_REJECTED{batch_open} floor", "ask.status member gh.pr.create refused BATCH_ABORTED", "gh.pr.create ASK_DENIED floor",
 	" BUSY floor",
+}
+
+// appIDs are what an agent's reply never holds (§4.1, #32), for every app number M: the account app-<M>, its uid, its
+// ingress port, its tailnet port 10000+M and the start of its sub-id block.
+var appIDs = func() map[string]bool {
+	ids := map[string]bool{}
+	for m := 1; m <= 999; m++ {
+		a := accounts.App{M: m}
+		ids[a.User()] = true
+		for _, n := range []int{a.UID(), a.IngressPort(), 10000 + m, a.SubID()} {
+			ids[strconv.Itoa(n)] = true
+		}
+	}
+	return ids
+}()
+
+// appWord is a word that can be one of appIDs. A ULID or a digest that spells one is a longer word.
+var appWord = regexp.MustCompile(`\b(?:app-)?[0-9]+\b`)
+
+// AppID is the first of appIDs that b holds, or "".
+func AppID(b []byte) string {
+	for _, w := range appWord.FindAll(b, -1) {
+		if appIDs[string(w)] {
+			return string(w)
+		}
+	}
+	return ""
 }
 
 // Recorder collects what a package's tests saw. The zero value is ready, and it is safe for concurrent use.
@@ -62,6 +92,13 @@ func (r *Recorder) declared(in, op, code, what string) {
 	}
 }
 
+// appID fails a reply b to op that holds an app's account or number.
+func (r *Recorder) appID(op string, b []byte) {
+	if id := AppID(b); id != "" {
+		r.fail("%s got a reply that holds %s, an app's account or number, which no agent may see: %.500s", op, id, b)
+	}
+}
+
 func braced(what string) string {
 	if what == "" {
 		return ""
@@ -82,6 +119,7 @@ func label(op string) string {
 // {opId, result}, ops.CheckResult. A refusal with no denial is a line agentboxd never sends (bad_request): the gate
 // would answer the task BROKER_UNAVAILABLE{gate}.
 func (r *Recorder) Rootd(op string, args, b []byte) {
+	r.appID(op, b)
 	var rep struct {
 		OK     bool            `json:"ok"`
 		OpID   string          `json:"opId"`
@@ -109,6 +147,7 @@ func (r *Recorder) Gate(method string, params []byte, sent ops.Sent, b []byte) {
 	if strings.HasPrefix(method, "task.") {
 		return
 	}
+	r.appID(method, b)
 	if params == nil {
 		params = []byte("{}")
 	}
@@ -260,11 +299,11 @@ func whole() bool {
 	return !testing.Short()
 }
 
-// Main runs m, then fails the run on a reply that held a code its op doesn't declare. A reply that fails its in-task
-// check is an outcome too, the task's BROKER_UNAVAILABLE{gate}: a malformed line. When every test of the package ran
-// and passed, Main compares what they saw with the golden at path, which update rewrites, and fails a golden that
-// differs or holds no line of an outcome X-G2 names. With exact false, as in a race run whose property tests run fewer
-// cases, only an outcome the golden lacks fails. A fuzzing run checks nothing.
+// Main runs m, then fails the run on a reply that held a code its op doesn't declare, or an app's account or number. A
+// reply that fails its in-task check is an outcome too, the task's BROKER_UNAVAILABLE{gate}: a malformed line. When
+// every test of the package ran and passed, Main compares what they saw with the golden at path, which update rewrites,
+// and fails a golden that differs or holds no line of an outcome X-G2 names. With exact false, as in a race run whose
+// property tests run fewer cases, only an outcome the golden lacks fails. A fuzzing run checks nothing.
 func (r *Recorder) Main(m *testing.M, path, head string, update *bool, exact bool) int {
 	code := m.Run()
 	if f, w := flag.Lookup("test.fuzz"), flag.Lookup("test.fuzzworker"); f != nil && f.Value.String() != "" || w != nil && w.Value.String() == "true" {

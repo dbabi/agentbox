@@ -659,12 +659,76 @@ func (s *server) recordDenial(task string, rep reply) {
 	if !ok || d.Code == ops.TaskEnded.String() || d.Code == ops.NeedsSignature.String() || !ids.Is(ids.Denial, d.ID) {
 		return
 	}
-	if _, err := s.db.Exec(`INSERT INTO task_denials(task, id, code, what, op, by, created_at)
-		SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL)
-		ON CONFLICT(task, id) DO UPDATE SET n = n + 1`,
-		task, d.ID, d.Code, d.What, d.Op, d.By, s.clock().UnixMilli(), task); err != nil {
-		log.Printf("task %s: denial %s not kept in task_denials: %v", task, d.ID, err)
+	s.denials.keep(s.db, taskDenial{task, d, s.clock().UnixMilli()})
+}
+
+// denialLog commits the task_denials rows of the denials that wait for the one writer together (#623). A commit costs an
+// fsync: with one for each denial, a slow disk falls behind the misses of 50 tasks, and every task op waits in that queue.
+type denialLog struct {
+	mu   sync.Mutex
+	next *denialBatch // the batch that waits for the writer, which a denial can still join; nil: none
+}
+
+type denialBatch struct {
+	rows []taskDenial
+	done chan struct{} // closed once each row is committed, or logged as not kept
+}
+
+type taskDenial struct {
+	task string
+	d    ops.Denial
+	at   int64
+}
+
+// keep returns once k's row is committed, or logged as not kept. A batch's first denial waits for the writer and writes
+// every row that joined meanwhile; the others wait for it.
+func (l *denialLog) keep(db *sql.DB, k taskDenial) {
+	l.mu.Lock()
+	b := l.next
+	first := b == nil
+	if first {
+		b = &denialBatch{done: make(chan struct{})}
+		l.next = b
 	}
+	b.rows = append(b.rows, k)
+	l.mu.Unlock()
+	if !first {
+		<-b.done
+		return
+	}
+	defer close(b.done)
+	tx, err := db.Begin()
+	l.mu.Lock()
+	l.next = nil
+	l.mu.Unlock()
+	if err == nil {
+		err = insertDenials(tx, b.rows)
+	}
+	if err == nil {
+		return
+	}
+	for i, k := range b.rows { // each alone, so a bad row drops no other
+		if tx, err = db.Begin(); err == nil {
+			err = insertDenials(tx, b.rows[i:i+1])
+		}
+		if err != nil {
+			log.Printf("task %s: denial %s not kept in task_denials: %v", k.task, k.d.ID, err)
+		}
+	}
+}
+
+// insertDenials writes rows in tx and commits it, or rolls it back.
+func insertDenials(tx *sql.Tx, rows []taskDenial) error {
+	defer tx.Rollback() // nothing after the commit
+	for _, k := range rows {
+		if _, err := tx.Exec(`INSERT INTO task_denials(task, id, code, what, op, by, created_at)
+			SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL)
+			ON CONFLICT(task, id) DO UPDATE SET n = n + 1`,
+			k.task, k.d.ID, k.d.Code, k.d.What, k.d.Op, k.d.By, k.at, k.task); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func floorDeny(c ops.Code, what, op string, sub ops.Subject, expect string) reply {

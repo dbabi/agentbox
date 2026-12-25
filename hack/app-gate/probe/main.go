@@ -9,7 +9,8 @@
 // lines in logs/app.log. For the egress stages (#750), the app also goes out when the gate asks it to: /env prints its
 // proxy variables, /fetch?p=PATH gets a path of the gate's fake registry through them, and /raw sends the request's
 // body as it is to the pod's egress listener. For the lifecycle stage (#752), /log writes a visitor's Tailscale-*
-// headers and the request's body to its log, as an app that logs its requests does. Test fixture: never shipped.
+// headers and the request's body to its log, as an app that logs its requests does. hack/v53-gate.sh's apps are it too
+// (#32). Test fixture: never shipped.
 package main
 
 import (
