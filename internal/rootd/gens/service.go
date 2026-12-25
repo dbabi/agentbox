@@ -32,8 +32,8 @@ var (
 	restoreTop = "/run/agentbox-service-state/top"
 )
 
-// Hold, if set, waits before the step of a restore that point names, so a gate can cut the power there. Nil, as on every
-// box but a test box, waits for nothing.
+// Hold, if set, waits before the step of a restore or a commit that point names, so a gate can cut the power there. Nil, as
+// on every box but a test box, waits for nothing.
 var Hold func(point string)
 
 func hold(point string) {

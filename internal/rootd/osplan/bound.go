@@ -78,14 +78,8 @@ func (b Bound) InstalledBytes(x *Index) (int64, error) {
 // lists, rootd's os/lists.
 func (b Bound) Job(gen, debs, lists string) gens.Job {
 	snap := filepath.Join(lists, b.Snapshot)
-	j := gens.Job{BaseGen: gens.Gen(int(b.BaseGen)), BaseDpkg: b.BaseDpkg, DebsDir: debs, ListsDir: filepath.Join(snap, "lists"),
+	j := gens.Job{Gen: gen, BaseGen: gens.Gen(int(b.BaseGen)), BaseDpkg: b.BaseDpkg, DebsDir: debs, ListsDir: filepath.Join(snap, "lists"),
 		EtcDir: filepath.Join(snap, "etc")}
-	j.Take = func(last int) (string, error) {
-		if n, ok := gens.GenNum(gen); !ok || n <= last {
-			return "", fmt.Errorf("%s is not above gen-%d, the last on disk", gen, last)
-		}
-		return gen, nil
-	}
 	for _, e := range b.Entries {
 		a := gens.Action{Op: e.Op, Package: e.Package, Old: e.Old, Version: e.Version, Arch: e.Arch}
 		if e.Op == "Remv" {
