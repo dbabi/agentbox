@@ -20,7 +20,7 @@
 #           writes only its /tmp and /var/tmp (#877). Without those properties root does all of that. A debs unit downloads
 #           hello's .deb. In apt's place under agentbox osbuild fetch, a script can't make a btrfs subvolume in the work
 #           dir: Operation not supported (#903). With the unit's properties alone it makes one and sets it read-only, which
-#           rootd can't delete at its next start, as its journal says.
+#           rootd can't delete at its next start: it moves os/fetch aside, and its journal names what stays.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. boxadmin's
 #           os plan, with no sudo, binds the same closure in a row that waits for an approver's signature (#740): nothing
@@ -249,9 +249,9 @@ check "what osbuild fetch runs in apt's place can't make a btrfs subvolume in th
   grep -q "Operation not supported" $G/sub.out && [ -d $W/state/lists/partial ] && [ ! -e $W/sub ]'
 check "  ... with the unit's properties alone, it makes one and sets it read-only" 'infetch $G/props-sub /usr/bin/apt-get; [ "$(btrfs property get $W/sub ro)" = "ro=true" ] && [ -f $W/sub/f ]'
 S=$(date "+%Y-%m-%d %H:%M:%S")
-check "  ... rootd can't delete that one when it starts, and its journal names it" 'systemctl restart agentbox-rootd.service && journalctl --sync &&
-  journalctl -b --since "$S" -o cat --no-pager -u agentbox-rootd.service | grep "os plan: can.t delete a work dir: unlinkat $W/sub/f: read-only file system"'
-btrfs subvolume delete $W/sub && rm -rf $W
+check "  ... rootd can't delete that one when it starts: os/fetch moves aside, and its journal names what stays" 'systemctl restart agentbox-rootd.service && journalctl --sync &&
+  [ ! -e $W ] && journalctl -b --since "$S" -o cat --no-pager -u agentbox-rootd.service | grep "rmtree: \"$M/os/[.]agentbox-gone-[A-Z2-7]*\" stays: \"f\": read-only file system"'
+btrfs subvolume delete $M/os/.agentbox-gone-*/gate/sub && rm -rf $M/os/.agentbox-gone-*
 rm -rf $PR /usr/lib/osplan-apt-get /run/credentials/osplan-gate
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
