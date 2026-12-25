@@ -263,6 +263,10 @@ func (c *Cache) fill(ts *taskState, task string, s *store, f gomodfilter.File) e
 		<-fl.done
 		return fl.err // the filling miss sent the record
 	}
+	if _, ok := s.row(key); ok { // its fill ended after this miss: insert and the end of a fill hold mu too
+		s.mu.Unlock()
+		return nil
+	}
 	fl := &fill{done: make(chan struct{})}
 	s.fills[key] = fl
 	gen, sctx := s.gen, s.ctx
