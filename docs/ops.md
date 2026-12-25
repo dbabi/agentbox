@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees.
 
-Registry digest: `2dd9b435ce5084a00dd5530b6c46179e0d0e2f918b0c4962c60411579ca1c767`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `009b7e0a2ed4b1413715cce24423f12c82891afc1b401b88c24e311027baee7a`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -27,6 +27,8 @@ Registry digest: `2dd9b435ce5084a00dd5530b6c46179e0d0e2f918b0c4962c60411579ca1c7
 | `ask.batch` | live | SideEffect | Host | shape, ops (members) |  | always | each member's bound inputs; the member H list | per member |  |  |  | yes |  |  |  |
 | `ask.quote` | read | Read | Host | ops (members) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `ask.status` | read | Read | Host | id?, waitMs? |  | none | n/a | n/a |  |  |  | yes |  |  | owned |
+| `attach.login` | admin | n/a |  | name, value (drop) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `attach.logout` | admin | n/a |  | name |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `attach.rescan` | admin | n/a |  | name, ackRestart | hits?, tasks? | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `budget.set` | admin | n/a |  | budgets?, task?, asks? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `bus.agents.list` | read | Read | Host |  |  | none | n/a | n/a |  |  |  |  |  |  |  |

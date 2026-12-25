@@ -597,6 +597,51 @@ func TestAttachStatusChanges(t *testing.T) {
 	}
 }
 
+// #370: attach login sends the token it reads from standard input, joined if a paste broke it over lines, and says
+// nothing of it. attach logout sends the agent alone. Both need --agent, and neither takes the token as an argument.
+func TestAttachLogin(t *testing.T) {
+	const token = "sk-ant-oat01-MADEUP-0123456789abcdefghijklmnopqrstuvwxyz"
+	got := fakeAdmin(t, `{"ok":true}`)
+	stdin := os.Stdin
+	defer func() { os.Stdin = stdin }()
+	login := func(in string, args ...string) error {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "in")
+		os.WriteFile(p, []byte(in), 0o600)
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		os.Stdin = f
+		out, err := stdout(t, func() error { return run(append([]string{"attach"}, args...)) })
+		if strings.Contains(string(out), "MADEUP") || err != nil && strings.Contains(err.Error(), "MADEUP") {
+			t.Errorf("%q shows the token: %q %v", args, out, err)
+		}
+		return err
+	}
+	for _, in := range []string{token, token + "\n", "  " + token[:20] + "\r\n" + token[20:] + "\n\n"} {
+		if err := login(in, "login", "--agent", "foo"); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := login("", "logout", "--agent", "foo"); err != nil {
+		t.Error(err)
+	}
+	for _, args := range [][]string{{"login"}, {"logout"}} {
+		if err := login(token, args...); err == nil || err.Error() != "attach "+args[0]+": --agent is required" {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if err := login("", "login", "--agent", "foo", token[:12]); err == nil {
+		t.Error("the token as an argument passes")
+	}
+	req := `{"name":"foo","op":"attach.login","value":"` + token + `"}`
+	if want := []string{req, req, req, `{"name":"foo","op":"attach.logout"}`}; !slices.Equal(got(), want) {
+		t.Errorf("rootd got %d requests, want %d", len(got()), len(want))
+	}
+}
+
 // #213: attach exits 0 only when the stream's last line is rootd's clean end line: the session exited 0 and the token
 // scan lifted the block. rootd writes its end line after the session's last byte, so a copy the session printed
 // counts for nothing. #508: the line ends with the nonce of rootd's reply, which the session never sees, so a copy the

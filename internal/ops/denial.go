@@ -353,7 +353,7 @@ func render(d *Denial, def *CodeDef, expect string) {
 		case RemRetry:
 			r.AfterMs = int64(def.AfterMs)
 		case RemHuman:
-			r.Admin = def.Admin
+			r.Admin = cmp.Or(def.WhatAdmin[d.What], def.Admin)
 		}
 		d.Remedy = append(d.Remedy, r)
 	}

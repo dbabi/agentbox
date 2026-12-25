@@ -237,6 +237,10 @@ These are the known risks. They are listed so you can decide where agentbox fits
   It misses an encoded token, one compressed in another format, such as in a `.tar.gz`, one kept beside a file's content in an extended attribute, and one spliced together inside a git delta.
   It misses a token version that the CLI replaced before rootd read it.
   It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
+- An interactive session on [your own Claude login](Architecture.md#your-own-claude-login) has no spend limit on the box. Only your plan's own limits stop it.
+  Every program in that agent's sessions can read the login, `codex` sessions included. The login works only for Anthropic, through the keys broker.
+  But a program can write it into the text of a model request to Anthropic or OpenAI. The broker doesn't see that, because it has only the login's SHA-256.
+  A program can also leave an encoded copy in the workspace, which the token scan misses and a later task can read.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the files the CLIs obey and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.
@@ -251,7 +255,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - Since systemd 259, a local service can answer name lookups for systemd-resolved through a socket, a resolve hook. rootd refuses hook answers for the brokers. Other programs on the box still get them. `fwcheck` alerts you when a hook other than systemd's own appears. It goes by the socket's name only, so a hook that takes the name of one of systemd's raises no alert.
 - The audit log has at most one record a minute for a task's or an app's connections to one host. It gives their count, not the time of each. If auditd stops or crashes, the count for about the last minute is lost. The log still says that the task or app connected there.
 - Every process of the git service can read the GitHub token, including git's own code that reads an agent's push. A git bug that a push reaches could use the token to write to your remotes without an approval.
-- A crash dump of rootd, the keys broker or the git service keeps none of its memory pages. It still keeps the crashed threads' registers, which can hold part of a key in use.
+- A crash dump of rootd, the keys broker, the git service or a program in an interactive session keeps none of its memory pages. It still keeps the crashed threads' registers, which can hold part of a key or login in use.
 - No refusal waits for its audit record. A broker that stops or crashes can lose the records it has not sent yet, and the count of the last minute's repeats. Its journal still has a line for each refusal, up to journald's rate limit.
 
 **Updates**
