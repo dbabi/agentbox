@@ -159,6 +159,7 @@ func TestTaintUnknown(t *testing.T) {
 		{"another subject", clean(a), true},
 		{"no subject", `{"ok":true}`, true},
 		{"not an answer", `ok`, true},
+		{"an answer of another type", strings.Replace(clean(b), `false,`, `"yes",`, 1), true},
 		{"it hangs up", "", false},
 	} {
 		sock, asked := fakeAuditd(t, func(sub string) string {
@@ -178,6 +179,9 @@ func TestTaintUnknown(t *testing.T) {
 	want := `{"agents":[` + row(1, "a", false) + `],"ok":true}`
 	if got := agentList(withAgents(t, auditSock(t), "a")); got != want {
 		t.Errorf("no auditd: %s\nwant %s", got, want)
+	}
+	if got := agentList(withAgents(t, auditSock(t))); got != `{"agents":[],"ok":true}` {
+		t.Errorf("no agent: %s", got)
 	}
 }
 
@@ -234,6 +238,8 @@ func TestTaintStatus(t *testing.T) {
 		{"bus:codex:" + msg, "a message of codex (" + msg + ")"},
 		{"origin:daemon", "origin:daemon"},
 		{"bus:codex:x", "bus:codex:x"},
+		{"bus:codex:" + task + ":x", "bus:codex:" + task + ":x"},
+		{"writer:task:" + task, "writer:task:" + task},
 		{"proxy:x\x1b]0;hi\a\nclean: clean", `x\u{001B}]0;hi\u{0007}\u{000A}clean: clean`},
 		{"bus:\u202e:" + task, `a bus task of \u{202E} (` + task + ")"},
 	} {
