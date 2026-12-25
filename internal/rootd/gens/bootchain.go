@@ -406,10 +406,12 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 	if err := moveESP(fallbackEFI, oldFallback); err != nil { // last: from here on EFI/BOOT boots the box by itself
 		return err
 	}
-	r.Written, r.DidNotBoot = &written{p.Gen, id, want.digest()}, ""
-	if err := r.save(); err != nil {
-		return err
+	next := *r
+	next.Written, next.DidNotBoot = &written{p.Gen, id, want.digest()}, ""
+	if err := next.save(); err != nil {
+		return err // r stays as it was: nothing is written, so no boot is to judge this loader
 	}
+	*r = next
 	err = want.put(live)
 	if err != nil {
 		if berr := moveLoader(kept, live, oldFallback); berr != nil {

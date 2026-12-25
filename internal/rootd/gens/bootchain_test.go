@@ -557,8 +557,13 @@ func TestChainRecordLost(t *testing.T) {
 	dir := StateDir
 	StateDir = filepath.Join(b.dir, "none") // no file can be made there
 	left, err := bootChain(p, b.top)
+	r := chainRecord{DidNotBoot: "x"}
+	werr := writeESP(p, &r, b.top)
 	if StateDir = dir; err == nil || left != nil || len(*alerts) != 0 {
 		t.Errorf("the record can't be saved: %v, %v; alerts %q", left, err, *alerts)
+	}
+	if werr == nil || r != (chainRecord{DidNotBoot: "x"}) || !strings.HasPrefix(b.esp(), "1 1 1 1 |") {
+		t.Errorf("a new loader's can't be saved: %v, %+v; the ESP has %s", werr, r, b.esp())
 	}
 	os.Mkdir(chainFile(), 0o755)
 	err = Commit("gen-3", b.top)
