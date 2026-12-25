@@ -1102,6 +1102,10 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 		if err != nil {
 			return Reply{}, nil, err
 		}
+		if strings.HasPrefix(r.Source, "fact:") && !src.Tainted {
+			// agentboxd asks only for a fact that it has as tainted. An ACK would let its text out to a reader that stays clean
+			return bad("READ_INTENT: the ledger has this fact as clean")
+		}
 		// the epoch this read saw: the row stays as it is while the source's taint does not move (#843)
 		if _, err := tx.Exec(`INSERT INTO reads(reader, source, epoch) VALUES(?,?,?) ON CONFLICT(reader, source) DO UPDATE SET
 			epoch=excluded.epoch WHERE epoch<>excluded.epoch`, r.Reader, r.Source, src.Epoch); err != nil || !src.Tainted {
