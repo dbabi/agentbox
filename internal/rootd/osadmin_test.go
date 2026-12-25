@@ -110,9 +110,9 @@ func TestOSPlan(t *testing.T) {
 		{"os.pkg.install", `{"packages":["hello","nosuch"]}`, "INVALID_ARGS ", "", "INVALID_ARGS: nosuch: the apt lists have no such package or version"},
 		{"os.pkg.remove", `{"packages":["big"]}`, "INVALID_ARGS ", "", "INVALID_ARGS: big: no such package is installed"},
 		{"os.pkg.install", `{"packages":["jq"]}`, "INVALID_ARGS ", "", "INVALID_ARGS: nothing to install or remove"},
-		{"os.rollback", `{"gen":2}`, "FLOOR_NEVER never_available", "", "FLOOR_NEVER: this release has no executor for os.rollback"},
-		{"os.unit.enable", `{"unit":"ssh.service"}`, "FLOOR_NEVER never_available", "", "FLOOR_NEVER: this release has no executor for os.unit.enable"},
-		{"os.unit.disable", `{"unit":"ssh.service"}`, "FLOOR_NEVER never_available", "", "FLOOR_NEVER: this release has no executor for os.unit.disable"},
+		{"os.rollback", `{"gen":3}`, "INVALID_ARGS ", "", "INVALID_ARGS: gen-3: the committed generation"},
+		{"os.unit.enable", `{"unit":"debug-shell.service"}`, "FLOOR_NEVER protected_unit", "", "FLOOR_NEVER: the protected floor refuses to enable debug-shell.service"},
+		{"os.unit.disable", `{"unit":"sshd.service"}`, "FLOOR_NEVER protected_unit", "", "FLOOR_NEVER: the protected floor refuses to disable sshd.service, an alias of ssh.service"},
 		{"os.update", `{}`, "FLOOR_NEVER never_available", "", "FLOOR_NEVER: this release has no executor for os.update"},
 		{"os.pkg.install", `{"packages":["curl"]}`, "BUSY ", "busy", "busy: the trial of agentbox-gen-4-k is pending"},
 	} {

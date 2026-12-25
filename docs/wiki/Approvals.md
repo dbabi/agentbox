@@ -45,7 +45,7 @@ Replace `<box>` with the box's SSH name, `~/.ssh/id_ed25519` with your approver 
 - The CLI fetches P over SSH and checks it before it shows anything. P must hash to H, be in its one canonical form, and come from a box that runs the same list of operations.
 - It shows P from a fixed template: the facts the box bound first, then the agent's own text, marked untrusted, with every control and invisible character escaped.
 - After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. A tainted task's ask shows "tainted task: no model summary" instead.
-- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install` and `os.pkg.remove`; the first 8 hex digits of the image's digest for `app.rollback`; the app's name for `app.remove`; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
+- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install` and `os.pkg.remove`; the unit's name for `os.unit.enable` and `os.unit.disable`; the generation's number for `os.rollback`; the first 8 hex digits of the image's digest for `app.rollback`; the app's name for `app.remove`; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
 - Then `ssh-keygen -Y sign` signs H, under the namespace `agentbox-approve-v1`, or `agentbox-approve-batch-v1` for a batch. A signature under another namespace, by another key or for another operation is refused.
 - Before it sends the signature, the CLI saves the position and hash of the audit log's newest record as of the ask, which P names. `agentbox audit verify --heads ~/.agentbox/heads --box <box>` later checks that the box's log still holds it ([Architecture](Architecture.md#audit)).
 
@@ -77,7 +77,7 @@ rootd runs an approved operation once, from its own stored copy of P, never from
 - the approver's key is still registered;
 - the task still runs, or has completed;
 - the box's policies and its list of operations are the ones P was made under;
-- what P names hasn't moved, such as a branch, a remote or, for a package change, the packages on the box;
+- what P names hasn't moved, such as a branch, a remote or, for an OS change, the generation the box runs;
 - the taint P was decided on hasn't moved.
 
 If any check fails, the operation ends `refused` with its reason, and nothing runs. When the reason is a taint that moved, rootd also decides the operation again on the new taint, with its own Cedar pass. A new ask comes back if one is needed, and it doesn't count against the task's ask budget.
@@ -134,10 +134,12 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox app remove --agent A --app NAME` | The removal of an agent's app, for good ([Architecture](Architecture.md#apps)) |
 | `agentbox file revert ID` | A write that puts back the app file that write `ID` replaced, with the line diff ([Architecture](Architecture.md#apps)) |
 | `agentbox os plan --install PKG` or `--remove PKG` | A package change. The box builds it as a new OS generation, then reboots ([Generations and Updates](Generations-and-Updates.md#change-packages)) |
+| `agentbox os unit enable UNIT` or `disable UNIT` | One systemd unit enabled or disabled, in a new OS generation in the same way ([Generations and Updates](Generations-and-Updates.md#enable-or-disable-a-unit)) |
+| `agentbox os rollback GEN` | A reboot into an older OS generation, which stays if it is healthy ([Generations and Updates](Generations-and-Updates.md#roll-back-to-an-older-generation)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 
-Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `agentbox agent add`, run at once, with no signature. So does `sudo agentbox os apply`, root's own package change, with an alert. The admin account can become root anyway.
+Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `agentbox agent add`, run at once, with no signature. So does `sudo agentbox os apply`, root's own OS change, with an alert. The admin account can become root anyway.
 
 ## Approve on your phone
 

@@ -75,21 +75,31 @@ func TestGrubEnv(t *testing.T) {
 
 func TestPrune(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		all       []int
-		committed int
-		protected []int
-		want      []int
+		name            string
+		all             []int
+		last, protected []int // last: the committed one, then what os/previous names
+		want            []int
 	}{
-		{"first commit keeps gen-1", []int{1, 2}, 2, []int{2}, nil},
-		{"two commits keep all three", []int{1, 2, 3}, 3, []int{3}, nil},
-		{"third commit prunes gen-1", []int{1, 2, 3, 4}, 4, []int{4}, []int{1}},
-		{"failed trial and interrupted build above committed go", []int{1, 2, 3, 5}, 2, []int{2}, []int{3, 5}},
-		{"pending trial stays", []int{1, 2, 3}, 2, []int{2, 3}, nil},
-		{"booted old generation stays", []int{1, 2, 3, 4, 5}, 5, []int{5, 1}, []int{2}},
-		{"saved_entry ahead of committed after a crash mid-commit", []int{2, 3, 4, 5}, 4, []int{5, 4}, nil},
+		{"first commit keeps gen-1", []int{1, 2}, []int{2, 1}, []int{2}, nil},
+		{"two commits keep all three", []int{1, 2, 3}, []int{3, 2, 1}, []int{3}, nil},
+		{"third commit prunes gen-1", []int{1, 2, 3, 4}, []int{4, 3, 2}, []int{4}, []int{1}},
+		{"no record of the previous ones", []int{1, 2, 3, 4}, []int{4}, []int{4}, []int{1}},
+		{"a record of one", []int{1, 2, 3, 4}, []int{4, 3}, []int{4}, []int{1}},
+		{"failed trial and interrupted build above committed go", []int{1, 2, 3, 5}, []int{2, 1}, []int{2}, []int{3, 5}},
+		{"a failed trial below committed goes", []int{4, 5, 6, 7}, []int{7, 5, 4}, []int{7}, []int{6}},
+		{"pending trial stays", []int{1, 2, 3}, []int{2, 1}, []int{2, 3}, nil},
+		{"booted old generation stays", []int{1, 2, 3, 4, 5}, []int{5, 4, 3}, []int{5, 1}, []int{2}},
+		{"saved_entry ahead of committed after a crash mid-commit", []int{2, 3, 4, 5}, []int{4, 3, 2}, []int{5, 4}, nil},
+		{"a rollback deletes none of three", []int{1, 2, 3}, []int{1, 3, 2}, []int{1}, nil},
+		{"a rollback keeps the one it left and the newest other", []int{1, 2, 3, 4}, []int{1, 4}, []int{1}, []int{2}},
+		{"a second rollback keeps the ones that both left", []int{1, 2, 3}, []int{1, 2, 3}, []int{1}, nil},
+		{"and so does one that goes up again", []int{1, 2, 3}, []int{2, 1, 3}, []int{2}, nil},
+		{"a failed trial after a rollback goes", []int{1, 2, 3, 4}, []int{1, 3}, []int{1}, []int{4}},
+		{"a commit on top of a rollback", []int{1, 2, 3, 4}, []int{4, 1, 3}, []int{4}, []int{2}},
+		{"the previous ones are gone", []int{1, 2, 4, 6}, []int{6, 5, 3}, []int{6}, []int{1}},
+		{"the previous one is the committed one", []int{1, 2, 3, 4}, []int{4, 4}, []int{4}, []int{1}},
 	} {
-		if got := Prune(tc.all, tc.committed, tc.protected); !slices.Equal(got, tc.want) {
+		if got := Prune(tc.all, tc.last, tc.protected); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: Prune = %v, want %v", tc.name, got, tc.want)
 		}
 	}

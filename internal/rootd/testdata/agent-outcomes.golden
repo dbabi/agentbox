@@ -247,9 +247,36 @@ ask.quote item os.pkg.remove deny INDETERMINATE
 ask.quote item os.pkg.remove deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item os.pkg.remove deny POLICY_ERROR
 ask.quote item os.pkg.remove run
-ask.quote item os.rollback deny FLOOR_NEVER
-ask.quote item os.unit.disable deny FLOOR_NEVER
-ask.quote item os.unit.enable deny FLOOR_NEVER
+ask.quote item os.rollback ask_cli signed
+ask.quote item os.rollback ask_cli tainted
+ask.quote item os.rollback deny ASK_CAP
+ask.quote item os.rollback deny ASK_DENIED
+ask.quote item os.rollback deny DENIED_POLICY
+ask.quote item os.rollback deny EFFECT_FAILED
+ask.quote item os.rollback deny INDETERMINATE
+ask.quote item os.rollback deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item os.rollback deny POLICY_ERROR
+ask.quote item os.rollback run
+ask.quote item os.unit.disable ask_cli signed
+ask.quote item os.unit.disable ask_cli tainted
+ask.quote item os.unit.disable deny ASK_CAP
+ask.quote item os.unit.disable deny ASK_DENIED
+ask.quote item os.unit.disable deny DENIED_POLICY
+ask.quote item os.unit.disable deny EFFECT_FAILED
+ask.quote item os.unit.disable deny INDETERMINATE
+ask.quote item os.unit.disable deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item os.unit.disable deny POLICY_ERROR
+ask.quote item os.unit.disable run
+ask.quote item os.unit.enable ask_cli signed
+ask.quote item os.unit.enable ask_cli tainted
+ask.quote item os.unit.enable deny ASK_CAP
+ask.quote item os.unit.enable deny ASK_DENIED
+ask.quote item os.unit.enable deny DENIED_POLICY
+ask.quote item os.unit.enable deny EFFECT_FAILED
+ask.quote item os.unit.enable deny INDETERMINATE
+ask.quote item os.unit.enable deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item os.unit.enable deny POLICY_ERROR
+ask.quote item os.unit.enable run
 ask.quote item repo.create ask_cli signed
 ask.quote item repo.create ask_cli tainted
 ask.quote item repo.create deny ASK_CAP
@@ -437,9 +464,41 @@ os.pkg.remove NEEDS_SIGNATURE floor
 os.pkg.remove NOT_FOUND_OR_NOT_OWNED cedar
 os.pkg.remove POLICY_ERROR cedar
 os.pkg.remove ok
-os.rollback FLOOR_NEVER{never_available} floor
-os.unit.disable FLOOR_NEVER{never_available} floor
-os.unit.enable FLOOR_NEVER{never_available} floor
+os.rollback ASK_CAP{task_budget} floor
+os.rollback ASK_DENIED floor
+os.rollback BUSY floor
+os.rollback DENIED_POLICY cedar
+os.rollback EFFECT_FAILED floor
+os.rollback INDETERMINATE floor
+os.rollback INVALID_ARGS floor
+os.rollback NEEDS_SIGNATURE floor
+os.rollback NOT_FOUND_OR_NOT_OWNED cedar
+os.rollback POLICY_ERROR cedar
+os.rollback ok
+os.unit.disable ASK_CAP{task_budget} floor
+os.unit.disable ASK_DENIED floor
+os.unit.disable BUSY floor
+os.unit.disable DENIED_POLICY cedar
+os.unit.disable EFFECT_FAILED floor
+os.unit.disable FLOOR_NEVER{protected_unit} floor
+os.unit.disable INDETERMINATE floor
+os.unit.disable INVALID_ARGS floor
+os.unit.disable NEEDS_SIGNATURE floor
+os.unit.disable NOT_FOUND_OR_NOT_OWNED cedar
+os.unit.disable POLICY_ERROR cedar
+os.unit.disable ok
+os.unit.enable ASK_CAP{task_budget} floor
+os.unit.enable ASK_DENIED floor
+os.unit.enable BUSY floor
+os.unit.enable DENIED_POLICY cedar
+os.unit.enable EFFECT_FAILED floor
+os.unit.enable FLOOR_NEVER{protected_unit} floor
+os.unit.enable INDETERMINATE floor
+os.unit.enable INVALID_ARGS floor
+os.unit.enable NEEDS_SIGNATURE floor
+os.unit.enable NOT_FOUND_OR_NOT_OWNED cedar
+os.unit.enable POLICY_ERROR cedar
+os.unit.enable ok
 pkg.search ok result{packages}
 repo.create ASK_CAP{task_budget} floor
 repo.create ASK_DENIED floor
@@ -493,6 +552,7 @@ system.info FLOOR_NEVER{never_available} floor
 system.info ok result{appBases,arch,release}
 workbench.add_package FLOOR_NEVER{never_available} floor
 workspace.restore ASK_CAP{task_budget} floor
+workspace.restore ASK_CAP{task_open} floor
 workspace.restore ASK_DENIED floor
 workspace.restore DENIED_POLICY cedar
 workspace.restore NEEDS_SIGNATURE floor
