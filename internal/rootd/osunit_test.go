@@ -61,9 +61,11 @@ func (m *osSim) bound(id string) (b string) {
 // TestOSUnitFloor is PLAN-5's rootd half (#743): an agent's ask, an admin's os.plan and root's apply of a change to a
 // protected unit, by its own name or an alias's, and of an enable of a masked one, are each FLOOR_NEVER{protected_unit}.
 // The bind refuses it, before any row, lock, INTENT, generation or alert, and the DENY record names the unit. A removal of
-// nftables is FLOOR_NEVER{protected_package} the same three ways.
+// nftables is FLOOR_NEVER{protected_package} the same three ways, and a rollback to a generation whose kernel is below the
+// release's floor FLOOR_NEVER{kernel_floor} (#116).
 func TestOSUnitFloor(t *testing.T) {
 	m := newOSSim(t)
+	m.s.cfg.KernelFloor = "7.0.0-44"
 	status, _ := os.ReadFile(m.s.osp.status)
 	os.WriteFile(m.s.osp.status, append(status, "\nPackage: nftables\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.1.6-1\n"...), 0o644)
 	n := m.left(t)
@@ -75,6 +77,7 @@ func TestOSUnitFloor(t *testing.T) {
 		{"os.unit.enable", `{"unit":"debug-shell.service"}`, "protected_unit", "to enable debug-shell.service"},
 		{"os.unit.enable", `{"unit":"agentbox-new.timer"}`, "protected_unit", "to enable agentbox-new.timer"}, // not there, and still agentbox's
 		{"os.pkg.remove", `{"packages":["nftables"]}`, "protected_package", "nftables"},
+		{"os.rollback", `{"gen":1}`, "kernel_floor", "gen-1: kernel 7.0.0-43-generic is below this release's floor 7.0.0-44"},
 	} {
 		for who, rep := range map[string]reply{
 			"an agent's ask": m.osOp(t, tc.name, tc.args),
@@ -265,8 +268,9 @@ func TestOSUnitStored(t *testing.T) {
 }
 
 // TestOSUnitRecheck: the re-check of a signed unit change and of a signed rollback, before the lock and any INTENT (#743).
-// A unit that became a protected one's alias is FLOOR_NEVER{protected_unit}; a unit or a kept generation that is not as the
-// row bound it, or another base, is STALE{stale_base}; no room for one more boot dir is BUSY.
+// A unit that became a protected one's alias is FLOOR_NEVER{protected_unit}, and a target below the floor of a release
+// newer than the row FLOOR_NEVER{kernel_floor} (#116); a unit or a kept generation that is not as the row bound it, or
+// another base, is STALE{stale_base}; no room for one more boot dir is BUSY.
 func TestOSUnitRecheck(t *testing.T) {
 	enable, back := [2]string{"os.unit.enable", `{"unit":"fstrim.timer"}`}, [2]string{"os.rollback", `{"gen":1}`}
 	status := func(m *osSim) { os.WriteFile(m.s.osp.status, []byte("Package: x\n"), 0o644) }
@@ -293,6 +297,8 @@ func TestOSUnitRecheck(t *testing.T) {
 		{"the booted generation is not the committed one", back, func(m *osSim) { m.gen = "gen-2" }, "STALE:stale_base"},
 		{"its target was pruned", back, func(m *osSim) { m.disk = []int{2, 3} }, "STALE:stale_base"},
 		{"its target has another kernel", back, func(m *osSim) { m.kernel = "7.0.0-44-generic" }, "STALE:stale_base"},
+		{"a release raised the floor past its target", back, func(m *osSim) { m.s.cfg.KernelFloor = "7.0.0-44" }, "FLOOR_NEVER:kernel_floor"},
+		{"its target is at the floor", back, func(m *osSim) { m.s.cfg.KernelFloor = "7.0.0-43" }, ""},
 		{"a rollback behind the quota fence", back, func(m *osSim) { m.s.fenced.Store(true) }, "BUSY"},
 		{"the dpkg status changed and a rollback has no base there", back, status, ""},
 		{"a rollback builds nothing and needs no room", back, func(m *osSim) { m.bootFree, m.free = 0, 0 }, ""},
