@@ -115,8 +115,8 @@ func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first boo
 		return false, err
 	}
 	if t.alert != nil {
-		if err := queueClick(tx, title, msg, ""); err != nil {
-			log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
+		if err := queuePhone(tx, title, msg); err != nil {
+			return false, err
 		}
 	}
 	return true, tx.Commit()
