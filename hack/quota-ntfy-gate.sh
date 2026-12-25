@@ -1,8 +1,8 @@
 #!/bin/sh
 # Week 3 gates for the disk reserve and packaged ntfy (PLAN.md row 3, ARCHITECTURE.md §2, §2.1, §3.2, §4.1, §6.1) on
-# the local QEMU VM, arm64 UEFI, none mode.
+# the local QEMU VM, UEFI, none mode.
 #   hack/quota-ntfy-gate.sh [uefi|bios] [install|quota|ntfy|cas ...]   default: install quota ntfy, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline; firstboot's install.sh puts in the
 #          ntfy package and agentbox-reconcile sets up quotas and ntfy.
 # quota    full-mode quotas, 2/0 over every fillable store, limited so that max(10%, 4 GiB) stays free when it is full;
@@ -107,7 +107,7 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)" ;;
 quota)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 check "btrfs quotas on, full (qgroup) mode, not simple" 'btrfs quota status $M | grep -Eq "^ *Mode: *qgroup "'
 check "2/0 exists; its max referenced leaves max(10%, 4 GiB) = $R bytes free, whatever lives outside 2/0" 'leaves && [ "$(qg 2/0 max_referenced)" -lt $((S - R)) ]'
 for p in cas git data data/images /srv; do case $p in /*) ;; *) p=$M/$p ;; esac
@@ -163,7 +163,7 @@ EOF
   ;;
 ntfy)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 check "ntfy 2.11 from the archive; _ntfy from its sysusers entry" 'dpkg -s ntfy | grep -q "^Version: 2\.11\." && getent passwd _ntfy && grep -Eq "^u\s+_ntfy\s" /usr/lib/sysusers.d/ntfy.conf'
 check "ntfy enabled and up behind agentbox-firewall.service" '[ "$(systemctl is-enabled ntfy)" = enabled ] && systemctl is-active agentbox-firewall.service ntfy'
 check "reconcile is ordered before ntfy" 'systemctl show -P Before agentbox-reconcile.service | grep -qw ntfy.service'
@@ -192,7 +192,7 @@ EOF
   # the shipped agent stand-in starts at boot, like an agent's user manager
   echo 'ln -sf ../agentbox-agent-stub.service /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service && systemctl daemon-reload' | root >>"$LOG" 2>&1
   reboot_vm
-  { echo "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
 check "boot finishes with ntfy and the stub agent unit up" '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] && systemctl is-active ntfy agentbox-agent-stub'
 # the ntfy.sh checks below need it from the box too: without it they print ENV (ncheck), not FAIL (#529)
 net=; if preflight ntfy.sh 443 https://ntfy.sh/v1/health; then net=1; fi
@@ -358,7 +358,7 @@ EOF
   ;;
 cas)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 sql() { python3 - "$@" <<'PY'
 import sqlite3, sys
 c = sqlite3.connect("/var/lib/agentbox/rootd.db", timeout=30)

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Workbench gate (#758; ARCHITECTURE.md §3.3, §4.2) on the local QEMU VM, arm64 UEFI, none mode, through the real rootd,
+# Workbench gate (#758; ARCHITECTURE.md §3.3, §4.2) on the local QEMU VM, UEFI, none mode, through the real rootd,
 # agentboxd and auditd: tasks of agent wb and a human ask for packages, approver #1, the VM key, signs each H on the Mac
 # with ssh-keygen -Y sign, and the box builds wb's image from the task image it built itself. It needs the internet and
 # takes about 40 minutes.
 #   hack/workbench-gate.sh [uefi|bios] [install|release|checks|rebase ...]   default: install checks rebase
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
@@ -38,7 +38,7 @@ die() { log "ABORT $*"; exit 1; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { printf '%s\n' ". $N/lib.sh" "$1" | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"
@@ -171,10 +171,11 @@ release)
   log "installed release $V" ;;
 checks)
   up
-  vcheck "before the box's first task image, workbench plan is BUSY, and makes no pending row" <<'EOF'
-rm -f $N/hold/*; [ "$(img state)" = ready ] && { echo "the box has its image already"; exit 0; }
+  if box 'rm -f $N/hold/*; [ "$(img state)" = ready ]'; then log "skipped: the box has its first task image already, so workbench plan is not BUSY"
+  else vcheck "before the box's first task image, workbench plan is BUSY, and makes no pending row" <<'EOF'
 $B workbench plan --agent wb --install hello > $N/ask.out 2>&1; r=$?; cat $N/ask.out; [ $r != 0 ] && grep -q BUSY $N/ask.out && [ "$(npend)" = 0 ]
 EOF
+  fi
   vcheck "the box builds its task image, and wb's and wc's podman get it" <<'EOF'
 ready() { [ "$(img state)" = ready ] && [ "$(img agents)" = '["wb","wc"]' ]; }
 within 7200 ready; r=$?; $B status; img image > $N/task.img; [ $r = 0 ] && [ -s $N/task.img ]

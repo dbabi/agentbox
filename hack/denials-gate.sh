@@ -1,6 +1,6 @@
 #!/bin/sh
 # Witness check gate (PLAN.md row 9-10; ARCHITECTURE.md §2.1, §4.2, §5.6 Witness, §9; PROPOSALS C-G6; issue #355) on
-# the local arm64 QEMU VM, none mode, through the real rootd, agentboxd and auditd and real task containers.
+# the local QEMU VM, none mode, through the real rootd, agentboxd and auditd and real task containers.
 #   hack/denials-gate.sh [install|release|honest|fake|records ...]   default: install honest fake records
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box

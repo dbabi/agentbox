@@ -1,6 +1,6 @@
 #!/bin/sh
 # Ask budget and quote gate (PLAN.md row 9-10; ARCHITECTURE.md §4.2, §5.2, §5.3, §5.4, §5.6, §9; issues #349, #356) on
-# the local arm64 QEMU VM, none mode, through the real rootd, agentboxd and auditd.
+# the local QEMU VM, none mode, through the real rootd, agentboxd and auditd.
 #   hack/asks-gate.sh [install|release|budget|quote ...]   default: install budget quote
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
