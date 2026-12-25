@@ -1127,7 +1127,7 @@ func TestWorkbenchRollback(t *testing.T) {
 	if rep := r.rollback(false); rep["ok"] != true || "sha256:"+str(rep, "image") != im.Config || r.runs(t, "claude") != im.Config {
 		t.Errorf("back to the task image: %v", rep)
 	}
-	one = r.built(t, r.want(t, "claude", "hello"))
+	r.built(t, r.want(t, "claude", "hello"))
 	r.built(t, r.want(t, "claude", "jq"))
 	r.plans["big"] = [2]string{"Inst big (1.0 x [arm64])\n", fmt.Sprintf("'http://m/b' big_1.0_arm64.deb 10 SHA512:%s\n", sha5("0123456789"))}
 	r.built(t, r.want(t, "claude", "big"))
