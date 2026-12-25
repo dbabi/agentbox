@@ -1116,7 +1116,7 @@ The app exposure gate is one more block of the app gate, and writes the same fil
 caffeinate -i hack/app-gate.sh install exposure
 ```
 
-The task image gate runs on a fresh box, which needs the internet: it downloads about 1 GB of packages and archives, then packages from the npm and PyPI registries. Its `clis` block runs the agent CLI gate's checks on the same box, so it needs `npm` on the Mac:
+The task image gate runs on a fresh box, which needs the internet: it downloads about 1.2 GB of packages and archives, then packages from the npm and PyPI registries. Its `clis` block runs the agent CLI gate's checks on the same box, so it needs `npm` on the Mac:
 
 ```sh
 caffeinate -i hack/taskimage-gate.sh install build checks fetch clis
