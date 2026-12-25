@@ -4,7 +4,7 @@
 name: gates
 on:
   schedule:
-    - cron: '17 6 * * 0' # Sunday, once the nightly fuzz is through
+    - cron: '17 11 * * 0' # Sunday, after the nightly fuzz run, which GitHub starts up to 6 hours late
   workflow_dispatch:
     inputs:
       suites: {description: "suites to run: a regular expression on hack/suites.json's names", default: '.'}
