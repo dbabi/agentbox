@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -105,10 +106,13 @@ var basePkgs = map[string]string{
 	"tailscale/resolute":       stanza("tailscale", "1.90.1", "arm64", "ts", false) + "\n" + stanza("systemd", "999", "arm64", "evil", false),
 }
 
-func index(t *testing.T) (*Index, *Snapshot) {
+func index(t *testing.T) (*Index, *Snapshot) { t.Helper(); return indexOf(t, basePkgs) }
+
+// indexOf is a verified snapshot, and its index, whose origins list pkgs.
+func indexOf(t *testing.T, pkgs map[string]string) (*Index, *Snapshot) {
 	t.Helper()
 	fakeGpgv(t, "")
-	dir, srcs := fixture(t, basePkgs, nil)
+	dir, srcs := fixture(t, pkgs, nil)
 	s, err := Verify(dir, srcs, "arm64", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -489,6 +493,90 @@ func TestClosure(t *testing.T) {
 	}
 }
 
+// recorded is part of what apt-get 3.2.1 wrote for `-s --with-new-pkgs upgrade` on Ubuntu 26.04 arm64, a kernel and
+// openssh-server held at the release pocket's versions (#744).
+const recorded = `Reading package lists...
+Calculating upgrade...
+The following NEW packages will be installed:
+  linux-image-7.0.0-56-generic linux-modules-7.0.0-56-generic
+51 upgraded, 5 newly installed, 0 to remove and 0 not upgraded.
+Inst libc6 [2.43-2ubuntu2.7] (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libc6 (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libuuid1 [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 on libuuid1:arm64] [util-linux:arm64 ]
+Inst apt [3.2.1ubuntu0.1] (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst openssh-server [1:10.2p1-2ubuntu3] (1:10.2p1-2ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) []
+Inst grub2-common [2.14-2ubuntu2] (2.14-2ubuntu2.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst linux-firmware-misc [20260319.git217ca6e4-0ubuntu2] (20260319.git217ca6e4-0ubuntu2.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-modules-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64]) []
+Inst linux-image-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Inst linux-image-generic [7.0.0-14.14] (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64]) []
+Conf linux-image-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+`
+
+// upgradeIndex lists what recorded installs, where the archive lists it, and Tailscale's own upgrade.
+func upgradeIndex(t *testing.T) *Index {
+	st := func(name, ver, arch string) string { return stanza(name, ver, arch, name, false) + "\n" }
+	sec := st("libc6", "2.43-2ubuntu2.9", "arm64") + st("libuuid1", "2.41.3-3ubuntu2.4", "arm64") + st("openssh-server", "1:10.2p1-2ubuntu3.8", "arm64")
+	x, _ := indexOf(t, map[string]string{"ubuntu/resolute-security": sec, "ubuntu/resolute-updates": sec + st("apt", "3.2.2ubuntu0.1", "arm64") +
+		st("grub2-common", "2.14-2ubuntu2.1", "arm64") + st("linux-firmware-misc", "20260319.git217ca6e4-0ubuntu2.2", "all") +
+		st("linux-modules-7.0.0-56-generic", "7.0.0-56.56", "arm64") + st("linux-image-7.0.0-56-generic", "7.0.0-56.56", "arm64") +
+		st("linux-image-generic", "7.0.0-56.56", "arm64"), "tailscale/resolute": st("tailscale", "1.92.0", "arm64")})
+	return x
+}
+
+// TestUpgrades: what apt would upgrade is read from its recorded simulation, and a unit that failed, that wrote nothing
+// or whose output can't be read gives an error.
+func TestUpgrades(t *testing.T) {
+	u := Unit{Mode: ModeUpgrade, Work: t.TempDir()}
+	write := func(text string) func(Unit) error {
+		return func(u Unit) error { return os.WriteFile(filepath.Join(u.Work, SimFile), []byte(text), 0o644) }
+	}
+	if _, err := Upgrades(func(Unit) error { return nil }, u); err == nil {
+		t.Error("a unit that wrote no simulation passed")
+	}
+	acts, err := Upgrades(write(recorded), u)
+	if err != nil || len(acts) != 9 || acts[0] != (gens.Action{Op: "Inst", Package: "apt", Old: "3.2.1ubuntu0.1", Version: "3.2.2ubuntu0.1", Arch: "arm64"}) {
+		t.Errorf("%d actions, %v: %+v", len(acts), err, acts)
+	}
+	if acts, err := Upgrades(write("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"), u); err != nil || len(acts) != 0 {
+		t.Errorf("nothing to upgrade: %+v, %v", acts, err)
+	}
+	if _, err := Upgrades(write("Purg libc6 [2.43-2ubuntu2.7]\n"), u); err == nil {
+		t.Error("a purge passed")
+	}
+	if _, err := Upgrades(func(Unit) error { return errors.New("exit status 100") }, u); err == nil || err.Error() != "exit status 100" {
+		t.Errorf("a failed unit: %v", err)
+	}
+}
+
+// TestUpdateWords: an os.update asks apt for each upgrade at its version and each old kernel's removal, what
+// resolute-security gives first, then the protected packages, then by name, so a cut list drops what matters least; an
+// old kernel goes even where apt upgrades it, and nothing comes from Tailscale's repository.
+func TestUpdateWords(t *testing.T) {
+	x := upgradeIndex(t)
+	acts, err := gens.ParseSim([]byte(recorded + "Inst tailscale [1.90.1] (1.92.0 Tailscale:resolute [arm64])\nInst linux-headers-7.0.0-43 [7.0.0-43.43] (7.0.0-43.44 x [all])\n" +
+		"Remv hello [2.10-5]\nRemv nftables [1.1.6-1]\nInst unlisted (1.0 x [arm64])\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"libc6=2.43-2ubuntu2.9", "libuuid1=2.41.3-3ubuntu2.4", "openssh-server=1:10.2p1-2ubuntu3.8",
+		"apt=3.2.2ubuntu0.1", "grub2-common=2.14-2ubuntu2.1", "linux-image-7.0.0-43-generic-", "linux-image-7.0.0-56-generic=7.0.0-56.56", "linux-image-generic=7.0.0-56.56",
+		"linux-modules-7.0.0-43-generic-", "linux-modules-7.0.0-56-generic=7.0.0-56.56", "nftables-",
+		"hello-", "linux-firmware-misc=20260319.git217ca6e4-0ubuntu2.2", "linux-headers-7.0.0-43-", "unlisted=1.0"}
+	olds := []string{"linux-headers-7.0.0-43", "linux-image-7.0.0-43-generic", "linux-modules-7.0.0-43-generic"}
+	got := UpdateWords(acts, olds, x)
+	if !slices.Equal(got, want) {
+		t.Errorf("UpdateWords:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if err := checkWords(ModePlan, got); err != nil {
+		t.Error(err)
+	}
+	if got := UpdateWords(nil, nil, x); len(got) != 0 {
+		t.Errorf("no upgrade: %q", got)
+	}
+}
+
 // TestPlanBound: a closure's bound inputs are exactly the os.pkg templates' bound keys, each of its kind (#737), and
 // its closure hash is the entries' JCS hash.
 func TestPlanBound(t *testing.T) {
@@ -545,7 +633,7 @@ func TestUnitArgv(t *testing.T) {
 	if strings.Contains(s, "IPAddress") || strings.Contains(s, "--pipe") {
 		t.Errorf("plan unit: %s", s)
 	}
-	for _, m := range []string{ModePlan, ModeLists, ModeDebs} {
+	for _, m := range []string{ModePlan, ModeUpgrade, ModeFull, ModeLists, ModeDebs} {
 		props := Props(m)
 		for _, w := range []string{
 			// the host's root dirs hold the password hashes, agentbox's and tailscaled's state, the brokers' decrypted
@@ -571,21 +659,25 @@ func TestUnitArgv(t *testing.T) {
 			t.Errorf("%s unit: a deny-list before the allow-list allows every other call", m)
 		}
 		// no unix socket at all, as in osbuild-pull@ and the model fetch: a socket that takes uid 0 may be anywhere
-		// plan: an empty allow-list, which systemd-run sends as one that denies every family; "none" would go to
-		// PID 1 as a family name, and it refuses the unit
+		// the offline modes: an empty allow-list, which systemd-run sends as one that denies every family; "none" would
+		// go to PID 1 as a family name, and it refuses the unit
 		want := []string{"RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK"}
-		if m == ModePlan {
+		if off := m == ModePlan || m == ModeUpgrade || m == ModeFull; off {
 			want = []string{"RestrictAddressFamilies="}
+			if !slices.Contains(props, "PrivateNetwork=yes") {
+				t.Errorf("%s unit has a network: %q", m, props)
+			}
 		}
 		fam := slices.DeleteFunc(slices.Clone(props), func(p string) bool { return !strings.HasPrefix(p, "RestrictAddressFamilies=") })
 		if !slices.Equal(fam, want) {
 			t.Errorf("%s unit's address families: %q, want %q", m, fam, want)
 		}
 		// all it has of the host, whole: a file more is a file root there could send away
+		const offline = "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/machine-id"
 		etc := map[string]string{
 			ModeLists: "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/hosts -/etc/host.conf -/etc/resolv.conf " +
 				"-/etc/gai.conf -/etc/services -/etc/ssl/openssl.cnf -/etc/ssl/certs/ca-certificates.crt",
-			ModePlan: "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/machine-id",
+			ModePlan: offline, ModeUpgrade: offline, ModeFull: offline,
 			ModeDebs: "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/ld.so.cache -/etc/machine-id -/etc/hosts -/etc/host.conf " +
 				"-/etc/resolv.conf -/etc/gai.conf -/etc/services -/etc/ssl/openssl.cnf -/etc/ssl/certs/ca-certificates.crt",
 		}
@@ -617,6 +709,10 @@ func TestUnitArgv(t *testing.T) {
 		"the work dir the apt config":    func(v *Unit) { v.Work = v.Etc },
 		"the work dir in the lists":      func(v *Unit) { v.Work = v.Lists + "/w" },
 		"a plan with no checked lists":   func(v *Unit) { v.Lists = "" },
+		"an upgrade with no lists":       func(v *Unit) { v.Mode, v.Words, v.Lists = ModeUpgrade, nil, "" },
+		"an upgrade with words":          func(v *Unit) { v.Mode = ModeUpgrade },
+		"a full upgrade with words":      func(v *Unit) { v.Mode = ModeFull },
+		"a plan with no words":           func(v *Unit) { v.Words = nil },
 		"a lists unit with lists bound":  func(v *Unit) { v.Mode, v.Words = ModeLists, nil },
 	} {
 		v := u
@@ -629,6 +725,13 @@ func TestUnitArgv(t *testing.T) {
 		v.Etc = u.Work + "-etc" // a sibling whose name starts with the work dir's
 		if _, err := v.Argv(); err != nil {
 			t.Error(err)
+		}
+	}
+	for _, m := range []string{ModeUpgrade, ModeFull} {
+		v := u
+		v.Mode, v.Words = m, nil
+		if a, err := v.Argv(); err != nil || !strings.HasSuffix(strings.Join(a, " "), " /tmp/agentbox osbuild fetch "+m+" --arch arm64 --") {
+			t.Errorf("%s unit: %q, %v", m, a, err)
 		}
 	}
 	u.Words, u.Mode, u.Lists = nil, ModeLists, ""
@@ -650,6 +753,13 @@ func TestAptArgv(t *testing.T) {
 	}
 	if l := AptArgv(ModeLists, "arm64", nil, false); len(l) != 1 || l[0][len(l[0])-1] != "update" {
 		t.Errorf("lists: %q", l)
+	}
+	// neither of an os.update's requests names a package, and only full may remove one (#744)
+	for m, want := range map[string]string{ModeUpgrade: "-s --with-new-pkgs upgrade", ModeFull: "-s dist-upgrade"} {
+		if a := AptArgv(m, "arm64", nil, false); len(a) != 1 || !strings.HasSuffix(strings.Join(a[0], " "), " "+want) ||
+			!slices.Contains(a[0], "Dir::State::status=/tmp/w/state/status") {
+			t.Errorf("%s: %q, want %s", m, a, want)
+		}
 	}
 	if d := AptArgv(ModeDebs, "amd64", []string{"hello"}, false); len(d) != 1 || !slices.Contains(d[0], "--download-only") || slices.Contains(d[0], "--reinstall") {
 		t.Errorf("debs: %q", d)
