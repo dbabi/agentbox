@@ -83,7 +83,7 @@ func TestGatePreflight(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "osexec-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "service-state-gate.sh", "unit-rollback-gate.sh", "update-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "osexec-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "service-state-gate.sh", "unit-rollback-gate.sh", "update-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "clis.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

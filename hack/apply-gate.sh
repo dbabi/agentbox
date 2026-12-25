@@ -5,7 +5,7 @@
 # audit chain and once to ntfy, and how rootd's row of the change ended.
 #   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health|bootchain ...]
 #   default: the first five, in order; proposed, signed, health and bootchain run only when named
-# uefi (default) is the arm64 VM, bios the amd64 one under TCG (hack/gate.sh's boot modes).
+# uefi (default) is the host's arch, bios amd64 under TCG (hack/gate.sh's boot modes).
 # install  hack/gate.sh's unattended install and install checks.
 # setup    checks what firstboot left (gate.sh's release as /var/lib/agentbox/current, agentbox-health.timer enabled,
 #          `os mark-last-good` run, which refuses from then on), and refreshes the apt lists that a change is planned
@@ -87,7 +87,9 @@
 #          here too. Needs what cuts needs for its replays.
 # Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
-# exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
+# exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. AGENTBOX_BOOTCHAIN_CUTS=<n> has
+# bootchain boot the disk at n flushes of its logged step, spread over it, in place of each one: 80 of them take 3 to 4 hours.
+# Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -149,7 +151,7 @@ boot_bg() {
 # wait_root SECONDS CMD: until CMD succeeds as root on the VM (the health timer runs every minute)
 wait_root() {
   end=$(( $(date +%s) + $1 ))
-  until echo "$2" | root >>"$LOG" 2>&1; do [ "$(date +%s)" -lt $end ] || return 1; sleep 10; done
+  until printf '%s\n' "$2" | root >>"$LOG" 2>&1; do [ "$(date +%s)" -lt $end ] || return 1; sleep 10; done
 }
 settled() { wait_root 300 "test ! -e /var/lib/agentbox/os/pending.json"; }
 up() {
@@ -399,7 +401,7 @@ EOF
 }
 # with_top CMDS: run CMDS as root with the btrfs top level at $T
 with_top() {
-  { echo 'set -e; T=/run/gate-top; mkdir -p $T; mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $T'; echo "$1"; echo 'umount $T'; } | root >>"$LOG" 2>&1
+  { echo 'set -e; T=/run/gate-top; mkdir -p $T; mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $T'; printf '%s\n' "$1"; echo 'umount $T'; } | root >>"$LOG" 2>&1
 }
 
 sc_install() { hack/gate.sh "$ENC" "$BOOT" >>"$LOG" 2>&1 || die "install gate failed (see $LOG and $VM/gate-$TAG.txt)"; cat "$VM/gate-$TAG.txt" >>"$OUT"; }
@@ -550,7 +552,8 @@ set -e
 rm -r /usr/lib/systemd/system/$WU /usr/lib/systemd/system/$WD /etc/systemd/system/$WU /etc/systemd/system/$WD /etc/systemd/system/$WD.d
 systemctl daemon-reload
 EOF
-  echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"
+  # each health run, every 50 s, has rootd look at grub.cfg: one before the reboot would drop the entry that GRUB is to meet
+  echo "systemctl stop agentbox-health.timer agentbox-health.service && rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"
   fallback "GRUB break (vmlinuz-$K deleted after update-grub)" 600
   check "GRUB break: rootd had osbuild-apply@ drop $E, whose vmlinuz is gone, from grub.cfg" 'echo "journalctl -b -o cat -u agentbox-rootd.service" | root | grep -F "os: grub.cfg lists $E, whose vmlinuz-$K is gone: osbuild-apply@" | grep -q -e "--fixgrub\$" && echo "! grep -qF $E /boot/grub/grub.cfg" | root'
   # the retention guard. rootd deletes a failed trial as it ends the row, so the leftover that a build prunes is made by
@@ -763,7 +766,7 @@ cut_at() {
   C=$(committed); old=$(bootid); PAT="^os: $1"
   [ "$1" != built ] || PAT='^built '
   if [ "$1" = "boot once" ]; then
-    { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "cut at boot once: could not install the grub-editenv pause"
+    { printf '%s\n' "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "cut at boot once: could not install the grub-editenv pause"
 cat >/run/gate-bin/grub-editenv <<'P'
 #!/bin/sh
 case " $* " in *" set next_entry="*) : >/run/gate-bin/held; sleep 300 ;; esac
@@ -822,7 +825,7 @@ EOF
 # gen-M, which the arm leaves pending, as a power cut there does. No reboot follows: rootd takes the one-time boot back,
 # and only then ends the row.
 env_fail() {
-  { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "next_entry write: could not install the grub-editenv shim"
+  { printf '%s\n' "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "next_entry write: could not install the grub-editenv shim"
 printf '%s\n' '#!/bin/sh' 'if [ "$2" = list ] && grep -q "^next_entry=agentbox-" "$1" && rm /run/gate-bin/once 2>/dev/null; then exit 1; fi' \
   'exec /usr/bin/grub-editenv "$@"' > /run/gate-bin/grub-editenv
 chmod 0755 /run/gate-bin/grub-editenv
@@ -1167,7 +1170,7 @@ EOF
   signs --remove hello
   kept
   [ "$BOOT" = bios ] || revoke
-  { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "$N: could not hold its boot-chain step"
+  { printf '%s\n' "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "$N: could not hold its boot-chain step"
 for t in sbverify debconf-show; do
   printf '%s\n' '#!/bin/sh' ': >/run/gate-bin/held; until [ -e /run/gate-bin/go ]; do sleep 0.2; done' "exec /usr/bin/$t \"\$@\"" >/run/gate-bin/$t
   chmod 0755 /run/gate-bin/$t
@@ -1192,7 +1195,7 @@ EOF
   fi
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
-  check "logged step: a cut at every flush in log sectors $W1..$W2 boots clean and settles (powercut.sh window, boot)" 'w=$(hack/powercut.sh window "$W1" "$W2" 999) && echo "flushes $w" && hack/powercut.sh boot $w'
+  check "logged step: a cut at ${AGENTBOX_BOOTCHAIN_CUTS:-every} flush${AGENTBOX_BOOTCHAIN_CUTS:+es} in log sectors $W1..$W2 boots clean and settles (powercut.sh window, boot)" 'w=$(hack/powercut.sh window "$W1" "$W2" "${AGENTBOX_BOOTCHAIN_CUTS:-999}") && echo "flushes $w" && hack/powercut.sh boot $w'
   up
   if [ "$BOOT" = uefi ]; then
     loads "the packages' loader" "$LATEST"

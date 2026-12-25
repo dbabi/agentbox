@@ -1,6 +1,6 @@
 #!/bin/sh
 # Service-state gate (#573, milestone 7; ARCHITECTURE.md §3.2, §3.3 steps 5 to 7, §15 row 11-12) on the local QEMU VM,
-# arm64 UEFI, none mode, with internet: the Ubuntu archive, Tailscale's repository, which every plan needs, and GitHub for
+# UEFI, none mode, with internet: the Ubuntu archive, Tailscale's repository, which every plan needs, and GitHub for
 # upstream's ntfy 2.14.0, which hack/SHA256SUMS pins.
 #   hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone|update ...]
 #   default: the first five, in order (m7-service-state). m7-service-update runs install update.
@@ -65,7 +65,7 @@ reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 . hack/preflight.sh
 [ "$*" = install ] || tsrepo # each other scenario's setup refreshes the lists
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"

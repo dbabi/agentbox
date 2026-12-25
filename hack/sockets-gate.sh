@@ -1,8 +1,8 @@
 #!/bin/sh
 # Week 4 gate for the socket inventory as code (PLAN.md row 4, ARCHITECTURE.md §2.1, A-arch-runtime-network-07) on
-# the local arm64 QEMU VM, none mode.
+# the local QEMU VM, none mode.
 #   hack/sockets-gate.sh [uefi|bios] [install] [check]   default: both, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the generated tmpfiles.d and
 #          .socket units reach the box by the real path (install.sh).
 # check    the installed box matches internal/sockets exactly (`agentbox sockets check`), before and after a reboot;
@@ -78,7 +78,7 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)" ;;
 check)
   up
-  { echo "$PRELUDE"; echo "$MATCH"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE" "$MATCH"; cat <<'EOF'; } | guest
 S=/run/agentbox-audit/rootd.sock
 chmod 0666 $S
 check "a socket with mode 0666 is reported" 'reports "$S: mode 0666, want 0660"'
@@ -134,7 +134,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; echo "$MATCH"; echo 'echo "fails=$fails"'; } | sed 's/check "/check "after reboot: /' | guest
+  { printf '%s\n' "$PRELUDE" "$MATCH"; echo 'echo "fails=$fails"'; } | sed 's/check "/check "after reboot: /' | guest
   ;;
 *) die "unknown scenario $s (install or check)" ;;
 esac; done
