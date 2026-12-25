@@ -1,5 +1,5 @@
 #!/bin/sh
-# Update gate (#744, milestone 7; ARCHITECTURE.md §3.3 Updates, §15 row 11-12) on the local QEMU VM, arm64 UEFI with Secure
+# Update gate (#744, milestone 7; ARCHITECTURE.md §3.3 Updates, §15 row 11-12) on the local QEMU VM, UEFI with Secure
 # Boot on, none mode, with internet: the Ubuntu archive and Tailscale's repository, which every plan needs. A package that no
 # nightly may take comes from Ubuntu's next release, as a test box's own origin. Agent ua asks, boxadmin plans, and root
 # applies and runs maint. Every approval is ssh-keygen -Y sign on the Mac over the row's H, by the VM key unless it says two.
@@ -75,7 +75,7 @@ reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 . hack/preflight.sh
 [ "$*" = install ] || tsrepo
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"

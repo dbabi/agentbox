@@ -83,7 +83,7 @@ func TestGatePreflight(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "osexec-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "service-state-gate.sh", "unit-rollback-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
+	for _, f := range []string{"rootd-gate.sh", "quota-ntfy-gate.sh", "osplan-gate.sh", "osfloor-gate.sh", "osexec-gate.sh", "apply-gate.sh", "keys-gate.sh", "app-gate.sh", "service-state-gate.sh", "unit-rollback-gate.sh", "update-gate.sh", "llm-gate/model.sh", "phone-gate/host.sh", "preflight.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -128,6 +128,8 @@ func TestGatePreflight(t *testing.T) {
 		{"service-state gate, the install alone: no preflight", "service-state-gate.sh", "TSREPO=" + down, []string{"none", "install"}, 1, true, "", "", ""},
 		{"unit and rollback gate, repository down", "unit-rollback-gate.sh", "TSREPO=" + down, []string{"none", "install", "packages"}, 3, false, "unit-rollback-gate-none.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
 		{"unit and rollback gate without packages: no preflight", "unit-rollback-gate.sh", "TSREPO=" + down, []string{"none"}, 1, true, "", "", ""},
+		{"update gate, repository down", "update-gate.sh", "TSREPO=" + down, nil, 3, false, "update-gate.txt", `^[0-9:]+ ENV ` + refused, "ENV"},
+		{"update gate, the install alone: no preflight", "update-gate.sh", "TSREPO=" + down, []string{"install"}, 1, true, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(called)
