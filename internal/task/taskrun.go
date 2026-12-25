@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,11 +30,12 @@ import (
 // GateSock is the task's gate socket inside the container.
 const GateSock = "/run/agentbox/gate/gate.sock"
 
-// MaxResultOutput is how much of the CLI's stdout taskrun keeps: the tail. fit cuts it further when JSON escaping would
-// push the post past one gate line.
-//
-// shortcut: the 50 MB output cap needs the bus result rows of weeks 13-14; until then the result carries the last 16 KiB.
-const MaxResultOutput = 16 << 10
+// MaxResultOutput is how much of the CLI's stdout the result carries: the tail, where a CLI gives its answer. fit cuts it
+// further, as the post is one gate line.
+const MaxResultOutput = 64 << 10
+
+// maxHeld is how much of the CLI's stdout its file holds: the newest 50 MB. HOME, where the file is, is memory.
+const maxHeld = 50_000_000
 
 // MaxResultDenials is how many logged denials the result carries (§4.2 Inside the container, step 5).
 const MaxResultDenials = ops.MaxReported
@@ -64,6 +66,7 @@ type Runner struct {
 	Sock     string
 	Home     string
 	Exports  string
+	Work     string // the CLI's working directory
 	Deadline time.Time
 	Sleep    func(time.Duration)
 	Now      func() time.Time
@@ -72,10 +75,12 @@ type Runner struct {
 // Call sends one JSON-RPC request on the gate socket and decodes the result into out. Every call retries on ECONNREFUSED
 // and ENOENT with capped backoff (1 s to 30 s) until 60 s before the deadline (§4.2): a gate that restarts rebinds its
 // socket in the same dir, and the bind mount sees the new one. CAP_REACHED{connections} is retried the same way: the
-// task's own processes hold every connection the gate serves it at once (#115). So is a connection the gate closes
-// before any reply byte: past its 64 refusals at once, across every task, it closes one with no reply (§2.1, #397).
-// Each call taskrun makes is safe to send twice: task.fetch and task.probed change nothing more, and task.result stops
-// the task it is keyed by.
+// task's own processes hold every connection the gate serves it at once (#115). So is BROKER_UNAVAILABLE{gate}: the
+// gate's database gave no prompt, or took no result, and this result is the only copy (#950). So is a connection the gate
+// closes before any reply byte: past its 64 refusals at once, across every task, it closes one with no reply (§2.1, #397).
+// And so is one that gets no reply within replyWait, from a gate whose disk stalls (#950).
+// Each call taskrun makes is safe to send twice: task.fetch and task.probed change nothing more, and only the first
+// task.result counts.
 func (r *Runner) Call(method string, params, out any) error {
 	req := request(method, params)
 	wait := time.Second
@@ -86,23 +91,26 @@ func (r *Runner) Call(method string, params, out any) error {
 			return err
 		}
 		if r.Now().Add(wait).After(r.Deadline.Add(-60 * time.Second)) {
-			return fmt.Errorf("%s: gate unreachable until 60 s before the deadline: %w", method, err)
+			return fmt.Errorf("%s: the gate took none until 60 s before the deadline: %w", method, err)
 		}
 		r.Sleep(wait)
 		wait = min(2*wait, 30*time.Second)
 	}
 }
 
-// errBusy is the gate's CAP_REACHED{connections}: every connection it serves this task at once is taken.
-var errBusy = errors.New("gate: CAP_REACHED{connections}")
+// errBusy is a denial that says the gate can't take the call now, and names no fault of the call's (Call).
+var errBusy = errors.New("gate")
 
-// errUnanswered is a connection the gate closed before any reply byte.
-var errUnanswered = errors.New("gate closed the connection unanswered")
+// errUnanswered is a connection the gate closed, or left for replyWait, before any reply byte.
+var errUnanswered = errors.New("gate left the call unanswered")
 
-// unanswered is err as errUnanswered if it says the gate closed the connection: EOF, ECONNRESET or EPIPE, from a write
-// or a read before any reply byte. Else it is nil.
+// replyWait is how long one try waits for the gate's reply; tests shorten it.
+var replyWait = 60 * time.Second
+
+// unanswered is err as errUnanswered if it says the gate closed the connection or that replyWait passed: EOF, ECONNRESET,
+// EPIPE or a timeout, from a write or a read before any reply byte. Else it is nil.
 func unanswered(err error) error {
-	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return fmt.Errorf("%w: %v", errUnanswered, err)
 	}
 	return nil
@@ -120,7 +128,7 @@ func (r *Runner) call(req []byte, out any) error {
 		return err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(60 * time.Second))
+	c.SetDeadline(time.Now().Add(replyWait))
 	if _, err := c.Write(append(req, '\n')); err != nil {
 		if u := unanswered(err); u != nil {
 			return u
@@ -147,11 +155,11 @@ func (r *Runner) call(req []byte, out any) error {
 	if err := json.Unmarshal(line, &rep); err != nil {
 		return fmt.Errorf("gate reply: %v", err)
 	}
-	if e := rep.Error; e != nil && e.Code == ops.RPCDenial && e.Message == "CAP_REACHED" && e.Data.What == "connections" {
-		return errBusy
-	}
-	if rep.Error != nil {
-		return fmt.Errorf("gate: %d %s", rep.Error.Code, rep.Error.Message)
+	if e := rep.Error; e != nil {
+		if d := e.Message + "{" + e.Data.What + "}"; e.Code == ops.RPCDenial && (d == "CAP_REACHED{connections}" || d == "BROKER_UNAVAILABLE{gate}") {
+			return fmt.Errorf("%w: %s", errBusy, d)
+		}
+		return fmt.Errorf("gate: %d %s", e.Code, e.Message)
 	}
 	if out == nil {
 		return nil
@@ -216,7 +224,7 @@ func (r *Runner) Decoys(c string) error {
 // TimeoutStopSec, and the payload is inside the unit's cgroup.
 func Taskrun() int {
 	dl, _ := strconv.ParseInt(os.Getenv("AGENTBOX_DEADLINE"), 10, 64)
-	r := &Runner{Sock: GateSock, Home: os.Getenv("HOME"), Exports: "/opt/agentbox/exports", Deadline: time.UnixMilli(dl),
+	r := &Runner{Sock: GateSock, Home: os.Getenv("HOME"), Exports: "/opt/agentbox/exports", Work: "/workspace", Deadline: time.UnixMilli(dl),
 		Sleep: time.Sleep, Now: time.Now}
 	if err := r.Setup(); err != nil {
 		fmt.Fprintln(os.Stderr, "taskrun: setup:", err)
@@ -383,21 +391,21 @@ func fit(res Result) []byte {
 	}
 }
 
-// run starts the CLI in its own process group in /workspace and reaps every child until it exits: as PID 1, taskrun
-// inherits the CLI's orphans. stdout goes to a file in HOME, not a pipe, so an orphan holding it open can't stall the post.
+// run starts the CLI in its own process group in Work and reaps every child until it exits: as PID 1, taskrun inherits
+// the CLI's orphans. stdout goes to a file in HOME, not a pipe, so an orphan holding it open can't stall the post. The file
+// stays open, and holds the newest maxHeld bytes, for as long as taskrun runs: an orphan may write on while the post waits.
 func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 	outPath := filepath.Join(r.Home, ".agentbox", "output")
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
 	if err != nil {
 		return 127, err.Error(), 0
 	}
-	defer f.Close()
 	in, w, err := os.Pipe()
 	if err != nil {
 		return 127, err.Error(), 0
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = "/workspace", in, f, os.Stderr
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, f, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -413,12 +421,29 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 			syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
 		}
 	}()
+	var mu sync.Mutex // held for a free, and for the read of the end: an orphan's next 50 MB must not free it in between
+	go func() {
+		for range time.Tick(250 * time.Millisecond) {
+			mu.Lock()
+			err := freeOldest(f, maxHeld)
+			mu.Unlock()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "taskrun: the output file keeps all that the CLI prints:", err)
+				return
+			}
+		}
+	}()
 	code := reap(cmd.Process.Pid)
-	n, _ := f.Seek(0, io.SeekEnd)
-	off := max(0, n-MaxResultOutput)
-	b := make([]byte, n-off)
-	f.ReadAt(b, off)
-	return code, string(b), n
+	mu.Lock()
+	defer mu.Unlock()
+	fi, err := f.Stat() // never a seek: the CLI and its orphans write at the one offset of the file they share with it
+	if err != nil {
+		return code, err.Error(), 0
+	}
+	n := fi.Size()
+	b := make([]byte, min(n, MaxResultOutput))
+	m, _ := f.ReadAt(b, n-int64(len(b)))
+	return code, string(b[:m]), n
 }
 
 // reap waits for any child until pid exits, and returns pid's exit code (128+signal if killed).
