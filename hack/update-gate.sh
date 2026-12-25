@@ -52,7 +52,7 @@ running() { q=$(cat "$VM/qemu.pid" 2>/dev/null) && kill -0 "$q" 2>/dev/null; } #
 journal() {
   running || return 0
   echo "== journal: rootd's OS changes, health, osbuild-fetch@ and osbuild-apply@, every boot" >>"$LOG"
-  echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service -u "osbuild-apply@*" -u "osbuild-fetch@*" | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"; journalctl --no-pager -o short-iso -u agentbox-rootd.service | grep -e " os: " -e "ALERT " -e "alert " -e " pending pnd_" -e "maint.run" -e "os.update"' | root >>"$LOG" 2>&1 || :
+  echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service -u "osbuild-apply@*" -u "osbuild-fetch@*" | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"; journalctl --no-pager -o short-iso -u agentbox-rootd.service | grep -e " os: " -e "ALERT " -e "alert " -e " pending pnd_" -e "maint.run" -e "os.update" -e "os.pkg"' | root >>"$LOG" 2>&1 || :
 }
 # wait_boot SECONDS [NAME]: until SSH answers from another boot than the last one it saw, b, and that boot has finished. It
 # gives up early if NAME's row ends in the old one. Then it ends the tasks that ran before the boot: rootd starts them with

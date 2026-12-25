@@ -514,6 +514,15 @@ func TestClosure(t *testing.T) {
 	if w := DebsWords(es); !slices.Equal(w, []string{"hello=2.10-6", "libfoo-", "sha256only=1.0"}) {
 		t.Errorf("DebsWords = %q", w)
 	}
+	// apt prints no hash where the index has only a SHA-512 (Ubuntu 26.10): the closure takes the index's
+	acts, _ = gens.ParseSim([]byte("Inst hello [2.10-5] (2.10-6 x [arm64])\n"))
+	us, err = gens.ParseURIs([]byte("'http://m/h' hello_2.10-6_arm64.deb 6 \n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, debs, err := Closure(acts, us, x, inst); err != nil || len(debs) != 1 || debs[0] != (Deb{"hello_2.10-6_arm64.deb", 6, "sha512", sum512("hello6")}) {
+		t.Errorf("no hash from apt: debs %+v, %v", debs, err)
+	}
 	for name, c := range map[string][2]string{
 		"an MD5-only stanza":       {"Inst weak (1.0 x [arm64])\n", "'http://m/w' weak_1.0_arm64.deb 4 MD5Sum:00\n"},
 		"a version none lists":     {"Inst hello [2.10-5] (2.10-7 x [arm64])\n", uri("hello_2.10-7_arm64.deb", 6, sum512("hello6"))},
