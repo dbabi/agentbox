@@ -41,7 +41,7 @@ func FuzzFindRoots(f *testing.F) {
 		os.MkdirAll(filepath.Join(ws, "g", "objects"), 0o755)
 		os.MkdirAll(filepath.Join(ws, "g", "refs"), 0o755)
 		os.Symlink(link, filepath.Join(ws, "lnk")) // a link the gitdir: or commondir path can pass through; "" makes none
-		r, err := FindRoots(ws)
+		r, err := FindRoots(ws, free)
 		if err != nil {
 			return
 		}

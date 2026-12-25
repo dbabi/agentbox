@@ -82,13 +82,14 @@ func TestWayOut(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "f1", "g"), 0o755)
 	os.WriteFile(filepath.Join(root, "f2"), nil, 0o644)
+	os.Link(filepath.Join(root, "f2"), filepath.Join(root, "f1", "f2")) // each name counts (#920)
 	os.WriteFile(filepath.Join(root, "g\x1b[2J"), nil, 0o644)
 	got := wayOut(&wsfs.TreeError{Root: root, Path: ".", Why: wsfs.TooMany}, "claude", "attach again")
 	if runtime.GOOS == "linux" { // macOS's du has no --inodes
 		_, du, _ := strings.Cut(got, "the most KiB: sudo ")
 		du, _, _ = strings.Cut(du, "), from a shell")
 		out, err := exec.Command("bash", "-c", du).CombinedOutput()
-		if want := fmt.Sprintf("1\t%s/f2\n1\t%[1]s/g^[[2J\n2\t%[1]s/f1\n5\t%[1]s\n", root); err != nil || string(out) != want {
+		if want := fmt.Sprintf("1\t%s/f2\n1\t%[1]s/g^[[2J\n3\t%[1]s/f1\n6\t%[1]s\n", root); err != nil || string(out) != want {
 			t.Errorf("%s: %v %q, want %q", du, err, out, want)
 		}
 	}
