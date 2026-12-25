@@ -75,12 +75,12 @@ os.pkg.install clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 os.pkg.install tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 os.pkg.remove clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 os.pkg.remove tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
-os.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.unit.disable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.unit.disable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.unit.enable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-os.unit.enable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+os.rollback clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+os.rollback tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+os.unit.disable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+os.unit.disable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
+os.unit.enable clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+os.unit.enable tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 pkg.search clean: run
 pkg.search tainted: run
 repo.create clean: run

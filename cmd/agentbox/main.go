@@ -39,13 +39,14 @@ const usage = `usage:
   agentbox recovery keygen --out DIR
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox os plan --install PKG[=VER] ... | --remove PKG ...   (admin, on the box: the change runs once an approver signs it with agentbox approve)
-  agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses these three)
-  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... [--no-reboot]   (as root: at once, with an alert and no signature)
+  agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses update)
+  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN   [--no-reboot]
+                (as root: at once, with an alert and no signature)
   agentbox os status   (admin: the generations, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
-  agentbox osbuild apply --gen gen-N [--op ID] [--arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
+  agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF | --archives   (an osbuild-pull@ unit's command; --props: its properties)
   agentbox osbuild image build-task --arch A --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
