@@ -964,7 +964,7 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
   On the box, `agentbox egress allow [--agent <name>] <host>:<port>` asks for one agent's list, or for `common.list` with no `--agent`. It prints the pending id that `agentbox approve` takes on the laptop.
   A host already on the agent's lists answers `alreadyAllowed`, with no ask.
 - `agentbox egress remove [--agent <name>] <host>:<port>` takes an entry off at once, with no signature.
-- A task that another agent's task started reaches a host only if the list of every agent above it has the host too.
+- A task that another agent's task started reaches a host only if every agent above it may reach the host too, by its own list or by `common.list`.
   Otherwise an agent with a short list could have another agent send its data on.
   When only an agent above lacks the host, the refusal is `EGRESS_NOT_ALLOWLISTED` with the word `chain`, and nothing that the task asks for changes it.
   A person opens the host to such a task by adding it to the list of each agent that lacks it.
@@ -1226,7 +1226,7 @@ The claim board (issue #971) and leases (issue #972) come after it.
   - One agent runs at most 8 tasks of the same trace at once. A trace is a first task and everything started below it.
   - A child's deadline is the one its parent asks for, but never later than the parent's own or 2 hours from now. A send that leaves it less than 10 seconds is refused.
 - A child gets no asks for approval unless its parent gives it some of its own, and they never come back.
-  A task that no person started can't give any.
+  Only a task in a chain that a person started can give any.
 - Budgets apply per trace, so a fan-out is capped as a whole.
 - For operations with side effects, rights intersect across the whole chain.
   A child can never do more than any of its ancestors.

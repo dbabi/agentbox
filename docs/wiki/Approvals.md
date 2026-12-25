@@ -150,5 +150,5 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 ## Not built yet
 
 - The operations that clear taint, and that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
-- Delegation, where one agent's task hands work to another (milestone 8). The new task has no asks unless its parent gives it some of its own ask budget. A task that no person started can't give any.
+- Delegation, where one agent's task hands work to another (milestone 8). The new task has no asks unless its parent gives it some of its own ask budget. Only a task in a chain that a person started can give any.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

@@ -346,6 +346,8 @@ ask.status row gh.pr.comment executed result{remote}
 ask.status row gh.pr.comment expired ASK_EXPIRED
 ask.status row gh.pr.comment pending
 ask.status row gh.pr.comment refused STALE{taint_moved}
+bus.agents.list BUSY floor
+bus.agents.list DENIED_POLICY cedar
 bus.agents.list ok result{agents}
 bus.task.claim FLOOR_NEVER{never_available} floor
 bus.task.send ASK_CAP{task_budget} floor

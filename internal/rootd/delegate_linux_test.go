@@ -2,6 +2,8 @@ package rootd
 
 import (
 	"bufio"
+	"encoding/json"
+	"io"
 	"os"
 	"testing"
 )
@@ -27,5 +29,21 @@ func init() {
 			}
 			return out
 		}
+	}
+}
+
+// rootd.sock takes a send from agentboxd's uid alone: another peer gets no reply, and no child.
+func TestSendPeer(t *testing.T) {
+	b := newBusRig(t)
+	l, err := json.Marshal(b.request(b.human(t, "claude", 0, ""), "bus.task.send", to("codex")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid()) + 1}, nil)
+	cli, srv := pair(t)
+	go b.s.serve(sockGate, srv)
+	cli.Write(append(l, '\n'))
+	if out, _ := io.ReadAll(cli); len(out) != 0 || b.left().delegations != 0 {
+		t.Errorf("a peer that is not agentboxd got %q and left %+v", out, b.left())
 	}
 }
