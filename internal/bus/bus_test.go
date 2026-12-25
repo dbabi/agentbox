@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -358,5 +359,52 @@ func TestSweepGuard(t *testing.T) {
 	var at int64
 	if err := d.Read().QueryRow(`SELECT at FROM swept`).Scan(&at); err != nil || at != t0.Add(168*time.Hour).UnixMilli() {
 		t.Fatalf("the last sweep is %d (%v)", at, err)
+	}
+}
+
+// #292: what the gate keeps until auditd and rootd have it. An operation is not done until its write says so, and saying
+// it twice changes nothing. A cancel's INTENT (#957) is there until auditd has it. A task has one report for each operation.
+func TestOwnRows(t *testing.T) {
+	d := open(t)
+	write := func(f func(*sql.Tx) error) {
+		t.Helper()
+		if err := d.Write(context.Background(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel := OwnOp{ID: "op_2", Name: "bus.task.cancel", Task: "T1", Done: true, Intent: json.RawMessage(`{"type":"INTENT"}`)}
+	for _, o := range []OwnOp{{ID: "op_1", Name: "memory.write", Task: "T1"}, cancel} {
+		write(func(tx *sql.Tx) error { return PutOp(tx, o) })
+		if got, err := GetOp(d.Read(), o.ID); err != nil || !reflect.DeepEqual(got, o) {
+			t.Errorf("%+v, %v, want %+v", got, err, o)
+		}
+	}
+	exec(t, d, `UPDATE own_ops SET at = 1 WHERE op_id = 'op_2'`)
+	if ids, err := OpIDs(d.Read()); err != nil || !slices.Equal(ids, []string{"op_2", "op_1"}) {
+		t.Errorf("%v, %v, want the oldest first", ids, err)
+	}
+	for range 2 {
+		write(func(tx *sql.Tx) error { return OpDone(tx, "op_1") })
+	}
+	write(func(tx *sql.Tx) error { return IntentSent(tx, "op_2") })
+	for _, id := range []string{"op_1", "op_2"} {
+		if got, err := GetOp(d.Read(), id); err != nil || !got.Done || got.Intent != nil {
+			t.Errorf("%s: %+v, %v", id, got, err)
+		}
+		write(func(tx *sql.Tx) error { return DropOp(tx, id) })
+		if _, err := GetOp(d.Read(), id); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("%s: %v, want no row", id, err)
+		}
+	}
+	a, b := Hit{"T1", "memory.write"}, Hit{"T1", "task.result"}
+	for _, h := range []Hit{a, a, b} {
+		write(func(tx *sql.Tx) error { return PutHit(tx, h) })
+	}
+	if hits, err := Hits(d.Read()); err != nil || len(hits) != 2 {
+		t.Errorf("%v, %v, want one for each operation", hits, err)
+	}
+	write(func(tx *sql.Tx) error { return DropHit(tx, a) })
+	if hits, err := Hits(d.Read()); err != nil || !slices.Equal(hits, []Hit{b}) {
+		t.Errorf("%v, %v, want %v alone", hits, err, b)
 	}
 }
