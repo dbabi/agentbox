@@ -3,6 +3,7 @@ package decide
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -132,6 +133,15 @@ func TestMeasure(t *testing.T) {
 	}
 	if v := b.measure(t).Speed(); v != (Speed{Known: true, Slow: true, Took: 900 * ms}) || b.asked != 7 {
 		t.Errorf("busy after two that count: %+v after %d questions, want off after 7", v, b.asked)
+	}
+	// others' work brings interrupts and reads from the disk with it, so the journal names that work
+	var lb strings.Builder
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
+	b = box{answers: []answer{{812 * ms, 1600 * ms, 3, 9000}}}
+	b.measure(t)
+	if want := "a typical question took 812ms, but other processes used 1.62s of CPU time meanwhile"; !strings.Contains(lb.String(), want) {
+		t.Errorf("no journal line %q in %.400q", want, lb.String())
 	}
 }
 

@@ -144,12 +144,12 @@ func (c *Client) sample(ctx context.Context) (time.Duration, error) {
 		return took, errors.Join(aerr, zerr)
 	case reused < Fixed:
 		return took, errors.New("the instance started again meanwhile")
+	case took-2*others <= Limit:
+		return took, fmt.Errorf("a typical question took %v, but other processes used %v of CPU time meanwhile", took.Round(time.Millisecond), others.Round(time.Millisecond))
 	case z.faults != a.faults:
 		return took, fmt.Errorf("a typical question took %v, but the instance read %d pages from the disk", took.Round(time.Millisecond), z.faults-a.faults)
 	case z.irqs-a.irqs > irqsPerMS*(z.own-a.own).Milliseconds():
 		return took, fmt.Errorf("a typical question took %v, but the box had %d interrupts meanwhile", took.Round(time.Millisecond), z.irqs-a.irqs)
-	case took-2*others <= Limit:
-		return took, fmt.Errorf("a typical question took %v, but other processes used %v of CPU time meanwhile", took.Round(time.Millisecond), others.Round(time.Millisecond))
 	}
 	return took, nil
 }
