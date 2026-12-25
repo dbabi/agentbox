@@ -278,8 +278,8 @@ func (s *Server) cut(c net.Conn, t tunnelOf) {
 }
 
 // check is §6.2 step 1, before any rootd call: the CONNECT target canonicalized, the LLM vendor list, an attach
-// session's socket, the allowlists of the chain's agents or the app's. A miss is refused here and names no other entry. An app has no
-// keys broker, so a vendor host is off its list as any other host is.
+// session's socket, the allowlists of the chain's agents or the app's. A miss is refused here and names no other entry.
+// An app has no keys broker, so a vendor host is off its list as any other host is.
 func (s *Server) check(c net.Conn, h Holder, target string) (resolve.Entry, bool) {
 	host, _, _ := net.SplitHostPort(target)
 	sub := ops.Subject{Host: strings.ToLower(host)} // Deny drops a host that is no A-label, an IP literal among them
@@ -410,8 +410,8 @@ func tunnel(c net.Conn, br io.Reader, up net.Conn) (sent, got int64) {
 }
 
 // Pinned is the Dialer on rootd's resolve socket at this path: internal/dial's pinned dialing, naming the task or the
-// app, so rootd checks the entry against that task's agent or the app's own list, and refuses a task or an app that
-// ended.
+// app, so rootd checks the entry against the lists of that task's chain or the app's own, and refuses a task or an app
+// that ended.
 type Pinned string
 
 // Dial is Dialer.Dial.

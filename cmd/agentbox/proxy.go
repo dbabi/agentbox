@@ -37,9 +37,9 @@ const (
 // the task's proxy.sock in the dir rootd made, on revoke it also closes both ends of the task's tunnels (#525), cancels
 // the task's cache fills and ends the task's DENY records (§9: its DENY_FLOOD), and cache.purge{agent} empties that
 // agent's store and closes it. app.register and app.revoke do the same for an app's egress.sock, which has no cache.
-// Every 5 s it closes the tunnels whose agent's or app's lists dropped their entry (§6.2), and the stores rootd deleted
-// or made again. At start it sweeps the stores and rebinds rootd's live tasks and apps, so both survive a proxy restart
-// (§2.1).
+// Every 5 s it closes the tunnels whose entry is off the list of an agent of the task's chain, or off the app's own
+// (§6.2), and the stores rootd deleted or made again. At start it sweeps the stores and rebinds rootd's live tasks and
+// apps, so both survive a proxy restart (§2.1).
 func cmdProxy(args []string) error {
 	if err := hookGuard("proxy"); err != nil { // AGENTBOX_TEST_SUMDB swaps the checksum database's key
 		return err
