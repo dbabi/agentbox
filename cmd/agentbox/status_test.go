@@ -115,19 +115,21 @@ func fakeUnits(t *testing.T, units []string, show string) {
 }
 
 // #736, w4-registry: agentbox status prints rootd's status reply a section at a time, in its fixed order whatever the
-// reply's, then each unit's test hooks; --banner prints only the hooks, only when one is on or the box is a test box,
+// reply's, the agents' taint last (#951), then each unit's test hooks; --banner prints only the hooks, only when one is on or the box is a test box,
 // with no call to rootd.
 func TestStatus(t *testing.T) {
 	saved := testBox
 	t.Cleanup(func() { testBox = saved })
 	testBox = filepath.Join(t.TempDir(), "test-box")
 	digest := strings.Repeat("ab", 32)
-	got := fakeAdmin(t, `{"zzz":{"x":1},"kernel":{"lagDays":3},"ok":true,"release":{"version":"0.7.0","registryDigest":"`+digest+`"}}`)
+	got := fakeAdmin(t, `{"zzz":{"x":1},"taint":{"codex":"clean","claude":"tainted\u001b[2J"},"kernel":{"lagDays":3},"ok":true,"decide":{"state":"on"},`+
+		`"release":{"version":"0.7.0","registryDigest":"`+digest+`"}}`)
 	fakeUnits(t, []string{"agentbox-rootd.service", "agentboxd.service", "agentbox-proxy.service"},
 		"Id=agentbox-rootd.service\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 \"AGENTBOX_TEST_GATE_EFFECT=/run/a b\" LANG=C\n\n"+
 			"Environment=AGENTBOX_TEST_CLI=\nId=agentboxd.service\n\nId=agentbox-proxy.service\nEnvironment=\n")
 	out, err := stdout(t, func() error { return run([]string{"status"}) })
-	want := "release\n  registryDigest: " + digest + "\n  version: 0.7.0\nkernel\n  lagDays: 3\n" +
+	want := "release\n  registryDigest: " + digest + "\n  version: 0.7.0\nkernel\n  lagDays: 3\ndecide\n  state: on\n" +
+		"taint\n  claude: tainted\\u001b[2J\n  codex: clean\n" +
 		"test hooks\n  agentbox-rootd.service: AGENTBOX_TEST_GATE_EFFECT AGENTBOX_TEST_NO_LAUNCH\n"
 	if err != nil || string(out) != want {
 		t.Errorf("status: %v\n got %q\nwant %q", err, out, want)

@@ -160,9 +160,9 @@ type taintRow struct {
 	Since   int64  `json:"since,omitempty"` // Unix ms, only while tainted: a cleared row keeps the old one
 }
 
-// subjectView is taint.subject's answer (#951): one subject's row. Its source and since are there only while it is tainted; who
+// SubjectView is taint.subject's answer (#951): one subject's row. Its source and since are there only while it is tainted; who
 // cleared it last, when, and with which content id stay when it is tainted again. Times are Unix ms.
-type subjectView struct {
+type SubjectView struct {
 	Subject   string `json:"subject"`
 	Tainted   bool   `json:"tainted"`
 	Epoch     int64  `json:"epoch"`
@@ -186,8 +186,8 @@ func get(tx *sql.Tx, subject string) (taintRow, error) {
 
 // lookup answers taint.subject. A task's or a session's id says nothing to a person, so the source of a workspace that its
 // writer tainted, writer:<holder>, is given as the holder's own, if it has one.
-func lookup(tx *sql.Tx, subject string) (*subjectView, error) {
-	v := subjectView{Subject: subject}
+func lookup(tx *sql.Tx, subject string) (*SubjectView, error) {
+	v := SubjectView{Subject: subject}
 	err := tx.QueryRow(`SELECT t.tainted, t.epoch, iif(t.tainted, coalesce(h.source, t.source, ''), ''), iif(t.tainted, coalesce(t.since, 0), 0),
 		coalesce(t.cleared_by, ''), coalesce(t.cleared_at, 0), coalesce(t.content_id, '')
 		FROM taint t LEFT JOIN taint h ON substr(t.source, 1, 7)='writer:' AND h.subject=substr(t.source, 8) WHERE t.subject=?`, subject).

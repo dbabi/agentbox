@@ -571,7 +571,7 @@ type Reply struct {
 	Moved   map[string]int64 `json:"moved,omitempty"` // STALE: the current epoch of each subject that moved
 	Applied *bool            `json:"applied,omitempty"`
 	View    *taintView       `json:"view,omitempty"`
-	Subject *subjectView     `json:"subject,omitempty"` // taint.subject
+	Subject *SubjectView     `json:"subject,omitempty"` // taint.subject
 	Op      *opView          `json:"op,omitempty"`
 	Head    *approval.Head   `json:"head,omitempty"` // audit.head
 }
