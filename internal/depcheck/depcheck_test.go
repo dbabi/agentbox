@@ -538,8 +538,12 @@ func TestLimits(t *testing.T) {
 		if ps, err := c.read([]byte(b.String() + c.tail)); err != nil || len(ps) != MaxPins {
 			t.Errorf("%s with 200,000 pins: %d pins, %v", c.name, len(ps), err)
 		}
-		if ps, err := c.read([]byte(b.String() + c.pin(MaxPins+1) + c.tail)); ps != nil || err == nil || !strings.HasPrefix(err.Error(), "too_many") {
-			t.Errorf("%s with 200,001 pins: %d pins, %v", c.name, len(ps), err)
+		want := "too_many" // and the line, if each pin has its own
+		if strings.HasSuffix(c.pin(0), "\n") {
+			want += fmt.Sprintf(" at line %d", strings.Count(b.String(), "\n")+1)
+		}
+		if ps, err := c.read([]byte(b.String() + c.pin(MaxPins+1) + c.tail)); ps != nil || err == nil || err.Error() != want {
+			t.Errorf("%s with 200,001 pins: %d pins, %v, want %s", c.name, len(ps), err, want)
 		}
 	}
 	for name, read := range map[string]func([]byte) ([]Pin, error){"module m": GoMod, "go 1.26": GoWork} {
