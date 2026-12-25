@@ -526,6 +526,39 @@ func TestStartNotStored(t *testing.T) {
 	}
 }
 
+// A start waits for each of its two writes for storeWait at most, so rootd still waits for the answer (#950). While another
+// write takes longer, a start whose row can't go in starts nothing, and one that rootd took is answered ok.
+func TestStartWaits(t *testing.T) {
+	var s *Server
+	var sent rootdLog
+	release, done := make(chan bool), make(chan error)
+	hold := func() {
+		locked := make(chan bool)
+		go func() {
+			done <- s.state.Write(context.Background(), func(*sql.Tx) error { close(locked); <-release; return nil })
+		}()
+		<-locked
+	}
+	s, _ = newServer(t, func(r map[string]any) ([]byte, error) { sent.add(r); hold(); return []byte(okReply), nil },
+		func(s *Server) { s.CLIs, s.storeWait = []string{"claude"}, 50*time.Millisecond })
+	dispatch := func() map[string]any {
+		return s.Control([]byte(`{"call":"dispatch","request":"req_1","human":"boxadmin","agent":"claude","cli":"claude","prompt":"do it"}`))
+	}
+	if rep := dispatch(); rep["ok"] != true || len(sent.reqs) != 1 {
+		t.Fatalf("a slow write after the start: %v, sent %v", rep, sent.reqs)
+	}
+	if r := row(t, s, sent.reqs[0]["task"].(string)); r.State != bus.Submitted {
+		t.Errorf("the row says %s, so no write was held up", r.State)
+	}
+	if rep := dispatch(); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "deadline exceeded") || len(sent.reqs) != 1 {
+		t.Errorf("a slow write before the start: %v, sent %v", rep, sent.reqs)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // #950: revoke's reasons and the states they give.
 func TestEnds(t *testing.T) {
 	s, _ := newServer(t, nil)

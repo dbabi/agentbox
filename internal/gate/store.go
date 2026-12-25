@@ -36,7 +36,7 @@ func (s *Server) UseState(db *bus.DB) error {
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(bus.Schema); return err }); err != nil {
 		return err
 	}
-	s.state, s.ends, s.stopEvery, s.endEvery = db, map[string]taskEnd{}, time.Second, 30*time.Second
+	s.state, s.ends, s.stopEvery, s.endEvery, s.storeWait = db, map[string]taskEnd{}, time.Second, 30*time.Second, 10*time.Second
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
 			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
@@ -64,8 +64,13 @@ func executor(agent string, uid uint32) string {
 // start fails. A task that rootd refuses ends as start_refused. So does one with no answer, which rootd may still start:
 // agentboxd stops it.
 func (s *Server) start(t bus.Task) (map[string]any, error) {
+	write := func(f func(*sql.Tx) error) error { // in time for the answer to a dispatch: rootd waits 90 s (svcWait there)
+		ctx, cancel := context.WithTimeout(context.Background(), s.storeWait)
+		defer cancel()
+		return s.state.Write(ctx, f)
+	}
 	t.State = bus.Submitted
-	if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Insert(tx, t) }); err != nil {
+	if err := write(func(tx *sql.Tx) error { return bus.Insert(tx, t) }); err != nil {
 		return nil, fmt.Errorf("the task can't be stored, so it doesn't start: %w", err)
 	}
 	agent, _, _ := strings.Cut(t.Executor, "#")
@@ -76,7 +81,7 @@ func (s *Server) start(t bus.Task) (map[string]any, error) {
 	}
 	if err == nil && r["ok"] == true {
 		// a row that stays submitted loses nothing: its prompt is served all the same
-		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Started(tx, t.ID) }); err != nil {
+		if err := write(func(tx *sql.Tx) error { return bus.Started(tx, t.ID) }); err != nil {
 			log.Printf("task %s: its row still says submitted: %v", t.ID, err)
 		}
 		log.Printf("task %s (agent %s, %s) started, tainted %v, origin %s", t.ID, agent, t.CLI, r["tainted"], t.Origin)

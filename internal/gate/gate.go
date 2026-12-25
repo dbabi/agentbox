@@ -136,8 +136,9 @@ type Server struct {
 	state *bus.DB
 	parts []storePart
 	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
-	// the pauses before a task.stop, and an end, that didn't get through go out again; tests shorten them
-	stopEvery, endEvery time.Duration
+	// the pauses before a task.stop, and an end, that didn't get through go out again, and the most that a start waits for
+	// each write of its row; tests shorten them
+	stopEvery, endEvery, storeWait time.Duration
 }
 
 // MaxPrompt is the longest prompt dispatch takes, as PromptLen counts it. The dispatch line on svc-gate.sock, which
