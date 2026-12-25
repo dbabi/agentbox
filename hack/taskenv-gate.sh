@@ -244,7 +244,7 @@ check "A-G1 ga: go mod download asks the Go module filter, then proxy.golang.org
   task ga "cd gofx && go mod download -x" > $G/gma 2>&1; cat $G/gma; grep -q "^# get http://127.0.0.1:8083/" $G/gma &&
   grep -q "^# get https://proxy.golang.org/" $G/gma && [ "$(connects)" -gt "$c" ] && grep -q "^CONNECT proxy.golang.org:443 " $G/proxy.log'
 check "A-G1 go version is the image's pinned Go ($(sed -n "s/^go = \"\(.*\)\"/\1/p" /tmp/gate-image/task/mise.toml))" '
-  task ga "go version" | grep -qx "go version go$(sed -n "s/^go = \"\(.*\)\"/\1/p" /tmp/gate-image/task/mise.toml) linux/arm64"'
+  task ga "go version" | grep -qx "go version go$(sed -n "s/^go = \"\(.*\)\"/\1/p" /tmp/gate-image/task/mise.toml) linux/$(dpkg --print-architecture)"'
 # taskrun's own HOME files include the task's canary decoys (#105): ~/.config/gh/hosts.yml and ~/.netrc
 check "A-G1 a task writes \$GOCACHE, ~/go/pkg/mod and ~/.npm; the next task sees none of it, only taskrun's own HOME files" '
   task ga "for d in \$(go env GOCACHE) \$(go env GOMODCACHE) ~/.npm; do mkdir -p \$d && touch \$d/gate-mark; done; ls \$(go env GOCACHE)/gate-mark ~/go/pkg/mod/gate-mark ~/.npm/gate-mark" &&

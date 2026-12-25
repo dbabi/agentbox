@@ -141,12 +141,12 @@ egress)
   vcheck "setup: rootd launches no task, agentboxd takes --cli sh, agents ea and eb, and no proxy list names a test host" <<'EOF'
 setup && [ "$(lists ea)$(lists eb)" = "" ] && ! grep -qE '^(github.com|pypi.org|registry.npmjs.org):443$' $E/common.list 2>/dev/null
 EOF
-  # the laptop: the release's CLI for the Mac, a logging ssh-keygen first on PATH, and the gate's ssh config
-  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') arch=$(uname -m)
-  [ "$arch" != x86_64 ] || arch=amd64
-  cli=$VM/release/agentbox-cli-$ver-darwin-$arch.tar.gz
-  hcheck "setup: the release's CLI archive for darwin/$arch verifies with the release key, its target in the trusted comment" \
-    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver darwin/$arch' && tar -xzf '$cli' -C '$L' agentbox"
+  # the laptop: the release's CLI for this host, a logging ssh-keygen first on PATH, and the gate's ssh config
+  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') os=$(uname -s | tr A-Z a-z) arch=$(uname -m)
+  case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+  cli=$VM/release/agentbox-cli-$ver-$os-$arch.tar.gz
+  hcheck "setup: the release's CLI archive for $os/$arch verifies with the release key, its target in the trusted comment" \
+    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver $os/$arch' && tar -xzf '$cli' -C '$L' agentbox"
   [ -x "$L/agentbox" ] || die "no agentbox from $cli"
   printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen" && chmod 0755 "$L/bin/ssh-keygen"
   { printf 'Host egbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$SSH_PORT" "$VM/id_vm"

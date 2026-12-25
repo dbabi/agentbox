@@ -35,7 +35,7 @@
 #          limit on socket() never sees (#876), and returns outside it. The release's own base can't be removed; the
 #          good one can, and its archive goes.
 # hub      within 5 min of the boot after install, the release's own base, pulled from Docker Hub, is ready, its
-#          config the pinned index's linux/arm64 config, and podman loads it; with its archive gone, a rootd restart
+#          config the pinned index's for the box's architecture, and podman loads it; with its archive gone, a rootd restart
 #          pulls it again within 5 min. Needs the internet.
 # PASS/FAIL lines go to .vm/image-gate.txt, command output to .vm/image-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -71,7 +71,7 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   rm -rf "$VM/image-fixtures"
-  go run ./hack/image-fixtures -arch arm64 -out "$VM/image-fixtures" >>"$LOG" 2>&1 || die "hack/image-fixtures failed"
+  go run ./hack/image-fixtures -arch "$(cat "$VM/arch")" -out "$VM/image-fixtures" >>"$LOG" 2>&1 || die "hack/image-fixtures failed"
   up
   tar -C "$VM/image-fixtures" -cf - . | hack/vm.sh ssh 'rm -rf /tmp/ig-fx && mkdir /tmp/ig-fx && tar -C /tmp/ig-fx -xf -' ||
     die "copying the fixtures to the VM failed"
@@ -81,7 +81,7 @@ cd /
 check() { if (eval "$2") >>/tmp/ig-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 B=/var/lib/agentbox/current/bin/agentbox
 REL=$(readlink -f /var/lib/agentbox/current)
-IMG=$REL/image/task.oci.tar SUMS=$REL/SHA256SUMS NAME=image/linux-arm64/task.oci.tar
+IMG=$REL/image/task.oci.tar SUMS=$REL/SHA256SUMS NAME=image/linux-$(dpkg --print-architecture)/task.oci.tar
 F=/tmp/ig-fx
 W=/var/lib/agentbox/data/workspaces/gi
 upod() { systemd-run --user -M ag-gi@ --wait --pipe --quiet --collect podman "$@" </dev/null; }
@@ -149,7 +149,7 @@ echo "fails=$fails"
 EOF
   ;;
 bases)
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/ig-registry" ./hack/image-gate/registry >>"$LOG" 2>&1 || die "building the gate registry failed"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$VM/ig-registry" ./hack/image-gate/registry >>"$LOG" 2>&1 || die "building the gate registry failed"
   up
   hack/vm.sh ssh 'cat > /tmp/ig-registry && chmod 0755 /tmp/ig-registry' < "$VM/ig-registry" || die "copying the gate registry to the VM failed"
   guest <<'EOF'
@@ -209,7 +209,7 @@ chmod 0644 $P
 # the gate registry, its certificate in the VM's roots
 systemctl stop ig-registry.service 2>/dev/null
 rm -rf $R
-systemd-run --unit=ig-registry --collect /tmp/ig-registry -addr $REG -dir $R -arch arm64
+systemd-run --unit=ig-registry --collect /tmp/ig-registry -addr $REG -dir $R -arch "$(dpkg --print-architecture)"
 i=0; until [ -s $R/refs ]; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done
 cp $R/ca.pem /usr/local/share/ca-certificates/ig-gate.crt && update-ca-certificates >/dev/null 2>&1
 # rootd admits it. rootd pulls the release's base from Docker Hub at each start, under the lock an add takes, so the
@@ -283,12 +283,15 @@ check() { if (eval "$2") >>/tmp/ig-check.log 2>&1; then echo "PASS $1"; else ech
 B=/var/lib/agentbox/current/bin/agentbox IMG=/var/lib/agentbox/data/images
 REL=docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 H=d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
-CFG=sha256:bbf0c3acf77c22871590aa7e904b993b20c780696ecf5aa7c04ca1fc0ed1496d # the pinned index's linux/arm64 config
+case $(dpkg --print-architecture) in # the pinned index's config for the box's architecture
+arm64) CFG=sha256:bbf0c3acf77c22871590aa7e904b993b20c780696ecf5aa7c04ca1fc0ed1496d ;;
+amd64) CFG=sha256:a8acf325a119cb4859b1ceb593341dd917bfdad2114561165e91a607ea2ba0c3 ;;
+esac
 state() { $B app base list | python3 -c 'import json,sys
 b=[x for x in json.load(sys.stdin)["bases"] if x["ref"]==sys.argv[1]]; print(b[0]["state"] if b else "unlisted")' "$1"; }
 ready() { i=0; until [ "$(state "$REL")" = ready ]; do i=$((i+1)); [ $i -lt 300 ] || return 1; sleep 1; done; echo "ready after $i s"; }
 check "within 5 min of this boot, the release's own base, pulled from Docker Hub, is ready" 'ready'
-check "  ... its config digest is the pinned index's linux/arm64 config's, and podman loads it under that digest" '
+check "  ... its config digest is the pinned index's config's for the box's architecture, and podman loads it under that digest" '
   [ "$(cat $IMG/bases/$H.config)" = $CFG ] && rm -rf /tmp/ig-store /tmp/ig-run && p="podman --root /tmp/ig-store --runroot /tmp/ig-run" &&
   $p load -q -i $IMG/bases/$H.tar && [ "sha256:$($p image inspect --format "{{.Id}}" localhost/agentbox-base:$(echo $H | cut -c1-16))" = $CFG ]'
 check "  ... with its archive gone, a rootd restart pulls it again from Docker Hub within 5 min" '

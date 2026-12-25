@@ -89,7 +89,7 @@ checks)
   rm -rf "$K" && mkdir -p "$K"
   TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   go build -o "$K/registry" ./hack/proxy-gate/registry || die "build the fake registry"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/registry" -listen "127.0.0.1:$RP" -token "$TOKEN" -ca "$K/ca.pem" -log "$K/registry.log" -delay 1s >>"$LOG" 2>&1 &
   RPID=$!
   trap 'kill $RPID 2>/dev/null; cp "$K/registry.log" "$VM/proxy-gate-registry.log" 2>/dev/null' EXIT

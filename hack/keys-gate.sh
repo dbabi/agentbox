@@ -163,7 +163,7 @@ start_upstream() {
     "$(key sk-ant-api03-GATE)" "$(key sk-proj-GATE)" "$(key github_pat_GATE)" "$MODE" > "$K/env"
   . "$K/env"
   go build -o "$K/upstream" ./hack/keys-gate/upstream || die "build the upstream"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/upstream" -listen "127.0.0.1:$UP_PORT" -token "$TOKEN" -out "$K" -keys "anthropic=$KEY1,openai=$OKEY" -record "$K/requests.jsonl" >>"$LOG" 2>&1 &
   UPID=$!
   trap 'kill $UPID 2>/dev/null' EXIT

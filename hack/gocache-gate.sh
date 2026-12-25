@@ -113,8 +113,8 @@ checks)
   mkdir -p "$K"
   TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   go build -o "$K/upstream" ./hack/gocache-gate/upstream || die "build the fake upstream"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/upstream" -listen "127.0.0.1:$UP_PORT" -sum "127.0.0.1:$SUM_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
   UPID=$!
   trap 'kill $UPID 2>/dev/null' EXIT

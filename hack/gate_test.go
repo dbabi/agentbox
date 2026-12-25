@@ -1,6 +1,8 @@
 package hack
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -314,5 +316,60 @@ echo "tangd $(cat n): GET /adv => 200"; echo "tangd $(cat n): POST /rec/x => 200
 	}
 	if !up {
 		t.Error("ci.yml's bios job does not upload .vm/gate-tpm2+tang-bios-tang.log")
+	}
+}
+
+// TestSuites holds hack/suites.json, the list of VM suites that gates.yml runs and that a milestone's last test run takes,
+// to the gate scripts: every mode and stage that a script's usage line names is in a suite, so no check is left out of
+// both. release is a stage for working on a box, uefi and bios pick the VM (gates.yml's is the default, uefi), and
+// apply-gate.sh's install stage runs gate.sh in its own mode, tpm2 among them.
+func TestSuites(t *testing.T) {
+	b, err := os.ReadFile("suites.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var suites []struct {
+		Name, Run string
+		Model     bool // the run needs the pinned local model on the host
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&suites); err != nil {
+		t.Fatal(err)
+	}
+	names, runs := map[string]bool{}, map[string][]string{}
+	for _, s := range suites {
+		if names[s.Name] || !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(s.Name) {
+			t.Errorf("suite name %q: used twice, or not of a-z, 0-9 and -", s.Name)
+		}
+		names[s.Name] = true
+		m := regexp.MustCompile(`^(?:[A-Z_]+=[a-z0-9.:]+ )*hack/([a-z0-9-]*gate\.sh)((?: [a-z0-9+-]+)*)$`).FindStringSubmatch(s.Run)
+		if m == nil {
+			t.Errorf("%s runs %q, not one gate script with plain arguments", s.Name, s.Run)
+			continue
+		}
+		runs[m[1]] = append(runs[m[1]], append(strings.Fields(m[2]), "")...) // "": the script ran at all
+	}
+	scripts, _ := filepath.Glob("*gate.sh")
+	for _, f := range scripts {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runs[f] == nil {
+			t.Errorf("%s is in no suite", f)
+		}
+		usage := regexp.MustCompile("(?m)^#   hack/"+regexp.QuoteMeta(f)+" (.*)$").FindAllStringSubmatch(string(src), -1)
+		if usage == nil {
+			t.Errorf("%s has no usage line", f)
+		}
+		for _, u := range usage {
+			args, _, _ := strings.Cut(u[1], "   ") // then what they do, or the default
+			for _, w := range regexp.MustCompile(`[a-z][a-z0-9+-]*`).FindAllString(args, -1) {
+				if !slices.Contains([]string{"uefi", "bios", "release"}, w) && !slices.Contains(runs[f], w) && f+w != "gate.shtpm2" {
+					t.Errorf("%s %s is in no suite", f, w)
+				}
+			}
+		}
 	}
 }

@@ -160,7 +160,7 @@ approve() { sig=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-ke
 # rowid NAME: the pending id a check stored as $G/NAME.id
 rowid() { box "cat \$G/$1.id"; }
 # probe: hack/app-gate/probe, built for the guest, at /tmp/app-probe on the VM
-probe() { GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
+probe() { GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
   hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"; }
 reboot_vm() { old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :; wait_boot "$old" 900 || die "no SSH after the reboot"; settle; }
 # rsetup: the runtime stages' box, once a boot: rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra
@@ -201,7 +201,7 @@ vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
 esetup() {
   if [ -z "${RPID:-}" ]; then
     K="$VM/app-egress" TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-    rm -rf "$K" && mkdir -p "$K" && go build -o "$K/registry" ./hack/proxy-gate/registry && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns ||
+    rm -rf "$K" && mkdir -p "$K" && go build -o "$K/registry" ./hack/proxy-gate/registry && GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns ||
       die "build the fake registry and gate-dns"
     "$K/registry" -listen "127.0.0.1:$RP" -token "$TOKEN" -ca "$K/ca.pem" -log "$K/registry.log" >>"$LOG" 2>&1 & RPID=$!
     trap 'kill $RPID 2>/dev/null; cp "$K/registry.log" "$VM/app-gate-registry.log" 2>/dev/null || :' EXIT

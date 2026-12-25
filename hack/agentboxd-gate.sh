@@ -543,7 +543,7 @@ decide)
   . hack/llm-gate/model.sh
   model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
   model_stage || die "copying the pinned model into the box's stage dir"
-  GA=arm64; [ "$BOOT" = uefi ] || GA=amd64
+  GA=$(cat "$VM/arch")
   GOOS=linux GOARCH=$GA CGO_ENABLED=0 go build -o "$VM/decide-standin" ./hack/agentboxd-gate/standin || die "build the decide stand-in"
   { echo x; cat "$VM/decide-standin"; } |
     hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/dg && cat > /run/dg/standin && chmod 0755 /run/dg/standin"' || die "copy the stand-in"
