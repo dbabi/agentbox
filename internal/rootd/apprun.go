@@ -631,8 +631,8 @@ func (s *server) appStruct(a accounts.App) onfailure.Struct {
 
 // watchApp watches running app a's two containers from its start gen: once either one's cgroup is empty, and no start
 // or stop came since, under the app's lock, a row that still says running is the app's failure, and an app that a
-// removal retired loses its run dirs. It reads the cgroups each second: an inotify watch would hold its fd until the
-// cgroup goes, so each start that found the pod running would leave two behind.
+// removal retired loses its run dirs. It reads the cgroups each second: inotify would take two of root's 128 instances
+// for as long as the app runs.
 func (s *server) watchApp(a accounts.App, gen int64) {
 	if s.noAppWatch {
 		return
