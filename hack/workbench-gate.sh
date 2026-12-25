@@ -2,7 +2,7 @@
 # Workbench gate (#758; ARCHITECTURE.md §3.3, §4.2) on the local QEMU VM, arm64 UEFI, none mode, through the real rootd,
 # agentboxd and auditd: tasks of agent wb and a human ask for packages, approver #1, the VM key, signs each H on the Mac
 # with ssh-keygen -Y sign, and the box builds wb's image from the task image it built itself. It needs the internet and
-# takes about 75 minutes.
+# takes about 40 minutes.
 #   hack/workbench-gate.sh [uefi|bios] [install|release|checks|rebase ...]   default: install checks rebase
 # uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline.
