@@ -545,8 +545,8 @@ func TestPrepare(t *testing.T) {
 		t.Fatal("rootd created the symlink's target")
 	}
 	for _, cli := range []string{"vim", "opencode"} { // opencode is a task CLI alone (#164)
-		if _, err := Prepare(root, "ses_4", "at", cli, nil, uid, gid, "/dev/pts/9", ""); err == nil {
-			t.Fatalf("%s must be refused", cli)
+		if _, err := Prepare(root, "ses_4", "at", cli, nil, uid, gid, "/dev/pts/9", ""); err == nil || !strings.Contains(err.Error(), "unknown cli") {
+			t.Fatalf("%s must be refused as an unknown cli: %v", cli, err)
 		}
 	}
 }

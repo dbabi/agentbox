@@ -223,11 +223,15 @@ func TestImagePins(t *testing.T) {
 			t.Errorf("source %+v, InRelease %q", s, sha[s.Suite])
 		}
 	}
-	// the policy files and resolv.conf are the bytes the Go code holds (§4.2)
-	for n, want := range map[string]string{"managed-settings.json": task.ClaudeManagedJSON(), "requirements.toml": task.CodexRequirements,
-		"opencode.json": task.OpencodeJSON(), "resolv.conf": taskenv.ResolvConf} {
+	// the policy files and resolv.conf are the bytes the Go code holds (§4.2), each where its reader looks
+	for f, want := range map[string]string{"claude-code/managed-settings.json": task.ClaudeManagedJSON(), "codex/requirements.toml": task.CodexRequirements,
+		"opencode/opencode.json": task.OpencodeJSON(), "resolv.conf": taskenv.ResolvConf} {
+		n := filepath.Base(f)
 		if string(c.Files[n]) != want {
 			t.Errorf("%s is %q, the code has %q (opencode.json: -run TestImagePins -update writes it)", n, c.Files[n], want)
+		}
+		if !strings.Contains(cf, "\nCOPY --chmod=0644 "+n+" /etc/"+f+"\n") {
+			t.Errorf("the Containerfile doesn't put %s at /etc/%s, mode 0644", n, f)
 		}
 	}
 }
