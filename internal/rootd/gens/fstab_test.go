@@ -56,3 +56,29 @@ func TestRewriteBoot(t *testing.T) {
 		}
 	}
 }
+
+// TestNoFailESP: a new generation's fstab gets nofail on the ESP's line, which an older installer wrote without it, and
+// no other byte changes.
+func TestNoFailESP(t *testing.T) {
+	gen1, err := os.ReadFile("testdata/fstab-gen-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const esp = "/dev/disk/by-uuid/B4E7-F7D1 /boot/efi vfat defaults"
+	want := strings.Replace(string(gen1), esp+" 0 1\n", esp+",nofail 0 1\n", 1)
+	if want == string(gen1) {
+		t.Fatal("testdata/fstab-gen-1 has no ESP line")
+	}
+	for in, want := range map[string]string{
+		string(gen1): want,
+		want:         want, // the next generation is a clone of this one
+		"UUID=E\t/boot/efi/\tvfat\tumask=0077\t0 1\nUUID=a / btrfs ro 0 1\n":  "UUID=E\t/boot/efi/\tvfat\tumask=0077,nofail\t0 1\nUUID=a / btrfs ro 0 1\n",
+		"UUID=E /boot/efi vfat nofail 0 1":                                    "UUID=E /boot/efi vfat nofail 0 1",
+		"#UUID=E /boot/efi vfat defaults 0 1\nUUID=a /boot/efi2 vfat x 0 0\n": "#UUID=E /boot/efi vfat defaults 0 1\nUUID=a /boot/efi2 vfat x 0 0\n",
+	} {
+		b := []byte(in)
+		if got := string(NoFailESP(b)); got != want || string(b) != in {
+			t.Errorf("NoFailESP(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
