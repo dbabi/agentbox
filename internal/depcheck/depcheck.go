@@ -1,0 +1,211 @@
+// Package depcheck reads what a project pins and what is installed in it (ARCHITECTURE.md §7 "Dependency report", #952):
+// the lockfiles of Go and npm, vendor/modules.txt, the RECORD files and pyvenv.cfg of a Python environment, and the
+// names that a Go file or a package.json names itself. The dependency report (#35) compares these pins before and
+// after a task, and Owners says which package a changed file belongs to.
+//
+// A task can write every one of these files. So a reader is a pure function of the file's bytes: it opens nothing, its
+// time and memory have limits, and it gives pins or one error, never both. Where the package manager and the text could
+// disagree, it refuses the file and doesn't guess: a refused file is one more item to review, and a wrong guess hides a
+// change.
+package depcheck
+
+import (
+	"bytes"
+	"io/fs"
+	"iter"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/mod/semver"
+)
+
+// Pin is one package that a file names. A source in its Version can hold the password of a URL: mask it before you show
+// or log it.
+type Pin struct {
+	Eco     string // go, npm or python
+	Name    string
+	Version string // "1.2.3", "1.2.3 => source", "=> source" with no version, or ""
+	Hash    string // the hashes that the package manager checks, sorted, a space between them; "" for none
+	File    string // what the package owns; a folder ends in "/"; "" for nothing
+	Direct  bool   // the project names it itself: GoImports, PackageJSON
+}
+
+// Error is why a reader refuses a file. It never holds the file's bytes.
+type Error struct {
+	Reason string // too_large, syntax, version or too_many
+	Line   int    // from 1; 0 when it isn't known
+}
+
+func (e *Error) Error() string {
+	if e.Line == 0 {
+		return e.Reason
+	}
+	return e.Reason + " at line " + strconv.Itoa(e.Line)
+}
+
+const (
+	tooLarge  = "too_large" // over MaxFile
+	tooMany   = "too_many"  // over MaxPins, or over maxLines
+	syntax    = "syntax"    // breaks a rule of its format or of its reader
+	badFormat = "version"   // a lockfileVersion other than 1, 2 or 3
+)
+
+// MaxFile is the most bytes of a file that a reader takes, MaxPins the most pins that it gives.
+const MaxFile, MaxPins = 16 << 20, 200_000
+
+const (
+	maxText  = 1024    // bytes of a Name, a Version or a File
+	maxLine  = 4096    // bytes of a line of a go.mod, a go.work or a RECORD
+	maxLines = 200_000 // of a go.mod or a go.work
+)
+
+// read gives the pins that f adds to its list for a file that isn't too large, or the one error.
+func read(eco string, b []byte, f func(*list, []byte) error) ([]Pin, error) {
+	if len(b) > MaxFile {
+		return nil, &Error{Reason: tooLarge}
+	}
+	l := &list{eco: eco}
+	if err := f(l, b); err != nil {
+		return nil, err
+	}
+	return l.pins, nil
+}
+
+// list is the pins of one file so far.
+type list struct {
+	eco  string
+	pins []Pin
+}
+
+// add checks what every pin has to keep, whatever file it comes from.
+func (l *list) add(line int, p Pin) error {
+	for _, s := range []string{p.Name, p.Version, p.File} {
+		if len(s) > maxText || !plain(s) {
+			return &Error{syntax, line}
+		}
+	}
+	if p.File != "" && !inside(strings.TrimSuffix(p.File, "/")) {
+		return &Error{syntax, line}
+	}
+	if len(l.pins) == MaxPins {
+		return &Error{tooMany, line}
+	}
+	p.Eco = l.eco
+	l.pins = append(l.pins, p)
+	return nil
+}
+
+// plain says whether s is UTF-8 without control characters.
+func plain(s string) bool { return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) }
+
+// inside says whether p is a relative path in its shortest form that stays below its root.
+func inside(p string) bool { return fs.ValidPath(p) && p != "." }
+
+// lines gives each line with its number, from 1, and without its end, "\n" or "\r\n".
+func lines(b []byte) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
+		n := 0
+		for s := range strings.Lines(string(b)) {
+			n++
+			if !yield(n, strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r")) {
+				return
+			}
+		}
+	}
+}
+
+// lineAt is the number of the line that holds the byte at off.
+func lineAt(b []byte, off int) int { return 1 + bytes.Count(b[:min(off, len(b))], []byte("\n")) }
+
+// from is a Version with its source, and sourceOf splits it again. No version holds a space, so the first " => " of a
+// Version starts its source.
+func from(version, source string) string {
+	switch {
+	case source == "":
+		return version
+	case version == "":
+		return "=> " + source
+	}
+	return version + " => " + source
+}
+
+func sourceOf(s string) (version, source string) {
+	if source, ok := strings.CutPrefix(s, "=> "); ok {
+		return "", source
+	}
+	version, source, _ = strings.Cut(s, " => ")
+	return version, source
+}
+
+// Reader is the reader for the lockfile at path, which its last part picks, or nil for a file that no reader takes.
+func Reader(path string) func([]byte) ([]Pin, error) {
+	switch path[strings.LastIndexByte(path, '/')+1:] {
+	case "go.mod":
+		return GoMod
+	case "go.work":
+		return GoWork
+	case "go.sum", "go.work.sum":
+		return GoSum
+	case "package-lock.json", "npm-shrinkwrap.json":
+		return NPMLock
+	}
+	return nil
+}
+
+// Owners gives a function that finds the package that owns a path: the pin with the longest File that covers it, by
+// whole parts. A folder's pin owns the folder's own path too, because a link can take its place. A File that two
+// different pins have has no owner, and neither has what lies in it. pins are those of one modules.txt, of one npm
+// lockfile, or of every RECORD of one environment.
+func Owners(pins []Pin) func(path string) (Pin, bool) {
+	at := map[string]*Pin{} // nil for a File of two different pins
+	for i := range pins {
+		p := &pins[i]
+		if q, ok := at[p.File]; ok && (q == nil || *q != *p) {
+			p = nil
+		}
+		at[pins[i].File] = p
+	}
+	delete(at, "")
+	return func(path string) (Pin, bool) {
+		if !inside(path) {
+			return Pin{}, false
+		}
+		p, ok := at[path]
+		dir := path + "/"
+		for n := len(dir); !ok && n > 0; n = strings.LastIndexByte(dir[:n-1], '/') + 1 {
+			p, ok = at[dir[:n]]
+		}
+		if p == nil {
+			return Pin{}, false
+		}
+		return *p, true
+	}
+}
+
+// Compare orders the Versions of two pins of one package: order is below 0 if a is the older one, above 0 if b is, and
+// 0 if neither is, which two builds of one version also give. ok is false where there is no order: a version is missing
+// or isn't a semantic version, or the sources differ. Of two Python versions it only says whether they are one text.
+func Compare(eco, a, b string) (order int, ok bool) {
+	va, sa := sourceOf(a)
+	vb, sb := sourceOf(b)
+	switch {
+	case va == "" || vb == "" || sa != sb:
+		return 0, false
+	case eco == "python":
+		return 0, va == vb
+	case eco == "npm":
+		va, vb = "v"+va, "v"+vb
+	}
+	if !full(va) || !full(vb) {
+		return 0, false
+	}
+	return semver.Compare(va, vb), true
+}
+
+// full says whether v is a whole semantic version. semver takes "v1.2" for v1.2.0 too, and npm and go don't.
+func full(v string) bool {
+	c := semver.Canonical(v)
+	return c != "" && strings.HasPrefix(v, c)
+}

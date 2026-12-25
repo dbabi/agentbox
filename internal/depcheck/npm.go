@@ -1,0 +1,418 @@
+package depcheck
+
+import (
+	"cmp"
+	"errors"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+)
+
+// npm's rules here are those of npm 11.21.3, which the task image has: arborist 9.9.4, npm-package-arg 13.0.2,
+// hosted-git-info 9.0.3, pacote 21.5.2 and ssri 13.0.1.
+
+// npmPackage is an entry of a lockfile's packages, npmDep one of its dependencies. Each has only the names that npm
+// reads there: a link in dependencies, for one, means nothing.
+type npmPackage struct {
+	Name      string  `json:"name"`
+	Version   string  `json:"version"`
+	Resolved  npmText `json:"resolved"`
+	Integrity string  `json:"integrity"`
+	Link      bool    `json:"link"`
+	InBundle  bool    `json:"inBundle"`
+}
+
+type npmDep struct {
+	Version      string             `json:"version"`
+	Resolved     npmText            `json:"resolved"`
+	Integrity    string             `json:"integrity"`
+	From         string             `json:"from"`
+	Bundled      bool               `json:"bundled"`
+	Dependencies map[string]*npmDep `json:"dependencies"`
+}
+
+// npmText is a text that can be missing. false counts as missing, as in npm.
+type npmText struct {
+	text string
+	ok   bool
+}
+
+func (t *npmText) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	switch d.PeekKind() {
+	case 'f', 'n':
+		return d.SkipValue()
+	}
+	t.ok = true
+	return jsonv2.UnmarshalDecode(d, &t.text)
+}
+
+// unmarshal decodes b with the module's defaults: names match with their case, and a name twice in an object, a byte
+// order mark and bad UTF-8 are errors.
+func unmarshal(b []byte, to any) error {
+	err := jsonv2.Unmarshal(b, to)
+	if err == nil {
+		return nil
+	}
+	var at int64
+	var syn *jsontext.SyntacticError
+	var sem *jsonv2.SemanticError
+	switch {
+	case errors.As(err, &syn):
+		at = syn.ByteOffset
+	case errors.As(err, &sem):
+		at = sem.ByteOffset
+	}
+	return &Error{syntax, lineAt(b, int(at))}
+}
+
+// NPMLock reads a package-lock.json or an npm-shrinkwrap.json of version 1, 2 or 3. A package's File is its folder,
+// relative to the lockfile's.
+func NPMLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).npmLock) }
+
+func (l *list) npmLock(b []byte) error {
+	var v struct {
+		LockfileVersion jsontext.Value `json:"lockfileVersion"`
+	}
+	if err := unmarshal(b, &v); err != nil {
+		return err
+	}
+	switch string(v.LockfileVersion) {
+	case "1", "2", "3":
+	default:
+		return &Error{Reason: badFormat} // before the rest is read, which a newer version can hold in another form
+	}
+	var in struct {
+		Packages     map[string]*npmPackage `json:"packages"`
+		Dependencies map[string]*npmDep     `json:"dependencies"`
+	}
+	if err := unmarshal(b, &in); err != nil {
+		return err
+	}
+	t := &npmTree{list: l, packages: in.Packages, at: map[string]Pin{}}
+	if err := t.addPackages(); err != nil {
+		return err
+	}
+	return t.addDeps("", in.Dependencies)
+}
+
+// npmTree is a lockfile's packages, and the pins so far by their folder, in lower case.
+type npmTree struct {
+	*list
+	packages map[string]*npmPackage
+	at       map[string]Pin
+}
+
+// put adds the pin of the package in a folder. Two links to one folder can both list what lies in it, which is then one
+// pin. Of two folders that differ only in case npm keeps one, so they are an error.
+func (t *npmTree) put(folder string, p Pin) error {
+	if inside(strings.TrimSuffix(folder, "/")) {
+		p.File = folder
+	}
+	key := strings.ToLower(folder)
+	if q, ok := t.at[key]; ok {
+		if p != q {
+			return &Error{Reason: syntax}
+		}
+		return nil
+	}
+	t.at[key] = p
+	return t.add(0, p)
+}
+
+// addPackages adds the entries of packages. The key of each is the path of its folder.
+func (t *npmTree) addPackages() error {
+	bad := &Error{Reason: syntax}
+	keys := slices.Sorted(maps.Keys(t.packages))
+	for _, key := range keys {
+		p := t.packages[key]
+		if p == nil || key != "" && path.Clean(key) != key || key == "." || strings.HasPrefix(key, "/") {
+			return bad
+		}
+		at := strings.LastIndex("/"+key, "/node_modules/")
+		// npm fails on a link that is no package, or that leads nowhere. An entry below a link it drops: what lies there
+		// is below the link's target
+		if p.Link && (at < 0 || !p.Resolved.ok || holds(keys, key)) {
+			return bad
+		}
+		if at < 0 {
+			continue // the project, a workspace or the target of a link: its files are the project's own
+		}
+		name := key[at+len("node_modules/"):]
+		if len(name) <= maxText && reInPackage.MatchString(name) {
+			continue // a folder that came with the package around it: npm makes links to it, but never fetches it
+		}
+		if !npmName(name) || p.Name != "" && !npmName(p.Name) || !npmVersion(p.Version) {
+			return bad
+		}
+		pin := Pin{Name: cmp.Or(p.Name, name)}
+		if p.Link {
+			pin.Version = from("", "file:"+p.Resolved.text)
+		} else {
+			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, p.InBundle)
+			if !ok {
+				return bad
+			}
+			pin.Version, pin.Hash = from(p.Version, source), hash
+		}
+		if err := t.put(key+"/", pin); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// holds says whether one of the sorted keys lies below a folder.
+func holds(keys []string, folder string) bool {
+	i, _ := slices.BinarySearch(keys, folder+"/")
+	return i < len(keys) && strings.HasPrefix(keys[i], folder+"/")
+}
+
+// addDeps adds the entries of a dependencies that packages lacks, and those nested in them. They lie in the
+// node_modules of the folder in.
+func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
+	for _, name := range slices.Sorted(maps.Keys(deps)) {
+		d := deps[name]
+		if d == nil || !npmName(name) {
+			return &Error{Reason: syntax}
+		}
+		folder := path.Join(in, "node_modules", name) + "/"
+		if len(folder) > maxText {
+			return &Error{Reason: syntax}
+		}
+		below := folder
+		if p := t.packages[folder[:len(folder)-1]]; p != nil {
+			if p.Link {
+				below = p.Resolved.text
+			}
+		} else {
+			pin, err := d.pin(name)
+			if err != nil {
+				return err
+			}
+			if err := t.put(folder, pin); err != nil {
+				return err
+			}
+			if _, source := sourceOf(pin.Version); isFolder(source) {
+				below = strings.TrimPrefix(source, "file:")
+			}
+		}
+		if err := t.addDeps(below, d.Dependencies); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pin is the entry's pin, without its File.
+//
+// npm never wrote a from beside no version or beside a source other than git, or a resolved beside a source. Which of
+// them npm takes then depends on the rest of the entry, so such an entry is refused.
+func (d *npmDep) pin(name string) (Pin, error) {
+	p, bad := Pin{Name: name}, &Error{Reason: syntax}
+	version, source := d.Version, ""
+	if alias, ok := strings.CutPrefix(version, "npm:"); ok {
+		at := strings.LastIndexByte(alias, '@')
+		if at < 1 || !npmName(alias[:at]) || alias[at+1:] == "" || !npmVersion(alias[at+1:]) {
+			return p, bad
+		}
+		p.Name, version = alias[:at], alias[at+1:]
+	} else if !npmVersion(version) {
+		version, source = "", version
+	}
+	unlocked := d.Resolved.text == "" && d.Integrity == "" // then npm takes the from, if there is one
+	switch {
+	case source == "":
+		var ok bool
+		source, p.Hash, ok = locked(d.Resolved.text, d.Integrity, p.Name, version, d.Bundled)
+		if !ok || isFolder(d.Resolved.text) || d.From != "" && (version == "" || unlocked && !isPlainSource(d.From)) {
+			return p, bad
+		}
+	case isFolder(source):
+		// npm reads /./x as x, ~ as the home folder, C: as a drive and \ as /
+		folder := strings.TrimPrefix(source, "file:")
+		if d.Resolved.text != "" || d.From != "" || strings.HasPrefix(folder, "/") || strings.HasPrefix(folder, "~") ||
+			strings.ContainsAny(folder, `:\`) {
+			return p, bad
+		}
+	default:
+		checked, ok := fetched(source)
+		if !ok || d.Resolved.text != "" || checked && d.From != "" {
+			return p, bad
+		}
+		if checked {
+			p.Hash = hashes(d.Integrity, 0)
+		}
+	}
+	if unlocked && d.From != "" {
+		source = strings.TrimPrefix(source+" "+d.From, " ")
+	}
+	p.Version = from(version, source)
+	return p, nil
+}
+
+const npmPart = `[A-Za-z0-9_~!*'()-][A-Za-z0-9_~!*'().-]*`
+
+var (
+	reNPMName = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `$`)
+	// a path in a package's folder that isn't in a node_modules of its own, with the package's name before it
+	reInPackage = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `/`)
+	// a version, or a word that npm looks up in the registry as one: a package.json can also say 1.0 or 1.0.0rc1
+	reNPMVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	reTarball    = regexp.MustCompile(`(?i)\.(?:tgz|tar\.gz|tar)$`)
+)
+
+func npmName(s string) bool { return len(s) <= maxText && reNPMName.MatchString(s) }
+
+// npmVersion says whether s is a plain version, or none. npm takes one with the ending of a tarball for a file.
+func npmVersion(s string) bool {
+	return s == "" || len(s) <= maxText && reNPMVersion.MatchString(s) && !reTarball.MatchString(s)
+}
+
+// locked is the source and the hash of a package that has a plain version, or none. The source is nothing for npm's own
+// registry, the registry for another one, and else all of resolved.
+func locked(resolved, integrity, name, version string, bundled bool) (source, hash string, ok bool) {
+	if resolved == "" && bundled {
+		return "bundled", "", true // it comes in its parent's tarball
+	}
+	if resolved == "" {
+		// npm asks the registry for the name and the version, and takes the registry's sha512 over a weaker hash
+		return "", hashes(integrity, digestSize["sha512"]), true
+	}
+	checked, ok := fetched(resolved)
+	if !ok {
+		return "", "", false
+	}
+	if checked {
+		hash = hashes(integrity, 0)
+	}
+	registry, isForm := strings.CutSuffix(resolved, "/"+name+"/-/"+name[strings.LastIndexByte(name, '/')+1:]+"-"+version+".tgz")
+	switch {
+	case !isForm || version == "" || !checked || !reHTTP.MatchString(registry):
+		return resolved, hash, true
+	case registry == "https://registry.npmjs.org":
+		return "", hash, true
+	}
+	return registry, hash, true
+}
+
+var (
+	// npm's own pattern for an address, but in lower case and without its one-letter schemes, which are drives
+	reAddress = regexp.MustCompile(`^(?:git\+)?[a-z]{2,}:`)
+	// an address in which every parser sees the same host, 1, and the same path, 3. 2 is the port
+	reHTTP = regexp.MustCompile(`^https?://(?:[^/?#\\\s]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]*))?(/[^?#\\\s]*)?(?:[?#]\S*)?$`)
+	reDots = regexp.MustCompile(`(?i)/(?:\.|%2e){1,2}(?:/|$)`)
+)
+
+// fetched says what npm does with a source. checked is whether it compares what it gets with the integrity beside the
+// source: it does for a tarball or a folder, and never for git. A hash that npm doesn't check must not reach a pin,
+// where it would hide that the source changed. ok is false for a text that npm reads in another way than it looks, such
+// as a folder with no "file:".
+func fetched(source string) (checked, ok bool) {
+	if len(source) > maxText || !reAddress.MatchString(source) {
+		return false, false
+	}
+	switch scheme, _, _ := strings.Cut(source, ":"); scheme {
+	case "file":
+		return true, true
+	case "http", "https":
+		m := reHTTP.FindStringSubmatch(source)
+		if m == nil || reDots.MatchString(m[3]) {
+			return false, false
+		}
+		if _, err := strconv.ParseUint(cmp.Or(m[2], "0"), 10, 16); err != nil {
+			return false, false // npm makes the port a part of the path
+		}
+		return !isRepository(scheme, strings.TrimPrefix(strings.ToLower(m[1]), "www."), strings.TrimPrefix(m[3], "/")), true
+	}
+	return false, true
+}
+
+// isRepository says whether npm takes an address for a git repository. It does on these five hosts, unless the path is
+// one of a tarball.
+func isRepository(scheme, host, p string) bool {
+	third := append(strings.Split(p, "/"), "", "")[2]
+	switch host {
+	case "github.com":
+		return third == "" || third == "tree"
+	case "gitlab.com":
+		return scheme == "https" && !strings.Contains(p, "/-/") && !strings.Contains(p, "/archive.tar.gz")
+	case "bitbucket.org":
+		return scheme == "https" && third != "get"
+	case "gist.github.com":
+		return scheme == "https" && third != "raw"
+	case "git.sr.ht":
+		return scheme == "https" && third != "archive"
+	}
+	return false
+}
+
+// isFolder says whether a source is a folder. npm makes a link to one that a version in dependencies names, so what is
+// nested below that entry lies in the folder.
+func isFolder(source string) bool {
+	return len(source) <= maxText && strings.HasPrefix(source, "file:") && !reTarball.MatchString(source)
+}
+
+// isPlainSource says whether npm fetches a source, and doesn't make a link to it.
+func isPlainSource(source string) bool {
+	_, ok := fetched(source)
+	return ok && !isFolder(source)
+}
+
+// digestSize are the algorithms that npm checks, weakest first. Of several it checks only the strongest, so sha224 has to
+// be here too: it wins over sha1.
+var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}
+
+// hashes are the parts of an integrity that npm can check, sorted, without their options, and without digests of fewer
+// bytes than least. With none of them npm checks nothing, or only MD5.
+func hashes(integrity string, least int) string {
+	var out []string
+	for _, s := range strings.FieldsFunc(integrity, jsSpace) {
+		s, _, _ = strings.Cut(s, "?")
+		algorithm, digest, _ := strings.Cut(s, "-")
+		if n := digestSize[algorithm]; n > 0 && n >= least && isDigest(digest, n) {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(slices.Compact(out), " ")
+}
+
+// jsSpace is JavaScript's \s, at which npm splits an integrity. unicode.IsSpace differs from it in two characters.
+func jsSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r) }
+
+// PackageJSON reads the names that a package.json depends on. An alias has the name of its folder in node_modules.
+func PackageJSON(b []byte) ([]Pin, error) { return read("npm", b, (*list).packageJSON) }
+
+func (l *list) packageJSON(b []byte) error {
+	var in struct {
+		Dependencies map[string]jsontext.Value `json:"dependencies"`
+		Dev          map[string]jsontext.Value `json:"devDependencies"`
+		Optional     map[string]jsontext.Value `json:"optionalDependencies"`
+		Peer         map[string]jsontext.Value `json:"peerDependencies"`
+	}
+	if err := unmarshal(b, &in); err != nil {
+		return err
+	}
+	names := map[string]bool{}
+	for _, m := range []map[string]jsontext.Value{in.Dependencies, in.Dev, in.Optional, in.Peer} {
+		for name := range m {
+			names[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if !npmName(name) {
+			return &Error{Reason: syntax}
+		}
+		if err := l.add(0, Pin{Name: name, Direct: true}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
