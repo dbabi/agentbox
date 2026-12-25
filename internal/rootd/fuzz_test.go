@@ -116,7 +116,30 @@ func FuzzRequest(f *testing.F) {
 	gate := []byte{uint8(slices.Index(socks, sockGate))}
 	f.Add(gate, []byte(strings.Repeat(works[1]+"\n", 6)))                                             // one more than its children
 	f.Add(gate, []byte(strings.Repeat(works[2]+"\n", 4)+send(`"to":"codex","asks":9`)+"\n"+works[0])) // one more than its asks
-	log.SetOutput(io.Discard)                                                                         // handle logs every refused seal call
+
+	// the rootd.db that each run starts with a copy of: to make one takes longer than a run's lines
+	path := filepath.Join(f.TempDir(), "rootd.db")
+	db, err := OpenDB(path)
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, a := range []string{"claude", "codex"} {
+		if _, err := accounts.Add(db, a, 0, time.Now()); err != nil {
+			f.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
+		VALUES(?1,'claude',70001,'["human:boxadmin","agent:claude"]','admin:x','trace_01JD000000000000000000000Z',?2+3600000,?2,3)`, live, 1_800_000_000_000); err != nil {
+		f.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		f.Fatal(err)
+	}
+	fresh, err := os.ReadFile(path)
+	if err != nil {
+		f.Fatal(err)
+	}
+	log.SetOutput(io.Discard) // handle logs every refused seal call
 	f.Fuzz(func(t *testing.T, sel, lines []byte) {
 		// not t.TempDir: its name has the seed's #, which ends a path in a SQLite URI, so all seeds would share one rootd.db
 		dir, err := os.MkdirTemp("", "fuzz-request")
@@ -127,18 +150,12 @@ func FuzzRequest(f *testing.F) {
 		if err := os.WriteFile(filepath.Join(dir, "service.list"), []byte("keys api.example.com:443\ngit github.com:443\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(dir, "rootd.db"), fresh, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		tk := newRigIn(t, dir).t // every effect of a task's start or stop is a stub
 		db := tk.db
 		tk.cfg.Accounts = idsAccounts{db}
-		for _, a := range []string{"claude", "codex"} {
-			if _, err := accounts.Add(db, a, 0, time.Now()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
-			VALUES(?1,'claude',70001,'["human:boxadmin","agent:claude"]','admin:x','trace_01JD000000000000000000000Z',?2+3600000,?2,3)`, live, tk.now()); err != nil {
-			t.Fatal(err)
-		}
 		s := &server{cfg: Config{EgressDir: dir}, db: db, seal: stubSeal{}, audit: func(map[string]any) error { return nil }, sleep: func(time.Duration) {}, tasks: tk,
 			git: func(map[string]any, time.Duration) (map[string]any, error) { return nil, ErrNoSvc },
 			svc: &resolve.Service{DB: db, Dir: dir, Resolver: stubResolver{}, Route: func(netip.Addr) string { return "" },

@@ -778,6 +778,8 @@ func TestSendCrash(t *testing.T) {
 	var intent, commit string
 	var opID any
 	b.audits(func(rec map[string]any) error {
+		b.bmu.Lock() // the RESULT comes from another goroutine
+		defer b.bmu.Unlock()
 		switch {
 		case rec["type"] == "INTENT" && rec["name"] == "bus.task.send":
 			err := b.auth(rec)
@@ -861,6 +863,7 @@ func TestSendAudit(t *testing.T) {
 	if l := b.left(); l.intents != 0 {
 		t.Errorf("%d INTENTs, and nothing ran", l.intents)
 	}
+	b.s.tasks.outMu.Lock() // no drain of a call before still runs
 	b.s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?) INSERT INTO audit_outbox(rec, queued_at) SELECT '{}', 0 FROM n`, auditMax)
 	fails("the outbox full", "AUDIT_UNAVAILABLE", func() {}, func() {
 		if r := b.results(1); r["failed AUDIT_UNAVAILABLE"] != 1 {
@@ -868,6 +871,7 @@ func TestSendAudit(t *testing.T) {
 		}
 		b.s.db.Exec(`DELETE FROM audit_outbox`)
 	})
+	b.s.tasks.outMu.Unlock()
 	id, _ := b.send(t, p, args)
 	if r := b.results(2); r["executed"] != 1 {
 		t.Errorf("the RESULTs: %v", r)
@@ -1096,6 +1100,7 @@ func TestAgentsListAndRemoval(t *testing.T) {
 		b.agent(t, a)
 	}
 	list := func() string {
+		b.s.tasks.drainAudit() // the calls before it send their RESULTs in the background
 		was := b.chain()
 		l, _ := json.Marshal(b.request(b.task, "bus.agents.list", map[string]any{}))
 		out := strings.TrimSpace(string(b.s.line(sockGate, l)))

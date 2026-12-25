@@ -56,9 +56,9 @@ func queueClick(db querier, title, msg, click string) error {
 	return err
 }
 
-// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), apps.stop's (#752), and the WRITER_DEL of an attach
-// session that rootd's start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in
-// order, until auditd ACKs it, across auditd and rootd restarts.
+// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), apps.stop's (#752), and that of a bus.task.send's RESULT
+// (#953) and of the WRITER_DEL of an attach session that rootd's start or attach.rescan ended (#210): these records never
+// wait for auditd, so each waits here, in order, until auditd ACKs it, across auditd and rootd restarts.
 const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)),
   queued_at INTEGER NOT NULL) STRICT;`
 
@@ -88,8 +88,8 @@ func queueAudit(x attach.Execer, rec map[string]any) error {
 	return nil
 }
 
-// auditLater sends one of task.stop's or apps.stop's records: queued, then sent with no wait. One the outbox can't take
-// is sent once.
+// auditLater sends one of task.stop's or apps.stop's records, or a failed send's RESULT: queued, then sent with no wait.
+// One the outbox can't take is sent once.
 func (t *tasks) auditLater(rec map[string]any) {
 	if err := queueAudit(t.db, rec); err != nil {
 		log.Printf("audit outbox: %v: the %v record is sent once, not kept", err, rec["type"])
