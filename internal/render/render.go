@@ -53,7 +53,13 @@ const (
 	rollbackLine = "Unattended updates stop until you sign the update policy again."
 	exposedLine  = "EXPOSED: every device your tailnet policy allows can reach this app. It must authenticate users itself."
 	reusedLine   = "SERVICE REUSED: this Service name last served another owner's app. Every tailnet grant for the name now reaches this app."
-	ruleLine     = "----------------------------------------"
+	// #949: a clear whose items don't match what they should be; who reads a released fact, where %s is the scope's agent;
+	// and a merge that taints main, where %s is the agent of the head line
+	mismatchLine   = "SOME ITEMS DON'T MATCH: a normal install doesn't do that. Look at them first."
+	oneReadsLine   = "after a release only %s can read it"
+	allReadLine    = "after a release every agent on this box can read it"
+	taintsMainLine = "this merge taints main; to avoid it, clear the branch first: agentbox taint review %s"
+	ruleLine       = "----------------------------------------"
 	// maxExpiry is 9999-12-31T23:59:59.999Z: a later expiresAt has no four-digit year, and approvald's page can't show it
 	maxExpiry = 253402300799999
 )
@@ -120,7 +126,8 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 		}
 	}
 
-	// a fixed line goes before the first line of the field it is about, in the fields and again in the footer
+	// a fixed line goes before the first line of the field it is about, in the fields and again in the footer, and shows
+	// only once that field has passed its kind
 	fixed := map[string][]string{}
 	if v, _ := p.Bound["visibility"].(string); places(ops.FromBound, "visibility") && v != "private" {
 		fixed["visibility"] = []string{"DELIVERS TO A " + strings.ToUpper(v) + " REMOTE"}
@@ -142,6 +149,18 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 	}
 	if v, _ := p.Bound["serviceReused"].(string); op.Name == "app.deploy" && v != "" {
 		fixed["serviceReused"] = []string{reusedLine}
+	}
+	if op.Name == "taint.clear" && value(p.Bound["mismatch"]) != "0" { // a count has no leading zero
+		fixed["mismatch"] = []string{mismatchLine}
+	}
+	if v, _ := p.Bound["scope"].(string); op.Name == "memory.review" {
+		fixed["scope"] = []string{allReadLine}
+		if agent, own := strings.CutPrefix(v, "agent/"); own {
+			fixed["scope"] = []string{fmt.Sprintf(oneReadsLine, agent)}
+		}
+	}
+	if v, _ := p.Bound["taintsMain"].(bool); op.Name == "repo.merge" && v {
+		fixed["taintsMain"] = []string{fmt.Sprintf(taintsMainLine, p.Agent)}
 	}
 
 	d := Doc{Text: []string{"untrusted text"}}
@@ -370,18 +389,20 @@ func (t texts) add(d *Doc, label, at, name string, v any) error {
 
 // The prompt labels (§5.4 step 4): fixed text, so no P value reaches one.
 const (
-	yesPrompt     = "Type yes to approve"
-	closurePrompt = "Type the first 8 hex digits of the closure hash"
-	unitPrompt    = "Type the unit's name"
-	genPrompt     = "Type the generation number"
-	casPrompt     = "Type the first 8 hex digits of the CAS digest"
-	egressPrompt  = "Type the added egress host:port"
-	secretsPrompt = "Type the number of workspace credentials that work against the added hosts"
-	exposePrompt  = "Type the exposure"
-	servicePrompt = "Type the reused Service name"
-	appPrompt     = "Type the app's name"
-	imagePrompt   = "Type the first 8 hex digits of the image digest"
-	policyPrompt  = "Type the update policy"
+	yesPrompt      = "Type yes to approve"
+	closurePrompt  = "Type the first 8 hex digits of the closure hash"
+	unitPrompt     = "Type the unit's name"
+	genPrompt      = "Type the generation number"
+	casPrompt      = "Type the first 8 hex digits of the CAS digest"
+	egressPrompt   = "Type the added egress host:port"
+	secretsPrompt  = "Type the number of workspace credentials that work against the added hosts"
+	exposePrompt   = "Type the exposure"
+	servicePrompt  = "Type the reused Service name"
+	appPrompt      = "Type the app's name"
+	imagePrompt    = "Type the first 8 hex digits of the image digest"
+	policyPrompt   = "Type the update policy"
+	highRiskPrompt = "Type the number of high-risk items to sign"
+	mismatchPrompt = "Type the number of items that don't match what they should be"
 )
 
 // prompts are what the human types for op (§5.4 step 4): each critical value from the bound inputs, or yes. bound
@@ -448,6 +469,24 @@ func prompts(op string, bound func(string) (any, bool)) ([]Prompt, error) {
 		return one(policyPrompt, "policy", 0)
 	case "app.deploy":
 		return deployPrompts(bound, need)
+	case "taint.clear":
+		// two numbers (#949): one planted item among 50 normal ones makes 51, which nobody notices
+		ps := []Prompt{{Label: yesPrompt, Want: "yes"}}
+		high, err := need("highRisk", 1)
+		if err != nil {
+			return nil, err
+		}
+		if high != "0" {
+			ps = []Prompt{{Label: highRiskPrompt, Want: high}}
+		}
+		mismatch, err := need("mismatch", 1)
+		if err != nil {
+			return nil, err
+		}
+		if mismatch != "0" {
+			ps = append(ps, Prompt{Label: mismatchPrompt, Want: mismatch})
+		}
+		return ps, nil
 	}
 	return []Prompt{{Label: yesPrompt, Want: "yes"}}, nil
 }

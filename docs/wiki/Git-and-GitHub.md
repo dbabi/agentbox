@@ -49,7 +49,7 @@ A task can call it once a second, and a new wait ends the one before it.
 ## Set up GitHub access
 
 You need: the box set up, an agent (`agentbox agent add`), and root on the box.
-Run the commands below as root on the box. The `agentbox` binary is not on `PATH`, so they give its full path.
+Run the commands below as root on the box. They give the binary's full path, and the name `agentbox` alone works too.
 
 1. On GitHub, make a machine account: an account for the box alone, with write access to the repos you will register and no others.
    GitHub records each write under the token's account. With your own token, every agent's write would look like yours.
