@@ -23,8 +23,10 @@ var (
 	// .git matches a nested repo's dir and a worktree's or submodule's gitdir file alike.
 	Dirs = []string{".claude", ".codex", ".agents", ".opencode", ".git", ".devcontainer", ".vscode", ".idea", ".zed"}
 	// Files are control paths by base name, at any depth. Codex reads AGENTS.override.md in place of AGENTS.md, and
-	// Claude loads CLAUDE.local.md as project memory.
-	Files = []string{".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", ".envrc", "opencode.json", "opencode.jsonc"}
+	// Claude loads CLAUDE.local.md as project memory. An IDE runs the commands of a .devcontainer.json as it does those of
+	// .devcontainer, and agentbox workbench import takes them from either (#132).
+	Files = []string{".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", ".envrc", "opencode.json", "opencode.jsonc",
+		".devcontainer.json"}
 	// GitInert is what in a git dir can't steer git or a CLI: objects, history and refs. Everything else there (config,
 	// hooks, info/attributes, anything unknown) is a control path.
 	GitInert = []string{"objects", "logs", "refs", "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG", "packed-refs", "description", "lfs"}

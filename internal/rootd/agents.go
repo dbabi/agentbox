@@ -157,8 +157,8 @@ func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, er
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
 // policies go, and so does its cache alert window (#471), the triage setting that names it with the triage rows no
-// task started yet (#755), what rootd.db holds of its apps (dropApps) and its workbench images (#758), and its open asks
-// end denied, as a task's do when it ends other than completed (§4.2 step 6).
+// task started yet (#755), what rootd.db holds of its apps (dropApps), its workbench images (#758) and its last
+// devcontainer import (#132), and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
 		if err := dropApps(tx, `owner=?1`, name); err != nil {
@@ -173,8 +173,10 @@ func retireRows(name string) func(*sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM cache_alerts WHERE agent=?`, name); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM workbench_images WHERE agent_n IN (SELECT n FROM ids WHERE kind='agent' AND name=?)`, name); err != nil {
-			return err
+		for _, table := range []string{"workbench_images", "workbench_imports"} {
+			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE agent_n IN (SELECT n FROM ids WHERE kind='agent' AND name=?)`, name); err != nil {
+				return err
+			}
 		}
 		if err := triageRetire(tx, name); err != nil { // #755
 			return err

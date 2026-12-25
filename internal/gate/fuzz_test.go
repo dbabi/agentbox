@@ -143,8 +143,10 @@ func FuzzCall(f *testing.F) {
 // FuzzControl is rootd's line on svc-gate.sock: nothing but a well-formed register, revoke or list succeeds.
 func FuzzControl(f *testing.F) {
 	quietLog(f)
-	s := &Server{Dir: f.TempDir(), AgentIDs: func(string) (uint32, uint32, error) { return 0, 0, os.ErrNotExist }}
+	s := &Server{Dir: f.TempDir(), AgentIDs: func(string) (uint32, uint32, error) { return 0, 0, os.ErrNotExist },
+		Forward: func(map[string]any) ([]byte, error) { return nil, os.ErrNotExist }}
 	for _, l := range []string{`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`, `{"call":"revoke","task":"T1"}`,
+		`{"call":"setup","request":"req_1","agent":"claude","prompt":"make"}`, // #132
 		`{"call":"list"}`, `{"call":"register","task":"../x","agent":"a"}`, `{"call":"list","x":1}`,
 		// #348: the provenance Cedar takes, and chains it can't
 		`{"call":"register","task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"trace_01JF0000000000000000000000","skills":[]}`,

@@ -188,6 +188,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
+| `workbench.go`, `devcontainer.go` | `workbench`, and `devcontainer`, the command of the unit that reads a `devcontainer.json` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
@@ -404,6 +405,7 @@ Then run the gate that covers what you changed:
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
 | `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |
 | `internal/rootd/workbench.go`, `internal/image/build/workbench.go`, `internal/image/own.go`, `cmd/agentbox/workbench.go` | `hack/workbench-gate.sh` |
+| `internal/devcontainer/`, `internal/rootd/devcontainer.go`, `cmd/agentbox/devcontainer.go` | `hack/devcontainer-gate.sh` |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
 | `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh`, and `hack/app-gate.sh`'s `egress` for an app's socket |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |

@@ -467,8 +467,11 @@ func TestDispatchFetchResult(t *testing.T) {
 		return []byte(`{"ok":true}`), nil
 	})
 	s.CLIs = []string{"claude"}
-	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","agent":"claude","cli":"sh","prompt":"x"}`)); rep["ok"] != false || len(sent) != 0 {
-		t.Fatalf("a CLI outside CLIs must be refused before rootd: %v", rep)
+	for _, bad := range []string{`"call":"dispatch","request":"req_1","agent":"claude","cli":"sh"`, `"call":"dispatch","request":"req_1","agent":"claude"`,
+		`"call":"setup","request":"req_1","agent":"../x"`, `"call":"setup","request":"","agent":"claude"`} { // sh only through a setup (#132)
+		if rep := s.Control([]byte(`{` + bad + `,"prompt":"x"}`)); rep["ok"] != false || len(sent) != 0 {
+			t.Fatalf("%s must be refused before rootd: %v", bad, rep)
+		}
 	}
 	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","agent":"claude","cli":"claude","prompt":"do it"}`)); rep["ok"] != true {
 		t.Fatalf("dispatch: %v", rep)
@@ -476,6 +479,13 @@ func TestDispatchFetchResult(t *testing.T) {
 	id, _ := sent[0]["task"].(string)
 	if sent[0]["op"] != "task.start" || sent[0]["origin"] != "admin:req_1" || !strings.HasPrefix(id, "task_") {
 		t.Fatalf("task.start: %v", sent[0])
+	}
+	// a setup of a workbench is dispatched the same way, with rootd's shell script as its job (#132)
+	if rep := s.Control([]byte(`{"call":"setup","request":"req_2","agent":"claude","prompt":"make"}`)); rep["ok"] != true {
+		t.Fatalf("setup: %v", rep)
+	}
+	if m := sent[1]; m["op"] != "task.start" || m["origin"] != "admin:req_2" || m["agent"] != "claude" || s.jobs[m["task"].(string)] != (job{"sh", "make"}) {
+		t.Fatalf("a setup's task.start: %v, its job %v", m, s.jobs[m["task"].(string)])
 	}
 	// the job is served on the socket of the task rootd registered under that id, and nowhere else
 	s.jobs["T1"] = s.jobs[id]
