@@ -122,6 +122,17 @@ func TestMeasure(t *testing.T) {
 			t.Errorf("%s: an op's question then: %+v, %v", c.name, v, err)
 		}
 	}
+	// two that count, then a question after 10 minutes with no quiet time, then three
+	b := box{answers: []answer{{900 * ms, 0, 0, 0}}}
+	b.onWait = func() {
+		b.load = 0
+		if n := len(b.waits); n >= 4 && n < 19 {
+			b.load = 100
+		}
+	}
+	if v := b.measure(t).Speed(); v != (Speed{Known: true, Slow: true, Took: 900 * ms}) || b.asked != 7 {
+		t.Errorf("busy after two that count: %+v after %d questions, want off after 7", v, b.asked)
+	}
 }
 
 // #983 TestMeasureNoAnswer: with no socket, Measure asks nothing until there is one. An instance that fails, and one that
