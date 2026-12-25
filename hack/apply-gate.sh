@@ -1039,12 +1039,13 @@ signs() {
 let_commit() { echo "rm $HOLD/commit && sync" | root >>"$LOG" 2>&1 || die "could not let $M commit"; }
 # older PKG: dpkg has an older version of PKG on record, so that the archive's is an upgrade
 older() { echo "sed -i '/^Package: $1\$/,/^\$/s/^Version: .*/&~gate/' /var/lib/dpkg/status && dpkg-query -W $1 | grep '~gate\$'" | root >>"$LOG" 2>&1 || die "could not set $1 back"; }
-# other FILE OUT: OUT is the EFI program FILE with another checksum in its PE header, which no signature covers: the same
+# other FILE OUT: OUT is the EFI program FILE with the next checksum in its PE header, which no signature covers: the same
 # program in other bytes
 other() { root >>"$LOG" 2>&1 <<EOF
 python3 -c 'import struct, sys
 b = bytearray(open(sys.argv[1], "rb").read())
-b[struct.unpack_from("<I", b, 60)[0] + 88] ^= 255
+i = struct.unpack_from("<I", b, 60)[0] + 88
+b[i] = (b[i] + 1) % 256
 open(sys.argv[2], "wb").write(b)' $1 $2 && ! cmp -s $1 $2
 EOF
 }
@@ -1197,11 +1198,12 @@ EOF
     signs --install shim-signed
     kept
     revoke
-    other "$LATEST" $HOLD/previous && echo "cp $HOLD/previous $PREVIOUS && sync" | root || die "$N: could not make the previous shim"
+    # the newest shim in other bytes too: with the one that the ESP has, there is nothing to write
+    echo "cp $LATEST $HOLD/latest" | root && other $HOLD/latest $HOLD/new && other $HOLD/new $HOLD/previous && echo "cp $HOLD/new $LATEST && cp $HOLD/previous $PREVIOUS && sync" | root || die "$N: could not make its shims"
     let_commit
     commits "$N"
     check "$N: shim-signed's check saw the kernel of each of $KEPT, and $G, whose kernel the newest shim refuses, stays" '[ "$(checked)" = "$KEPT" ] && echo "test -e /bootpart/agentbox/gens/$G/vmlinuz-$K && grep -qF agentbox-$G- /boot/grub/grub.cfg" | root && audited bootchain_retired 1'
-    check "$N: EFI/ubuntu has the previous shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$LATEST" "$GRUB" && ! esp_fallback'
+    check "$N: EFI/ubuntu has the previous shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/latest" "$GRUB" && ! esp_fallback'
     again "$N"
     loads "the previous shim" "$HOLD/previous"
 
