@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -63,6 +64,31 @@ const (
 	KindLists      Kind = "lists"      // the signed lists a closure was planned from: <archive>/<suite> to its InRelease's SHA-256
 	KindHostPorts  Kind = "hostports"  // at most 16 host:port, sorted and unique: the egress a deploy adds or removes
 	KindPrevDigest Kind = "prevdigest" // the SHA-256 of the file a write replaces, or absent when there is none
+
+	// The arg and bound kinds of a clear, the bus and shared memory (§7, §8), and then the ones that only an output has.
+	// Their limits are in bus.go.
+	KindSubject     Kind = "subject"     // a taint subject a human can clear: a workspace or a branch
+	KindContentID   Kind = "contentid"   // what a review read: a snapshot, a git tree or a commit
+	KindFact        Kind = "fact"        // fact_<ULID>
+	KindMessage     Kind = "message"     // msg_<ULID>
+	KindScope       Kind = "scope"       // a memory scope, as Cedar's resource takes it (policy.ResourcesFor)
+	KindCLI         Kind = "cli"         // an agent CLI that agentbox task new --cli takes
+	KindBusState    Kind = "busstate"    // the state of a bus task
+	KindUpdateState Kind = "updatestate" // a state that its executor may set
+	KindFactState   Kind = "factstate"   // the state of a fact
+	KindDecision    Kind = "decision"    // a human's answer to a quarantined fact
+	KindTitle       Kind = "title"       // a fact's title
+	KindTime        Kind = "time"        // Unix ms, from 2001 to 2100
+	KindAsks        Kind = "asks"        // the asks a bus.task.send gives
+	KindWaitMs      Kind = "waitms"      // how long a read waits for a change
+	KindTTLDays     Kind = "ttldays"     // the days until a fact expires
+	KindParts       Kind = "parts"       // the texts of a message
+	KindBusMessage  Kind = "busmessage"  // a message of a bus.task.send or a bus.task.update
+	KindArtifacts   Kind = "artifacts"   // the artifacts of a bus.task.update
+	KindBusTask     Kind = "bustask"     // a bus task, as bus.task.get returns it
+	KindBusMessages Kind = "busmessages" // the messages of a bus.inbox.read
+	KindAgentRows   Kind = "agentrows"   // the agents of a bus.agents.list
+	KindFacts       Kind = "facts"       // the facts of a memory.read
 )
 
 // MaxSafe is the largest integer an arg or P may hold: JCS reads numbers as doubles.
@@ -133,6 +159,11 @@ func withSchema(d kindDef, extra js) kindDef {
 }
 
 var count = integerIn(0, MaxSafe)
+
+// idOf is an id of kind, as internal/ids makes it.
+func idOf(kind string) kindDef {
+	return pattern(regexp.MustCompile(`^`+kind+`_[0-7][0-9A-HJKMNP-TV-Z]{25}$`), func(s string) bool { return ids.Is(kind, s) })
+}
 
 func validHostPort(s string) bool {
 	h, p, ok := strings.Cut(s, ":")
@@ -252,46 +283,57 @@ func specNamesOnce(s []string) bool {
 	return true
 }
 
-// col is one column of a rows kind: its key and its check.
+// col is one key of an object kind and its check. A name that ends in ? may be missing.
 type col struct {
 	name string
 	def  kindDef
 }
 
-// rows is a kind of lo to hi objects, each with exactly cols' keys, each value passing its column's check, and then
-// more (nil: none), which desc states. The schema's required list keeps cols' order, the one an approval shows an
-// item's values in (Columns).
-func rows(lo, hi int, more func(map[string]any) bool, desc string, cols ...col) kindDef {
-	props, names := js{}, []string{}
+// object is a kind of one object with cols' keys and no other, each value passing its key's check, and then more (nil:
+// none). The schema's required list keeps cols' order, the one an approval shows an item's values in (Columns).
+func object(more func(map[string]any) bool, cols ...col) kindDef {
+	defs, props, need := map[string]kindDef{}, js{}, []string{}
 	for _, c := range cols {
-		props[c.name], names = c.def.schema, append(names, c.name)
+		k, opt := strings.CutSuffix(c.name, "?")
+		if defs[k], props[k] = c.def, c.def.schema; !opt {
+			need = append(need, k)
+		}
 	}
-	s := withMin(js{"type": "array", "maxItems": hi, "items": js{"type": "object", "additionalProperties": false, "required": names,
-		"properties": props}}, lo)
+	return kindDef{func(v any) bool {
+		m, ok := v.(map[string]any)
+		if !ok || slices.ContainsFunc(need, func(k string) bool { _, ok := m[k]; return !ok }) {
+			return false
+		}
+		for k, x := range m {
+			if d, ok := defs[k]; !ok || !d.ok(x) {
+				return false
+			}
+		}
+		return more == nil || more(m)
+	}, js{"type": "object", "additionalProperties": false, "required": need, "properties": props}}
+}
+
+// noMax is a list's hi when its number of items has no limit of its own.
+const noMax = math.MaxInt
+
+// listOf is a kind of lo to hi items, each passing item, which desc describes.
+func listOf(lo, hi int, item kindDef, desc string) kindDef {
+	s := withMin(js{"type": "array", "items": item.schema}, lo)
+	if hi != noMax {
+		s["maxItems"] = hi
+	}
 	if desc != "" {
 		s["description"] = desc
 	}
 	return kindDef{func(v any) bool {
 		a, ok := v.([]any)
-		if !ok || len(a) < lo || len(a) > hi {
-			return false
-		}
-		for _, it := range a {
-			m, ok := it.(map[string]any)
-			if !ok || len(m) != len(cols) {
-				return false
-			}
-			for _, c := range cols {
-				if x, ok := m[c.name]; !ok || !c.def.ok(x) {
-					return false
-				}
-			}
-			if more != nil && !more(m) {
-				return false
-			}
-		}
-		return true
+		return ok && len(a) >= lo && len(a) <= hi && !slices.ContainsFunc(a, func(x any) bool { return !item.ok(x) })
 	}, s}
+}
+
+// rows is a kind of lo to hi objects of cols, which pass more, as desc says.
+func rows(lo, hi int, more func(map[string]any) bool, desc string, cols ...col) kindDef {
+	return listOf(lo, hi, object(more, cols...), desc)
 }
 
 // Columns are a rows kind's keys, in the order an approval shows an item's values; nil for any other kind.
@@ -321,9 +363,9 @@ var kinds = map[Kind]kindDef{
 	KindRef:      withSchema(pattern(reRef, validRef), js{"description": "no '..' or '//', and no trailing '/', '.' or '.lock'"}),
 	KindNumber:   integerIn(1, MaxSafe),
 	KindCount:    count,
-	KindSnapshot: pattern(regexp.MustCompile(`^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$`), func(s string) bool { return ids.Is(ids.Snap, s) }),
+	KindSnapshot: idOf(ids.Snap),
 	KindAgent:    pattern(reAgent, nil),
-	KindTask:     pattern(regexp.MustCompile(`^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$`), func(s string) bool { return ids.Is(ids.Task, s) }),
+	KindTask:     idOf(ids.Task),
 	KindIdent:    pattern(reIdent, nil),
 	KindSSHKey:   withSchema(pattern(reSSHKey, validSSHKey), js{"description": "strict base64 of at most 512 bytes"}),
 	KindFingerprint: withSchema(pattern(reFingerprint, validFingerprint),
@@ -368,6 +410,35 @@ var kinds = map[Kind]kindDef{
 		"additionalProperties": js{"type": "string", "pattern": hexSHA.String()}, "description": "each archive/suite to the SHA-256 of its InRelease"}},
 	KindHostPorts:  sortedList(regexp.MustCompile(`^`+hostPattern+`:[1-9][0-9]{0,4}$`), 0, 16, allHostPorts, "sorted, unique, each port 1 to 65535"),
 	KindPrevDigest: pattern(regexp.MustCompile(`^([0-9a-f]{64}|absent)$`), nil),
+
+	KindSubject: withSchema(pattern(reSubject, validSubject), js{"maxLength": maxSubject,
+		"description": "a branch has no '..' or '//', and no trailing '/', '.' or '.lock'"}),
+	KindContentID:   pattern(regexp.MustCompile(`^(snap_[0-7][0-9A-HJKMNP-TV-Z]{25}|[0-9a-f]{40}|[0-9a-f]{64})$`), nil),
+	KindFact:        idOf(ids.Fact),
+	KindMessage:     idOf(ids.Message),
+	KindScope:       scope,
+	KindCLI:         enumOf("claude", "codex", "opencode"),
+	KindBusState:    busState,
+	KindUpdateState: enumOf("TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "TASK_STATE_FAILED"),
+	KindFactState:   enumOf("active", "quarantined", "forgotten"),
+	KindDecision:    enumOf("release", "reject"),
+	KindTitle:       title,
+	KindTime:        withSchema(unixMs, js{"description": "Unix time in ms"}),
+	KindAsks:        integerIn(0, MaxAsks),
+	KindWaitMs:      integerIn(0, MaxWaitMs),
+	KindTTLDays:     integerIn(1, MaxTTLDays),
+	KindParts:       partsOf(argMeta),
+	KindBusMessage: object(nil, col{"parts", partsOf(argMeta)}, col{"metadata?", argMeta}, col{"role?", unread}, col{"messageId?", unread},
+		col{"taskId?", unread}, col{"contextId?", unread}),
+	KindArtifacts: listOf(1, MaxArtifacts, object(nil, append(artifactCols(argMeta), col{"artifactId?", unread})...), ""),
+
+	KindBusTask: busTask,
+	KindBusMessages: rows(0, MaxMessages, nil, "", col{"from", agentName}, col{"at", unixMs}, col{"taskId", idOf(ids.Task)},
+		col{"message", storedMessage}),
+	KindAgentRows: rows(0, MaxAgents, nil, "", col{"name", agentName}),
+	KindFacts: rows(0, MaxFacts, nil, "", col{"id", idOf(ids.Fact)}, col{"scope", scope}, col{"title", title}, col{"body", textOf(0, MaxBody)},
+		col{"author", agentName}, col{"createdAt", unixMs}, col{"expiresAt?", unixMs}, col{"tainted", boolKind}, col{"approved", boolKind},
+		col{"bound", boolKind}),
 }
 
 // Valid reports whether v passes k. A string or a json.Number is checked as it is; any other value is read as its JSON

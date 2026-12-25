@@ -139,8 +139,10 @@ var CodeTable = []CodeDef{
 			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, or a tainted task's once its pushes tainted 4096 refs (#770), " +
 			"`ref_update_bytes` over the bytes 4096 take (413); " +
 			"`snapshots_task`: a task's workspace.snapshot count, `workspace.snapshots_task` (#30)"},
-	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar"}, HTTP: 409, Msg: "{op} is refused by a bus limit.", // cedar: hop-limit (§7)
-		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone},
+	// cedar: hop-limit; floor: rootd checks the limits of a bus.task.send; gate: a cancel (§7)
+	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar", "floor"}, HTTP: 409, Msg: "{op} is refused by a bus limit.",
+		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone,
+		WhatMsg: map[string]string{"not_cancelable": "{op}: TaskNotCancelableError: the task has ended."}},
 	{Name: "LEASE_HELD", Next: Retry, By: []string{"gate"}, HTTP: 409, Msg: "The lease is held; retry after {afterMs} ms.",
 		Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000, Note: "`afterMs` 30000; never names the holder"},
 	{Name: "NEEDS_SIGNATURE", Next: Wait, By: floorOnly, HTTP: 202,
@@ -205,15 +207,17 @@ var CodeTable = []CodeDef{
 		Remedy: rop},
 	{Name: "NESTED_SUBVOLUME", Next: Human, By: floorOnly, HTTP: 409, Msg: "The workspace holds a nested subvolume, so {op} is refused.",
 		Remedy: rhuman, Admin: "agentbox workspace check", Note: "name kept from §4.1"},
-	{Name: "AUDIT_UNAVAILABLE", Next: Retry, By: []string{"floor", "proxy", "keys", "git"}, HTTP: 503,
+	{Name: "AUDIT_UNAVAILABLE", Next: Retry, By: []string{"floor", "proxy", "keys", "git", "gate"}, HTTP: 503,
 		Msg: "The audit log is unavailable; retry after {afterMs} ms.", Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000,
 		Note: "auditd down or in disk-full mode"},
 	{Name: "EGRESS_NOT_ALLOWLISTED", Next: Ask, By: resolveBy, HTTP: 403, Msg: "This host:port is not on your egress list.",
-		Whats: []What{w("deputy_host", Human), w("session", Stop), w("app", Fix)}, Slots: []string{slotWhat}, Remedy: rop,
-		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone, "app": rfix}, Admin: "agentbox egress allow",
-		WhatMsg: map[string]string{"session": "An interactive session reaches only its model, and no egress list applies to it."},
+		Whats: []What{w("deputy_host", Human), w("session", Stop), w("app", Fix), w("chain", Stop)}, Slots: []string{slotWhat}, Remedy: rop,
+		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone, "app": rfix, "chain": rnone}, Admin: "agentbox egress allow",
+		WhatMsg: map[string]string{"session": "An interactive session reaches only its model, and no egress list applies to it.",
+			"chain": "An agent above this task may not reach this host:port, so this task may not either."},
 		Note: "remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`; `session`: a CONNECT on an attach session's socket to any host but an LLM vendor's, with no remedy (#90); " +
-			"`app`: an app's CONNECT to a host its manifest's egress list doesn't hold, fixed by a deploy that lists it (#750)"},
+			"`app`: an app's CONNECT to a host its manifest's egress list doesn't hold, fixed by a deploy that lists it (#750); " +
+			"`chain`: a host that this task's agent may reach and an agent above it in the chain may not, with no remedy (#953)"},
 	{Name: "EGRESS_WRONG_ROUTE", Next: Fix, By: []string{"proxy"}, HTTP: 400, Msg: "Wrong route for this request.",
 		Whats: ws(Fix, "llm_vendor", "plain_http"), Slots: []string{slotWhat, slotExpect}, Remedy: rfix, Note: "`llm_vendor` (use `:8081`), `plain_http`"},
 	{Name: "EGRESS_NAME_REJECTED", Next: Stop, By: resolveBy, HTTP: 403, Msg: "This name does not resolve to a public address.",

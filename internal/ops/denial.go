@@ -150,9 +150,12 @@ func ValidHost(h string) bool {
 	return reTLD.MatchString(l[len(l)-1])
 }
 
-func validRef(r string) bool {
-	return reRef.MatchString(r) && !strings.Contains(r, "..") && !strings.Contains(r, "//") && !strings.HasSuffix(r, "/") &&
-		!strings.HasSuffix(r, ".lock") && !strings.HasSuffix(r, ".")
+func validRef(r string) bool { return reRef.MatchString(r) && gitBranch(r) }
+
+// gitBranch: what git asks of a branch name beside the characters, which a pattern checks.
+func gitBranch(r string) bool {
+	return !strings.Contains(r, "..") && !strings.Contains(r, "//") && !strings.HasSuffix(r, "/") && !strings.HasSuffix(r, ".lock") &&
+		!strings.HasSuffix(r, ".")
 }
 
 // Clean drops every subject field that fails its grammar.
