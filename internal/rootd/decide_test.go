@@ -195,6 +195,7 @@ func TestLabelClause(t *testing.T) {
 		t.Fatalf("render's fixtures: %v", err)
 	}
 	g := newGitRig(t)
+	g.s.denyHour, g.s.denyTask = nil, nil // a DENY record is sent late, and would move the audit head between two asks
 	now := time.UnixMilli(1_800_000_000_000)
 	g.s.now = func() time.Time { return now }
 	g.s.fixed = func(kind string) string {

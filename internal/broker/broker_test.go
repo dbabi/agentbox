@@ -365,6 +365,8 @@ func TestAdmissionMemory(t *testing.T) {
 				}
 			})
 		})
+	var accepted atomic.Int64
+	s.Peer = func(net.Conn) (uint32, error) { accepted.Add(1); return uint32(os.Getuid()), nil }
 	sock := addTask(t, s, dir, id)
 	fill := bytes.Repeat([]byte("a"), 64<<10)
 	for _, c := range []struct {
@@ -394,6 +396,7 @@ func TestAdmissionMemory(t *testing.T) {
 		}
 	}
 	settle(t, s, id, 0)
+	accepted.Store(0)
 	var m0, m1 runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&m0)
@@ -406,7 +409,12 @@ func TestAdmissionMemory(t *testing.T) {
 		flood[i] = dial(t, sock)
 		io.WriteString(flood[i], "POST /x HTTP/1.1\r\nHost: x\r\n")
 	}
-	time.Sleep(100 * time.Millisecond) // the broker accepts them all
+	// what the broker allocates while it still accepts them would count as held
+	for end := time.Now().Add(10 * time.Second); accepted.Load() < int64(len(slow)+len(flood)); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the broker accepted %d of %d connections in 10 s", accepted.Load(), len(slow)+len(flood))
+		}
+	}
 	g := runtime.NumGoroutine() - g0
 	runtime.GC()
 	runtime.ReadMemStats(&m1)
