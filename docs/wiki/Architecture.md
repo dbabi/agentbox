@@ -1192,8 +1192,8 @@ It decides when a task's actions need a human signature.
 - **Why a taint change voids an approval:** each approval binds the taint state it saw.
   If that taint changed, rootd does not run the approved copy.
   It evaluates the operation again, and a tainted task then needs a new signature.
-- **How to see it:** `agentbox status`, on the box, has a line for each agent (below).
-  `agentbox agent list` says the same as JSON.
+- **How to see it:** `agentbox status`, on the box, has a line for each active agent (below).
+  `agentbox agent list` says the same as JSON, also for a removed agent.
   If the audit service doesn't answer, both say `unknown`, never `clean`.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
   It takes an SSH key on your laptop, never your phone.
