@@ -318,11 +318,10 @@ func TestTaskImageLoads(t *testing.T) {
 			t.Errorf("%s after the upgrade: %v, %q", a, rep, r.launch)
 		}
 	}
-	// the older image goes from an agent's podman a pass later, and its archive went with the record of the newer
-	for _, a := range []string{"claude", "codex"} {
-		if len(r.stores[a]) != 2 {
-			t.Errorf("%s's podman has %q right after the load", a, r.stores[a])
-		}
+	// the older image goes from an agent's podman a pass later, and its archive went with the record of the newer. Only
+	// claude's is sure to be there still: codex's load was not the pass's own, so the pass can come to codex after it
+	if len(r.stores["claude"]) != 2 {
+		t.Errorf("claude's podman has %q right after the load", r.stores["claude"])
 	}
 	r.set(func() { r.loading = nil })
 	r.ensure(t)
