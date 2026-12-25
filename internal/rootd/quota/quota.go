@@ -282,13 +282,13 @@ func Ensure() error {
 		if err != nil {
 			return err
 		}
-		if qs[id].hasParent(Parent) { // state/ and memory/, on a box from before #950
-			if _, err := run("btrfs", "qgroup", "remove", "--no-rescan", id, Parent, Agentbox); err != nil {
+		if qs[id].MaxExcl != o.max {
+			if _, err := run("btrfs", "qgroup", "limit", "-e", strconv.FormatUint(o.max, 10), id, Agentbox); err != nil {
 				return err
 			}
 		}
-		if qs[id].MaxExcl != o.max {
-			if _, err := run("btrfs", "qgroup", "limit", "-e", strconv.FormatUint(o.max, 10), id, Agentbox); err != nil {
+		if qs[id].hasParent(Parent) { // state/ and memory/, on a box from before #950: never without a limit
+			if _, err := run("btrfs", "qgroup", "remove", "--no-rescan", id, Parent, Agentbox); err != nil {
 				return err
 			}
 		}
@@ -448,7 +448,7 @@ func checkOwned(qs map[string]Qgroup, rootID func(string) (string, error)) error
 		if err != nil {
 			return err
 		}
-		if qs[id].hasParent(Parent) {
+		if under(qs, id, Parent) {
 			return fmt.Errorf("quota: %s (%s) is under %s, so agents that fill %s stop its service", o.dir, id, Parent, Parent)
 		}
 		if qs[id].MaxExcl != o.max {

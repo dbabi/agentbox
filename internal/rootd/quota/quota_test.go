@@ -110,13 +110,14 @@ func TestCheckOwned(t *testing.T) {
 		return ids[p], nil
 	}
 	good := func() map[string]Qgroup {
-		return map[string]Qgroup{"0/259": {MaxExcl: 256 << 20}, "0/263": {MaxExcl: 1 << 30}, "0/264": {MaxExcl: 1 << 30}, "2/0": {MaxRfer: 1}}
+		return map[string]Qgroup{"0/259": {MaxExcl: 256 << 20}, "0/263": {MaxExcl: 1 << 30}, "0/264": {MaxExcl: 1 << 30}, "1/9": {Parents: []string{"2/0"}}, "2/0": {MaxRfer: 1}}
 	}
 	if err := checkOwned(good(), rootID); err != nil {
 		t.Fatal(err)
 	}
 	for p, id := range ids {
-		for name, q := range map[string]Qgroup{"in 2/0": {MaxExcl: good()[id].MaxExcl, Parents: []string{"2/0"}}, "no limit": {}, "a lower limit": {MaxExcl: good()[id].MaxExcl - 1}} {
+		for name, q := range map[string]Qgroup{"in 2/0": {MaxExcl: good()[id].MaxExcl, Parents: []string{"2/0"}}, "in a group of 2/0": {MaxExcl: good()[id].MaxExcl, Parents: []string{"1/9"}},
+			"no limit": {}, "a lower limit": {MaxExcl: good()[id].MaxExcl - 1}} {
 			qs := good()
 			qs[id] = q
 			if err := checkOwned(qs, rootID); err == nil || !strings.Contains(err.Error(), p) {
