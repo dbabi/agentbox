@@ -580,6 +580,9 @@ func TestAttachSessionNotGone(t *testing.T) {
 		"proxy revoke " + id, "keys revoke " + id, "audit RESULT executed"}; !slices.Equal(f.log(), want) {
 		t.Fatalf("events %q, want %q (no WRITER_DEL: the session may still write)", f.log(), want)
 	}
+	if _, err := os.Stat(p.Codex); err != nil {
+		t.Fatalf("the CODEX_HOME of a session that still has processes: %v", err)
+	}
 
 	os.RemoveAll(cg) // its processes are gone
 	f.reset()
@@ -591,6 +594,9 @@ func TestAttachSessionNotGone(t *testing.T) {
 	}
 	if ev := f.log(); !slices.Equal(fr.stopped, []string{id, id}) || !slices.Contains(ev, "audit WRITER_DEL") || !slices.Contains(ev, "audit RESULT executed") {
 		t.Fatalf("rescan: stopped %q, events %q", fr.stopped, ev)
+	}
+	if _, err := os.Stat(p.Codex); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CODEX_HOME once the session ended: %v", err)
 	}
 }
 
@@ -971,9 +977,9 @@ func TestAttachTextUnreadable(t *testing.T) {
 	}
 }
 
-// #954: an attach removes its CODEX_HOME while the agent is still blocked. After that the agent's next attach can have its own
-// there, with the standing text, while this one still waits for its client to close.
-func TestAttachKeepsNextCodexHome(t *testing.T) {
+// #954: an attach that is over takes nothing from the agent's next one, which can start as soon as the block is gone: not its
+// CODEX_HOME, with the standing text in it, and not its mark as live, without which an attach rescan would stop it.
+func TestAttachKeepsNextSession(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
 	}
@@ -989,49 +995,65 @@ func TestAttachKeepsNextCodexHome(t *testing.T) {
 	os.MkdirAll(p.SessionHome, 0o700)
 	os.MkdirAll(filepath.Dir(file), 0o755)
 	os.WriteFile(file, []byte("Answer in German.\n"), 0o644)
-	audit := func(map[string]any) error { return nil }
+	// the first session ends at once. Its RESULT, which comes once its block is gone, waits until the second session runs
+	var once sync.Once
+	unblocked, running, end := make(chan bool), make(chan bool), make(chan bool)
+	release := make(chan bool)
+	audit := func(r map[string]any) error {
+		if r["type"] == "RESULT" {
+			once.Do(func() { unblocked <- true; <-release })
+		}
+		return nil
+	}
 	tk := &tasks{db: db, audit: audit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
 		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
-	n, running, end := 0, make(chan bool), make(chan bool)
+	n := 0
 	s := &server{db: db, tasks: tk, audit: audit, cfg: Config{AttachRoot: root, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
 		Attach: &fakeRunner{run: func(attach.Session) error {
-			if n++; n == 2 { // the first session ends at once, the second when the test says so
+			if n++; n == 2 {
 				running <- true
 				<-end
 			}
 			return nil
 		}}}}
-	start := func() (*net.UnixConn, chan bool) {
+	start := func(ready chan bool) (over func()) {
+		t.Helper()
 		cli, srv := pair(t)
 		done := make(chan bool)
 		go func() {
 			s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+			srv.Close()
 			close(done)
 		}()
-		return cli, done
+		select {
+		case <-ready:
+		case <-done:
+			out, _ := io.ReadAll(cli)
+			t.Fatalf("attach: %s", out)
+		}
+		return func() {
+			io.Copy(io.Discard, cli)
+			cli.CloseWrite()
+			<-done
+		}
 	}
-	one, done1 := start()
-	if out, _ := io.ReadAll(one); !strings.Contains(string(out), "session exited 0") {
-		t.Fatalf("the first attach: %s", out)
-	}
-	two, done2 := start()
-	select {
-	case <-running:
-	case <-done2:
-		out, _ := io.ReadAll(two)
-		t.Fatalf("the second attach: %s", out)
-	}
-	one.CloseWrite()
-	<-done1
+	first := start(unblocked)
+	second := start(running)
+	close(release)
+	first()
 	if b, err := os.ReadFile(filepath.Join(p.Codex, "AGENTS.md")); string(b) != "Answer in German.\n" {
 		t.Errorf("once the first attach is over, the second session's standing text is %q, %v", b, err)
 	}
+	if rep := s.rescan("at", false); rep["error"] != "the attach is live: rescan after it ends" {
+		t.Errorf("a rescan while the second session runs: %v", rep)
+	}
 	close(end)
-	io.Copy(io.Discard, two)
-	two.CloseWrite()
-	<-done2
+	second()
 	if _, err := os.Lstat(p.Codex); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("CODEX_HOME after both sessions: %v", err)
+	}
+	if rep := s.rescan("at", false); rep["ok"] != true || rep["blocked"] != false {
+		t.Errorf("a rescan after both sessions: %v", rep)
 	}
 }
 

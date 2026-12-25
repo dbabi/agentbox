@@ -36,9 +36,9 @@
 #               and agentbox mcp's 44 tools (no WebSearch). Bumping the Claude Code pin means running this gate.
 #          #954 agentbox procedural set stores a line with the canary, and show prints it, without root too. The line is
 #               in every model request of the --cli claude, codex and opencode tasks, and of Claude Code and Codex typed
-#               in an attach --cli bash session. The stored file and the files that a start generates from it are root's,
-#               0644, and the audit log has the line's SHA-256 and length alone. Once no text is set, the next claude and
-#               codex tasks send model requests without the line.
+#               in an attach --cli bash session. The stored file, the files that a task's start generates from it and the
+#               session's Claude Code settings are root's, 0644. The audit log has the line's SHA-256 and length alone.
+#               Once no text is set, the next claude and codex tasks send model requests without the line.
 #          #123 a task writes .vscode/tasks.json (runOn folderOpen), a nested repo sub/.git and a venv named env/,
 #               and (#182) a venv at the workspace root, a bare repo and a git dir's commondir target: the next attach
 #               is refused naming each, until --ack-control-changes quotes the digest the refusal printed; git in
@@ -386,8 +386,8 @@ postlude() { cat <<'EOF'
 for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
 systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service
 rm -f $RS/agentboxd.service.d/50-cli.conf /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /usr/bin/opencode /workspace
-$B procedural set --file /dev/null # checks' standing text (#954)
 systemctl daemon-reload; systemctl restart agentboxd
+check "#954 no standing text is left" '$B procedural set --file /dev/null && [ ! -s /var/lib/agentbox/control/procedural/INSTRUCTIONS.md ]'
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
@@ -509,7 +509,7 @@ import json, sys
 log, ok = [json.loads(l) for l in open(sys.argv[1])], True
 for ua in sys.argv[3:]:
     has = ["CANARY-cli-gate-4b1d" in r["body"] for r in log
-           if r["line"].startswith(("POST /anthropic/v1/messages?", "POST /openai/v1/responses ")) and
+           if r["line"].replace("?", " ").split()[:2] in (["POST", "/anthropic/v1/messages"], ["POST", "/openai/v1/responses"]) and
            any(h.lower().startswith("user-agent: " + ua) for h in r["headers"])]
     print("%s %d model requests, %d with the canary" % (ua, len(has), sum(has)))
     ok = ok and has != [] and (all(has) if sys.argv[2] == "all" else not any(has))
@@ -519,8 +519,8 @@ STORED=/var/lib/agentbox/control/procedural/INSTRUCTIONS.md
 echo "CANARY-cli-gate-4b1d: the box instructions reach the model." > $G/text
 SUM=$(sha256sum < $G/text | cut -d" " -f1) LEN=$(wc -c < $G/text)
 check "#954 agentbox procedural set stores the text and prints its length and SHA-256, and show prints it, to a user who is not root too" '
-  $B procedural set --file $G/text > $G/set; cat $G/set; [ "$(cat $G/set)" = "{\"bytes\":$LEN,\"ok\":true,\"sha256\":\"$SUM\"}" ] && cmp $STORED $G/text &&
-  as $B procedural show | cmp - $G/text'
+  $B procedural set --file $G/text > $G/set && cat $G/set && [ "$(cat $G/set)" = "{\"bytes\":$LEN,\"ok\":true,\"sha256\":\"$SUM\"}" ] &&
+  cmp $STORED $G/text && as $B procedural show > $G/shown && cmp $G/shown $G/text'
 check "  ... and the audit log has its length and SHA-256, and not the text" 'cat /var/lib/agentbox/audit/seg-*.jsonl > $G/audit; grep "\"name\":\"procedural.set\"" $G/audit | tail -1 > $G/intent
   cat $G/intent; grep -qF "\"args\":{\"body\":{\"len\":$LEN,\"sha256\":\"$SUM\"}}" $G/intent && ! grep -q CANARY-cli-gate-4b1d $G/audit'
 k=$(n keys) c=$(connects)

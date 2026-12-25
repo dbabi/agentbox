@@ -376,7 +376,12 @@ func (s *server) endSession(agent, id string) error {
 	if err := s.stopSession(agent, id, uid); err != nil {
 		return err
 	}
-	if err := attach.RemoveRun(attach.AgentPaths(s.attachRoot(), agent, id)); err != nil {
+	// not once a rescan lifted this session's block: the agent's next attach has its CODEX_HOME in the same place (#954)
+	b, _, err := attach.Blocked(s.db, agent)
+	if err == nil && b.Session == id {
+		err = attach.RemoveRun(attach.AgentPaths(s.attachRoot(), agent, id))
+	}
+	if err != nil {
 		log.Printf("attach session %s of %s: CODEX_HOME: %v", id, agent, err)
 	}
 	s.tasks.auditLater(map[string]any{"type": "WRITER_DEL", "holder": "session:" + id})

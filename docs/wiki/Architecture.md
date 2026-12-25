@@ -484,13 +484,15 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
 - An agent gets a new text when its next task or session starts.
 - In a task, Claude Code, Codex and opencode read it. In a session, Claude Code and Codex do, also when you type `claude` or `codex` in a `bash` session.
   An opencode that you start there by hand reads the text of the agent's last task.
+  What runs in a session can change Codex's copy of the text, but only until that session ends.
 - Each model request carries the whole text, so keep it short.
   It is no place for a secret: every agent, every user of the box and your model vendors can read it.
 - A set is refused, with the line and the reason, and changes nothing, if the text has:
   - more than 32,768 bytes;
   - a byte that isn't UTF-8, or the character U+FFFD, which stands for such a byte;
   - a control or hidden character. Newline and tab are fine, and so are the two joiners that Persian and many emoji need;
-  - an `@` path into the workspace, such as `@/workspace/notes.md`. Claude Code would load that file as a part of the text, and an agent can write it. Write the path without the `@`.
+  - an `@` path into or through the workspace, such as `@/workspace/notes.md`. Claude Code would load that file as a part of the text, and an agent can write it. Write the path without the `@`.
+    An `@` path below `/proc` is refused too, because it can lead there.
 - If rootd can't read the stored text, no task and no session starts, and the error names the file.
 
 ### Stopping a task

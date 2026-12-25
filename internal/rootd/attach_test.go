@@ -307,6 +307,17 @@ func TestSessionSweep(t *testing.T) {
 	if got := writerDels(r, 1); !slices.Equal(sr.calls(), []string{busy, live, live}) || !slices.Equal(f.log(), want[2:]) || !slices.Equal(got, []string{"session:" + live}) {
 		t.Fatalf("rescan of a live block: stopped %q, calls %q, WRITER_DEL %q", sr.calls(), f.log(), got)
 	}
+
+	// a sweep that comes to claude's session late: a rescan has lifted its block, and the next session's CODEX_HOME is there
+	attach.End(r.db, "claude", live, nil)
+	attach.Begin(r.db, "claude", ids.New(ids.Session), time.Now())
+	os.MkdirAll(codex[live], 0o700)
+	if err := s.endSession("claude", live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(codex[live]); err != nil {
+		t.Fatalf("the next session's CODEX_HOME after the end of an earlier one: %v", err)
+	}
 }
 
 // #210: attach.rescan of a session that outlived a rootd restart keeps the block, even with --ack-restart, while the

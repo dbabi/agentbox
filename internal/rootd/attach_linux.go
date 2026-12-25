@@ -81,7 +81,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		return
 	}
 	s.live.Store(r.Name, id)
-	defer s.live.Delete(r.Name)
+	// not Delete: once this block is gone, the agent's next attach has its own mark (#954)
+	defer s.live.CompareAndDelete(r.Name, id)
 	unblock := func() { attach.End(s.db, r.Name, id, nil) } // nothing ran: no scan to wait for
 	p := attach.AgentPaths(root, r.Name, id)
 	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
@@ -270,7 +271,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
-	attach.RemoveRun(p) // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+	if gone == nil {
+		attach.RemoveRun(p) // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+	}
 
 	tokens, serr := seen.All()
 	serr = errors.Join(werr, serr)
