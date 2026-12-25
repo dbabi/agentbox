@@ -139,14 +139,15 @@ refused() {
   : > $N/in; nofence $N/attach.out $B attach --agent uk --cli bash && return 1; cat $N/attach.out
   grep -qF "$1" $N/attach.out && [ "$(sq 'select count(*) from task_registry')" = "$n" ]
 }
-# mark: the kernel step's alerts so far. heard: its ALERTs since then, one a line. told N TEXT: since then ntfy got N of its
-# alerts, which say TEXT. alerted TEXT WORDS...: one ALERT, whose record holds each of WORDS, and one ntfy alert, TEXT
+# mark: the kernel step's alerts so far, up to a new second, as ntfy's cache has whole ones. heard: its ALERTs since then, one
+# a line. told N TEXT: since then ntfy got N of its alerts, which say TEXT. alerted TEXT WORDS...: one ALERT, whose record
+# holds each of WORDS, and one ntfy alert, TEXT; the second between gives the other outbox its time
 kernel_alerts() { cat $M/audit/*.jsonl | grep '"type":"ALERT"' | grep -e '"reason":"kernel_stale"' -e '"reason":"kernel_floor"' -e '"reason":"lists_stale"'; }
-mark() { kernel_alerts | wc -l > $N/heard; date +%s > $N/since; }
+mark() { sleep 1; kernel_alerts | wc -l > $N/heard; date +%s > $N/since; }
 heard() { kernel_alerts | tail -n +$(( $(cat $N/heard) + 1 )); }
 told() { [ "$(q /var/lib/ntfy/cache.db "select count(*) || ' ' || coalesce(sum(instr(message, ?) = 1), 0) from messages where topic=? and title='agentbox: kernel' and time>=?" "$2" "$(cat $M/control/ntfy/alerts.topic)" "$(cat $N/since)")" = "$1 $1" ]; }
 alerted() {
-  within 60 told 1 "$1"; r=$?; shift; heard > $N/heard.out; cat $N/heard.out; [ $r = 0 ] && [ "$(wc -l < $N/heard.out)" = 1 ] || return 1
+  within 60 told 1 "$1"; r=$?; shift; sleep 1; heard > $N/heard.out; cat $N/heard.out; [ $r = 0 ] && [ "$(wc -l < $N/heard.out)" = 1 ] || return 1
   for w; do grep -qF "$w" $N/heard.out || { echo "no $w"; return 1; }; done
 }
 quiet() { sleep 5; [ -z "$(heard)" ] && told 0 ""; }
