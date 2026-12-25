@@ -74,7 +74,7 @@ Not built yet:
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
-Every gate ran on an amd64 UEFI VM with Secure Boot on. One check fails there, because the runner is slow: one of the audit log ([#878](https://github.com/dbabi/agentbox/issues/878)).
+Every gate ran on an amd64 UEFI VM with Secure Boot on. One check of the audit log fails there, because the runner's disk is slow ([#878](https://github.com/dbabi/agentbox/issues/878)).
 Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
 The milestone 2 to 6 gates ran in `none` mode only, except the keys broker's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.
