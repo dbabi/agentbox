@@ -355,6 +355,22 @@ func TestRootsNested(t *testing.T) {
 	}
 }
 
+// #946: each check of a workspace finds the same git dirs. b is one only through a's commondir, so b/x/commondir is not
+// followed: git takes no dir without a HEAD as its git dir.
+func TestRootsSame(t *testing.T) {
+	ws := t.TempDir()
+	for f, b := range map[string]string{"a/HEAD": "ref: refs/heads/main\n", "a/commondir": "../b\n", "b/config": "",
+		"b/x/commondir": "../../c\n", "c/config": "", "c/hooks/h": ""} {
+		os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755)
+		os.WriteFile(filepath.Join(ws, f), []byte(b), 0o644)
+	}
+	for i := range 100 {
+		if r, err := FindRoots(ws, free); err != nil || !slices.Equal(r.GitDirs, []string{"a", "b"}) {
+			t.Fatalf("check %d: git dirs %q, %v", i, r.GitDirs, err)
+		}
+	}
+}
+
 // #206: a .git or commondir file is read as git reads it, up to git's 1 MiB limit for a .git file. One FindRoots can't
 // read in full, or whose path git and other readers could take differently, fails it. A bare repo can keep its
 // objects and refs in the dir its commondir names.
