@@ -16,7 +16,7 @@ At the time of writing:
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
-- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change one, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. The binary is not on the box's `PATH`, so give its full path there, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
+- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change one, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. This wiki gives the binary's full path on the box, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. The name `agentbox` alone works too. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - An installed box cannot update its agentbox release. A new release means a reinstall.
 
 ### Which agents run in it?
