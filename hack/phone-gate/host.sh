@@ -1,8 +1,15 @@
 # The Mac's half of hack/phone-gate.sh, which hack/app-gate.sh's exposure stage sources too: the laptop CLI, the stand-in
 # tailscale, and a browser on the stand-in front. The gate that sources it sets VM and LOG, and defines log, die and root.
 # shellcheck shell=sh
-# the browser: Chrome for Testing for mac-arm64, pinned by its version and its zip's SHA-256
-CFT_VERSION=158.0.8127.107 CFT_SHA256=e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300
+# the browser: Chrome for Testing for this host, pinned by its version and its zip's SHA-256. As in vm.sh, a Mac is an
+# Apple Silicon one, and uname says x86_64 there to a shell under Rosetta
+CFT_VERSION=158.0.8127.107
+case $(uname -s)/$(uname -m) in
+Darwin/*) CFT=mac-arm64 CFT_SHA256=e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300
+  CFT_BIN="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
+Linux/x86_64) CFT=linux64 CFT_SHA256=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7 CFT_BIN=chrome ;;
+*) CFT='' ;;
+esac
 # hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
 hcheck() { n=$1; shift; if "$@" >>"$LOG" 2>&1; then log "PASS $n"; else log "FAIL $n"; fi; }
 # guestbin NAME: hack/phone-gate/NAME built for the VM, at /tmp/NAME there
@@ -54,13 +61,13 @@ lapprove() { mac "$1" approve --box pgbox --ssh-config "$L/ssh.conf" --key "$2" 
 # chrome: $CHROME, pinned Chrome for Testing, kept beside the ISOs; the download is checked against its SHA-256 before it
 # unpacks
 chrome() {
-  [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "this stage runs pinned Chrome for Testing for an Apple Silicon Mac"
-  CD=${AGENTBOX_ISO_DIR:-$VM}/cft-$CFT_VERSION
-  CHROME="$CD/x/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+  [ -n "$CFT" ] || die "this stage runs pinned Chrome for Testing, for an Apple Silicon Mac or amd64 Linux"
+  CD=${AGENTBOX_ISO_DIR:-$VM}/cft-$CFT-$CFT_VERSION
+  CHROME="$CD/x/chrome-$CFT/$CFT_BIN"
   [ -x "$CHROME" ] || {
     rm -rf "$CD.new" && mkdir -p "$CD.new/x" &&
-      curl -fsS -m 900 -o "$CD.new/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/mac-arm64/chrome-mac-arm64.zip" &&
-      [ "$(shasum -a 256 "$CD.new/chrome.zip" | cut -d ' ' -f 1)" = "$CFT_SHA256" ] && ditto -x -k "$CD.new/chrome.zip" "$CD.new/x" && mv "$CD.new" "$CD" ||
+      curl -fsS -m 900 -o "$CD.new/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/$CFT/chrome-$CFT.zip" &&
+      [ "$(shasum -a 256 "$CD.new/chrome.zip" | cut -d ' ' -f 1)" = "$CFT_SHA256" ] && unzip -q "$CD.new/chrome.zip" -d "$CD.new/x" && mv "$CD.new" "$CD" ||
       die "Chrome for Testing $CFT_VERSION: no download, or not the pinned SHA-256"; }
 }
 # browser SPKI NAME[,NAME...]: that Chrome, headless, driven at $L/c/s (b CMD...), after chrome and laptop. Each NAME

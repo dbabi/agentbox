@@ -1,6 +1,6 @@
 #!/bin/sh
 # The cross-cutting ask gates (PLAN.md rows 9-10 and 11-12; ARCHITECTURE.md §4.2, §5.2-§5.6, §9, §10; issues #26, #32) on
-# the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, apps and decide, on the
+# the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, apps and decide, on the
 # merged head and with no other VM up: what a task sees of its asks, of another agent and of its own denials.
 #   hack/v53-gate.sh [install|release|setup|asks|isolation|oracle|latency|decode|apps|applatency|decide|deploy ...]
 #   default: install setup asks isolation oracle latency decode apps applatency decide deploy
