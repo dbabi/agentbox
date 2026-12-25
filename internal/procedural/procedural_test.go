@@ -15,7 +15,8 @@ func TestCheck(t *testing.T) {
 	}
 	for _, c := range []struct{ line, want string }{
 		{strings.Repeat("a", Max-1), "line 2: the text is longer than 32768 bytes"}, // with the line before it
-		{"a\xffb", "line 2: a byte is not UTF-8"},
+		{"a\xffb", "line 2: a byte that is not UTF-8, or U+FFFD in its place"},
+		{"a\ufffdb", "line 2: a byte that is not UTF-8, or U+FFFD in its place"},
 		{"a\u202eb", "line 2: U+202E is a control or hidden character"},
 		{"a\U000e0041b", "line 2: U+E0041 is a control or hidden character"},
 		{"a\r", "line 2: U+000D is a control or hidden character"},

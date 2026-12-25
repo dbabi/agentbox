@@ -134,7 +134,7 @@ func TestProceduralSetOrder(t *testing.T) {
 		{"the first text", setText(one), "", ok(one), []string{intent(one, "(none)"), executed(one)}, one},
 		{"no body", `{"op":"procedural.set"}`, "", noBody, nil, one},
 		{"a null body", `{"op":"procedural.set","body":null}`, "", noBody, nil, one},
-		{"a body that is no text", `{"op":"procedural.set","body":["a"]}`, "", noBody, nil, one},
+		{"a body that is no text", `{"op":"procedural.set","body":["a"]}`, "", `{"ok":false,"reason":"bad_request"}`, nil, one},
 		{"no ACK for the INTENT", setText(two), "INTENT", `{"error":"audit: the INTENT was not ACKed, nothing changed: no ACK","ok":false}`, []string{intent(two, one)}, one},
 		{"no ACK for the RESULT", setText(two), "RESULT", `{"error":"the text changed, but its audit RESULT was not ACKed: no ACK","ok":false}`, []string{intent(two, one), executed(two)}, two},
 		{"no text", setText(""), "", ok(""), []string{intent("", two), executed("")}, ""},
@@ -159,7 +159,7 @@ func TestProceduralSetOrder(t *testing.T) {
 	b.nack = ""
 	why := (&fs.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}).Error()
 	rep, audit := b.send(sockAdmin, setText(one))
-	if want := []string{intent(one, "(none)"), `{"detail":"` + why + `","opId":"OP","status":"failed","type":"RESULT"} file=(none)`}; rep != `{"error":"INSTRUCTIONS.md was not written: `+why+`","ok":false}` || !slices.Equal(audit, want) {
+	if want := []string{intent(one, "(none)"), `{"detail":"` + why + `","opId":"OP","status":"failed","type":"RESULT"} file=(none)`}; rep != `{"error":"writing INSTRUCTIONS.md failed: `+why+`","ok":false}` || !slices.Equal(audit, want) {
 		t.Fatalf("a file that can't be written: %s\naudit %q\nwant %q", rep, audit, want)
 	}
 }
@@ -180,8 +180,9 @@ func TestProceduralTexts(t *testing.T) {
 		}
 	}
 	refused(setText(strings.Repeat("a", 32769)), "line 1: the text is longer than 32768 bytes")
-	refused(`{"op":"procedural.set","body":"a\nb`+"\xff"+`c"}`, "line 2: a byte is not UTF-8") // which JSON would make U+FFFD
-	refused(`{"op":"procedural.set","body":"\ufffda\n`+"\xc3"+`"}`, "line 2: a byte is not UTF-8")
+	for _, b := range []string{"\xff", "\ufffd", `\ud800`} { // JSON makes the first and the last U+FFFD too
+		refused(`{"op":"procedural.set","body":"a\nb`+b+`c"}`, "line 2: a byte that is not UTF-8, or U+FFFD in its place")
+	}
 	for _, r := range []rune{0, 0x1b, '\r', 0x7f, 0x85, 0x200b, 0x202e, 0xe0041} {
 		refused(setText("a\nb"+string(r)+"c\n"), fmt.Sprintf("line 2: U+%04X is a control or hidden character", r))
 	}
@@ -193,7 +194,7 @@ func TestProceduralTexts(t *testing.T) {
 	}
 
 	for _, text := range []string{strings.Repeat("a", 32767) + "\n", "\ta\tb\n", "\U0001f469\u200d\U0001f4bb and \u0646\u200c\u0627\n", "@/components/button", "@octocat", "@org/team",
-		"me@example.com", "react@~18.2.0", "@{u}..HEAD", "a\ufffdb", "/workspace/notes.md"} {
+		"me@example.com", "react@~18.2.0", "@{u}..HEAD", "/workspace/notes.md"} {
 		if rep, audit := b.send(sockAdmin, setText(text)); !strings.Contains(rep, `"ok":true`) || len(audit) != 2 || b.stored() != text {
 			t.Errorf("%.80q: %s, stored %.80q", text, rep, b.stored())
 		}

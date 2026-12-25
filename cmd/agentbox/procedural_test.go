@@ -62,7 +62,7 @@ func TestProceduralSetCLI(t *testing.T) {
 		{nil, "procedural set: --file is required (--file /dev/null sets no text)"},
 		{[]string{"--file", ""}, "procedural set: --file is required (--file /dev/null sets no text)"},
 		{refused("long", strings.Repeat("a", procedural.Max+1)), in + "long: line 1: the text is longer than 32768 bytes; nothing was sent"},
-		{refused("utf8", "a\n\xff"), in + "utf8: line 2: a byte is not UTF-8; nothing was sent"},
+		{refused("utf8", "a\n\xff"), in + "utf8: line 2: a byte that is not UTF-8, or U+FFFD in its place; nothing was sent"},
 		{refused("bidi", "a\nb\u202e"), in + "bidi: line 2: U+202E is a control or hidden character; nothing was sent"},
 		{refused("import", "a\n\nsee @/workspace/a.md"), in + "import: line 3: @/workspace/a.md imports a file that an agent can write: write the path without the @; nothing was sent"},
 		{[]string{"--file", dir + "/none"}, "open " + dir + "/none: no such file or directory"},

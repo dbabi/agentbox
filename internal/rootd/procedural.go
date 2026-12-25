@@ -1,10 +1,8 @@
 package rootd
 
 import (
-	"encoding/json"
 	"log"
 	"path/filepath"
-	"unicode/utf8"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -19,10 +17,10 @@ func (t *tasks) proceduralPath() string { return procedural.File(filepath.Dir(t.
 // the check, which sends no INTENT for a refused text, the INTENT with body as {sha256, len}, after its ACK the file, then
 // the RESULT. The files of the agents change at their next starts (writeExports, attach.Prepare).
 func (t *tasks) proceduralSet(r request) reply {
-	text, ok := sentText(r.Body)
-	if !ok {
+	if r.Body == nil {
 		return reply{"ok": false, "error": "procedural.set needs body: the whole text, empty for no text"}
 	}
+	text := *r.Body
 	if err := procedural.Check(text); err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
@@ -43,30 +41,11 @@ func (t *tasks) proceduralSet(r request) reply {
 	log.Printf("procedural.set %s: %d bytes: %v; its RESULT: %v", id, len(text), err, aerr)
 	switch {
 	case err != nil:
-		return reply{"ok": false, "error": "INSTRUCTIONS.md was not written: " + err.Error()}
+		return reply{"ok": false, "error": "writing INSTRUCTIONS.md failed: " + err.Error()}
 	case aerr != nil:
 		return reply{"ok": false, "error": "the text changed, but its audit RESULT was not ACKed: " + aerr.Error()}
 	}
 	return reply{"ok": true, "bytes": len(text), "sha256": sum["sha256"]}
-}
-
-// sentText is the text in body, a JSON string, as it was sent. encoding/json reads a byte that is not UTF-8 as U+FFFD, and
-// rootd must not store a text that nobody sent. So the text ends with the first such byte here, and the check refuses it.
-func sentText(body json.RawMessage) (text string, ok bool) {
-	bad := ""
-	for i := 0; i < len(body); {
-		r, n := utf8.DecodeRune(body[i:])
-		if r == utf8.RuneError && n == 1 {
-			body, bad = append(body[:i:i], '"'), string(body[i:i+1])
-			break
-		}
-		i += n
-	}
-	var s *string // null is no text either
-	if json.Unmarshal(body, &s) != nil || s == nil {
-		return "", false
-	}
-	return *s + bad, true
 }
 
 // writeExports writes agent's generated files for a task's start, with the standing text stored now.

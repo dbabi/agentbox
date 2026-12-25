@@ -41,8 +41,8 @@ func Check(text string) error {
 	n := 0
 	for line := range strings.SplitSeq(text, "\n") {
 		n++
-		if !utf8.ValidString(line) {
-			return fmt.Errorf("line %d: a byte is not UTF-8", n)
+		if strings.ContainsRune(line, utf8.RuneError) { // a request's JSON turns such a byte into U+FFFD
+			return fmt.Errorf("line %d: a byte that is not UTF-8, or U+FFFD in its place", n)
 		}
 		if i := strings.IndexFunc(line, hidden); i >= 0 {
 			r, _ := utf8.DecodeRuneInString(line[i:])

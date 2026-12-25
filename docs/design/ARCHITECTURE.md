@@ -1263,7 +1263,8 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   - **Interactive sessions** get the text at their own start (§4.2).
   - If rootd can't read the text, no task or session starts, and the error names the file. Better no agent than one without its owner's rules.
   - **Refused texts.** The answer names the line and the reason, and a refused text sends no INTENT. rootd refuses:
-    - more than 32,768 bytes, or bytes that aren't UTF-8. 32 KiB is where Codex 0.171.0 starts to warn about an `AGENTS.md`, though it sends a longer one whole;
+    - more than 32,768 bytes. That is where Codex 0.171.0 starts to warn about an `AGENTS.md`, though it sends a longer one whole;
+    - a byte that isn't UTF-8, or the character U+FFFD, which JSON puts in its place on the way to rootd;
     - a control or hidden character (Unicode categories `Cc` and `Cf`) other than newline, tab, U+200C and U+200D. A text copied from a web page can hold instructions that nobody sees;
     - an import from the workspace, such as `@/workspace/notes.md`. Claude Code would load the file as a part of the text, and an agent can write it. The check looks at every `@`, whatever Markdown stands around it, and reads the path as Claude Code 2.1.330 does (#921). It goes up to white space, with `\ ` for a space. It starts at `/opt/agentbox/exports`, or at the home for `~/`, and HTML comments in its line are taken out of it. A path that only passes through the workspace is refused too, since Markdown can end an import early. So is one below `/proc`, where a task's working directory is a link to the workspace. Every other `@` path passes: names such as `@/components/button` are common in code.
 

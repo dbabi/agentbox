@@ -842,8 +842,8 @@ type request struct {
 	All    bool    `json:"all,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
 	Policy *string `json:"policy,omitempty"`
-	// procedural.set (§8): the whole standing text, raw, as a string would hide a byte that is not UTF-8 (sentText)
-	Body json.RawMessage `json:"body,omitempty"`
+	// procedural.set (§8): the whole standing text
+	Body *string `json:"body,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
 	// matched its files, the matches shaped like a canary, by SHA-256 (#420), and how many new commits it has (#136)
 	Repo    string       `json:"repo,omitempty"`
