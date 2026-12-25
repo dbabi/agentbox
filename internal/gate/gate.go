@@ -135,7 +135,7 @@ type Server struct {
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
 	state *bus.DB
 	parts []storePart
-	owed  []string // the live tasks whose row Rebind found final: Keep sends their task.stop again
+	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
 	// the pauses before a task.stop, and an end, that didn't get through go out again; tests shorten them
 	stopEvery, endEvery time.Duration
 }
@@ -211,11 +211,10 @@ func (s *Server) Control(line []byte) map[string]any {
 		}
 		return map[string]any{"ok": true, "socket": s.sockPath(r.Task)}
 	case "revoke":
-		had := s.revoke(r.Task)
-		if s.state != nil {
-			s.revoked(r.Task, r.Reason) // a task with no socket has a row too
+		if s.state == nil {
+			return map[string]any{"ok": s.revoke(r.Task)}
 		}
-		return map[string]any{"ok": had}
+		return map[string]any{"ok": s.revokeFor(r.Task, r.Reason)}
 	case "app.register":
 		if s.Apps == nil {
 			break
@@ -794,7 +793,8 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		ProbeMS   int64             `json:"probeMs"`
 		Denials   []json.RawMessage `json:"denials"`
 	}
-	if r.Params == nil || d.Decode(&res) != nil {
+	// an exit code has 8 bits, and rootd's JSON reader keeps whole numbers up to 2^53
+	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.OutputLen > 1<<53 {
 		return rpcError(r.ID, -32602, "invalid params", nil)
 	}
 	state := bus.Completed
@@ -823,7 +823,7 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 			result.Probe = probe
 		}
 	}
-	tainted := s.taintOf(t.id).tainted
+	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it
 	var first bool
 	if err := s.state.Write(context.Background(), func(tx *sql.Tx) (err error) {
 		if first, err = s.end(tx, t.id, state, ""); err != nil {
@@ -872,7 +872,11 @@ func (s *Server) Rebind(list []byte) error {
 		for _, t := range r.Tasks {
 			live[t.Task] = true
 		}
-		if err := s.restarted(live); err != nil {
+		err := s.restarted(live)
+		if err == nil {
+			s.owed, err = bus.Stops(s.state.Read())
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -881,7 +885,7 @@ func (s *Server) Rebind(list []byte) error {
 		if errors.Is(err, errStore) {
 			return fmt.Errorf("task %s: %w", t.Task, err)
 		}
-		if errors.Is(err, bus.ErrEnded) {
+		if errors.Is(err, bus.ErrEnded) && !slices.Contains(s.owed, t.Task) {
 			s.owed = append(s.owed, t.Task)
 		}
 		if err != nil {

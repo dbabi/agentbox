@@ -87,7 +87,7 @@ func FuzzCall(f *testing.F) {
 	many := strings.TrimSuffix(strings.Repeat(string(d)+",", 25), ",")
 	own := strings.Replace(string(d), `"msg":"`, `"msg":"x `, 1)
 	for _, p := range []string{`{"exit":0,"output":"done","outputLen":4,"probeMs":3,"denials":[` + string(d) + `]}`, `{"exit":3,"output":"","outputLen":0,"denials":[` + own + `,` + many + `]}`,
-		`{"exit":1,"output":"route","outputLen":5,"probe":"route","probeMs":3}`, `{"exit":-1,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`} {
+		`{"exit":1,"output":"route","outputLen":5,"probe":"route","probeMs":3}`, `{"exit":255,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`} {
 		line := []byte(`{"jsonrpc":"2.0","id":15,"method":"task.result","params":` + p + `}`)
 		if run(f, line, nil); row(f, s, "T1").Result == nil {
 			f.Fatalf("the seed %s stores no result", line)

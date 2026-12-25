@@ -246,6 +246,56 @@ func TestRegister(t *testing.T) {
 	}
 }
 
+// A stored result is in Stops until Stopped, or until its row goes. Drop deletes the rows that ended before a time, and no
+// open one.
+func TestStopsAndDrop(t *testing.T) {
+	d := open(t)
+	write := func(f func(*sql.Tx) error) {
+		t.Helper()
+		if err := d.Write(context.Background(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a", "b", "c", "open"} {
+		write(func(tx *sql.Tx) error {
+			err := Insert(tx, Task{ID: id, Executor: "gt#1", OriginatorKind: "human", OriginatorID: "me", State: Working})
+			if err == nil && id != "open" {
+				if _, err = End(tx, id, Completed, ""); err == nil {
+					err = Answered(tx, id, Result{Output: id}, false)
+				}
+			}
+			return err
+		})
+	}
+	stops := func() string {
+		t.Helper()
+		ids, err := Stops(d.Read())
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(ids)
+		return strings.Join(ids, " ")
+	}
+	if got := stops(); got != "a b c" {
+		t.Fatalf("Stops: %q", got)
+	}
+	write(func(tx *sql.Tx) error { return Stopped(tx, "b") })
+	if got := stops(); got != "a c" {
+		t.Fatalf("Stops after rootd answered for b: %q", got)
+	}
+	exec(t, d, `UPDATE tasks SET ended_at = CASE id WHEN 'c' THEN 101 ELSE 99 END WHERE id <> 'open'`)
+	exec(t, d, `UPDATE tasks SET created_at = 1, updated_at = 1`)
+	write(func(tx *sql.Tx) error { return Drop(tx, 100) })
+	for id, want := range map[string]bool{"a": false, "b": false, "c": true, "open": true} {
+		if _, err := Get(d.Read(), id); (err == nil) != want {
+			t.Errorf("%s after Drop: %v, want it there: %v", id, err, want)
+		}
+	}
+	if got := stops(); got != "c" {
+		t.Errorf("Stops after Drop: %q", got)
+	}
+}
+
 // InUse leaves out the free pages: a delete makes it lower, though the file is as large as before.
 func TestInUse(t *testing.T) {
 	d := open(t)

@@ -12,7 +12,8 @@ import (
 )
 
 // Schema is state.db's table of tasks, one row for each task that a person, the triage loop or an agent started. Times
-// are Unix ms. An index on ended_at finds the open rows and the old ones without reading past every prompt.
+// are Unix ms. An index on ended_at finds the open rows and the old ones without reading past every prompt. stops has the
+// tasks whose result rootd may not have yet.
 const Schema = `
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, trace_id TEXT, chain TEXT NOT NULL CHECK(json_valid(chain)), parent_id TEXT, hop INTEGER NOT NULL,
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   CHECK(executor IS NOT NULL OR skill IS NOT NULL),
   CHECK((ended_at IS NOT NULL) = (state IN ('completed','failed','canceled')))) STRICT;
 CREATE INDEX IF NOT EXISTS tasks_ended ON tasks(ended_at);
+CREATE TABLE IF NOT EXISTS stops(task TEXT PRIMARY KEY) STRICT;
 `
 
 // The states that agentboxd sets. The last three are final: a row in one of them never changes again.
@@ -162,7 +164,8 @@ func End(tx *sql.Tx, task, state, reason string) (bool, error) {
 	return n == 1, err
 }
 
-// Answered stores the result of the task that this transaction ended, and whether the task was tainted then.
+// Answered stores the result of the task that this transaction ended, and whether the task was tainted then. The task is in
+// Stops from here on, until Stopped: rootd may end it by itself while agentboxd is down, and must get its result still.
 func Answered(tx *sql.Tx, task string, r Result, tainted bool) error {
 	var b strings.Builder
 	e := json.NewEncoder(&b)
@@ -170,8 +173,35 @@ func Answered(tx *sql.Tx, task string, r Result, tainted bool) error {
 	if err := e.Encode(r); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE tasks SET result = ?, result_taint = ? WHERE id = ?`, strings.TrimSpace(b.String()), tainted, task)
+	if _, err := tx.Exec(`UPDATE tasks SET result = ?, result_taint = ? WHERE id = ?`, strings.TrimSpace(b.String()), tainted, task); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO stops(task) VALUES(?)`, task)
 	return err
+}
+
+// Stopped says that rootd answered the task.stop with task's result.
+func Stopped(tx *sql.Tx, task string) error {
+	_, err := tx.Exec(`DELETE FROM stops WHERE task = ?`, task)
+	return err
+}
+
+// Stops are the tasks with a result whose task.stop rootd hasn't answered.
+func Stops(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(`SELECT task FROM stops`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // NotStarted gives task's row the reason start_refused where rootd's revoke for the same start ended it first, as failed.
@@ -202,5 +232,8 @@ func Unended(tx *sql.Tx) ([]Task, error) {
 // Drop deletes the rows of tasks that ended before the time before, in Unix ms.
 func Drop(tx *sql.Tx, before int64) error {
 	_, err := tx.Exec(`DELETE FROM tasks WHERE ended_at < ?`, before)
+	if err == nil {
+		_, err = tx.Exec(`DELETE FROM stops WHERE task NOT IN (SELECT id FROM tasks)`)
+	}
 	return err
 }

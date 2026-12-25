@@ -193,6 +193,59 @@ func TestPostAfterEnd(t *testing.T) {
 	if r := row(t, s, "T5"); r.State != bus.Failed || r.Reason != "deadline" || r.Result != nil {
 		t.Errorf("a revoke first: the row is %+v", r)
 	}
+	// and while the revoke closes the socket: the post came in before that, and is about to write
+	tk = addTask(t, s, "T6")
+	s.Revoked = func(string) {
+		s.taskCall(tk, rpcReq{ID: json.RawMessage("1"), Method: "task.result", Params: json.RawMessage(`{"exit":0,"output":"late","outputLen":4}`)}, nil)
+	}
+	if rep := s.Control([]byte(`{"call":"revoke","task":"T6","reason":"canceled"}`)); rep["ok"] != true {
+		t.Fatalf("revoke: %v", rep)
+	}
+	if r := row(t, s, "T6"); r.State != bus.Canceled || r.Result != nil {
+		t.Errorf("a post while the revoke closes the socket: the row is %+v", r)
+	}
+}
+
+// #950: agentboxd died after it stored a result and before rootd had the task.stop, and rootd ended the task by itself. The
+// next agentboxd sends the stop all the same, once, though rootd doesn't list the task.
+func TestStopOwed(t *testing.T) {
+	s, tk := newServer(t, func(map[string]any) ([]byte, error) { return nil, errors.New("i/o timeout") }, func(s *Server) { s.stopEvery = time.Hour })
+	if r := call(t, s, tk, post(`{"exit":0,"output":"done","outputLen":4,"probe":"route"}`)); r.Error != nil {
+		t.Fatalf("the post: %+v", r)
+	}
+	owed := func(s *Server) int {
+		ids, err := bus.Stops(s.state.Read())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ids)
+	}
+	if owed(s) != 1 {
+		t.Fatal("the row's transaction doesn't keep that rootd hasn't answered")
+	}
+	for i, want := range []int{1, 0} {
+		var sent rootdLog
+		n := restart(t, s, func(r map[string]any) ([]byte, error) { sent.add(r); return []byte(okReply), nil })
+		if err := n.Rebind([]byte(`{"ok":true,"tasks":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+		go n.Keep(t.Context())
+		eventually(t, "rootd has the stop", func() bool { return owed(n) == 0 })
+		time.Sleep(20 * time.Millisecond)
+		st := sent.stops("T1")
+		if len(st) != want {
+			t.Fatalf("start %d sent %v", i+1, st)
+		}
+		if want == 1 && (st[0]["reason"] != "failed" || st[0]["probe"] != "route" || st[0]["result"].(map[string]any)["len"] != 56) {
+			t.Errorf("task.stop %v", st[0])
+		}
+	}
+	// a stop that waits for rootd until the row is swept has nothing left to send
+	exec(t, s, `DELETE FROM tasks`)
+	s.Forward = func(r map[string]any) ([]byte, error) { t.Errorf("sent %v", r); return []byte(okReply), nil }
+	if err := s.sendStop("T1", "failed"); err != nil {
+		t.Errorf("the stop of a row that is gone: %v", err)
+	}
 }
 
 // #950: a new agentboxd brings the rows up to date before it binds a socket. AgentIDs runs between the two, so it is
@@ -518,6 +571,26 @@ func TestStoreFull(t *testing.T) {
 	}
 	s.state.Close()
 	unavailable("a fetch with no database", `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`)
+}
+
+// A post whose exit is no exit code, or whose length rootd's JSON reader would round, is refused: `agentbox task result`
+// could not read it back. The largest of each is stored as it is.
+func TestResultNumbers(t *testing.T) {
+	s, tk := newServer(t, func(map[string]any) ([]byte, error) { return []byte(okReply), nil })
+	for _, p := range []string{`{"exit":-1,"output":"","outputLen":0}`, `{"exit":256,"output":"","outputLen":0}`, `{"exit":0,"output":"","outputLen":9007199254740993}`} {
+		if r := call(t, s, tk, post(p)); r.Error == nil || r.Error.Code != -32602 || row(t, s, "T1").State != bus.Working {
+			t.Errorf("%s: %+v, the row is %s", p, r, row(t, s, "T1").State)
+		}
+	}
+	call(t, s, tk, post(`{"exit":255,"output":"","outputLen":9007199254740992}`))
+	b, _ := json.Marshal(s.result("T1"))
+	var m map[string]any // as rootd reads it
+	json.Unmarshal(b, &m)
+	b, _ = json.Marshal(m)
+	var got struct{ Result bus.Result }
+	if err := json.Unmarshal(b, &got); err != nil || got.Result.Exit != 255 || got.Result.OutputLen != 1<<53 {
+		t.Errorf("through rootd: %+v %v", got, err)
+	}
 }
 
 // #950: agent.retire ends the open rows of <agent>#<n>, and none of the next agent of that name.

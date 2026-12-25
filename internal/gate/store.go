@@ -160,9 +160,10 @@ func (s *Server) settle(task string, f func(*sql.Tx) error) {
 	s.mu.Unlock()
 }
 
-// revoked ends task's row for the reason that rootd's revoke names. It keeps the end and writes it in the background:
-// rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
-func (s *Server) revoked(task, reason string) {
+// revokeFor is revoke, and ends task's row for the reason that rootd's revoke names, also where the task has no socket. The
+// end counts from before the socket closes, so a post that is under way then changes nothing. It is written in the
+// background: rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
+func (s *Server) revokeFor(task, reason string) bool {
 	e := taskEnd{state: bus.Failed} // failed, or no reason
 	switch reason {
 	case "completed":
@@ -179,7 +180,9 @@ func (s *Server) revoked(task, reason string) {
 		s.ends[task] = e
 	}
 	s.mu.Unlock()
+	had := s.revoke(task)
 	go s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+	return had
 }
 
 // stopTask has rootd stop task, whose row is final. It returns after the first try, and sends the stop again every
@@ -200,9 +203,13 @@ func (s *Server) stopTask(task, reason string) {
 }
 
 // sendStop is one task.stop, with what the row keeps of the task's result: the hash and length of the post, its denials,
-// and the isolation check that failed. So a stop sent after a restart is the one that the restart cut short.
+// and the isolation check that failed. So a stop sent after a restart is the one that the restart cut short. A row that is
+// gone has nothing left to send.
 func (s *Server) sendStop(task, reason string) error {
 	t, err := bus.Get(s.state.Read(), task)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -225,6 +232,11 @@ func (s *Server) sendStop(task, reason string) error {
 	if err == nil && (json.Unmarshal(line, &rep) != nil || !rep.OK && rep.Reason != "no_task") {
 		err = fmt.Errorf("rootd answered %.200s", line)
 	}
+	if err == nil && t.Result != nil {
+		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Stopped(tx, task) }); err != nil {
+			log.Printf("task %s: rootd gets its task.stop once more after the next start: %v", task, err)
+		}
+	}
 	return err
 }
 
@@ -241,8 +253,8 @@ func (s *Server) stopAgain(task string) {
 	s.stopTask(task, reason)
 }
 
-// Keep is agentboxd's own upkeep once it is ready, until ctx ends: the task.stop of each task that Rebind found ended,
-// then a sweep of each store, now and once a day. A timer runs on the monotonic clock, as bus.DB.Sweep needs.
+// Keep is agentboxd's own upkeep once it is ready, until ctx ends: the task.stop of each task in owed, then a sweep of
+// each store, now and once a day. A timer runs on the monotonic clock, as bus.DB.Sweep needs.
 func (s *Server) Keep(ctx context.Context) {
 	for _, id := range s.owed {
 		go s.stopAgain(id)
