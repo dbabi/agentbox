@@ -380,8 +380,8 @@ func cmdSeed(args []string) error {
 // whichever generation booted, before every agentbox unit: ntfy's and Tailscale's state from before a trial (§3.3), the
 // sshd drop-in that keeps agent forwarding off (§5.4),
 // the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
-// ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
-// drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
+// ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the login
+// banner, agentbox on PATH, the networkd drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) (err error) {
 	if err := parse(flag.NewFlagSet("reconcile", flag.ContinueOnError), args); err != nil {
 		return err
@@ -415,6 +415,7 @@ func cmdReconcile(args []string) (err error) {
 	if err := ensureBanner("/etc/update-motd.d"); err != nil { // the login banner's test hooks (#736)
 		return fmt.Errorf("the login banner: %v", err)
 	}
+	ensurePath("/usr/local/bin/agentbox", task.Binary)
 	ch, err := resolve.WritePref64DropIns(resolve.NetworkDirs)
 	if err != nil {
 		return fmt.Errorf("networkd PREF64 drop-ins: %v", err)

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,6 +179,44 @@ func TestEnsureBanner(t *testing.T) {
 	}
 	if _, err := os.Stat(none); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a box with no update-motd.d got one: %v", err)
+	}
+}
+
+// #949: reconcile puts agentbox on PATH at every boot. No link, a link to another target and the right one all end as the
+// right one, with nothing in the journal. Anything else of that name is not agentbox's: it keeps its bytes, and the
+// journal says so. ensurePath returns nothing, so the boot goes on.
+func TestEnsurePath(t *testing.T) {
+	var journal bytes.Buffer
+	log.SetOutput(&journal)
+	defer log.SetOutput(os.Stderr)
+	dir := t.TempDir()
+	link, target := filepath.Join(dir, "agentbox"), filepath.Join(dir, "current", "bin", "agentbox")
+	right := func(from string) {
+		t.Helper()
+		ensurePath(link, target)
+		if got, err := os.Readlink(link); err != nil || got != target || journal.Len() != 0 {
+			t.Errorf("%s ends as %q, %v; the journal has %q", from, got, err, journal.String())
+		}
+	}
+	right("no link")
+	right("the right link")
+	os.Remove(link)
+	os.Symlink("/opt/old/agentbox", link)
+	right("a link to another target")
+
+	os.Remove(link)
+	os.WriteFile(link, []byte("#!/bin/sh\n"), 0o755)
+	ensurePath(link, target)
+	if b, err := os.ReadFile(link); err != nil || string(b) != "#!/bin/sh\n" || !strings.Contains(journal.String(), link) {
+		t.Errorf("a plain file now holds %q, %v; the journal has %q", b, err, journal.String())
+	}
+	if fi, err := os.Lstat(link); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("a plain file is now %v, %v", fi, err)
+	}
+	journal.Reset()
+	ensurePath(filepath.Join(dir, "none", "agentbox"), target)
+	if journal.Len() == 0 {
+		t.Error("no dir for the link, and nothing in the journal")
 	}
 }
 

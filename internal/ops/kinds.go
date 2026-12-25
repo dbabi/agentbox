@@ -195,6 +195,9 @@ func validPath(s string) bool {
 	return len(s) <= 1024 && !slices.ContainsFunc(strings.Split(s, "/"), func(x string) bool { return x == "." || x == ".." })
 }
 
+// CLIs are the agent CLIs that a task may run: what agentboxd takes from agentbox task new --cli, and kind cli.
+var CLIs = []string{"claude", "codex", "opencode"}
+
 // enumOf is a kind of exactly one of vals: a pattern, so every reader of the schema refuses another string.
 func enumOf(vals ...string) kindDef {
 	return pattern(regexp.MustCompile(`^(`+strings.Join(vals, "|")+`)$`), nil)
@@ -417,7 +420,7 @@ var kinds = map[Kind]kindDef{
 	KindFact:        idOf(ids.Fact),
 	KindMessage:     idOf(ids.Message),
 	KindScope:       scope,
-	KindCLI:         enumOf("claude", "codex", "opencode"),
+	KindCLI:         enumOf(CLIs...),
 	KindBusState:    busState,
 	KindUpdateState: enumOf("TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "TASK_STATE_FAILED"),
 	KindFactState:   enumOf("active", "quarantined", "forgotten"),
