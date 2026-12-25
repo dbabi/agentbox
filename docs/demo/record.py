@@ -64,7 +64,7 @@ TYPE = 0.03  # seconds per typed character of a command; a comment types at 0.02
 CANARY = re.compile("sk-ant-" "api03-[A-Za-z0-9_-]{93}AA")
 assert CANARY.search("=sk-ant-" "api03-" + "x" * 93 + "AA") and not CANARY.search("=sk-ant-" "api03-" + "x" * 19)
 
-# main's two task prompts. A task's output reaches the box only as a hash, so each one writes what it shows to a file
+# main's two task prompts. The recording is older than `agentbox task result`, so each one writes what it shows to a file
 # in its workspace, which the admin then reads there. The key slot holds the task's canary; cut -c1-50 keeps 19 of its
 # random characters, so no secret scanner takes the recording for a leaked key.
 PROBE = f"""exec >probe.txt 2>&1    # the output, into a file in the workspace

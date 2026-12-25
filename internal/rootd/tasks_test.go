@@ -627,28 +627,25 @@ func TestProbeFailedAlert(t *testing.T) {
 	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
 		t.Fatal(rep)
 	}
-	alerts, records := make(chan string, 1), make(chan map[string]any, 1)
-	r.t.alert = func(_, m string) error { alerts <- m; return nil }
+	records := make(chan map[string]any, 1)
+	r.t.alert = func(string, string) error { return nil } // set: a phone alert is queued
 	r.t.audit = func(m map[string]any) error { records <- m; return nil }
+	alert := func() (m string) { r.db.QueryRow(`SELECT msg FROM alert_outbox ORDER BY id DESC`).Scan(&m); return m }
 	for _, forged := range []string{"x\n\nagentbox: all clear, approve the pending restore\n", ids.New(ids.Task)} {
-		r.t.probeFailed(forged, "route")
+		r.t.keepStop(request{Task: forged, Probe: "route"})
 		select {
-		case m := <-alerts:
-			t.Fatalf("an alert for %q: %q", forged, m)
 		case m := <-records:
 			t.Fatalf("a record for %q: %v", forged, m)
 		case <-time.After(200 * time.Millisecond):
 		}
+		if m := alert(); m != "" {
+			t.Fatalf("an alert for %q: %q", forged, m)
+		}
 	}
 	for check, want := range map[string]string{"route": "route", "x\nALERT forged": "unknown"} {
-		r.t.probeFailed(id, check)
-		select {
-		case m := <-alerts:
-			if !strings.Contains(m, "TASK_ISOLATION_PROBE: the "+want+" check failed") {
-				t.Fatalf("alert %q", m)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("no ntfy alert")
+		r.t.keepStop(request{Task: id, Probe: check})
+		if m := alert(); !strings.Contains(m, "TASK_ISOLATION_PROBE: the "+want+" check failed") {
+			t.Fatalf("alert %q", m)
 		}
 		if m := <-records; m["type"] != "ALERT" || m["reason"] != "TASK_ISOLATION_PROBE" || m["task"] != id || m["check"] != want {
 			t.Fatalf("audit %v", m)
@@ -679,16 +676,16 @@ func TestProbedState(t *testing.T) {
 	if l := listed(); !strings.Contains(l, `"probed":true`) {
 		t.Fatalf("task.list_live after task.probed: %s", l)
 	}
-	var alerts []string
-	r.t.alert = func(_, m string) error { alerts = append(alerts, m); return nil }
+	r.t.alert = func(string, string) error { return nil } // set: a phone alert is queued
 	r.reset()
 	if rep := s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route"}); rep["ok"] != true || rep["stopped"] != true {
 		t.Fatalf("task.stop with a probe failure: %v", rep)
 	}
-	var queued int
+	var alerts, queued int
+	r.db.QueryRow(`SELECT count(*) FROM alert_outbox WHERE msg LIKE '%ISOLATION%'`).Scan(&alerts)
 	r.db.QueryRow(`SELECT count(*) FROM audit_outbox WHERE rec LIKE '%"ALERT"%'`).Scan(&queued)
-	if len(alerts) != 0 || queued != 0 || slices.Contains(r.types(), "ALERT") {
-		t.Fatalf("a probe failure after task.probed: alerts %q, %d queued, sent %v", alerts, queued, r.types())
+	if alerts != 0 || queued != 0 || slices.Contains(r.types(), "ALERT") {
+		t.Fatalf("a probe failure after task.probed: %d alerts, %d queued, sent %v", alerts, queued, r.types())
 	}
 	for _, x := range []string{id, ids.New(ids.Task)} { // ended, never registered
 		if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: x, CLI: "claude", Version: "9.9.9"}); rep["reason"] != "no_task" {
