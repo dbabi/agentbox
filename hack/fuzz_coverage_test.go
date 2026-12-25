@@ -39,6 +39,7 @@ var m6Fuzz = []string{
 // whose fuzzed input runs through a function or a table that changed since then.
 var m7Fuzz = []string{
 	"agentbox/cmd/agentbox FuzzPendingReply",
+	"agentbox/hack/clifloor FuzzAdvisoryFloor",
 	"agentbox/internal/applog FuzzAppLog",
 	"agentbox/internal/approval FuzzParseP",
 	"agentbox/internal/appspec FuzzContainerfile",
@@ -98,6 +99,7 @@ var m7Fuzz = []string{
 	"agentbox/internal/rootd/resolve FuzzLoadLists",
 	"agentbox/internal/secrets FuzzFind",
 	"agentbox/internal/seed FuzzValidate",
+	"agentbox/internal/taskrun FuzzCLIVersion",
 	"agentbox/internal/wsfs FuzzWritePath",
 }
 

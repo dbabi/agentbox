@@ -1,0 +1,3 @@
+[
+  {"ghsa_id": "GHSA-w5fx-fh39-j5rw", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "@openai/codex"}, "vulnerable_version_range": "0.2.0 <= 0.38.0", "patched_versions": "0.39.0"}, {"package": {"ecosystem": "vs code", "name": "Codex IDE Extension"}, "vulnerable_version_range": "<= 0.4.11", "patched_versions": "0.4.12"}]}
+]

@@ -1,0 +1,30 @@
+# The agent CLIs' advisory check (issue #122): hack/clifloor reads each CLI's advisories, its vendor's own and those in
+# GitHub's advisory database. It fails when the version image/task pins, or the floor compiled into taskrun, is below
+# the fix of a high or critical one on Linux, and when a pin's version is under 72 hours old, unless it is the lowest
+# version with every fix. It runs each night, and for a pull request that changes a pin, a floor or the check itself.
+# A dispatch with fixture reads a made-up advisory above every version instead, so that run must fail.
+name: cli-floor
+on:
+  schedule:
+    - cron: '11 7 * * *' # nightly, away from the fuzz, powercut, host-gates, release-gate, cve-watch and ci runs
+  workflow_dispatch:
+    inputs:
+      fixture:
+        description: 'Read the made-up advisory in hack/clifloor/testdata/breach, not GitHub: the run must fail'
+        type: boolean
+        default: false
+  pull_request:
+    paths: [.github/workflows/cli-floor.yml, hack/clifloor/**, image/task/mise.lock, image/task/archives, internal/taskrun/clifloor.go]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: go run ./hack/clifloor ${FIXTURE:+-fixtures hack/clifloor/testdata/breach}
+        env: {GH_TOKEN: '${{ github.token }}', FIXTURE: "${{ inputs.fixture && 'on' || '' }}"}
