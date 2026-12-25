@@ -622,7 +622,8 @@ func TestMaintRun(t *testing.T) {
 }
 
 // TestWorkDirStays: each cleanup of a unit's work dir names in the journal what it can't delete (#903), here a file in a
-// 0500 dir, as in a read-only subvolume. The unit chose the file's name, which can't start a line of its own there.
+// 0500 dir, as in a read-only subvolume. The unit chose the file's name, which can't start a line of its own there, and a
+// long path is cut.
 func TestWorkDirStays(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root deletes a file in a 0500 dir")
@@ -638,7 +639,7 @@ func TestWorkDirStays(t *testing.T) {
 		d := filepath.Join(work, "sub")
 		stuck = d
 		t.Cleanup(func() { os.Chmod(d, 0o700) })
-		return errors.Join(os.Mkdir(d, 0o700), os.WriteFile(filepath.Join(d, "a\nb"), nil, 0o600), os.Chmod(d, 0o500), errors.New("the unit failed"))
+		return errors.Join(os.Mkdir(d, 0o700), os.WriteFile(filepath.Join(d, "a\nb"+strings.Repeat("\x01", 250)), nil, 0o600), os.Chmod(d, 0o500), errors.New("the unit failed"))
 	}
 	r.s.osp.run = func(u osplan.Unit) error { return leave(u.Work) }
 	b.s.basePull = func(_ context.Context, u pull.Unit) error { return leave(u.Work) }
@@ -657,7 +658,7 @@ func TestWorkDirStays(t *testing.T) {
 	} {
 		from := len(logs.String())
 		tc.clean()
-		if l := logs.String()[from:]; !strings.Contains(l, "unlinkat "+stuck+`/a\nb: `) || strings.Contains(l, "are gone") {
+		if l := logs.String()[from:]; !strings.Contains(l, "unlinkat "+stuck+`/a\nb\x01`) || strings.Contains(l, strings.Repeat(`\x01`, 250)) || strings.Contains(l, "are gone") {
 			t.Errorf("%s left %s, and the journal says:\n%s", tc.name, stuck, l)
 		}
 	}

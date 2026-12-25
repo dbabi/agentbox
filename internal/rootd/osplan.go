@@ -276,7 +276,7 @@ func (p *osPlanner) prune(keep []string) {
 	for _, e := range es {
 		if n := e.Name(); e.IsDir() && n != cur && n != prev && !slices.Contains(keep, n) {
 			if err := os.RemoveAll(filepath.Join(p.dir, n)); err != nil {
-				log.Printf("os plan: %s: %s", n, escaped(err.Error())) // n may be a lists unit's work dir
+				log.Printf("os plan: %s: %s", n, trunc(escaped(err.Error()), 1024)) // n may be a lists unit's work dir
 			}
 		}
 	}
@@ -302,7 +302,7 @@ func (p *osPlanner) writeBase(w string, status []byte) error {
 func removeWork(what, dir string) (gone bool) {
 	err := os.RemoveAll(dir)
 	if err != nil {
-		log.Printf("%s: can't delete a work dir: %s", what, escaped(err.Error())) // the unit chose the names in it
+		log.Printf("%s: can't delete a work dir: %s", what, trunc(escaped(err.Error()), 1024)) // the unit chose the names in it
 	}
 	return err == nil
 }

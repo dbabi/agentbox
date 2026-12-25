@@ -71,7 +71,7 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	}
 	defer func() { // a failed build's store: gigabytes that no later attempt reads
 		if err := os.RemoveAll(filepath.Join(work, buildDir)); err != nil {
-			m.Logf("can't delete the build's work dir: %q", err) // quoted: the build chose the names in it
+			m.Logf("can't delete the build's work dir: %.1024q", err) // quoted and cut: the build chose the names in it
 		}
 	}()
 	for _, step := range []func() error{
