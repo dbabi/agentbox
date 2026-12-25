@@ -149,7 +149,11 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 		want = append(want, Pin{Eco: "go", Name: r.Mod.Path, Version: r.Mod.Version})
 	}
 	for _, r := range replaces {
-		want = append(want, Pin{Eco: "go", Name: r.Old.Path, Version: from(r.Old.Version, strings.TrimSpace(r.New.Path+" "+r.New.Version))})
+		target := r.New.Path
+		if r.New.Version != "" {
+			target += " " + r.New.Version
+		}
+		want = append(want, Pin{Eco: "go", Name: r.Old.Path, Version: from(r.Old.Version, target)})
 	}
 	if !slices.Equal(ps, want) {
 		t.Fatalf("the pins are %+v, and modfile reads %+v", ps, want)
@@ -239,7 +243,7 @@ func FuzzGoSum(f *testing.F) {
 }
 
 // imports checks an answer of GoImports against go/parser. That takes every file with pins and finds the same imports in
-// it. And if it takes the whole of a file without pins, then a path in it is none that go takes.
+// it. And if it takes the whole of a file without pins, then a path in it is none that go takes, or there are too many.
 func imports(t *testing.T, b []byte, ps []Pin, err error) {
 	t.Helper()
 	mode := parser.ImportsOnly
@@ -262,7 +266,7 @@ func imports(t *testing.T, b []byte, ps []Pin, err error) {
 			good = good && len(p) <= 1024 && module.CheckImportPath(p) == nil
 		}
 	}
-	if err == nil && !slices.Equal(ps, want) || err != nil && good {
+	if err == nil && !slices.Equal(ps, want) || err != nil && good && len(want) <= MaxPins {
 		t.Fatalf("the pins are %+v, %v, and go/parser reads %+v", ps, err, want)
 	}
 }

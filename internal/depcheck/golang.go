@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -32,7 +33,7 @@ func (l *list) goMod(b []byte) error {
 	}
 	for _, r := range f.Require {
 		if excluded[r.Mod] {
-			return &Error{syntax, r.Syntax.Start.Line} // in a workspace go then takes another version, and says nothing
+			return &Error{syntax, r.Syntax.Start.Line} // in a workspace go then drops this line, and says nothing
 		}
 		if err := l.goModule(r.Syntax.Start.Line, r.Mod, ""); err != nil {
 			return err
@@ -208,7 +209,7 @@ func (l *list) modulesTxt(b []byte) error {
 }
 
 // vendored reads a module's line: "path version", "path version => target" or "path => target". A target is a module
-// and its version, or a folder.
+// and its version, or a folder. A folder with a space is refused, because go splits the line there and skips the target.
 func vendored(s string) (m module.Version, target string, ok bool) {
 	s, target, replaced := strings.Cut(s, " => ")
 	m.Path, m.Version, _ = strings.Cut(s, " ")
@@ -216,7 +217,8 @@ func vendored(s string) (m module.Version, target string, ok bool) {
 		return m, "", false
 	}
 	path, version, _ := strings.Cut(target, " ")
-	return m, target, !replaced || modfile.IsDirectoryPath(target) || goPath(path) && goVersion(version)
+	folder := modfile.IsDirectoryPath(target) && !strings.ContainsFunc(target, unicode.IsSpace)
+	return m, target, !replaced || folder || goPath(path) && goVersion(version)
 }
 
 func goVersion(s string) bool { return s != "" && len(s) <= maxText && module.CanonicalVersion(s) == s }
@@ -260,7 +262,7 @@ func (l *list) goImports(b []byte) error {
 			if word != token.STRING || err != nil {
 				return &Error{syntax, line()}
 			}
-			if p != "C" && p != "." && p != ".." && !strings.HasPrefix(p, "./") && !strings.HasPrefix(p, "../") {
+			if first, _, _ := strings.Cut(p, "/"); p != "C" && first != "." && first != ".." {
 				if !goPath(p) {
 					return &Error{syntax, line()}
 				}

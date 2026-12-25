@@ -255,9 +255,7 @@ func (d *npmDep) pin(name string) (Pin, error) {
 		if !ok || d.Resolved.text != "" || checked && d.From != "" || !checked && d.Integrity != "" {
 			return p, bad
 		}
-		if checked {
-			p.Hash = hashes(d.Integrity, 0)
-		}
+		p.Hash = hashes(d.Integrity, 0)
 	}
 	if unlocked && d.From != "" {
 		source = strings.TrimPrefix(source+" "+d.From, " ")

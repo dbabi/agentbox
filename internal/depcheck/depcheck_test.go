@@ -235,7 +235,6 @@ l.m/n|=> ../n
 		{"an empty line", "a.b/c/x\n", "a.b/c/x\n\n", "", ""},
 		{"a line end of Windows", "a.b/c/x\n", "a.b/c/x\r\n", "", ""},
 		{"another module is the target", "=> ../g", "=> x.y/z v2.0.0+incompatible", "=> ../g", "=> x.y/z v2.0.0+incompatible"},
-		{"a target with a space", "=> ../g", "=> ../g h", "=> ../g", "=> ../g h"},
 		{"a module without a dot", "# l.m/n", "# nodot", "l.m/n", "nodot"},
 		{"one module twice", "=> ../n\n", "=> ../n\n# l.m/n => ../n\n", "=> ../n\n", "=> ../n\nl.m/n|=> ../n\n"},
 		{"another target for one version", "=> ../n\n", "=> ../n\n# l.m/n v1.0.0 => ../o\n", "=> ../n\n", "=> ../n\nl.m/n|v1.0.0 => ../o\n"},
@@ -259,6 +258,7 @@ l.m/n|=> ../n
 		{"two targets for one module", "=> ../n\n", "=> ../n\n# l.m/n => ../o\n", "", "syntax at line 14"},
 		{"a module that is no import path", "# i.j/k", "# i.j//k", "", "syntax at line 11"},
 		{"a target that is no folder", "=> ../g", "=> x.y/z", "", "syntax at line 8"},
+		{"a folder with a version", "=> ../g", "=> ../g v1.0.0", "", "syntax at line 8"},
 		{"a target with a version with two parts", "=> ../g", "=> x.y/z v1.0", "", "syntax at line 8"},
 		{"a target with a control character", "=> ../g", "=> ../g\x01", "", "syntax at line 8"},
 		{"a path of 1,017 bytes, 1,025 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1013) + " v1.0.0\ni.j/" + long(1013) + "\n",
@@ -311,6 +311,7 @@ func f( {
 		{"a name for another line", `"a.b/c/d"`, "`a.b/c/d` x\n//line x.go:100\n", "", "syntax at line 6"},
 		{"a comment that names another line", "\t\"fmt\"\n", "//line x.go:100\n\t\"a b\"\n", "", "syntax at line 6"},
 		{"a comment that names another line, before what doesn't parse", "\t\"fmt\"\n", "//line x.go:100\n\tx y\n", "", "syntax at line 6"},
+		{"a comment that names another line, before a bad byte", "\t\"fmt\"\n", "//line x.go:100\n/*\n\x00*/\n", "", "syntax at line 7"},
 	})
 }
 
@@ -452,7 +453,7 @@ func TestParsersDisagree(t *testing.T) {
 	})
 	sample{"go", GoMod, "module m\n\nrequire a.b/c v1.2.0\n", "a.b/c|v1.2.0\n"}.check(t, []change{
 		{"go 1.26.12 asks for the newest v1.2, and modfile without a fixer takes v1.2.0", "v1.2.0", "v1.2", "", "syntax at line 3"},
-		{"go 1.26.12 takes another version in a workspace if this one is excluded", "v1.2.0\n", "v1.2.0 // indirect\n\nexclude a.b/c v1.2.0\n", "", "syntax at line 3"},
+		{"go 1.26.12 drops a require in a workspace if its version is excluded", "v1.2.0\n", "v1.2.0 // indirect\n\nexclude a.b/c v1.2.0\n", "", "syntax at line 3"},
 	})
 	sample{"go", GoMod, "module m\n\nrequire gopkg.in/c.v1 v1.2.5\n", "gopkg.in/c.v1|v1.2.5\n"}.check(t, []change{
 		{"go 1.26.12 takes v1.2.0", "v1.2.5", "v1.2.5-gopkgin-v1.2.0", "", "syntax at line 3"},
@@ -462,6 +463,7 @@ func TestParsersDisagree(t *testing.T) {
 	})
 	sample{"go", ModulesTxt, "# a.b/c v1.0.0\na.b/c/x\n", "a.b/c|v1.0.0||vendor/a.b/c/\n"}.check(t, []change{
 		{"go 1.26.12 takes a package outside its module's path", "a.b/c/x", "x.y/z", "", "syntax at line 2"},
+		{"go 1.26.12 skips a folder with a space", "v1.0.0", "v1.0.0 => ../x y", "", "syntax at line 1"},
 		{"go 1.26.12 takes the last of two targets for one module", "v1.0.0\na.b/c/x\n", "v1.0.0 => ../x\na.b/c/x\n# a.b/c v1.0.0 => ../y\n", "", "syntax at line 3"},
 	})
 	sample{"python", PyVenv, "home = /usr/bin\nversion = 3.14.4\n", "python|3.14.4 => /usr/bin\n"}.check(t, []change{
