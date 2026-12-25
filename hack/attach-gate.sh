@@ -61,10 +61,10 @@
 #          with 4,094-byte targets as fit refuse its attach, as do 30,000 in its session-home. Each refusal gives the
 #          command that deletes them, and once that ran the task, the rescan and the attach work. at's tasks start
 #          meanwhile, and rootd's memory stays under 384 MiB, also for a CLAUDE.md of 16 MiB that repeats one import
-#          (#915). One with 1,001 different imports refuses the attach in the same way. With rootd's MemoryMax= at 80
-#          MiB, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and a live
-#          session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT;
-#          no session unit is left; the chain verifies.
+#          (#915). One with 1,001 different imports refuses the attach in the same way. With 16 MiB left under rootd's
+#          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
+#          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
+#          RESULT; no session unit is left; the chain verifies.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -606,23 +606,24 @@ check "#915 a CLAUDE.md of 16 MiB that repeats one import: attach status --chang
 check "  ... one with 1,001 different imports refuses the attach, with the command that deletes it; once that ran, the attach starts" '
   text "@/usr/%d " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
   sh -c "$(way /tmp/gate-f8)" && [ ! -e $BW/CLAUDE.md ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f9 2>&1; cat -v /tmp/gate-f9; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f9'
-check "  ... rootd ran through all of it, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
-  grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
-# rootd's MemoryMax= is the second line. With it at 80 MiB, less than a check of 20,000 such symlinks takes, the kernel
-# kills rootd while big's task runs and at has a session
-check "#914 rootd's unit has MemoryMax=2G, no swap and GOMEMLIMIT=1536MiB" '[ "$(systemctl show -P MemoryMax agentbox-rootd.service)" = 2147483648 ] &&
-  [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.swap.max)" = 0 ] && tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB'
+check "  ... rootd ran through all of it with less than 1 GiB mapped, half of its limit, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
+  d=$(awk "/^VmData/ {print int(\$2 / 1024)}" /proc/$RP/status) && echo "rootd has $d MiB mapped" && [ "$d" -lt 1024 ] && grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
+# rootd's LimitDATA= is the second line. With 16 MiB left under it, less than a check of 20,000 such symlinks takes, Go
+# ends rootd while big's task runs and at has a session. That rootd is a new one: an old one has free heap to use again
+check "#914 rootd's unit has LimitDATA=2G and GOMEMLIMIT=1536MiB, and its cgroup has no memory.max" 'grep -E "^Max data size +2147483648 +2147483648 " /proc/$RP/limits &&
+  tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB && [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.max)" = max ]'
+systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
+for a in at big; do for i in $(seq 50); do systemctl is-active -q user@$(id -u ag-$a).service && break; sleep 0.2; done; done
 echo 'while :; do date +%s > /workspace/.gate-beat; sleep 1; done' | newtask big >/tmp/gate-m1 2>&1; T1=$(tid /tmp/gate-m1)
 fill "$BW/a dir" 20 4094 20000 >/dev/null
 typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-m0 2>&1 # a refusal's digest, if a session above changed a control path
 rm -f $M/k1; ( { typed /tmp/gate-k1-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-m0); echo "attach-exit=$?"; } >/tmp/gate-m2 2>&1 & )
 for i in $(seq 300); do [ -e $M/k1 ] && [ -e $BW/.gate-beat ] && break; sleep 0.2; done
 S4=$(ses bash)
-systemctl set-property --runtime agentbox-rootd.service MemoryMax=80M
-check "#914 with MemoryMax= at 80 MiB, a check of 20,000 such symlinks ends rootd, and systemd has it back within 15 s" '
+prlimit --pid $RP --data=$(( ($(awk '/^VmData/ {print $2}' /proc/$RP/status) + 16384) * 1024 ))
+check "#914 with 16 MiB left under its limit, a check of 20,000 such symlinks ends rootd, out of memory, and systemd has it back within 15 s" '
   [ -n "$T1" ] && [ -e $M/k1 ] && ! $B attach status --agent big --changes && t=$(date +%s) && $B attach status && e=$(( $(date +%s) - t )) && echo "back after $e s" && [ $e -le 15 ] &&
-  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b -u agentbox-rootd -o cat | grep "Failed with result .oom-kill"'
-systemctl set-property --runtime agentbox-rootd.service MemoryMax=2G
+  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b _PID=$RP -o cat | grep -E "^fatal error: runtime: (out of|cannot allocate) memory"'
 check "  ... big's task ran on" 'sleep 2; [ $(( $(date +%s) - $(cat $BW/.gate-beat) )) -le 3 ] && [ -z "$(ended $T1)" ] && $B task stop --task $T1'
 check "  ... at's session ended with it, and its block stays until --ack-restart" 'sesgone $S4 && for i in $(seq 50); do grep -qx "attach-exit=1" /tmp/gate-m2 && break; sleep 0.2; done; cat -v /tmp/gate-m2;
   grep -qx "attach-exit=1" /tmp/gate-m2 && $B attach status | grep -q "\"session\":\"$S4\",\"reason\":\"attach_live\"" && ! $B attach rescan --agent at && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
