@@ -350,7 +350,8 @@ func TestDecideWatch(t *testing.T) {
 
 // #983 TestDecideSlow: once agentboxd has found this box too slow for decide, rootd raises one ALERT decide_slow and one
 // ntfy alert with the time measured, and none after that, not even a day on. A box that is fast enough raises none, nor
-// does an agentboxd that doesn't know yet or doesn't answer. agentbox status's decide section says which it is.
+// does an agentboxd that doesn't know yet, doesn't answer or doesn't have the call. agentbox status's decide section says
+// which it is.
 func TestDecideSlow(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "ds") // short: a socket path holds 104 bytes on macOS
 	if err != nil {
@@ -402,7 +403,7 @@ func TestDecideSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gl.Close()
-	g := &gate.Server{Speed: func() decide.Speed { mu.Lock(); defer mu.Unlock(); return speed }}
+	g := &gate.Server{}
 	go func() {
 		for {
 			c, err := gl.Accept()
@@ -410,11 +411,18 @@ func TestDecideSlow(t *testing.T) {
 				return
 			}
 			line, _ := bufio.NewReader(c).ReadBytes('\n')
+			mu.Lock()
+			g := g
+			mu.Unlock()
 			b, _ := json.Marshal(g.Control(line))
 			c.Write(append(b, '\n'))
 			c.Close()
 		}
 	}()
+	check("an agentboxd from before #983", "on", `unknown: agentboxd gave no answer: agentboxd's answer "{\"error\":\"unknown call\",\"ok\":false}\n"`, nil)
+	mu.Lock()
+	g = &gate.Server{Speed: func() decide.Speed { mu.Lock(); defer mu.Unlock(); return speed }}
+	mu.Unlock()
 	set := func(v decide.Speed) { mu.Lock(); speed = v; mu.Unlock() }
 	const ms = time.Millisecond
 	check("not measured", "on", "not measured yet", nil)

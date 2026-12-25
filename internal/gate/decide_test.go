@@ -137,9 +137,11 @@ func TestDecideSlow(t *testing.T) {
 	if want := "decide task=T1 agent=claude op=file.write off: this box is too slow, so no risk and no label"; !strings.Contains(lb.String(), want) {
 		t.Errorf("no journal line %q in %q", want, lb.String())
 	}
-	rep, _ := json.Marshal(r.s.Control([]byte(`{"call":"decide"}`)))
-	if want := `{"known":true,"ok":true,"slow":true,"tookMs":812}`; string(rep) != want {
-		t.Errorf("the decide call: %s, want %s", rep, want)
+	for _, want := range []string{`{"known":true,"ok":true,"slow":true,"tookMs":812}`, `{"known":true,"ok":true,"slow":false,"tookMs":240}`} {
+		if rep, _ := json.Marshal(r.s.Control([]byte(`{"call":"decide"}`))); string(rep) != want {
+			t.Errorf("the decide call: %s, want %s", rep, want)
+		}
+		v = decide.Speed{Known: true, Took: 240 * time.Millisecond}
 	}
 	if rep := (&Server{}).Control([]byte(`{"call":"decide"}`)); rep["ok"] != false || rep["error"] != "unknown call" {
 		t.Errorf("the decide call with no decide: %v", rep)
