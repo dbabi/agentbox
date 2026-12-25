@@ -111,7 +111,7 @@ func (c *Client) Measure(ctx context.Context) {
 // Two things take time from the instance that nobody else's CPU time shows, so an answer with either doesn't count: a page
 // that it read from the disk again, since others filled the memory, and a flood of interrupts. The kernel charges the
 // time of an interrupt to the process that it stopped, and a process can set thousands of timers in less time than they
-// take once they go off. A quiet box had at most 1.7 interrupts for each millisecond of the instance's CPU time, most of
+// take once they go off. A quiet box had at most 1.9 interrupts for each millisecond of the instance's CPU time, most of
 // them its clock's, and one with such timers 12 or more.
 func (c *Client) sample(ctx context.Context) (time.Duration, error) {
 	if _, err := os.Stat(c.Socket); errors.Is(err, fs.ErrNotExist) {
