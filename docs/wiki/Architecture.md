@@ -1262,7 +1262,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | ntfy can't be set up, for example with a damaged user database | Only ntfy stays down. Alerts wait in rootd's queue, and health reports the box unhealthy. | Built (milestone 7) |
 | GRUB's `grubenv` is emptied or lost | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
-| agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
+| agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute and a half before the task's deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
