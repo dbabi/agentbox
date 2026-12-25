@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -52,7 +53,7 @@ func (s *server) taskUndo(task, user string) reply {
 	if err != nil {
 		return reply{"ok": false, "error": "undo: " + err.Error()}
 	}
-	bound, epochs, err := s.bindRestore(acct, task, snap, ws, kind, pre)
+	bound, epochs, err := s.bindRestore(acct, task, snap, ws, kind, pre, restoreWait)
 	release()
 	if err != nil {
 		return reply{"ok": false, "error": "undo: " + err.Error()}
@@ -64,8 +65,9 @@ func (s *server) taskUndo(task, user string) reply {
 // bindRestore is a restore's bound inputs and taint epochs (§5.2), an undo's under the agent's task block and an
 // agent's beside its live task (restoreExec.Bind): no nested subvolume, the taint of the workspace and of snap:<snap>
 // in the view of the task that made the snapshot, then the diff of the live tree against the snapshot's, whose digest
-// the snapshot's row keeps. taintEpochs is exactly those two subjects'.
-func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string) (map[string]any, map[string]int64, error) {
+// the snapshot's row keeps. taintEpochs is exactly those two subjects'. It waits at most wait for another bind's diff of
+// the workspace to end (errBusy): a task can ask for as many restores at once as it has connections.
+func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string, wait time.Duration) (map[string]any, map[string]int64, error) {
 	t := s.tasks
 	if err := t.noNested(acct); err != nil {
 		return nil, nil, err
@@ -74,9 +76,14 @@ func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string) (ma
 	if err != nil {
 		return nil, nil, err
 	}
+	unlock := t.diffs.lockWithin(ws, wait)
+	if unlock == nil {
+		return nil, nil, errBusy
+	}
 	d, err := diffTrees(nodes(acct.Workspace), nodes(filepath.Join(acct.Snaps, snap)))
+	unlock()
 	if err != nil {
-		return nil, nil, fmt.Errorf("the diff: %s", escaped(err.Error())) // a walk error names a workspace path
+		return nil, nil, fmt.Errorf("the diff: %s", diffErr(err, acct)) // a walk error names a workspace path
 	}
 	res, err := s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=:d WHERE id=:id AND tree_digest IN ('', :d)`, sql.Named("d", d.snap), sql.Named("id", snap))
 	if err == nil {
@@ -369,8 +376,14 @@ func (restoreExec) Bind(s *server, c *bindCtx, args map[string]any) (binding, re
 	if err != nil || accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != ws {
 		return b, denyBecause(floor(ops.EffectFailed, "", name), "floor.restore", fmt.Sprintf("agent %s is not the task's: %v", c.row.agent, err))
 	}
-	bound, epochs, err := s.bindRestore(acct, snap.task, snap.id, ws, snap.kind, ids.New(ids.Snap))
+	wait := restoreWait
+	if !c.receipt.IsZero() {
+		wait = c.receipt.Add(bindDeadline).Sub(s.clock()) // agentboxd still waits for the reply
+	}
+	bound, epochs, err := s.bindRestore(acct, snap.task, snap.id, ws, snap.kind, ids.New(ids.Snap), wait)
 	switch {
+	case errors.Is(err, errBusy):
+		return b, denyBecause(floor(ops.Busy, "", name), "floor.workspace_lock", err.Error())
 	case errors.Is(err, errNested):
 		return b, denyBecause(floor(ops.NestedSubvolume, "", name), "floor.nested", escaped(err.Error()))
 	case errors.Is(err, errView):
@@ -419,7 +432,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	}
 	d, err := treeDigest(acct.Workspace)
 	if err != nil {
-		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the live tree: "+escaped(err.Error()))
+		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the live tree: "+wayOut(err, r.agent, askAgain))
 	}
 	if d != r.cur {
 		return s.refusal(id, ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: p.Name, By: "floor"}),
@@ -495,7 +508,7 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	}
 	d, err := treeDigest(acct.Workspace)
 	if err != nil {
-		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the live tree: " + escaped(err.Error())}
+		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the live tree: " + wayOut(err, r.agent, "wait: rootd tries again by itself")}
 	}
 	if next := acct.Workspace + ".undo-" + r.snap; exists(next) && s.tasks.cfg.Btrfs != nil {
 		if err := s.tasks.cfg.Btrfs.Delete(next); err != nil {

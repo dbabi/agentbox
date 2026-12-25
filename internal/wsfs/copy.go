@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,8 +27,11 @@ type Limits struct {
 // later reader of the copy can open each entry by its path.
 const MaxPath = 3072
 
-// batch is how many names WalkAt reads from a dir at a time: a dir of a million names costs it one batch past the
-// entries cap, not the million.
+// maxPaths bounds the bytes of a copy's paths, all of which its caller holds: 65,536 entries with paths of MaxPath would
+// be 200 MiB (#914; a var: a test lowers it).
+var maxPaths int64 = 16 << 20
+
+// batch is how many names a walk reads from a dir at a time (readNames).
 const batch = 512
 
 // Copied is one entry WalkAt copied: its path below the copy's root, slash-separated, whether it is a dir, its
@@ -43,7 +45,7 @@ type Copied struct {
 	Size   int64
 }
 
-// CapError is a copy past one of its caps: What is bytes, entries or depth, and Limit that cap.
+// CapError is a copy past one of its caps: What is bytes, entries, depth or path bytes, and Limit that cap.
 type CapError struct {
 	What  string
 	Limit int64
@@ -78,8 +80,8 @@ func canonical(m fs.FileMode) fs.FileMode {
 // 0700, for the store to seal; each file's bytes are hashed as they are written, at most the size it had when its dir
 // was listed and when it was opened, so a file growing under the walk can't stall it or pass its charge. charge is
 // called once a dir with its files' sizes summed, before any of them is written, and with 0 before each entry it
-// copies, so its caller can end the walk at a deadline; its error ends the walk. Past lim it is a *CapError; a bad name
-// is ErrBadName. On any error the copy is gone.
+// copies, so its caller can end the walk at a deadline; its error ends the walk. Past lim, or maxPaths bytes of paths, it
+// is a *CapError; a bad name is ErrBadName. On any error the copy is gone.
 func WalkAt(root, rel, dst string, lim Limits, charge func(int64) error) (out []Copied, err error) {
 	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -117,6 +119,7 @@ type copier struct {
 	out     []Copied
 	entries int
 	bytes   int64
+	paths   int64 // the bytes of the entries' paths
 }
 
 // dir copies the entries of open dir fd, at path rel below the root ("" for the root), into dst; depth is its
@@ -188,36 +191,23 @@ func (w *copier) dir(fd int, rel, dst string, depth int) error {
 	return nil
 }
 
-// names are dir fd's names, read in batches and sorted, each counted against the entries cap as it is read and
-// checked: a bad name, or a path past MaxPath, is ErrBadName.
+// names are dir fd's names, sorted, each counted against the entries cap and maxPaths as it is read and checked: a bad
+// name, or a path past MaxPath, is ErrBadName.
 func (w *copier) names(fd int, rel string) ([]string, error) {
-	d, err := unix.Dup(fd)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(d), "dir")
-	defer f.Close()
-	var names []string
-	for {
-		b, err := f.Readdirnames(batch)
-		for _, n := range b {
+	return readNames(fd, rel, func(names []string) error {
+		for _, n := range names {
 			if w.entries++; w.entries > w.lim.Entries {
-				return nil, &CapError{"entries", int64(w.lim.Entries)}
+				return &CapError{"entries", int64(w.lim.Entries)}
 			}
 			if BadName(n) || len(rel)+1+len(n) > MaxPath {
-				return nil, &fs.PathError{Op: "readdir", Path: rel, Err: ErrBadName}
+				return &fs.PathError{Op: "readdir", Path: rel, Err: ErrBadName}
+			}
+			if w.paths += int64(len(rel) + 1 + len(n)); w.paths > maxPaths {
+				return &CapError{"path bytes", maxPaths}
 			}
 		}
-		names = append(names, b...)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, &fs.PathError{Op: "readdir", Path: rel, Err: err}
-		}
-	}
-	slices.Sort(names)
-	return names, nil
+		return nil
+	})
 }
 
 // file copies the regular file name of dir fd, at path rel, to dst: at most size bytes, the size its dir charged, and

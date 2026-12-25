@@ -1,12 +1,18 @@
 package controlpaths
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"agentbox/internal/wsfs"
 )
 
 // A-G2: lockfile-only changes need no --ack-control-changes; a planted .mcp.json still does.
@@ -164,8 +170,13 @@ func TestRootsThroughLinks(t *testing.T) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
-	if _, err := FindRoots(mk(nil, link{"a/.git", "../b/.git"}, link{"b/.git", "../a/.git"})); err == nil || !strings.Contains(err.Error(), "symlinks") {
-		t.Errorf("a link loop: %v", err)
+	for p, ws := range map[string]string{
+		"a/.git": mk(nil, link{"a/.git", "../b/.git"}, link{"b/.git", "../a/.git"}),
+		"p/.git": mk(map[string]string{"p/.git": "gitdir: ../loop/g\n"}, link{"loop", "loop"}),
+	} {
+		if _, err := FindRoots(ws); !reflect.DeepEqual(err, &wsfs.TreeError{Root: ws, Path: p, Why: "leads through more than 40 symlinks"}) {
+			t.Errorf("%s in a link loop: %v", p, err)
+		}
 	}
 }
 
@@ -194,6 +205,124 @@ func TestResolve(t *testing.T) {
 			t.Errorf("Resolve(%s) = %d %v, want an opaque tree", p, tr, err)
 		}
 	}
+}
+
+// #914: no path that Resolve follows is longer than one in a tree that a walk takes in can be, wherever the links lead.
+func TestResolveLong(t *testing.T) {
+	name := strings.Repeat("n", 255)
+	long := map[string]string{"s": strings.Repeat(name+"/", 40) + "s"} // a chain of links, each 10 KiB further down
+	for i := range 39 {
+		long[strings.Repeat(name+"/", 40*(i+1))+"s"] = long["s"]
+	}
+	long[strings.Repeat("d/", 200)+"abs"] = "/workspace/" + strings.Repeat("e/", 200)
+	trees := []Tree{{Mount: Workspace, Links: long}}
+	for p, ok := range map[string]bool{
+		"/workspace/" + strings.Repeat("d/", 257):           true,
+		"/workspace/" + strings.Repeat("d/", 258):           false,
+		"/workspace/" + strings.Repeat("d/../", 1000) + "f": true,
+		"/workspace/" + strings.Repeat(name+"/", 250):       true,
+		"/workspace/" + strings.Repeat(name+name+"/", 130):  false,
+		"/workspace/s": false,
+		"/workspace/" + strings.Repeat("d/", 200) + "abs": true, // it starts at / again
+	} {
+		if _, rel, _, err := Resolve(p, trees); (err == nil) != ok || len(rel) > maxResolved || err != nil && len(err.Error()) > 400 {
+			t.Errorf("Resolve(%.40s...): %d bytes, %.500v, want ok %v", p, len(rel), err, ok)
+		}
+	}
+}
+
+// #914: an agent picks how many links and git files its workspace has, so what FindRoots keeps of them is bounded: past
+// that it fails, and names the dir that holds them.
+func TestRootsHeld(t *testing.T) {
+	// deep is a workspace with 90 dirs in one another: the last, open, and the path of a dir name in it, of 22 KiB
+	deep := func(t *testing.T, name string) (ws string, d *os.Root, dir string) {
+		ws, long := t.TempDir(), strings.Repeat("n", 250)
+		d, err := os.OpenRoot(ws)
+		for i := 0; i < 90 && err == nil; i++ {
+			d.Mkdir(long, 0o755)
+			up := d
+			d, err = up.OpenRoot(long)
+			up.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		d.Mkdir(name, 0o755)
+		return ws, d, strings.Repeat(long+"/", 90) + name
+	}
+	t.Run("links", func(t *testing.T) {
+		ws, d, dir := deep(t, "links")
+		n := 3 * (64 << 20) / len(dir) / 2 // half as many again as the walk takes in
+		for i := range n {
+			in := "links/" + strconv.Itoa(i/500)
+			if i%500 == 0 {
+				d.Mkdir(in, 0o755)
+			}
+			if err := d.Symlink("x", in+"/"+strconv.Itoa(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := FindRoots(ws)
+		runtime.ReadMemStats(&after)
+		var te *wsfs.TreeError
+		if got := after.TotalAlloc - before.TotalAlloc; !errors.As(err, &te) || *te != (wsfs.TreeError{Root: ws, Path: dir, Why: wsfs.TooMany}) || got > 80<<20 {
+			t.Errorf("%d links: %.300v, with %d MiB allocated, want the dir above them named and at most 80", n, err, got>>20)
+		}
+	})
+	for name, c := range map[string]struct {
+		more int // what FindRoots counts of one beside its path: they are too many only with it
+		put  func(d *os.Root, at string) error
+	}{
+		"docs":                    {DocCost, func(d *os.Root, at string) error { return d.WriteFile(at+".md", nil, 0o644) }},
+		"links with long targets": {EntryCost + 1000, func(d *os.Root, at string) error { return d.Symlink(strings.Repeat("x", 1000), at) }},
+		"git files": {EntryCost + PathMax - 1, func(d *os.Root, at string) error {
+			d.Mkdir(at, 0o755)
+			return d.WriteFile(at+"/.git", []byte("gitdir: "+strings.Repeat("x", PathMax-1)), 0o644)
+		}},
+		"commondir links": {EntryCost + PathMax, func(d *os.Root, at string) error {
+			d.Mkdir(at, 0o755)
+			return d.Symlink("x", at+"/commondir")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws, d, dir := deep(t, "in")
+			for i := range 64 << 20 / (len(dir) + c.more) {
+				if err := c.put(d, "in/"+strconv.Itoa(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var te *wsfs.TreeError
+			if _, err := FindRoots(ws); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: ws, Path: dir, Why: wsfs.TooMany}) {
+				t.Errorf("%.300v, want the dir above them named", err)
+			}
+		})
+	}
+	t.Run("git dirs", func(t *testing.T) {
+		defer func(n int) { maxGitDirs = n }(maxGitDirs)
+		for kind, put := range map[string]func(to, at string) error{
+			"files": func(to, at string) error { return os.WriteFile(at, []byte("gitdir: "+to), 0o644) },
+			"links": os.Symlink,
+		} {
+			ws := t.TempDir()
+			os.Symlink(strings.Repeat("d/", 200), filepath.Join(ws, "l"))
+			for i := range 10 { // each leads to a git dir with a path of 400 bytes
+				os.Mkdir(filepath.Join(ws, strconv.Itoa(i)), 0o755)
+				put("../l/"+strconv.Itoa(i), filepath.Join(ws, strconv.Itoa(i), ".git"))
+			}
+			maxGitDirs = 10 * 401
+			if r, err := FindRoots(ws); err != nil || len(r.GitDirs) != 10 {
+				t.Errorf("%s, within the bound: %d git dirs, %v", kind, len(r.GitDirs), err)
+			}
+			maxGitDirs--
+			var te *wsfs.TreeError
+			if _, err := FindRoots(ws); !errors.As(err, &te) || te.Root != ws || te.Path != "9/.git" {
+				t.Errorf("%s, past the bound: %v", kind, err)
+			}
+		}
+	})
 }
 
 // A git dir planted in another one's objects, or reached through /proc, can't hide: the innermost git dir decides what
@@ -268,9 +397,13 @@ func TestRootsGitFiles(t *testing.T) {
 		"a trailing space": {"p/.git": "gitdir: ../gd \n"}, "two spaces": {"p/.git": "gitdir:  ../gd\n"}, "no space": {"p/.git": "gitdir:../gd\n"},
 		"a NUL": {"p/.git": "gitdir: ../gd\x00x\n"}, "only a NUL": {"p/.git": "gitdir: \x00\n"}, "two lines": {"p/.git": "gitdir: ../a\n../b\n"},
 		"a commondir with a trailing space": {"r/.git/HEAD": "", "r/.git/commondir": "../../shared \n"},
+		// no program opens it as it is, but go-git cleans a path first, and then opens g (#914)
+		"a path over PATH_MAX": {"p/.git": "gitdir: " + strings.Repeat("a/../", PathMax/5) + "g\n"},
 	} {
-		if _, err := FindRoots(write(files)); err == nil {
-			t.Errorf("%s: no error", name)
+		_, err := FindRoots(write(files))
+		var te *wsfs.TreeError // each names what to delete (#914)
+		if !errors.As(err, &te) || files[te.Path] == "" {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

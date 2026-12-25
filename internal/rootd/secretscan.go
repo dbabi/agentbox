@@ -53,8 +53,8 @@ const (
 // errTooManyHits is a report the scan cut off at secrets.MaxHits: files after the last hit were not read.
 var errTooManyHits = fmt.Errorf("the scan stopped at %d hits", secrets.MaxHits)
 
-// scanTimeout bounds one scan: task.start runs it within agentboxd's 60 s wait for rootd.
-const scanTimeout = 45 * time.Second
+// scanTimeout bounds one scan: task.start runs it within agentboxd's 60 s wait for rootd (a var: a test lowers it).
+var scanTimeout = 45 * time.Second
 
 // scanArgv is the transient unit the scan runs in, built like agentbox-depcheck@ (§2): a dynamic uid that can read the
 // workspace (CAP_DAC_READ_SEARCH and nothing else) but not write it, no network namespace but loopback, and a root of
@@ -109,7 +109,11 @@ func runSecretScan(control string) func(Account, []byte, []string) ([]secrets.Hi
 		out, errb := &capped{max: 16 << 20}, &capped{max: 4096}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(scanInput(key, canaries)), out, errb
 		t0 := time.Now()
-		if err := cmd.Run(); err != nil {
+		err = cmd.Run()
+		switch took := time.Since(t0); {
+		case err != nil && took >= scanTimeout: // RuntimeMaxSec= ended it
+			return nil, 0, slowScan(acct.Workspace)
+		case err != nil:
 			return nil, 0, fmt.Errorf("the scan unit failed: %v: %s", err, bytes.TrimSpace(errb.b))
 		}
 		if out.over {
@@ -123,6 +127,9 @@ func runSecretScan(control string) func(Account, []byte, []string) ([]secrets.Hi
 		}
 		if err := checkReport(rep); err != nil {
 			return nil, 0, err
+		}
+		if rep.Stopped != nil {
+			return nil, 0, rep.Stopped.Err(acct.Workspace)
 		}
 		cut := ""
 		if rep.Truncated {
@@ -258,8 +265,9 @@ func (t *tasks) rescan(acct Account, ack int, firstTask bool) ([]secrets.Hit, in
 	hits, n, err := t.cfg.SecretScan(acct, key, known)
 	capped := errors.Is(err, errTooManyHits)
 	if err != nil && !capped {
-		log.Printf("secret scan %s: %v", acct.Name, err)
-		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace credential scan failed, so tasks stay blocked: " + err.Error()}
+		why := wayOut(err, acct.Name, "start the task again")
+		log.Printf("secret scan %s: %s", acct.Name, why)
+		return nil, 0, reply{"ok": false, "reason": SecretScanFailed, "error": "the workspace credential scan failed, so tasks stay blocked: " + why}
 	}
 	live, err := t.canaryMACs(acct, key)
 	if err != nil {

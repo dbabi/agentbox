@@ -1,12 +1,23 @@
 package attach
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"agentbox/internal/controlpaths"
+	"agentbox/internal/wsfs"
 )
 
 // TestHostileWorkspace is #107's fixture: links to /etc/shadow and to an approvers stand-in outside the tree, a
@@ -91,5 +102,203 @@ func TestHostileWorkspace(t *testing.T) {
 	case <-done:
 	case <-time.After(60 * time.Second):
 		t.Fatal("a reader blocked on the hostile workspace")
+	}
+}
+
+// heapPeak is the most memory that Go's heap took from the kernel while f ran, garbage included, in MiB.
+func heapPeak(f func()) uint64 {
+	held := func() uint64 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapSys - m.HeapReleased
+	}
+	debug.FreeOSMemory()
+	before, done := held(), make(chan struct{})
+	peak := before
+	go func() { defer close(done); f() }()
+	for {
+		select {
+		case <-done:
+			return (max(peak, held()) - before) >> 20
+		case <-time.After(time.Millisecond):
+			peak = max(peak, held())
+		}
+	}
+}
+
+// #914: an agent picks how many links its workspace and session-home have, and how long the paths are that they lead to.
+func TestHostileLinks(t *testing.T) {
+	t.Run("what is kept of them", func(t *testing.T) { // of 1,000 links of a few bytes to paths of 60 KB, and of 60,000 to one path
+		long := strings.Repeat("n", 60_000)
+		links := map[string]string{"h": long}
+		for i := range 1000 {
+			links["d/"+strconv.Itoa(i)] = "../h/" + strconv.Itoa(i)
+		}
+		for i := range 60_000 {
+			links["e/"+strconv.Itoa(i)+"/l"] = "../../one"
+		}
+		held := func() int64 {
+			var m runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&m)
+			return int64(m.HeapAlloc)
+		}
+		before := held()
+		linkDirs := linkParents(controlpaths.Trees(links, nil))
+		got := held() - before
+		ds, ok := linkDirs(Workspace + "/" + long + "/7")
+		if _, many := linkDirs(Workspace + "/one"); many || !ok || !slices.Equal(ds, []string{Workspace + "/d"}) || got > 1<<20 {
+			t.Errorf("%q, %t, %t, with %d KiB held, want %s/d, true, false and at most 1 MiB", ds, ok, many, got>>10, Workspace)
+		}
+	})
+	t.Run("that lead nowhere", func(t *testing.T) { // each refusal names the file or link to delete
+		const loop, far = "leads through more than 40 symlinks", "leads to a path of more than 258 names or 66048 bytes"
+		for _, c := range []struct{ tree, at, why, link, to, file, body string }{
+			{"ws", ".claude", loop, ".claude", ".claude", "", ""},
+			{"ws", ".claude/x", far, ".claude/x", strings.Repeat("d/", 300), "", ""},
+			{"ws", ".git/config", loop, ".git/config", "config", "", ""},
+			{"ws", ".git/config", loop, "l", "l", ".git/config", "[include]\npath = ../l/x\n"},
+			{"ws", "sub/.git", loop, "l", "l", "sub/.git", "gitdir: ../l/x\n"},
+			{"ws", "CLAUDE.md", loop, "l", "l", "CLAUDE.md", "@l/x"},
+			{"home", ".local", loop, ".local", ".local", "", ""}, // what ~/.local/bin leads through
+		} {
+			root := t.TempDir()
+			for _, p := range []string{"ws", "home", c.tree + "/" + path.Dir(c.link), c.tree + "/" + path.Dir(c.file)} {
+				os.MkdirAll(filepath.Join(root, p), 0o755)
+			}
+			os.Symlink(c.to, filepath.Join(root, c.tree, c.link))
+			if c.file != "" {
+				os.WriteFile(filepath.Join(root, c.tree, c.file), []byte(c.body), 0o644)
+			}
+			want := &wsfs.TreeError{Root: filepath.Join(root, c.tree), Path: c.at, Why: c.why}
+			if _, err := controls(filepath.Join(root, "ws"), filepath.Join(root, "home")); !reflect.DeepEqual(err, want) {
+				t.Errorf("%s -> %.20s, %q: %v, want %v", c.link, c.to, c.body, err, want)
+			}
+		}
+	})
+	t.Run("too many in session-home", func(t *testing.T) { // and too many .md files
+		for kind, c := range map[string]struct {
+			more int // what index counts of one beside its path: they are too many only with it
+			put  func(d *os.Root, at string) error
+		}{
+			"links": {controlpaths.EntryCost + 1000, func(d *os.Root, at string) error { return d.Symlink(strings.Repeat("x", 1000), at) }},
+			"docs":  {controlpaths.DocCost, func(d *os.Root, at string) error { return d.WriteFile(at+".md", nil, 0o644) }},
+		} {
+			home, name := t.TempDir(), strings.Repeat("n", 250)
+			d, err := os.OpenRoot(home)
+			for i := 0; i < 90 && err == nil; i++ { // 22 KiB of path for each
+				d.Mkdir(name, 0o755)
+				up := d
+				d, err = up.OpenRoot(name)
+				up.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			rel := strings.TrimSuffix(strings.Repeat(name+"/", 90), "/")
+			for i := range 64 << 20 / (len(rel) + c.more) {
+				if err := c.put(d, strconv.Itoa(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var te *wsfs.TreeError
+			if _, _, err := index(home); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: home, Path: rel, Why: wsfs.TooMany}) {
+				t.Errorf("%s: %.300v, want the last dir named", kind, err)
+			}
+		}
+	})
+	t.Run("too many to one path", func(t *testing.T) { // an import there can mean a file in the dir of each of them
+		ws := t.TempDir()
+		os.Mkdir(filepath.Join(ws, "sub"), 0o755)
+		for i := range maxExtra + 1 {
+			os.MkdirAll(filepath.Join(ws, "d", strconv.Itoa(i)), 0o755)
+			os.Symlink("../../CLAUDE.md", filepath.Join(ws, "d", strconv.Itoa(i), "f"))
+			os.Symlink("../../sub", filepath.Join(ws, "d", strconv.Itoa(i), "s"))
+		}
+		const dirs = "has an import that can mean a file in more than 1000 dirs, through links to the dirs above it"
+		for _, c := range []struct{ file, imp, why, gone string }{
+			{"CLAUDE.md", "@x", "has an import, and more than 1000 links lead to it: each gives the import another meaning", ""},
+			{"sub/CLAUDE.md", "@../x", dirs, ""},
+			{"sub/CLAUDE.md", "@../x", dirs, "d/0/s"}, // now 1000 links, as many as may be: the dir's own parent is one too many
+		} {
+			if c.gone != "" {
+				os.Remove(filepath.Join(ws, c.gone))
+			}
+			for body, want := range map[string]error{"no import": nil, c.imp: &wsfs.TreeError{Root: ws, Path: c.file, Why: c.why}} {
+				os.WriteFile(filepath.Join(ws, c.file), []byte(body), 0o644)
+				if _, err := Manifest(ws); !reflect.DeepEqual(err, want) {
+					t.Errorf("%q in %s: %v, want %v", body, c.file, err, want)
+				}
+			}
+			os.Remove(filepath.Join(ws, c.file))
+		}
+	})
+}
+
+// #915: a file's imports and a git config's includes cost rootd the same however often they are repeated, and each bound on
+// them names what to delete.
+func TestHostileImports(t *testing.T) {
+	write := func(t *testing.T, files map[string]string) string {
+		ws := t.TempDir()
+		for f, body := range files {
+			os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755)
+			if err := os.WriteFile(filepath.Join(ws, f), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return ws
+	}
+	lines := func(format string, n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, format+"\n", i)
+		}
+		return b.String()
+	}
+	const claude, config = "CLAUDE.md", ".git/config"
+
+	repeated, configs := write(t, map[string]string{claude: strings.Repeat("@docs/notes.md ", 16<<20/15)}), map[string]string{}
+	for i := range 100 {
+		configs[fmt.Sprintf("%d/%s", i, config)] = "[include]\n" + lines("path = /usr/"+strings.Repeat("n", 4000)+"%d", 250)
+	}
+	for ws, most := range map[string]uint64{repeated: 100, write(t, configs): 90} {
+		var err error
+		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > most {
+			t.Errorf("%d MiB, %v, want at most %d", got, err, most)
+		}
+	}
+
+	chain := map[string]string{claude: "@d/18.md"}
+	for i := range maxRounds + 2 { // each names one that the round is past
+		chain[fmt.Sprintf("d/%02d.md", i+1)] = fmt.Sprintf("@%02d.md", i)
+	}
+	many := map[string]string{claude: lines("@x%d", 400)}
+	for i := range 700 {
+		many[fmt.Sprintf("docs/%d/%s", i, claude)] = "@y"
+	}
+	for _, c := range []struct {
+		name, at, why string
+		files         map[string]string
+	}{
+		{"maxExtra different imports, twice", "", "", map[string]string{claude: strings.Repeat(lines("@/usr/%d", maxExtra), 2)}},
+		{"one more", claude, "has more than 1000 different imports", map[string]string{claude: lines("@/usr/%d", maxExtra+1)}},
+		{"an import of 4095 bytes", "", "", map[string]string{claude: "@" + strings.Repeat("./", 2047) + "x"}},
+		{"of 4096", claude, "imports a path of more than 4095 bytes", map[string]string{claude: "@" + strings.Repeat("./", 2047) + "xy"}},
+		{"many files", "docs", "brings what control-path links, imports and includes lead to over 1000 paths", many},
+		{"a chain", "d/03.md", "is at the end of a chain of control-path links, imports and includes more than 16 deep", chain},
+		{"a config of 1 MiB", "", "", map[string]string{config: strings.Repeat("#", 1<<20)}},
+		{"one byte more", config, "is over 1 MiB, more than agentbox reads of a git config, so what it includes is not known", map[string]string{config: strings.Repeat("#", 1<<20+1)}},
+		{"an include of 4096 bytes", config, "includes a path of more than 4095 bytes", map[string]string{config: "[include]\npath = " + strings.Repeat("./", 2047) + "xy\n"}},
+		{"many includes", "a/" + config, "brings what git configs include over 1000 names", map[string]string{
+			"a/" + config: "[include]\n" + lines("path = /usr/a%d", 501), "b/" + config: "[include]\n" + lines("path = /usr/b%d", 500)}},
+	} {
+		ws, want := write(t, c.files), error(nil)
+		if c.at != "" {
+			want = &wsfs.TreeError{Root: ws, Path: c.at, Why: c.why}
+		}
+		if _, err := Manifest(ws); !reflect.DeepEqual(err, want) {
+			t.Errorf("%s: %.300v, want %v", c.name, err, want)
+		}
 	}
 }
