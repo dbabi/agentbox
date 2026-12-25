@@ -278,10 +278,10 @@ Run every test again, without the cache:
 go test -count=1 ./...
 ```
 
-Run every test under the race detector, as CI does. This takes a few minutes. The `-gcflags` part leaves out SQLite, where the race detector finds nothing and takes minutes to look:
+Run every test under the race detector, as CI does. This takes a few minutes. The `-gcflags` part leaves out SQLite's own code, where the race detector finds nothing and takes minutes to look:
 
 ```sh
-go test -race -gcflags=modernc.org/...=-race=false ./...
+go test -race -gcflags=modernc.org/sqlite/lib=-race=false ./...
 ```
 
 Test one package:
