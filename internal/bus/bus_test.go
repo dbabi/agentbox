@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,6 +197,51 @@ func TestTableRefuses(t *testing.T) {
 		"a taint that is no flag": {"result_taint": 2}, "no chain": {"chain": nil}} {
 		if err := insert(set); err == nil {
 			t.Errorf("a row with %s was stored", name)
+		}
+	}
+}
+
+// #950: a row that a registration makes takes its originator and hop from rootd's chain. A row that is there already keeps
+// its prompt, byte for byte, and what it has of chain, trace and deadline; it gets rootd's where it has none.
+func TestRegister(t *testing.T) {
+	d := open(t)
+	register := func(r Task) Task {
+		t.Helper()
+		if err := d.Write(context.Background(), func(tx *sql.Tx) error { return Register(tx, r) }); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Get(d.Read(), r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, c := range []struct {
+		chain    []string
+		kind, id string
+		hop      int
+	}{
+		{[]string{"human:boxadmin", "agent:gt"}, "human", "boxadmin", 0},
+		{[]string{"human:boxadmin", "agent:lead", "agent:gt"}, "agent", "lead", 1},
+		{[]string{"agent:gt"}, "system", "onfailure", 0},
+		{[]string{"T0", "agent:gt"}, "agent", "T0", 0},
+	} {
+		got := register(Task{ID: strings.Join(c.chain, ","), Executor: "gt#1", Chain: c.chain, Trace: "tr", Deadline: 7})
+		if got.OriginatorKind != c.kind || got.OriginatorID != c.id || got.Hop != c.hop || got.State != Working || got.Trace != "tr" || got.Deadline != 7 || !slices.Equal(got.Chain, c.chain) {
+			t.Errorf("a new row for the chain %q: %+v", c.chain, got)
+		}
+	}
+	row := Task{ID: "t", Executor: "gt#1", OriginatorKind: "human", OriginatorID: "me", CLI: "sh", Prompt: "a\x00b<\u2028\r\n", State: Submitted}
+	if err := d.Write(context.Background(), func(tx *sql.Tx) error { return Insert(tx, row) }); err != nil {
+		t.Fatal(err)
+	}
+	want := row
+	want.Chain, want.Trace, want.Deadline = []string{"human:me", "agent:gt"}, "tr", 7
+	for _, r := range []Task{{ID: "t", Executor: "gt#1", Chain: want.Chain, Trace: "tr", Deadline: 7}, {ID: "t", Executor: "gt#1", Chain: []string{"agent:gt"}, Trace: "other", Deadline: 8}} {
+		got := register(r)
+		want.Created, want.Updated = got.Created, got.Updated
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("after a registration with the trace %s: %+v, want %+v", r.Trace, got, want)
 		}
 	}
 }

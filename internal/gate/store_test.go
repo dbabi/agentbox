@@ -333,7 +333,11 @@ func TestStarts(t *testing.T) {
 		{"no JSON", nil, "garbage", "failed start_refused", "failed"},
 		{"refused after a revoke", func(s *Server, id string) { register(s, id); revoke(s, id, "failed") }, refused, "failed start_refused", ""},
 		{"no answer after a revoke", func(s *Server, id string) { register(s, id); revoke(s, id, "failed") }, "", "failed start_refused", "failed"},
-		{"canceled meanwhile", func(s *Server, id string) { register(s, id); revoke(s, id, "canceled"); revoke(s, id, "failed") }, refused, "canceled ", ""},
+		{"canceled meanwhile", func(s *Server, id string) {
+			register(s, id)
+			revoke(s, id, "canceled")
+			s.Control([]byte(`{"call":"revoke","task":"` + id + `","reason":"failed"}`)) // no socket is left to close, so not ok
+		}, refused, "canceled ", ""},
 		{"at its deadline meanwhile", func(s *Server, id string) { register(s, id); revoke(s, id, "timeout") }, refused, "failed timeout", ""},
 		{"a result before the ok", func(s *Server, id string) {
 			if r := call(t, s, register(s, id), post(`{"exit":0,"output":"quick","outputLen":5}`)); r.Error != nil {
@@ -344,14 +348,6 @@ func TestStarts(t *testing.T) {
 			call(t, s, register(s, id), post(`{"exit":0,"output":"quick","outputLen":5}`))
 		}, "", "completed ", "completed"},
 	} {
-		if strings.Contains(c.name, "canceled") {
-			// revoke answers for a socket it closes, and there is one only the first time
-			c.inside = func(s *Server, id string) {
-				register(s, id)
-				revoke(s, id, "canceled")
-				s.Control([]byte(`{"call":"revoke","task":"` + id + `","reason":"failed"}`))
-			}
-		}
 		t.Run(c.name, func(t *testing.T) {
 			for range 5 { // the row's two writers race
 				var sent rootdLog
@@ -584,15 +580,15 @@ func TestEndedParts(t *testing.T) {
 	}
 }
 
-// ends are a row's possible times, in ms before now: ended, and still open.
-func aged(t *testing.T, s *Server, id string, ended int64, open bool) {
+// aged adds a row that ended at the Unix ms at, or an open one that was made then.
+func aged(t *testing.T, s *Server, id string, at int64, open bool) {
 	t.Helper()
 	insert(t, s, id)
 	if open {
-		exec(t, s, `UPDATE tasks SET created_at = ?, updated_at = ? WHERE id = ?`, ended, ended, id)
+		exec(t, s, `UPDATE tasks SET created_at = ?, updated_at = ? WHERE id = ?`, at, at, id)
 		return
 	}
-	exec(t, s, `UPDATE tasks SET state = 'completed', created_at = 1, ended_at = ? WHERE id = ?`, ended, id)
+	exec(t, s, `UPDATE tasks SET state = 'completed', created_at = 1, ended_at = ? WHERE id = ?`, at, id)
 }
 
 func left(t *testing.T, s *Server) (n int) {
