@@ -62,11 +62,12 @@ func (l Limits) withDefaults() Limits {
 }
 
 // Task is one task rootd registered: the socket is its, and so is every request on it. Canary is the task's canary
-// (#105), which the broker watches its requests for.
+// (#105), which the broker watches its requests for. Login is an attach session's: the SHA-256, in hex, of the Claude
+// login that its Anthropic requests must carry (keys, #370).
 type Task struct {
-	ID, Agent, Trace, Canary string
-	Chain                    []string
-	UID                      uint32
+	ID, Agent, Trace, Canary, Login string
+	Chain                           []string
+	UID                             uint32
 }
 
 // Format writes a denial in the broker's own surface (§5.6 Surfaces): it sets h and returns the body.
@@ -111,16 +112,17 @@ var (
 	taskRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	agentRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	chainRe = regexp.MustCompile(`^([A-Za-z0-9_-]{1,64}|(human|agent):[a-z_][a-z0-9_.-]{0,31})$`)
+	loginRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // Control is one request from rootd on svc-<svc>.sock (the caller checked uid 0): register{task, agent, chain, trace,
-// canary} binds the task's socket; revoke{task} unlinks it and closes it and every connection it accepted (§2.1);
+// canary, login} binds the task's socket; revoke{task} unlinks it and closes it and every connection it accepted (§2.1);
 // budget.left{agent, trace} goes to BudgetLeft, and agent.retire{agent, n} to Retire.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
-		Call, Task, Agent, Trace, Canary string
-		Chain                            []string
-		N                                int
+		Call, Task, Agent, Trace, Canary, Login string
+		Chain                                   []string
+		N                                       int
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -129,7 +131,7 @@ func (s *Server) Control(line []byte) map[string]any {
 	}
 	switch r.Call {
 	case "register":
-		if err := s.register(Task{ID: r.Task, Agent: r.Agent, Trace: r.Trace, Canary: r.Canary, Chain: r.Chain}); err != nil {
+		if err := s.register(Task{ID: r.Task, Agent: r.Agent, Trace: r.Trace, Canary: r.Canary, Login: r.Login, Chain: r.Chain}); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true, "socket": s.sockPath(r.Task)}
@@ -186,11 +188,14 @@ func (s *Server) Lookup(id string) (*Task, bool) {
 
 // register checks the dir rootd made (§2.1: a real dir, this service's uid, group ag-<agent>, mode 2750), replaces
 // only this service's own stale socket in it, and binds <Name>.sock 0660. A task without a trace has no budget to
-// bill (§6.3), so it is refused. A canary, when rootd sends one, must have the minted shape. A task registered again
-// with the same agent, trace, canary and chain keeps its socket.
+// bill (§6.3), so it is refused. A canary, when rootd sends one, must have the minted shape, and only an attach session
+// has a login. A task registered again with the same agent, trace, canary, login and chain keeps its socket.
 func (s *Server) register(t Task) error {
 	if !taskRe.MatchString(t.ID) || !agentRe.MatchString(t.Agent) || !ids.Is(ids.Trace, t.Trace) || t.Canary != "" && !canary.Valid(t.Canary) {
 		return errors.New("bad task, agent, trace or canary")
+	}
+	if t.Login != "" && (!loginRe.MatchString(t.Login) || !ids.Is(ids.Session, t.ID)) {
+		return errors.New("a login is the SHA-256 of an attach session's")
 	}
 	for _, c := range t.Chain {
 		if !chainRe.MatchString(c) {
@@ -208,7 +213,7 @@ func (s *Server) register(t Task) error {
 		s.tasks = map[string]*task{}
 	}
 	if lt, ok := s.tasks[t.ID]; ok {
-		if o := lt.Task; o.Agent == t.Agent && o.Trace == t.Trace && o.Canary == t.Canary && o.UID == t.UID && slices.Equal(o.Chain, t.Chain) {
+		if o := lt.Task; o.Agent == t.Agent && o.Trace == t.Trace && o.Canary == t.Canary && o.Login == t.Login && o.UID == t.UID && slices.Equal(o.Chain, t.Chain) {
 			// rootd's register starts this service, whose start-up Rebind can take the task first: the same
 			// registration again keeps that socket
 			return nil
@@ -374,15 +379,15 @@ func (s *Server) Rebind(list []byte) error {
 	var r struct {
 		OK    bool `json:"ok"`
 		Tasks []struct {
-			Task, Agent, Trace, Canary string
-			Chain                      []string
+			Task, Agent, Trace, Canary, Login string
+			Chain                             []string
 		} `json:"tasks"`
 	}
 	if err := json.Unmarshal(list, &r); err != nil || !r.OK {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
 	}
 	for _, t := range r.Tasks {
-		if err := s.register(Task{ID: t.Task, Agent: t.Agent, Trace: t.Trace, Canary: t.Canary, Chain: t.Chain}); err != nil {
+		if err := s.register(Task{ID: t.Task, Agent: t.Agent, Trace: t.Trace, Canary: t.Canary, Login: t.Login, Chain: t.Chain}); err != nil {
 			log.Printf("task %s: rebind: %v", t.Task, err)
 		}
 	}

@@ -976,6 +976,7 @@ type liveRow struct {
 	Skills []string `json:"skills"` // the gate's: the agent's skills for Cedar (Appendix D); the other services ignore it
 	Canary string   `json:"canary,omitempty"`
 	Probed bool     `json:"probed,omitempty"` // the gate's: the probe passed (§4.2); the other services ignore it
+	Login  string   `json:"login,omitempty"`  // keys': the SHA-256 of an attach session's Claude login (#370)
 	// Deadline is the gate's too, in Unix ms, for the task's row in state.db (#950). An attach session has none.
 	Deadline int64 `json:"deadline,omitempty"`
 	uid      uint32
@@ -1015,7 +1016,7 @@ func (t *tasks) agentOf(task string) (string, bool) {
 
 // listLive answers task.list_live (§2.1): a restarted service rebinds these tasks' sockets. Only the gate, git and keys
 // get each task's canary (#105). withSessions adds the attach sessions rootd holds, with their traces and no canary:
-// the proxy and keys serve them too (#90).
+// the proxy and keys serve them too (#90). Of those two, keys alone gets canaries, and so the sessions' logins (#370).
 func (t *tasks) listLive(withCanary, withSessions bool) reply {
 	l, err := t.live()
 	if err != nil {
@@ -1027,7 +1028,14 @@ func (t *tasks) listLive(withCanary, withSessions bool) reply {
 		}
 	}
 	if withSessions {
-		t.sessions.Range(func(_, v any) bool { l = append(l, v.(liveRow)); return true })
+		t.sessions.Range(func(_, v any) bool {
+			r := v.(liveRow)
+			if !withCanary {
+				r.Login = ""
+			}
+			l = append(l, r)
+			return true
+		})
 	}
 	return reply{"ok": true, "tasks": l}
 }
