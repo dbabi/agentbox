@@ -2,8 +2,8 @@
 # with the two Playwright packages it needs, the headless Chromium that Playwright version names, and markitdown with
 # every wheel it needs. Each line: SHA-256, architecture (amd64, arm64 or all), https URL, whose last element names the
 # file. rootd fetches the ones for its architecture from public addresses only, and nothing unpacks one whose bytes differ.
-# A new pin is at least 72 hours old. opencode is one binary per platform (#164), for amd64 the baseline build, as the
-# other one needs a CPU with AVX2: a new version passes hack/cli-gate.sh first, with the arm64 one in hack/SHA256SUMS.
+# A new pin is at least 72 hours old. opencode is one binary per platform (#164), for amd64 the baseline build, which its
+# installer takes for a CPU without AVX2: a new version passes hack/cli-gate.sh first, with the arm64 one in hack/SHA256SUMS.
 # To bump Playwright, take playwright and playwright-core at the version playwright-mcp's package.json names, and
 # Chromium at the version of chromium-headless-shell in playwright-core's browsers.json. To bump markitdown, resolve
 # markitdown[docx,outlook,pdf,pptx,xls,xlsx] for the image's Python with only binary wheels, on both architectures.
