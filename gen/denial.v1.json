@@ -432,6 +432,7 @@
         "body_bytes",
         "bus_messages",
         "cas_changed",
+        "chain",
         "children",
         "closure_too_large",
         "connections",
@@ -553,10 +554,10 @@
       "cli"
     ],
     "memory.forget": [
-      "cli_or_phone"
+      "cli"
     ],
     "memory.write": [
-      "cli_or_phone"
+      "cli"
     ],
     "net.allow_domain": [
       "cli"
@@ -679,7 +680,8 @@
         "floor",
         "proxy",
         "keys",
-        "git"
+        "git",
+        "gate"
       ],
       "http": 503,
       "msg": "The audit log is unavailable; retry after {afterMs} ms.",
@@ -744,7 +746,8 @@
     "BUS_REFUSED": {
       "by": [
         "gate",
-        "cedar"
+        "cedar",
+        "floor"
       ],
       "http": 409,
       "msg": "{op} is refused by a bus limit.",
@@ -896,6 +899,7 @@
       ],
       "whats": {
         "app": "fix",
+        "chain": "stop",
         "deputy_host": "human",
         "session": "stop"
       }

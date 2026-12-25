@@ -475,7 +475,7 @@ ssh -t boxadmin@<box-ip> 'cat /proc/cmdline; findmnt -n -o SOURCE,FSROOT /; find
 | failed units | no output |
 | last line | `SecureBoot enabled` or `SecureBoot disabled` on UEFI, `bios` on BIOS |
 
-4. Check the generations. The `agentbox` binary is not on `PATH`, so use its full path:
+4. Check the generations:
 
 ```sh
 /var/lib/agentbox/current/bin/agentbox os status

@@ -728,15 +728,67 @@ func TestCheckBoundAndBatch(t *testing.T) {
 	}
 }
 
-// parsePSeeds are FuzzParseP's seeds; #737's are an os closure and a new app's deploy, small so each run stays fast.
-func parsePSeeds() [][]byte {
+// m8Ps are milestone 8's approvals (#949): a clear of a workspace and one of a branch, a release, a purge, and a merge
+// that taints main.
+func m8Ps() []any {
+	n := func(i int) json.Number { return json.Number(strconv.Itoa(i)) }
+	human := func(name string, args, bound map[string]any) P {
+		p := humanP()
+		p.Name, p.Args, p.Bound = name, args, bound
+		return p
+	}
+	clearing := func(subject, contentID, base, treeDigest, controlDigest, report string, highRisk, mismatch int) P {
+		p := human("taint.clear", map[string]any{"subject": subject, "contentId": contentID}, map[string]any{"epoch": n(7), "base": base,
+			"treeDigest": treeDigest, "controlPaths": n(1), "controlDigest": controlDigest, "added": n(40), "changed": n(3), "deleted": n(0),
+			"notShown": n(1), "gitMoves": n(2), "commits": n(4), "report": report, "highRisk": n(highRisk), "mismatch": n(mismatch),
+			"diff": Hashed{SHA256: hexOf("1"), Len: 85}})
+		p.Agent, p.TaintEpochs = "claude", map[string]int64{subject: 7}
+		return p
+	}
+	merge := taskP()
+	merge.Name, merge.Args = "repo.merge", map[string]any{"p": "app", "srcOid": oidA, "dstOid": strings.Repeat("0", 40)}
+	merge.Bound = map[string]any{"project": "app", "srcOid": oidA, "dstOid": "", "taintsMain": true}
+	return []any{
+		clearing("workspace:claude#2", "snap_01JF0000000000000000000000", "snap_01JF0000000000000000000001", hexOf("7"), hexOf("8"), hexOf("9"), 51, 1),
+		clearing("ref:claude/app:refs/heads/fix", oidA, "", "", "", "", 0, 0),
+		human("memory.review", map[string]any{"factId": "fact_01JF0000000000000000000000", "decision": "release", "bodyHash": hexOf("2")},
+			map[string]any{"scope": "agent/claude", "author": "claude", "tainted": true, "wsBound": false, "title": Hashed{SHA256: hexOf("3"), Len: 15},
+				"body": Hashed{SHA256: hexOf("2"), Len: 33}}),
+		human("memory.purge", map[string]any{"factId": "fact_01JF0000000000000000000000"},
+			map[string]any{"bodyHash": hexOf("2"), "scope": "project/app", "state": "quarantined"}),
+		merge,
+	}
+}
+
+// goodSeeds are FuzzParseP's seeds that parse; #737's are an os closure and a new app's deploy, small so each run stays
+// fast.
+func goodSeeds() [][]byte {
 	var seeds [][]byte
 	deploy := taskP()
 	deploy.Name, deploy.Args, deploy.Bound = "app.deploy", map[string]any{"app": "web", "context": "apps/web"}, deployBound()
-	for _, v := range []any{taskP(), humanP(), memberP(), batchP(), osP(2, 5), deploy} {
+	for _, v := range append([]any{taskP(), humanP(), memberP(), batchP(), osP(2, 5), deploy}, m8Ps()...) {
 		b, _ := json.Marshal(v)
 		seeds = append(seeds, b)
 	}
+	return seeds
+}
+
+// TestGoodSeeds (#949): a seed that fails at the first check proves nothing, so each good one parses.
+func TestGoodSeeds(t *testing.T) {
+	for _, s := range goodSeeds() {
+		_, err := ParseP(s)
+		if bytes.Contains(s, []byte(`"members"`)) {
+			_, err = ParseBatchP(s)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+}
+
+// parsePSeeds are FuzzParseP's seeds: the good ones, and some that are no P.
+func parsePSeeds() [][]byte {
+	seeds := goodSeeds()
 	for _, s := range []string{`{}`, `[]`, `null`, `{"name":"repo.push"}`, `{"name":"ask.batch","members":[]}`} {
 		seeds = append(seeds, []byte(s))
 	}

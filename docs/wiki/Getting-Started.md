@@ -244,7 +244,7 @@ Inside the VM, the sudo password is `x`:
 sudo poweroff
 ```
 
-`os status` prints the booted and committed boot entries and each generation with its kernels. The `agentbox` binary is not on `PATH` on the box, so use the full path. To change a package, see [Generations and Updates](Generations-and-Updates.md).
+`os status` prints the booted and committed boot entries and each generation with its kernels. The name `agentbox` alone works too, because the box puts a link to the binary on `PATH` at each boot. To change a package, see [Generations and Updates](Generations-and-Updates.md).
 
 ### Step 9: clean up
 

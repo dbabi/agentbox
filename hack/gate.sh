@@ -341,6 +341,7 @@ check() { if (eval "\$2") >/dev/null 2>&1; then echo "PASS \$1"; else echo "FAIL
 check "boot finishes: firstboot's nested reconcile start returned" '[ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl show -P SubState agentbox-firstboot.service)" != start ]'
 check "firstboot installed release $V"   '[ "\$(readlink /var/lib/agentbox/current)" = releases/$V ] && [ ! -e /var/lib/agentbox/previous ]'
 check "a non-root uid runs current/bin/agentbox" '[ "\$(runuser -u nobody -- /var/lib/agentbox/current/bin/agentbox version)" = $V ]'
+check "#949 a login of that uid finds agentbox on its PATH, the same version" '[ "\$(runuser -l -s /bin/sh -c "agentbox version" nobody)" = $V ]'
 check "reconcile ran, enabled for multi-user.target" '[ "\$(systemctl is-active agentbox-reconcile.service)" = active ] && [ "\$(systemctl is-enabled agentbox-reconcile.service)" = enabled ]'
 # systemd-analyze verify passes even with either ordering (both tried by hand on 26.04.1), so check After= itself
 check "reconcile not ordered after multi-user.target or firstboot" '! systemctl show -P After agentbox-reconcile.service | grep -Eq "multi-user.target|agentbox-firstboot"'
