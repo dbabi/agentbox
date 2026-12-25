@@ -59,7 +59,7 @@ func TestCISkipGate(t *testing.T) {
 			continue
 		}
 		leg := "plain"
-		if strings.Contains(step, "\n        run: go test -race -count=1 -timeout 20m ./...\n") {
+		if strings.Contains(step, "\n        run: go test -race -gcflags=modernc.org/...=-race=false -count=1 -timeout 20m ./internal/rootd ./...\n") {
 			leg = "race"
 		}
 		legs[leg]++
