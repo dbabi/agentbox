@@ -95,6 +95,8 @@ func newBox(t *testing.T) *box {
 	espDir, shimDir, grubLib = filepath.Join(b.dir, "esp"), filepath.Join(b.dir, "lib/shim"), filepath.Join(b.dir, "lib/grub")
 	firmwareDir, bootDiskFile = filepath.Join(b.dir, "firmware"), filepath.Join(b.dir, "boot-disk")
 	SnapshotsDir, restoreTop, reconciled = filepath.Join(b.top, "@snapshots"), b.top, filepath.Join(b.dir, "reconciled")
+	dpkgStatus = filepath.Join(b.dir, "status")
+	b.write(dpkgStatus, "")
 	os.MkdirAll(SnapshotsDir, 0o755)
 	b.write(filepath.Join(b.dir, "uuids"), "0\n")
 	Services = slices.Clone(Services)

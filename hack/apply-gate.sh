@@ -1069,8 +1069,9 @@ fi
 find . -type f -exec sha256sum {} + | sort -k 2
 EOF
 }
-# owed: what os/bootchain.json has a later commit or boot do, or none
+# owed: what os/bootchain.json has a later commit or boot do, or none. owes STATE: it is the write of M's packages, by STATE
 owed() { echo 'cat /var/lib/agentbox/os/bootchain.json 2>/dev/null || echo none' | root; }
+owes() { owed | grep -x "{\"bootChain\":\"$1\",\"gen\":\"$M\",\"packages\":\"[^\"]*$PKG [^\"]*\"}"; }
 # audited REASON N: within a minute, as rootd takes them from its outbox, the audit chain has N ALERTs of REASON
 audited() {
   end=$(( $(date +%s) + 60 ))
@@ -1098,10 +1099,12 @@ sync
 ! /usr/lib/shim/is-not-revoked \$k
 EOF
 }
-# esp_has DIR SHIM GRUB: EFI/DIR on the ESP has the files SHIM and GRUB as its shim and its GRUB. esp_fallback: EFI/BOOT has
-# shim's fallback program. by_ubuntu: the firmware started this boot by its entry for the shim in EFI/ubuntu
+# esp_has DIR SHIM GRUB: EFI/DIR on the ESP has the files SHIM and GRUB as its shim and its GRUB. esp_fallback FILE: EFI/BOOT
+# has FILE as shim's fallback program, and no other waits there. no_fallback: it has none. by_ubuntu: the firmware started
+# this boot by its entry for the shim in EFI/ubuntu
 esp_has() { echo "cd /boot/efi/EFI/$1 && cmp $2 \"\$(ls | grep -ix -e shim$X.efi -e boot$X.efi)\" && cmp $3 grub$X.efi" | root; }
-esp_fallback() { echo "cmp /usr/lib/shim/fb$X.efi /boot/efi/EFI/BOOT/fb$X.efi" | root; }
+esp_fallback() { echo "cmp $1 /boot/efi/EFI/BOOT/fb$X.efi && ! ls /boot/efi/EFI/BOOT/fb$X.efi.*" | root; }
+no_fallback() { echo "test ! -e /boot/efi/EFI/BOOT/fb$X.efi" | root; }
 by_ubuntu() { root <<'EOF'
 n=$(efibootmgr | sed -n 's/^BootCurrent: //p') && efibootmgr -v | grep "^Boot$n" | grep -i '\\EFI\\ubuntu\\shim'
 EOF
@@ -1112,7 +1115,7 @@ EOF
 loads() {
   NEW=$2
   check "$1 boots the box from EFI/ubuntu" '[ "$(booted)" = "$E" ] && by_ubuntu'
-  check "$1: EFI/BOOT then follows it, with shim's fallback program back" 'wait_root 300 "test ! -e /var/lib/agentbox/os/bootchain.json" && step | grep -qxF "os: the new boot loader of $M booted the box" && esp_has ubuntu "$NEW" "$GRUB" && esp_has BOOT "$NEW" "$GRUB" && esp_fallback'
+  check "$1: EFI/BOOT then follows it, with its own fallback program" 'wait_root 300 "test ! -e /var/lib/agentbox/os/bootchain.json" && step | grep -qxF "os: the new boot loader of $M booted the box" && esp_has ubuntu "$NEW" "$GRUB" && esp_has BOOT "$NEW" "$GRUB" && esp_fallback /usr/lib/shim/fb$X.efi'
 }
 again() { old=$(bootid); reboot_vm; wait_boot "$old" 900 || die "$1: no SSH"; }
 # garbage: grubenv is random bytes. health has rootd put a damaged one right, so its timer is off until the next boot
@@ -1130,13 +1133,14 @@ sc_bootchain() {
     # the box as an older release of the packages left it: their loader in other bytes
     PKG=shim-signed X=$(vssh ls /usr/lib/shim | sed -n 's/^mm\(.*\)\.efi$/\1/p')
     LATEST=/usr/lib/shim/shim$X.efi.signed.latest PREVIOUS=/usr/lib/shim/shim$X.efi.signed.previous GRUB=$(vssh "ls /usr/lib/grub/*-signed/grub$X.efi.signed")
-    echo "mkdir -p $HOLD" | root && other "$LATEST" $HOLD/shim && other "$GRUB" $HOLD/grub || die "bootchain: could not make an older loader"
+    echo "mkdir -p $HOLD" | root && other "$LATEST" $HOLD/shim && other "$GRUB" $HOLD/grub && other /usr/lib/shim/fb$X.efi $HOLD/fb || die "bootchain: could not make an older loader"
     root >>"$LOG" 2>&1 <<EOF || die "bootchain: could not put the older loader on the ESP"
 set -e
 cd /boot/efi/EFI
 cp $HOLD/shim ubuntu/shim$X.efi
 cp $HOLD/grub ubuntu/grub$X.efi
 cp $HOLD/shim "BOOT/\$(ls BOOT | grep -ix boot$X.efi)"
+cp $HOLD/fb BOOT/fb$X.efi
 sync
 EOF
   fi
@@ -1153,7 +1157,7 @@ EOF
   older "$PKG"
   build --install "$PKG"
   trial "$N"
-  check "$N: no loader file changed, and the write waits, with one alert in the audit chain and to ntfy" 'closure | grep "^Inst $PKG " && [ "$(loaders)" = "$B" ] && [ "$(owed)" = "{\"bootChain\":\"deferred\",\"gen\":\"$M\"}" ] && audited bootchain_deferred 1 && [ "$(step | grep -c "^agentbox: alert sent: an OS change that nobody signed has a boot loader update")" = 1 ]'
+  check "$N: no loader file changed, and the write waits, with one alert in the audit chain and to ntfy" 'closure | grep "^Inst $PKG " && [ "$(loaders)" = "$B" ] && owes deferred && audited bootchain_deferred 1 && [ "$(step | grep -c "^agentbox: alert sent: an OS change that nobody signed has a boot loader update")" = 1 ]'
 
   # the logged step. A tool that it runs first, on each firmware one, waits until W1 is read
   N="the next signed change, with no loader package"
@@ -1181,7 +1185,7 @@ EOF
   if [ "$BOOT" = uefi ]; then
     check "$N: shim-signed's check saw the kernel of each of $KEPT" '[ "$(checked)" = "$KEPT" ]'
     check "$N: the newest shim refuses the kernel of $G, and this box does not start the shim before it: $G is gone, with one alert, and ${KEPT#* } stay" 'step | grep "^os: no previous shim: shim has SBAT generation " && retired 1'
-    check "$N: EFI/ubuntu has the packages' loader, and EFI/BOOT the one that booted the box, with no fallback program" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/shim" "$HOLD/grub" && ! esp_fallback && owed | grep "^{\"written\":{\"gen\":\"$M\","'
+    check "$N: EFI/ubuntu has the packages' loader, and EFI/BOOT the one that booted the box, with no fallback program" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/shim" "$HOLD/grub" && no_fallback && owed | grep "^{\"written\":{\"gen\":\"$M\","'
   else
     NOW=$(loaders) || die "$N: could not read the boot loader's files"
     check "$N: the boot sector loads the packages' GRUB from the other half of the BIOS boot partition, and /bootpart has its modules" 'step | grep "^os: boot disk: core.img at sector " && step | grep -x "os: boot disk: the boot sector" && for i in 1 2; do [ "$(echo "$NOW" | sed -n ${i}p)" != "$(echo "$B" | sed -n ${i}p)" ] || exit 1; done && echo "diff -rq /usr/lib/grub/i386-pc /boot/grub/i386-pc" | root && [ "$(owed)" = none ]'
@@ -1203,7 +1207,7 @@ EOF
     let_commit
     commits "$N"
     check "$N: shim-signed's check saw the kernel of each of $KEPT, and $G, whose kernel the newest shim refuses, stays" '[ "$(checked)" = "$KEPT" ] && echo "test -e /bootpart/agentbox/gens/$G/vmlinuz-$K && grep -qF agentbox-$G- /boot/grub/grub.cfg" | root && audited bootchain_retired 1'
-    check "$N: EFI/ubuntu has the previous shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/latest" "$GRUB" && ! esp_fallback'
+    check "$N: EFI/ubuntu has the previous shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/latest" "$GRUB" && no_fallback'
     again "$N"
     loads "the previous shim" "$HOLD/previous"
 
@@ -1212,16 +1216,17 @@ EOF
     signs --install shim-signed
     kept
     revoke
-    echo "rm $PREVIOUS && sync" | root || die "$N: could not hide the previous shim"
+    # and a fallback program that is not the packages': it belongs to the loader that this one replaces
+    echo "rm $PREVIOUS && cp $HOLD/fb /boot/efi/EFI/BOOT/fb$X.efi && sync" | root || die "$N: could not hide the previous shim"
     let_commit
     commits "$N"
     check "$N: $G, whose kernel the newest shim refuses, is gone and has left grub.cfg, with one alert, and ${KEPT#* } stay" '[ "$(checked)" = "$KEPT" ] && retired 2'
-    check "$N: EFI/ubuntu has the newest shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && ! esp_fallback'
+    check "$N: EFI/ubuntu has the newest shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && no_fallback'
     # what no cut leaves behind, as the step syncs a file before it has a name: half of the new GRUB
     echo "f=/boot/efi/EFI/ubuntu/grub$X.efi && truncate -s \$((\$(stat -c %s \$f) / 2)) \$f && sync" | root || die "half a GRUB: could not cut it"
     again "half a GRUB"
     check "half a GRUB in EFI/ubuntu: the box boots the committed $E by EFI/BOOT, with no input" '[ "$(booted)" = "$E" ] && [ "$(committed)" = "$E" ] && ! by_ubuntu'
-    check "half a GRUB: rootd has the loader that booted the box put back, with one alert, and the new one is not written again" 'wait_root 300 "grep didNotBoot /var/lib/agentbox/os/bootchain.json" && esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && esp_fallback && audited bootchain_failed 1'
+    check "half a GRUB: rootd has the loader that booted the box put back, with its own fallback program and one alert, and the new one is not written again" 'wait_root 300 "grep didNotBoot /var/lib/agentbox/os/bootchain.json" && esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && esp_fallback $HOLD/fb && audited bootchain_failed 1'
   else
     echo 'mv /boot/grub/i386-pc /boot/grub/gate-hidden && sync' | root || die "could not hide GRUB's modules"
     again "GRUB's modules hidden"
@@ -1235,7 +1240,7 @@ EOF
     echo 'echo "grub-pc grub-pc/install_devices multiselect /dev/disk/by-id/gate-other" | debconf-set-selections && sync' | root || die "$N: could not set it"
     let_commit
     commits "$N"
-    check "$N: no loader file changed, and the write is owed, with one alert" '[ "$(loaders)" = "$B" ] && [ "$(owed)" = "{\"bootChain\":\"failed\",\"gen\":\"$M\"}" ] && audited bootchain_failed 1'
+    check "$N: no loader file changed, and the write is owed, with one alert" '[ "$(loaders)" = "$B" ] && owes failed && audited bootchain_failed 1'
   fi
   rm -r "${L:?}"
 

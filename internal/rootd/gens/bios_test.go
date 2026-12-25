@@ -69,6 +69,7 @@ func (b *box) debconf(devs string) {
 // grubPC gives the running generation version v of grub-pc-bin.
 func (b *box) grubPC(v string) {
 	lib := filepath.Join(grubLib, "i386-pc")
+	b.write(dpkgStatus, "Package: grub-pc-bin\nVersion: "+v+"\n")
 	b.write(filepath.Join(lib, "boot.img"), strings.Repeat(v, sectorSize))
 	b.write(filepath.Join(lib, "command.lst"), "linux: linux\n*echo: echo\n")
 	for _, m := range []string{"normal", "linux", "echo", "part_gpt", "ext2", "biosdisk", "search_fs_uuid", "gzio"} {
@@ -143,11 +144,16 @@ func TestBIOSLoader(t *testing.T) {
 	check(core3, 0, "3")
 }
 
-// TestBIOSCuts: with the power cut before any write, the disk boots a whole core, and a rerun does the rest.
+// TestBIOSCuts: with the power cut before any write, the disk boots a whole core, and a rerun does the rest. By then the
+// modules' copy that the cut left may have taken /bootpart's room.
 func TestBIOSCuts(t *testing.T) {
+	room := commitRoom
+	defer func() { commitRoom = room }()
 	for point, want := range map[string]string{"boot-disk core": "core 1", "boot-disk sector": "core 1", "boot-disk modules": core2} {
 		b, _ := biosBox(t)
+		commitRoom = room
 		b.power(point, func() { Commit("gen-3", b.top) })
+		commitRoom = 1 << 62
 		if c, _ := b.bootsCore(); c != want {
 			t.Errorf("a cut before %s: the disk boots %q, want %q", point, c, want)
 		}

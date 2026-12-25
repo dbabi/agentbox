@@ -820,8 +820,12 @@ func Commit(gen, top string) error {
 	if cur != p.Gen || k != p.Kernel {
 		return fmt.Errorf("booted %s, not the trial %s: not committing", Entry(cur, k), p.Entry)
 	}
-	// before the saved_entry write: the boot deadline leaves up any boot that saved_entry names
-	if err := dryRun(p.Entry); err != nil {
+	// before the saved_entry write: the boot deadline leaves up any boot that saved_entry names. Once committed names the
+	// trial too, this runs again after a cut, whose half-made copy may take the room on /bootpart
+	if c, _ := CommittedEntry(); c != p.Entry {
+		err = dryRun(p.Entry)
+	}
+	if err != nil {
 		alert("trial-grub", "agentbox: os apply", "os apply did not commit the trial: its own GRUB settings make another boot entry for it than the one it booted or a grub.cfg that GRUB can't read, or /bootpart is full. The boot deadline falls back")
 		return fmt.Errorf("ALERT: not committing %s: with its own GRUB settings, %v; the boot deadline falls back", p.Entry, err)
 	}
@@ -845,7 +849,10 @@ func Commit(gen, top string) error {
 	if err := UpdateGrub(); err != nil { // the empty-grubenv fallback must name the new committed entry
 		return err
 	}
-	cerr := bootChain(p, top) // it has alerted: the commit stands, and what is left is the next signed one's
+	left, err := bootChain(p, top) // left has alerted: the commit stands, and the write is the next signed one's
+	if err != nil {
+		return err // no file has what is left to do
+	}
 	ids, derr := pruneServices(false)
 	if derr != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s is committed, but not all of its service snapshots went: %v\n", p.Entry, derr)
@@ -859,7 +866,7 @@ func Commit(gen, top string) error {
 	}
 	logf("committed %s", p.Entry)
 	settled(p.Gen)
-	return errors.Join(cerr, derr, PruneGens(top), afterDelete(ids...))
+	return errors.Join(left, derr, PruneGens(top), afterDelete(ids...))
 }
 
 // MarkLastGood asserts the booted generation, gen-1, as committed: firstboot's own write, before rootd first starts. It

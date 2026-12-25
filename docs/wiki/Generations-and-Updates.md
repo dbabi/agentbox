@@ -702,7 +702,7 @@ A commit writes a new boot loader instead, and on UEFI the old one stays on the 
 - A build never writes the boot loader. The commit does, once the new generation is the default.
 - Only a change that you signed writes it. Nothing but the old boot loader catches a new one that fails at its first boot, so a person has to agree to that boot.
 - A change with no signature, such as a nightly update or root's `os apply`, leaves the boot loader as it is and sends one alert. The next change that you sign writes the new one, whatever else it changes.
-- A rollback never writes it. The newer boot loader stays, and starts the older generations too.
+- A rollback never writes it. The newer boot loader stays, and starts the older generations too. A new one that still waits for your signature then waits until a change brings its packages back.
 - If the write fails, the change stays committed and the old boot loader stays. The next change that you sign tries again.
 
 ### On UEFI
@@ -731,6 +731,8 @@ Before it writes anything, the commit checks the kernel of each generation that 
 | only the kernels of other generations | The box gets the shim before the new one instead, which Ubuntu ships beside it. That needs a box that still starts the older shim, and one that has run a newer shim often does not. Then the new shim is installed, and those generations are deleted: they could not boot any more. |
 
 If the check fails for any other reason, nothing is written, no generation is deleted, and you get an alert.
+
+The check looks at the kernel that a generation starts by itself. GRUB's menu also lists that generation's older kernels, and the new shim may refuse one of those when you pick it.
 
 ### On BIOS
 

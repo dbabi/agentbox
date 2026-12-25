@@ -64,6 +64,9 @@ var (
 	live        = names{"EFI/ubuntu/grub" + efiArch + ".efi", "EFI/ubuntu/mm" + efiArch + ".efi", "EFI/ubuntu/BOOT" + strings.ToUpper(efiArch) + ".CSV", "EFI/ubuntu/shim" + efiArch + ".efi"}
 	kept        = names{"EFI/BOOT/grub" + efiArch + ".efi", "EFI/BOOT/mm" + efiArch + ".efi", "", "EFI/BOOT/BOOT" + strings.ToUpper(efiArch) + ".EFI"}
 	fallbackEFI = "EFI/BOOT/fb" + efiArch + ".efi"
+	// while a new loader waits for the boot that settles it, EFI/BOOT has no fallback program. The one of the loader before
+	// it and the new loader's own lie next to where it was: the packages of that boot may be a rollback's, or unsigned
+	oldFallback, newFallback = fallbackEFI + ".old", fallbackEFI + ".next"
 )
 
 // A loader is the bytes of GRUB, MokManager, the text that shim's fallback program makes the boot entry from, and shim; a
@@ -185,7 +188,8 @@ func readDisk(p string) ([]byte, error) {
 // chainRecord is os/bootchain.json: what boot-chain steps left to do. With nothing left there is no file.
 type chainRecord struct {
 	BootChain  string   `json:"bootChain,omitempty"`  // deferred, refused or failed: the next signed commit tries the write that Gen's owes
-	Gen        string   `json:"gen,omitempty"`        //
+	Gen        string   `json:"gen,omitempty"`        // none until the alert is out
+	Packages   string   `json:"packages,omitempty"`   // that write's (loaderPackages)
 	DidNotBoot string   `json:"didNotBoot,omitempty"` // the digest of a loader that was written and did not boot the box: never written again
 	Written    *written `json:"written,omitempty"`    // a new loader that no later boot has come through yet
 }
@@ -230,32 +234,61 @@ func (r chainRecord) save() error {
 // errRefused: the packages' shim would not start the kernel of the generation that was just committed.
 var errRefused = errors.New("the newest shim refuses the committed generation's kernel")
 
+// loaderPackages is the versions that the running generation has of the packages with files in the boot chain.
+func loaderPackages() (string, error) {
+	b, err := os.ReadFile(dpkgStatus)
+	name, have := "", []string(nil)
+	for l := range strings.Lines(string(b)) {
+		switch k, v, _ := strings.Cut(strings.TrimRight(l, "\n"), ": "); {
+		case k == "Package":
+			name = v
+		case k == "Version" && reBootChain.MatchString(name):
+			have = append(have, name+" "+v)
+		}
+	}
+	slices.Sort(have)
+	return strings.Join(have, ", "), err
+}
+
 // bootChain is the commit's boot-chain step for p, which is the default by now (§3.3 step 6). It runs when p's plan, or an
 // earlier one whose write is owed, changed the loader; when a cut left p's own write half done; or when a new kernel may let
-// the newest shim take the place of the previous one. An unsigned plan's write waits for the next signed one. An error leaves
-// the loader that boots the box, and its write is owed too. A cut runs all of it again, and what it finds done it leaves.
-func bootChain(p *Pending, top string) error {
+// the newest shim take the place of the previous one. An unsigned plan's write waits for the next signed one. left says why
+// the loader is still the one that boots the box; its write is owed too. err says that no file has what is owed, so the
+// commit must run again. A cut runs all of it again, and what it finds done it leaves.
+func bootChain(p *Pending, top string) (left, err error) {
+	if !p.Signed && !p.BootChain {
+		return nil, nil
+	}
 	r, err := readChain()
 	if err != nil {
-		return err
+		return nil, err
+	}
+	have, err := loaderPackages()
+	if err != nil {
+		return nil, err
 	}
 	owe := func(state, msg string) error {
-		if r.BootChain != state || r.Gen != p.Gen { // else a cut or an error ran this commit again
+		again := r.BootChain == state && r.Gen == p.Gen // a cut or an error ran this commit again
+		r.BootChain, r.Packages = state, have
+		if !again {
+			r.Gen = ""
+			if err := r.save(); err != nil { // before the alert: the commit runs again until this is saved
+				return err
+			}
 			alertRecord("bootchain_"+state, nil, msg)
-			r.BootChain, r.Gen = state, p.Gen
+			r.Gen = p.Gen
 		}
 		return r.save()
 	}
 	if !p.Signed {
-		if !p.BootChain {
-			return nil
-		}
-		return owe("deferred", "an OS change that nobody signed has a boot loader update: it waits, and the next OS change that you sign writes it")
+		return nil, owe("deferred", "an OS change that nobody signed has a boot loader update: it waits, and the next OS change that you sign writes it")
 	}
 	_, err = os.Stat(firmwareDir)
 	uefi := err == nil
-	if !p.BootChain && r.BootChain == "" && (r.Written == nil || r.Written.Gen != p.Gen) && !(p.NewKernel && uefi && liveShim("previous")) {
-		return nil
+	// a write that is owed for other packages waits on: a rollback left them, and those that run now are older
+	owed := r.BootChain != "" && (r.Packages == "" || r.Packages == have)
+	if !p.BootChain && !owed && (r.Written == nil || r.Written.Gen != p.Gen) && !(p.NewKernel && uefi && liveShim("previous")) {
+		return nil, nil
 	}
 	if uefi {
 		err = writeESP(p, &r, top)
@@ -264,13 +297,13 @@ func bootChain(p *Pending, top string) error {
 	}
 	switch {
 	case errors.Is(err, errRefused):
-		return owe("refused", "the boot loader was not updated: the newest shim would refuse the kernel that the box runs. The next OS change that you sign looks again")
+		return nil, owe("refused", "the boot loader was not updated: the newest shim would refuse the kernel that the box runs. The next OS change that you sign looks again")
 	case err != nil:
-		return errors.Join(fmt.Errorf("the boot-chain step: %w", err),
-			owe("failed", "the boot loader was not updated: the one before it still boots the box, and the next OS change that you sign tries again"))
+		return fmt.Errorf("the boot-chain step: %w", err),
+			owe("failed", "the boot loader was not updated: the one before it still boots the box, and the next OS change that you sign tries again")
 	}
-	r.BootChain, r.Gen = "", ""
-	return r.save()
+	r.BootChain, r.Gen, r.Packages = "", "", ""
+	return nil, r.save()
 }
 
 // liveShim says whether the ESP has the running generation's latest or previous shim. An earlier step chose the previous one
@@ -335,6 +368,9 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 		// is-not-revoked knows only what the newest shim revokes. The one before it starts every other kernel, if this box
 		// starts it: a newer shim that has run here may have raised the level past it
 		prev, err := packagedLoader("previous")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) { // it may be there, and no generation is deleted for that
+			return err
+		}
 		if err == nil {
 			err = meetsSBAT(string(level), prev[loaderShim])
 		}
@@ -354,16 +390,21 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 		}
 	}
 
+	fb, err := os.ReadFile(filepath.Join(shimDir, "fb"+efiArch+".efi"))
+	if err != nil {
+		return err
+	}
 	if r.Written == nil {
 		if err := now.put(kept); err != nil {
 			return err
 		}
-		if err := os.Remove(filepath.Join(espDir, fallbackEFI)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err := SyncDir(filepath.Join(espDir, "EFI/BOOT")); err != nil {
-			return err
-		}
+	}
+	// a rerun does this too: a run that put the loader before it back, and was cut then, has its fallback program back
+	if err := putESP(newFallback, fb); err != nil {
+		return err
+	}
+	if err := moveESP(fallbackEFI, oldFallback); err != nil { // last: from here on EFI/BOOT boots the box by itself
+		return err
 	}
 	r.Written, r.DidNotBoot = &written{p.Gen, id, want.digest()}, ""
 	if err := r.save(); err != nil {
@@ -371,7 +412,7 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 	}
 	err = want.put(live)
 	if err != nil {
-		if berr := moveLoader(kept, live); berr != nil {
+		if berr := moveLoader(kept, live, oldFallback); berr != nil {
 			return errors.Join(err, berr) // the kept path boots the box, and a later boot settles this
 		}
 		r.Written = nil
@@ -379,22 +420,36 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 	return err
 }
 
-// moveLoader copies the loader at from over the one at to, and puts shim's fallback program back. That comes last: with it
-// in EFI/BOOT, only a whole EFI/ubuntu boots the box. A loader that booted a rollback is newer than the packages that run,
-// and may refuse their fallback program: EFI/BOOT then stays without one.
-func moveLoader(from, to names) error {
+// moveLoader copies the loader at from over the one at to, and puts its fallback program back. That comes last: with it in
+// EFI/BOOT, only a whole EFI/ubuntu boots the box.
+func moveLoader(from, to names, fallback string) error {
 	if err := readLoader(from).put(to); err != nil {
 		return err
 	}
-	if from == live && !liveShim("latest") && !liveShim("previous") {
-		logf("ESP: no fallback program: the packages have another shim")
+	if err := moveESP(fallback, fallbackEFI); err != nil {
+		return err
+	}
+	for _, f := range []string{oldFallback, newFallback} { // the other loader's
+		if err := os.Remove(filepath.Join(espDir, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return SyncDir(filepath.Join(espDir, "EFI/BOOT"))
+}
+
+// moveESP moves the ESP's file from to the name to, if it is there. A cut leaves it whole at one of the two.
+func moveESP(from, to string) error {
+	b, err := os.ReadFile(filepath.Join(espDir, from))
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(shimDir, "fb"+efiArch+".efi"))
 	if err != nil {
 		return err
 	}
-	return putESP(fallbackEFI, b)
+	if err := putESP(to, b); err != nil {
+		return err
+	}
+	return errors.Join(os.Remove(filepath.Join(espDir, from)), SyncDir(filepath.Join(espDir, filepath.Dir(from))))
 }
 
 // refusedGens has is-not-revoked, shim-signed's own check for its newest shim, look at the kernel that each kept generation
@@ -418,7 +473,10 @@ func refusedGens(top string, p *Pending) (all, doomed, refused []int, err error)
 				return nil, nil, nil, err
 			}
 			ks := Kernels(names)
-			if len(ks) == 0 { // a delete that was cut: it boots with no shim
+			if len(ks) == 0 { // a cut left it half deleted, or half built
+				if err := dropGens(top, all, []int{g}); err != nil {
+					return nil, nil, nil, err
+				}
 				continue
 			}
 			k = ks[0]
@@ -472,13 +530,13 @@ func settleESP(r *chainRecord) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(espDir, fallbackEFI)); err == nil {
-		booted = readLoader(live).digest() == r.Written.SHA256 // a settle that was cut has moved the one that booted already
-	}
-	if booted {
-		err = moveLoader(live, kept)
+	// A settle that was cut may have moved the one that booted already. With the fallback program back, each boot comes
+	// through live. If live is no longer the new loader, the kept one was on its way there
+	_, err = os.Stat(filepath.Join(espDir, fallbackEFI))
+	if booted = (booted || err == nil) && readLoader(live).digest() == r.Written.SHA256; booted {
+		err = moveLoader(live, kept, newFallback)
 	} else {
-		err = moveLoader(kept, live)
+		err = moveLoader(kept, live, oldFallback)
 	}
 	if err != nil {
 		return err
@@ -487,7 +545,7 @@ func settleESP(r *chainRecord) error {
 		logf("the new boot loader of %s booted the box", r.Written.Gen)
 	} else {
 		alertRecord("bootchain_failed", nil, "the new boot loader did not boot the box, which came up through the one before it. That one is back in its place, and the new one is not tried again")
-		r.BootChain, r.Gen, r.DidNotBoot = "failed", r.Written.Gen, r.Written.SHA256
+		r.DidNotBoot = r.Written.SHA256
 	}
 	r.Written = nil
 	return r.save()
