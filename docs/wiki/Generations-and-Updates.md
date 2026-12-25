@@ -730,6 +730,8 @@ Before it writes anything, the commit checks the kernel of each generation that 
 | the kernel that runs now | Nothing is written. |
 | only the kernels of other generations | The box gets the shim before the new one instead, which Ubuntu ships beside it. That needs a box that still starts the older shim, and one that has run a newer shim often does not. Then the new shim is installed, and those generations are deleted: they could not boot any more. |
 
+If the check fails for any other reason, nothing is written, no generation is deleted, and you get an alert.
+
 ### On BIOS
 
 GRUB is in the first sector of the boot disk and in a 1 MiB partition of its own.

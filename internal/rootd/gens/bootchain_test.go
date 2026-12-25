@@ -93,7 +93,7 @@ func uefiBox(t *testing.T, m BootMarks) (*box, *[]string) {
 	b.write(filepath.Join(firmwareDir, "efivars/SbatLevelRT-605dab50-e046-4300-abb6-3dd810dd8b23"), "\x06\x00\x00\x00sbat,1,2023012900\nshim,2\ngrub,3\ngrub.debian,4\n")
 	b.startedBy(viaLive)
 	isNot := filepath.Join(shimDir, "is-not-revoked")
-	b.write(isNot, "#!/bin/sh\nd=${2%/*}; echo \"is-not-revoked ${d##*/}\" >> \"$BOX/calls\"\n! grep -q revoked \"$2\"\n")
+	b.write(isNot, "#!/bin/sh\nd=${1%/*}; echo \"is-not-revoked ${d##*/}\" >> \"$BOX/calls\"\ncase $(cat \"$1\") in revoked) echo \"E: $1: revoked key CN=Old used\" ;; no*) echo \"E: $1: Could not find signing subject\" ;; *) exit 0 ;; esac >&2\nexit 1\n")
 	os.Chmod(isNot, 0o755)
 	trial := trial3
 	trial.BootMarks = m
@@ -214,6 +214,8 @@ func TestBootChain(t *testing.T) {
 			[]string{"bootchain_retired 2"}, []string{"gen-2", "gen-3"}, []int{3}, ""},
 		{"it refuses another, and there is no previous shim", signed, func(b *box) { revoke(b, "gen-2") }, updated, "written gen-3 boot-2",
 			[]string{"bootchain_retired 2"}, []string{"gen-2", "gen-3"}, []int{3}, ""},
+		{"it can't tell for another", signed, func(b *box) { b.write(filepath.Join(GensDir, "gen-2/vmlinuz-7.0-1"), "no signature") }, stock, "failed gen-3",
+			[]string{"bootchain_failed"}, []string{"gen-2"}, nil, "signing subject"},
 		{"a new kernel on a box with the previous shim", BootMarks{NewKernel: true, Signed: true}, func(b *box) {
 			b.packages("2", 2)
 			p, _ := packagedLoader("previous")
@@ -434,6 +436,18 @@ func TestNewLoaderBoots(t *testing.T) {
 			}
 		})
 	}
+	t.Run("it has the previous shim", func(t *testing.T) {
+		b, alerts := uefiBox(t, signed)
+		b.write(filepath.Join(GensDir, "gen-2/vmlinuz-7.0-1"), "revoked")
+		b.packages("2", 2)
+		if err := Commit("gen-3", b.top); err != nil {
+			t.Fatal(err)
+		}
+		b.boots("boot-3", viaLive)
+		if err := SettleBoot(); err != nil || b.esp() != "2 2 2 2p | 2 2 2p 2" || b.chain() != "" || len(*alerts) != 0 {
+			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
+		}
+	})
 	// a rollback is the next boot: its older packages' fallback program may be one that the new shim refuses
 	t.Run("a generation with older packages boots through it", func(t *testing.T) {
 		b, alerts := commit(t)

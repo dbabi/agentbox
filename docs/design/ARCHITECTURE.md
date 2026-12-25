@@ -353,6 +353,7 @@ Its phases:
      - **Which shim.** shim-signed's postinst ran in the nspawn without efivars and checked only gen-M's `/boot`, so its choice is not trusted. The step runs `/usr/lib/shim/is-not-revoked` on the kernel that each kept generation boots. That script knows the keys that `shim<arch>.efi.signed.latest` revokes, and no other shim's.
        - Every kernel passes: `.latest`.
        - The committed generation's kernel is refused: nothing is written, with `ALERT bootchain_refused`. The next signed change looks again.
+       - The script can't tell, as for a kernel with no signature: nothing is written and no generation is deleted, with `ALERT bootchain_failed`.
        - Only others are refused: `.previous`, if this box still starts it. A shim whose SBAT generation is below the box's `SbatLevelRT` powers the box off. Shim 15.8 raises that level past 15.4, so 26.04's `.previous` does not boot a box that has run its `.latest` ✓.
        - With no such `.previous`, those generations are deleted the way retention deletes one (step 7), before the ESP is written, with `ALERT bootchain_retired{gen}` for each. Those that retention deletes next go with them: it would otherwise keep one of those, whose kernel no one checked, in the place of each that is gone.
        - While the ESP has `.previous`, a signed change with `newKernel` runs the step too: the kernel that needed that shim may be gone.

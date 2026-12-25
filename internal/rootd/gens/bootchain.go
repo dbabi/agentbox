@@ -399,7 +399,7 @@ func moveLoader(from, to names) error {
 
 // refusedGens has is-not-revoked, shim-signed's own check for its newest shim, look at the kernel that each kept generation
 // boots: the committed entry's, and the newest of each other. It returns all generations, those that retention deletes next,
-// and the kept ones whose kernel that shim refuses.
+// and the kept ones whose kernel that shim refuses. A kernel that the check can't read a signer of is an error.
 func refusedGens(top string, p *Pending) (all, doomed, refused []int, err error) {
 	if all, err = Generations(top); err != nil {
 		return nil, nil, nil, err
@@ -423,10 +423,13 @@ func refusedGens(top string, p *Pending) (all, doomed, refused []int, err error)
 			}
 			k = ks[0]
 		}
-		_, err := run(filepath.Join(shimDir, "is-not-revoked"), "-q", filepath.Join(GensDir, Gen(g), "vmlinuz-"+k))
+		_, err := run(filepath.Join(shimDir, "is-not-revoked"), filepath.Join(GensDir, Gen(g), "vmlinuz-"+k))
 		if err == nil {
 			logf("is-not-revoked: %s passes", Entry(Gen(g), k))
 			continue
+		}
+		if !strings.Contains(err.Error(), ": revoked key ") { // it could not tell, and no generation is deleted for that
+			return nil, nil, nil, err
 		}
 		logf("is-not-revoked: %s is refused: %v", Entry(Gen(g), k), err)
 		if Gen(g) == p.Gen {
