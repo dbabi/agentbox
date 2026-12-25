@@ -89,6 +89,7 @@ type osBox struct {
 	bootID  func() (string, error)
 	saved   func() (string, error)                       // grubenv's saved_entry
 	stale   func() (string, error)                       // gens.StaleGrub
+	loader  func() (bool, error)                         // gens.LoaderWaits
 	last    func() (int, error)                          // the highest generation number on disk
 	doomed  func(all []int) ([]int, error)               // gens.Doomed
 	target  func(gen string) (k, why string, e error)    // gens.Target, of the generations on disk
@@ -101,7 +102,7 @@ type osBox struct {
 	flockWait, rebootWait time.Duration
 }
 
-var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, lastGen, gens.Doomed, rollbackTarget,
+var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, gens.LoaderWaits, lastGen, gens.Doomed, rollbackTarget,
 	gens.Lock, poolFree, bootRoom, ReadNet, gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
@@ -472,7 +473,7 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 		if err != nil {
 			return err
 		}
-		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Closure: b.ClosureHash, Entry: r.Entry, ServiceState: r.ServiceState},
+		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Closure: b.ClosureHash, Entry: r.Entry, ServiceState: r.ServiceState, BootMarks: r.BootMarks},
 			func() string { return s.osStale(b.BaseGen, b.BaseDpkg) })
 	})
 }
@@ -560,6 +561,7 @@ func (s *server) crashOnce(dir string) {
 // error means the box still runs the base, with the generation armed or not: startServices and osDiscard take it back.
 func (s *server) osReboot(id string, p pendingP, u gens.ApplyUnit, stale func() string) error {
 	u.Op, u.NoReboot = id, p.noReboot
+	u.Signed = p.signed && u.Mode == gens.ApplyArm // a rollback's packages are older: it writes no boot loader (#742)
 	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
 	// health then lets a trial commit without it (#741)
 	if err := s.osStep(id, "base", func() error { base := s.box().net(); u.Base = &base; return nil }); err != nil {

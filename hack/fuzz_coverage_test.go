@@ -89,6 +89,7 @@ var m7Fuzz = []string{
 	"agentbox/internal/rootd/attach FuzzInPack",
 	"agentbox/internal/rootd/gens FuzzDefaultRoute",
 	"agentbox/internal/rootd/gens FuzzEndState",
+	"agentbox/internal/rootd/gens FuzzInstallDevices",
 	"agentbox/internal/rootd/gens FuzzParseSim",
 	"agentbox/internal/rootd/gens FuzzServiceSnapshotName",
 	"agentbox/internal/rootd/gens FuzzUnitExecs",

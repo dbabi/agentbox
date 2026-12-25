@@ -285,12 +285,12 @@ func FindRoots(ws string, spend Spend) (Roots, error) {
 			r.gitDirs[d] = true
 		}
 	}
-	// git reads config, hooks and info from the dir a git dir's commondir names
-	for d, g := range common {
-		if Is(d) || r.gitDirs[d] || r.GitDir(d) != "" {
-			if err := r.add(trees, spend, g, path.Join(d, "commondir"), d); err != nil {
-				return r, err
-			}
+	// git reads config, hooks and info from the dir a git dir's commondir names. That dir is then a git dir here too, so
+	// which commondir files to follow is settled first: else their order decides it, and two checks can differ (#946)
+	maps.DeleteFunc(common, func(d, _ string) bool { return !Is(d) && !r.gitDirs[d] && r.GitDir(d) == "" })
+	for _, d := range slices.Sorted(maps.Keys(common)) {
+		if err := r.add(trees, spend, common[d], path.Join(d, "commondir"), d); err != nil {
+			return r, err
 		}
 	}
 	r.Venvs, r.GitDirs = slices.Sorted(maps.Keys(r.venvs)), slices.Sorted(maps.Keys(r.gitDirs))
