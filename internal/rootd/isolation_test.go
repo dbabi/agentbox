@@ -22,13 +22,15 @@ import (
 )
 
 // #26 C-G5, leak rule 5: an ask looks the same whatever caused it. For each of three ops of a clean task, every cause
-// that can make it ask gives NEEDS_SIGNATURE bytes that differ only in the pending id and the expiry, each at receipt +
-// 2 s, with the cause's fine reason in pending.ask_reason alone. Cedar's outcome is Authorize's, over Appendix D or a
-// custom ask policy, from the context agentboxd builds: gh.pr.comment from the floor's own rule (Appendix D has no Run
-// permit for it either), a custom policy, budget-ask (no spend left) and risk-ask (riskEscalated, the decide stand-in);
-// repo.push from a missing push policy, and under a covering one from a custom policy, budget-ask and risk-ask;
-// file.write (the test effect) to the caller's own app from a custom policy, budget-ask and risk-ask, and from a
-// missing Run permit, which only the strict test hook's missing app makes now (AGENTBOX_TEST_MISSING_APPS, #746).
+// that can make it ask gives NEEDS_SIGNATURE bytes that differ only in the pending id and the expiry, each 2 s after the
+// gate's receipt, with the cause's fine reason in pending.ask_reason alone. Cedar's outcome is Authorize's, over
+// Appendix D or a custom ask policy, from the context agentboxd builds: gh.pr.comment from the floor's own rule
+// (Appendix D has no Run permit for it either), a custom policy, budget-ask (no spend left) and risk-ask (decide's risk
+// of 4, or no answer from it); repo.push from a missing push policy, and under a covering one from a custom policy,
+// budget-ask and risk-ask; file.write (the test effect) to the caller's own app from a custom policy, budget-ask and
+// risk-ask, and from a missing Run permit, which only the strict test hook's missing app makes now
+// (AGENTBOX_TEST_MISSING_APPS, #746). Each request comes as agentboxd sends it after decide (#31, #32): with the gate's
+// own receipt, as long before rootd's as decide took, and with decide's label, which reaches pending.label alone.
 func TestAskCause(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
@@ -45,6 +47,7 @@ func TestAskCause(t *testing.T) {
 	custom := func(op string) *policy.Set {
 		return mustLoad(t, `@id("ask-cause") forbid(principal, action == Agentbox::Action::"`+op+`", resource) when { !context.approved };`)
 	}
+	const routine, unusual, suspicious = `{"choice":"routine","p":0.9375}`, `{"choice":"unusual","p":0.5625}`, `{"choice":"suspicious","p":0.8125}`
 	type cause struct {
 		name   string
 		set    *policy.Set
@@ -53,6 +56,8 @@ func TestAskCause(t *testing.T) {
 		miss   bool  // the path's app is the strict test hook's missing one (AGENTBOX_TEST_MISSING_APPS)
 		policy bool  // a standing push policy covers the remote
 		why    string
+		label  string // decide's label, "" with none
+		took   int64  // how long decide took, in ms
 	}
 	d := appendixD()
 	write := map[string]any{"path": "/srv/claude/x", "content": "c"}
@@ -62,14 +67,17 @@ func TestAskCause(t *testing.T) {
 		causes []cause
 	}{
 		{"gh.pr.comment", map[string]any{"remote": "origin", "number": 7, "body": "a comment"}, []cause{
-			{"the floor's own rule", d, 100, false, false, false, "always"}, {"a custom policy", custom("gh.pr.comment"), 100, false, false, false, "always"},
-			{"budget-ask", d, 0, false, false, false, "always"}, {"risk-ask", d, 100, true, false, false, "always"}}},
+			{"the floor's own rule", d, 100, false, false, false, "always", "", 0}, {"a custom policy", custom("gh.pr.comment"), 100, false, false, false, "always", routine, 320},
+			{"budget-ask", d, 0, false, false, false, "always", unusual, 430}, {"decide's risk of 4", d, 100, true, false, false, "always", suspicious, 410},
+			{"decide with no answer", d, 100, true, false, false, "always", "", 1500}}},
 		{"repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/agent/claude/x", "oid": oidA}, []cause{
-			{"a missing push policy", d, 100, false, false, false, "no_push_policy"}, {"a custom policy", custom("repo.push"), 100, false, false, true, "review"},
-			{"budget-ask", d, 0, false, false, true, "spend"}, {"risk-ask", d, 100, true, false, true, "review"}}},
+			{"a missing push policy", d, 100, false, false, false, "no_push_policy", "", 0}, {"a custom policy", custom("repo.push"), 100, false, false, true, "review", routine, 320},
+			{"budget-ask", d, 0, false, false, true, "spend", unusual, 430}, {"decide's risk of 4", d, 100, true, false, true, "review", suspicious, 410},
+			{"decide with no answer", d, 100, true, false, true, "review", "", 1500}}},
 		{"file.write", write, []cause{
-			{"a missing Run permit", d, 100, false, true, false, "review"}, {"a custom policy", custom("file.write"), 100, false, false, false, "review"},
-			{"budget-ask", d, 0, false, false, false, "spend"}, {"risk-ask", d, 100, true, false, false, "review"}}},
+			{"a missing Run permit", d, 100, false, true, false, "review", routine, 390}, {"a custom policy", custom("file.write"), 100, false, false, false, "review", "", 0},
+			{"budget-ask", d, 0, false, false, false, "spend", unusual, 430}, {"decide's risk of 4", d, 100, true, false, false, "review", suspicious, 410},
+			{"decide with no answer", d, 100, true, false, false, "review", "", 1500}}},
 	} {
 		var first, firstName string
 		for _, k := range c.causes {
@@ -82,13 +90,19 @@ func TestAskCause(t *testing.T) {
 			task, _ := g.startTask(t)
 			cedar := askCedar(t, k.set, c.op, c.args, k.budget, k.risk, k.miss, seenEpochs(g.s, task))
 			b, _ := json.Marshal(c.args)
-			receipt := clk.at()
-			rep := g.s.taskOp(request{Op: "task.op", Name: c.op, Task: task, Agent: "claude", Args: b, Cedar: cedar})
+			receipt := clk.at() // the gate's
+			clk.add(k.took)
+			req := request{Op: "task.op", Name: c.op, Task: task, Agent: "claude", Args: b, Cedar: cedar, ReceivedAt: receipt}
+			if k.label != "" {
+				req.Label = json.RawMessage(k.label)
+			}
+			rep := g.s.taskOp(req)
 			dn := denialOf(t, c.op, c.args, rep)
-			var why string
-			g.s.db.QueryRow(`SELECT coalesce(ask_reason, '') FROM pending WHERE id=?`, dn.ID).Scan(&why)
-			if dn.Code != "NEEDS_SIGNATURE" || clk.at()-receipt != 2000 || why != k.why {
-				t.Errorf("%s from %s: %s after %d ms, ask_reason %q, want NEEDS_SIGNATURE at 2000 ms and %q", c.op, k.name, dn.JSON(), clk.at()-receipt, why, k.why)
+			var why, label string
+			g.s.db.QueryRow(`SELECT coalesce(ask_reason, ''), coalesce(label, '') FROM pending WHERE id=?`, dn.ID).Scan(&why, &label)
+			if dn.Code != "NEEDS_SIGNATURE" || clk.at()-receipt != 2000 || why != k.why || label != k.label {
+				t.Errorf("%s from %s: %s after %d ms, ask_reason %q, label %q, want NEEDS_SIGNATURE at 2000 ms, %q and %q", c.op, k.name, dn.JSON(),
+					clk.at()-receipt, why, label, k.why, k.label)
 				continue
 			}
 			masked := maskAsk(dn)
@@ -97,8 +111,8 @@ func TestAskCause(t *testing.T) {
 			} else if masked != first {
 				t.Errorf("%s: the ask from %s differs from the one from %s:\n%s\n%s", c.op, k.name, firstName, masked, first)
 			}
-			if strings.Contains(masked, k.why) && k.why != "always" {
-				t.Errorf("%s from %s: the reply names its cause %s: %s", c.op, k.name, k.why, masked)
+			if strings.Contains(masked, k.why) && k.why != "always" || slices.ContainsFunc(ops.LabelChoices, func(w string) bool { return strings.Contains(masked, w) }) {
+				t.Errorf("%s from %s: the reply names its cause %s or a label: %s", c.op, k.name, k.why, masked)
 			}
 		}
 	}

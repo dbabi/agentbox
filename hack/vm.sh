@@ -21,6 +21,7 @@
 # this checkout's .vm, so VMs that run at once need distinct IDs and separate checkouts (git worktrees).
 # AGENTBOX_ISO_DIR (default .vm) holds the stock ISOs, so worktrees can share one copy. Every install checks its stock
 # ISO against hack/SHA256SUMS, with or without DIRECT_KERNEL.
+# AGENTBOX_VM_MEM (default 4096) is the VM's RAM in MiB.
 # AGENTBOX_BLKLOG=<file>: QEMU logs every guest disk write and flush to <file>, dm-log-writes format (hack/powercut.sh).
 # A TPM is attached in both phases whenever the seed is encrypted. Logs go to .vm/<phase>*.log (serial console).
 # The network is hack/vmnet: QEMU's user network with the host loopback cut off. The guest reaches the internet, and the
@@ -105,7 +106,7 @@ run_qemu() {
   disk="format=qcow2,file=$(qopt "$DISK")"
   [ -z "${AGENTBOX_BLKLOG:-}" ] ||
     disk="driver=blklogwrites,file.driver=qcow2,file.file.filename=$(qopt "$DISK"),log.driver=file,log.filename=$(qopt "$AGENTBOX_BLKLOG")"
-  set -- -smp 4 -m 4096 -display none \
+  set -- -smp 4 -m "${AGENTBOX_VM_MEM:-4096}" -display none \
     -drive "if=none,id=d0,$disk" -device "$dev,drive=d0,serial=$SERIAL" \
     -netdev stream,id=n0,addr.type=fd,addr.str=3 -device virtio-net-pci,netdev=n0 \
     -device virtio-rng-pci -pidfile "$VM/qemu.pid" -qmp "unix:$(qopt "$VM/qmp.sock"),server=on,wait=off" "$@"
