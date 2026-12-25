@@ -73,7 +73,8 @@ func unmarshal(b []byte, to any) error {
 }
 
 // NPMLock reads a package-lock.json or an npm-shrinkwrap.json of version 1, 2 or 3. A package's File is its folder,
-// relative to the lockfile's.
+// relative to the lockfile's. The source "bundled" is only the lockfile's word that the package comes with another one:
+// npm fetches it if that one doesn't bring it.
 func NPMLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).npmLock) }
 
 func (l *list) npmLock(b []byte) error {
@@ -99,7 +100,7 @@ func (l *list) npmLock(b []byte) error {
 	if err := t.addPackages(); err != nil {
 		return err
 	}
-	return t.addDeps("", in.Dependencies)
+	return t.addDeps("", nil, in.Dependencies)
 }
 
 // npmTree is a lockfile's packages, and the pins so far by their folder, in lower case from its first node_modules on.
@@ -185,8 +186,11 @@ func holds(keys []string, folder string) bool {
 }
 
 // addDeps adds the entries of a dependencies that packages lacks, and those nested in them. They lie in the
-// node_modules of the folder in.
-func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
+// node_modules of the folder in. outer is the project's own entry around them, or nil if they are the project's own.
+func (t *npmTree) addDeps(in string, outer *npmDep, deps map[string]*npmDep) error {
+	if path.Clean(in) == "." {
+		outer = nil // a link can lead back to the project
+	}
 	for _, name := range slices.Sorted(maps.Keys(deps)) {
 		d := deps[name]
 		if d == nil || !npmName(name) {
@@ -196,13 +200,13 @@ func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
 		if len(folder) > maxText {
 			return &Error{Reason: syntax}
 		}
-		below := folder
+		below, top := folder, cmp.Or(outer, d)
 		if p := t.packages[folder[:len(folder)-1]]; p != nil {
 			if p.Link {
 				below = p.Resolved.text
 			}
 		} else {
-			pin, err := d.pin(name, d.Bundled && path.Clean(in) != ".")
+			pin, err := d.pin(name, d.Bundled && !top.Bundled)
 			if err != nil {
 				return err
 			}
@@ -213,7 +217,7 @@ func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
 				below = strings.TrimPrefix(d.Version, "file:")
 			}
 		}
-		if err := t.addDeps(below, d.Dependencies); err != nil {
+		if err := t.addDeps(below, top, d.Dependencies); err != nil {
 			return err
 		}
 	}
