@@ -654,3 +654,54 @@ func TestCVEWatchWorkflow(t *testing.T) {
 		t.Error("hack/cvewatch has no -open flag, or it is on by default")
 	}
 }
+
+// TestCLIFloorWorkflow: cli-floor.yml runs hack/clifloor each night, on dispatch, and for a pull request that changes
+// one of its inputs (#122): the pins image/task builds from, the floors, the check or the workflow. Its token reads
+// only. A dispatch with fixture runs the same step on the made-up advisory, which TestBreachFixture sees fail.
+func TestCLIFloorWorkflow(t *testing.T) {
+	y, err := os.ReadFile("../.github/workflows/cli-floor.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(y)
+	if !regexp.MustCompile(`(?m)^  schedule:\n    - cron: '([0-5]?[0-9]) (1?[0-9]|2[0-3]) \* \* \*'`).MatchString(wf) {
+		t.Error("cli-floor.yml has no nightly schedule: one cron line with a minute and an hour")
+	}
+	for _, want := range []string{
+		"\n  workflow_dispatch:\n    inputs:\n      fixture:\n",
+		"\n        type: boolean\n        default: false\n",
+		"\npermissions:\n  contents: read\njobs:\n  check:\n    runs-on: ",
+		"\n        with: {persist-credentials: false}\n",
+	} {
+		if !strings.Contains(wf, want) {
+			t.Errorf("cli-floor.yml lacks %q", want)
+		}
+	}
+	paths := regexp.MustCompile(`(?m)^  pull_request:\n    paths: \[(.*)\]$`).FindStringSubmatch(wf)
+	if paths == nil {
+		t.Fatal("cli-floor.yml checks no pull request")
+	}
+	for _, f := range []string{".github/workflows/cli-floor.yml", "hack/clifloor/**", "image/task/mise.lock", "image/task/archives", "internal/taskrun/clifloor.go"} {
+		if !slices.Contains(strings.Split(paths[1], ", "), f) {
+			t.Errorf("cli-floor.yml checks no pull request that changes %s", f)
+		}
+	}
+	if uses := regexp.MustCompile(`(?m)^      - uses: [\w./-]+@[0-9a-f]{40} # v[0-9.]+\n`).FindAllString(wf, -1); len(uses) != 2 || strings.Count(wf, "uses:") != 2 {
+		t.Errorf("cli-floor.yml's two actions are not each pinned by commit: %q", uses)
+	}
+	// the step as GitHub runs it, with a go that says what it was called with
+	step := regexp.MustCompile(`(?m)^      - run: (.*)\n        env: \{GH_TOKEN: '\$\{\{ github\.token \}\}', FIXTURE: "\$\{\{ inputs\.fixture && 'on' \|\| '' \}\}"\}\n`).FindStringSubmatch(wf)
+	if step == nil || strings.Count(wf, "run:") != 1 {
+		t.Fatal("cli-floor.yml has another step than the check, or the check has another environment")
+	}
+	for fixture, want := range map[string]string{"": "run ./hack/clifloor\n", "on": "run ./hack/clifloor -fixtures hack/clifloor/testdata/breach\n"} {
+		c := exec.Command("bash", "-e", "-c", `go() { echo "$*"; }; `+step[1])
+		c.Env = append(os.Environ(), "FIXTURE="+fixture)
+		if out, err := c.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("fixture %q runs go %q (%v), want %q", fixture, out, err, want)
+		}
+	}
+	if _, err := os.Stat("clifloor/testdata/breach"); err != nil {
+		t.Error(err)
+	}
+}

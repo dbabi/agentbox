@@ -46,15 +46,17 @@ type Job struct {
 	Canary string `json:"canary,omitempty"`
 }
 
-// Result is the task.result post. Probe names the isolation check that failed (taskrun.ProbeChecks), if one did.
+// Result is the task.result post. Probe names the isolation check that failed (taskrun.ProbeChecks), if one did, and
+// CLIBelowFloor the CLI that taskrun did not run, as its version is below its floor or can't be read (#122).
 // Denials are the newest logged ones: the task's own report, since task code can write the log.
 type Result struct {
-	Exit      int          `json:"exit"`
-	Output    string       `json:"output"`
-	OutputLen int64        `json:"outputLen"`
-	Probe     string       `json:"probe,omitempty"`
-	ProbeMS   int64        `json:"probeMs"`
-	Denials   []ops.Denial `json:"denials,omitempty"`
+	Exit          int              `json:"exit"`
+	Output        string           `json:"output"`
+	OutputLen     int64            `json:"outputLen"`
+	Probe         string           `json:"probe,omitempty"`
+	ProbeMS       int64            `json:"probeMs"`
+	CLIBelowFloor *taskrun.CLISeen `json:"cliBelowFloor,omitempty"`
+	Denials       []ops.Denial     `json:"denials,omitempty"`
 }
 
 // Runner is taskrun's environment; tests replace the socket and the clock.
@@ -208,9 +210,9 @@ func (r *Runner) Decoys(c string) error {
 }
 
 // Taskrun is the container's PID 1 (§4.2): set up HOME, clean the env and start the forwarders (and the Go module
-// filter when rootd set the cache GOPROXY), fetch the task, probe
-// the isolation from inside and tell the gate it passed, run the CLI with the prompt on stdin, post the result with
-// its END witness line. SIGTERM (the unit stopping) goes on to the CLI's process group; systemd SIGKILLs the rest after
+// filter when rootd set the cache GOPROXY), fetch the task, probe the isolation from inside, check the CLI's version
+// against its floor and tell the gate that both passed, run the CLI with the prompt on stdin, post the result with its
+// END witness line. SIGTERM (the unit stopping) goes on to the CLI's process group; systemd SIGKILLs the rest after
 // TimeoutStopSec, and the payload is inside the unit's cgroup.
 func Taskrun() int {
 	dl, _ := strconv.ParseInt(os.Getenv("AGENTBOX_DEADLINE"), 10, 64)
@@ -251,18 +253,33 @@ func Taskrun() int {
 		}
 		return 1
 	}
+	return r.cli(rec, job, pt.Milliseconds())
+}
+
+// cli is Taskrun from the probe on, which took probeMS: it runs the task's CLI and posts the result, or posts
+// cliBelowFloor when the CLI's version is below its floor or can't be read (#122).
+func (r *Runner) cli(rec *taskrun.Recorder, job Job, probeMS int64) int {
 	argv, err := CLIArgv(job.CLI)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "taskrun:", err)
 		return 1
 	}
-	// from here on the gate takes no probe failure: only the CLI could send one
-	if err := r.Call("task.probed", map[string]any{}, nil); err != nil {
+	seen, err := taskrun.CheckCLI(job.CLI)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "taskrun:", err)
+		out := err.Error()
+		if err := r.post(rec, Result{Exit: 1, Output: out, OutputLen: int64(len(out)), ProbeMS: probeMS, CLIBelowFloor: &seen}); err != nil {
+			fmt.Fprintln(os.Stderr, "taskrun:", err)
+		}
+		return 1
+	}
+	// from here on the gate takes no probe failure and no CLI below its floor: only the CLI could send one
+	if err := r.Call("task.probed", seen, nil); err != nil {
 		fmt.Fprintln(os.Stderr, "taskrun:", err)
 		return 1
 	}
 	code, out, n := r.run(argv, job.Prompt)
-	if err := r.post(rec, Result{Exit: code, Output: out, OutputLen: n, ProbeMS: pt.Milliseconds()}); err != nil {
+	if err := r.post(rec, Result{Exit: code, Output: out, OutputLen: n, ProbeMS: probeMS}); err != nil {
 		fmt.Fprintln(os.Stderr, "taskrun:", err)
 		return 1
 	}
@@ -270,9 +287,10 @@ func Taskrun() int {
 }
 
 // Attachrun is an attach session's PID 1 (§4.2, #90): the task env cleaned, the egress and LLM forwarders to the
-// session's proxy and keys sockets (it has no git socket), a task's isolation probe, then the CLI in the foreground of
-// the session's terminal. A probe failure ends the session before the CLI starts, on the admin's screen. As PID 1 it
-// passes SIGTERM, SIGINT and SIGHUP on to the CLI's process group, reaps every orphan, and returns the CLI's exit code.
+// session's proxy and keys sockets (it has no git socket), a task's isolation probe and its check of the CLI's version
+// (#122), then the CLI in the foreground of the session's terminal. A failure of either ends the session before the CLI
+// starts, on the admin's screen: a session has no gate socket to report it on. As PID 1 it passes SIGTERM, SIGINT and
+// SIGHUP on to the CLI's process group, reaps every orphan, and returns the CLI's exit code.
 // With login, the CLI gets the agent's saved Claude login (#370), and a login it can't have ends the session too: the
 // CLI never runs without the one credential that keys takes from this session.
 func Attachrun(session string, login bool, argv []string) int {
@@ -283,6 +301,10 @@ func Attachrun(session string, login bool, argv []string) int {
 		return 1
 	}
 	if _, err := (&taskrun.Probe{Root: "/", Task: session}).Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "agentbox attachrun:", err)
+		return 1
+	}
+	if _, err := taskrun.CheckCLI(argv[0]); err != nil {
 		fmt.Fprintln(os.Stderr, "agentbox attachrun:", err)
 		return 1
 	}
