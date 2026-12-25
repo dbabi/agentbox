@@ -17,6 +17,7 @@ import (
 
 	"agentbox/internal/fw"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/seccomp"
 )
 
 // The fetch modes of osbuild-fetch@ (§2, #739): lists runs apt-get update; plan apt-get -s and --print-uris, with no
@@ -91,13 +92,14 @@ func etcFiles(mode string) []string {
 //     and not on 32-bit x86, so io_uring, which makes sockets too (@aio), and other ABIs are refused (systemd.exec(5));
 //   - no kernel keyring: root's holds the disk's passphrase for 2.5 min after an unlock (systemd's ask-password cache);
 //   - only the capabilities apt needs to drop to _apt;
+//   - no btrfs ioctl: Run installs the services' filter with seccomp(2), which @system-service leaves out;
 //   - no network (plan), or no private address but resolved's stub (lists, debs): the firewall lets uid 0 open approvald's
 //     and each app's loopback port (Appendix B), and a mirror's redirect must not reach them.
 func Props(mode string) []string {
 	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallFilter=seccomp", "SystemCallArchitectures=native",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETUID",
 		// systemd would add a writable /run and the host's /sys to that root (ProtectKernelTunables= implies MountAPIVFS=),
 		// and PrivateDevices= binds four of the host's own dirs into its /dev, the terminals among them
@@ -220,8 +222,12 @@ func AptArgv(mode, arch string, words []string, reinstall bool) [][]string {
 
 // Run is `agentbox osbuild fetch MODE` in its unit: it makes the work dir's partial dirs _apt's, so each download runs
 // as _apt, and runs mode's apt-get calls; plan mode's stdout goes to sim.txt and uris.txt, every other output to the
-// journal.
+// journal. First it takes the services' filter (§2 Common hardening), which apt, its methods and gpgv inherit: root there
+// could make a subvolume in the work dir and set it read-only, and rootd can't delete the files of such a one (#903).
 func Run(mode, arch string, words []string, reinstall bool) error {
+	if _, _, err := seccomp.InstallService(); err != nil {
+		return err
+	}
 	if Timeouts[mode] == 0 || !reArch.MatchString(arch) {
 		return fmt.Errorf("osbuild fetch: bad mode %q or architecture %q", mode, arch)
 	}
