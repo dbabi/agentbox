@@ -219,6 +219,10 @@ func TestCanaryArgs(t *testing.T) {
 			if got := planted(o, map[string]any{arg: c}, c); got != (name != "memory.read") {
 				t.Errorf("%s: a canary in %s is found: %v", name, arg, got)
 			}
+			// cut over the values of an object, in the order of its keys
+			if cut := map[string]any{"a": c[:20], "b": c[20:40], "c": c[40:60], "d": c[60:80], "e": c[80:]}; name != "memory.read" && !planted(o, map[string]any{arg: cut}, c) {
+				t.Errorf("%s: a canary cut over the values in %s isn't found", name, arg)
+			}
 		}
 	}
 }
@@ -349,7 +353,7 @@ func TestGateCanaryHit(t *testing.T) {
 				if got := hit(t, s, tk); got != c.refused {
 					t.Errorf("the refusal left after %v, want %v", got, c.refused)
 				}
-				synctest.Wait()
+				synctest.Wait() // here and below, for what the report's goroutine has written
 				// a hit whose report is on its way gets no second one
 				if n := hits(t, s); (n == 1) != (len(c.reports) > 1 || c.refused == canaryWait) {
 					t.Errorf("%d reports are stored when the refusal leaves", n)
@@ -357,14 +361,17 @@ func TestGateCanaryHit(t *testing.T) {
 					hit(t, s, tk)
 				}
 				time.Sleep(time.Minute)
+				synctest.Wait()
 				if !slices.Equal(reports, c.reports) || hits(t, s) != 0 {
 					t.Errorf("reports at %v, want %v, and %d are still stored", reports, c.reports, hits(t, s))
 				}
 				before := len(reports)
-				if hit(t, s, tk); len(reports) != before+1 {
+				hit(t, s, tk)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if len(reports) != before+1 {
 					t.Error("a later hit isn't reported")
 				}
-				time.Sleep(time.Minute)
 			})
 		})
 	}
@@ -391,6 +398,7 @@ func TestGateCanaryHit(t *testing.T) {
 				go n.Keep(ctx)
 				time.Sleep(time.Minute)
 				stop()
+				synctest.Wait()
 				if len(got) != want || want == 1 && !reflect.DeepEqual(got[0], map[string]any{"op": "canary.hit", "task": "T1", "name": op}) {
 					t.Errorf("start %d: rootd got %v, want %d reports", start+1, got, want)
 				}
@@ -404,7 +412,9 @@ func TestGateCanaryHit(t *testing.T) {
 			reports := 0
 			s, tk := box(t, path, func(map[string]any) ([]byte, error) { reports++; return ok, nil })
 			exec(t, s, `CREATE TRIGGER full BEFORE INSERT ON canary_hits BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
-			if hit(t, s, tk); reports != 1 {
+			hit(t, s, tk)
+			synctest.Wait()
+			if reports != 1 {
 				t.Errorf("%d reports", reports)
 			}
 		})

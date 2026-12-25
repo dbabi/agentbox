@@ -320,13 +320,11 @@ var (
 // collection makes no reply late. One past its floor by more than padLate is still sent, and logged, and a miss gets a
 // PAD_OVERRUN{op, code, ms} behind it (§9): rootd times each ask.quote and ask.batch itself.
 func (s *Server) hold(d ops.Denial, op string, receipt time.Time) {
-	var floor time.Duration
+	floor, ask := missFloor, op == "ask.quote" || op == "ask.batch"
 	switch {
-	case op == "ask.quote" || op == "ask.batch":
+	case ask:
 		floor = sigFloor
-	case d.Code == ops.NotFoundOrNotOwned.String():
-		floor = missFloor
-	default:
+	case d.Code != ops.NotFoundOrNotOwned.String():
 		return
 	}
 	at := receipt.Add(floor)
@@ -339,7 +337,7 @@ func (s *Server) hold(d ops.Denial, op string, receipt time.Time) {
 	}
 	if late := sent.Sub(at); late > padLate {
 		log.Printf("%s %s %s left %d ms past its floor", op, d.Code, d.ID, late.Milliseconds())
-		if floor == missFloor {
+		if !ask {
 			go s.note(map[string]any{"type": "PAD_OVERRUN", "op": op, "code": d.Code, "ms": late.Milliseconds()})
 		}
 	}

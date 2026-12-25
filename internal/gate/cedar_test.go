@@ -123,6 +123,15 @@ func TestCedarRouting(t *testing.T) {
 	if routed < 60 {
 		t.Fatalf("only %d requests reached a Cedar outcome", routed)
 	}
+	// #292: once agentboxd has a handler for an op, the op runs after one pass, and stays in agentboxd
+	ran := 0
+	serveOps(t, map[string]entry{"bus.task.get": {executedBy(nil), func(*ownCall) (any, *ops.Denial) { ran++; return nil, nil }}})
+	get, _ := ops.Lookup("bus.task.get")
+	fwd = nil
+	st.reset(policy.Decision{Outcome: policy.Run})
+	if r := call(t, s, tk, req(get.Name, string(argsFor(get)))); r.Error != nil || ran != 1 || len(st.ins) != 1 || fwd != nil {
+		t.Errorf("an op with a handler: %+v, it ran %d times after %d Cedar passes, forwarded %v", r, ran, len(st.ins), fwd)
+	}
 }
 
 // #348: Cedar's context from its sources, and each source's failure value. taint.get{task:<id>} gives tainted: any

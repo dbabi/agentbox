@@ -83,7 +83,7 @@ func (s *Server) canaryHit(task, name string) {
 }
 
 // report sends h to rootd, again every oweEvery until rootd has it, and then deletes its row. The channel closes after the
-// first try. One goroutine sends a hit that is there already. The caller holds hitsMu.
+// first try. A hit whose report is on its way gets no second one. The caller holds hitsMu.
 func (s *Server) report(h bus.Hit) <-chan struct{} {
 	if first, ok := s.hits[h]; ok {
 		return first
@@ -94,24 +94,29 @@ func (s *Server) report(h bus.Hit) <-chan struct{} {
 	first := make(chan struct{})
 	s.hits[h] = first
 	go func() {
-		send := func() error {
-			return taken(s.Forward(map[string]any{"op": "canary.hit", "task": h.Task, "name": h.Name}))
-		}
-		err := send()
+		err := s.sendHit(h)
 		close(first)
 		for err != nil {
 			log.Printf("canary hit of task %s, %s: %v; again in %v", h.Task, h.Name, err, s.oweEvery)
 			time.Sleep(s.oweEvery)
-			err = send()
-		}
-		s.hitsMu.Lock()
-		defer s.hitsMu.Unlock()
-		delete(s.hits, h)
-		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.DropHit(tx, h) }); err != nil {
-			log.Printf("canary hit of task %s, %s: rootd gets it once more after the next start: %v", h.Task, h.Name, err)
+			err = s.sendHit(h)
 		}
 	}()
 	return first
+}
+
+// sendHit sends h to rootd once, and forgets it if rootd has it now.
+func (s *Server) sendHit(h bus.Hit) error {
+	if err := taken(s.Forward(map[string]any{"op": "canary.hit", "task": h.Task, "name": h.Name})); err != nil {
+		return err
+	}
+	s.hitsMu.Lock()
+	defer s.hitsMu.Unlock()
+	delete(s.hits, h)
+	if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.DropHit(tx, h) }); err != nil {
+		log.Printf("canary hit of task %s, %s: rootd gets it once more after the next start: %v", h.Task, h.Name, err)
+	}
+	return nil
 }
 
 // taken is the error of a call that rootd has to get, from its answer or err: nil for ok, and for no_task, which says that

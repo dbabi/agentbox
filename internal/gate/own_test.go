@@ -85,6 +85,14 @@ func executedBy(rows map[string]string) lookup {
 	}
 }
 
+// saying is bus.task.get's result for busItem, with text in its message.
+func saying(text string) map[string]any {
+	return map[string]any{"task": map[string]any{"id": busItem, "contextId": trace, "status": map[string]any{"state": "TASK_STATE_WORKING",
+		"timestamp": "2026-12-24T19:00:00.000Z", "message": map[string]any{"messageId": "msg_01JF0000000000000000000000", "role": "ROLE_USER",
+			"parts": []any{map[string]any{"text": text}}}},
+		"metadata": map[string]any{"agentbox.dev/provenance/v1": map[string]any{"chain": []any{"claude"}, "executor": "claude", "deadline": 1_800_000_000_000}}}}
+}
+
 func req(method, params string) string {
 	return `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
 }
@@ -182,7 +190,7 @@ func (l *ledger) rootd(t testing.TB, recs ...string) {
 	}
 }
 
-// chain is the chain's records of type typ, the oldest first.
+// chain is the chain's records of type typ, the oldest first. No record may be on its way.
 func (l *ledger) chain(t testing.TB, typ string) (out []map[string]any) {
 	t.Helper()
 	if segs, err := audit.Segments(l.dir); err == nil && len(segs) == 0 {
@@ -320,7 +328,7 @@ func TestOwnWait(t *testing.T) {
 	serveOps(t, map[string]entry{"bus.inbox.read": {inbox, func(c *ownCall) (any, *ops.Denial) {
 		close(waits)
 		<-c.ctx.Done()
-		d := ops.Deny(ops.TaskEnded, "", ops.Slots{By: "gate"})
+		d := ops.Deny(ops.TaskEnded, "", ops.Slots{Op: c.o.Name, By: "gate"})
 		return nil, &d
 	}}})
 	reply := make(chan []byte)
@@ -377,8 +385,11 @@ func TestOwnForward(t *testing.T) {
 	var answer []byte
 	var lost error
 	var denies int
-	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { fwd = r; return answer, lost }, clean,
-		func(s *Server) { s.Deny = func(r ops.DenyRecord) string { denies++; return r.ID } })
+	st := &stub{d: policy.Decision{Outcome: policy.Ask, Cause: "review"}}
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { fwd = r; return answer, lost }, clean, func(s *Server) {
+		s.Decide = st.decide
+		s.Deny = func(r ops.DenyRecord) string { denies++; return r.ID }
+	})
 	missFloor = 5 * time.Second
 	agent := func(_ *Server, _ *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
 		return policy.Resource{Type: "Agent", ID: args["to"].(string), Attrs: map[string]any{"skills": []string{}}}, nil, nil, nil
@@ -421,7 +432,7 @@ func TestOwnForward(t *testing.T) {
 	cedar, _ := json.Marshal(fwd["cedar"])
 	if _, timed := fwd["receivedAt"].(int64); !timed || len(fwd) != 8 || fwd["op"] != "task.op" || fwd["name"] != "bus.task.send" || fwd["task"] != "T1" || fwd["agent"] != "claude" ||
 		fwd["lineLen"] != len(line) || string(b) != `{"message":{"parts":[{"text":"\u003cb\u003e"}]},"to":"codex"}` ||
-		string(cedar) != `{"cause":"","denial":null,"outcome":"run","policyDigest":"`+s.Policy.Load().Digest()+`","taintEpochs":{"task:T1":0}}` {
+		string(cedar) != `{"cause":"review","denial":null,"outcome":"ask","policyDigest":"`+s.Policy.Load().Digest()+`","taintEpochs":{"task:T1":0}}` {
 		t.Errorf("rootd got %v with args %s and Cedar's %s", fwd, b, cedar)
 	}
 }
@@ -555,10 +566,7 @@ func TestTaintReader(t *testing.T) {
 						t.Errorf("after %s the reader counts as clean", src)
 					}
 				}
-				return map[string]any{"task": map[string]any{"id": busItem, "contextId": trace, "status": map[string]any{"state": "TASK_STATE_WORKING",
-					"timestamp": "2026-12-24T19:00:00.000Z", "message": map[string]any{"messageId": "msg_01JF0000000000000000000000", "role": "ROLE_USER",
-						"parts": []any{map[string]any{"text": text}}}},
-					"metadata": map[string]any{"agentbox.dev/provenance/v1": map[string]any{"chain": []any{"claude"}, "executor": "claude", "deadline": 1_800_000_000_000}}}}, nil
+				return saying(text), nil
 			}}})
 			reply := make(chan []byte, 1)
 			go func() { reply <- s.call(tk, []byte(req("bus.task.get", `{"taskId":"`+busItem+`"}`))) }()
@@ -625,6 +633,7 @@ func (f *facts) fail(err error) {
 type writes struct {
 	facts         facts
 	before, after func(op, id string)
+	quarantine    bool  // the fn says so of a fact that it stored after an ACK too
 	err           error // of the fn, once it wrote
 	mu            sync.Mutex
 	ran           int
@@ -669,7 +678,7 @@ func (w *writes) entries(t *testing.T, s *Server) map[string]entry {
 			if w.err != nil {
 				return nil, nil, w.err
 			}
-			if !acked {
+			if !acked || w.quarantine {
 				d := ops.Deny(ops.MemoryQuarantined, "", ops.Slots{Op: c.o.Name, By: "gate"})
 				return out, &d, nil
 			}
@@ -880,8 +889,13 @@ func TestOwnEffectAudit(t *testing.T) {
 			l.set(func(rec map[string]any, send func() error) error {
 				records++
 				last = rec["opId"].(string)
-				return c.hook(t, l, records, rec["type"].(string), send)
+				n, typ := records, rec["type"].(string)
+				if typ == "INTENT" {
+					s.sendResults() // Keep's round, while the op runs, leaves its row alone
+				}
+				return c.hook(t, l, n, typ, send)
 			})
+			w.before = func(string, string) { s.sendResults() }
 			r := call(t, s, tk, writeLines[c.op])
 			if said(r) != c.want || w.ran != c.ran || !slices.Equal(w.acked, c.acked) || len(opRows(t, s)) != c.rows {
 				t.Errorf("the task got %s, the handler ran %d times, its write %v, and %v stay", said(r), w.ran, w.acked, opRows(t, s))
@@ -929,6 +943,11 @@ func TestOwnEffectFails(t *testing.T) {
 	if r := result(); r["status"] != "executed" || !reflect.DeepEqual(r["outputs"], map[string]any{"id": fact, "state": "active", "bound": false}) || r["errorCode"] != nil {
 		t.Errorf("the RESULT of a fact %v", r)
 	}
+	w.quarantine = true
+	if r, res := call(t, s, tk, writeLines["memory.write"]), result(); said(r) != "MEMORY_QUARANTINED gate" || res["status"] != "executed" || res["errorCode"] != nil || res["outputs"] == nil {
+		t.Errorf("a fact that is stored in quarantine: %s, RESULT %v", said(r), res)
+	}
+	w.quarantine = false
 	w.err = errors.New("disk I/O error")
 	if r := call(t, s, tk, writeLines["bus.message.send"]); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" || result()["status"] != "executed" {
 		t.Errorf("an fn that fails once it committed: %s, RESULT %v", said(r), result())
@@ -996,25 +1015,43 @@ func TestOwnResultsWait(t *testing.T) {
 		if refuse {
 			return fmt.Errorf("%w: connection refused", audit.ErrNotSent)
 		}
-		if err := send(); err != nil || rec["type"] != "INTENT" {
+		if err := send(); err != nil {
 			return err
 		}
-		return errors.New("audit: no reply: i/o timeout") // the first answer to the INTENT gets lost
+		return errors.New("audit: no reply: i/o timeout") // the first answer to each of the two gets lost
 	})
 	n.sendResults()
 	if len(opRows(t, n)) != 2 || !slices.Equal(sent, []string{"INTENT"}) {
 		t.Errorf("with auditd down: rows %v, sent %v", opRows(t, n), sent)
 	}
 	refuse = false
-	n.sendResults()
-	n.sendResults()
-	if got := l.record(t, cancel); got != "1 [executed]" || !slices.Equal(opRows(t, n), []string{id}) || !slices.Equal(sent[1:], []string{"INTENT", "INTENT", "RESULT"}) {
+	for range 3 {
+		n.sendResults()
+	}
+	if got := l.record(t, cancel); got != "1 [executed]" || !slices.Equal(opRows(t, n), []string{id}) || !slices.Equal(sent[1:], []string{"INTENT", "INTENT", "RESULT", "RESULT"}) {
 		t.Errorf("the cancel: %s, rows %v, sent %v", got, opRows(t, n), sent)
 	}
 	f.fail(nil)
+	l.set(nil)
 	n.sendResults()
 	if got := l.record(t, id); got != "1 [executed]" || len(opRows(t, n)) != 0 {
 		t.Errorf("the fact, once memory.db can be read: %s, rows %v", got, opRows(t, n))
+	}
+	// a row whose RESULT auditd refuses for now holds back no other
+	rows := []string{ids.New(ids.Op), ids.New(ids.Op)}
+	slices.Sort(rows)
+	for _, id := range rows {
+		exec(t, n, `INSERT INTO own_ops(op_id, name, task, at, done) VALUES(?, 'bus.message.send', 'T1', 0, 0)`, id)
+	}
+	l.set(func(rec map[string]any, send func() error) error {
+		if rec["opId"] == rows[0] {
+			return &audit.NACK{Code: audit.CodeUnavailable}
+		}
+		return send()
+	})
+	n.sendResults()
+	if left := opRows(t, n); !slices.Equal(left, rows[:1]) {
+		t.Errorf("of the rows %v auditd refuses the first one's RESULT, and %v stay", rows, left)
 	}
 }
 
@@ -1023,22 +1060,22 @@ func TestBusStrip(t *testing.T) {
 	l := newLedger(t)
 	s, _ := newServer(t, nil, l.serve)
 	tk := addTask(t, s, reader)
-	release := make(chan struct{})
-	l.set(func(_ map[string]any, send func() error) error { <-release; return send() })
+	release, sent := make(chan struct{}), make(chan error)
+	l.set(func(_ map[string]any, send func() error) error { <-release; err := send(); sent <- err; return err })
 	serveOps(t, map[string]entry{"bus.message.send": {inbox, func(c *ownCall) (any, *ops.Denial) { busStrip(c, 2); return nil, nil }}})
 	if r := call(t, s, tk, writeLines["bus.message.send"]); said(r) != "ok" {
 		t.Fatal(said(r))
 	}
 	close(release)
-	eventually(t, "auditd has the BUS_STRIP", func() bool {
-		return reflect.DeepEqual(l.chain(t, "BUS_STRIP"), []map[string]any{{"task": reader, "op": "bus.message.send", "count": 2.0}})
-	})
+	if err := <-sent; err != nil || !reflect.DeepEqual(l.chain(t, "BUS_STRIP"), []map[string]any{{"task": reader, "op": "bus.message.send", "count": 2.0}}) {
+		t.Errorf("%v, the chain has %v", err, l.chain(t, "BUS_STRIP"))
+	}
 }
 
 // #292 (§5.2 Resolution): an item that is missing and another agent's get the same bytes but for the denial's id, after one
 // Cedar pass, at receipt + 200 ms, both where Cedar misses and where the handler does. Those answer at once, so it is the
 // floor that holds them, and it doesn't hold a BUS_REFUSED. A miss that is late leaves when it is ready, with one pad log
-// line and one PAD_OVERRUN.
+// line and one PAD_OVERRUN. A late ask.quote gets the line alone: rootd times that one itself.
 func TestOwnMiss(t *testing.T) {
 	l, pad := newLedger(t), filepath.Join(t.TempDir(), "pad.log")
 	var passes, ran int
@@ -1048,6 +1085,26 @@ func TestOwnMiss(t *testing.T) {
 	})
 	missFloor = 200 * time.Millisecond
 	tk := addTask(t, s, reader)
+	var mu sync.Mutex
+	var overruns []map[string]any
+	l.set(func(rec map[string]any, send func() error) error {
+		if err := send(); err != nil {
+			t.Errorf("auditd refuses %v: %v", rec, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if rec["type"] == "PAD_OVERRUN" {
+			overruns = append(overruns, rec)
+		}
+		return nil
+	})
+	seen := func() []map[string]any {
+		time.Sleep(20 * time.Millisecond) // each goes out behind its reply
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(overruns)
+	}
+	late := 0
 	var slow time.Duration
 	refuse := func(c ops.Code, what string) ownFunc {
 		return func(o *ownCall) (any, *ops.Denial) {
@@ -1082,6 +1139,9 @@ func TestOwnMiss(t *testing.T) {
 			if got[i], took = ask(c.op, params); took < missFloor || took > missFloor+5*time.Second || passes != 1 || ran != c.ran {
 				t.Errorf("%s, %s: after %v and %d Cedar passes, the handler ran %d times", c.name, params, took, passes, ran)
 			}
+			if took >= missFloor+padLate { // a busy host's
+				late++
+			}
 		}
 		if got[0] != got[1] || !strings.Contains(got[0], `"NOT_FOUND_OR_NOT_OWNED"`) || !strings.Contains(got[0], `"by":"`+c.by+`"`) {
 			t.Errorf("%s: a missing item gets\n%s\nand another agent's\n%s", c.name, got[0], got[1])
@@ -1101,13 +1161,16 @@ func TestOwnMiss(t *testing.T) {
 	if n := strings.Count(string(lines), "\n"); n != 4 || strings.Contains(string(lines), "BUS_REFUSED") {
 		t.Errorf("the pad log after four misses:\n%s", lines)
 	}
-	before := len(l.chain(t, "PAD_OVERRUN")) // a busy host's
+	s.hold(ops.Denial{}, "ask.quote", time.Now().Add(-time.Minute))
+	before := len(seen())
+	if before > late {
+		t.Errorf("PAD_OVERRUN %v, after %d late misses", overruns, late)
+	}
 	slow = 210 * time.Millisecond
 	if b, took := ask("bus.inbox.ack", `{"messageId":"msg_01JF0000000000000000000001"}`); took < slow || !strings.Contains(b, `"NOT_FOUND_OR_NOT_OWNED"`) {
 		t.Errorf("a miss that is late: %s after %v", b, took)
 	}
-	eventually(t, "auditd has the PAD_OVERRUN", func() bool { return len(l.chain(t, "PAD_OVERRUN")) > before })
-	time.Sleep(20 * time.Millisecond)
+	eventually(t, "auditd has the PAD_OVERRUN", func() bool { return len(seen()) > before })
 	recs := l.chain(t, "PAD_OVERRUN")
 	if ms, _ := recs[len(recs)-1]["ms"].(float64); len(recs) != before+1 || ms < 10 || recs[len(recs)-1]["op"] != "bus.inbox.ack" || recs[len(recs)-1]["code"] != "NOT_FOUND_OR_NOT_OWNED" {
 		t.Errorf("PAD_OVERRUN %v", recs)
@@ -1116,7 +1179,8 @@ func TestOwnMiss(t *testing.T) {
 	all := strings.Split(strings.TrimSuffix(string(lines), "\n"), "\n")
 	var op, code string
 	var ms float64
-	if fmt.Sscan(all[len(all)-1], &op, &code, &ms); len(all) != 5 || op != "bus.inbox.ack" || code != "NOT_FOUND_OR_NOT_OWNED" || ms < 210 {
+	if fmt.Sscan(all[len(all)-1], &op, &code, &ms); len(all) != 6 || !strings.HasPrefix(all[4], "ask.quote ok 60000.") || op != "bus.inbox.ack" ||
+		code != "NOT_FOUND_OR_NOT_OWNED" || ms < 210 {
 		t.Errorf("the pad log after it:\n%s", lines)
 	}
 }
