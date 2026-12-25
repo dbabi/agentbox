@@ -32,6 +32,7 @@ import (
 	"agentbox/internal/fw"
 	"agentbox/internal/gate"
 	"agentbox/internal/git"
+	"agentbox/internal/image/build"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
@@ -162,7 +163,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -383,7 +384,8 @@ func Run(cfg Config) error {
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
-		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS}
+		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
+		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom}}
 	s.recreateCache = s.recreateCacheStore
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
@@ -616,6 +618,7 @@ type server struct {
 	tendFailed bool
 	// svcMu guards os/stopped.json and what it names: rootd's start again of an earlier stop ends before the next stop
 	svcMu sync.Mutex
+	bench benchState // the workbenches (workbench.go, #758)
 	// the image bases (bases.go, #173): baseMu runs one pull or bases.list change at a time; basePull runs a pull unit
 	// and stopPulls stops an earlier rootd's (nil: pull.RunUnit and systemctl, tests replace them); bases is what
 	// apps.base.list shows of the pulls
@@ -1047,15 +1050,20 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
-	case "file.revert", "apps.remove":
+	case "file.revert", "apps.remove", "workbench.plan":
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil { // the name goes into the op's P (#222)
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
 		}
-		if r.Op == "apps.remove" {
+		switch r.Op {
+		case "apps.remove":
 			return s.appsRemove(r, u.Username)
+		case "workbench.plan":
+			return s.benchPlan(r, u.Username)
 		}
 		return s.fileRevert(r.ID, u.Username)
+	case "workbench.rollback":
+		return s.benchRollback(r)
 	case "apps.list":
 		return s.appsList()
 	case "apps.stop":
