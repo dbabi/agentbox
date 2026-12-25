@@ -220,7 +220,7 @@ gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( 
 # tdb COLUMN: gt's workspace's COLUMN in taint.db. told TAINT LINE: gt's row of agent list ends with the JSON TAINT, and its
 # line in status is LINE (#951)
 tdb() { python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:/var/lib/agentbox/audit/taint.db?mode=ro",uri=True).execute("select "+sys.argv[1]+" from taint where subject=?",sys.argv[2:]).fetchone()[0])' "$1" "workspace:gt#$((U - 70000))"; }
-told() { $B agent list > /tmp/tg-al; $B status > /tmp/tg-st; _r=$?; cat /tmp/tg-al /tmp/tg-st
+told() { $B agent list > /tmp/tg-al && $B status > /tmp/tg-st; _r=$?; cat /tmp/tg-al /tmp/tg-st
   [ $_r = 0 ] && grep -qF "\"name\":\"gt\",\"active\":true,\"taint\":$1}" /tmp/tg-al && grep -qxF "  gt: $2" /tmp/tg-st; }
 journalctl --rotate >/dev/null 2>&1 || :
 rm -f /tmp/tg-fenced # a rerun on the same box starts with no failed fence wait

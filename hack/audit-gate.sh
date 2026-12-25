@@ -187,11 +187,10 @@ check "#951: auditd then names who cleared it, when, and the content id that the
 # #951: a workspace that a task wrote after it reached a host, once that task is gone
 send "{\"type\":\"WRITER_ADD\",\"holder\":\"task:g4\",\"workspace\":\"workspace:h\"}" >/dev/null
 psend agentbox-proxy proxy "{\"type\":\"TAINT\",\"subject\":\"task:g4\",\"source\":\"proxy:registry.npmjs.org:443\"}" >/dev/null
-send "{\"type\":\"WRITER_DEL\",\"holder\":\"task:g4\"}" >/dev/null
 since=$(python3 -c "import sqlite3,sys; print(sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select since from taint where subject='workspace:h'\").fetchone()[0])" $D/taint.db)
 H="{\"ok\":true,\"subject\":{\"subject\":\"workspace:h\",\"tainted\":true,\"epoch\":1,\"source\":\"proxy:registry.npmjs.org:443\",\"since\":$since}}"
 check "#951: asked by rootd or agentboxd, auditd says since when a workspace is tainted and by which host, with its task gone" '
-  echo "$H"; [ "$(about root rootd workspace:h)" = "$H" ] && [ "$(about agentbox agentboxd workspace:h)" = "$H" ]'
+  send "{\"type\":\"WRITER_DEL\",\"holder\":\"task:g4\"}" && echo "$H" && [ "$(about root rootd workspace:h)" = "$H" ] && [ "$(about agentbox agentboxd workspace:h)" = "$H" ]'
 check "#951: a subject with no row is clean at epoch 0" '
   [ "$(about root rootd workspace:none)" = "{\"ok\":true,\"subject\":{\"subject\":\"workspace:none\",\"tainted\":false,\"epoch\":0}}" ]'
 for up in agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do u=${up%%:*} p=${up#*:}

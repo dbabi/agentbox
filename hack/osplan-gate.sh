@@ -402,14 +402,15 @@ else: # clears SECONDS: a signed taint.clear INTENT every 2 s, each answered by 
         if dt > worst:
             worst, disk = dt, flushing() - was
         nacks += not r.get("ok")
-        send({"type": "RESULT", "opId": intent["opId"], "status": "failed", "errorCode": "EFFECT_FAILED"})
+        nacks += not send({"type": "RESULT", "opId": intent["opId"], "status": "failed", "errorCode": "EFFECT_FAILED"})[1].get("ok")
         time.sleep(max(0, start + 2 - time.monotonic()))
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
 check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
-  grep -q "\"tainted\":true" $G/st.out && ! grep -q since $G/st.out &&
-  $A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep "\"tainted\":true,\"epoch\":[0-9]*,\"since\":[0-9]"'
+  s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |
+    sed -n "s/.*\"tainted\":true,\"epoch\":[0-9]*,\"since\":\([0-9]*\)[0-9][0-9][0-9]}.*/\1/p"); echo "auditd: tainted since $s, in seconds"
+  [ -n "$s" ] && grep -q "\"tainted\":true" $G/st.out && ! grep -qE "since|$s" $G/st.out'
 # about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
 # instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
 # 2/0 leave its bound, and so its limit, as they were. agentbox-git owns git/of and writes in it, as the service does:
@@ -446,7 +447,7 @@ echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
 wait $CP
 cat $G/clears.out
-check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{exit !(\$2 > 100 && \$4 < 1.0 && \$6 == 0)}" $G/clears.out'
+check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
 rm -rf $W && rm -f $F
 # the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
 # (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one
