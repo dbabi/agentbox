@@ -119,7 +119,7 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 		fakeCLI(t, "claude", `exec 3>"$ALIVE"; `+c.script)
 		start := time.Now()
 		s, err := CheckCLI("claude")
-		if s != (CLISeen{"claude", c.version}) || (err == nil) != (c.err == "") || err != nil && (!strings.HasPrefix(err.Error(), "cli_below_floor: claude") || !strings.Contains(err.Error(), c.err)) {
+		if s != (CLISeen{"claude", c.version}) || (err == nil) != (c.err == "") || err != nil && (!strings.HasPrefix(err.Error(), "cli_below_floor: claude") || !strings.Contains(err.Error(), c.err) || strings.HasSuffix(err.Error(), `said ""`)) {
 			t.Errorf("%s: %+v, %v", name, s, err)
 		}
 		if d := time.Since(start); d > 20*time.Second {

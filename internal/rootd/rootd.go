@@ -553,6 +553,7 @@ type server struct {
 	denyHour, denyTask *audit.Coalescer
 	// statusSlots is task -> *statusSlot: each task's ask.status spacing and open wait (#349)
 	statusSlots sync.Map
+	denials     denialLog // task_denials' writes (recordDenial)
 	// quoting holds each task with an ask.quote in flight, from its receipt to its reply (#356)
 	quoting sync.Map
 	// canaryTainted holds each task whose canary TAINT auditd ACKed (#395). taint.clear refuses task subjects, so the

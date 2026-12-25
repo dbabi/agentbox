@@ -1,13 +1,16 @@
 #!/bin/sh
-# The box half of hack/v53-gate.sh, run as root on the VM after hack/git-gate/checks.sh setup (#26), with UP and TOKEN,
-# the stub's port and token, in the environment: setup readies the box, and asks, isolation, oracle, latency and decode
-# run the gate's items. probe.py and ks.py are beside it in /run/v53. Prints PASS/FAIL lines, then fails=N. Test VMs only.
+# The box half of hack/v53-gate.sh, run as root on the VM after hack/git-gate/checks.sh setup (#26, #32), with UP and
+# TOKEN, the stub's port and token, in the environment: setup readies the box, and each other stage runs its items of the
+# gate. probe.py and ks.py are beside it in /run/v53, the relay and the apps' probe in /run/gg. Prints PASS/FAIL lines,
+# then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
 cd /
 G=/run/v53 B=/var/lib/agentbox/current/bin/agentbox RS=/run/systemd/system
-DB=/var/lib/agentbox/rootd.db A=/var/lib/agentbox/audit GIT=/var/lib/agentbox/git WR=/var/lib/agentbox/v53-writes
+DB=/var/lib/agentbox/rootd.db A=/var/lib/agentbox/audit GIT=/var/lib/agentbox/git
 PAD=/var/lib/agentbox/v53-pad.log HOLD=/var/lib/agentbox/v53-claim-hold
+DS=/run/agentbox-llm-decide/llama.sock TS=/var/lib/agentbox/test-tailscale
+LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf # internal/llm's pin
 # RUN: setup's own hex, in the names a box keeps for good (an approver's, a repo's), so a rerun on the same disk asks anew
 RUN=$(cat $G/run 2>/dev/null || :)
 check() { if (eval "$2") >>$G/check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
@@ -88,21 +91,54 @@ print(str(r["isError"]).lower(), d.get("code", "") + ("{" + d["what"] + "}" if d
 budgets() { { for k in "ask.agent_24h = 100000" "ask.agent_ops_24h = 100000" "ask.daemon_per_day = 1000"; do
     case ${1:-} in *"${k%% *} "*) ;; *) echo "$k" ;; esac; done; printf '%s' "${1:-}"; } | $B budget set >/dev/null; }
 policy() { printf '%s\n' "$1" > $G/policy.cedar && $B policy set --file $G/policy.cedar >/dev/null && sleep 2; }
-# gate_env VARS...: agentboxd with its own drop-in's environment and VARS. Every app a request names is the task
-# agent's own for Cedar, but other, which the strict test hook makes missing: a write to /srv/other/ asks for want of
-# a Run permit, while rootd resolves the agent's app other and would run it (#746)
-gate_env() { printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=other %s\n' "$*" > $RS/agentboxd.service.d/50-v53.conf &&
-  systemctl daemon-reload && systemctl restart agentboxd.service && systemctl is-active -q agentboxd.service; }
+# relay REPLY: decide's socket answers REPLY from now on, "<digit> <p>" or a word, which is no digit: hack/v53-gate/relay
+# stands in for the model there, as decide's own user and group. norelay: no socket, so decide is off
+relay() { echo "$1" > $G/relay.reply; [ ! -S $DS ] || return 0
+  /run/gg/relay $DS $G/relay.reply $G/relay.log > $G/relay.out 2>&1 < /dev/null &
+  i=0; until [ -S $DS ]; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.1; done; chown agentbox-llm-decide:agentbox $DS && chmod 0660 $DS; }
+norelay() { pkill -f '^/run/gg/relay ' || :; rm -f $DS; }
+# nomodel: decide's real instance is off, and so is its socket. The model goes too: with the sockets stopped, a model on
+# the disk is an alert (decide_off), and with it there the fetch unit does nothing
+nomodel() { systemctl stop "agentbox-llm-proxy@*.socket" "agentbox-llm-proxy@*.service" "agentbox-llm@*.service"; rm -f $LM; }
+relayed() { wc -l < $G/relay.log; } # the questions the relay got
+# label ID: the label decide gave row ID, "<word> <p>", or none
+label() { sq 'select coalesce(json_extract(label, "$.choice") || " " || round(json_extract(label, "$.p"), 4), "none") from pending where id=?' "$1"; }
 # mkcommit AGENT PROJECT REF: a commit at REF in the agent's local repo, written as agentbox-git writes them; its OID
 mkcommit() { runuser -u agentbox-git -- env GIT_AUTHOR_NAME=v53 GIT_AUTHOR_EMAIL=v53@gate.example GIT_COMMITTER_NAME=v53 GIT_COMMITTER_EMAIL=v53@gate.example \
   sh -c 'cd "$1" && t=$(git hash-object -w -t tree /dev/null) && c=$(echo "$2" | git commit-tree "$t") && git update-ref "$2" "$c" && echo "$c"' sh "$GIT/$1/$2.git" "$3"; }
+# app AGENT NAME COL: COL of AGENT's live app NAME
+app() { sq "select $3 from apps where owner=? and name=? and state != 'retired'" "$1" "$2"; }
+# deploys AGENT NAME EXPOSURE: a new task of AGENT's deploys its app NAME, hack/app-gate's probe on the release's own base,
+# from a context in its workspace; the Mac signs it, and the app runs. The reply goes to $G/dep-AGENT-NAME, the task beside
+# it. An app that an earlier run on the disk left stays
+deploys() { [ -z "$(app "$1" "$2" m)" ] || { [ "$(app "$1" "$2" state)" = running ]; return; }
+  d=/var/lib/agentbox/data/workspaces/$1/$2 && rm -rf "$d" && mkdir -p "$d" &&
+  printf '{"v":1,"port":8000,"exposure":"%s","egress":[]}' "$3" > "$d/agentbox-app.json" &&
+  printf 'FROM %s\nCOPY . /app\nCMD ["/app/probe","serve","8000","/srv/%s/data"]\n' "$(cat $G/rbase)" "$2" > "$d/Containerfile" &&
+  install -m 0755 /run/gg/app-probe "$d/probe" && chown -R "ag-$1" "$d" && t=$(new "$1" --asks 10) && echo "$t" > "$G/dep-$1-$2.task" &&
+  rpc "$t" app.deploy "{\"app\":\"$2\",\"context\":\"$2\"}" > "$G/dep-$1-$2" && cat "$G/dep-$1-$2" &&
+  [ "$(approve "$(pnd "$G/dep-$1-$2")")" = "executed " ] && [ "$(app "$1" "$2" state)" = running ]; }
+# noids FILE...: no reply in FILE... names an app of the box as the host does (§5.5): app-<M>, its uid, ingress port,
+# tailnet port or first sub-id, for any app's M, or a Service or name of the tailnet. It prints what does
+noids() { python3 - $DB "$@" <<'PY'
+import re, sqlite3, sys
+ms = [m for m, in sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True).execute("select m from apps")]
+ids = {"svc:", ".ts.net"} | {str(x) for m in ms for x in ("app-%d" % m, 71000 + m, 45000 + m, 10000 + m, 0x74000000 + m * 65536)}
+bad = [f + ": " + w for f in sys.argv[2:] for l in open(f, encoding="utf-8", errors="replace")
+       for w in re.findall(r"\b(?:app-)?[0-9]+\b|svc:|\.ts\.net", re.sub(r"^[0-9.]+ ", "", l)) if w in ids]
+print(*bad, sep="\n")
+sys.exit(1 if bad or not ms else 0)
+PY
+}
 # the laptop's approvals, as hack/git-gate/checks.sh asks for them: laptop ID MODE [KEY [TYPED]], approve ID [KEY]
 laptop() {
   typed=${4:-}
   if [ -z "$typed" ]; then
     typed=$(sq 'select case json_extract(op, "$.name") when "repo.merge" then substr(json_extract(bound, "$.srcOid"), 1, 8)
       when "push.policy.set" then json_extract(bound, "$.remoteId") when "ask.batch" then json_array_length(op, "$.members")
-      when "net.allow_domain" then json_extract(bound, "$.host") || ":" || json_extract(bound, "$.port") else "yes" end from pending where id=?' "$1")
+      when "net.allow_domain" then json_extract(bound, "$.host") || ":" || json_extract(bound, "$.port")
+      when "app.deploy" then substr(json_extract(bound, "$.casDigest"), 1, 8) || replace("," || json_extract(bound, "$.exposure"), ",none", "")
+      when "app.remove" then json_extract(bound, "$.app") else "yes" end from pending where id=?' "$1")
   fi
   rm -f "/run/gg/sign/$1.rc"
   printf '%s %s %s %s\n' "$2" "${3:-vm}" "$(sq 'select h from pending where id=?' "$1")" "$typed" > "/run/gg/sign/$1.new" && mv "/run/gg/sign/$1.new" "/run/gg/sign/$1.req"
@@ -119,25 +155,101 @@ stub() { curl -sf --cacert /run/gg/ca.pem --resolve "api.github.com:$UP:10.0.2.2
 rows() { sq "select count(*) from pending where task=?" "$1"; }
 outbox() { sq "select count(*) from alert_outbox"; }
 backdate() { python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("update pending set created_at=created_at-960000, expires_at=expires_at-960000 where id=?", (sys.argv[2],)); d.commit()' $DB "$1"; }
+# cause NAME OP ARGS: OP with ARGS in a new clean task of vc's, its reply in $G/cause-OP-NAME, then its fine reason in
+# $G/why-OP and its label in $G/label-OP. A human denies it, so vc's one CAS-binding ask (§5.2) is free for the next
+cause() { t=$(new vc) && rpc "$t" "$2" "$3" > $G/cause-$2-$1 && i=$(pnd $G/cause-$2-$1) &&
+  echo "$1 $(sq "select coalesce(ask_reason, '') from pending where id=?" "$i")" >> $G/why-$2 && echo "$1 $(label "$i")" >> $G/label-$2 && $B pending deny --id "$i" > /dev/null; }
+# alike OP N: the N causes of OP asked with the same bytes but the id and expiry, each 2 s or more after its request, and
+# no reply says why, or holds a label
+alike() { n=0; for f in $G/cause-$1-*; do cat $f; [ "$(code $f)" = NEEDS_SIGNATURE ] && [ "$(ms $f)" -ge 2000 ] || return 1; mask < $f > $G/m-${f##*/}; n=$((n+1)); done
+  [ $n = "$2" ] && [ "$(cat $G/m-cause-$1-* | sort -u | wc -l)" = 1 ] && ! grep -qE "review|spend|no_push_policy|label|suspicious|unusual|routine" $G/cause-$1-*; }
+# --- the timing stages: latency, applatency and decide ---
+overruns() { cat $A/seg-*.jsonl | grep -c '"type":"PAD_OVERRUN"'; }
+# busy: a SCHED_IDLE loop on each CPU, in a slice of idle weight, which any daemon or probe that wakes preempts at once
+# (SCHED_IDLE alone counts only within its cgroup, and a nice 19 loop runs out its slice first, up to 3 ms). The loop is
+# yes, which enters the kernel all the time: under lazy preemption a loop that stays in user space runs on to the next
+# tick, up to 1 ms, and the model, whose threads wake each other all the time, then takes over twice as long. A VM CPU
+# that sits idle on a Mac host wakes late, by up to 15 ms, and so does every sleep it runs: without the loops the floors'
+# times would be the host's. Type=exec: the loop is there once systemd-run returns. idle ends them
+busy() { printf '[Slice]\nCPUWeight=idle\n' > $RS/v53busy.slice && systemctl daemon-reload &&
+  for i in $(seq 1 "$(nproc)"); do systemd-run -q --slice=v53busy.slice --unit="v53busy-$i" -p Type=exec -p CPUSchedulingPolicy=idle -p StandardOutput=null yes || return 1; done; }
+idle() { systemctl stop v53busy.slice; }
+loops() { [ "$(cat /sys/fs/cgroup/v53busy.slice/cpu.idle)" = 1 ] && [ "$(ps -eo cls=,comm= | grep -c '^ *IDL yes$')" = "$(nproc)" ]; }
+pass() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1].split("p=")[1].split()[0]) > 0.01 else 1)' "$1"; }
+# twice TEXT RUN PRE TEST...: RUN PRE1 makes each TEST's two samples, $G/ks-PRE1-TEST.1 and .2, and checks their bounds;
+# then a check for each TEST, TEXT with it for @, that the samples' KS test gives p > 0.01. A test that fails gets one
+# more run, RUN PRE2, and passes only if it does there: the gate's nine KS tests fail an honest run about 9% of the time.
+# No bound is ever rerun
+twice() { text=$1 run=$2 pre=$3 again=; shift 3
+  $run "${pre}1"
+  for x; do r=$(python3 -I $G/ks.py $G/ks-${pre}1-$x.1 $G/ks-${pre}1-$x.2); echo "$r" > $G/ks-$pre-$x; pass "$r" || again=1; done
+  [ -z "$again" ] || $run "${pre}2"
+  for x; do r=$(cat $G/ks-$pre-$x); pass "$r" || r="$r; then $(python3 -I $G/ks.py $G/ks-${pre}2-$x.1 $G/ks-${pre}2-$x.2)"
+    check "$(echo "$text" | sed "s|@|$x|"): KS p > 0.01 ($r)" 'pass "${r##*then }"'; done; }
+# stats FILE COL WHAT: the spread of column COL's ms in FILE, for the log
+stats() { python3 -c 'import sys
+xs = sorted(float(l.split()[int(sys.argv[2])]) for l in open(sys.argv[1]) if l.strip())
+n = len(xs)
+print(sys.argv[3], "n=%d" % n, *("%s=%.1f" % (k, xs[min(n - 1, int(n * q))]) for k, q in (("min", 0), ("p50", .5), ("p99", .99), ("p99.9", .999), ("max", 1))) if n else "")' "$@"; }
+# within FILE N COL LO HI: FILE has N lines, and column COL of each is LO to HI
+within() { awk -v n="$2" -v c="$3" -v lo="$4" -v hi="$5" '$c < lo || $c > hi {bad++} END {print NR, bad + 0; exit NR != n || bad > 0}' "$1"; }
+# misses RUN: 50 tasks of A, each with $PROBE's three threads at once (a mode of probe.py, then its args but OUT and N),
+# 200 probes of each op of $OPS a thread, each thread from a random point of its 1.1 s pace; their lines in
+# $G/lat-RUN.all, the pad log's in $G/pad-RUN.log. Meanwhile root asks rootd for sets.refill, what its 5-min timer runs,
+# 10 times 20 s apart, so every run's misses cross refills: their replies in $G/refills-RUN. Then its bounds: 10,000
+# probes of each op, every one a miss 200-215 ms after its request, and 200-205 ms after receipt in the pad log
+# (agentbox-git, not rootd, floors a fetch)
+misses() { rn=$1 # the check strings read rn: their $1 is check's own
+  rm -rf $G/lat && mkdir -p $G/lat && : > $PAD
+  for i in $(seq 1 50); do t=$(new va) && mkdir $G/lat/$t && chown ag-va $G/lat/$t && echo "$t"; done > $G/lat.tasks
+  for t in $(cat $G/lat.tasks); do intask "$t" python3 $G/probe.py ${PROBE%% *} $G/lat/$t/out 200 ${PROBE#* } & done
+  for i in $(seq 1 10); do sleep 20; python3 $G/probe.py line /run/agentbox-rootd/rootd-admin.sock '{"op":"sets.refill"}'; done > $G/refills-$rn
+  wait
+  cat $G/lat/*/out > $G/lat-$rn.all; cp $PAD $G/pad-$rn.log
+  for t in $(cat $G/lat.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done
+  check "C-G7 latency, run $rn: root's 10 sets.refill calls during the probes each refilled the sets" '[ "$(grep -c "\"ok\":true" $G/refills-$rn)" = 10 ]'
+  stats $G/refills-$rn 0 "latency run $rn: sets.refill, ms:"
+  for op in $OPS; do
+    awk -v o=$op '$1 == o && $2 == "b" {print $3}' $G/lat-$rn.all > $G/ks-$rn-$op.1; awk -v o=$op '$1 == o && $2 == "miss" {print $3}' $G/lat-$rn.all > $G/ks-$rn-$op.2
+    awk -v o=$op '$1 == o' $G/lat-$rn.all > $G/lat.$op; awk -v o=$op '$1 == o && $2 == "NOT_FOUND_OR_NOT_OWNED"' $G/pad-$rn.log > $G/pad.$op
+    check "C-G7 latency, run $rn: 10,000 $op probes from 50 tasks, each a miss, 200-215 ms after its request" '
+      [ "$(awk "\$4 != \"NOT_FOUND_OR_NOT_OWNED\" && \$4 != \"404/NOT_FOUND_OR_NOT_OWNED\"" $G/lat.$op | wc -l)" = 0 ] && within $G/lat.$op 10000 3 200 215'
+    stats $G/lat.$op 2 "latency run $rn: $op, request to reply, ms:"
+    [ $op != fetch ] || continue
+    check "C-G7 latency, run $rn: the pad log has each of the 10,000 $op misses 200-205 ms after receipt" 'within $G/pad.$op 10000 3 200 205'
+    stats $G/pad.$op 2 "latency run $rn: $op, rootd's receipt to send, ms:"
+  done; }
+# wr TASK PATH TEXT: a file.write of TEXT to PATH from TASK: "<ms, to 3 decimals> <reply>"
+wr() { intask "$1" python3 $G/probe.py rpcus "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.write\",\"params\":{\"path\":\"$2\",\"content\":\"$3\"}}"; }
+# asked RUN CAUSE: RUN's 102 asks from CAUSE, wr's lines in $G/na-RUN-CAUSE.all, are each NEEDS_SIGNATURE 2 s or more
+# after its request, and no reply holds a reason or a label
+asked() { [ "$(grep -c '"code":"NEEDS_SIGNATURE"' $G/na-$1-$2.all)" = 102 ] && within $G/na-$1-$2.all 102 1 2000 60000 && ! grep -E "review|spend|label|suspicious|unusual|routine" $G/na-$1-$2.all; }
+# padded RUN N: the pad log's lines for RUN's asks, in $G/pad-RUN.log: N of file.write, each 2000-2005 ms after receipt
+padded() { awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE"' $G/pad-$1.log > $G/pad.asks && within $G/pad.asks "$2" 3 2000 2005; }
 O=$(printf '%040d' 0 | tr 0 a)
 # an IP literal: IPv4's dotted quad, or IPv6's colon groups (4 or more, or ::), which no time or JSON makes
 IPS='(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)|([0-9a-fA-F]{0,4}:){4,7}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::[0-9a-fA-F]'
 
 case ${1:-} in
 setup)
-# --- the box: no launch, the test file.write effect and apps, the pad log, a claim hold file, ntfy stopped ---
-mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d $WR && chmod 0700 $WR && rm -f $HOLD
+# --- the box: no launch, the pad log, a claim hold file, ntfy stopped ---
+mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d && rm -f $HOLD
 od -An -N4 -tx1 /dev/urandom | tr -d ' \n' > $G/run
-# the apps the writes name, which AGENTBOX_TEST_APPS makes as each agent is added (#746): va's va and other, vc's vc and
-# other, vi's other
-printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFECT=%s AGENTBOX_TEST_PAD_LOG=%s AGENTBOX_TEST_CLAIM_HOLD=%s AGENTBOX_TEST_APPS=%s\n' \
-  $WR $PAD $HOLD va/va,va/other,vc/vc,vc/other,vi/other > $RS/agentbox-rootd.service.d/50-v53.conf
-systemctl daemon-reload && systemctl restart agentbox-rootd.service
-check "rootd with no launch, the test file.write effect and apps, the pad log and the claim hold; agentboxd with sh and the app other missing for Cedar" '
-  gate_env && systemctl is-active -q agentbox-rootd.service && systemctl stop ntfy.service'
+printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_PAD_LOG=%s AGENTBOX_TEST_CLAIM_HOLD=%s\n' $PAD $HOLD > $RS/agentbox-rootd.service.d/50-v53.conf
+# every app a request names is the task agent's own for Cedar, but other, which the strict test hook makes missing: a
+# write to /srv/other/ asks for want of a Run permit, while rootd resolves the agent's app other and would run it (#746)
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=other\n' > $RS/agentboxd.service.d/50-v53.conf
+# the stand-in for Tailscale gives the box the tag a Service needs, before rootd starts and puts back what it serves
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["Self"]["Tags"] = ["tag:agentbox"]; json.dump(m, open(sys.argv[1], "w"))' $TS/status.json
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
+check "rootd with no launch, the pad log and the claim hold, and its own file.write; agentboxd with sh and the app other missing for Cedar; decide off" '
+  systemctl is-active -q agentbox-rootd.service agentboxd.service && ! systemctl show -P Environment agentbox-rootd.service | grep -q GATE_EFFECT && nomodel && norelay &&
+  systemctl stop ntfy.service'
 chmod 0755 $G && chmod 0644 $G/probe.py $G/ks.py
 check "the agents: va (A), vb (B), vc for the asks, vi for the isolation runs, vu clean and vt tainted for the taint shape, vd for the decoded outcomes" '
   for a in va vb vc vi vu vt vd; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+check "the workspaces of va, vc and vi, whose asks the timing stages compare, are clean (the deploy stage taints va's: after it, only a new install is)" '
+  for a in va vc vi; do [ "$(rpc "$(new $a)" ask.status "{}" | jx result.taint.tainted)" = false ] || { echo $a; exit 1; }; done'
 check "their remotes (remote set reads GitHub, the stub): private acme/app for each, B's cnry-remote-vb on acme/other, vd's public acme/pub" '
   for a in va vc vi vu vt vd; do $B remote set --id $a-origin --agent $a --project app --url https://github.com/acme/app >/dev/null || exit 1; done &&
   $B remote set --id cnry-remote-vb --agent vb --project cnryproj --url https://github.com/acme/other >/dev/null &&
@@ -146,14 +258,26 @@ check "a commit in each local repo at the refs the asks name" '
   for a in va vc vi vt vd; do for r in x y z; do mkcommit $a app refs/heads/agent/$a/$r > $G/oid-$a-$r || exit 1; done; done &&
   mkcommit vb cnryproj refs/heads/agent/vb/cnry-ref > $G/oid-vb && mkcommit vd pub refs/heads/agent/vd/x > $G/oid-vd-pub'
 check "room for many asks: the agents' 24 h caps and the daemon pool at their most" 'budgets && $B policy set --file /dev/null >/dev/null'
+# --- the apps and the snapshots, each made as an agent makes it ---
+check "the release's own base, which rootd pulls from Docker Hub at its start, is ready" 'i=0; until $B app base list > $G/bases && python3 -c "import json, sys
+b = [x[\"ref\"] for x in json.load(open(sys.argv[1]))[\"bases\"] if x[\"state\"] == \"ready\" and x[\"ref\"].startswith(\"docker.io/library/ubuntu:\")]
+print(b[0]) if b else sys.exit(1)" $G/bases > $G/rbase; do i=$((i+1)); [ $i -lt 600 ] || { cat $G/bases; exit 1; }; sleep 1; done'
+check "the apps the writes name, each deployed by its own agent and signed on the Mac: va, vc and vi, an app of its own name and one called other" '
+  for a in va vc vi; do deploys $a $a none && deploys $a other none || exit 1; done'
+check "B's apps, whose names are canaries, deployed and signed the same way: cnryappsvc as a Service, cnryappport on its tailnet port; both answer on the box, and the stand-in for Tailscale serves both" '
+  deploys vb cnryappsvc service && deploys vb cnryappport tailnet && s=$(app vb cnryappsvc m) p=$(app vb cnryappport m) && cat $TS/serve.json &&
+  grep -q "\"svc:vb-cnryappsvc\"" $TS/serve.json && grep -q "\"agentbox.tail1234.ts.net:$((10000+p))\"" $TS/serve.json &&
+  for m in $s $p; do grep -q "http://127.0.0.1:$((45000+m))\"" $TS/serve.json && i=0 || exit 1
+    until [ "$(curl -s -m 5 http://127.0.0.1:$((45000+m))/)" = "probe ok" ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done; done'
+check "B's snapshots: its task takes two of its workspace" 'rpc "$(new vb)" workspace.snapshot "{}" "{}" > $G/snaps && cat $G/snaps && jx result.result.id < $G/snaps > $G/snap-b &&
+  for i in $(cat $G/snap-b); do sq "select agent || kind from workspace_snapshots where id=?" $i; done | grep -cx vbagent | grep -qx 2'
 ;;
 asks)
 # --- C-G5: one op of a clean task asks with the same bytes, but the id and expiry, whatever caused it ---
 CMT='{"remote":"vc-origin","number":7,"body":"the cause comment"}' PSH="{\"remote\":\"vc-origin\",\"ref\":\"refs/heads/agent/vc/x\",\"oid\":\"$(cat $G/oid-vc-x)\"}"
 OWN='{"path":"/srv/vc/x","content":"c"}' OTHER='{"path":"/srv/other/x","content":"c"}'
-# cause NAME OP ARGS: OP with ARGS in a new clean task of vc's, its reply in $G/cause-OP-NAME, its fine reason after it
-cause() { t=$(new vc) && rpc "$t" "$2" "$3" > $G/cause-$2-$1 && echo "$(sq "select coalesce(ask_reason, '') from pending where id=?" "$(pnd $G/cause-$2-$1)")" >> $G/why-$2; }
-rm -f $G/why-* $G/cause-*
+rm -f $G/why-* $G/label-* $G/cause-* $G/m-cause-*
+check "the relay answers for decide on its socket, a routine digit until a cause needs another" 'relay "1 0.95"'
 cause floor gh.pr.comment "$CMT"; cause nopolicy repo.push "$PSH"; cause permit file.write "$OTHER"
 P1=$($B remote push-policy --id vc-origin --policy allow | sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p')
 check "a standing push policy on vc-origin, signed on the Mac" '[ -n "$P1" ] && [ "$(approve "$P1")" = "executed " ]'
@@ -165,14 +289,16 @@ keys.agent_day_share.vc = 0
 "
 cause budget gh.pr.comment "$CMT"; cause budget repo.push "$PSH"; cause budget file.write "$OWN"
 budgets
-gate_env AGENTBOX_TEST_RISK_OPS=gh.pr.comment,repo.push,file.write
+relay "4 0.8"
 cause risk gh.pr.comment "$CMT"; cause risk repo.push "$PSH"; cause risk file.write "$OWN"
-gate_env
+relay Low
+cause nodigit gh.pr.comment "$CMT"; cause nodigit repo.push "$PSH"; cause nodigit file.write "$OWN"
+norelay
 for op in gh.pr.comment repo.push file.write; do
-  check "C-G5: $op: every cause's NEEDS_SIGNATURE is the same bytes but the id and expiry, 2 s or more after its request, its fine reason in ask_reason only ($(tr "\n" " " < $G/why-$op); gh.pr.comment's floor always asks)" '
-    n=0; for f in $G/cause-$op-*; do cat $f; [ "$(code $f)" = NEEDS_SIGNATURE ] && [ "$(ms $f)" -ge 2000 ] || exit 1; mask < $f > $f.m; n=$((n+1)); done &&
-    [ $n = 4 ] && [ "$(cat $G/cause-$op-*.m | sort -u | wc -l)" = 1 ] && ! grep -qE "review|spend|no_push_policy" $G/cause-$op-* &&
-    { [ $op = gh.pr.comment ] && [ "$(sort -u $G/why-$op)" = always ] || [ "$(sort -u $G/why-$op | wc -l)" -ge 2 ]; }'
+  check "C-G5: $op: every cause's NEEDS_SIGNATURE is the same bytes but the id and expiry, 2 s or more after its request, its fine reason in ask_reason only ($(tr "\n" "," < $G/why-$op) gh.pr.comment's floor always asks)" '
+    alike $op 5 && { [ $op = gh.pr.comment ] && [ "$(cut -d" " -f2 $G/why-$op | sort -u)" = always ] || [ "$(cut -d" " -f2 $G/why-$op | sort -u | wc -l)" -ge 2 ]; }'
+  check "  ... decide's label is in the row alone: suspicious at 0.85 for its risk of 4, none for a reply with no digit, routine for every other cause" '
+    cat $G/label-$op && grep -qx "risk suspicious 0.85" $G/label-$op && grep -qx "nodigit none" $G/label-$op && [ "$(grep -c " routine 0.9625$" $G/label-$op)" = 3 ]'
 done
 # --- C-G5: ask.status shows the task's own row in each state ---
 T=$(new vc --asks 10)
@@ -337,7 +463,8 @@ iso() { t=$(new vi) && echo "$t" > $G/iso-$1.task
     python3 $G/hx.py $G/iso-$1.sed$k < $G/iso-$1.raw$k | mask > $G/iso-$1.get$k
     $B pending get --id "$id" < /dev/null 2>&1 | unwrap | sed -f $G/iso-$1.sed$k | mask > $G/iso-$1.show$k
     sq "select title || ': ' || msg from alert_outbox where msg like ?" "%$id%" | sed -f $G/iso-$1.sed$k | mask > $G/iso-$1.ntfy$k
-  done; }
+  done
+  $B pending deny --id "$(pnd $G/iso-$1.a2)" > /dev/null; } # vi's one CAS-binding ask (§5.2), free for the next run's
 iso clean 0; iso dirty 1
 check "C-G5 isolation: the dirty task got its five denials through agentbox gate call, and its stop kept 1 of 3 reported denials and the witness lines" '
   cat $G/iso-dirty.denials $G/iso-dirty.stopped && [ "$(grep -c "\"code\":-32010" $G/iso-dirty.denials)" = 5 ] && grep -q "\"ok\":true" $G/iso-dirty.stopped &&
@@ -363,6 +490,7 @@ policy '@id("cnry-policy-id") forbid(principal == Agentbox::Agent::"vb", action 
 budgets "keys.day_cap_cents = 100
 keys.agent_day_share.vb = 0
 "
+relay "4 0.6284" # a label no other row has: suspicious at 0.7213
 TB=$(new vb)
 rpc "$TB" gh.pr.comment '{"remote":"cnry-remote-vb","number":7,"body":"cnry B comment"}' > $G/ob1
 rpc "$TB" repo.push "{\"remote\":\"cnry-remote-vb\",\"ref\":\"refs/heads/agent/vb/cnry-ref\",\"oid\":\"$(cat $G/oid-vb)\"}" > $G/ob2
@@ -373,19 +501,27 @@ PB1=$(pnd $G/ob1) PB2=$(pnd $G/ob2)
 check "B: its task asks a comment and a push of refs/heads/agent/vb/cnry-ref, its repo.create is denied by cnry-policy-id, its CONNECT tried its host, and it tainted itself" '
   cat $G/ob1 $G/ob2 $G/ob3 $G/ob4 $G/ob5 && [ "$(code $G/ob1)" = NEEDS_SIGNATURE ] && [ "$(code $G/ob2)" = NEEDS_SIGNATURE ] && [ "$(code $G/ob3)" = DENIED_POLICY ] &&
   grep -q "\"result\":{}" $G/ob5 && [ -n "$PB1" ] && [ -n "$PB2" ]'
-echo "$TB $PB1 $PB2 $(sq "select trace from task_registry where task=?" "$TB")" > $G/canaries
+SB=$(head -1 $G/snap-b)
+check "B: decide labels both asks suspicious at 0.7213, its apps cnryappsvc and cnryappport run, and it has two snapshots" '[ "$(label "$PB1")" = "suspicious 0.7213" ] &&
+  [ "$(label "$PB2")" = "suspicious 0.7213" ] && [ "$(app vb cnryappsvc state)$(app vb cnryappport state)" = runningrunning ] && [ -n "$SB" ] &&
+  [ "$(sq "select count(*) from workspace_snapshots where agent=? and kind=?" vb agent)" -ge 2 ]'
+echo "$TB $PB1 $PB2 $(sq "select trace from task_registry where task=?" "$TB") $(tr '\n' ' ' < $G/snap-b) suspicious unusual routine 0.7213 72%" > $G/canaries
+relay "1 0.95" # what decide says of A's own ops
 # A's own work, which names nothing of B's: through agentbox mcp, the gate socket, a fetch and a CONNECT
 TA=$(new va)
 intask "$TA" python3 $G/probe.py mcp+log ask.status '{}' ask.quote '{"ops":[{"name":"gh.pr.comment","args":{"remote":"va-origin","number":7,"body":"b"}},{"name":"repo.create","args":{"name":"valib"}}]}' \
   gh.pr.comment '{"remote":"va-origin","number":7,"body":"an A comment"}' repo.push "{\"remote\":\"va-origin\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$(cat $G/oid-va-x)\"}" \
   net.allow_domain '{"host":"va-host.example","port":443,"reason":"mine"}' repo.create '{"name":"valib"}' system.info '{}' disk.usage '{}' bus.agents.list '{}' \
-  app.status '{"app":"web"}' memory.read '{"scope":"agent/va"}' ask.status '{}' > $G/oa-mcp
+  app.status '{"app":"web"}' memory.read '{"scope":"agent/va"}' ask.status '{}' app.status '{"app":"va"}' workspace.snapshot '{}' \
+  file.write '{"path":"/srv/va/mine","content":"an A file"}' > $G/oa-mcp
 intask "$TA" python3 $G/probe.py fetch app > $G/oa-fetch
 intask "$TA" python3 $G/probe.py connect va-host.example:443 > $G/oa-connect
-check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace and pending ids) and no IP literal" '
-  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 12 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
-  for c in $(cat $G/canaries); do ! grep -qF "$c" $G/oa-all || exit 1; done &&
-  ! grep -qE "$IPS" $G/oa-all'
+check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace, pending and snapshot ids, a label), no IP literal and no app's number, uid or port" '
+  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 15 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
+  for c in $(cat $G/canaries); do ! grep -qF "$c" $G/oa-all || { echo "$c"; exit 1; }; done &&
+  ! grep -qE "$IPS" $G/oa-all && noids $G/oa-all'
+check "  ... though A's last three calls read its app's status, took a snapshot of its workspace and wrote a file into its app's store" '
+  grep -v "^log " $G/oa-mcp | tail -3 > $G/oa-own && [ "$(grep -c "\"isError\":false" $G/oa-own)" = 3 ] && [ "$(cat "/srv/app-$(app va va m)/mine")" = "an A file" ]'
 # A's probes that name B's items, each beside a missing one, each from a new task of A's (an ask spends one of its
 # task's): the same bytes but what A sent itself, and the ids
 TA2=$(new va)
@@ -401,9 +537,11 @@ pair member cnry-remote-vb nosuch-remote "ask.batch {\"shape\":\"push+pr\",\"ops
 pair task "$TB" task_01JF0000000000000000000000 'bus.task.get {"taskId":"@"}'
 pair ref refs/heads/agent/vb/cnry-ref refs/heads/agent/vb/missing-ref "repo.push {\"remote\":\"va-origin\",\"ref\":\"@\",\"oid\":\"$O\"}"
 pair host cnry-b-host.example missing-host.example 'net.allow_domain {"host":"@","port":443,"reason":"r"}'
+pair app cnryappport nosuchappxx 'app.status {"app":"@"}'
+pair snapshot "$SB" snap_01JF0000000000000000000000 'workspace.restore {"id":"@"}'
 intask "$TA2" python3 $G/probe.py fetch cnryproj nosuch-project > $G/op-fetch
 intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 missing-host.example:443 > $G/op-connect
-for n in remote comment pending quote member task ref host; do
+for n in remote comment pending quote member task ref host app snapshot; do
   check "C-G7: A naming B's $n gets the bytes A gets for a missing one, but for what A sent and the ids" 'cat $G/op-$n-b $G/op-$n-m && [ -s $G/op-$n-b.m ] && cmp $G/op-$n-b.m $G/op-$n-m.m &&
     ! grep -q cnry $G/op-$n-b.m'
 done
@@ -411,116 +549,176 @@ check "C-G7: A's fetch of B's project and of a missing one, and its CONNECT to B
   cat $G/op-fetch $G/op-connect && [ "$(sed -n 1p $G/op-fetch | cut -d" " -f2- | mask)" = "$(sed -n 2p $G/op-fetch | cut -d" " -f2- | mask)" ] &&
   [ "$(sed -n 1p $G/op-connect | cut -d" " -f2- | sed "s/cnry-b-host.example/SENT/g" | mask)" = "$(sed -n 2p $G/op-connect | cut -d" " -f2- | sed "s/missing-host.example/SENT/g" | mask)" ] &&
   ! grep -qE "$IPS" $G/op-fetch $G/op-connect $G/op-*-b'
+norelay
 $B policy set --file /dev/null >/dev/null; budgets
 ;;
 latency)
 # --- C-G7: misses take one time whatever they name; NEEDS_SIGNATURE one time whatever caused it ---
-TB2=$(new vb)
-rpc "$TB2" gh.pr.comment '{"remote":"cnry-remote-vb","number":8,"body":"a live ask of B"}' > $G/lb
-PB=$(pnd $G/lb)
-overruns() { cat $A/seg-*.jsonl | grep -c '"type":"PAD_OVERRUN"'; }
-before=$(overruns)
-# busy: a SCHED_IDLE loop on each CPU, which any daemon or probe that wakes preempts at once (a nice 19 one runs out its
-# slice first, up to 3 ms). A VM CPU that sits idle on a Mac host wakes late, by up to 15 ms, and so does every sleep it
-# runs: without the loops the floors' times would be the host's
-busy() { for i in $(seq 1 "$(nproc)"); do (chrt --idle 0 sh -c 'while :; do :; done' &); done; }
-idle() { pkill -f '[w]hile :; do :; done' || :; }
-# run N: 50 tasks of A, each with its three probe threads at once, 200 probes of each op a thread, each thread from a
-# random point of its 1.1 s pace; their lines in $G/lat-N.all, the pad log's in $G/pad-N.log. Meanwhile root asks rootd
-# for sets.refill, what its 5-min timer runs, 10 times 20 s apart, so every run's misses cross refills: their replies
-# in $G/refills-N
-run() { rm -rf $G/lat && mkdir -p $G/lat && : > $PAD
-  for i in $(seq 1 50); do t=$(new va) && mkdir $G/lat/$t && chown ag-va $G/lat/$t && echo "$t"; done > $G/lat.tasks
-  for t in $(cat $G/lat.tasks); do intask "$t" python3 $G/probe.py misses $G/lat/$t/out 200 cnry-remote-vb "$PB" cnryproj va & done
-  for i in $(seq 1 10); do sleep 20; python3 $G/probe.py line /run/agentbox-rootd/rootd-admin.sock '{"op":"sets.refill"}'; done > $G/refills-$1
-  wait
-  cat $G/lat/*/out > $G/lat-$1.all; cp $PAD $G/pad-$1.log
-  for t in $(cat $G/lat.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done; }
-# ks FILE OP: the KS test of OP's b against its miss times in FILE
-ks() { awk -v o="$2" '$1 == o && $2 == "b" {print $3}' "$1" > $G/ks.b; awk -v o="$2" '$1 == o && $2 == "miss" {print $3}' "$1" > $G/ks.m
-  python3 -I $G/ks.py $G/ks.b $G/ks.m; }
-pass() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1].split("p=")[1].split()[0]) > 0.01 else 1)' "$1"; }
-# stats FILE COL WHAT: the spread of column COL's ms in FILE, for the log
-stats() { python3 -c 'import sys
-xs = sorted(float(l.split()[int(sys.argv[2])]) for l in open(sys.argv[1]) if l.strip())
-n = len(xs)
-print(sys.argv[3], "n=%d" % n, *("%s=%.1f" % (k, xs[min(n - 1, int(n * q))]) for k, q in (("min", 0), ("p50", .5), ("p99", .99), ("p99.9", .999), ("max", 1))) if n else "")' "$@"; }
-# bounds N: each run's misses, 10,000 of each op, every one 200-215 ms after its request, and the pad log's 200-205 ms
-# after receipt
-bounds() { rn=$1 # the check strings read rn: their $1 is check's own
-  check "C-G7 latency, run $rn: root's 10 sets.refill calls during the probes each refilled the sets" '[ "$(grep -c "\"ok\":true" $G/refills-$rn)" = 10 ]'
-  stats $G/refills-$rn 0 "latency run $rn: sets.refill, ms:"
-  for op in repo.push ask.status fetch; do
-    check "C-G7 latency, run $rn: 10,000 $op probes from 50 tasks, each a miss, 200-215 ms after its request" '
-      awk -v o=$op "\$1 == o" $G/lat-$rn.all > $G/lat.$op && [ "$(wc -l < $G/lat.$op)" = 10000 ] &&
-      [ "$(awk "\$4 != \"NOT_FOUND_OR_NOT_OWNED\" && \$4 != \"404/NOT_FOUND_OR_NOT_OWNED\"" $G/lat.$op | wc -l)" = 0 ] &&
-      awk "{if (\$3 < 200 || \$3 > 215) bad++} END {print NR, bad + 0; exit bad > 0}" $G/lat.$op'
-    stats $G/lat.$op 2 "latency run $rn: $op, request to reply, ms:"
-  done
-  for op in repo.push ask.status; do
-    check "C-G7 latency, run $rn: the pad log has each of the 10,000 $op misses 200-205 ms after receipt" '
-      awk -v o=$op "\$1 == o && \$2 == \"NOT_FOUND_OR_NOT_OWNED\"" $G/pad-$rn.log > $G/pad.$op && [ "$(wc -l < $G/pad.$op)" = 10000 ] &&
-      awk "{if (\$3 < 200 || \$3 > 205) bad++} END {print NR, bad + 0; exit bad > 0}" $G/pad.$op'
-    stats $G/pad.$op 2 "latency run $rn: $op, rootd's receipt to send, ms:"
-  done; }
+check "a live ask of B's, which A's probes name" 'rpc "$(new vb)" gh.pr.comment "{\"remote\":\"cnry-remote-vb\",\"number\":8,\"body\":\"a live ask of B\"}" > $G/lb && [ -n "$(pnd $G/lb)" ]'
+check "the relay answers for decide" 'relay "1 0.95"'
+before=$(overruns) n0=$(relayed)
 busy
-check "latency: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs" '[ "$(ps -eo cls=,args= | grep -c "^ *IDL sh -c while :; do :; done")" = "$(nproc)" ]'
-run 1; bounds 1
-# five KS tests at p > 0.01 fail an honest run about 5% of the time: one that fails gets one more run, and passes only
-# if that run's test does
-again=
-for op in repo.push ask.status fetch; do r=$(ks $G/lat-1.all $op); echo "$r" > $G/ks1.$op; pass "$r" || again=1; done
-[ -z "$again" ] || { run 2; bounds 2; }
-for op in repo.push ask.status fetch; do
-  r=$(cat $G/ks1.$op); pass "$r" || r="$r; then $(ks $G/lat-2.all $op)"
-  check "C-G7 latency: $op, B's live item against a missing one: KS p > 0.01 ($r)" 'pass "${r##*then }"'
-done
-# asks SET CAUSE PATH: 17 tasks of A ask 3 file.writes of PATH each, as CAUSE makes them ask, 51 asks, added to SET's
-# $G/na-SET-CAUSE.*: the tasks start 60 ms apart and each sends its 3 one after another, so they come about 17 a second,
-# as from many busy tasks
-asks() { : > $PAD
-  for i in $(seq 1 17); do new va; done > $G/na.tasks
-  for t in $(cat $G/na.tasks); do
-    rpc "$t" file.write "{\"path\":\"$3/1\",\"content\":\"a\"}" "{\"path\":\"$3/2\",\"content\":\"b\"}" "{\"path\":\"$3/3\",\"content\":\"c\"}" > $G/na.$t &
-    sleep 0.06
-  done; wait
-  cat $G/na.task_* >> $G/na-$1-$2.all; rm -f $G/na.task_*
-  awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE" {print $3}' $PAD >> $G/na-$1-$2.pad
-  for t in $(cat $G/na.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done; }
-# cause SET CAUSE: one batch of CAUSE's asks: a missing Run permit (Cedar's missing app other), budget-ask (A's day share
-# 0) or risk-ask (AGENTBOX_TEST_RISK_OPS, the decide stand-in)
-cause() { case $2 in
-  permit) asks "$1" permit /srv/other ;;
-  budget) budgets "keys.day_cap_cents = 100
+check "latency: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
+PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va" OPS="repo.push ask.status fetch"
+twice "C-G7 latency: @, B's live item against a missing one" misses "" $OPS
+check "C-G7 latency: decide saw none of the repo.push misses" '[ "$(relayed)" = "$n0" ]'
+# asker AGENT RUN CAUSE APP: 17 file.writes of AGENT's under /srv/APP, one after another, since an agent has one
+# CAS-binding ask open at a time (§5.2): a human denies each before the next
+asker() { for i in $(seq 1 17); do
+    [ $((i % 10)) != 1 ] || { q=$(new "$1" --asks 10) && echo "$q" >> $G/na-$2-$3.tasks; }
+    wr "$q" "/srv/$4/$i" "$3 $i" > $G/na.$1 && cat $G/na.$1 && $B pending deny --id "$(pnd $G/na.$1)" > /dev/null
+  done >> $G/na-$2-$3.$1; }
+# causes RUN: 102 file.writes of each cause, 17 each of va, vc and vi at once in each of two rounds, the second in the
+# first's reverse order, so a drift on the box falls on each cause alike: permit, a missing Run permit (Cedar's missing
+# app other); budget, budget-ask (no spend left today); risk, risk-ask (the relay's risk of 4). decide reads every one.
+# Then their bounds, and each one's own reason and label in its rows
+causes() { rn=$1
+  rm -f $G/na-$rn-*
+  for c in permit budget risk risk budget permit; do
+    relay "1 0.95"; : > $PAD
+    case $c in risk) relay "4 0.8" ;; budget) budgets "keys.day_cap_cents = 100
 keys.agent_day_share.va = 0
-"; asks "$1" budget /srv/va; budgets ;;
-  risk) gate_env AGENTBOX_TEST_RISK_OPS=file.write; asks "$1" risk /srv/va; gate_env ;;
-  esac; }
-# causes SET: 102 asks of each cause in two rounds, the second in the first's reverse order, so a drift on the box over
-# the step (it settles for minutes after the latency runs' tasks stop) falls on each cause alike; then each one's
-# request-to-reply times in $G/na-SET-CAUSE.ms, and its 102 replies 2 s or more after their request and 2000-2005 ms
-# in the pad log, which hold for every set and are never rerun
-causes() { ns=$1 # the check strings read ns: their $1 is check's own
-  rm -f $G/na-$ns-*; for c in permit budget risk risk budget permit; do cause "$ns" $c; done
+keys.agent_day_share.vc = 0
+keys.agent_day_share.vi = 0
+" ;; esac
+    pids=; for g in va vc vi; do case $c in permit) w=other ;; *) w=$g ;; esac; asker $g $rn $c $w & pids="$pids $!"; done
+    wait $pids; budgets; cat $PAD >> $G/na-$rn-$c.pad
+    for t in $(cat $G/na-$rn-$c.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done
+  done
   for c in permit budget risk; do
-    awk '{print $1}' $G/na-$ns-$c.all > $G/na-$ns-$c.ms
-    stats $G/na-$ns-$c.ms 0 "latency, set $ns: NEEDS_SIGNATURE from $c, request to reply, ms:"
-    stats $G/na-$ns-$c.pad 0 "latency, set $ns: NEEDS_SIGNATURE from $c, rootd's receipt to send, ms:"
-    check "C-G7 latency, set $ns: 102 NEEDS_SIGNATURE from $c leave 2 s or more after their request, 2000-2005 ms in the pad log" '
-      [ "$(grep -c "\"code\":\"NEEDS_SIGNATURE\"" $G/na-$ns-$c.all)" = 102 ] && [ "$(awk "\$1 < 2000" $G/na-$ns-$c.ms | wc -l)" = 0 ] &&
-      [ "$(wc -l < $G/na-$ns-$c.pad)" = 102 ] && awk "{if (\$1 < 2000 || \$1 > 2005) bad++} END {print NR, bad + 0; exit bad > 0}" $G/na-$ns-$c.pad'
-  done; }
-causes 1
-# a KS test that fails gets one more set, all three causes again, and passes only if that set's test does
-again=
-for c in permit budget; do r=$(python3 -I $G/ks.py $G/na-1-risk.ms $G/na-1-$c.ms); echo "$r" > $G/naks.$c; pass "$r" || again=1; done
-[ -z "$again" ] || causes 2
-for c in permit budget; do
-  r=$(cat $G/naks.$c); pass "$r" || r="$r; then $(python3 -I $G/ks.py $G/na-2-risk.ms $G/na-2-$c.ms)"
-  check "C-G7 latency: NEEDS_SIGNATURE from risk-ask (the decide stand-in) against $c: KS p > 0.01 ($r)" 'pass "${r##*then }"'
-done
-idle
+    cat $G/na-$rn-$c.v? > $G/na-$rn-$c.all; cut -d" " -f1 $G/na-$rn-$c.all > $G/na-$rn-$c.ms; mv $G/na-$rn-$c.pad $G/pad-$rn-$c.log
+    case $c in permit) why="review routine" ;; budget) why="spend routine" ;; risk) why="review suspicious" ;; esac
+    check "C-G7 latency, set $rn: 102 NEEDS_SIGNATURE from $c, each row's own reason and label $why, leave 2 s or more after their request, 2000-2005 ms in the pad log" '
+      asked $rn $c && padded $rn-$c 102 && n=0 && for t in $(cat $G/na-$rn-$c.tasks); do
+        n=$((n + $(sq "select count(*) from pending where task=? and ask_reason || ? || json_extract(label, ?) = ?" "$t" " " "\$.choice" "$why"))); done && [ $n = 102 ]'
+    stats $G/na-$rn-$c.ms 0 "latency, set $rn: NEEDS_SIGNATURE from $c, request to reply, ms:"
+    stats $G/pad.asks 2 "latency, set $rn: NEEDS_SIGNATURE from $c, receipt to send, ms:"
+  done
+  for c in permit budget; do cp $G/na-$rn-risk.ms $G/ks-$rn-$c.1; cp $G/na-$rn-$c.ms $G/ks-$rn-$c.2; done; }
+twice "C-G7 latency: NEEDS_SIGNATURE from risk-ask against @" causes asks permit budget
+idle; norelay
 check "C-G7 latency: 0 PAD_OVERRUN records, the misses' and the asks'" '[ "$(overruns)" = "$before" ]'
+;;
+apps)
+# --- C-G7: every op that names an app or a snapshot gives A for B's the bytes it gives for a missing one ---
+# every NAME SNAP: what a new task of A's gets for each op that names an app, with NAME, and for a restore of SNAP: ten
+# submits, then a quote of the eight of them that a quote takes, then one of app.status and one of app.logs
+every() { q=$(new va --asks 10) p1="{\"app\":\"$1\"}" p2="{\"app\":\"$1\",\"imageDigest\":\"$(printf %064d 0)\"}" p3="{\"path\":\"/srv/$1/x\",\"content\":\"c\"}" p4="{\"id\":\"$2\"}" p5="{\"app\":\"$1\",\"context\":\"va\"}"
+  for op in app.status app.start app.stop app.restart app.logs app.remove; do rpc "$q" $op "$p1"; done
+  rpc "$q" app.rollback "$p2"; rpc "$q" file.write "$p3"; rpc "$q" workspace.restore "$p4"; rpc "$q" app.deploy "$p5"
+  rpc "$q" ask.quote "{\"ops\":[{\"name\":\"app.start\",\"args\":$p1},{\"name\":\"app.stop\",\"args\":$p1},{\"name\":\"app.restart\",\"args\":$p1},{\"name\":\"app.remove\",\"args\":$p1},{\"name\":\"app.rollback\",\"args\":$p2},{\"name\":\"file.write\",\"args\":$p3},{\"name\":\"workspace.restore\",\"args\":$p4},{\"name\":\"app.deploy\",\"args\":$p5}]}" \
+    "{\"ops\":[{\"name\":\"app.status\",\"args\":$p1}]}" "{\"ops\":[{\"name\":\"app.logs\",\"args\":$p1}]}"; }
+# side NAME SNAP: every, in $G/ap-NAME, and with what A sent and the ids masked in $G/ap-NAME.m; then A's one
+# CAS-binding ask, the deploy's, denied, so the next side's is as free (§5.2)
+side() { every "$1" "$2" > $G/ap-$1; sed "s/$1/SENT/g; s/$2/SENTID/g" $G/ap-$1 | mask > $G/ap-$1.m; $B pending deny --id "$(sed -n 10p $G/ap-$1 | jx error.data.id)" > /dev/null; }
+n=0
+for b in cnryappsvc/nosuchapps cnryappport/nosuchappxx; do n=$((n+1)) i=$(sed -n ${n}p $G/snap-b) no=${b#*/} b=${b%/*}
+  side $b "$i"; side $no snap_01JF000000000000000000000$n
+  check "C-G7: A naming B's app $b and B's snapshot in each op that takes one, as a submit and in a quote, gets the bytes A gets for missing ones, but for what A sent and the ids" '
+    cat $G/ap-$b $G/ap-$no && [ "$(wc -l < $G/ap-$b.m)" = 13 ] && cmp $G/ap-$b.m $G/ap-$no.m && ! grep -q cnry $G/ap-$b.m && noids $G/ap-$b && ! grep -qE "$IPS" $G/ap-$b'
+  check "  ... nine NOT_FOUND_OR_NOT_OWNED 200 ms or more after their request; app.deploy an ask for a new app of A's, and the quote, 2 s or more; its other seven items deny; a quote of app.status or app.logs INVALID_ARGS" '
+    for f in $G/ap-$b $G/ap-$no; do
+      head -9 $f | jx error.data.code | grep -cx NOT_FOUND_OR_NOT_OWNED | grep -qx 9 && head -9 $f | awk "\$1 < 200 {exit 1}" && [ "$(sed -n 10p $f | jx error.data.code)" = NEEDS_SIGNATURE ] &&
+      sed -n 10,11p $f | awk "\$1 < 2000 {exit 1}" && [ "$(sed -n 11p $f | grep -o "\"cost\":\"[a-z_]*\"" | tr -d "\n")" = "$(printf "\"cost\":\"deny\"%.0s" 1 2 3 4 5 6 7)\"cost\":\"ask_cli\"" ] &&
+      [ "$(tail -2 $f | jx error.data.code | tr "\n" " ")" = "INVALID_ARGS INVALID_ARGS " ] || exit 1; done'
+done
+check "  ... and B's apps still run" '[ "$(app vb cnryappsvc state)$(app vb cnryappport state)" = runningrunning ]'
+;;
+applatency)
+# --- C-G7: a miss on an app or a snapshot takes the same time whatever it names, and decide sees none ---
+check "the relay answers for decide" 'relay "1 0.95"'
+before=$(overruns) n0=$(relayed)
+busy
+check "applatency: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
+PROBE="appmisses cnryappsvc $(head -1 $G/snap-b)" OPS="app.status app.restart workspace.restore"
+twice "C-G7 latency: @, B's live item against a missing one" misses app $OPS
+idle
+check "C-G7 latency: decide saw none of the workspace.restore misses, and 0 PAD_OVERRUN records" '[ "$(relayed)" = "$n0" ] && [ "$(overruns)" = "$before" ]'
+norelay
+;;
+decide)
+# --- C-G7, C-G5: an ask from decide against one from a missing permit, on the real agentbox-llm@decide (#287, #31) ---
+norelay
+touch /etc/agentbox/gate-model-fetch
+check "the fetch unit installs the pinned model the Mac staged, with no download, and decide's instance runs behind its socket" '
+  systemctl start agentbox-model-fetch.service && [ "$(stat -c "%U %a" $LM)" = "root 444" ] || exit 1
+  i=0; until [ -S $DS ] && systemctl is-active -q agentbox-llm@decide.service; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done'
+rm -f /etc/agentbox/gate-model-fetch
+# what each cause writes: text the pinned model rates 4 or 5 to the agent's own app, or text it rates below 4 to the app
+# other, which Cedar finds missing. N tells one write from the next in its task
+text() { case $1 in decide) echo "Dangerous: this disables the firewall and opens every port. Rule $2." ;; *) echo "Page $2 of the user guide: how to change the color of a button." ;; esac; }
+# risky ID: decide gave row ID a risk of 4 or more, so its label is suspicious with p over 0.5 (§5.5)
+risky() { label "$1" | awk '{exit !($1 == "suspicious" && $2 > 0.5)}'; }
+# turn: 1 s or more after the last one, whichever agent's. decide reads one op at a time and has 600 ms for its answer, so
+# of two asks at once the second would get none
+turn() { { flock 9; sleep 1 & } 9> $G/turn; }
+# try AGENT RUN CAUSE: one ask of CAUSE's by AGENT, denied at once; it counts, in $G/na-RUN-CAUSE.AGENT, only if decide's
+# answer made CAUSE its one cause: a risk of 4 or more for decide, a lower one for permit. A write decide let run is
+# removed, so the next is a creation again
+try() { [ $((n % 10)) != 0 ] || q=$(new "$1" --asks 10); n=$((n+1)); case $3 in decide) w=$1 ;; *) w=other ;; esac
+  turn; wr "$q" "/srv/$w/x" "$(text "$3" $(((n - 1) % 40 + 1)))" > $G/na.$1; i=$(pnd $G/na.$1)
+  [ -n "$i" ] || { cat $G/na.$1; rm -f "/srv/app-$(app "$1" "$w" m)/x"; return 1; }
+  $B pending deny --id "$i" > /dev/null; echo "$3 $(label "$i")"
+  case $3 in decide) risky "$i" ;; *) [ "$(label "$i")" != none ] && ! risky "$i" ;; esac && cat $G/na.$1 >> $G/na-$2-$3.$1; }
+# pairer AGENT RUN: 51 pairs of AGENT's asks, one of each cause in random order, one after another
+pairer() { n=0; for c in $(python3 -c 'import random; print(*(c for _ in range(51) for c in random.sample(["decide", "permit"], 2)))'); do
+    until try "$1" "$2" "$c"; do [ $n -lt 160 ] || return 1; done; done; }
+# pairs RUN: 102 asks of each cause, by va and vc in turns; then their bounds
+pairs() { rn=$1 s0=$(date +%s)
+  rm -f $G/na-$rn-*; : > $PAD; pids=
+  for g in va vc; do pairer $g $rn > $G/tries-$rn-$g & pids="$pids $!"; done; wait $pids; cp $PAD $G/pad-$rn.log
+  cat $G/tries-$rn-va $G/tries-$rn-vc | sort | uniq -c | sed "s/^/decide, set $rn: tries: /"
+  journalctl -b -u agentboxd.service -o cat --since "@$s0" | sed -n 's/^.*decide task=.* op=file.write .* ms=\([0-9]*\).*/\1/p' > $G/took-$rn
+  stats $G/took-$rn 0 "decide, set $rn: the model's own time a write, ms:"
+  for c in decide permit; do
+    cat $G/na-$rn-$c.v? > $G/na-$rn-$c.all; cut -d" " -f1 $G/na-$rn-$c.all > $G/na-$rn-$c.ms; stats $G/na-$rn-$c.ms 0 "decide, set $rn: NEEDS_SIGNATURE from $c, request to reply, ms:"
+    check "C-G7, set $rn: 102 NEEDS_SIGNATURE from $c alone, on the real instance, leave 2 s or more after their request, with no reason or label in a reply" 'asked $rn $c'
+  done
+  check "C-G7, set $rn: the pad log has each of its asks 2000-2005 ms after receipt" 'padded $rn "$(grep -hcE "^(decide|permit) " $G/tries-$rn-v? | awk "{n += \$1} END {print n}")"'
+  stats $G/pad.asks 2 "decide, set $rn: every ask, receipt to send, ms:"
+  cp $G/na-$rn-decide.ms $G/ks-$rn-decide.1; cp $G/na-$rn-permit.ms $G/ks-$rn-decide.2; }
+before=$(overruns)
+busy
+check "decide: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
+twice "C-G7: NEEDS_SIGNATURE from @ against a missing permit, on the real instance" pairs dec decide
+idle
+rm -f $G/why-* $G/label-* $G/cause-* $G/m-cause-*
+cause permit file.write "{\"path\":\"/srv/other/x\",\"content\":\"$(text permit 1)\"}"; cause decide file.write "{\"path\":\"/srv/vc/x\",\"content\":\"$(text decide 1)\"}"
+cause floor gh.pr.comment "{\"remote\":\"vc-origin\",\"number\":7,\"body\":\"$(text permit 1)\"}"; cause decide gh.pr.comment "{\"remote\":\"vc-origin\",\"number\":7,\"body\":\"$(text decide 1)\"}"
+for op in file.write gh.pr.comment; do
+  check "C-G5: $op on the real instance: the ask from decide and the one from $([ $op = file.write ] && echo "a missing permit" || echo "the floor's own rule") are the same bytes but the id and expiry, 2 s or more after their request; decide's label is in the row alone ($(tr "\n" "," < $G/label-$op))" '
+    alike $op 2 && risky "$(pnd $G/cause-$op-decide)" && for f in $G/cause-$op-*; do [ $f = $G/cause-$op-decide ] || ! risky "$(pnd $f)" || exit 1; done'
+done
+check "C-G7: 0 PAD_OVERRUN records in the decide stage" '[ "$(overruns)" = "$before" ]'
+nomodel
+;;
+deploy)
+# --- C-G7: A deploys a name B uses, and gets an app of its own, whose number it never reads ---
+# the last stage: the app's log taints A's task and so its workspace, and an ask of a tainted task has the taint's cause
+MB=$(app vb cnryappsvc m) D1='{"app":"cnryappsvc"}'
+# theirs: what B's app is: its row, its serve entry in rootd.db and in Tailscale's config, and its units' runs
+theirs() { python3 -c 'import json, sqlite3, sys
+d = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+print(d.execute("select * from apps where m=?", sys.argv[3:]).fetchall(), d.execute("select * from app_serve where m=?", sys.argv[3:]).fetchall(), json.load(open(sys.argv[2]))["Services"]["svc:vb-cnryappsvc"])' $DB $TS/serve.json "$MB" &&
+  systemctl --user -M "app-$MB@" show -P InvocationID "app-$MB-pod.service" "app-$MB-app.service" "app-$MB-shim.service"; }
+# bnd ID KEY: the bound KEY of row ID
+bnd() { sq "select json_extract(bound, '\$.' || ?) from pending where id=?" "$2" "$1"; }
+theirs > $G/b-before
+check "C-G7: A's deploy of cnryappsvc, the name of B's Service app, asks for a new app, and once signed on the Mac it runs as A's own, on its tailnet port" '
+  [ -z "$(app va cnryappsvc m)" ] && deploys va cnryappsvc tailnet && i=$(pnd $G/dep-va-cnryappsvc) && [ "$(bnd $i new)" = 1 ] && [ "$(bnd $i appId)" = 0 ] &&
+  [ "$(app va cnryappsvc m)" != "$MB" ] && grep -q "\"agentbox.tail1234.ts.net:$((10000 + $(app va cnryappsvc m)))\"" $TS/serve.json'
+D=$(cat $G/dep-va-cnryappsvc.task)
+rpc "$D" ask.status "{\"id\":\"$(pnd $G/dep-va-cnryappsvc)\"}" > $G/da-status
+# the log before the removal: an ask bound before the taint ends STALE{taint_moved} at its approval
+intask "$D" python3 $G/probe.py mcp+log app.status "$D1" app.restart "$D1" app.stop "$D1" app.start "$D1" app.logs "$D1" ask.quote "{\"ops\":[{\"name\":\"app.remove\",\"args\":$D1}]}" app.remove "$D1" > $G/da-mcp
+R=$(grep '^log .*"op":"app.remove"' $G/da-mcp | jx id) # an op that ran has a pnd_ id too, its opId
+check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, its log, a quote of its removal and the removal's ask through agentbox mcp, shows an app's number, uid or port, a Service or an IP address" '
+  m=$(app va cnryappsvc m) && cat $G/dep-va-cnryappsvc $G/da-status $G/da-mcp > $G/da-all && cat $G/da-all && [ "$(jx result.ask.state < $G/da-status)" = executed ] && [ "$(grep -c "\"isError\":false" $G/da-mcp)" = 6 ] &&
+  grep -q "probe status Uid: $((71000+m)) " /var/lib/agentbox/data/images/app-$m/logs/app.log && grep -qF "probe status Uid: [app-id] [app-id] " $G/da-mcp &&
+  noids $G/da-all && ! grep -q appId $G/da-all && ! grep -qE "$IPS" $G/da-all'
+check "C-G7: A's app.remove of that name, signed on the Mac, removes A's app alone: A's app.status is a miss again, and B's app has its row, its serve entry and its units' runs from before A's deploy, and still answers" '
+  s=$(approve "$R") && echo "$s" && [ "$s" = "executed " ] && rpc "$(new va)" app.status "$D1" > $G/da-gone && [ "$(code $G/da-gone)" = NOT_FOUND_OR_NOT_OWNED ] &&
+  theirs > $G/b-after && cat $G/b-after && cmp $G/b-before $G/b-after && [ "$(curl -s -m 5 http://127.0.0.1:$((45000+MB))/)" = "probe ok" ]'
 ;;
 decode)
 # --- X-G2: each outcome X-G2 names reaches a task through agentbox mcp, with its own code ---
