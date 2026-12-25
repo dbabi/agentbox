@@ -44,17 +44,30 @@ mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
-die() { log "ABORT $*"; exit 1; }
+die() { log "ABORT $*"; journal; exit 1; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
 running() { q=$(cat "$VM/qemu.pid" 2>/dev/null) && kill -0 "$q" 2>/dev/null; } # QEMU deletes the file as it ends
-# wait_boot SECONDS: until SSH answers from another boot than the last one it saw, b, and that boot has finished
+# journal: what rootd, health and the build units said of OS changes in every boot, into the log
+journal() {
+  running || return 0
+  echo "== journal: rootd's OS changes, health, osbuild-fetch@ and osbuild-apply@, every boot" >>"$LOG"
+  echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service -u "osbuild-apply@*" -u "osbuild-fetch@*" | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"; journalctl --no-pager -o short-iso -u agentbox-rootd.service | grep -e " os: " -e "ALERT " -e "alert " -e " pending pnd_" -e "maint.run" -e "os.update"' | root >>"$LOG" 2>&1 || :
+}
+# wait_boot SECONDS [NAME]: until SSH answers from another boot than the last one it saw, b, and that boot has finished. It
+# gives up early if NAME's row ends in the old one. Then it ends the tasks that ran before the boot: rootd starts them with
+# no launch here, so it does not see that they are gone
 b=none
 wait_boot() {
   end=$(( $(date +%s) + $1 ))
-  while :; do now=$(bootid); [ -n "$now" ] && [ "$now" != "$b" ] && break; [ "$(date +%s)" -lt $end ] || return 1; sleep 3; done
+  while :; do
+    now=$(bootid); [ -n "$now" ] && [ "$now" != "$b" ] && break
+    [ "$(date +%s)" -lt $end ] || return 1
+    [ -z "${2:-}" ] || case $(box "row $2") in executed*|failed*|refused*) return 1 ;; esac
+    sleep 3
+  done
   b=$now
-  echo 'timeout 300 systemctl is-system-running --wait' | root >>"$LOG" 2>&1 || :
+  echo 'timeout 300 systemctl is-system-running --wait; l=/var/lib/agentbox/update-gate/lib.sh; [ ! -e $l ] || { . $l; rest; }' | root >>"$LOG" 2>&1 || :
 }
 up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; b=none; wait_boot 900 || die "no SSH (see $VM/boot-*.log)"; setup; }
 reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
@@ -70,7 +83,7 @@ vcheck() {
 }
 # approve NAME [KEY]: the row that the box noted as NAME, signed here with KEY and approved through pending approve's stdin
 approve() {
-  id=$(box "cat \$N/$1") || die "no request to approve for $1"
+  id=$(box "cat \$N/$1") && [ -n "$id" ] || die "no request to approve for $1"
   printf %s "$(box "sq 'select h from pending where id=?' $id")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "${2:-$VM/id_vm}" > "$VM/update-gate.sig"
   r=$(hack/vm.sh ssh "$A pending approve --id $id" < "$VM/update-gate.sig" 2>>"$LOG" || :)
   if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS   ... $id is approved"; else log "FAIL   ... $id is approved: $r"; fi
@@ -158,6 +171,7 @@ task() {
   echo "an update gate task" | $B task new --agent ua --cli sh --asks 3 --deadline $2 > $N/task.out 2>&1; cat $N/task.out
   sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $N/task.out > $N/$1; [ -s $N/$1 ]
 }
+rest() { while t=$(sq 'select task from task_registry where ended_at is null limit 1') && [ -n "$t" ]; do $B task stop --task $t || return 1; done; } # every task ends
 # ask NAME METHOD PARAMS: a new task sends METHOD; the reply lands in $N/ask.out, and its pending id, if it has one, in $N/NAME
 ask() {
   task asker 10m || return 1
@@ -382,7 +396,7 @@ EOF
   vcheck "  ... its INTENT names the policy's row and signer" <<'EOF'
 cat $M/audit/*.jsonl | grep '"type":"INTENT"' | grep "\"opId\":\"$(cat $N/night)\"" | tee /dev/stderr | grep "\"policyId\":\"$(cat $N/delta)\"" | grep "\"signer\":\"$(sq 'select signer from pending where id=?' $(cat $N/delta))\""
 EOF
-  wait_boot 2400 || die "nightly: the night's update rebooted nothing"
+  wait_boot 2400 night || die "nightly: the night's update rebooted nothing"
   vcheck "PLAN-3, ARCH15-9: the box rebooted by itself, once, between 04:00 and 06:00, and runs the trial with the newer kernel" <<'EOF'
 trial night && once && hour && dpkg --compare-versions "$(uname -r)" gt "$(cat $N/kernel)"
 EOF
@@ -433,7 +447,7 @@ EOF
 ver hello > $N/hello.old; boots > $N/boots; plans hello os update && [ -n "$(closure)" ] && [ "$(bound hello closureHash)" = "$(closure)" ] && [ -z "$(lock)" ] && kept
 EOF
   approve hello
-  wait_boot 2400 || die "held: the approved update rebooted nothing"
+  wait_boot 2400 hello || die "held: the approved update rebooted nothing"
   vcheck "PLAN-4, ARCH15-8: signed, it rebooted at once and commits, with the higher hello" <<'EOF'
 trialed hello && commits hello && once && here $(cat $N/m) && dpkg --compare-versions "$(ver hello)" gt "$(cat $N/hello.old)" && sound
 EOF
@@ -449,7 +463,7 @@ EOF
 boots > $N/boots; plans gone os update && [ -n "$(closure)" ] && [ "$(bound gone closureHash)" = "$(closure)" ] && [ -z "$(lock)" ] && kept
 EOF
   approve gone
-  wait_boot 2400 || die "held: the approved removal rebooted nothing"
+  wait_boot 2400 gone || die "held: the approved removal rebooted nothing"
   vcheck "PLAN-4, ARCH15-8: signed, it rebooted at once and commits, with the archive's nano and no gate-old" <<'EOF'
 trialed gone && commits gone && once && here $(cat $N/m) && [ -z "$(have gate-old)" ] && ! ver nano | grep '~gate$' && sound
 EOF
@@ -460,7 +474,7 @@ window)
   vcheck "window: dpkg has an older nano on record, and a night takes all that the archive has newer" <<'EOF'
 older nano && night all && started all
 EOF
-  wait_boot 2400 || die "window: the first night's update rebooted nothing"
+  wait_boot 2400 all || die "window: the first night's update rebooted nothing"
   vcheck "  ... it commits" <<'EOF'
 trialed all && commits all && once && here $(cat $N/m) && ! ver nano | grep '~gate$' && older nano
 EOF
@@ -525,7 +539,7 @@ EOF
   vcheck "  ... at 05:50 rootd stops the task" <<'EOF'
 clock 05:50; within 60 logged shim "stops task $(cat $N/live) for the reboot"
 EOF
-  wait_boot 900 || die "window: the drained update rebooted nothing"
+  wait_boot 900 shim || die "window: the drained update rebooted nothing"
   vcheck "  ... the box rebooted before 06:00, and the trial commits" <<'EOF'
 hour && trialed shim && commits shim && once && here $(cat $N/m) && ! ver nano | grep '~gate$' && ! ver shim-signed | grep '~gate$'
 EOF
@@ -537,7 +551,7 @@ EOF
 boots > $N/boots; prev > $N/g; ask back os.rollback "{\"gen\":$(sed s/gen-// $N/g)}"
 EOF
   approve back
-  wait_boot 900 || die "window: the approved rollback rebooted nothing"
+  wait_boot 900 back || die "window: the approved rollback rebooted nothing"
   vcheck "  ... signed, it commits, and the update policy ends with it" <<'EOF'
 trialed back && commits back && once && here $(cat $N/g) && $B os status | tee /dev/stderr | grep -x 'updates:     off: an OS rollback committed after an approver signed it'
 EOF
@@ -549,7 +563,7 @@ EOF
     { echo "n=fall$i"; cat <<'EOF'; } | vcheck "health failures: night $i starts the update, with a unit that fails in its trial"
 touch $N/bad; night $n && started $n
 EOF
-    wait_boot 2400 || die "window: failing night $i rebooted nothing"
+    wait_boot 2400 "fall$i" || die "window: failing night $i rebooted nothing"
     { echo "n=fall$i"; cat <<'EOF'; } | vcheck "  ... its trial runs, with that unit failed"
 trialed $n && trial $n && systemctl is-failed gate-health.service
 EOF
@@ -567,8 +581,7 @@ EOF
   ;;
 *) die "unknown scenario $s (install, policy, agent, busy, nightly, floor, held or window)" ;;
 esac; done
-! running || { echo "== journal: rootd's OS changes, health and osbuild-apply@, every boot" >>"$LOG"
-  echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service -u "osbuild-apply@*" | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"; journalctl --no-pager -o short-iso -u agentbox-rootd.service | grep -e " os: " -e "ALERT " -e "alert " -e " pending pnd_" -e "maint.run" -e "os.update"' | root >>"$LOG" 2>&1 || :; }
+journal
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "update gate: FAIL; see $OUT"; exit 1; }
