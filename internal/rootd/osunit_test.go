@@ -404,6 +404,10 @@ func TestOSUnitFails(t *testing.T) {
 		{"the dpkg status during the build", enable, func(m *osSim) {
 			m.during = func(string) { os.WriteFile(m.s.osp.status, []byte("Package: x\n"), 0o644) }
 		}, []string{"build gen-4 enable fstrim.timer", "disarm gen-4"}, "stale_base: the dpkg status hashes to"},
+		{"another kernel in a rollback's target by its arm", back, func(m *osSim) {
+			net := m.s.osb.net // read right before the arm
+			m.s.osb.net = func() gens.Net { m.mu.Lock(); m.kernel = "7.0.0-99-generic"; m.mu.Unlock(); return net() }
+		}, []string{"disarm gen-1"}, "stale_base: gen-1 boots agentbox-gen-1-7.0.0-99-generic"},
 		{"the arm of a rollback", back, func(m *osSim) { m.applyErr[gens.ApplyRollback] = errors.New("no entry") }, []string{"rollback gen-1", "disarm gen-1"}, "no entry"},
 		{"a rollback whose reboot never comes", back, func(m *osSim) { m.s.osb.rebootWait = 10 * time.Millisecond },
 			[]string{"rollback gen-1", "systemctl reboot", "disarm gen-1"}, "no reboot came within"},
