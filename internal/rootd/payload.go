@@ -343,11 +343,11 @@ func (s *server) auditHead() (approval.Head, error) {
 // UpdatePolicyPath is control/update-policy, the signed update policy (§3.3) whose digest every P binds.
 const UpdatePolicyPath = "/var/lib/agentbox/control/update-policy"
 
-func (c Config) updatePolicyPath() string { return cmp.Or(c.UpdatePolicy, UpdatePolicyPath) }
+func (c *Config) updatePolicyPath() string { return cmp.Or(c.UpdatePolicy, UpdatePolicyPath) }
 
 // updatePolicyDigest is P's updatePolicyDigest: the SHA-256 of control/update-policy, or of no bytes while there is
 // none, so the digest keeps one form.
-func (c Config) updatePolicyDigest() (string, error) {
+func (c *Config) updatePolicyDigest() (string, error) {
 	f, err := os.Open(c.updatePolicyPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return approval.HashHex(nil), nil
