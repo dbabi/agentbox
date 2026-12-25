@@ -440,7 +440,7 @@ Its phases:
     - `rollback`: a rollback ended the policy.
   - **When it reboots.** The build starts at once, and gen-M then waits unarmed, since an armed trial boots at any reboot.
     1. rootd waits for 04:00 in the box's time zone. It reads the policy every 10 s, here and in item 3. An `off`, another policy or a removed signer ends the row: `STALE{policy_changed}`.
-    2. It checks the policy, the base and the delta again. From here on, `task.new`, `task.start` and `agent.attach` get `os_reboot_pending`.
+    2. It checks the policy, the base and the delta again. From here on, `task.new`, `task.start` and `agent.attach` get `os_reboot_pending`, and `onfailure.wait` hands out no row: a queued triage task (§7) waits for the next boot.
     3. It waits until no task and no attach session runs. At 05:50 it stops those that still do (`task.stop` with `reboot`).
     4. Step 5 follows. Just before the arm, after the services have stopped, rootd makes the checks of item 2 once more.
     - A row that is not armed by 05:58 fails, and the next night builds again. That also holds for a restart of rootd, a power cut and any other failure before the arm. gen-M is discarded each time and the lock is freed.
