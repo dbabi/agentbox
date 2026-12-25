@@ -1141,7 +1141,7 @@ func TestBuildSeeds(t *testing.T) {
 			t.Fatal(err, err2)
 		}
 		c := buildCases()[i]
-		if _, err := buildP(fixedIn(c.name, args.(map[string]any), bound.(map[string]any), false)); err != nil {
+		if _, err := buildP(fixedIn(c.name, args.(map[string]any), bound.(map[string]any), c.human)); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -1152,12 +1152,12 @@ func TestBuildSeeds(t *testing.T) {
 // the template's keys, every template value passes its kind, the one loader gives back the args and the bound inputs it
 // was given, with each text, and the renderer shows it to a human.
 func FuzzBuildP(f *testing.F) {
-	for _, s := range buildSeeds() {
-		f.Add(s[0].(uint8), s[1].([]byte), s[2].([]byte), false)
+	cases := buildCases()
+	for i, s := range buildSeeds() {
+		f.Add(s[0].(uint8), s[1].([]byte), s[2].([]byte), cases[i].human)
 	}
 	f.Add(uint8(7), []byte(`{"name":"alice","sshPub":"`+sshKey+`"}`), []byte(`{"name":"alice","sshPub":"`+sshKey+`","fingerprint":"`+sshFinger+`"}`), true)
 	f.Add(uint8(2), []byte(`{"remote":"origin","number":7,"body":"\ud800"}`), []byte(`{}`), false)
-	cases := buildCases()
 	f.Fuzz(func(t *testing.T, sel uint8, args, bound []byte, human bool) {
 		c := cases[int(sel)%len(cases)]
 		a, err := ops.Decode(args)

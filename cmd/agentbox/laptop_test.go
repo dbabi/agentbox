@@ -432,6 +432,7 @@ func TestLaptopPrompts(t *testing.T) {
 		{"taint.clear with no high-risk item: yes", normal, diff, "yes\n", true},
 		{"  ... 0", normal, diff, "0\n", false},
 		{"taint.clear with 51 high-risk items, 1 of which doesn't match: 51, then 1", risky, diff, "51\n1\n", true},
+		{"  ... 51, then 2", risky, diff, "51\n2\n", false},
 		{"  ... only 51", risky, diff, "51\n", false},
 		{"  ... 1, then 51", risky, diff, "1\n51\n", false},
 		{"  ... 50, then 1", risky, diff, "50\n1\n", false},

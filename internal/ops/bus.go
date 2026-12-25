@@ -23,12 +23,13 @@ const (
 	MaxDescription   = 1 << 10   // bytes of an artifact's description
 	MaxMetadata      = 4 << 10   // bytes of one metadata object, as compact JSON
 	MaxMetadataDepth = 4         // levels of one metadata object, itself the first
-	MaxBusTask       = 512 << 10 // bytes of a bus task's messages and artifacts, as JSON, so its reply stays under MaxResult
+	MaxBusTask       = 512 << 10 // bytes of a bus task's messages and artifacts as a reply encodes them, so it stays under MaxResult
 	MaxMessages      = 512       // messages in one bus.inbox.read
 	MaxAgents        = 999       // agents in one bus.agents.list: a box has no more
 	MaxChain         = 6         // names in a bus task's chain: a human and 5 agents
 	MaxAsks          = 10        // asks a bus.task.send may give its task
 	MaxWaitMs        = 25000     // the longest wait of a bus read
+	MaxSubject       = 512       // bytes of the subject that a taint.clear names
 
 	MaxTitle       = 200      // bytes of a fact's title
 	MaxBody        = 16 << 10 // bytes of a fact's body
@@ -38,9 +39,6 @@ const (
 	DefaultTTLDays = 180      // days until a fact expires whose write names none
 	KeepFactDays   = 30       // days until a forgotten, an expired or a quarantined fact is deleted
 )
-
-// maxSubject is the most bytes of a subject that a clear names.
-const maxSubject = 512
 
 // textOf is any text of lo to hi bytes. A JSON schema counts characters, so the description names the bytes.
 func textOf(lo, hi int) kindDef {
@@ -163,8 +161,9 @@ var (
 		col{"metadata", object(nil, col{reserved + "provenance/v1", provenance})})
 )
 
-// validSubject: at most maxSubject bytes, and a branch that git takes.
+// validSubject: at most MaxSubject bytes, and a branch passes the rules that kind ref has. Git refuses a few more names,
+// such as one with a part that starts with a dot. No branch has such a name, so a clear of it finds no subject.
 func validSubject(s string) bool {
 	_, ref, isRef := strings.Cut(s, ":refs/heads/")
-	return len(s) <= maxSubject && (!isRef || gitBranch(ref))
+	return len(s) <= MaxSubject && (!isRef || gitBranch(ref))
 }

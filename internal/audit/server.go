@@ -709,7 +709,8 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	if r.Origin != "" && !isRootd { // "admin" says rootd took the op on rootd-admin.sock
 		return s.violation(p, uid, pid, line, "origin is rootd's only")
 	}
-	if r.Signer != "" && !isRootd { // only rootd checks an approval, so only its records may name who signed
+	// only rootd checks an approval, so only its records have the key of who signed, whatever its value
+	if _, ok := raw["signer"]; ok && !isRootd {
 		return s.violation(p, uid, pid, line, "signer is rootd's only")
 	}
 	switch r.Type {

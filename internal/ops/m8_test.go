@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -81,10 +82,71 @@ func deep(n int) map[string]any {
 // TestMilestone8Limits pins the limits that a store and the in-task check share (#949).
 func TestMilestone8Limits(t *testing.T) {
 	got := []int{MaxText, MaxParts, MaxArtifacts, MaxName, MaxDescription, MaxMetadata, MaxMetadataDepth, MaxBusTask, MaxMessages, MaxAgents, MaxChain,
-		MaxAsks, MaxWaitMs, MaxTitle, MaxBody, MaxFacts, MaxTaskFacts, MaxTTLDays, DefaultTTLDays, KeepFactDays}
-	want := []int{65536, 16, 16, 200, 1024, 4096, 4, 524288, 512, 999, 6, 10, 25000, 200, 16384, 40, 20, 3650, 180, 30}
+		MaxAsks, MaxWaitMs, MaxSubject, MaxTitle, MaxBody, MaxFacts, MaxTaskFacts, MaxTTLDays, DefaultTTLDays, KeepFactDays}
+	want := []int{65536, 16, 16, 200, 1024, 4096, 4, 524288, 512, 999, 6, 10, 25000, 512, 200, 16384, 40, 20, 3650, 180, 30}
 	if !slices.Equal(got, want) {
 		t.Errorf("limits %v, want %v", got, want)
+	}
+}
+
+// TestMilestone8Registry pins what every part of milestone 8 builds against (#949): each arg and result of an op with its
+// kind, or its type when it has none, a ? where it may be missing and hash where the log has only its hash. It also
+// holds what the docs say a signature binds to the bound fields of the op's approval.
+func TestMilestone8Registry(t *testing.T) {
+	list := func(fs []Field) string {
+		var out []string
+		for _, f := range fs {
+			s := f.Name
+			if f.Opt {
+				s += "?"
+			}
+			if f.Kind != "" {
+				s += " " + string(f.Kind)
+			} else {
+				s += " " + f.Type
+			}
+			if f.Audit != Keep {
+				s += " " + string(f.Audit)
+			}
+			out = append(out, s)
+		}
+		return strings.Join(out, ", ")
+	}
+	for op, want := range map[string]string{
+		"bus.task.send":    "to agent, message busmessage hash, cli? cli, deadline? time, asks? asks -> taskId task, deadline time",
+		"bus.task.get":     "taskId task, raise? bool, waitMs? waitms -> task bustask hash",
+		"bus.task.update":  "taskId task, state updatestate, message? busmessage hash, artifacts? artifacts hash -> state busstate",
+		"bus.task.cancel":  "taskId task -> state busstate",
+		"bus.message.send": "to agent, taskId? task, parts parts hash -> messageId message",
+		"bus.inbox.read":   "raise? bool, waitMs? waitms -> messages busmessages hash",
+		"bus.inbox.ack":    "messageId message -> ",
+		"bus.agents.list":  " -> agents agentrows",
+		"memory.read":      "scope scope, query? string hash, raise? bool -> facts facts hash, more? bool, queryCut? bool",
+		"memory.write":     "scope scope, title title hash, body string hash, ttlDays? ttldays -> id fact, state factstate, bound bool",
+		"memory.forget":    "factId fact -> ",
+		"taint.clear":      "subject subject, contentId contentid -> ",
+		"memory.review":    "factId fact, decision decision, bodyHash digest -> ",
+		"memory.purge":     "factId fact -> ",
+		"agent.attach":     "name string, workspace string, ackControlChanges? string, ackDependencyChanges? digest -> ",
+		"procedural.set":   "body string hash -> ",
+	} {
+		if o := mustOp(op); list(o.Args)+" -> "+list(o.Out) != want {
+			t.Errorf("%s is\n     %s -> %s\nwant %s", op, list(o.Args), list(o.Out), want)
+		}
+	}
+	for _, op := range []string{"taint.clear", "memory.review", "memory.purge"} {
+		var bound []string
+		for _, f := range mustOp(op).Fields {
+			if f.From == FromBound {
+				bound = append(bound, f.Name)
+			}
+		}
+		if got := mustOp(op).Bound; len(bound) == 0 || !slices.Equal(got, bound) {
+			t.Errorf("%s: the docs say it binds %v, its approval binds %v", op, got, bound)
+		}
+	}
+	if b := mustOp("repo.merge").Bound; !slices.Contains(b, "taintsMain") {
+		t.Errorf("repo.merge: the docs say it binds %v, without taintsMain", b)
 	}
 }
 
@@ -99,7 +161,7 @@ func m8Args() []m8Arg {
 	agents := m8Arg{good: []any{"a", "a" + name31}, bad: []any{"", "a" + name31 + "b", "Claude"}}
 	tasks := m8Arg{good: []any{task}, bad: []any{"", task + "0", msg, strings.ToLower(task)}}
 	waits := m8Arg{good: []any{0, MaxWaitMs}, bad: []any{-1, MaxWaitMs + 1}}
-	raises := m8Arg{good: []any{true, false}}
+	raises := m8Arg{good: []any{true, false}, bad: []any{"true", 1}, expect: "boolean"}
 	scopes := m8Arg{good: []any{"agent/a" + name31, "project/" + text(64), "procedural"},
 		bad: []any{"", "agent/a" + name31 + "b", "project/" + text(65), "agent/", "procedural/x", "human", "agent/Claude", "project/a/b"}}
 	facts := m8Arg{good: []any{fact}, bad: []any{"", fact + "0", msg}}
@@ -183,11 +245,12 @@ func m8Args() []m8Arg {
 	}
 }
 
-// m8Arg is one arg of op with good and bad values; base has the op's other args.
+// m8Arg is one arg of op with good and bad values; base has the op's other args. expect is what a refusal says of the arg
+// where that is not valid: another type.
 type m8Arg struct {
-	op, arg   string
-	base      map[string]any
-	good, bad []any
+	op, arg, expect string
+	base            map[string]any
+	good, bad       []any
 }
 
 // args are op's args with v for the arg.
@@ -226,7 +289,7 @@ func TestMilestone8Args(t *testing.T) {
 			}
 		}
 		for _, v := range a.bad {
-			args, expect := a.args(v), "valid"
+			args, expect := a.args(v), cmp.Or(a.expect, "valid")
 			if n, ok := v.(int); ok && n < 0 {
 				expect = "integer" // no arg is a negative number (#342)
 			}
@@ -248,9 +311,10 @@ func TestMilestone8Args(t *testing.T) {
 					}
 				}
 			}
-			// what a schema can't say: a depth, a length in bytes of JSON, a branch's rules
+			// what a schema can't say: a depth, a length in bytes and not in characters, or in bytes of JSON, a branch's rules
 			s := string(args)
-			if schema(a.op, args) == "" && !strings.Contains(s, "[[[") && !strings.Contains(s, "<<<<") && !strings.Contains(s, "..") && !strings.Contains(s, ".lock") {
+			if schema(a.op, args) == "" && !strings.Contains(s, "[[[") && !strings.Contains(s, "\u00e9") && !strings.Contains(s, "<<<<") &&
+				!strings.Contains(s, "..") && !strings.Contains(s, ".lock") {
 				t.Errorf("%s %s: its schema passes %.80s", a.op, a.arg, args)
 			}
 		}
@@ -322,6 +386,11 @@ func TestMilestone8Results(t *testing.T) {
 		"at": {n("999999999999"), n("4102444800001")}, "createdAt": {n("999999999999")}, "expiresAt": {n("4102444800001")},
 		"timestamp": {"2026-12-24T19:00:00Z", "2026-12-24T19:00:00.000+00:00", "2026-02-30T19:00:00.000Z", "2026-12-24T24:00:00.000Z"},
 		"reason":    {"ab", "a" + text(31), "Budget"}, "artifactId": {"", text(65), "a b"}}
+	// and the first and the last one inside; an agent's name has a kind of its own
+	inside := map[string][]any{"text": {"", text(MaxText)}, "name": {"", text(MaxName)}, "description": {"", text(MaxDescription)},
+		"title": {"t", text(MaxTitle)}, "body": {"", text(MaxBody)}, "deadline": {n("1000000000000"), n("4102444800000")},
+		"at": {n("1000000000000"), n("4102444800000")}, "createdAt": {n("1000000000000"), n("4102444800000")},
+		"expiresAt": {n("1000000000000"), n("4102444800000")}, "reason": {"abc", "a" + text(30)}, "artifactId": {"a", text(64)}}
 	free, seen := regexp.MustCompile(`/metadata/k$`), map[string]bool{}
 	for op, whole := range m8Results() {
 		passes(op, "a whole reply", whole)
@@ -333,6 +402,11 @@ func TestMilestone8Results(t *testing.T) {
 			key := at[strings.LastIndex(at, "/")+1:]
 			for _, v := range outside[key] {
 				refused(op, fmt.Sprintf("%s = %.40v", at, v), set(v))
+			}
+			for _, v := range inside[key] {
+				if at != "/agents/0/name" {
+					passes(op, fmt.Sprintf("%s = %.40v", at, v), set(v))
+				}
 			}
 			switch v := x.(type) {
 			case map[string]any:
@@ -362,8 +436,10 @@ func TestMilestone8Results(t *testing.T) {
 				}
 				seen[at] = true
 				refused(op, at+" is no list", set("x"))
-				if hi == 0 {
-					passes(op, at+" with 40 items", set(slices.Repeat(v[:1], 40)))
+				if hi == 0 { // only MaxBusTask limits it: 12,000 of the smallest artifacts take about as much
+					passes(op, at+" with no item", set([]any{}))
+					small := map[string]any{"artifactId": "a", "parts": []any{map[string]any{"text": ""}}}
+					passes(op, at+" with 12,000 items", set(slices.Repeat([]any{small}, 12000)))
 					return
 				}
 				passes(op, at+" at its limit", set(slices.Repeat(v[:1], hi)))
@@ -391,9 +467,20 @@ func TestMilestone8Results(t *testing.T) {
 
 	// the largest replies that a store may make: a limit that is too low shows only here
 	long := map[string]any{"text": text(MaxText), "metadata": busMeta}
-	big := with(busTaskReply, "status", with(busTaskReply["status"].(map[string]any), "message", with(busStored, "parts", []any{long})))
-	big["artifacts"] = slices.Repeat([]any{with(busArtifact, "parts", []any{long})}, 7)
-	passes("bus.task.get", "512 KiB of texts", map[string]any{"task": big})
+	// a bus task whose last artifact has a text of last bytes, and the bytes of its message and artifacts, as #33 counts them
+	busTaskOf := func(last int) (map[string]any, int) {
+		message := with(busStored, "parts", []any{long})
+		artifacts := append(slices.Repeat([]any{with(busArtifact, "parts", []any{long})}, 6), with(busArtifact, "parts", []any{map[string]any{"text": text(last)}}))
+		m, _ := json.Marshal(message)
+		a, _ := json.Marshal(artifacts)
+		return with(with(busTaskReply, "status", with(busTaskReply["status"].(map[string]any), "message", message)), "artifacts", artifacts), len(m) + len(a)
+	}
+	_, rest := busTaskOf(0)
+	big, size := busTaskOf(MaxBusTask - rest)
+	if size != MaxBusTask {
+		t.Fatalf("a bus task of %d bytes, want %d", size, MaxBusTask)
+	}
+	passes("bus.task.get", "MaxBusTask bytes of texts", map[string]any{"task": big})
 	msgs := slices.Repeat([]any{with(busReceived, "message", with(busStored, "parts", []any{map[string]any{"text": text(500)}}))}, MaxMessages)
 	msgs[0] = with(busReceived, "message", with(busStored, "parts", []any{long}))
 	passes("bus.inbox.read", "512 messages", map[string]any{"messages": msgs})
@@ -466,6 +553,12 @@ func TestMilestone8Codes(t *testing.T) {
 		}
 	}
 
+	// who may send the two codes that got a sender: the first one stands in for a sender that isn't listed, so it stays
+	for code, want := range map[string]string{"BUS_REFUSED": "gate cedar floor", "AUDIT_UNAVAILABLE": "floor proxy keys git gate"} {
+		if by := strings.Join(codeDefs[code].By, " "); by != want {
+			t.Errorf("%s comes from %q, want %q", code, by, want)
+		}
+	}
 	// a sender that a code doesn't list is swapped for its first one, without an error
 	if by := Deny(Busy, "", Slots{Op: "memory.write", By: "gate"}).By; by != "floor" {
 		t.Errorf("BUSY by gate comes out by %s: is gate one of its senders now?", by)
@@ -507,15 +600,27 @@ func TestMilestone8Hidden(t *testing.T) {
 	if len(tools.Tools) != 44 || len(toolOps(Registry)) != 44 {
 		t.Errorf("%d tools in %s, %d in the registry, want 44", len(tools.Tools), MCPFile, len(toolOps(Registry)))
 	}
-	for op, args := range map[string]string{"bus.task.claim": "taskId", "bus.lease.acquire": "resource ttlMs", "bus.lease.heartbeat": "resource epoch ttlMs",
-		"bus.lease.release": "resource epoch"} {
+	lease := "CAP_REACHED INVALID_ARGS TASK_ENDED UNKNOWN_OP"
+	for op, want := range map[string]struct{ args, codes string }{
+		"bus.task.claim": {"taskId string", "BROKER_UNAVAILABLE BUSY BUS_REFUSED CAP_REACHED DENIED_POLICY EFFECT_FAILED FLOOR_NEVER INVALID_ARGS " +
+			"NOT_FOUND_OR_NOT_OWNED POLICY_ERROR TASK_ENDED"},
+		"bus.lease.acquire":   {"resource string, ttlMs integer", lease},
+		"bus.lease.heartbeat": {"resource string, epoch integer, ttlMs integer", lease},
+		"bus.lease.release":   {"resource string, epoch integer", lease},
+	} {
 		o := mustOp(op)
-		var got []string
+		var args []string
 		for _, f := range o.Args {
-			got = append(got, f.Name)
+			args = append(args, f.Name+" "+f.Type)
+			if f.Opt || f.Kind != "" {
+				t.Errorf("%s: %s is optional or has a kind: %+v", op, f.Name, f)
+			}
 		}
-		if !o.Hidden || !o.AgentCallable() || strings.Join(got, " ") != args || len(o.Codes) == 0 {
-			t.Errorf("%s: hidden %v, callable %v, args %v, codes %v", op, o.Hidden, o.AgentCallable(), got, o.Codes)
+		if got := strings.Join(args, ", "); !o.Hidden || !o.AgentCallable() || got != want.args {
+			t.Errorf("%s: hidden %v, callable %v, args %q, want %q", op, o.Hidden, o.AgentCallable(), got, want.args)
+		}
+		if got := strings.Join(slices.Sorted(slices.Values(o.Codes)), " "); got != want.codes {
+			t.Errorf("%s declares %s, want %s", op, got, want.codes)
 		}
 		if !bytes.Contains(cedar, []byte(`action "`+op+`" in [Coordination]`)) {
 			t.Errorf("%s has no action %s", CedarFile, op)

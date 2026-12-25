@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.
 
-Registry digest: `2771240872674af7c1411d24dc5c54d86aa215bc8275a77518d3d71143cf7c6c`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `16661d5799a57bb7cb69ffd4f6ead200e2a8921a376860e47d3eb25f39a290f4`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -183,7 +183,7 @@ The grammar each template field's value passes before a human sees it, each arg 
 | `scope` | `^(agent/[a-z][a-z0-9-]{0,31}\|project/[a-z0-9][a-z0-9_-]{0,63}\|procedural)$` |
 | `snapshot` | `^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$` |
 | `sshkey` | `^(ssh-ed25519\|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{4,684}={0,2}$`; strict base64 of at most 512 bytes |
-| `subject` | `^(workspace:[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,2}\|ref:[a-z][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}:refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]*)$`; a branch has no '..' or '//', and no trailing '/', '.' or '.lock' |
+| `subject` | `^(workspace:[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,2}\|ref:[a-z][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_-]{0,63}:refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]*)$`; at most 512 bytes; a branch has no '..' or '//', and no trailing '/', '.' or '.lock' |
 | `task` | `^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$` |
 | `text` | `{sha256, len}`: 64 lowercase hex and an integer from 0 to 9007199254740991 |
 | `time` | an integer from 1000000000000 to 4102444800000; Unix time in ms |

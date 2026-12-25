@@ -3,6 +3,7 @@ package ops
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"regexp"
@@ -16,7 +17,9 @@ import (
 // Kind is a template field's grammar (ARCHITECTURE.md §5.4 CLI rendering step 2): P's value for the field must pass
 // it, or the renderer refuses the P. An arg's kind is its grammar too (ValidateArgs), and an output's the in-task
 // check's (CheckResult). gen/ops.schema.json's x-agentbox-kinds declares each one; the checks here are the ones
-// enforced. Every grammar but text's is ASCII, so no control, format, mark or space character passes one.
+// enforced. Every grammar that a template field has but text's is ASCII, so no control, format, mark or space character
+// passes one. A kind that holds an agent's words, such as title or parts, takes any character, and no template field has
+// one.
 type Kind string
 
 const (
@@ -414,8 +417,8 @@ var kinds = map[Kind]kindDef{
 	KindHostPorts:  sortedList(regexp.MustCompile(`^`+hostPattern+`:[1-9][0-9]{0,4}$`), 0, 16, allHostPorts, "sorted, unique, each port 1 to 65535"),
 	KindPrevDigest: pattern(regexp.MustCompile(`^([0-9a-f]{64}|absent)$`), nil),
 
-	KindSubject: withSchema(pattern(reSubject, validSubject), js{"maxLength": maxSubject,
-		"description": "a branch has no '..' or '//', and no trailing '/', '.' or '.lock'"}),
+	KindSubject: withSchema(pattern(reSubject, validSubject), js{"maxLength": MaxSubject, "description": fmt.Sprintf(
+		"at most %d bytes; a branch has no '..' or '//', and no trailing '/', '.' or '.lock'", MaxSubject)}),
 	KindContentID:   pattern(regexp.MustCompile(`^(snap_[0-7][0-9A-HJKMNP-TV-Z]{25}|[0-9a-f]{40}|[0-9a-f]{64})$`), nil),
 	KindFact:        idOf(ids.Fact),
 	KindMessage:     idOf(ids.Message),

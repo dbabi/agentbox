@@ -77,12 +77,12 @@ func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail st
 		var r struct {
 			Op   string `json:"op"`
 			Code string `json:"code"`
-			Ms   int64  `json:"ms"`
+			Ms   *int64 `json:"ms"` // nil for null, which is no number: 0 is one
 		}
 		exact := slices.Equal(keys, []string{"code", "ms", "op"}) && json.Unmarshal(mapJSON(raw), &r) == nil
 		_, op := ops.Lookup(r.Op)
 		_, code := ops.LookupCode(r.Code)
-		if !exact || !op || !code && r.Code != "ok" || r.Ms < 0 {
+		if !exact || !op || !code && r.Code != "ok" || r.Ms == nil || *r.Ms < 0 {
 			return CodeBadRecord, "PAD_OVERRUN is {op, code, ms}, each in its grammar"
 		}
 	case "BUS_STRIP":

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"agentbox/internal/ids"
 )
@@ -246,7 +247,8 @@ func schemaErr(s map[string]any, v any, at string) string {
 		str, ok := v.(string)
 		hi, hasHi := num("maxLength")
 		lo, hasLo := num("minLength")
-		if !ok || hasHi && float64(len(str)) > hi || hasLo && float64(len(str)) < lo {
+		n := float64(utf8.RuneCountInString(str)) // JSON Schema counts characters
+		if !ok || hasHi && n > hi || hasLo && n < lo {
 			return at + " string"
 		}
 		if p, has := s["pattern"].(string); has && !regexp.MustCompile(p).MatchString(str) {

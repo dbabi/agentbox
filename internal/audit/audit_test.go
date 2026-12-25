@@ -1808,9 +1808,12 @@ func TestBestEffortProducers(t *testing.T) {
 				continue
 			}
 			n := len(logged)
-			b.nack(p, rec, CodeNotAllowed)
+			r := b.nack(p, rec, CodeNotAllowed)
 			if len(logged) == n {
 				t.Errorf("%s from %s: refused with no journal line", rec, p)
+			}
+			if want := " comes only from " + strings.Join(from, " and "); !strings.HasSuffix(r.Detail, want) {
+				t.Errorf("%s from %s: refused with %q, want one that ends in %q", rec, p, r.Detail, want)
 			}
 		}
 	}

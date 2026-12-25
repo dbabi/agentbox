@@ -198,14 +198,20 @@ func TestEnsurePath(t *testing.T) {
 			t.Errorf("%s ends as %q, %v; the journal has %q", from, got, err, journal.String())
 		}
 	}
+	put := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	right("no link")
 	right("the right link")
-	os.Remove(link)
-	os.Symlink("/opt/old/agentbox", link)
+	put(os.Remove(link))
+	put(os.Symlink("/opt/old/agentbox", link))
 	right("a link to another target")
 
-	os.Remove(link)
-	os.WriteFile(link, []byte("#!/bin/sh\n"), 0o755)
+	put(os.Remove(link))
+	put(os.WriteFile(link, []byte("#!/bin/sh\n"), 0o755))
 	ensurePath(link, target)
 	if b, err := os.ReadFile(link); err != nil || string(b) != "#!/bin/sh\n" || !strings.Contains(journal.String(), link) {
 		t.Errorf("a plain file now holds %q, %v; the journal has %q", b, err, journal.String())

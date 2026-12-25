@@ -61,11 +61,12 @@ func TestDenialSeeds(t *testing.T) {
 // denySeed finds the input from which FuzzDeny picks code, what and op. net.connect is no op, so any will do for it.
 func denySeed(code Code, what, op string) (uint8, int64) {
 	ci := uint8(slices.IndexFunc(genCodes, func(c Code) bool { return c.name == code.name }))
-	for n := int64(0); ; n++ {
+	for n := range int64(256 * len(Registry)) { // after that many, the picks start over
 		if _, w, o := picked(ci, n, what); w == what && (o.Name == op || op == "net.connect") {
 			return ci, n
 		}
 	}
+	panic("FuzzDeny never picks " + code.name + "{" + what + "} for " + op)
 }
 
 func FuzzDeny(f *testing.F) {

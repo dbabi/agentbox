@@ -139,6 +139,10 @@ func TestOneTaintShape(t *testing.T) {
 		names := slices.Clone(resultFields(o.Name))
 		for _, f := range o.Out {
 			names = append(names, f.Name)
+			// one with a kind passes only in its grammar, which the values below may miss
+			if f.Kind != "" && taintLike(f.Name) {
+				t.Errorf("%s's result has the output %s", o.Name, f.Name)
+			}
 		}
 		for _, k := range names {
 			for _, v := range []string{`true`, `1`, `"origin"`, `"` + oid + `"`, `"` + digest + `"`, `{}`, `[]`} {

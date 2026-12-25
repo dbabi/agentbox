@@ -148,13 +148,19 @@ func TestAgentboxdOps(t *testing.T) {
 		{"memory.write", `{"scope":"agent/claude","title":` + text + `,"body":` + text + `,"ttlDays":30}`, `{"id":"` + fact + `","state":"active","bound":true}`},
 		{"memory.forget", `{"factId":"` + fact + `"}`, ``},
 	} {
+		epochs := `{"task:` + task + `":0}`
+		if c.name == "bus.task.cancel" {
+			epochs = `{}` // it goes out after the cancel, whatever the caller's taint is by then (#957)
+		}
 		intent := func(id, more string) string {
 			return `{"type":"INTENT","opId":"` + id + `","name":"` + c.name + `","agent":"claude","task":"` + task + `","chain":["human","claude"],"args":` +
-				c.args + `,"taintEpochs":{"task:` + task + `":0}` + more + `}`
+				c.args + `,"taintEpochs":` + epochs + more + `}`
 		}
 		for _, k := range []struct{ key, value, code, reason string }{
 			{"origin", `"gate"`, CodeViolation, "origin is rootd's only"},
 			{"signer", `"boxadmin:ssh"`, CodeViolation, "signer is rootd's only"},
+			{"signer", `""`, CodeViolation, "signer is rootd's only"},
+			{"signer", `null`, CodeViolation, "signer is rootd's only"},
 			{"h", `"` + h1 + `"`, CodeBadRecord, pending},
 			{"bound", `{"factId":"` + fact + `"}`, CodeBadRecord, pending},
 			{"sig", `{"kind":"ssh","armored":"x"}`, CodeBadRecord, pending},
@@ -177,10 +183,30 @@ func TestAgentboxdOps(t *testing.T) {
 	b.verify()
 }
 
+// #949: what taints a task that reads the bus or shared memory. A text of another agent does at once, and a fact only when
+// the fact itself is tainted.
+func TestAgentboxdTaints(t *testing.T) {
+	b := newBox(t)
+	subject := func(typ, id string) string { return typ + ":" + ids.New(id) }
+	bus, memory, clean := subject("task", ids.Task), subject("task", ids.Task), subject("task", ids.Task)
+	fact, tainted := subject("fact", ids.Fact), subject("fact", ids.Fact)
+	b.ok("agentboxd", `{"type":"TAINT","subject":"`+bus+`","source":"bus:codex:`+ids.New(ids.Message)+`"}`)
+	b.ok("agentboxd", `{"type":"TAINT","subject":"`+tainted+`","source":"`+bus+`"}`)
+	b.ok("agentboxd", `{"type":"READ_INTENT","reader":"`+memory+`","source":"`+tainted+`"}`)
+	b.ok("agentboxd", `{"type":"READ_INTENT","reader":"`+clean+`","source":"`+fact+`"}`)
+	for s, want := range map[string]bool{bus: true, tainted: true, memory: true, clean: false, fact: false} {
+		if got := b.taint(s); got.Tainted != want {
+			t.Errorf("%s: tainted %v, want %v", s, got.Tainted, want)
+		}
+	}
+	b.verify()
+}
+
 // #949: a reply that left late and the metadata keys that agentboxd took out of a text are records with exactly their
 // keys, each in its grammar. The log has each one, also two of the same text within a minute.
 func TestExactRecords(t *testing.T) {
 	b := newBox(t)
+	b.gap = 0
 	for _, c := range []struct {
 		typ, reason string
 		good        map[string]any
@@ -188,10 +214,10 @@ func TestExactRecords(t *testing.T) {
 	}{
 		{"PAD_OVERRUN", "PAD_OVERRUN is {op, code, ms}, each in its grammar",
 			map[string]any{"op": "bus.task.get", "code": "NOT_FOUND_OR_NOT_OWNED", "ms": 7},
-			map[string][]any{"op": {"", "no.such.op", 7}, "code": {"", "LATE", 7}, "ms": {-1, 0.5, "7"}}},
+			map[string][]any{"op": {"", "no.such.op", 7}, "code": {"", "LATE", 7}, "ms": {-1, 0.5, "7", nil}}},
 		{"BUS_STRIP", "BUS_STRIP is {task, op, count}, each in its grammar",
 			map[string]any{"task": ids.New(ids.Task), "op": "bus.task.update", "count": 1},
-			map[string][]any{"task": {"", "task:T1", ids.New(ids.Message)}, "op": {"", "no.such.op", 7}, "count": {0, -1, 0.5, "1"}}},
+			map[string][]any{"task": {"", "task:T1", ids.New(ids.Message)}, "op": {"", "no.such.op", 7}, "count": {0, -1, 0.5, "1", nil}}},
 	} {
 		rec := func(change func(map[string]any)) string {
 			m := maps.Clone(c.good)
@@ -266,6 +292,11 @@ func TestLogHoldsNoText(t *testing.T) {
 		plain := b.nack(from, rec(c.args), CodeBadRecord)
 		if !strings.Contains(plain.Detail, "keep-class string over 1024 bytes") {
 			t.Errorf("%s with the text itself: %+v", c.op, plain)
+		}
+		short := ops.Classify(o.Args, args)
+		short[c.arg] = "look"
+		if r := b.nack(from, rec(short), CodeBadRecord); r.Detail != "/args/"+c.arg+": hash-class field not in {sha256, len} form" {
+			t.Errorf("%s with a short text itself: %+v", c.op, r)
 		}
 		b.ok(from, rec(ops.Classify(o.Args, args)))
 		want := []byte(text)

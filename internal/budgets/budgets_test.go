@@ -173,8 +173,14 @@ func TestMilestone8Keys(t *testing.T) {
 			t.Errorf("%s = %d: %v, %v", k, v, b, err)
 		}
 	}
+	// a file of the release before has none of these keys: it still parses, and each of them has its default
+	old, err := Parse("# Written by budget.set (ARCHITECTURE.md App. E); replace it with `agentbox budget set`.\n" +
+		"ask.per_task = 5\ncache.agent_max_bytes = 1073741824\nkeys.agent_day_share.claude = 200\nkeys.day_cap_cents = 500\n")
+	if err != nil || old.Get("ask.per_task") != 5 || old.Get("keys.day_cap_cents") != 500 || old.Get("keys.trace_cents") != 2000 {
+		t.Fatalf("the file of the release before reads as %v, %v", old, err)
+	}
 	for k, c := range keys {
-		if v, ok := Defaults[k]; !ok || v != c[0] {
+		if v := old.Get(k); v != c[0] {
 			t.Errorf("%s defaults to %d, want %d", k, v, c[0])
 		}
 		reads(k, c[1])
