@@ -130,7 +130,8 @@ at) [ -f "$PC/log.bin" ] || die "no log in $PC"; echo $(($(wc -c < "$PC/log.bin"
 window)
   [ $# -ge 2 ] || die "usage: powercut.sh window <from> <to> [n]"
   num "$@"; [ "${3:-4}" -gt 0 ] || die "n must be 1 or more"
-  replay marks | awk -v a="$1" -v b="$2" -v n="${3:-4}" '$1 == "flush" && $3 >= a && $3 < b { f[++m] = $2 }
+  m=$(replay marks) || die "the log's flushes could not be read to its end"
+  printf '%s\n' "$m" | awk -v a="$1" -v b="$2" -v n="${3:-4}" '$1 == "flush" && $3 >= a && $3 < b { f[++m] = $2 }
     END { if (!m) { print "powercut.sh: no flush in log sectors " a ".." b > "/dev/stderr"; exit 1 }
       for (k = 1; k <= n; k++) { i = int((k * m + n - 1) / n); if (i != j) printf "%s%s", (j ? " " : ""), f[i]; j = i }
       print "" }'

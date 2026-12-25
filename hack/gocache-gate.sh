@@ -1,6 +1,6 @@
 #!/bin/sh
 # Weeks 7-8 gate for the v5.3 additions (#21; PLAN.md row 7-8; PROPOSALS-v5.3 A-G3 to A-G13, A-G14's short run is go
-# test; C-G3; C-G4's budget.set; ARCHITECTURE.md §2, §4.1, §5.6, §6.2, §6.3) on the local arm64 QEMU VM, none mode,
+# test; C-G3; C-G4's budget.set; ARCHITECTURE.md §2, §4.1, §5.6, §6.2, §6.3) on the local QEMU VM, none mode,
 # against the release's own agentbox-proxy.
 #   hack/gocache-gate.sh [install|release|checks ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentboxd, taskrun, the proxy
@@ -113,8 +113,8 @@ checks)
   mkdir -p "$K"
   TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   go build -o "$K/upstream" ./hack/gocache-gate/upstream || die "build the fake upstream"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/upstream" -listen "127.0.0.1:$UP_PORT" -sum "127.0.0.1:$SUM_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
   UPID=$!
   trap 'kill $UPID 2>/dev/null' EXIT

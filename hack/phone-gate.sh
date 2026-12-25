@@ -1,5 +1,5 @@
 #!/bin/sh
-# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issues #344, #353, #25, #354) on the local arm64 QEMU VM, none
+# Phone path gate (PLAN.md row 9-10; ARCHITECTURE.md §2, §5.4; issues #344, #353, #25, #354) on the local QEMU VM, none
 # mode, with hack/phone-gate/tailscale standing in for the tailscale CLI: no tailnet, no login, and no keys of anyone's.
 #   hack/phone-gate.sh [install|release|serve|passkeys|phone|undo|page ...]   default: install serve passkeys phone undo page
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the ntfy front, ntfy's config and

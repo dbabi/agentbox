@@ -34,9 +34,9 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 Where it has run, all in QEMU:
 
 - arm64 UEFI with Secure Boot on: every part.
+- amd64 UEFI with Secure Boot on: every part. On a slow disk, one check of the audit log fails ([#878](https://github.com/dbabi/agentbox/issues/878)). On most PCs, decide's local model is too slow ([#983](https://github.com/dbabi/agentbox/issues/983)).
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
-- amd64 UEFI with Secure Boot on: the install and OS changes in every disk mode, the keys broker and apps across a reboot, on a test branch only.
 - Real hardware: not run.
 
 [Testing and gates](docs/wiki/Testing-and-Gates.md#where-each-part-has-run) says what ran where, at which commit.

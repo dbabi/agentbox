@@ -1,7 +1,7 @@
 #!/bin/sh
-# Firewall gates (PLAN.md row 3; ARCHITECTURE.md §6.1, Appendix B) on the local arm64 QEMU VM.
+# Firewall gates (PLAN.md row 3; ARCHITECTURE.md §6.1, Appendix B) on the local QEMU VM.
 #   hack/fw-gate.sh [uefi|bios] [install] [checks]   default: both
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and its gates; firstboot installs this checkout's release (make
 #          release, install.sh, systemd/), so agentbox-firewall.service and the stub come from the real install path.
 # checks   on the installed box, as root:

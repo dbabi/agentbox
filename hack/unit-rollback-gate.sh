@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unit and rollback gate (#743, milestone 7; ARCHITECTURE.md §3.3, §5.2, §5.3, §15 row 11-12) on the local QEMU VM, arm64
+# Unit and rollback gate (#743, milestone 7; ARCHITECTURE.md §3.3, §5.2, §5.3, §15 row 11-12) on the local QEMU VM,
 # UEFI. Agent ua asks, boxadmin plans, and root applies. Every approval is ssh-keygen -Y sign on the Mac by approver #1,
 # the VM key, over the row's H.
 #   hack/unit-rollback-gate.sh none|tpm2 [uefi|bios] [install|setup|refusals|units|rollback|packages ...]
@@ -63,7 +63,7 @@ reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 . hack/preflight.sh
 case " $* " in *" packages "*) tsrepo ;; esac # a change of a unit and a rollback plan nothing
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"

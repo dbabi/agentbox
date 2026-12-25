@@ -8,7 +8,7 @@ A *gate* is a test script. It installs agentbox in a VM, boots it, and checks th
 
 ### What you need
 
-- An Apple Silicon Mac with [Homebrew](https://brew.sh). The arm64 test VM uses the macOS Hypervisor framework (`-accel hvf`), so it runs only on macOS.
+- An Apple Silicon Mac with [Homebrew](https://brew.sh). The arm64 test VM uses the macOS Hypervisor framework (`-accel hvf`), so it runs only on macOS. On an amd64 Linux machine with KVM, the same gates run in an amd64 VM: [Contributing](Contributing.md#linux) lists what that needs.
 - About 12 GB of free disk space for the checkout's `.vm/` directory (at the time of writing).
 - An internet connection. You download a 3.1 GB Ubuntu ISO. The VM installs packages from the Ubuntu archive. The first install also downloads pinned UEFI firmware from launchpad.net, or from the Ubuntu archive if launchpad.net does not answer.
 - 4 CPU cores and 4 GiB of RAM for the VM.
@@ -277,7 +277,6 @@ Know this before you install on real hardware:
 - There are no automatic security updates. Nothing updates packages by itself. An admin can upgrade a named package with `os plan --install PKG` and a signature on the laptop. There is no upgrade-all command yet, and no agentbox command updates the packages it protects, such as the kernel and OpenSSH.
 - The box alerts you once its kernel is 7 days behind Ubuntu's newest. Past 14 days it starts no new task ([what to do](Generations-and-Updates.md#get-a-newer-kernel)).
 - The agentbox release on the box cannot be updated. A new release means a reinstall.
-- On amd64, the VM tests boot legacy BIOS. UEFI has run only on a test branch.
 
 ### What you need
 
