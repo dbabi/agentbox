@@ -239,6 +239,12 @@ elif [ "$SB" = 1 ]; then
 else
   check "Secure Boot off (mokutil)"      'mokutil --sb-state | grep -q "SecureBoot disabled"'
 fi
+# #742: a boot-chain step finds the boot disk by this record, and a box whose ESP doesn't mount boots all the same
+if [ "$BOOT" = bios ]; then
+  check "control/boot-disk names the install disk, by its by-id link and its serial" 'read -r l s < /var/lib/agentbox/control/boot-disk; d=\$(readlink -f "\$l"); [ "\${l#/dev/disk/by-id/}" != "\$l" ] && [ "\$d" = "/dev/\$(lsblk -dno PKNAME "\$(findmnt -n -o SOURCE /bootpart)")" ] && [ -n "\$s" ] && [ "\$s" = "\$(lsblk -dno SERIAL "\$d")" ]'
+else
+  check "the ESP: mounted with nofail, and checked first" 'findmnt -n -o FSTYPE /boot/efi | grep -qx vfat && awk "\\\$1 !~ /^#/ && \\\$2 == \"/boot/efi\" {n++; ok = \\\$4 ~ /(^|,)nofail(,|\\\$)/ && \\\$6 > 0} END {exit !(n == 1 && ok)}" /etc/fstab && journalctl -b -o cat | grep -q "^fsck.fat "'
+fi
 # under Secure Boot shim refuses an unsigned kernel, so its menu entries can't boot (ARCHITECTURE §3.3 post-commit step 1)
 [ "$BOOT" = bios ] || check "shim accepts every kernel (is-not-revoked)" 'for k in /bootpart/agentbox/gens/*/vmlinuz-*; do /usr/lib/shim/is-not-revoked "\$k" || exit 1; done'
 if [ "$ENC" != none ]; then
