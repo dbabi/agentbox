@@ -282,6 +282,10 @@ func TestRootsHeld(t *testing.T) {
 			d.Mkdir(at, 0o755)
 			return d.WriteFile(at+"/.git", []byte("gitdir: "+strings.Repeat("x", PathMax-1)), 0o644)
 		}},
+		"commondir links": {EntryCost + PathMax, func(d *os.Root, at string) error {
+			d.Mkdir(at, 0o755)
+			return d.Symlink("x", at+"/commondir")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ws, d, dir := deep(t, "in")

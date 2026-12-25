@@ -170,6 +170,9 @@ func FindRoots(ws string) (Roots, error) {
 			head[dir] = true
 		case link && (e.Name == ".git" || e.Name == "commondir" || e.Name == "pyvenv.cfg"):
 			linked = append(linked, e.Rel)
+			if e.Name == "commondir" {
+				kept += PathMax // the path in the file it leads to, read after the walk and kept in common
+			}
 		case (e.Mode.IsRegular() || link) && (e.Name == "config" || e.Name == "config.worktree"):
 			r.Configs = append(r.Configs, e.Rel) // only a git dir's, below
 		case link:
