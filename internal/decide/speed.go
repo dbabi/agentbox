@@ -23,7 +23,8 @@ const (
 	slowAnswers = 3                     // the slow answers that turn decide off
 	quietFor    = 30 * time.Second      // how long the box must have been quiet before one of them, and up to twice that
 	quietShare  = 10                    // quiet: the CPUs worked for less than a tenth of that time
-	retryAfter  = 10 * time.Minute      // the longest wait for quiet, and the wait after a quiet time whose answer didn't count
+	retryAfter  = 10 * time.Minute      // the longest wait for quiet, and the wait before each question once they get rare
+	soonTries   = 20                    // they do after this many answers that didn't count although the box had been quiet
 	answerIn    = 30 * time.Second      // the longest wait for an answer: the slowest PCs need 5 to 10 s
 	statTick    = 10 * time.Millisecond // /proc/stat's unit
 	irqsPerMS   = 5                     // the most interrupts for each millisecond of the instance's CPU time
@@ -58,7 +59,7 @@ func (c *Client) Speed() Speed {
 // doesn't show it. The quiet time has a random length, so that nobody can have work ready that falls due during the
 // question. Without such answers a slow box can't be told from a busy one. Then decide stays on, and a late answer is an ask.
 func (c *Client) Measure(ctx context.Context) {
-	s, slow := Speed{}, 0
+	s, slow, tries := Speed{}, 0, 0
 	for quiet, ok := false, true; ok; { // the first question goes out at once
 		took, err := c.sample(ctx)
 		if took > 0 && (s.Took == 0 || took < s.Took) {
@@ -74,7 +75,9 @@ func (c *Client) Measure(ctx context.Context) {
 		case err == nil:
 			err = fmt.Errorf("a typical question took %v, and only a slow answer after %v of quiet counts", took.Round(time.Millisecond), quietFor)
 		case quiet && !errors.Is(err, ErrOff):
-			wait = retryAfter
+			if tries++; tries >= soonTries {
+				wait = retryAfter
+			}
 		}
 		c.mu.Lock()
 		c.speed = s

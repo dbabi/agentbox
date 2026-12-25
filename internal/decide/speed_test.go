@@ -72,14 +72,16 @@ func (b *box) run(c *Client) {
 	c.Measure(ctx)
 }
 
+// quiet is Measure's waits before a question, and rare those once 20 answers after a quiet time didn't count.
+var quiet, rare = []time.Duration{0, 45 * time.Second}, []time.Duration{10 * time.Minute, 45 * time.Second}
+
 // #983 TestMeasure: the first typical question that is answered within 450 ms leaves decide on, however busy the box is.
 // Three slow answers, each after 30 to 60 s of quiet, here 45, and with too little other work to explain it, turn decide
 // off: Risk then asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never
 // counts as slow. While others keep the CPUs busy, flood them with interrupts or push the model out of memory, or while
-// nothing says how busy the box is, no number of slow answers turns decide off.
+// nothing says how busy the box is, no number of slow answers turns decide off; after 20 of them the questions get rare.
 func TestMeasure(t *testing.T) {
 	const ms, many = time.Millisecond, 40
-	quiet := []time.Duration{0, 45 * time.Second}
 	for _, c := range []struct {
 		name  string
 		b     box
@@ -88,10 +90,11 @@ func TestMeasure(t *testing.T) {
 		waits []time.Duration // nil: not checked
 	}{
 		{"in time on a busy box", box{load: 100, answers: []answer{{450 * ms, 900 * ms, 9, 9000}}}, Speed{Known: true, Took: 450 * ms}, 1, []time.Duration{}},
-		{"slow", box{answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, slices.Concat(quiet, quiet, quiet)},
+		{"slow", box{answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, slices.Repeat(quiet, 3)},
 		{"slow by a hair", box{answers: []answer{{511 * ms, 10 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 511 * ms}, 4, nil},
 		{"others may be why it is slow, by a hair", box{answers: []answer{{510 * ms, 10 * ms, 0, 0}}}, Speed{Took: 510 * ms}, many, nil},
-		{"busy during each question", box{answers: []answer{{812 * ms, 1600 * ms, 0, 0}}}, Speed{Took: 812 * ms}, many, nil},
+		{"busy during each question", box{answers: []answer{{812 * ms, 1600 * ms, 0, 0}}}, Speed{Took: 812 * ms}, many,
+			slices.Concat(slices.Repeat(quiet, 20), slices.Repeat(rare, 30))},
 		{"the model read from the disk again", box{answers: []answer{{812 * ms, 5 * ms, 1, 0}}}, Speed{Took: 812 * ms}, many, nil},
 		{"a flood of interrupts", box{answers: []answer{{812 * ms, 5 * ms, 0, 8121}}}, Speed{Took: 812 * ms}, many, nil},
 		{"as many interrupts as may be", box{answers: []answer{{812 * ms, 5 * ms, 0, 8120}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
@@ -102,7 +105,7 @@ func TestMeasure(t *testing.T) {
 		{"a little work between the questions", box{load: 9, answers: []answer{{812 * ms, 5 * ms, 0, 0}}}, Speed{Known: true, Slow: true, Took: 812 * ms}, 4, nil},
 		{"slow twice, then in time", box{answers: []answer{{900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}, {900 * ms, 0, 0, 0}, {440 * ms, 0, 0, 0}}}, Speed{Known: true, Took: 440 * ms}, 4, nil},
 		{"slow, with an answer that doesn't count", box{answers: []answer{{900 * ms, 0, 0, 0}, {700 * ms, 0, 0, 0}, {800 * ms, 900 * ms, 0, 0}, {800 * ms, 0, 0, 0}}},
-			Speed{Known: true, Slow: true, Took: 700 * ms}, 5, slices.Concat(quiet, quiet, []time.Duration{10 * time.Minute, 45 * time.Second}, quiet)},
+			Speed{Known: true, Slow: true, Took: 700 * ms}, 5, slices.Repeat(quiet, 4)},
 	} {
 		cl := c.b.measure(t)
 		if v := cl.Speed(); v != c.want || c.b.asked != c.asked && (c.asked < many || c.b.asked < many) {
@@ -120,7 +123,7 @@ func TestMeasure(t *testing.T) {
 }
 
 // #983 TestMeasureNoAnswer: with no socket, Measure asks nothing until there is one. An instance that fails, and one that
-// started again since the reset and so read the fixed prompt too, tell nothing, so the next question comes 10 minutes on.
+// started again since the reset and so read the fixed prompt too, tell nothing, and after 20 of them the questions get rare.
 func TestMeasureNoAnswer(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "llama.sock")
 	c, s := New(sock), &decidetest.Server{}
@@ -149,8 +152,8 @@ func TestMeasureNoAnswer(t *testing.T) {
 		b := box{}
 		c := New(serve(t, h))
 		b.run(c)
-		if v := c.Speed(); v.Known || v.Slow || !slices.Equal(b.waits[:4], []time.Duration{0, 45 * time.Second, 10 * time.Minute, 45 * time.Second}) {
-			t.Errorf("%s: %+v, waits %v", name, v, b.waits[:4])
+		if v := c.Speed(); v.Known || v.Slow || !slices.Equal(b.waits[:42], slices.Concat(slices.Repeat(quiet, 20), rare)) {
+			t.Errorf("%s: %+v, waits %v", name, v, b.waits[:42])
 		}
 	}
 }

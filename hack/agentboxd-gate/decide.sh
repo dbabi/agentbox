@@ -38,9 +38,10 @@ said() { sq $DB "select count(*) from alert_outbox where instr(title, ?) > 0 or 
 sect() { awk -v s="$1" '$0 == s {f = 1; next} /^[^ ]/ {f = 0} f'; } # agentbox status's section $1
 # measured: agentbox status's decide section, in $G/sd, once agentboxd knows if this box is fast enough (#983): at once on a
 # fast box, 2 to 3 min after its start on a slow one, which must be quiet for 30 to 60 s before each of three slow answers, and
-# 10 min later for each of them that something else on the box, or its host, may have slowed
+# a minute later for each answer that something else on the box, or its host, may have slowed. A look is such a thing too, so
+# there is one each 15 s. After 20 min it prints what agentboxd logged, and fails
 measured() { i=0; until $B status > $G/st && sect decide < $G/st > $G/sd && grep -q "^  speed: a typical question takes " $G/sd; do
-  i=$((i+1)); [ $i -lt 240 ] || return 1; sleep 5; done; }
+  i=$((i+1)); [ $i -lt 80 ] || { journalctl -b -u $U -o cat | grep "decide stays on: " | tail -30; return 1; }; sleep 15; done; }
 slowbox() { grep -qx "  state: off" $G/sd && grep -qx "  why: this box is too slow" $G/sd; } # $G/sd says so
 BOXF=/var/lib/agentbox/gate-decide-box # what the model part found this box to be, on or slow
 # still: agentbox status says decide is on, this agentboxd never turned it off, and rootd raised no ALERT past the $n before
