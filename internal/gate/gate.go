@@ -795,11 +795,11 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		CLIBelowFloor *taskrun.CLISeen  `json:"cliBelowFloor"`
 		Denials       []json.RawMessage `json:"denials"`
 	}
-	// an exit code has 8 bits, and rootd's JSON reader keeps whole numbers up to 2^53
-	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.OutputLen > 1<<53 ||
-		res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() {
+	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() {
 		return rpcError(r.ID, -32602, "invalid params", nil)
 	}
+	// rootd's JSON reader keeps whole numbers up to 2^53. The CLI's output is a file, and one with a hole can be longer
+	res.OutputLen = min(max(res.OutputLen, 0), 1<<53)
 	state := bus.Completed
 	if res.Exit != 0 {
 		state = bus.Failed

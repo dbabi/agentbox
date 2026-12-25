@@ -155,10 +155,10 @@ func (d *DB) InUse() (int64, error) {
 
 // Sweep runs f, which deletes what is too old at now, unless the clock may have jumped. The file keeps the time of its last
 // sweep, and since when its sweeps follow one another. That starts again at the first sweep of a file, at one before the
-// last one's time, and at one more than maxGap after it, and f runs only once it is a day ago. So a wall clock has to be
-// wrong for a day before a row goes, however often agentboxd starts in that time.
-// shortcut: a clock that jumps twice, the second time by a day or two, passes as a right one; tell them apart by the time
-// since boot if a box ever has such a clock.
+// last one's time, and at one more than maxGap after it, and f runs only once it is a day ago. So a wall clock that jumps
+// further than that has to be wrong for a day before a row goes, however often agentboxd starts in that time.
+// shortcut: a jump of up to maxGap passes as time gone by, so a row goes that much sooner, and after a longer one so does
+// a second jump of a day or two; tell them apart by the time since boot if a box ever has such a clock.
 func (d *DB) Sweep(now time.Time, f func(*sql.Tx) error) error {
 	return d.Write(context.Background(), func(tx *sql.Tx) error {
 		var since, last int64

@@ -575,23 +575,28 @@ func TestStoreFull(t *testing.T) {
 	unavailable("a fetch with no database", `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`)
 }
 
-// A post whose exit is no exit code, or whose length rootd's JSON reader would round, is refused: `agentbox task result`
-// could not read it back. The largest of each is stored as it is.
+// A post whose exit is no exit code is refused. A length that rootd's JSON reader would round is cut, so `agentbox task
+// result` can read it back: the CLI's output can be a file with a hole, and that task keeps its result too.
 func TestResultNumbers(t *testing.T) {
 	s, tk := newServer(t, func(map[string]any) ([]byte, error) { return []byte(okReply), nil })
-	for _, p := range []string{`{"exit":-1,"output":"","outputLen":0}`, `{"exit":256,"output":"","outputLen":0}`, `{"exit":0,"output":"","outputLen":9007199254740993}`} {
+	for _, p := range []string{`{"exit":-1,"output":"","outputLen":0}`, `{"exit":256,"output":"","outputLen":0}`} {
 		if r := call(t, s, tk, post(p)); r.Error == nil || r.Error.Code != -32602 || row(t, s, "T1").State != bus.Working {
 			t.Errorf("%s: %+v, the row is %s", p, r, row(t, s, "T1").State)
 		}
 	}
-	call(t, s, tk, post(`{"exit":255,"output":"","outputLen":9007199254740992}`))
-	b, _ := json.Marshal(s.result("T1"))
-	var m map[string]any // as rootd reads it
-	json.Unmarshal(b, &m)
-	b, _ = json.Marshal(m)
-	var got struct{ Result bus.Result }
-	if err := json.Unmarshal(b, &got); err != nil || got.Result.Exit != 255 || got.Result.OutputLen != 1<<53 {
-		t.Errorf("through rootd: %+v %v", got, err)
+	for n, want := range map[string]int64{"7": 7, "9007199254740992": 1 << 53, "9223372036854775807": 1 << 53, "-9223372036854775808": 0} {
+		id := "n" + n
+		if r := call(t, s, addTask(t, s, id), post(`{"exit":255,"output":"","outputLen":`+n+`}`)); r.Error != nil {
+			t.Errorf("%s: %+v", n, r.Error)
+		}
+		b, _ := json.Marshal(s.result(id))
+		var m map[string]any // as rootd reads it
+		json.Unmarshal(b, &m)
+		b, _ = json.Marshal(m)
+		var got struct{ Result bus.Result }
+		if err := json.Unmarshal(b, &got); err != nil || got.Result.Exit != 255 || got.Result.OutputLen != want {
+			t.Errorf("%s through rootd: %+v %v, want %d", n, got, err, want)
+		}
 	}
 }
 

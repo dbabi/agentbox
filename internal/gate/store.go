@@ -161,8 +161,8 @@ func (s *Server) settle(task string, f func(*sql.Tx) error) {
 }
 
 // revokeFor is revoke, and ends task's row for the reason that rootd's revoke names, also where the task has no socket. The
-// end counts from before the socket closes, so a post that is under way then changes nothing. It is written in the
-// background: rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
+// end counts from before the socket closes, so a post that comes to the row after that changes nothing. It is written in
+// the background: rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
 func (s *Server) revokeFor(task, reason string) bool {
 	e := taskEnd{state: bus.Failed} // failed, or no reason
 	switch reason {
