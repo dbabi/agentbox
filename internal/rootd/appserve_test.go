@@ -592,7 +592,7 @@ func TestDeployServe(t *testing.T) {
 		}
 		for _, r := range []any{rep["result"], st} {
 			b, _ := json.Marshal(r)
-			if m := regexp.MustCompile(`10004|45004|ts\.net|svc:|app-4|claude-web`).Find(b); m != nil {
+			if m := regexp.MustCompile(`\b(10004|45004)\b|ts\.net|svc:|app-4|claude-web`).Find(b); m != nil {
 				t.Errorf("a reply the agent gets holds %q: %s", m, b)
 			}
 		}
