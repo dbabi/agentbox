@@ -63,7 +63,7 @@ row() { psend agentbox agentboxd "{\"type\":\"taint.get\",\"holder\":\"$1\"}" | 
 # about USER PRODUCER SUBJECT: what auditd says about SUBJECT on PRODUCER.sock (#951)
 about() { psend "$1" "$2" "{\"type\":\"taint.subject\",\"subject\":\"$3\"}"; }
 # unsigned SED WHY: rootd.sock refuses the INTENT in /run/gate-clear, changed by SED, and says WHY
-unsigned() { _o=$(psend root rootd "$(sed -n "1$1p" /run/gate-clear)"); echo "$_o"; echo "$_o" | grep -q "\"code\":\"BAD_RECORD\",\"detail\":\"$2\""; }
+unsigned() { nack BAD_RECORD root rootd "$(sed -n "1$1p" /run/gate-clear)" && echo "$out" | grep -q "\"detail\":\"$2\""; }
 newest() { ls $D | grep "^seg-[0-9]*\.jsonl$" | tail -n 1; }
 nsegs() { ls $D | grep -c "^seg-[0-9]*\.jsonl$"; }
 verify() { $A audit verify | tee /run/audit-verify.txt | grep -q "^audit verify: OK"; }

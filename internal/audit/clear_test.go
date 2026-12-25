@@ -245,13 +245,14 @@ func TestTaintSubject(t *testing.T) {
 			go func() { got <- answer(rootdProducer, s) }()
 			select {
 			case g := <-got:
+				b.s.mu.Unlock()
 				if g != want {
 					t.Errorf("%s, with the lock held: %s, want %s", when, g, want)
 				}
 			case <-time.After(5 * time.Second):
-				t.Errorf("%s: taint.subject waited for the lock", when)
+				b.s.mu.Unlock()
+				t.Fatalf("%s: taint.subject waited for the lock", when)
 			}
-			b.s.mu.Unlock()
 		}
 		if got := answer("agentboxd", s); got != fmt.Sprintf(`{"epoch":0,"subject":%q,"tainted":false}`, s) {
 			t.Errorf("a subject with no row: %s", got)

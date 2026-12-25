@@ -410,7 +410,7 @@ python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
 check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
   s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |
     sed -n "s/.*\"tainted\":true,\"epoch\":[0-9]*,\"since\":\([0-9]*\)[0-9][0-9][0-9]}.*/\1/p"); echo "auditd: tainted since $s, in seconds"
-  [ -n "$s" ] && grep -q "\"tainted\":true" $G/st.out && ! grep -qE "since|$s" $G/st.out'
+  [ -n "$s" ] && grep -q "\"result\":{.*\"taint\":{\"tainted\":true,\"workspaceBound\":[a-z]*}" $G/st.out && ! grep -qE "since|$s" $G/st.out'
 # about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
 # instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
 # 2/0 leave its bound, and so its limit, as they were. agentbox-git owns git/of and writes in it, as the service does:

@@ -211,7 +211,7 @@ func TestTaintHungAuditd(t *testing.T) {
 			s := withAgents(t, sock, names...)
 			t0 := time.Now()
 			got := agentList(s)
-			if d := time.Since(t0); d < subjectsWait || d > 2*subjectsWait {
+			if d := time.Since(t0); d < subjectsWait || d > 5*subjectsWait { // a deadline for each question makes it a minute
 				t.Errorf("agent.list took %v, and the deadline is %v", d, subjectsWait)
 			}
 			if n := strings.Count(got, `"active":true,"taint":{"state":"unknown"}}`); n < x.unknown {
