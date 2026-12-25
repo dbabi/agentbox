@@ -1,9 +1,9 @@
 #!/bin/sh
 # Kernel floor gate (#116, milestone 7; ARCHITECTURE.md §3.3 Updates and Fallback, §15 row 11-12) on the local QEMU VM:
 # arm64 UEFI, or with bios the amd64 one. Agent uk's tasks are real ones, each a sleep on the release's stub image.
-#   hack/kernel-gate.sh [uefi|bios] [install|index|fallback|lag ...]   default: install fallback lag (m7-kernel)
-# install   hack/gate.sh none: the unattended install and the release pipeline, then the test hooks and agent uk. gen-1 has
-#           two kernels, the ISO's and the newer one that the install took from Ubuntu's updates.
+#   hack/kernel-gate.sh [uefi|bios] [install|setup|index|fallback|lag ...]   default: install fallback lag (m7-kernel)
+# install   hack/gate.sh none: the unattended install and the release pipeline, then setup: the test hooks and agent uk. gen-1
+#           has two kernels, the ISO's and the newer one that the install took from Ubuntu's updates.
 # index     with no test index, a maint run records the kernel that Ubuntu's own resolute-security index names, as curl reads
 #           it there, and alerts nothing. The refresh needs Tailscale's repository (hack/preflight.sh), so this block isn't in
 #           the default.
@@ -108,8 +108,10 @@ hook() {
   [ $# = 0 ] || printf '%s\n' '[Service]' "Environment=$1" > $d/60-kernel-gate.conf
   systemctl daemon-reload && restart
 }
-restart() { systemctl restart agentbox-rootd.service agentboxd.service && within 60 served; }
-served() { $B gate list >/dev/null 2>&1; }
+# restart: rootd starts again as after a crash, alone. A plain systemctl restart would end every running task (#218)
+restart() { p=$(rootpid); systemctl kill -s KILL agentbox-rootd.service && within 60 again $p; }
+rootpid() { systemctl show -P MainPID agentbox-rootd.service; }
+again() { [ "$(rootpid)" != 0 ] && [ "$(rootpid)" != "$1" ] && $B gate list >/dev/null 2>&1; }
 maint() { $B maint > $N/maint.out; r=$?; cat $N/maint.out; [ $r = 0 ] && grep -q '"kernel":"checked"' $N/maint.out; }
 # nofence OUT CMD: CMD < $N/in > OUT 2>&1, with its exit status, and again while the quota fence, which a snapshot's delete
 # raises for a while (#230), is what refuses it
@@ -183,7 +185,7 @@ sys.stdout.write(b.decode())
 P
 . $N/lib.sh
 nohold
-hook
+hook; systemctl restart agentboxd.service
 $B agent list | grep -q '"name":"uk"' || $B agent add --name uk >/dev/null
 EOF
   log "PASS setup: the hooks and agent uk"
@@ -194,6 +196,7 @@ install)
   hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none $BOOT failed; see $VM/gate-$TAG.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)"
   setup ;;
+setup) setup ;;
 index)
   up
   vcheck "index: with no test index, a maint run refreshes the lists and records the one kernel that Ubuntu's resolute-security index names, as curl reads it there" <<'EOF'
@@ -345,7 +348,7 @@ EOF
 hook; systemctl stop gate-index.service; gpgconf --homedir $N/gnupg --kill all; rm -rf $W $N/gnupg; date -s "@$(( $(date +%s) - $(cat $N/days) * 86400 ))"; timedatectl set-ntp true; ! ss -Hltn 'sport = :8099' | grep .
 EOF
   ;;
-*) die "unknown scenario $s (install, index, fallback or lag)" ;;
+*) die "unknown scenario $s (install, setup, index, fallback or lag)" ;;
 esac; done
 ! running || { echo "== journal: rootd's kernel step and OS changes, health and the units that fetch and build, every boot" >>"$LOG"
   echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service -u "osbuild-apply@*" -u "osbuild-fetch@*" -u gate-index.service | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health" | tail -n 400; journalctl --no-pager -o short-iso -u agentbox-rootd.service | grep -e kernel -e " os: " -e "ALERT " -e "alert " -e "maint.run"' | root >>"$LOG" 2>&1 || :; }
