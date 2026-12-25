@@ -229,6 +229,8 @@ func TestBootChain(t *testing.T) {
 			[]string{"bootchain_retired 2"}, []string{"gen-2", "gen-3"}, []int{3}, ""},
 		{"it refuses another, and there is no previous shim", signed, func(b *box) { revoke(b, "gen-2") }, updated, "written gen-3 boot-2",
 			[]string{"bootchain_retired 2"}, []string{"gen-2", "gen-3"}, []int{3}, ""},
+		{"it refuses another, whose snapshot can't be deleted", signed, func(b *box) { revoke(b, "gen-2"); b.write(filepath.Join(b.dir, "fails-@gen-2"), "") }, stock, "failed gen-3",
+			[]string{"bootchain_retired 2", "bootchain_failed"}, []string{"gen-2", "gen-3"}, nil, "btrfs"},
 		{"it refuses another, and the previous shim can't be read", signed, func(b *box) {
 			revoke(b, "gen-2")
 			os.Mkdir(filepath.Join(shimDir, "shim"+efiArch+".efi.signed.previous"), 0o755)
@@ -500,14 +502,23 @@ func TestNewLoaderBoots(t *testing.T) {
 			t.Errorf("%v: the ESP has %s", err, b.esp())
 		}
 	})
-	t.Run("the ESP does not mount in that boot", func(t *testing.T) {
-		b, alerts := commit(t)
-		b.boots("boot-3", viaLive)
-		b.write(filepath.Join(procDir, "self/mountinfo"), "35 1 0:32 / /x rw - btrfs /dev/x rw\n")
-		if err := SettleBoot(); err == nil || b.esp() != updated || b.chain() != "written gen-3 boot-2" || len(*alerts) != 0 {
-			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
-		}
-	})
+	for name, lose := range map[string]func(b *box){
+		"the ESP does not mount in that boot": func(b *box) {
+			b.write(filepath.Join(procDir, "self/mountinfo"), "35 1 0:32 / /x rw - btrfs /dev/x rw\n")
+		},
+		"the firmware's BootCurrent is damaged in that boot": func(b *box) {
+			b.write(filepath.Join(firmwareDir, "efivars/BootCurrent-8be4df61-93ca-11d2-aa0d-00e098032b8c"), "\x06\x00\x00\x00\x1a\x00\x00")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, alerts := commit(t)
+			b.boots("boot-3", viaLive)
+			lose(b)
+			if err := SettleBoot(); err == nil || b.esp() != updated || b.chain() != "written gen-3 boot-2" || len(*alerts) != 0 {
+				t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
+			}
+		})
+	}
 	t.Run("the next trial's commit settles it first", func(t *testing.T) {
 		b, alerts := commit(t)
 		b.gen("gen-4")

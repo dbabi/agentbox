@@ -211,8 +211,8 @@ func writeCore(f *os.File, start, half int64, img, core []byte) error {
 	if _, err := f.ReadAt(old, 0); err != nil {
 		return err
 	}
-	// place readies core for the sector at, and returns the boot sector that loads it, both as grub-bios-setup makes them
-	// (GRUB's util/setup.c and include/grub/i386/pc/boot.h)
+	// place readies core for the sector at, and returns the boot sector that loads it, both as grub-bios-setup --no-rs-codes
+	// makes them (GRUB's util/setup.c and include/grub/i386/pc/boot.h)
 	place := func(at int64) []byte {
 		binary.LittleEndian.PutUint64(core[sectorSize-12:], uint64(at)+1) // the core's first sector loads the rest of it
 		boot := slices.Clone(img)

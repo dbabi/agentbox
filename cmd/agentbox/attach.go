@@ -76,7 +76,8 @@ func cmdAttach(args []string) error {
 	req := map[string]any{"op": "agent.attach", "name": *agent, "cli": *cli, "argv": extra, "rows": rows, "cols": cols, "term": os.Getenv("TERM"),
 		"ackControlChanges": *ack, "utf8": u8}
 	b, _ := json.Marshal(req)
-	c.SetDeadline(time.Now().Add(60 * time.Second))
+	// the control-path check can take a few minutes (#920)
+	c.SetDeadline(time.Now().Add(5 * time.Minute))
 	if _, err := c.Write(append(append(b, '\n'), typed...)); err != nil { // typed: rootd holds it for the session
 		return err
 	}

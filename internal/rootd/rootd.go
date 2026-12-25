@@ -582,6 +582,8 @@ type server struct {
 	// watched is agent -> the session id whose every token version this rootd process saw: after a restart a rescan
 	// can't match the versions the session rotated away, so it doesn't lift that block alone
 	watched sync.Map
+	// checks is agent -> one control-path check at a time (controls, #920)
+	checks keyLocks
 
 	// the qgroup fence (checkQuota); fenceMu also guards alerted
 	fenced       atomic.Bool
@@ -862,10 +864,11 @@ type request struct {
 	Reinstall bool   `json:"reinstall,omitempty"`
 }
 
-// peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups.
+// peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups, and hungUp of the connection (nil in a test: it stays).
 type peer struct {
 	uid    uint32
 	groups []uint32
+	gone   func(done <-chan struct{}) bool
 }
 
 type reply map[string]any
@@ -1116,7 +1119,7 @@ func (s *server) admin(r request, p peer) reply {
 	case "attach.rescan":
 		return s.rescan(r.Name, r.AckRestart)
 	case "attach.changes":
-		return s.changes(r.Name)
+		return s.changes(r.Name, p.gone)
 	case "egress.list":
 		l, err := resolve.LoadLists(s.cfg.EgressDir)
 		if err != nil {
