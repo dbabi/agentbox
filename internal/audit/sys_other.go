@@ -37,10 +37,11 @@ func peerCred(c *net.UnixConn) (uint32, int32, error) {
 const (
 	flagAppend    = 0x20
 	flagImmutable = 0x10
+	FlagNoCow     = 0x800000
 )
 
-func getFlags(*os.File) (int, error)      { return 0, nil }
-func addFlags(*os.File, int) error        { return nil }
+func GetFlags(*os.File) (int, error)      { return 0, nil }
+func AddFlags(*os.File, int) error        { return nil }
 func fallocate(f *os.File, n int64) error { return f.Truncate(n) }
 
 func availBytes(dir string) (uint64, error) {

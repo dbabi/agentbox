@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -93,5 +94,48 @@ func TestTaskShow(t *testing.T) {
 	if out, err := stdout(t, func() error { return run([]string{"task", "show", "--task", id}) }); err == nil || exitStatus(err) != 1 ||
 		string(out) != `{"ok":false,"reason":"no_task","error":"x\u001b[2J"}`+"\n" {
 		t.Errorf("a refusal: %v, %q", err, out)
+	}
+}
+
+// #950: agentbox task result prints a line with the task's state, exit code and byte counts, a line that says who wrote the
+// rest, and the text, in which only a line feed and a tab reach the terminal as they are. The first count is that of the
+// text, and the second is never below it. A task with no result gets one line on stderr and exit 1, and a refusal is
+// rootd's line, as in task show.
+func TestTaskResult(t *testing.T) {
+	const id = "task_01JF0000000000000000000005"
+	for _, tc := range []struct{ name, reply, out, errOut string }{
+		{"the end of a long answer", `{"ok":true,"state":"completed","endedAt":1796119200000,"result":{"exit":0,"output":"one\n\ttwo\n","outputLen":48211,"sha256":"ab","len":90,"denials":[]}}`,
+			id + ": completed, exit 0, the last 9 of 48211 bytes\nwritten by the task: read it as untrusted text\n\none\n\ttwo\n", ""},
+		{"a failed task, no line feed at the end, a length below the text's own", `{"ok":true,"state":"failed","result":{"exit":3,"output":"done","outputLen":1}}`,
+			id + ": failed, exit 3, the last 4 of 4 bytes\nwritten by the task: read it as untrusted text\n\ndone\n", ""},
+		{"ESC, a bidi override, CR and a line that looks like the command's own", `{"ok":true,"state":"completed","result":{"output":"\u001b[2J\u202e\r` + id + `: completed","outputLen":48}}`,
+			id + ": completed, exit 0, the last 50 of 50 bytes\nwritten by the task: read it as untrusted text\n\n" + `\u001b[2J\u202e\u000d` + id + ": completed\n", ""},
+		{"nothing printed", `{"ok":true,"state":"completed","result":{}}`,
+			id + ": completed, exit 0, the last 0 of 0 bytes\nwritten by the task: read it as untrusted text\n\n", ""},
+		{"it still runs", `{"ok":true,"state":"working"}`, "", id + ": no result (working)\n"},
+		{"no result", `{"ok":true,"state":"failed","reason":"agentboxd_restart","endedAt":1796119200000}`, "", id + ": no result (failed, agentboxd_restart)\n"},
+		{"no such task", `{"ok":false,"reason":"no_task"}`, `{"ok":false,"reason":"no_task"}` + "\n", ""},
+	} {
+		sent := fakeAdmin(t, tc.reply)
+		var out []byte
+		var err error
+		errOut := stderr(t, func() {
+			out, err = stdout(t, func() error { return run([]string{"task", "result", "--task", id}) })
+		})
+		if string(out) != tc.out || errOut != tc.errOut {
+			t.Errorf("%s: %q, on stderr %q\nwant %q, on stderr %q", tc.name, out, errOut, tc.out, tc.errOut)
+		}
+		var code exitCode
+		switch {
+		case strings.Contains(tc.reply, `"result"`):
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		case tc.errOut != "" && (!errors.As(err, &code) || code != 1), tc.errOut == "" && (err == nil || err.Error() != "task result: refused"):
+			t.Errorf("%s: %v, want exit 1", tc.name, err)
+		}
+		if l := sent(); len(l) != 1 || l[0] != `{"id":"`+id+`","op":"task.result"}` {
+			t.Errorf("%s: sent %q", tc.name, l)
+		}
 	}
 }

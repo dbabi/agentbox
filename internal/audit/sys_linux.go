@@ -51,13 +51,15 @@ func peerCred(c *net.UnixConn) (uid uint32, pid int32, err error) {
 	return cred.Uid, cred.Pid, nil
 }
 
-// Inode flags (chattr): setting either needs CAP_LINUX_IMMUTABLE, which only rootd has (§9).
+// Inode flags (chattr): setting either of the first two needs CAP_LINUX_IMMUTABLE, which only rootd has (§9).
 const (
-	flagAppend    = 0x20 // FS_APPEND_FL, linux/fs.h
-	flagImmutable = 0x10 // FS_IMMUTABLE_FL
+	flagAppend    = 0x20     // FS_APPEND_FL, linux/fs.h
+	flagImmutable = 0x10     // FS_IMMUTABLE_FL
+	FlagNoCow     = 0x800000 // FS_NOCOW_FL
 )
 
-func getFlags(f *os.File) (int, error) {
+// GetFlags is f's inode flags, as lsattr prints them.
+func GetFlags(f *os.File) (int, error) {
 	var v int32
 	_, _, e := unix.Syscall(unix.SYS_IOCTL, f.Fd(), unix.FS_IOC_GETFLAGS, uintptr(unsafe.Pointer(&v)))
 	if e != 0 {
@@ -66,8 +68,9 @@ func getFlags(f *os.File) (int, error) {
 	return int(v), nil
 }
 
-func addFlags(f *os.File, add int) error {
-	v, err := getFlags(f)
+// AddFlags sets the flags add on f, and keeps the ones it has.
+func AddFlags(f *os.File, add int) error {
+	v, err := GetFlags(f)
 	if err != nil || v&add == add {
 		return err
 	}
