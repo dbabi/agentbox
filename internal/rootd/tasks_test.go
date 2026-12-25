@@ -667,7 +667,7 @@ func TestProbedState(t *testing.T) {
 	if l := listed(); !strings.Contains(l, id) || strings.Contains(l, `"probed"`) {
 		t.Fatalf("task.list_live before task.probed: %s", l)
 	}
-	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: id}); rep["ok"] != true {
+	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: id, CLI: "claude", Version: "9.9.9"}); rep["ok"] != true {
 		t.Fatalf("task.probed: %v", rep)
 	}
 	if l := listed(); !strings.Contains(l, `"probed":true`) {
@@ -685,7 +685,7 @@ func TestProbedState(t *testing.T) {
 		t.Fatalf("a probe failure after task.probed: alerts %q, %d queued, sent %v", alerts, queued, r.types())
 	}
 	for _, x := range []string{id, ids.New(ids.Task)} { // ended, never registered
-		if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: x}); rep["ok"] == true {
+		if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: x, CLI: "claude", Version: "9.9.9"}); rep["reason"] != "no_task" {
 			t.Fatalf("task.probed for %s: %v", x, rep)
 		}
 	}
