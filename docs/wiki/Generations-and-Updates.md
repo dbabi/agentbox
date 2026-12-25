@@ -751,6 +751,7 @@ Everything else runs, so you can log in and change the OS. You get one alert, `A
 | Why | What to do |
 |---|---|
 | `kernel <kernel> is below this release's floor <version>` | [Get a newer kernel](#get-a-newer-kernel), or [roll back](#roll-back-to-an-older-generation) to a generation that has one. |
+| `kernel "<kernel>" is no Ubuntu kernel` | Agents run only on a kernel that Ubuntu built. [Roll back](#roll-back-to-an-older-generation) to a generation that has one. |
 | `the box booted <entry>, not the committed <entry>` | Wait. The box reboots into the committed entry by itself, about 15 minutes after the boot. |
 | `the boot can't be checked: <error>` | The error names what rootd can't read, such as `/bootpart/agentbox/committed`. Reboot, and look again. |
 

@@ -56,8 +56,8 @@ func (s *server) kernelNow() (n kernelNow, err error) {
 	if berr == nil {
 		n.release, n.entry = k, gens.Entry(gen, k)
 	}
+	t, terr := s.box().pending() // before the committed entry: a commit writes that first and removes the trial last
 	c, cerr := committedEntry()
-	t, terr := s.box().pending()
 	if n.entry == c {
 		terr = nil // whatever trial waits, this boot isn't its
 	}
