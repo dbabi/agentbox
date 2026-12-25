@@ -359,7 +359,6 @@ func TestSuites(t *testing.T) {
 	}
 	var suites []struct {
 		Name, Run string
-		Model     bool   // the run needs the pinned local model on the host
 		Fails     string // the open issue that fails it on GitHub's runners, so gates.yml's weekly run leaves it out
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
