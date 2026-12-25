@@ -477,8 +477,9 @@ func TestAuditExport(t *testing.T) {
 
 // #736: status on rootd-admin.sock replies {ok, release: {version, registryDigest}}, agentbox status's first section:
 // the release this rootd runs and the digest of the registry it checked at start. #755 adds its onfailure section: the
-// triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
-// adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet.
+// triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off, and with #983 what agentboxd,
+// here not there to ask, knows of the box's speed. #29 adds the OS lock's. #757 adds the task image's: here a test box's
+// own. #122 adds the agent CLIs': their floors, and here no task ran one yet.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -492,7 +493,7 @@ func TestStatusReply(t *testing.T) {
 	b, _ := json.Marshal(rep)
 	model := `{"bytes":675710816,"decide":"inactive","name":"Qwen2.5-0.5B-Instruct Q8_0","sha256":"` + llm.ModelSHA256 + `","state":"missing","task":"inactive","url":"` + llm.ModelURL + `"}`
 	clis := `{"claude":{"floor":"` + taskrun.CLIFloors["claude"] + `","state":"not seen"},"codex":{"floor":"` + taskrun.CLIFloors["codex"] + `","state":"not seen"},"opencode":{"floor":"` + taskrun.CLIFloors["opencode"] + `","state":"not seen"}}`
-	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","state":"off"},"image":{"image":"stub","state":"test image"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
+	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","speed":"unknown: agentboxd gave no answer: service not installed","state":"off","why":"its socket is missing"},"image":{"image":"stub","state":"test image"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
 		ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)
 	}

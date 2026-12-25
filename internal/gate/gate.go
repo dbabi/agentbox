@@ -126,6 +126,9 @@ type Server struct {
 	// Risk is decide's verdict on a side-effect op of a clean task (decide.Client.Risk, §5.5, #31). nil: no decide, as
 	// with its socket missing.
 	Risk func(ctx context.Context, op string, args map[string]any, deadline time.Time) (decide.Verdict, error)
+	// Speed, if set, answers rootd's decide call: whether this box is fast enough for decide (decide.Client.Speed, #983).
+	// Unset, it is an unknown call.
+	Speed func() decide.Speed
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -177,7 +180,7 @@ type task struct {
 // chain, trace, skills, canary} binds the task's gate socket; revoke{task} unlinks it, closes it and every connection
 // it accepted (§2.1); app.register{app, uid, owner} and app.revoke{app} do the same for an app's egress socket (Apps);
 // cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new
-// set's policyDigest, or its error with the old set kept.
+// set's policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed).
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -243,6 +246,12 @@ func (s *Server) Control(line []byte) map[string]any {
 		s.Policy.Store(set)
 		log.Printf("policy.reload: %s", set)
 		return map[string]any{"ok": true, "policyDigest": set.Digest()}
+	case "decide":
+		if s.Speed == nil {
+			break
+		}
+		v := s.Speed()
+		return map[string]any{"ok": true, "known": v.Known, "slow": v.Slow, "tookMs": v.Took.Milliseconds()}
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -68,7 +68,9 @@
 # decide     C-G7 on the real agentbox-llm@decide, with the pinned model the Mac staged (hack/llm-gate/model.sh): 102
 #            file.writes that only decide makes ask and 102 that only a missing Run permit does, in random order, 1 s or
 #            more apart, each leave at 2 s or more, 2000-2005 ms in the pad log, KS p > 0.01, 0 PAD_OVERRUN; and C-G5's
-#            byte comparison of the two causes, for file.write and gh.pr.comment.
+#            byte comparison of the two causes, for file.write and gh.pr.comment. A box that is too slow for the model
+#            (#983) has decide off and no ask from it: there the write that decide would make ask runs, and an ask from a
+#            missing permit has no label.
 # deploy     C-G7: A's app.deploy of the name of B's Service app asks for a new app and creates A's own; no output of A's,
 #            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone. It runs last:
 #            reading that log taints A's workspace, and the timing stages need A's asks clean.

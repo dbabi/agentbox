@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -27,7 +28,7 @@ import (
 var update = flag.Bool("update", false, "rewrite testdata/request.golden")
 
 // #31 TestRequestGolden: the body Risk sends, byte for byte, for an op with free text past TextMax, with a rune that
-// spans the cut, one with two free-text args and one with none. Each holds exactly its five fields: no tools, grammar,
+// spans the cut, one with two free-text args and one with none. Each holds exactly its six fields: no tools, grammar,
 // schema, template kwargs or any other field reaches the instance (the CVE watch's llama.cpp triage), and the model
 // sees at most 256 bytes of each free-text arg (§5.5), cut on a rune boundary. A structural value that is not one line
 // of printable ASCII shows as JSON, so it adds no line of its own.
@@ -54,7 +55,7 @@ func TestRequestGolden(t *testing.T) {
 		if err := json.Unmarshal(b, &m); err != nil {
 			t.Fatal(err)
 		}
-		if k := slices.Sorted(maps.Keys(m)); fmt.Sprint(k) != "[logprobs max_tokens messages temperature top_logprobs]" {
+		if k := slices.Sorted(maps.Keys(m)); fmt.Sprint(k) != "[cache_prompt logprobs max_tokens messages temperature top_logprobs]" {
 			t.Errorf("%s: the request's fields %v", c.op, k)
 		}
 		msgs := m["messages"].([]any)
@@ -128,13 +129,18 @@ func TestVerdicts(t *testing.T) {
 		{"two digits", decidetest.Reply("12", map[string]float64{"12": 1}), worst, false},
 		{"its digit not among the top", decidetest.Reply("3", map[string]float64{"1": 0.9}), worst, false},
 		{"not JSON", []byte("<html>"), worst, false},
-		{"no choice", []byte(`{"choices":[]}`), worst, false},
-		{"two choices", []byte(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":0,"top_logprobs":[{"token":"1","logprob":0}]}]}},` +
+		{"no choice", timed(`{"choices":[]}`), worst, false},
+		{"two choices", timed(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":0,"top_logprobs":[{"token":"1","logprob":0}]}]}},` +
 			`{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":0,"top_logprobs":[{"token":"1","logprob":0}]}]}}]}`), worst, false},
-		{"no logprobs", []byte(`{"choices":[{"message":{"content":"1"}}]}`), worst, false},
-		{"a token unlike its content", []byte(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"5","logprob":0,"top_logprobs":[{"token":"1","logprob":0}]}]}}]}`), worst, false},
-		{"a digit with no logprob", []byte(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":0,"top_logprobs":[{"token":"1","logprob":null}]}]}}]}`), worst, false},
-		{"a logprob a hair over 0", []byte(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":1e-7,"top_logprobs":[{"token":"1","logprob":1e-7}]}]}}]}`), Verdict{1, "routine", 1}, true},
+		{"no logprobs", timed(`{"choices":[{"message":{"content":"1"}}]}`), worst, false},
+		{"a token unlike its content", timed(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"5","logprob":0,"top_logprobs":[{"token":"1","logprob":0}]}]}}]}`), worst, false},
+		{"a digit with no logprob", timed(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":0,"top_logprobs":[{"token":"1","logprob":null}]}]}}]}`), worst, false},
+		{"a logprob a hair over 0", timed(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":1e-7,"top_logprobs":[{"token":"1","logprob":1e-7}]}]}}]}`), Verdict{1, "routine", 1}, true},
+		// #983: how much of the prompt the instance still held. An instance that started again held nothing
+		{"none of the prompt held", decidetest.Timed(decidetest.Digit(1, 0.95), 0, 0), Verdict{1, "routine", 0.9625}, true},
+		{"the fixed prompt held", decidetest.Timed(decidetest.Digit(1, 0.95), 80, 0), Verdict{1, "routine", 0.9625}, true},
+		{"a token more than the fixed prompt held", decidetest.Timed(decidetest.Digit(1, 0.95), 81, 0), worst, false},
+		{"no word of what it held", []byte(`{"choices":[{"message":{"content":"1"},"logprobs":{"content":[{"token":"1","logprob":0,"top_logprobs":[{"token":"1","logprob":0}]}]}}]}`), worst, false},
 	} {
 		v, err := Parse(c.reply)
 		if (err == nil) != c.ok || v.Risk != c.want.Risk || v.Label != c.want.Label || !near(v.P, c.want.P) {
@@ -143,6 +149,9 @@ func TestVerdicts(t *testing.T) {
 		checkDecideReply(t, c.reply) // FuzzDecideReply's body too
 	}
 }
+
+// timed is the reply b from an instance that held the fixed prompt.
+func timed(b string) []byte { return decidetest.Timed([]byte(b), Fixed, 100*time.Millisecond) }
 
 // serve serves h on a socket in a temp dir and returns its path.
 func serve(t *testing.T, h http.Handler) string {
@@ -186,7 +195,8 @@ func TestRisk(t *testing.T) {
 	off := New(filepath.Join(t.TempDir(), "llama.sock"))
 	off.busy = true // a call in flight: an off socket waits for no turn
 	t0 := time.Now()
-	if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Second)); !errors.Is(err, ErrOff) || v != (Verdict{}) || time.Since(t0) > 100*time.Millisecond {
+	if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Second)); !errors.Is(err, ErrOff) || err.Error() != "decide is off: no socket" ||
+		v != (Verdict{}) || time.Since(t0) > 100*time.Millisecond {
 		t.Errorf("no socket: %+v, %v after %v", v, err, time.Since(t0))
 	}
 
@@ -393,6 +403,83 @@ func TestLateCall(t *testing.T) {
 	c.release()
 	if err := <-got; !errors.Is(err, context.DeadlineExceeded) || c.busy {
 		t.Errorf("a turn that came as the deadline passed: %v, the instance still held: %v", err, c.busy)
+	}
+}
+
+// #983 TestReset: every question ends with a reset, the fixed prompt and "op" alone, before the instance gets another
+// one, and with no word of the op in it: after an answer, after one whose caller gave up at Cap, after a reply that is no
+// verdict and after an error. The instance never holds two requests.
+func TestReset(t *testing.T) {
+	texts := []string{"first", "slow", "bad", "error", "last"}
+	var mu sync.Mutex
+	var got []string
+	busy := 0
+	var c *Client
+	waiting := func(n int) func() bool {
+		return func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.busy && len(c.queue) == n }
+	}
+	c = New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, text, question := strings.Cut(string(b), `content:\n`)
+		text, _, _ = strings.Cut(text, `"`)
+		if !question {
+			text = "reset"
+			if want := `{"cache_prompt":true,"max_tokens":1,"messages":[{"content":` + quote(System) + `,"role":"system"},{"content":"op","role":"user"}],"temperature":0}`; string(b) != want {
+				t.Errorf("the reset %s", b)
+			}
+		}
+		mu.Lock()
+		got = append(got, text)
+		if busy++; busy > 1 {
+			t.Errorf("the instance got %q while it worked on the request before it", text)
+		}
+		mu.Unlock()
+		defer func() { mu.Lock(); busy--; mu.Unlock() }()
+		time.Sleep(20 * time.Millisecond) // time for a request that didn't wait
+		switch text {
+		case "first":
+			waitFor(t, waiting(len(texts)-1))
+		case "slow":
+			time.Sleep(Cap)
+		case "error":
+			w.WriteHeader(500)
+			return
+		case "bad":
+			w.Write(decidetest.Reply("Low", nil))
+			return
+		}
+		w.Write(decidetest.Digit(1, 0.95))
+	})))
+	var wg sync.WaitGroup
+	for i, text := range texts {
+		wg.Go(func() {
+			_, err := c.Risk(WithAgent(context.Background(), text), "file.write", map[string]any{"path": "/srv/web/a", "content": text}, time.Now().Add(time.Minute))
+			if (err == nil) != (text == "first" || text == "last") {
+				t.Errorf("%s: %v", text, err)
+			}
+		})
+		waitFor(t, waiting(i)) // so that they get their turns in this order
+	}
+	wg.Wait()
+	want := []string{}
+	for _, x := range texts {
+		want = append(want, x, "reset")
+	}
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(got) >= len(want) })
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("the instance got %q, want %q", got, want)
+	}
+}
+
+// waitFor waits up to 5 s for ok.
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nothing after 5 s")
+		}
 	}
 }
 

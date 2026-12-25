@@ -5,8 +5,8 @@
 # 5.38.0, storage 1.61.0, psgo 1.10.0, llama.cpp 8681, ntfy 2.11.0. The llama.cpp lines judge #287's instance: its
 # fixed llama-server flags, the one pinned model and keys' local path, which sends only its five fields to
 # /v1/chat/completions. They hold for decide's instance too (#31): its one client, agentboxd, sends only messages,
-# max_tokens, temperature, logprobs and top_logprobs to the same path (internal/decide/decide_test.go:
-# TestRequestGolden), so no field a line says keys drops reaches it either. The task image's build (#757) is the one
+# max_tokens, temperature, logprobs, top_logprobs and cache_prompt to the same path (internal/decide/decide_test.go:
+# TestRequestGolden), and no line counts on keys to drop one of these. The task image's build (#757) is the one
 # rootful podman, buildah and crun here: no network, a base ArchiveCheck passed, agentbox's seccomp profile, and the
 # release's own Containerfile, with no RUN --mount, on inputs mounted read-only.
 

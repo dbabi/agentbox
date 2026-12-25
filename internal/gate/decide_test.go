@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -116,6 +118,31 @@ func TestDecideAsks(t *testing.T) {
 				t.Errorf("%s: no receivedAt in %v", c.name, f)
 			}
 		}
+	}
+}
+
+// #983 TestDecideSlow: on a box that is too slow for decide, an op runs as Cedar says and its journal line says why. The
+// decide call answers what agentboxd knows of the box's speed; without a decide it is an unknown call.
+func TestDecideSlow(t *testing.T) {
+	v := decide.Speed{Known: true, Slow: true, Took: 812 * time.Millisecond}
+	r := newDecideRig(t, func(s *Server) { s.Speed = func() decide.Speed { return v } })
+	r.verdict, r.err = decide.Verdict{}, fmt.Errorf("%w: this box is too slow", decide.ErrOff)
+	var lb strings.Builder
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
+	_, fwd, _ := r.send(t, "file.write", cleanWrite)
+	if len(fwd) != 2 || fwd[1]["cedar"].(map[string]any)["outcome"] != "run" || fwd[1]["label"] != nil {
+		t.Errorf("to rootd: %v", fwd)
+	}
+	if want := "decide task=T1 agent=claude op=file.write off: this box is too slow, so no risk and no label"; !strings.Contains(lb.String(), want) {
+		t.Errorf("no journal line %q in %q", want, lb.String())
+	}
+	rep, _ := json.Marshal(r.s.Control([]byte(`{"call":"decide"}`)))
+	if want := `{"known":true,"ok":true,"slow":true,"tookMs":812}`; string(rep) != want {
+		t.Errorf("the decide call: %s, want %s", rep, want)
+	}
+	if rep := (&Server{}).Control([]byte(`{"call":"decide"}`)); rep["ok"] != false || rep["error"] != "unknown call" {
+		t.Errorf("the decide call with no decide: %v", rep)
 	}
 }
 

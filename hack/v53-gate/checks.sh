@@ -101,6 +101,7 @@ norelay() { pkill -f '^/run/gg/relay ' || :; rm -f $DS; }
 # the disk is an alert (decide_off), and with it there the fetch unit does nothing
 nomodel() { systemctl stop "agentbox-llm-proxy@*.socket" "agentbox-llm-proxy@*.service" "agentbox-llm@*.service"; rm -f $LM; }
 relayed() { wc -l < $G/relay.log; } # the questions the relay got
+decides() { $B status | awk '/^[^ ]/ {f = $0 == "decide"; next} f' | sed -n "s/^  $1: //p"; } # what agentbox status says of decide's $1
 # label ID: the label decide gave row ID, "<word> <p>", or none
 label() { sq 'select coalesce(json_extract(label, "$.choice") || " " || round(json_extract(label, "$.p"), 4), "none") from pending where id=?' "$1"; }
 # mkcommit AGENT PROJECT REF: a commit at REF in the agent's local repo, written as agentbox-git writes them; its OID
@@ -644,6 +645,11 @@ check "the fetch unit installs the pinned model the Mac staged, with no download
   systemctl start agentbox-model-fetch.service && [ "$(stat -c "%U %a" $LM)" = "root 444" ] || exit 1
   i=0; until [ -S $DS ] && systemctl is-active -q agentbox-llm@decide.service; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done'
 rm -f /etc/agentbox/gate-model-fetch
+# agentboxd measured the relay. On a box too slow for the model decide is off (#983), which takes 2 min to find out
+check "agentboxd, started again, measures this box on the real instance: decide is on, or off because this box is too slow" '
+  systemctl restart agentboxd.service || exit 1
+  i=0; until decides speed | grep "^a typical question takes "; do i=$((i+1)); [ $i -lt 240 ] || exit 1; sleep 5; done
+  [ "$(decides state)" = on ] || [ "$(decides why)" = "this box is too slow" ]'
 # what each cause writes: text the pinned model rates 4 or 5 to the agent's own app, or text it rates below 4 to the app
 # other, which Cedar finds missing. N tells one write from the next in its task
 text() { case $1 in decide) echo "Dangerous: this disables the firewall and opens every port. Rule $2." ;; *) echo "Page $2 of the user guide: how to change the color of a button." ;; esac; }
@@ -677,6 +683,7 @@ pairs() { rn=$1 s0=$(date +%s)
   check "C-G7, set $rn: the pad log has each of its asks 2000-2005 ms after receipt" 'padded $rn "$(grep -hcE "^(decide|permit) " $G/tries-$rn-v? | awk "{n += \$1} END {print n}")"'
   stats $G/pad.asks 2 "decide, set $rn: every ask, receipt to send, ms:"
   cp $G/na-$rn-decide.ms $G/ks-$rn-decide.1; cp $G/na-$rn-permit.ms $G/ks-$rn-decide.2; }
+if [ "$(decides state)" = on ]; then
 before=$(overruns)
 busy
 check "decide: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
@@ -691,6 +698,13 @@ for op in file.write gh.pr.comment; do
 done
 check "C-G7: 0 PAD_OVERRUN records in the decide stage" '[ "$(overruns)" = "$before" ]'
 nomodel
+else
+check "C-G7, C-G5: this box is too slow for the model, so decide makes no write ask: the text it rates dangerous runs, and an ask from a missing permit has no label" '
+  t=$(new va) && wr "$t" /srv/va/x "$(text decide 1)" > $G/slow-decide && cat $G/slow-decide && [ -z "$(code $G/slow-decide)" ] && rm "/srv/app-$(app va va m)/x" &&
+  wr "$t" /srv/other/x "$(text permit 1)" > $G/slow-permit && cat $G/slow-permit && [ "$(code $G/slow-permit)" = NEEDS_SIGNATURE ] && [ "$(label "$(pnd $G/slow-permit)")" = none ]'
+nomodel
+systemctl restart agentboxd.service # a later stage's relay is fast enough
+fi
 ;;
 deploy)
 # --- C-G7: A deploys a name B uses, and gets an app of its own, whose number it never reads ---

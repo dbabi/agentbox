@@ -42,22 +42,29 @@
 #          #639: under the forbid again, that client's Run of a clean task's repo.create, on the taint epochs
 #          agentboxd's Cedar read before the task tainted itself, is BUSY with no P and no repo, and the same request
 #          through the task's gate is DENIED_POLICY. The chain verifies.
-# decide   #31 (ARCHITECTURE.md §5.5, §10, Appendix D), agentboxd's decide on the real agentbox-llm@decide: the host
-#          stages the pinned model from its cache (hack/llm-gate/model.sh) for the fetch unit's root step to install, and
-#          the box half is hack/agentboxd-gate/decide.sh, with tasks rootd starts with no launch, its test file.write
-#          effect and the apps AGENTBOX_TEST_APPS makes. Only agentbox can connect to decide's socket. A tainted task's
-#          write makes no call to the instance and its ask has no label; pending get says "tainted task: no model
-#          summary". Of 40 benign writes (hack/agentboxd-gate/decide.py's, code, docs and config, more than half of them
-#          past the 256 bytes decide reads) at most 2 escalate; of 200 calls none fails or times out and p99 is 0.6 s or
-#          less; while another agent floods decide from 8 connections, the 40 escalate at most twice. Then a stand-in on
-#          decide's socket (hack/agentboxd-gate/standin) whose reply a marker in the text picks: risk 4 makes a clean
-#          write ask, with label suspicious at p 0.85 in its row only, which pending get prints after the footer under
-#          the untrusted heading, and which no task reply, ask.status or ntfy alert holds; a bad reply makes it ask with
-#          no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt); ask.quote, ask.batch and
-#          1,000 misses make no call, and each miss leaves 200-205 ms after rootd's receipt (its pad log). With no socket
-#          a clean write runs, rootd raises one ALERT decide_off and one ntfy alert, and status says decide is off. The
-#          model goes again after. The chain verifies. For a failed latency check, the log lists each slow call, the
-#          VM's CPU pressure and the model's time a prompt token, and .vm/decide-hostload.txt the host's load every 10 s.
+# decide   #31 and #983 (ARCHITECTURE.md §5.5, §10, Appendix D), agentboxd's decide on the real agentbox-llm@decide: the
+#          host stages the pinned model from its cache (hack/llm-gate/model.sh) for the fetch unit's root step to
+#          install, and the box half is hack/agentboxd-gate/decide.sh, with tasks rootd starts with no launch, its test
+#          file.write effect and the apps AGENTBOX_TEST_APPS makes. Only agentbox can connect to decide's socket.
+#          agentboxd measures the box, and agentbox status says that decide is on, or that it is off because this box is
+#          too slow, with the time a typical question takes. A tainted task's write makes no call to the instance and its
+#          ask has no label; pending get says "tainted task: no model summary". If decide is on: of 40 benign writes
+#          (hack/agentboxd-gate/decide.py's, code, docs and config, more than half of them past the 256 bytes decide
+#          reads) at most 2 escalate; of 200 calls none fails or times out and p99 is 0.6 s or less; while another agent
+#          floods decide from 8 connections, the 40 escalate at most twice; then an instance held to one CPU's time turns
+#          decide off. On a slow box, this one or made so, none of the 40 asks, and rootd raises one ALERT decide_slow and
+#          one ntfy alert. Then a stand-in on decide's socket (hack/agentboxd-gate/standin) whose reply a marker in the
+#          text picks: risk 4 makes a clean write ask, with label suspicious at p 0.85 in its row only, which pending get
+#          prints after the footer under the untrusted heading, and which no task reply, ask.status or ntfy alert holds; a
+#          bad reply makes it ask with no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt);
+#          ask.quote, ask.batch and 1,000 misses make no call, and each miss leaves 200-205 ms after rootd's receipt (its
+#          pad log). With no socket a clean write runs, rootd raises one ALERT decide_off and one ntfy alert, and status
+#          says decide is off. On the real instance again, with a loop on every CPU in the slice of an agent's tasks and
+#          one in that of its app, agentboxd starts again and decide stays on, a late answer being an ask, and so it does
+#          with an app that takes the CPUs only while decide answers. After a reboot with both loops running from before
+#          agentboxd's start it is on too. The model goes again after. The chain verifies. For a failed latency check, the
+#          log lists each slow call, the VM's CPU pressure and the model's time a prompt token, and .vm/decide-hostload.txt
+#          the host's load every 10 s.
 # After the last stage, agent remove takes gt, gc and decide's dt, dx and df off the box: host-gates runs its later
 # gates there, and quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.
@@ -553,8 +560,11 @@ decide)
     "$(ps -A -o pcpu= -o comm= | sort -rn | head -3 | awk '{c = $0; sub(/^ *[0-9.]+ +/, "", c); n = split(c, p, "/"); printf "%s %s%%  ", p[n], $1}')"; sleep 10; done \
     > "$VM/decide-hostload.txt" 2>&1 &
   hl=$!
-  { printf 'mkdir -p /run/dg && cat > /run/dg/decide.py <<"DGEOF"\n'; cat hack/agentboxd-gate/decide.py; printf 'DGEOF\n'
-    cat hack/agentboxd-gate/decide.sh; } | guest
+  for part in model busy reboot; do
+    [ $part != reboot ] || { b=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :; wait_boot "$b" 900 || die "no SSH after the reboot"; }
+    { printf 'mkdir -p /run/dg && cat > /run/dg/decide.py <<"DGEOF"\n'; cat hack/agentboxd-gate/decide.py; printf 'DGEOF\nPART=%s\n' $part
+      cat hack/agentboxd-gate/decide.sh; } | guest
+  done
   { kill $hl && wait $hl; } 2>/dev/null || : # the shell reports a killed job on stderr: not for the log
   ;;
 *) die "unknown stage $s (install, checks, cedar or decide)" ;;

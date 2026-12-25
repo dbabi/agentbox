@@ -82,6 +82,7 @@ func cmdAgentboxd(args []string) error {
 	send := func(rec map[string]any) error { return audit.Send(auditAgentboxdSock, rec) }
 	deny := &audit.Coalescer{Send: send} // Cedar's and the gate's own DENY records (§9, #457), flushed at each task's revoke
 	go deny.Run(context.Background())
+	decider := decide.New(llm.DecideSock)
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
 		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) },
 		CLIs:     slices.Sorted(maps.Keys(taskrun.CLIFloors)), // a task runs no agent CLI that has no floor (#122)
@@ -94,7 +95,7 @@ func cmdAgentboxd(args []string) error {
 			return lineCall(*rootdSock, map[string]any{"op": "budget.left", "task": task}, cedarWait)
 		},
 		// decide's instance (§5.5, #31): with no model there is no socket, and decide is off
-		Risk: decide.New(llm.DecideSock).Risk}
+		Risk: decider.Risk, Speed: decider.Speed}
 	s.Policy.Store(set)
 	if os.Getenv("AGENTBOX_TEST_CLI") == "sh" {
 		s.CLIs = append(s.CLIs, "sh") // test boxes only: the prompt runs as a shell script in the task
@@ -115,7 +116,8 @@ func cmdAgentboxd(args []string) error {
 		return err
 	}
 	sdNotify("READY=1")
-	go s.Triage() // the onfailure queue's triage tasks (#755)
+	go s.Triage()                            // the onfailure queue's triage tasks (#755)
+	go decider.Measure(context.Background()) // whether this box is fast enough for decide (#983)
 	return s.ServeControl(ctl)
 }
 
