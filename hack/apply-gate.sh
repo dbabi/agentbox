@@ -534,7 +534,8 @@ set -e
 rm -r /usr/lib/systemd/system/$WU /usr/lib/systemd/system/$WD /etc/systemd/system/$WU /etc/systemd/system/$WD /etc/systemd/system/$WD.d
 systemctl daemon-reload
 EOF
-  echo "rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"
+  # each health run, every 50 s, has rootd look at grub.cfg: one before the reboot would drop the entry that GRUB is to meet
+  echo "systemctl stop agentbox-health.timer agentbox-health.service && rm /bootpart/agentbox/gens/$M/vmlinuz-$K" | root >>"$LOG" 2>&1 || die "could not delete vmlinuz-$K"
   fallback "GRUB break (vmlinuz-$K deleted after update-grub)" 600
   check "GRUB break: rootd had osbuild-apply@ drop $E, whose vmlinuz is gone, from grub.cfg" 'echo "journalctl -b -o cat -u agentbox-rootd.service" | root | grep -F "os: grub.cfg lists $E, whose vmlinuz-$K is gone: osbuild-apply@" | grep -q -e "--fixgrub\$" && echo "! grep -qF $E /boot/grub/grub.cfg" | root'
   # the retention guard. rootd deletes a failed trial as it ends the row, so the leftover that a build prunes is made by
