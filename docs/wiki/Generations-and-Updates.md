@@ -8,7 +8,7 @@ If the trial does not boot, or does not pass the health check within 15 minutes,
 Nobody has to type anything at the console.
 
 > **Status:** built, and tested in QEMU virtual machines only.
-> OS changes through rootd passed their gates on amd64 UEFI with Secure Boot on, on a test branch. Their power cuts also pass in CI on amd64 legacy BIOS.
+> OS changes through rootd passed their gates on amd64 UEFI with Secure Boot on. Their power cuts also pass in CI on amd64 legacy BIOS.
 > On arm64 UEFI, the gates passed with milestone 1's `os apply`, which built the generation itself.
 > No real hardware has run it yet.
 > agentbox is early alpha. Do not use it in production.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106 and #155) on the local QEMU
-# VM, arm64 UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
+# VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/tasks-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so podman, the units, the seccomp
 #          profile and the PAM line arrive the real way.
@@ -19,7 +19,7 @@
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
 #            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs, hooks are off, and
 #            its MCP config names agentbox mcp alone (#101).
-#            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
+#            The real Claude Code CLI (hack/clis.sh's pin, as in attach-gate.sh) run without the
 #            task flags on the host runs the workspace SessionStart hook and .mcp.json server (the control); run the
 #            same way in a task (the image's managed settings) or as `--cli claude`, it runs neither. A skill's frontmatter hook needs a model turn, so only the shared
 #            disableAllHooks switch is checked for it;
@@ -99,7 +99,6 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/tasks-gate.txt" LOG="$VM/tasks-gate.log"
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -119,13 +118,8 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
-claude_pkg() {
-  pinned "$VM/claude/$CC" && return 0
-  mkdir -p "$VM/claude" && (cd "$VM/claude" && npm pack --silent "@anthropic-ai/claude-code-linux-arm64@2.1.330") >>"$LOG" 2>&1 ||
-    die "npm pack of the Claude Code CLI failed"
-  pinned "$VM/claude/$CC" || die "$CC does not match hack/SHA256SUMS"
-}
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 
 # signer: the laptop (#360). For each request the check block leaves in /run/tg-sign, the Mac's own agentbox approve
 # fetches the op over ssh, checks and shows it, types yes and signs its H with the VM key, approver #1 boxadmin; its
@@ -151,7 +145,6 @@ install)
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
-  claude_pkg
   # the laptop: in $L, the Mac's agentbox, built from this checkout, an ssh config with the VM key, and a HOME of its own
   L=$(mktemp -d /tmp/agentbox-tasks-gate.XXXXXX)
   trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null || :; kill ${WPID:-} 2>/dev/null || :; rm -rf "$L"' EXIT
@@ -160,7 +153,7 @@ checks)
   { printf 'Host tgbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$((2222 + ${AGENTBOX_VM_ID:-0}))" "$VM/id_vm"
     printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'; } > "$L/ssh.conf"
   up
-  hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
+  cli_copy claude /tmp/claude.tgz
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
   echo 'rm -rf /run/tg-sign && mkdir -m 0755 /run/tg-sign && chown boxadmin /run/tg-sign' | root || die "the laptop's request dir"
   signer >>"$LOG" 2>&1 &
@@ -644,13 +637,18 @@ check "#149: user@$U restarted while rootd runs; the next 3 tasks all start and 
 
 # --- #125: a reused pause PID ---
 PP=/run/user/$U/libpod/tmp/pause.pid
-# kill the pause process, then start an agent-uid process with no user namespace at its PID (ns_last_pid = PID-1).
-# The fork at the PID runs as root until setpriv drops to the agent uid, so wait for its exec of sleep first (#169)
-check "#125: pause process killed, and an agent-uid process outside its user namespace takes the PID" 'P=$(cat $PP) && kill -9 $P &&
-  while kill -0 $P 2>/dev/null; do sleep 0.1; done && i=0 && while [ $i -lt 500 ]; do echo $((P-1)) > /proc/sys/kernel/ns_last_pid
-    setpriv --reuid=$U --regid=$U --clear-groups sleep 600 </dev/null >/dev/null 2>&1 & q=$!; [ $q = $P ] && break; kill $q; i=$((i+1)); done &&
-  i=0 && until [ "$(cat /proc/$P/comm 2>/dev/null)" = sleep ]; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.1; done &&
-  [ "$(cat $PP)" = $P ] && [ "$(stat -c %u /proc/$P)" = $U ] && echo $P > /tmp/tg-reused'
+# take: kill the pause process, then start an agent-uid process with no user namespace at its PID (ns_last_pid = PID-1).
+# The fork at the PID runs as root until setpriv drops to the agent uid, so wait for its exec of sleep first (#169).
+# Another process can get the PID first and keep it, or a podman call can write a new pause.pid: then try again, twice
+check "#125: pause process killed, and an agent-uid process outside its user namespace takes the PID" 'take() { P=$(cat $PP) && kill -9 $P || return
+    i=0; while kill -0 $P 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    i=0; while echo $((P-1)) > /proc/sys/kernel/ns_last_pid
+      setpriv --reuid=$U --regid=$U --clear-groups sleep 600 </dev/null >/dev/null 2>&1 & q=$!; [ $q != $P ]; do kill $q; i=$((i+1)); [ $i -lt 500 ] || return; done
+    i=0; until [ "$(cat /proc/$P/comm 2>/dev/null)" = sleep ]; do i=$((i+1)); [ $i -lt 50 ] || return; sleep 0.1; done
+    [ "$(cat $PP)" = $P ] && [ "$(stat -c %u /proc/$P)" = $U ]; }
+  for n in 1 2 3; do take && echo $P > /tmp/tg-reused && exit
+    echo "try $n: pause.pid had $P and has $(cat $PP); at $P is $(ps -o uid=,comm= -p $P)"
+    kill $q 2>/dev/null; [ "$(cat $PP)" != $P ] || rm $PP; upod info >/dev/null; done; exit 1'
 check "  ... control: the agent's podman then fails with cannot set user namespace (the upstream bug)" '! pod info >/tmp/tg-userns 2>&1 && cat /tmp/tg-userns &&
   grep -q "cannot set user namespace" /tmp/tg-userns'
 check "  ... the next task still starts and completes; rootd removed the stale pause.pid and audited PAUSE_PID_STALE" 'rm -f $W/tp.done; t=$(new 2m < /tmp/tg-p) &&

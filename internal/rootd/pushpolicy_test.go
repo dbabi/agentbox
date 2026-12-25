@@ -894,10 +894,12 @@ func TestPushPolicyRender(t *testing.T) {
 func TestUnsignedSet(t *testing.T) {
 	g := newGitRig(t)
 	g.roomy(t)
-	ws := g.withSnapshots(t).ws
+	d := g.withSnapshots(t)
 	other := testApp(t, g.s.db, "claude", "other") // a deploy of web is then a new app's, which asks (#747)
-	g.withDeploy(t, ws)
-	withPlanner(t, g.s, g.dir) // on withDeploy's content store, which the os.pkg binders share (#739)
+	g.withDeploy(t, d.ws)
+	u := withPlanner(t, g.s, g.dir)             // on withDeploy's content store, which the os.pkg binders share (#739)
+	withBench(t, g.s, u, "claude").open(t, g.s) // and workbench.add_package's (#758)
+	g.s.tasks.cfg.Accounts = d
 	if err := g.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
@@ -933,7 +935,7 @@ func TestUnsignedSet(t *testing.T) {
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
 		"app.deploy": {"app": "web", "context": "ctx"}, "file.write": {"path": "/srv/other/x", "content": "c"},
 		"ask.batch":      {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
-		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}},
+		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}}, "workbench.add_package": {"packages": []any{"jq"}},
 		"os.unit.enable": {"unit": "x.service"}, "os.unit.disable": {"unit": "y.service"}, "os.rollback": {"gen": 1}}
 	unsigned := func() string {
 		var ran []string

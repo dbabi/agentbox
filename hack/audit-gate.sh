@@ -1,7 +1,7 @@
 #!/bin/sh
 # agentbox-auditd gates (PLAN.md milestone row 3, ARCHITECTURE.md §9, §5.2 taint fence) on the local QEMU VM.
 #   hack/audit-gate.sh [uefi|bios] [install] [audit]   default: both, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install, then firstboot installs the release that ships auditd, its
 #          producer sockets and rootd, which seals (make release, install.sh, systemd/), from --dev release URLs.
 # audit    on that box, as root: socket owners and modes, SO_PEERCRED; auditd down (stopped, or hung with a producer

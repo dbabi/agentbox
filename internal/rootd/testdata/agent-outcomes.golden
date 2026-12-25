@@ -43,7 +43,6 @@ app.restart NOT_FOUND_OR_NOT_OWNED floor
 app.restart POLICY_ERROR cedar
 app.restart ok
 app.rollback ASK_CAP{task_budget} floor
-app.rollback ASK_DENIED floor
 app.rollback DENIED_POLICY cedar
 app.rollback EFFECT_FAILED floor
 app.rollback INDETERMINATE floor
@@ -154,7 +153,6 @@ ask.quote item app.restart run
 ask.quote item app.rollback ask_cli signed
 ask.quote item app.rollback ask_cli tainted
 ask.quote item app.rollback deny ASK_CAP
-ask.quote item app.rollback deny ASK_DENIED
 ask.quote item app.rollback deny DENIED_POLICY
 ask.quote item app.rollback deny EFFECT_FAILED
 ask.quote item app.rollback deny INDETERMINATE
@@ -180,6 +178,7 @@ ask.quote item app.stop deny ASK_CAP
 ask.quote item app.stop deny ASK_DENIED
 ask.quote item app.stop deny DENIED_POLICY
 ask.quote item app.stop deny EFFECT_FAILED
+ask.quote item app.stop deny FLOOR_NEVER
 ask.quote item app.stop deny INDETERMINATE
 ask.quote item app.stop deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item app.stop deny POLICY_ERROR
@@ -315,7 +314,16 @@ ask.quote item repo.push deny POLICY_ERROR
 ask.quote item repo.push deny REF_OUTSIDE_NAMESPACE
 ask.quote item repo.push deny REMOTE_REJECTED
 ask.quote item repo.push run
-ask.quote item workbench.add_package deny FLOOR_NEVER
+ask.quote item workbench.add_package ask_cli signed
+ask.quote item workbench.add_package ask_cli tainted
+ask.quote item workbench.add_package deny ASK_CAP
+ask.quote item workbench.add_package deny ASK_DENIED
+ask.quote item workbench.add_package deny DENIED_POLICY
+ask.quote item workbench.add_package deny EFFECT_FAILED
+ask.quote item workbench.add_package deny INDETERMINATE
+ask.quote item workbench.add_package deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item workbench.add_package deny POLICY_ERROR
+ask.quote item workbench.add_package run
 ask.quote item workspace.restore ask_cli tainted
 ask.quote item workspace.restore ask_cli unchecked
 ask.quote item workspace.restore ask_phone unchecked
@@ -558,7 +566,20 @@ system.info BUSY floor
 system.info DENIED_POLICY cedar
 system.info FLOOR_NEVER{never_available} floor
 system.info ok result{appBases,arch,release}
-workbench.add_package FLOOR_NEVER{never_available} floor
+workbench.add_package ADMISSION_REJECTED{closure_too_large} floor
+workbench.add_package ADMISSION_REJECTED{own_cas_pending} floor
+workbench.add_package ASK_CAP{task_budget} floor
+workbench.add_package ASK_DENIED floor
+workbench.add_package BUSY floor
+workbench.add_package DENIED_POLICY cedar
+workbench.add_package EFFECT_FAILED floor
+workbench.add_package FLOOR_NEVER{protected_package} floor
+workbench.add_package INDETERMINATE floor
+workbench.add_package INVALID_ARGS floor
+workbench.add_package NEEDS_SIGNATURE floor
+workbench.add_package NOT_FOUND_OR_NOT_OWNED cedar
+workbench.add_package POLICY_ERROR cedar
+workbench.add_package ok
 workspace.restore ASK_CAP{task_budget} floor
 workspace.restore ASK_CAP{task_open} floor
 workspace.restore ASK_DENIED floor

@@ -2,7 +2,8 @@
 # logs every disk write and flush of a run, then replays the disk at a flush, as root in the agentbox-powercut
 # container (sudo podman). fidelity: atomic writes on a none box, btrfs check at the flushes, and four replayed boots.
 # cuts: apply-gate.sh's QMP cuts during os apply, then a logged run (an apply, a failed trial, task starts that snapshot
-# and prune) whose replayed disks must boot and settle. Weekly, and on a change to this job or the harness.
+# and prune) whose replayed disks must boot and settle. bootchain: a change of GRUB, and boots of the disk at every flush
+# of that write. Weekly, and on a change to these jobs or the harness.
 name: powercut
 on:
   schedule:
@@ -71,7 +72,13 @@ jobs:
             .vm/gate-*.log
             .vm/install.log
             .vm/boot-*.log
-  cuts:
+  apply:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {scenario: cuts, mode: tpm2}
+          - {scenario: bootchain, mode: none}
     runs-on: ubuntu-26.04
     timeout-minutes: 340
     steps:
@@ -94,11 +101,11 @@ jobs:
           curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
             curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
       # the BIOS grub mode: QMP cuts, then a logged run whose /bootpart writes powercut.sh grub reads as GRUB does
-      - run: hack/apply-gate.sh tpm2 bios install setup cuts
+      - run: hack/apply-gate.sh ${{ matrix.mode }} bios install setup ${{ matrix.scenario }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: powercut-cuts-amd64-bios
+          name: powercut-${{ matrix.scenario }}-amd64-bios
           retention-days: 30
           include-hidden-files: true
           path: |

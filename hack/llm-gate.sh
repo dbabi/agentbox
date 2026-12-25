@@ -1,5 +1,5 @@
 #!/bin/sh
-# Local LLM gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §6.3, §10; issue #287) on the local arm64 QEMU VM, none
+# Local LLM gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §6.3, §10; issue #287) on the local QEMU VM, none
 # mode, through the real llama-server 8681, the pinned model, keys, rootd and auditd.
 #   hack/llm-gate.sh [install|release|checks ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, which installs llama.cpp-tools.

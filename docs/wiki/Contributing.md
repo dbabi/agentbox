@@ -44,7 +44,7 @@ The `test` and `lint` checks must pass, and pull requests merge by squash only. 
 ### Apple Silicon Mac
 
 The Mac is the main test platform.
-The arm64 UEFI gates use macOS's hypervisor (HVF), so they run only on a Mac.
+Its UEFI VM is arm64 and uses macOS's hypervisor (HVF).
 
 1. Install the tools:
 
@@ -87,7 +87,7 @@ The arm64 UEFI gates use macOS's hypervisor (HVF), so they run only on a Mac.
 
 ### Linux
 
-CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main` and to `release/` branches, on pull requests, weekly and on manual dispatch. The amd64 BIOS gates run under KVM on the same events, except pull requests.
+CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main` and to `release/` branches, on pull requests, weekly and on manual dispatch. The amd64 BIOS install gates run under KVM on the same events, except pull requests.
 
 For the unit tests:
 
@@ -98,10 +98,10 @@ For the unit tests:
    sudo apt-get update && sudo apt-get install -y dash openssl minisign xorriso python3-yaml qemu-utils libslirp-dev libglib2.0-dev pkgconf gcc
    ```
 
-For the amd64 BIOS gates:
+For the VM gates, on an amd64 machine:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign make curl libslirp-dev libglib2.0-dev pkgconf gcc
+sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign make curl libslirp-dev libglib2.0-dev pkgconf gcc podman netcat-openbsd unzip
 test -w /dev/kvm && echo "kvm ok"
 ```
 
@@ -110,7 +110,9 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 - Use Ubuntu 26.04. The swtpm in Ubuntu 24.04 lacks an option that `hack/vm.sh` uses.
 - Keep the checkout under your home directory. Ubuntu's AppArmor profile for swtpm blocks writes to most places outside your home directory, such as `/srv` and `/opt`.
-- The arm64 UEFI gates do not run on Linux. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
+- The gates that run an agent CLI also need `npm`.
+- The phone gate and the app exposure gate run Chrome. Its sandbox needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+- The UEFI VM is amd64 there, not arm64. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
 
 ## Repo layout
 
@@ -134,7 +136,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
 | `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. The workspace credential scan, and the image check before every `podman load`. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
-| `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. |
+| `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. It also [adds packages to an agent's image](Architecture.md#adding-packages-to-an-agents-image) there. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
 | `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key or a session's own Claude login, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
 | `internal/llm/` | The local LLM's pinned model: its fetch in `fetch/`, and the root step that installs it. It also waits until the two instances that load the model are ready. No release ships the model. |
@@ -203,6 +205,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `gate.sh` | The install gates. |
 | `apply-gate.sh` | The `os apply` gates. |
 | `*-gate.sh`, `*-gate/` | The other VM gates, and the helpers some of them use, such as check scripts, stand-ins, probes and fake upstreams. [Testing and Gates](Testing-and-Gates.md) lists what each gate checks. |
+| `suites.json` | Every suite of VM gates: its name and its command. The `gates` workflow runs them all. A test fails if a gate, or a step of one, is missing here. |
+| `clis.sh` | The version of each agent CLI that the gates install, and how they fetch it. |
 | `vm.sh` | Runs the QEMU test VM. |
 | `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. `vm.sh` builds it. |
 | `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |
@@ -403,6 +407,7 @@ Then run the gate that covers what you changed:
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
 | `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |
+| `internal/rootd/workbench.go`, `internal/image/build/workbench.go`, `internal/image/own.go`, `cmd/agentbox/workbench.go` | `hack/workbench-gate.sh` |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
 | `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh`, and `hack/app-gate.sh`'s `egress` for an app's socket |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |
@@ -572,7 +577,7 @@ Test: <the test, and what it checks>
 
 - Open pull requests against `main`.
 - CI runs on every pull request and every push to `main` or a `release/` branch, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every such push, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios` and `hack/gate.sh tpm2+tang bios` under KVM.
-- CI does not run the arm64 UEFI gates or the `os apply` gates. If your change needs one, run it on a Mac. Put the command, the commit and the PASS and FAIL counts in the pull request.
+- CI runs no VM gate on a pull request, but for one that changes the VM scripts. If your change needs a gate, run it on a Mac or on an amd64 Linux machine with KVM. The weekly `gates` workflow runs all but three suites on `main`. Put the command, the commit and the PASS and FAIL counts in the pull request.
 - Never commit or attach `.vm/keys`, `.vm/id_vm`, a seed (`user-data`, `seed.iso` or a `.vm/gate-seed-*` directory), a `recovery.key` or a `luks.key`. The gate logs (`.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log`, `.vm/boot-*.log`) are safe to attach. CI uploads the same files. A seed holds the admin password hash. `.gitignore` covers `recovery.key`, `luks.key`, `.vm/` and a `seed/` folder at the repo root, but check `git status` before you commit.
 - Do not put the details of a security problem in a public issue. [Security Model](Security-Model.md) says how to report it privately.
 
