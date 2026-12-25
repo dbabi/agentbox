@@ -60,13 +60,14 @@ func (a Agent) UserDropIn() string { return userDropIn(a.XDG(), "") }
 // QUADLET_UNIT_DIRS names the app's root-owned Quadlet dir alone, so Quadlet reads no unit from a dir the app's uid can
 // write (it would read /run/user/<uid>/containers/systemd first) nor from /etc/containers/systemd/users (§4.2).
 // The Environment= line keeps podman small, as each of its calls runs in the app's part of RAM (MinAppPart): on arm64
-// glibc's malloc asks for huge pages since 2.43, which took half as much again, and podman's own heap may grow by half,
-// not double, before Go collects it. No container sees either: podman hands its environment to none. OOMScoreAdjust= is
-// 0, as for the box's own services, not a user manager's usual 100: so the pod's units can have 0 too (apprun.Files).
+// glibc's malloc asks for huge pages since 2.43, which took half as much again, and podman's own heap may grow by a
+// quarter, not double, before Go collects it. No container sees either: podman hands its environment to none.
+// OOMScoreAdjust= is 0, as for the box's own services, not a user manager's usual 100: so the pod's units can have 0 too
+// (apprun.Files).
 func (a App) UserDropIn() string {
 	return userDropIn(a.XDG(), "Wants=agentbox-proxy.service\nAfter=agentbox-proxy.service\n") +
 		"Environment=QUADLET_UNIT_DIRS=" + a.XDG() + "/config/containers/systemd\n" +
-		"Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=0 GOGC=50\nOOMScoreAdjust=0\n"
+		"Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=0 GOGC=25\nOOMScoreAdjust=0\n"
 }
 
 // userDropIn is the user@ drop-in of a user whose XDG dirs are xdg, with unit's lines after the [Unit] lines all have.
@@ -116,8 +117,8 @@ func AppSliceDropIn(n int) string {
 }
 
 // MinAppPart is the least RAM a live app's part may be (#926). A deploy's podman calls run in the part of the app they
-// are for. From the release's own base a new app takes 48 MiB and a redeploy beside a small app 64, measured on amd64 and
-// arm64; 8 more are for an app that holds more.
+// are for. From the release's own base a new app takes 44 MiB and a redeploy beside a small app 60, measured on amd64 and
+// arm64; 12 more are for an app that holds more.
 const MinAppPart = 72 << 20
 
 // MaxApps is how many live apps a box with ram bytes of RAM holds: as many as leave each a part (AppSliceDropIn) of at

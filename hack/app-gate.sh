@@ -1397,7 +1397,7 @@ EOF
     vcheck "  ... it builds and runs, and all $n of rl's apps answer; its process has OOM score 0, and podman's memory settings are its user manager's and not its own" <<EOF
 waitst $id executed 900 && [ "\$(units rl $a)" = "active active active " ] && lserve || exit 1
 u=\$(auid rl $a); for f in memory.max memory.peak memory.events; do parts \$f | grep "^\$u " | xargs echo \$f; done
-actl rl $a show-environment | grep -xc -e GLIBC_TUNABLES=glibc.malloc.hugetlb=0 -e GOGC=50 | grep -qx 2 && p=\$(pgrep -u \$u -f '^/app/probe serve') && [ "\$(cat /proc/\$p/oom_score_adj)" = 0 ] &&
+actl rl $a show-environment | grep -xc -e GLIBC_TUNABLES=glibc.malloc.hugetlb=0 -e GOGC=25 | grep -qx 2 && p=\$(pgrep -u \$u -f '^/app/probe serve') && [ "\$(cat /proc/\$p/oom_score_adj)" = 0 ] &&
   tr '\\0' '\\n' < /proc/\$p/environ > \$G/env && grep -q ^PATH= \$G/env && ! grep -e ^GLIBC_TUNABLES= -e ^GOGC= \$G/env
 EOF
     ! failed || die "$a does not run; see $OUT and $LOG"

@@ -324,7 +324,7 @@ func TestDropIns(t *testing.T) {
 	want += "Environment=QUADLET_UNIT_DIRS=/var/lib/agentbox/control/xdg/app-7/config/containers/systemd\n"
 	// #926: podman in the app's part of RAM asks for no huge pages, and collects its heap sooner; the pod's units may have
 	// the box's own OOM score, 0
-	want += "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=0 GOGC=50\nOOMScoreAdjust=0\n"
+	want += "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=0 GOGC=25\nOOMScoreAdjust=0\n"
 	if d := app.UserDropIn(); d != want || app.userDropIn() != "/etc/systemd/system/user@71007.service.d/50-agentbox.conf" ||
 		app.sliceDropIn() != "/etc/systemd/system/user-71007.slice.d/50-agentbox.conf" {
 		t.Errorf("an app's user@ drop-in:\n%s\nwant\n%s", d, want)
