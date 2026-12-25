@@ -563,6 +563,13 @@ func TestOSReads(t *testing.T) {
 	if got := list(); got != kept+"]}" {
 		t.Errorf("os.generations = %s", got)
 	}
+	committedEntry = func() (string, error) { return "agentbox-gen-2-7.0.0-40-generic", nil } // apt put 7.0.0-43 there since
+	booted = func() (string, string, error) { return "gen-2", "7.0.0-40-generic", nil }
+	if got, want := list(), strings.Replace(kept, "7.0.0-43", "7.0.0-40", 1)+"]}"; got != want {
+		t.Errorf("os.generations with a newer kernel in the committed generation = %s, want %s", got, want)
+	}
+	committedEntry = func() (string, error) { return "agentbox-gen-2-7.0.0-43-generic", nil }
+	booted = func() (string, string, error) { return "gen-2", "7.0.0-43-generic", nil }
 	r.s.osb.doomed = func([]int) ([]int, error) { return nil, errors.New("grubenv") } // unknown: it lists each one there is
 	if got := list(); got != kept+`,{"booted":false,"committed":false,"gen":3,"kernel":"7.0.0-44-generic"}]}` {
 		t.Errorf("os.generations with an unreadable grubenv = %s", got)

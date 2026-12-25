@@ -102,31 +102,35 @@ func (r *kernelRig) refused(t *testing.T, name string, has ...string) {
 }
 
 // TestKernelStale: a kernel is behind from the box's first sight of any newer signed one, whatever newer ones come after
-// it and however often it looks. At 7 days that alerts, once. Past 14 no agent starts, and the refusal names the way out.
-// A boot into the newest kernel ends it, and the next newer one counts and alerts afresh.
+// it and however often it looks. At 7 days that alerts, once for each kernel the box runs. Past 14 no agent starts, and the
+// refusal names the way out. A boot into the newest kernel ends it, and the next newer one counts and alerts afresh.
 func TestKernelStale(t *testing.T) {
 	r := newKernelRig(t)
-	step := func(d float64, alerts int, has ...string) {
+	var alerts []string // the days of each so far
+	step := func(d float64, has ...string) {
 		t.Helper()
 		if k := r.night(t, d); k != "checked" {
 			t.Errorf("day %v: maint.run's kernel step: %s", d, k)
 		}
-		recs, ntfy := r.sent(t, "kernel_stale", "Run agentbox os update")
-		if len(recs) != alerts || ntfy != alerts || slices.ContainsFunc(recs, func(a string) bool { return a != "map[days:7]" }) {
-			t.Errorf("day %v: ALERT kernel_stale %v and %d ntfy alerts, want %d", d, recs, ntfy, alerts)
+		if recs, ntfy := r.sent(t, "kernel_stale", "Run agentbox os update"); !slices.Equal(recs, alerts) || ntfy != len(alerts) {
+			t.Errorf("day %v: ALERT kernel_stale %v and %d ntfy alerts, want %v", d, recs, ntfy, alerts)
 		}
 		r.refused(t, fmt.Sprint("day ", d), has...)
 	}
-	step(0, 0) // resolute-security has the kernel that runs
+	step(0) // resolute-security has the kernel that runs
 	r.lists("7.0.0-48")
-	step(1, 0)
+	step(1)
 	r.lists("7.0.0-56")
-	step(5, 0)
-	step(7.99, 0)
-	step(8, 1)
-	step(9, 1)
-	step(15, 1)
-	step(15.01, 1, "kernel 7.0.0-43-generic is old", "14 days ago", "agentbox os update")
+	step(5)
+	step(7.99)
+	alerts = []string{"map[days:7]"}
+	step(8)
+	step(9)
+	step(15)
+	step(15.01, "kernel 7.0.0-43-generic is old", "14 days ago", "agentbox os update")
+	r.s.cfg.KernelFloor = "7.0.0-44"
+	r.refused(t, "below the floor too", "below this release's floor 7.0.0-44")
+	r.s.cfg.KernelFloor = ""
 	var rows string
 	must(t, r.s.db.QueryRow(`SELECT group_concat(flavor || ' ' || version || ' ' || ((first_seen_ms - ?) / 86400000), ', ' ORDER BY first_seen_ms) FROM kernel_seen`,
 		r.t0.UnixMilli()).Scan(&rows))
@@ -141,17 +145,38 @@ func TestKernelStale(t *testing.T) {
 		t.Errorf("status's kernel section: %v", st)
 	}
 
-	was := booted
-	booted = func() (string, string, error) { return "gen-3", "7.0.0-56-generic", nil }
+	was, boot := booted, func(k string) {
+		booted = func() (string, string, error) { return "gen-3", k, nil }
+		r.committed = gens.Entry("gen-3", k)
+	}
 	t.Cleanup(func() { booted = was })
-	r.committed = gens.Entry("gen-3", "7.0.0-56-generic")
-	step(16, 1)
+	boot("7.0.0-48-generic") // newer, and behind by itself since day 5
+	alerts = append(alerts, "map[days:10]")
+	step(15.5)
+	step(16)
+	boot("7.0.0-56-generic")
+	step(17)
 	if n := r.n(t, `SELECT count(*) FROM task_alerts`); n != 0 {
 		t.Errorf("a current kernel leaves %d task_alerts rows", n)
 	}
 	r.lists("7.0.0-57")
-	step(20, 1)
-	step(27, 2)
+	step(20)
+	alerts = append(alerts, "map[days:7]")
+	step(27)
+	_, err := r.s.db.Exec(`DROP TABLE kernel_seen`)
+	must(t, err)
+	r.refused(t, "no kernel_seen", "kernel_seen can't be read")
+}
+
+// TestKernelClock: a first sight that a clock running ahead put in the future moves back to the first run with a right one.
+func TestKernelClock(t *testing.T) {
+	r := newKernelRig(t)
+	r.lists("7.0.0-48")
+	r.date, r.stale = r.t0.Format(time.RFC1123), true
+	r.night(t, 400)
+	r.night(t, 1)
+	r.night(t, 16)
+	r.refused(t, "15 days after the clock was right", "15 days ago")
 }
 
 // TestKernelDays: both limits are budgets.toml's, or the defaults while it doesn't parse. An alert never comes later than
@@ -356,6 +381,11 @@ func TestKernelTestIndex(t *testing.T) {
 	bad = false
 	if k := r.night(t, 1); k != "checked" || r.n(t, `SELECT count(*) FROM kernel_seen`) != 1 || r.n(t, `SELECT count(*) FROM kernel_seen WHERE version='7.0.0-99'`) != 1 {
 		t.Errorf("the test index's kernel is not the one kernel_seen has: the kernel step %s", k)
+	}
+	r.stale = true
+	r.night(t, 9)
+	if recs, ntfy := r.sent(t, "lists_stale", "For 8 days"); !slices.Equal(recs, []string{"map[days:8]"}) || ntfy != 1 {
+		t.Errorf("a test index 8 days old: ALERT lists_stale %v and %d ntfy alerts", recs, ntfy)
 	}
 	if n := strings.Count(last, "deb "); n != 1 || !strings.Contains(last, "http://t.example/ubuntu resolute-security main") {
 		t.Errorf("the kernel step's lists unit reads %q", last)

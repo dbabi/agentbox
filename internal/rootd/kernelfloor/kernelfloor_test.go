@@ -150,6 +150,7 @@ func TestFloor(t *testing.T) {
 		{c, c, tr, "7.0.0-43", ""},
 		{tr, c, tr, "7.0.0-48", ""},
 		{tr, tr, tr, "7.0.0-48", ""}, // committed, and pending.json not yet gone
+		{"agentbox-gen-3-7.0.0-100-generic", "agentbox-gen-3-7.0.0-100-generic", "", "7.0.0-43", ""}, // versions, not strings
 		{c, c, "", "7.0.0-44", "below this release's floor 7.0.0-44"},
 		{c, c, "", "7.0.1-1", "below this release's floor 7.0.1-1"},
 		{tr, c, tr, "7.0.0-49", "below this release's floor 7.0.0-49"},

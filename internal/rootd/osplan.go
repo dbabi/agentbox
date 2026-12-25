@@ -662,15 +662,17 @@ var (
 )
 
 // generations is os.generations' rows (ops.KindGenerations), from the records on disk: each generation's boot dir on
-// /bootpart with its newest kernel, whether it is the committed one, and whether it runs, oldest first, at most the
-// newest 64. One that the next build prunes, as a failed trial, and a dir with no kernel are left out: a rollback can't go
-// to them (#743).
+// /bootpart with the kernel it boots, whether it is the committed one, and whether it runs, oldest first, at most the
+// newest 64. That is its newest kernel, but the committed entry's own for the committed one: apt, run by hand, may have
+// put a newer one there since (#116). One that the next build prunes, as a failed trial, and a dir with no kernel are left
+// out: a rollback can't go to them (#743).
 func (s *server) generations() ([]map[string]any, error) {
 	es, err := os.ReadDir(gensDir)
 	if err != nil {
 		return nil, err
 	}
 	c, _ := committedEntry()
+	cg, ck, _ := gens.ParseEntry(c)
 	bg, bk, _ := booted()
 	type gen struct {
 		n int
@@ -695,6 +697,9 @@ func (s *server) generations() ([]map[string]any, error) {
 			names = append(names, f.Name())
 		}
 		if ks := gens.Kernels(names); len(ks) > 0 {
+			if gens.Gen(n) == cg {
+				ks[0] = ck
+			}
 			all = append(all, gen{n, ks[0]})
 		}
 	}
@@ -705,7 +710,6 @@ func (s *server) generations() ([]map[string]any, error) {
 	rows := []map[string]any{}
 	for _, g := range all {
 		name := gens.Gen(g.n)
-		cg, _, _ := gens.ParseEntry(c)
 		row := map[string]any{"gen": int64(g.n), "kernel": g.k, "committed": cg == name, "booted": bg == name && bk == g.k}
 		if !ops.KindGenerations.Valid([]any{row}) {
 			return nil, fmt.Errorf("generation %s: kernel %q", name, g.k)

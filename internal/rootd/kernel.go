@@ -142,7 +142,9 @@ func (s *server) watchKernel() (err error) {
 	now := s.clock()
 	next, listed, err := s.nextKernels()
 	for flavor, version := range next {
-		if _, err := s.db.Exec(`INSERT OR IGNORE INTO kernel_seen VALUES(?,?,?)`, flavor, version, now.UnixMilli()); err != nil {
+		// min: the clock may have been ahead at the first sight, and a day that is still to come would never count
+		if _, err := s.db.Exec(`INSERT INTO kernel_seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET first_seen_ms=min(first_seen_ms, excluded.first_seen_ms)`,
+			flavor, version, now.UnixMilli()); err != nil {
 			return err
 		}
 	}
