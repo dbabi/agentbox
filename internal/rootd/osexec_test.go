@@ -45,15 +45,17 @@ type osSim struct {
 	armed     bool             // an arm with an error still armed the trial
 	during    func(mode string)
 	flocked   bool
-	onFlock   func()           // runs as the flock is taken: another OS change was faster
-	emptied   bool             // a cut left grubenv empty: no saved_entry
-	stale     string           // what gens.StaleGrub says
-	loader    bool             // a new boot loader waits for this boot's --settle
-	marks     gens.BootMarks   // what the next build's result says of the boot loader
-	services  bool             // the next build's plan has ntfy: its result says serviceState
-	ctlErr    map[string]error // each systemctl verb's error
-	qgroups   string           // "bad" once a snapshot leaves them inconsistent, for good
-	runs      string           // the ActiveState of the active units; "" is active
+	onFlock   func()            // runs as the flock is taken: another OS change was faster
+	emptied   bool              // a cut left grubenv empty: no saved_entry
+	stale     string            // what gens.StaleGrub says
+	loader    bool              // a new boot loader waits for this boot's --settle
+	marks     gens.BootMarks    // what the next build's result says of the boot loader
+	services  bool              // the next build's plan has ntfy: its result says serviceState
+	ctlErr    map[string]error  // each systemctl verb's error
+	qgroups   string            // "bad" once a snapshot leaves them inconsistent, for good
+	runs      string            // the ActiveState of the active units; "" is active
+	unitState map[string]string // each unit's UnitFileState (#743)
+	kernel    string            // the newest kernel of each kept generation
 	net       gens.Net
 	netAfter  string // the last line of log when rootd read net
 }
@@ -83,9 +85,10 @@ func newOSSim(t *testing.T) *osSim {
 	t.Helper()
 	m := &osSim{osRig: newOSRig(t), gen: "gen-3", boot: "boot-1", disk: []int{1, 2, 3}, failed: map[string]*gens.Failed{}, free: 50 << 30, bootDir: 200 << 20,
 		bootFree: 3 << 30, active: map[string]bool{}, applyErr: map[string]error{}, ctlErr: map[string]error{}}
-	m.committed = gens.Entry("gen-3", genKernel)
-	savedC := committedEntry
-	t.Cleanup(func() { committedEntry = savedC })
+	m.committed, m.kernel = gens.Entry("gen-3", genKernel), genKernel
+	savedC, savedR := committedEntry, unitRoot
+	t.Cleanup(func() { committedEntry, unitRoot = savedC, savedR })
+	m.unitDirs(t)
 	booted = func() (string, string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.gen, genKernel, nil } // withPlanner restores it
 	committedEntry = func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.committed, nil }
 	m.s.osb = &osBox{dir: filepath.Join(m.dir, "os"),
@@ -103,6 +106,22 @@ func newOSSim(t *testing.T) *osSim {
 		stale:  func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.stale, nil },
 		loader: func() (bool, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.loader, nil },
 		last:   func() (int, error) { m.mu.Lock(); defer m.mu.Unlock(); return slices.Max(m.disk), nil },
+		doomed: func(all []int) ([]int, error) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return gens.Prune(all, []int{m.committedGen()}, nil), nil
+		},
+		target: func(g string) (string, string, error) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			switch n, _ := gens.GenNum(g); {
+			case n == m.committedGen():
+				return "", g + ": the committed generation", nil
+			case !slices.Contains(m.disk, n):
+				return "", g + ": not kept", nil
+			}
+			return m.kernel, "", nil
+		},
 		flock: func(bool) (func(), error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -124,20 +143,22 @@ func newOSSim(t *testing.T) *osSim {
 		net: func() gens.Net {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			m.netAfter = m.log[len(m.log)-1]
+			if n := len(m.log); n > 0 { // a rollback builds nothing before
+				m.netAfter = m.log[n-1]
+			}
 			return m.net
 		},
 		apply:     m.apply,
 		flockWait: 10 * time.Millisecond, rebootWait: time.Minute}
 	m.s.cfg.Systemctl = func(args ...string) ([]byte, error) {
 		if args[0] == "show" {
-			st := "inactive"
+			st, unit := "inactive", args[len(args)-1]
 			m.mu.Lock()
-			if m.active[args[len(args)-1]] {
+			defer m.mu.Unlock()
+			if m.active[unit] {
 				st = cmp.Or(m.runs, "active")
 			}
-			m.mu.Unlock()
-			return []byte("ActiveState=" + st + "\n"), nil
+			return []byte("ActiveState=" + st + "\nUnitFileState=" + m.unitState[unit] + "\n"), m.ctlErr["show"]
 		}
 		m.add("systemctl " + strings.Join(args, " "))
 		m.mu.Lock()
@@ -163,9 +184,40 @@ func newOSSim(t *testing.T) *osSim {
 	return m
 }
 
+// committedGen is the committed generation's number. The caller holds mu.
+func (m *osSim) committedGen() int {
+	g, _, _ := gens.ParseEntry(m.committed)
+	n, _ := gens.GenNum(g)
+	return n
+}
+
+// unitDirs makes the running generation's unit dirs, with what enables each unit as systemd says it (#743).
+func (m *osSim) unitDirs(t *testing.T) {
+	t.Helper()
+	unitRoot = filepath.Join(m.dir, "root")
+	for _, u := range []string{"ssh.service", "nftables.service", "agentbox-firewall.service", "debug-shell.service", "fstrim.timer", "e2scrub_all.timer", "cron.service",
+		"getty@.service", "rescue.service", "linked.service"} {
+		p := filepath.Join(unitRoot, "usr/lib/systemd/system", u)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte("[Unit]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.MkdirAll(filepath.Join(unitRoot, "etc/systemd/system"), 0o755)
+	for l, to := range map[string]string{"usr/lib/systemd/system/sshd.service": "ssh.service", "usr/lib/systemd/system/crond.service": "cron.service",
+		"etc/systemd/system/linked.service": "/opt/linked.service", "etc/systemd/system/masked.timer": "/dev/null"} {
+		if err := os.Symlink(to, filepath.Join(unitRoot, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.unitState = map[string]string{"ssh.service": "enabled", "nftables.service": "enabled", "agentbox-firewall.service": "enabled", "debug-shell.service": "disabled",
+		"fstrim.timer": "disabled", "e2scrub_all.timer": "enabled", "cron.service": "enabled", "getty@tty2.service": "disabled", "rescue.service": "static",
+		"linked.service": "enabled", "masked.timer": "masked"}
+}
+
 // apply is an osbuild-apply@ unit on the stand-in box.
 func (m *osSim) apply(u gens.ApplyUnit) error {
-	m.add(u.Mode + " " + u.Gen)
+	m.add(strings.TrimSpace(strings.Join([]string{u.Mode, u.Gen, u.Action, u.Unit}, " ")))
 	if _, err := u.Argv(); err != nil {
 		return err
 	}
@@ -184,17 +236,13 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if err != nil {
 			return err
 		}
-		b, err := osplan.ParseBound(raw)
-		if err != nil || b.ClosureHash != u.Closure {
-			return fmt.Errorf("the job's closure %s (%v)", b.ClosureHash, err)
-		}
-		for _, d := range b.Debs {
-			if _, err := os.Stat(filepath.Join(u.Debs, d.File)); err != nil {
-				return err
+		if u.Unit != "" {
+			var b gens.UnitBound
+			if err := json.Unmarshal(raw, &b); err != nil || b.Unit != u.Unit || b.BaseGen != 3 || b.BaseDpkg == "" {
+				return fmt.Errorf("the job's unit %+v (%v)", b, err)
 			}
-		}
-		if u.Reserve != 2<<30 {
-			return fmt.Errorf("the build stops at %d bytes free, not at disk.reserve_bytes", u.Reserve)
+		} else if err := m.closureJob(raw, u); err != nil {
+			return err
 		}
 		if m.noResult {
 			return errors.New("the unit was killed")
@@ -213,11 +261,11 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if !r.OK {
 			return errors.New("exit status 1")
 		}
-	case gens.ApplyArm:
+	case gens.ApplyArm, gens.ApplyRollback:
 		if err := m.applyErr[u.Mode]; err != nil && !m.armed {
 			return err
 		}
-		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: u.Closure, BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base, ServiceState: u.ServiceState, BootMarks: u.BootMarks}
+		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: cmp.Or(u.Closure, u.Op), BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base, ServiceState: u.ServiceState, BootMarks: u.BootMarks}
 	case gens.ApplyServiceSnapshots:
 		if m.active["ntfy.service"] || m.active["tailscaled.service"] {
 			return errors.New("a snapshot of a service that runs")
@@ -250,9 +298,26 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if m.trial != nil {
 			m.failed[u.Gen], m.trial = &gens.Failed{Entry: m.trial.Entry, Op: m.trial.Op, Booted: gens.Entry(m.gen, genKernel)}, nil
 		}
-		m.disk = slices.DeleteFunc(m.disk, func(d int) bool { return d == n })
+		m.disk = slices.DeleteFunc(m.disk, func(d int) bool { return d == n && n > m.committedGen() }) // retention keeps a rollback's
 	}
 	return m.applyErr[u.Mode]
+}
+
+// closureJob checks a package build's unit against its job file and its .debs.
+func (m *osSim) closureJob(raw []byte, u gens.ApplyUnit) error {
+	b, err := osplan.ParseBound(raw)
+	if err != nil || b.ClosureHash != u.Closure {
+		return fmt.Errorf("the job's closure %s (%v)", b.ClosureHash, err)
+	}
+	for _, d := range b.Debs {
+		if _, err := os.Stat(filepath.Join(u.Debs, d.File)); err != nil {
+			return err
+		}
+	}
+	if u.Reserve != 2<<30 {
+		return fmt.Errorf("the build stops at %d bytes free, not at disk.reserve_bytes", u.Reserve)
+	}
+	return nil
 }
 
 // ask has agent ask for an install of pkg in a new task, and returns the ask's id.
@@ -419,9 +484,10 @@ func TestOSBusy(t *testing.T) {
 	busy := func(name, why string) {
 		t.Helper()
 		task := m.taskFor(t, "claude", 5)
-		rows, units, recs := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan), len(m.records("DENY", 0))
-		for _, op := range []string{"os.pkg.install", "os.pkg.remove"} {
-			rep := m.osRig.ask(task, "claude", op, "hello")
+		rows, units := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan)
+		for op, args := range map[string]string{"os.pkg.install": `{"packages":["hello"]}`, "os.pkg.remove": `{"packages":["hello"]}`,
+			"os.unit.enable": `{"unit":"fstrim.timer"}`, "os.unit.disable": `{"unit":"cron.service"}`, "os.rollback": `{"gen":1}`} {
+			rep := m.s.taskOp(runOp(m.s, request{Op: "task.op", Name: op, Task: task, Agent: "claude", Args: json.RawMessage(args)}))
 			if d := denial(rep); d.Code != "BUSY" || d.What != "" {
 				t.Errorf("%s: %s: %+v", name, op, d)
 			}
@@ -432,8 +498,17 @@ func TestOSBusy(t *testing.T) {
 		if m.n(t, `SELECT count(*) FROM pending`) != rows || m.count(osplan.ModePlan) != units || m.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
 			t.Errorf("%s: a busy ask left a row, a reservation or a unit", name)
 		}
-		if l := m.records("DENY", recs+1); !strings.Contains(fmt.Sprint(l[recs]["detail"]), why) {
-			t.Errorf("%s: DENY %v, want %q", name, l[recs], why)
+		said := map[any]bool{} // of each op's DENY record, which goes to auditd on a goroutine of its own
+		eventually(func() bool {
+			for _, r := range m.records("DENY", 0) {
+				if r["task"] == task {
+					said[r["op"]] = strings.Contains(fmt.Sprint(r["detail"]), why)
+				}
+			}
+			return len(said) == 5
+		})
+		if len(said) != 5 || slices.Contains(slices.Collect(maps.Values(said)), false) {
+			t.Errorf("%s: whose DENY record says %q: %v", name, why, said)
 		}
 		if q := quote(task); !strings.Contains(q, `"cost":"ask_cli"`) {
 			t.Errorf("%s: a quote: %s", name, q)

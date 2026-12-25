@@ -52,7 +52,7 @@ case "$1 $2" in
 	[ ! -e "$4" ] && [ ! -e "$BOX/fails-${4##*/}" ] || exit 1
 	echo "snapshot$ro ${4##*/}" >> "$BOX/calls"
 	n=$(($(cat "$BOX/uuids") + 1)); echo $n > "$BOX/uuids"
-	cp -RL "$3" "$4"; echo "uuid-$n" > "$4/.uuid" ;;
+	cp -RH "$3" "$4"; echo "uuid-$n" > "$4/.uuid" ;;
 "filesystem sync") echo sync >> "$BOX/calls" ;;
 "subvolume show") printf '%s\n\tUUID: \t\t\t%s\n\tParent UUID: \t\tuuid-0\n' "$3" "$(cat "$3/.uuid")" ;;
 esac
@@ -702,7 +702,8 @@ func TestMarkLastGood(t *testing.T) {
 }
 
 // TestApplyUnit: each osbuild-apply@ mode runs in a private mount namespace with no network, under one unit name for a
-// generation, with only checked words (#29). A mode that is no row's step names no row (#740).
+// generation, with only checked words (#29). A mode that is no row's step names no row (#740). A build takes a closure or a
+// unit, and a rollback names the generation it goes back to (#743).
 func TestApplyUnit(t *testing.T) {
 	h := strings.Repeat("a", 64)
 	base := ApplyUnit{Gen: "gen-7", Op: "pnd_01MAGRWA7VS7S08QFZAWG0YP90", Exe: "/var/lib/agentbox/releases/0.1~x/bin/agentbox", Closure: h,
@@ -711,6 +712,8 @@ func TestApplyUnit(t *testing.T) {
 		ApplyBuild:  {"--gen", "gen-7", "--op", base.Op, "--closure", h, "--debs", base.Debs, "--reserve", "2147483648"},
 		ApplyArm:    {"--gen", "gen-7", "--op", base.Op, "--arm", "--closure", h, "--entry", base.Entry, "--base-route", "--base-tailscale"},
 		ApplyDisarm: {"--gen", "gen-7", "--op", base.Op, "--disarm"},
+
+		ApplyRollback: {"--rollback", "gen-7", "--op", base.Op, "--entry", base.Entry, "--base-route", "--base-tailscale"},
 
 		ApplyCommit:  {"--gen", "gen-7", "--commit"},
 		ApplySettle:  {"--gen", "gen-7", "--settle"},
@@ -721,8 +724,10 @@ func TestApplyUnit(t *testing.T) {
 		u := base
 		if u.Mode = mode; !slices.Contains(want, "--op") {
 			u = ApplyUnit{Mode: mode, Gen: base.Gen, Exe: base.Exe}
+		} else if mode == ApplyRollback {
+			u.Closure = ""
 		}
-		if mode == ApplyArm {
+		if mode == ApplyArm || mode == ApplyRollback {
 			u.Base = &Net{Route: true, Tailscale: true}
 		}
 		argv, err := u.Argv()
@@ -755,7 +760,7 @@ func TestApplyUnit(t *testing.T) {
 		"gen path":                 func(u *ApplyUnit) { u.Gen = "../gen-1" },
 		"op":                       func(u *ApplyUnit) { u.Op = "a/b" },
 		"no op":                    func(u *ApplyUnit) { u.Op = "" },
-		"mode":                     func(u *ApplyUnit) { u.Mode = "rollback" },
+		"mode":                     func(u *ApplyUnit) { u.Mode = "enable" },
 		"a row's commit":           func(u *ApplyUnit) { u.Mode = ApplyCommit },
 		"a commit with a bad op":   func(u *ApplyUnit) { u.Mode, u.Op = ApplyCommit, "a/b" },
 		"a build with --no-reboot": func(u *ApplyUnit) { u.NoReboot = true },
@@ -767,9 +772,21 @@ func TestApplyUnit(t *testing.T) {
 		"reserve":                  func(u *ApplyUnit) { u.Reserve = -1 },
 		"exe":                      func(u *ApplyUnit) { u.Exe = "agentbox" },
 		"arm entry":                func(u *ApplyUnit) { u.Mode, u.Base, u.Entry = ApplyArm, &Net{}, "agentbox-gen-8-7.0" },
-		"arm closure":              func(u *ApplyUnit) { u.Mode, u.Base, u.Closure = ApplyArm, &Net{}, "" },
+		"arm closure":              func(u *ApplyUnit) { u.Mode, u.Base, u.Closure = ApplyArm, &Net{}, "x" },
 		"an arm with no base":      func(u *ApplyUnit) { u.Mode = ApplyArm },
 		"a build with a base":      func(u *ApplyUnit) { u.Base = &Net{} },
+		"a build of nothing":       func(u *ApplyUnit) { u.Closure = "" },
+		"rollback entry": func(u *ApplyUnit) {
+			u.Mode, u.Base, u.Closure, u.Entry = ApplyRollback, &Net{}, "", "agentbox-gen-8-7.0"
+		},
+		"a rollback's closure":     func(u *ApplyUnit) { u.Mode, u.Base = ApplyRollback, &Net{} },
+		"a rollback with the flag": func(u *ApplyUnit) { u.Mode, u.Base, u.Closure, u.ServiceState = ApplyRollback, &Net{}, "", true },
+		"a signed rollback":        func(u *ApplyUnit) { u.Mode, u.Base, u.Closure, u.Signed = ApplyRollback, &Net{}, "", true },
+		"a rollback with no base":  func(u *ApplyUnit) { u.Mode, u.Closure = ApplyRollback, "" },
+		"a unit and a closure":     func(u *ApplyUnit) { u.Action, u.Unit = "enable", "a.service" },
+		"a unit's arm":             func(u *ApplyUnit) { u.Mode, u.Base, u.Action, u.Unit = ApplyArm, &Net{}, "enable", "a.service" },
+		"a unit's mask":            func(u *ApplyUnit) { u.Closure, u.Debs, u.Action, u.Unit = "", "", "mask", "a.service" },
+		"a unit's path":            func(u *ApplyUnit) { u.Closure, u.Debs, u.Action, u.Unit = "", "", "enable", "/a.service" },
 	} {
 		u := base
 		u.Mode = ApplyBuild
@@ -778,18 +795,29 @@ func TestApplyUnit(t *testing.T) {
 			t.Errorf("%s: %q", name, argv)
 		}
 	}
-	u := base
-	u.Mode, u.NoReboot, u.Base = ApplyArm, true, &Net{DNS: true}
-	if argv, err := u.Argv(); err != nil || !slices.Equal(argv[len(argv)-2:], []string{"--base-dns", "--no-reboot"}) {
-		t.Errorf("an arm for a reboot root makes: %q, %v", argv, err)
-	}
-	u.NoReboot, u.ServiceState = false, true // #573
-	if argv, err := u.Argv(); err != nil || argv[len(argv)-1] != "--service-state" {
-		t.Errorf("an arm of a plan that has ntfy: %q, %v", argv, err)
-	}
-	u.ServiceState, u.BootMarks = false, BootMarks{BootChain: true, NewKernel: true, Signed: true} // #742
-	if argv, err := u.Argv(); err != nil || !slices.Equal(argv[len(argv)-3:], []string{"--boot-chain", "--new-kernel", "--signed"}) {
-		t.Errorf("an arm of a signed plan that has shim and a kernel: %q, %v", argv, err)
+	row := ApplyUnit{Gen: base.Gen, Op: base.Op, Entry: base.Entry}
+	for want, set := range map[string]func(u *ApplyUnit){
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --closure " + h + " --entry " + base.Entry + " --base-dns --no-reboot": func(u *ApplyUnit) {
+			u.Mode, u.Closure, u.NoReboot, u.Base = ApplyArm, h, true, &Net{DNS: true}
+		},
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --closure " + h + " --entry " + base.Entry + " --service-state": func(u *ApplyUnit) {
+			u.Mode, u.Closure, u.ServiceState, u.Base = ApplyArm, h, true, &Net{} // #573
+		},
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --closure " + h + " --entry " + base.Entry + " --boot-chain --new-kernel --signed": func(u *ApplyUnit) {
+			u.Mode, u.Closure, u.BootMarks, u.Base = ApplyArm, h, BootMarks{BootChain: true, NewKernel: true, Signed: true}, &Net{} // #742
+		},
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --entry " + base.Entry: func(u *ApplyUnit) { u.Mode, u.Base = ApplyArm, &Net{} },
+		"--rollback gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --entry " + base.Entry + " --base-dns --no-reboot": func(u *ApplyUnit) {
+			u.Mode, u.NoReboot, u.Base = ApplyRollback, true, &Net{DNS: true}
+		},
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --enable getty@tty5.service": func(u *ApplyUnit) { u.Mode, u.Action, u.Unit = ApplyBuild, "enable", "getty@tty5.service" },
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --disable a.timer":           func(u *ApplyUnit) { u.Mode, u.Action, u.Unit = ApplyBuild, "disable", "a.timer" },
+	} {
+		u := row
+		set(&u)
+		if args, err := u.Args(); err != nil || strings.Join(args, " ") != want {
+			t.Errorf("%q, %v; want %q", args, err, want)
+		}
 	}
 }
 

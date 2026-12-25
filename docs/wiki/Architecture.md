@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS package changes, the local models and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -85,7 +85,7 @@ These eight rules shape the whole design.
 2. **Agents never change the running OS.**
    OS changes are installed offline into a copy of the OS, called a generation.
    The box boots the new generation once, and keeps it only if a health check passes.
-   *Built for package changes, by the admin (milestone 1) and by agents (milestone 7). Agents' other OS changes are designed (milestone 7).*
+   *Built for package changes, by the admin (milestone 1) and by agents (milestone 7), and for unit changes and rollbacks (milestone 7). Nightly updates are designed (milestone 7).*
 3. **No network for agents or apps.**
    Task containers have no network at all.
    Traffic leaves only through the task's own Unix sockets, to the brokers.
@@ -191,7 +191,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   So rootd stops both before the reboot and saves their state. After a fallback, reconcile puts it back before either starts.
   A service whose state can't be saved or put back stays down alone ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
 - Before those checks, `agentbox-health.service` runs `fwcheck --repair`, which restores an altered firewall table.
-- The box keeps the three newest generations at or below the committed one, plus any generation that is booted, committed or pending.
+- The box keeps the committed generation, the one it replaced and one more, plus any generation that is booted or pending.
 - Only one OS change runs at a time.
   A row in `rootd.db` is the OS lock, from the last check before the build to the end of the trial, across the reboot.
   The trial's own records and the package lists are in `/var/lib/agentbox/os/`. A change's `.deb` files are in the content store.
@@ -272,14 +272,13 @@ They are not on the disk, where they would sit outside every quota.
 ### OS operations for agents
 
 - **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop, as an admin's `agentbox os plan` does. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
-- **A protected-package floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. rootd refuses such a request before a human sees it.
+- **Unit changes and rollbacks** (*built, milestone 7*). An agent may also request `os.unit.enable` and `os.unit.disable`, which change one systemd unit in a new generation, and `os.rollback`, which boots an older one. They need the same signature, and take the same trial ([units](Generations-and-Updates.md#enable-or-disable-a-unit), [rollbacks](Generations-and-Updates.md#roll-back-to-an-older-generation)).
+- **A protected floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. `os.unit` operations can't touch protected units, such as `nftables.service`, `ssh.service` and agentbox's own. rootd refuses such a request before a human sees it.
 
 ### Designed parts of the OS layer
 
-- **Unit changes by agents** (milestone 7). Agents may request `os.unit.enable` and `os.unit.disable`, which will change the next generation too.
 - **Nightly `os.update`** (milestone 7). It runs unsigned only if the whole change stays inside a signed update policy. Today no update runs on its own: the seed masks apt's daily timers.
-- **An `os.rollback` operation** (milestone 7). Today fallback is automatic, but no command boots or pins an older generation.
-- Until each is built, `agentbox os unit`, `agentbox os update` and `agentbox os rollback` answer `FLOOR_NEVER`.
+  Until it is built, `agentbox os update` answers `FLOOR_NEVER`.
 
 ## The services
 
@@ -693,7 +692,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -715,7 +714,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 | Safe | `app.restart` on the agent's own app, `workspace.snapshot`, `repo.create` | Runs, even for a tainted task. |
 | Coordination | `bus.task.send`, `bus.message.send` | Checked for the caller only. Taint carries forward. |
 | Live | `file.write`, `repo.push`, `repo.merge`, `gh.pr.create`, `net.allow_domain` | Needs a signature if the task is tainted. Many need one anyway: `repo.merge`, `net.allow_domain` and `gh.*` writes always need a laptop signature. |
-| OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own package change runs at once, with an alert. |
+| OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own OS change runs at once, with an alert. |
 | Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear` and `memory.review` also need a signature. |
 
 ### The request flow
@@ -724,7 +723,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
    agentboxd checks the arguments against the operation's schema.
    It takes the task and agent from the socket, never from the request.
    Every step is built: steps 1 and 6 in milestone 3, the rest in milestone 6.
-   rootd binds only the operations that are built today (see the status above). An agent that asks for one that is not, such as `os.rollback`, gets `FLOOR_NEVER{never_available}`.
+   rootd binds only the operations that are built today (see the status above). An agent that asks for one that is not, such as `workbench.add_package`, gets `FLOOR_NEVER{never_available}`.
 2. agentboxd evaluates policy for every agent in the task's delegation chain.
    The answer is Run, Ask or Deny.
 3. rootd binds the operation to its exact inputs: commit IDs, content hashes, or package lists with `.deb` hashes.
@@ -810,9 +809,9 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ### Root's own OS changes
 
-An admin asks for a package change with `agentbox os plan`, and an approver signs it on the laptop.
+An admin asks for an OS change with `agentbox os plan`, `os unit` or `os rollback`, and an approver signs it on the laptop.
 Root can change the box anyway, so `sudo agentbox os apply` needs no signature: rootd runs the change at once.
-It takes the same path as a signed one, with the same protected packages, build, trial and health check.
+It takes the same path as a signed one, with the same protected packages and units, build, trial and health check.
 Each one leaves an alert in the audit log and sends one ntfy alert.
 
 ## Network and secrets

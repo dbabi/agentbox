@@ -17,6 +17,7 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/cas"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
 )
@@ -544,28 +545,31 @@ func TestOSReads(t *testing.T) {
 			os.WriteFile(filepath.Join(d, g, f), nil, 0o644)
 		}
 	}
-	fd := filepath.Join(r.dir, "failed")
-	os.MkdirAll(fd, 0o755)
-	os.WriteFile(filepath.Join(fd, "gen-3.json"), []byte("{}"), 0o644)
-	saved := []any{gensDir, committedEntry, failedDir}
-	gensDir, failedDir = d, fd
+	savedG, savedC := gensDir, committedEntry
+	gensDir = d
 	committedEntry = func() (string, error) { return "agentbox-gen-2-7.0.0-43-generic", nil }
 	booted = func() (string, string, error) { return "gen-2", "7.0.0-43-generic", nil }
-	t.Cleanup(func() {
-		gensDir, committedEntry, failedDir = saved[0].(string), saved[1].(func() (string, error)), saved[2].(string)
-	})
+	t.Cleanup(func() { gensDir, committedEntry = savedG, savedC })
+	r.s.osb = &osBox{doomed: func(all []int) ([]int, error) { return gens.Prune(all, []int{2}, nil), nil }} // gen-3 is a failed trial
 	task := r.taskFor(t, "claude", 5)
-	rep := r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "os.generations", Task: task, Agent: "claude", Args: []byte("{}")}))
-	got, _ := json.Marshal(rep["result"])
-	want := `{"generations":[{"booted":false,"committed":false,"gen":1,"kernel":"7.0.0-40-generic"},{"booted":true,"committed":true,"gen":2,"kernel":"7.0.0-43-generic"}]}`
-	if rep["ok"] != true || string(got) != want {
-		t.Errorf("os.generations = %v\n%s", rep, got)
+	list := func() string {
+		rep := r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "os.generations", Task: task, Agent: "claude", Args: []byte("{}")}))
+		b, _ := json.Marshal(rep["result"])
+		return string(b)
+	}
+	const kept = `{"generations":[{"booted":false,"committed":false,"gen":1,"kernel":"7.0.0-40-generic"},{"booted":true,"committed":true,"gen":2,"kernel":"7.0.0-43-generic"}`
+	if got := list(); got != kept+"]}" {
+		t.Errorf("os.generations = %s", got)
+	}
+	r.s.osb.doomed = func([]int) ([]int, error) { return nil, errors.New("grubenv") } // unknown: it lists each one there is
+	if got := list(); got != kept+`,{"booted":false,"committed":false,"gen":3,"kernel":"7.0.0-44-generic"}]}` {
+		t.Errorf("os.generations with an unreadable grubenv = %s", got)
 	}
 	if err := r.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
-	rep = r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "pkg.search", Task: task, Agent: "claude", Args: []byte(`{"query":"hel"}`)}))
-	got, _ = json.Marshal(rep["result"])
+	rep := r.s.taskOp(runOp(r.s, request{Op: "task.op", Name: "pkg.search", Task: task, Agent: "claude", Args: []byte(`{"query":"hel"}`)}))
+	got, _ := json.Marshal(rep["result"])
 	if rep["ok"] != true || string(got) != `{"packages":[{"arch":"arm64","name":"hello","suite":"ubuntu/resolute-security","version":"2.10-6"}]}` {
 		t.Errorf("pkg.search = %v %s", rep, got)
 	}

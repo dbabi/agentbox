@@ -326,7 +326,7 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 			return errors.New("the firmware did not start this boot by an entry for EFI/ubuntu, so it would not start a new loader there either")
 		}
 	}
-	all, refused, err := refusedGens(top, p)
+	all, doomed, refused, err := refusedGens(top, p)
 	if err != nil {
 		return err
 	}
@@ -346,7 +346,8 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 			for _, g := range refused {
 				alertRecord("bootchain_retired", map[string]any{"gen": g}, Gen(g)+" is deleted: the newest shim refuses its kernel, and the shim before it can't take its place")
 			}
-			if err := dropGens(top, all, refused); err != nil {
+			// with the doomed ones: retention would keep one of those, whose kernel no one checked, in the place of a refused one
+			if err := dropGens(top, all, append(doomed, refused...)); err != nil {
 				return err
 			}
 		}
@@ -391,26 +392,24 @@ func moveLoader(from, to names) error {
 }
 
 // refusedGens has is-not-revoked, shim-signed's own check for its newest shim, look at the kernel that each kept generation
-// boots: the committed entry's, and the newest of each other. It returns all generations and those whose kernel that shim
-// refuses.
-func refusedGens(top string, p *Pending) (all, refused []int, err error) {
+// boots: the committed entry's, and the newest of each other. It returns all generations, those that retention deletes next,
+// and the kept ones whose kernel that shim refuses.
+func refusedGens(top string, p *Pending) (all, doomed, refused []int, err error) {
 	if all, err = Generations(top); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	_, committed, prot, err := protectedGens()
-	if err != nil {
-		return nil, nil, err
+	if doomed, err = Doomed(all); err != nil {
+		return nil, nil, nil, err
 	}
-	drop := Prune(all, committed, prot) // retention deletes these next
 	for _, g := range all {
-		if slices.Contains(drop, g) {
+		if slices.Contains(doomed, g) {
 			continue
 		}
 		k := p.Kernel
-		if g != committed {
+		if Gen(g) != p.Gen {
 			names, err := dirNames(filepath.Join(GensDir, Gen(g)))
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			ks := Kernels(names)
 			if len(ks) == 0 { // a delete that was cut: it boots with no shim
@@ -424,12 +423,12 @@ func refusedGens(top string, p *Pending) (all, refused []int, err error) {
 			continue
 		}
 		logf("is-not-revoked: %s is refused: %v", Entry(Gen(g), k), err)
-		if g == committed {
-			return nil, nil, errRefused
+		if Gen(g) == p.Gen {
+			return nil, nil, nil, errRefused
 		}
 		refused = append(refused, g)
 	}
-	return all, refused, nil
+	return all, doomed, refused, nil
 }
 
 // settleChain looks at a new loader in a boot after the one that wrote it. LoaderWaits says when.

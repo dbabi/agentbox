@@ -327,10 +327,31 @@ func TestBootChain(t *testing.T) {
 			t.Errorf("%v: the ESP has %s; alerts %q", err, b.esp(), *alerts)
 		}
 	})
+	// and none that retention was about to delete, whose kernel no one checked, stays in the place of a refused one
+	t.Run("a refused generation, and others past retention", func(t *testing.T) {
+		b, alerts := uefiBox(t, signed)
+		for _, g := range []string{"gen-4", "gen-5", "gen-6"} {
+			b.gen(g)
+		}
+		revoke(b, "gen-3")
+		revoke(b, "gen-4")
+		b.write(Committed, "agentbox-gen-6-7.0-1\n")
+		b.env("saved_entry=agentbox-gen-6-7.0-1")
+		b.boot("gen-6", "boot-3")
+		os.Remove(filepath.Join(StateDir, "pending.json"))
+		err := errors.Join(bootChain(&Pending{Gen: "gen-6", Kernel: "7.0-1", BootMarks: signed}, b.top), PruneGens(b.top))
+		if err != nil || b.esp() != updated || !slices.Equal(*alerts, []string{"bootchain_retired 4"}) {
+			t.Errorf("%v: the ESP has %s; alerts %q", err, b.esp(), *alerts)
+		}
+		if got, _ := Generations(b.top); !slices.Equal(got, []int{5, 6}) {
+			t.Errorf("generations %v stay, and the newest shim's check saw the kernels of 5 and 6 alone", got)
+		}
+	})
 }
 
-// TestCommitOrder: the dry run, saved_entry, grub.cfg, the kernels' check, the loader that boots the box to EFI/BOOT, the
-// new one over EFI/ubuntu with shim last, the snapshots' deletes, and then pending.json (§3.3 step 6, #742).
+// TestCommitOrder: the dry run, saved_entry, the record of the generation it replaces, grub.cfg, the kernels' check, the
+// loader that boots the box to EFI/BOOT, the new one over EFI/ubuntu with shim last, the snapshots' deletes, and then
+// pending.json (§3.3 step 6, #742).
 func TestCommitOrder(t *testing.T) {
 	b, _ := uefiBox(t, BootMarks{BootChain: true, Signed: true})
 	b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig >> \"$BOX/calls\"\n"+
@@ -340,7 +361,7 @@ func TestCommitOrder(t *testing.T) {
 	if err := Commit("gen-3", b.top); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"grub-mkconfig", "grub-editenv_set_saved_entry=" + trial3.Entry, "grub-editenv_list", "grub-mkconfig", "is-not-revoked_gen-2", "is-not-revoked_gen-3",
+	want := []string{"grub-mkconfig", "grub-editenv_set_saved_entry=" + trial3.Entry, "grub-editenv_list", "previous", "grub-mkconfig", "is-not-revoked_gen-2", "is-not-revoked_gen-3",
 		"esp_" + kept[loaderGrub]}
 	for _, f := range live {
 		want = append(want, "esp_"+f)

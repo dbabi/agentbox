@@ -173,8 +173,10 @@ var CodeTable = []CodeDef{
 		Note: "`file_too_large`: a file.write's content, or the file it replaces, over the file cap, with `limit` (#738, #28)"},
 	{Name: "FLOOR_NEVER", Next: Stop, By: floorOnly, HTTP: 403, Msg: "{op} is never allowed on this box.",
 		Whats: ws(Stop, "protected_package", "protected_unit", "exposure_443", "vendor_host", "never_available", "kernel_floor"), Slots: []string{slotWhat},
-		Remedy: rnone, WhatMsg: map[string]string{"protected_package": "{op} needs a package change that this box never allows."},
+		Remedy: rnone, WhatMsg: map[string]string{"protected_package": "{op} needs a package change that this box never allows.",
+			"protected_unit": "{op} of this unit is never allowed on this box."},
 		Note: "`protected_package`: an OS closure the protected floor refuses, whose entries only the DENY record names (#126); " +
+			"`protected_unit`: a unit the protected floor keeps as it is, or an alias of one (#743); " +
 			"`never_available`: an op this floor never runs (no effect in this release, or one the gate should have refused); " +
 			"`kernel_floor`: an os op whose generation would boot a kernel below the release's floor (#116)"},
 	{Name: "HUMAN_ONLY", Next: Human, By: floorOnly, HTTP: 403, Msg: "Only a human can do this.", Whats: ws(Human, "deputy_host"),

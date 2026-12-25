@@ -127,7 +127,11 @@ func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding) (p pendin
 		return p, nil, 0, s.intentLost(id, o.Name, err)
 	}
 	go s.audit(map[string]any{"type": "ALERT", "reason": "os_root_apply", "op": id})
-	s.alertOS(fmt.Sprintf("root changes the OS with no approver's signature: %s %s builds %s", o.Name, id, gens.Gen(l.gen)))
+	does := "builds"
+	if o.Name == "os.rollback" {
+		does = "goes back to"
+	}
+	s.alertOS(fmt.Sprintf("root changes the OS with no approver's signature: %s %s %s %s", o.Name, id, does, gens.Gen(l.gen)))
 	return p, raw, l.gen, nil
 }
 

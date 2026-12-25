@@ -36,12 +36,13 @@ func TestOsbuildApply(t *testing.T) {
 		step("lock")
 		return func() { step("unlock") }, lock
 	}
-	applyBox.build = func(u gens.ApplyUnit, top string) error { step("build " + u.Gen + " " + u.Op + " " + top); return work }
+	applyBox.build = func(u gens.ApplyUnit, top string) error {
+		step(strings.Join(strings.Fields("build "+u.Gen+" "+u.Op+" "+u.Action+" "+u.Unit+" "+top), " "))
+		return work
+	}
 	applyBox.arm = func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error) {
-		s := fmt.Sprintf("arm %s %s %s %s %s %v %v %s", b.Gen, b.Kernel, b.Entry, op, plan[:2], *b.Base, noReboot, top)
-		if b.ServiceState {
-			s += " with its services' state"
-		}
+		s := strings.TrimSpace(fmt.Sprintf("%s %s %s %s %s %.5s %v %v %s %s", map[bool]string{true: "back to", false: "arm"}[b.Rollback], b.Gen, b.Kernel, b.Entry, op, plan, *b.Base, noReboot, top,
+			map[bool]string{true: "with its services' state"}[b.ServiceState]))
 		if b.BootMarks != (gens.BootMarks{}) {
 			s += fmt.Sprintf(" %+v", b.BootMarks)
 		}
@@ -57,6 +58,8 @@ func TestOsbuildApply(t *testing.T) {
 	id := []string{"osbuild", "apply", "--gen", "gen-4", "--op", "pnd_1"}
 	build := append(id[:6:6], "--closure", h, "--debs", "/cas/debs/"+h, "--reserve", "5")
 	arm := append(id[:6:6], "--arm", "--closure", h, "--entry", "agentbox-gen-4-7.0-1")
+	unit := append(id[:6:6], "--enable", "a.service")
+	back := []string{"osbuild", "apply", "--rollback", "gen-1", "--op", "pnd_1", "--entry", "agentbox-gen-1-7.0-1"}
 	disarm := append(id[:6:6], "--disarm")
 	commit := append(id[:4:4], "--commit")
 	for _, tc := range []struct {
@@ -66,13 +69,18 @@ func TestOsbuildApply(t *testing.T) {
 		want string
 	}{
 		{"build", build, nil, "private, mount, lock, build gen-4 pnd_1 /top, unlock"},
-		{"arm", arm, nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top, unlock"},
-		{"arm for root's own reboot", append(arm[:len(arm):len(arm)], "--no-reboot"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} true /top, unlock"},
-		{"arm on a base with a network", append(arm[:len(arm):len(arm)], "--base-route", "--base-dns", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {true true true} false /top, unlock"},
-		{"arm on a base that lacks DNS", append(arm[:len(arm):len(arm)], "--base-route", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {true false true} false /top, unlock"},
-		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top with its services' state, unlock"},
-		{"arm of a signed plan that has shim", append(arm[:len(arm):len(arm)], "--boot-chain", "--signed"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top {BootChain:true NewKernel:false Signed:true}, unlock"},
-		{"arm of an unsigned plan that has a kernel", append(arm[:len(arm):len(arm)], "--new-kernel"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ab {false false false} false /top {BootChain:false NewKernel:true Signed:false}, unlock"},
+		{"arm", arm, nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top, unlock"},
+		{"arm for root's own reboot", append(arm[:len(arm):len(arm)], "--no-reboot"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} true /top, unlock"},
+		{"arm on a base with a network", append(arm[:len(arm):len(arm)], "--base-route", "--base-dns", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {true true true} false /top, unlock"},
+		{"arm on a base that lacks DNS", append(arm[:len(arm):len(arm)], "--base-route", "--base-tailscale"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {true false true} false /top, unlock"},
+		{"arm of a plan that has ntfy", append(arm[:len(arm):len(arm)], "--service-state"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top with its services' state, unlock"},
+		{"arm of a signed plan that has shim", append(arm[:len(arm):len(arm)], "--boot-chain", "--signed"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top {BootChain:true NewKernel:false Signed:true}, unlock"},
+		{"arm of an unsigned plan that has a kernel", append(arm[:len(arm):len(arm)], "--new-kernel"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 ababa {false false false} false /top {BootChain:false NewKernel:true Signed:false}, unlock"},
+		{"build that enables a unit", unit, nil, "private, mount, lock, build gen-4 pnd_1 enable a.service /top, unlock"},
+		{"build that disables a unit", append(id[:6:6], "--disable", "a.service"), nil, "private, mount, lock, build gen-4 pnd_1 disable a.service /top, unlock"},
+		{"arm of a unit's build", append(id[:6:6], "--arm", "--entry", "agentbox-gen-4-7.0-1"), nil, "private, mount, lock, arm gen-4 7.0-1 agentbox-gen-4-7.0-1 pnd_1 pnd_1 {false false false} false /top, unlock"},
+		{"rollback", back, nil, "private, mount, lock, back to gen-1 7.0-1 agentbox-gen-1-7.0-1 pnd_1 pnd_1 {false false false} false /top, unlock"},
+		{"rollback on a base with a network, for root's own reboot", append(back[:len(back):len(back)], "--base-route", "--base-dns", "--base-tailscale", "--no-reboot"), nil, "private, mount, lock, back to gen-1 7.0-1 agentbox-gen-1-7.0-1 pnd_1 pnd_1 {true true true} true /top, unlock"},
 		{"disarm", disarm, nil, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
 		{"commit", commit, nil, "private, mount, lock, commit gen-4 /top, unlock"},
 		{"settle", append(id[:4:4], "--settle"), nil, "private, mount, lock, settle, unlock"},
@@ -80,6 +88,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"service snapshots", append(id[:4:4], "--service-snapshots"), nil, "private, mount, lock, save gen-4, unlock"},
 		{"build in the host's namespace", build, func() { private = gens.ErrHostMounts }, "private"},
 		{"arm in the host's namespace", arm, func() { private = gens.ErrHostMounts }, "private"},
+		{"rollback in the host's namespace", back, func() { private = gens.ErrHostMounts }, "private"},
 		{"disarm in the host's namespace", disarm, func() { private = gens.ErrHostMounts }, "private"},
 		{"commit in the host's namespace", commit, func() { private = gens.ErrHostMounts }, "private"},
 		{"service snapshots in the host's namespace", append(id[:4:4], "--service-snapshots"), func() { private = gens.ErrHostMounts }, "private"},
@@ -94,6 +103,14 @@ func TestOsbuildApply(t *testing.T) {
 		{"services' state without an arm", append(disarm[:len(disarm):len(disarm)], "--service-state"), nil, ""},
 		{"a signed commit", append(commit[:len(commit):len(commit)], "--signed"), nil, ""},
 		{"service snapshots that name a row", append(id[:6:6], "--service-snapshots"), nil, ""},
+		{"two units", append(unit[:len(unit):len(unit)], "--disable", "b.service"), nil, ""},
+		{"a unit and a closure", append(build[:len(build):len(build)], "--enable", "a.service"), nil, ""},
+		{"a unit and an arm", append(arm[:len(arm):len(arm)], "--enable", "a.service"), nil, ""},
+		{"a unit's path", append(id[:6:6], "--enable", "/etc/a.service"), nil, ""},
+		{"a rollback and --gen", append(back[:len(back):len(back)], "--gen", "gen-1"), nil, ""},
+		{"a rollback and an arm", append(back[:len(back):len(back)], "--arm"), nil, ""},
+		{"a signed rollback", append(back[:len(back):len(back)], "--signed"), nil, ""},
+		{"a rollback with no entry", back[:6], nil, ""},
 		{"no words", id[:2], nil, ""},
 		{"a build with no closure", id, nil, ""},
 		{"another generation's entry", append(id[:6:6], "--arm", "--closure", h, "--entry", "agentbox-gen-5-7.0-1"), nil, ""},
@@ -129,6 +146,13 @@ func TestOsbuildApply(t *testing.T) {
 	json.Unmarshal(res, &r)
 	if err == nil || rerr != nil || r.OK || !strings.HasSuffix(r.Error, "not the bound "+h) {
 		t.Errorf("another closure than the bound one: %v; result %s (%v)", err, res, rerr)
+	}
+	// nor is a unit's
+	raw, _ = json.Marshal(gens.UnitBound{Unit: "b.service", BaseGen: 3})
+	os.WriteFile(job, raw, 0o600)
+	err = buildRow(gens.ApplyUnit{Gen: "gen-4", Op: "pnd_1", Action: "enable", Unit: "a.service"}, t.TempDir())
+	if res, _ := os.ReadFile(filepath.Join(gens.StateDir, gens.ResultFile("pnd_1"))); err == nil || !strings.Contains(string(res), `"ok":false`) || !strings.Contains(err.Error(), `is "b.service", not "a.service"`) {
+		t.Errorf("another unit than the bound one: %v; result %s", err, res)
 	}
 }
 

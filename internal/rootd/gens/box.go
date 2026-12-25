@@ -471,35 +471,86 @@ func Generations(top string) ([]int, error) {
 	return all, nil
 }
 
-// protectedGens are never deleted (§3.3 step 7): the booted generation, saved_entry's and committed's.
-func protectedGens() (booted int, committed int, prot []int, err error) {
-	g, _, err := Booted()
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	booted, _ = GenNum(g)
-	c, err := CommittedEntry()
-	if err != nil {
-		return 0, 0, nil, err
+// Doomed are those of the generations all that the next prune deletes (§3.3 step 7), by the records on disk: retention keeps
+// the others, and a rollback may go to them. It never names the booted generation, saved_entry's, committed's or a pending
+// trial's.
+func Doomed(all []int) ([]int, error) {
+	booted, _, err := Booted()
+	c, cerr := CommittedEntry()
+	env, eerr := ReadGrubEnv()
+	p, perr := ReadPending()
+	prev, verr := previous()
+	if err := errors.Join(err, cerr, eerr, perr, verr); err != nil {
+		return nil, err
 	}
 	cg, _, _ := ParseEntry(c)
-	committed, _ = GenNum(cg)
-	prot = []int{booted, committed}
-	env, err := ReadGrubEnv()
+	sg, _, _ := ParseEntry(env["saved_entry"])
+	last := append([]string{cg}, prev...)
+	named := append(last, booted, sg)
+	if p != nil {
+		named = append(named, p.Gen)
+	}
+	var ns []int
+	for _, g := range named {
+		n, _ := GenNum(g) // 0, which no generation has, if none is named
+		ns = append(ns, n)
+	}
+	return Prune(all, ns[:len(last)], ns), nil
+}
+
+// previous reads os/previous: the two generations that the box ran last before the committed one, the latest first. The
+// first is the one that the committed one replaced. No file, or one name, is a box that committed fewer trials since (#743).
+func previous() ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(StateDir, "previous"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return 0, 0, nil, err
+		return nil, err
 	}
-	if sg, _, ok := ParseEntry(env["saved_entry"]); ok {
-		n, _ := GenNum(sg)
-		prot = append(prot, n)
+	gs := strings.Fields(string(b))
+	if len(gs) == 0 || slices.ContainsFunc(gs, func(g string) bool { _, ok := GenNum(g); return !ok }) {
+		return nil, fmt.Errorf("os/previous names no generation: %q", b)
 	}
-	if p, err := ReadPending(); err != nil {
-		return 0, 0, nil, err
-	} else if p != nil {
-		n, _ := GenNum(p.Gen)
-		prot = append(prot, n)
+	return gs, nil
+}
+
+// Target is the kernel that a rollback to gen boots, its newest, or why it can't go there (§3.3, #743): gen must be one of
+// the generations all that retention keeps, but not the committed one, and have that kernel's initrd and boot entry.
+func Target(gen string, all []int) (k, why string, err error) {
+	doomed, err := Doomed(all)
+	if err != nil {
+		return "", "", err
 	}
-	return booted, committed, prot, nil
+	c, err := CommittedEntry()
+	if err != nil {
+		return "", "", err
+	}
+	cfg, err := os.ReadFile(filepath.Join(GrubDir, "grub.cfg"))
+	if err != nil {
+		return "", "", err
+	}
+	names, err := dirNames(filepath.Join(GensDir, gen))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", "", err
+	}
+	n, _ := GenNum(gen)
+	ks := append(Kernels(names), "")
+	switch cg, _, _ := ParseEntry(c); {
+	case gen == cg:
+		why = "the committed generation"
+	case !slices.Contains(all, n) || slices.Contains(doomed, n):
+		why = "not kept"
+	case ks[0] == "":
+		why = "no kernel"
+	case !slices.Contains(names, "initrd.img-"+ks[0]):
+		why = "no initrd.img-" + ks[0]
+	case !slices.Contains(MenuIDs(cfg), Entry(gen, ks[0])):
+		why = "no menu entry " + Entry(gen, ks[0]) + " in grub.cfg"
+	default:
+		return ks[0], "", nil
+	}
+	return "", gen + ": " + why, nil
 }
 
 // AfterDelete runs once a prune or a failed build has deleted generation subvolumes, with their subvolume ids. Linux
@@ -558,18 +609,15 @@ func PruneGens(top string) error {
 	if err != nil {
 		return err
 	}
-	_, committed, prot, err := protectedGens()
-	if err != nil {
+	drop, err := Doomed(all)
+	if err != nil || len(drop) == 0 {
 		return err
 	}
-	return dropGens(top, all, Prune(all, committed, prot))
+	return dropGens(top, all, drop)
 }
 
 // dropGens deletes the generations drop of all, as PruneGens says.
 func dropGens(top string, all, drop []int) error {
-	if len(drop) == 0 {
-		return nil
-	}
 	if err := stillBound(top, all, drop); err != nil {
 		return err
 	}
@@ -782,6 +830,17 @@ func Commit(gen, top string) error {
 	}
 	if err := WriteAtomic(Committed, []byte(p.Entry+"\n"), 0o644); err != nil {
 		return err
+	}
+	hold("previous")
+	// from the arm's record: when this runs again after a cut here, the committed file names the trial itself
+	if p.Replaces != "" {
+		prev, _ := previous() // one that can't be read starts again
+		prev = slices.DeleteFunc(prev, func(g string) bool { return g == p.Replaces || g == p.Gen })
+		prev = append([]string{p.Replaces}, prev[:min(1, len(prev))]...)
+		logf("previous: %s", strings.Join(prev, " "))
+		if err := WriteAtomic(filepath.Join(StateDir, "previous"), []byte(strings.Join(prev, "\n")+"\n"), 0o600); err != nil {
+			return err
+		}
 	}
 	if err := UpdateGrub(); err != nil { // the empty-grubenv fallback must name the new committed entry
 		return err

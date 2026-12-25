@@ -1,8 +1,9 @@
 # Generations and Updates
 
 agentbox keeps the operating system in numbered generations.
-A package change never changes the running generation.
+A change of packages or units never touches the running generation.
 It is built offline into a new generation, booted once as a trial, and kept only if the box comes up healthy.
+A rollback to an older generation is one such trial too, with nothing to build.
 If the trial does not boot, or does not pass the health check within 15 minutes, the box goes back to the committed generation on its own.
 Nobody has to type anything at the console.
 
@@ -19,7 +20,9 @@ On this page:
 - [Where generations live](#where-generations-live)
 - [How GRUB boots a generation](#how-grub-boots-a-generation)
 - [Change packages](#change-packages)
-- [Package changes that an agent asks for](#package-changes-that-an-agent-asks-for)
+- [Enable or disable a unit](#enable-or-disable-a-unit)
+- [Roll back to an older generation](#roll-back-to-an-older-generation)
+- [Changes that an agent asks for](#changes-that-an-agent-asks-for)
 - [Unattended fallback](#unattended-fallback)
 - [Retention](#retention)
 - [The boot loader](#the-boot-loader)
@@ -36,7 +39,9 @@ On this page:
 4. On that boot, rootd commits the new generation as soon as the health check passes. It has 15 minutes.
 5. If the trial fails to boot or stays unhealthy, the box boots the last committed generation again.
 
-Root on the box can also change packages at once, with no signature. Each such change sends an alert ([below](#change-packages-as-root-with-no-signature)).
+You [enable or disable a unit](#enable-or-disable-a-unit), or [go back to an older generation](#roll-back-to-an-older-generation), in the same steps.
+
+Root on the box can also change the OS at once, with no signature. Each such change sends an alert ([below](#change-packages-as-root-with-no-signature)).
 
 A low-risk first test, as root on the box: re-install one small package at its current version, or upgrade it if a newer version exists.
 **The box reboots by itself once the new generation is built.**
@@ -60,7 +65,8 @@ After the commit, `booted` and `committed` both name the new generation, and the
 | committed | The entry the box boots by default. Its id is in `/bootpart/agentbox/committed` and in GRUB's `saved_entry`. |
 | plan | A package change worked out in full: every package, version and file, and the generation it was made on. You sign exactly that. |
 | OS lock | rootd's record of the change under way. A change holds it from its build until its trial commits or fails. |
-| trial | The first boot of a new generation. It happens once. |
+| trial | One boot of a new generation, or of an older one that you roll back to. |
+| previous | The generation that the committed one replaced. The box keeps it, so you can go back to it. |
 | fallback | Booting the committed entry again after a trial fails. |
 
 ## Where generations live
@@ -299,6 +305,7 @@ The first unit logs the build's steps. The second is the container, and has what
 | `os: prune gen-N` | Retention runs first. What a power cut left of an earlier build is deleted. |
 | `os: clone gen-CUR -> gen-M` | The running generation's subvolume is snapshotted to `@gen-M`. Its boot directory is copied to `gens/gen-M/`. |
 | `os: fstab: /boot -> ...` | The new generation's `/boot` line is pointed at its own boot directory. Exactly one line must match. |
+| `os: systemctl enable <unit>` or `disable` | Only for a [change of a unit](#enable-or-disable-a-unit), in place of the next three steps. |
 | `os: nspawn: apt-get -s` | Inside a `systemd-nspawn` container, apt's dry run must match the plan's actions. |
 | `os: nspawn: apt-get install` | apt installs the plan's `.deb` files, checked again by SHA-256. The container has no network and a fixed private user-ID range. It sees the new generation's root and boot directory; the `.deb` files and package lists are read-only. Service starts are blocked, and `update-grub` and `grub-install` are diverted to no-ops. |
 | `os: scaffolding check` | Those blockers must be gone. The installed packages must equal the plan's end state. |
@@ -391,7 +398,7 @@ The commit does this, in order:
 
 1. It makes a `grub.cfg` from the trial's own GRUB settings, without installing it. GRUB must be able to read it, and the trial's entry in it must have the kernel command line the trial booted with. `/bootpart` must have 16 MiB free.
 2. It sets `saved_entry` to the trial, then reads `grubenv` back to confirm it.
-3. It writes the trial's id to `/bootpart/agentbox/committed`.
+3. It writes the trial's id to `/bootpart/agentbox/committed`, then the generation it replaces, and the one before that, to `/var/lib/agentbox/os/previous`.
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
 5. If there is a new shim or GRUB to install, it writes [the boot loader](#the-boot-loader).
 6. It deletes the saved state of ntfy and Tailscale, if there is any.
@@ -442,8 +449,8 @@ Each run also reads how full the disk is. Health sends one alert at 85%, and the
 | What happens | How the change ends |
 |---|---|
 | The trial commits. | `executed`, with the generation's number |
-| The trial falls back. | `failed` with `EFFECT_FAILED`, once the box is back. rootd then deletes the generation. |
-| The download or the build fails, rootd stops, or the power is cut before the reboot. | `failed` with `EFFECT_FAILED`. The box keeps its committed generation, with no further reboot. rootd takes back a one-time boot that was set up, and deletes the new generation. |
+| The trial falls back. | `failed` with `EFFECT_FAILED`, once the box is back. rootd then deletes the generation, unless it is an older one that you rolled back to. |
+| The download or the build fails, rootd stops, or the power is cut before the reboot. | `failed` with `EFFECT_FAILED`. The box keeps its committed generation, with no further reboot. rootd takes back a one-time boot that was set up, and deletes the new generation. A generation to roll back to stays. |
 
 `agentbox pending get --id pnd_<id>` on the box shows a change and how it ended.
 rootd never runs a change a second time. To try again, ask for it again.
@@ -463,6 +470,7 @@ os
 
 The disk must hold the `.deb` files and what they install, on top of its reserve (`disk.reserve_bytes`, 2 GiB by default), and `/bootpart` two more boot directories.
 The build also stops if the packages' own scripts write so much that free space falls below that reserve.
+A change of a unit needs room for one more boot directory. A rollback needs none.
 
 ### What the new generation carries
 
@@ -471,12 +479,97 @@ The build also stops if the packages' own scripts write so much that free space 
 - Running `apt` by hand changes the running generation in place, outside A/B. It also changes the dpkg status, so a change planned before it is refused with `STALE`. Use `os plan` instead.
 - The seed masks apt's daily timers and snapd, because they would change the OS in place.
 
-## Package changes that an agent asks for
+## Enable or disable a unit
 
-A task can ask to install, upgrade or remove packages with `os.pkg.install` and `os.pkg.remove`.
-rootd plans the change and refuses a protected package as it does for `os plan`. The agent gets only the refusal's code, not the package behind it.
-You approve the rest on your laptop like any other ask ([Approvals](Approvals.md)), and type the first 8 hex digits of the closure hash.
-From there on, the change runs as your own does. **The box reboots as soon as the new generation is built.**
+`os unit` enables or disables one systemd unit in a new generation.
+Nothing starts or stops on the running one: the unit starts, or stays off, from the trial boot on.
+
+1. On the box, as its admin, ask for the change:
+
+   ```sh
+   /var/lib/agentbox/current/bin/agentbox os unit enable <unit>
+   /var/lib/agentbox/current/bin/agentbox os unit disable <unit>
+   ```
+
+2. On your laptop, sign it with `agentbox approve`, as for a [package change](#step-2-sign-it-on-your-laptop). You type the unit's name.
+
+rootd then builds a copy of the running generation, runs `systemctl enable` or `disable` in it, and tries it.
+**The box reboots as soon as the new generation is built.**
+A unit that fails at boot fails the trial, because health commits only a system with no failed unit.
+
+Give the unit's full name, such as `fstrim.timer`. A refusal starts with one of these:
+
+| `error` starts with | Meaning |
+|---|---|
+| `FLOOR_NEVER: the protected floor refuses to disable <unit>` | The unit guards the box, or the install masks it ([the list](../../docs/ops.md#protected-floor)). No signature allows the change, and root can't make it either. An alias of such a unit gets the same answer. |
+| `INVALID_ARGS: <unit> is an alias of <other-unit>` | Ask for the other name. |
+| `INVALID_ARGS: <unit> is <state>: nothing to enable` | The change would do nothing. The state is `systemctl`'s: already `enabled`, `static` for a unit that nothing can enable, `masked`, or `not there`. |
+| `INVALID_ARGS: <unit> is a template` | Name an instance, such as `<name>@tty1.service`. |
+| `INVALID_ARGS: <unit> is a link in /etc/systemd/system` | The unit's file is outside systemd's unit directories. Put the file itself there, in place of the link. |
+
+A unit file can also name other units to enable with it, or take another unit's name.
+The build allows only links of the unit you asked for. If `systemctl` changes any other, nothing reboots, and the unit's journal says so:
+
+```
+agentbox: ALERT: build gen-M discarded: systemctl enable <unit> also changes links that are not the unit's own: ["multi-user.target.wants/<other-unit>"]
+```
+
+To make such a change, take the other name out of the unit file's `[Install]` section, then ask again.
+
+As root, at once and with no signature: `sudo /var/lib/agentbox/current/bin/agentbox os apply unit enable <unit>`. It takes `--no-reboot` too.
+
+## Roll back to an older generation
+
+`os rollback` boots an older generation that the box still keeps. If it is healthy, it becomes the committed one.
+If not, the box goes back to where it was, and keeps both.
+
+1. On the box, list the generations, and pick one that is not committed:
+
+   ```sh
+   /var/lib/agentbox/current/bin/agentbox os status
+   ```
+
+2. Ask for it:
+
+   ```sh
+   /var/lib/agentbox/current/bin/agentbox os rollback gen-<n>
+   ```
+
+3. On your laptop, sign it with `agentbox approve`. You type the generation's number.
+
+**The box reboots as soon as you sign.** Nothing is built, so it takes one boot and the health check.
+
+What comes back is everything in that generation: its packages, its `/etc`, its enabled units and its kernel.
+
+- **Older packages can have security holes that later ones fixed.** Upgrade them again once you have what you came for.
+- Edits you made in `/etc` since then stay in the generation you leave. That includes a new password, and the networks that SSH accepts (`/etc/agentbox/ssh-from`). Make them again.
+- Everything outside the generations stays as it is now, such as `/home`, `/srv` and agentbox's own state.
+- The state of ntfy and Tailscale stays too. An older ntfy refuses a database that a newer one changed. Then ntfy fails, the trial is not healthy, and the box goes back.
+- The box keeps the generation you left. To return to it, run `os rollback` with its number.
+
+| `error` starts with | Meaning |
+|---|---|
+| `INVALID_ARGS: gen-<n>: the committed generation` | The box boots it already. |
+| `INVALID_ARGS: gen-<n>: not kept` | The box has no such generation. [Retention](#retention) deleted it, or its trial failed. |
+| `INVALID_ARGS: gen-<n>: no kernel`, `no initrd.img-<kernel>` or `no menu entry` | Its boot files are not complete. Pick another one. |
+
+If the GRUB settings of the two generations give that kernel different arguments, the rollback is not committed ([why](#step-4-health-check-and-commit)).
+
+As root, at once and with no signature: `sudo /var/lib/agentbox/current/bin/agentbox os apply rollback gen-<n>`. It takes `--no-reboot` too.
+
+## Changes that an agent asks for
+
+A task can ask for each of these changes:
+
+| Operation | What it asks for |
+|---|---|
+| `os.pkg.install`, `os.pkg.remove` | To install, upgrade or remove packages |
+| `os.unit.enable`, `os.unit.disable` | To enable or disable a unit |
+| `os.rollback` | To go back to an older generation |
+
+rootd checks the request as it checks yours, and refuses a protected package or unit. The agent gets only the refusal's code, not the reason behind it.
+You approve the rest on your laptop like any other ask ([Approvals](Approvals.md)).
+From there on, the change runs as your own does. **The box reboots as soon as it is ready.**
 
 rootd never runs an ask a second time. To try again, the agent asks again, and you sign the new ask.
 
@@ -532,7 +625,7 @@ As soon as rootd runs on the committed entry again, it starts a unit that record
 - It writes `/var/lib/agentbox/os/failed/gen-M.json`.
 - It logs `agentbox: ALERT: trial <entry> failed: the box booted <entry> instead; it stays uncommitted`, and sends an ntfy alert.
 
-rootd then deletes the failed generation, and the change ends `failed`.
+rootd then deletes the failed generation, and the change ends `failed`. An older generation that you rolled back to stays.
 Nothing needs cleaning up by hand.
 Everything outside `@gen-N`, such as `/home`, `/var/log` and `/var/lib/agentbox`, survives the fallback.
 Anything the trial wrote there stays too, except the state of ntfy and Tailscale (below).
@@ -544,6 +637,7 @@ ntfy and Tailscale keep their state outside the generations.
 A new version can change that state to a form that the old version can't read.
 ntfy, for example, refuses a user database that a newer ntfy has changed.
 So for a change that has `ntfy` or `tailscale`, agentbox saves the state of both before the trial, and puts it back after a fallback.
+A change of a unit and a rollback save nothing and put nothing back.
 
 `agentbox-reconcile` does that at the start of the boot, before either service starts:
 
@@ -569,23 +663,27 @@ A newer ntfy or Tailscale in it can then change the state so that the committed 
 
 Retention runs after every commit and at the start of every build. It keeps:
 
-- the three newest generations at or below the committed one: current, previous and one more;
-- any generation that is booted, committed, named by `saved_entry`, or pending.
+- the committed generation;
+- the previous one, which the committed one replaced. After a rollback, that is the newer generation you left;
+- the one that the box ran before those two;
+- any generation that is booted, named by `saved_entry`, or pending.
 
 One case deletes a generation sooner: a new boot loader that would refuse its kernel ([below](#a-new-shim-that-refuses-a-kernel)).
 
 Everything else is deleted, including failed trials and builds that a power cut interrupted.
-The start of a build also deletes the saved states of ntfy and Tailscale that no trial needs any more, and what failed trials left of them, but the newest of each. The journal shows `os: delete <name>` for each one.
+The start of a build also deletes the saved states of ntfy and Tailscale that no trial needs any more, and what failed trials left of them, but the newest of each. A rollback deletes those saved states too. The journal shows `os: delete <name>` for each one.
 A generation's boot directory and subvolume are deleted together. Then `grub.cfg` is regenerated.
 Linux frees a deleted subvolume in the background, and the last step can leave the disk quota counts inconsistent, so that no quota limits anything.
 So retention then waits until Linux has freed the deleted subvolumes, and asks rootd to check the quota counts at once (`agentbox quota check`).
 The journal shows `os: qgroups checked after deleting subvolumes <ids>: <rootd's reply>`.
 If rootd can't be reached, the unit prints `agentbox: ALERT: qgroups not checked after deleting subvolumes ...`, sends an ntfy alert and fails; rootd's own check, every 5 minutes, still runs.
 For example, with generations 1 to 4 on disk, committing gen-4 deletes gen-1.
+Rollbacks between gen-2, gen-3 and gen-4 then delete none of them. The next new generation deletes the one that you left longest ago.
 After a commit, three generations normally remain. During a trial there is one more.
 
 Before it deletes anything, retention reads the fstab of every kept generation.
 If one still mounts a boot directory that would be deleted, it deletes nothing, sends an ntfy alert and stops with `ALERT: retention refused: ...`.
+If `/var/lib/agentbox/os/previous` is damaged, retention deletes nothing, and each OS change fails with `os/previous names no generation: ...`. To go on, delete that file as root: the next commit writes a new one. Without the file, retention keeps the committed generation and the two newest that are older than it.
 If an error or a power cut leaves `grub.cfg` listing a deleted generation, rootd has it regenerated at its next start or after the next health run.
 
 A new generation's number is above every generation on disk and every failed trial on record.
@@ -604,6 +702,7 @@ A commit writes a new boot loader instead, and on UEFI the old one stays on the 
 - A build never writes the boot loader. The commit does, once the new generation is the default.
 - Only a change that you signed writes it. Nothing but the old boot loader catches a new one that fails at its first boot, so a person has to agree to that boot.
 - A change with no signature, such as a nightly update or root's `os apply`, leaves the boot loader as it is and sends one alert. The next change that you sign writes the new one, whatever else it changes.
+- A rollback never writes it. The newer boot loader stays, and starts the older generations too.
 - If the write fails, the change stays committed and the old boot loader stays. The next change that you sign tries again.
 
 ### On UEFI
@@ -782,7 +881,7 @@ At the time of writing, in QEMU VMs:
 
 Limits:
 
-- QMP power cuts ran in `tpm2` mode only.
+- QMP power cuts during a build ran in `tpm2` mode only.
 - A replay keeps every write up to the cut, in order. A real disk can also lose or reorder writes made since its last flush. That is not tested.
 - Torn sectors, disks that ignore flushes, discards, and firmware or TPM state are not modeled.
 - No power cut has been tested on real hardware.
@@ -793,7 +892,6 @@ Limits:
 
 Control:
 
-- Agents and admins can change packages, but not enable or disable a unit, or roll back to an older generation. `agentbox os unit` and `agentbox os rollback` answer `FLOOR_NEVER` until then. Fallback is automatic only.
 - There is no command to cancel a pending trial. It runs at the next boot.
 
 Protection:
@@ -816,7 +914,9 @@ The commands in the first group run as the box's admin, with no `sudo`.
 | Command | What it does |
 |---|---|
 | `agentbox os plan --install PKG[=VER] ...` or `--remove PKG ...` | Asks for a package change, which an approver signs on the laptop. |
-| `agentbox os unit enable\|disable UNIT`, `agentbox os rollback GEN`, `agentbox os update` | The same, for a unit, an older generation or an update. rootd refuses them until they are built. |
+| `agentbox os unit enable\|disable UNIT` | Asks for one [unit](#enable-or-disable-a-unit) to be enabled or disabled. |
+| `agentbox os rollback GEN` | Asks for a [rollback](#roll-back-to-an-older-generation) to an older generation. |
+| `agentbox os update` | Asks for an update of the OS. rootd refuses it until it is built. |
 | `agentbox os status` | Prints the booted and committed entries, the OS lock, the update policy and every generation with its kernel. |
 
 As root:
@@ -824,6 +924,7 @@ As root:
 | Command | What it does |
 |---|---|
 | `agentbox os apply --install PKG[=VER] ...` or `--remove PKG ...`, with `[--reinstall] [--no-reboot]` | Makes a change at once, with no signature and one alert, and follows its build. Reboots unless `--no-reboot` is given. |
+| `agentbox os apply unit enable\|disable UNIT` or `rollback GEN`, with `[--no-reboot]` | The same, for a unit or an older generation. |
 | `agentbox maint` | Runs the nightly maintenance now: it fetches the package lists. |
 | `agentbox os health` | Checks the box and tells rootd what it found. `agentbox-health.timer` runs it every 50 seconds. |
 | `agentbox os mark-last-good` | Firstboot's own command, for generation 1. It refuses once firstboot is done. |

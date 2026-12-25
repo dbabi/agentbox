@@ -923,6 +923,7 @@ func TestUnsignedSet(t *testing.T) {
 	if _, err := g.s.db.Exec(`UPDATE apps SET prev_image_digest=?1, manifest_hash=?1, prev_manifest_hash=?1 WHERE name='other'`, older); err != nil {
 		t.Fatal(err)
 	}
+	withOSBox(t, g.s, g.dir) // the OS ops bind (#743)
 	args := map[string]map[string]any{"repo.create": {"name": "lib"}, "workspace.snapshot": {}, "workspace.restore": {"id": snap},
 		"app.start": {"app": "other"}, "app.stop": {"app": "other"}, "app.restart": {"app": "other"},
 		"app.rollback": {"app": "other", "imageDigest": older}, "app.remove": {"app": "other"},
@@ -932,7 +933,8 @@ func TestUnsignedSet(t *testing.T) {
 		"repo.merge": {"p": "app", "srcOid": oidB, "dstOid": oidA}, "net.allow_domain": {"host": "new.example", "port": 443, "reason": "r"},
 		"app.deploy": {"app": "web", "context": "ctx"}, "file.write": {"path": "/srv/other/x", "content": "c"},
 		"ask.batch":      {"shape": "push+pr", "ops": []any{bpush("origin", bref, oidA), bpr("origin", bref, "main", "b")}},
-		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}}}
+		"os.pkg.install": {"packages": []any{"jq"}}, "os.pkg.remove": {"packages": []any{"curl"}},
+		"os.unit.enable": {"unit": "x.service"}, "os.unit.disable": {"unit": "y.service"}, "os.rollback": {"gen": 1}}
 	unsigned := func() string {
 		var ran []string
 		for _, o := range ops.Registry {

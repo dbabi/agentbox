@@ -1083,6 +1083,8 @@ step() { echo "journalctl -b -o cat -u osbuild-apply@$M.service" | root; }
 checked() { step | sed -n 's/^os: is-not-revoked: agentbox-\(gen-[0-9]*\)-.*/\1/p' | sort -Vu | xargs; }
 # kept: KEPT, the generations that retention leaves once the trial M has committed, and G, the oldest of them
 kept() { KEPT=$(vssh ls /bootpart/agentbox/gens | sort -V | tail -n 3 | xargs) G=${KEPT%% *}; }
+# retired N: G is gone, with the Nth such ALERT, and only the others of KEPT stay, whose kernels the check saw
+retired() { [ "$(vssh ls /bootpart/agentbox/gens | sort -V | xargs)" = "${KEPT#* }" ] && M=$G && gone && audited bootchain_retired "$1"; }
 # revoke: G's kernel gets one more signature, by a key of this gate's with the name of a key that the newest shim revokes
 revoke() { root >>"$LOG" 2>&1 <<EOF || die "could not sign the kernel of $G"
 set -e
@@ -1177,7 +1179,7 @@ EOF
   commits "$N"
   if [ "$BOOT" = uefi ]; then
     check "$N: shim-signed's check saw the kernel of each of $KEPT" '[ "$(checked)" = "$KEPT" ]'
-    check "$N: the newest shim refuses the kernel of $G, and this box does not start the shim before it: $G is gone, with one alert" 'step | grep "^os: no previous shim: shim has SBAT generation " && M=$G && gone && audited bootchain_retired 1'
+    check "$N: the newest shim refuses the kernel of $G, and this box does not start the shim before it: $G is gone, with one alert, and ${KEPT#* } stay" 'step | grep "^os: no previous shim: shim has SBAT generation " && retired 1'
     check "$N: EFI/ubuntu has the packages' loader, and EFI/BOOT the one that booted the box, with no fallback program" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/shim" "$HOLD/grub" && ! esp_fallback && owed | grep "^{\"written\":{\"gen\":\"$M\","'
   else
     NOW=$(loaders) || die "$N: could not read the boot loader's files"
@@ -1211,7 +1213,7 @@ EOF
     echo "rm $PREVIOUS && sync" | root || die "$N: could not hide the previous shim"
     let_commit
     commits "$N"
-    check "$N: $G, whose kernel the newest shim refuses, is gone and has left grub.cfg, with one alert" '[ "$(checked)" = "$KEPT" ] && M=$G && gone && audited bootchain_retired 2'
+    check "$N: $G, whose kernel the newest shim refuses, is gone and has left grub.cfg, with one alert, and ${KEPT#* } stay" '[ "$(checked)" = "$KEPT" ] && retired 2'
     check "$N: EFI/ubuntu has the newest shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && ! esp_fallback'
     # what no cut leaves behind, as the step syncs a file before it has a name: half of the new GRUB
     echo "f=/boot/efi/EFI/ubuntu/grub$X.efi && truncate -s \$((\$(stat -c %s \$f) / 2)) \$f && sync" | root || die "half a GRUB: could not cut it"
