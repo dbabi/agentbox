@@ -198,7 +198,8 @@ func validPath(s string) bool {
 	return len(s) <= 1024 && !slices.ContainsFunc(strings.Split(s, "/"), func(x string) bool { return x == "." || x == ".." })
 }
 
-// CLIs are the agent CLIs that a task may run: what agentboxd takes from agentbox task new --cli, and kind cli.
+// CLIs are the agent CLIs that a task may run, for kind cli: those that taskrun.CLIFloors has a floor for (#122), which
+// agentboxd takes.
 var CLIs = []string{"claude", "codex", "opencode"}
 
 // enumOf is a kind of exactly one of vals: a pattern, so every reader of the schema refuses another string.

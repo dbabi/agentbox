@@ -2,12 +2,23 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd"
+	"agentbox/internal/taskrun"
 )
+
+// #122: the help of task new names each agent CLI that has a floor, and no other: agentboxd starts no task of one that
+// has none.
+func TestTaskNewCLIs(t *testing.T) {
+	if want := " task new --agent A [--cli " + strings.Join(slices.Sorted(maps.Keys(taskrun.CLIFloors)), "|") + "] "; !strings.Contains(usage, want) {
+		t.Errorf("the help has no %q", want)
+	}
+}
 
 // #355: agentbox task show prints rootd's task.show, every field as key=value through whoVal, so hostile bytes in any
 // of them, GitHub's text in an ask's result most of all, print escaped and quoted: printable ASCII only, no line or
