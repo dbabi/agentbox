@@ -291,6 +291,16 @@ func TestKernelFloor(t *testing.T) {
 	}{
 		{"the committed entry", func(r *kernelRig) {}, "", ""},
 		{"a trial's own", func(r *kernelRig) { r.gen, r.trial = "gen-4", &gens.Pending{Gen: "gen-4", Entry: entry("gen-4")} }, "", ""},
+		{"a trial's own, which health commits while rootd looks", func(r *kernelRig) {
+			r.gen, r.trial = "gen-4", &gens.Pending{Gen: "gen-4", Entry: entry("gen-4")}
+			committedEntry = func() (string, error) { // the whole commit runs right after this look
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				was := r.committed
+				r.committed, r.trial = entry("gen-4"), nil
+				return was, nil
+			}
+		}, "", ""},
 		{"the committed entry beside a pending.json it can't read", func(r *kernelRig) { r.s.osb.pending = unread }, "", ""},
 		{"below the floor", func(r *kernelRig) { r.s.cfg.KernelFloor = "7.0.0-44" }, entry("gen-3"), "kernel 7.0.0-43-generic is below this release's floor 7.0.0-44"},
 		{"a trial below the floor", func(r *kernelRig) {
