@@ -168,15 +168,39 @@ func TestKernelStale(t *testing.T) {
 	r.refused(t, "no kernel_seen", "kernel_seen can't be read")
 }
 
-// TestKernelClock: a first sight that a clock running ahead put in the future moves back to the first run with a right one.
+// TestKernelClock: a time that a wrong clock gave corrects itself. A first sight dated ahead moves back once the clock is
+// right, or that kernel would never count. A clock behind the lists' own signed Date, as at a boot with a dead battery,
+// dates nothing: it would make a kernel, or lists that say nothing of one, look old at once.
 func TestKernelClock(t *testing.T) {
 	r := newKernelRig(t)
 	r.lists("7.0.0-48")
 	r.date, r.stale = r.t0.Format(time.RFC1123), true
 	r.night(t, 400)
 	r.night(t, 1)
+	r.night(t, -200)
 	r.night(t, 16)
 	r.refused(t, "15 days after the clock was right", "15 days ago")
+
+	for _, x := range []struct {
+		name   string
+		set    func(r *kernelRig)
+		nights []float64 // the last one alerts, 7 days after the first right one
+	}{
+		{"no lists, and a clock that was ahead", func(r *kernelRig) { r.fail = errors.New("no route") }, []float64{400, 1, 7.9, 8.1}},
+		{"no kernel in them, and a clock that was behind", func(r *kernelRig) {
+			r.date, r.stale = r.t0.Format(time.RFC1123), true
+			r.meta(t, false)
+		}, []float64{-200, 1, 6.9, 7.1}},
+	} {
+		r := newKernelRig(t)
+		x.set(r)
+		for i, d := range x.nights {
+			r.night(t, d)
+			if recs, _ := r.sent(t, "lists_stale", ""); len(recs) != i/3 || len(recs) > 0 && recs[0] != "map[days:7]" {
+				t.Errorf("%s, day %v: ALERT lists_stale %v", x.name, d, recs)
+			}
+		}
+	}
 }
 
 // TestKernelDays: both limits are budgets.toml's, or the defaults while it doesn't parse. An alert never comes later than

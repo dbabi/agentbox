@@ -141,6 +141,9 @@ func (s *server) watchKernel() (err error) {
 	}()
 	now := s.clock()
 	next, listed, err := s.nextKernels()
+	if now.Before(listed) {
+		now, next = listed, nil // the lists were signed later, so the clock is behind, as after a dead battery: it dates nothing
+	}
 	for flavor, version := range next {
 		// min: the clock may have been ahead at the first sight, and a day that is still to come would never count
 		if _, err := s.db.Exec(`INSERT INTO kernel_seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET first_seen_ms=min(first_seen_ms, excluded.first_seen_ms)`,
@@ -173,7 +176,8 @@ func (s *server) blindSince(blind bool, listed, now time.Time) (time.Time, error
 		_, err := s.db.Exec(`DELETE FROM task_alerts WHERE reason=?`, noKernelListed)
 		return listed, err
 	}
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO task_alerts VALUES('',?,?,0)`, noKernelListed, now.UnixMilli()); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO task_alerts VALUES('',?,?,0) ON CONFLICT DO UPDATE SET sent_at=min(sent_at, excluded.sent_at)`,
+		noKernelListed, now.UnixMilli()); err != nil {
 		return listed, err
 	}
 	var ms int64
