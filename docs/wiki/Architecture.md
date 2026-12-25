@@ -737,6 +737,7 @@ OpenAI offers no long-lasting token for a personal plan. So a `codex` session us
 - The apps share 15% of the box's memory in equal parts, and an app's builds run in its own part.
   If a build needs more than the running app leaves it, the deploy fails with `EFFECT_FAILED` and `memory`. The app runs on.
 - A new app makes every part smaller at once, so an app already past its new part is ended.
+- On a slow disk, such as an SD card, a deploy waits for the disk so that it doesn't run out of memory. The running app can answer more slowly meanwhile.
 - Each part is at least 72 MiB, enough to deploy a small app. So a box with 4 GB of RAM holds at most eight apps.
   The deploy of one more is refused with `CAP_REACHED`, before anything changes. `agentbox app remove` makes room.
 - A build starts from a base on an allowlist that only a human edits, `agentbox app base add|remove|list`.
