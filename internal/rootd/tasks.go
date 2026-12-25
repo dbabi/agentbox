@@ -677,9 +677,12 @@ func (t *tasks) probeFailed(id, check string) {
 		check = "unknown"
 	}
 	var agent string
-	var probed bool
-	if !ids.Is(ids.Task, id) || t.db.QueryRow(`SELECT agent, probed FROM task_registry WHERE task=?`, id).Scan(&agent, &probed) != nil {
+	var probed, again bool
+	if !ids.Is(ids.Task, id) || t.db.QueryRow(`SELECT agent, probed, result_sha256 IS NOT NULL FROM task_registry WHERE task=?`, id).Scan(&agent, &probed, &again) != nil {
 		log.Printf("task.stop: an isolation probe failure for an id that is no registered task: no alert")
+		return
+	}
+	if again { // the result this failure came with is kept: agentboxd got no answer, and sent the same stop again (#950)
 		return
 	}
 	if probed {
@@ -747,8 +750,11 @@ func (t *tasks) stop(id, reason string) reply {
 	}
 	var agent string
 	var uid uint32
-	if err := t.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=?`, id).Scan(&agent, &uid); err != nil {
+	if err := t.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=?`, id).Scan(&agent, &uid); errors.Is(err, sql.ErrNoRows) {
 		return fail("no_task")
+	} else if err != nil {
+		log.Printf("task %s: registry: %v", id, err)
+		return fail("registry") // no_task would end agentboxd's tries (#950)
 	}
 	m := t.stopLock(id)
 	m.Lock()

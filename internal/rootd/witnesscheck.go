@@ -278,10 +278,11 @@ func (t *tasks) checkWitness(task string, res witness.Result) error {
 // length of the result the task posted as agentboxd got it, and reported, its task-reported denials. rootd checks each:
 // a result whose digest isn't 64 hex digits or whose length is outside a gate line is dropped, reported with it, and a
 // reported entry that fails ops.CheckReported is dropped, at most ops.MaxReported kept. The task's first result stays.
-// The stop goes on whatever this finds; rootd-admin.sock's task.stop never passes either.
-func (t *tasks) keepResult(task string, result, reported json.RawMessage) {
+// The stop goes on whatever this finds; rootd-admin.sock's task.stop never passes either. An error says that rootd.db took
+// no result.
+func (t *tasks) keepResult(task string, result, reported json.RawMessage) error {
 	if len(result) == 0 {
-		return
+		return nil
 	}
 	var r struct {
 		SHA256 string `json:"sha256"`
@@ -291,7 +292,7 @@ func (t *tasks) keepResult(task string, result, reported json.RawMessage) {
 	d.DisallowUnknownFields()
 	if d.Decode(&r) != nil || d.More() || !reDigest.MatchString(r.SHA256) || r.Len < 0 || r.Len > gate.MaxRequest {
 		log.Printf("task %s: task.stop's result is not {sha256, len}: dropped, with its reported denials", task)
-		return
+		return nil
 	}
 	var raw []json.RawMessage
 	json.Unmarshal(reported, &raw) // anything but a list is none
@@ -312,6 +313,7 @@ func (t *tasks) keepResult(task string, result, reported json.RawMessage) {
 	} else if n, _ := res.RowsAffected(); n == 0 {
 		log.Printf("task %s: a result after the first, or for no task: dropped", task)
 	}
+	return err
 }
 
 // TaskShow is task.show's answer (#355): one task as rootd.db holds it. End is 0 while the task runs; Witness is nil

@@ -940,8 +940,12 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		if r.Probe != "" {
 			s.tasks.probeFailed(r.Task, r.Probe)
 		}
-		s.tasks.keepResult(r.Task, r.Result, r.Reported)
-		return s.tasks.stop(r.Task, r.Reason)
+		kept := s.tasks.keepResult(r.Task, r.Result, r.Reported)
+		rep := s.tasks.stop(r.Task, r.Reason)
+		if kept != nil && rep["ok"] == true {
+			return fail("registry") // agentboxd sends the stop again, with the result (#950)
+		}
+		return rep
 	case (sock == sockGate || strings.HasPrefix(sock, "resolve-")) && r.Op == "task.list_live":
 		// the proxy gets no canary; the gate and git get no attach session, which has no socket of theirs (#90)
 		rep := s.tasks.listLive(sock == sockGate || sock == "resolve-git" || sock == "resolve-keys", sock == "resolve-proxy" || sock == "resolve-keys")

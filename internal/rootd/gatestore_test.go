@@ -77,6 +77,61 @@ func TestGateFields(t *testing.T) {
 	}
 }
 
+// #950: agentboxd sends a task.stop again until rootd answers ok or no_task. So rootd answers neither while it can't keep the
+// result or read the task, though it stops the task all the same. A stop that comes twice raises the alert on a failed
+// isolation probe once.
+func TestStopAgain(t *testing.T) {
+	r := newRig(t)
+	s := &server{db: r.db, tasks: r.t}
+	var alerts int
+	r.t.alert = func(string, string) error { alerts++; return nil }
+	start := func() string {
+		id := ids.New(ids.Task)
+		if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
+			t.Fatalf("start: %v", rep)
+		}
+		return id
+	}
+	stop := func(id string) reply {
+		return s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route",
+			Result: json.RawMessage(`{"sha256":"` + strings.Repeat("ab", 32) + `","len":5}`), Reported: json.RawMessage(`[]`)})
+	}
+	kept := func(id string) (n int) {
+		r.db.QueryRow(`SELECT count(*) FROM task_registry WHERE task=? AND result_len=5 AND ended_at IS NOT NULL`, id).Scan(&n)
+		return n
+	}
+	id := start()
+	for range 3 {
+		if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts != 1 {
+			t.Fatalf("%v, %d results, %d alerts", rep, kept(id), alerts)
+		}
+	}
+	id = start()
+	if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE UPDATE OF result_sha256 ON task_registry BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if rep := stop(id); rep["ok"] != false || rep["reason"] != "registry" {
+		t.Fatalf("a result that can't be kept: %v", rep)
+	}
+	var how string
+	if err := r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, id).Scan(&how); err != nil || how != "failed" {
+		t.Fatalf("its task: %q %v, want it stopped", how, err)
+	}
+	if _, err := r.db.Exec(`DROP TRIGGER no`); err != nil {
+		t.Fatal(err)
+	}
+	if rep := stop(id); rep["ok"] != true || kept(id) != 1 {
+		t.Fatalf("the same stop again: %v, %d results", rep, kept(id))
+	}
+	if rep := stop(ids.New(ids.Task)); rep["ok"] != false || rep["reason"] != "no_task" {
+		t.Fatalf("no such task: %v", rep)
+	}
+	r.db.Close()
+	if rep := stop(id); rep["ok"] != false || rep["reason"] != "registry" {
+		t.Fatalf("with no registry: %v", rep)
+	}
+}
+
 // #950: agent.remove has agentboxd end the agent's open tasks in its own database, by the rule of the agent's repos
 // (gitRetire): it fails, and says so, when agentboxd doesn't, or isn't there. agent.add of the name asks again, and is
 // refused, with no new agent, until agentboxd has. An add that repairs an active agent asks nothing.
