@@ -268,7 +268,9 @@ func TestHostileImports(t *testing.T) {
 	for i := range 100 {
 		configs[fmt.Sprintf("%d/%s", i, config)] = "[include]\n" + lines("path = /usr/"+strings.Repeat("n", 4000)+"%d", 250)
 	}
-	for ws, most := range map[string]uint64{repeated: 100, write(t, configs): 90} {
+	// names too long for a file, which no one keeps: 6 MiB of them in each of the six ways to read the text
+	long := write(t, map[string]string{claude: lines(`@"`+effort+strings.Repeat("x", 1<<20)+`%d"`, 6)})
+	for ws, most := range map[string]uint64{repeated: 100, write(t, configs): 90, long: 45} {
 		var err error
 		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > most {
 			t.Errorf("%d MiB, %v, want at most %d", got, err, most)

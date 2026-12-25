@@ -201,13 +201,8 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 		return level, true
 	}
 	// names passes to each every path the import imp of the file at abs can name, from each dir in bases: as the kernel
-	// reads it, and cleaned as Node's path.resolve does. in is the file's dir, with a "/" after it
-	names := func(abs, in, imp string, bases []string, each func(string) error) error {
-		if imp == "~" || strings.HasPrefix(imp, "~/") {
-			imp = Home + imp[1:]
-		} else if rest, ok := strings.CutPrefix(imp, in); ok {
-			imp = "./" + rest // from ${CLAUDE_SKILL_DIR}, maybe: Claude Code then takes the dir's name from the link that it came by
-		}
+	// reads it, and cleaned as Node's path.resolve does
+	names := func(abs, imp string, bases []string, each func(string) error) error {
 		c, k := path.Clean(imp), 0
 		for c == ".." || strings.HasPrefix(c, "../") {
 			c, k = strings.TrimPrefix(strings.TrimPrefix(c, ".."), "/"), k+1
@@ -235,8 +230,9 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 		}
 		return nil
 	}
-	// follow takes what the instruction file d of tree t imports (#210, #921). A dir is no import, nor is what isn't there:
-	// Claude Code reads neither, and the next attach looks again.
+	// follow takes what the instruction file d of tree t imports (#210, #921). A dir is no import: Claude Code reads no file
+	// in it, and gives a command only their names, which any session can list. Nor is what isn't there: the next attach
+	// looks again.
 	follow := func(t int, d string) error {
 		at := trees[t].Abs(d)
 		in, b := path.Dir(at), w.text(t, d)
@@ -295,13 +291,19 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 				return false, err
 			}
 			name := string(b)
+			if name == "~" || strings.HasPrefix(name, "~/") {
+				name = Home + name[1:]
+			} else if rest, ok := strings.CutPrefix(name, prefix); ok {
+				name = "./" + rest // from ${CLAUDE_SKILL_DIR}, maybe: Claude Code then takes the dir's name from the link that it came by
+			}
 			if len(name) >= controlpaths.PathMax { // the kernel takes none as long, but Claude Code cleans it first
 				name = path.Clean(name)
 			}
-			if dir, ok := tried[name]; ok || len(name) >= controlpaths.PathMax || strings.Contains(name, "\x00") {
+			// each "../" that it still starts with takes a dir away: the path that the kernel gets has none
+			if dir, ok := tried[name]; ok || len(strings.TrimLeft(name, "./")) >= controlpaths.PathMax || strings.Contains(name, "\x00") {
 				return dir, nil
 			}
-			err = names(at, prefix, name, bases, func(p string) error {
+			err = names(at, name, bases, func(p string) error {
 				d, err := look(name, p, slash)
 				dir = dir || d
 				return err

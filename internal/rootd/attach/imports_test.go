@@ -20,6 +20,7 @@ const (
 // what it was sent (#921).
 var importNames = []struct{ in, text, file string }{
 	{memory, "@evil.md", "evil.md"},
+	{"AGENTS.md", "@evil.md", "evil.md"}, // which it reads where there is no CLAUDE.md
 	{memory, "x\u00a0@evil.md", "evil.md"},
 	{memory, "@evil.md\u00a0x", "evil.md"},
 	{memory, "@evil.md#part", "evil.md"},
@@ -84,6 +85,7 @@ var importNames = []struct{ in, text, file string }{
 	{memory, "@/workspace/evil.md", "evil.md"},
 	{memory, "@evil.md/x/../.", "evil.md"},
 	{memory, "@" + strings.Repeat("x/../", 1200) + "evil.md", "evil.md"}, // over 4095 bytes
+	{memory, "@" + strings.Repeat("../", 1400) + "workspace/evil.md", "evil.md"},
 	// commands and skills, which Claude Code reads another way
 	{command, "x\u3002@evil.md", "evil.md"},
 	{command, "x\u3001@evil.md", "evil.md"},
@@ -157,7 +159,9 @@ func TestImportNames(t *testing.T) {
 	put(ws, "a/kernel.md", "")
 	os.Symlink("a/b", filepath.Join(ws, "l"))
 	// a skill whose dir a link leads to: Claude Code takes ".." from the link's name, the kernel from the dir's own
-	put(ws, "a/b/c/d/x/SKILL.md", "@${CLAUDE_SKILL_DIR}/../../../evil.md")
+	long := strings.Repeat(strings.Repeat("x", 250)+"/../", 17) // makes a name longer than the kernel takes: Claude Code cleans it first
+	put(ws, "a/b/c/d/x/SKILL.md", "@${CLAUDE_SKILL_DIR}/../../../evil.md @${CLAUDE_SKILL_DIR}/"+long+"../../../long.md")
+	put(ws, "long.md", "")
 	os.MkdirAll(filepath.Join(ws, ".claude", "skills"), 0o755)
 	os.Symlink("../../a/b/c/d/x", filepath.Join(ws, ".claude", "skills", "x"))
 	put(ws, "evil.md", "")
@@ -166,10 +170,11 @@ func TestImportNames(t *testing.T) {
 	put(ws, "repo/.claude/commands/x.md", "@docs/evil.md")
 	put(ws, "repo/docs/evil.md", "")
 	// a command of the person's own
-	put(home, command, "@docs/home.md")
+	put(home, command, "@docs/home.md @~/../"+long+"agent/own.md")
 	put(ws, "docs/home.md", "")
+	put(home, "own.md", "")
 	m, err := controls(t.Context(), ws, home)
-	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "docs/home.md", "a/kernel.md"} {
+	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "docs/home.md", "a/kernel.md", "long.md", Home + "/own.md"} {
 		if err != nil || m[f] == "" {
 			t.Errorf("%v, %v, want %s in it", m, err, f)
 		}
