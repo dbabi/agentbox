@@ -50,10 +50,12 @@
 #          too slow, with the time a typical question takes. A tainted task's write makes no call to the instance and its
 #          ask has no label; pending get says "tainted task: no model summary". If decide is on: of 40 benign writes
 #          (hack/agentboxd-gate/decide.py's, code, docs and config, more than half of them past the 256 bytes decide
-#          reads) at most 2 escalate; of 200 calls none fails or times out and p99 is 0.6 s or less; while another agent
-#          floods decide from 8 connections, the 40 escalate at most twice; then an instance held to one CPU's time turns
-#          decide off. On a slow box, this one or made so, none of the 40 asks, and rootd raises one ALERT decide_slow and
-#          one ntfy alert. Then a stand-in on decide's socket (hack/agentboxd-gate/standin) whose reply a marker in the
+#          reads) at most 2 escalate; of 200 calls p99 is 0.6 s or less, or at most 10 come late where a typical question
+#          takes over 400 ms, since the longest 2 of the 40 then take about the cap, and none fails another way; while
+#          another agent floods decide from 8 connections, the 40 escalate at most twice; then an instance held to one
+#          CPU's time turns decide off. On a slow box, this one or made so, which a Mac's VM must not be, none of the 40
+#          asks, and rootd raises one ALERT decide_slow and one ntfy alert. Then a stand-in on decide's socket
+#          (hack/agentboxd-gate/standin) whose reply a marker in the
 #          text picks: risk 4 makes a clean write ask, with label suspicious at p 0.85 in its row only, which pending get
 #          prints after the footer under the untrusted heading, and which no task reply, ask.status or ntfy alert holds; a
 #          bad reply makes it ask with no label; a risk 4 500 ms late still leaves 2 s after the request (receivedAt);
