@@ -689,6 +689,10 @@ Tasks can't use your login. A task holds no credential, so the keys broker would
 [Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to Claude Code with your own subscription, also on a platform that hosts it. They don't let a developer collect or store your login.
 Anthropic has not said in writing that this use would be allowed. So tasks use an API key or the box's local model.
 
+Codex can't use a ChatGPT login in a session. Codex renews that login itself, about every 8 days, at `auth.openai.com`, and a session can't reach that host.
+The keys broker can't send the renewal on: its closed list of requests has none for it, and OpenAI documents no way to point Codex at a broker for it.
+OpenAI offers no long-lasting token for a personal plan. So a `codex` session uses the box's OpenAI API key.
+
 ### Apps
 
 *Built (milestone 7). An app's exposure on the tailnet has run against a stand-in for Tailscale only.*

@@ -41,7 +41,9 @@ A task holds no credential, so the keys broker would have to keep your login and
 
 Yes. You make a token with `claude setup-token` on your own computer, and save it with `agentbox attach login` for one agent. Claude Code then uses it in that agent's interactive sessions. agentbox can't limit what such a session spends: your plan's limits and Anthropic's terms apply. [Your own Claude login](Architecture.md#your-own-claude-login) has the steps, and what else you give up. It has run only against a stand-in for Anthropic.
 
-Without a login, sessions use the box's API keys. A ChatGPT login for Codex isn't supported.
+Without a login, sessions use the box's API keys.
+
+A ChatGPT login for Codex isn't supported. Codex has to renew it about every 8 days at OpenAI's sign-in site, which a session can't reach. `codex` sessions use the box's OpenAI API key.
 
 ### Does the whole agent run in the container, or only its shell?
 
