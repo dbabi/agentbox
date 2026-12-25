@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/keys"
 	"agentbox/internal/rootd/gens"
 )
 
@@ -199,6 +200,10 @@ func (s *server) secretSet(r request) reply {
 	// trimmed as agentbox-git reads it
 	if r.Name == "github-token" && strings.HasPrefix(strings.TrimSpace(*r.Value), "ghs_") {
 		return reply{"ok": false, "error": "secret.set: github-token takes a personal access token, not a GitHub App installation token (ghs_): one expires after 1 h and can't read its own user"}
+	}
+	// a person's own login is for their attach sessions: as the box's key it would run tasks (#370)
+	if r.Name == "anthropic-api-key" && strings.HasPrefix(strings.TrimSpace(*r.Value), keys.LoginPrefix) {
+		return reply{"ok": false, "error": "secret.set: anthropic-api-key takes an API key, not a Claude login (" + keys.LoginPrefix + "...): agentbox attach login saves one for an agent's attach sessions"}
 	}
 	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "secret.set", "origin": "admin",
