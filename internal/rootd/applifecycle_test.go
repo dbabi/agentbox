@@ -1078,7 +1078,7 @@ func TestDrainAuditOrder(t *testing.T) {
 		}
 		got = append(got, rec)
 		return nil
-	}}
+	}, query: auditAnswers}
 	for _, r := range [][2]string{{"INTENT", "one"}, {"RESULT", "one"}, {"INTENT", "two"}, {"RESULT", "two"}} {
 		must(t, queueAudit(db, map[string]any{"type": r[0], "opId": r[1]}))
 	}
