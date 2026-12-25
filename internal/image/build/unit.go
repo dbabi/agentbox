@@ -205,7 +205,11 @@ func RunArchivesUnit(ctx context.Context, u ArchivesUnit) error {
 
 // FetchArchives is `agentbox osbuild pull --archives` in its unit: each pinned archive for arch into the work dir, over
 // HTTPS and from public addresses only (fetch.File), which keeps one whose bytes are the pin's. rootd checks each again.
+// First it takes the services' filter, as a base's pull does (pull.Run).
 func FetchArchives(arch string) error {
+	if _, _, err := seccomp.InstallService(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), archivesTime)
 	defer cancel()
 	c := &Context{Files: map[string][]byte{}}

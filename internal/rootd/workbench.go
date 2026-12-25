@@ -157,7 +157,7 @@ func (m *taskImages) pruneBench(a Account) {
 			}
 		}
 		if err := removeTree(filepath.Join(m.benchDir(a), e.Name())); err != nil {
-			log.Printf("workbench: agent %s: %v", a.Name, err)
+			log.Printf("workbench: agent %s: %s", a.Name, trunc(escaped(err.Error()), 1024)) // a build chose the names in it
 		}
 	}
 }
@@ -278,6 +278,7 @@ func (s *server) fetchBench(c *build.Context, id string, status []byte, err erro
 		go func() {
 			err := s.putBenchLists(c, id, status)
 			if err != nil {
+				err = errors.New(trunc(escaped(err.Error()), 900)) // the unit chose the names in it
 				log.Printf("workbench: the apt lists of %s: %v", id, err)
 			}
 			w.mu.Lock()
@@ -312,7 +313,7 @@ func (s *server) putBenchLists(c *build.Context, id string, status []byte) error
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(w)
+	defer removeWork("workbench", w)
 	snap := filepath.Join(w, id)
 	if err := os.Mkdir(snap, 0o755); err != nil {
 		return err
