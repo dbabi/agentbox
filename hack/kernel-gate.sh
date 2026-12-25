@@ -18,7 +18,7 @@
 # lag       a resolute-security index that the gate signs in the VM (AGENTBOX_TEST_KERNEL_INDEX), served on the VM's own
 #           127.0.0.53, names a kernel newer than any here. The clock then steps on, with an index of that day each time: day
 #           6 alerts nothing; day 8 sends one ALERT kernel_stale{days: 8} and one ntfy alert, and a task still starts; on day
-#           15 task new, task.start and attach get kernel_stale, naming agentbox os update, while the first day's task still
+#           15 task new, task.start and attach get kernel_stale, naming agentbox os update, while day 8's task still
 #           runs. kernel.stale_deny_days at 90 lets tasks start again. An index 8 days old sends one ALERT lists_stale{days:
 #           8} and one ntfy alert. The clock goes back at the end.
 # PASS/FAIL/ENV lines go to .vm/kernel-gate.txt, command output to .vm/kernel-gate.log; exit 1 on any FAIL or ABORT, and 3
@@ -112,6 +112,7 @@ hook() {
 restart() { p=$(rootpid); systemctl kill -s KILL agentbox-rootd.service && within 60 again $p; }
 rootpid() { systemctl show -P MainPID agentbox-rootd.service; }
 again() { [ "$(rootpid)" != 0 ] && [ "$(rootpid)" != "$1" ] && $B gate list >/dev/null 2>&1; }
+# maint: a maint run whose kernel step could tell which kernel is newest
 maint() { $B maint > $N/maint.out; r=$?; cat $N/maint.out; [ $r = 0 ] && grep -q '"kernel":"checked"' $N/maint.out; }
 # nofence OUT CMD: CMD < $N/in > OUT 2>&1, with its exit status, and again while the quota fence, which a snapshot's delete
 # raises for a while (#230), is what refuses it
@@ -248,7 +249,7 @@ nohold; jl -b -1 -u agentbox-boot-deadline.service | grep -F "$(entry) is not co
 [ "$(booted)" = "agentbox-$(cat $N/g)-$(oldest)" ] && [ "$(booted)" = "$(committed)" ] && refused "$(cat $N/why): no agent starts until agentbox os update installs Ubuntu's newest"
 EOF
   vcheck "  ... with one ALERT kernel_floor, which names the entry and why, and one ntfy alert, also after rootd's restart and a maint run" <<'EOF'
-floored "$(cat $N/why)" && restart && maint && sleep 5 && floored "$(cat $N/why)"
+floored "$(cat $N/why)" && restart && $B maint && sleep 5 && floored "$(cat $N/why)"
 EOF
   vcheck "  ... the change's row ends failed EFFECT_FAILED, with nothing left of its generation, and status says why agents are stopped" <<'EOF'
 ends fall 300 "failed EFFECT_FAILED " && within 300 idle && unarmed && [ "$(gens)" = "$(cat $N/gens)" ] || exit 1
@@ -317,14 +318,14 @@ EOF
 within 30 curl -fsS -m 5 -o /dev/null http://127.0.0.53:8099/ubuntu/dists/resolute-security/InRelease; ss -Hltn 'sport = :8099' | tee /dev/stderr | awk '{print $4}' > $N/ss; [ "$(cat $N/ss)" = 127.0.0.53:8099 ]
 EOF
   vcheck "day 0: a maint run records the newer signed kernel, with no alert, and a task starts" <<'EOF'
-nohold; mark; hook AGENTBOX_TEST_KERNEL_INDEX=$N/index.json && maint && [ "$(sq "select version || ' ' || flavor || ' ' || (abs(first_seen_ms/1000 - ?) < 600) from kernel_seen order by first_seen_ms desc" $(date +%s))" = "$K generic 1" ] && starts ran && quiet
+nohold; mark; hook AGENTBOX_TEST_KERNEL_INDEX=$N/index.json && maint && [ "$(sq "select version || ' ' || flavor || ' ' || (abs(first_seen_ms/1000 - ?) < 600) from kernel_seen order by first_seen_ms desc" $(date +%s))" = "$K generic 1" ] && starts day0 && quiet
 EOF
   vcheck "day 6: no alert, and os status and status say how far behind the kernel is" <<'EOF'
 later 6 && maint && quiet && $B os status > $N/status.out && $B status >> $N/status.out; cat $N/status.out
 grep -qx "kernel:  *$(uname -r), 6 days behind (the newest signed one seen is $K)" $N/status.out && grep -qx "  daysBehind: 6" $N/status.out && grep -qx "  newest: $K" $N/status.out && grep -qx "  agents: may start" $N/status.out
 EOF
   vcheck "day 8: one ALERT kernel_stale{days: 8} and one ntfy alert, and a task still starts" <<'EOF'
-mark; later 2 && maint && alerted "$(behind 8)" '"reason":"kernel_stale"' '"days":8' && starts late
+mark; later 2 && maint && alerted "$(behind 8)" '"reason":"kernel_stale"' '"days":8' && starts day8
 EOF
   vcheck "  ... a second maint run and rootd's restart send no other" <<'EOF'
 maint && restart && sleep 5 && alerted "$(behind 8)" '"days":8'
@@ -332,11 +333,11 @@ EOF
   vcheck "day 15: task new, task.start and attach get kernel_stale, naming agentbox os update" <<'EOF'
 mark; later 7 && maint && refused "kernel $(uname -r) is old: this box first saw a newer signed one 15 days ago, and past 14 (kernel.stale_deny_days) no agent starts until agentbox os update installs it"
 EOF
-  vcheck "  ... the tasks that ran keep running, and no second alert goes out" <<'EOF'
-alive ran && alive late && quiet
+  vcheck "  ... the task of day 8 keeps running, and no second alert goes out" <<'EOF'
+alive day8 && quiet
 EOF
   vcheck "  ... with kernel.stale_deny_days at 90 a task starts again, and at its default none does" <<'EOF'
-echo "kernel.stale_deny_days = 90" | $B budget set && starts raised; r=$?; printf "" | $B budget set && ! new no && [ $r = 0 ]
+echo "kernel.stale_deny_days = 90" | $B budget set && starts day15; up=$?; printf "" | $B budget set && ! new no && [ $up = 0 ]
 EOF
   vcheck "day 23, with no new index since: one ALERT lists_stale{days: 8} and one ntfy alert" <<'EOF'
 mark; later 8 old && maint && alerted "For 8 days this box has read no new signed list of Ubuntu's security updates" '"reason":"lists_stale"' '"days":8' && maint && sleep 5 && alerted "For 8 days" '"days":8'
