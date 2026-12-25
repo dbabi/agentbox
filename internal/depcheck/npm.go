@@ -237,8 +237,8 @@ func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 	} else if !npmVersion(version) {
 		version, source = "", version
 	}
-	// then npm goes by the from, unless the version is a git source. It does so for a bundled package too, if the parent's
-	// tarball lacks it
+	// then npm goes by the from, unless the version is a git source, or the from names the registry, which is an error here.
+	// It does so for a bundled package too, if the parent's tarball lacks it
 	byFrom := d.From != "" && d.Resolved.text == "" && d.Integrity == ""
 	switch {
 	case source == "":
@@ -289,8 +289,8 @@ func npmVersion(s string) bool {
 }
 
 // locked is the source and the hash of a package that has a plain version, or none. The source is nothing for npm's own
-// registry, the registry for another one, and else all of resolved. bundled is for a package that comes in the tarball of
-// another one. What the project itself bundles, and what lies below that, npm fetches.
+// registry, the registry for another one, and else all of resolved. bundled is for a package that comes with another one.
+// What the project itself bundles, and what lies below that, npm fetches.
 func locked(resolved, integrity, name, version string, bundled bool) (source, hash string, ok bool) {
 	if resolved == "" && bundled {
 		return "bundled", "", true // it comes in its parent's tarball, and npm checks that one's hash
@@ -387,8 +387,7 @@ var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384"
 
 // hashes are the parts of an integrity that npm compares a package with: those of its strongest algorithm, sorted and
 // without their options. There are none if the digests of that algorithm have fewer bytes than least. There are none
-// either if no part can be right, because the install then always fails. Of a kind that npm doesn't write, such as MD5,
-// there are none too.
+// either if no part can be right, because the install then always fails. Of another kind, such as MD5, there are none too.
 func hashes(integrity string, least int) string {
 	var out []string
 	strongest := least // in bytes of a digest
