@@ -23,6 +23,9 @@ func TestAgentRetireSpend(t *testing.T) {
 	keysErr := errors.New("connect: connection refused")
 	s.applyOS = func() error { calls = append(calls, "os"); return nil }
 	s.tasks.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
+		if svc != "keys" {
+			return map[string]any{"ok": true}, nil
+		}
 		calls = append(calls, svc+" "+jsonOf(req))
 		return map[string]any{"ok": keysErr == nil}, keysErr
 	}
