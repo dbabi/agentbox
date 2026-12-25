@@ -151,15 +151,19 @@ func cliPins(dir string) []string {
 	var errs []string
 	pin := regexp.MustCompile(`(?m)^CC=(anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz)`)
 	xpin := regexp.MustCompile(`CX=(openai-codex-([0-9.]+)-linux-arm64\.tgz)`)
+	opin := regexp.MustCompile(`OC=(opencode-cli-linux-arm64-([0-9.]+)\.tgz)`)
 	cli := read("cli-gate.sh")
-	want, cx := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli)
+	want, cx, oc := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli), opin.FindStringSubmatch(cli)
 	if want == nil || !strings.Contains(cli, "@anthropic-ai/claude-code-linux-arm64@"+want[2]) {
 		return []string{"cli-gate.sh: no Claude Code pin"}
 	}
 	if cx == nil || !strings.Contains(cli, "@openai/codex@"+cx[2]+"-linux-arm64") {
 		return []string{"cli-gate.sh: no Codex pin"}
 	}
-	for _, c := range []taskrun.CLISeen{{CLI: "claude", Version: want[2]}, {CLI: "codex", Version: cx[2]}} {
+	if oc == nil || !strings.Contains(cli, "@opencode/cli-linux-arm64@"+oc[2]) {
+		return []string{"cli-gate.sh: no opencode pin"}
+	}
+	for _, c := range []taskrun.CLISeen{{CLI: "claude", Version: want[2]}, {CLI: "codex", Version: cx[2]}, {CLI: "opencode", Version: oc[2]}} {
 		if c.Below() {
 			errs = append(errs, fmt.Sprintf("cli-gate.sh pins %s %s, below its floor %s", c.CLI, c.Version, taskrun.CLIFloors[c.CLI]))
 		}
@@ -172,8 +176,11 @@ func cliPins(dir string) []string {
 		if m := xpin.FindStringSubmatch(src); m != nil && (m[1] != cx[1] || !strings.Contains(src, "@openai/codex@"+cx[2]+"-linux-arm64")) {
 			errs = append(errs, g+" pins another Codex than cli-gate.sh ("+cx[1]+")")
 		}
+		if m := opin.FindStringSubmatch(src); m != nil && (m[1] != oc[1] || !strings.Contains(src, "@opencode/cli-linux-arm64@"+oc[2])) {
+			errs = append(errs, g+" pins another opencode than cli-gate.sh ("+oc[1]+")")
+		}
 	}
-	for _, f := range []string{want[1], cx[1]} {
+	for _, f := range []string{want[1], cx[1], oc[1]} {
 		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(f) + `$`).MatchString(read("SHA256SUMS")) {
 			errs = append(errs, "SHA256SUMS has no "+f)
 		}
@@ -199,8 +206,10 @@ func TestCLIPins(t *testing.T) {
 	}{
 		{"keys-gate.sh pins another Claude Code", []string{"keys-gate.sh"}, "2.1.330", "2.1.331", "keys-gate.sh pins another Claude Code"},
 		{"keys-gate.sh pins another Codex", []string{"keys-gate.sh"}, "0.171.0", "0.171.1", "keys-gate.sh pins another Codex"},
+		{"keys-gate.sh pins another opencode", []string{"keys-gate.sh"}, "2.6.6", "2.6.7", "keys-gate.sh pins another opencode"},
 		{"every gate pins Claude Code 2.1.0", files, "2.1.330", "2.1.0", "claude 2.1.0, below its floor"},
 		{"every gate pins Codex 0.1.0", files, "0.171.0", "0.1.0", "codex 0.1.0, below its floor"},
+		{"every gate pins opencode 2.2.6", files, "2.6.6", "2.2.6", "opencode 2.2.6, below its floor"},
 	} {
 		dir := t.TempDir()
 		for _, f := range files {

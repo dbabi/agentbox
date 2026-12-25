@@ -24,6 +24,7 @@ import (
 	"agentbox/internal/canary"
 	"agentbox/internal/gate"
 	"agentbox/internal/image"
+	"agentbox/internal/keys"
 	"agentbox/internal/ops"
 	"agentbox/internal/taskenv"
 	"agentbox/internal/taskrun"
@@ -125,12 +126,14 @@ func TestCLIArgv(t *testing.T) {
 	if c, _ := CLIArgv("codex"); !slices.Contains(c, "-") {
 		t.Errorf("codex must read the prompt on stdin: %v", c)
 	}
-	for _, c := range []string{"bash", "opencode"} {
-		if _, err := CLIArgv(c); err == nil {
-			t.Errorf("%s must be refused", c)
-		}
+	// opencode run with no message reads the prompt on stdin (#164)
+	if c, _ := CLIArgv("opencode"); strings.Join(c, " ") != "opencode run --standalone --format json --auto" {
+		t.Errorf("opencode argv %v", c)
 	}
-	for _, c := range []string{"claude", "codex", "sh"} {
+	if _, err := CLIArgv("bash"); err == nil {
+		t.Error("bash must be refused")
+	}
+	for _, c := range []string{"claude", "codex", "opencode", "sh"} {
 		a, _ := CLIArgv(c)
 		for _, f := range DeniedFlags {
 			if slices.Contains(a, f) || slices.Contains(a, "--bare") {
@@ -187,9 +190,79 @@ func TestPolicyFiles(t *testing.T) {
 	}
 	s := strings.Join(Argv(Spec{Task: "task_x", Agent: "a"}), " ")
 	for _, want := range []string{"-e ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic", "-e DISABLE_UPDATES=1", "-e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1",
-		"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1", "-e CLAUDE_CODE_AUTO_MODE_SERVER=0"} {
+		"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1", "-e CLAUDE_CODE_AUTO_MODE_SERVER=0",
+		"-e OPENCODE_DISABLE_PROJECT_CONFIG=1", "-e OPENCODE_DISABLE_AUTOUPDATE=1", "-e OPENCODE_DISABLE_MODELS_FETCH=1", "-e OPENCODE_DISABLE_CLAUDE_CODE=1",
+		"-e OPENCODE_DISABLE_FILEWATCHER=1", "-e OPENCODE_CONFIG_DIR=/opt/agentbox/exports"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("argv lacks %q", want)
+		}
+	}
+}
+
+// #164: opencode's system config denies every kind of thing a workspace or HOME config can add, and then allows agentbox
+// mcp and keys' two providers alone. The last policy that matches decides, so a deny after its allow would win.
+func TestOpencodeConfig(t *testing.T) {
+	var file string
+	tr := tar.NewReader(bytes.NewReader(Skeleton()))
+	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
+		if b, _ := io.ReadAll(tr); h.Name == "etc/opencode/opencode.json" && h.Mode == 0o644 {
+			file = string(b)
+		}
+	}
+	if file == "" || file != OpencodeJSON() {
+		t.Fatalf("the skeleton's opencode.json is %q", file)
+	}
+	var c struct {
+		Model        string
+		Instructions []string
+		Policies     []struct{ Action, Resource, Effect string }
+		Formatter    any
+		LSP          any `json:"lsp"`
+		Snapshots    any
+		MCP          struct{ Servers map[string]any } `json:"mcp"`
+		Providers    map[string]struct {
+			Settings map[string]string
+			Models   map[string]struct{ Compatibility map[string]bool }
+		}
+	}
+	if err := json.Unmarshal([]byte(file), &c); err != nil {
+		t.Fatal(err)
+	}
+	last := func(action, resource string) string {
+		e := "allow" // opencode's own default
+		for _, p := range c.Policies {
+			if p.Action == action && (p.Resource == "*" || p.Resource == resource) {
+				e = p.Effect
+			}
+		}
+		return e
+	}
+	for action, allowed := range map[string][]string{"plugin.use": nil, "skill.use": nil, "websearch.use": nil, "integration.connect": nil,
+		"mcp.use": {"agentbox"}, "integration.use": {"anthropic", "openai"}, "provider.use": {"anthropic", "openai"}} {
+		for _, r := range []string{"agentbox", "anthropic", "openai", "evil"} {
+			if got := last(action, r); (got == "allow") != slices.Contains(allowed, r) {
+				t.Errorf("%s %s: %s", action, r, got)
+			}
+		}
+	}
+	if !slices.Equal(c.Instructions, []string{"/workspace/AGENTS.md"}) || c.Formatter != false || c.LSP != false || c.Snapshots != false {
+		t.Errorf("instructions %q, formatter %v, lsp %v, snapshots %v", c.Instructions, c.Formatter, c.LSP, c.Snapshots)
+	}
+	if b, _ := json.Marshal(c.MCP.Servers); string(b) != `{"agentbox":{"codemode":false,"command":["/usr/local/bin/agentbox","mcp"],"type":"local"}}` {
+		t.Errorf("MCP servers %s: want agentbox mcp alone", b)
+	}
+	a, o := c.Providers["anthropic"], c.Providers["openai"]
+	if len(c.Providers) != 2 || a.Settings["baseURL"] != LLM+"/anthropic/v1" || o.Settings["baseURL"] != LLM+"/openai/v1" || o.Settings["transport"] != "http" {
+		t.Errorf("providers %+v", c.Providers)
+	}
+	// every Claude model keys takes, a task's default among them, sends no thinking binding, which keys refuses
+	ms := keys.Models("anthropic")
+	if m, ok := strings.CutPrefix(c.Model, "anthropic/"); !ok || !slices.Contains(ms, m) || len(ms) < 10 || len(a.Models) != len(ms) {
+		t.Errorf("model %q, %d models in the config, %d in keys", c.Model, len(a.Models), len(ms))
+	}
+	for _, m := range ms {
+		if v, ok := a.Models[m].Compatibility["supportsThinkingBlockBinding"]; !ok || v {
+			t.Errorf("%s: compatibility %v", m, a.Models[m].Compatibility)
 		}
 	}
 }
