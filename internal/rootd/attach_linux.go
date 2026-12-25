@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/rmtree"
 
 	"golang.org/x/sys/unix"
 )
@@ -271,6 +272,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
+	rmtree.Empty(p.Codex, codexWait, nil)       // RemoveRun says what stays
 	if err := attach.RemoveRun(p); err != nil { // while the block stands: the next session has its own there
 		log.Printf("agent.attach %s %s: CODEX_HOME: %v", r.Name, id, err)
 	}
@@ -333,6 +335,10 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 
 // drainWait bounds the wait for the session's output to drain once its processes are gone; tests shorten it.
 var drainWait = 5 * time.Second
+
+// codexWait bounds the wait for what a session left in its CODEX_HOME to be deleted: it may fill the agent's disk, and
+// podman can't start the agent's next container without room there. Past it, the rest goes in the background. Tests change it.
+var codexWait = 30 * time.Second
 
 // hungUp reports whether c's peer closed its end before done closed. poll raises POLLHUP once both directions are shut:
 // agentbox attach's exit or kill does that, its half-close when its stdin ends does not, and the session runs on then.

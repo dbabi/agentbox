@@ -764,11 +764,21 @@ func TestAttachASCII(t *testing.T) {
 }
 
 // #979: a session makes dirs of any depth in its CODEX_HOME, far more than rootd may have files open, and one that can't be
-// deleted. The attach ends as any other, and the next one starts while rootd still deletes the tree.
+// deleted. The attach ends as any other: once all that can go is gone, so that the next session has room on the agent's
+// disk, or after codexWait, and then the next one starts while rootd still deletes the tree.
 func TestAttachDeepCodexHome(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
 	}
+	defer func(d time.Duration) { codexWait = d }(codexWait)
+	codexWait = 5 * time.Minute
+	t.Run("waits", func(t *testing.T) { attachDeepCodexHome(t, 50_000, 0) })
+	codexWait = time.Millisecond
+	t.Run("goes on", func(t *testing.T) { attachDeepCodexHome(t, 200_000, 3*time.Minute) })
+}
+
+// attachDeepCodexHome has a session leave so many levels, all gone no later than after once the next session ended.
+func attachDeepCodexHome(t *testing.T, levels int, after time.Duration) {
 	root := t.TempDir()
 	db, err := OpenDB(filepath.Join(root, "rootd.db"))
 	if err != nil {
@@ -782,7 +792,7 @@ func TestAttachDeepCodexHome(t *testing.T) {
 		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
 	deep := filepath.Join(root, "deep")
 	must(t, os.MkdirAll(filepath.Join(deep, "stuck"), 0o700), os.WriteFile(filepath.Join(deep, "stuck", "f"), nil, 0o600), os.Chmod(filepath.Join(deep, "stuck"), 0o500))
-	rmtreetest.Chain(t, deep, 200_000, 1)
+	rmtreetest.Chain(t, deep, levels, 1)
 	sessions := 0
 	fr := &fakeRunner{run: func(attach.Session) error {
 		if sessions++; sessions == 1 {
@@ -806,7 +816,7 @@ func TestAttachDeepCodexHome(t *testing.T) {
 	}
 	left, _ := asides(t, p.SessionHome)
 	t.Logf("as the second session ends: %q", left)
-	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(after); ; time.Sleep(20 * time.Millisecond) {
 		if fds, err := os.ReadDir("/proc/self/fd"); err != nil || len(fds) > 500 {
 			t.Fatalf("%d open files: %v", len(fds), err)
 		}
@@ -822,7 +832,7 @@ func TestAttachDeepCodexHome(t *testing.T) {
 			must(t, os.Chmod(filepath.Join(aside, "deep", "stuck"), 0o700)) // for t.TempDir's own removal
 			break
 		} else if time.Now().After(end) {
-			t.Fatalf("after three minutes %s holds %q with %d entries: %v", aside, es, len(in), err)
+			t.Fatalf("%v later %s holds %q with %d entries: %v", after, aside, es, len(in), err)
 		}
 	}
 }
