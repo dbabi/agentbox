@@ -1251,6 +1251,7 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 - The local model ran on the CPU of an arm64 VM only. No GPU build and no amd64 box ran it.
 - `m7-taskimage` ran in `none` mode only: on arm64 UEFI, and on amd64 with BIOS and with UEFI on GitHub runners. No model answered an agent CLI in the image. An upgrade to a release with another image, a rollback, and the wait for a boot's network are covered by unit tests only.
 - `m7-workbench` ran in `none` mode only: on arm64 UEFI, and on amd64 with BIOS and with UEFI on GitHub runners. The new task image comes from a smaller build context that the gate writes into the installed release, not from an upgrade. The packages it adds are small ones. A build with no room left in the agent's disk limit is covered by unit tests only.
+- `m7-app-limit` ran in `none` mode only: on amd64 with BIOS and with UEFI on GitHub runners, and on arm64 UEFI before podman's settings had their last change. QEMU slows the disk, so no real SD card took part. Its apps are a small probe, built from the release's own base. An app that holds more, or one from a larger base, can need more memory than the gate shows.
 - `m7-cli-floor` ran in `none` mode only: on arm64 UEFI, and on amd64 UEFI on a GitHub runner. Its tasks run the stub image. Its Claude Code below the floor is a script that prints a version, so no old release of any CLI ran. No box upgraded to a release whose floor is above its image's CLI.
 
 ## Milestone 8 gates

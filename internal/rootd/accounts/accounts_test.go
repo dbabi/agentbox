@@ -394,11 +394,12 @@ func TestSliceDropIn(t *testing.T) {
 			}
 		}
 	}
-	// #926: MaxApps is the most apps whose parts, as the drop-in gives them, are at least MinAppPart: eight on a 4 GB VM
+	// #926: MaxApps is the most apps whose parts, as the drop-in gives them, are at least MinAppPart: eight on a 4 GB VM,
+	// seven on amd64 with UEFI, whose firmware keeps more of the RAM
 	for _, c := range []struct {
 		kib  uint64
 		want int
-	}{{256 << 10, 0}, {3978053, 8}, {1 << 30, MaxN}, {512 << 10, 1}, {2 << 20, 4}, {16 << 20, 34}, {64 << 20, 136}} {
+	}{{256 << 10, 0}, {3978053, 8}, {3915928, 7}, {1 << 30, MaxN}, {512 << 10, 1}, {2 << 20, 4}, {16 << 20, 34}, {64 << 20, 136}} {
 		n := MaxApps(c.kib << 10)
 		app := func(n int) uint64 { return c.kib << 10 / 10000 * uint64(part(AppSliceDropIn(n))) }
 		if n != c.want || n > 0 && app(n) < MinAppPart || n < MaxN && app(n+1) >= MinAppPart {
