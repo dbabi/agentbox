@@ -381,6 +381,12 @@ Each service runs as its own Linux user, with only the access it needs.
   The task must see no network device but `lo`, no default route, `ENETUNREACH` for a public IP, only `127.0.0.1` in `resolv.conf`, no other task's sockets and no abstract socket.
   A tunnel device that the kernel adds, switched off, to every network namespace doesn't count until it is switched on.
   Any failure stops the task with `TASK_ISOLATION_PROBE`, an audit record and an ntfy alert.
+- Then taskrun asks the agent CLI for its version.
+  Each release has a floor for each CLI: the lowest version it runs. The floor is part of the binary, so no file or setting lowers it.
+  A CLI below its floor doesn't run, and neither does one whose version taskrun can't read.
+  The task's result says why, starting with `cli_below_floor`. For each CLI, the first such task of a release also gets an audit record and an ntfy alert.
+  An interactive session makes the same check, and says why on your screen.
+  A CLI that you start yourself in a `bash` session isn't checked.
 - Tasks run three agent CLIs: Claude Code, Codex and opencode.
   Their configs, flags and system policy files are built.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
@@ -435,6 +441,12 @@ Each service runs as its own Linux user, with only the access it needs.
   To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.
+  If one of its agent CLIs is below the new release's floor, tasks and sessions of that CLI end before it starts until then.
+- The image pins one version of each agent CLI. Their vendors often fix security holes in them.
+  So a nightly check on GitHub reads the advisories that the three vendors publish, and GitHub's own database of them.
+  It fails when a high or critical one about Linux is fixed in a version above the pin or above the floor.
+  It also fails when a pinned version came out less than 72 hours ago, so a bad release has time to be found. Only the lowest version with every fix doesn't have to wait.
+  `agentbox status` lists each CLI's floor, and the version that the newest task found.
 - The build needs about 12 GB of free disk, and gives all but the image's 1.4 GB back.
   Each agent's own copy takes about 2.3 GB of that agent's disk limit, and 5.1 GB while it is loaded.
   So an agent with a smaller `--disk-bytes` can't run tasks.
@@ -1268,6 +1280,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
+| One of the task image's agent CLIs is below the release's floor | Tasks and interactive sessions of that CLI end before it starts, and say why. The box sends one alert for the release, and `agentbox status` shows the CLI's version and floor. They work again once the box has built the release's image. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |
@@ -1310,7 +1323,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
-| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
+| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
 | `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |

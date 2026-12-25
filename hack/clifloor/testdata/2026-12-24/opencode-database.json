@@ -1,0 +1,4 @@
+[
+  {"ghsa_id": "GHSA-c83v-7274-4vgp", "severity": "critical", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "opencode-ai"}, "vulnerable_version_range": "< 1.1.10", "first_patched_version": "1.1.10"}]},
+  {"ghsa_id": "GHSA-vxw4-wv6m-9hhh", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "opencode-ai"}, "vulnerable_version_range": "< 1.0.216", "first_patched_version": "1.0.216"}]}
+]
