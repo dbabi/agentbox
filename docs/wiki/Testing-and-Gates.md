@@ -1066,7 +1066,7 @@ caffeinate -i hack/update-gate.sh install policy agent busy nightly floor held w
 ```
 
 It writes `PASS` and `FAIL` lines to `.vm/update-gate.txt` and command output to `.vm/update-gate.log`.
-`nightly` needs what `busy` leaves. `window` needs only `install`.
+`nightly` needs what `busy` leaves, and `held` the box that `nightly` brought up to date. `window` needs only `install`.
 The gate turns the VM's time sync off and moves its clock forward, one day for each night.
 Test settings hold a request or a trial's commit before a step, let root change protected packages, and shorten the commit deadline to 240 s (`DEADLINE`).
 
