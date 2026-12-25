@@ -184,7 +184,7 @@ func TestExecEgress(t *testing.T) {
 	t.Setenv("PATH", "/bin:/usr/bin")
 	argv := mustArgv(t, "true")
 	ok := func() error { return nil }
-	var readied, listens atomic.Bool
+	var readied atomic.Bool
 	ready := func() error {
 		readied.Store(true)
 		go func() {
@@ -194,15 +194,19 @@ func TestExecEgress(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			listens.Store(true)
 			t.Cleanup(func() { ln.Close() })
 		}()
 		return nil
 	}
 	ran := false
 	execve := func(string, []string, []string) error {
-		if ran = true; !readied.Load() || !listens.Load() {
-			t.Errorf("the command ran with READY sent %v and the listener there %v", readied.Load(), listens.Load())
+		ran = true
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			c.Close()
+		}
+		if !readied.Load() || err != nil {
+			t.Errorf("the command ran with READY sent %v, and its proxy answered: %v", readied.Load(), err)
 		}
 		return nil
 	}
