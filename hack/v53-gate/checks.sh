@@ -170,9 +170,9 @@ overruns() { cat $A/seg-*.jsonl | grep -c '"type":"PAD_OVERRUN"'; }
 # yes, which enters the kernel all the time: under lazy preemption a loop that stays in user space runs on to the next
 # tick, up to 1 ms, and the model, whose threads wake each other all the time, then takes over twice as long. A VM CPU
 # that sits idle on a Mac host wakes late, by up to 15 ms, and so does every sleep it runs: without the loops the floors'
-# times would be the host's. idle ends them
+# times would be the host's. Type=exec: the loop is there once systemd-run returns. idle ends them
 busy() { printf '[Slice]\nCPUWeight=idle\n' > $RS/v53busy.slice && systemctl daemon-reload &&
-  for i in $(seq 1 "$(nproc)"); do systemd-run -q --slice=v53busy.slice --unit="v53busy-$i" -p CPUSchedulingPolicy=idle -p StandardOutput=null yes || return 1; done; }
+  for i in $(seq 1 "$(nproc)"); do systemd-run -q --slice=v53busy.slice --unit="v53busy-$i" -p Type=exec -p CPUSchedulingPolicy=idle -p StandardOutput=null yes || return 1; done; }
 idle() { systemctl stop v53busy.slice; }
 loops() { [ "$(cat /sys/fs/cgroup/v53busy.slice/cpu.idle)" = 1 ] && [ "$(ps -eo cls=,comm= | grep -c '^ *IDL yes$')" = "$(nproc)" ]; }
 pass() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1].split("p=")[1].split()[0]) > 0.01 else 1)' "$1"; }
