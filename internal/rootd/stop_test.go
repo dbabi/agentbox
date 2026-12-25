@@ -446,7 +446,7 @@ func TestStopRecordsKept(t *testing.T) {
 	up := func(b bool) { r.mu.Lock(); r.auditUp = b; r.mu.Unlock() }
 	up(false)
 	r.reset()
-	r.t.probeFailed(id, "route") // agentboxd's task.stop{probe}
+	r.t.keepStop(request{Task: id, Probe: "route"}) // agentboxd's task.stop{probe}
 	if rep := r.t.stop(id, "failed"); rep["ok"] != true {
 		t.Fatalf("stop: %v", rep)
 	}
@@ -485,7 +485,7 @@ func TestStopRecordsKept(t *testing.T) {
 		t.Fatalf("start: %v", rep)
 	}
 	restarted.auditLater(map[string]any{"type": "BOGUS"})
-	restarted.probeFailed(id, "route")
+	restarted.keepStop(request{Task: id, Probe: "route"})
 	restarted.stop(id, "failed")
 	queued := func() (n int) { r.db.QueryRow(`SELECT count(*) FROM audit_outbox`).Scan(&n); return }
 	for i := 0; i < 100 && (len(r.recs()) < 3 || queued() > 2); i++ {

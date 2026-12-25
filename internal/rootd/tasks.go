@@ -670,35 +670,85 @@ func (t *tasks) ancestors(id string, parent sql.NullString) error {
 	return nil
 }
 
-// probeFailed records a task whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd and ntfy. The
-// check name comes from the task, so only a known one is passed on. The id goes into the alert text, so only a task in
-// the registry alerts (#222). After task.probed the CLI may be running, so a probe failure then is forged: no alert,
-// whatever agentboxd sent (#221).
-func (t *tasks) probeFailed(id, check string) {
+// gateStop is agentboxd's task.stop (§4.2). agentboxd sends it again until it gets ok or no_task (#950), so only the stop
+// whose result rootd keeps alerts. A task that has ended isn't stopped again: a service that hangs would hold up each of
+// those stops too. While rootd.db can't keep what the stop says, the task is stopped all the same, but the answer isn't ok.
+func (t *tasks) gateStop(r request) reply {
+	first, ended, err := t.keepStop(r)
+	if err != nil {
+		log.Printf("task %s: what its task.stop says is not kept: %v", r.Task, err)
+	}
+	if first && r.CLIBelowFloor != nil {
+		t.cliBelowFloor(r.Task, *r.CLIBelowFloor)
+	}
+	rep := reply{"ok": true, "task": r.Task, "stopped": false}
+	if !ended {
+		rep = t.stop(r.Task, r.Reason)
+	}
+	if err != nil && rep["ok"] == true {
+		return fail("registry")
+	}
+	return rep
+}
+
+// keepStop keeps what agentboxd's task.stop says of its task, the result and a failed isolation probe, in one
+// transaction. first says that it did, and is false for a task that has a result already; ended says that the task has
+// ended. A task that isn't in the registry has neither.
+func (t *tasks) keepStop(r request) (first, ended bool, err error) {
+	tx, err := t.db.Begin()
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback()
+	var agent string
+	var probed, again bool
+	switch err := tx.QueryRow(`SELECT agent, probed, ended_at IS NOT NULL, result_sha256 IS NOT NULL FROM task_registry WHERE task=?`, r.Task).
+		Scan(&agent, &probed, &ended, &again); {
+	case errors.Is(err, sql.ErrNoRows):
+		log.Printf("task.stop: an id that is no registered task: nothing it says is kept")
+		return false, false, nil
+	case err != nil || again:
+		return false, ended, err
+	}
+	if r.Probe != "" && probed {
+		log.Printf("task %s: an isolation probe failure after task.probed: no alert", r.Task)
+	} else if r.Probe != "" {
+		err = t.probeFailed(tx, r.Task, agent, r.Probe)
+	}
+	if err == nil {
+		err = keepResult(tx, r.Task, r.Result, r.Reported)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return false, ended, err
+	}
+	if r.Probe != "" { // its alert may be queued
+		go t.drainAudit()
+		if t.wake != nil {
+			t.wake()
+		}
+	}
+	return true, ended, nil
+}
+
+// probeFailed queues, in tx, what a task raises whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd
+// and one to ntfy. The check name comes from the task, so only a known one is passed on. The id goes into the alert text,
+// so only a task in the registry alerts (#222). After task.probed the CLI may be running, so a probe failure then is
+// forged: no alert, whatever agentboxd sent (#221).
+func (t *tasks) probeFailed(tx *sql.Tx, id, agent, check string) error {
 	if !slices.Contains(taskrun.ProbeChecks, check) {
 		check = "unknown"
 	}
-	var agent string
-	var probed, again bool
-	if !ids.Is(ids.Task, id) || t.db.QueryRow(`SELECT agent, probed, result_sha256 IS NOT NULL FROM task_registry WHERE task=?`, id).Scan(&agent, &probed, &again) != nil {
-		log.Printf("task.stop: an isolation probe failure for an id that is no registered task: no alert")
-		return
-	}
-	if again { // the result this failure came with is kept: agentboxd got no answer, and sent the same stop again (#950)
-		return
-	}
-	if probed {
-		log.Printf("task %s: an isolation probe failure after task.probed: no alert", id)
-		return
-	}
 	msg := fmt.Sprintf("task %s (agent %s): %s: the %s check failed inside the task; it stopped before the CLI started", id, agent, taskrun.ProbeFailed, check)
 	log.Printf("ALERT %s", msg)
-	t.auditLater(map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})
 	if t.alert != nil {
-		if err := t.alert("agentbox: task "+agent, msg); err != nil {
-			log.Printf("alert not queued: %v", err)
+		if err := queueClick(tx, "agentbox: task "+agent, msg, ""); err != nil {
+			log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
 		}
 	}
+	return queueAudit(tx, map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})
 }
 
 // stopLock is id's task.stop mutex: one stop at a time, and none while task.start is between register and launch's end.

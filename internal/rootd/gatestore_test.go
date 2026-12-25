@@ -79,13 +79,16 @@ func TestGateFields(t *testing.T) {
 }
 
 // #950: agentboxd sends a task.stop again until rootd answers ok or no_task. So rootd answers neither while it can't keep the
-// result or read the task, though it stops the task all the same. A stop that comes twice raises the alert on a failed
-// isolation probe once.
+// result or read the task, though it stops the task all the same. The alert on a failed isolation probe goes with the
+// result: once, however often the stop comes. A task that rootd ended by itself still gets both, and isn't stopped again.
 func TestStopAgain(t *testing.T) {
 	r := newRig(t)
 	s := &server{db: r.db, tasks: r.t}
-	var alerts int
-	r.t.alert = func(string, string) error { alerts++; return nil }
+	r.t.alert = func(string, string) error { return nil } // set: a phone alert is queued
+	alerts := func(id string) (n int) {
+		r.db.QueryRow(`SELECT count(*) FROM alert_outbox WHERE msg LIKE ?`, "task "+id+"%TASK_ISOLATION_PROBE%").Scan(&n)
+		return n
+	}
 	start := func() string {
 		id := ids.New(ids.Task)
 		if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
@@ -102,24 +105,34 @@ func TestStopAgain(t *testing.T) {
 		return n
 	}
 	id := start()
-	for range 3 {
-		if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts != 1 {
-			t.Fatalf("%v, %d results, %d alerts", rep, kept(id), alerts)
+	for i, version := range []string{"2.1.316", "9.9.9", "9.9.9"} {
+		if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts(id) != 1 {
+			t.Fatalf("%v, %d results, %d alerts", rep, kept(id), alerts(id))
+		}
+		if st := s.cliStatus()["claude"].(map[string]any); st["version"] != version {
+			t.Fatalf("stop %d: agentbox status says %v, want %s", i+1, st, version)
 		}
 		// a newer task finds a newer CLI, which the same stop again must not hide (#122)
 		if _, err := r.db.Exec(`UPDATE cli_seen SET version='9.9.9' WHERE cli='claude'`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if st := s.cliStatus()["claude"].(map[string]any); st["version"] != "9.9.9" {
-		t.Fatalf("agentbox status: %v", st)
+	id = start()
+	if rep := r.t.stop(id, "timeout"); rep["ok"] != true {
+		t.Fatalf("rootd's own stop: %v", rep)
+	}
+	calls := len(r.calls)
+	if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts(id) != 1 || len(r.calls) != calls {
+		t.Fatalf("the stop of a task that rootd ended: %v, %d results, %d alerts, and it called %v", rep, kept(id), alerts(id), r.calls[calls:])
 	}
 	id = start()
 	if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE UPDATE OF result_sha256 ON task_registry BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if rep := stop(id); rep["ok"] != false || rep["reason"] != "registry" {
-		t.Fatalf("a result that can't be kept: %v", rep)
+	for range 2 {
+		if rep := stop(id); rep["ok"] != false || rep["reason"] != "registry" || alerts(id) != 0 {
+			t.Fatalf("a result that can't be kept: %v, %d alerts", rep, alerts(id))
+		}
 	}
 	var how string
 	if err := r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, id).Scan(&how); err != nil || how != "failed" {
@@ -128,8 +141,8 @@ func TestStopAgain(t *testing.T) {
 	if _, err := r.db.Exec(`DROP TRIGGER no`); err != nil {
 		t.Fatal(err)
 	}
-	if rep := stop(id); rep["ok"] != true || kept(id) != 1 {
-		t.Fatalf("the same stop again: %v, %d results", rep, kept(id))
+	if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts(id) != 1 {
+		t.Fatalf("the same stop again: %v, %d results, %d alerts", rep, kept(id), alerts(id))
 	}
 	if rep := stop(ids.New(ids.Task)); rep["ok"] != false || rep["reason"] != "no_task" {
 		t.Fatalf("no such task: %v", rep)

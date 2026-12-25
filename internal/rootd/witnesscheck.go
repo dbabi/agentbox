@@ -278,9 +278,8 @@ func (t *tasks) checkWitness(task string, res witness.Result) error {
 // length of the result the task posted as agentboxd got it, and reported, its task-reported denials. rootd checks each:
 // a result whose digest isn't 64 hex digits or whose length is outside a gate line is dropped, reported with it, and a
 // reported entry that fails ops.CheckReported is dropped, at most ops.MaxReported kept. The task's first result stays.
-// The stop goes on whatever this finds; rootd-admin.sock's task.stop never passes either. An error says that rootd.db took
-// no result.
-func (t *tasks) keepResult(task string, result, reported json.RawMessage) error {
+// The stop goes on whatever this finds; rootd-admin.sock's task.stop never passes either. An error is rootd.db's.
+func keepResult(tx *sql.Tx, task string, result, reported json.RawMessage) error {
 	if len(result) == 0 {
 		return nil
 	}
@@ -306,13 +305,8 @@ func (t *tasks) keepResult(task string, result, reported json.RawMessage) error 
 		log.Printf("task %s: %d of %d task-reported denials dropped", task, len(raw)-len(kept), len(raw))
 	}
 	b, _ := json.Marshal(kept)
-	res, err := t.db.Exec(`UPDATE task_registry SET result_sha256=?, result_len=?, reported=? WHERE task=? AND result_sha256 IS NULL`,
+	_, err := tx.Exec(`UPDATE task_registry SET result_sha256=?, result_len=?, reported=? WHERE task=? AND result_sha256 IS NULL`,
 		r.SHA256, r.Len, string(b), task)
-	if err != nil {
-		log.Printf("task %s: its result is not kept: %v", task, err)
-	} else if n, _ := res.RowsAffected(); n == 0 {
-		log.Printf("task %s: a result after the first, or for no task: dropped", task)
-	}
 	return err
 }
 

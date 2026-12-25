@@ -94,11 +94,9 @@ func (t *tasks) queueBelowFloor(id string, c taskrun.CLISeen) (first bool, err e
 		return false, err
 	}
 	defer tx.Rollback()
-	var probed, again bool
-	if err := tx.QueryRow(`SELECT probed, result_sha256 IS NOT NULL FROM task_registry WHERE task=?`, id).Scan(&probed, &again); err != nil {
+	var probed bool
+	if err := tx.QueryRow(`SELECT probed FROM task_registry WHERE task=?`, id).Scan(&probed); err != nil {
 		return false, fmt.Errorf("the task's registry row: %w", err)
-	} else if again {
-		return false, nil // the same stop once more (probeFailed): a newer task may have seen a newer version since
 	} else if probed {
 		return false, errors.New("its CLI runs already")
 	}
