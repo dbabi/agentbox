@@ -1661,7 +1661,7 @@ func TestEmptyFirstSegmentCreatedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fl, err := getFlags(f)
+	fl, err := GetFlags(f)
 	f.Close()
 	if runtime.GOOS == "linux" && (err != nil || fl&flagAppend == 0) {
 		t.Fatalf("seg 1 takes records without +a: flags %#x (%v)", fl, err)
