@@ -233,27 +233,61 @@ func (b *box) tear(off int64) {
 	}
 }
 
-// TestInstallDevicesFuzzSeeds is FuzzInstallDevices's seeds, held as a table until #745's pull request 2 makes it a target:
-// debconf-show's answer gives at least one disk, each by its absolute path, or an error.
-func TestInstallDevicesFuzzSeeds(t *testing.T) {
-	for show, want := range map[string][]string{
-		"* grub-pc/install_devices: /dev/disk/by-id/ata-QEMU_HARDDISK_QM00001\n":                  {"/dev/disk/by-id/ata-QEMU_HARDDISK_QM00001"},
-		"  grub-pc/install_devices: /dev/sda, /dev/sdb\n  grub-pc/install_devices_empty: false\n": {"/dev/sda", "/dev/sdb"},
-		"  grub-pc/install_devices_disks_changed: /dev/sdc\n* grub-pc/install_devices: /dev/sda":  {"/dev/sda"},
-		"":                                     nil,
-		"* grub-pc/install_devices:\n":         nil,
-		"* grub-pc/install_devices: \n":        nil,
-		"* grub-pc/install_devices: /dev/sda,": nil,
-		"* grub-pc/install_devices: /dev/sda, sdb\n": nil,
-		"* grub-pc/install_devices: ../dev/sda\n":    nil,
-		"  grub-pc/install_devices_empty: true":      nil,
-		"\x00* grub-pc/install_devices: /dev/sda\n":  nil,
-	} {
-		got, err := installDevices(show)
-		if !slices.Equal(got, want) || (err == nil) != (want != nil) || (err == nil) != (len(got) > 0) || slices.ContainsFunc(got, func(d string) bool { return !filepath.IsAbs(d) }) {
+// installDevicesSeeds are TestInstallDevices's cases and FuzzInstallDevices's seeds.
+var installDevicesSeeds = map[string][]string{
+	"* grub-pc/install_devices: /dev/disk/by-id/ata-QEMU_HARDDISK_QM00001\n":                  {"/dev/disk/by-id/ata-QEMU_HARDDISK_QM00001"},
+	"  grub-pc/install_devices: /dev/sda, /dev/sdb\n  grub-pc/install_devices_empty: false\n": {"/dev/sda", "/dev/sdb"},
+	"  grub-pc/install_devices_disks_changed: /dev/sdc\n* grub-pc/install_devices: /dev/sda":  {"/dev/sda"},
+	"":                                     nil,
+	"* grub-pc/install_devices:\n":         nil,
+	"* grub-pc/install_devices: \n":        nil,
+	"* grub-pc/install_devices: /dev/sda,": nil,
+	"* grub-pc/install_devices: /dev/sda, sdb\n": nil,
+	"* grub-pc/install_devices: ../dev/sda\n":    nil,
+	"  grub-pc/install_devices_empty: true":      nil,
+	"\x00* grub-pc/install_devices: /dev/sda\n":  nil,
+}
+
+// TestInstallDevices: debconf-show's answer gives the disks that grub-pc installs to, or an error.
+func TestInstallDevices(t *testing.T) {
+	for show, want := range installDevicesSeeds {
+		if got, err := installDevices(show); !slices.Equal(got, want) || (err == nil) != (want != nil) {
 			t.Errorf("%q: %q, %v; want %q", show, got, err, want)
 		}
 	}
+}
+
+// checkInstallDevices is FuzzInstallDevices's body: whatever debconf-show says, the answer is an error or at least one
+// disk, each by its absolute path. One more line with a disk adds that disk to the answer, or leaves the error of a list
+// that can't be read: a disk that the step missed would let it write to a box whose admin chose that one for GRUB.
+func checkInstallDevices(t *testing.T, show string) {
+	const question = "* grub-pc/install_devices: "
+	got, err := installDevices(show)
+	if (err == nil) != (len(got) > 0) {
+		t.Fatalf("%q: %q, %v", show, got, err)
+	}
+	for _, d := range got {
+		if !filepath.IsAbs(d) || strings.ContainsAny(d, ",\n") || d != strings.TrimSpace(d) {
+			t.Fatalf("%q: a disk %q", show, d)
+		}
+	}
+	if err == nil {
+		if again, err := installDevices(question + strings.Join(got, ", ")); err != nil || !slices.Equal(again, got) {
+			t.Fatalf("%q: %q reads as %q, %v", show, got, again, err)
+		}
+	}
+	readable := err == nil || strings.HasPrefix(err.Error(), "debconf has no ")
+	more, merr := installDevices(show + "\n" + question + "/dev/one-more\n  grub-pc/install_devices_disks_changed: /dev/other")
+	if (merr == nil) != readable || readable && !slices.Equal(more, append(got, "/dev/one-more")) {
+		t.Fatalf("%q: %q, %v, and with one more disk %q, %v", show, got, err, more, merr)
+	}
+}
+
+func FuzzInstallDevices(f *testing.F) {
+	for show := range installDevicesSeeds {
+		f.Add(show)
+	}
+	f.Fuzz(checkInstallDevices)
 }
 
 // TestCoreModules: the core has each module that a real grub.cfg loads or whose command it runs, less those that GRUB has
