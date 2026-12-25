@@ -56,7 +56,8 @@ func TestCLIVersion(t *testing.T) {
 	}
 
 	// the run itself: the check's own empty HOME, no config of the task's or the session's, none of what the admin typed
-	// ahead, and one bounded wait. Nothing of it is left.
+	// ahead, and one bounded wait. Nothing of it is left. What it says on stderr is in the error, and never on the
+	// admin's screen: Codex warns there of a home in /tmp.
 	tmp, typed := t.TempDir(), filepath.Join(t.TempDir(), "typed")
 	t.Setenv("TMPDIR", tmp)
 	if err := os.WriteFile(typed, []byte("ls\n"), 0o600); err != nil {
@@ -69,6 +70,13 @@ func TestCLIVersion(t *testing.T) {
 	defer stdin.Close()
 	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
 	os.Stdin = stdin
+	screen, err := os.Create(filepath.Join(t.TempDir(), "screen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Close()
+	defer func(f *os.File) { os.Stderr = f }(os.Stderr)
+	os.Stderr = screen
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", home)
@@ -97,7 +105,8 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 	for name, c := range map[string]struct{ script, version, err string }{
 		"below its floor":              {`echo "2.1.316 (Claude Code)"`, "2.1.316", "cli_below_floor: claude is version 2.1.316, and this release runs 2.1.317 or later"},
 		"a version, then exit 1":       {`echo "2.1.330 (Claude Code)"; exit 1`, "", "exit status 1"},
-		"no version":                   {`echo hello`, "", `it printed "hello\n"`},
+		"a reason on stderr, exit 1":   {`printf "\033[2Jno libfoo" >&2; exit 1`, "", `exit status 1, and it said "\x1b[2Jno libfoo"`},
+		"no version":                   {`echo hello; echo a warning >&2`, "", `it printed "hello\n", and it said "a warning\n"`},
 		"more than a version":          {`echo "2.1.330 (Claude Code)"; yes | head -c 100000`, "", `it printed "2.1.330 (Claude Code)\ny\n`},
 		"a run that doesn't end":       {`echo "2.1.330 (Claude Code)"; sleep 60`, "", "signal: killed"},
 		"a child that keeps the pipe":  {`echo "2.1.330 (Claude Code)"; sleep 60 & exit 0`, "2.1.330", ""},
@@ -127,6 +136,9 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 	}
 	if left, err := os.ReadDir(tmp); err != nil || len(left) > 0 {
 		t.Errorf("the check left %v (%v)", left, err)
+	}
+	if b, err := os.ReadFile(screen.Name()); err != nil || len(b) > 0 {
+		t.Errorf("the check showed %q (%v)", b, err)
 	}
 	t.Setenv("PATH", t.TempDir())
 	if s, err := CheckCLI("codex"); err == nil || s != (CLISeen{"codex", ""}) || !strings.Contains(err.Error(), "executable file not found") {

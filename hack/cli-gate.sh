@@ -64,7 +64,8 @@
 #          in a task, and agentbox status has their versions. A fake /usr/bin/claude at 2.1.316 then ends its task before
 #          it runs, with one ALERT in the audit chain and one ntfy alert however many tasks end so. One whose version is in
 #          no known form never runs either, and an attach session of one says so on the admin's screen. One at the floor
-#          runs. A running task that reports such an end itself raises no alert.
+#          runs, and a session of the pinned Codex shows nothing of the check. A running task that reports such an end
+#          itself raises no alert.
 # PASS/FAIL lines go to .vm/cli-gate.txt, command output to .vm/cli-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -978,10 +979,11 @@ check "  ... with one ALERT in the audit chain, which names the task, the CLI, i
   ntfied | tail -1 | grep -q "^claude in the task image is version 2.1.316, and release .* runs $F or later"'
 check "  ... and agentbox status says below floor" '$B status; [ "$(st claude state) $(st claude version) $(st claude floor), $(st codex state)" = "below floor 2.1.316 $F, ok" ]'
 check "  ... the next task ends the same way, with no second alert" 'run claude 3m < $G/hi; ended && sleep 3 && [ "$(new)" = "1 1" ]'
-attach() { timeout 180 $B attach --agent cg "$@"; }
-sleep 5 | attach --cli claude > $G/a0 2>&1
-D=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $G/a0 | head -1) # of a refusal, if a task above changed a control path
-check "#122 an attach session of the same claude ends before it runs, and says why on the screen" '[ -z "$D" ] || sleep 5 | attach --cli claude --ack-control-changes=$D > $G/a0 2>&1; cat $G/a0;
+# at OUT ARGS: an attach session, its screen in OUT: again with the digest it asks for, if a task above changed a control path
+at() { o=$1; shift; sleep 5 | timeout 180 $B attach --agent cg "$@" > $o 2>&1; D=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
+  [ -z "$D" ] || sleep 5 | timeout 180 $B attach --agent cg --ack-control-changes=$D "$@" > $o 2>&1; }
+check "#122 an attach session of the pinned Codex runs it, and shows nothing of the check before it" 'at $G/a1 --cli codex -- --version; cat $G/a1; grep -qF "codex-cli 0.171.0" $G/a1 && ! grep -i warning $G/a1'
+check "#122 an attach session of the same claude ends before it runs, and says why on the screen" 'at $G/a0 --cli claude; cat $G/a0;
   grep -qF "agentbox attachrun: cli_below_floor: claude is version 2.1.316, and this release runs $F or later" $G/a0 && grep -q "session exited 1" $G/a0 && none'
 fake "claude, some version"
 check "#122 a claude whose version agentbox can not read never runs either: agentbox status says unreadable, and there is no second alert" 'run claude 3m < $G/hi; ended && $B status && sleep 3 &&

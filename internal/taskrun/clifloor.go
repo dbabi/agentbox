@@ -86,8 +86,9 @@ func CheckCLI(cli string) (CLISeen, error) {
 var versionWait = time.Minute
 
 // runVersion is the version cli --version prints. It runs in an empty dir that is its HOME too, so nothing in the
-// workspace, or left in an attach session's home, has a say. Its stdout is a file, not a pipe, so no process it leaves
-// can hold up the read, and its process group ends with it.
+// workspace, or left in an attach session's home, has a say. It writes to files, not pipes, so no process it leaves can
+// hold up the read, and its process group ends with it. What it says on stderr is in the error alone, quoted: Codex
+// warns there of a home in /tmp, and a CLI that may not run writes nothing to the admin's screen itself.
 func runVersion(cli string) (string, error) {
 	if versionLines[cli] == nil {
 		return "", errors.New("this release has no floor for it")
@@ -106,25 +107,37 @@ func runVersion(cli string) (string, error) {
 		return "", err
 	}
 	defer out.Close()
+	says, err := os.Create(dir + "/err")
+	if err != nil {
+		return "", err
+	}
+	defer says.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), versionWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cli, "--version")
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = home, append(os.Environ(), "HOME="+home, "CODEX_HOME="+home), out, os.Stderr
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = home, append(os.Environ(), "HOME="+home, "CODEX_HOME="+home), out, says
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
 	err = cmd.Wait()
 	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	if err != nil {
-		return "", err
+	first := func(n int, f *os.File) []byte {
+		b := make([]byte, n)
+		n, _ = f.ReadAt(b, 0)
+		return b[:n]
 	}
-	b := make([]byte, 128) // more than any version line has
-	n, _ := out.ReadAt(b, 0)
-	if v := parseVersion(cli, b[:n]); v != "" {
-		return v, nil
+	if err == nil {
+		b := first(128, out) // more than any version line has
+		if v := parseVersion(cli, b); v != "" {
+			return v, nil
+		}
+		err = fmt.Errorf("it printed %q", b)
 	}
-	return "", fmt.Errorf("it printed %q", b[:n])
+	if b := first(512, says); len(b) > 0 {
+		err = fmt.Errorf("%w, and it said %q", err, b)
+	}
+	return "", err
 }
 
 // parseVersion is the version in out, cli's reply to --version, or "" when out is anything but its one line.
