@@ -151,7 +151,7 @@ boot_bg() {
 # wait_root SECONDS CMD: until CMD succeeds as root on the VM (the health timer runs every minute)
 wait_root() {
   end=$(( $(date +%s) + $1 ))
-  until echo "$2" | root >>"$LOG" 2>&1; do [ "$(date +%s)" -lt $end ] || return 1; sleep 10; done
+  until printf '%s\n' "$2" | root >>"$LOG" 2>&1; do [ "$(date +%s)" -lt $end ] || return 1; sleep 10; done
 }
 settled() { wait_root 300 "test ! -e /var/lib/agentbox/os/pending.json"; }
 up() {

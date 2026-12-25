@@ -1,10 +1,11 @@
 # The Mac's half of hack/phone-gate.sh, which hack/app-gate.sh's exposure stage sources too: the laptop CLI, the stand-in
 # tailscale, and a browser on the stand-in front. The gate that sources it sets VM and LOG, and defines log, die and root.
 # shellcheck shell=sh
-# the browser: Chrome for Testing for this host, pinned by its version and its zip's SHA-256
+# the browser: Chrome for Testing for this host, pinned by its version and its zip's SHA-256. As in vm.sh, a Mac is an
+# Apple Silicon one, and uname says x86_64 there to a shell under Rosetta
 CFT_VERSION=158.0.8127.107
 case $(uname -s)/$(uname -m) in
-Darwin/arm64) CFT=mac-arm64 CFT_SHA256=e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300
+Darwin/*) CFT=mac-arm64 CFT_SHA256=e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300
   CFT_BIN="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
 Linux/x86_64) CFT=linux64 CFT_SHA256=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7 CFT_BIN=chrome ;;
 *) CFT='' ;;

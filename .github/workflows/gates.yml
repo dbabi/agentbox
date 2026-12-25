@@ -1,6 +1,6 @@
-# Every suite of VM gates on amd64 with UEFI and Secure Boot, as most PCs are: each suite of hack/suites.json installs its
-# own VM. The arm64 runs of the same list are on the Mac's VM (HVF). Weekly, so a change that breaks a gate on amd64
-# shows up within days.
+# The suites of VM gates on amd64 with UEFI and Secure Boot, as most PCs are: each suite of hack/suites.json installs its
+# own VM. The arm64 runs of the same list are on the Mac's VM (HVF). Weekly, but for those that can't pass on these
+# runners ("fails" in the list), so a change that breaks a gate on amd64 shows up within days.
 name: gates
 on:
   schedule:
@@ -50,7 +50,7 @@ jobs:
       - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf podman netcat-openbsd
       - run: sudo install -D -m 0644 hack/docker-mirror.conf /etc/containers/registries.conf.d/50-docker-mirror.conf
       # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run for hours under TCG
-      - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
+      - run: sudo chmod 666 /dev/kvm && echo quit | qemu-system-x86_64 -machine none -accel kvm -display none -monitor stdio
       # the sandbox of m6-phone's and m7-app-exposure's Chrome makes a user namespace, which Ubuntu gives only to programs
       # it has a profile for
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

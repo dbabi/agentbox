@@ -171,10 +171,11 @@ release)
   log "installed release $V" ;;
 checks)
   up
-  vcheck "before the box's first task image, workbench plan is BUSY, and makes no pending row" <<'EOF'
-rm -f $N/hold/*; [ "$(img state)" = ready ] && { echo "the box has its image already"; exit 0; }
+  if box 'rm -f $N/hold/*; [ "$(img state)" = ready ]'; then log "skipped: the box has its first task image already, so workbench plan is not BUSY"
+  else vcheck "before the box's first task image, workbench plan is BUSY, and makes no pending row" <<'EOF'
 $B workbench plan --agent wb --install hello > $N/ask.out 2>&1; r=$?; cat $N/ask.out; [ $r != 0 ] && grep -q BUSY $N/ask.out && [ "$(npend)" = 0 ]
 EOF
+  fi
   vcheck "the box builds its task image, and wb's and wc's podman get it" <<'EOF'
 ready() { [ "$(img state)" = ready ] && [ "$(img agents)" = '["wb","wc"]' ]; }
 within 7200 ready; r=$?; $B status; img image > $N/task.img; [ $r = 0 ] && [ -s $N/task.img ]

@@ -220,7 +220,8 @@ func TestGatesPrintScriptText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	piped := regexp.MustCompile(`"\$\w+".*\} \|.*\b(root|guest)\b`)
+	text := `"\$(\w+|@)"[^|]*\| *(root|guest)\b` // a variable's text, and what follows it, into root or guest
+	good, bad := regexp.MustCompile(`printf '%s\\n'[^|]*`+text), regexp.MustCompile(`echo `+text)
 	n := 0
 	for _, g := range gates {
 		b, err := os.ReadFile(g)
@@ -228,17 +229,16 @@ func TestGatesPrintScriptText(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, l := range strings.Split(string(b), "\n") {
-			if !piped.MatchString(l) {
-				continue
+			if good.MatchString(l) {
+				n++
 			}
-			n++
-			if regexp.MustCompile(`echo "\$\w+"`).MatchString(l) {
+			if bad.MatchString(l) {
 				t.Errorf("%s:%d: echo of a variable in the text for the VM, want printf '%%s\\n': %s", g, i+1, l)
 			}
 		}
 	}
-	if n < 20 {
-		t.Errorf("found %d lines that pipe a variable's text to a VM, want 20 or more: has root() or guest() another name?", n)
+	if n < 30 {
+		t.Errorf("found %d lines that pipe a variable's text to a VM, want 30 or more: has root() or guest() another name?", n)
 	}
 }
 
@@ -347,7 +347,7 @@ func TestSuites(t *testing.T) {
 	}
 	var suites []struct {
 		Name, Run string
-		Fails     string // why gates.yml's weekly run leaves it out: the open issue that fails it on GitHub's runners, or time bounds that need an idle host
+		Fails     *string // why gates.yml's weekly run leaves it out: the open issue that fails it on GitHub's runners, or time bounds that need an idle host
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
@@ -360,8 +360,8 @@ func TestSuites(t *testing.T) {
 			t.Errorf("suite name %q: used twice, or not of a-z, 0-9 and -", s.Name)
 		}
 		names[s.Name] = true
-		if !regexp.MustCompile(`^(#[0-9]+|time bounds)?$`).MatchString(s.Fails) {
-			t.Errorf("%s fails because of %q, not an issue's number or its time bounds", s.Name, s.Fails)
+		if s.Fails != nil && !regexp.MustCompile(`^(#[0-9]+|time bounds)$`).MatchString(*s.Fails) {
+			t.Errorf("%s fails because of %q, not an issue's number or its time bounds", s.Name, *s.Fails)
 		}
 		m := regexp.MustCompile(`^(?:[A-Z_]+=[a-z0-9.:]+ )*hack/([a-z0-9-]*gate\.sh)((?: [a-z0-9+-]+)*)$`).FindStringSubmatch(s.Run)
 		if m == nil {
