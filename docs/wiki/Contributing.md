@@ -121,7 +121,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans every package change with it, and the build unit reads the plan rootd stored through it. |
 | `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
-| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot and how it is taken back, commit, the repair of GRUB's files, failed trials and retention. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
+| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot of a new generation or of one to roll back to, how that boot is taken back, commit, the repair of GRUB's files, failed trials and retention. `enable.go` enables or disables a unit in a new generation. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
@@ -278,10 +278,10 @@ Run every test again, without the cache:
 go test -count=1 ./...
 ```
 
-Run every test under the race detector, as CI does. This takes a few minutes:
+Run every test under the race detector, as CI does. This takes a few minutes. The `-gcflags` part leaves out SQLite's own code, where the race detector finds nothing and takes minutes to look:
 
 ```sh
-go test -race ./...
+go test -race -gcflags=modernc.org/sqlite/lib=-race=false ./...
 ```
 
 Test one package:
@@ -382,6 +382,7 @@ Then run the gate that covers what you changed:
 | `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard. |
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
 | The OS executor in `internal/rootd/`, `cmd/agentbox/osbuild.go` | `hack/osexec-gate.sh` |
+| `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
 | `internal/rootd/gens/service.go`, `internal/rootd/osservices.go`, `cmd/agentbox/service.go`, or the order of reconcile's steps | `hack/service-state-gate.sh none` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |

@@ -49,7 +49,7 @@ ExecStartPre=+/var/lib/agentbox/current/bin/agentbox os service-state check tail
 // starts. What fails there fails no reconcile: serviceCheck keeps that service down, and the trial from its commit.
 // Without the drop-ins nothing would ask it, so an error in writing them does.
 func settleServices() error {
-	holdRestore()
+	holdSteps("reconcile")
 	if err := gens.SettleServices(); err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: the state of a packaged service is not what this boot needs, so it stays down: %v\n", err)
 	}

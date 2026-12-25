@@ -198,13 +198,15 @@ func CheckEntryArgs(cfg []byte, id, cmdline string) error {
 	return fmt.Errorf("grub.cfg's menu entry %s has no linux line", id)
 }
 
-// Prune returns the generations to delete (§3.3 step 7): keep current, previous and one more, that is the three
-// newest at or below the committed one, plus every protected generation (booted, saved_entry, committed, pending).
-// Anything newer than the committed generation and unprotected is a failed trial or an interrupted build.
-func Prune(all []int, committed int, protected []int) []int {
+// Prune returns the generations to delete (§3.3 step 7). It keeps the three that were committed last, which last names, the
+// latest first: the committed one and the two before it. Where the record is shorter it keeps the newest others, but none
+// newer than all that last names: that is a failed trial or an interrupted build. It also keeps every protected generation
+// (booted, saved_entry, committed, pending).
+func Prune(all, last, protected []int) []int {
 	var keep []int
-	for _, n := range slices.Backward(slices.Sorted(slices.Values(all))) {
-		if n <= committed && len(keep) < 3 {
+	newest := slices.SortedFunc(slices.Values(all), func(a, b int) int { return b - a })
+	for _, n := range slices.Concat(last, newest) {
+		if len(keep) < 3 && n <= slices.Max(last) && slices.Contains(all, n) && !slices.Contains(keep, n) {
 			keep = append(keep, n)
 		}
 	}
