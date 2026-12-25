@@ -32,7 +32,7 @@ They change often, so check the linked docs before you choose.
 | agentbox | A whole machine set up for agents | A dedicated machine. So far it has run only in VMs | Yes, stock Ubuntu Server |
 
 After an OS change, agentbox tries the new version once. If that does not boot, or fails its health check, the box goes back by itself ([Generations and Updates](Generations-and-Updates.md)).
-A fault that the check misses stays, and no command goes back to an older version yet.
+A fault that the check misses stays until you go back to an older version, with `agentbox os rollback`.
 You still start or approve each OS change yourself, and no agentbox command updates the kernel or OpenSSH yet. Nightly updates are planned for [milestone 7](Roadmap.md).
 
 stereOS ships each version as a new virtual machine image, and you choose which one to start.
