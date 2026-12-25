@@ -87,7 +87,9 @@
 #          here too. Needs what cuts needs for its replays.
 # Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
-# exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
+# exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. AGENTBOX_BOOTCHAIN_CUTS=<n> has
+# bootchain boot the disk at n flushes of its logged step, spread over it, in place of each one: 80 of them take 3 to 4 hours.
+# Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -1168,7 +1170,7 @@ EOF
   signs --remove hello
   kept
   [ "$BOOT" = bios ] || revoke
-  { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "$N: could not hold its boot-chain step"
+  { printf '%s\n' "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "$N: could not hold its boot-chain step"
 for t in sbverify debconf-show; do
   printf '%s\n' '#!/bin/sh' ': >/run/gate-bin/held; until [ -e /run/gate-bin/go ]; do sleep 0.2; done' "exec /usr/bin/$t \"\$@\"" >/run/gate-bin/$t
   chmod 0755 /run/gate-bin/$t
@@ -1193,7 +1195,7 @@ EOF
   fi
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
-  check "logged step: a cut at every flush in log sectors $W1..$W2 boots clean and settles (powercut.sh window, boot)" 'w=$(hack/powercut.sh window "$W1" "$W2" 999) && echo "flushes $w" && hack/powercut.sh boot $w'
+  check "logged step: a cut at ${AGENTBOX_BOOTCHAIN_CUTS:-every} flush${AGENTBOX_BOOTCHAIN_CUTS:+es} in log sectors $W1..$W2 boots clean and settles (powercut.sh window, boot)" 'w=$(hack/powercut.sh window "$W1" "$W2" "${AGENTBOX_BOOTCHAIN_CUTS:-999}") && echo "flushes $w" && hack/powercut.sh boot $w'
   up
   if [ "$BOOT" = uefi ]; then
     loads "the packages' loader" "$LATEST"
