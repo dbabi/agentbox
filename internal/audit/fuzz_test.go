@@ -184,7 +184,7 @@ func FuzzHandle(f *testing.F) {
 	f.Add([]byte{2, 0, 0, 1, 0}, []byte(strings.Join(seeds[:5], "\n"))) // taint, writer, subject, then an op on them
 	c := fakeServer(f, f.TempDir(), 4096)
 	for i, l := range clearSeed {
-		if rep := c.Handle(rootdProducer, 0, 42, []byte(l)); !rep.OK || i == 2 && (rep.Applied == nil || !*rep.Applied) {
+		if rep := c.Handle(rootdProducer, 0, 42, []byte(l)); !rep.OK || i == 2 && (rep.Applied == nil || !*rep.Applied || len(tainted(f, c)) != 0) {
 			f.Fatalf("no input reaches a clear, so the rule about one says nothing: %s: %+v", l, rep)
 		}
 	}

@@ -181,27 +181,42 @@ func TestTaintUnknown(t *testing.T) {
 	}
 }
 
-// #951: an auditd that takes the question and never answers holds agent.list up for one deadline, not for one an agent, and no
-// row reads clean. The call lasts as long as the deadline, so it is the deadline that ended it.
+// #951: an auditd that never answers, or answers each question late, holds agent.list up for one deadline, not for one an agent,
+// and no row that it left open reads clean. The call lasts as long as the deadline, so it is the deadline that ended it.
 func TestTaintHungAuditd(t *testing.T) {
 	stop := make(chan struct{})
-	sock, asked := fakeAuditd(t, func(string) string { <-stop; return "" })
 	t.Cleanup(func() { close(stop) })
 	var names []string
 	for i := range 50 {
 		names = append(names, fmt.Sprintf("a%d", i))
 	}
-	s := withAgents(t, sock, names...)
-	t0 := time.Now()
-	got := agentList(s)
-	if d := time.Since(t0); d < subjectsWait || d > 2*subjectsWait {
-		t.Errorf("agent.list took %v, and the deadline is %v", d, subjectsWait)
-	}
-	if n := strings.Count(got, `"active":true,"taint":{"state":"unknown"}}`); n != 50 {
-		t.Errorf("%d of 50 rows are unknown: %s", n, got)
-	}
-	if n := asked(); len(n) != 1 || len(n[0]) != 1 {
-		t.Errorf("rootd's connections asked %q", n)
+	for _, x := range []struct {
+		name    string
+		answer  func(subject string) string
+		unknown int // at least so many rows, by the answers that can come in time
+	}{
+		{"never", func(string) string { <-stop; return "" }, 50},
+		{"late", func(sub string) string {
+			time.Sleep(subjectsWait * 2 / 5)
+			return `{"ok":true,"subject":{"subject":"` + sub + `","tainted":false,"epoch":4}}`
+		}, 48},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			sock, asked := fakeAuditd(t, x.answer)
+			s := withAgents(t, sock, names...)
+			t0 := time.Now()
+			got := agentList(s)
+			if d := time.Since(t0); d < subjectsWait || d > 2*subjectsWait {
+				t.Errorf("agent.list took %v, and the deadline is %v", d, subjectsWait)
+			}
+			if n := strings.Count(got, `"active":true,"taint":{"state":"unknown"}}`); n < x.unknown {
+				t.Errorf("%d of 50 rows are unknown, want %d: %s", n, x.unknown, got)
+			}
+			if n := asked(); len(n) != 1 {
+				t.Errorf("rootd's connections asked %q", n)
+			}
+		})
 	}
 }
 

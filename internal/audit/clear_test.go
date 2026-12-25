@@ -234,6 +234,12 @@ func TestTaintSubject(t *testing.T) {
 			if got := answer("agentboxd", s); got != want {
 				t.Errorf("%s: %s, want %s", when, got, want)
 			}
+			rdb := b.s.rdb
+			b.s.rdb = nil // the locked path says the same
+			if got := answer(rootdProducer, s); got != want {
+				t.Errorf("%s, out of the locked path: %s, want %s", when, got, want)
+			}
+			b.s.rdb = rdb
 			b.s.mu.Lock() // as a record that waits for the disk
 			got := make(chan string, 1)
 			go func() { got <- answer(rootdProducer, s) }()
