@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"hash/adler32"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -26,6 +28,7 @@ import (
 
 	"agentbox/internal/broker"
 	"agentbox/internal/broker/brokertest"
+	"agentbox/internal/procedural"
 	"agentbox/internal/task"
 	"agentbox/internal/wsfs"
 
@@ -576,6 +579,91 @@ func TestPrepare(t *testing.T) {
 		if _, err := Prepare(root, "ses_4", "at", cli, nil, uid, gid, "/dev/pts/9", ""); err == nil || !strings.Contains(err.Error(), "unknown cli") {
 			t.Fatalf("%s must be refused as an unknown cli: %v", cli, err)
 		}
+	}
+}
+
+// #954: the standing text is claudeMd in Claude Code's settings and AGENTS.md in CODEX_HOME, exactly, without the eight
+// lines, which are about a task's asks. A text changes nothing else: no other setting, no other file in session-home, no
+// control path. The next session after it is cleared has neither, and none starts while it can't be read.
+func TestPrepareText(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077)) // rootd's UMask=0077
+	root := t.TempDir()
+	p, file := AgentPaths(root, "at", "ses_1"), procedural.File(filepath.Join(root, "control"))
+	for _, d := range []string{p.Workspace, p.SessionHome, filepath.Dir(file)} {
+		os.MkdirAll(d, 0o755)
+	}
+	prepare := func() error {
+		_, err := Prepare(root, "ses_1", "at", "bash", nil, os.Getuid(), os.Getgid(), "/dev/pts/9", "")
+		return err
+	}
+	// session is what a session starts with: Claude Code's settings, each file in session-home with its mode, and the
+	// control paths. A dir's mode is a file's too: a session must be able to read what is in it
+	type session struct {
+		settings map[string]any
+		home     map[string]string
+		controls map[string]string
+	}
+	start := func() session {
+		t.Helper()
+		if err := prepare(); err != nil {
+			t.Fatal(err)
+		}
+		s := session{home: map[string]string{}}
+		b, err := os.ReadFile(filepath.Join(p.Exports, SettingsFile))
+		if err != nil || json.Unmarshal(b, &s.settings) != nil {
+			t.Fatalf("%s: %q %v", SettingsFile, b, err)
+		}
+		if fi, err := os.Stat(filepath.Join(p.Exports, SettingsFile)); err != nil || fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%s: %v %v", SettingsFile, fi, err)
+		}
+		if err := filepath.WalkDir(p.SessionHome, func(f string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			fi, err := d.Info()
+			var b []byte
+			if err == nil && !d.IsDir() {
+				b, err = os.ReadFile(f)
+			}
+			rel, _ := filepath.Rel(p.SessionHome, f)
+			s.home[rel] = fi.Mode().String() + " " + string(b)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if s.controls, err = Controls(p); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	bare := start()
+	if _, on := bare.settings["claudeMd"]; on || bare.home[CodexDir+"/AGENTS.md"] != "" || bare.home[CodexDir+"/config.toml"] == "" {
+		t.Fatalf("a session with no text: %v", bare)
+	}
+	const text = "Answer in <b>German</b>.\n\nNever edit `legacy/` & co.\u2028x" // with what JSON escapes, and no last newline
+	os.WriteFile(file, []byte(text), 0o644)
+	with := start()
+	if with.settings["claudeMd"] != text || with.home[CodexDir+"/AGENTS.md"] != "-r--r--r-- "+text {
+		t.Fatalf("claudeMd %q, AGENTS.md %q", with.settings["claudeMd"], with.home[CodexDir+"/AGENTS.md"])
+	}
+	delete(with.settings, "claudeMd")
+	delete(with.home, CodexDir+"/AGENTS.md")
+	if !reflect.DeepEqual(with, bare) {
+		t.Fatalf("a text changed more than claudeMd and AGENTS.md:\n%v\nwant\n%v", with, bare)
+	}
+	os.Rename(file, file+".old")
+	os.Mkdir(file, 0o755)
+	if err := prepare(); err == nil || !strings.Contains(err.Error(), file+": is a directory") {
+		t.Fatalf("a directory in place of the text: %v", err)
+	}
+	os.Remove(file)
+	os.Rename(file+".old", file)
+	if s := start(); s.settings["claudeMd"] != text {
+		t.Fatalf("the text is back, and claudeMd is %q", s.settings["claudeMd"])
+	}
+	os.WriteFile(file, nil, 0o644)
+	if s := start(); !reflect.DeepEqual(s, bare) {
+		t.Fatalf("a session after the text was cleared:\n%v\nwant\n%v", s, bare)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/ids"
 	"agentbox/internal/keys"
+	"agentbox/internal/procedural"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
 )
@@ -913,6 +914,60 @@ func TestAttachFenced(t *testing.T) {
 	out, _ := io.ReadAll(cli)
 	if !strings.Contains(string(out), `"code":"BUSY"`) || !strings.Contains(string(out), `"ok":false`) {
 		t.Fatalf("got %s", out)
+	}
+}
+
+// #954: no session runs without the standing text that rootd can't read. The refusal names the file and leaves no block, and
+// the same attach runs once the file is back.
+func TestAttachTextUnreadable(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	p, file := attach.AgentPaths(root, "at", "x"), procedural.File(filepath.Join(root, "control"))
+	os.MkdirAll(p.Workspace, 0o755)
+	os.MkdirAll(p.SessionHome, 0o700)
+	os.MkdirAll(file, 0o755)
+	ran, results := 0, []string{}
+	audit := func(r map[string]any) error {
+		if r["type"] == "RESULT" {
+			results = append(results, r["status"].(string))
+		}
+		return nil
+	}
+	tk := &tasks{db: db, audit: audit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	s := &server{db: db, tasks: tk, audit: audit, cfg: Config{AttachRoot: root, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
+		Attach: &fakeRunner{run: func(attach.Session) error { ran++; return nil }}}}
+	run := func() string {
+		cli, srv := pair(t)
+		done := make(chan struct{})
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+			srv.Close()
+			close(done)
+		}()
+		out, _ := io.ReadAll(cli)
+		cli.CloseWrite()
+		<-done
+		if b, on, err := attach.Blocked(db, "at"); on || err != nil {
+			t.Fatalf("the attach left block %+v, %v", b, err)
+		}
+		return string(out)
+	}
+	if out := run(); ran != 0 || !strings.Contains(out, `"ok":false`) || !strings.Contains(out, file+": is a directory") || !slices.Equal(results, []string{"failed"}) {
+		t.Fatalf("a directory in place of the text: %d sessions, results %q, %s", ran, results, out)
+	}
+	os.Remove(file)
+	os.WriteFile(file, []byte("Answer in German.\n"), 0o644)
+	if out := run(); ran != 1 || !strings.Contains(out, `"ok":true`) || !slices.Equal(results, []string{"failed", "executed"}) {
+		t.Fatalf("with the text back: %d sessions, results %q, %s", ran, results, out)
 	}
 }
 
