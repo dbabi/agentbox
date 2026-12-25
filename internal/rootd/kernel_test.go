@@ -231,6 +231,15 @@ func TestKernelDays(t *testing.T) {
 			t.Errorf("%q, %v days behind: records %v, %d ntfy alerts, %q; want an alert %v, a refusal %v", x.toml, x.behind, recs, ntfy, r.s.kernelWhy(), x.alert, x.refused)
 		}
 	}
+	// with no newer kernel, limits of 0 days alert and refuse nothing
+	r := newKernelRig(t)
+	r.budgets(t, "kernel.stale_alert_days = 0\nkernel.stale_deny_days = 0\n")
+	r.lists("7.0.0-43")
+	r.night(t, 0)
+	r.night(t, 1)
+	if recs, ntfy := r.sent(t, "kernel_stale", "Kernel 7.0.0-43-generic is old"); len(recs) != 0 || ntfy != 0 || r.s.kernelWhy() != "" {
+		t.Errorf("limits of 0 days on the newest kernel: records %v, %d ntfy alerts, %q", recs, ntfy, r.s.kernelWhy())
+	}
 }
 
 // TestListsStale: a box that can't tell which kernel is newest alerts once that is over 7 days old: by the Date of the
