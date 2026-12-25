@@ -318,6 +318,11 @@ func TestSessionSweep(t *testing.T) {
 	if _, err := os.Stat(codex[live]); err != nil {
 		t.Fatalf("the next session's CODEX_HOME after the end of an earlier one: %v", err)
 	}
+
+	r.db.Close()
+	if err := s.endSession("claude", live); err == nil {
+		t.Fatal("rootd can't tell whose CODEX_HOME it is, and the end is no error: a rescan would lift the block")
+	}
 }
 
 // #210: attach.rescan of a session that outlived a rootd restart keeps the block, even with --ack-restart, while the

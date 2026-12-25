@@ -484,7 +484,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
 - An agent gets a new text when its next task or session starts.
 - In a task, Claude Code, Codex and opencode read it. In a session, Claude Code and Codex do, also when you type `claude` or `codex` in a `bash` session.
   An opencode that you start there by hand reads the text of the agent's last task.
-  What runs in a session can change Codex's copy of the text, but only until that session ends.
+  What runs in a session can change Codex's copy of the text. The agent's next session gets a new copy.
 - Each model request carries the whole text, so keep it short.
   It is no place for a secret: every agent, every user of the box and your model vendors can read it.
 - A set is refused, with the line and the reason, and changes nothing, if the text has:

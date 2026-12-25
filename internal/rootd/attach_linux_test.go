@@ -995,12 +995,13 @@ func TestAttachKeepsNextSession(t *testing.T) {
 	os.MkdirAll(p.SessionHome, 0o700)
 	os.MkdirAll(filepath.Dir(file), 0o755)
 	os.WriteFile(file, []byte("Answer in German.\n"), 0o644)
-	// the first session ends at once. Its RESULT, which comes once its block is gone, waits until the second session runs
+	// the first session ends at once. Its RESULT, which comes once its block is gone, waits until the second session runs.
+	// A refused attach's RESULT doesn't wait, so start can report it
 	var once sync.Once
 	unblocked, running, end := make(chan bool), make(chan bool), make(chan bool)
 	release := make(chan bool)
 	audit := func(r map[string]any) error {
-		if r["type"] == "RESULT" {
+		if r["type"] == "RESULT" && r["status"] == "executed" {
 			once.Do(func() { unblocked <- true; <-release })
 		}
 		return nil
