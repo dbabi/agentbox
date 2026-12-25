@@ -736,7 +736,7 @@ caffeinate -i hack/cli-gate.sh
 caffeinate -i hack/image-gate.sh
 ```
 
-The tasks, attach and agent CLI gates need `npm` and internet on the Mac. Their `checks` step fetches the Claude Code CLI (and the CLI gate also Codex) for linux-arm64 with `npm pack`, checks it against `hack/SHA256SUMS`, and copies it to the VM. A Claude Code version bump changes the pin in all three and in the keys gate. A unit test fails if they differ. It also fails if a pin is below that CLI's floor, the lowest version a release runs. Claude Code's floor is 2.1.317, the first version meant to keep the account email out of its `User-Agent` header (issue #137). The task env gate builds its test image, `hack/gate-image`, on the box from `ubuntu:26.04`, so the VM needs internet too.
+The tasks, attach and agent CLI gates need `npm` and internet on the Mac. Their `checks` step fetches the Claude Code CLI (and the CLI gate also Codex and opencode) for linux-arm64 with `npm pack`, checks it against `hack/SHA256SUMS`, and copies it to the VM. So does the CLI gate's `floor` step. A Claude Code version bump changes the pin in all three and in the keys gate. A unit test fails if they differ. It also fails if a pin is below that CLI's floor, the lowest version a release runs. Claude Code's floor is 2.1.317, the first version meant to keep the account email out of its `User-Agent` header (issue #137). The task env gate builds its test image, `hack/gate-image`, on the box from `ubuntu:26.04`, so the VM needs internet too.
 
 ### What the milestone 4 gates prove
 
@@ -1136,7 +1136,7 @@ caffeinate -i hack/taskimage-gate.sh install build checks fetch clis
 
 It writes `PASS` and `FAIL` lines to `.vm/taskimage-gate.txt` and command output to `.vm/taskimage-gate.log`.
 
-The CLI floor gate is one more step of the agent CLI gate, with the same pinned CLIs and the same stand-ins for the proxy and keys brokers. It runs after `install`, on a fresh box:
+The CLI floor gate is one more step of the agent CLI gate, with the same pinned CLIs and the same stand-ins for the proxy and keys brokers. So it needs `npm` and internet on the Mac too. It runs after `install`, on a fresh box:
 
 ```sh
 caffeinate -i hack/cli-gate.sh install floor

@@ -383,7 +383,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - Then taskrun asks the agent CLI for its version.
   Each release has a floor for each CLI: the lowest version it runs. The floor is part of the binary, so no file or setting lowers it.
   A CLI below its floor doesn't run, and neither does one whose version taskrun can't read.
-  The task's result says why, starting with `cli_below_floor`. The first such task of a release also gets an audit record and an ntfy alert.
+  The task's result says why, starting with `cli_below_floor`. For each CLI, the first such task of a release also gets an audit record and an ntfy alert.
   An interactive session makes the same check, and says why on your screen.
   A CLI that you start yourself in a `bash` session isn't checked.
 - Tasks run three agent CLIs: Claude Code, Codex and opencode.
