@@ -389,13 +389,8 @@ func TestConnCapMemory(t *testing.T) {
 		flood[i] = dial(t, tk.path)
 		flood[i].Write([]byte(`{"jsonrpc":"2.0"`))
 	}
-	time.Sleep(100 * time.Millisecond) // the gate accepts them all
-	g, heap := flooded(g0, h0)
-	if g > MaxConns+64+8 || heap > 1<<20 {
-		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", MaxConns, g, heap>>10)
-	}
 	answered := 0
-	for _, c := range flood {
+	for _, c := range flood { // before the heap: a denial still being made holds scratch space of its own (flooded)
 		c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		line, err := bufio.NewReader(c).ReadBytes('\n')
 		if err != nil {
@@ -406,7 +401,10 @@ func TestConnCapMemory(t *testing.T) {
 			t.Errorf("a connection past the cap: %q", line)
 		}
 		answered++
-		c.Close()
+	}
+	g, heap := flooded(g0, h0) // the gate still waits a second for each answered one to hang up
+	if g > MaxConns+64+8 || heap > 1<<20 {
+		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", MaxConns, g, heap>>10)
 	}
 	if answered == 0 {
 		t.Error("no connection past the cap got CAP_REACHED{connections}")
@@ -443,13 +441,8 @@ func TestProxyConnCapMemory(t *testing.T) {
 		flood[i] = dial(t, tk.path)
 		io.WriteString(flood[i], head)
 	}
-	time.Sleep(100 * time.Millisecond) // the gate accepts them all
-	g, heap := flooded(g0, h0)
-	if g > 2*proxy.MaxConns+8 || heap > 2<<20 {
-		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", proxy.MaxConns, g, heap>>10)
-	}
 	answered := 0
-	for _, c := range flood {
+	for _, c := range flood { // before the heap, as in TestConnCapMemory
 		c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
 		if err != nil {
@@ -460,7 +453,10 @@ func TestProxyConnCapMemory(t *testing.T) {
 			t.Errorf("a connection past the cap: %s %s", resp.Status, resp.Header.Get(ops.DenialHeaderName))
 		}
 		answered++
-		c.Close()
+	}
+	g, heap := flooded(g0, h0)
+	if g > 2*proxy.MaxConns+8 || heap > 2<<20 {
+		t.Errorf("%d held connections and 100 more: %d more goroutines, %d KiB more heap", proxy.MaxConns, g, heap>>10)
 	}
 	if answered == 0 {
 		t.Error("no connection past the cap got CAP_REACHED{connections}")
