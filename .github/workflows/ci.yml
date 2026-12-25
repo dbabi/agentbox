@@ -125,7 +125,7 @@ jobs:
   test:
     needs: [unit, cedar, darwin, deps]
     if: always()
-    runs-on: ubuntu-26.04
+    runs-on: macos-26-intel # it only reads results, and a job waits least for a machine there
     steps:
       - run: test "$UNIT" = success && test "$CEDAR" = success && test "$DARWIN" = success && test "$DEPS" = success
         env: {UNIT: '${{ needs.unit.result }}', CEDAR: '${{ needs.cedar.result }}', DARWIN: '${{ needs.darwin.result }}', DEPS: '${{ needs.deps.result }}'}

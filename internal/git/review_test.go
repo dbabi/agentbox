@@ -185,7 +185,7 @@ func TestAgentSpools(t *testing.T) {
 	_, sock := regTask(t, b)
 	files := func() int { l, _ := os.ReadDir(filepath.Join(b.s.Root, ".spool")); return len(l) }
 	var cs []net.Conn
-	for range AgentSpools + 1 {
+	for i := range AgentSpools + 1 {
 		c, err := net.Dial("unix", sock)
 		if err != nil {
 			t.Fatal(err)
@@ -193,7 +193,9 @@ func TestAgentSpools(t *testing.T) {
 		defer c.Close()
 		io.WriteString(c, "POST /app/git-receive-pack HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-git-receive-pack-request\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
 		cs = append(cs, c)
-		time.Sleep(50 * time.Millisecond) // in order: the last one waits
+		for n := 0; n < 100 && files() <= i && i < AgentSpools; n++ { // each has its slot before the next comes: the last one waits
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	time.Sleep(500 * time.Millisecond)
 	if n := files(); n != AgentSpools {
