@@ -252,7 +252,7 @@ func (l *list) goImports(b []byte) error {
 		if several {
 			next()
 		}
-		for !several || word != token.RPAREN {
+		for word != token.RPAREN {
 			if word == token.IDENT || word == token.PERIOD {
 				next()
 			}
