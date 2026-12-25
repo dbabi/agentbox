@@ -602,6 +602,55 @@ func TestRegisterCanary(t *testing.T) {
 	}
 }
 
+// #370: an attach session's login comes as its SHA-256, with rootd's register and with task.list_live after a restart, and
+// the handler's task carries it. A task never has one, a login in clear is refused with no trace of it in the reply, and
+// the session's registration with another login, or with none, is another registration.
+func TestRegisterLogin(t *testing.T) {
+	s, dir := newServer(t, Limits{}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	const tr, token = "trace_01JAAAAAAAAAAAAAAAAAAAAAAA", "sk-ant-oat01-made-up-for-a-test"
+	hash, other := strings.Repeat("0a", 32), strings.Repeat("0b", 32)
+	ids := []string{"ses_01JEEEEEEEEEEEEEEEEEEEEEEE", "ses_01JFFFFFFFFFFFFFFFFFFFFFFF", "task_01JGGGGGGGGGGGGGGGGGGGGGGG"}
+	for _, id := range ids {
+		d := filepath.Join(dir, "t", id)
+		os.MkdirAll(d, 0o755)
+		os.Chown(d, -1, os.Getgid())
+		os.Chmod(d, os.ModeSetgid|0o750)
+	}
+	reg := func(id, login string) map[string]any {
+		return s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"ga","trace":"` + tr + `","login":"` + login + `"}`))
+	}
+	for _, c := range []struct{ id, login string }{{ids[2], hash}, {ids[0], token}, {ids[0], strings.ToUpper(hash)}, {ids[0], hash[:62]}} {
+		if rep := reg(c.id, c.login); rep["ok"] != false || strings.Contains(fmt.Sprint(rep), c.login) {
+			t.Errorf("%s with login %q: %v", c.id, c.login, rep)
+		}
+	}
+	if rep := reg(ids[0], hash); rep["ok"] != true {
+		t.Fatalf("register: %v", rep)
+	}
+	l, _ := json.Marshal(map[string]any{"ok": true, "tasks": []map[string]any{{"task": ids[1], "agent": "ga", "trace": tr, "login": hash},
+		{"task": ids[2], "agent": "ga", "trace": tr, "login": hash}}})
+	if err := s.Rebind(l); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Lookup(ids[2]); ok {
+		t.Error("a task took a login from task.list_live")
+	}
+	for _, id := range ids[:2] {
+		t.Cleanup(func() { s.Control([]byte(`{"call":"revoke","task":"` + id + `"}`)) })
+		if rep := reg(id, hash); rep["ok"] != true {
+			t.Errorf("%s: the same registration again: %v", id, rep)
+		}
+		for _, l := range []string{other, ""} {
+			if rep := reg(id, l); rep["ok"] != false {
+				t.Errorf("%s: registered again with login %q: %v", id, l, rep)
+			}
+		}
+		if tk, ok := s.Lookup(id); !ok || tk.Login != hash {
+			t.Errorf("%s: %+v %v", id, tk, ok)
+		}
+	}
+}
+
 // rootd's register starts a socket-activated keys, whose start-up Rebind can take the task first (#364): the same
 // registration then answers ok, with the one socket and listener the Rebind bound; a different one is refused and
 // leaves the first in place.

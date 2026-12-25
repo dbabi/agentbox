@@ -76,6 +76,34 @@ func TestMilestone7Codes(t *testing.T) {
 	}
 }
 
+// #370: both denials of a Claude login say so in their message, and the one for a login that Anthropic refused names
+// the command that saves a new one, not the one for the box's API key.
+func TestLoginDenials(t *testing.T) {
+	for _, c := range []struct {
+		code       Code
+		msg, admin string
+		status     int
+	}{
+		{KeysRequestRejected, "A Claude login works only in an attach session of the agent it was saved for", "agentbox task show", 403},
+		{KeysUpstream, "Anthropic refused this session's Claude login", "agentbox attach login", 502},
+	} {
+		d := Deny(c.code, "login", Slots{By: "keys"})
+		p, err := ParseDenial(d.JSON())
+		if err != nil || p.What != "login" || p.Next != Human || len(p.Remedy) != 1 || p.Remedy[0].Admin != c.admin || !strings.HasPrefix(p.Msg, c.msg) || Status(d) != c.status {
+			t.Errorf("%v %d %s", err, Status(d), d.JSON())
+		}
+	}
+	if d := Deny(KeysUpstream, "auth", Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox secret set" {
+		t.Errorf("the box's own key: %s", d.JSON())
+	}
+	i := slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "KEYS_UPSTREAM" })
+	c := slices.Clone(CodeTable)
+	c[i].WhatAdmin = map[string]string{"logon": "agentbox attach login"}
+	if errs := validateCodes(c, genCodes); len(errs) != 1 {
+		t.Errorf("a human command for an unknown what: %v", errs)
+	}
+}
+
 // issues-119 (C-G1, #736), TestGoldenAppendOnly's milestone 7 half: milestone 7 appends whats and no code. m6-rc2's list
 // begins each line of this one, and once this list is the golden, a rename or a drop of one of its new whats is
 // refused, as opsgen and ci.yml refuse it.
@@ -93,7 +121,7 @@ func milestone7AppendOnly(t *testing.T) {
 	}
 	added := 0
 	for _, w := range []string{"snapshots_task:human", "file_too_large:fix", "kernel_floor:stop", "image_env:fix", "image_label:fix",
-		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix"} {
+		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "login:human"} {
 		if bytes.Contains(m6, []byte(" "+w)) || !bytes.Contains(g, []byte(" "+w)) {
 			t.Errorf("%s: not a what milestone 7 appends", w)
 			continue
@@ -113,8 +141,8 @@ func milestone7AppendOnly(t *testing.T) {
 			}
 		}
 	}
-	if added != 11 {
-		t.Errorf("%d new whats, want 11", added)
+	if added != 12 {
+		t.Errorf("%d new whats, want 12", added)
 	}
 }
 

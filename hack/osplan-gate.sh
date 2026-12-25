@@ -17,7 +17,10 @@
 #           it sees no process but its own, so no host file through another's /proc/<pid>/root. A unit with the plan
 #           unit's properties opens no socket of any family. The root of each holds /usr and no other dir of the host, with
 #           /usr/local empty, its /etc holds the public files of its mode's list and no other, it sees no terminal, and it
-#           writes only its /tmp and /var/tmp (#877). Without those properties root does all of that.
+#           writes only its /tmp and /var/tmp (#877). Without those properties root does all of that. A debs unit downloads
+#           hello's .deb. In apt's place under agentbox osbuild fetch, a script can't make a btrfs subvolume in the work
+#           dir: Operation not supported (#903). With the unit's properties alone it makes one and sets it read-only, which
+#           rootd can't delete at its next start, as its journal says.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
 #           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. boxadmin's
 #           os plan, with no sudo, binds the same closure in a row that waits for an approver's signature (#740): nothing
@@ -229,7 +232,27 @@ python3 $PR > $G/probe-root.out 2>&1
 check "  ... without them, root reaches approvald and those sockets, makes those calls, and reads those files" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
   [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "call io_uring status 0" $G/probe-root.out && ! grep "^call " $G/probe-root.out | grep -v " status 0$" && [ "$(grep -c "^file .* read$" $G/probe-root.out)" = 5 ] &&
   grep -qx "processes the host.s" $G/probe-root.out'
-rm -rf $PR /run/credentials/osplan-gate
+# infetch PROPS COMMAND: COMMAND, split at its spaces, in a unit with the properties in the file PROPS
+infetch() { f=$1 c=$2; set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $f; systemd-run --quiet --wait --pipe --collect "$@" $c 2>&1; }
+# the work dir and the binary, bound as rootd binds them
+W=$M/os/fetch/gate ID=$(python3 -c "import json; print(json.load(open(\"$M/os/lists/current.json\"))[\"id\"])")
+printf '%s\n' "BindPaths=$W:/tmp/w" "BindReadOnlyPaths=$R/bin/agentbox:/tmp/agentbox" > $G/binds
+mkdir -p $W/state/lists && cp /var/lib/dpkg/status $W/state/status
+{ $A osbuild fetch debs --props; cat $G/binds; printf '%s\n' "BindReadOnlyPaths=$M/os/lists/$ID/etc:/etc/apt" "BindReadOnlyPaths=$M/os/lists/$ID/lists:/tmp/w/state/lists"; } > $G/props-debs
+check "a debs unit downloads hello" 'infetch $G/props-debs "/usr/bin/env /tmp/agentbox osbuild fetch debs --arch $ARCH -- hello" && dpkg-deb -f $W/debs/hello_*.deb Package | grep -qx hello'
+rm -rf $W && mkdir $W
+# a script in apt's place: root makes a subvolume in the work dir, and sets it read-only with a file in it
+printf '#!/bin/sh\nbtrfs subvolume create /tmp/w/sub && touch /tmp/w/sub/f && btrfs property set /tmp/w/sub ro true\n' > /usr/lib/osplan-apt-get
+chmod 755 /usr/lib/osplan-apt-get
+{ cat $G/props $G/binds; echo "BindReadOnlyPaths=/usr/lib/osplan-apt-get:/usr/bin/apt-get"; } > $G/props-sub
+check "what osbuild fetch runs in apt's place can't make a btrfs subvolume in the work dir: Operation not supported" 'infetch $G/props-sub "/usr/bin/env /tmp/agentbox osbuild fetch lists --arch $ARCH" | tee $G/sub.out
+  grep -q "Operation not supported" $G/sub.out && [ -d $W/state/lists/partial ] && [ ! -e $W/sub ]'
+check "  ... with the unit's properties alone, it makes one and sets it read-only" 'infetch $G/props-sub /usr/bin/apt-get; [ "$(btrfs property get $W/sub ro)" = "ro=true" ] && [ -f $W/sub/f ]'
+S=$(date "+%Y-%m-%d %H:%M:%S")
+check "  ... rootd can't delete that one when it starts, and its journal names it" 'systemctl restart agentbox-rootd.service && journalctl --sync &&
+  journalctl -b --since "$S" -o cat --no-pager -u agentbox-rootd.service | grep "os plan: can.t delete a work dir: unlinkat $W/sub/f: read-only file system"'
+btrfs subvolume delete $W/sub && rm -rf $W
+rm -rf $PR /usr/lib/osplan-apt-get /run/credentials/osplan-gate
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF

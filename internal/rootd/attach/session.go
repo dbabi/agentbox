@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/task"
 	"agentbox/internal/taskenv"
 
@@ -244,7 +245,8 @@ func Prepare(root, id, agent, cli string, extra []string, uid, gid int, tty, ter
 		"PATH=/usr/local/bin:/usr/bin:/bin", "SHELL=/bin/bash", "CODEX_HOME=" + CodexHome,
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 		// the model route is keys, as a task's (#90). The token takes over at once, with no approval prompt, so Claude
-		// Code never sends a login saved in session-home
+		// Code never sends a login that its own /login saved in session-home. UseLogin puts the person's saved login in
+		// its place (#370)
 		"ANTHROPIC_BASE_URL=" + task.LLM + "/anthropic", "ANTHROPIC_AUTH_TOKEN=" + task.LLMKey,
 		// OpencodeQuiet: no attach runs opencode, but the task image has it, so one the admin starts by hand in a bash
 		// attach reads no config a session can write
@@ -360,6 +362,47 @@ func RemoveRun(p Paths) error {
 	return r.RemoveAll(CodexDir)
 }
 
+// writeHome puts b in session-home's file name, readable by the agent's account alone, through an os.Root. The file is
+// new each time: what a session left at the name goes, so rootd never writes through a link or into a file that
+// something holds open. A dir that is not empty is an error, since a session can make one of any depth.
+func writeHome(home, name string, b []byte, uid, gid int) error {
+	r, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Chown(uid, gid), f.Sync(), f.Close())
+}
+
+// syncDir is gens.SyncDir; a var, so a test can fail it.
+var syncDir = gens.SyncDir
+
+// removeHome removes session-home's file name, through an os.Root, and syncs session-home: what its caller then notes in
+// rootd.db is synced too, and a power cut must not bring the file back without it. It is no error if there is no such
+// file, or if a session put a dir there that is not empty.
+func removeHome(home, name string) error {
+	r, err := os.OpenRoot(home)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
+		return err
+	}
+	return syncDir(home)
+}
+
 // Podman runs a session as the agent's rootless podman container, in a transient unit of the agent's user manager,
 // with a task's container flags (task.Argv: no network, no capabilities, a read-only root, the task seccomp profile).
 // It mounts session-home where a task has its tmpfs HOME. The unit's stdio is the PTY rootd owns; podman -t relays it.
@@ -388,6 +431,7 @@ func (p Podman) Argv(s Session) []string {
 	a = append(a, "--wait", "--collect", "--quiet", "--service-type=exec", "--unit="+unit(s.ID),
 		"-p", "TTYPath="+s.TTY, "-p", "StandardInput=tty", "-p", "StandardOutput=tty", "-p", "StandardError=tty",
 		"-p", "Delegate=yes", "-p", "KillMode=mixed", "-p", "OOMPolicy=kill", "-p", "TimeoutStopSec="+strconv.Itoa(int(task.StopTimeout/time.Second)),
+		"-p", "CoredumpFilter=elf-headers", // a crash writes no login out of a process's memory (§4.3, #370)
 		"-p", "ExecStopPost=-"+task.Podman+" rm -f -i -t 0 attach-"+s.ID,
 		task.Podman, "run", "--cgroups=split", "--rm", "-it", "--name", "attach-"+s.ID, "--network=none", "--userns=keep-id",
 		"--user="+strconv.Itoa(s.UID)+":"+strconv.Itoa(s.GID), // an image USER never applies (#109)
