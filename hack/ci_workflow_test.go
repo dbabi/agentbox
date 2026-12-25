@@ -59,7 +59,7 @@ func TestCISkipGate(t *testing.T) {
 			continue
 		}
 		leg := "plain"
-		if strings.Contains(step, "\n        run: go test -race -count=1 -timeout 20m ./...\n") {
+		if strings.Contains(step, "\n        run: go test -race -gcflags=modernc.org/sqlite/lib=-race=false -count=1 -timeout 20m ./internal/rootd ./...\n") {
 			leg = "race"
 		}
 		legs[leg]++
@@ -69,6 +69,34 @@ func TestCISkipGate(t *testing.T) {
 	}
 	if legs["plain"] < 4 || legs["race"] != 1 {
 		t.Errorf("the unit job has %d plain go test steps and %d race steps, want at least 4 and 1", legs["plain"], legs["race"])
+	}
+}
+
+// TestRaceLeavesOutSQLite: the race run compiles modernc.org/sqlite/lib without the race detector (#937). That is sound
+// only while the package shares no code with others. A package that uses sync.Map compiles a copy of its functions, and
+// the linker keeps one copy for the whole program. If that is one without the detector, the detector no longer sees the
+// map's locks, and it reports races that aren't there. modernc.org/sqlite and libc have such copies, so they stay in.
+// Comparisons of structs and arrays (type:.eq.) are shared too, and hold no lock.
+func TestRaceLeavesOutSQLite(t *testing.T) {
+	const pkg = "modernc.org/sqlite/lib"
+	a, err := exec.Command("go", "list", "-export", "-f", "{{.Export}}", pkg).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nm, err := exec.Command("go", "tool", "nm", strings.TrimSpace(string(a))).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := 0
+	for _, m := range regexp.MustCompile(`(?m)^ *[0-9a-f]* [Tt] (.*)$`).FindAllStringSubmatch(string(nm), -1) {
+		if strings.HasPrefix(m[1], pkg+".") {
+			own++
+		} else if !strings.HasPrefix(m[1], "type:.eq.") {
+			t.Errorf("%s has a copy of %.200s, so the race run can't leave it out", pkg, m[1])
+		}
+	}
+	if own < 1000 {
+		t.Errorf("%s has %d functions of its own: go tool nm's output changed", pkg, own)
 	}
 }
 

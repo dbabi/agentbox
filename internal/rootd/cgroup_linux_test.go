@@ -34,7 +34,7 @@ func TestWatchEventsGivesBack(t *testing.T) {
 	before := held()
 	ev, stop := watchEvents(events)
 	if n := held(); n != before+1 {
-		t.Fatalf("a watch holds %d inotify instances, want 1", n-before)
+		t.Fatalf("a watch holds %d inotify instances, want 1 (0: this user has no more, see fs.inotify.max_user_instances)", n-before)
 	}
 	put()
 	select {

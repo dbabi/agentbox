@@ -354,6 +354,23 @@ func TestTaintFirst(t *testing.T) {
 	}
 }
 
+// TestLateMissFillsOnce: a request can miss just before another one's fill of the same file ends, and reach fill just
+// after. The file is stored then, so nothing is downloaded, recorded or counted again.
+func TestLateMissFillsOnce(t *testing.T) {
+	x := newFixture(t)
+	if st, _ := x.do(t, "T1", "ga", zipA); st != 200 {
+		t.Fatalf("fill: %d", st)
+	}
+	s, _ := x.c.store("ga")
+	day := s.dayBytes(time.Now())
+	if err := x.c.fill(x.c.task("T2", "ga"), "T2", s, gomodfilter.File{Path: "example.com/a", Version: "v1.0.0", Ext: "zip"}); err != nil {
+		t.Errorf("a late miss: %v", err)
+	}
+	if n, d := len(x.fills("stored")), s.dayBytes(time.Now()); n != 1 || d != day {
+		t.Errorf("a late miss filled again: %d fills, %d bytes today, want 1 and %d", n, d, day)
+	}
+}
+
 // firstWrite records "write" in ev at its first write, after whatever the audit hook recorded.
 type firstWrite struct {
 	bytes.Buffer
