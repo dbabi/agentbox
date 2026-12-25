@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/llm/fetch"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/seccomp"
 )
@@ -183,23 +184,26 @@ func (u ArchivesUnit) Argv() ([]string, error) {
 	return append(a, "osbuild", "pull", "--arch", u.Arch, "--archives"), nil
 }
 
-// RunArchivesUnit runs u and waits for it.
+// RunArchivesUnit runs u and waits for it, as a base's pull (pull.RunUnit).
 func RunArchivesUnit(ctx context.Context, u ArchivesUnit) error {
 	a, err := u.Argv()
 	if err != nil {
 		return err
 	}
-	return runUnit(ctx, archivesTime, a)
+	return fetchunit.Run(ctx, archivesTime, a, u.Work)
 }
 
-// FetchArchives is `agentbox osbuild pull --archives` in its unit: each pinned archive for arch into the work dir, over
-// HTTPS and from public addresses only (fetch.File), which keeps one whose bytes are the pin's. rootd checks each again.
-// First it takes the services' filter, as a base's pull does (pull.Run).
-func FetchArchives(arch string) error {
+// FetchArchives is `agentbox osbuild pull --archives` in its unit.
+func FetchArchives(arch string) error { return fetchunit.End(unitWork, "", fetchArchives(arch)) }
+
+// fetchArchives puts each pinned archive for arch into the work dir, over HTTPS and from public addresses only
+// (fetch.File), which keeps one whose bytes are the pin's. rootd checks each again. First it takes the services' filter,
+// as a base's pull does (pull.Run).
+func fetchArchives(arch string) error {
 	if _, _, err := seccomp.InstallService(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), archivesTime)
+	ctx, cancel := context.WithTimeout(context.Background(), archivesTime-fetchunit.Grace)
 	defer cancel()
 	c := &Context{Files: map[string][]byte{}}
 	for _, n := range []string{miseLock, archivesFile} {
