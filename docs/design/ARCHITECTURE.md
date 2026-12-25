@@ -372,7 +372,7 @@ Its phases:
      - **BIOS writes.** GRUB goes to the disk that `control/boot-disk` names, by its by-id link and serial. If that disk has another serial, or debconf has `grub-pc` install to any other disk, the step writes nothing and sends `ALERT bootchain_failed`.
        1. Build `core.img` with every module that `grub.cfg` loads, so it needs no file of `/bootpart/grub/i386-pc`.
        2. Write it to the half of the BIOS boot partition that the boot sector does not name, and read it back.
-       3. Write the boot sector, which then names that half. This one sector's write is the switch. Both have the bytes that `grub-bios-setup` writes ✓.
+       3. Write the boot sector, which then names that half. This one sector's write is the switch. Both have the bytes that `grub-bios-setup --no-rs-codes` writes ✓. The error-correction codes that it adds by default guard the gap after an MBR, where other software writes too. Nothing else writes to a BIOS boot partition.
        4. Swap `/bootpart/grub/i386-pc` for the package's modules.
        - `grub-install` writes the new `core.img` over the running one, so a power cut there leaves a box that does not boot.
      - Each ALERT of this step, and `grubenv_reset` (step 8), waits in rootd.db's `audit_outbox` for auditd (§9), and goes to ntfy.

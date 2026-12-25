@@ -708,6 +708,26 @@ func TestOSExecute(t *testing.T) {
 	}
 }
 
+// TestOSUnsigned: a row that runs without an approver's signature, as the nightly update's is to (#744), arms a trial that
+// is not signed either, so its commit writes no boot loader (#742).
+func TestOSUnsigned(t *testing.T) {
+	m := newOSSim(t)
+	m.marks = gens.BootMarks{BootChain: true}
+	m.during = func(step string) {
+		if step == "reboot" {
+			m.s.stopping.Store(true) // the shutdown stops rootd
+		}
+	}
+	id := m.askFor(t, "claude", "hello")
+	if _, err := m.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:ssh', approved_at=? WHERE id=?`, time.Now().UnixMilli(), id); err != nil {
+		t.Fatal(err)
+	}
+	m.s.execute(id)
+	if m.trial == nil || m.trial.BootMarks != m.marks {
+		t.Errorf("the trial %+v, want its marks as the build's: %+v", m.trial, m.marks)
+	}
+}
+
 // TestOSEffectFails: whatever stops an os row between its INTENT and the reboot discards gen-M, fails the row
 // EFFECT_FAILED and frees the lock, with no reboot (#29): a failed download, a failed build, whose reason only the DENY
 // record and the admin see, a base that changed since the re-check, an arm that failed, also one that may have landed,
