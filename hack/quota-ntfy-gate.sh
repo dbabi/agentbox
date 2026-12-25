@@ -10,7 +10,9 @@
 #          lowers its limit by 1 GiB at the next reconcile, and removing it gives the space back at rootd's next check
 #          (#209). An agent-data writer at its 1/N quota gets EDQUOT while system state keeps writing; so does a writer
 #          that fills 2/0 itself (its limit lowered for the test), and the next reconcile restores the limit. ntfy's
-#          own subvolume is outside 2/0 with a 256 MiB limit of its own, and _ntfy filling it gets EDQUOT (#220).
+#          own subvolume is outside 2/0 with a 256 MiB limit of its own, and _ntfy filling it gets EDQUOT (#220). state/ and
+#          memory/, agentboxd's databases, are outside it too, with 1 GiB each: put into it by hand, `agentbox quota check`
+#          fails until the next reconcile takes them out (#950).
 # ntfy     ntfy is up behind the release's agentbox-firewall.service. The gate enables the shipped agent stand-in
 #          (agentbox-agent-stub.service: Requires= the firewall and rootd, ExecStartPre=+fwcheck, as an agent's user@
 #          drop-in) and reboots: ntfy runs as _ntfy from the packaged unit with the drop-in, ss shows only its Unix
@@ -108,7 +110,7 @@ quota)
   { echo "$PRELUDE"; cat <<'EOF'; } | guest
 check "btrfs quotas on, full (qgroup) mode, not simple" 'btrfs quota status $M | grep -Eq "^ *Mode: *qgroup "'
 check "2/0 exists; its max referenced leaves max(10%, 4 GiB) = $R bytes free, whatever lives outside 2/0" 'leaves && [ "$(qg 2/0 max_referenced)" -lt $((S - R)) ]'
-for p in state memory cas git data data/images /srv; do case $p in /*) ;; *) p=$M/$p ;; esac
+for p in cas git data data/images /srv; do case $p in /*) ;; *) p=$M/$p ;; esac
   check "$p is a subvolume under 2/0" '[ "$(stat -c %i $p)" = 256 ] && qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0'
 done
 for p in $M /; do check "$p (control state / the generation) is outside 2/0" '! qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0'; done
@@ -119,6 +121,15 @@ check "#220 /var/lib/ntfy (ntfy's own subvolume) is outside 2/0, with a 256 MiB 
 check "  ... _ntfy writing 300 MiB there gets EDQUOT" 'e=$(runuser -u _ntfy -- dd if=/dev/urandom of=/var/lib/ntfy/gate-fill bs=1M count=300 conv=fsync 2>&1)
   echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s /var/lib/ntfy/gate-fill) -le $((256 << 20)) ]'
 rm -f /var/lib/ntfy/gate-fill && btrfs filesystem sync $M
+# #950: agentboxd's databases stay outside 2/0 too, so agents that fill it stop no agentboxd
+shared() { qg "$(qid $M/$1)" parents | tr , "\n" | grep -qx 2/0; }
+own() { [ "$(stat -c "%i %U:%G %a" $M/$1)" = "256 agentbox:agentbox 700" ] && ! shared $1 && [ "$(qg "$(qid $M/$1)" max_exclusive)" = $((1 << 30)) ]; }
+check "#950 state/ and memory/ (agentboxd's own subvolumes) are outside 2/0, each with a 1 GiB exclusive limit" 'own state && own memory'
+check "  ... both put into 2/0 by hand, with no limit, as an older box has them: agentbox quota check fails and names agentbox reconcile" '
+  for d in state memory; do btrfs qgroup assign --no-rescan "$(qid $M/$d)" 2/0 $M && btrfs qgroup limit -e none "$(qid $M/$d)" $M || exit 1; done; btrfs quota rescan -w $M
+  for i in $(seq 60); do $A quota check > /tmp/gate-qc 2>&1; r=$?; ! grep -q "\"fenced\":false" /tmp/gate-qc || break; sleep 1; done; cat /tmp/gate-qc
+  [ $r = 1 ] && grep -q "quota: $M/state .* is under 2/0.*: agentbox reconcile sets it right" /tmp/gate-qc && shared state && shared memory'
+check "  ... the next agentbox reconcile takes both out and limits them again, and agentbox quota check passes" '$A reconcile && own state && own memory && $A quota check'
 check "reconcile is idempotent: a rerun changes no limit or parent" 'a=$(limits) && $A reconcile && [ "$(limits)" = "$a" ]'
 # #209: usage outside 2/0 comes out of 2/0's share, not out of the reserve
 mkdir -p $M/audit && L0=$(qg 2/0 max_referenced) && dd if=/dev/urandom of=$M/audit/gate-out bs=1M count=1024 conv=fsync 2>/dev/null && btrfs filesystem sync $M
