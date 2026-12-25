@@ -1189,7 +1189,7 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 - The fetch's refusal of a private address and of a redirect to one is covered by unit tests only. On the box, the gate blocks the model's host with a firewall rule.
 - The local model ran on the CPU of an arm64 VM only. No GPU build and no amd64 box ran it.
 - `m7-taskimage` ran in `none` mode only: on arm64 UEFI, and on amd64 with BIOS on a GitHub runner, where a test branch gave the `clis` block the amd64 CLIs. No model answered an agent CLI in the image. An upgrade to a release with another image, a rollback, and the wait for a boot's network are covered by unit tests only.
-- `m7-cli-floor` ran in `none` mode on arm64 UEFI only. Its tasks run the stub image. Its Claude Code below the floor is a script that prints a version, so no old release of either CLI ran. No box upgraded to a release whose floor is above its image's CLI.
+- `m7-cli-floor` ran in `none` mode only: on arm64 UEFI, and on amd64 UEFI on a GitHub runner, where a test branch gave the gate the amd64 CLIs. Its tasks run the stub image. Its Claude Code below the floor is a script that prints a version, so no old release of either CLI ran. No box upgraded to a release whose floor is above its image's CLI.
 
 ## Several VMs at once
 
