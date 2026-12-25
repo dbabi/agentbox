@@ -94,8 +94,8 @@ repo.push clean, it brings in a tainted push's commits: ask (tainted_commits): N
 repo.push tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 system.info clean: run
 system.info tainted: run
-workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 workspace.restore clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli_or_phone}
 workspace.restore tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}
 workspace.snapshot clean: run

@@ -524,6 +524,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 	}
 	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
 	defer s.appHold(p)()                  // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
+	defer s.benchHold(p)()                // a workbench build: its agent's, the same way (#758)
 	// workspace.restore: the agent's task block, from before the re-checks through RESULT (#360)
 	if p.Name == "workspace.restore" {
 		release, rep := s.restoreHold(id, p.Agent)

@@ -1133,6 +1133,40 @@ func TestFileRevertCLI(t *testing.T) {
 	}
 }
 
+// #758: workbench plan sends workbench.plan{agent, packages}, the packages sorted and each once, and prints rootd's reply,
+// then for the P it made the laptop step that signs it. workbench rollback sends workbench.rollback, with taskImage only
+// for --task-image, and prints the reply. A command with an argument missing or left over sends nothing.
+func TestWorkbenchCLI(t *testing.T) {
+	const id = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`"}`)
+	step := "\n" + id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"
+	for _, args := range [][]string{{"plan", "--install", "pandoc", "--agent", "claude", "--install", "jq", "--install", "pandoc"},
+		{"rollback", "--agent", "claude"}, {"rollback", "--task-image", "--agent", "claude"}} {
+		out, err := stdout(t, func() error { return run(append([]string{"workbench"}, args...)) })
+		if err != nil || !strings.HasPrefix(string(out), `{"h":"aa`) || strings.HasSuffix(string(out), step) != (args[0] == "plan") {
+			t.Errorf("workbench %q: %q %v", args, out, err)
+		}
+	}
+	want := []string{`{"args":{"agent":"claude","packages":["jq","pandoc"]},"op":"workbench.plan"}`, `{"args":{"agent":"claude"},"op":"workbench.rollback"}`,
+		`{"args":{"agent":"claude","taskImage":true},"op":"workbench.rollback"}`}
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+	for _, bad := range [][]string{{}, {"list"}, {"plan"}, {"plan", "--agent", "claude"}, {"plan", "--install", "jq"}, {"plan", "--agent", "claude", "--install", "jq", "pandoc"},
+		{"plan", "--agent", "claude", "--install", "jq", "--task-image"}, {"rollback"}, {"rollback", "--agent", "claude", "--install", "jq"}, {"rollback", "claude"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"workbench"}, bad...)) }); err == nil {
+			t.Errorf("workbench %q: no error", bad)
+		}
+	}
+	if g := got(); len(g) != len(want) {
+		t.Errorf("a refused command reached rootd: %q", g)
+	}
+	fakeAdmin(t, `{"error":"FLOOR_NEVER: Inst sudo: a protected package","ok":false}`)
+	if out, err := stdout(t, func() error { return run([]string{"workbench", "plan", "--agent", "claude", "--install", "sudo"}) }); err == nil || strings.Contains(string(out), "agentbox approve") {
+		t.Errorf("a refused plan: %v\n%s", err, out)
+	}
+}
+
 // #752: app list and app stop print rootd's reply to apps.list and apps.stop{agent, app}; app remove prints its reply to
 // apps.remove{agent, app}, then for the app.remove P it made the laptop step that signs it. A command with an argument
 // missing or left over sends nothing.
