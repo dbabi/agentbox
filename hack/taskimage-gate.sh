@@ -3,8 +3,7 @@
 # rootd, agentboxd and auditd: the box builds its own task image, and its tasks and attach sessions run it. It needs the
 # internet and takes about an hour.
 #   hack/taskimage-gate.sh [uefi|bios] [install|build|checks|fetch|clis ...]   default: all five, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it. clis runs on the
-# arm64 VM alone, as hack/cli-gate.sh pins the arm64 CLIs, so bios leaves it out of the default.
+# uefi (default) and bios are hack/gate.sh's boot modes; only install uses them.
 # install  hack/gate.sh none: the unattended install and the release pipeline. Its rootd runs with
 #          AGENTBOX_TEST_NO_IMAGE_BUILD=1, so the box has built nothing yet.
 # build    rootd without that hook. First, one byte of the release's image/task/Containerfile is changed: agentbox
@@ -38,7 +37,7 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 G=none; [ "$BOOT" = uefi ] || G=none-bios # gate.sh writes .vm/gate-$G.txt
-[ $# -gt 0 ] || { set -- install build checks fetch; [ "$BOOT" = bios ] || set -- "$@" clis; }
+[ $# -gt 0 ] || set -- install build checks fetch clis
 OUT="$VM/taskimage-gate.txt" LOG="$VM/taskimage-gate.log"
 mkdir -p "$VM"
 : > "$OUT"

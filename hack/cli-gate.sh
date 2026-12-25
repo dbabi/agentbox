@@ -3,8 +3,8 @@
 # VM, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/cli-gate.sh [install|checks|mcp|floor ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline.
-# checks   The real Claude Code, Codex and opencode CLIs (linux-arm64, pinned in hack/SHA256SUMS, fetched with npm pack
-#          into .vm) in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with
+# checks   The real Claude Code, Codex and opencode CLIs (hack/clis.sh's pins, fetched with npm pack into .vm)
+#          in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with
 #          the policy files. On a box that built its own task image (hack/taskimage-gate.sh clis, #757) the tasks run that
 #          image's own CLIs, of the same versions, and only the host's controls run these.
 #          Tasks start with `agentbox task new`: the real CLIs as --cli claude, codex and opencode, and sh
@@ -74,7 +74,6 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/cli-gate.txt" LOG="$VM/cli-gate.log"
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz CX=openai-codex-0.171.0-linux-arm64.tgz OC=opencode-cli-linux-arm64-2.6.6.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -94,24 +93,17 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
-pkg() { # pkg FILE NPM-SPEC
-  pinned "$VM/cli/$1" && return 0
-  mkdir -p "$VM/cli" && (cd "$VM/cli" && npm pack --silent "$2") >>"$LOG" 2>&1 || die "npm pack $2 failed"
-  pinned "$VM/cli/$1" || die "$1 does not match hack/SHA256SUMS"
-}
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 
-# clis: the pinned CLIs fetched, the VM up, and the CLIs and the secret scan on it
+# clis: the VM up, and the pinned CLIs and the secret scan on it
 clis() {
-  pkg "$CC" @anthropic-ai/claude-code-linux-arm64@2.1.330
-  pkg "$CX" @openai/codex@0.171.0-linux-arm64
-  pkg "$OC" @opencode/cli-linux-arm64@2.6.6
   up
-  for f in "claude $CC" "codex $CX" "opencode $OC"; do hack/vm.sh ssh "cat > /tmp/${f% *}.tgz" < "$VM/cli/${f#* }" || die "copying the CLIs to the VM failed"; done
+  for c in claude codex opencode; do cli_copy $c /tmp/$c.tgz; done
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
 }
 # prelude, postlude: the box side's setup and teardown around checks' and mcp's own checks, as root on the VM
-prelude() { cat <<'EOF'
+prelude() { grep '^CLAUDE=' hack/clis.sh; cat <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 check() { was=$(wc -l 2>/dev/null </tmp/cg-check.log); if (eval "$2") >>/tmp/cg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); tail -n +$((was+1)) /tmp/cg-check.log | tail -40 | sed 's/^/  | /'; fi; }
@@ -137,12 +129,12 @@ none() { [ -z "$(ls -A $W/.gate-m)" ] || { markers; false; }; }
 
 # --- setup: the CLIs, the agent, the stand-ins ---
 mkdir -p /tmp/cx && tar -xzf /tmp/claude.tgz -C /tmp/cx package/claude && install -m 0755 /tmp/cx/package/claude /usr/bin/claude &&
-  tar -xzf /tmp/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/aarch64-unknown-linux-musl/bin/$b /usr/bin/$b; done
+  tar -xzf /tmp/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/*/bin/$b /usr/bin/$b; done
 tar --no-same-owner -xzf /tmp/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
 rm -rf /tmp/cx /tmp/claude.tgz /tmp/codex.tgz /tmp/opencode.tgz
 sync # agent add waits 5 s for its audit record to reach the disk, and a slow disk may write the CLIs for longer (#878)
-check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0" &&
-  opencode --version | grep -qx "opencode v2.6.6"'
+check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
+  opencode --version | grep -qx "opencode v$OPENCODE"'
 check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent list | grep -q "\"name\":\"cg\""; } && U=$(id -u ag-cg) &&
   i=0; until systemctl is-active -q user@$U.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
 # a box that built its own image loads it into cg's podman first (#757): about a minute, longer than a start waits for it
@@ -961,13 +953,13 @@ check "#122 agentbox status has each agent CLI with its floor, before a task has
 k=$(n keys)
 check "#122 the pinned Claude Code, Codex and opencode each run in a task, and agentbox status has their versions" 'run claude 3m < $G/hi && run codex 3m < $G/hi &&
   run opencode 3m < $G/hi && tail -n +$((k + 1)) $G/keys.jsonl > $G/kf && for u in claude-cli codex_exec opencode; do grep -qi "\"user-agent: $u/" $G/kf || exit 1; done && $B status &&
-  [ "$(st claude state) $(st claude version), $(st codex state) $(st codex version), $(st opencode state) $(st opencode version)" = "ok 2.1.330, ok 0.171.0, ok 2.6.6" ]'
+  [ "$(st claude state) $(st claude version), $(st codex state) $(st codex version), $(st opencode state) $(st opencode version)" = "ok $CLAUDE, ok $CODEX, ok $OPENCODE" ]'
 cat > $G/p <<'P'
 agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probeMs":1,"cliBelowFloor":{"cli":"claude","version":"2.1.1"}}}'
 P
 check "#122 a running task that reports a claude below its floor itself fails, raises no alert and changes no status" 'sht < $G/p && T=$(cat $G/last) && cat $W/.gate-out &&
   [ "$(field $T end_reason)" = failed ] && journalctl -b -u agentboxd -o cat | grep "task $T: a CLI below its floor after task.probed: not forwarded" && sleep 3 &&
-  [ "$(new)" = "0 0" ] && [ "$(st claude version)" = 2.1.330 ]'
+  [ "$(new)" = "0 0" ] && [ "$(st claude version)" = $CLAUDE ]'
 fake "2.1.316 (Claude Code)"
 k=$(n keys)
 check "#122 a claude at 2.1.316, below its floor, ends its task before it runs, and both daemons' journals say why" 'run claude 3m < $G/hi && T=$(cat $G/last) && ended && [ "$(n keys)" = "$k" ] &&
@@ -983,7 +975,7 @@ check "  ... the next task ends the same way, with no second alert" 'run claude 
 # at OUT ARGS: an attach session, its screen in OUT: again with the digest it asks for, if a task above changed a control path
 at() { o=$1; shift; sleep 5 | timeout 180 $B attach --agent cg "$@" > $o 2>&1; D=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
   [ -z "$D" ] || sleep 5 | timeout 180 $B attach --agent cg --ack-control-changes=$D "$@" > $o 2>&1; }
-check "#122 an attach session of the pinned Codex runs it, and shows nothing of the check before it" 'at $G/a1 --cli codex -- --version; cat $G/a1; grep -qF "codex-cli 0.171.0" $G/a1 && ! grep -i warning $G/a1'
+check "#122 an attach session of the pinned Codex runs it, and shows nothing of the check before it" 'at $G/a1 --cli codex -- --version; cat $G/a1; grep -qF "codex-cli $CODEX" $G/a1 && ! grep -i warning $G/a1'
 check "#122 an attach session of the same claude ends before it runs, and says why on the screen" 'at $G/a0 --cli claude; cat $G/a0;
   grep -qF "agentbox attachrun: cli_below_floor: claude is version 2.1.316, and this release runs $F or later" $G/a0 && grep -q "session exited 1" $G/a0 && none'
 fake "claude, some version"

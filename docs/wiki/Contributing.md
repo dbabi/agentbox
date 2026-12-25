@@ -204,6 +204,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `gate.sh` | The install gates. |
 | `apply-gate.sh` | The `os apply` gates. |
 | `*-gate.sh`, `*-gate/` | The other VM gates, and the helpers some of them use, such as check scripts, stand-ins, probes and fake upstreams. [Testing and Gates](Testing-and-Gates.md) lists what each gate checks. |
+| `suites.json` | Every suite of VM gates: its name and its command. The `gates` workflow runs them all. A test fails if a gate, or a step of one, is missing here. |
+| `clis.sh` | The version of each agent CLI that the gates install, and how they fetch it. |
 | `vm.sh` | Runs the QEMU test VM. |
 | `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. `vm.sh` builds it. |
 | `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |

@@ -147,79 +147,62 @@ func TestGateUnwritten(t *testing.T) {
 	}
 }
 
-// cliPins is what is wrong with the agent CLI pins of the gate scripts in dir (TestCLIPins).
+// cliPins is what is wrong with the agent CLIs that the gate scripts in dir put on a box (TestCLIPins).
 func cliPins(dir string) []string {
-	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(dir, f)); return string(b) }
+	out, err := exec.Command("sh", "-c", `. "$0/clis.sh"; echo "$CLAUDE $CODEX $OPENCODE"
+for a in arm64 amd64; do for c in claude codex opencode; do cli_file "$(cli_spec $c $a)"; done; done`, dir).Output()
+	f := strings.Fields(string(out))
+	if err != nil || len(f) != 9 {
+		return []string{fmt.Sprintf("clis.sh gives %q (%v), want three versions and six packages", out, err)}
+	}
 	var errs []string
-	pin := regexp.MustCompile(`(?m)^CC=(anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz)`)
-	xpin := regexp.MustCompile(`CX=(openai-codex-([0-9.]+)-linux-arm64\.tgz)`)
-	opin := regexp.MustCompile(`OC=(opencode-cli-linux-arm64-([0-9.]+)\.tgz)`)
-	cli := read("cli-gate.sh")
-	want, cx, oc := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli), opin.FindStringSubmatch(cli)
-	if want == nil || !strings.Contains(cli, "@anthropic-ai/claude-code-linux-arm64@"+want[2]) {
-		return []string{"cli-gate.sh: no Claude Code pin"}
-	}
-	if cx == nil || !strings.Contains(cli, "@openai/codex@"+cx[2]+"-linux-arm64") {
-		return []string{"cli-gate.sh: no Codex pin"}
-	}
-	if oc == nil || !strings.Contains(cli, "@opencode/cli-linux-arm64@"+oc[2]) {
-		return []string{"cli-gate.sh: no opencode pin"}
-	}
-	for _, c := range []taskrun.CLISeen{{CLI: "claude", Version: want[2]}, {CLI: "codex", Version: cx[2]}, {CLI: "opencode", Version: oc[2]}} {
-		if c.Below() {
-			errs = append(errs, fmt.Sprintf("cli-gate.sh pins %s %s, below its floor %s", c.CLI, c.Version, taskrun.CLIFloors[c.CLI]))
+	for i, c := range []string{"claude", "codex", "opencode"} {
+		if (taskrun.CLISeen{CLI: c, Version: f[i]}).Below() {
+			errs = append(errs, fmt.Sprintf("clis.sh pins %s %s, below its floor %s", c, f[i], taskrun.CLIFloors[c]))
 		}
 	}
-	for _, g := range []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh"} {
-		src := read(g)
-		if m := pin.FindStringSubmatch(src); m == nil || m[1] != want[1] || !strings.Contains(src, "@"+want[2]) {
-			errs = append(errs, g+" pins another Claude Code than cli-gate.sh ("+want[1]+")")
-		}
-		if m := xpin.FindStringSubmatch(src); m != nil && (m[1] != cx[1] || !strings.Contains(src, "@openai/codex@"+cx[2]+"-linux-arm64")) {
-			errs = append(errs, g+" pins another Codex than cli-gate.sh ("+cx[1]+")")
-		}
-		if m := opin.FindStringSubmatch(src); m != nil && (m[1] != oc[1] || !strings.Contains(src, "@opencode/cli-linux-arm64@"+oc[2])) {
-			errs = append(errs, g+" pins another opencode than cli-gate.sh ("+oc[1]+")")
+	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	for _, p := range f[3:] {
+		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(p) + `$`).Match(sums) {
+			errs = append(errs, "SHA256SUMS has no "+p)
 		}
 	}
-	for _, f := range []string{want[1], cx[1], oc[1]} {
-		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(f) + `$`).MatchString(read("SHA256SUMS")) {
-			errs = append(errs, "SHA256SUMS has no "+f)
+	gates, _ := filepath.Glob(filepath.Join(dir, "*-gate.sh"))
+	for _, g := range gates {
+		if src, _ := os.ReadFile(g); bytes.Contains(src, []byte("npm pack --")) {
+			errs = append(errs, filepath.Base(g)+" fetches a package itself, not with clis.sh")
 		}
 	}
 	return errs
 }
 
-// TestCLIPins: every gate that runs a real agent CLI pins the same tarball, by name and npm spec, and SHA256SUMS holds
-// it. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code bump that
-// skips it fails here. No pin is below its CLI's floor (taskrun.CLIFloors, #122), as no task would run it. The checks
-// catch a gate pinned apart and a pin below its floor.
+// TestCLIPins: every gate that runs a real agent CLI takes it from clis.sh, whose versions SHA256SUMS holds for both
+// architectures. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code
+// bump that skips it fails there. No pin is below its CLI's floor (taskrun.CLIFloors, #122), as no task would run it.
 func TestCLIPins(t *testing.T) {
 	for _, e := range cliPins(".") {
 		t.Error(e)
 	}
-	files := []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh", "SHA256SUMS"}
 	for _, c := range []struct {
-		name  string
-		edit  []string // files to change
-		from  string   // in them, from -> to
-		to    string
-		wants string // in cliPins' errors
+		name     string
+		files    []string // to change
+		from, to string
+		wants    string // in cliPins' errors
 	}{
-		{"keys-gate.sh pins another Claude Code", []string{"keys-gate.sh"}, "2.1.330", "2.1.331", "keys-gate.sh pins another Claude Code"},
-		{"keys-gate.sh pins another Codex", []string{"keys-gate.sh"}, "0.171.0", "0.171.1", "keys-gate.sh pins another Codex"},
-		{"keys-gate.sh pins another opencode", []string{"keys-gate.sh"}, "2.6.6", "2.6.7", "keys-gate.sh pins another opencode"},
-		{"every gate pins Claude Code 2.1.0", files, "2.1.330", "2.1.0", "claude 2.1.0, below its floor"},
-		{"every gate pins Codex 0.1.0", files, "0.171.0", "0.1.0", "codex 0.1.0, below its floor"},
-		{"every gate pins opencode 2.2.6", files, "2.6.6", "2.2.6", "opencode 2.2.6, below its floor"},
+		{"a gate with a package of its own", []string{"attach-gate.sh"}, "cli_copy claude", "npm pack --silent", "attach-gate.sh fetches a package itself"},
+		{"a version that nobody pinned", []string{"clis.sh"}, "2.1.330", "2.1.331", "SHA256SUMS has no anthropic-ai-claude-code-linux-arm64-2.1.331.tgz"},
+		{"no amd64 Codex", []string{"SHA256SUMS"}, "0.171.0-linux-x64", "0.170.0-linux-x64", "SHA256SUMS has no openai-codex-0.171.0-linux-x64.tgz"},
+		{"Claude Code 2.1.0", []string{"clis.sh", "SHA256SUMS"}, "2.1.330", "2.1.0", "claude 2.1.0, below its floor"},
+		{"Codex 0.1.0", []string{"clis.sh", "SHA256SUMS"}, "0.171.0", "0.1.0", "codex 0.1.0, below its floor"},
+		{"opencode 2.2.6", []string{"clis.sh", "SHA256SUMS"}, "2.6.6", "2.2.6", "opencode 2.2.6, below its floor"},
 	} {
 		dir := t.TempDir()
-		for _, f := range files {
+		for _, f := range []string{"clis.sh", "attach-gate.sh", "SHA256SUMS"} {
 			b, err := os.ReadFile(f)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if slices.Contains(c.edit, f) {
+			if slices.Contains(c.files, f) {
 				b = []byte(strings.ReplaceAll(string(b), c.from, c.to))
 			}
 			os.WriteFile(filepath.Join(dir, f), b, 0o644)

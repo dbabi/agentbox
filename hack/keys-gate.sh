@@ -12,7 +12,7 @@
 #          nat table sends that address and port to 10.0.2.2, and one allow_private4 tuple lets agentbox-keys reach it
 #          (§6.1), so keys dials only rootd's answer and the gate counts its dials; keys trusts the test CA through
 #          SSL_CERT_FILE. Tasks are `agentbox task new`: sh scripts (AGENTBOX_TEST_CLI=sh) with curl and python3, and
-#          the real pinned Claude Code, Codex and opencode CLIs (hack/cli-gate.sh's pins) in /usr/bin, which the stub
+#          the real pinned Claude Code, Codex and opencode CLIs (hack/clis.sh's pins) in /usr/bin, which the stub
 #          task image mounts. Each gate item:
 #          #108  secret.set stores ciphertext only, root 0600, under control/credstore.encrypted/keys, and restarts
 #                agentbox-keys; systemd's executor decrypts it into that unit's /run/credentials, which agentbox-keys
@@ -105,7 +105,6 @@ OUT="$VM/keys-gate.txt" LOG="$VM/keys-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0}))
 MODE=${AGENTBOX_KEYS_MODE:-none}
 case $MODE in none|tpm2) ;; *) echo "AGENTBOX_KEYS_MODE is none or tpm2" >&2; exit 2 ;; esac
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz CX=openai-codex-0.171.0-linux-arm64.tgz OC=opencode-cli-linux-arm64-2.6.6.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -130,17 +129,13 @@ guest() { # stdin: the check block; args: more NAME=value lines for it
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 # shellcheck source=hack/llm-gate/model.sh
 . hack/llm-gate/model.sh
 # shellcheck source=hack/preflight.sh
 . hack/preflight.sh
 case " $* " in *" apply "*) tsrepo ;; esac
-pkg() { # pkg FILE NPM-SPEC, as hack/cli-gate.sh fetches them
-  pinned "$VM/cli/$1" && return 0
-  mkdir -p "$VM/cli" && (cd "$VM/cli" && npm pack --silent "$2") >>"$LOG" 2>&1 || die "npm pack $2 failed"
-  pinned "$VM/cli/$1" || die "$1 does not match hack/SHA256SUMS"
-}
 K="$VM/keysgate" # the stand-in's files; .vm/keys holds gate.sh's test signing keys
 key() { printf '%s%s' "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
 # KFORMS defines kforms for a check block: every form a copy of a gate key could take, one per line, for grep -F -f. Any
@@ -184,9 +179,6 @@ install)
   hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
   log "PASS install: hack/gate.sh $MODE (install, release pipeline, firstboot, no failed units)" ;;
 checks)
-  pkg "$CC" @anthropic-ai/claude-code-linux-arm64@2.1.330
-  pkg "$CX" @openai/codex@0.171.0-linux-arm64
-  pkg "$OC" @opencode/cli-linux-arm64@2.6.6
   rm -f "$K/env" "$K/requests.jsonl"
   start_upstream
   up
@@ -194,9 +186,9 @@ checks)
   tar -C "$K" -cf - ca.pem gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
   model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
   model_stage || die "copying the pinned model into the box's stage dir"
-  for f in "claude $CC" "codex $CX" "opencode $OC"; do hack/vm.sh ssh "cat > /tmp/kg/${f% *}.tgz" < "$VM/cli/${f#* }" || die "copying the CLIs"; done
+  for c in claude codex opencode; do cli_copy $c /tmp/kg/$c.tgz; done
   hack/vm.sh ssh 'cat > /tmp/kg/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the task secret scan"
-  guest "$KFORMS" <<'EOF'
+  guest "$KFORMS" "$(grep '^CLAUDE=' hack/clis.sh)" <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 # a failed check's output goes to the host's log too
@@ -263,11 +255,11 @@ ask() { echo "$M -d @/workspace/$1.json \"http://127.0.0.1:8081/${2:-anthropic/v
 
 # --- setup: the CLIs, the vendors' DNS, NAT and CA, the agents ---
 mkdir -p /tmp/cx && tar -xzf /tmp/kg/claude.tgz -C /tmp/cx package/claude && install -m 0755 /tmp/cx/package/claude /usr/bin/claude &&
-  tar -xzf /tmp/kg/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/aarch64-unknown-linux-musl/bin/$b /usr/bin/$b; done
+  tar -xzf /tmp/kg/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/*/bin/$b /usr/bin/$b; done
 tar --no-same-owner -xzf /tmp/kg/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
 rm -rf /tmp/cx
-check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0" &&
-  opencode --version | grep -qx "opencode v2.6.6"'
+check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
+  opencode --version | grep -qx "opencode v$OPENCODE"'
 check "agentbox-keys runs as agentbox-keys from its socket unit, enabled, Type=notify, and loads exactly the two vendor credentials" '
   systemctl is-active -q agentbox-keys.service agentbox-keys-svc.socket && systemctl is-enabled -q agentbox-keys.service agentbox-keys-svc.socket &&
   [ "$(stat -c %U /proc/$(systemctl show -P MainPID agentbox-keys.service))" = agentbox-keys ] && [ "$(systemctl show -P Type agentbox-keys.service)" = notify ] &&

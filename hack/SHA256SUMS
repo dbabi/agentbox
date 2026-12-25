@@ -11,5 +11,8 @@ d2e3a79d28c1c93286048a3e876570882dab4538d6a842ab2e0e53265cbcc983  OVMF_VARS_4M.m
 5460d42c696670f4fd2a7ec619719edda14a576b28ee3c289b348ade96efbf6d  anthropic-ai-claude-code-linux-arm64-2.1.330.tgz
 26ae27788c7d962ae64321aba4673f918b99b40c4655246930bf962fa5b81b01  openai-codex-0.171.0-linux-arm64.tgz
 c501695409f4150bcb26d4af4aca28692785c0927cc3a93a29c0c1eeb0ba2b44  opencode-cli-linux-arm64-2.6.6.tgz
+40ff30c5768723958032132065e6fcdd1e2dc3a2b3ff9a0bf36c6620ef1c40ef  anthropic-ai-claude-code-linux-x64-2.1.330.tgz
+e13d67afb0533cc6160b5f4140e4ad07e2acd87adbaa081bbf69b82e90cf4e55  openai-codex-0.171.0-linux-x64.tgz
+2fd866ea1cfb75b08727786f46df241cccc29861d49887a79d8a4b19490f617c  opencode-cli-linux-x64-baseline-2.6.6.tgz
 404f9c9736f0c60b0540af06560d057b840f56e1ac74887aa503830e02d73075  ntfy_2.14.0_linux_amd64.tar.gz
 ffb959b00cd14e7a54df932c7c137011b77ecd962afb57f0a9f0a5fbc66d471a  ntfy_2.14.0_linux_arm64.tar.gz

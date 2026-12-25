@@ -4,8 +4,8 @@
 #   hack/attach-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd's agent.attach arrives the
 #          real way (make release, install.sh).
-# checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (linux-arm64, pinned in
-#          hack/SHA256SUMS, fetched with npm pack into .vm). Each session runs in the agent's rootless podman with a
+# checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (hack/clis.sh's
+#          pin, fetched with npm pack into .vm). Each session runs in the agent's rootless podman with a
 #          task's hardening: no network, no capabilities, the task seccomp profile. Planted in the workspace: a
 #          SessionStart hook in .claude/settings.json and settings.local.json, a .mcp.json server, a git pre-commit
 #          hook and a repo-local core.pager; in session-home: a SessionStart hook in ~/.claude/settings.json, a
@@ -73,7 +73,6 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/attach-gate.txt" LOG="$VM/attach-gate.log"
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -93,22 +92,16 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
-claude_pkg() {
-  pinned "$VM/claude/$CC" && return 0
-  mkdir -p "$VM/claude" && (cd "$VM/claude" && npm pack --silent "@anthropic-ai/claude-code-linux-arm64@2.1.330") >>"$LOG" 2>&1 ||
-    die "npm pack of the Claude Code CLI failed"
-  pinned "$VM/claude/$CC" || die "$CC does not match hack/SHA256SUMS"
-}
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 
 for s; do case $s in
 install)
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
-  claude_pkg
   up
-  hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
+  cli_copy claude /tmp/claude.tgz
   guest <<'EOF'
 fails=0
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }

@@ -42,6 +42,7 @@
   {"name": "m4-accounts", "run": "hack/accounts-gate.sh install checks"},
   {"name": "m6-egress", "run": "hack/egress-gate.sh install egress"},
   {"name": "m6-mcp", "run": "hack/cli-gate.sh install checks mcp"},
+  {"name": "m7-cli-floor", "run": "hack/cli-gate.sh install floor"},
   {"name": "m6-policy", "run": "hack/policy-gate.sh install checks"},
   {"name": "m7-app-egress", "run": "hack/app-gate.sh install egress boot"},
   {"name": "m7-app-lifecycle", "run": "hack/app-gate.sh install lifecycle"},
