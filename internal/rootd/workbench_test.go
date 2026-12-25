@@ -1004,6 +1004,30 @@ func TestWorkbenchReconcile(t *testing.T) {
 	}
 }
 
+// TestWorkbenchStart: rootd's start stops what an earlier rootd left of the task image's build, and no workbench's (#758):
+// the sweep may have an approved row building by then, and Reconcile stops what the row it ends left.
+func TestWorkbenchStart(t *testing.T) {
+	r := newBenchRig(t)
+	c, err := build.ReadContext(r.box.rel)
+	must(t, err)
+	must(t, os.Remove(filepath.Join(r.box.rel, "SHA256SUMS"))) // the task image's loop ends there
+	r.s.stopPulls = func() error { return nil }
+	r.s.cfg.BasesList, r.s.cfg.BasesDir, r.s.cfg.PullDir = filepath.Join(r.box.dir, "none"), filepath.Join(r.box.dir, "none"), filepath.Join(r.box.dir, "none")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.s.imageLoops(ctx)
+	stops := func(unit string) bool {
+		return slices.ContainsFunc(strings.Fields(strings.Join(r.ctl, " ")), func(p string) bool {
+			ok, _ := filepath.Match(p, unit)
+			return ok
+		})
+	}
+	id := ids.New(ids.Pending)
+	if !stops("osbuild-image@"+c.ID+".service") || !stops("osbuild-fetch@"+c.ID+".service") || stops(benchUnit(id)) || stops(debsUnit(id)+".service") {
+		t.Errorf("rootd's start runs systemctl %q", r.ctl)
+	}
+}
+
 // TestWorkbenchPlan: workbench.plan makes a P that the human started, for the named agent's image (#758): an approver signs
 // it, it takes neither the agent's slot nor its asks, and its build is the agent's. An agent that isn't there is
 // not_found, and a refusal says why, with a DENY record under the agent.
