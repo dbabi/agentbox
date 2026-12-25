@@ -242,7 +242,8 @@
             "by": {
               "enum": [
                 "gate",
-                "cedar"
+                "cedar",
+                "floor"
               ],
               "type": "string"
             },
@@ -733,7 +734,8 @@
                 "floor",
                 "proxy",
                 "keys",
-                "git"
+                "git",
+                "gate"
               ],
               "type": "string"
             }
@@ -761,6 +763,7 @@
             "what": {
               "enum": [
                 "app",
+                "chain",
                 "deputy_host",
                 "session"
               ],
@@ -1277,6 +1280,7 @@
           "body_bytes",
           "bus_messages",
           "cas_changed",
+          "chain",
           "children",
           "closure_too_large",
           "connections",

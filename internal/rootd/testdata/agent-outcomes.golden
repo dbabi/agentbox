@@ -352,6 +352,8 @@ ask.status row gh.pr.comment executed result{remote}
 ask.status row gh.pr.comment expired ASK_EXPIRED
 ask.status row gh.pr.comment pending
 ask.status row gh.pr.comment refused STALE{taint_moved}
+bus.agents.list FLOOR_NEVER{never_available} floor
+bus.task.claim FLOOR_NEVER{never_available} floor
 disk.usage FLOOR_NEVER{never_available} floor
 disk.usage TASK_ENDED floor
 file.write ADMISSION_REJECTED{file_too_large} floor

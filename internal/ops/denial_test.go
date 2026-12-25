@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"agentbox/internal/ids"
 )
@@ -140,7 +141,7 @@ func TestChannelsMatchReversible(t *testing.T) {
 		t.Errorf("ops whose ask may be cli or cli_or_phone: %v", both)
 	}
 	for name, tamper := range map[string][2]string{
-		"a phone op on the CLI only":    {"\"memory.write\": [\n      \"cli_or_phone\"\n    ]", "\"memory.write\": [\n      \"cli\"\n    ]"},
+		"a phone op on the CLI only":    {"\"workspace.restore\": [\n      \"cli\",\n      \"cli_or_phone\"\n    ]", "\"workspace.restore\": [\n      \"cli\"\n    ]"},
 		"a CLI op on the phone":         {"\"repo.push\": [\n      \"cli\"\n    ]", "\"repo.push\": [\n      \"cli\",\n      \"cli_or_phone\"\n    ]"},
 		"a creating write to the phone": {"\"file.write\": [\n      \"cli\",\n      \"cli_or_phone\"\n    ]", "\"file.write\": [\n      \"cli_or_phone\"\n    ]"},
 	} {
@@ -259,7 +260,10 @@ func schemaErr(s map[string]any, v any, at string) string {
 	switch s["type"] {
 	case "string":
 		str, ok := v.(string)
-		if n, has := num("maxLength"); !ok || has && float64(len(str)) > n {
+		hi, hasHi := num("maxLength")
+		lo, hasLo := num("minLength")
+		n := float64(utf8.RuneCountInString(str)) // JSON Schema counts characters
+		if !ok || hasHi && n > hi || hasLo && n < lo {
 			return at + " string"
 		}
 		if p, has := s["pattern"].(string); has && !regexp.MustCompile(p).MatchString(str) {
@@ -538,7 +542,7 @@ func TestAuditArgs(t *testing.T) {
 		"drop value beside no args":     {"ask.quote", `{"ops":[{"name":"secret.set","value":"SECRET-value"}]}`},
 		"null member args":              {"ask.quote", `{"ops":[{"name":"file.write","args":null}]}`},
 		"long key in a member's keep":   {"ask.quote", `{"ops":[{"name":"os.pkg.install","args":{"packages":[{"` + strings.Repeat("k", MaxKeep+1) + `":1}]}}]}`},
-		"long key in a keep-class args": {"bus.task.send", `{"message":{"` + strings.Repeat("k", MaxKeep+1) + `":"x"}}`},
+		"long key in a keep-class args": {"os.pkg.install", `{"packages":[{"` + strings.Repeat("k", MaxKeep+1) + `":1}]}`},
 	} {
 		if err := sink(c.op, c.args); err == nil {
 			t.Errorf("%s passes: %s %s", why, c.op, c.args)

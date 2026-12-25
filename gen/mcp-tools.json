@@ -256,7 +256,7 @@
     },
     {
       "name": "bus.agents.list",
-      "description": "Never asks a human. List the agents on this box and their skills.",
+      "description": "Never asks a human. List the names of the agents on this box.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -270,6 +270,7 @@
         "type": "object",
         "properties": {
           "messageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -282,86 +283,21 @@
     },
     {
       "name": "bus.inbox.read",
-      "description": "Never asks a human. Read your inbox. Tainted messages taint this task first, so a clean task skips them unless it passes raise: true.",
+      "description": "Never asks a human. Read your inbox. The oldest messages without an acknowledgement come first, and bus.inbox.ack makes room for the next ones. waitMs waits for a change. Tainted messages taint this task first, so a clean task gets no message of a tainted one unless it passes raise: true.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "raise": {
             "type": "boolean",
             "x-agentbox-audit": "keep"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "bus.lease.acquire",
-      "description": "Never asks a human. Acquire an advisory lease (repo:\u003cp\u003e:main).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "resource": {
-            "type": "string",
-            "x-agentbox-audit": "keep"
           },
-          "ttlMs": {
+          "waitMs": {
+            "maximum": 25000,
+            "minimum": 0,
             "type": "integer",
             "x-agentbox-audit": "keep"
           }
         },
-        "required": [
-          "resource",
-          "ttlMs"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "bus.lease.heartbeat",
-      "description": "Never asks a human. Extend a lease you hold.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "epoch": {
-            "type": "integer",
-            "x-agentbox-audit": "keep"
-          },
-          "resource": {
-            "type": "string",
-            "x-agentbox-audit": "keep"
-          },
-          "ttlMs": {
-            "type": "integer",
-            "x-agentbox-audit": "keep"
-          }
-        },
-        "required": [
-          "resource",
-          "epoch",
-          "ttlMs"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "bus.lease.release",
-      "description": "Never asks a human. Release a lease you hold.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "epoch": {
-            "type": "integer",
-            "x-agentbox-audit": "keep"
-          },
-          "resource": {
-            "type": "string",
-            "x-agentbox-audit": "keep"
-          }
-        },
-        "required": [
-          "resource",
-          "epoch"
-        ],
         "additionalProperties": false
       }
     },
@@ -372,14 +308,36 @@
         "type": "object",
         "properties": {
           "parts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "metadata": {
+                  "description": "at most 4096 bytes of JSON and 4 levels",
+                  "type": "object"
+                },
+                "text": {
+                  "description": "at most 65536 bytes",
+                  "maxLength": 65536,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "minItems": 1,
             "type": "array",
-            "x-agentbox-audit": "keep"
+            "x-agentbox-audit": "hash"
           },
           "taskId": {
+            "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           },
           "to": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -398,23 +356,7 @@
         "type": "object",
         "properties": {
           "taskId": {
-            "type": "string",
-            "x-agentbox-audit": "keep"
-          }
-        },
-        "required": [
-          "taskId"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "bus.task.claim",
-      "description": "Never asks a human. Claim a task from the skills board, or one sent to you.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "taskId": {
+            "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -427,7 +369,7 @@
     },
     {
       "name": "bus.task.get",
-      "description": "Never asks a human. Get a task you execute or originated. A tainted child result taints this task first, so a clean task skips it unless it passes raise: true.",
+      "description": "Never asks a human. Get a task you execute or originated. waitMs waits for a change. To wait longer than one call can, run agentbox bus wait \u003ctask id\u003e in the shell. A task you sent stops when yours ends. A tainted child result taints this task first, so a clean task skips it unless it passes raise: true: a finished task with no text may need that.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -436,7 +378,14 @@
             "x-agentbox-audit": "keep"
           },
           "taskId": {
+            "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string",
+            "x-agentbox-audit": "keep"
+          },
+          "waitMs": {
+            "maximum": 25000,
+            "minimum": 0,
+            "type": "integer",
             "x-agentbox-audit": "keep"
           }
         },
@@ -448,32 +397,93 @@
     },
     {
       "name": "bus.task.send",
-      "description": "Never asks a human. Delegate a task to an agent (to) or to the skills board (skills).",
+      "description": "Never asks a human. Send a task to an agent. It sees only this message, not your files or repositories. For a review of your code, send to your own agent, which works in the same workspace, with another cli for a second opinion. The task stops when yours ends. To wait for it longer than one call of bus.task.get can, run agentbox bus wait \u003ctask id\u003e in the shell.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "asks": {
+            "maximum": 10,
+            "minimum": 0,
             "type": "integer",
             "x-agentbox-audit": "keep"
           },
+          "cli": {
+            "pattern": "^(claude|codex|opencode)$",
+            "type": "string",
+            "x-agentbox-audit": "keep"
+          },
           "deadline": {
+            "description": "Unix time in ms",
+            "maximum": 4102444800000,
+            "minimum": 1000000000000,
             "type": "integer",
             "x-agentbox-audit": "keep"
           },
           "message": {
+            "additionalProperties": false,
+            "properties": {
+              "contextId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "messageId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels",
+                "type": "object"
+              },
+              "parts": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "metadata": {
+                      "description": "at most 4096 bytes of JSON and 4 levels",
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "at most 65536 bytes",
+                      "maxLength": 65536,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              },
+              "role": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "taskId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              }
+            },
+            "required": [
+              "parts"
+            ],
             "type": "object",
-            "x-agentbox-audit": "keep"
-          },
-          "skills": {
-            "type": "array",
-            "x-agentbox-audit": "keep"
+            "x-agentbox-audit": "hash"
           },
           "to": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
         },
         "required": [
+          "to",
           "message"
         ],
         "additionalProperties": false
@@ -481,23 +491,131 @@
     },
     {
       "name": "bus.task.update",
-      "description": "Never asks a human. Update the state, messages or artifacts of a task you execute.",
+      "description": "Never asks a human. Update your own task: its state, with a message or artifacts. It is only for a task that another task sent. TASK_STATE_COMPLETED and TASK_STATE_FAILED end your task at once.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "artifacts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "artifactId": {
+                  "description": "ignored: the box sets its own",
+                  "maxLength": 65536,
+                  "type": "string"
+                },
+                "description": {
+                  "description": "at most 1024 bytes",
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                "metadata": {
+                  "description": "at most 4096 bytes of JSON and 4 levels",
+                  "type": "object"
+                },
+                "name": {
+                  "description": "at most 200 bytes",
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "parts": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "metadata": {
+                        "description": "at most 4096 bytes of JSON and 4 levels",
+                        "type": "object"
+                      },
+                      "text": {
+                        "description": "at most 65536 bytes",
+                        "maxLength": 65536,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "parts"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "minItems": 1,
             "type": "array",
-            "x-agentbox-audit": "keep"
+            "x-agentbox-audit": "hash"
           },
           "message": {
+            "additionalProperties": false,
+            "properties": {
+              "contextId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "messageId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "metadata": {
+                "description": "at most 4096 bytes of JSON and 4 levels",
+                "type": "object"
+              },
+              "parts": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "metadata": {
+                      "description": "at most 4096 bytes of JSON and 4 levels",
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "at most 65536 bytes",
+                      "maxLength": 65536,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              },
+              "role": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "taskId": {
+                "description": "ignored: the box sets its own",
+                "maxLength": 65536,
+                "type": "string"
+              }
+            },
+            "required": [
+              "parts"
+            ],
             "type": "object",
-            "x-agentbox-audit": "keep"
+            "x-agentbox-audit": "hash"
           },
           "state": {
+            "pattern": "^(TASK_STATE_WORKING|TASK_STATE_INPUT_REQUIRED|TASK_STATE_COMPLETED|TASK_STATE_FAILED)$",
             "type": "string",
             "x-agentbox-audit": "keep"
           },
           "taskId": {
+            "pattern": "^task_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -680,11 +798,12 @@
     },
     {
       "name": "memory.forget",
-      "description": "Asks (1 of your task's ask budget) when this task is tainted or policy requires; CLI or phone. Forget a fact you could read now.",
+      "description": "Never asks a human. Forget a fact you could read now. A forget is refused where policy would ask.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "factId": {
+            "pattern": "^fact_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -697,19 +816,20 @@
     },
     {
       "name": "memory.read",
-      "description": "Never asks a human. Read facts from a memory scope. Tainted facts taint this task first, so a clean task skips them unless it passes raise: true.",
+      "description": "Never asks a human. Read facts from a memory scope. A query finds whole words only. Tainted facts taint this task first, so a clean task skips them unless it passes raise: true.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "x-agentbox-audit": "keep"
+            "x-agentbox-audit": "hash"
           },
           "raise": {
             "type": "boolean",
             "x-agentbox-audit": "keep"
           },
           "scope": {
+            "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
             "type": "string",
             "x-agentbox-audit": "keep"
           }
@@ -722,7 +842,7 @@
     },
     {
       "name": "memory.write",
-      "description": "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it. Write a fact to a memory scope.",
+      "description": "Never uses your task's ask budget; a tainted or shared-scope write may be quarantined until a human reviews it. Write a fact to a memory scope. It expires after 180 days unless ttlDays gives another time.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -731,14 +851,20 @@
             "x-agentbox-audit": "hash"
           },
           "scope": {
+            "pattern": "^(agent/[a-z][a-z0-9-]{0,31}|project/[a-z0-9][a-z0-9_-]{0,63}|procedural)$",
             "type": "string",
             "x-agentbox-audit": "keep"
           },
           "title": {
+            "description": "1 to 200 bytes",
+            "maxLength": 200,
+            "minLength": 1,
             "type": "string",
             "x-agentbox-audit": "hash"
           },
           "ttlDays": {
+            "maximum": 3650,
+            "minimum": 1,
             "type": "integer",
             "x-agentbox-audit": "keep"
           }
