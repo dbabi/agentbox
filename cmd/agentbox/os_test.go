@@ -25,7 +25,7 @@ func TestOSArgs(t *testing.T) {
 	got := fakeAdmin(t, `{"ok":true}`)
 	const expected = "expected --install PKG[=VERSION], --remove PKG, unit enable|disable UNIT, rollback GEN or update"
 	for _, tc := range []struct{ args, want string }{
-		{"os", "expected plan, unit, rollback, update, apply, status, health, mark-last-good or service-state"},
+		{"os", "expected plan, unit, rollback, update, update-policy, apply, status, health, mark-last-good or service-state"},
 		{"os plan", "os plan: " + expected},
 		{"os apply", "os apply: " + expected},
 		{"os apply --no-reboot", "os apply: " + expected},
@@ -40,6 +40,9 @@ func TestOSArgs(t *testing.T) {
 		{"os rollback gen-01", `"gen-01" is no generation`},
 		{"os rollback latest", `"latest" is no generation`},
 		{"os update now", "os update: " + expected},
+		{"os update-policy", "os update-policy: --policy delta or off is required"},
+		{"os update-policy delta", `unexpected argument "delta"`},
+		{"os update-policy --policy on", "os update-policy: --policy delta or off is required"},
 		{"os status x", `unexpected argument "x"`},
 		{"os service-state", "expected check ntfy|tailscale"},
 		{"os service-state check", "expected check ntfy|tailscale"},
@@ -91,6 +94,25 @@ func TestOSPlanLines(t *testing.T) {
 	out, err := stdout(t, func() error { return run([]string{"os", "plan", "--remove", "nftables"}) })
 	if err == nil || err.Error() != "os plan: refused" || !strings.Contains(string(out), "Remv nftables 1.1.6-1: a protected package") {
 		t.Errorf("a refusal: %v, printed %s", err, out)
+	}
+}
+
+// TestOSUpdatePolicyCLI: agentbox os update-policy is update.policy.set. delta names the laptop's step for the P that rootd
+// made, and off, which takes effect at once, names none (#744).
+func TestOSUpdatePolicyCLI(t *testing.T) {
+	const pnd = "pnd_01MAHF17A9SD0X0HGMBVCY9JKN"
+	for _, tc := range []struct{ policy, reply, want string }{
+		{"delta", `{"h":"ab","ok":true,"pending":"` + pnd + `"}`, "on the laptop, run agentbox approve " + pnd},
+		{"off", `{"changed":true,"ok":true,"policy":"off"}`, `"policy":"off"`},
+	} {
+		got := fakeAdmin(t, tc.reply)
+		out, err := stdout(t, func() error { return run([]string{"os", "update-policy", "--policy", tc.policy}) })
+		if err != nil || !strings.Contains(string(out), tc.want) || tc.policy == "off" && strings.Contains(string(out), "laptop") {
+			t.Errorf("%s: %v, printed %s", tc.policy, err, out)
+		}
+		if l := got(); !slices.Equal(l, []string{`{"args":{"policy":"` + tc.policy + `"},"op":"update.policy.set"}`}) {
+			t.Errorf("%s: sent %q", tc.policy, l)
+		}
 	}
 }
 

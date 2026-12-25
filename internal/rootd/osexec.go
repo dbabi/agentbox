@@ -708,6 +708,11 @@ func (s *server) osReconcile(row pendingRow, p pendingP) reply {
 	case trial != nil:
 		why = gen + " was armed, and no reboot came"
 	case cg == gen:
+		if p.Name == "os.rollback" { // before the row ends, and again if rootd dies in between: no nightly undoes it (#744)
+			if err := s.endUpdatePolicy(); err != nil {
+				return wait("the update policy: " + err.Error())
+			}
+		}
 		log.Printf("pending %s: %s is committed: RESULT executed", id, gen)
 		return s.result(id, p, "executed", ops.Denial{}, map[string]any{"gen": int64(l.gen)}, "")
 	case rec != nil && rec.Op == id:

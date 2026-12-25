@@ -498,9 +498,9 @@ func (s *server) execute(id string) reply {
 }
 
 // executeRow is execute of row id, held in flight by the caller: the claim, then the re-checks in order (the task, the
-// policy set and the release, the executor's own, the taint epochs), INTENT, the executor's effect, RESULT. in places a
-// batch member in its batch (runBatch): its INTENT carries batch and batchH, and a moved taint re-pends it as
-// rependMember says.
+// policy set, the update policy and the release, the executor's own, the taint epochs), INTENT, the executor's effect,
+// RESULT. in places a batch member in its batch (runBatch): its INTENT carries batch and batchH, and a moved taint
+// re-pends it as rependMember says.
 func (s *server) executeRow(id string, in *inBatch) reply {
 	row, p, rep := s.claim(id)
 	if rep != nil {
@@ -520,8 +520,12 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		}
 		origin = "gate"
 	}
-	if p.PolicyDigest != s.policyDigest() || p.FloorVersion != s.cfg.Version {
-		return s.refusal(id, ops.Deny(ops.Stale, "policy_changed", ops.Slots{Op: p.Name, By: "floor"}), "the policy set or the release changed since the op was bound")
+	upd, err := s.cfg.updatePolicyDigest()
+	if err != nil {
+		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the update policy: "+err.Error())
+	}
+	if p.PolicyDigest != s.policyDigest() || p.UpdatePolicyDigest != upd || p.FloorVersion != s.cfg.Version {
+		return s.refusal(id, policyChanged(p.Name), "the policy set, the update policy or the release changed since the op was bound")
 	}
 	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
 	defer s.appHold(p)()                  // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
@@ -589,6 +593,11 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		return s.inspect(id, time.Time{})
 	}
 	return s.ended(id, p, out)
+}
+
+// policyChanged is the denial of a row bound under a policy that is no longer in force.
+func policyChanged(op string) ops.Denial {
+	return ops.Deny(ops.Stale, "policy_changed", ops.Slots{Op: op, By: "floor"})
 }
 
 // policyDigest is the digest of the policy set in force, as P binds it (fill).

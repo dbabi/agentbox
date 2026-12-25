@@ -21,12 +21,13 @@ import (
 )
 
 // cmdOS runs `agentbox os ...` on the box (ARCHITECTURE.md §3.3). Every change of the OS is a row of rootd's: plan, unit,
-// rollback and update ask for one that an approver signs, and root's apply has rootd run one at once (#740). The rest
-// serves the box: health checks it and tells rootd, which starts each unit that writes /bootpart, mark-last-good is
-// firstboot's, from before rootd first runs, and service-state check holds a packaged service down (#573).
+// rollback and update ask for one that an approver signs, and root's apply has rootd run one at once (#740).
+// update-policy sets whether the nightly update installs without one (#744). The rest serves the box: health checks it
+// and tells rootd, which starts each unit that writes /bootpart, mark-last-good is firstboot's, from before rootd first
+// runs, and service-state check holds a packaged service down (#573).
 func cmdOS(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("os: expected plan, unit, rollback, update, apply, status, health, mark-last-good or service-state\n%s", usage)
+		return fmt.Errorf("os: expected plan, unit, rollback, update, update-policy, apply, status, health, mark-last-good or service-state\n%s", usage)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -58,6 +59,14 @@ func cmdOS(args []string) error {
 		run = osHealth
 	case "mark-last-good":
 		run = markLastGood
+	case "update-policy":
+		policy := fs.String("policy", "", "delta: the box installs its updates by itself at night, once an approver signs this; off: from now on it doesn't")
+		run = func() error {
+			if *policy != "delta" && *policy != "off" {
+				return errors.New("os update-policy: --policy delta or off is required")
+			}
+			return pendingCall(map[string]any{"op": "update.policy.set", "args": map[string]any{"policy": *policy}}, "os update-policy")
+		}
 	default:
 		return fmt.Errorf("os: unknown subcommand %q", args[0])
 	}

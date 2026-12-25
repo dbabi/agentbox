@@ -753,8 +753,9 @@ var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
-	"net.allow_domain": egressOp{},  // an agent's ask, or a human-started P (#359)
-	"app.deploy":       appDeploy{}, // the bind (#747), then the build (#748)
+	"update.policy.set": updatePolicyExec{}, // a human-started P (#744)
+	"net.allow_domain":  egressOp{},         // an agent's ask, or a human-started P (#359)
+	"app.deploy":        appDeploy{},        // the bind (#747), then the build (#748)
 	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
 	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
 	"app.rollback": appRollback{}, "app.remove": appRemove{}, // an agent's ask, and agentbox app remove's human-started P (#752)
