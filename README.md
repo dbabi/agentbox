@@ -45,7 +45,7 @@ Where it has run, all in QEMU:
 
 - An unattended install of Ubuntu Server 26.04.1 from one seed (the autoinstall config), with disk encryption and a recovery key.
 - OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy.
-- Agent accounts and sealed tasks. The box builds the image tasks run in, with Claude Code and Codex. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
+- Agent accounts and sealed tasks. The box builds the image tasks run in, with Claude Code, Codex and opencode. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
 - Brokers that keep secrets out of tasks. The keys broker adds the API key to model requests. The git service holds the GitHub token.
 - Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature.
 

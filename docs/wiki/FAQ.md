@@ -23,7 +23,7 @@ At the time of writing:
 
 None yet for real work. A task reaches a model only through the keys broker. That path has run only against a stand-in for the vendors, never with a real API key.
 
-Tasks run two agent CLIs: Claude Code and Codex. opencode is not supported yet. Version 1.19.6 can't stop a workspace plugin from running. From version 2.2.3, opencode has a system policy file that can. Support for it is planned once agentbox tests that file (issue #164). How they run:
+Tasks run three agent CLIs: Claude Code, Codex and opencode. Interactive sessions run Claude Code or Codex. How they run:
 
 - Each task runs in its own disposable podman container. The container has no network and a temporary home directory. This part is built.
 - No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token. This part is built.
@@ -33,11 +33,11 @@ Policy and signed approvals were built in milestone 6, and the agent bus and sha
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
-No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Codex tasks also use an OpenAI API key. opencode is not supported (see above). Interactive sessions use the same API keys, through the keys broker. A Claude `setup-token` login for them is planned (issue #370).
+No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Claude Code and opencode tasks use an Anthropic API key, and Codex tasks an OpenAI one. Interactive sessions use the same API keys, through the keys broker. A Claude `setup-token` login for them is planned (issue #370).
 
 ### Does the whole agent run in the container, or only its shell?
 
-The whole agent. agentbox starts Claude Code or Codex inside the task's container. Its file tools and its shell have the same limits.
+The whole agent. agentbox starts Claude Code, Codex or opencode inside the task's container. Its file tools and its shell have the same limits.
 
 Some setups put only the shell in a sandbox. [Prime Radiant's write-up of one](https://blog.primeradiant.com/external-sandboxes-for-coding-agents/) says that Claude Code "sends only its Bash tool commands to the sandbox". Its Read and Edit tools still run on the host.
 
