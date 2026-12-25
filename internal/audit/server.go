@@ -62,7 +62,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	db       *sql.DB
-	rdb      *sql.DB  // taint.db's read pool, for taintGet
+	rdb      *sql.DB  // taint.db's read pool, for question
 	f        *os.File // the open segment, O_APPEND
 	seg      uint64
 	seq      uint64
@@ -560,9 +560,9 @@ func (s *Server) writeAlerts() error {
 	return nil
 }
 
-// Reply is auditd's answer to one request line. An INTENT is ACKed only with OK. An ACK with no Seq wrote no record: the
-// TAINT of a ref that is tainted already (#770), a READ_INTENT that changes nothing (#843), or a TAINT or CONNECT that
-// repeats one of the last minute (#892).
+// Reply is auditd's answer to one request line. An INTENT is ACKed only with OK. An ACK with no Seq wrote no record: a
+// question, the TAINT of a ref (#770) or a READ_INTENT (#843) that changes nothing, or a TAINT or CONNECT that repeats one
+// of the last minute (#892).
 type Reply struct {
 	OK      bool             `json:"ok"`
 	Seq     uint64           `json:"seq,omitempty"`
@@ -571,6 +571,7 @@ type Reply struct {
 	Moved   map[string]int64 `json:"moved,omitempty"` // STALE: the current epoch of each subject that moved
 	Applied *bool            `json:"applied,omitempty"`
 	View    *taintView       `json:"view,omitempty"`
+	Subject *subjectView     `json:"subject,omitempty"` // taint.subject
 	Op      *opView          `json:"op,omitempty"`
 	Head    *approval.Head   `json:"head,omitempty"` // audit.head
 }
@@ -593,8 +594,9 @@ type request struct {
 	Name        string           `json:"name"`
 	Origin      string           `json:"origin"` // "admin": rootd received the op on rootd-admin.sock
 	Signer      string           `json:"signer"`
-	H           string           `json:"h"`   // a pending op's H (signedKeys)
-	Sig         json.RawMessage  `json:"sig"` // the approval's signature over H (signedKeys)
+	H           string           `json:"h"`     // a pending op's H (signedKeys)
+	Bound       json.RawMessage  `json:"bound"` // the op's bound inputs (signedKeys)
+	Sig         json.RawMessage  `json:"sig"`   // the approval's signature over H (signedKeys)
 	Status      string           `json:"status"`
 	TaintEpochs map[string]int64 `json:"taintEpochs"`
 	Args        struct {
@@ -639,9 +641,11 @@ var (
 		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"},
 		"BUS_STRIP": {"agentboxd"}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
-	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
-	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>
+	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get and taint.subject
+	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>;
+	// reSSHSigner is the first form alone, the only signer of a taint.clear (#951)
 	reApproverSigner = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:(ssh|pk:[0-9a-f]{64})$`)
+	reSSHSigner      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:ssh$`)
 )
 
 // sender is the one producer that may send r, or "" when any may. An INTENT, and a RESULT that names its op, come from
@@ -662,7 +666,7 @@ func sender(r *request) string {
 
 // Handle processes one request line from producer p (uid and pid from SO_PEERCRED) and returns the reply.
 func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
-	if rep, ok := s.taintGet(p, line); ok {
+	if rep, ok := s.question(p, line); ok {
 		return rep
 	}
 	s.mu.Lock()
@@ -714,23 +718,14 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		return s.violation(p, uid, pid, line, "signer is rootd's only")
 	}
 	switch r.Type {
-	case "taint.get":
+	case "taint.get", "taint.subject":
 		if !queryFrom[p] {
 			return Reply{Code: CodeNotAllowed}
 		}
-		if !strings.HasPrefix(r.Holder, "task:") && !strings.HasPrefix(r.Holder, "session:") || !validSubject(r.Holder) {
-			return Reply{Code: CodeBadRecord, Detail: "holder must be task:<id> or session:<id>"}
+		if r.Type == "taint.subject" && len(raw) != 1 { // type is gone from raw
+			return Reply{Code: CodeBadRecord, Detail: "taint.subject takes a subject and nothing else"}
 		}
-		tx, err := s.db.Begin()
-		if err != nil {
-			return Reply{Code: CodeUnavailable, Detail: err.Error()}
-		}
-		defer tx.Rollback()
-		v, err := view(tx, r.Holder)
-		if err != nil {
-			return Reply{Code: CodeUnavailable, Detail: err.Error()}
-		}
-		return Reply{OK: true, View: v}
+		return answer(s.db, &r)
 	case "audit.head":
 		// the newest complete record on disk, for P's auditHead: read from the head auditd keeps, so it writes nothing
 		// and answers in disk-full mode too. After a failed fdatasync that head may name bytes that never reached the
@@ -834,9 +829,10 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	if err != nil {
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
-	if n == before && r.Type == "READ_INTENT" {
-		// the chain has this reader's record for this source, whose taint has not moved since, and no taint moves now:
-		// another would only let a task that lists a repo in a loop grow the log (#843)
+	if n == before && (r.Type == "READ_INTENT" || r.Type == "TAINT" && strings.HasPrefix(r.Subject, "ref:")) {
+		// no taint moves, and the chain has this reader's record for this source, whose taint has not moved since, or the
+		// record that tainted this ref: another would only let a task that lists a repo (#843) or pushes (#770) in a loop
+		// grow the log
 		return Reply{OK: true}
 	}
 	k, count := sent{r.Type, p, uid, pid, string(body)}, int64(1)
@@ -871,31 +867,63 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	return rep
 }
 
-// taintGet answers a plain taint.get, {"type":"taint.get","holder":H} with no other key, from a producer that may query
-// (§9 Access), out of taint.db's read pool, without the lock that a record holds through its fdatasync and commit: Cedar's
-// context for each task request (agentboxd) waits on no other producer's record (#26, C-G7). The reply is the one Handle's
-// locked path gives that line, from the committed rows. Any other line is false, and the locked path decides it.
-func (s *Server) taintGet(p string, line []byte) (Reply, bool) {
+// question answers a plain taint.get, {"type":"taint.get","holder":H}, or taint.subject, {"type":"taint.subject","subject":S},
+// with no other key, from a producer that may ask (§9 Access), out of taint.db's read pool, without the lock that a record
+// holds through its fdatasync and commit: Cedar's context for each task request (agentboxd) waits on no other producer's
+// record (#26, C-G7). The reply is the one Handle's locked path gives that line, from the committed rows. Any other line is
+// false, and the locked path decides it.
+func (s *Server) question(p string, line []byte) (Reply, bool) {
 	if s.rdb == nil || !queryFrom[p] {
 		return Reply{}, false
 	}
 	v, err := ops.Decode(line) // no duplicate key at any depth
 	m, _ := v.(map[string]any)
-	h, _ := m["holder"].(string)
-	if err != nil || len(m) != 2 || m["type"] != "taint.get" || ops.CheckKeep(v, "") != nil ||
-		!strings.HasPrefix(h, "task:") && !strings.HasPrefix(h, "session:") || !validSubject(h) {
+	var r request
+	r.Type, _ = m["type"].(string)
+	r.Holder, _ = m["holder"].(string)
+	r.Subject, _ = m["subject"].(string)
+	if err != nil || len(m) != 2 || ops.CheckKeep(v, "") != nil || askedOf(&r) == "" {
 		return Reply{}, false
 	}
-	tx, err := s.rdb.Begin()
+	return answer(s.rdb, &r), true
+}
+
+// askedOf is the subject that question r is about: a taint.get's holder, or a taint.subject's workspace, branch, snapshot or
+// fact. It is "" for any other subject, and for a record.
+func askedOf(r *request) string {
+	switch {
+	case r.Type == "taint.get" && isHolder(r.Holder) && validSubject(r.Holder):
+		return r.Holder
+	case r.Type == "taint.subject" && !isHolder(r.Subject) && validSubject(r.Subject):
+		return r.Subject
+	}
+	return ""
+}
+
+// answer is the reply to question r out of db. A row that can't be read is AUDIT_UNAVAILABLE, never a clean subject.
+func answer(db *sql.DB, r *request) Reply {
+	of := askedOf(r)
+	switch {
+	case of == "" && r.Type == "taint.get":
+		return Reply{Code: CodeBadRecord, Detail: "holder must be task:<id> or session:<id>"}
+	case of == "":
+		return Reply{Code: CodeBadRecord, Detail: "subject must be a workspace:, ref:, snap: or fact: subject"}
+	}
+	tx, err := db.Begin()
 	if err != nil {
-		return Reply{Code: CodeUnavailable, Detail: err.Error()}, true
+		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
 	defer tx.Rollback()
-	vw, err := view(tx, h)
-	if err != nil {
-		return Reply{Code: CodeUnavailable, Detail: err.Error()}, true
+	rep := Reply{OK: true}
+	if r.Type == "taint.get" {
+		rep.View, err = view(tx, of)
+	} else {
+		rep.Subject, err = lookup(tx, of)
 	}
-	return Reply{OK: true, View: vw}, true
+	if err != nil {
+		return Reply{Code: CodeUnavailable, Detail: err.Error()}
+	}
+	return rep
 }
 
 // admitDiskFull: in disk-full mode only INTENTs (and their RESULTs) of admin ops that rootd took on rootd-admin.sock
@@ -962,11 +990,23 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 		switch r.Name {
 		case "taint.clear":
 			target, content = r.Args.Subject, r.Args.ContentID
-			if !validSubject(target) || strings.HasPrefix(target, "task:") || content == "" || r.Origin != "admin" {
-				return bad("taint.clear: an admin op on a non-task subject, with a contentId")
+			// a human clears a workspace or a branch: a task or a session still holds what it read, a snapshot is cleared
+			// with its workspace, and a fact has a review of its own (#951)
+			if !strings.HasPrefix(target, "workspace:") && !strings.HasPrefix(target, "ref:") || !validSubject(target) || content == "" ||
+				r.Origin != "admin" {
+				return bad("taint.clear: an admin op on a workspace or a branch, with a contentId")
 			}
-			if _, ok := r.TaintEpochs[target]; !ok {
-				return bad("taint.clear: taintEpochs must bind the subject's epoch")
+			// only an approver's SSH signature over H clears a taint (§7, #951). auditd holds no approver key: rootd verified
+			// the signature, and its form here stops a caller that skipped the approval. signedKeys took h and bound with it
+			var sig struct{ Kind string }
+			var bound struct{ Epoch int64 }
+			json.Unmarshal(r.Sig, &sig)
+			json.Unmarshal(r.Bound, &bound)
+			if sig.Kind != "ssh" || !reSSHSigner.MatchString(r.Signer) {
+				return bad("taint.clear: its h must be signed by an approver's SSH key")
+			}
+			if bound.Epoch != r.TaintEpochs[target] { // bound.epoch starts at 1, so a subject with no epoch fails too
+				return bad("taint.clear: taintEpochs must bind the subject's epoch, the bound.epoch that the human read")
 			}
 		case "workspace.restore":
 			target, content = r.Workspace, r.Args.ID // the executor's own workspace (§5.3), keyed by its N
@@ -1052,13 +1092,6 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 	case "TAINT":
 		if !validSubject(r.Subject) || r.Source == "" || len(r.Source) > 1024 {
 			return bad("TAINT needs a subject and a source")
-		}
-		if strings.HasPrefix(r.Subject, "ref:") {
-			// a ref that is tainted now stays so, and the chain has the record that tainted it: another would only let a task
-			// that pushes in a loop grow the log (#770). One cleared since is clean in this transaction, so it gets its record
-			if ref, err := get(tx, r.Subject); err != nil || ref.Tainted {
-				return Reply{OK: err == nil}, nil, err
-			}
 		}
 		return Reply{}, nil, raise(tx, r.Subject, r.Source, now)
 	case "READ_INTENT":

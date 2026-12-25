@@ -1708,8 +1708,12 @@ func TestTaskAlertRecordsBounded(t *testing.T) {
 	if r := g.s.pushReport(request{Task: other, Repo: "claude/app", Refs: push.Refs}); r["ok"] != true || r["tainted"] != true || taints(ref) != 1 {
 		t.Fatalf("another tainted task's push to it: %v, %d TAINTs of it", r, taints(ref))
 	}
-	for _, r := range []map[string]any{{"type": "INTENT", "opId": "op_clear", "name": "taint.clear", "origin": "admin", "signer": "boxadmin:ssh",
-		"args": map[string]any{"subject": ref, "contentId": oidA}, "taintEpochs": map[string]any{ref: 1}}, {"type": "RESULT", "opId": "op_clear", "status": "executed"}} {
+	id, sum := ids.New(ids.Pending), strings.Repeat("0", 64)
+	for _, r := range []map[string]any{{"type": "INTENT", "opId": id, "name": "taint.clear", "origin": "admin", "signer": "boxadmin:ssh",
+		"args": map[string]any{"subject": ref, "contentId": oidA}, "taintEpochs": map[string]any{ref: 1}, "h": sum, "sig": map[string]any{"kind": "ssh", "armored": "x"},
+		"bound": map[string]any{"epoch": 1, "base": "", "treeDigest": "", "controlPaths": 0, "controlDigest": "", "added": 0, "changed": 0, "deleted": 0,
+			"notShown": 0, "gitMoves": 0, "commits": 0, "report": "", "highRisk": 0, "mismatch": 0, "diff": map[string]any{"sha256": sum, "len": 0}}},
+		{"type": "RESULT", "opId": id, "status": "executed"}} {
 		if err := g.s.audit(r); err != nil {
 			t.Fatal(err)
 		}
