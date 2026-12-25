@@ -1211,6 +1211,7 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 
 Milestone 8 clears taint, and adds the agent bus and shared memory. It has no gate yet.
 What is built so far has Go tests: the arguments, results and refusal codes of its operations, their audit records, the pages a human signs, and the settings.
+agentboxd's database (#950) has checks in three older gates too: `m4-tasks`, `m5-gocache` and `w3-quota-ntfy`.
 
 ### Rules for these gates
 
