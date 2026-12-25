@@ -631,7 +631,7 @@ func TestPrepareText(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if s.controls, err = Controls(p); err != nil {
+		if s.controls, err = Controls(t.Context(), p); err != nil {
 			t.Fatal(err)
 		}
 		return s

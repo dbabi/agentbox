@@ -42,7 +42,7 @@ func TestCheck(t *testing.T) {
 		{"@/proc/self/cwd/a.md", imports("@/proc/self/cwd/a.md")},
 		// a path that leads elsewhere, or only looks like one of these
 		{"@/workspace and @/workspace/ and @/workspace/.. are the directory, not a file in it", ""},
-		{"@/workspaces/a.md @/workspace-2/a.md @workspace/a.md @../workspace/a.md", ""},
+		{"@/workspaces/a.md @/workspace-2/a.md @workspace/a.md @../../workspace/a.md", ""},
 		{"git@host:/workspace/a.md, /workspace/a.md and `cp a@b /workspace/a.md`", ""},
 		{"@/etc/hosts @~/notes.md @/opt/agentbox/exports/mcp.json @/process/a.md", ""},
 		{"@", ""},
