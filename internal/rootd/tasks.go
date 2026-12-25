@@ -567,6 +567,7 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 			req["trace"] = si.trace // keys bills the task's trace (§6.3); the proxy and git take no trace
 		case "gate":
 			req["trace"], req["skills"] = si.trace, noSkills // the provenance Cedar's request takes (§5.2)
+			req["deadline"] = si.deadline                    // for the task's row in state.db (#950)
 		}
 		if (v.Name == "gate" || v.Name == "git" || v.Name == "keys") && si.canary != "" {
 			req["canary"] = si.canary // the gate plants it; git and keys watch pushes and model requests for it (#105)
@@ -800,8 +801,12 @@ func (t *tasks) stop(id, reason string) reply {
 	// as it does a call rootd stopped waiting for (#425)
 	fenced := t.fenced != nil && t.fenced()
 	for _, v := range task.Svcs {
+		req := map[string]any{"call": "revoke", "task": id}
+		if v.Name == "gate" {
+			req["reason"] = reason // the task's row in state.db ends with it (#950); the others refuse a field they don't know
+		}
 		revoke := func() {
-			if _, err := t.cfg.Svc(v.Name, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
+			if _, err := t.cfg.Svc(v.Name, req); err != nil && !errors.Is(err, ErrNoSvc) {
 				log.Printf("task %s: %s revoke: %v", id, v.Name, err)
 			}
 		}
@@ -924,8 +929,9 @@ type liveRow struct {
 	Skills []string `json:"skills"` // the gate's: the agent's skills for Cedar (Appendix D); the other services ignore it
 	Canary string   `json:"canary,omitempty"`
 	Probed bool     `json:"probed,omitempty"` // the gate's: the probe passed (§4.2); the other services ignore it
-	uid    uint32
-	dl     int64
+	// Deadline is the gate's too, in Unix ms, for the task's row in state.db (#950). An attach session has none.
+	Deadline int64 `json:"deadline,omitempty"`
+	uid      uint32
 }
 
 // noSkills is every agent's skills, for Cedar's Agent entity (Appendix D).
@@ -943,7 +949,7 @@ func (t *tasks) live() ([]liveRow, error) {
 	for rows.Next() {
 		r := liveRow{Skills: noSkills}
 		var c string
-		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.dl, &r.Canary, &r.Probed); err != nil {
+		if err := rows.Scan(&r.Task, &r.Agent, &c, &r.Trace, &r.uid, &r.Deadline, &r.Canary, &r.Probed); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(c), &r.Chain)
@@ -1004,6 +1010,22 @@ func (t *tasks) list() reply {
 	return reply{"ok": true, "tasks": out}
 }
 
+// result answers `agentbox task result` (admin) with agentboxd's own row of the task (#950): its state, and its result
+// with the end of what its CLI printed.
+func (t *tasks) result(id string) reply {
+	if !ids.Is(ids.Task, id) {
+		return fail("bad_request")
+	}
+	rep, err := t.cfg.Svc("gate", map[string]any{"call": "task.result", "task": id})
+	if err == nil && rep == nil {
+		err = errors.New("no reply object")
+	}
+	if err != nil {
+		return reply{"ok": false, "error": "agentboxd: " + err.Error()}
+	}
+	return rep
+}
+
 // resume runs after a rootd restart. It sends the task.stop records auditd has not ACKed, deletes the denial ids of
 // ended tasks, and watches every live task again; a task whose cgroup is gone is stopped as failed. A rootd killed in a parent's task.stop between steps 5 and 7
 // left its children live: each live child of an ended parent is stopped as parent_stopped (#222).
@@ -1019,7 +1041,7 @@ func (t *tasks) resume() {
 		return
 	}
 	for _, r := range l {
-		t.watchTask(r.Task, r.uid, r.dl)
+		t.watchTask(r.Task, r.uid, r.Deadline)
 	}
 	go t.stopKids(`SELECT c.task FROM task_registry c JOIN task_registry p ON p.task = c.parent
 		WHERE c.ended_at IS NULL AND p.ended_at IS NOT NULL`)

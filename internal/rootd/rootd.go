@@ -380,7 +380,7 @@ func Run(cfg Config) error {
 		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
-		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse,
+		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS}
 	s.recreateCache = s.recreateCacheStore
@@ -594,6 +594,7 @@ type server struct {
 	qparent     func() (rfer, limit uint64, err error)
 	fullAlerted bool
 	qcounting   func() (bool, error) // quota.Counting, when a check reads the flag 0 with the fence up (#516); nil: none
+	qowned      func() error         // quota.CheckOwned, for the admin op quota.check (#950); nil: none
 
 	// the Go module cache (cache.go): whether the proxy unit runs, how rootd re-makes an empty store without it, and the
 	// store's own limit (quota.LimitSubvol)
@@ -960,7 +961,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 
 func (s *server) admin(r request, p peer) reply {
 	switch r.Op {
-	case "task.new", "task.stop", "task.list", "task.undo", "task.show":
+	case "task.new", "task.stop", "task.list", "task.undo", "task.show", "task.result":
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
@@ -1082,6 +1083,11 @@ func (s *server) admin(r request, p peer) reply {
 		return s.osSettled(p)
 	case "quota.check":
 		fenced, err := s.checkQuota()
+		if err == nil && !fenced && s.qowned != nil {
+			if err = s.qowned(); err != nil {
+				err = fmt.Errorf("%w: agentbox reconcile sets it right", err)
+			}
+		}
 		if err != nil {
 			return reply{"ok": false, "fenced": fenced, "error": err.Error()}
 		}
@@ -1202,6 +1208,8 @@ func (s *server) taskAdmin(r request, p peer) reply {
 		return s.tasks.list()
 	case "task.show":
 		return s.tasks.show(r.ID)
+	case "task.result":
+		return s.tasks.result(r.ID)
 	case "task.stop":
 		if r.Reason == "" {
 			r.Reason = "canceled"
@@ -1248,7 +1256,7 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "dispatch", "request": req, "agent": r.Agent, "cli": r.CLI, "prompt": r.Prompt})
+	rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "dispatch", "request": req, "human": human, "agent": r.Agent, "cli": r.CLI, "prompt": r.Prompt})
 	if err == nil && rep == nil {
 		err = errors.New("no reply object")
 	}
