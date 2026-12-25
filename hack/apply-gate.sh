@@ -383,7 +383,7 @@ EOF
 }
 # with_top CMDS: run CMDS as root with the btrfs top level at $T
 with_top() {
-  { echo 'set -e; T=/run/gate-top; mkdir -p $T; mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $T'; echo "$1"; echo 'umount $T'; } | root >>"$LOG" 2>&1
+  { echo 'set -e; T=/run/gate-top; mkdir -p $T; mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $T'; printf '%s\n' "$1"; echo 'umount $T'; } | root >>"$LOG" 2>&1
 }
 
 sc_install() { hack/gate.sh "$ENC" "$BOOT" >>"$LOG" 2>&1 || die "install gate failed (see $LOG and $VM/gate-$TAG.txt)"; cat "$VM/gate-$TAG.txt" >>"$OUT"; }
@@ -747,7 +747,7 @@ cut_at() {
   C=$(committed); old=$(bootid); PAT="^os: $1"
   [ "$1" != built ] || PAT='^built '
   if [ "$1" = "boot once" ]; then
-    { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "cut at boot once: could not install the grub-editenv pause"
+    { printf '%s\n' "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "cut at boot once: could not install the grub-editenv pause"
 cat >/run/gate-bin/grub-editenv <<'P'
 #!/bin/sh
 case " $* " in *" set next_entry="*) : >/run/gate-bin/held; sleep 300 ;; esac
@@ -806,7 +806,7 @@ EOF
 # gen-M, which the arm leaves pending, as a power cut there does. No reboot follows: rootd takes the one-time boot back,
 # and only then ends the row.
 env_fail() {
-  { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "next_entry write: could not install the grub-editenv shim"
+  { printf '%s\n' "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "next_entry write: could not install the grub-editenv shim"
 printf '%s\n' '#!/bin/sh' 'if [ "$2" = list ] && grep -q "^next_entry=agentbox-" "$1" && rm /run/gate-bin/once 2>/dev/null; then exit 1; fi' \
   'exec /usr/bin/grub-editenv "$@"' > /run/gate-bin/grub-editenv
 chmod 0755 /run/gate-bin/grub-editenv

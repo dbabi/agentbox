@@ -63,7 +63,7 @@ reboot_vm() { echo 'systemctl reboot' | root >/dev/null 2>&1 || :; }
 . hack/preflight.sh
 [ "$*" = install ] || tsrepo # each other scenario's setup refreshes the lists
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"

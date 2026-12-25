@@ -67,7 +67,7 @@ upfwd() { [ -f "$VM/workspace-gate.fwd" ] && running && return 0; ! running || v
   { AGENTBOX_VM_FWD=$UP_PORT hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle
   touch "$VM/workspace-gate.fwd"; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/wg/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/wg/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0. pcheck NAME: the same after the
 # phone gate's helpers too (hack/phone-gate/lib.sh, in /run/wg/phone.sh, its files in /run/wg); its state is phone
 # status's, rowst a row's

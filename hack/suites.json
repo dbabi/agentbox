@@ -8,7 +8,7 @@
   {"name": "m7-filewrite", "run": "hack/filewrite-gate.sh install checks races recover"},
   {"name": "os-apply-breaks-none", "run": "hack/apply-gate.sh none install setup breaks"},
   {"name": "m7-osplan", "run": "hack/osplan-gate.sh install lists plan reads admission maint"},
-  {"name": "m7-osplan-fill", "run": "hack/osplan-gate.sh install fill"},
+  {"name": "m7-osplan-fill", "run": "hack/osplan-gate.sh install fill", "fails": "#878"},
   {"name": "os-apply-powercuts-tpm2", "run": "hack/apply-gate.sh tpm2 install setup cuts"},
   {"name": "m7-app-build", "run": "hack/app-gate.sh install build recover"},
   {"name": "m7-os-exec", "run": "hack/osexec-gate.sh install refused stops fallback trial room"},

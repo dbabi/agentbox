@@ -78,7 +78,7 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)" ;;
 check)
   up
-  { echo "$PRELUDE"; echo "$MATCH"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE" "$MATCH"; cat <<'EOF'; } | guest
 S=/run/agentbox-audit/rootd.sock
 chmod 0666 $S
 check "a socket with mode 0666 is reported" 'reports "$S: mode 0666, want 0660"'
@@ -134,7 +134,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; echo "$MATCH"; echo 'echo "fails=$fails"'; } | sed 's/check "/check "after reboot: /' | guest
+  { printf '%s\n' "$PRELUDE" "$MATCH"; echo 'echo "fails=$fails"'; } | sed 's/check "/check "after reboot: /' | guest
   ;;
 *) die "unknown scenario $s (install or check)" ;;
 esac; done

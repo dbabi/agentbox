@@ -61,7 +61,7 @@ copylib() { { echo 'mkdir -p /run/fw && cat > /run/fw/lib.sh <<"FWEOF"'; cat hac
 failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 B=/var/lib/agentbox/current/bin/agentbox
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/fw/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/fw/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # sign ID: approver #1's SSHSIG over row ID's H, made on the Mac with the VM key, as the laptop makes it
 sign() { printf %s "$(box "h $1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm"; }
 # approve NAME ID: ID approved with sign's signature through pending approve's stdin as the admin; PASS line NAME if

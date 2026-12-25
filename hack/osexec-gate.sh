@@ -61,7 +61,7 @@ wait_boot() {
 . hack/preflight.sh
 [ "$*" = install ] || tsrepo # the install alone plans nothing
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"

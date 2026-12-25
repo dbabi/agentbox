@@ -225,6 +225,35 @@ func TestCLIPins(t *testing.T) {
 	}
 }
 
+// A gate hands script text to its VM with printf. sh is dash on a Linux host, and dash's echo reads backslashes: the \1 in
+// a sed program reaches the VM as the byte 1, and the gate fails on amd64 only.
+func TestGatesPrintScriptText(t *testing.T) {
+	gates, err := filepath.Glob("*-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	piped := regexp.MustCompile(`"\$\w+".*\} \|.*\b(root|guest)\b`)
+	n := 0
+	for _, g := range gates {
+		b, err := os.ReadFile(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(string(b), "\n") {
+			if !piped.MatchString(l) {
+				continue
+			}
+			n++
+			if regexp.MustCompile(`echo "\$\w+"`).MatchString(l) {
+				t.Errorf("%s:%d: echo of a variable in the text for the VM, want printf '%%s\\n': %s", g, i+1, l)
+			}
+		}
+	}
+	if n < 20 {
+		t.Errorf("found %d lines that pipe a variable's text to a VM, want 20 or more: has root() or guest() another name?", n)
+	}
+}
+
 // host-gates.yml installs one box with the sockets gate and runs the firewall gate's checks on it, so its install must
 // seed the --ssh-from prefixes those checks expect: the ones fw-gate.sh's own install seeds, SSH_FROM.
 func TestHostGatesSSHFrom(t *testing.T) {
@@ -330,7 +359,8 @@ func TestSuites(t *testing.T) {
 	}
 	var suites []struct {
 		Name, Run string
-		Model     bool // the run needs the pinned local model on the host
+		Model     bool   // the run needs the pinned local model on the host
+		Fails     string // the open issue that fails it on GitHub's runners, so gates.yml's weekly run leaves it out
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
@@ -343,6 +373,9 @@ func TestSuites(t *testing.T) {
 			t.Errorf("suite name %q: used twice, or not of a-z, 0-9 and -", s.Name)
 		}
 		names[s.Name] = true
+		if !regexp.MustCompile(`^(#[0-9]+)?$`).MatchString(s.Fails) {
+			t.Errorf("%s fails because of %q, not an issue's number", s.Name, s.Fails)
+		}
 		m := regexp.MustCompile(`^(?:[A-Z_]+=[a-z0-9.:]+ )*hack/([a-z0-9-]*gate\.sh)((?: [a-z0-9+-]+)*)$`).FindStringSubmatch(s.Run)
 		if m == nil {
 			t.Errorf("%s runs %q, not one gate script with plain arguments", s.Name, s.Run)

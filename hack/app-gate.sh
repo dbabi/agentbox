@@ -146,10 +146,10 @@ copylib() { { echo 'mkdir -p /run/ag && cat > /run/ag/lib.sh <<"AGEOF"'; cat hac
 failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 B=/var/lib/agentbox/current/bin/agentbox
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/ag/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # xcheck NAME and xbox CMD: vcheck and box with the phone gate's helpers (hack/phone-gate/lib.sh) too
 xcheck() { if { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
-xbox() { { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+xbox() { { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # hcheck, standin, guestbin, laptop, confirm, lapprove and the browser: the Mac's half of the phone gate
 # shellcheck source=hack/phone-gate/host.sh
 . hack/phone-gate/host.sh

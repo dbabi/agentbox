@@ -63,7 +63,7 @@ up() { running || { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die
 vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
   while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/eg/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/eg/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() { if { echo ". /run/eg/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
 # hcheck NAME CMD...: CMD runs on the Mac; PASS if it exits 0
