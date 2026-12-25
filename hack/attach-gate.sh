@@ -666,7 +666,8 @@ rm -rf $BW/d $BW/h*
 check "  ... rootd ran through all of it with less than 1 GiB mapped, half of its limit, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
   d=$(awk "/^VmData/ {print int(\$2 / 1024)}" /proc/$RP/status) && echo "rootd has $d MiB mapped" && [ "$d" -lt 1024 ] && grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
 # rootd's LimitDATA= is the second line. With 16 MiB left under it, less than a check of 20,000 such symlinks takes, Go
-# ends rootd while big's task runs and at has a session. That rootd is a new one: an old one has free heap to use again
+# ends rootd while big's task runs and at has a session. That rootd is a new one: an old one has free heap to use again.
+# What Go says then depends on what it can't get: 4 times in 100 its garbage collector uses it all the same, a SIGSEGV
 check "#914 rootd's unit has LimitDATA=2G and GOMEMLIMIT=1536MiB, and its cgroup has no memory.max" 'grep -E "^Max data size +2147483648 +2147483648 " /proc/$RP/limits &&
   tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB && [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.max)" = max ]'
 systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
@@ -680,7 +681,7 @@ S4=$(ses bash)
 prlimit --pid $RP --data=$(( ($(awk '/^VmData/ {print $2}' /proc/$RP/status) + 16384) * 1024 ))
 check "#914 with 16 MiB left under its limit, a check of 20,000 such symlinks ends rootd, out of memory, and systemd has it back within 15 s" '
   [ -n "$T1" ] && [ -e $M/k1 ] && ! $B attach status --agent big --changes && t=$(date +%s) && $B attach status && e=$(( $(date +%s) - t )) && echo "back after $e s" && [ $e -le 15 ] &&
-  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b _PID=$RP -o cat | grep -E "^fatal error: runtime: (out of|cannot allocate) memory"'
+  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b _PID=$RP -o cat | grep -E "^(fatal error: .*memory|SIGSEGV: )"'
 check "  ... big's task ran on" 'sleep 2; [ $(( $(date +%s) - $(cat $BW/.gate-beat) )) -le 3 ] && [ -z "$(ended $T1)" ] && $B task stop --task $T1'
 check "  ... at's session ended with it, and its block stays until --ack-restart" 'sesgone $S4 && for i in $(seq 50); do grep -qx "attach-exit=1" /tmp/gate-m2 && break; sleep 0.2; done; cat -v /tmp/gate-m2;
   grep -qx "attach-exit=1" /tmp/gate-m2 && $B attach status | grep -q "\"session\":\"$S4\",\"reason\":\"attach_live\"" && ! $B attach rescan --agent at && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'
