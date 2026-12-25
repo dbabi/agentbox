@@ -416,11 +416,15 @@ func TestOSBusy(t *testing.T) {
 	busy := func(name, why string) {
 		t.Helper()
 		task := m.taskFor(t, "claude", 5)
-		rows, units, recs := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan), len(m.records("DENY", 0))
+		rows, units := m.n(t, `SELECT count(*) FROM pending`), m.count(osplan.ModePlan)
 		for _, op := range []string{"os.pkg.install", "os.pkg.remove"} {
 			rep := m.osRig.ask(task, "claude", op, "hello")
-			if d := denial(rep); d.Code != "BUSY" || d.What != "" {
+			d := denial(rep)
+			if d.Code != "BUSY" || d.What != "" {
 				t.Errorf("%s: %s: %+v", name, op, d)
+			}
+			if r := m.denyOfID(d.ID); !strings.Contains(fmt.Sprint(r["detail"]), why) {
+				t.Errorf("%s: %s: DENY %v, want %q", name, op, r, why)
 			}
 			if b, _ := json.Marshal(rep); strings.Contains(string(b), "gen-") {
 				t.Errorf("%s: the agent's denial says why: %s", name, b)
@@ -428,9 +432,6 @@ func TestOSBusy(t *testing.T) {
 		}
 		if m.n(t, `SELECT count(*) FROM pending`) != rows || m.count(osplan.ModePlan) != units || m.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
 			t.Errorf("%s: a busy ask left a row, a reservation or a unit", name)
-		}
-		if l := m.records("DENY", recs+1); !strings.Contains(fmt.Sprint(l[recs]["detail"]), why) {
-			t.Errorf("%s: DENY %v, want %q", name, l[recs], why)
 		}
 		if q := quote(task); !strings.Contains(q, `"cost":"ask_cli"`) {
 			t.Errorf("%s: a quote: %s", name, q)
