@@ -558,10 +558,10 @@ func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
 // takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
 // field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
 // an op no agent may call and one agentboxd doesn't run yet. An op that agentboxd runs itself goes on in runOwn (own.go).
-// Of the others, which rootd runs, a Read or Coordination Deny is the gate's answer, at its
-// reply floor; a Safe, live or os request goes to rootd with Cedar's outcome whatever it is, and one that fails the
-// schema or whose line is past its cap with outcome run, so rootd sees each of their denials (the witness check, §5.6,
-// #615). Each carries the length of its line, which the floor holds to the same cap.
+// Of the others, which rootd runs, a Read or Coordination Deny is the gate's answer, at its reply floor; a Safe, live or
+// os request goes to rootd with Cedar's outcome whatever it is, and one that fails the schema or whose line is past its
+// cap with outcome run, so rootd sees each of their denials (the witness check, §5.6, #615). Each carries the length of
+// its line, which the floor holds to the same cap.
 func (s *Server) call(t *task, line []byte) []byte {
 	b := s.answer(t, line)
 	if observeCall != nil {
