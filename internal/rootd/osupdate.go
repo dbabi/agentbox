@@ -173,8 +173,18 @@ func (s *server) planWords(b updateBase, words []string) (*updatePlan, error) {
 }
 
 // osUpdate is os.update's executor: it binds the full request, for an approver to sign or, from root's os.plan with now, to
-// run at once. The rest is any package closure's (osPkg).
+// run at once. The rest is any package closure's (osPkg); the nightly's row also re-checks the update policy.
 type osUpdate struct{ osPkg }
+
+func (k osUpdate) Recheck(s *server, id string, p pendingP, raw json.RawMessage) reply {
+	if p.night != nil {
+		var ed *effectDenial
+		if errors.As(s.nightPolicy(p), &ed) {
+			return s.refusal(id, ed.d, ed.detail)
+		}
+	}
+	return k.osPkg.Recheck(s, id, p, raw)
+}
 
 func (k osUpdate) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
 	b := binding{args: maps.Clone(args)}

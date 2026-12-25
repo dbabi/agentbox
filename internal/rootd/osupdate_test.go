@@ -69,9 +69,13 @@ func (m *osSim) testOrigin(pkgs ...string) {
 	m.s.osp.tests = m.tests
 }
 
-// update is os.plan of os.update as uid.
-func (m *osSim) update(uid uint32) reply {
-	return m.plan(uid, request{Target: "os.update", Args: json.RawMessage(`{}`), Now: uid == 0})
+// update is os.plan of os.update: root's own with now, or a human's, for an approver to sign.
+func (m *osSim) update(now bool) reply {
+	uid := uint32(os.Getuid())
+	if now {
+		uid = 0
+	}
+	return m.plan(uid, request{Target: "os.update", Args: json.RawMessage(`{}`), Now: now})
 }
 
 // closure is each entry of row id's closure, and whether the delta covers them all.
@@ -97,7 +101,7 @@ func (m *osSim) closure(t *testing.T, id string) (string, bool) {
 func TestOSUpdate(t *testing.T) {
 	m := newOSSim(t)
 	m.sims = map[string]string{osplan.ModeUpgrade: helloUp, osplan.ModeFull: helloUp + "Inst curl [7.0] (8.0 x [arm64])\n"}
-	rep := m.update(uint32(os.Getuid()))
+	rep := m.update(false)
 	id := str(rep, "pending")
 	if rep["ok"] != true || id == "" {
 		t.Fatalf("os.update: %v", rep)
@@ -134,7 +138,7 @@ func TestOSUpdate(t *testing.T) {
 	m.upgrades("Inst hello [2.10-5] (9.9 x [arm64])\nRemv jq [1.6]\n")
 	m.refresh(t)
 	m.stopAtReboot()
-	rep = m.update(0) // root's own, at once
+	rep = m.update(true) // root's own, at once
 	id = str(rep, "op")
 	m.wait()
 	if es, in := m.closure(t, id); rep["ok"] != true || es != "Inst hello, Remv jq" || in {
@@ -188,7 +192,7 @@ func TestOSUpdateRefused(t *testing.T) {
 			tc.set(m)
 			m.refresh(t)
 			n := m.left(t)
-			rep := m.update(uint32(os.Getuid()))
+			rep := m.update(false)
 			d := denial(rep)
 			if rep["ok"] != false || d.Code+" "+d.What != tc.denial || !strings.HasPrefix(str(rep, "error"), tc.err) {
 				t.Errorf("%v, want %s: %s", rep, tc.denial, tc.err)

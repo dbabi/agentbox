@@ -249,7 +249,8 @@ var unitJournal = func(unit, cursor string) ([]byte, error) {
 
 var journalSync = func() { exec.Command("journalctl", "--sync").Run() }
 
-// osStatus prints os.status: which generation runs and which is the default, what holds the OS, and the update policy.
+// osStatus prints os.status: which generation runs and which is the default, what holds the OS, the update policy, and what
+// the last night's maint did.
 func osStatus() error {
 	line, err := adminLine(map[string]any{"op": "os.status"}, "os status")
 	if err != nil {
@@ -267,7 +268,12 @@ func osStatus() error {
 			Gen             int
 			Time            int64
 		}
-		UpdatePolicy string
+		UpdatePolicy, UpdatePolicyWhy string
+		LastMaint                     *struct {
+			At                             int64
+			OS, Detail, Why, State, Reason string
+			Held                           []string
+		}
 	}
 	if err := json.Unmarshal(line, &st); err != nil {
 		return err
@@ -284,7 +290,21 @@ func osStatus() error {
 	if l := st.OSLock; l != nil {
 		lock = fmt.Sprintf("%s (%s) for %s: %s, since %s", l.Op, l.Name, gens.Gen(l.Gen), l.State, utcMs(l.Time))
 	}
-	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, lock, st.UpdatePolicy)))
+	updates := st.UpdatePolicy
+	if st.UpdatePolicyWhy != "" {
+		updates += ": " + st.UpdatePolicyWhy
+	}
+	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, lock, updates)))
+	if n := st.LastMaint; n != nil {
+		ended := ""
+		if n.State != "" {
+			ended = " (" + strings.TrimSpace(n.State+" "+n.Reason) + ")"
+		}
+		fmt.Print(printable(fmt.Sprintf("last maint:  %s: %s: %s%s\n", utcMs(n.At), n.OS, n.Detail, ended)))
+		if len(n.Held) > 0 {
+			fmt.Print(printable(fmt.Sprintf("held:        %s (%s): agentbox os update plans them\n", strings.Join(n.Held, ", "), n.Why)))
+		}
+	}
 	for _, g := range st.Generations {
 		fmt.Print(printable(fmt.Sprintf("%-7s kernel=%s\n", gens.Gen(g.Gen), g.Kernel)))
 	}

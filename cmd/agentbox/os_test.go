@@ -278,6 +278,19 @@ func TestOSStatusCLI(t *testing.T) {
 		string(out) != "booted:      unknown\ncommitted:   unknown\nOS lock:     free\nupdates:     off\n" {
 		t.Errorf("nothing listed: %v, %s", err, out)
 	}
+	for _, tc := range []struct{ rep, want string }{ // the policy and the last night (#744)
+		{`"updatePolicy":"off","updatePolicyWhy":"no approver has signed it","lastMaint":{"at":1798000000000,"lists":"refreshed","os":"off","detail":"no approver has signed it"}`,
+			"updates:     off: no approver has signed it\nlast maint:  " + utcMs(1798000000000) + ": off: no approver has signed it\n"},
+		{`"updatePolicy":"delta","lastMaint":{"at":1798000000000,"lists":"refreshed","os":"started","detail":"pnd_1: 3 changes","op":"pnd_1","why":"outside_delta","held":["hello","jq-"],"state":"failed","reason":"STALE:stale_base"}`,
+			"updates:     delta\nlast maint:  " + utcMs(1798000000000) + ": started: pnd_1: 3 changes (failed STALE:stale_base)\n" +
+				"held:        hello, jq- (outside_delta): agentbox os update plans them\n"},
+	} {
+		fakeAdmin(t, `{"generations":[],"kernelLag":null,"ok":true,"osLock":null,`+tc.rep+`}`)
+		if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err != nil ||
+			string(out) != "booted:      unknown\ncommitted:   unknown\nOS lock:     free\n"+tc.want {
+			t.Errorf("%v, printed\n%s\nwant\n%s", err, out, tc.want)
+		}
+	}
 	fakeAdmin(t, `{"error":"no gens","ok":false}`)
 	if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err == nil || !strings.Contains(string(out), "no gens") {
 		t.Errorf("a refusal: %v, %s", err, out)

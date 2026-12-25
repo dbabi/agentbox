@@ -566,14 +566,15 @@ func TestOSStatusReply(t *testing.T) {
 	}
 	want := `"generations":[{"booted":false,"committed":false,"gen":2,"kernel":"` + genKernel + `"},{"booted":true,"committed":true,"gen":3,"kernel":"` + genKernel + `"}],` +
 		`"kernelLag":null,"lastMaint":null,"ok":true,"osLock":`
-	if got := strings.TrimSpace(status()); got != `{`+want+`null,"updatePolicy":"off"}` {
+	const off = `,"updatePolicy":"off","updatePolicyWhy":"no approver has signed it"}`
+	if got := strings.TrimSpace(status()); got != `{`+want+`null`+off {
 		t.Errorf("a free box: %s", got)
 	}
 	c := m.clocked()
 	rep := m.plan(0, request{Target: "os.pkg.install", Now: true, NoReboot: true}, "hello")
 	m.wait()
 	lock := fmt.Sprintf(`{"gen":4,"name":"os.pkg.install","op":"%s","state":"armed","time":%d}`, rep["op"], c.now().UnixMilli())
-	if got := strings.TrimSpace(status()); got != `{`+want+lock+`,"updatePolicy":"off"}` {
+	if got := strings.TrimSpace(status()); got != `{`+want+lock+off {
 		t.Errorf("an armed trial: %s", got)
 	}
 }

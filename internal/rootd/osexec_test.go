@@ -148,6 +148,7 @@ func newOSSim(t *testing.T) *osSim {
 			}
 			return m.net
 		},
+		zone:      func() (*time.Location, error) { return time.UTC, nil },
 		apply:     m.apply,
 		flockWait: 10 * time.Millisecond, rebootWait: time.Minute}
 	m.s.cfg.Systemctl = func(args ...string) ([]byte, error) {
@@ -478,7 +479,7 @@ func TestOSBusy(t *testing.T) {
 		b, _ := json.Marshal(m.s.taskOp(runOp(m.s, request{Op: "task.op", Name: "ask.quote", Task: task, Agent: "claude", Args: q})))
 		return string(b)
 	}
-	if rep := m.s.maintRun(peer{uid: 0}); rep["os"] != nil || rep["lists"] != "refreshed" {
+	if rep := m.s.maintRun(peer{uid: 0}); rep["os"] != "off" || rep["lists"] != "refreshed" {
 		t.Errorf("maint.run on a free box: %v", rep)
 	}
 	busy := func(name, why string) {

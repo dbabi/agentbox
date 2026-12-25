@@ -520,11 +520,11 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		}
 		origin = "gate"
 	}
-	upd, err := s.cfg.updatePolicyDigest()
+	moved, err := s.policyMoved(p)
 	if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the update policy: "+err.Error())
 	}
-	if p.PolicyDigest != s.policyDigest() || p.UpdatePolicyDigest != upd || p.FloorVersion != s.cfg.Version {
+	if moved {
 		return s.refusal(id, policyChanged(p.Name), "the policy set, the update policy or the release changed since the op was bound")
 	}
 	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)

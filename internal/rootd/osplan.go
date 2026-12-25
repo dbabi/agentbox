@@ -709,26 +709,3 @@ func (s *server) generations() ([]map[string]any, error) {
 	}
 	return rows, nil
 }
-
-// maintRun is maint.run from uid 0 (#739): agentbox-maint.timer's root oneshot at 03:00. Its first step refreshes the
-// lists snapshot; an unreachable mirror fails no unit, it is logged, and a snapshot that stays stale is #116's
-// lists_stale to report. While another OS change runs (osBusy, #29) it changes nothing after that step, and says busy:
-// the next night's run tries again.
-func (s *server) maintRun(p peer) reply {
-	if p.uid != 0 {
-		return fail("bad_request")
-	}
-	if s.osp == nil {
-		return reply{"ok": true, "lists": "none"}
-	}
-	rep := reply{"ok": true, "lists": "refreshed"}
-	if err := s.refreshLists(); err != nil {
-		log.Printf("maint.run: lists refresh: %v", err)
-		rep["lists"] = "failed"
-	}
-	if why := s.osBusy(); why != "" {
-		log.Printf("maint.run: busy: %s", why)
-		rep["os"] = "busy"
-	}
-	return rep
-}
