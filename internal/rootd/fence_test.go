@@ -165,6 +165,13 @@ func TestFreezeSparesStarts(t *testing.T) {
 		if bad := b.not("0", starting); bad != nil {
 			t.Errorf("answer %d: frozen while it starts: %q", n, bad)
 		}
+		proxy := "system.slice/" + ProxyUnit
+		if n == 1 { // the proxy restarts: this answer names its old main process, and PID 1 starts the new one in a new cgroup
+			os.RemoveAll(filepath.Join(b.cg, proxy))
+			b.set("0", proxy)
+		} else if bad := b.not("0", proxy); n == 2 && bad != nil {
+			t.Errorf("the answer for the old process froze the new cgroup: %q", bad)
+		}
 		if n == 3 {
 			b.pids["user@70002.service"] = "ControlPID=0\nMainPID=44"
 		}
@@ -405,10 +412,11 @@ func TestQuotaFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.fenced.Store(true)
+	os.WriteFile(box.flag, nil, 0o600)
 	go func() { s.checkQuota(); close(done) }()
 	time.Sleep(20 * time.Millisecond)
-	if !s.fenced.Load() {
-		t.Error("the fence is down before its thaw ends")
+	if _, err := os.Stat(box.flag); err != nil || !s.fenced.Load() {
+		t.Errorf("the fence is down before its thaw ends: fenced %v, flag file %v", s.fenced.Load(), err)
 	}
 	os.ReadFile(fifo)
 	<-done

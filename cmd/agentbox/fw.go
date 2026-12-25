@@ -87,8 +87,8 @@ func cmdFWCheck(args []string) error {
 	}
 	// The restart restarts only the units that run: start the ones an earlier failed load or start left down (#218),
 	// the TCP sockets that Require= the firewall among them: approvald's and the ntfy front's (#354). rootd first: its
-	// READY=1 waits for its refill, which ntfy's own fwcheck compares. Agents' user managers start with their next
-	// task or attach. On the first boot firstboot starts them, after reconcile.
+	// READY=1 waits for its refill, which ntfy's own fwcheck compares. It starts the user managers of agents and apps
+	// itself (#898). On the first boot firstboot starts these units, after reconcile.
 	for _, u := range [][]string{{"agentbox-rootd.service"}, append([]string{"agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service"}, tcpSockets()...)} {
 		if !booted {
 			break
