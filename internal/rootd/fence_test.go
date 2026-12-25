@@ -862,3 +862,11 @@ func TestFenceDenyLogs(t *testing.T) {
 		t.Fatalf("task.new while fenced: %v; logged %q", rep, l)
 	}
 }
+
+// #949: a clear or a review that the fence stops is refused with the sentence that every other op gets.
+func TestFenceSentence(t *testing.T) {
+	const want = "qgroups are inconsistent: writing ops wait for the rescan"
+	if got := fenceReply("taint.clear")["error"]; got != want || ops.ReviewRefusals["quota_fence"] != want {
+		t.Errorf("rootd says %q, and ops.ReviewRefusals %q", got, ops.ReviewRefusals["quota_fence"])
+	}
+}

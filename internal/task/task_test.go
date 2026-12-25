@@ -133,8 +133,14 @@ func TestCLIArgv(t *testing.T) {
 	if _, err := CLIArgv("bash"); err == nil {
 		t.Error("bash must be refused")
 	}
-	for _, c := range []string{"claude", "codex", "opencode", "sh"} {
-		a, _ := CLIArgv(c)
+	if takes := slices.Sorted(maps.Keys(taskrun.CLIFloors)); !slices.Equal(ops.CLIs, takes) {
+		t.Errorf("kind cli has %v, and agentboxd takes %v", ops.CLIs, takes)
+	}
+	for _, c := range append(slices.Clone(ops.CLIs), "sh") {
+		a, err := CLIArgv(c)
+		if err != nil {
+			t.Errorf("agentboxd takes %s, and taskrun can't run it: %v", c, err)
+		}
 		for _, f := range DeniedFlags {
 			if slices.Contains(a, f) || slices.Contains(a, "--bare") {
 				t.Errorf("%s argv has %s or --bare", c, f)

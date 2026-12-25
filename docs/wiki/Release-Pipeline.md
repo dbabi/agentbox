@@ -307,13 +307,13 @@ readlink /var/lib/agentbox/current
 /var/lib/agentbox/current/bin/agentbox version
 ```
 
-For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. The binary is not on `PATH`, so use the full path.
+For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. `agentbox version` prints the same as the second, because `/usr/local/bin/agentbox` is a link to that binary.
 
 ## 7. The reconcile unit
 
 `agentbox-reconcile.service` ships in the release. It runs `/var/lib/agentbox/current/bin/agentbox reconcile`.
 
-- Today it does seven things, in this order. After a failed change of ntfy or Tailscale, it puts their state back ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)). It sets up the btrfs quota groups (the `2/0` reserve, the content-store cap and ntfy's own cap). It gives `git/` to the `agentbox-git` user, and `state/` and `memory/`, the directories of agentboxd's databases, to the `agentbox` user. It rebuilds the agent and app accounts from rootd's `ids` and `apps` tables. It adds the PAM `login` line that skips the message-of-the-day scripts for agent and app users. It gives each systemd-networkd network a drop-in that keeps the NAT64 prefix routers announce (`UsePREF64=yes`), which rootd's address checks read. Last, it writes ntfy's config, ACLs and alert topic, then enables ntfy. Each run gives the same result.
+- Today it does these things, in this order. After a failed change of ntfy or Tailscale, it puts their state back ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)). It turns off SSH agent forwarding ([Security Model](Security-Model.md)). It sets up the btrfs quota groups (the `2/0` reserve, the content-store cap and ntfy's own cap). It gives `git/` to the `agentbox-git` user, and `state/` and `memory/`, the directories of agentboxd's databases, to the `agentbox` user. It rebuilds the agent and app accounts from rootd's `ids` and `apps` tables. It adds the PAM `login` line that skips the message-of-the-day scripts for agent and app users. It writes the login banner's script. It makes `/usr/local/bin/agentbox` a link to `/var/lib/agentbox/current/bin/agentbox`, so `agentbox` is on `PATH`. Any other file of that name stays, with a line in the journal. It gives each systemd-networkd network a drop-in that keeps the NAT64 prefix routers announce (`UsePREF64=yes`), which rootd's address checks read. Last, it writes ntfy's config, ACLs and alert topic, then enables ntfy. Each run gives the same result.
 - The unit drop-ins of ntfy and tailscaled come with the first step. With them, each service asks before it starts whether its state is ready.
 - Once firstboot is done, a failure in ntfy's setup keeps only ntfy down. Any other failure keeps every agentbox unit but the firewall down.
 - Every agentbox unit waits for it, so no quota may stop it. While it runs, the kernel holds root to no quota limit (`quota_override`), and a box whose agents filled the disk still starts.

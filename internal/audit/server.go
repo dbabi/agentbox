@@ -635,8 +635,9 @@ var (
 	// keys' record of each model request (§6.3: INTENT is ACKed before forwarding): it has no registry op, so it is
 	// logged like the other records here, and keys forwards only after the ACK
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
-		"PAD_OVERRUN": {rootdProducer}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
-		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"}}
+		"PAD_OVERRUN": {rootdProducer, "agentboxd"}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
+		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"},
+		"BUS_STRIP": {"agentboxd"}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get
 	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>
@@ -707,6 +708,10 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	}
 	if r.Origin != "" && !isRootd { // "admin" says rootd took the op on rootd-admin.sock
 		return s.violation(p, uid, pid, line, "origin is rootd's only")
+	}
+	// only rootd checks an approval, so only its records have the key of who signed, whatever its value
+	if _, ok := raw["signer"]; ok && !isRootd {
+		return s.violation(p, uid, pid, line, "signer is rootd's only")
 	}
 	switch r.Type {
 	case "taint.get":
