@@ -2,18 +2,21 @@ package attach
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"io/fs"
 	"maps"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -73,13 +76,35 @@ func Controls(p Paths) (map[string]string, error) { return controls(p.Workspace,
 func Manifest(ws string) (map[string]string, error) { return controls(ws, "") }
 
 // maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested
-// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give.
+// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give, and the different
+// imports, or the includes, of one file: each can lead to a path that is there already (#915).
 const (
 	maxExtra  = 1000
 	maxRounds = 16
 )
 
+// configCap is the largest git config read for its includes, which holds 9,000 branches. The parser takes several copies.
+const configCap = 1 << 20
+
+// froms counts what links, imports and includes added, by the control path that did.
+type froms map[string]int
+
+// most is what to delete when maxExtra was too few: the deepest path that more than half of them came from, at or below
+// it, else last.
+func (fs froms) most(last string) string {
+	at, sum := "", map[string]int{}
+	for from, n := range fs {
+		for p := from; p != ""; p = p[:strings.LastIndexByte(p, '/')] {
+			if sum[p] += n; sum[p] > maxExtra/2 && len(p) > len(at) {
+				at = p
+			}
+		}
+	}
+	return cmp.Or(at, last)
+}
+
 // importRe is Claude Code's memory import: @path at the start of a line or after a space, with "\ " for a space.
+// shortcut: Claude Code looks in the file's Markdown, not its raw text, and follows a few forms that this misses (#921).
 var importRe = regexp.MustCompile(`(?:^|\s)@((?:[^\s\\]|\\ )+)`)
 
 func controls(ws, home string) (map[string]string, error) {
@@ -95,6 +120,11 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 	}
 	trees, dirs := controlpaths.Trees(roots.Links, homeLinks), [2]string{ws, home}
+	// refuse refuses the attach for what is at at, a clean session path in one of the two trees
+	refuse := func(at, why string, args ...any) error {
+		t, rel := controlpaths.Where(at, trees)
+		return &wsfs.TreeError{Root: dirs[t], Path: rel, Why: fmt.Sprintf(why, args...)}
+	}
 	extra := [2]paths{{}, {}} // what links, imports and includes add, by tree: the workspace, then session-home
 	recorded := func(t int, rel string) bool {
 		if _, ok := extra[t].cover(rel); ok {
@@ -105,89 +135,97 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 		return homePath(rel)
 	}
-	grew := false
-	mark := func(t int, rel string) error {
+	grew := "" // what added a path or a name last in this round
+	marked := froms{}
+	mark := func(from string, t int, rel string) error {
 		switch {
 		case recorded(t, rel):
 			return nil
 		case len(extra[0])+len(extra[1]) >= maxExtra:
-			return fmt.Errorf("control-path links, imports and includes lead to more than %d paths", maxExtra)
+			return refuse(marked.most(from), "brings what control-path links, imports and includes lead to over %d paths", maxExtra)
 		}
-		extra[t][rel], grew = true, true
+		extra[t][rel], grew = true, from
+		marked[from]++
 		return nil
 	}
+	// add records what p, which the control path from links to, imports or includes, leads to
 	add := func(from, p string) error {
 		t, rel, via, err := controlpaths.Resolve(p, trees)
 		switch {
+		case err != nil && from == p: // the first link, which a path of HomePaths can be below: rm would follow it
+			return refuse(append(via, from)[0], "%v", err)
 		case err != nil:
-			return fmt.Errorf("%q: %v", from, err)
+			return refuse(from, "%v", err)
 		case t >= 0 && trees[t].Opaque:
 			return fmt.Errorf("%q leads to %q, in %s", from, p, trees[t].Why)
 		}
 		for _, v := range via { // a link on the way is one too: retargeting it changes what the control path reads
-			if err := mark(controlpaths.Where(v, trees)); err != nil {
+			t, rel := controlpaths.Where(v, trees)
+			if err := mark(from, t, rel); err != nil {
 				return err
 			}
 		}
 		if t < 0 {
 			return nil // the session's image: read-only, and nothing in it persists
 		}
-		return mark(t, rel)
+		return mark(from, t, rel)
 	}
-	// parents[d]: besides d's own parent, the dir of each link that leads to d. A name through that link is a name of
-	// d too, and Node's path.resolve, which Claude may use for an import, takes ".." from the name, not from d.
-	parents := map[string][]string{}
-	for t := range 2 {
-		for rel := range trees[t].Links {
-			at := trees[t].Abs(rel)
-			if lt, lrel, _, err := controlpaths.Resolve(at, trees); err == nil && lt >= 0 && !trees[lt].Opaque {
-				d := trees[lt].Abs(lrel)
-				parents[d] = append(parents[d], path.Dir(at))
-			}
-		}
-	}
-	// ups is every dir that k ".." from a name of dir d can reach
-	ups := func(d string, k int) ([]string, error) {
+	linkDirs := linkParents(trees)
+	// ups is every dir that k ".." from a name of dir d can reach, not ok if they are more than maxExtra
+	ups := func(d string, k int) ([]string, bool) {
 		level := []string{d}
 		for range k {
-			var next []string
+			next := map[string]bool{}
 			for _, y := range level {
-				next = append(append(next, path.Dir(y)), parents[y]...)
+				ps, ok := linkDirs(y)
+				for _, x := range append(ps, path.Dir(y)) {
+					next[x] = true
+				}
+				if !ok || len(next) > maxExtra {
+					return nil, false
+				}
 			}
-			slices.Sort(next)
-			if level = slices.Compact(next); len(level) > maxExtra {
-				return nil, fmt.Errorf("more than %d paths lead to %q", maxExtra, d)
-			}
+			level = slices.Sorted(maps.Keys(next))
 		}
-		return level, nil
+		return level, true
 	}
-	// names is every path the import imp in the file at abs can name: as the kernel reads it, and cleaned as Node's
-	// path.resolve does, from the file's dir, from the dir of each link that leads to the file, and from the session's
-	// working dir (a command file's @path is relative to it)
-	names := func(abs, imp string) ([]string, error) {
+	// names passes to each every path the import imp in the file at abs can name: as the kernel reads it, and cleaned as
+	// Node's path.resolve does, from the file's dir, from the dir of each link that leads to the file, and from the
+	// session's working dir (a command file's @path is relative to it)
+	names := func(abs, imp string, each func(string) error) error {
 		switch {
 		case strings.HasPrefix(imp, "~/"):
 			imp = Home + imp[1:]
 			fallthrough
 		case path.IsAbs(imp):
-			return []string{imp, path.Clean(imp)}, nil
+			if err := each(imp); err != nil {
+				return err
+			}
+			return each(path.Clean(imp))
 		}
 		c, k := path.Clean(imp), 0
 		for c == ".." || strings.HasPrefix(c, "../") {
 			c, k = strings.TrimPrefix(strings.TrimPrefix(c, ".."), "/"), k+1
 		}
-		var out []string
-		for _, b := range append([]string{path.Dir(abs), Workspace}, parents[abs]...) {
-			xs, err := ups(b, k)
-			if err != nil {
-				return nil, err
+		bs, ok := linkDirs(abs)
+		if !ok {
+			return refuse(abs, "has an import, and more than %d links lead to it: each gives the import another meaning", maxExtra)
+		}
+		for _, b := range append([]string{path.Dir(abs), Workspace}, bs...) {
+			xs, ok := ups(b, k)
+			if !ok {
+				return refuse(abs, "has an import that can mean a file in more than %d dirs, through links to the dirs above it", maxExtra)
 			}
-			out = append(out, b+"/"+imp)
+			if err := each(b + "/" + imp); err != nil {
+				return err
+			}
 			for _, x := range xs {
-				out = append(out, path.Join(x, c))
+				if err := each(path.Join(x, c)); err != nil {
+					return err
+				}
 			}
 		}
-		return out, nil
+		return nil
 	}
 	if home != "" {
 		for _, hp := range HomePaths { // as a CLI opens them: through any link on the way
@@ -196,41 +234,39 @@ func controls(ws, home string) (map[string]string, error) {
 			}
 		}
 	}
-	// read returns the include paths in the git config at rel in tree t, at most maxExtra
-	read := func(t int, rel string) ([]string, error) {
-		b, err := wsfs.ReadFile(dirs[t], rel, hashCap)
-		switch {
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
-			return nil, nil // git includes nothing from a missing file, a dir, FIFO or device
-		case err != nil:
-			return nil, fmt.Errorf("can't be read in full, so what it includes is not known: %v", err)
-		}
-		ps, err := controlpaths.GitIncludes(b)
-		if len(ps) > maxExtra {
-			return nil, fmt.Errorf("more than %d includes", maxExtra)
-		}
-		return ps, err
-	}
 	// include records what the git config that git opens as n includes (#193), and keeps each name for the next round:
-	// git's includes nest. Each file is read once, whatever name it is opened by. Nothing is read in the session's
-	// image, which is read-only and keeps nothing a session writes, nor over GitConfigs in session-home, where the
-	// session reads the empty config Prepare binds.
-	incs, parsed := map[string]bool{}, map[string][]string{}
+	// git's includes nest. Nothing is read in the session's image, which is read-only and keeps nothing a session writes,
+	// nor over GitConfigs in session-home, where the session reads the empty config Prepare binds.
+	incs, named := map[string]bool{}, froms{}
 	include := func(n string) error {
 		t, rel, _, err := controlpaths.Resolve(n, trees)
 		switch {
-		case err != nil:
-			return fmt.Errorf("%q: %v", n, err)
+		case err != nil: // n is a config of the workspace, a link: add took each other name
+			return refuse(n, "%v", err)
 		case t < 0 || trees[t].Opaque || t == controlpaths.TreeHome && slices.Contains(GitConfigs, rel):
 			return nil // add, or the link check for a linked config, refuses an opaque tree
 		}
 		at := trees[t].Abs(rel)
-		if _, ok := parsed[at]; !ok {
-			if parsed[at], err = read(t, rel); err != nil {
-				return fmt.Errorf("%q: %v", n, err)
-			}
+		b, err := wsfs.ReadFile(dirs[t], rel, configCap)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, wsfs.ErrNotRegular):
+			return nil // git includes nothing from a missing file, a dir, FIFO or device
+		case errors.Is(err, wsfs.ErrTooLarge):
+			return refuse(at, "is over 1 MiB, more than agentbox reads of a git config, so what it includes is not known")
+		case err != nil:
+			return fmt.Errorf("%q can't be read in full, so what it includes is not known: %v", n, err)
 		}
-		for _, p := range parsed[at] {
+		ps, err := controlpaths.GitIncludes(b)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%q: %v", n, err)
+		case len(ps) > maxExtra:
+			return refuse(at, "has more than %d includes", maxExtra)
+		}
+		for _, p := range ps {
+			if len(p) >= controlpaths.PathMax {
+				return refuse(at, "includes a path of more than %d bytes", controlpaths.PathMax-1)
+			}
 			name, err := includeName(n, p)
 			if err != nil {
 				return fmt.Errorf("%q includes %q: %v", n, p, err)
@@ -238,14 +274,15 @@ func controls(ws, home string) (map[string]string, error) {
 			if name == "" {
 				continue
 			}
-			if err := add(n, name); err != nil {
+			if err := add(at, name); err != nil {
 				return err
 			}
 			if !incs[name] {
 				if len(incs) == maxExtra {
-					return fmt.Errorf("git config includes name more than %d paths", maxExtra)
+					return refuse(named.most(at), "brings what git configs include over %d names", maxExtra)
 				}
-				incs[name], grew = true, true
+				incs[name], grew = true, at
+				named[at]++
 			}
 		}
 		return nil
@@ -254,15 +291,16 @@ func controls(ws, home string) (map[string]string, error) {
 	for _, c := range roots.Configs {
 		configs = append(configs, Workspace+"/"+c)
 	}
-	seen := map[string]bool{}
-	for round := 0; round == 0 || grew; round++ {
+	type visit struct{ what, tree, path string }
+	seen := map[visit]bool{}
+	for round := 0; round == 0 || grew != ""; round++ {
 		if round == maxRounds {
-			return nil, fmt.Errorf("control-path links, imports and includes nest more than %d deep", maxRounds)
+			return nil, refuse(grew, "is at the end of a chain of control-path links, imports and includes more than %d deep", maxRounds)
 		}
-		grew = false
+		grew = ""
 		for _, n := range slices.Concat(configs, slices.Sorted(maps.Keys(incs))) {
-			if !seen["cfg "+n] {
-				seen["cfg "+n] = true
+			if v := (visit{"config", "", n}); !seen[v] {
+				seen[v] = true
 				if err := include(n); err != nil {
 					return nil, err
 				}
@@ -271,8 +309,9 @@ func controls(ws, home string) (map[string]string, error) {
 		for t := range 2 {
 			// a symlink at or under a control path: what it leads to is one too
 			for rel := range trees[t].Links {
-				if at := trees[t].Abs(rel); !seen[at] && recorded(t, rel) {
-					seen[at] = true
+				if v := (visit{"link", trees[t].Mount, rel}); !seen[v] && recorded(t, rel) {
+					seen[v] = true
+					at := trees[t].Abs(rel)
 					if err := add(at, at); err != nil {
 						return nil, err
 					}
@@ -280,28 +319,37 @@ func controls(ws, home string) (map[string]string, error) {
 			}
 			// an instruction file's imports, and an import target's, whatever its name
 			for _, d := range slices.Concat(docs[t], slices.Sorted(maps.Keys(extra[t]))) {
-				at := trees[t].Abs(d)
-				if seen["doc "+at] || !recorded(t, d) {
+				v := visit{"doc", trees[t].Mount, d}
+				if seen[v] || !recorded(t, d) {
 					continue
 				}
-				seen["doc "+at] = true
+				seen[v] = true
+				at := trees[t].Abs(d)
 				// shortcut: an import past a file's first 64 MiB is missed; that much text is past any CLI's context
 				b, _ := wsfs.ReadFile(dirs[t], d, hashCap) // a dir, FIFO or link imports nothing
-				for _, m := range importRe.FindAllSubmatch(b[:min(int64(len(b)), hashCap)], -1) {
-					imp := strings.ReplaceAll(string(m[1]), `\ `, " ")
+				b = b[:min(int64(len(b)), hashCap)]
+				// one at a time, and each different one once: 64 MiB hold 22 million (#915)
+				imps := map[string]bool{}
+				for m := importRe.FindSubmatchIndex(b); m != nil; m = importRe.FindSubmatchIndex(b) {
+					raw := b[m[2]:m[3]]
+					b = b[m[1]:] // an import takes every "@" that touches it, so "^" finds none at the start of the rest
+					switch {
+					case imps[string(raw)]:
+						continue
+					case len(raw) >= controlpaths.PathMax:
+						return nil, refuse(at, "imports a path of more than %d bytes", controlpaths.PathMax-1)
+					case len(imps) == maxExtra:
+						return nil, refuse(at, "has more than %d different imports", maxExtra)
+					}
+					imps[string(raw)] = true
+					imp := strings.ReplaceAll(string(raw), `\ `, " ")
 					// "@notes.md," at the end of a clause: the path as written, and without the punctuation
 					for _, imp := range []string{imp, strings.TrimRight(imp, `.,;:!?)]}'"`)} {
 						if imp == "" {
 							continue
 						}
-						ns, err := names(at, imp)
-						if err != nil {
-							return nil, fmt.Errorf("%q: %v", at, err)
-						}
-						for _, n := range ns {
-							if err := add(at, n); err != nil {
-								return nil, err
-							}
+						if err := names(at, imp, func(n string) error { return add(at, n) }); err != nil {
+							return nil, err
 						}
 					}
 				}
@@ -351,6 +399,38 @@ func controls(ws, home string) (map[string]string, error) {
 		m[k] = env
 	}
 	return m, err
+}
+
+// linkParents returns a func that gives the dirs of the links in trees that lead to the session path d, besides d's own
+// parent: not ok if they are more than maxExtra. A name through such a link is a name of d too, and Node's path.resolve,
+// which Claude may use for an import, takes ".." from the name, not from d. A link of a few bytes can lead to a path of
+// 64 KiB, so what is kept of that path is its hash (#914): two paths of one hash would only add names.
+func linkParents(trees []controlpaths.Tree) func(d string) (out []string, ok bool) {
+	type dir struct {
+		tree int
+		rel  string
+	}
+	parents, seed := map[uint64][]dir{}, maphash.MakeSeed()
+	for t := range 2 {
+		for rel := range trees[t].Links {
+			if lt, lrel, _, err := controlpaths.Resolve(trees[t].Abs(rel), trees); err == nil && lt >= 0 && !trees[lt].Opaque {
+				h, d := maphash.String(seed, trees[lt].Abs(lrel)), dir{t, path.Dir(rel)}
+				if ps := parents[h]; len(ps) <= maxExtra && !slices.Contains(ps, d) { // one past what the func takes
+					parents[h] = append(ps, d)
+				}
+			}
+		}
+	}
+	return func(d string) (out []string, ok bool) {
+		ps := parents[maphash.String(seed, d)]
+		if len(ps) > maxExtra {
+			return nil, false
+		}
+		for _, p := range ps {
+			out = append(out, trees[p.tree].Abs(p.rel))
+		}
+		return out, true
+	}
 }
 
 // claudeEnv is the state of the env map in session-home's claudeState, "" when it sets nothing. Claude Code takes each
@@ -436,17 +516,21 @@ func under(p, root string) bool {
 	return ok
 }
 
-// index is a tree's symlinks (path: target) and regular .md files.
+// index is a tree's symlinks (path: target) and regular .md files, as many as the walk's bound takes (FindRoots).
 func index(dir string) (map[string]string, []string, error) {
 	links, docs := map[string]string{}, []string(nil)
 	err := wsfs.Walk(dir, func(e wsfs.Entry) error {
 		switch {
 		case e.Mode&fs.ModeSymlink != 0:
 			l, err := e.Readlink()
+			if err != nil {
+				return err
+			}
 			links[e.Rel] = l
-			return err
+			return e.Keep(len(e.Rel) + len(l) + controlpaths.EntryCost)
 		case e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".md"):
 			docs = append(docs, e.Rel)
+			return e.Keep(len(e.Rel) + controlpaths.DocCost)
 		}
 		return nil
 	})
@@ -463,16 +547,21 @@ const (
 
 // hashCap is the largest control-path file walk hashes. A larger one is recorded by size and ctime instead: any write
 // to it moves its ctime, and a session can't set ctime back, so a change still shows (a chmod or touch shows too). It
-// also bounds what is read of an instruction file for its imports and of a git config for its includes (a var: tests
-// lower it).
+// also bounds what is read of an instruction file for its imports (a var: tests lower it).
 var hashCap int64 = 64 << 20
 
-// maxEntries and maxBytes bound one walk's manifest (names and values): a session or task makes the tree, and rootd
-// holds the manifest in its heap and in rootd.db. Past either, the attach is refused.
+// maxEntries and maxBytes bound one walk's manifest (names and values, as printed counts them): a session or task makes
+// the tree, and rootd holds the manifest in its heap and in rootd.db. Past either, the attach is refused (tooMany).
 var maxEntries, maxBytes = 50_000, 32 << 20
 
-// ErrTooMany is a control-path manifest past maxEntries or maxBytes.
-var ErrTooMany = errors.New("more control-path entries than rootd records (50000 entries or 32 MiB): remove some, then attach again")
+// printed is how many bytes s takes once it is quoted and in JSON, as a reply has it: up to six times its own. In
+// rootd.db it takes at most a fifth more.
+func printed(s string) int {
+	b, _ := json.Marshal(strconv.QuoteToASCII(s))
+	return len(b)
+}
+
+const tooMany = "has more control paths than agentbox records (50000, or 32 MiB of them)"
 
 func walk(root string, which func(rel string, d wsfs.Entry) sel) (map[string]string, error) {
 	m := map[string]string{}
@@ -491,17 +580,20 @@ func walk(root string, which func(rel string, d wsfs.Entry) sel) (map[string]str
 		case descend:
 			return nil
 		}
-		defer func() { size += len(rel) + len(m[rel]) }() // once this entry's value, if any, is in m
 		if len(m) >= maxEntries || size > maxBytes {
-			return ErrTooMany
+			return e.Stop(tooMany)
 		}
+		size += printed(rel)
+		v := ""
 		switch t := e.Mode.Type(); {
+		case t.IsDir():
+			return nil
 		case t&fs.ModeSymlink != 0:
 			l, err := e.Readlink()
 			if err != nil {
 				return err
 			}
-			m[rel] = "link " + l
+			v = "link " + l
 		case t.IsRegular():
 			f, err := e.Open()
 			if err != nil {
@@ -509,18 +601,20 @@ func walk(root string, which func(rel string, d wsfs.Entry) sel) (map[string]str
 			}
 			defer f.Close()
 			if f.Size > hashCap {
-				m[rel] = fmt.Sprintf("%s large %d %d", e.Mode.Perm(), f.Size, e.Ctime.UnixNano())
-				return nil
+				v = fmt.Sprintf("%s large %d %d", e.Mode.Perm(), f.Size, e.Ctime.UnixNano())
+				break
 			}
 			h := sha256.New()
 			if _, err := io.Copy(h, io.LimitReader(f, hashCap)); err != nil {
 				return err
 			}
-			m[rel] = e.Mode.Perm().String() + " " + hex.EncodeToString(h.Sum(nil))
-		case !t.IsDir():
-			m[rel] = "special " + t.String() // a fifo or device: unusual, so it needs an ack too
+			v = e.Mode.Perm().String() + " " + hex.EncodeToString(h.Sum(nil))
+		default:
+			v = "special " + t.String() // a fifo or device: unusual, so it needs an ack too
 		}
-		return nil
+		m[rel] = v
+		size += printed(v)
+		return e.Keep(len(rel) + len(v) + controlpaths.EntryCost)
 	})
 	return m, err
 }

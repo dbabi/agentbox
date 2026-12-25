@@ -28,7 +28,7 @@ func WaitReady(ctx context.Context, addr string) error {
 				return nil
 			}
 			last = resp.Status
-		} else {
+		} else if ctx.Err() == nil { // a request the deadline cut says nothing about the server: keep its last answer (#909)
 			last = err.Error()
 		}
 		select {

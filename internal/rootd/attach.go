@@ -97,7 +97,7 @@ func (s *server) rescan(agent string, ack bool) reply {
 	}
 	hits, err := attach.Scan(p.Workspace, time.Time{}, tokens)
 	if err != nil {
-		return reply{"ok": false, "error": escaped(err.Error())} // it can name a workspace path
+		return reply{"ok": false, "error": wayOut(err, agent, "agentbox attach rescan --agent "+agent)} // it can name a workspace path
 	}
 	if w, _ := s.watched.Load(agent); len(hits) == 0 && w != b.Session && !ack {
 		log.Printf("attach.rescan %s: clean, but rootd restarted since session %s: block kept", agent, b.Session)
@@ -125,7 +125,7 @@ func (s *server) changes(agent string) reply {
 		changed, err = attach.ControlChanges(s.db, agent, cur)
 	}
 	if err != nil {
-		return reply{"ok": false, "error": "control paths: " + escaped(err.Error())} // a walk error names a workspace path
+		return reply{"ok": false, "error": "control paths: " + wayOut(err, agent, "ask again")} // a walk error names a workspace path
 	}
 	rep := reply{"ok": true, "changes": quoted(changed)}
 	if len(changed) > 0 {
