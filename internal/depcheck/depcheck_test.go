@@ -110,6 +110,9 @@ a.b/c|=> ../c
 		{"the other lines give no pin", "go 1.26\n", "go 1.26\n\ntoolchain go1.26.12\n\ngodebug default=go1.21\n\ntool a.b/c/x\n\nignore ./x\n\n" +
 			"exclude a.b/c v1.2.2\n\nretract [v0.0.1, v0.0.2]\n", "", ""},
 		{"a line end of Windows", "go 1.26\n", "go 1.26\r\n", "", ""},
+		{"another version is excluded", "go 1.26\n", "go 1.26\n\nexclude a.b/c v1.2.2\n", "", ""},
+		{"one replace twice", "=> ../c\n", "=> ../c\n\nreplace a.b/c => ../c\n", "=> ../c\n", "=> ../c\na.b/c|=> ../c\n"},
+		{"a replace of one version beside that of the others", "=> ../c\n", "=> ../c\n\nreplace a.b/c v1.2.3 => ../d\n", "=> ../c\n", "=> ../c\na.b/c|v1.2.3 => ../d\n"},
 		{"a module in two versions", "v1.2.3\n", "v1.2.3\n\ta.b/c v1.2.4\n", "v1.2.3\n", "v1.2.3\na.b/c|v1.2.4\n"},
 		{"a version without go.mod", "c v1.2.3", "c v2.0.0+incompatible", "c|v1.2.3", "c|v2.0.0+incompatible"},
 		{"one version is replaced", "replace a.b/c =>", "replace a.b/c v1.2.3 =>", "c|=> ../c", "c|v1.2.3 => ../c"},
@@ -122,13 +125,14 @@ a.b/c|=> ../c
 		{"a branch", "v1.2.3", "main", "", "syntax at line 6"},
 		{"no version", " v1.2.3", "", "", "syntax at line 6"},
 		{"a version of another major", "v1.2.3", "v2.0.0", "", "syntax at line 6"},
-		{"no import path", "a.b/c v", "a.b//c v", "", "syntax at line 6"},
+		{"no import path", "a.b/c v", "a.b/c. v", "", "syntax at line 6"},
 		{"a path of 1,025 bytes", "\ta.b/c ", "\ta.b/" + long(1021) + " ", "", "syntax at line 6"},
 		{"a target with a version with two parts", "=> ../c", "=> x.y/z v1.0", "", "syntax at line 10"},
-		{"a target that is no import path", "=> ../c", "=> x.y//z v1.0.0", "", "syntax at line 10"},
+		{"a target that is no import path", "=> ../c", "=> x.y/z. v1.0.0", "", "syntax at line 10"},
 		{"a target that is no folder", "=> ../c", "=> x.y/z", "", "syntax at line 10"},
+		{"two targets for one module", "=> ../c\n", "=> ../c\n\nreplace a.b/c => ../d\n", "", "syntax at line 12"},
 		{"a target with a control character", "=> ../c", "=> \"../\\u0001\"", "", "syntax at line 10"},
-		{"a replaced path that is no import path", "replace a.b/c", "replace a.b//c", "", "syntax at line 10"},
+		{"a replaced path that is no import path", "replace a.b/c", "replace a.b/c.", "", "syntax at line 10"},
 		{"an unknown word", "go 1.26", "goo 1.26", "", "syntax at line 3"},
 		{"an open quote", "go 1.26", "go \"1.26", "", "syntax at line 3"},
 		{"a line of 4,097 bytes", "go 1.26\n", "go 1.26 //" + long(4087) + "\n", "", "syntax at line 3"},
@@ -148,13 +152,14 @@ replace a.b/c v1.0.0 => ../c
 `, "a.b/c|v1.0.0 => ../c\n"}.check(t, []change{
 		{"the other lines give no pin", "go 1.26\n", "go 1.26\n\ntoolchain go1.26.12\n\ngodebug default=go1.21\n", "", ""},
 		{"every version is replaced", " v1.0.0", "", "v1.0.0 => ", "=> "},
+		{"two targets for one version", "=> ../c\n", "=> ../c\n\nreplace a.b/c v1.0.0 => ../d\n", "", "syntax at line 10"},
 		{"another module is the target", "=> ../c", "=> x.y/z v1.0.0", "=> ../c", "=> x.y/z v1.0.0"},
 		{"a line of 4,096 bytes", "go 1.26\n", "go 1.26 //" + long(4086) + "\n", "", ""},
 
 		{"a version with two parts", "v1.0.0", "v1.0", "", "syntax at line 8"},
 		{"a target with a version with two parts", "=> ../c", "=> x.y/z v1.0", "", "syntax at line 8"},
-		{"a target that is no import path", "=> ../c", "=> x.y//z v1.0.0", "", "syntax at line 8"},
-		{"no import path", "a.b/c", "a.b//c", "", "syntax at line 8"},
+		{"a target that is no import path", "=> ../c", "=> x.y/z. v1.0.0", "", "syntax at line 8"},
+		{"no import path", "a.b/c", "a.b/c.", "", "syntax at line 8"},
 		{"a word of go.mod", "go 1.26\n", "go 1.26\n\nrequire a.b/c v1.0.0\n", "", "syntax at line 3"},
 		{"a line of 4,097 bytes", "go 1.26\n", "go 1.26 //" + long(4087) + "\n", "", "syntax at line 1"},
 	})
@@ -220,6 +225,8 @@ l.m/n|=> ../n
 		{"another module is the target", "=> ../g", "=> x.y/z v2.0.0+incompatible", "=> ../g", "=> x.y/z v2.0.0+incompatible"},
 		{"a target with a space", "=> ../g", "=> ../g h", "=> ../g", "=> ../g h"},
 		{"a module without a dot", "# l.m/n", "# nodot", "l.m/n", "nodot"},
+		{"a package of 1,024 bytes", "a.b/c/x\n", "a.b/c/" + long(1018) + "\n", "", ""},
+		{"a version of 1,024 bytes", "k v1.0.0", "k v1.0.0-" + long(1017), "k|v1.0.0", "k|v1.0.0-" + long(1017)},
 		{"a path of 1,016 bytes, 1,024 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1012) + " v1.0.0\ni.j/" + long(1012) + "\n",
 			"i.j/k|v1.0.0", "i.j/" + long(1012) + "|v1.0.0||vendor/i.j/" + long(1012) + "/"},
 
@@ -230,7 +237,10 @@ l.m/n|=> ../n
 		{"a space before the package", "a.b/c/x\n", " a.b/c/x\n", "", "syntax at line 5"},
 		{"a line of another form", "a.b/c/x\n", "#a.b/c/x\n", "", "syntax at line 5"},
 		{"a version with two parts", "c v1.0.0", "c v1.0", "", "syntax at line 2"},
+		{"a replaced version with two parts", "g v1.0.0 =>", "g v1.0 =>", "", "syntax at line 8"},
 		{"no version", "c v1.0.0", "c", "", "syntax at line 2"},
+		{"a package of 1,025 bytes", "a.b/c/x\n", "a.b/c/" + long(1019) + "\n", "", "syntax at line 5"},
+		{"a version of 1,025 bytes", "k v1.0.0", "k v1.0.0-" + long(1018), "", "syntax at line 11"},
 		{"two versions", "c v1.0.0", "c v1.0.0 v1.0.1", "", "syntax at line 2"},
 		{"a module that is no import path", "# i.j/k", "# i.j//k", "", "syntax at line 11"},
 		{"a target that is no folder", "=> ../g", "=> x.y/z", "", "syntax at line 8"},
@@ -241,7 +251,7 @@ l.m/n|=> ../n
 	})
 }
 
-// TestGoImports: a Go file names each path that it imports, and what comes after the imports isn't read (#952).
+// TestGoImports: a Go file names each path that it imports. After the imports only one word is read (#952).
 func TestGoImports(t *testing.T) {
 	sample{"go", GoImports, `// Package p.
 package p
@@ -302,6 +312,7 @@ foo-bar|1.0||lib/python3.14/site-packages/Foo_.Bar-1.0.dist-info/RECORD
 		{"a line of 4,096 bytes", "/etc/x", "/etc/" + long(4089), "", ""},
 
 		{"two fields", "/etc/x,,", "/etc/x,", "", "syntax at line 5"},
+		{"two fields in the first row", "SuFU,0\n", "SuFU\n", "", "syntax at line 1"},
 		{"four fields", "/etc/x,,", "/etc/x,,,", "", "syntax at line 5"},
 		{"no path", "/etc/x,,", ",,", "", "syntax at line 5"},
 		{"an open quote", "/etc/x,,", `"/etc/x,,`, "", "syntax at line 5"},
@@ -321,6 +332,10 @@ foo-bar|1.0||lib/python3.14/site-packages/Foo_.Bar-1.0.dist-info/RECORD
 		good:                     "a|1.0||lib/python3.14/site-packages/x\n",
 		"a-1.0.dist-info/RECORD": "a|1.0||x\n",
 		"x/A__b.C-1!2.0rc1.post2+l_3.dist-info/RECORD": "a-b-c|1!2.0rc1.post2+l_3||x/x\n",
+		"7_3z9-2.0RC1.dist-info/RECORD":                "7-3z9|2.0RC1||x\n",
+		"ab-1.dist-info/RECORD":                        "ab|1||x\n",
+		long(1024-len("/"+good)) + "/" + good:          "a|1.0||" + long(1024-len("/"+good)) + "/lib/python3.14/site-packages/x\n",
+		"a-1.0.dist-infox/RECORD":                      "syntax",
 		"a-1.0.dist-info/METADATA":                     "syntax",
 		"a-1.0.egg-info/RECORD":                        "syntax",
 		"a-1.0-1.dist-info/RECORD":                     "syntax",
@@ -343,7 +358,7 @@ foo-bar|1.0||lib/python3.14/site-packages/Foo_.Bar-1.0.dist-info/RECORD
 	}
 }
 
-// TestPyVenv: the pin of a pyvenv.cfg is the Python of its environment (#952).
+// TestPyVenv: the pin of a pyvenv.cfg is the Python that it names (#952).
 func TestPyVenv(t *testing.T) {
 	sample{"python", PyVenv, `home = /usr/bin
 include-system-site-packages = false
@@ -355,6 +370,7 @@ command = /usr/bin/python3 -m venv /x
 		{"a line end of Windows", "/usr/bin\ni", "/usr/bin\r\ni", "", ""},
 		{"a sign in the value", "/usr/bin\ni", "/usr/a=b\ni", "/usr/bin", "/usr/a=b"},
 		{"uv's name for the version", "version =", "version_info =", "", ""},
+		{"every sign of a version", "3.14.4", "1!3.15.0rC1+l_2", "3.14.4", "1!3.15.0rC1+l_2"},
 		{"both names", "version =", "version_info = 3.14.5\nversion =", "3.14.4", "3.14.5"},
 		{"no version", "version = 3.14.4\n", "", "3.14.4 => ", "=> "},
 		{"an empty version", "3.14.4", "", "3.14.4 => ", "=> "},
@@ -391,7 +407,7 @@ func TestParsersDisagree(t *testing.T) {
 		{"npm 11.21.3 reads packages and not Packages", "  \"dependencies\"", "  \"Packages\": {\"node_modules/foo\": {\"version\": \"6.6.6\"}, \"node_modules/evil\": {}},\n  \"dependencies\"", "", ""},
 		{"npm 11.21.3 takes the last of two versions", `"version": "1.0.0"`, `"version": "6.6.6", "version": "1.0.0"`, "", "syntax at line 4"},
 		{"npm 11.21.3 takes the last of two packages", "  \"dependencies\"", "  \"packages\": {},\n  \"dependencies\"", "", "syntax at line 6"},
-		{"npm 11.21.3 takes a path that packages lacks from dependencies", `"node_modules/foo": {`, `"node_modules/bar": {`,
+		{"npm 11.21.3 looks in dependencies for a path that packages lacks (arborist's Shrinkwrap.get)", `"node_modules/foo": {`, `"node_modules/bar": {`,
 			"foo|1.0.0|{sha512}|node_modules/foo/\n", "bar|1.0.0 => https://registry.npmjs.org/foo/-/foo-1.0.0.tgz|{sha512}|node_modules/bar/\nfoo|2.0.0||node_modules/foo/\n"},
 		{"npm 11.21.3 checks nothing with an integrity that it can't use", "{sha512}", "SHA512-" + digest(1, 64), "|{sha512}|", "||"},
 		{"npm 11.21.3 installs a package with another sha1 if it has no resolved", `"resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz", "integrity": "{sha512}"`, `"integrity": "{sha1}"`, "|{sha512}|", "||"},
@@ -400,6 +416,10 @@ func TestParsersDisagree(t *testing.T) {
 	})
 	sample{"go", GoMod, "module m\n\nrequire a.b/c v1.2.0\n", "a.b/c|v1.2.0\n"}.check(t, []change{
 		{"go 1.26.12 asks for the newest v1.2, and modfile without a fixer takes v1.2.0", "v1.2.0", "v1.2", "", "syntax at line 3"},
+		{"go 1.26.12 takes an older version in a workspace if this one is excluded", "v1.2.0\n", "v1.2.0 // indirect\n\nexclude a.b/c v1.2.0\n", "", "syntax at line 3"},
+	})
+	sample{"go", GoMod, "module m\n\nrequire gopkg.in/c.v1 v1.2.5\n", "gopkg.in/c.v1|v1.2.5\n"}.check(t, []change{
+		{"go 1.26.12 takes v1.2.0", "v1.2.5", "v1.2.5-gopkgin-v1.2.0", "", "syntax at line 3"},
 	})
 	sample{"go", GoSum, "a.b/c v1.0.0 {h1}\nd.e/f v1.0.0 {h1}\n", "a.b/c|v1.0.0|{h1}\nd.e/f|v1.0.0|{h1}\n"}.check(t, []change{
 		{"go 1.26.12 goes by the first of two hashes", "d.e/f", "a.b/c v1.0.0 {h2}\nd.e/f", "", "syntax at line 2"},
@@ -419,6 +439,9 @@ func TestParsersDisagree(t *testing.T) {
 // TestLimits: each reader takes a file of 16 MiB, and not one byte more. It gives 200,000 pins, and an error for one
 // more (#952).
 func TestLimits(t *testing.T) {
+	if MaxFile != 16777216 || MaxPins != 200000 {
+		t.Fatal(MaxFile, MaxPins)
+	}
 	npm := func(name string) string { return "node_modules/" + name }
 	for _, c := range []struct {
 		name              string
@@ -581,7 +604,7 @@ func TestCompare(t *testing.T) {
 		{"go", "1.0.0", "v1.0.0", none}, {"go", "v1.0", "v1.0.0", none}, {"go", "v1.0.0/go.mod", "v1.1.0/go.mod", none},
 
 		{"python", "1.0", "1.0", 0}, {"python", "1.0 => /usr/bin", "1.0 => /usr/bin", 0},
-		{"python", "1.0", "1.0.0", none}, {"python", "1.0", "2.0", none}, {"python", "", "", none}, {"python", "3.14.4 => /usr/bin", "3.14.4 => /x", none},
+		{"python", "1.0", "1.0.0", none}, {"python", "1.0", "2.0", none}, {"python", "", "", none}, {"python", "=> /usr/bin", "=> /usr/bin", none}, {"python", "3.14.4 => /usr/bin", "3.14.4 => /x", none},
 	} {
 		for _, swap := range []bool{false, true} {
 			a, b, want := c.a, c.b, c.want
@@ -602,8 +625,8 @@ func TestCompare(t *testing.T) {
 	}
 }
 
-// TestNoFileAccess: the readers see bytes and nothing else, so the package imports nothing that opens a file or a
-// connection (#952).
+// TestNoFileAccess: the readers see bytes and nothing else. So the package doesn't import what opens a file or a
+// connection, or another package of agentbox, which could (#952).
 func TestNoFileAccess(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	read := 0
@@ -618,7 +641,7 @@ func TestNoFileAccess(t *testing.T) {
 		for _, i := range f.Imports {
 			read++
 			path, _ := strconv.Unquote(i.Path.Value)
-			if first, _, _ := strings.Cut(path, "/"); slices.Contains([]string{"os", "net", "syscall"}, first) || path == "io/ioutil" {
+			if first, _, _ := strings.Cut(path, "/"); slices.Contains([]string{"os", "net", "syscall", "agentbox"}, first) || path == "io/ioutil" || path == "path/filepath" {
 				t.Errorf("%s imports %s", name, path)
 			}
 		}

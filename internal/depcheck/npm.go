@@ -136,10 +136,16 @@ func (t *npmTree) addPackages() error {
 			return bad
 		}
 		at := strings.LastIndex("/"+key, "/node_modules/")
-		// npm fails on a link that is no package, or that leads nowhere. An entry below a link it drops: what lies there
-		// is below the link's target
-		if p.Link && (at < 0 || !p.Resolved.ok || holds(keys, key)) {
-			return bad
+		if p.Link {
+			// npm fails on a link that is no package, or whose target has no entry. An entry below a link it drops: what
+			// lies there is below the link's target
+			to := path.Clean(p.Resolved.text)
+			if to == "." {
+				to = "" // the project
+			}
+			if at < 0 || !p.Resolved.ok || t.packages[to] == nil || holds(keys, key) {
+				return bad
+			}
 		}
 		if at < 0 {
 			continue // the project, a workspace or the target of a link: its files are the project's own
@@ -153,7 +159,7 @@ func (t *npmTree) addPackages() error {
 		}
 		pin := Pin{Name: cmp.Or(p.Name, name)}
 		if p.Link {
-			pin.Version = from("", "file:"+p.Resolved.text)
+			pin = Pin{Name: name, Version: from("", "file:"+p.Resolved.text)} // npm reads no name in this entry
 		} else {
 			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, p.InBundle)
 			if !ok {
@@ -335,7 +341,8 @@ func fetched(source string) (checked, ok bool) {
 }
 
 // isRepository says whether npm takes an address for a git repository. It does on these five hosts, unless the path is
-// one of a tarball.
+// one of a tarball. If the path has no user or no project, npm fetches it after all and checks it. The answer is still
+// true then, which costs the pin its hash and hides nothing.
 func isRepository(scheme, host, p string) bool {
 	third := append(strings.Split(p, "/"), "", "")[2]
 	switch host {

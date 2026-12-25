@@ -86,9 +86,6 @@ func (l *list) add(line int, p Pin) error {
 			return &Error{syntax, line}
 		}
 	}
-	if p.File != "" && !inside(strings.TrimSuffix(p.File, "/")) {
-		return &Error{syntax, line}
-	}
 	if len(l.pins) == MaxPins {
 		return &Error{tooMany, line}
 	}
@@ -167,7 +164,6 @@ func Owners(pins []Pin) func(path string) (Pin, bool) {
 		}
 		at[pins[i].File] = p
 	}
-	delete(at, "")
 	return func(path string) (Pin, bool) {
 		if !inside(path) {
 			return Pin{}, false
@@ -191,10 +187,10 @@ func Compare(eco, a, b string) (order int, ok bool) {
 	va, sa := sourceOf(a)
 	vb, sb := sourceOf(b)
 	switch {
-	case va == "" || vb == "" || sa != sb:
+	case sa != sb:
 		return 0, false
 	case eco == "python":
-		return 0, va == vb
+		return 0, va == vb && va != ""
 	case eco == "npm":
 		va, vb = "v"+va, "v"+vb
 	}

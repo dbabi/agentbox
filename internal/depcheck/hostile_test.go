@@ -127,7 +127,7 @@ var hostiles = []struct {
 	{"package-lock.json", "all pins of version 1", filled(lock1, `"%0*d":{"version":"1.0.0","integrity":"x"},`, `"z":{}}}`, 199_999), "200000 pins"},
 	{"package-lock.json", "more pins", numbered(lock3, `"node_modules/%d":{},`, `"":{}}}`, all), "too_many"},
 	{"package-lock.json", "more pins of version 1", numbered(lock1, `"%d":{},`, `"z":{}}}`, all), "too_many"},
-	{"package-lock.json", "links", numbered(lock3, `"node_modules/%d":{"link":true,"resolved":"x"},`, `"":{}}}`, 200_000), "200000 pins"},
+	{"package-lock.json", "links", numbered(lock3, `"node_modules/%d":{"link":true,"resolved":""},`, `"":{}}}`, 200_000), "200000 pins"},
 	{"package-lock.json", "entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, all), "0 pins"},
 	{"package-lock.json", "packages and dependencies", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"node_modules/%d":{"version":"1.0.0"},`, `"":{}},"dependencies":{`, 100_000)(), `"p%d":{"version":"1.0.0"},`, `"z":{}}}`, 99_999), "200000 pins"},
 	{"package-lock.json", "all pins below 60 packages", nested(60, "a", `"%d":{"version":"1.0.0"},`, 199_939), "200000 pins"},
@@ -135,6 +135,8 @@ var hostiles = []struct {
 	{"package-lock.json", "all pins with such a path in upper case", nested(4, strings.Repeat("N", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 199_995), "200000 pins"},
 	{"package-lock.json", "packages nested in packages", repeated(`{"lockfileVersion":1,`, `"dependencies":{"a":{`, ""), "syntax at line 1"},
 	{"package-lock.json", "4,000 packages nested in packages", nested(4000, "a", `"%d":{},`, 1), "syntax"},
+	{"package-lock.json", "4,000 packages with long names, nested below a link that leads out", numbered(lock1+`"l":{"version":"file:../x",`+
+		strings.Repeat(`"dependencies":{"`+strings.Repeat("n", 900)+`":{`, 4000)+`"dependencies":{`, `"%d":{},`, `"z":{}}`+strings.Repeat("}}", 4000)+"}}}", 1), "syntax"},
 	{"package-lock.json", "nested lists", repeated(other, "[", ""), "syntax at line 1"},
 	{"package-lock.json", "nested objects", repeated(other, `{"a":`, ""), "syntax at line 1"},
 	{"package-lock.json", "one long string", repeated(other+`"`, "a", `"}`), "0 pins"},
@@ -201,7 +203,7 @@ func TestHostileFiles(t *testing.T) {
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // for a reader that never ends
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHostileFiles$")
 		cmd.Env = append(os.Environ(), "GOMAXPROCS=2", "DEPCHECK_READER="+h.reader, "DEPCHECK_FILE="+file)
 		out, err := cmd.CombinedOutput()

@@ -282,7 +282,9 @@ func FuzzRecord(f *testing.F) {
 func rows(t *testing.T, b []byte) (out [][]string) {
 	t.Helper()
 	if bytes.Contains(b, []byte(`"`)) {
-		out, err := csv.NewReader(bytes.NewReader(b)).ReadAll()
+		r := csv.NewReader(bytes.NewReader(b))
+		r.FieldsPerRecord = 3
+		out, err := r.ReadAll()
 		if err != nil {
 			t.Fatalf("pins of a file that encoding/csv refuses: %v", err)
 		}

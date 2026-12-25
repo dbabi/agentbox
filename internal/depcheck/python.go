@@ -15,7 +15,7 @@ var (
 	// the folder of an installed package: its name and its version, both escaped, so there is one "-"
 	reDistInfo      = regexp.MustCompile(`^([A-Za-z0-9](?:[A-Za-z0-9._]*[A-Za-z0-9])?)-([A-Za-z0-9.!+_]+)\.dist-info$`)
 	rePythonVersion = regexp.MustCompile(`^[A-Za-z0-9.!+_]*$`)
-	reNameRuns      = regexp.MustCompile(`[-_.]+`)
+	reNameRuns      = regexp.MustCompile(`[_.]+`)
 )
 
 // Record reads the RECORD of one installed package. file is its own path, relative to the environment: the package's
@@ -44,7 +44,6 @@ func (l *list) record(file string, b []byte) error {
 	}
 	r := csv.NewReader(bytes.NewReader(b))
 	r.FieldsPerRecord = 3
-	r.ReuseRecord = true
 	for {
 		row, err := r.Read()
 		if err == io.EOF {
@@ -74,8 +73,7 @@ func (l *list) record(file string, b []byte) error {
 	}
 }
 
-// PyVenv reads a pyvenv.cfg: one pin for the Python that the environment runs, with the folder of its program as the
-// source.
+// PyVenv reads a pyvenv.cfg: one pin for the Python that the file names, with the folder of its program as the source.
 func PyVenv(b []byte) ([]Pin, error) { return read("python", b, (*list).pyVenv) }
 
 func (l *list) pyVenv(b []byte) error {

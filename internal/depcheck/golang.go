@@ -25,7 +25,14 @@ func (l *list) goMod(b []byte) error {
 	if err != nil {
 		return modError(err)
 	}
+	excluded := map[module.Version]bool{}
+	for _, x := range f.Exclude {
+		excluded[x.Mod] = true
+	}
 	for _, r := range f.Require {
+		if excluded[r.Mod] {
+			return &Error{syntax, r.Syntax.Start.Line} // in a workspace go then takes another version, and says nothing
+		}
 		if err := l.goModule(r.Syntax.Start.Line, r.Mod, ""); err != nil {
 			return err
 		}
@@ -60,10 +67,11 @@ func shortLines(b []byte) error {
 	return nil
 }
 
-// canonical refuses what go would look up in the network: a branch, or a version such as v1.2. With no fixer modfile
-// takes v1.2 for v1.2.0 (x/mod v0.44.0), which can be another version than go's.
+// canonical refuses a version that go takes for another one. It looks up a branch, or one such as v1.2, in the network,
+// where modfile without a fixer takes v1.2 for v1.2.0 (x/mod v0.44.0). And it takes an old form of gopkg.in's, such as
+// v2.4.0-gopkgin-v2.2.1, for v2.2.1.
 func canonical(_, version string) (string, error) {
-	if module.CanonicalVersion(version) != version {
+	if module.CanonicalVersion(version) != version || strings.Contains(version, "-gopkgin-") {
 		return "", errors.New("the version isn't canonical")
 	}
 	return version, nil
@@ -78,15 +86,20 @@ func modError(err error) error {
 }
 
 func (l *list) goReplaces(rs []*modfile.Replace) error {
+	targets := map[module.Version]module.Version{}
 	for _, r := range rs {
-		target := r.New.Path
+		line, target := r.Syntax.Start.Line, r.New.Path
+		if other, ok := targets[r.Old]; ok && other != r.New {
+			return &Error{syntax, line} // go fails on two targets for one module
+		}
+		targets[r.Old] = r.New
 		if r.New.Version != "" {
 			if !goPath(target) {
-				return &Error{syntax, r.Syntax.Start.Line}
+				return &Error{syntax, line}
 			}
 			target += " " + r.New.Version
 		}
-		if err := l.goModule(r.Syntax.Start.Line, r.Old, target); err != nil {
+		if err := l.goModule(line, r.Old, target); err != nil {
 			return err
 		}
 	}
@@ -201,8 +214,7 @@ func vendored(s string) (m module.Version, target string, ok bool) {
 func goVersion(s string) bool { return s != "" && len(s) <= maxText && module.CanonicalVersion(s) == s }
 
 // GoImports reads the paths that a Go file imports, without "C" and relative ones. It reads no further than the first
-// declaration after the imports, so the first part of a file will do, if it holds that much: an import after its end
-// isn't seen.
+// word after the imports, so the first part of a file will do, if it holds that much: an import after its end isn't seen.
 func GoImports(b []byte) ([]Pin, error) { return read("go", b, (*list).goImports) }
 
 func (l *list) goImports(b []byte) error {
@@ -217,10 +229,7 @@ func (l *list) goImports(b []byte) error {
 	}
 	for _, i := range f.Imports {
 		line := fset.PositionFor(i.Pos(), false).Line
-		p, err := strconv.Unquote(i.Path.Value)
-		if err != nil {
-			return &Error{syntax, line}
-		}
+		p, _ := strconv.Unquote(i.Path.Value) // the parser has read it, so it is a string
 		if p == "C" || p == "." || p == ".." || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
 			continue
 		}
