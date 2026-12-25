@@ -43,6 +43,7 @@ import (
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/taskrun"
 
 	_ "modernc.org/sqlite"
 )
@@ -165,7 +166,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, kernelSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, kernelSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -406,7 +407,7 @@ func Run(cfg Config) error {
 	}
 	boot, _ := fw.Clock()
 	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
-		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset,
+		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset, release: cfg.Version,
 		kernel: s.kernelWhy}
 	if ob != nil {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
@@ -803,6 +804,9 @@ type request struct {
 	Origin string `json:"origin,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	Probe  string `json:"probe,omitempty"` // gate task.stop: the isolation check a task failed (taskrun.ProbeChecks)
+	// gate task.stop: the CLI a task ended on before it ran; gate task.probed: the version of cli, which runs now (#122)
+	CLIBelowFloor *taskrun.CLISeen `json:"cliBelowFloor,omitempty"`
+	Version       string           `json:"version,omitempty"`
 	// gate task.stop (#355): the digest and length of the result the task posted, as agentboxd got it, and its
 	// task-reported denials. Raw: rootd checks them itself, and a bad one never refuses the stop (keepResult)
 	Result   json.RawMessage `json:"result,omitempty"`
@@ -942,10 +946,13 @@ func (s *server) handle(sock string, p peer, r request) reply {
 	case sock == sockGate && r.Op == "onfailure.wait":
 		return s.onfailureWait(r)
 	case sock == sockGate && r.Op == "task.probed":
-		return s.tasks.probed(r.Task)
+		return s.tasks.probed(r.Task, taskrun.CLISeen{CLI: r.CLI, Version: r.Version})
 	case sock == sockGate && r.Op == "task.stop":
 		if r.Probe != "" {
 			s.tasks.probeFailed(r.Task, r.Probe)
+		}
+		if r.CLIBelowFloor != nil {
+			s.tasks.cliBelowFloor(r.Task, *r.CLIBelowFloor)
 		}
 		s.tasks.keepResult(r.Task, r.Result, r.Reported)
 		return s.tasks.stop(r.Task, r.Reason)
@@ -1031,10 +1038,10 @@ func (s *server) admin(r request, p peer) reply {
 		return s.auditWho(r)
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
-		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the local LLM's model and
-		// instances (#287), and decide's socket (#31)
+		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
+		// the local LLM's model and instances (#287), and decide's socket (#31)
 		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
+			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
