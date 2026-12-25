@@ -362,8 +362,8 @@ var freeTexts = map[Kind]*regexp.Regexp{
 	KindFacts:       regexp.MustCompile(`/(title|body)$`),
 }
 
-// TestKindsHostile: no kind passes a value holding a control, bidi, invisible, line-separator, mark, filler or space
-// character, anywhere in it but in an agent's text (§5.4 golden tests).
+// TestKindsHostile: no kind passes a value with a control, bidi, invisible, line-separator, mark, filler or space
+// character put anywhere in it but in an agent's text (§5.4 golden tests).
 func TestKindsHostile(t *testing.T) {
 	hostile := []string{"\x1b[2J", "\u009b", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\u200b", "\u2028", "\ufeff", "\U000E0001", "\u0336",
 		"\u3164", " "}

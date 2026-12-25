@@ -326,14 +326,22 @@ func TestToolsList(t *testing.T) {
 	}
 	g := newGate(t, honest)
 	c := serve(t, &Server{Gate: NewGate(g.sock), Version: "test"})
-	hidden := []string{"bus.task.claim", "bus.lease.acquire", "bus.lease.heartbeat", "bus.lease.release"}
-	for _, name := range hidden {
-		if bytes.Contains(ops.MCPTools(), []byte(`"`+name+`"`)) {
-			t.Errorf("%s is listed", name)
+	var hidden []string
+	for _, h := range []struct{ name, args, code string }{
+		{"bus.task.claim", `{"taskId":"` + opID + `"}`, "NEEDS_SIGNATURE"},
+		{"bus.lease.acquire", `{"resource":"repo:app:main","ttlMs":60000}`, "UNKNOWN_OP"},
+		{"bus.lease.heartbeat", `{"resource":"repo:app:main","epoch":1,"ttlMs":60000}`, "UNKNOWN_OP"},
+		{"bus.lease.release", `{"resource":"repo:app:main","epoch":1}`, "UNKNOWN_OP"},
+	} {
+		hidden = append(hidden, h.name, h.name)
+		if bytes.Contains(ops.MCPTools(), []byte(`"`+h.name+`"`)) {
+			t.Errorf("%s is listed", h.name)
 		}
-		r := c.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{`+meta(Modern)+`,"name":"`+name+`","arguments":{}}}`, 2*time.Second)
-		if !strings.Contains(r, `"isError":true`) || !strings.Contains(r, "INVALID_ARGS") {
-			t.Errorf("%s: the gate's refusal comes out as %q", name, r)
+		for args, code := range map[string]string{`{}`: "INVALID_ARGS", h.args: h.code} { // honest's own answers
+			r := c.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{`+meta(Modern)+`,"name":"`+h.name+`","arguments":`+args+`}}`, 2*time.Second)
+			if !strings.Contains(r, `"isError":true`) || !strings.Contains(r, code) {
+				t.Errorf("%s with %s: the gate's refusal comes out as %q, want %s", h.name, args, r, code)
+			}
 		}
 	}
 	if got := g.methods(); !slices.Equal(got, hidden) {

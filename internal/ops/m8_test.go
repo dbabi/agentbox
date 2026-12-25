@@ -436,7 +436,7 @@ func TestMilestone8Results(t *testing.T) {
 				}
 				seen[at] = true
 				refused(op, at+" is no list", set("x"))
-				if hi == 0 { // only MaxBusTask limits it: 12,000 of the smallest artifacts take about as much
+				if hi == 0 { // only the store limits it (#33), at MaxBusTask: 12,000 of the smallest artifacts take about as much
 					passes(op, at+" with no item", set([]any{}))
 					small := map[string]any{"artifactId": "a", "parts": []any{map[string]any{"text": ""}}}
 					passes(op, at+" with 12,000 items", set(slices.Repeat([]any{small}, 12000)))

@@ -1199,7 +1199,7 @@ What is built so far has Go tests: the arguments, results and refusal codes of i
 
 ### Rules for these gates
 
-- Three scripts come with the issues that build them: `hack/clear-gate.sh` (suite `m8-clear`, #910), `hack/bus-gate.sh` (`m8-bus`, #962) and `hack/memory-gate.sh` (`m8-memory`, #965). Each runs on a fresh install: arm64, UEFI, encryption `none`.
+- Three scripts come with the issues that build them: `hack/clear-gate.sh` (suite `m8-clear`, #910), `hack/bus-gate.sh` (`m8-bus`, #962) and `hack/memory-gate.sh` (`m8-memory`, #965). Each will run on a fresh install: arm64, UEFI, encryption `none`.
 - The pull request that adds a gate writes and runs all its stages. The pull requests before it prove their part with Go tests. Each gate then adds what it proves, and what it doesn't, to this section.
 - #947 adds `hack/suites.json`, a list of every suite and its stages. Once `main` has it, a new suite or stage goes on it in the same pull request, because a test fails otherwise. A new script then takes the names of its files from the VM's architecture, as the others do.
 - A gate that passed when its pull request merged doesn't run again for a change that it can't see. #968 says what runs again after a fix.

@@ -161,8 +161,8 @@ var (
 		col{"metadata", object(nil, col{reserved + "provenance/v1", provenance})})
 )
 
-// validSubject: at most MaxSubject bytes, and a branch passes the rules that kind ref has. Git refuses a few more names,
-// such as one with a part that starts with a dot. No branch has such a name, so a clear of it finds no subject.
+// validSubject: at most MaxSubject bytes, and a branch passes gitBranch, as one of kind ref does. Git refuses a few more
+// names, such as one with a part that starts with a dot. No branch has such a name, so a clear of it finds no subject.
 func validSubject(s string) bool {
 	_, ref, isRef := strings.Cut(s, ":refs/heads/")
 	return len(s) <= MaxSubject && (!isRef || gitBranch(ref))

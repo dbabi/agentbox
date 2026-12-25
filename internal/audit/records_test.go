@@ -293,10 +293,15 @@ func TestLogHoldsNoText(t *testing.T) {
 		if !strings.Contains(plain.Detail, "keep-class string over 1024 bytes") {
 			t.Errorf("%s with the text itself: %+v", c.op, plain)
 		}
-		short := ops.Classify(o.Args, args)
-		short[c.arg] = "look"
-		if r := b.nack(from, rec(short), CodeBadRecord); r.Detail != "/args/"+c.arg+": hash-class field not in {sha256, len} form" {
-			t.Errorf("%s with a short text itself: %+v", c.op, r)
+		a, _ := json.Marshal(c.args[c.arg])
+		var same any // the arg in its own shape, with a text that fits a keep-class string
+		json.Unmarshal([]byte(strings.ReplaceAll(string(a), text, "look")), &same)
+		for _, v := range []any{"look", same} {
+			short := ops.Classify(o.Args, args)
+			short[c.arg] = v
+			if r := b.nack(from, rec(short), CodeBadRecord); r.Detail != "/args/"+c.arg+": hash-class field not in {sha256, len} form" {
+				t.Errorf("%s with a short text itself, %v: %+v", c.op, v, r)
+			}
 		}
 		b.ok(from, rec(ops.Classify(o.Args, args)))
 		want := []byte(text)

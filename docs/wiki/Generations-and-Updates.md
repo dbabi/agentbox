@@ -833,7 +833,7 @@ Upkeep:
 
 ## Command reference
 
-These commands run on the box. The binary is `/var/lib/agentbox/current/bin/agentbox`, and the name `agentbox` alone works too.
+These commands run on the box. The binary is `/var/lib/agentbox/current/bin/agentbox`. The name `agentbox` alone works too, unless you keep a file of your own at `/usr/local/bin/agentbox`.
 The commands in the first group run as the box's admin, with no `sudo`.
 
 | Command | What it does |
