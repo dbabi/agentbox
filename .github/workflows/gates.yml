@@ -4,12 +4,12 @@
 name: gates
 on:
   schedule:
-    - cron: '17 11 * * 0' # Sunday, after the nightly fuzz run, which GitHub starts up to 6 hours late
+    - cron: '17 14 * * 0' # Sunday, once the nightly fuzz run is over, also when GitHub started that one 6 hours late
   workflow_dispatch:
     inputs:
       suites: {description: "suites to run: a regular expression on hack/suites.json's names", default: '.'}
   pull_request: # a change to these runs two short suites before it merges
-    paths: [.github/workflows/gates.yml, hack/suites.json, hack/vm.sh, hack/gate.sh]
+    paths: [.github/workflows/gates.yml, hack/suites.json, hack/vm.sh, hack/gate.sh, hack/remaster-iso.sh, hack/SHA256SUMS, 'hack/vmnet/**']
 permissions:
   contents: read
 jobs:

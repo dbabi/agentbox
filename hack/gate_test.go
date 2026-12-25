@@ -350,6 +350,19 @@ func TestSuites(t *testing.T) {
 		}
 		runs[m[1]] = append(runs[m[1]], append(strings.Fields(m[2]), "")...) // "": the script ran at all
 	}
+	wf, err := os.ReadFile("../.github/workflows/gates.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := regexp.MustCompile(`'pull_request' && '\^\(([a-z0-9|-]+)\)\$'`).FindSubmatch(wf)
+	if pr == nil {
+		t.Fatal("gates.yml picks no suites by name for a pull request")
+	}
+	for _, n := range strings.Split(string(pr[1]), "|") {
+		if !names[n] {
+			t.Errorf("gates.yml runs %s on a pull request, and no suite has that name", n)
+		}
+	}
 	scripts, _ := filepath.Glob("*gate.sh")
 	for _, f := range scripts {
 		src, err := os.ReadFile(f)

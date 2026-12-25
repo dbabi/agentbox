@@ -38,7 +38,8 @@ case $ID in [0-9]) ;; *) die "AGENTBOX_VM_ID must be 0-9" ;; esac
 SSH_PORT=$((2222 + ID)) TANG_PORT=$((7500 + ID)) REL_PORT=$((7600 + ID)) TANG=agentbox-tang-$ID
 DISK="$VM/disk.qcow2"
 SERIAL=QM00001
-case $(uname -m) in x86_64|amd64) UEFI=amd64 ;; *) UEFI=arm64 ;; esac # a uefi seed's VM: the host's own architecture
+# a uefi seed's VM: the host's own architecture. uname -m says x86_64 on Apple Silicon too, to a shell under Rosetta
+case $(uname -sm) in "Linux x86_64") UEFI=amd64 ;; *) UEFI=arm64 ;; esac
 mkdir -p "$VM"
 
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }

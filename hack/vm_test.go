@@ -204,8 +204,9 @@ func TestVMFirmwareFallback(t *testing.T) {
 	}
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 	for _, h := range []struct{ machine, arch, deb, dir, code, sb, none string }{
-		{"arm64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"},
-		{"x86_64", "amd64", "ovmf-generic_2025.11-3ubuntu7.4_all.deb", "OVMF", "OVMF_CODE_4M.ms.fd", "OVMF_VARS_4M.ms.fd", "OVMF_VARS_4M.fd"},
+		{"Darwin arm64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"},
+		{"Darwin x86_64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"}, // under Rosetta
+		{"Linux x86_64", "amd64", "ovmf-generic_2025.11-3ubuntu7.4_all.deb", "OVMF", "OVMF_CODE_4M.ms.fd", "OVMF_VARS_4M.ms.fd", "OVMF_VARS_4M.fd"},
 	} {
 		fw := map[string]string{h.code: "code\n", h.sb: "vars-ms\n", h.none: "vars\n"}
 		for _, pinned := range []bool{true, false} {
@@ -242,7 +243,7 @@ func TestVMFirmwareFallback(t *testing.T) {
 			}
 			log := filepath.Join(t.TempDir(), "curl.log")
 			c := exec.Command(dash, filepath.Join(hack, "vm.sh"), "install", seed)
-			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "LOG="+log, "SECUREBOOT=", "DIRECT_KERNEL=0")
+			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_ISO_DIR="+vm, "LOG="+log, "DISKBUS=nvme", "SECUREBOOT=", "DIRECT_KERNEL=0")
 			out, _ := c.CombinedOutput()
 			c = exec.Command(dash, filepath.Join(hack, "vm.sh"), "arch")
 			c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))

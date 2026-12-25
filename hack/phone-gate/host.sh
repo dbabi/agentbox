@@ -61,7 +61,7 @@ lapprove() { mac "$1" approve --box pgbox --ssh-config "$L/ssh.conf" --key "$2" 
 # unpacks
 chrome() {
   [ -n "$CFT" ] || die "this stage runs pinned Chrome for Testing, for an Apple Silicon Mac or amd64 Linux"
-  CD=${AGENTBOX_ISO_DIR:-$VM}/cft-$CFT_VERSION
+  CD=${AGENTBOX_ISO_DIR:-$VM}/cft-$CFT-$CFT_VERSION
   CHROME="$CD/x/chrome-$CFT/$CFT_BIN"
   [ -x "$CHROME" ] || {
     rm -rf "$CD.new" && mkdir -p "$CD.new/x" &&

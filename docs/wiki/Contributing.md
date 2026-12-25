@@ -110,6 +110,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 - Use Ubuntu 26.04. The swtpm in Ubuntu 24.04 lacks an option that `hack/vm.sh` uses.
 - Keep the checkout under your home directory. Ubuntu's AppArmor profile for swtpm blocks writes to most places outside your home directory, such as `/srv` and `/opt`.
+- The gates that run an agent CLI also need `npm`.
+- The phone gate and the app exposure gate run Chrome. Its sandbox needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 - The UEFI VM is amd64 there, not arm64. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
 
 ## Repo layout
