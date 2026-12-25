@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,22 +72,6 @@ func cmdGit(args []string) error {
 	}
 	sdNotify("READY=1")
 	return s.ServeControl(ctl)
-}
-
-// ownGitStore gives git/ (a subvolume quota.Ensure makes, root's at first) to agentbox-git, mode 0700: the service
-// alone reads and writes the repos.
-func ownGitStore(dir string) error {
-	uid, gid, err := uidOf("agentbox-git")
-	if err != nil {
-		return fmt.Errorf("no agentbox-git user (sysusers.d/agentbox.conf): %v", err)
-	}
-	if uid > math.MaxInt32 || gid > math.MaxInt32 { // Lchown takes ints, and -1 there means "unchanged"
-		return fmt.Errorf("agentbox-git's uid %d or gid %d is out of range", uid, gid)
-	}
-	if err := os.Lchown(dir, int(uid), int(gid)); err != nil {
-		return err
-	}
-	return os.Chmod(dir, 0o700)
 }
 
 // cmdGitHook is `agentbox git-hook pre-receive`, the release's root-owned hook (git-hooks/pre-receive).
