@@ -41,6 +41,10 @@ ask.quote agent: no P
 ask.quote human: no P
 ask.status agent: get not_found, approve refused
 ask.status human: get not_found, approve refused
+attach.login agent: no P
+attach.login human: no P
+attach.logout agent: get not_found, approve refused
+attach.logout human: get not_found, approve refused
 attach.rescan agent: get not_found, approve refused
 attach.rescan human: get not_found, approve refused
 budget.set agent: get not_found, approve refused
