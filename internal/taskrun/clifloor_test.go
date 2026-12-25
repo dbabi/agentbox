@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -78,6 +79,16 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 	}
 	old := versionWait
 	defer func() { versionWait = old }()
+	alive := filepath.Join(t.TempDir(), "alive")
+	t.Setenv("ALIVE", alive)
+	if err := syscall.Mkfifo(alive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifo, err := syscall.Open(alive, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fifo)
 	for name, c := range map[string]struct{ script, version, err string }{
 		"below its floor":              {`echo "2.1.316 (Claude Code)"`, "2.1.316", "cli_below_floor: claude is version 2.1.316, and this release runs 2.1.317 or later"},
 		"a version, then exit 1":       {`echo "2.1.330 (Claude Code)"; exit 1`, "", "exit status 1"},
@@ -91,7 +102,7 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 		if strings.Contains(c.err, "killed") {
 			versionWait = 200 * time.Millisecond
 		}
-		fakeCLI(t, "claude", c.script)
+		fakeCLI(t, "claude", `exec 3>"$ALIVE"; `+c.script)
 		start := time.Now()
 		s, err := CheckCLI("claude")
 		if s != (CLISeen{"claude", c.version}) || (err == nil) != (c.err == "") || err != nil && (!strings.HasPrefix(err.Error(), "cli_below_floor: claude") || !strings.Contains(err.Error(), c.err)) {
@@ -99,6 +110,14 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 		}
 		if d := time.Since(start); d > 20*time.Second {
 			t.Errorf("%s: took %v", name, d)
+		}
+		// each process of the run holds the FIFO open: a read finds its end once none is left
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if n, err := syscall.Read(fifo, make([]byte, 1)); n == 0 && err == nil {
+				break
+			} else if time.Now().After(end) {
+				t.Fatalf("%s: a process of the run is left (%v)", name, err)
+			}
 		}
 	}
 	if left, err := os.ReadDir(tmp); err != nil || len(left) > 0 {

@@ -451,6 +451,7 @@ func TestTaskrunFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		var calls []string
+		var raw string
 		var res struct { // as agentboxd reads it
 			Exit, ProbeMS int
 			Output, Probe string
@@ -476,6 +477,7 @@ func TestTaskrunFloor(t *testing.T) {
 					rep = c.probed
 					req.Method += " " + string(req.Params)
 				} else {
+					raw = string(req.Params)
 					json.Unmarshal(req.Params, &res)
 				}
 				calls = append(calls, req.Method)
@@ -493,8 +495,9 @@ func TestTaskrunFloor(t *testing.T) {
 		if !slices.Equal(calls, c.calls) || !reflect.DeepEqual(res.CLIBelowFloor, c.below) {
 			t.Errorf("%s: calls %q, cliBelowFloor %+v", c.name, calls, res.CLIBelowFloor)
 		}
-		if c.below != nil && (code != 1 || res.Exit != 1 || res.Probe != "" || !strings.HasPrefix(res.Output, "cli_below_floor: "+c.cli) || res.OutputLen != len(res.Output)) {
-			t.Errorf("%s: exit %d, result %+v", c.name, code, res)
+		if c.below != nil && (code != 1 || res.Exit != 1 || res.Probe != "" || !strings.HasPrefix(res.Output, "cli_below_floor: "+c.cli) || res.OutputLen != len(res.Output) ||
+			!strings.Contains(raw, `"cliBelowFloor":{"cli":"`+c.below.CLI+`","version":"`+c.below.Version+`"}`)) {
+			t.Errorf("%s: exit %d, result %s", c.name, code, raw)
 		}
 		if slices.Contains(calls, "task.result") && (res.Exit != code || res.ProbeMS != 3) {
 			t.Errorf("%s: exit %d, result %+v", c.name, code, res)
