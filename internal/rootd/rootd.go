@@ -73,7 +73,7 @@ type Config struct {
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	OSHold         string        // AGENTBOX_TEST_OS_HOLD: while <dir>/<step> exists, an os row waits before that step (osStep; test VMs only)
 	AppHold        string        // AGENTBOX_TEST_APP_HOLD: while this file exists, an app op waits once it has its app's lock (test VMs only)
-	OSProtected    bool          // AGENTBOX_TEST_OS_PROTECTED: root's own OS change may touch protected packages (osPlan; test VMs only)
+	OSProtected    bool          // AGENTBOX_TEST_OS_PROTECTED: an OS change that root makes or a human plans may touch protected packages (osPlan; test VMs only)
 	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep and the CAS sweep (§4.1, §5.2: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path

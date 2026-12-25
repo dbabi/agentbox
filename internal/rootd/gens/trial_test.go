@@ -25,6 +25,7 @@ type box struct {
 
 const editenv = `#!/bin/sh
 echo grub-editenv $2 $3 >> "$BOX/calls"
+if [ -e "$1" ] && { [ ! -s "$1" ] || grep -q '^garbage' "$1"; }; then echo "invalid environment block" >&2; exit 1; fi
 [ "$2" != list ] || exec cat "$1"
 if [ -e "$BOX/editenv-fails" ]; then exit 1; fi
 touch "$1"
@@ -74,23 +75,28 @@ func newBox(t *testing.T) *box {
 	t.Helper()
 	b := &box{t: t, dir: t.TempDir()}
 	b.top = filepath.Join(b.dir, "top")
-	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath, &SnapshotsDir, &restoreTop, &reconciled, &dpkgStatus}
+	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath, &SnapshotsDir, &restoreTop, &reconciled, &dpkgStatus,
+		&espDir, &shimDir, &grubLib, &firmwareDir, &bootDiskFile}
 	old := make([]string, len(savedV))
 	for i, v := range savedV {
 		old[i] = *v
 	}
-	cp, al, st, ad, sv, ex, ho := checkpoint, Alert, Settled, AfterDelete, Services, exchange, Hold
+	cp, al, st, ad, sv, ex, ho, re, dc := checkpoint, Alert, Settled, AfterDelete, Services, exchange, Hold, Record, dropCache
 	t.Cleanup(func() {
 		for i, v := range savedV {
 			*v = old[i]
 		}
-		checkpoint, Alert, Settled, AfterDelete, Services, exchange, Hold = cp, al, st, ad, sv, ex, ho
+		checkpoint, Alert, Settled, AfterDelete, Services, exchange, Hold, Record, dropCache = cp, al, st, ad, sv, ex, ho, re, dc
 	})
 	checkpoint = func(string) error { return nil }
 	GensDir, Committed, GrubDir = filepath.Join(b.dir, "bootpart/agentbox/gens"), filepath.Join(b.dir, "bootpart/agentbox/committed"), filepath.Join(b.dir, "bootpart/grub")
 	StateDir, procDir = filepath.Join(b.dir, "os"), filepath.Join(b.dir, "proc")
 	lockPath = filepath.Join(StateDir, "lock")
+	espDir, shimDir, grubLib = filepath.Join(b.dir, "esp"), filepath.Join(b.dir, "lib/shim"), filepath.Join(b.dir, "lib/grub")
+	firmwareDir, bootDiskFile = filepath.Join(b.dir, "firmware"), filepath.Join(b.dir, "boot-disk")
 	SnapshotsDir, restoreTop, reconciled = filepath.Join(b.top, "@snapshots"), b.top, filepath.Join(b.dir, "reconciled")
+	dpkgStatus = filepath.Join(b.dir, "status")
+	b.write(dpkgStatus, "")
 	os.MkdirAll(SnapshotsDir, 0o755)
 	b.write(filepath.Join(b.dir, "uuids"), "0\n")
 	Services = slices.Clone(Services)
@@ -145,7 +151,7 @@ func (b *box) gen(g string) {
 // boot has the box run gen with boot id: /run is empty, and fstab's subvolumes are mounted by name.
 func (b *box) boot(gen, id string) {
 	os.Remove(reconciled)
-	m := "35 1 0:32 /@snapshots " + SnapshotsDir + " rw - btrfs /dev/x rw\n"
+	m := "35 1 0:32 /@snapshots " + SnapshotsDir + " rw - btrfs /dev/x rw\n37 1 259:1 / " + espDir + " rw - vfat /dev/y rw\n"
 	for _, s := range Services {
 		m += "36 1 0:32 /" + s.Subvol + " " + s.Dir + " rw - btrfs /dev/x rw\n"
 	}
@@ -269,6 +275,17 @@ func TestArm(t *testing.T) {
 	if q, err := ReadPending(); err != nil || *q != want {
 		t.Errorf("no reboot: pending.json = %+v, %v", q, err)
 	}
+	// and so is what the plan changes of the boot loader, and that an approver signed it (#742)
+	b = newBox(t)
+	want.NoReboot, want.BootMarks = false, BootMarks{BootChain: true, NewKernel: true, Signed: true}
+	marked := trial3
+	marked.BootMarks = want.BootMarks
+	if _, err := Arm(marked, "pnd_1", "h1", false, b.top); err != nil {
+		t.Fatal(err)
+	}
+	if q, err := ReadPending(); err != nil || *q != want {
+		t.Errorf("a plan of the boot loader: pending.json = %+v, %v", q, err)
+	}
 	// and so is what the network gave the base, a base with none of it told apart from one that was never read (#741)
 	for _, base := range []Net{{}, {Route: true, DNS: true, Tailscale: true}, {Route: true}} {
 		b = newBox(t)
@@ -279,6 +296,18 @@ func TestArm(t *testing.T) {
 		}
 		if q, err := ReadPending(); err != nil || q.Base == nil || *q.Base != base {
 			t.Errorf("a base with %+v: pending.json = %+v, %v", base, q, err)
+		}
+	}
+	// a damaged grubenv gives way to a fresh one, with one ALERT (#742). The last one's lines can be read, but not by GRUB
+	for _, env := range []string{"", "garbage\n", "garbage\nsaved_entry=agentbox-gen-2-7.0-1\n"} {
+		b = newBox(t)
+		b.write(filepath.Join(GrubDir, "grubenv"), env)
+		recs := b.records()
+		if _, err := Arm(trial3, "pnd_1", "h1", false, b.top); err != nil {
+			t.Fatal(err)
+		}
+		if env := b.grub(); env["next_entry"] != want.Entry || env["saved_entry"] != "agentbox-gen-2-7.0-1" || len(env) != 2 || !slices.Equal(*recs, []string{"grubenv_reset"}) {
+			t.Errorf("grubenv %v; ALERTs %q", env, *recs)
 		}
 	}
 
@@ -442,16 +471,19 @@ func TestSettled(t *testing.T) {
 }
 
 // TestCommitChecks: a commit writes nothing before it has checked that the box booted the trial's generation and kernel,
-// and that the trial's own GRUB settings give it the command line it booted with (§3.3 step 6, #741). A trial that fails
-// one stays pending, so the boot deadline falls back.
+// that the trial's own GRUB settings make a grub.cfg which passes GRUB's check and gives it the command line it booted
+// with, and that /bootpart has room (§3.3 step 6, #741, #742). A trial that fails one alerts and stays pending, so the
+// boot deadline falls back.
 func TestCommitChecks(t *testing.T) {
 	entry := func(cmdline string) func(b *box) {
 		return func(b *box) {
-			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig $1 >> \"$BOX/calls\"\n"+
-				"echo \"menuentry 'x' --id 'agentbox-gen-3-7.0-1' {\n linux /k "+cmdline+"\n}\"\n")
+			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig >> \"$BOX/calls\"\n"+
+				"echo \"menuentry 'x' --id 'agentbox-gen-3-7.0-1' {\n linux /k "+cmdline+"\n}\" > \"$2\"\n")
 		}
 	}
 	same := "ro rootflags=subvol=@gen-3"
+	room := commitRoom
+	defer func() { commitRoom = room }()
 	for _, tc := range []struct {
 		name  string
 		set   func(b *box)
@@ -465,10 +497,21 @@ func TestCommitChecks(t *testing.T) {
 		{"the trial's settings add an argument", entry(same + " debug"), "not committing", []string{"grub-mkconfig"}},
 		{"the trial's settings drop one", entry("rootflags=subvol=@gen-3"), "not committing", []string{"grub-mkconfig"}},
 		{"the trial's settings have no entry for it", func(b *box) {
-			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig >> \"$BOX/calls\"\n")
+			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig >> \"$BOX/calls\"\n: > \"$2\"\n")
 		},
 			"not committing", []string{"grub-mkconfig"}},
+		{"grub-mkconfig fails", func(b *box) {
+			b.write(filepath.Join(b.dir, "bin/grub-mkconfig"), "#!/bin/sh\necho grub-mkconfig >> \"$BOX/calls\"\necho 'Syntax errors are detected' >&2\nexit 1\n")
+		},
+			"Syntax errors are detected", []string{"grub-mkconfig"}},
+		{"a grub.d script writes what grub-script-check refuses", func(b *box) {
+			entry(same)(b)
+			b.write(filepath.Join(b.dir, "bin/grub-script-check"), "#!/bin/sh\necho 'syntax error' >&2\nexit 1\n")
+		},
+			"not committing", []string{"grub-mkconfig"}},
+		{"/bootpart is full", func(b *box) { entry(same)(b); commitRoom = 1 << 62 }, "not committing", []string{"grub-mkconfig"}},
 	} {
+		commitRoom = room
 		b := newBox(t)
 		b.arm()
 		b.boot("gen-3", "boot-2")
@@ -489,6 +532,7 @@ func TestCommitChecks(t *testing.T) {
 		}
 	}
 	// and the same boot, with settings that match, commits
+	commitRoom = room
 	b := newBox(t)
 	b.arm()
 	b.boot("gen-3", "boot-2")
@@ -520,11 +564,14 @@ func (b *box) files() map[string]string {
 	return all
 }
 
-// TestSettleBoot: osbuild-apply@ --settle ends a trial the box fell back from, and on the committed generation gives an
-// emptied grubenv its saved_entry back, whether a trial ended or not (#740, PLAN-9). It writes nothing that is right
-// already, and nothing at all while a trial, or another uncommitted generation, runs.
+// TestSettleBoot: osbuild-apply@ --settle ends a trial the box fell back from, and on the committed generation gives a
+// lost or damaged grubenv its saved_entry back, whether a trial ended or not (#740, PLAN-9), with an ALERT for a damaged one
+// (#742). It writes nothing that is right already, and nothing at all while a trial, or another uncommitted generation,
+// runs.
 func TestSettleBoot(t *testing.T) {
 	const c2 = "agentbox-gen-2-7.0-1"
+	set, reset := []string{"grub-editenv_set_saved_entry=" + c2, "grub-editenv_list"}, []string{"grubenv_reset"}
+	twice := slices.Concat(set, set) // the damaged one, then a fresh one
 	for _, tc := range []struct {
 		name  string
 		set   func(b *box)
@@ -532,34 +579,37 @@ func TestSettleBoot(t *testing.T) {
 		calls []string
 		over  bool // the trial ended
 		err   bool
+		recs  []string // the audit log's ALERTs
 	}{
-		{"grubenv emptied, no trial", func(b *box) { b.write(filepath.Join(GrubDir, "grubenv"), "") }, c2,
-			[]string{"grub-editenv_set_saved_entry=" + c2, "grub-editenv_list"}, false, false},
-		{"grubenv gone", func(b *box) { os.Remove(filepath.Join(GrubDir, "grubenv")) }, c2, []string{"grub-editenv_set_saved_entry=" + c2, "grub-editenv_list"}, false, false},
-		{"nothing to settle", func(*box) {}, c2, nil, false, false},
+		{"grubenv emptied, no trial", func(b *box) { b.write(filepath.Join(GrubDir, "grubenv"), "") }, c2, twice, false, false, reset},
+		{"grubenv is garbage", func(b *box) { b.env("garbage") }, c2, twice, false, false, reset},
+		{"grubenv gone", func(b *box) { os.Remove(filepath.Join(GrubDir, "grubenv")) }, c2, set, false, false, nil},
+		{"nothing to settle", func(*box) {}, c2, nil, false, false, nil},
 		{"grubenv emptied under an armed trial, so the box fell back", func(b *box) {
 			b.arm()
 			b.boot("gen-2", "boot-2")
 			b.write(filepath.Join(GrubDir, "grubenv"), "")
-		}, c2, []string{"grub-editenv_set_saved_entry=" + c2, "grub-editenv_list"}, true, false},
+		}, c2, twice, true, false, reset},
 		{"the trial runs", func(b *box) {
 			b.arm()
 			b.boot("gen-3", "boot-2")
 			b.write(filepath.Join(GrubDir, "grubenv"), "")
-		}, "", nil, false, false},
+		}, "", nil, false, false, nil},
 		{"an uncommitted generation runs", func(b *box) {
 			b.boot("gen-3", "boot-2")
 			b.write(filepath.Join(GrubDir, "grubenv"), "")
-		}, "", nil, false, false},
-		{"no committed file", func(b *box) { os.Remove(Committed); b.write(filepath.Join(GrubDir, "grubenv"), "") }, "", nil, false, true},
+		}, "", nil, false, false, nil},
+		{"no committed file", func(b *box) { os.Remove(Committed); b.write(filepath.Join(GrubDir, "grubenv"), "") }, "", nil, false, true, nil},
 		{"the write fails", func(b *box) {
 			b.write(filepath.Join(GrubDir, "grubenv"), "")
 			b.write(filepath.Join(b.dir, "editenv-fails"), "")
-		}, "", []string{"grub-editenv_set_saved_entry=" + c2}, false, true},
+		}, "", twice[:3], false, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBox(t)
 			tc.set(b)
+			var recs []string
+			Record = func(rec map[string]any) { recs = append(recs, rec["reason"].(string)) }
 			before, _ := ReadPending()
 			b.calls()
 			if err := SettleBoot(); (err != nil) != tc.err {
@@ -567,6 +617,9 @@ func TestSettleBoot(t *testing.T) {
 			}
 			if got := b.calls(); b.grub()["saved_entry"] != tc.saved || !slices.Equal(got, tc.calls) {
 				t.Errorf("saved_entry %q after %q, want %q after %q", b.grub()["saved_entry"], got, tc.saved, tc.calls)
+			}
+			if !slices.Equal(recs, tc.recs) {
+				t.Errorf("records %q, want %q", recs, tc.recs)
 			}
 			p, err := ReadPending()
 			if f, _ := ReadFailed("gen-3"); err != nil || (f != nil) != tc.over || tc.over && p != nil || !tc.over && (p == nil) != (before == nil) {
@@ -714,6 +767,7 @@ func TestApplyUnit(t *testing.T) {
 		"a commit with a bad op":   func(u *ApplyUnit) { u.Mode, u.Op = ApplyCommit, "a/b" },
 		"a build with --no-reboot": func(u *ApplyUnit) { u.NoReboot = true },
 		"a build with the flag":    func(u *ApplyUnit) { u.ServiceState = true },
+		"a signed build":           func(u *ApplyUnit) { u.Signed = true },
 		"a row's snapshots":        func(u *ApplyUnit) { u.Mode = ApplyServiceSnapshots },
 		"closure":                  func(u *ApplyUnit) { u.Closure = "x" },
 		"debs":                     func(u *ApplyUnit) { u.Debs = "/a b" },
@@ -729,6 +783,7 @@ func TestApplyUnit(t *testing.T) {
 		},
 		"a rollback's closure":     func(u *ApplyUnit) { u.Mode, u.Base = ApplyRollback, &Net{} },
 		"a rollback with the flag": func(u *ApplyUnit) { u.Mode, u.Base, u.Closure, u.ServiceState = ApplyRollback, &Net{}, "", true },
+		"a signed rollback":        func(u *ApplyUnit) { u.Mode, u.Base, u.Closure, u.Signed = ApplyRollback, &Net{}, "", true },
 		"a rollback with no base":  func(u *ApplyUnit) { u.Mode, u.Closure = ApplyRollback, "" },
 		"a unit and a closure":     func(u *ApplyUnit) { u.Action, u.Unit = "enable", "a.service" },
 		"a unit's arm":             func(u *ApplyUnit) { u.Mode, u.Base, u.Action, u.Unit = ApplyArm, &Net{}, "enable", "a.service" },
@@ -749,6 +804,9 @@ func TestApplyUnit(t *testing.T) {
 		},
 		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --closure " + h + " --entry " + base.Entry + " --service-state": func(u *ApplyUnit) {
 			u.Mode, u.Closure, u.ServiceState, u.Base = ApplyArm, h, true, &Net{} // #573
+		},
+		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --closure " + h + " --entry " + base.Entry + " --boot-chain --new-kernel --signed": func(u *ApplyUnit) {
+			u.Mode, u.Closure, u.BootMarks, u.Base = ApplyArm, h, BootMarks{BootChain: true, NewKernel: true, Signed: true}, &Net{} // #742
 		},
 		"--gen gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --arm --entry " + base.Entry: func(u *ApplyUnit) { u.Mode, u.Base = ApplyArm, &Net{} },
 		"--rollback gen-7 --op pnd_01MAGRWA7VS7S08QFZAWG0YP90 --entry " + base.Entry + " --base-dns --no-reboot": func(u *ApplyUnit) {
@@ -856,6 +914,11 @@ func TestWriteResult(t *testing.T) {
 	b.ServiceState = true
 	if err := WriteResult("pnd_1", b, nil); err != nil || read() != (Result{OK: true, Entry: trial3.Entry, ServiceState: true}) {
 		t.Errorf("a build whose plan has ntfy: %v, %+v", err, read())
+	}
+	b = trial3
+	b.BootMarks = BootMarks{BootChain: true, NewKernel: true}
+	if err := WriteResult("pnd_1", b, nil); err != nil || read() != (Result{OK: true, Entry: trial3.Entry, BootMarks: b.BootMarks}) {
+		t.Errorf("a build whose plan has shim and a kernel: %v, %+v", err, read())
 	}
 	if err := WriteResult("pnd_1", Built{}, errors.New(strings.Repeat("x", 9000))); err != nil || read() != (Result{Error: strings.Repeat("x", maxResult)}) {
 		t.Errorf("a failure: %v, %d bytes", err, len(read().Error))
