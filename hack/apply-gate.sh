@@ -3,15 +3,16 @@
 # OS runs on root's path (#740): `agentbox os apply ... --no-reboot` has rootd build it at once in osbuild-apply@, with an
 # alert in place of an approver's signature, and the gate makes the reboot. Every scenario checks that alert, once in the
 # audit chain and once to ntfy, and how rootd's row of the change ended.
-#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health ...]
-#   default: the first five, in order; proposed, signed and health run only when named
+#   hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health|bootchain ...]
+#   default: the first five, in order; proposed, signed, health and bootchain run only when named
 # uefi (default) is the arm64 VM, bios the amd64 one under TCG (hack/gate.sh's boot modes).
 # install  hack/gate.sh's unattended install and install checks.
 # setup    checks what firstboot left (gate.sh's release as /var/lib/agentbox/current, agentbox-health.timer enabled,
 #          `os mark-last-good` run, which refuses from then on), and refreshes the apt lists that a change is planned
-#          from. It sets a boot deadline of DEADLINE s (default 300) and two test hooks: root's change may touch protected
-#          packages, as these scenarios change the kernel, systemd and dracut (AGENTBOX_TEST_OS_PROTECTED), and a file
-#          keeps health from telling rootd that a trial is healthy (AGENTBOX_TEST_OS_HOLD).
+#          from. It sets a boot deadline of DEADLINE s (default 300) and two test hooks: root's change, and one that an
+#          approver signs, may touch protected packages, as these scenarios change the kernel, systemd, dracut and the boot
+#          loader (AGENTBOX_TEST_OS_PROTECTED), and a file keeps health from telling rootd that a trial is healthy
+#          (AGENTBOX_TEST_OS_HOLD).
 # cycles   holds systemd one archive version back (in place, a test fixture: the install took the newest), then gen-2
 #          removes the newest kernel and gen-3 brings it back with every systemd binary upgraded (a kernel and systemd
 #          change whose initrd dracut builds inside the nspawn), gen-4 reinstalls apt itself, over the lists and .debs its
@@ -69,6 +70,21 @@
 #          route and no DNS server at all, and with 1.5 GiB free and a reserve of 1 GiB. That pool is over 92% full: health
 #          alerts once, and a new task is refused disk_full. A stand-in for tailscale's CLI plays the tailnet: no gate box
 #          has one.
+# bootchain what a commit does to the boot loader, which all generations share (#742). First a signed change with no loader
+#          package, on a box whose grubenv nothing can read and, with UEFI, whose loader is not the packages': its arm makes
+#          a fresh grubenv, with one alert, and no loader file changes. Root's upgrade of shim-signed (grub-pc on BIOS), which
+#          nobody signed, waits with one alert, and the next signed change writes it, whatever that changes. That commit is
+#          logged (hack/powercut.sh log), and the disk then boots at every flush of its boot-chain step. With UEFI that step
+#          has shim-signed's own check look at the kernel of every kept generation. The gate signs one of them with a key
+#          named after a revoked one: here the shim before the newest is below the box's SBAT level, so the generation goes.
+#          The new loader boots, and only then takes the place of the one before it at the disk's other path. Then two signed
+#          upgrades of shim-signed, each with such a kernel: with a previous shim that this box starts, that one goes in and
+#          boots, and the generation stays; with none, the generation goes. That last loader's GRUB is cut to half: the box
+#          boots by the other path with no input, and puts the loader there back, with one alert. On BIOS the box instead
+#          boots once with GRUB's modules out of /bootpart, and a debconf answer that names another disk has the step write
+#          nothing, with one alert. Last, on both, a trial whose grub.d script makes a grub.cfg that GRUB can't read falls
+#          back, and with a grubenv that GRUB can't read the box boots the committed generation. The laptop of signed signs
+#          here too. Needs what cuts needs for its replays.
 # Every apply also checks that apt ran none of the box's update hooks: update-success-stamp stays as it was.
 # Checks print PASS/FAIL to .vm/apply-gate-<mode>[-bios].txt, command output goes to .vm/apply-gate-<mode>[-bios].log;
 # exit 1 on any FAIL. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -76,7 +92,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health ...]}
+ENC=${1:?usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [install|setup|cycles|breaks|cuts|proposed|signed|health|bootchain ...]}
 case "$ENC" in none|tpm2|tpm2+tang) ;; *) echo "usage: hack/apply-gate.sh none|tpm2|tpm2+tang [uefi|bios] [scenario ...]" >&2; exit 2 ;; esac
 shift
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
@@ -958,6 +974,14 @@ awk '$5 == "/bootpart" {n++; print; if ($6 !~ /^ro(,|$)/) rw = 1} END {exit !(n 
 EOF
 }
 
+# propose ARGS: boxadmin's os plan ARGS, with no sudo; sets OP, the row that waits for an approver's signature
+propose() {
+  vssh "$A os plan $*" >"$VM/plan.out" 2>&1 || { cat "$VM/plan.out" >>"$LOG"; die "boxadmin's os plan $* failed: $(tail -n 3 "$VM/plan.out")"; }
+  cat "$VM/plan.out" >>"$LOG"
+  OP=$(sed -n 's/^\(pnd_[0-9A-Z]*\) waits for an approver.s signature: .*/\1/p' "$VM/plan.out")
+  [ -n "$OP" ] || die "no row in the output of os plan $*"
+}
+
 # shellcheck disable=SC2034 # GENS is read by the check strings, which check evals, and TYPED by mac in host.sh
 sc_signed() {
   up
@@ -966,10 +990,7 @@ sc_signed() {
   . hack/phone-gate/host.sh
   laptop
   C=$(committed) GENS=$(vssh ls /bootpart/agentbox/gens | xargs)
-  vssh "$A os plan --install hello" >"$VM/plan.out" 2>&1 || { cat "$VM/plan.out" >>"$LOG"; die "signed: boxadmin's os plan failed: $(tail -n 3 "$VM/plan.out")"; }
-  cat "$VM/plan.out" >>"$LOG"
-  OP=$(sed -n 's/^\(pnd_[0-9A-Z]*\) waits for an approver.s signature: .*/\1/p' "$VM/plan.out")
-  [ -n "$OP" ] || die "signed: no row in the os plan output"
+  propose --install hello
   check "signed: boxadmin's os plan, with no sudo, leaves $OP pending, with nothing built and the OS lock free" '[ "$(row)" = pending ] && [ "$(vssh ls /bootpart/agentbox/gens | xargs)" = "$GENS" ] && vssh "$A os status" | grep -qx "OS lock:     free"'
   X=$(closure | head -n 1 | cut -c 1-8)
   TYPED="$(printf %s "$X" | tr 0-9a-f 1-9a-f0)\n"
@@ -1003,11 +1024,242 @@ EOF
   status
 }
 
+# signs ARGS: boxadmin's os plan ARGS, signed on this machine (laptop) once. The box builds it and boots its trial by
+# itself, and there health's word waits for let_commit, so the gate can set up what the commit finds. Sets OP, M, E and K
+signs() {
+  echo "mkdir -p $HOLD && touch $HOLD/commit" | root >>"$LOG" 2>&1 || die "os plan $*: could not hold the commit"
+  propose "$@"
+  # shellcheck disable=SC2034 # mac in host.sh types it
+  old=$(bootid) TYPED="$(closure | head -n 1 | cut -c 1-8)\n"
+  lapprove signs "$VM/id_vm" "$OP" || :
+  [ "$(cat "$L/signs.rc")" = 0 ] || die "os plan $*: $OP was not approved: $(tail -n 3 "$L/signs.err")"
+  wait_boot "$old" 1800 || die "os plan $*: the approved $OP rebooted nothing: $(row)"
+  M=$(vssh findmnt -no FSROOT /); M=${M#/@} E=$(booted); K=${E#agentbox-"$M"-}
+}
+let_commit() { echo "rm $HOLD/commit && sync" | root >>"$LOG" 2>&1 || die "could not let $M commit"; }
+# older PKG: dpkg has an older version of PKG on record, so that the archive's is an upgrade
+older() { echo "sed -i '/^Package: $1\$/,/^\$/s/^Version: .*/&~gate/' /var/lib/dpkg/status && dpkg-query -W $1 | grep '~gate\$'" | root >>"$LOG" 2>&1 || die "could not set $1 back"; }
+# other FILE OUT: OUT is the EFI program FILE with the next checksum in its PE header, which no signature covers: the same
+# program in other bytes
+other() { root >>"$LOG" 2>&1 <<EOF
+python3 -c 'import struct, sys
+b = bytearray(open(sys.argv[1], "rb").read())
+i = struct.unpack_from("<I", b, 60)[0] + 88
+b[i] = (b[i] + 1) % 256
+open(sys.argv[2], "wb").write(b)' $1 $2 && ! cmp -s $1 $2
+EOF
+}
+# loaders: the SHA-256 of all that a boot-chain step may write: each file on the ESP, or on BIOS the boot sector, the BIOS
+# boot partition and GRUB's modules
+loaders() { root <<'EOF'
+set -e
+if [ -d /sys/firmware/efi ]; then
+  cd /boot/efi
+else
+  d=/dev/$(lsblk -dno PKNAME "$(findmnt -n -o SOURCE /bootpart)")
+  # GNU's dd, into a file: the box's own dd, of uutils, can't read a device past the page cache, and a pipe hides that
+  t=$(mktemp)
+  gnudd if="$d" of="$t" iflag=direct bs=512 count=1 status=none
+  sha256sum <"$t"
+  gnudd if="$(lsblk -nrpo NAME,PARTTYPE "$d" | sed -n 's/ 21686148-6449-6e6f-744e-656564454649$//p')" of="$t" iflag=direct bs=64k status=none
+  sha256sum <"$t"
+  rm "$t"
+  cd /boot/grub/i386-pc
+fi
+find . -type f -exec sha256sum {} + | sort -k 2
+EOF
+}
+# owed: what os/bootchain.json has a later commit or boot do, or none. owes STATE: it is the write of M's packages, by STATE
+owed() { echo 'cat /var/lib/agentbox/os/bootchain.json 2>/dev/null || echo none' | root; }
+owes() { owed | grep -x "{\"bootChain\":\"$1\",\"gen\":\"$M\",\"packages\":\"[^\"]*$PKG [^\"]*\"}"; }
+# audited REASON N: within a minute, as rootd takes them from its outbox, the audit chain has N ALERTs of REASON
+audited() {
+  end=$(( $(date +%s) + 60 ))
+  until n=$(echo "cat /var/lib/agentbox/audit/*.jsonl | grep '\"type\":\"ALERT\"' | grep -c '\"reason\":\"$1\"' || :" | root); [ "$n" = "$2" ]; do
+    [ "$(date +%s)" -lt $end ] || { echo "$1: $n ALERTs, not $2"; return 1; }; sleep 3
+  done
+}
+# step: what the osbuild-apply@ units of M wrote to the journal in this boot, and checked the generations whose kernel they
+# had shim-signed's check look at
+step() { echo "journalctl -b -o cat -u osbuild-apply@$M.service" | root; }
+checked() { step | sed -n 's/^os: is-not-revoked: agentbox-\(gen-[0-9]*\)-.*/\1/p' | sort -Vu | xargs; }
+# kept: KEPT, the generations that retention leaves once the trial M has committed, and G, the oldest of them
+kept() { KEPT=$(vssh ls /bootpart/agentbox/gens | sort -V | tail -n 3 | xargs) G=${KEPT%% *}; }
+# retired N: G is gone, with the Nth such ALERT, and only the others of KEPT stay, whose kernels the check saw
+retired() { [ "$(vssh ls /bootpart/agentbox/gens | sort -V | xargs)" = "${KEPT#* }" ] && M=$G && gone && audited bootchain_retired "$1"; }
+# revoke: G's kernel gets one more signature, by a key of this gate's with the name of a key that the newest shim revokes
+revoke() { root >>"$LOG" 2>&1 <<EOF || die "could not sign the kernel of $G"
+set -e
+d=\$(mktemp -d) k=/bootpart/agentbox/gens/$G/vmlinuz-$K
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Canonical Ltd. Secure Boot Signing (2021 v3)" -keyout \$d/key -out \$d/crt
+gzip -dcf <\$k >\$d/k # arm64's is gzipped
+sbsign --key \$d/key --cert \$d/crt --output \$k \$d/k
+rm -r \$d
+sync
+! /usr/lib/shim/is-not-revoked \$k
+EOF
+}
+# esp_has DIR SHIM GRUB: EFI/DIR on the ESP has the files SHIM and GRUB as its shim and its GRUB. esp_fallback FILE: EFI/BOOT
+# has FILE as shim's fallback program, and no other waits there. no_fallback: it has none. by_ubuntu: the firmware started
+# this boot by its entry for the shim in EFI/ubuntu
+esp_has() { echo "cd /boot/efi/EFI/$1 && cmp $2 \"\$(ls | grep -ix -e shim$X.efi -e boot$X.efi)\" && cmp $3 grub$X.efi" | root; }
+esp_fallback() { echo "cmp $1 /boot/efi/EFI/BOOT/fb$X.efi && ! ls /boot/efi/EFI/BOOT/fb$X.efi.*" | root; }
+no_fallback() { echo "test ! -e /boot/efi/EFI/BOOT/fb$X.efi" | root; }
+by_ubuntu() { root <<'EOF'
+n=$(efibootmgr | sed -n 's/^BootCurrent: //p') && efibootmgr -v | grep "^Boot$n" | grep -i '\\EFI\\ubuntu\\shim'
+EOF
+}
+# loads NAME SHIM: the box, in its first boot after the commit of M, came through the new loader in EFI/ubuntu, whose shim is
+# SHIM, and rootd then has EFI/BOOT follow it
+# shellcheck disable=SC2034 # NEW is read by the check string, which check evals
+loads() {
+  NEW=$2
+  check "$1 boots the box from EFI/ubuntu" '[ "$(booted)" = "$E" ] && by_ubuntu'
+  check "$1: EFI/BOOT then follows it, with its own fallback program" 'wait_root 300 "test ! -e /var/lib/agentbox/os/bootchain.json" && step | grep -qxF "os: the new boot loader of $M booted the box" && esp_has ubuntu "$NEW" "$GRUB" && esp_has BOOT "$NEW" "$GRUB" && esp_fallback /usr/lib/shim/fb$X.efi'
+}
+again() { old=$(bootid); reboot_vm; wait_boot "$old" 900 || die "$1: no SSH"; }
+# garbage: grubenv is random bytes. health has rootd put a damaged one right, so its timer is off until the next boot
+garbage() { echo 'systemctl stop agentbox-health.timer agentbox-health.service && head -c 1024 /dev/urandom >/boot/grub/grubenv && sync && ! grub-editenv /boot/grub/grubenv list' | root >>"$LOG" 2>&1 || die "could not damage grubenv"; }
+
+# shellcheck disable=SC2034 # B, G, NOW, W1 and W2 are read by the check strings, which check evals
+sc_bootchain() {
+  r=$(hack/powercut.sh room 2>&1) || die "bootchain: $r"
+  up
+  # shellcheck source=hack/phone-gate/host.sh
+  . hack/phone-gate/host.sh
+  laptop
+  PKG=grub-pc
+  if [ "$BOOT" = uefi ]; then
+    # the box as an older release of the packages left it: their loader in other bytes
+    PKG=shim-signed X=$(vssh ls /usr/lib/shim | sed -n 's/^mm\(.*\)\.efi$/\1/p')
+    LATEST=/usr/lib/shim/shim$X.efi.signed.latest PREVIOUS=/usr/lib/shim/shim$X.efi.signed.previous GRUB=$(vssh "ls /usr/lib/grub/*-signed/grub$X.efi.signed")
+    echo "mkdir -p $HOLD" | root && other "$LATEST" $HOLD/shim && other "$GRUB" $HOLD/grub && other /usr/lib/shim/fb$X.efi $HOLD/fb || die "bootchain: could not make an older loader"
+    root >>"$LOG" 2>&1 <<EOF || die "bootchain: could not put the older loader on the ESP"
+set -e
+cd /boot/efi/EFI
+cp $HOLD/shim ubuntu/shim$X.efi
+cp $HOLD/grub ubuntu/grub$X.efi
+cp $HOLD/shim "BOOT/\$(ls BOOT | grep -ix boot$X.efi)"
+cp $HOLD/fb BOOT/fb$X.efi
+sync
+EOF
+  fi
+  B=$(loaders) || die "bootchain: could not read the boot loader's files"
+  garbage
+  N="a signed change with no loader package"
+  signs --install hello
+  check "damaged grubenv: the arm of $M wrote a fresh block, by which GRUB booted it, with one alert" '[ "$(vssh stat -c %s /boot/grub/grubenv)" = 1024 ] && vssh "grub-editenv /boot/grub/grubenv list" && audited grubenv_reset 1'
+  let_commit
+  commits "$N"
+  check "$N: no loader file changed, and nothing is owed" '[ "$(loaders)" = "$B" ] && [ "$(owed)" = none ]'
+
+  N="root's upgrade of $PKG, which nobody signed"
+  older "$PKG"
+  build --install "$PKG"
+  trial "$N"
+  check "$N: no loader file changed, and the write waits, with one alert in the audit chain and to ntfy" 'closure | grep "^Inst $PKG " && [ "$(loaders)" = "$B" ] && owes deferred && audited bootchain_deferred 1 && [ "$(step | grep -c "^agentbox: alert sent: an OS change that nobody signed has a boot loader update")" = 1 ]'
+
+  # the logged step. A tool that it runs first, on each firmware one, waits until W1 is read
+  N="the next signed change, with no loader package"
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done
+  boot_bg hack/powercut.sh log boot
+  signs --remove hello
+  kept
+  [ "$BOOT" = bios ] || revoke
+  { echo "$SHIM"; cat <<'EOF'; } | root >>"$LOG" 2>&1 || die "$N: could not hold its boot-chain step"
+for t in sbverify debconf-show; do
+  printf '%s\n' '#!/bin/sh' ': >/run/gate-bin/held; until [ -e /run/gate-bin/go ]; do sleep 0.2; done' "exec /usr/bin/$t \"\$@\"" >/run/gate-bin/$t
+  chmod 0755 /run/gate-bin/$t
+done
+EOF
+  let_commit
+  wait_root 420 "test -e /run/gate-bin/held" || die "$N: its commit never came to the boot-chain step"
+  W1=$(hack/powercut.sh at)
+  root >>"$LOG" 2>&1 <<EOF || die "$N: its commit did not end"
+touch /run/gate-bin/go
+timeout 420 sh -c 'until journalctl -b -o cat -u osbuild-apply@$M.service | grep -qxF "os: committed $E"; do sleep 0.2; done'
+EOF
+  W2=$(hack/powercut.sh at)
+  commits "$N"
+  if [ "$BOOT" = uefi ]; then
+    check "$N: shim-signed's check saw the kernel of each of $KEPT" '[ "$(checked)" = "$KEPT" ]'
+    check "$N: the newest shim refuses the kernel of $G, and this box does not start the shim before it: $G is gone, with one alert, and ${KEPT#* } stay" 'step | grep "^os: no previous shim: shim has SBAT generation " && retired 1'
+    check "$N: EFI/ubuntu has the packages' loader, and EFI/BOOT the one that booted the box, with no fallback program" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/shim" "$HOLD/grub" && no_fallback && owed | grep "^{\"written\":{\"gen\":\"$M\","'
+  else
+    NOW=$(loaders) || die "$N: could not read the boot loader's files"
+    check "$N: the boot sector loads the packages' GRUB from the other half of the BIOS boot partition, and /bootpart has its modules" 'step | grep "^os: boot disk: core.img at sector " && step | grep -x "os: boot disk: the boot sector" && for i in 1 2; do [ "$(echo "$NOW" | sed -n ${i}p)" != "$(echo "$B" | sed -n ${i}p)" ] || exit 1; done && echo "diff -rq /usr/lib/grub/i386-pc /boot/grub/i386-pc" | root && [ "$(owed)" = none ]'
+  fi
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done
+  check "logged step: a cut at every flush in log sectors $W1..$W2 boots clean and settles (powercut.sh window, boot)" 'w=$(hack/powercut.sh window "$W1" "$W2" 999) && echo "flushes $w" && hack/powercut.sh boot $w'
+  up
+  if [ "$BOOT" = uefi ]; then
+    loads "the packages' loader" "$LATEST"
+
+    N="a signed upgrade of shim-signed, with a previous shim that this box starts"
+    older shim-signed
+    signs --install shim-signed
+    kept
+    revoke
+    # the newest shim in other bytes too: with the one that the ESP has, there is nothing to write
+    echo "cp $LATEST $HOLD/latest" | root && other $HOLD/latest $HOLD/new && other $HOLD/new $HOLD/previous && echo "cp $HOLD/new $LATEST && cp $HOLD/previous $PREVIOUS && sync" | root || die "$N: could not make its shims"
+    let_commit
+    commits "$N"
+    check "$N: shim-signed's check saw the kernel of each of $KEPT, and $G, whose kernel the newest shim refuses, stays" '[ "$(checked)" = "$KEPT" ] && echo "test -e /bootpart/agentbox/gens/$G/vmlinuz-$K && grep -qF agentbox-$G- /boot/grub/grub.cfg" | root && audited bootchain_retired 1'
+    check "$N: EFI/ubuntu has the previous shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/latest" "$GRUB" && no_fallback'
+    again "$N"
+    loads "the previous shim" "$HOLD/previous"
+
+    N="a signed upgrade of shim-signed, with no previous shim"
+    older shim-signed
+    signs --install shim-signed
+    kept
+    revoke
+    # and a fallback program that is not the packages': it belongs to the loader that this one replaces
+    echo "rm $PREVIOUS && cp $HOLD/fb /boot/efi/EFI/BOOT/fb$X.efi && sync" | root || die "$N: could not hide the previous shim"
+    let_commit
+    commits "$N"
+    check "$N: $G, whose kernel the newest shim refuses, is gone and has left grub.cfg, with one alert, and ${KEPT#* } stay" '[ "$(checked)" = "$KEPT" ] && retired 2'
+    check "$N: EFI/ubuntu has the newest shim, and EFI/BOOT the loader that booted the box" 'esp_has ubuntu "$LATEST" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && no_fallback'
+    # what no cut leaves behind, as the step syncs a file before it has a name: half of the new GRUB
+    echo "f=/boot/efi/EFI/ubuntu/grub$X.efi && truncate -s \$((\$(stat -c %s \$f) / 2)) \$f && sync" | root || die "half a GRUB: could not cut it"
+    again "half a GRUB"
+    check "half a GRUB in EFI/ubuntu: the box boots the committed $E by EFI/BOOT, with no input" '[ "$(booted)" = "$E" ] && [ "$(committed)" = "$E" ] && ! by_ubuntu'
+    check "half a GRUB: rootd has the loader that booted the box put back, with its own fallback program and one alert, and the new one is not written again" 'wait_root 300 "grep didNotBoot /var/lib/agentbox/os/bootchain.json" && esp_has ubuntu "$HOLD/previous" "$GRUB" && esp_has BOOT "$HOLD/previous" "$GRUB" && esp_fallback $HOLD/fb && audited bootchain_failed 1'
+  else
+    echo 'mv /boot/grub/i386-pc /boot/grub/gate-hidden && sync' | root || die "could not hide GRUB's modules"
+    again "GRUB's modules hidden"
+    check "the box boots $E with GRUB's modules out of /bootpart: core.img has all that grub.cfg loads" '[ "$(booted)" = "$E" ] && echo "test ! -e /boot/grub/i386-pc" | root'
+    echo 'mv /boot/grub/gate-hidden /boot/grub/i386-pc && sync' | root || die "could not put GRUB's modules back"
+
+    N="a signed upgrade of grub-pc, with another disk in debconf"
+    B=$(loaders) || die "bootchain: could not read the boot loader's files"
+    older grub-pc
+    signs --install grub-pc
+    echo 'echo "grub-pc grub-pc/install_devices multiselect /dev/disk/by-id/gate-other" | debconf-set-selections && sync' | root || die "$N: could not set it"
+    let_commit
+    commits "$N"
+    check "$N: no loader file changed, and the write is owed, with one alert" '[ "$(loaders)" = "$B" ] && owes failed && audited bootchain_failed 1'
+  fi
+  rm -r "${L:?}"
+
+  N="a grub.d script whose output GRUB can't read"
+  build --reinstall --install base-files
+  with_top "printf '%s\n' '#!/bin/sh' 'echo \"if {\"' > \$T/@$M/etc/grub.d/99_gate && chmod 0755 \$T/@$M/etc/grub.d/99_gate" || die "$N: could not add it"
+  fallback "$N" $((DEADLINE + 900)) "rootflags=subvol=@$M"
+  check "$N: the commit of $M stopped before it wrote anything, with one alert, and the box is on $C as grubenv and grub.cfg say" 'h=$(echo "journalctl -b -1 -o cat -u osbuild-apply@$M.service" | root) && printf "%s\n" "$h" | grep -F "agentbox: ALERT: not committing $E: with its own GRUB settings" && [ "$(printf "%s\n" "$h" | grep -cF "agentbox: alert sent: os apply did not commit the trial")" = 1 ] && deadline_fired "$E" && vssh "grub-editenv /boot/grub/grubenv list" | grep -qx "saved_entry=$C" && echo "grub-script-check /boot/grub/grub.cfg" | root'
+
+  garbage
+  again "damaged grubenv"
+  check "damaged grubenv: GRUB boots the committed $C with no input, and rootd has a fresh one name it, with one alert; no earlier alert came twice" '[ "$(booted)" = "$C" ] && wait_root 300 "grub-editenv /boot/grub/grubenv list | grep -qx saved_entry=$C" && audited grubenv_reset 2 && audited bootchain_deferred 1 && audited bootchain_failed 1'
+}
+
 : >"$LOG"
 [ "$1" != install ] || : >"$OUT"
 [ "$ENC" != tpm2+tang ] || trap 'hack/vm.sh tang down >/dev/null 2>&1 || :' EXIT
 for s; do
-  case "$s" in install|setup|cycles|breaks|cuts|proposed|signed|health) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
+  case "$s" in install|setup|cycles|breaks|cuts|proposed|signed|health|bootchain) log "== $s ($TAG)"; "sc_$s" ;; *) die "unknown scenario $s" ;; esac
 done
 { echo "== journal: agentbox-health, agentbox-boot-deadline, rootd's OS changes (every boot; @var_log persists across generations)"
   echo 'journalctl --no-pager -o short-iso -u agentbox-health.service -u agentbox-boot-deadline.service | grep -v -e "Starting agentbox-health" -e "Deactivated successfully" -e "Finished agentbox-health"' | root

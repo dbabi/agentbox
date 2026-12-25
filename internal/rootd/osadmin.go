@@ -43,16 +43,9 @@ func (s *server) osPlan(r request, p peer) reply {
 	case r.Reinstall && o.Name != "os.pkg.install":
 		return bad("reinstall goes with os.pkg.install")
 	}
-	refused := func(rep reply) reply {
-		d, why := s.humanRefused("", rep)
-		if d.Code == ops.Busy.String() {
-			return reply{"ok": false, "denial": d, "reason": "busy", "error": "busy: " + why}
-		}
-		return reply{"ok": false, "denial": d, "error": d.Code + ": " + why}
-	}
 	ex := s.executor(o.Name)
 	if ex == nil {
-		return refused(denyBecause(floor(ops.FloorNever, "never_available", o.Name), "floor.never", "this release has no executor for "+o.Name))
+		return s.planRefused("", denyBecause(floor(ops.FloorNever, "never_available", o.Name), "floor.never", "this release has no executor for "+o.Name))
 	}
 	name := "root"
 	if !r.Now {
@@ -62,16 +55,26 @@ func (s *server) osPlan(r request, p peer) reply {
 		}
 		name = u.Username
 	}
-	c := &bindCtx{id: s.pendingID(), reinstall: r.Reinstall, protected: r.Now && s.cfg.OSProtected}
+	c := &bindCtx{id: s.pendingID(), reinstall: r.Reinstall, protected: s.cfg.OSProtected}
 	defer func() { c.ticket.Close() }()
 	b, rep := ex.Bind(s, c, args)
 	if rep != nil {
-		return refused(rep)
+		return s.planRefused("", rep)
 	}
 	if r.Now {
 		return s.osNow(o, ex, c, b, r.NoReboot)
 	}
 	return s.humanPRow(c.id, c.ticket, o, name, "", b.args, b.bound, nil, 0)
+}
+
+// planRefused is a human's answer when the binder refuses their closure, for agent's workbench or, with "", the OS: the
+// denial and its whole reason.
+func (s *server) planRefused(agent string, rep reply) reply {
+	d, why := s.humanRefused(agent, rep)
+	if d.Code == ops.Busy.String() {
+		return reply{"ok": false, "denial": d, "reason": "busy", "error": "busy: " + why}
+	}
+	return reply{"ok": false, "denial": d, "error": d.Code + ": " + why}
 }
 
 // osNow runs root's change of the OS at once: root can change the box anyway, so it needs no signature, and an ALERT and
@@ -237,9 +240,10 @@ func (s *server) commitOS(gen string) {
 }
 
 // tendOS starts the osbuild-apply@ unit that the state on disk calls for (§3.3 step 8), and waits for it: --settle when
-// the box fell back from a trial, or when grubenv's saved_entry is not the committed entry, and --fixgrub when grub.cfg
-// names a file that is gone. A running trial is left to its commit or the boot deadline. With no trial to end, so is a boot
-// of any generation but the committed one. The caller holds osUnits' leave.
+// the box fell back from a trial, when grubenv's saved_entry is not the committed entry, or when an earlier boot's commit
+// wrote a new boot loader (#742), and --fixgrub when grub.cfg names a file that is gone. A running trial is left to its
+// commit or the boot deadline. With no trial to end, so is a boot of any generation but the committed one. The caller holds
+// osUnits' leave.
 func (s *server) tendOS() error {
 	b := s.box()
 	t, err := b.pending()
@@ -259,6 +263,13 @@ func (s *server) tendOS() error {
 		saved, err := b.saved()
 		if err != nil {
 			return err
+		}
+		waits, err := b.loader()
+		if err != nil {
+			return err
+		}
+		if waits {
+			settle, why = bg, "this boot says whether the new boot loader works"
 		}
 		if saved != c {
 			settle, why = bg, fmt.Sprintf("grubenv's saved_entry is %q, not the committed %q", escaped(saved), c)

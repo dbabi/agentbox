@@ -22,14 +22,15 @@ const (
 // Plan is an OS closure as P binds it (ops' closure template, #737): its kind, the base it was planned on, each action
 // with its origin, each .deb with its hash and size, the end state, and the signed lists it came from.
 type Plan struct {
-	Kind     string
-	BaseGen  int64  // the running generation's N
-	BaseDpkg string // SHA-256 of its dpkg status
-	Entries  []Entry
-	Debs     []Deb
-	EndState []string // package:arch=version after the transaction, sorted
-	Lists    map[string]string
-	Snapshot string
+	Kind      string
+	BaseGen   int64  // the running generation's N
+	BaseDpkg  string // SHA-256 of its dpkg status
+	BaseImage string // a workbench's, in place of the generation: its image's config digest, as hex
+	Entries   []Entry
+	Debs      []Deb
+	EndState  []string // package:arch=version after the transaction, sorted
+	Lists     map[string]string
+	Snapshot  string
 }
 
 // Entry is one action of a closure (ops.KindEntries): the planner's own words from apt-get -s, and for an Inst the
@@ -221,7 +222,8 @@ func (p *Plan) ClosureHash() (string, error) { return digest(p.Entries) }
 
 // Bound is the closure's bound inputs, exactly the keys of the closure template (ops' closure): the closure hash, the
 // entries, the .debs, the base, the end state's digest (the SHA-256 of its JCS), the lists and the snapshot, as the
-// plain values P holds.
+// plain values P holds. A workbench's are the closure hash, the entries, the .debs, the base image and the snapshot: its
+// image fixes the end state, and the release pins the lists of the snapshot's time.
 func (p *Plan) Bound() (map[string]any, error) {
 	ch, err := p.ClosureHash()
 	if err != nil {
@@ -238,6 +240,9 @@ func (p *Plan) Bound() (map[string]any, error) {
 	}
 	for _, d := range p.Debs {
 		debs = append(debs, map[string]any{"file": d.File, "size": d.Size, "algo": d.Algo, "hash": d.Hash})
+	}
+	if p.Kind == KindWorkbench {
+		return map[string]any{"closureHash": ch, "entries": entries, "debs": debs, "baseImage": p.BaseImage, "snapshot": p.Snapshot}, nil
 	}
 	for k, v := range p.Lists {
 		lists[k] = v

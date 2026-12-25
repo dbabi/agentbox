@@ -1,8 +1,11 @@
 package gens
 
 import (
+	"bytes"
 	"fmt"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +27,20 @@ func RewriteBoot(fstab []byte, src string) ([]byte, error) {
 		return nil, fmt.Errorf("fstab has %d lines with mountpoint /boot, want exactly 1", n)
 	}
 	return []byte(strings.Join(lines, "")), nil
+}
+
+var reESP = regexp.MustCompile(`(?m)^[ \t]*[^#\s]\S*[ \t]+/boot/efi/?[ \t]+\S+[ \t]+\S+`)
+
+// NoFailESP adds nofail to the options of the fstab line that mounts the ESP, and keeps every other byte: a box whose ESP
+// does not mount still boots, as only the boot-chain step needs it (§3.3 step 6). A box that BIOS firmware starts has no
+// such line.
+func NoFailESP(fstab []byte) []byte {
+	return reESP.ReplaceAllFunc(fstab, func(l []byte) []byte {
+		if slices.Contains(strings.Split(string(bytes.Fields(l)[3]), ","), "nofail") {
+			return l
+		}
+		return append(slices.Clip(l), ",nofail"...)
+	})
 }
 
 // References reports whether any fstab line mounts src (the retention guard: a kept generation must not bind a

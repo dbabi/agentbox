@@ -47,16 +47,26 @@ func cmdOsbuildPull(args []string) error {
 	return pull.Run(fs.Arg(0), *arch, *test)
 }
 
-// cmdOsbuildImage is `agentbox osbuild image build-task --arch A --base sha256:HEX`, the one command an osbuild-image@
-// unit runs (#757): the task image from the inputs bound under the unit's /tmp, with no network, which rootd then checks.
-// --props prints the unit's properties, one per line, for the gate's probe unit.
+// cmdOsbuildImage is an osbuild-image@ unit's command, with no network and its inputs bound under the unit's /tmp:
+// `agentbox osbuild image build-task --arch A --base sha256:HEX` makes the task image (#757), and build-workbench
+// --closure HEX --base sha256:HEX an agent's workbench image (#758). rootd then checks what it wrote. install-debs is
+// the one step of a workbench's build, in its container. --props prints the unit's properties, one per line, for the
+// gate's probe unit.
 func cmdOsbuildImage(args []string) error {
-	if len(args) < 2 || args[1] != "build-task" {
-		return errors.New("osbuild image: expected build-task")
+	sub := ""
+	if len(args) > 1 {
+		sub = args[1]
 	}
-	fs := flag.NewFlagSet("osbuild image build-task", flag.ContinueOnError)
-	arch := fs.String("arch", "", "the box's architecture: amd64 or arm64")
+	switch {
+	case sub == "install-debs" && len(args) == 2:
+		return build.InstallDebs()
+	case sub != "build-task" && sub != "build-workbench":
+		return errors.New("osbuild image: expected build-task, build-workbench or install-debs")
+	}
+	fs := flag.NewFlagSet("osbuild image "+sub, flag.ContinueOnError)
+	arch := fs.String("arch", "", "build-task: the box's architecture, amd64 or arm64")
 	base := fs.String("base", "", "the base's config digest")
+	closure := fs.String("closure", "", "build-workbench: the hash of the closure to add")
 	props := fs.Bool("props", false, "print the unit's properties and exit")
 	if err := parse(fs, args[2:]); err != nil {
 		return err
@@ -66,6 +76,9 @@ func cmdOsbuildImage(args []string) error {
 			fmt.Println(p)
 		}
 		return nil
+	}
+	if sub == "build-workbench" {
+		return build.RunWorkbench(*base, *closure)
 	}
 	return build.Run(*arch, *base)
 }

@@ -80,11 +80,13 @@ type Job struct {
 type DebSum struct{ File, Algo, Hash string }
 
 // Built is a generation that Build made, or with Rollback a kept one: Arm sets it up for its trial, and records Base with
-// it, the running generation's Net, which Build leaves nil. ServiceState is what Pending's says.
+// it, the running generation's Net, which Build leaves nil. ServiceState and BootMarks are what Pending's say; Build
+// leaves Signed false.
 type Built struct {
 	Gen, Kernel, Entry     string
 	Base                   *Net
 	ServiceState, Rollback bool
+	BootMarks
 }
 
 // Build turns job j into gen-M (§3.3 steps 3 and 4), which nothing boots: Arm sets it up for its trial, as the last step
@@ -143,7 +145,7 @@ func Build(j Job, top string) (Built, error) {
 		return Built{}, discardBuild(top, m, err)
 	}
 	syscall.Sync() // gen-M is complete on disk before anything says it is built, or can boot it
-	return Built{Gen: m, Kernel: k, Entry: Entry(m, k), ServiceState: movesServices(j.Actions)}, nil
+	return Built{Gen: m, Kernel: k, Entry: Entry(m, k), ServiceState: movesServices(j.Actions), BootMarks: bootMarks(j.Actions)}, nil
 }
 
 // movesServices says whether a plan has the package of one of Services.
@@ -230,7 +232,7 @@ func build(j Job, root, boot string, sums []string) (string, error) {
 	if fstab, err = RewriteBoot(fstab, boot); err != nil {
 		return "", err
 	}
-	if err := WriteAtomic(filepath.Join(root, "etc/fstab"), fstab, 0o644); err != nil {
+	if err := WriteAtomic(filepath.Join(root, "etc/fstab"), NoFailESP(fstab), 0o644); err != nil {
 		return "", err
 	}
 	guards, err := units.Read(root) // the clone's protected and masked units, before anything changes in it

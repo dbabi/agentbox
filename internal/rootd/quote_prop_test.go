@@ -112,7 +112,9 @@ func newPropRig(t *testing.T) *propRig {
 	}
 	// the agent's and the box's caps never reach a quote (D-G3): the cases keep under them
 	g.budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n")
-	withPlanner(t, g.s, g.dir) // os.pkg.*'s binder plans with stand-in units (#739)
+	u := withPlanner(t, g.s, g.dir)             // os.pkg.*'s binder plans with stand-in units (#739)
+	withBench(t, g.s, u, "claude").open(t, g.s) // and workbench.add_package's on claude's image (#758)
+	g.s.tasks.cfg.Accounts = d
 	if err := g.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
@@ -220,9 +222,9 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if o.Quotable {
 			quotable = append(quotable, o)
 		}
-		// the os ops bind too (#739, #743), and app.rollback and app.remove (#752), at the share every quotable op gets: the
-		// seeded cases of the ops before them stay
-		late := strings.HasPrefix(o.Name, "os.") || o.Name == "app.rollback" || o.Name == "app.remove"
+		// the os ops bind too (#739, #743, #758), and app.rollback and app.remove (#752), at the share every quotable op
+		// gets: the seeded cases of the ops before them stay
+		late := o.Class == ops.OS || o.Name == "app.rollback" || o.Name == "app.remove"
 		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") && !late {
 			bound = append(bound, o)
 		}
@@ -351,7 +353,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			g.ans = map[string]any{"ok": true, "exists": true, "contains": true, "tip": tip}
 		}
 		args, _ := json.Marshal(filled)
-		if strings.HasPrefix(o.Name, "os.pkg.") || o.Name == "app.deploy" {
+		if o.CASBinder {
 			// the quote skips admission, which can only refuse: the submit it matches is one admission passes, so the
 			// earlier cases' asks, an os.pkg one's or a deploy's, hold no CAS slot of claude's or the box's
 			g.s.db.Exec(`DELETE FROM cas_reservations`)

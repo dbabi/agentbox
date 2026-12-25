@@ -67,7 +67,7 @@ func arm(b Built, op, plan string, noReboot bool, top string) (*Pending, error) 
 	if err != nil {
 		return nil, err
 	}
-	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base, ServiceState: b.ServiceState}
+	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base, ServiceState: b.ServiceState, BootMarks: b.BootMarks}
 	pb, _ := json.Marshal(p)
 	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
 		return nil, err
@@ -119,7 +119,8 @@ func restoreSaved(c string) error {
 }
 
 // SettleBoot is what a boot leaves to settle (§3.3 steps 6 and 8): it ends a trial the box fell back from, and on the
-// committed generation restores saved_entry. A running trial's grubenv is its commit's.
+// committed generation restores saved_entry and says whether a new boot loader booted the box (settleChain, #742). A
+// running trial's grubenv is its commit's.
 func SettleBoot() error {
 	if _, err := Settle(); err != nil {
 		return err
@@ -132,7 +133,7 @@ func SettleBoot() error {
 	if err != nil || c != Entry(gen, k) {
 		return err
 	}
-	return restoreSaved(c)
+	return errors.Join(restoreSaved(c), settleChain())
 }
 
 // Disarm ends row op's generation gen with no reboot (#29): one its reboot never came for, one that was built and never

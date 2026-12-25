@@ -145,7 +145,7 @@ func TestParseShow(t *testing.T) {
 	if q := qs["2/0"]; q.Rfer != 114688 || q.MaxRfer != 33283899392 || q.MaxExcl != 0 || len(q.Parents) != 0 {
 		t.Errorf("2/0: %+v", q)
 	}
-	if q := qs["0/269"]; q.MaxExcl != 3757886668 || q.MaxRfer != 0 || !q.hasParent(Parent) {
+	if q := qs["0/269"]; q.Excl != 16384 || q.MaxExcl != 3757886668 || q.MaxRfer != 0 || !q.hasParent(Parent) {
 		t.Errorf("0/269: %+v", q)
 	}
 	if !qs["0/272"].hasParent("2/0") || !qs["0/272"].hasParent("1/999") || qs["0/5"].hasParent(Parent) {
@@ -155,6 +155,21 @@ func TestParseShow(t *testing.T) {
 		if _, err := parseShow([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+// #758: an agent's room is what its own limit leaves, or the shared stores' if that is less, and never below zero.
+func TestAgentRoom(t *testing.T) {
+	for _, c := range []struct{ excl, max, rfer, parent, want uint64 }{
+		{30, 100, 500, 1000, 70}, {30, 100, 960, 1000, 40}, {120, 100, 500, 1000, 0}, {30, 100, 1200, 1000, 0}, {30, 100, 500, 0, 70},
+	} {
+		qs := map[string]Qgroup{"1/7": {Excl: c.excl, MaxExcl: c.max}, Parent: {Rfer: c.rfer, MaxRfer: c.parent}}
+		if got, err := agentRoom(qs, 7); err != nil || got != c.want {
+			t.Errorf("%+v: %d, %v", c, got, err)
+		}
+	}
+	if _, err := agentRoom(map[string]Qgroup{"1/7": {}, Parent: {MaxRfer: 1}}, 7); err == nil {
+		t.Error("an agent with no limit has room")
 	}
 }
 
