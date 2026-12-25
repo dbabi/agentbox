@@ -715,7 +715,8 @@ If they fail, the firmware starts the ones in `EFI/BOOT`, the path that it looks
 3. The next boot shows whether the new one works. If it started the box, it goes to `EFI/BOOT` too.
 4. If the box came up through `EFI/BOOT`, the old boot loader goes back to `EFI/ubuntu`. You get an alert, and the same new files are not tried again.
 
-A new GRUB that starts and then hangs does not fall back by itself. Pick the disk itself in the firmware's boot menu: that starts the old boot loader, unless the new shim has revoked it.
+A new GRUB that starts and then hangs does not fall back by itself. A PC's own firmware may also stop after a boot entry that fails: only VMs have been tested.
+In both cases, pick the disk itself in the firmware's boot menu. That starts the old boot loader, unless the new shim has revoked it.
 
 If the EFI system partition can't be mounted, the box still boots. The mount is then a failed unit, so no change commits until you repair it.
 
@@ -728,7 +729,7 @@ Before it writes anything, the commit checks the kernel of each generation that 
 |---|---|
 | no kernel | It is installed. |
 | the kernel that runs now | Nothing is written. |
-| only the kernels of other generations | The box gets the shim before the new one instead, which Ubuntu ships beside it. That needs a box that still starts the older shim, and one that has run a newer shim often does not. Then the new shim is installed, and those generations are deleted: they could not boot any more. |
+| only the kernels of other generations | The box gets the shim before the new one instead, which Ubuntu ships beside it. A box that has run a newer shim often no longer starts that one. In that case the new shim is installed, and those generations are deleted: they could not boot any more. |
 
 If the check fails for any other reason, nothing is written, no generation is deleted, and you get an alert.
 
