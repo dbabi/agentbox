@@ -35,6 +35,7 @@ type osUnits struct {
 	mu     sync.Mutex
 	runs   map[string]int
 	pkgs   map[string]string
+	sims   map[string]string    // what an upgrade and a full unit say apt would change
 	plans  map[string][2]string // words joined by a space: sim.txt, uris.txt
 	vers   map[string][2]string // a word's version and .deb bytes for the plan it makes
 	inst   map[string]string    // the base's version of each installed package
@@ -163,6 +164,8 @@ func (r *osUnits) unit(u osplan.Unit) error {
 			rel := fmt.Sprintf("Suite: %s\nDate: Sat, 19 Dec 2026  3:57:29 UTC\nSHA256:\n%s", s.Dist(), sums.String())
 			os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
 		}
+	case osplan.ModeUpgrade, osplan.ModeFull:
+		os.WriteFile(filepath.Join(u.Work, osplan.SimFile), []byte(r.sims[u.Mode]), 0o644)
 	case osplan.ModePlan:
 		out, ok := r.plans[strings.Join(u.Words, " ")]
 		if !ok {

@@ -112,7 +112,7 @@ func TestOSPlan(t *testing.T) {
 		{"os.rollback", `{"gen":3}`, "INVALID_ARGS ", "", "INVALID_ARGS: gen-3: the committed generation"},
 		{"os.unit.enable", `{"unit":"debug-shell.service"}`, "FLOOR_NEVER protected_unit", "", "FLOOR_NEVER: the protected floor refuses to enable debug-shell.service"},
 		{"os.unit.disable", `{"unit":"sshd.service"}`, "FLOOR_NEVER protected_unit", "", "FLOOR_NEVER: the protected floor refuses to disable sshd.service, an alias of ssh.service"},
-		{"os.update", `{}`, "FLOOR_NEVER never_available", "", "FLOOR_NEVER: this release has no executor for os.update"},
+		{"os.update", `{}`, "INVALID_ARGS ", "", "INVALID_ARGS: nothing to update"},
 		{"os.pkg.install", `{"packages":["curl"]}`, "BUSY ", "busy", "busy: the trial of agentbox-gen-4-k is pending"},
 	} {
 		if tc.reason == "busy" {
