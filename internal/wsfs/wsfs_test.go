@@ -346,6 +346,34 @@ func testReadFile(t *testing.T) {
 			t.Errorf("ReadTail(%s) = %q, want refused", rel, b)
 		}
 	}
+	os.Chmod(filepath.Join(ws, "a/f"), 0o604)
+	for rel, want := range map[string]fs.FileMode{".": fs.ModeDir, "a": fs.ModeDir, "a/f": 0o604, "a/s": fs.ModeSymlink, "l": fs.ModeSymlink, "a/fifo": fs.ModeNamedPipe} {
+		if m, err := Lstat(ws, rel); err != nil || m.Type() != want.Type() || want.IsRegular() && m != want {
+			t.Errorf("Lstat(%s) = %v, %v, want %v", rel, m, err, want)
+		}
+	}
+	for rel, want := range map[string]error{"a/none": fs.ErrNotExist, "none/f": fs.ErrNotExist, "a/f/x": unix.ENOTDIR, "l/secret": nil, "a/../a/f": fs.ErrInvalid, "/etc/passwd": fs.ErrInvalid, "": fs.ErrInvalid} {
+		if m, err := Lstat(ws, rel); err == nil || want != nil && !errors.Is(err, want) {
+			t.Errorf("Lstat(%s) = %v, %v, want refused, with %v", rel, m, err, want)
+		}
+	}
+	// #921: a file whose path is longer than a system call takes
+	d, err := os.OpenRoot(ws)
+	name := strings.Repeat("n", 250)
+	for i := 0; i < 20 && err == nil; i++ {
+		up := d
+		up.Mkdir(name, 0o755)
+		d, err = up.OpenRoot(name)
+		up.Close()
+	}
+	if err == nil {
+		err = errors.Join(d.WriteFile("f", []byte("deep"), 0o644), d.Close())
+	}
+	deep := strings.Repeat(name+"/", 20) + "f"
+	b, rerr := ReadFile(ws, deep, 4)
+	if m, lerr := Lstat(ws, deep); errors.Join(err, rerr, lerr) != nil || string(b) != "deep" || !m.IsRegular() {
+		t.Errorf("a path of %d bytes: %v, %q, %v, %v, %v", len(deep), err, b, rerr, m, lerr)
+	}
 	// the end of a file, no more than the cap, and whether anything is before it (app.logs, #752)
 	for _, c := range []struct {
 		max  int64
@@ -370,7 +398,7 @@ func testReadFile(t *testing.T) {
 // readers are the files that read an agent-writable tree from root. Each must do it through this package only. Every
 // other file that imports this package is one too, and the test finds it (#224); a new reader goes here as well, so
 // it can't drop the import unseen.
-var readers = []string{"../rootd/attach/scan.go", "../rootd/attach/control.go", "../controlpaths/controlpaths.go", "../secrets/secrets.go"}
+var readers = []string{"../rootd/attach/scan.go", "../rootd/attach/control.go", "../rootd/attach/work.go", "../controlpaths/controlpaths.go", "../secrets/secrets.go"}
 
 // importers is every non-test Go file of the module, outside this package, that imports it, as a path from here:
 // dirs named testdata or vendor, or starting with . or _, are skipped, as go skips them.
