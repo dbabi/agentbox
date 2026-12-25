@@ -190,7 +190,7 @@ func cliPins(dir string) []string {
 
 // TestCLIPins: every gate that runs a real agent CLI pins the same tarball, by name and npm spec, and SHA256SUMS holds
 // it. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code bump that
-// skips it fails here. Neither pin is below its floor (taskrun.CLIFloors, #122), as no task would run it. The checks
+// skips it fails here. No pin is below its CLI's floor (taskrun.CLIFloors, #122), as no task would run it. The checks
 // catch a gate pinned apart and a pin below its floor.
 func TestCLIPins(t *testing.T) {
 	for _, e := range cliPins(".") {
