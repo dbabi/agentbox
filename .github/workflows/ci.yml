@@ -33,8 +33,9 @@ jobs:
       # GitHub sets CI=true, so the tests that need these tools fail instead of skipping
       - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback; nodejs, with no npm: TestPageUnderNode (#354)
       # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up;
-      # -count=1, so no result replays from the test cache, which setup-go restores
-      - run: go vet ./... && go test -count=1 -json ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
+      # -count=1, so no result replays from the test cache, which setup-go restores. go test runs four packages at a time,
+      # each once, in the order named: the two that take minutes go first (#937)
+      - run: go vet ./... && go test -count=1 -json ./internal/rootd ./hack/release ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
         if: matrix.tests == 'plain'
         shell: bash # bash, not the default bash -e: -o pipefail, so a failing go test fails the step
       # the unprivileged run skips the chattr tests; root has CAP_LINUX_IMMUTABLE, so here a skip is a failure
@@ -63,11 +64,13 @@ jobs:
           grep -q -- '--- PASS: TestPowercutCheck' powercut-root.log
       # rootd and agentboxd serve each connection on its own goroutine; -count=1, so a cached pass is not a run.
       # hack/release's TestBuild (race_test.go) and internal/seccomp's TestInstallServiceBusy (race_linux_test.go) skip
-      # here: their work is in child processes, which -race doesn't see. -timeout only ends a hang: internal/rootd has
-      # taken 445 s of the 600 s that go test gives a package by default (#852).
+      # here: their work is in child processes, which -race doesn't see. -gcflags leaves out SQLite's own code, C translated
+      # to Go: its memory isn't Go's, so the detector finds nothing there, and to look took three fifths of internal/rootd's
+      # time (#937). TestRaceLeavesOutSQLite says why no other package can be left out. -timeout only ends a hang:
+      # internal/rootd took up to 445 s with SQLite in, of the 600 s that go test gives a package by default (#852).
       - name: go test -race
         if: matrix.tests == 'race'
-        run: go test -race -count=1 -timeout 20m ./...
+        run: go test -race -gcflags=modernc.org/sqlite/lib=-race=false -count=1 -timeout 20m ./internal/rootd ./...
       # a later change can run arm64 VM gates here if the arm runner has KVM
       - name: probe /dev/kvm
         if: matrix.os == 'ubuntu-26.04-arm' && matrix.tests == 'plain'
