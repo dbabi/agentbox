@@ -916,23 +916,29 @@ func TestAttachFenced(t *testing.T) {
 	}
 }
 
-// #757: an attach before the box has a task image for the agent is refused with task_image_pending, before the session
-// blocks the agent's tasks or registers a writer.
+// An attach before the box has a task image for the agent is refused with task_image_pending (#757), and one on a kernel
+// that no agent may start on with kernel_stale (#116), before the session blocks the agent's tasks or registers a writer.
 func TestAttachImagePending(t *testing.T) {
 	r := newImageRig(t, "claude")
 	quickStop(t, os.Getuid(), os.Getgid())
-	fr := &fakeRunner{run: func(attach.Session) error { t.Error("an attach ran with no image"); return nil }}
+	fr := &fakeRunner{run: func(attach.Session) error { t.Error("a refused attach ran"); return nil }}
 	s := &server{db: r.db, tasks: r.t, audit: r.t.audit, cfg: Config{AttachRoot: t.TempDir(), Attach: fr}}
-	cli, srv := pair(t)
-	go func() {
-		s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: "bash"}, nil)
-		srv.Close()
-	}()
-	out, _ := io.ReadAll(cli)
-	if !strings.Contains(string(out), `"reason":"task_image_pending"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), "agentbox status") {
-		t.Errorf("got %s", out)
-	}
-	if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 {
-		t.Errorf("a refused attach left block %+v, %v, records %v", b, err, r.recs())
+	for _, tc := range []struct{ kernel, reason, has string }{
+		{"", "task_image_pending", "agentbox status"},
+		{"no agent starts until agentbox os update", "kernel_stale", "agentbox os update"},
+	} {
+		r.t.kernel = func() string { return tc.kernel }
+		cli, srv := pair(t)
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: "bash"}, nil)
+			srv.Close()
+		}()
+		out, _ := io.ReadAll(cli)
+		if !strings.Contains(string(out), `"reason":"`+tc.reason+`"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), tc.has) {
+			t.Errorf("%s: got %s", tc.reason, out)
+		}
+		if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 {
+			t.Errorf("%s: a refused attach left block %+v, %v, records %v", tc.reason, b, err, r.recs())
+		}
 	}
 }
