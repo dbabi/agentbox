@@ -26,7 +26,7 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 
 - **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key, its canary. A task that sends its canary in a model request or a push raises an alert.
 - **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
-- **You sign risky actions (built in part).** A write to GitHub, a new egress host or an agent's change to the OS's packages waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed.
+- **You sign risky actions (built in part).** A write to GitHub, a new egress host or an agent's change to the OS waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy.
 
 ## Status
