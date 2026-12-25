@@ -17,6 +17,7 @@ import (
 
 	"agentbox/internal/approvald/wire"
 	"agentbox/internal/audit"
+	"agentbox/internal/rootd/attach"
 )
 
 // #273: the sockets come from the units, so a missing, miscounted or unexpected one is a refusal, which systemd never
@@ -230,5 +231,58 @@ func TestAuditExportServe(t *testing.T) {
 	s.stopping.Store(true)
 	if line, rest := ask(sockAdmin); !strings.Contains(line, `"reason":"stopping"`) || len(rest) != 0 {
 		t.Errorf("while rootd stops: %s, then %q", line, rest)
+	}
+}
+
+// #920: one control-path check of an agent runs at a time. Whoever asked for another waits, until they hang up; a client that
+// only ends its input still gets its reply.
+func TestChangesWait(t *testing.T) {
+	asIDs(t, nil, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &server{db: db, cfg: Config{AttachRoot: root}}
+	ask := func(agent string) (*net.UnixConn, chan struct{}) {
+		p := attach.AgentPaths(root, agent, "")
+		if err := errors.Join(os.MkdirAll(p.Workspace, 0o755), os.MkdirAll(p.SessionHome, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		cli, srv := pair(t)
+		done := make(chan struct{})
+		go func() { s.serve(sockAdmin, srv); close(done) }()
+		cli.Write([]byte(`{"op":"attach.changes","name":"` + agent + `"}` + "\n"))
+		return cli, done
+	}
+	reply := func(cli *net.UnixConn) string {
+		cli.CloseWrite()
+		b, _ := io.ReadAll(cli)
+		return string(b)
+	}
+	const none = `"changes":[]`
+	unlock := s.checks.lock("claude")
+	gone, ended := ask("claude")
+	gone.Close()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Error("a wait for the check goes on 10 s after its admin hung up")
+	}
+	cli, ended := ask("claude")
+	cli.CloseWrite()
+	other, _ := ask("codex")
+	if rep := reply(other); !strings.Contains(rep, none) {
+		t.Errorf("another agent's check: %s", rep)
+	}
+	select {
+	case <-ended:
+		t.Error("a check ran beside another of the same agent")
+	case <-time.After(300 * time.Millisecond):
+	}
+	unlock()
+	if rep := reply(cli); !strings.Contains(rep, none) {
+		t.Errorf("once the other ended: %s", rep)
 	}
 }
