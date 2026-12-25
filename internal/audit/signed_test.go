@@ -421,6 +421,7 @@ func TestClearNeedsSignature(t *testing.T) {
 		{"the admin peer", but(`"boxadmin:ssh"`, `"boxadmin:admin"`), unsigned},
 		{"a passkey's signer", but(`"boxadmin:ssh"`, `"boxadmin:pk:`+h2+`"`), unsigned},
 		{"a passkey's signature", but(sig, `,"sig":{"kind":"webauthn","authenticatorData":"AQ","clientDataJSON":"e30","signature":"AA"}`), unsigned},
+		{"a passkey's signature with a Kind too", but(sig, `,"sig":{"kind":"webauthn","Kind":"ssh"}`), unsigned},
 		{"an op id", but(clearID(1), "op_01JF00000000000000000C0001"), "belong to a pending op's records"},
 		{"no origin", but(`"origin":"admin",`, ""), "an admin op"},
 		{"an agent's origin", but(`"origin":"admin",`, `"origin":"gate",`), "an admin op"},

@@ -998,11 +998,11 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 			}
 			// only an approver's SSH signature over H clears a taint (§7, #951). auditd holds no approver key: rootd verified
 			// the signature, and its form here stops a caller that skipped the approval. signedKeys took h and bound with it
-			var sig struct{ Kind string }
+			var sig map[string]string
 			var bound struct{ Epoch int64 }
 			json.Unmarshal(r.Sig, &sig)
 			json.Unmarshal(r.Bound, &bound)
-			if sig.Kind != "ssh" || !reSSHSigner.MatchString(r.Signer) {
+			if sig["kind"] != "ssh" || !reSSHSigner.MatchString(r.Signer) {
 				return bad("taint.clear: its h must be signed by an approver's SSH key")
 			}
 			if bound.Epoch != r.TaintEpochs[target] { // bound.epoch starts at 1, so a subject with no epoch fails too
