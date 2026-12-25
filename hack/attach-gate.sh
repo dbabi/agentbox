@@ -69,7 +69,9 @@
 #          that deletes them. A check ends once its admin gives up. A session leaves a chain of 200,000 dirs in its
 #          CODEX_HOME (#979): the next attach starts, nothing of the chain is left a minute later, and rootd never has
 #          1,000 files open. Such a chain in big's workspace refuses its task, and one in its session-home its attach, and
-#          each starts once the command that the refusal gives ran. With 16 MiB left under rootd's
+#          each starts once the command that the refusal gives ran. rootd starts as fast as ever with one that an earlier
+#          rootd had moved aside, and deletes it. agent remove takes big away with one in its workspace and one in its
+#          session-home. With 16 MiB left under rootd's
 #          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
 #          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
 #          RESULT; no session unit is left; the chain verifies.
@@ -686,7 +688,7 @@ check "#979 a session leaves a chain of 200,000 dirs in its CODEX_HOME: it ends 
   typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-d2 2>&1; cat -v /tmp/gate-d2; grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d2'
 check "  ... within a minute nothing of the chain is left, and rootd never had 1,000 files open" '
   i=0; while ls -A $BH | grep "^\.agentbox-"; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done; touch /tmp/gate-opens.end; m=$(sort -n /tmp/gate-opens | tail -1); echo "rootd had up to $m files open"; [ "$m" -lt 1000 ]'
-check "  ... such a chain in the workspace refuses big'"'"'s task, with the command that deletes it; a task of at'"'"'s starts, and one of big'"'"'s once that command ran" '
+check "  ... such a chain in the workspace refuses big's task, with the command that deletes it; a task of at's starts, and one of big's once that command ran" '
   deep "$BW/a dir" && { echo true | newtask big >/tmp/gate-d3 2>&1; r=$?; cat /tmp/gate-d3; [ $r = 1 ]; } && grep -qF "is more than 256 directories deep" /tmp/gate-d3 && ran at && sh -c "$(way /tmp/gate-d3)" && ran big'
 check "  ... and one in session-home its attach, which starts once the command for it ran" '
   deep $BH/.agents/x && { $B attach --agent big --cli bash </dev/null >/tmp/gate-d4 2>&1; r=$?; cat /tmp/gate-d4; [ $r = 1 ]; } && grep -qF "is more than 256 directories deep" /tmp/gate-d4 && sh -c "$(way /tmp/gate-d4)" &&
@@ -699,6 +701,10 @@ check "  ... rootd ran through all of it with less than 1 GiB mapped, half of it
 # What Go says then depends on what it can't get: 4 times in 100 its garbage collector uses it all the same, a SIGSEGV
 check "#914 rootd's unit has LimitDATA=2G and GOMEMLIMIT=1536MiB, and its cgroup has no memory.max" 'grep -E "^Max data size +2147483648 +2147483648 " /proc/$RP/limits &&
   tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB && [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.max)" = max ]'
+t=$(date +%s); systemctl restart agentbox-rootd.service; T0=$(( $(date +%s) - t ))
+check "#979 rootd starts with such a chain that an earlier rootd had moved aside: at most 2 s later than without; a task of at's starts, and within a minute the chain is gone" '
+  deep $BH/x && chown root: $BH/x && chmod 1700 $BH/x && t=$(date +%s) && systemctl restart agentbox-rootd.service && e=$(( $(date +%s) - t )) && echo "ready after $e s, and after $T0 s without" && [ $e -le $((T0 + 2)) ] &&
+  ran at && i=0 && while [ -e $BH/x ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done'
 systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
 for a in at big; do for i in $(seq 50); do systemctl is-active -q user@$(id -u ag-$a).service && break; sleep 0.2; done; done
 echo 'while :; do date +%s > /workspace/.gate-beat; sleep 1; done' | newtask big >/tmp/gate-m1 2>&1; T1=$(tid /tmp/gate-m1)
@@ -720,6 +726,8 @@ check "audit: each attach is an INTENT, a tainted session writer of workspace:at
   [ "$(grep WRITER_ADD /tmp/gate-audit | grep "session:ses_" | grep -c "\"workspace\":\"workspace:at#$((U - 70000))\"")" -ge 3 ] &&
   [ "$(grep "\"type\":\"TAINT\"" /tmp/gate-audit | grep "session:ses_" | grep -c "\"source\":\"attach\"")" -ge 3 ] &&
   [ "$(grep WRITER_DEL /tmp/gate-audit | grep -c "session:ses_")" -ge 3 ]'
+check "#979 agent remove of big, with such a chain in its workspace and in its session-home, ends within a minute; a task of at's starts meanwhile" '
+  deep $BW/x && deep $BH/x || exit 1; t=$(date +%s); $B agent remove --name big & p=$!; ran at; r=$?; wait $p && e=$(( $(date +%s) - t )) && echo "removed after $e s" && [ $e -le 60 ] && [ $r = 0 ]'
 check "the audit chain verifies" '$B audit verify'
 check "no session unit or container is left and no unit failed" '[ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ] &&
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'
