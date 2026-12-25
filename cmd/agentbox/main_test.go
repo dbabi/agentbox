@@ -471,6 +471,15 @@ func TestSecretscanStdin(t *testing.T) {
 			t.Fatalf("secretscan %v: %s, %v; stdin left %q", tc.flags, out, err, left)
 		}
 	}
+	// a dir that no walk takes in is in the report, for rootd to name (#914); any other failure is the command's
+	os.MkdirAll(filepath.Join(ws, strings.Repeat("d/", 256)), 0o755)
+	var rep secrets.Report
+	if out, err := stdout(t, func() error { return run([]string{"secretscan", "--dir", ws}) }); err != nil || json.Unmarshal(out, &rep) != nil || rep.Stopped == nil {
+		t.Errorf("secretscan of a tree too deep: %s, %v", out, err)
+	}
+	if out, err := stdout(t, func() error { return run([]string{"secretscan", "--dir", filepath.Join(ws, "none")}) }); err == nil {
+		t.Errorf("secretscan of no dir: %s", out)
+	}
 }
 
 // fakeAdmin serves rootd-admin.sock for one test, one request a connection, and answers each with reply; got returns

@@ -1,12 +1,14 @@
 package rootd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/secrets"
+	"agentbox/internal/wsfs"
 )
 
 // #104: a planted credential blocks the next task, naming the file and type; --ack-secrets with the count lets it
@@ -441,6 +444,33 @@ func TestScanArgv(t *testing.T) {
 	}
 	if slices.Contains(strings.Fields(a), "BindPaths") {
 		t.Error("a writable bind")
+	}
+}
+
+// #914: a scan that its unit's RuntimeMaxSec= ended had too much to read, so the refusal is of the workspace, with a way out.
+// One that failed before says why. One that stopped at something in the tree is a refusal of that, though its unit succeeds
+// and its report has no hit.
+func TestScanTime(t *testing.T) {
+	bin := t.TempDir()
+	unit := func(sh string) { os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\n"+sh+"\n"), 0o755) }
+	unit("echo no unit >&2\nexit 1")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	defer func(d time.Duration) { scanTimeout = d }(scanTimeout)
+	scan := func(limit time.Duration) error {
+		scanTimeout = limit
+		_, _, err := runSecretScan(t.TempDir())(Account{Name: "claude", Workspace: "/w"}, nil, nil)
+		return err
+	}
+	if err := scan(time.Minute); err == nil || err.Error() != "the scan unit failed: exit status 1: no unit" {
+		t.Errorf("a unit that failed at once: %v", err)
+	}
+	if err := scan(0); !reflect.DeepEqual(err, &wsfs.TreeError{Root: "/w", Path: ".", Why: "takes the credential scan longer than 0s"}) {
+		t.Errorf("one that its time limit ended: %v", err)
+	}
+	rep, _ := json.Marshal(secrets.Report{Netdevs: []string{"lo"}, Stopped: &secrets.Stop{Path: []byte("a/big"), Why: wsfs.TooMany}})
+	unit("cat <<'END'\n" + string(rep) + "\nEND")
+	if err := scan(time.Minute); !reflect.DeepEqual(err, &wsfs.TreeError{Root: "/w", Path: "a/big", Why: wsfs.TooMany}) {
+		t.Errorf("one that stopped at a dir: %v", err)
 	}
 }
 
