@@ -156,6 +156,9 @@ func (r *osUnits) unit(u osplan.Unit) error {
 			status = b
 		}
 	}
+	if _, err := os.Stat(filepath.Join(u.Work, "state", "extended_states")); err == nil && len(base) == 1 {
+		return fmt.Errorf("%s unit: an image's base has the host's extended_states", u.Mode)
+	}
 	if fail != nil {
 		return fail
 	}

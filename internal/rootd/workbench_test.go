@@ -620,7 +620,8 @@ func TestWorkbenchBuild(t *testing.T) {
 
 // TestWorkbenchRecheck: an approved row's re-check, with the workbench's lock held (#758): BUSY while the quota fence is
 // up, an OS change runs or the agent's disk limit has no room for the build, STALE{stale_base} once the agent has another
-// image, and EFFECT_FAILED for another agent under the same name. None sends an INTENT, downloads or builds.
+// image, and EFFECT_FAILED for another agent under the same name, or if the room can't be read. None sends an INTENT,
+// downloads or builds.
 func TestWorkbenchRecheck(t *testing.T) {
 	r := newBenchRig(t)
 	r.box.open(t, r.s)
@@ -628,7 +629,7 @@ func TestWorkbenchRecheck(t *testing.T) {
 	fi, err := os.Stat(r.box.m.archive(im))
 	must(t, err)
 	need := uint64(8*fi.Size() + 12*6)
-	osb := r.s.osb
+	osb, room := r.s.osb, r.s.bench.room
 	for _, c := range []struct {
 		name          string
 		set, undo     func()
@@ -639,6 +640,9 @@ func TestWorkbenchRecheck(t *testing.T) {
 			r.s.osb = &osBox{pending: func() (*gens.Pending, error) { return &gens.Pending{Entry: "agentbox-gen-4-k"}, nil }}
 		}, func() { r.s.osb = osb }, "refused", "BUSY"},
 		{"a byte too little room", func() { r.box.free = need - 1 }, func() {}, "refused", "BUSY"},
+		{"no word of the room", func() {
+			r.s.bench.room = func(int) (uint64, error) { return 0, errors.New("btrfs qgroup show: exit status 1") }
+		}, func() { r.s.bench.room = room }, "refused", "EFFECT_FAILED"},
 		{"another agent of the name", func() { r.box.agents["claude"] = 70009 }, func() { r.box.agents["claude"] = 70001 }, "refused", "EFFECT_FAILED"},
 		{"a new task image", func() { r.box.upgrade(t, planBase+"\n") }, func() {}, "refused", "STALE:stale_base"},
 		{"just enough room", func() { r.box.free = need }, func() {}, "executed", ""},

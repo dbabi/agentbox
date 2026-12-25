@@ -113,6 +113,7 @@ func TestCheckOn(t *testing.T) {
 		{"another dir mode", [][]hdr{edit("usr/local/bin/", with(d("usr/local/bin/"), func(h *tar.Header) { h.Mode = 0o777 }))}, OwnPath},
 		{"a capability", [][]hdr{edit("usr/local/bin/claude", with(claude, func(h *tar.Header) { h.PAXRecords = map[string]string{"SCHILY.xattr.security.capability": "x"} }))}, OwnPath},
 		{"another link target", [][]hdr{edit("usr/local/bin/go", l("usr/local/bin/go", "/usr/bin/go", tar.TypeSymlink))}, OwnPath},
+		{"an empty file in place of a dir", [][]hdr{edit("workspace/", f("workspace", ""))}, OwnPath},
 		{"one gone", [][]hdr{edit("workspace/")}, OwnPath},
 		{"one more", [][]hdr{and(f("usr/local/bin/hello", "hello"))}, OwnPath},
 		{"a link in place of a dir above", [][]hdr{and(l("usr/local", "/etc", tar.TypeSymlink))}, OwnPath},
