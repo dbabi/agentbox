@@ -531,13 +531,22 @@ func TestRestoreDiff(t *testing.T) {
 	if same, _ := diffTrees(nodes(snap), nodes(snap)); same.text != "" || same.deletes+same.adds+same.changes != 0 {
 		t.Errorf("a tree against itself: %+v", same)
 	}
-	// a walk that fails names its path, and a name in it that holds a token as the scan shows it
+	// a walk that fails names its path without a name that holds a token: with the way out for the live tree, and none
+	// for a snapshot, which nobody can delete anything from (#914)
 	deep := filepath.Join(t.TempDir(), "deep")
 	if err := os.MkdirAll(filepath.Join(deep, gh, strings.Repeat("d/", 260)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := diffTrees(nodes(deep), nodes(snap)); err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
-		t.Errorf("a walk past 256 dirs: %v", err)
+	if _, err = diffTrees(nodes(deep), nodes(snap)); err == nil {
+		t.Fatal("a walk past 256 dirs passed")
+	}
+	for live, want := range map[string]string{
+		deep: "something below '" + deep + "' is more than 256 directories deep: delete what it doesn't need",
+		snap: `this snapshot can't be restored: "(a name holding a github-pat)/d/d/`,
+	} {
+		if msg := diffErr(err, Account{Name: "a1", Workspace: live}); !strings.HasPrefix(msg, want) || strings.Contains(msg, gh) {
+			t.Errorf("a walk past 256 dirs: %s", msg)
+		}
 	}
 
 	// the 1 MiB cut: 6000 lines of 250-byte names, then a control path last in walk order
@@ -597,7 +606,15 @@ func TestRestoreRecheck(t *testing.T) {
 	if !u.taintOf(t, undoWS).Tainted {
 		t.Error("the nested subvolume did not taint the workspace")
 	}
+	// a tree that no walk takes in has no digest to compare: refused, with the command that deletes what is too much (#914)
 	id := u.undone(t, task)
+	os.MkdirAll(filepath.Join(u.ws, "deep", strings.Repeat("d/", 256)), 0o755)
+	rep := u.approve(t, id)
+	if rep["state"] != "refused" || rep["reason"] != "EFFECT_FAILED" || u.intents(id) != 0 || u.block() != "" {
+		t.Errorf("a tree too deep: %v, %d INTENTs, block %q", rep, u.intents(id), u.block())
+	}
+	takeWayOut(t, fmt.Sprint(rep["error"]), "")
+	id = u.undone(t, task)
 	next := u.ws + ".undo-" + snap
 	os.Mkdir(next, 0o700)
 	if rep := u.approve(t, id); rep["state"] != "executed" || exists(next) || exists(filepath.Join(u.ws, "b.txt")) {
@@ -694,9 +711,25 @@ func TestRestoreRecover(t *testing.T) {
 			t.Errorf("after %s: %s %q, %d INTENTs, swapped %v, block %q", c.point, st, reason, u.intents(id), !exists(filepath.Join(u.ws, "b.txt")), u.block())
 		}
 	}
-	// a RESULT auditd doesn't ACK: the row stays executing with its block, which the sweep's reconcile lifts
+	// a tree that no walk takes in has no digest to settle by: the row and its block stay until the way out ran, and then
+	// the tree is neither (#914)
 	u.put(t, "b.txt", "two")
 	id := u.undone(t, task)
+	u.crashAt("pending.intent")
+	u.approveOnly(t, u.key, id)
+	u.wait()
+	u.s.cfg.SealCrash = nil
+	os.MkdirAll(filepath.Join(u.ws, "deep", strings.Repeat("d/", 256)), 0o755)
+	rep := u.s.reconcileRow(id)
+	if rep["retry"] != true || u.block() != "undo:"+id {
+		t.Errorf("a tree too deep: %v, block %q", rep, u.block())
+	}
+	takeWayOut(t, fmt.Sprint(rep["error"]), "")
+	if rep := u.s.reconcileRow(id); rep["state"] != "indeterminate" || u.block() != "" {
+		t.Errorf("after the way out: %v, block %q", rep, u.block())
+	}
+	// a RESULT auditd doesn't ACK: the row stays executing with its block, which the sweep's reconcile lifts
+	id = u.undone(t, task)
 	ack := u.s.audit
 	u.s.audit = func(r map[string]any) error {
 		if r["type"] == "RESULT" && r["opId"] == id {

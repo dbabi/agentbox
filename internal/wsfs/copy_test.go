@@ -179,6 +179,19 @@ func TestWalkAtRefusals(t *testing.T) {
 			t.Errorf("the copy is still there: %v", err)
 		}
 	})
+	t.Run("past the cap of all paths", func(t *testing.T) {
+		defer func(n int64) { maxPaths = n }(maxPaths)
+		maxPaths = 1000
+		ws := mk(t, func(ctx string) { // paths of 200, 400 and 600 bytes
+			os.MkdirAll(filepath.Join(ctx, strings.Repeat(strings.Repeat("d", 199)+"/", 3)), 0o755)
+		})
+		var ce *CapError
+		if _, dst, err := walkAt(t, ws, "c", lim, nil); !errors.As(err, &ce) || *ce != (CapError{"path bytes", 1000}) {
+			t.Errorf("%v", err)
+		} else if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the copy is still there: %v", err)
+		}
+	})
 	t.Run("a path past MaxPath", func(t *testing.T) {
 		ws := mk(t, func(ctx string) {
 			p := ctx

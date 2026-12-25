@@ -12,6 +12,7 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
 RUN set -eu; cd /in/archives; b=/usr/local/bin; x() { tar --no-same-owner -xzf "$@"; }; \
     x claude-linux-*.tar.gz -C "$b" claude; \
     x codex-package-*.tar.gz -C /usr/local bin/codex bin/codex-code-mode-host; \
+    x cli-linux-*.tgz -C "$b" --strip-components=2 package/bin/opencode; \
     x uv-*-linux-gnu.tar.gz -C "$b" --strip-components=1; \
     unzip -q app-*-linux-gnu.zip ast-grep -d "$b"; \
     x go[0-9]*.linux-*.tar.gz -C /opt; ln -s /opt/go/bin/go /opt/go/bin/gofmt "$b"; \
@@ -28,10 +29,11 @@ RUN set -eu; cd /in/archives; b=/usr/local/bin; x() { tar --no-same-owner -xzf "
     ln -s /opt/markitdown/bin/markitdown "$b/markitdown"
 COPY --chmod=0755 playwright-mcp /usr/local/bin/playwright-mcp
 # what rootd mounts into a task, so the read-only root has each mount point
-RUN mkdir -p /etc/claude-code /etc/codex /home/agent /opt/agentbox/exports /workspace && install -m 0644 /dev/null /usr/local/bin/agentbox
+RUN mkdir -p /etc/claude-code /etc/codex /etc/opencode /home/agent /opt/agentbox/exports /workspace && install -m 0644 /dev/null /usr/local/bin/agentbox
 # the policy files (§4.2): the bytes internal/task and internal/taskenv hold
 COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
 COPY --chmod=0644 requirements.toml /etc/codex/requirements.toml
+COPY --chmod=0644 opencode.json /etc/opencode/opencode.json
 COPY --chmod=0644 ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
 # No DNS in a task (§4.2): nothing listens on 127.0.0.1:53, so a direct lookup fails in under 1 s. Tasks run with
 # --network=none, so podman leaves this file as it is.

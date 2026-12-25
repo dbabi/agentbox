@@ -5,15 +5,18 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"agentbox/internal/canary"
+	"agentbox/internal/wsfs"
 )
 
 // tok builds a token of rule shape at run time, so no token-shaped literal sits in the repo.
@@ -278,7 +281,7 @@ func TestScanNames(t *testing.T) {
 	os.WriteFile(filepath.Join(ws, "y-"+c), nil, 0o644) // a canary only in a name: counted, and still not shown
 	in := Input{Key: bytes.Repeat([]byte{7}, KeyLen), Canaries: map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c)): true}}
 	r, err := Scan(ws, in)
-	if err != nil || r.Canaries != 1 {
+	if err != nil || r.Canaries != 1 || r.Stopped != nil {
 		t.Fatalf("Scan = %+v, %v", r, err)
 	}
 	var got []Hit
@@ -302,7 +305,42 @@ func TestScanNames(t *testing.T) {
 	}
 	deep := t.TempDir() // a walk that fails past wsfs.MaxDepth, under a dir so named
 	os.MkdirAll(filepath.Join(deep, gh, strings.Repeat("d/", 256)), 0o755)
-	if _, err := Scan(deep, Input{}); err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
+	r, err = Scan(deep, Input{})
+	if err == nil || strings.Contains(err.Error(), gh) || !strings.Contains(err.Error(), "(a name holding a github-pat)/d/d/") {
 		t.Errorf("a failed walk: %.200v", err)
+	}
+	// rootd gets the path as it is, to say what to delete (#914)
+	if want := (wsfs.TreeError{Root: "/w", Path: gh + strings.Repeat("/d", 255), Why: wsfs.TooDeep}); r.Stopped == nil || r.Stopped.Err("/w").Error() != want.Error() {
+		t.Errorf("a failed walk's stop: %.200v", r.Stopped)
+	}
+	// each dir below one so named costs the scan its path twice, as it is and as hits show it: the walk's bound counts both
+	big := t.TempDir()
+	d, err := os.OpenRoot(big)
+	for i := 0; i < 250 && err == nil; i++ {
+		name := strings.Repeat("n", 250)
+		if i == 0 {
+			name = gh
+		}
+		d.Mkdir(name, 0o755)
+		up := d
+		d, err = up.OpenRoot(name)
+		up.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for i := range 500 { // of 62 KiB each
+		d.Mkdir(strconv.Itoa(i), 0o755)
+	}
+	if r, err := Scan(big, Input{}); err == nil || r.Stopped == nil || r.Stopped.Why != wsfs.TooMany {
+		t.Errorf("too many dirs with a path that isn't shown: %.200v", err)
+	}
+	for _, bad := range []Stop{{[]byte("a"), "why"}, {nil, wsfs.TooDeep}, {[]byte("/a"), wsfs.TooDeep}, {[]byte("../a"), wsfs.TooMany}, {[]byte("a/.."), wsfs.TooMany}, {[]byte(".."), wsfs.TooMany}, {[]byte("a\x00b"), wsfs.TooMany},
+		{[]byte(strings.Repeat("a/", 1<<15-1) + "aa"), wsfs.TooMany}} { // 64 KiB, one byte more than a walk's longest
+		var te *wsfs.TreeError
+		if err := bad.Err("/w"); err == nil || errors.As(err, &te) {
+			t.Errorf("a stop no walk makes, %.200q: %.200v", bad, err)
+		}
 	}
 }

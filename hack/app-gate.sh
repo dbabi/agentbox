@@ -53,7 +53,8 @@
 #          again get and lose their accounts; the app container switched to Network=host (a drop-in on its unit) exits
 #          78 before its command runs: EFFECT_FAILED, the row failed, the pod stopped, one ALERT app_failed; without
 #          the drop-in it runs again; a restart of rootd or the firewall and a rootd crash leave it running and
-#          watched; a rootd crash during an app.restart leaves the op settled and the app's row, units and run dirs in
+#          watched; rootd restarted while the quota fence is up runs it again after the thaw, and no sooner (#898);
+#          a rootd crash during an app.restart leaves the op settled and the app's row, units and run dirs in
 #          agreement; one between an approved app.stop's INTENT and its first step (AGENTBOX_TEST_CRASH) ends it failed,
 #          and web runs on; its user manager killed is one ALERT app_failed, also when the manager takes 3 s to end, and
 #          app.start runs it again; its user manager stopped, and killed by systemd at the stop's timeout, is no failure,
@@ -643,6 +644,25 @@ for x in "restart agentbox-rootd.service" "restart agentbox-firewall.service" "k
   echo "$x: answers after $((i + 3)) s"; [ "$(app ra web state)" = running ] && [ "$(alerts app_failed)" = "$a0" ] || exit 1; done
 sleep 3; pkill -KILL -U $u -f '^/app/probe'; i=0; until [ "$(app ra web state)" = failed ] && [ "$(alerts app_failed)" -gt "$a0" ]; do i=$((i+1)); [ $i -lt 20 ] || exit 1; sleep 1; done
 [ $(( $(alerts app_failed) - a0 )) = 1 ] && t=$(tnew ra) && op ra $t app.start '{"app":"web"}' && grep -q '"ok":true' $G/rep && [ "$(app ra web state)" = running ]
+EOF
+  # the fence comes up as in accounts-gate.sh: a snapshot's delete makes qgroups inconsistent, which task new finds, and
+  # the hold file keeps rootd from its rescan
+  vcheck "runtime: rootd restarts while the quota fence is up: web's frozen user manager ends, and none runs until the thaw; then web answers again, its row running, with no ALERT app_failed and no failed unit (#898)" <<'EOF'
+u=$(auid ra web) a0=$(alerts app_failed) d=$M/data/qg-gate h=$G/quota-hold c=$RS/agentbox-rootd.service.d/60-app-fence.conf
+q=/sys/fs/btrfs/$(findmnt -no UUID $M)/qgroups && o=$(cat $q/drop_subtree_threshold) || exit 1
+re() { systemctl daemon-reload && timeout 120 systemctl restart agentbox-rootd.service agentboxd.service; }
+fenced() { i=0; until $B quota check | grep -q "\"fenced\":$1"; do i=$((i+1)); [ $i -lt 120 ] || return 1; sleep 1; done; }
+frozen() { i=0; until grep -qx 'frozen 1' /sys/fs/cgroup/user.slice/user-$u.slice/user@$u.service/cgroup.events; do i=$((i+1)); [ $i -lt 30 ] || return 1; sleep 1; done; }
+runs() { i=0; until get http://127.0.0.1:$(aport ra web)/ 2>/dev/null | grep -qx 'probe ok' && [ "$(units ra web)" = "active active active " ]; do i=$((i+1)); [ $i -lt 120 ] || break; sleep 1; done
+  echo "after $i s: row $(app ra web state), units $(units ra web), $(($(alerts app_failed) - a0)) new alerts"; systemctl --failed --no-legend --plain
+  [ $i -lt 120 ] && [ "$(app ra web state)" = running ] && [ "$(alerts app_failed)" = "$a0" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]; }
+printf '[Service]\nEnvironment=AGENTBOX_TEST_QUOTA_HOLD=%s\n' $h > $c && re && runs && btrfs subvolume create $d && touch $h && echo 1 > $q/drop_subtree_threshold &&
+  python3 -c 'import os, sys; [open(os.path.join(sys.argv[1], str(i)), "wb").write(os.urandom(2000)) for i in range(20000)]' $d &&
+  btrfs subvolume snapshot $d $d.snap && sync && btrfs subvolume delete $d.snap && btrfs subvolume sync $M/data && ! echo hi | $B task new --agent ra --cli sh > $G/rep 2>&1 &&
+  grep -qF '"code":"BUSY"' $G/rep && fenced true && frozen && pgrep -U $u -f '^/app/probe' &&
+  re && fenced true && sleep 5 && ! systemctl is-active user@$u.service && ! pgrep -a -U $u; r=$?
+rm -f $h; fenced false && runs || r=1
+echo $o > $q/drop_subtree_threshold; btrfs subvolume delete $d && btrfs subvolume sync $M/data && rm $c && re && runs && exit $r
 EOF
   vcheck "runtime: rootd killed 0.3, 0.9 and 1.8 s into an app.restart: once it is back the op is settled, and web either runs, its row running, or is down, its row stopped and its run dirs gone, with no ALERT app_failed; app.start then runs it" <<'EOF'
 m=$(app ra web m) a0=$(alerts app_failed)

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"agentbox/internal/llm"
+	"agentbox/internal/rootd/quota"
 )
 
 var update = flag.Bool("update", false, "rewrite the generated files in the repo")
@@ -330,6 +331,30 @@ func TestCheckCondition(t *testing.T) {
 		if strings.HasPrefix(e.Path, "/run/agentbox-llm") && e.Type == fs.ModeSocket && (e.Condition != llm.Model || !e.NoPeerCred || !e.RemoveOnStop) {
 			t.Errorf("%s: condition %q, no peer check %v, removed on stop %v", e.Path, e.Condition, e.NoPeerCred, e.RemoveOnStop)
 		}
+	}
+}
+
+// The quota fence's flag file (#898) is there only while the fence is up, and the check knows it either way.
+func TestCheckQuotaFence(t *testing.T) {
+	root := t.TempDir()
+	about := func() string {
+		return strings.Join(slices.DeleteFunc(Check(root, Inventory()), func(l string) bool { return !strings.HasPrefix(l, quota.FenceFlag+": ") }), "\n")
+	}
+	os.MkdirAll(root+path.Dir(quota.FenceFlag), 0o711)
+	if bad := about(); bad != "" {
+		t.Errorf("no fence: %q", bad)
+	}
+	os.WriteFile(root+quota.FenceFlag, nil, 0o600)
+	want := "" // as root's
+	if os.Getuid() != 0 {
+		want = quota.FenceFlag + ": owner "
+	}
+	if bad := about(); !strings.HasPrefix(bad, want) || strings.Contains(bad, "\n") || want == "" && bad != "" {
+		t.Errorf("the fence is up: %q, want %q", bad, want)
+	}
+	os.Chmod(root+quota.FenceFlag, 0o644)
+	if bad := about(); !strings.Contains(bad, "mode 0644, want 0600") {
+		t.Errorf("a flag file that others may read: %q", bad)
 	}
 }
 

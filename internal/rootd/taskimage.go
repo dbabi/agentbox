@@ -40,13 +40,9 @@ const imageSchema = `CREATE TABLE IF NOT EXISTS task_images(id TEXT NOT NULL, ar
 const (
 	imageEvery  = 24 * time.Hour  // the recorded archive is hashed again, and each agent's podman asked for the image
 	imageRetry  = 5 * time.Minute // after a failed build; each next retry waits twice as long, at most imageEvery
-	imageRoom   = 12 << 30        // what 2/0 must have free for a build: it took 9.5 GiB at its peak on a test VM
+	imageRoom   = 12 << 30        // what 2/0 must have free for a build: it took 9.9 GiB at its peak on a test VM
 	loadMax     = 10 * time.Minute
 	imageFailed = "task_image_failed" // the ALERT
-	// imageSlice is the slice systemd puts every osbuild-image@ unit in, and imageFetch the task image's osbuild-fetch@
-	// units, as a pattern: the quota fence freezes both (fence.go)
-	imageSlice = `system-osbuild\x2dimage.slice`
-	imageFetch = `system-osbuild\\x2dfetch.slice/osbuild-fetch@task-*.service`
 )
 
 // imageWait is how long a start or an attach waits for the load of its agent's image, below the 60 s that agentboxd and

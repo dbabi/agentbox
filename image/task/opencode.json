@@ -1,0 +1,182 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "title": {
+      "disabled": true
+    }
+  },
+  "formatter": false,
+  "instructions": [
+    "/workspace/AGENTS.md"
+  ],
+  "lsp": false,
+  "mcp": {
+    "servers": {
+      "agentbox": {
+        "codemode": false,
+        "command": [
+          "/usr/local/bin/agentbox",
+          "mcp"
+        ],
+        "type": "local"
+      }
+    }
+  },
+  "model": "anthropic/claude-opus-5-5",
+  "policies": [
+    {
+      "action": "plugin.use",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "mcp.use",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "mcp.use",
+      "effect": "allow",
+      "resource": "agentbox"
+    },
+    {
+      "action": "skill.use",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "websearch.use",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "integration.connect",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "integration.use",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "integration.use",
+      "effect": "allow",
+      "resource": "anthropic"
+    },
+    {
+      "action": "integration.use",
+      "effect": "allow",
+      "resource": "openai"
+    },
+    {
+      "action": "provider.use",
+      "effect": "deny",
+      "resource": "*"
+    },
+    {
+      "action": "provider.use",
+      "effect": "allow",
+      "resource": "anthropic"
+    },
+    {
+      "action": "provider.use",
+      "effect": "allow",
+      "resource": "openai"
+    }
+  ],
+  "providers": {
+    "anthropic": {
+      "models": {
+        "claude-fable-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-fable-5-1": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-fable-5-2": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-haiku-4-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-haiku-5-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-mythos-5-1": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-mythos-5-2": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-opus-4-6": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-opus-4-7": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-opus-4-8": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-opus-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-opus-5-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-sonnet-4-6": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-sonnet-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        },
+        "claude-sonnet-5-5": {
+          "compatibility": {
+            "supportsThinkingBlockBinding": false
+          }
+        }
+      },
+      "settings": {
+        "baseURL": "http://127.0.0.1:8081/anthropic/v1"
+      }
+    },
+    "openai": {
+      "settings": {
+        "apiKey": "agentbox-placeholder",
+        "baseURL": "http://127.0.0.1:8081/openai/v1",
+        "transport": "http"
+      }
+    }
+  },
+  "share": "disabled",
+  "snapshots": false,
+  "update": "disable"
+}

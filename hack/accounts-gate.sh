@@ -16,10 +16,14 @@
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With the
 #          agent over its quota, reconcile still sets its workspace back to 0700 (#741). With drop_subtree_threshold 1
-#          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's slice, refuses file.write through the
-#          task gate and task new with BUSY and alerts; after its rescan the flag is 0, the slice thaws and 1/N gives
-#          EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and thaws them with
-#          the same main PIDs and no failed unit (#436). Removing the newest
+#          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's user manager, refuses file.write
+#          through the task gate and task new with BUSY and alerts; after its rescan the flag is 0, the user manager
+#          thaws and 1/N gives EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and
+#          thaws them with the same main PIDs and no failed unit (#436). With a fence up, rootd is killed, and in the next
+#          one rootd and then the firewall restart: systemctl gets an answer all the time, nothing of the agent writes,
+#          and after each thaw every user manager and both services run, with no failed unit (#898). A unit with the
+#          properties of the task image's build (#757) freezes too, a second one doesn't start, and the first goes on
+#          after the thaws. Removing the newest
 #          agent deletes its user, sub-ids and drop-ins and archives its subvolumes, its list and go.private patterns,
 #          and agentbox-git moves its repos to git/.retired (#363); with the proxy running, btrfs finishes deleting its
 #          Go module cache, since the purge closed its store (#412); adding another never reuses its uid or sub-id range,
@@ -44,10 +48,12 @@
 #          manager, /srv/app-<M> and data/images/app-<M> as subvolumes in the owner's 1/N. No app name is in /etc/passwd,
 #          /etc/group or the sub-id files. While an app is live the agents share 60% of RAM and the apps 15%. An app at
 #          its owner's quota gets EDQUOT, and so do the owner's other stores; another owner's app writes on. The quota
-#          fence freezes the app slices and the rescan thaws them. With fwcheck broken an app's user manager can't
-#          start. After a reboot the accounts, sub-ids, rows and stores are the same. agent remove retires the agent's
-#          apps: their accounts go, their stores move to /srv/.archive/app-<M> and data/archive/app-<M>/images, still in
-#          the owner's 1/N, and another agent's app stays; with no app live the agents share 75% again.
+#          fence freezes the apps' user managers. After a rootd restart in the fence none of them runs, nor those of an
+#          agent and its app made meanwhile, and the thaw starts them all (#898). With fwcheck broken an app's user
+#          manager can't start. After a reboot the accounts, sub-ids, rows and stores are the same. agent remove retires
+#          the agent's apps: their accounts go, their stores move to /srv/.archive/app-<M> and
+#          data/archive/app-<M>/images, still in the owner's 1/N, and another agent's app stays; with no app live the
+#          agents share 75% again.
 # PASS/FAIL lines go to .vm/accounts-gate.txt, command output to .vm/accounts-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -77,7 +83,8 @@ guest() {
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
 # The guest-side helpers. ag runs the admin CLI and keeps its reply in /run/ag.json; f FIELD reads the reply's agent;
-# qg ID FIELD reads one qgroup field; st/sg print a user's /etc/subuid and /etc/subgid lines.
+# qg ID FIELD reads one qgroup field; st/sg print a user's /etc/subuid and /etc/subgid lines; active UNIT waits up to
+# 60 s for UNIT to run; nousers: no agent's or app's user manager runs, and PID 1 says so.
 PRELUDE='fails=0
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 M=/var/lib/agentbox D=$M/data A=$M/current/bin/agentbox
@@ -95,6 +102,8 @@ mem() { n=$(users | wc -l) P=$(getconf _PHYS_PAGES) S=$(getconf PAGESIZE); m=$((
   echo "$n active agents: want MemoryMax $m"; systemctl show -p MemoryMax -p MemorySwapMax -p MemoryHigh user-$1.slice
   [ "$(systemctl show -P MemoryMax user-$1.slice)" = $m ] && [ "$(systemctl show -P MemorySwapMax user-$1.slice)" = 0 ] &&
   [ "$(systemctl show -P MemoryHigh user-$1.slice)" = infinity ] && { [ ! -e $c ] || [ "$(cat $c/memory.max $c/memory.swap.max $c/memory.high | tr "\n" " ")" = "$m 0 max " ]; }; }
+active() { for i in $(seq 60); do systemctl is-active -q "$1" && return 0; sleep 1; done; return 1; }
+nousers() { l=$(systemctl list-units --plain --no-legend --state=active,activating "user@7*.service") && echo "$l" && [ -z "$l" ]; }
 failed() { systemctl --failed --no-legend --plain | while read -r u _; do echo "failed unit $u:"; journalctl -b -u "$u" -o short-precise --no-pager | tail -n 40; done; }
 S=$(( $(stat -f -c %b $M) * $(stat -f -c %S $M) )); R=$((S / 10)); [ $R -ge 4294967296 ] || R=4294967296
 # leaves: the 2/0 limit leaves the reserve R free: at most its bound (free space + what 2/0 references - R), and
@@ -105,15 +114,13 @@ leaves() { l=$(qg 2/0 max_referenced) b=$(( $(stat -f -c %a $M) * $(stat -f -c %
 # The apps stage's helpers (#746). sq SQL ARGS... prints rootd.db's rows, read-only, one a line, its columns joined by
 # |. part UID PARTS N: user-UID.slice holds an equal part of PARTS per 10000 of RAM for each of N, as systemd scales a
 # percentage, with no swap and no MemoryHigh, in the unit and in its cgroup once it runs. appusers lists the app
-# accounts; active UNIT waits up to 60 s for UNIT to run. The stage sends them with printf: sh's echo would turn the
-# \n in sq's Python into a line break.
+# accounts. The stage sends them with printf: sh's echo would turn the \n in sq's Python into a line break.
 APPS='sq() { python3 -c "import sqlite3,sys; c=sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\", uri=True); print(\"\n\".join(\"|\".join(str(v) for v in r) for r in c.execute(sys.argv[2], sys.argv[3:])))" $M/rootd.db "$@"; }
 part() { _m=$(( $(getconf _PHYS_PAGES) * ($2 / $3) / 10000 * $(getconf PAGESIZE) )) _c=/sys/fs/cgroup/user.slice/user-$1.slice
   echo "user-$1.slice: want MemoryMax $_m ($2 per 10000 / $3)"; systemctl show -p MemoryMax -p MemorySwapMax -p MemoryHigh user-$1.slice
   [ "$(systemctl show -P MemoryMax user-$1.slice)" = $_m ] && [ "$(systemctl show -P MemorySwapMax user-$1.slice)" = 0 ] &&
   [ "$(systemctl show -P MemoryHigh user-$1.slice)" = infinity ] && { [ ! -e $_c ] || [ "$(cat $_c/memory.max $_c/memory.swap.max $_c/memory.high | tr "\n" " ")" = "$_m 0 max " ]; }; }
 appusers() { getent passwd | awk -F: "\$3 >= 71000 && \$3 < 72000 {print \$1, \$3, \$4, \$5, \$6, \$7}" | sort; }
-active() { for i in $(seq 60); do systemctl is-active -q "$1" && return 0; sleep 1; done; return 1; }
 '
 
 for s; do case $s in
@@ -190,12 +197,12 @@ rm -rf $W/d $W/fill && btrfs subvolume delete $D/agents/$QA/gate-snap >/dev/null
 # a rescan. The hold file keeps the fence up while the checks look; rootd restarts once to read its env, which also
 # has task.start skip the launch (AGENTBOX_TEST_NO_LAUNCH), so a task of $QA's gives the fence check its gate socket.
 # The proxy and agentbox-git run through it, so rootd's writes freeze and thaw two running system services (#436).
-Q=/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n "s/.* uuid: \([0-9a-f-]*\).*/\1/p")/qgroups CG=/sys/fs/cgroup/user.slice/user-$UA.slice
+Q=/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n "s/.* uuid: \([0-9a-f-]*\).*/\1/p")/qgroups CG=/sys/fs/cgroup/user.slice/user-$UA.slice/user@$UA.service
 PC=/sys/fs/cgroup/system.slice/agentbox-proxy.service GC=/sys/fs/cgroup/system.slice/agentbox-git.service
 fenced() { $A quota check > /run/qc.json; grep -q "\"fenced\":$1" /run/qc.json; }
 # frozen V CG...: each cgroup's cgroup.events reads frozen V, polled for 30 s; svcs: both services are active, and
 # their main PIDs
-frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" $c/cgroup.events || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
+frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" "$c/cgroup.events" || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
 svcs() { systemctl is-active -q agentbox-proxy.service && systemctl is-active -q agentbox-git.service; }
 pids() { systemctl show -P MainPID agentbox-proxy.service agentbox-git.service | tr "\n" " "; }
 mkdir -p /run/systemd/system/agentbox-rootd.service.d
@@ -215,7 +222,7 @@ echo 1 > $Q/drop_subtree_threshold
 btrfs subvolume snapshot $D/qg-gate $D/qg-snap >/dev/null && sync && btrfs subvolume delete $D/qg-snap >/dev/null && btrfs subvolume sync $D
 check "drop_subtree_threshold 1, a snapshot deleted: qgroups/inconsistent reads 1" '[ "$(cat $Q/inconsistent)" = 1 ]'
 ( $A quota check > /run/qc-held.json 2>&1 & )
-check "  ... rootd fences: quota check says fenced, ag-$QA's user slice is frozen" 'for i in $(seq 30); do grep -qx "frozen 1" $CG/cgroup.events && break; sleep 1; done &&
+check "  ... rootd fences: quota check says fenced, ag-$QA's user manager is frozen" 'for i in $(seq 30); do grep -qx "frozen 1" $CG/cgroup.events && break; sleep 1; done &&
   grep -qx "frozen 1" $CG/cgroup.events && fenced true'
 check "  ... and so are agentbox-proxy and agentbox-git (#436)" 'frozen 1 $PC $GC'
 check "  ... a file.write through the task gate gets the typed denial BUSY by floor, with no reason (rootd logged floor.quota_fence for its id)" '
@@ -227,14 +234,61 @@ check "  ... task new is refused with the same denial" '! echo hi | $A task new 
 check "  ... rootd sent the ALERT" 'journalctl -b -u agentbox-rootd -o cat | grep -q "ALERT quota: qgroups are inconsistent"'
 rm -f /run/agentbox-quota-hold
 check "hold released: the rescan runs, quota check says not fenced" 'for i in $(seq 120); do fenced false && exit 0; sleep 1; done; exit 1'
-check "  ... qgroups/inconsistent reads 0 and the slice is thawed" '[ "$(cat $Q/inconsistent)" = 0 ] && grep -qx "frozen 0" $CG/cgroup.events &&
+check "  ... qgroups/inconsistent reads 0 and the user manager is thawed" '[ "$(cat $Q/inconsistent)" = 0 ] && grep -qx "frozen 0" $CG/cgroup.events &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "qgroups consistent, writers thawed"'
 check "  ... agentbox-proxy and agentbox-git are thawed and still active, with the main PIDs they had before the fence, and no unit failed (#436)" '
   frozen 0 $PC $GC && svcs && [ "$(pids)" = "$SP" ] && [ -z "$(systemctl --failed --no-legend --plain)" ] || { echo "main PIDs $(pids), before $SP"; failed; exit 1; }'
 check "  ... and 1/$NA limits again: a write past 64 MiB gets EDQUOT" 'e=$(runuser -u ag-$QA -- dd if=/dev/urandom of=$W/fill bs=1M count=200 conv=fsync 2>&1); echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s $W/fill) -le $((64 << 20)) ]'
 # the task's start activated the proxy, which stays up: each removal below purges the agent's store through it, and
 # the purge closes the store, so btrfs can finish deleting the subvolume (#412)
-$A task stop --task $QT >/dev/null; rm -f $W/fill /run/systemd/system/agentbox-rootd.service.d/50-gate-hold.conf
+$A task stop --task $QT >/dev/null; rm -f $W/fill
+# #898: PID 1 hangs when it starts a process in a frozen cgroup, until the thaw or until the hardware watchdog resets
+# the box. So rootd is killed with a fence up, and rootd and the firewall restart with the next one up. A loop asks PID 1
+# for its version meanwhile, and the watchdog is off, so that a hang is a FAIL here. A process of ag-$QA's fights the fence:
+# it moves out of its user manager's slices, thaws them and writes a line, again and again. A stand-in for the task image's
+# build, with its properties, writes lines too. raise: qgroups inconsistent again, which task new finds at its start
+# snapshot; a stop of rootd would wait 60 s for a quota check. still UID: UID has processes, and each is in a frozen
+# cgroup. image NAME SCRIPT: the unit osbuild-image@NAME, with $IW at its /tmp/w
+PM="org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager"
+busctl set-property $PM RuntimeWatchdogUSec t 0
+raise() { touch /run/agentbox-quota-hold; btrfs subvolume snapshot $D/qg-gate $D/qg-snap && sync && btrfs subvolume delete $D/qg-snap && btrfs subvolume sync $D
+  ! echo hi | $A task new --agent $QA > /run/qt.json 2>&1 && grep -qF "\"code\":\"BUSY\"" /run/qt.json && fenced true; }
+still() { p=$(pgrep -U $1) && for i in $p; do grep -qx "frozen 1" "/sys/fs/cgroup$(cut -d: -f3 /proc/$i/cgroup)/cgroup.events" || { ps -o pid,user,cgroup,args -p $i; return 1; }; done; }
+lines() { wc -l < $W/gate-w; }
+rootdpid() { systemctl show -P MainPID agentbox-rootd.service; }
+IW=$D/images/gate-w; mkdir $IW; $A osbuild image build-task --props > /run/image-props
+image() { _u=$1 _c=$2; set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < /run/image-props
+  systemd-run --unit=osbuild-image@$_u.service -q --collect --service-type=exec "$@" -p "BindPaths=$IW:/tmp/w" sh -c "$_c"; }
+built() { wc -l < $IW/lines; }
+( while [ ! -e /run/pid1-stop ]; do timeout 5 systemctl show -P Version >/dev/null 2>&1 && echo yes || echo "no answer in 5 s"; sleep 0.5; done > /run/pid1 ) &
+systemd-run --user -M ag-$QA@ -q --collect --unit=gate-w.service sh -c "mkdir $CG/gate-w && echo 0 > $CG/gate-w/cgroup.procs || exit 1
+  while :; do echo 0 > $CG/app.slice/cgroup.freeze; date +%s%N; sleep 0.01; done >> $W/gate-w"
+image gate "while :; do date +%s%N; sleep 0.01; done >> /tmp/w/lines"; IC=/sys/fs/cgroup$(systemctl show -P ControlGroup osbuild-image@gate.service)
+UP=$(systemctl show -P MainPID user@$UA.service) SP=$(pids)
+check "task new finds qgroups inconsistent again: each process of ag-$QA is frozen, also the one that thaws its slices and writes (#898)" '
+  for i in $(seq 10); do grep -q . $CG/gate-w/cgroup.procs && break; sleep 1; done
+  raise && grep -q . $CG/gate-w/cgroup.procs && still $UA && n=$(lines) && [ $n -gt 0 ] && sleep 2 && [ $(lines) = $n ]'
+check "  ... so is each process of a task image's build, and systemd starts no second build (#757)" 'frozen 1 "$IC" && n=$(built) && [ $n -gt 0 ] && sleep 1 && [ $(built) = $n ] &&
+  ! image gate2 "touch /tmp/w/gate2" && [ ! -e $IW/gate2 ]'
+check "  ... rootd killed: the next one keeps the fence up, with the same user manager and services frozen" 'p=$(rootdpid) && n=$(lines) && kill -KILL $p && sleep 1 &&
+  active agentbox-rootd.service && [ $(rootdpid) != $p ] && fenced true && still $UA && frozen 1 $CG $PC $GC && [ $(lines) = $n ]'
+check "  ... agentbox sockets check passes, also with the file there that keeps systemd from starting them (#898)" '
+  [ "$(stat -c "%U %G %a %F" /run/agentbox-gate/quota-fence)" = "root root 600 regular empty file" ] && $A sockets check'
+LN=$(lines); rm -f /run/agentbox-quota-hold
+check "  ... and thaws what the dead one froze: the same processes run on, and that one writes again" 'for i in $(seq 120); do fenced false && break; sleep 1; done
+  fenced false && frozen 0 $CG $PC $GC && sleep 1 && [ $(lines) -gt $LN ] && [ "$(systemctl show -P MainPID user@$UA.service)" = $UP ] && [ "$(pids)" = "$SP" ]'
+check "rootd restarts with the fence up: its start keeps the fence, no user manager runs, and nothing of ag-$QA has written (#898)" 'raise && n=$(lines) &&
+  timeout 120 systemctl restart agentbox-rootd.service && fenced true && sleep 5 && nousers && ! pgrep -U $UA && [ $(lines) = $n ]'
+check "  ... the firewall restarts too, once the stop of the frozen services timed out: the same" 'n=$(lines) &&
+  timeout 240 systemctl restart agentbox-firewall.service && fenced true && sleep 5 && nousers && ! pgrep -U $UA && [ $(lines) = $n ]'
+rm -f /run/agentbox-quota-hold
+check "  ... after the thaw each agent's user manager runs, both services too, the build goes on, nothing is frozen and no unit failed" 'for i in $(seq 120); do fenced false && break; sleep 1; done
+  fenced false && for u in $(users | cut -d" " -f2); do active user@$u.service || exit 1; done && svcs && frozen 0 $CG $PC $GC "$IC" && n=$(built) && sleep 1 && [ $(built) -gt $n ] &&
+  [ -z "$(systemctl --failed --no-legend --plain)" ] || { failed; exit 1; }'
+touch /run/pid1-stop; wait; systemctl stop osbuild-image@gate.service; rm -rf /run/pid1-stop $W/gate-w $IW
+busctl set-property $PM RuntimeWatchdogUSec t 18446744073709551615 # the configured one again
+check "  ... and systemctl had an answer from PID 1 each time, in 5 s at most (#898)" 'sort /run/pid1 | uniq -c; [ $(grep -c yes /run/pid1) -gt 100 ] && ! grep -v yes /run/pid1'
+rm -f /run/systemd/system/agentbox-rootd.service.d/50-gate-hold.conf
 echo 3 > $Q/drop_subtree_threshold && btrfs subvolume delete $D/qg-gate >/dev/null && btrfs subvolume sync $D && systemctl daemon-reload
 check "  ... threshold back to 3, the test subvolume gone, qgroups still consistent" '[ "$(cat $Q/drop_subtree_threshold)" = 3 ] && [ "$(cat $Q/inconsistent)" = 0 ]'
 check "agent add $QB: the next N" 'ag add --name $QB && [ "$(f n)" = $((NA + 1)) ]'
@@ -304,7 +358,7 @@ install -d -m 0700 $SN && btrfs subvolume snapshot -r -i 1/$NA $W $SN/gate >/dev
 CQ=$(qid $D/cache/$QB) NQ=$(( $(id -u ag-$QB) - 70000 )) # #487: the Go module cache of $QB, a removed agent's name added again
 t0=$(date +%s)
 btrfs quota disable $M
-check "quotas off: rootd's quota check fences, as for a set flag: $QA's slice frozen, one ALERT" 'fenced true && fenced true &&
+check "quotas off: rootd's quota check fences, as for a set flag: $QA's user manager frozen, one ALERT" 'fenced true && fenced true &&
   for i in $(seq 30); do grep -qx "frozen 1" $CG/cgroup.events && break; sleep 1; done && grep -qx "frozen 1" $CG/cgroup.events &&
   [ "$(journalctl -b -u agentbox-rootd --since @$t0 -o cat | grep -c "ALERT quota: the qgroup flag can.t be read")" = 1 ]'
 check "  ... reconcile turns quotas back on and passes" '$A reconcile'
@@ -345,20 +399,23 @@ rm -f $DR/50-gate-slow.conf; systemctl daemon-reload
 check "  ... and agent remove $QD then goes through" 'ag remove --name $QD'
 # #409: each explicit rootd restart restarts every agent's user manager through Requires=. systemd's default start
 # limit, 5 starts in 10 s, left it failed from the fifth restart in a row on; the drop-in sets no limit, as ntfy's does.
-# restarts8 restarts rootd 8 times in a row and waits up to 60 s for ag-$QA's user manager to settle
-restarts8() { s=$(date +%s) && t0=$(date +%s%N) && for i in $(seq 8); do systemctl restart agentbox-rootd.service || return 1; done &&
-  echo "8 restarts in $(( ($(date +%s%N) - t0) / 1000000 )) ms" && for i in $(seq 60); do
-    case $(systemctl show -P ActiveState user@$UA.service) in active|failed) return 0 ;; esac; sleep 1; done; }
+# restarts8 restarts rootd 8 times in a row, and after each waits up to 60 s for ag-$QA's user manager to settle: when the
+# next restart comes within a few ms, systemd has not started the user manager yet, and one start serves both
+restarts8() { s=$(date +%s) && t0=$(date +%s%N) && for i in $(seq 8); do systemctl restart agentbox-rootd.service || return 1
+    for j in $(seq 600); do case $(systemctl show -P ActiveState user@$UA.service) in active|failed) break ;; esac; sleep 0.1; done; done &&
+  echo "8 restarts in $(( ($(date +%s%N) - t0) / 1000000 )) ms"; }
 check "8 rootd restarts in a row: ag-$QA's user manager has no start limit and runs again, and no user manager failed (#409)" '
   [ "$(systemctl show -P StartLimitIntervalUSec user@$UA.service)" = 0 ] && restarts8 && systemctl is-active -q user@$UA.service &&
-  [ -z "$(systemctl --failed --no-legend --plain "user@*")" ] &&
+  [ -z "$(systemctl list-units --failed --no-legend --plain "user@*")" ] &&
   ! journalctl -b -u user@$UA.service --since "@$s" -o cat | grep -q "Start request repeated too quickly"'
-# the control: a start limit back, in a runtime drop-in for ag-$QA's user manager alone. 5 starts in 60 s, where
-# systemd's default is 5 in 10 s: the 8 restarts trip it however long each one takes on a slow host
+# the control: a start limit back, in a runtime drop-in for ag-$QA's user manager alone. 5 starts in 10 min, where
+# systemd's default is 5 in 10 s: the 8 restarts trip it however long each one takes on a slow host, and none comes after
+# its end, when rootd's own start of the user managers (#898) would bring this one back
 UL=/run/systemd/system/user@$UA.service.d
-mkdir -p $UL && printf '[Unit]\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n' > $UL/90-gate-limit.conf && systemctl daemon-reload
+mkdir -p $UL && printf '[Unit]\nStartLimitIntervalSec=10min\nStartLimitBurst=5\n' > $UL/90-gate-limit.conf && systemctl daemon-reload
 check "  ... the control: with a start limit back for it alone, the same restarts leave it failed" '
-  case $(systemctl show -P StartLimitIntervalUSec user@$UA.service) in 1min|60s) ;; *) exit 1 ;; esac && restarts8 && systemctl is-failed -q user@$UA.service &&
+  [ "$(systemctl show -P StartLimitIntervalUSec user@$UA.service)" = 10min ] && restarts8 &&
+  systemctl list-units --failed --no-legend --plain "user@*" | grep -q "user@$UA.service" &&
   journalctl -b -u user@$UA.service --since "@$s" -o cat | grep -q "Start request repeated too quickly"'
 rm -f $UL/90-gate-limit.conf; systemctl daemon-reload; systemctl reset-failed user@$UA.service; systemctl start user@$UA.service
 check "  ... and with that drop-in gone, it runs again" 'systemctl is-active -q user@$UA.service'
@@ -403,11 +460,12 @@ apps)
   { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
 # #746: the AGENTBOX_TEST_APPS hook makes apps as a deploy's Alloc does: rows, stores in the owner's 1/N, then the
 # accounts. Names are unique per run, so the checks also pass on a box that ran them before.
-X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X W=web$X AP=api$X
+X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X PD=pd$X W=web$X AP=api$X
 check "agent add $PA --disk-bytes 64 MiB, $PB and $PC" 'ag add --name $PA --disk-bytes $((64 << 20)) && ag add --name $PB && ag add --name $PC'
 NA=$(( $(id -u ag-$PA) - 70000 )) NB=$(( $(id -u ag-$PB) - 70000 ))
 RD=/run/systemd/system/agentbox-rootd.service.d
-mkdir -p $RD && printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=%s/%s,%s/%s,%s/%s AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' $PA $W $PA $AP $PB $W > $RD/50-gate-apps.conf
+# $PD's app comes with $PD, in the quota fence below
+mkdir -p $RD && printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=%s/%s,%s/%s,%s/%s,%s/%s AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' $PA $W $PA $AP $PB $W $PD $W > $RD/50-gate-apps.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service
 M1=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NA $W) M2=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NA $AP)
 M3=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NB $W)
@@ -451,20 +509,28 @@ check "  ... and its owner shares that quota: EDQUOT in $PA's workspace too and 
   ! runuser -u app-$M2 -- dd if=/dev/urandom of=$D/images/app-$M2/storage/more bs=1M count=8 conv=fsync'
 check "  ... while $PB's app, in another 1/N, writes on" 'runuser -u app-$M3 -- dd if=/dev/urandom of=/srv/app-$M3/fill bs=1M count=8 conv=fsync && [ $(stat -c %s /srv/app-$M3/fill) = $((8 << 20)) ]'
 rm -f /srv/app-$M1/fill /srv/app-$M3/fill $D/workspaces/$PA/more $D/images/app-$M2/storage/more
-# #79, #746: inconsistent qgroups fence the 2/0 writers, the app slices among them; the hold file keeps the fence up
+# #79, #746: inconsistent qgroups fence the 2/0 writers, the apps' user managers among them; the hold file keeps the
+# fence up. task new raises it: a stop of rootd would wait 60 s for a quota check
 Q=/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n "s/.* uuid: \([0-9a-f-]*\).*/\1/p")/qgroups
 fenced() { $A quota check > /run/qc.json; grep -q "\"fenced\":$1" /run/qc.json; }
-frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" /sys/fs/cgroup/user.slice/user-$c.slice/cgroup.events || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
+frozen() { _v=$1; shift; for i in $(seq 30); do _n=0; for c; do grep -qx "frozen $_v" /sys/fs/cgroup/user.slice/user-$c.slice/user@$c.service/cgroup.events || _n=1; done; [ $_n = 0 ] && return; sleep 1; done; return 1; }
 for i in $(seq 60); do fenced false && break; sleep 1; done
 touch /run/agentbox-quota-hold
 btrfs subvolume create $D/qg-apps >/dev/null
 python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-apps
 echo 1 > $Q/drop_subtree_threshold
 btrfs subvolume snapshot $D/qg-apps $D/qg-apps-snap >/dev/null && sync && btrfs subvolume delete $D/qg-apps-snap >/dev/null && btrfs subvolume sync $D
-( $A quota check > /run/qc-apps.json 2>&1 & )
-check "quota fence: with qgroups inconsistent, rootd freezes each app's slice, as it does each agent's" 'frozen 1 $((71000 + M1)) $((71000 + M2)) $((71000 + M3)) $(id -u ag-$PA) && fenced true'
+check "quota fence: with qgroups inconsistent, rootd refuses a task new and freezes each app's user manager, as it does each agent's" '
+  ! echo hi | $A task new --agent $PA > /run/qt.json 2>&1 && grep -qF "\"code\":\"BUSY\"" /run/qt.json &&
+  frozen 1 $((71000 + M1)) $((71000 + M2)) $((71000 + M3)) $(id -u ag-$PA) && fenced true'
+check "  ... rootd restarts with the fence up: no app's or agent's user manager runs, nor that of $PD or its app, both made now (#898)" '
+  timeout 120 systemctl restart agentbox-rootd.service && fenced true && ag add --name $PD && sleep 5 && fenced true && nousers &&
+  for u in $(f uid) $((71000 + $(sq "select m from apps where owner_n=?" $(f n)))); do [ "$(systemctl show -P AssertResult user@$u.service)" = no ] || exit 1; done'
 rm -f /run/agentbox-quota-hold
-check "  ... the rescan thaws them" 'for i in $(seq 120); do fenced false && break; sleep 1; done; fenced false && frozen 0 $((71000 + M1)) $((71000 + M2)) $((71000 + M3)) $(id -u ag-$PA)'
+check "  ... the rescan thaws them: each agent's and app's user manager runs, those two included, and none is frozen" '
+  for i in $(seq 120); do fenced false && break; sleep 1; done; fenced false &&
+  for u in $(users | cut -d" " -f2) $(appusers | cut -d" " -f2); do active user@$u.service && frozen 0 $u || exit 1; done'
+ag remove --name $PD >/dev/null
 echo 3 > $Q/drop_subtree_threshold && btrfs subvolume delete $D/qg-apps >/dev/null && btrfs subvolume sync $D
 # with fwcheck broken, an app's user manager does not start, as an agent's doesn't
 nft add element inet agentbox ntfy_dst4 "{ 1.1.1.1 . 443 timeout 10m }"

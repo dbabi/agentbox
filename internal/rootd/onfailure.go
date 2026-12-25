@@ -42,7 +42,7 @@ const (
 // triagePoll is how often onfailure.wait looks at the queue; a var, so tests shorten it.
 var triagePoll = 250 * time.Millisecond
 
-// triageCLIs are the CLIs a triage task may run: agentboxd's own, which refuses any other.
+// triageCLIs are the CLIs a triage task may run, each one agentboxd takes: it refuses any other.
 var triageCLIs = []string{"claude", "codex"}
 
 // releaseUnits are the units unit.failed may name: the release's own, from its systemd dir beside its gen/ (UnitsDir

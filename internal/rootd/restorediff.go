@@ -103,6 +103,19 @@ func treeDigest(root string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// askAgain is what comes after the way out of a restore that a tree refused (wayOut).
+const askAgain = "ask for the restore again, or run agentbox task undo again"
+
+// diffErr is err, of a diff of acct's live workspace against one of its snapshots, as an admin sees it. Nobody can delete
+// anything from a snapshot, so one that a walk doesn't take in has no way out.
+func diffErr(err error, acct Account) string {
+	var te *wsfs.TreeError
+	if errors.As(err, &te) && te.Root != acct.Workspace {
+		return fmt.Sprintf("this snapshot can't be restored: %s %s", strconv.QuoteToASCII(secrets.Clean(te.Path)), te.Why)
+	}
+	return wayOut(err, acct.Name, askAgain)
+}
+
 // restoreDiff is what a restore of a snapshot over the live tree changes, as P binds it: the diff text, its exact
 // counts and the digests of the two trees.
 type restoreDiff struct {

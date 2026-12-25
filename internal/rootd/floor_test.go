@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -585,8 +587,8 @@ func floorOf(d ops.Denial) time.Duration {
 }
 
 // #23: task_denials keeps each denial rootd returns to a live task (task, id, code, what, op, by), before the reply,
-// but not TASK_ENDED or NEEDS_SIGNATURE. The stop that ends the task deletes its rows, and rootd's start deletes the
-// rows of tasks that ended.
+// but not TASK_ENDED or NEEDS_SIGNATURE. The stop that ends the task deletes its rows, a denial that gets the writer
+// after the stop adds none, and rootd's start deletes the rows of tasks that ended.
 func TestTaskDenials(t *testing.T) {
 	g := newGitRig(t)
 	rows := func(task string) []string {
@@ -619,12 +621,94 @@ func TestTaskDenials(t *testing.T) {
 	if got := rows(g.task); len(got) != 0 || len(rows(other)) != 1 {
 		t.Fatalf("after the stop: %q, the other task's %q", got, rows(other))
 	}
+	g.s.recordDenial(g.task, reply{"ok": false, "denial": d1})
+	if got := rows(g.task); len(got) != 0 {
+		t.Fatalf("a denial after the stop: %q", got)
+	}
 	// a row of a task that ended, which no stop deleted, goes at rootd's start
 	g.s.db.Exec(`INSERT INTO task_denials VALUES(?, 'dn_LEFT', 'BUSY', '', 'repo.push', 'floor', 1)`, g.task)
 	g.s.tasks.audit = g.s.audit // the outbox drain resume starts
 	g.s.tasks.resume()
 	if got := rows(g.task); len(got) != 0 || len(rows(other)) != 1 {
 		t.Fatalf("after the start: %q, the live task's %q", got, rows(other))
+	}
+}
+
+// #623: the task_denials rows of the denials that wait for the one writer are committed together, since with a commit for
+// each a slow disk falls behind the misses of 50 tasks. Each reply still leaves after its own row's commit, a denial that
+// comes during one waits for the next, and a row that fails drops no other's.
+func TestDenialsCommitTogether(t *testing.T) {
+	g := newGitRig(t)
+	commits, during := 0, func() {} // on the one writer's connection, so one at a time
+	conn, err := g.s.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Raw(func(c any) error {
+		c.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 {
+			commits++
+			f := during
+			during = func() {}
+			f()
+			return 0
+		})
+		return nil
+	})
+	conn.Close()
+	waiting := func(n int) {
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			g.s.denials.mu.Lock()
+			b := g.s.denials.next
+			ok := b != nil && len(b.rows) == n
+			g.s.denials.mu.Unlock()
+			if ok {
+				return
+			}
+		}
+		t.Errorf("no batch of %d denials waits for the writer", n)
+	}
+	replied := make(chan string, 51)
+	miss := func(task, op string) {
+		replied <- g.opIn(task, op, map[string]any{"app": "nosuch"})["denial"].(ops.Denial).ID
+	}
+	// 50 tasks' misses wait while another op holds the writer, one of them to op. last is the 51st task's: it goes once they wait
+	misses := func(op string, last func(task string)) (kept int) {
+		tasks := make([]string, 51)
+		for i := range tasks {
+			tasks[i] = g.startTaskID(t)
+		}
+		held, err := g.s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go miss(tasks[0], op)
+		for _, task := range tasks[1:50] {
+			go miss(task, "app.status")
+		}
+		waiting(50)
+		commits = 0
+		last(tasks[50])
+		if n := len(replied); n > 0 {
+			t.Errorf("%d replies left before their rows' commit", n)
+		}
+		held.Rollback()
+		for range tasks {
+			var n int
+			g.s.db.QueryRow(`SELECT count(*) FROM task_denials WHERE id=?`, <-replied).Scan(&n)
+			kept += n
+		}
+		return kept
+	}
+	kept := misses("app.status", func(task string) { during = func() { go miss(task, "app.status"); waiting(1) } })
+	if kept != 51 || commits != 2 {
+		t.Errorf("50 misses at once, then one during their commit: %d rows in %d commits, want 51 in 2", kept, commits)
+	}
+	if _, err := g.s.db.Exec(`CREATE TRIGGER bad BEFORE INSERT ON task_denials WHEN NEW.op='app.stop' BEGIN SELECT RAISE(ABORT, 'a bad row'); END`); err != nil {
+		t.Fatal(err)
+	}
+	// the 51st joins after the bad row, whose failure must not end the batch there
+	if kept := misses("app.stop", func(task string) { go miss(task, "app.status"); waiting(51) }); kept != 50 {
+		t.Errorf("a bad row among 51: %d rows kept, want the other 50", kept)
 	}
 }
 

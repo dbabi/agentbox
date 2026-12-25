@@ -4,6 +4,7 @@ the task got. Test VMs only.
 
   probe.py rpc LINE...           each JSON-RPC line on its own connection to the gate socket: "<ms> <reply>" a line;
                                  a LINE of @FILE is that file's one line
+  probe.py rpcus LINE...         the same, with the ms to 3 decimals
   probe.py line SOCK LINE...     the same on the unix socket SOCK: root's lines to rootd (no task's)
   probe.py mcp NAME ARGS...      one tools/call each through the real agentbox mcp (MCP 2026-07-28): its reply lines
   probe.py mcp+log NAME ARGS...  the same, then each line of the task's own denials log, after "log "
@@ -16,6 +17,8 @@ the task got. Test VMs only.
                                  given) or a missing one (miss), chosen at random for each probe. Each op's probes start
                                  1.1 s apart, as one task's ask.status calls start 1 s apart, from a random point of that
                                  pace; to OUT, one line a probe: "<op> <b|miss> <ms> <code> <send time, us since epoch>"
+  probe.py appmisses OUT N APP SNAPSHOT
+                                 the same for app.status{app}, app.restart{app} and workspace.restore{id}
 """
 import json
 import os
@@ -79,7 +82,8 @@ def fetch(project):
     return talk(GIT, req.encode(), until_close=True)
 
 
-def misses(out, n, remote, pid, project, agent):
+def probes(out, n, sends):
+    """n paced probes of each op in sends, the ops at once: op to the function that sends a probe of a kind."""
     lines, mu = [], threading.Lock()
 
     def note(op, kind, ms, c, at):
@@ -99,6 +103,16 @@ def misses(out, n, remote, pid, project, agent):
             note(op, kind, ms, c, at)
             time.sleep(max(0.0, 1.1 - (time.monotonic() - t)))
 
+    ts = [threading.Thread(target=paced, args=a) for a in sends.items()]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def misses(out, n, remote, pid, project, agent):
     def push(kind):
         ms, rep = rpc("repo.push", {"remote": remote if kind == "b" else "nosuch-remote", "ref": "refs/heads/agent/%s/x" % agent, "oid": "a" * 40})
         return ms, code(rep)
@@ -111,23 +125,28 @@ def misses(out, n, remote, pid, project, agent):
         ms, rep = fetch(project if kind == "b" else "nosuch-project")
         return ms, http_code(rep)
 
-    ts = [threading.Thread(target=paced, args=a) for a in (("repo.push", push), ("ask.status", status), ("fetch", git))]
-    for t in ts:
-        t.start()
-    for t in ts:
-        t.join()
-    with open(out, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    probes(out, n, {"repo.push": push, "ask.status": status, "fetch": git})
+
+
+def appmisses(out, n, app, snap):
+    def send(op, arg, b, miss):
+        def probe(kind):
+            ms, rep = rpc(op, {arg: b if kind == "b" else miss})
+            return ms, code(rep)
+        return probe
+
+    probes(out, n, {"app.status": send("app.status", "app", app, "nosuchapps"), "app.restart": send("app.restart", "app", app, "nosuchapps"),
+                    "workspace.restore": send("workspace.restore", "id", snap, "snap_01JF0000000000000000000000")})
 
 
 def main(a):
-    if a[1] in ("rpc", "line"):
-        sock, lines = (GATE, a[2:]) if a[1] == "rpc" else (a[2], a[3:])
+    if a[1] in ("rpc", "rpcus", "line"):
+        sock, lines = (a[2], a[3:]) if a[1] == "line" else (GATE, a[2:])
         for l in lines:
             if l.startswith("@"):
                 l = open(l[1:], encoding="utf-8").read().rstrip("\n")
             ms, rep = talk(sock, l.encode() + b"\n")
-            print("%d %s" % (ms, rep.decode("utf-8", "replace").strip()), flush=True)
+            print("%s %s" % ("%.3f" % ms if a[1] == "rpcus" else int(ms), rep.decode("utf-8", "replace").strip()), flush=True)
     elif a[1] in ("mcp", "mcp+log"):
         p = subprocess.Popen([AGENTBOX, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -154,6 +173,8 @@ def main(a):
                   flush=True)
     elif a[1] == "misses":
         misses(a[2], int(a[3]), a[4], a[5], a[6], a[7])
+    elif a[1] == "appmisses":
+        appmisses(a[2], int(a[3]), a[4], a[5])
     else:
         print(__doc__.strip(), file=sys.stderr)
         return 2

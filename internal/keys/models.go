@@ -1,5 +1,10 @@
 package keys
 
+import (
+	"maps"
+	"slices"
+)
+
 // The model allowlist and its prices, a release constant (ARCHITECTURE.md §6.3): a model not here is refused with
 // KEYS_REQUEST_REJECTED{model}. Prices are nanodollars per token, so $4 per million tokens is 4000; the "long" rates
 // apply once a request's input passes longAbove tokens.
@@ -42,6 +47,9 @@ func flat(p price) price {
 	p.longIn, p.longOut, p.longRead, p.longAbove = p.in, p.out, p.cacheRead, 1<<62
 	return p
 }
+
+// Models is the names of vendor's models, sorted.
+func Models(vendor string) []string { return slices.Sorted(maps.Keys(models[vendor])) }
 
 var models = map[string]map[string]price{
 	"anthropic": {
