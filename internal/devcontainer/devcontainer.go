@@ -206,7 +206,8 @@ func members(v jsontext.Value, f func(name string, v jsontext.Value)) {
 }
 
 // strip makes JSON of b, each byte at its place: its comments are spaces, and so is a comma that only comments and white
-// space part from the } or ] after it, if a value is before it. A block comment with no end stays, which no JSON has.
+// space part from the } or ] after it, unless the comma is all there is in there. A block comment with no end stays, which no
+// JSON has.
 func strip(b []byte) []byte {
 	b = bytes.Clone(b)
 	var prev, last byte // the last two bytes that are not blank, a string counting as its quote
@@ -238,7 +239,7 @@ func strip(b []byte) []byte {
 			n++
 		case c == ',':
 			comma = i
-		case (c == '}' || c == ']') && last == ',' && !strings.ContainsRune("{[,:\x00", rune(prev)):
+		case (c == '}' || c == ']') && last == ',' && prev != '{' && prev != '[':
 			b[comma] = ' '
 		}
 		prev, last = last, c

@@ -452,14 +452,26 @@ func TestSetupUpgrade(t *testing.T) {
 
 // TestSetupScript: the task's script runs the commands one after another in the project's dir, each in a process of its own
 // with nothing on its stdin, names each before it runs, and stops at the first that fails, with its status. A program's
-// arguments reach it as they are. Nothing goes to stdout, which is a task's result.
+// arguments reach it as they are. Nothing goes to stdout, which is a task's result. A task's shell is dash, and a Mac's
+// /bin/sh is another, so it runs under both.
 func TestSetupScript(t *testing.T) {
+	for _, shell := range []string{"/bin/sh", "/bin/dash"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			if _, err := os.Stat(shell); err != nil {
+				t.Skip(err)
+			}
+			testSetupScript(t, shell)
+		})
+	}
+}
+
+func testSetupScript(t *testing.T, shell string) {
 	ws := t.TempDir()
 	must(t, os.Mkdir(filepath.Join(ws, "it's"), 0o755))
 	run := func(project string, steps ...devcontainer.Step) (out, errs string, status int) {
 		t.Helper()
-		script := strings.ReplaceAll(setupScript(project, steps), controlpaths.Workspace, ws)
-		cmd := exec.Command("/bin/sh", "-s") // task.CLIArgv
+		script := strings.NewReplacer(controlpaths.Workspace, ws, "/bin/sh", shell).Replace(setupScript(project, steps))
+		cmd := exec.Command(shell, "-s") // task.CLIArgv
 		var o, e bytes.Buffer
 		cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = strings.NewReader(script), &o, &e, []string{"PATH=" + os.Getenv("PATH")}
 		cmd.Run()
@@ -486,6 +498,9 @@ func TestSetupScript(t *testing.T) {
 	}
 	if out, errs, status := run("gone", devcontainer.Step{At: "/postCreateCommand", Sh: "echo ran"}); out != "" || strings.Contains(errs, "ran") || status == 0 {
 		t.Errorf("a project that is gone: %q, %q, %d", out, errs, status)
+	}
+	if out, errs, status := run(".", devcontainer.Step{At: "/postCreateCommand", Argv: []string{"exit", "0"}}); out != "" || status != 127 {
+		t.Errorf("a program with the name of a shell's word: %q, %q, %d", out, errs, status)
 	}
 	if s := setupScript(".", nil); s != "" {
 		t.Errorf("no commands: %q", s)

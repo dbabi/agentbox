@@ -205,7 +205,7 @@ func setupScript(project string, steps []devcontainer.Step) string {
 		if s.Sh != "" {
 			fmt.Fprintf(&b, "/bin/sh -c -- %s", quote(s.Sh))
 		} else {
-			b.WriteString(`/bin/sh -c 'exec -- "$@"' sh`) // a program, never a word of the shell's
+			b.WriteString(`/bin/sh -c 'exec "$@"' sh`) // a program, never a word of the shell's; dash has no exec --
 			for _, a := range s.Argv {
 				b.WriteString(" " + quote(a))
 			}
