@@ -273,7 +273,9 @@ func Taskrun() int {
 // session's proxy and keys sockets (it has no git socket), a task's isolation probe, then the CLI in the foreground of
 // the session's terminal. A probe failure ends the session before the CLI starts, on the admin's screen. As PID 1 it
 // passes SIGTERM, SIGINT and SIGHUP on to the CLI's process group, reaps every orphan, and returns the CLI's exit code.
-func Attachrun(session string, argv []string) int {
+// With login, the CLI gets the agent's saved Claude login (#370), and a login it can't have ends the session too: the
+// CLI never runs without the one credential that keys takes from this session.
+func Attachrun(session string, login bool, argv []string) int {
 	taskenv.Clean()
 	// no witness: rootd reads no attach session's denial lines; the log is for agentbox why
 	if err := taskrun.Start(context.Background(), taskrun.Channels[:2], &taskrun.Recorder{Log: taskrun.LogPath()}); err != nil {
@@ -285,6 +287,14 @@ func Attachrun(session string, argv []string) int {
 		return 1
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	if login {
+		v, err := useLogin(os.Getenv("HOME"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agentbox attachrun:", err)
+			return 1
+		}
+		cmd.Env = append(os.Environ(), v)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// its own process group, the terminal's foreground one (Ctty 0, its stdin): the terminal's signals reach the CLI
 	cmd.SysProcAttr = &syscall.SysProcAttr{Foreground: true}

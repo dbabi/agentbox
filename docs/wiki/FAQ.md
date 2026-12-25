@@ -33,7 +33,15 @@ Policy and signed approvals were built in milestone 6, and the agent bus and sha
 
 ### Can tasks use my Claude or ChatGPT subscription?
 
-No. Tasks use API keys only, which the keys broker holds and adds to each request. A subscription login, including the one-year token from `claude setup-token`, is not supported in tasks. Claude Code and opencode tasks use an Anthropic API key, and Codex tasks an OpenAI one. Interactive sessions use the same API keys, through the keys broker. A Claude `setup-token` login for them is planned (issue #370).
+No. Tasks use API keys only, which the keys broker holds and adds to each request. Claude Code and opencode tasks use an Anthropic API key, and Codex tasks an OpenAI one.
+
+A task holds no credential, so the keys broker would have to keep your login and use it while you are away. Anthropic has not said in writing that this would be allowed. [Its rules](https://code.claude.com/docs/en/legal-and-compliance) say that a developer may not collect or store your login.
+
+### Can my own sessions use my Claude subscription?
+
+Yes. You make a token with `claude setup-token` on your own computer, and save it with `agentbox attach login` for one agent. Claude Code then uses it in that agent's interactive sessions. agentbox can't limit what such a session spends: your plan's limits and Anthropic's terms apply. [Your own Claude login](Architecture.md#your-own-claude-login) has the steps, and what else you give up. It has run only against a stand-in for Anthropic.
+
+Without a login, sessions use the box's API keys. A ChatGPT login for Codex isn't supported.
 
 ### Does the whole agent run in the container, or only its shell?
 

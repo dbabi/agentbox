@@ -621,9 +621,9 @@ const Hello = "/anthropic/api/hello"
 // betas are the anthropic-beta values keys forwards (§6.3): capabilities that make the vendor fetch nothing and keep
 // no state a later request names. Claude Code runs with CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 in tasks, so it
 // sends only a few of these; on any other value keys answers the vendor's 400 with `capability_rejected:
-// beta_header:<value>`, and Claude Code retries without it (#18). Not here on purpose: OAuth (v1 is API keys only),
-// MCP, files, skills, code execution, the advisor, compaction, message threads, server-side fallbacks and fast mode,
-// whose body fields keys refuses anyway.
+// beta_header:<value>`, and Claude Code retries without it (#18). Not here on purpose: OAuth, which only a session's
+// own login needs (loginBetas), MCP, files, skills, code execution, the advisor, compaction, message threads,
+// server-side fallbacks and fast mode, whose body fields keys refuses anyway.
 var betas = []string{
 	"claude-code-20250219", "interleaved-thinking-2025-05-14", "context-1m-2025-08-07", "effort-2025-11-24",
 	"fine-grained-tool-streaming-2025-05-14", "token-efficient-tools-2025-02-19", "extended-cache-ttl-2025-04-11",
