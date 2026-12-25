@@ -1446,9 +1446,9 @@ podmanout
 EOF
   redeploy r2 a2 "a redeploy of a2 whose RUN takes 200 MiB" 'gctx a2 "Containerfile=$(cf "COPY . /app" "RUN perl -e '"'"'\$x = q(x) x 209715200'"'"'" "CMD [\"/app/run\"]")"'
   ended r2 a2
-  redeploy r3 a1 "a redeploy of a1 whose RUN sleeps" 'gctx a1 "Containerfile=$(cf "COPY . /app" "RUN sleep 86" "CMD [\"/app/run\"]")" && echo $(($(room a1) - 12)) > $G/grow'
+  redeploy r3 a1 "a redeploy of a1 whose RUN sleeps" 'gctx a1 "Containerfile=$(cf "COPY . /app" "RUN sleep 286" "CMD [\"/app/run\"]")" && echo $(($(room a1) - 12)) > $G/grow'
   vcheck "  ... while its RUN sleeps, with OOM score 1000, its unit's own limit below the part and a memory.high under each of the two, the a1 that runs takes all but some 10 MiB of what its part had left before the build" <<'EOF'
-u=$(auid rl a1) && i=0; until p=$(pgrep -u $u -xf 'sleep 86' | head -1) && [ -n "$p" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done
+u=$(auid rl a1) && i=0; until p=$(pgrep -u $u -xf 'sleep 286' | head -1) && [ -n "$p" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done
 c=/sys/fs/cgroup$(sed -n 's|^0::\(.*/agentbox-build-[^/]*\).*|\1|p' /proc/$p/cgroup) && own=$(cat "$c/memory.max") ohigh=$(cat "$c/memory.high") && d=/sys/fs/cgroup/user.slice/user-$u.slice && part=$(cat $d/memory.max) high=$(cat $d/memory.high)
 echo "$(cat $G/grow) MiB; $c has $own bytes, memory.high $ohigh, of the part's $part, memory.high $high"
 [ "$(cat /proc/$p/oom_score_adj)" = 1000 ] && [ "$own" -lt "$part" ] && [ "$ohigh" -lt "$own" ] && [ "$high" = $(((part - part / 16) / 4096 * 4096)) ]; r=$?; cp $G/grow /srv/app-$(app rl a1 m)/grow; exit $r
