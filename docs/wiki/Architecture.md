@@ -329,11 +329,12 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
-- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent, the proxy and the git service.
+- If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
   Run them again once `agentbox quota check` reports `"fenced":false`.
   A task stop does not wait for the frozen services.
+  No agent or app starts meanwhile. A restart of rootd or of the firewall stops the frozen ones, and rootd starts them again after the repair.
   It rescans the quotas, and thaws them only once the counts are consistent again and a test write of 1 MiB is counted. `agentbox quota check` runs this check at once.
   Every 5 minutes rootd also makes that test write, and fences the same way if btrfs did not count it.
 - rootd reads the workspace before a task, an attach or a restore, and holds at most 64 MiB of its file names and links.
@@ -858,7 +859,7 @@ Built today (milestone 2): `agentbox fw load` adds the table in two add-only tra
 `fwcheck` runs from the health timer every 50 s, and from each agent-side unit's `ExecStartPre=`.
 On a mismatch it prints `agentbox: ALERT: firewall altered`, sends an ntfy alert, and restarts the firewall unit, which restarts every unit that `Requires=` it.
 A failed firewall unit counts as a mismatch too. After the restart, `fwcheck` starts rootd, auditd, agentboxd and ntfy, so the ones a failed load stopped come back.
-An agent's user manager comes back with its next task or attach.
+rootd starts the user managers of the agents and apps itself.
 An input chain drops inbound traffic by default.
 It accepts loopback, replies to the box's own connections, the `tailscale0` interface, Tailscale's direct UDP port 41641, IPv6 neighbor discovery and DHCP replies.
 It accepts SSH only from the prefixes in `/etc/agentbox/ssh-from`, which the seed's `--ssh-from` writes.

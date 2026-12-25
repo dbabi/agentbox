@@ -68,6 +68,7 @@ type Config struct {
 	ArchiveDir     string        // the removed agents' archives (the dir of accounts.Agent.Archive) unless a test sets it
 	Alert          func(title, msg string) error
 	QuotaHold      string        // AGENTBOX_TEST_QUOTA_HOLD: while this file exists, a qgroup repair waits before its rescan (test VMs only)
+	QuotaFlag      string        // the file that exists while the quota fence is up; "" is quota.FenceFlag: tests set it
 	ClaimHold      string        // AGENTBOX_TEST_CLAIM_HOLD: while this file exists, the runner waits before each claim (test VMs only)
 	BatchHold      string        // AGENTBOX_TEST_BATCH_HOLD: while this file exists, the runner waits between a batch's members (test VMs only)
 	OSHold         string        // AGENTBOX_TEST_OS_HOLD: while <dir>/<step> exists, an os row waits before that step (osStep; test VMs only)
