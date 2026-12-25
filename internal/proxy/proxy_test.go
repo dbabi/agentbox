@@ -155,8 +155,7 @@ func (r *rig) doAs(t *testing.T, id, agent, head string) (*http.Response, *bufio
 	return send(t, func(c net.Conn) { r.s.Serve(id, agent, chain, c) }, head)
 }
 
-// human is the chain of a task that a person started for agents' first, or of one that work from there came down to: the
-// last one's.
+// human is the chain of a task of the last of agents: a person started the first one's, and each sent work to the next.
 func human(agents ...string) []string {
 	chain := []string{"human:boxadmin"}
 	for _, a := range agents {
@@ -802,7 +801,7 @@ func TestNotConnect(t *testing.T) {
 	if r.dial.n() != 0 || len(r.taints()) != 0 {
 		t.Fatal("a request that is not a CONNECT reached rootd or tainted")
 	}
-	// with the cache: every origin-form /_cache/ request goes to it, with the task and agent; nothing else does
+	// with the cache: every origin-form /_cache/ request goes to it, with the task and the agents of its chain; nothing else does
 	fc := &fakeCache{}
 	r.s.Cache = fc
 	for _, head := range []string{"GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
@@ -813,7 +812,8 @@ func TestNotConnect(t *testing.T) {
 	}
 	resp, _, _ := r.do(t, "ga", "GET http://example.com/_cache/go/x/@v/v1.0.0.mod HTTP/1.1\r\nHost: example.com\r\n\r\n")
 	denied(t, resp, 400, "EGRESS_WRONG_ROUTE")
-	if got := fc.log(); strings.Join(got, ",") != tid+" ga GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod,"+tid+" ga POST /_cache/go/x" {
+	send(t, func(c net.Conn) { r.s.Serve(tid, "gb", human("ga", "gb"), c) }, "GET /_cache/go/y HTTP/1.1\r\nHost: proxy\r\n\r\n")
+	if got := fc.log(); strings.Join(got, ",") != tid+" ga GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod,"+tid+" ga POST /_cache/go/x,"+tid+" ga gb GET /_cache/go/y" {
 		t.Errorf("the cache got %q", got)
 	}
 }

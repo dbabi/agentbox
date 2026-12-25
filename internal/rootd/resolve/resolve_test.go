@@ -855,7 +855,25 @@ func TestProxyResolutionChecksTaskAgent(t *testing.T) {
 			t.Fatalf("task %s, %s: a refused name reached proxy_dst4: %v", c.task, c.host, nft.sets)
 		}
 	}
+	// a list that loses the entry while its name resolves
+	for list, want := range map[string]string{"ga": NotInChain, "gb": NotAllowlisted} {
+		for _, l := range []string{"ga", "gb"} {
+			EditList(dir, "proxy", l, Entry{"e.example.com", 443}, true)
+		}
+		s.Resolver = resolverFunc(func(string) ([]netip.Addr, error) {
+			EditList(dir, "proxy", list, Entry{"e.example.com", 443}, false)
+			return []netip.Addr{a("93.184.215.5")}, nil
+		})
+		_, _, err := s.Resolve(context.Background(), "proxy", "T3", Entry{"e.example.com", 443})
+		if r, ok := err.(*Refused); !ok || r.Reason != want || r.Detail != "removed during resolution" {
+			t.Errorf("%s.list lost the entry during the resolution: %v, want %s", list, err, want)
+		}
+	}
 }
+
+type resolverFunc func(name string) ([]netip.Addr, error)
+
+func (f resolverFunc) ResolveHostname(_ context.Context, n string) ([]netip.Addr, error) { return f(n) }
 
 type failNft struct {
 	*fakeNft

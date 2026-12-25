@@ -380,6 +380,7 @@ func TestSendRules(t *testing.T) {
 		}
 	}
 	human := func(asks int) string { t.Helper(); return b.human(t, "claude", asks, "") }
+	at := func(d time.Duration) int64 { return now.Add(d).UnixMilli() }
 
 	// hop: a task with 4 agents in its chain sends, and one with 5 doesn't
 	line := []string{human(0)}
@@ -412,31 +413,37 @@ func TestSendRules(t *testing.T) {
 	refused("a cycle", kid, to("claude"), "BUS_REFUSED{cycle} cycle: agent claude is in the task's chain, "+strings.Join(b.members(kid), ", "))
 	b.send(t, kid, to("codex"))
 
-	// 5 children, whatever became of them
+	// 5 children, whatever became of them: one has ended, and one expired before any task started it
 	p = human(0)
 	b.stop(t, b.child(t, p, to("codex")), "completed")
-	for range maxChildren - 1 {
+	b.send(t, p, to("codex", "deadline", at(minDeadline)))
+	b.clock(now.Add(minDeadline))
+	for range maxChildren - 2 {
 		b.send(t, p, to("codex"))
 	}
 	refused("a 6th child", p, to("codex"), "BUS_REFUSED{children} children: the task has had 5 children, the limit is 5")
+	b.clock(now)
 
 	// 8 live tasks of one trace at one agent: the root, four children and three of the first one's, the last not started. A
 	// person's other tasks there don't count
 	p = human(0)
-	first := b.child(t, p, to("claude"))
+	first, other := b.child(t, p, to("claude")), ""
 	for range 3 {
-		b.child(t, p, to("claude"))
+		other = b.child(t, p, to("claude"))
 	}
 	last := b.child(t, first, to("claude"))
 	b.child(t, first, to("claude"))
-	b.send(t, first, to("claude"))
+	b.send(t, first, to("claude", "deadline", at(time.Minute)))
 	refused("a 9th live task", first, to("claude"), "BUS_REFUSED{children} children: agent claude has 8 live tasks of trace "+b.traceOf(p)+", the limit is 8")
-	b.send(t, p, to("codex")) // at another agent the trace has room
+	b.child(t, p, to("codex")) // at another agent the trace has room, also once 8 of its tasks run
+	b.send(t, other, to("codex"))
+	b.clock(now.Add(time.Minute)) // the one that no task started has expired
+	b.send(t, first, to("claude"))
 	b.stop(t, last, "completed")
 	b.send(t, first, to("claude"))
+	b.clock(now)
 
 	// the least time a child gets, by the deadline asked for and by the parent's
-	at := func(d time.Duration) int64 { return now.Add(d).UnixMilli() }
 	p = human(0)
 	const least = "BUS_REFUSED{deadline} deadline: the child would have %d ms, the least is 10000"
 	refused("1 ms less than 10 s asked for", p, to("codex", "deadline", at(minDeadline)-1), fmt.Sprintf(least, 9999))
@@ -447,8 +454,9 @@ func TestSendRules(t *testing.T) {
 	b.s.db.Exec(`UPDATE task_registry SET deadline=? WHERE task=?`, at(9*time.Second), p2)
 	refused("9 s of the parent's left", p2, to("codex", "deadline", at(time.Hour)), fmt.Sprintf(least, 9000))
 
-	// the asks
-	p = human(2)
+	// the asks: the task has 3 and used one
+	p = human(3)
+	b.s.db.Exec(`UPDATE task_registry SET asks_used=1 WHERE task=?`, p)
 	refused("3 asks of 2", p, to("codex", "asks", 3), "ASK_CAP{task_budget} task_budget: the task gives 3 asks and has 2 left")
 	b.send(t, p, to("codex", "asks", 2))
 	daemon := ids.New(ids.Task)
@@ -461,7 +469,8 @@ func TestSendRules(t *testing.T) {
 }
 
 // A task.op of a server with no handler for it is FLOOR_NEVER{never_available}, as every op with no executor, and a handler
-// runs only past the quota fence. Cedar's word comes first: its Deny, and BUSY for one that another policy set gave.
+// runs only past the quota fence. Cedar's word comes first, for the list of the agents too: its Deny, and BUSY for one that
+// another policy set gave.
 func TestSendOrder(t *testing.T) {
 	b := newBusRig(t)
 	p := b.human(t, "claude", 0, "")
@@ -472,20 +481,26 @@ func TestSendOrder(t *testing.T) {
 	}
 	b.s.fenced.Store(false)
 	deny := ops.Deny(ops.BusRefused, "hop", ops.Slots{Op: req.Name, By: "cedar", Rule: "cedar.hop-limit"})
+	list := b.request(p, "bus.agents.list", map[string]any{})
+	noList := ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: list.Name, By: "cedar", Rule: "cedar.custom"})
 	digest, epochs := b.s.policy.Load().Digest(), seenEpochs(b.s, p)
 	for _, c := range []struct {
+		r     request
 		cedar json.RawMessage
 		want  string
 	}{
-		{cedarObj("deny", "", &deny, digest, epochs), "BUS_REFUSED{hop} cedar"},
-		{cedarObj("run", "", nil, strings.Repeat("0", 64), epochs), "BUSY{} floor"},
-		{cedarObj("ask", "review", nil, digest, epochs), "FLOOR_NEVER{never_available} floor"},
+		{req, cedarObj("deny", "", &deny, digest, epochs), "BUS_REFUSED{hop} cedar"},
+		{req, cedarObj("run", "", nil, strings.Repeat("0", 64), epochs), "BUSY{} floor"},
+		{req, cedarObj("ask", "review", nil, digest, epochs), "FLOOR_NEVER{never_available} floor"},
+		{list, cedarObj("deny", "", &noList, digest, epochs), "DENIED_POLICY{} cedar"},
+		{list, cedarObj("run", "", nil, strings.Repeat("0", 64), epochs), "BUSY{} floor"},
 	} {
-		r := req
-		r.Cedar = c.cedar
-		d := denialIn(t, r.Name, to("codex"), b.line(t, r))
+		c.r.Cedar = c.cedar
+		var args map[string]any
+		json.Unmarshal(c.r.Args, &args)
+		d := denialIn(t, c.r.Name, args, b.line(t, c.r))
 		if got := fmt.Sprintf("%s{%s} %s", d.Code, d.What, d.By); got != c.want {
-			t.Errorf("cedar %s: %s, want %s", c.cedar, got, c.want)
+			t.Errorf("%s, cedar %s: %s, want %s", c.r.Name, c.cedar, got, c.want)
 		}
 	}
 	b.s.handlers = nil // until #33
@@ -958,6 +973,15 @@ func TestSendDeadline(t *testing.T) {
 			t.Errorf("%s: the answer %d, the delegation %d, the registry %d, want %d; launched %s", c.what, dl, until, reg, w, argv)
 		}
 	}
+	// a parent whose own deadline is the earlier one by the time of the start
+	id, _ := b.send(t, p, to("codex"))
+	b.s.db.Exec(`UPDATE task_registry SET deadline=? WHERE task=?`, at(30*time.Minute), p)
+	why := b.start(t, id, "codex", "parent:"+p)
+	var reg int64
+	b.s.db.QueryRow(`SELECT deadline FROM task_registry WHERE task=?`, id).Scan(&reg)
+	if why != "" || reg != at(30*time.Minute) {
+		t.Errorf("%s: the child's deadline is %d, want its parent's, %d", why, reg, at(30*time.Minute))
+	}
 }
 
 // §6.2 Hosts of a chain: claude, with a short list, sends to codex, with a longer one. A host that only codex has is closed
@@ -973,9 +997,11 @@ func TestSendHosts(t *testing.T) {
 	}
 	list("claude", "claude.example:443")
 	list("codex", "codex.example:443")
+	var rec ops.DenyRecord // of rootd's last refusal
 	b.s.svc = &resolve.Service{DB: b.s.db, Dir: b.s.cfg.EgressDir, Resolver: stubResolver{}, Route: func(netip.Addr) string { return "" },
 		Own: func() ([]netip.Prefix, error) { return nil, nil }, Nft: stubNft{}, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
-		Now: time.Now, Clock: func() (string, int64) { return "boot", 0 }, Timeout: 10 * time.Minute, TaskAgents: b.s.tasks.agentsOf}
+		Now: time.Now, Clock: func() (string, int64) { return "boot", 0 }, Timeout: 10 * time.Minute, TaskAgents: b.s.tasks.agentsOf,
+		Deny: func(svc, entry, reason, detail string) { rec, _ = denyOf(svc, entry, reason, detail) }}
 	p := b.human(t, "claude", 0, "")
 	kid, own := b.child(t, p, to("codex")), b.human(t, "codex", 0, "")
 	asked := 0
@@ -1020,17 +1046,17 @@ func TestSendHosts(t *testing.T) {
 		_, _, err := b.s.svc.Resolve(context.Background(), "proxy", task, resolve.Entry{Host: host, Port: 443})
 		var r *resolve.Refused
 		if errors.As(err, &r) {
-			return r.Reason
+			return fmt.Sprintf("%s %s{%s}", r.Reason, rec.Code, rec.What)
 		}
 		return fmt.Sprint(err)
 	}
-	const chain, today = "EGRESS_NOT_ALLOWLISTED{chain} stop", "EGRESS_NOT_ALLOWLISTED{} ask"
+	const chain, today = "EGRESS_NOT_ALLOWLISTED{chain}", "EGRESS_NOT_ALLOWLISTED{}"
 	for _, c := range []struct{ what, task, host, proxy, rootd string }{
-		{"the child, a host of codex's alone", kid, "codex.example", chain, resolve.NotInChain},
-		{"the child, a host of claude's alone", kid, "claude.example", today, resolve.NotAllowlisted},
-		{"the child, a host of nobody's", kid, "nobody.example", today, resolve.NotAllowlisted},
+		{"the child, a host of codex's alone", kid, "codex.example", chain + " stop", "not_in_chain " + chain},
+		{"the child, a host of claude's alone", kid, "claude.example", today + " ask", "not_allowlisted " + today},
+		{"the child, a host of nobody's", kid, "nobody.example", today + " ask", "not_allowlisted " + today},
 		{"a person's task at codex", own, "codex.example", "200", "<nil>"},
-		{"the parent, a host of codex's alone", p, "codex.example", today, resolve.NotAllowlisted},
+		{"the parent, a host of codex's alone", p, "codex.example", today + " ask", "not_allowlisted " + today},
 	} {
 		was := asked
 		if got := connect(c.task, c.host+":443"); got != c.proxy || (asked == was) == (c.proxy == "200") {
@@ -1088,6 +1114,17 @@ func TestSendUndoPoints(t *testing.T) {
 		if n := of(task); n != want {
 			t.Errorf("after a 6th task with a parent, task %s has %d start snapshots, want %d", task, n, want)
 		}
+	}
+	// the snapshots that tasks take themselves have one count, whoever started the task
+	acct, _ := b.s.tasks.cfg.Accounts.Lookup("claude")
+	for i := range KeepAgent + 1 {
+		b.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) SELECT ?, workspace, agent, task, 'agent', ? FROM workspace_snapshots
+			WHERE task=? AND kind='task-start'`, ids.New(ids.Snap), i, []string{second, sixth}[i%2])
+	}
+	b.s.tasks.prune(acct, "agent")
+	var n int
+	if b.s.db.QueryRow(`SELECT count(*) FROM workspace_snapshots WHERE kind='agent'`).Scan(&n); n != KeepAgent {
+		t.Errorf("%d agent snapshots of the workspace stay, want %d", n, KeepAgent)
 	}
 }
 
