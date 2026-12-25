@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -434,14 +435,26 @@ func TestQuoteRefusals(t *testing.T) {
 }
 
 // #356, §5.2 Quotes: one quote per task is in flight, from its receipt to its reply at receipt + 2 s: another of the
-// task's meanwhile is BUSY and charges nothing, while another task's quotes on.
+// task's meanwhile is BUSY and charges nothing, while another task's quotes on. The first quote waits for its reply
+// floor until the test lets it go, so the test reads no clock.
 func TestQuoteInFlight(t *testing.T) {
 	g := newGitRig(t)
-	sigFloor = 300 * time.Millisecond
+	sigFloor = time.Hour
 	other := g.startTaskID(t)
-	done := make(chan reply)
+	var waits atomic.Int32
+	held, free, done := make(chan bool), make(chan bool), make(chan reply, 1)
+	g.s.sleep = func(time.Duration) {
+		if waits.Add(1) == 1 {
+			close(held)
+			<-free
+		}
+	}
 	go func() { done <- g.quoteIn(g.task, eight(1)) }()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-held:
+	case rep := <-done:
+		t.Fatalf("the first quote did not wait for its floor: %v", rep)
+	}
 	args := map[string]any{"ops": eight(1)}
 	if d := denialOf(t, "ask.quote", args, g.quoteIn(g.task, eight(1))); d.Code != "BUSY" {
 		t.Fatalf("a second quote in flight: %s", d.JSON())
@@ -449,6 +462,7 @@ func TestQuoteInFlight(t *testing.T) {
 	if rep := g.quoteIn(other, eight(1)); rep["ok"] != true {
 		t.Fatalf("another task's quote: %v", rep)
 	}
+	close(free)
 	if rep := <-done; rep["ok"] != true || g.counters(g.task)[0] != 1 {
 		t.Fatalf("the first: %v, counters %v", rep, g.counters(g.task))
 	}
