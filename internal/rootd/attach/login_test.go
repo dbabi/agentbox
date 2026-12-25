@@ -96,6 +96,17 @@ func TestSavedLogin(t *testing.T) {
 	if err := RemoveLogin(db, filepath.Join(home, "none"), "a"); err != nil {
 		t.Errorf("no session-home: %v", err)
 	}
+	// a removal that a power cut can undo keeps its row: the file could be back, and nobody would know
+	if err := SaveLogin(db, home, "a", loginA, uid, gid, at); err != nil {
+		t.Fatal(err)
+	}
+	sync := syncDir
+	syncDir = func(string) error { return errors.New("not on disk") }
+	err = RemoveLogin(db, home, "a")
+	syncDir = sync
+	if ls, lerr := Logins(db); err == nil || len(ls) != 1 || lerr != nil {
+		t.Errorf("a removal that is not on disk: %v, rows %v %v", err, ls, lerr)
+	}
 	// a session put a dir at the file's name: no login is there, and the dir keeps no agent from being removed. A save
 	// says what is in the way
 	if err := SaveLogin(db, home, "a", loginA, uid, gid, at); err != nil {

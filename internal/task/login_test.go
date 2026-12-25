@@ -33,6 +33,9 @@ func TestUseLogin(t *testing.T) {
 	if v, err := useLogin(home); err != nil || v != "CLAUDE_CODE_OAUTH_TOKEN="+madeUpLogin {
 		t.Errorf("%q %v", v, err)
 	}
+	if b, err := os.ReadFile(filepath.Join(home, ".claude.json")); err != nil || string(compact(b)) != `{"hasCompletedOnboarding":true}` {
+		t.Errorf("Claude Code's first start is still to come: %s %v", b, err)
+	}
 }
 
 // #370: a session on a login never meets Claude Code's first start, which would end it. Only that one member of its

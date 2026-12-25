@@ -668,7 +668,7 @@ What you give up:
 
 - agentbox can't limit what such a session spends. No budget of the box counts it. Your plan's own limits apply, and so do Anthropic's terms.
 - Any admin of the box who opens a session of that agent uses your login. So save it only for an agent that only you attach to.
-- Every program in the session can read the token. The session has no network of its own, and the keys broker takes the token for Anthropic only.
+- Every program in that agent's sessions can read the token, `codex` sessions included. A session has no network of its own, and the keys broker takes the token for Anthropic only.
   But a program can write it into the text of a model request to Anthropic or OpenAI. The broker doesn't see that.
   A copy in the workspace blocks the agent's tasks after the session, until it is gone.
 

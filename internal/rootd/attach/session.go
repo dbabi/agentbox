@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/rootd/gens"
 	"agentbox/internal/task"
 	"agentbox/internal/taskenv"
 
@@ -381,18 +382,25 @@ func writeHome(home, name string, b []byte, uid, gid int) error {
 	return errors.Join(err, f.Chown(uid, gid), f.Sync(), f.Close())
 }
 
-// removeHome removes session-home's file name, through an os.Root. It is no error if there is no such file, or if a
-// session put a dir there that is not empty.
+// syncDir is gens.SyncDir; a var, so a test can fail it.
+var syncDir = gens.SyncDir
+
+// removeHome removes session-home's file name, through an os.Root, and syncs session-home: what its caller then notes in
+// rootd.db is synced too, and a power cut must not bring the file back without it. It is no error if there is no such
+// file, or if a session put a dir there that is not empty.
 func removeHome(home, name string) error {
 	r, err := os.OpenRoot(home)
-	if err == nil {
-		err = r.Remove(name)
-		r.Close()
-	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTEMPTY) {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
+		return err
+	}
+	return syncDir(home)
 }
 
 // Podman runs a session as the agent's rootless podman container, in a transient unit of the agent's user manager,
