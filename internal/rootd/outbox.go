@@ -38,6 +38,19 @@ func reserved(title string) bool {
 // QueueAlert puts one alert in rootd.db's outbox. rootd sends it and deletes it once ntfy took it.
 func QueueAlert(db *sql.DB, title, msg string) error { return queueClick(db, title, msg, "") }
 
+// errAlertsFull is an alert that the outbox has no room for.
+var errAlertsFull = errors.New("the alert outbox is full")
+
+// queuePhone is QueueAlert in tx, which queues the audit record of the same alert. A full outbox loses the phone's alone.
+func queuePhone(tx *sql.Tx, title, msg string) error {
+	err := queueClick(tx, title, msg, "")
+	if errors.Is(err, errAlertsFull) {
+		log.Printf("alert not queued: %v", err)
+		return nil
+	}
+	return err
+}
+
 // queueClick is QueueAlert with a Click URL for the alert, in db or the caller's transaction.
 func queueClick(db querier, title, msg, click string) error {
 	limit := alertMax - alertReserve
@@ -51,7 +64,7 @@ func queueClick(db querier, title, msg, click string) error {
 	}
 	n, err := r.RowsAffected()
 	if err == nil && n == 0 {
-		err = fmt.Errorf("the alert outbox already holds %d alerts", limit)
+		err = fmt.Errorf("%w: it holds %d alerts", errAlertsFull, limit)
 	}
 	return err
 }

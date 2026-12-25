@@ -302,6 +302,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - GRUB has no password. Anyone at the console can change the kernel command line at boot. In `tpm2` mode, or in `tpm2+tang` while Tang is reachable, an edited command line can give a root shell with the disk unlocked. No test has tried this.
 - `/bootpart` is not encrypted. It holds the kernels, initrds, GRUB files and `recovery.bin`. On UEFI, the EFI system partition is not encrypted either.
 - With `--encryption none`, the LLM API keys and the GitHub token are encrypted on disk with a host key that sits on the same unencrypted disk. Anyone who reads the disk can decrypt them. In the TPM modes the TPM holds that key, with no PCR policy, so whoever can boot the machine can decrypt them too.
+- The box keeps each task's prompt and answer for 7 days after the task's end, until the next daily sweep. The sweep doesn't overwrite them, so the disk can hold them for longer. Only the disk's encryption keeps them from someone who takes the disk, so with `--encryption none` nothing does.
 
 **Availability and recovery**
 

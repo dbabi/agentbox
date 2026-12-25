@@ -334,16 +334,67 @@ func TestProxyUnitSandbox(t *testing.T) {
 	}
 }
 
-// proxySandbox checks agentbox-proxy.service's [Service] section against the pin: each sandbox line as it is, and no key
-// but those and the ones that say how it runs.
+// proxySandbox checks agentbox-proxy.service against its pin.
 func proxySandbox(unit string) error {
-	pinned := []string{"User=agentbox-proxy", "Group=agentbox-proxy", "UMask=0117", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+	return onlyPinned(unit, "User=agentbox-proxy", "Group=agentbox-proxy", "UMask=0117", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 		"InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket", "ProtectSystem=strict", "ProtectHome=yes",
 		"ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache -/run/agentbox-apps", "PrivateTmp=disconnected", "NoNewPrivileges=yes",
 		"MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=seccomp",
-		"SystemCallArchitectures=native", "CapabilityBoundingSet="}
+		"SystemCallArchitectures=native", "CapabilityBoundingSet=")
+}
+
+// #950: agentboxd's sandbox, pinned. It writes the tasks' socket dirs and the directories of its two databases, and has
+// 512 MiB of memory; every other sandbox line stays as it is, and [Service] gains no key.
+func TestAgentboxdUnitSandbox(t *testing.T) {
+	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentboxd.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentboxdSandbox(string(u)); err != nil {
+		t.Fatal(err)
+	}
+	const rw = "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state /var/lib/agentbox/memory\n"
+	for name, c := range map[string]struct {
+		old, new string
+		ok       bool
+	}{
+		"loses state/":                 {rw, "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/memory\n", false},
+		"loses memory/":                {rw, "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state\n", false},
+		"all of /var/lib/agentbox":     {rw, "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox\n", false},
+		"a second ReadWritePaths line": {rw, rw + "ReadWritePaths=/srv\n", false},
+		"the same line twice":          {rw, rw + rw, false},
+		"a new BindPaths line":         {rw, rw + "BindPaths=/srv\n", false},
+		"a new [Unit] line":            {"StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nConditionPathExists=/var/lib/agentbox\n", true},
+		"MemoryMax 1G":                 {"MemoryMax=512M\n", "MemoryMax=1G\n", false},
+		"loses MemoryMax":              {"MemoryMax=512M\n", "", false},
+		"the host's network":           {"PrivateNetwork=yes\n", "", false},
+		"AF_INET too":                  {"RestrictAddressFamilies=AF_UNIX\n", "RestrictAddressFamilies=AF_UNIX AF_INET\n", false},
+		"ProtectSystem full":           {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
+		"a capability":                 {"CapabilityBoundingSet=\n", "CapabilityBoundingSet=CAP_CHOWN\n", false},
+	} {
+		if !strings.Contains(string(u), c.old) {
+			t.Fatalf("%s: no %q", name, c.old)
+		}
+		if err := agentboxdSandbox(strings.Replace(string(u), c.old, c.new, 1)); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// agentboxdSandbox checks agentboxd.service against its pin.
+func agentboxdSandbox(unit string) error {
+	return onlyPinned(unit, "User=agentbox", "Group=agentbox", "UMask=0117", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+		"ProtectSystem=strict", "ProtectHome=yes", "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state /var/lib/agentbox/memory",
+		"PrivateTmp=disconnected", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service",
+		"SystemCallFilter=~@aio", "SystemCallFilter=seccomp", "SystemCallArchitectures=native", "CapabilityBoundingSet=", "MemoryMax=512M")
+}
+
+// onlyPinned checks unit's [Service] section against pinned: each of those lines as it is, and no key but those and the
+// ones that say how it runs.
+func onlyPinned(unit string, pinned ...string) error {
 	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "Restart", "RestartPreventExitStatus", "RestartSec"}
 	_, service, _ := strings.Cut(unit, "\n[Service]\n")
+	service, _, _ = strings.Cut(service, "\n[")
 	var got []string
 	for l := range strings.Lines(service) {
 		l = strings.TrimSpace(l)
