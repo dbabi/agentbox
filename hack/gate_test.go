@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"agentbox/internal/taskrun"
 )
 
 // TestGateBootMode expands gate.sh's first check block the way the host does, under dash with a fake vm.sh that
@@ -163,9 +165,10 @@ func cliPins(dir string) []string {
 	if oc == nil || !strings.Contains(cli, "@opencode/cli-linux-arm64@"+oc[2]) {
 		return []string{"cli-gate.sh: no opencode pin"}
 	}
-	var v [3]int
-	if _, err := fmt.Sscanf(want[2], "%d.%d.%d", &v[0], &v[1], &v[2]); err != nil || slices.Compare(v[:], []int{2, 1, 317}) < 0 {
-		errs = append(errs, "cli-gate.sh pins Claude Code "+want[2]+", older than 2.1.317")
+	for _, c := range []taskrun.CLISeen{{CLI: "claude", Version: want[2]}, {CLI: "codex", Version: cx[2]}, {CLI: "opencode", Version: oc[2]}} {
+		if c.Below() {
+			errs = append(errs, fmt.Sprintf("cli-gate.sh pins %s %s, below its floor %s", c.CLI, c.Version, taskrun.CLIFloors[c.CLI]))
+		}
 	}
 	for _, g := range []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh"} {
 		src := read(g)
@@ -189,8 +192,8 @@ func cliPins(dir string) []string {
 
 // TestCLIPins: every gate that runs a real agent CLI pins the same tarball, by name and npm spec, and SHA256SUMS holds
 // it. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code bump that
-// skips it fails here. The pin is Claude Code 2.1.317 or later, which is meant to keep the account email out of its
-// User-Agent header (#137). The checks catch a gate pinned apart and a pin below that floor.
+// skips it fails here. No pin is below its CLI's floor (taskrun.CLIFloors, #122), as no task would run it. The checks
+// catch a gate pinned apart and a pin below its floor.
 func TestCLIPins(t *testing.T) {
 	for _, e := range cliPins(".") {
 		t.Error(e)
@@ -206,7 +209,9 @@ func TestCLIPins(t *testing.T) {
 		{"keys-gate.sh pins another Claude Code", []string{"keys-gate.sh"}, "2.1.330", "2.1.331", "keys-gate.sh pins another Claude Code"},
 		{"keys-gate.sh pins another Codex", []string{"keys-gate.sh"}, "0.171.0", "0.171.1", "keys-gate.sh pins another Codex"},
 		{"keys-gate.sh pins another opencode", []string{"keys-gate.sh"}, "2.6.6", "2.6.7", "keys-gate.sh pins another opencode"},
-		{"every gate pins 2.1.316", files, "2.1.330", "2.1.316", "older than 2.1.317"},
+		{"every gate pins Claude Code 2.1.0", files, "2.1.330", "2.1.0", "claude 2.1.0, below its floor"},
+		{"every gate pins Codex 0.1.0", files, "0.171.0", "0.1.0", "codex 0.1.0, below its floor"},
+		{"every gate pins opencode 2.2.6", files, "2.6.6", "2.2.6", "opencode 2.2.6, below its floor"},
 	} {
 		dir := t.TempDir()
 		for _, f := range files {
