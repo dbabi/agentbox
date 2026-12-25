@@ -21,9 +21,9 @@ const (
 // reKernel is a package of one kernel build: linux-<what>-<abi>, or linux-<what>-<abi>-<flavor>.
 var reKernel = regexp.MustCompile(`^linux-([a-z0-9][a-z0-9.-]*)-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)(?:-([a-z][a-z0-9-]*))?$`)
 
-// kernel splits the name of a package of one kernel build: what it is, its ABI and its flavor, "" for the packages every
+// Kernel splits the name of a package of one kernel build: what it is, its ABI and its flavor, "" for the packages every
 // flavor shares, such as linux-headers-<abi>. abi is "" for any other name.
-func kernel(name string) (what, abi, flavor string) {
+func Kernel(name string) (what, abi, flavor string) {
 	if m := reKernel.FindStringSubmatch(name); m != nil {
 		return m[1], m[2], m[3]
 	}
@@ -34,7 +34,7 @@ func kernel(name string) (what, abi, flavor string) {
 func (b *Base) kernels() map[string][]string {
 	ks := map[string][]string{}
 	for n := range b.Pkgs {
-		if what, abi, flavor := kernel(n); (what == "image" || what == "image-unsigned") && flavor != "" && !slices.Contains(ks[flavor], abi) {
+		if what, abi, flavor := Kernel(n); (what == "image" || what == "image-unsigned") && flavor != "" && !slices.Contains(ks[flavor], abi) {
 			ks[flavor] = append(ks[flavor], abi)
 		}
 	}
@@ -61,7 +61,7 @@ func OldKernels(base *Base) []string {
 	}
 	var names []string
 	for n := range base.Pkgs {
-		_, abi, flavor := kernel(n)
+		_, abi, flavor := Kernel(n)
 		if abis := ks[flavor]; flavor == "" && old[abi] && !keep[abi] || len(abis) > 2 && osplan.CompareVersions(abi, abis[1]) < 0 {
 			names = append(names, n)
 		}
@@ -115,7 +115,7 @@ func InDelta(p *osplan.Plan, base *Base, idx *osplan.Index) []Rule {
 				}
 			}
 		case !was:
-			if what, abi, flavor := kernel(e.Package); what == "image" && ks[flavor] != nil {
+			if what, abi, flavor := Kernel(e.Package); what == "image" && ks[flavor] != nil {
 				abis[abi] = true
 			}
 		}
@@ -124,7 +124,7 @@ func InDelta(p *osplan.Plan, base *Base, idx *osplan.Index) []Rule {
 		if _, was := base.Instance(e.Package, e.Arch); e.Op != "Inst" || was || !ubuntu(e) {
 			continue
 		}
-		_, abi, flavor := kernel(e.Package)
+		_, abi, flavor := Kernel(e.Package)
 		if abi != "" && (ks[flavor] != nil || flavor == "" && abis[abi]) || needed[e.Package] {
 			rules[i] = RuleB
 		}
