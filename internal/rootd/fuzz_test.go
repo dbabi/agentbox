@@ -9,11 +9,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
 )
 
@@ -42,8 +44,10 @@ func (stubNft) List(string) ([]string, error) { return nil, nil }
 // admin socket is left out: its refill runs the host's nft; its entries go through resolve.ParseEntry, which
 // FuzzParseEntry covers, and its lines through the same decode. The gate socket is rootd.sock: its task ops carry
 // Cedar's object (#348) with the taint epochs it read (#639), with an ask.quote's itemsCedar (#356) or an ask.batch's
-// membersCedar (#357), which rootd checks before anything else; with no task registered, the ones that pass it end at
-// TASK_ENDED. hack's TestFuzzCoverage checks that the gate socket and those shapes stay in the seeds (#361).
+// membersCedar (#357), which rootd checks before anything else. One task is live, at claude, beside a second agent, codex:
+// it may send tasks and list the agents (#953), and an op of any other task ends at TASK_ENDED. After the last line no
+// task has more than its 5 children, and what it gave them is what its asks_granted says. hack's TestFuzzCoverage checks
+// that the gate socket and those shapes stay in the seeds (#361).
 func FuzzRequest(f *testing.F) {
 	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy", sockGate}
 	cedarDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "file.write", By: "cedar", Rule: "cedar.custom"}).JSON())
@@ -92,29 +96,57 @@ func FuzzRequest(f *testing.F) {
 		seeds = append(seeds, `{"op":"task.op","name":"ask.status","task":"T1","agent":"claude","args":`+args+`,"cedar":`+
 			`{"outcome":"run","cause":"","denial":null,"policyDigest":"`+dig+`","taintEpochs":{"task:T1":0}}}`)
 	}
+	// #953: the live task's own calls, each of which rootd answers with ok on a fresh rootd.db
+	const live = "task_01JD000000000000000000000Z"
+	bus := func(rest string) string {
+		return `{"op":"task.op",` + rest + `,"task":"` + live + `","agent":"claude","cedar":{"outcome":"run","cause":"","denial":null,"policyDigest":"` + dig +
+			`","taintEpochs":{"workspace:claude#1":0}}}`
+	}
+	send := func(args string) string {
+		return bus(`"name":"bus.task.send","args":{"message":{"parts":[{"text":"hi"}]},` + args + `}`)
+	}
+	works := []string{bus(`"name":"bus.agents.list","args":{}`), send(`"to":"codex"`), send(`"to":"claude","cli":"claude","asks":1,"deadline":1800000060000`)}
+	seeds = append(seeds, works...)
 	for _, l := range seeds {
 		for i := range socks {
 			f.Add([]byte{uint8(i)}, []byte(l))
 		}
 	}
 	f.Add([]byte{1, 1, 0, 0}, []byte(strings.Join([]string{seeds[0], seeds[0], seeds[3], seeds[2]}, "\n")))
-	log.SetOutput(io.Discard) // handle logs every refused seal call
+	gate := []byte{uint8(slices.Index(socks, sockGate))}
+	f.Add(gate, []byte(strings.Repeat(works[1]+"\n", 6)))                                             // one more than its children
+	f.Add(gate, []byte(strings.Repeat(works[2]+"\n", 4)+send(`"to":"codex","asks":9`)+"\n"+works[0])) // one more than its asks
+	log.SetOutput(io.Discard)                                                                         // handle logs every refused seal call
 	f.Fuzz(func(t *testing.T, sel, lines []byte) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "service.list"), []byte("keys api.example.com:443\ngit github.com:443\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		db, err := OpenDB(filepath.Join(dir, "rootd.db"))
+		// not t.TempDir: its name has the seed's #, which ends a path in a SQLite URI, so all seeds would share one rootd.db
+		dir, err := os.MkdirTemp("", "fuzz-request")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer db.Close()
-		s := &server{cfg: Config{EgressDir: dir}, db: db, seal: stubSeal{}, audit: func(map[string]any) error { return nil }, sleep: func(time.Duration) {},
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		if err := os.WriteFile(filepath.Join(dir, "service.list"), []byte("keys api.example.com:443\ngit github.com:443\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tk := newRigIn(t, dir).t // every effect of a task's start or stop is a stub
+		db := tk.db
+		tk.cfg.Accounts = idsAccounts{db}
+		for _, a := range []string{"claude", "codex"} {
+			if _, err := accounts.Add(db, a, 0, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, started_at, asks_budget)
+			VALUES(?1,'claude',70001,'["human:boxadmin","agent:claude"]','admin:x','trace_01JD000000000000000000000Z',?2+3600000,?2,3)`, live, tk.now()); err != nil {
+			t.Fatal(err)
+		}
+		s := &server{cfg: Config{EgressDir: dir}, db: db, seal: stubSeal{}, audit: func(map[string]any) error { return nil }, sleep: func(time.Duration) {}, tasks: tk,
+			git: func(map[string]any, time.Duration) (map[string]any, error) { return nil, ErrNoSvc },
 			svc: &resolve.Service{DB: db, Dir: dir, Resolver: stubResolver{}, Route: func(netip.Addr) string { return "" },
 				Own: func() ([]netip.Prefix, error) { return nil, nil }, Nft: stubNft{},
 				Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil }, Now: time.Now, Clock: func() (string, int64) { return "boot", 0 },
 				Timeout: 10 * time.Minute}}
 		s.policy.Store(appendixD())
+		s.handlers = map[string]func(taskRow, map[string]any, cedarOutcome, string) reply{"bus.task.send": s.busSend} // as #33 sets it
 		for i, line := range bytes.SplitN(lines, []byte("\n"), 32) {
 			sock := socks[0]
 			if len(sel) > 0 {
@@ -131,6 +163,14 @@ func FuzzRequest(f *testing.F) {
 			if i == 0 && sock == "resolve-keys" && string(line) == seeds[0] && rep["ok"] != true {
 				t.Fatalf("an allowlisted resolve on a fresh rootd: reply %q", out) // #222: the resolve path stays reachable
 			}
+			if i == 0 && sock == sockGate && slices.Contains(works, string(line)) && rep["ok"] != true {
+				t.Fatalf("a live task's %s on a fresh rootd: reply %q", line, out) // and so does the send's (#953)
+			}
+		}
+		var over int
+		if err := db.QueryRow(`SELECT count(*) FROM task_registry t WHERE (SELECT count(*) FROM delegations WHERE parent=t.task) > ?
+			OR (SELECT coalesce(sum(asks), 0) FROM delegations WHERE parent=t.task) != t.asks_granted OR t.asks_granted > t.asks_budget`, maxChildren).Scan(&over); err != nil || over != 0 {
+			t.Fatalf("%d tasks have more children or gave more asks than they may: %v", over, err)
 		}
 	})
 }

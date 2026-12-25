@@ -279,6 +279,21 @@ func TestProxyLists(t *testing.T) {
 	}
 }
 
+// #953: a chain is one human:<name> or none, then an agent:<name> each (§4.2). ChainAgents is its agents in order, and none
+// for a chain of any other form, whichever member is the odd one, so a task reaches nothing that way.
+func TestChainAgents(t *testing.T) {
+	for _, c := range []struct{ chain, want []string }{
+		{[]string{"human:x", "agent:ga", "agent:gb", "agent:ga"}, []string{"ga", "gb", "ga"}},
+		{[]string{"agent:ga"}, []string{"ga"}},
+		{nil, nil}, {[]string{"human:x"}, nil}, {[]string{"ga"}, nil}, {[]string{"human", "agent:ga"}, nil}, {[]string{"agent:ga", "gb"}, nil},
+		{[]string{"agent:ga", "human:x", "agent:gb"}, nil}, {[]string{"human:x", "human:y", "agent:ga"}, nil}, {[]string{"", "agent:ga"}, nil},
+	} {
+		if got := ChainAgents(c.chain); !slices.Equal(got, c.want) {
+			t.Errorf("ChainAgents(%q) = %q, want %q", c.chain, got, c.want)
+		}
+	}
+}
+
 // #359: an edit names its list: keys' or git's rows of service.list, or for the proxy common.list (no agent) or an
 // agent's own list, and no other, so no edit writes another file of the dir: an agent named keys or git has its own
 // list, never service.list. A deputy host goes on an agent's own list, never common.list, and an agent's list leaves

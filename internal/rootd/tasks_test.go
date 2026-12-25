@@ -44,8 +44,9 @@ type rig struct {
 	wsEpoch int64
 }
 
-func newRig(t *testing.T) *rig {
-	dir := t.TempDir()
+func newRig(t *testing.T) *rig { return newRigIn(t, t.TempDir()) }
+
+func newRigIn(t *testing.T, dir string) *rig {
 	db, err := OpenDB(filepath.Join(dir, "rootd.db"))
 	if err != nil {
 		t.Fatal(err)

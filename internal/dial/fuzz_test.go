@@ -12,6 +12,7 @@ import (
 func FuzzParseReply(f *testing.F) {
 	f.Add([]byte(`{"ok":true,"addrs":["93.184.215.14","2606:2800:21f:cb07::1"],"expires_at":1800000600000}` + "\n"))
 	f.Add([]byte(`{"ok":false,"reason":"non_public"}`))
+	f.Add([]byte(`{"ok":false,"reason":"not_in_chain"}`)) // #953
 	f.Add([]byte(`{"ok":true,"addrs":["fe80::1%eth0","::ffff:1.2.3.4","a.example"]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		as, err := parseReply(b)

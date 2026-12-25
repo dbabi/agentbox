@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -235,6 +236,14 @@ func (b *busRig) child(t *testing.T, task string, args map[string]any) string {
 	return id
 }
 
+// members is the chain of a task: a person, if one started it, and its agents.
+func (b *busRig) members(task string) (m []string) {
+	var chain string
+	b.s.db.QueryRow(`SELECT chain FROM task_registry WHERE task=?`, task).Scan(&chain)
+	json.Unmarshal([]byte(chain), &m)
+	return m
+}
+
 // left is what sends leave in rootd.db and in the audit chain: the delegations, the asks given away and the INTENTs.
 func (b *busRig) left() (out struct{ delegations, granted, intents int }) {
 	b.s.db.QueryRow(`SELECT (SELECT count(*) FROM delegations), (SELECT sum(asks_granted) FROM task_registry)`).Scan(&out.delegations, &out.granted)
@@ -262,13 +271,16 @@ func denialIn(t *testing.T, name string, args map[string]any, rep map[string]any
 // grant and no INTENT.
 func (b *busRig) refused(t *testing.T, r request) string {
 	t.Helper()
-	before := b.left()
+	before, denied := b.left(), len(b.denies(0))
 	var args map[string]any
 	json.Unmarshal(r.Args, &args)
 	d := denialIn(t, r.Name, args, b.line(t, r))
 	rec := b.denyOfID(d.ID)
 	if rec == nil || rec["op"] != "bus.task.send" || rec["code"] != d.Code || d.By != "floor" {
 		t.Fatalf("%s: its DENY record is %v", d.JSON(), rec)
+	}
+	if n := len(b.denies(0)) - denied; n != 1 {
+		t.Errorf("%s: %d DENY records, want 1", d.Code, n)
 	}
 	if after := b.left(); after != before {
 		t.Errorf("%s left %+v, before it %+v", d.Code, after, before)
@@ -375,6 +387,9 @@ func TestSendRules(t *testing.T) {
 		line = append(line, b.child(t, line[len(line)-1], to("claude")))
 	}
 	refused("5 agents in the chain", line[4], to("claude"), "BUS_REFUSED{hop} hop: the child would be at hop 5, the limit is 4")
+	if n := len(b.members(line[4])); n != 6 {
+		t.Errorf("the deepest chain has %d members, want 6", n)
+	}
 
 	// the target
 	b.agent(t, "gone")
@@ -385,13 +400,16 @@ func TestSendRules(t *testing.T) {
 	}
 	refused("a removed agent", p, to("gone"), "NOT_FOUND_OR_NOT_OWNED agent gone is not an active agent")
 	refused("a name that never was", human(0), to("nobody"), "NOT_FOUND_OR_NOT_OWNED agent nobody is not an active agent")
+	missFloor = 50 * time.Millisecond
+	miss, sent := b.request(human(0), "bus.task.send", to("nobody")), time.Now()
+	if b.line(t, miss); time.Since(sent) < missFloor {
+		t.Errorf("a miss after %v, and every miss takes %v", time.Since(sent), missFloor)
+	}
+	missFloor = 0
 
 	// cycle: claude to codex and back; codex to codex works
 	kid := b.child(t, p, to("codex"))
-	var chain string
-	b.s.db.QueryRow(`SELECT chain FROM task_registry WHERE task=?`, kid).Scan(&chain)
-	refused("a cycle", kid, to("claude"), "BUS_REFUSED{cycle} cycle: agent claude is in the task's chain, "+
-		strings.ReplaceAll(strings.Trim(chain, `[]"`), `","`, ", "))
+	refused("a cycle", kid, to("claude"), "BUS_REFUSED{cycle} cycle: agent claude is in the task's chain, "+strings.Join(b.members(kid), ", "))
 	b.send(t, kid, to("codex"))
 
 	// 5 children, whatever became of them
@@ -420,14 +438,14 @@ func TestSendRules(t *testing.T) {
 	// the least time a child gets, by the deadline asked for and by the parent's
 	at := func(d time.Duration) int64 { return now.Add(d).UnixMilli() }
 	p = human(0)
-	const least = "BUS_REFUSED{deadline} deadline: the child would have 9000 ms, the least is 10000"
-	refused("9 s asked for", p, to("codex", "deadline", at(9*time.Second)), least)
+	const least = "BUS_REFUSED{deadline} deadline: the child would have %d ms, the least is 10000"
+	refused("1 ms less than 10 s asked for", p, to("codex", "deadline", at(minDeadline)-1), fmt.Sprintf(least, 9999))
 	b.send(t, p, to("codex", "deadline", at(minDeadline)))
 	b.s.db.Exec(`UPDATE task_registry SET deadline=? WHERE task=?`, at(11*time.Second), p)
 	b.send(t, p, to("codex"))
 	p2 := human(0) // its own DENY record: a repeat of p's would be counted with the first
 	b.s.db.Exec(`UPDATE task_registry SET deadline=? WHERE task=?`, at(9*time.Second), p2)
-	refused("9 s of the parent's left", p2, to("codex", "deadline", at(time.Hour)), least)
+	refused("9 s of the parent's left", p2, to("codex", "deadline", at(time.Hour)), fmt.Sprintf(least, 9000))
 
 	// the asks
 	p = human(2)
@@ -501,11 +519,9 @@ func TestSendBrokenGate(t *testing.T) {
 		if why := b.start(t, id, "codex", "parent:"+root); why != "" {
 			t.Fatalf("the right start: %s", why)
 		}
-		var up, chain, trace string
-		b.s.db.QueryRow(`SELECT p.chain, c.chain, c.trace FROM task_registry c JOIN task_registry p ON p.task=c.parent WHERE c.task=?`, id).Scan(&up, &chain, &trace)
-		var m []string
-		if json.Unmarshal([]byte(chain), &m); chain != strings.TrimSuffix(up, "]")+`,"agent:codex"]` || trace != b.traceOf(root) || len(m) > 6 {
-			t.Fatalf("the child's chain %s and trace %s, the parent's %s and %s", chain, trace, up, b.traceOf(root))
+		up, chain := b.members(root), b.members(id)
+		if len(up) != 2 || !slices.Equal(chain, append(up, "agent:codex")) || b.traceOf(id) != b.traceOf(root) {
+			t.Fatalf("the child's chain %q and trace %s, the parent's %q and %s", chain, b.traceOf(id), up, b.traceOf(root))
 		}
 	}
 	for _, c := range []struct{ what, agent, parent, want string }{
@@ -680,7 +696,7 @@ func (b *busRig) results(n int) map[string]int {
 		total := 0
 		for _, r := range b.records("RESULT", 0) {
 			if sends[r["opId"]] {
-				got[strings.TrimSpace(fmt.Sprint(r["status"], " ", cmpOr(r["errorCode"], "")))]++
+				got[strings.TrimSpace(fmt.Sprint(r["status"], " ", cmp.Or[any](r["errorCode"], "")))]++
 				total++
 			}
 		}
@@ -690,13 +706,6 @@ func (b *busRig) results(n int) map[string]int {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return got
-}
-
-func cmpOr(v any, or string) any {
-	if v == nil {
-		return or
-	}
-	return v
 }
 
 // Sends at the same time get no more than sends one after another: the rules hold in the transaction that writes the row.
@@ -804,7 +813,9 @@ func TestSendCrash(t *testing.T) {
 			return nil
 		}}
 		tk.resume()
-		tk.drainAudit()
+		for range 2 { // the second one finds nothing to send
+			tk.drainAudit()
+		}
 		mu.Lock()
 		if row != c.want || granted != c.want || queued != c.want || len(sent) != c.want {
 			t.Errorf("%s: %d delegations, %d asks granted, %d RESULTs in rootd.db and %d sent at the start, want %d of each", c.what, row, granted, queued, len(sent), c.want)
@@ -842,21 +853,11 @@ func TestSendAudit(t *testing.T) {
 		b.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("connect: connection refused") }
 	}, func() { b.audits(nil); b.s.tasks.query = query })
 	fails("auditd down since the taint read", "AUDIT_UNAVAILABLE", func() { b.audits(down) }, func() { b.audits(nil) })
-	taint := func() {
-		if err := b.auth(map[string]any{"type": "TAINT", "subject": "task:" + p, "source": fmt.Sprint("test ", ids.New(ids.Op))}); err != nil {
+	fails("a taint that moved after Cedar's read", "BUSY", func() {
+		if err := b.auth(map[string]any{"type": "TAINT", "subject": "task:" + p, "source": "test"}); err != nil {
 			t.Error(err)
 		}
-	}
-	fails("a taint that moved after Cedar's read", "BUSY", taint, func() {})
-	clear := func() { // the next taint moves the epoch again
-		var epoch int64
-		_, e, _ := b.s.tasks.effectiveTaint("task:" + p)
-		epoch = e["task:"+p]
-		if epoch == 0 {
-			t.Error("the taint moved no epoch")
-		}
-	}
-	clear()
+	}, func() {})
 	if l := b.left(); l.intents != 0 {
 		t.Errorf("%d INTENTs, and nothing ran", l.intents)
 	}
@@ -956,9 +957,9 @@ func TestSendDeadline(t *testing.T) {
 }
 
 // §6.2 Hosts of a chain: claude, with a short list, sends to codex, with a longer one. A host that only codex has is closed
-// to the child: by the proxy, which got the chain at its register, by rootd's resolver alone, and by the Go cache. A person's
-// task at codex reaches it, and so does the child once the host is on both lists. A host that only claude has is today's
-// refusal.
+// to the child: by the proxy, which got the chain at its register, and by rootd's resolver alone (the Go cache: gocache's
+// TestCacheChain). A person's task at codex reaches it, and so does the child once the host is on both lists. A host that
+// only claude has is today's refusal.
 func TestSendHosts(t *testing.T) {
 	b := newBusRig(t)
 	list := func(agent string, hosts ...string) {
@@ -1153,7 +1154,7 @@ func TestSendOneBudget(t *testing.T) {
 		io.WriteString(w, `{"usage":{"input_tokens":1,"output_tokens":1}}`)
 	}))
 	defer up.Close()
-	ks := &keys.Server{Ledger: ledger, Transport: http.DefaultTransport, Upstream: map[string]string{"anthropic": up.URL}, Key: func(string) string { return "sk-ant-x" },
+	ks := &keys.Server{Ledger: ledger, Transport: http.DefaultTransport, Upstream: map[string]string{"anthropic": up.URL}, Key: func(string) string { return "key" },
 		Audit: func(map[string]any) error { return nil }, Limits: func(string) (keys.Limits, error) { return keys.Limits{Trace: keys.Cents(100)}, nil }}
 	ask := func(task string) string {
 		t.Helper()

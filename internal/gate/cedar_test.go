@@ -251,6 +251,33 @@ func TestCedarContext(t *testing.T) {
 	}
 }
 
+// #953: Appendix D itself, with no stand-in for Cedar, ends the send of a task with 5 agents in its chain: BUS_REFUSED{hop}
+// by cedar.hop-limit, before rootd, which has the same limit for a gate that is broken. With 4 agents the send reaches rootd.
+func TestCedarHopLimit(t *testing.T) {
+	forwarded := 0
+	s, _ := newServer(t, func(map[string]any) ([]byte, error) {
+		forwarded++
+		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
+	})
+	for agents, want := range map[int]string{4: "", 5: "BUS_REFUSED{hop} cedar cedar.hop-limit"} {
+		s.revoke("T1")
+		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["human:boxadmin"` + strings.Repeat(`,"agent:claude"`, agents) + `]}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		forwarded = 0
+		r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":1,"method":"bus.task.send","params":{"to":"codex","message":{"parts":[{"text":"hi"}]}}}`)
+		got := ""
+		if r.Error != nil {
+			var d ops.Denial
+			json.Unmarshal(r.Error.Data, &d)
+			got = fmt.Sprintf("%s{%s} %s %s", d.Code, d.What, d.By, d.Rule)
+		}
+		if got != want || (forwarded == 1) != (want == "") {
+			t.Errorf("%d agents: %q, forwarded %d times, want %q", agents, got, forwarded, want)
+		}
+	}
+}
+
 // #348: Cedar's resources as the gate builds them: ResourcesFor's and a Domain lowercased with one trailing dot
 // removed. #746: every named app is the executor's own, App::"<executor>/<app>", whatever its name, and a clean path's
 // app under /srv/<app>/ too; on a test box the names in MissingApps (AGENTBOX_TEST_MISSING_APPS) are the missing app,
