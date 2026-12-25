@@ -9,16 +9,16 @@
 # release       installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #               that install made.
 # devcontainer  While the box builds its first task image: a file behind a linked .devcontainer or a linked file, one of
-#               65 KiB and one with a repeated key are refused, and leave no import and no request; each has a control that
-#               is taken. The parse command reads nothing on the host, where it sees a network. Then an import prints the
-#               image, the packages, the commands and the pointer of each part it refuses, and nothing of the file ran. The
-#               unit that read it was a throwaway user's, with no capability, no network device but lo and no workspace.
-#               A second import, and a setup, before the signature are import_pending. Signed, the box builds dc's image
-#               once; meanwhile a setup is busy. The setup runs the commands that the import printed, though the file is
-#               another by then, in a task whose first taint is workbench.setup's, that has no asks and finds the
-#               packages. A file whose packages the image has needs no signature, and a command that fails ends its setup.
-#               task new still takes no shell. An attach names .devcontainer.json among the changed control paths. agent
-#               remove takes the import with it.
+#               65 KiB and one with a repeated key are refused, and leave no import and no request; each has a control
+#               that is taken. The parse command reads nothing on the host, where it sees a network. Then an import
+#               prints the image, the packages, the commands and the pointer of each part it refuses, and nothing of the
+#               file ran. The unit that read it was a throwaway user's, with no capability, no network device but lo and
+#               no file but its binary. A second import, and a setup, before the signature are import_pending. Signed,
+#               the box builds dc's image once; meanwhile a setup is busy. The setup runs the commands that the import
+#               printed, though the file is another by then, in a task whose first taint is workbench.setup's, that has
+#               no asks and finds the packages. A file whose packages the image has needs no signature, and a command
+#               that fails ends its setup. task new still takes no shell. An attach names .devcontainer.json among the
+#               changed control paths. agent remove takes the import with it.
 # PASS/FAIL lines go to .vm/devcontainer-gate.txt, command output to .vm/devcontainer-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -86,7 +86,7 @@ over() { case $(row) in pending*|approved*|executing*) return 1 ;; esac; }
 setup() { $B workbench setup dc > $N/setup 2>&1; r=$?; cat $N/setup; [ $r = 0 ] && sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $N/setup > $N/task && [ -s $N/task ]; }
 # held REASON: a setup is refused with it, and starts no task
 held() { was=$(sq 'select count(*) from task_registry'); $B workbench setup dc > $N/setup 2>&1; r=$?; cat $N/setup; [ $r != 0 ] && grep -q "\"reason\":\"$1\"" $N/setup && [ "$(sq 'select count(*) from task_registry')" = "$was" ]; }
-end() { sq 'select end_reason from task_registry where task=?' "$(cat $N/task)"; }
+end() { sq "select coalesce(end_reason, '') from task_registry where task=?" "$(cat $N/task)"; }
 ended() { [ -n "$(end)" ]; }
 said() { journalctl -b -o cat --no-pager "_SYSTEMD_USER_UNIT=agentbox-task-$(cat $N/task).service"; }
 # ran UNITS: a unit whose name matches started this boot, as systemd says
@@ -103,11 +103,13 @@ while time.time() < end:
         try:
             if read(p, 'cmdline') != '/agentbox\0devcontainer\0parse\0':
                 continue
+            root = f'/proc/{p}/root' # its files first: what follows fails once the process is gone
+            files = [os.path.join(d, f)[len(root):] for top in ('etc', 'home', 'root', 'srv', 'tmp', 'usr', 'var') for d, _, fs in os.walk(f'{root}/{top}') for f in fs]
             st = dict(l.split(':\t', 1) for l in read(p, 'status').splitlines() if ':\t' in l)
             cg = '/sys/fs/cgroup' + read(p, 'cgroup').strip()[3:]
             out = [f"uid {st['Uid'].split()[0]}", f"bounding {st['CapBnd']}", f"effective {st['CapEff']}", f"nnp {st['NoNewPrivs']}",
                    'devices ' + ' '.join(l.split(':')[0].strip() for l in read(p, 'net/dev').splitlines()[2:]),
-                   'root ' + ' '.join(sorted(os.listdir(f'/proc/{p}/root'))), 'memory ' + open(cg + '/memory.max').read().strip()]
+                   'root ' + ' '.join(sorted(os.listdir(root))), 'files ' + ' '.join(files), 'memory ' + open(cg + '/memory.max').read().strip()]
         except (OSError, KeyError):
             continue
         open(sys.argv[1], 'w').write('\n'.join(out) + '\n')
@@ -233,9 +235,10 @@ EOF
 ls -A $W/app; [ "$(ls -A $W/app | xargs)" = ".devcontainer tools" ] && [ ! -e /tmp/dc-host ] && [ "$(sq 'select count(*) from task_registry')" = 0 ] &&
   ! find $M/cas -name '*.deb' | grep . && ! ran 'fetch@debs|image@pnd'
 EOF
-  vcheck "  ... the unit that read it had a throwaway uid, no capability, no network device but lo, 256 MiB and a root with no workspace" <<'EOF'
+  vcheck "  ... the unit that read it had a throwaway uid, no capability, no network device but lo, 256 MiB and a root with no workspace and no file of the box but its binary" <<'EOF'
 within 60 test -s $N/unit; cat $N/unit; u=$(sed -n 's/^uid //p' $N/unit); [ "$u" -ge 61184 ] && [ "$u" -le 65519 ] && grep -qx 'bounding 0*' $N/unit && grep -qx 'effective 0*' $N/unit &&
-  grep -qx 'nnp 1' $N/unit && grep -qx 'devices lo' $N/unit && grep -qx 'memory 268435456' $N/unit && [ -z "$(sed -n 's/^root //p' $N/unit | tr ' ' '\n' | grep -vxE 'agentbox|dev|proc|run|sys|tmp|var')" ]
+  grep -qx 'nnp 1' $N/unit && grep -qx 'devices lo' $N/unit && grep -qx 'memory 268435456' $N/unit && grep -qx 'files ' $N/unit && # systemd makes empty dirs to mount on
+  [ -z "$(sed -n 's/^root //p' $N/unit | tr ' ' '\n' | grep -vxE 'agentbox|dev|etc|proc|root|run|sys|tmp|usr|var')" ]
 EOF
   vcheck "a second import before the signature is import_pending, and leaves the first one's request alone" <<'EOF'
 none app/.devcontainer/devcontainer.json '"reason":"import_pending"' && none twice/.devcontainer.json '"reason":"import_pending"' && [ "$(sq 'select pending from workbench_imports')" = "$(cat $N/pnd)" ] && row | grep '^pending '
