@@ -943,7 +943,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 	case s.tasks == nil: // the task ops below need the registry; resolve above doesn't
 	case sock == "resolve-git" && r.Op == "push.report":
 		return s.pushReport(r)
-	case sock == "resolve-git" && r.Op == "canary.hit":
+	case (sock == "resolve-git" || sock == sockGate) && r.Op == "canary.hit":
 		return s.canaryHit(r.Task, r.Name)
 	case sock == "resolve-keys" && r.Op == "canary.hit":
 		return s.canaryHit(r.Task, "llm") // a model request carried it (#291): keys alerts only

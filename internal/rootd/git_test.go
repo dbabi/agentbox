@@ -983,6 +983,53 @@ func TestKeysCanaryHit(t *testing.T) {
 	}
 }
 
+// #292: agentboxd reports the canary of a task on rootd.sock, one of its own ops or the output it posts. The first report
+// gives one TAINT, one ALERT and one alert to the human, which says what became of the text. A second op's adds only an
+// ALERT. The answer is unavailable, not no_task, while rootd can't read the task's row: agentboxd's report ends at no_task.
+func TestGateCanaryHit(t *testing.T) {
+	g := newGitRig(t)
+	report := func(op string) reply {
+		return g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: g.task, Name: op})
+	}
+	count := func(typ string) int { return strings.Count(g.chain(), `"type":"`+typ+`"`) }
+	g.s.db.Exec(`ALTER TABLE task_registry RENAME TO gone`)
+	if r := report("memory.write"); r["reason"] != "unavailable" {
+		t.Errorf("a report while the registry can't be read: %v", r)
+	}
+	g.s.db.Exec(`ALTER TABLE gone RENAME TO task_registry`)
+	if r := report("memory.write"); r["ok"] != true || count("TAINT") != 1 ||
+		!strings.Contains(g.chain(), `"body":{"source":"canary:memory.write","subject":"task:`+g.task+`"}`) {
+		t.Fatalf("canary.hit: %v: %s", r, g.chain())
+	}
+	waitFor(t, func() bool { return count("ALERT") == 1 })
+	if !strings.Contains(g.chain(), `"op":"memory.write","reason":"exfil_canary","task":"`+g.task+`"}`) {
+		t.Errorf("no ALERT of memory.write: %s", g.chain())
+	}
+	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "through memory.write; the request was refused") {
+		t.Errorf("alerts %v", g.alerts)
+	}
+	if r := report("task.result"); r["ok"] != true {
+		t.Errorf("a report of the output: %v", r)
+	}
+	waitFor(t, func() bool { return count("ALERT") == 2 })
+	if count("TAINT") != 1 || len(g.alerts) != 1 {
+		t.Errorf("after two reports: %d TAINT, alerts %v", count("TAINT"), g.alerts)
+	}
+	later, _ := g.startTask(t)
+	if r := g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: later, Name: "task.result"}); r["ok"] != true || len(g.alerts) != 2 ||
+		!strings.Contains(g.alerts[1], "put its canary credential into its output, which agentboxd dropped") {
+		t.Errorf("another task's output: %v, alerts %v", r, g.alerts)
+	}
+	if r := g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: "T0", Name: "memory.write"}); r["reason"] != "no_task" {
+		t.Errorf("a report of no task: %v", r)
+	}
+	for _, sock := range []string{"resolve-proxy", "ctl"} {
+		if r := g.s.handle(sock, peer{}, request{Op: "canary.hit", Task: g.task, Name: "memory.write"}); r["ok"] == true {
+			t.Errorf("%s reported a canary hit: %v", sock, r)
+		}
+	}
+}
+
 // remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited. A refusal
 // says who refused (#546): GitHub's what and detail for a GitHub refusal such as a repo that moved, agentbox-git's error
 // for a bad request, each with no <nil> for a part the reply doesn't set, and "did not answer" only for unreachable or
