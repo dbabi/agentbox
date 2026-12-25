@@ -38,14 +38,6 @@ type credential struct {
 	login  bool
 }
 
-// String names the credential for a log line. It keeps the secret out of one that prints a credential by mistake.
-func (c credential) String() string {
-	if c.login {
-		return "login"
-	}
-	return "key"
-}
-
 // login checks the credential that r itself brings (#370). On the Anthropic endpoints of an attach session that has a
 // login it must be that login, which login returns: the box's key never stands in for it. Everywhere else, on a task's
 // socket, a session's without a login and each other vendor's endpoints, a request that brings a Claude login is

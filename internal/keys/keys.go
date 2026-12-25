@@ -625,18 +625,18 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Pro
 // non-2xx body's agentbox member go; a reply that carries the credential in any form never reaches the task:
 // KEYS_UPSTREAM{reflect} if it is found before the head goes out, else the stream is cut and an ALERT is audited (#18).
 func (s *Server) relay(w http.ResponseWriter, t *broker.Task, ep endpoint, c checked, cr credential, resp *http.Response, reserved int64) int64 {
+	kind, what := "key", "auth" // kind is for the log: no line gets cr, which holds the secret
+	if cr.login {
+		kind, what = "login", "login" // its person makes a new one: no key of the box's is at fault
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		log.Printf("task %s: %s %s: upstream %d: the %s was refused", t.ID, ep.vendor, ep.path, resp.StatusCode, cr)
-		what := "auth"
-		if cr.login {
-			what = "login" // its person makes a new one: no key of the box's is at fault
-		}
+		log.Printf("task %s: %s %s: upstream %d: the %s was refused", t.ID, ep.vendor, ep.path, resp.StatusCode, kind)
 		s.upstreamFail(w, t, what, fmt.Sprintf("upstream %d", resp.StatusCode))
 		return 0
 	}
 	m := newMatcher(cr.secret)
 	reflected := func(where string) int64 {
-		log.Printf("ALERT keys: task %s: the %s reply held the injected %s (%s); none of it reached the task", t.ID, ep.vendor, cr, where)
+		log.Printf("ALERT keys: task %s: the %s reply held the injected %s (%s); none of it reached the task", t.ID, ep.vendor, kind, where)
 		go s.Audit(map[string]any{"type": "ALERT", "source": "keys", "reason": "reflect", "task": t.ID, "agent": t.Agent, "where": where})
 		return reserved
 	}

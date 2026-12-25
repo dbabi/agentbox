@@ -237,8 +237,9 @@ These are the known risks. They are listed so you can decide where agentbox fits
   It misses a token version that the CLI replaced before rootd read it.
   It also misses a file the session changed while the box's clock was set back, if the clock was set forward again before the session ended.
 - An interactive session on [your own Claude login](Architecture.md#your-own-claude-login) has no spend limit on the box. Only your plan's own limits stop it.
-  Every program in that session can read the login. It can send it nowhere but to Anthropic, through the keys broker.
-  But it can leave an encoded copy in the workspace, which the token scan misses and a later task can read.
+  Every program in that session can read the login. The login works only for Anthropic, through the keys broker.
+  But a program can write it into the text of a model request to Anthropic or OpenAI. The broker doesn't see that, because it has only the login's SHA-256.
+  A program can also leave an encoded copy in the workspace, which the token scan misses and a later task can read.
 - `agentbox attach` asks your terminal whether it decodes UTF-8 once, at the start. A terminal switched out of UTF-8 mode by hand during the session reads bytes of the text the filter passes as control codes, such as a terminal report request (issue #497).
 - Only listed files in `session-home` are control paths: the files the CLIs obey and what the shells, editors, pagers, Python, ssh, git and go read at startup.
   Another tool's per-user config, or a cache that a tool trusts, is not. A session can plant one, and a later attach runs it when you use that tool.

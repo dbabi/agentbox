@@ -252,9 +252,6 @@ func TestLoginUpstream(t *testing.T) {
 			}
 		}
 	}
-	if cr := (credential{madeUp, true}); strings.Contains(fmt.Sprintf("%v %+v %s", cr, cr, cr), LoginPrefix) {
-		t.Errorf("a credential prints as %+v", cr)
-	}
 }
 
 // #370: a session's login needs no API key on the box, and a request with none on the box's side still says so.
