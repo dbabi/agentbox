@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,11 +116,11 @@ func (s *server) rescan(agent string, ack bool) reply {
 
 // changes is attach status --changes (#210): every control path that agent's next attach would name, quoted as its
 // refusal quotes them, and the digest that attach takes in --ack-control-changes. A refusal names at most 50 of them.
-func (s *server) changes(agent string) reply {
+func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) reply {
 	if !agentRe.MatchString(agent) {
 		return reply{"ok": false, "error": "bad agent name"}
 	}
-	cur, err := attach.Controls(attach.AgentPaths(s.attachRoot(), agent, ""))
+	cur, err := s.controls(agent, attach.AgentPaths(s.attachRoot(), agent, ""), gone)
 	var changed []string
 	if err == nil {
 		changed, err = attach.ControlChanges(s.db, agent, cur)
@@ -132,6 +133,24 @@ func (s *server) changes(agent string) reply {
 		rep["digest"] = attach.Digest(changed, cur)
 	}
 	return rep
+}
+
+// controls is attach.Controls for agent, once no other check of it runs: the agent picks how much a check reads and holds
+// (#920). The wait and the check end when gone says that whoever asked for them is.
+func (s *server) controls(agent string, p attach.Paths, gone func(done <-chan struct{}) bool) (map[string]string, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if gone != nil {
+		go func() {
+			if gone(ctx.Done()) {
+				cancel()
+			}
+		}()
+	}
+	if unlock := s.checks.take(agent, ctx.Done()); unlock != nil {
+		defer unlock()
+	}
+	return attach.Controls(ctx, p) // an error at once if the wait ended
 }
 
 // quoted is each name in names quoted with strconv.QuoteToASCII: the agent picks them, and no byte of one can then

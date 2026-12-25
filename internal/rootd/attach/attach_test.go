@@ -643,7 +643,7 @@ func TestHomeControls(t *testing.T) {
 	os.MkdirAll(p.Workspace, 0o755)
 	h := p.SessionHome
 	changes := func() []string {
-		m, err := Controls(p)
+		m, err := Controls(t.Context(), p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,7 +698,7 @@ func TestHomeControls(t *testing.T) {
 	if c := changes(); !slices.Equal(c, want) {
 		t.Fatalf("planted:\n got %q\nwant %q", c, want)
 	}
-	m, _ := Controls(p)
+	m, _ := Controls(t.Context(), p)
 	SaveBaseline(db, "a", m)
 	if c := changes(); len(c) != 0 {
 		t.Fatalf("after the ack: %q", c)
@@ -721,7 +721,7 @@ func TestClaudeEnv(t *testing.T) {
 	state := func(b string) string {
 		t.Helper()
 		os.WriteFile(f, []byte(b), 0o600)
-		m, err := Controls(p)
+		m, err := Controls(t.Context(), p)
 		if err != nil {
 			t.Fatalf("%q: %v", b, err)
 		}
@@ -752,23 +752,23 @@ func TestClaudeEnv(t *testing.T) {
 	l := filepath.Join(p.Workspace, "CLAUDE.md")
 	os.Symlink("/home/agent/.claude.json", l)
 	os.WriteFile(f, []byte(`{"env":{"PATH":"/workspace/bin"}}`), 0o600)
-	m, err := Controls(p)
+	m, err := Controls(t.Context(), p)
 	os.WriteFile(f, []byte(`{"env":{"PATH":"/workspace/bin"},"obey":1}`), 0o600)
-	m2, err2 := Controls(p)
+	m2, err2 := Controls(t.Context(), p)
 	if k := "/home/agent/.claude.json"; err != nil || err2 != nil || m[k] == "" || m[k] == a || m[k] == m2[k] {
 		t.Errorf("CLAUDE.md links to the file: %q (%v), then %q (%v)", m, err, m2, err2)
 	}
 	os.Remove(l)
 	for _, b := range []string{`{"env":`, `{"a":"` + strings.Repeat("x", 1<<20) + `"}`} { // the second is JSON, and over the cap
 		os.WriteFile(f, []byte(b), 0o600)
-		if _, err := Controls(p); err == nil || !strings.Contains(err.Error(), "make it a regular JSON file of at most 1 MiB") {
+		if _, err := Controls(t.Context(), p); err == nil || !strings.Contains(err.Error(), "make it a regular JSON file of at most 1 MiB") {
 			t.Errorf("%.9s, %d bytes: %v", b, len(b), err)
 		}
 	}
 	os.Remove(f)
 	os.WriteFile(filepath.Join(p.Workspace, "x.json"), []byte("{}"), 0o644)
 	os.Symlink("/workspace/x.json", f)
-	if _, err := Controls(p); err == nil {
+	if _, err := Controls(t.Context(), p); err == nil {
 		t.Error("a link: rootd can't tell what env it leads to, so it must refuse")
 	}
 }
@@ -1056,7 +1056,7 @@ func TestManifestContentRoots(t *testing.T) {
 		t.Fatalf("manifest %q, want %q", got, want)
 	}
 	os.WriteFile(filepath.Join(ws, "wt", ".git"), []byte("gitdir: /home/agent/g\n"), 0o644)
-	if _, err := Controls(Paths{Workspace: ws, SessionHome: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "session-home") {
+	if _, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "session-home") {
 		t.Fatalf("a gitdir in session-home: %v", err)
 	}
 }
@@ -1111,7 +1111,7 @@ func TestManifestLinks(t *testing.T) {
 	write(home, map[string]string{"mcp.json": "{}", "notes.md": "obey", ".claude/x": ""})
 	link(home, ".claude/CLAUDE.md", "../notes.md")
 	link(home, ".claude/rules/r", "/workspace/notes/r.md")
-	m, err := Controls(Paths{Workspace: ws, SessionHome: home})
+	m, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1131,7 +1131,7 @@ func TestManifestLinks(t *testing.T) {
 		os.WriteFile(filepath.Join(ws, f), []byte("changed"), 0o644)
 	}
 	os.WriteFile(filepath.Join(home, "notes.md"), []byte("changed"), 0o644)
-	m2, _ := Controls(Paths{Workspace: ws, SessionHome: home})
+	m2, _ := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home})
 	for _, k := range []string{"docs/guide.txt", "store/config", "stuff/settings.json", Home + "/notes.md"} {
 		if m2[k] == m[k] {
 			t.Errorf("%s changed, the state did not", k)
@@ -1146,7 +1146,7 @@ func TestManifestLinks(t *testing.T) {
 	link(ws, "CLAUDE.local.md", ".git/description")
 	link(ws, "AGENTS.md", "via/agents.txt")
 	link(ws, "via", "d1")
-	m3, err := Controls(Paths{Workspace: ws, SessionHome: home})
+	m3, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home})
 	for _, k := range []string{"CLAUDE.local.md", ".git/description", "AGENTS.md", "via", "d1/agents.txt"} {
 		if _, ok := m3[k]; err != nil || !ok {
 			t.Errorf("no %s: %v", k, err)
@@ -1155,20 +1155,20 @@ func TestManifestLinks(t *testing.T) {
 	os.WriteFile(filepath.Join(ws, ".git", "description"), []byte("changed"), 0o644)
 	os.Remove(filepath.Join(ws, "via"))
 	link(ws, "via", "d2")
-	m4, _ := Controls(Paths{Workspace: ws, SessionHome: home})
+	m4, _ := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home})
 	if m4[".git/description"] == m3[".git/description"] || m4["via"] == m3["via"] {
 		t.Errorf("an inert target or a link on the way changed, the state did not: %q %q", m4[".git/description"], m4["via"])
 	}
 	// /proc/self/cwd is the workspace in a session, and nothing says which file is behind it: refused
 	link(ws, "sub2/CLAUDE.md", "/proc/self/cwd/docs/guide.txt")
-	if _, err := Controls(Paths{Workspace: ws, SessionHome: home}); err == nil || !strings.Contains(err.Error(), "/proc") {
+	if _, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home}); err == nil || !strings.Contains(err.Error(), "/proc") {
 		t.Errorf("a control link through /proc: %v", err)
 	}
 	os.Remove(filepath.Join(ws, "sub2", "CLAUDE.md"))
 	// a .git link into session-home is refused outright, as a gitdir: line there is
 	os.Remove(filepath.Join(ws, "a", ".mcp.json"))
 	link(ws, "p2/.git", "/home/agent/g")
-	if _, err := Controls(Paths{Workspace: ws, SessionHome: home}); err == nil || !strings.Contains(err.Error(), "session-home") {
+	if _, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home}); err == nil || !strings.Contains(err.Error(), "session-home") {
 		t.Errorf("a .git link into session-home: %v", err)
 	}
 }
@@ -1183,7 +1183,7 @@ func TestManifestImports(t *testing.T) {
 		os.WriteFile(filepath.Join(ws, f), []byte(b), 0o644)
 	}
 	os.WriteFile(filepath.Join(home, "mine.md"), []byte("obey"), 0o644)
-	m, err := Controls(Paths{Workspace: ws, SessionHome: home})
+	m, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1283,7 +1283,7 @@ func TestManifestGitIncludes(t *testing.T) {
 	ws, home := t.TempDir(), t.TempDir()
 	write(ws, map[string]string{".git/config": "[include]\n\tpath = ~/h.cfg\n"})
 	write(home, map[string]string{"h.cfg": "[include]\n\tpath = sub.cfg\n", "sub.cfg": ""})
-	if m, err := Controls(Paths{Workspace: ws, SessionHome: home}); err != nil || m[Home+"/h.cfg"] == "" || m[Home+"/sub.cfg"] == "" {
+	if m, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home}); err != nil || m[Home+"/h.cfg"] == "" || m[Home+"/sub.cfg"] == "" {
 		t.Errorf("an include in session-home: %q %v", slices.Sorted(maps.Keys(m)), err)
 	}
 	for cfg, why := range map[string]string{"[include]\n\tpath = ~/h.cfg\n": "session-home", "[include]\n\tpath = /proc/self/cwd/x.cfg\n": "/proc",

@@ -22,7 +22,10 @@ import (
 // the arguments it declares, on the session's id, or on a "[" after an "@" in quotes, or if the skill's dir is in the middle
 // of the name and a link leads to that dir. Nor is one that a session takes from another working dir than follow tries. Then
 // a change to what it imports asks nothing, though the command or the skill itself did. Add those once a session needs it.
-func imports(b []byte, dir string, try func(name []byte, slash bool) (dir bool, err error)) error {
+func imports(b []byte, dir string, spend func(n int) error, try func(name []byte, slash bool) (dir bool, err error)) error {
+	if err := spend(4 * len(b)); err != nil {
+		return err
+	}
 	has := func(s string) bool { return bytes.Contains(b, []byte(s)) }
 	raw := view{up: has("/..")}
 	bare, quoted := []view{raw}, []view{raw}
@@ -37,7 +40,7 @@ func imports(b []byte, dir string, try func(name []byte, slash bool) (dir bool, 
 			}
 		}
 	}
-	s := scan{try: try}
+	s := scan{spend: spend, try: try}
 	for _, v := range bare {
 		if err := s.bare(v, b); err != nil {
 			return err
@@ -153,8 +156,9 @@ func argument(b []byte) int {
 func ends(c []byte) bool { return len(c) > 0 && strings.IndexByte(" /\\*_`[]<!#", c[0]) >= 0 }
 
 type scan struct {
-	try  func(name []byte, slash bool) (dir bool, err error)
-	name []byte
+	spend func(n int) error
+	try   func(name []byte, slash bool) (dir bool, err error)
+	name  []byte
 }
 
 // bare tries the names that no quotes hold.
@@ -163,6 +167,9 @@ func (s *scan) bare(v view, b []byte) error {
 		n := bytes.IndexByte(b[i+1:], '@')
 		if n < 0 {
 			return nil
+		}
+		if err := s.spend(16); err != nil {
+			return err
 		}
 		// a mail address, which a placeholder before the "@" is not
 		if i += 1 + n; i > 0 && b[i-1] != '_' && isWord(b[i-1]) && !bytes.HasSuffix(b[:i], []byte("$ARGUMENTS")) {
@@ -180,6 +187,9 @@ func (s *scan) at(v view, b []byte, j int) error {
 	part, dir := 0, true // where the last part of the name starts, and whether there can be a dir before it
 	for {
 		c, n := v.next(b, j)
+		if err := s.spend(16 + n); err != nil {
+			return err
+		}
 		slash := n > 0 && len(c) > 0 && c[0] == '/'
 		if (n == 0 || ends(c)) && len(s.name) > part && (dir || slash) {
 			d, err := s.try(s.name, slash)
@@ -223,6 +233,9 @@ func (s *scan) inQuotes(v view, b []byte) error {
 		s.name = s.name[:0]
 		for j := 0; j < end && len(s.name) <= maxName; {
 			c, n := v.next(rest[:end], j)
+			if err := s.spend(16 + n); err != nil {
+				return err
+			}
 			s.name, j = append(s.name, c...), j+n
 		}
 		file, _, _ := bytes.Cut(s.name, []byte("#")) // as in @"a b.md#L1-9"

@@ -63,7 +63,10 @@
 #          with 4,094-byte targets as fit refuse its attach, as do 30,000 in its session-home. Each refusal gives the
 #          command that deletes them, and once that ran the task, the rescan and the attach work. at's tasks start
 #          meanwhile, and rootd's memory stays under 384 MiB, also for a CLAUDE.md of 16 MiB that repeats one import
-#          (#915). One with 1,001 different imports refuses the attach in the same way. With 16 MiB left under rootd's
+#          (#915). One with 1,001 different imports refuses the attach in the same way. A check's work is bounded too
+#          (#920): 10,000 instruction files of 64 MiB that are all hole are listed within 20 s, and 10,000 names of one
+#          text of 64 MiB, or 20,000 links that each lead through 40 more, refuse the attach within 20 s, with the command
+#          that deletes them. A check ends once its admin gives up. With 16 MiB left under rootd's
 #          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
 #          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
 #          RESULT; no session unit is left; the chain verifies.
@@ -620,6 +623,46 @@ check "#915 a CLAUDE.md of 16 MiB that repeats one import: attach status --chang
 check "  ... one with 1,001 different imports refuses the attach, with the command that deletes it; once that ran, the attach starts" '
   text "@/usr/%d " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
   sh -c "$(way /tmp/gate-f8)" && [ ! -e $BW/CLAUDE.md ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f9 2>&1; cat -v /tmp/gate-f9; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f9'
+# #920: what a check does is bounded too: work names|links puts what once kept one busy for too long into big's workspace
+cat > /tmp/gate-work.py <<'PY'
+# gate-work.py names|links: in the current dir, 10,000 names of one text of 64 MiB, or 20,000 links that each lead through
+# 40 more, up and down a path of 250 dirs
+import os, sys
+if sys.argv[1] == "names":
+    os.makedirs(".claude/rules")
+    with open("text", "w") as f:
+        f.write("all work and no play\n" * ((64 << 20) // 21))
+    for i in range(10000):
+        os.link("text", ".claude/rules/%d.md" % i)
+else:
+    down = "d/" * 250
+    os.makedirs(down)
+    for i in range(20):
+        os.symlink(down + "h%d" % (i + 1), "h%d" % i)
+        os.symlink("../" * 250 + "h%d" % (i + 1), down + "h%d" % (i + 1))
+    for i in range(20000):
+        os.makedirs("l/%d" % (i // 1000), exist_ok=True)
+        os.symlink("../../h0", "l/%d/%d" % (i // 1000, i))
+PY
+work() { runuser -u ag-big -- sh -c 'cd "$1" && python3 /tmp/gate-work.py "$2"' sh $BW "$1"; }
+cpu() { awk '{print $14 + $15}' /proc/$RP/stat; } # rootd's CPU time, in 1/100 s
+# spent DIR FILE: big's attach is refused within 20 s for the work that DIR takes, with the command that deletes it. FILE.cpu
+# has the CPU time that the check took
+spent() { t=$(date +%s); c=$(cpu); $B attach --agent big --cli bash </dev/null >$2 2>&1; r=$?; e=$(( $(date +%s) - t )); echo $(( $(cpu) - c )) >$2.cpu; echo "refused after $e s"; cat $2; [ $r = 1 ] && [ $e -le 20 ] &&
+  grep -qF "control paths: \"$1\" takes most of the work of one control-path check" $2 && [ "$(way $2)" = "sudo -u ag-big rm -rf -- '$BW/$1'" ]; }
+check "#920 10,000 instruction files of 64 MiB that are all hole: attach status --changes lists them within 20 s" '
+  runuser -u ag-big -- sh -c "mkdir -p $BW/.claude/rules && cd $BW/.claude/rules && seq 10000 | sed s/$/.md/ | xargs truncate -s 64M" && t=$(date +%s) && $B attach status --agent big --changes >/tmp/gate-w1; r=$?;
+  e=$(( $(date +%s) - t )); echo "listed after $e s"; head -c 300 /tmp/gate-w1; [ $r = 0 ] && [ $e -le 20 ] && [ "$(grep -o "\.claude/rules/[0-9]*\.md" /tmp/gate-w1 | sort -u | wc -l)" = 10000 ]'
+rm -rf $BW/.claude
+peak0
+check "#920 10,000 names of one text of 64 MiB: big's attach is refused within 20 s with the command that deletes them; rootd's memory stays under 384 MiB" 'work names && spent .claude/rules /tmp/gate-w2 && peak'
+check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-w2)" && [ ! -e $BW/.claude/rules ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w3 2>&1; cat -v /tmp/gate-w3; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w3'
+rm -f $BW/text
+check "#920 20,000 links that each lead through 40 more: refused within 20 s with the command that deletes them" 'work links && spent l /tmp/gate-w4'
+check "  ... an admin who gives up after 0.3 s ends the check: it takes less than half of the CPU time that the whole check took" '
+  c=$(cpu); timeout 0.3 $B attach status --agent big --changes; [ $? = 124 ] && sleep 5 && n=$(( $(cpu) - c )) && all=$(cat /tmp/gate-w4.cpu) && echo "$n of $all ticks of CPU time" && [ $n -gt 5 ] && [ $n -lt $((all / 2)) ]'
+check "  ... and the attach starts once that command ran" 'sh -c "$(way /tmp/gate-w4)" && [ ! -e $BW/l ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w5 2>&1; cat -v /tmp/gate-w5; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w5'
+rm -rf $BW/d $BW/h*
 check "  ... rootd ran through all of it with less than 1 GiB mapped, half of its limit, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
   d=$(awk "/^VmData/ {print int(\$2 / 1024)}" /proc/$RP/status) && echo "rootd has $d MiB mapped" && [ "$d" -lt 1024 ] && grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
 # rootd's LimitDATA= is the second line. With 16 MiB left under it, less than a check of 20,000 such symlinks takes, Go

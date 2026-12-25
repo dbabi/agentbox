@@ -74,7 +74,7 @@ func TestHostileWorkspace(t *testing.T) {
 		if err != nil || len(hits) != 0 {
 			t.Errorf("Scan = %v, %v; want no hit (nothing outside is read)", hits, err)
 		}
-		m, err := Controls(Paths{Workspace: ws, SessionHome: home})
+		m, err := Controls(t.Context(), Paths{Workspace: ws, SessionHome: home})
 		if err != nil {
 			t.Errorf("Controls: %v", err)
 			return
@@ -104,6 +104,9 @@ func TestHostileWorkspace(t *testing.T) {
 		t.Fatal("a reader blocked on the hostile workspace")
 	}
 }
+
+// free is a controlpaths.Spend with no end.
+func free(string, int) error { return nil }
 
 // heapPeak is the most memory that Go's heap took from the kernel while f ran, garbage included, in MiB.
 func heapPeak(f func()) uint64 {
@@ -144,7 +147,7 @@ func TestHostileLinks(t *testing.T) {
 			return int64(m.HeapAlloc)
 		}
 		before := held()
-		linkDirs := linkParents(controlpaths.Trees(links, nil))
+		linkDirs := linkParents(controlpaths.Trees(links, nil), free)
 		got := held() - before
 		ds, ok := linkDirs(Workspace + "/" + long + "/7")
 		if _, many := linkDirs(Workspace + "/one"); many || !ok || !slices.Equal(ds, []string{Workspace + "/d"}) || got > 1<<20 {
@@ -174,7 +177,7 @@ func TestHostileLinks(t *testing.T) {
 			if c.at != "" {
 				want = &wsfs.TreeError{Root: filepath.Join(root, c.tree), Path: c.at, Why: c.why}
 			}
-			if _, err := controls(filepath.Join(root, "ws"), filepath.Join(root, "home")); !reflect.DeepEqual(err, want) {
+			if _, err := controls(t.Context(), filepath.Join(root, "ws"), filepath.Join(root, "home")); !reflect.DeepEqual(err, want) {
 				t.Errorf("%s -> %.20s, %q: %v, want %v", c.link, c.to, c.body, err, want)
 			}
 		}
@@ -206,7 +209,7 @@ func TestHostileLinks(t *testing.T) {
 				}
 			}
 			var te *wsfs.TreeError
-			if _, _, err := index(home); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: home, Path: rel, Why: wsfs.TooMany}) {
+			if _, _, err := index(home, free); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: home, Path: rel, Why: wsfs.TooMany}) {
 				t.Errorf("%s: %.300v, want the last dir named", kind, err)
 			}
 		}

@@ -398,7 +398,7 @@ func testReadFile(t *testing.T) {
 // readers are the files that read an agent-writable tree from root. Each must do it through this package only. Every
 // other file that imports this package is one too, and the test finds it (#224); a new reader goes here as well, so
 // it can't drop the import unseen.
-var readers = []string{"../rootd/attach/scan.go", "../rootd/attach/control.go", "../controlpaths/controlpaths.go", "../secrets/secrets.go"}
+var readers = []string{"../rootd/attach/scan.go", "../rootd/attach/control.go", "../rootd/attach/work.go", "../controlpaths/controlpaths.go", "../secrets/secrets.go"}
 
 // importers is every non-test Go file of the module, outside this package, that imports it, as a path from here:
 // dirs named testdata or vendor, or starting with . or _, are skipped, as go skips them.

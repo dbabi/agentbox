@@ -168,7 +168,7 @@ func TestImportNames(t *testing.T) {
 	// a command of the person's own
 	put(home, command, "@docs/home.md")
 	put(ws, "docs/home.md", "")
-	m, err := controls(ws, home)
+	m, err := controls(t.Context(), ws, home)
 	for _, f := range []string{Home + "/evil.md", "evil.md", "a/b/evil.md", "repo/docs/evil.md", "docs/home.md", "a/kernel.md"} {
 		if err != nil || m[f] == "" {
 			t.Errorf("%v, %v, want %s in it", m, err, f)
@@ -190,7 +190,7 @@ func TestImportsInAnyText(t *testing.T) {
 	}
 	for range 50_000 {
 		text, found := junk()+"\n@evil.md\n"+junk(), false
-		err := imports([]byte(text), Workspace+"/.claude/skills/x", func(name []byte, _ bool) (bool, error) {
+		err := imports([]byte(text), Workspace+"/.claude/skills/x", func(int) error { return nil }, func(name []byte, _ bool) (bool, error) {
 			found = found || string(name) == "evil.md"
 			return rnd.IntN(2) == 0, nil
 		})

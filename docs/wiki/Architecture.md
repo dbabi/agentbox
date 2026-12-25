@@ -599,6 +599,8 @@ Each service runs as its own Linux user, with only the access it needs.
   So does a `CLAUDE.md` with more than 1,000 different imports.
   So does a `~/.claude.json` that isn't a regular JSON file of at most 1 MiB, since rootd can't tell what its `env` map sets.
   So does a workspace or `session-home` with more files or links than rootd holds ([Accounts](#accounts)).
+  So does one that takes more than 8 GiB of reading, hashing and following links to check. That is enough for 3 million files.
+  The refusal names the folder or file that took the most, and prints the command that deletes it.
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.

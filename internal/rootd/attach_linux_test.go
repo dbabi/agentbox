@@ -310,7 +310,7 @@ func TestAttach(t *testing.T) {
 
 	// auditd down: no session, no block left behind, and (#210) an ack the INTENT never recorded accepts nothing
 	os.WriteFile(filepath.Join(p.Workspace, "CLAUDE.md"), []byte("planted"), 0o644)
-	cur, _ := attach.Controls(p)
+	cur, _ := attach.Controls(t.Context(), p)
 	changed, _ := attach.ControlChanges(db, "at", cur)
 	s.audit = func(map[string]any) error { return io.ErrUnexpectedEOF }
 	cli, srv = pair(t)
@@ -656,7 +656,8 @@ func (ctxRunner) Stop(string, string) error                         { return nil
 
 // #464: a session idle at its prompt writes nothing, so no failed output write tells rootd that its admin is gone.
 // rootd ends the session once the admin's connection hangs up, and the clean token scan lifts the block. A half-close,
-// which agentbox attach makes when its stdin ends, ends input only: the session runs on.
+// which agentbox attach makes when its stdin ends, ends input only: the session runs on. An attach with no session yet ends
+// too.
 func TestAttachHangUp(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
@@ -741,6 +742,21 @@ func TestAttachHangUp(t *testing.T) {
 	<-done
 	if b, on, _ := attach.Blocked(db, "at"); on {
 		t.Fatalf("the block stands after the clean token scan: %+v", b)
+	}
+
+	// #920: so does the attach that waits for another control-path check of the agent to end, and no session starts
+	defer s.checks.lock("at")()
+	cli, srv := pair(t)
+	done = make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	cli.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait for a control-path check outlived its admin's connection by 10 s")
+	}
+	if b, on, _ := attach.Blocked(db, "at"); on || len(ended) > 0 {
+		t.Fatalf("after it: block %+v, %d sessions", b, len(ended))
 	}
 }
 

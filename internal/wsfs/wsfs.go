@@ -352,7 +352,7 @@ func openDir(dir int, name string) (int, error) {
 // ReadFile reads the regular file rel (slash-separated, below root) in full. Any symlink, "..", or absolute path on
 // the way is refused, and so is a file over max bytes.
 func ReadFile(root, rel string, max int64) ([]byte, error) {
-	f, err := openBelow(root, rel)
+	f, err := Open(root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +363,7 @@ func ReadFile(root, rel string, max int64) ([]byte, error) {
 // ReadTail reads the last max bytes of the regular file rel, which it opens as ReadFile does, and says whether the file
 // has more before them.
 func ReadTail(root, rel string, max int64) (b []byte, cut bool, err error) {
-	f, err := openBelow(root, rel)
+	f, err := Open(root, rel)
 	if err != nil {
 		return nil, false, err
 	}
@@ -376,7 +376,8 @@ func ReadTail(root, rel string, max int64) (b []byte, cut bool, err error) {
 	return b, at > 0, err
 }
 
-func openBelow(root, rel string) (*File, error) {
+// Open opens the regular file rel for reading, with what ReadFile refuses on the way refused.
+func Open(root, rel string) (*File, error) {
 	fd, err := openRoot(root, rel)
 	if err != nil {
 		return nil, err
@@ -385,7 +386,7 @@ func openBelow(root, rel string) (*File, error) {
 	return openFile(fd, rel)
 }
 
-// Lstat is the type and the permissions of what is at rel, found as ReadFile finds it. A symlink at rel is one.
+// Lstat is the type and the permissions of what is at rel, found as Open finds it. A symlink at rel is one.
 func Lstat(root, rel string) (fs.FileMode, error) {
 	fd, err := openRoot(root, rel)
 	if err != nil {
