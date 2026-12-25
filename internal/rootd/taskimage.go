@@ -318,49 +318,13 @@ func (m *taskImages) prune(keep ...string) {
 // meanwhile. The row that says so goes once an image is recorded.
 func (m *taskImages) alert(cause error, wait time.Duration) {
 	log.Printf("task image: %v; the next try is in %v", cause, wait)
-	first, err := m.queueAlert()
-	if err != nil {
-		log.Printf("ALERT %s not queued: %v", imageFailed, err) // the next failure tries again
-		return
-	}
-	if !first {
-		return
-	}
-	if m.t.wake != nil {
-		m.t.wake()
-	}
-	m.t.drainAudit()
-}
-
-func (m *taskImages) queueAlert() (first bool, err error) {
 	then := "no task starts until the box has built its first one"
 	if r, err := m.recorded(); err == nil {
 		then = "tasks run the one that release " + r.Release + " built"
 	}
 	msg := fmt.Sprintf("The task image of release %s was not built: %s. rootd tries again by itself; agentbox status shows the error and the next try.",
 		m.version, then)
-	tx, err := m.t.db.Begin()
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, "release "+m.version, imageFailed, m.t.now())
-	if err != nil {
-		return false, err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err
-	}
-	log.Printf("ALERT %s: %s", imageFailed, msg)
-	if err := queueAudit(tx, map[string]any{"type": "ALERT", "reason": imageFailed, "release": m.version}); err != nil {
-		return false, err
-	}
-	if m.t.alert != nil {
-		if err := queueClick(tx, "agentbox: task image", msg, ""); err != nil {
-			log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
-		}
-	}
-	return true, tx.Commit()
+	m.t.alertOnce("release "+m.version, "agentbox: task image", msg, map[string]any{"type": "ALERT", "reason": imageFailed, "release": m.version})
 }
 
 // load starts agent a's load, unless one waits or runs: the caller waits for its end.

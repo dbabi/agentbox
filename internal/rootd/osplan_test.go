@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
@@ -39,6 +40,7 @@ type osUnits struct {
 	words  []string             // the last debs unit's words
 	reinst []string             // the mode of each unit with --reinstall
 	hold   chan struct{}        // a lists unit waits for it to close
+	date   string               // each InRelease's Date, "" for one of 19 December 2026
 	fail   error
 }
 
@@ -156,7 +158,7 @@ func (r *osUnits) unit(u osplan.Unit) error {
 				fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
 				os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
 			}
-			rel := fmt.Sprintf("Suite: %s\nDate: Sat, 19 Dec 2026  3:57:29 UTC\nSHA256:\n%s", s.Dist(), sums.String())
+			rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, "Sat, 19 Dec 2026  3:57:29 UTC"), sums.String())
 			os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
 		}
 	case osplan.ModePlan:

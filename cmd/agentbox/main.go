@@ -42,7 +42,7 @@ const usage = `usage:
   agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses update)
   agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN   [--no-reboot]
                 (as root: at once, with an alert and no signature)
-  agentbox os status   (admin: the generations, what holds the OS, and the update policy)
+  agentbox os status   (admin: the generations, how far behind the kernel is, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)

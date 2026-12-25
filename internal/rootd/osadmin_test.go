@@ -543,8 +543,8 @@ func TestTendOS(t *testing.T) {
 	}
 }
 
-// TestOSStatusReply: os.status answers any admin peer with the generations, the OS lock, and the update policy, the last
-// maintenance run and the kernel lag that later releases fill (#740).
+// TestOSStatusReply: os.status answers any admin peer with the generations, the OS lock, how far behind the kernel is
+// (#116), and the update policy and the last maintenance run that a later release fills (#740).
 func TestOSStatusReply(t *testing.T) {
 	m := newOSSim(t)
 	saved, savedF := gensDir, failedDir
@@ -559,7 +559,7 @@ func TestOSStatusReply(t *testing.T) {
 		return string(m.s.lineFrom(sockAdmin, peer{uid: 1000}, []byte(`{"op":"os.status"}`)))
 	}
 	want := `"generations":[{"booted":false,"committed":false,"gen":2,"kernel":"` + genKernel + `"},{"booted":true,"committed":true,"gen":3,"kernel":"` + genKernel + `"}],` +
-		`"kernelLag":null,"lastMaint":null,"ok":true,"osLock":`
+		`"kernelLag":{"days":0,"kernel":"` + genKernel + `","newest":null},"lastMaint":null,"ok":true,"osLock":`
 	if got := strings.TrimSpace(status()); got != `{`+want+`null,"updatePolicy":"off"}` {
 		t.Errorf("a free box: %s", got)
 	}
@@ -569,5 +569,9 @@ func TestOSStatusReply(t *testing.T) {
 	lock := fmt.Sprintf(`{"gen":4,"name":"os.pkg.install","op":"%s","state":"armed","time":%d}`, rep["op"], c.now().UnixMilli())
 	if got := strings.TrimSpace(status()); got != `{`+want+lock+`,"updatePolicy":"off"}` {
 		t.Errorf("an armed trial: %s", got)
+	}
+	booted = func() (string, string, error) { return "", "", os.ErrPermission } // withPlanner restores it
+	if got := status(); !strings.Contains(got, `"kernelLag":null`) || !strings.Contains(got, `"ok":true`) {
+		t.Errorf("a boot it can't read: %s", got)
 	}
 }

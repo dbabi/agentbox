@@ -56,6 +56,59 @@ func queueClick(db querier, title, msg, click string) error {
 	return err
 }
 
+// alertWhile sends rec, an ALERT, once for as long as on holds for key (alertOnce): once it no longer does, the row that
+// says so goes, and the next time alerts again.
+func (t *tasks) alertWhile(on bool, key, title, msg string, rec map[string]any) {
+	if _, err := t.db.Exec(`DELETE FROM task_alerts WHERE reason=? AND NOT (? AND task=?)`, rec["reason"], on, key); err != nil {
+		log.Printf("ALERT %v: %v", rec["reason"], err)
+	}
+	if on {
+		t.alertOnce(key, title, msg, rec)
+	}
+}
+
+// alertOnce sends rec, an ALERT, to auditd's outbox and an ntfy alert to its own, unless key's was sent before: its
+// task_alerts row, written with them in one transaction, says so whatever restarts meanwhile. An error leaves none of
+// them, so the next call tries again.
+func (t *tasks) alertOnce(key, title, msg string, rec map[string]any) {
+	first, err := t.queueOnce(key, title, msg, rec)
+	if err != nil {
+		log.Printf("ALERT %v not queued: %v", rec["reason"], err)
+	}
+	if err != nil || !first {
+		return
+	}
+	if t.wake != nil {
+		t.wake()
+	}
+	t.drainAudit()
+}
+
+func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first bool, err error) {
+	tx, err := t.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, key, rec["reason"], t.now())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	log.Printf("ALERT %v: %s", rec["reason"], msg)
+	if err := queueAudit(tx, rec); err != nil {
+		return false, err
+	}
+	if t.alert != nil {
+		if err := queueClick(tx, title, msg, ""); err != nil {
+			log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
+		}
+	}
+	return true, tx.Commit()
+}
+
 // auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), apps.stop's (#752), and the WRITER_DEL of an attach
 // session that rootd's start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in
 // order, until auditd ACKs it, across auditd and rootd restarts.
@@ -167,7 +220,7 @@ func (t *tasks) drainAudit() {
 }
 
 // taskAlertSchema rate-limits the alerts a task's own pushes raise, and an app's failures, under its user name
-// (taskAlert), across rootd restarts. A release whose task image failed has a row too (taskImages.queueAlert).
+// (taskAlert), across rootd restarts. An alert that goes once has a row too (alertOnce), such as a task image that failed.
 const taskAlertSchema = `CREATE TABLE IF NOT EXISTS task_alerts(task TEXT NOT NULL, reason TEXT NOT NULL, sent_at INTEGER NOT NULL,
   held INTEGER NOT NULL, PRIMARY KEY(task, reason)) STRICT;`
 

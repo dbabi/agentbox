@@ -258,12 +258,16 @@ func osStatus() error {
 			Gen             int
 			Time            int64
 		}
+		KernelLag *struct {
+			Kernel, Newest string
+			Days           int
+		}
 		UpdatePolicy string
 	}
 	if err := json.Unmarshal(line, &st); err != nil {
 		return err
 	}
-	booted, committed, lock := "unknown", "unknown", "free"
+	booted, committed, lock, kernel := "unknown", "unknown", "free", "unknown"
 	for _, g := range st.Generations {
 		if g.Booted {
 			booted = gens.Entry(gens.Gen(g.Gen), g.Kernel)
@@ -275,7 +279,13 @@ func osStatus() error {
 	if l := st.OSLock; l != nil {
 		lock = fmt.Sprintf("%s (%s) for %s: %s, since %s", l.Op, l.Name, gens.Gen(l.Gen), l.State, utcMs(l.Time))
 	}
-	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, lock, st.UpdatePolicy)))
+	if k := st.KernelLag; k != nil {
+		kernel = k.Kernel + ", no newer signed one seen"
+		if k.Newest != "" {
+			kernel = fmt.Sprintf("%s, %d days behind (the newest signed one seen is %s)", k.Kernel, k.Days, k.Newest)
+		}
+	}
+	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nkernel:      %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, kernel, lock, st.UpdatePolicy)))
 	for _, g := range st.Generations {
 		fmt.Print(printable(fmt.Sprintf("%-7s kernel=%s\n", gens.Gen(g.Gen), g.Kernel)))
 	}

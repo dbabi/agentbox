@@ -48,7 +48,8 @@ type osPlanner struct {
 	tests                        []osplan.TestOrigin
 	run                          func(osplan.Unit) error
 	now                          func() time.Time
-	status                       string // the base's dpkg status file
+	status                       string             // the base's dpkg status file
+	kernelIndex                  *osplan.TestOrigin // AGENTBOX_TEST_KERNEL_INDEX (#116); nil: the snapshot's
 
 	mu      sync.Mutex
 	snap    *osplan.Snapshot
@@ -185,23 +186,6 @@ func (p *osPlanner) refreshLocked() error {
 	if err := osplan.Etc(p.aptDir, etc, p.tests); err != nil {
 		return err
 	}
-	// the unit's one writable dir: the apt config it reads lies outside it, so root in the unit can't change the
-	// snapshot's, which every later unit reads
-	work := filepath.Join(w, "w")
-	status, err := os.ReadFile(p.status)
-	if err == nil {
-		err = p.writeBase(work, status)
-	}
-	if err != nil {
-		return err
-	}
-	u := osplan.Unit{Mode: osplan.ModeLists, ID: unitID("lists"), Work: work, Etc: etc, Exe: p.exe, Arch: p.arch}
-	if err := p.run(u); err != nil {
-		return err
-	}
-	if err := osplan.Dirs(work, "state/lists"); err != nil {
-		return err
-	}
 	srcs, err := p.sources(etc)
 	if err != nil {
 		return err
@@ -209,11 +193,7 @@ func (p *osPlanner) refreshLocked() error {
 	p.mu.Lock()
 	prev := maps.Clone(p.dates)
 	p.mu.Unlock()
-	lists := filepath.Join(work, "state", "lists")
-	s, err := osplan.Verify(lists, srcs, p.arch, prev)
-	if err == nil {
-		err = osplan.Keep(lists, s)
-	}
+	s, lists, err := p.fetch(w, etc, srcs, prev)
 	if err != nil {
 		return err
 	}
@@ -258,6 +238,34 @@ func (p *osPlanner) refreshLocked() error {
 	return nil
 }
 
+// fetch runs a lists unit in w with apt config dir etc, and is what it wrote once verified against srcs and prev, each
+// suite's Date floor: the snapshot, and its lists dir, which holds nothing else.
+func (p *osPlanner) fetch(w, etc string, srcs []osplan.Source, prev map[string]time.Time) (*osplan.Snapshot, string, error) {
+	// the unit's one writable dir: the apt config it reads lies outside it, so root in the unit can't change the
+	// snapshot's, which every later unit reads
+	work := filepath.Join(w, "w")
+	status, err := os.ReadFile(p.status)
+	if err == nil {
+		err = p.writeBase(work, status)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	u := osplan.Unit{Mode: osplan.ModeLists, ID: unitID("lists"), Work: work, Etc: etc, Exe: p.exe, Arch: p.arch}
+	if err := p.run(u); err != nil {
+		return nil, "", err
+	}
+	if err := osplan.Dirs(work, "state/lists"); err != nil {
+		return nil, "", err
+	}
+	lists := filepath.Join(work, "state", "lists")
+	s, err := osplan.Verify(lists, srcs, p.arch, prev)
+	if err == nil {
+		err = osplan.Keep(lists, s)
+	}
+	return s, lists, err
+}
+
 // prune removes every snapshot but the current one, the one it replaced, and those keep names: the ones an open os row
 // binds. A binding that read the replaced one before maint.run's refresh is still planning from it, and its row isn't
 // in keep until the binding ends. No refresh runs meanwhile: prune would take its work dir, or the snapshot it is about
@@ -296,6 +304,14 @@ func (p *osPlanner) writeBase(w string, status []byte) error {
 		return os.WriteFile(filepath.Join(w, "state", "extended_states"), b, 0o644)
 	}
 	return nil
+}
+
+// temp makes a work dir for a unit of kind.
+func (p *osPlanner) temp(kind string) (string, error) {
+	if err := os.MkdirAll(p.work, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(p.work, kind+"-")
 }
 
 // unitID is a fresh osbuild-fetch@ instance name of kind.
@@ -350,6 +366,7 @@ func (s *server) startPlanner() {
 		return
 	}
 	s.osp = newPlanner(filepath.Dir(SnapshotRecord), filepath.Join(gens.StateDir, "fetch"), apt, exe, runtime.GOARCH, s.cfg.TestOrigins)
+	s.osp.kernelIndex = s.cfg.TestKernelIndex
 	os.RemoveAll(s.osp.work)
 	s.osp.load()
 	if keep := s.boundSnapshots(); keep != nil {
@@ -519,10 +536,7 @@ var errNothing = errors.New("nothing to install or remove")
 // own with the base's dpkg status and snapshot dir's lists and apt config bound read-only, and makes the closure.
 func (p *osPlanner) plan(words []string, reinstall bool, snap *osplan.Snapshot, x *osplan.Index, dir string, status []byte,
 	inst map[string]string) ([]osplan.Entry, []osplan.Deb, []gens.Action, error) {
-	if err := os.MkdirAll(p.work, 0o700); err != nil {
-		return nil, nil, nil, err
-	}
-	w, err := os.MkdirTemp(p.work, "plan-")
+	w, err := p.temp("plan")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -702,20 +716,22 @@ func (s *server) generations() ([]map[string]any, error) {
 }
 
 // maintRun is maint.run from uid 0 (#739): agentbox-maint.timer's root oneshot at 03:00. Its first step refreshes the
-// lists snapshot; an unreachable mirror fails no unit, it is logged, and a snapshot that stays stale is #116's
-// lists_stale to report. While another OS change runs (osBusy, #29) it changes nothing after that step, and says busy:
-// the next night's run tries again.
+// lists snapshot; an unreachable mirror fails no unit, it is logged, and the kernel step after it (watchKernel, #116)
+// alerts once the lists are too old. That step changes nothing in the OS, so it runs whatever else does. While another OS
+// change runs (osBusy, #29) the rest changes nothing, and says busy: the next night's run tries again.
 func (s *server) maintRun(p peer) reply {
 	if p.uid != 0 {
 		return fail("bad_request")
 	}
+	rep := reply{"ok": true, "lists": "refreshed", "kernel": "checked"}
 	if s.osp == nil {
-		return reply{"ok": true, "lists": "none"}
-	}
-	rep := reply{"ok": true, "lists": "refreshed"}
-	if err := s.refreshLists(); err != nil {
+		rep["lists"] = "none"
+	} else if err := s.refreshLists(); err != nil {
 		log.Printf("maint.run: lists refresh: %v", err)
 		rep["lists"] = "failed"
+	}
+	if s.watchKernel() != nil {
+		rep["kernel"] = "failed"
 	}
 	if why := s.osBusy(); why != "" {
 		log.Printf("maint.run: busy: %s", why)

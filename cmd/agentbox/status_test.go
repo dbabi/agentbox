@@ -75,6 +75,34 @@ func TestAppHooks(t *testing.T) {
 	}
 }
 
+// #116: AGENTBOX_TEST_KERNEL_FLOOR is a kernel version, and AGENTBOX_TEST_KERNEL_INDEX a file that names an index and its
+// key. Another value refuses rootd's start, so a gate's typo never passes as a box with no hook.
+func TestKernelHooks(t *testing.T) {
+	saved := testBox
+	t.Cleanup(func() { testBox = saved })
+	dir := t.TempDir()
+	testBox = filepath.Join(dir, "test-box")
+	index := filepath.Join(dir, "index.json")
+	for f, b := range map[string]string{testBox: "", index: `{"uri":"http://192.0.2.1/ubuntu","keyFile":"/k.gpg"}`} {
+		if err := os.WriteFile(f, []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for hook, vs := range map[string][]string{"AGENTBOX_TEST_KERNEL_FLOOR": {"7.0.0-99", "7.0.0-99-generic", "7.0.0", "99", "7.0.0-99 "}, "AGENTBOX_TEST_KERNEL_INDEX": {index, index + ".none", testBox}} {
+		for i, v := range vs {
+			t.Setenv(hook, v)
+			err := run([]string{"rootd", "--gen-dir", dir})
+			if i == 0 && (err == nil || !strings.HasPrefix(err.Error(), "op registry mismatch")) { // rootd's next check, of the empty gen/
+				t.Errorf("%s=%s: %v", hook, v, err)
+			}
+			if i > 0 && (!errors.Is(err, rootd.ErrRefused) || exitStatus(err) != rootd.ExitRefused || !strings.HasPrefix(err.Error(), "rootd: "+hook)) {
+				t.Errorf("%s=%s: %v", hook, v, err)
+			}
+		}
+		t.Setenv(hook, "")
+	}
+}
+
 // #736: no file the release installs from systemd/ or install/ names a test hook: only a gate's drop-in sets one.
 func TestNoHookShips(t *testing.T) {
 	n := 0
