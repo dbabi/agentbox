@@ -434,6 +434,15 @@ func TestNewLoaderBoots(t *testing.T) {
 			}
 		})
 	}
+	// a rollback is the next boot: its older packages' fallback program may be one that the new shim refuses
+	t.Run("a generation with older packages boots through it", func(t *testing.T) {
+		b, alerts := commit(t)
+		b.packages("1", 0)
+		b.boots("boot-3", viaLive)
+		if err := SettleBoot(); err != nil || b.esp() != "2 2 2 2 | 2 2 2 -" || b.chain() != "" || len(*alerts) != 0 {
+			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
+		}
+	})
 	t.Run("the ESP does not mount in that boot", func(t *testing.T) {
 		b, alerts := commit(t)
 		b.boots("boot-3", viaLive)

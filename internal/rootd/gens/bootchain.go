@@ -254,7 +254,7 @@ func bootChain(p *Pending, top string) error {
 	}
 	_, err = os.Stat(firmwareDir)
 	uefi := err == nil
-	if !p.BootChain && r.BootChain == "" && (r.Written == nil || r.Written.Gen != p.Gen) && !(p.NewKernel && uefi && onPrevious()) {
+	if !p.BootChain && r.BootChain == "" && (r.Written == nil || r.Written.Gen != p.Gen) && !(p.NewKernel && uefi && liveShim("previous")) {
 		return nil
 	}
 	if uefi {
@@ -273,9 +273,10 @@ func bootChain(p *Pending, top string) error {
 	return r.save()
 }
 
-// onPrevious says whether the ESP has shim-signed's previous shim, which an earlier step chose for a kept kernel.
-func onPrevious() bool {
-	p, err := packagedLoader("previous")
+// liveShim says whether the ESP has the running generation's latest or previous shim. An earlier step chose the previous one
+// for a kept kernel.
+func liveShim(v string) bool {
+	p, err := packagedLoader(v)
 	return err == nil && bytes.Equal(readLoader(live)[loaderShim], p[loaderShim])
 }
 
@@ -379,10 +380,15 @@ func writeESP(p *Pending, r *chainRecord, top string) error {
 }
 
 // moveLoader copies the loader at from over the one at to, and puts shim's fallback program back. That comes last: with it
-// in EFI/BOOT, only a whole EFI/ubuntu boots the box.
+// in EFI/BOOT, only a whole EFI/ubuntu boots the box. A loader that booted a rollback is newer than the packages that run,
+// and may refuse their fallback program: EFI/BOOT then stays without one.
 func moveLoader(from, to names) error {
 	if err := readLoader(from).put(to); err != nil {
 		return err
+	}
+	if from == live && !liveShim("latest") && !liveShim("previous") {
+		logf("ESP: no fallback program: the packages have another shim")
+		return nil
 	}
 	b, err := os.ReadFile(filepath.Join(shimDir, "fb"+efiArch+".efi"))
 	if err != nil {
