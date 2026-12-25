@@ -1,6 +1,7 @@
 #!/bin/sh
 # Local QEMU test VM for agentbox (PLAN.md weeks 1-2). The seed's boot mode picks the machine:
-#   uefi: arm64 virt + HVF on Apple Silicon, resolute's AAVMF with Secure Boot on (SECUREBOOT=0: no keys enrolled)
+#   uefi: the host's own architecture, resolute's UEFI firmware with Secure Boot on (SECUREBOOT=0: no keys enrolled), NVMe
+#         disk: arm64 virt + HVF on Apple Silicon, amd64 q35 + KVM on a PC or a CI runner
 #   bios: amd64 q35 + SeaBIOS under TCG (KVM where the host has it), SATA disk; slow on the Mac
 #   hack/vm.sh install <seed-dir>   unattended install; fails on installer errors or after INSTALL_TIMEOUT s
 #                                   with the host awake (host sleep does not count)
@@ -11,12 +12,13 @@
 #   hack/vm.sh tang up|down|thp     Tang for tpm2+tang seeds on 127.0.0.1:7500+ID, guest URL http://10.0.2.2:7500+ID (needs podman)
 #   hack/vm.sh ssh [cmd]            SSH into the VM as boxadmin with the throwaway key in .vm/id_vm
 #   hack/vm.sh cut                  power-cut the running VM (QMP system_reset)
+#   hack/vm.sh arch                 the architecture of the VM that a uefi seed gets on this host: arm64 or amd64
 #   hack/vm.sh reset                delete the VM disk, UEFI vars and TPM state
 # install boots the zero-touch ISO (hack/remaster-iso.sh, built once into .vm) through the firmware, as real hardware
 # does: shim and GRUB on UEFI, GRUB on BIOS. DIRECT_KERNEL=1 boots the stock ISO's kernel with -kernel instead; on UEFI
 # it needs SECUREBOOT=0, because Secure Boot refuses a kernel that shim did not load.
-# AAVMF comes from resolute's qemu-efi-aarch64 .deb, fetched into .vm/fw once and checked against hack/SHA256SUMS on
-# every install. SeaBIOS is QEMU's own.
+# The UEFI firmware comes from resolute's .deb (qemu-efi-aarch64 or ovmf-generic), fetched into .vm/fw once and checked
+# against hack/SHA256SUMS on every install. SeaBIOS is QEMU's own.
 # AGENTBOX_VM_ID (0-9, default 0) picks the host ports and the Tang container agentbox-tang-ID. Everything else lives in
 # this checkout's .vm, so VMs that run at once need distinct IDs and separate checkouts (git worktrees).
 # AGENTBOX_ISO_DIR (default .vm) holds the stock ISOs, so worktrees can share one copy. Every install checks its stock
@@ -36,7 +38,8 @@ case $ID in [0-9]) ;; *) die "AGENTBOX_VM_ID must be 0-9" ;; esac
 SSH_PORT=$((2222 + ID)) TANG_PORT=$((7500 + ID)) REL_PORT=$((7600 + ID)) TANG=agentbox-tang-$ID
 DISK="$VM/disk.qcow2"
 SERIAL=QM00001
-FWDEB=qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb # resolute-updates
+# a uefi seed's VM: the host's own architecture. uname -m says x86_64 on Apple Silicon too, to a shell under Rosetta
+case $(uname -sm) in "Linux x86_64") UEFI=amd64 ;; *) UEFI=arm64 ;; esac
 mkdir -p "$VM"
 
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
@@ -46,10 +49,17 @@ qopt() { printf '%s' "$1" | sed 's/,/,,/g'; }
 tang_thp() { podman exec "$TANG" tang-show-keys 7500 | head -1; }
 pinned() { [ -f "$1" ] && [ "$(sha256sum < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' "$ROOT/hack/SHA256SUMS")" ]; }
 
-# fw: resolute's AAVMF in .vm/fw. CODE.ms.fd is the Secure Boot build; VARS.ms.fd enrolls Microsoft's keys and turns
-# Secure Boot on, VARS.fd enrolls none.
+# firmware: $ARCH's UEFI firmware in resolute-updates. CODE is the Secure Boot build; VARSB enrolls Microsoft's keys and
+# turns Secure Boot on, VARNO enrolls none.
+firmware() {
+  case $ARCH in
+  arm64) FWDEB=qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb FWDIR=AAVMF CODE=AAVMF_CODE.ms.fd VARSB=AAVMF_VARS.ms.fd VARNO=AAVMF_VARS.fd ;;
+  amd64) FWDEB=ovmf-generic_2025.11-3ubuntu7.4_all.deb FWDIR=OVMF CODE=OVMF_CODE_4M.ms.fd VARSB=OVMF_VARS_4M.ms.fd VARNO=OVMF_VARS_4M.fd ;;
+  esac
+}
+# fw: those three files in .vm/fw
 fw() {
-  set -- AAVMF_CODE.ms.fd AAVMF_VARS.ms.fd AAVMF_VARS.fd
+  set -- "$CODE" "$VARSB" "$VARNO"
   ok=1; for f; do pinned "$VM/fw/$f" || ok=; done
   [ -n "$ok" ] && return 0
   t=$(mktemp -d "$VM/fw.XXXXXX")
@@ -58,9 +68,9 @@ fw() {
   get "https://launchpad.net/ubuntu/+archive/primary/+files/$FWDEB" || get "http://archive.ubuntu.com/ubuntu/pool/main/e/edk2/$FWDEB" ||
     die "could not download $FWDEB"
   pinned "$t/$FWDEB" || die "$FWDEB does not match hack/SHA256SUMS"
-  (cd "$t" && ar x "$FWDEB" data.tar.zst && tar -xf data.tar.zst ./usr/share/AAVMF) || die "could not unpack $FWDEB"
+  (cd "$t" && ar x "$FWDEB" data.tar.zst && tar -xf data.tar.zst "./usr/share/$FWDIR") || die "could not unpack $FWDEB"
   mkdir -p "$VM/fw"
-  for f; do cp "$t/usr/share/AAVMF/$f" "$VM/fw/$f"; pinned "$VM/fw/$f" || die "$VM/fw/$f does not match hack/SHA256SUMS"; done
+  for f; do cp "$t/usr/share/$FWDIR/$f" "$VM/fw/$f"; pinned "$VM/fw/$f" || die "$VM/fw/$f does not match hack/SHA256SUMS"; done
   rm -rf "$t"
 }
 
@@ -106,6 +116,7 @@ run_qemu() {
   disk="format=qcow2,file=$(qopt "$DISK")"
   [ -z "${AGENTBOX_BLKLOG:-}" ] ||
     disk="driver=blklogwrites,file.driver=qcow2,file.file.filename=$(qopt "$DISK"),log.driver=file,log.filename=$(qopt "$AGENTBOX_BLKLOG")"
+  firmware
   set -- -smp 4 -m "${AGENTBOX_VM_MEM:-4096}" -display none \
     -drive "if=none,id=d0,$disk" -device "$dev,drive=d0,serial=$SERIAL" \
     -netdev stream,id=n0,addr.type=fd,addr.str=3 -device virtio-net-pci,netdev=n0 \
@@ -114,11 +125,14 @@ run_qemu() {
   # virt-11.0: from 11.1 on, virt under HVF uses the in-kernel GICv3, where resolute's AAVMF hangs before its boot
   # manager runs. 11.0 keeps QEMU's emulated GICv2.
   arm64) set -- qemu-system-aarch64 -machine virt-11.0 -accel hvf -cpu host \
-    -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/AAVMF_CODE.ms.fd")" \
+    -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/$CODE")" \
     -drive "if=pflash,format=raw,file=$(qopt "$VM/vars.fd")" "$@" ;;
-  # SeaBIOS is QEMU's default x86 firmware. KVM where the host has it (Linux CI), else TCG. The i6300esb is amd64's
-  # only: arm64 virt has no watchdog device, so that VM boots the seed's softdog fallback (ARCHITECTURE §3.3)
-  amd64) set -- qemu-system-x86_64 -machine q35 -accel kvm -accel tcg -cpu max -device i6300esb "$@" ;;
+  # SeaBIOS is QEMU's default x86 firmware: only a uefi install leaves a vars.fd. The Secure Boot build of OVMF needs SMM,
+  # and keeps its variables from everything outside it. KVM where the host has it (Linux CI), else TCG. The i6300esb is
+  # amd64's only: arm64 virt has no watchdog device, so that VM boots the seed's softdog fallback (ARCHITECTURE §3.3)
+  amd64) [ ! -f "$VM/vars.fd" ] || set -- -machine smm=on -global driver=cfi.pflash01,property=secure,value=on \
+      -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/$CODE")" -drive "if=pflash,format=raw,file=$(qopt "$VM/vars.fd")" "$@"
+    set -- qemu-system-x86_64 -machine q35 -accel kvm -accel tcg -cpu max -device i6300esb "$@" ;;
   *) die "unknown VM arch $ARCH" ;;
   esac
   for p in ${AGENTBOX_VM_FWD:-}; do case $p in *[!0-9]*) die "AGENTBOX_VM_FWD: $p is not a port" ;; esac; done
@@ -138,11 +152,12 @@ install)
   # nvme shows the model-prefixed udev ID_SERIAL that real NVMe disks have, sata the one of the old PC's SATA disk;
   # virtio hides it. SeaBIOS cannot read NVMe once q35 maps RAM above 4 GiB, which it does from 2.75 GiB of RAM.
   case $MODE in
-  *boot=bios*) ARCH=amd64 CONSOLE=ttyS0 DISKBUS=${DISKBUS:-sata} T=14400 ;;
-  *) ARCH=arm64 CONSOLE=ttyAMA0 DISKBUS=${DISKBUS:-nvme} T=5400 ;;
+  *boot=bios*) ARCH=amd64 FW=bios DISKBUS=${DISKBUS:-sata} T=14400 ;;
+  *) ARCH=$UEFI FW=uefi DISKBUS=${DISKBUS:-nvme} T=5400 ;;
   esac
-  case $ARCH/$DISKBUS in amd64/nvme) die "the BIOS VM needs DISKBUS=sata or virtio: SeaBIOS cannot read NVMe here" ;;
-    arm64/sata) die "DISKBUS=sata needs a BIOS seed (q35's AHCI)" ;; esac
+  case $ARCH in arm64) CONSOLE=ttyAMA0 ;; *) CONSOLE=ttyS0 ;; esac
+  case $FW/$ARCH/$DISKBUS in bios/*/nvme) die "the BIOS VM needs DISKBUS=sata or virtio: SeaBIOS cannot read NVMe here" ;;
+    */arm64/sata) die "DISKBUS=sata needs an amd64 VM (q35's AHCI)" ;; esac
   case $DISKBUS in nvme) WANT="QEMU_NVMe_Ctrl_${SERIAL}_1" ;; sata) WANT="QEMU_HARDDISK_$SERIAL" ;; virtio) WANT=$SERIAL ;;
     *) die "DISKBUS must be nvme, sata or virtio" ;; esac
   /usr/bin/grep -q "serial: \"$WANT\"" "$SEED/user-data" || die "seed --disk-serial must be $WANT for DISKBUS=$DISKBUS"
@@ -151,9 +166,11 @@ install)
   pinned "$ISO" || die "$ISO does not match hack/SHA256SUMS"
   case $MODE in *encryption=none*) rm -f "$VM/tpm.on" ;; *) : > "$VM/tpm.on" ;; esac
   command -v xorriso >/dev/null || die "xorriso not installed (brew install xorriso)"
-  if [ "$ARCH" = arm64 ]; then
-    case ${SECUREBOOT:-1} in 1) VARS=AAVMF_VARS.ms.fd ;; 0) VARS=AAVMF_VARS.fd ;; *) die "SECUREBOOT must be 0 or 1" ;; esac
-    [ "$DK" = 0 ] || [ "$VARS" = AAVMF_VARS.fd ] ||
+  rm -f "$VM/vars.fd"
+  if [ "$FW" = uefi ]; then
+    firmware
+    case ${SECUREBOOT:-1} in 1) VARS=$VARSB ;; 0) VARS=$VARNO ;; *) die "SECUREBOOT must be 0 or 1" ;; esac
+    [ "$DK" = 0 ] || [ "$VARS" = "$VARNO" ] ||
       die "DIRECT_KERNEL=1 needs SECUREBOOT=0: Secure Boot refuses a kernel that shim did not load"
     fw
     cp "$VM/fw/$VARS" "$VM/vars.fd"
@@ -244,6 +261,7 @@ cut)
   # Models a disk with no volatile write cache only: writes QEMU already handed to the host survive the reset.
   printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"system_reset"}' | nc -w 2 -U "$VM/qmp.sock" >/dev/null
   ;;
+arch) echo "$UEFI" ;;
 ssh)
   # Every reinstall makes a new host key, so this throwaway VM never records one. IdentitiesOnly: an agent holding
   # other checkouts' VM keys would otherwise use up sshd's MaxAuthTries before .vm/id_vm is offered. ServerAlive:
@@ -259,5 +277,5 @@ reset)
   rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/seed.iso" "$VM/vmlinuz" "$VM/initrd"
   echo "reset: removed VM disk, UEFI vars and TPM state (ISOs and firmware kept)"
   ;;
-*) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | reset" ;;
+*) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | arch | reset" ;;
 esac

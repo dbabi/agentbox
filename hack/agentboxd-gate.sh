@@ -1,8 +1,8 @@
 #!/bin/sh
-# Week 4 agentboxd gate (PLAN.md row 4; ARCHITECTURE.md §2, §2.1, §5.2, §5.6, §9) on the local QEMU VM, arm64 UEFI,
+# Week 4 agentboxd gate (PLAN.md row 4; ARCHITECTURE.md §2, §2.1, §5.2, §5.6, §9) on the local QEMU VM, UEFI,
 # none mode, through the real agentboxd, rootd and auditd.
 #   hack/agentboxd-gate.sh [uefi|bios] [install|checks|cedar|decide ...]   default: install checks, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the units and gen/ arrive the real way.
 # checks   agentboxd runs with PrivateNetwork and AF_UNIX only. A task that `agentbox task new` starts through rootd's
 #          task.start, with the launch skipped (AGENTBOX_TEST_NO_LAUNCH), gets its gate socket, usable by that agent's
@@ -543,7 +543,7 @@ decide)
   . hack/llm-gate/model.sh
   model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
   model_stage || die "copying the pinned model into the box's stage dir"
-  GA=arm64; [ "$BOOT" = uefi ] || GA=amd64
+  GA=$(cat "$VM/arch")
   GOOS=linux GOARCH=$GA CGO_ENABLED=0 go build -o "$VM/decide-standin" ./hack/agentboxd-gate/standin || die "build the decide stand-in"
   { echo x; cat "$VM/decide-standin"; } |
     hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/dg && cat > /run/dg/standin && chmod 0755 /run/dg/standin"' || die "copy the stand-in"

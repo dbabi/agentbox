@@ -1,10 +1,10 @@
 #!/bin/sh
-# Devcontainer gate (#132; ARCHITECTURE.md §4.2) on the local QEMU VM, arm64 UEFI, none mode, through the real rootd,
+# Devcontainer gate (#132; ARCHITECTURE.md §4.2) on the local QEMU VM, UEFI, none mode, through the real rootd,
 # agentboxd and auditd: an admin imports a devcontainer.json of agent dc's workspace, approver #1, the VM key, signs the
 # packages' H on the Mac with ssh-keygen -Y sign, the box adds them to dc's image, and workbench setup runs the commands.
 # No test hook is set, so tasks and the setup run as on any box. It needs the internet and takes about 40 minutes.
 #   hack/devcontainer-gate.sh [uefi|bios] [install|release|devcontainer ...]   default: install devcontainer
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install       hack/gate.sh none: the unattended install and the release pipeline.
 # release       installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #               that install made.
@@ -38,7 +38,7 @@ die() { log "ABORT $*"; exit 1; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". $N/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { printf '%s\n' ". $N/lib.sh" "$1" | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0
 vcheck() {
   echo "== $1" >>"$LOG"
