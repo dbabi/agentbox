@@ -130,7 +130,7 @@ type Server struct {
 
 	mu    sync.Mutex // every request takes it, so no query of state runs while it is held
 	tasks map[string]*task
-	ends  map[string]taskEnd // the end that a revoke named, until the task's row has it
+	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
 
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
 	state *bus.DB
@@ -330,8 +330,8 @@ func (s *Server) cedarGate() bool { return s.Handle == nil && s.Conn == nil }
 // register checks the dir rootd made (§2.1: a real dir, agentboxd's uid, group ag-<agent>, mode 2750), replaces only
 // this service's own stale socket in it, and binds gate.sock 0660. A task registered again with the same provenance
 // and canary keeps its socket. probed is task.list_live's, for a task rebound after a restart. The gate refuses a
-// chain Cedar can't take: over 6 members, or not ending with the task's own agent, its executor. It refuses a task whose
-// row is final or another agent's too: that one could go on acting though it counts as ended.
+// chain Cedar can't take: over 6 members, or not ending with the task's own agent, its executor. It refuses a task that
+// has ended, or whose row is another agent's, too: that one could go on acting though it counts as ended.
 func (s *Server) register(r reg, probed bool) error {
 	if !s.cedarGate() {
 		// the gate's own: a broker keeps neither, from register (rootd sends keys and its stand-in the trace) or a rebind
@@ -355,7 +355,15 @@ func (s *Server) register(r reg, probed bool) error {
 	}
 	if s.state != nil {
 		row := bus.Task{ID: id, Executor: executor(agent, uid), Chain: chain, Trace: r.Trace, Deadline: r.Deadline}
-		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Register(tx, row) }); errors.Is(err, bus.ErrEnded) || errors.Is(err, bus.ErrOther) {
+		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error {
+			s.mu.Lock()
+			_, ended := s.ends[id]
+			s.mu.Unlock()
+			if ended { // rootd may come to a start only after agentboxd gave it up
+				return bus.ErrEnded
+			}
+			return bus.Register(tx, row)
+		}); errors.Is(err, bus.ErrEnded) || errors.Is(err, bus.ErrOther) {
 			return err
 		} else if err != nil {
 			return fmt.Errorf("%w: %w", errStore, err)

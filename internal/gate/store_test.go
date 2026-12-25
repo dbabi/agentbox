@@ -354,14 +354,19 @@ func TestRestartStoreFails(t *testing.T) {
 	}
 }
 
+// taskDir makes task id's socket dir as rootd does (§2.1).
+func taskDir(t *testing.T, s *Server, id string) {
+	dir := filepath.Join(s.Dir, "t", id)
+	if err := errors.Join(os.MkdirAll(dir, 0o700), os.Chown(dir, -1, os.Getgid()), os.Chmod(dir, os.ModeSetgid|0o750)); err != nil {
+		t.Error(err)
+	}
+}
+
 // #950: what a start leaves in the row. The fake rootd registers and revokes the task from inside the start, as the real
 // one does, so a transaction that is open meanwhile would hang here.
 func TestStarts(t *testing.T) {
 	register := func(s *Server, id string) *task {
-		dir := filepath.Join(s.Dir, "t", id)
-		if err := errors.Join(os.MkdirAll(dir, 0o700), os.Chown(dir, -1, os.Getgid()), os.Chmod(dir, os.ModeSetgid|0o750)); err != nil {
-			t.Error(err)
-		}
+		taskDir(t, s, id)
 		if rep := s.Control([]byte(`{"call":"register","task":"` + id + `","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"` + trace + `","deadline":77}`)); rep["ok"] != true {
 			t.Errorf("register: %v", rep)
 		}
@@ -453,6 +458,38 @@ func TestStarts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A start that got no answer counts as refused at once, also while state.db takes no end. rootd may come to that start only
+// now: it had no such task when agentboxd stopped it, and it can't register the task any more.
+func TestLateRegister(t *testing.T) {
+	var id string
+	s, _ := newServer(t, func(r map[string]any) ([]byte, error) {
+		if r["op"] == "task.start" {
+			id = r["task"].(string)
+			return nil, errors.New("i/o timeout")
+		}
+		return []byte(`{"ok":false,"reason":"no_task"}`), nil
+	}, func(s *Server) { s.CLIs, s.endEvery = []string{"claude"}, 10*time.Millisecond })
+	exec(t, s, `CREATE TRIGGER no BEFORE UPDATE OF ended_at ON tasks BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","human":"boxadmin","agent":"claude","cli":"claude","prompt":"do it"}`)); rep["ok"] != false {
+		t.Fatalf("dispatch: %v", rep)
+	}
+	refused := func() {
+		t.Helper()
+		taskDir(t, s, id)
+		line := `{"call":"register","task":"` + id + `","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"` + trace + `"}`
+		if rep := s.Control([]byte(line)); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "has ended") || s.Live(id) {
+			t.Fatalf("a late register: %v", rep)
+		}
+	}
+	if r := row(t, s, id); r.State != bus.Submitted {
+		t.Fatalf("the row says %q while no end can be stored", r.State)
+	}
+	refused()
+	exec(t, s, `DROP TRIGGER no`)
+	eventually(t, "the row's end", func() bool { r := row(t, s, id); return r.State+" "+r.Reason == "failed start_refused" })
+	refused()
 }
 
 // A prompt that can't be stored starts nothing: rootd hears of no task, and the caller gets the error.

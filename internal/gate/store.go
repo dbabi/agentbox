@@ -82,6 +82,7 @@ func (s *Server) start(t bus.Task) (map[string]any, error) {
 		log.Printf("task %s (agent %s, %s) started, tainted %v, origin %s", t.ID, agent, t.CLI, r["tainted"], t.Origin)
 		return r, nil
 	}
+	s.named(t.ID, taskEnd{bus.Failed, "start_refused"})
 	s.settle(t.ID, func(tx *sql.Tx) error {
 		if _, err := s.end(tx, t.ID, bus.Failed, "start_refused"); err != nil {
 			return err
@@ -104,8 +105,17 @@ func (s *Server) startTask(t bus.Task) error {
 	return err
 }
 
+// named has task count as ended from now on, though its row says so only later. The first end wins.
+func (s *Server) named(task string, e taskEnd) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.ends[task]; !ok {
+		s.ends[task] = e
+	}
+}
+
 // end ends task's row in tx, and with it each store's part of the task. The first end wins. It reports false for a row
-// that was final already, and where a revoke named an end that isn't in the row yet: that one goes in instead.
+// that was final already, and where an end was named that isn't in the row yet: that one goes in instead.
 func (s *Server) end(tx *sql.Tx, task, state, reason string) (bool, error) {
 	s.mu.Lock()
 	first, named := s.ends[task]
@@ -175,11 +185,7 @@ func (s *Server) revokeFor(task, reason string) bool {
 	case "timeout", "deadline":
 		e.reason = reason
 	}
-	s.mu.Lock()
-	if _, ok := s.ends[task]; !ok {
-		s.ends[task] = e
-	}
-	s.mu.Unlock()
+	s.named(task, e)
 	had := s.revoke(task)
 	go s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
 	return had
