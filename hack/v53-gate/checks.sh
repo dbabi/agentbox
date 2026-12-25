@@ -703,6 +703,7 @@ else
 check "C-G7, C-G5: this box is too slow for the model, so decide makes no write ask: the text it rates dangerous runs, and an ask from a missing permit has no label" '
   t=$(new va) && wr "$t" /srv/va/x "$(text decide 1)" > $G/slow-decide && cat $G/slow-decide && [ -z "$(code $G/slow-decide)" ] && rm "/srv/app-$(app va va m)/x" &&
   wr "$t" /srv/other/x "$(text permit 1)" > $G/slow-permit && cat $G/slow-permit && [ "$(code $G/slow-permit)" = NEEDS_SIGNATURE ] && [ "$(label "$(pnd $G/slow-permit)")" = none ]'
+$B pending deny --id "$(pnd $G/slow-permit)" > /dev/null # left open, it would hold back va's deploy in the next stage
 nomodel
 systemctl restart agentboxd.service # a later stage's relay is fast enough
 fi
