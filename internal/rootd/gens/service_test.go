@@ -683,8 +683,8 @@ func TestMovesServices(t *testing.T) {
 	}
 }
 
-// checkServiceSnapshotName is FuzzServiceSnapshotName's body (#745 lands the target): a name parses only if it is exactly
-// one that agentbox writes, so a prune deletes nothing else.
+// checkServiceSnapshotName is FuzzServiceSnapshotName's body: a name parses only if it is exactly one that agentbox
+// writes, so a prune deletes nothing else.
 func checkServiceSnapshotName(t *testing.T, name string) {
 	svc, failed, gen, ok := parseServiceSnapshot(name)
 	var made []string
@@ -706,13 +706,19 @@ var serviceSnapshotSeeds = map[string]bool{"ntfy-pre-gen-3": true, "ntfy-pre-gen
 	"ntfy-pre-gen-+1": false, "ntfy-pre-gen-3/../../@gen-1": false, "../ntfy-pre-gen-3": false, "ntfy-pre-": false, "ntfy-pre-gen-3\n": false, "NTFY-pre-gen-3": false,
 	"ntfy-failed-gen-99999999999999999999": false, "ntfy": false, "": false, "ntfy-pre-gen-٣": false, "ntfy-pre-ntfy-pre-gen-3": false}
 
-func TestServiceSnapshotNameFuzzSeeds(t *testing.T) {
+func TestServiceSnapshotName(t *testing.T) {
 	for n, want := range serviceSnapshotSeeds {
-		checkServiceSnapshotName(t, n)
 		if _, _, _, ok := parseServiceSnapshot(n); ok != want {
 			t.Errorf("%q parses: %v", n, ok)
 		}
 	}
+}
+
+func FuzzServiceSnapshotName(f *testing.F) {
+	for n := range serviceSnapshotSeeds {
+		f.Add(n)
+	}
+	f.Fuzz(checkServiceSnapshotName)
 }
 
 // TestRestoreRecord: the record names both services' swaps for one trial, and a later trial's starts anew (#573).

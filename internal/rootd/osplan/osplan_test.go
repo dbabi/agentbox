@@ -812,9 +812,8 @@ func TestKeep(t *testing.T) {
 	}
 }
 
-// checkOrigin is FuzzOrigin's body (#745: a table of its seeds until the fuzz list lands): the InRelease and Packages
-// readers that give each closure entry its origin never panic, and what they accept holds only the grammars a
-// snapshot's index and entries take.
+// checkOrigin is FuzzOrigin's body: the InRelease and Packages readers that give each closure entry its origin never
+// panic, and what they accept holds only the grammars a snapshot's index and entries take.
 func checkOrigin(t *testing.T, b []byte) {
 	if r, err := ParseRelease(b); err == nil {
 		if r.Date.IsZero() {
@@ -838,6 +837,7 @@ func checkOrigin(t *testing.T, b []byte) {
 	}
 }
 
+// originSeeds are FuzzOrigin's seeds, beside a signed InRelease, its key and a Packages file.
 var originSeeds = []string{
 	"Origin: Ubuntu\nSuite: resolute\nDate: Thu, 23 Apr 2026 17:07:15 UTC\nSHA256:\n " + strings.Repeat("a", 64) + " 1 main/binary-arm64/Packages\n",
 	"Date: Sat, 19 Dec 2026  3:57:29 +0000\nSHA256:\n " + strings.Repeat("0", 64) + " 0 a\n\nSuite: after\n",
@@ -846,10 +846,16 @@ var originSeeds = []string{
 	"\x99\x00\x01\x04", "\xc6\x01\x04", "\x98\x05\x06abcde",
 }
 
-func TestOriginFuzzSeeds(t *testing.T) {
-	b, _ := os.ReadFile("testdata/InRelease.signed")
-	k, _ := os.ReadFile("testdata/test-key.gpg")
-	for _, s := range append(originSeeds, string(b), string(k), basePkgs["ubuntu/resolute"]) {
-		checkOrigin(t, []byte(s))
+func FuzzOrigin(f *testing.F) {
+	for _, s := range append(originSeeds, basePkgs["ubuntu/resolute"]) {
+		f.Add([]byte(s))
 	}
+	for _, p := range []string{"testdata/InRelease.signed", "testdata/test-key.gpg"} {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
+	}
+	f.Fuzz(checkOrigin)
 }

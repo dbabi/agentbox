@@ -261,8 +261,7 @@ func TestStateAsSystemctl(t *testing.T) {
 	}
 }
 
-// unitStateSeeds are FuzzUnitState's seeds: a generation, one entry a line, as in gen. The fuzz test lands with the
-// milestone's fuzz list (#745); until then TestUnitStateFuzzSeeds runs its check on each.
+// unitStateSeeds are FuzzUnitState's seeds: a generation, one entry a line, as in gen.
 var unitStateSeeds = []string{
 	strings.Join(box, "\n"),
 	etcSys + "ssh.socket -> /dev/null\n" + usrSys + "ssh.socket\n" + etcSys + "sockets.target.wants/ssh.socket -> x",
@@ -277,15 +276,16 @@ var unitStateSeeds = []string{
 	"",
 }
 
-func TestUnitStateFuzzSeeds(t *testing.T) {
+func FuzzUnitState(f *testing.F) {
 	for _, s := range unitStateSeeds {
-		checkUnitState(t, s)
+		f.Add(s)
 	}
+	f.Fuzz(checkUnitState)
 }
 
-// checkUnitState is FuzzUnitState's check: whatever a generation's unit dirs hold, reading them doesn't fail and gives
+// checkUnitState is FuzzUnitState's body: whatever a generation's unit dirs hold, reading them doesn't fail and gives
 // every whole name's state, and each name and state is one line of printable ASCII, since they go in the build's ALERT.
-func checkUnitState(t testing.TB, spec string) {
+func checkUnitState(t *testing.T, spec string) {
 	t.Helper()
 	root := t.TempDir()
 	links := map[string]string{} // made last, so that no file is written through one

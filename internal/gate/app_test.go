@@ -176,8 +176,7 @@ func TestAppRebind(t *testing.T) {
 	}
 }
 
-// appControlSeeds are FuzzAppControl's, held as a table until #745's pull request 2 makes it a target: to make it one,
-// f.Add each of them, then f.Fuzz(func(t *testing.T, b []byte) { checkAppControl(t, b) }).
+// appControlSeeds are FuzzAppControl's seeds.
 var appControlSeeds = []string{
 	appRegister(7, "ga#1"), appRegister(8, "ga#1"), appRegister(1000, "ga#1"), appRegister(7, "ga#1\\u0000"), appRegister(7, strings.Repeat("a", 33)+"#1"),
 	`{"call":"app.revoke","app":7}`, `{"call":"app.revoke","app":0}`, `{"call":"app.revoke","app":7,"task":"T1"}`, `{"call":"app.revoke","app":7e0}`,
@@ -186,8 +185,8 @@ var appControlSeeds = []string{
 	`{"call":"app.register"}`, `{"call":"list"}`, `{"call":"revoke","task":"app-7"}`, `{"call":"app.register","app":7`, `[]`, `null`, "", "\x00",
 }
 
-// checkAppControl is one line on svc-proxy.sock, before and after a register of app 7: it answers JSON, and what it
-// leaves bound is app 7 alone, for an owner in the grammar, and only while its socket is at its path.
+// checkAppControl is FuzzAppControl's body: one line on svc-proxy.sock, before and after a register of app 7. It answers
+// JSON, and what it leaves bound is app 7 alone, for an owner in the grammar, and only while its socket is at its path.
 func checkAppControl(t *testing.T, line []byte) {
 	s, _ := appServer(t)
 	p := appDir(t, s, 7)
@@ -206,8 +205,9 @@ func checkAppControl(t *testing.T, line []byte) {
 	}
 }
 
-func TestAppControlFuzzSeeds(t *testing.T) {
+func FuzzAppControl(f *testing.F) {
 	for _, l := range appControlSeeds {
-		checkAppControl(t, []byte(l))
+		f.Add([]byte(l))
 	}
+	f.Fuzz(checkAppControl)
 }

@@ -87,8 +87,7 @@ func TestInstance(t *testing.T) {
 	}
 }
 
-// statusSeeds are FuzzParseStatus' seeds. The fuzz test lands with the milestone's fuzz list (#745); until then
-// TestParseStatusFuzzSeeds runs its check on each.
+// statusSeeds are FuzzParseStatus' seeds, beside testdata/status.
 var statusSeeds = []string{
 	"Package: a\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1\nDepends: b (>= 1) | c:any, d [arm64] <!x>\nProvides: e (= 1), f\n",
 	"Package:a\nStatus:install ok installed\nArchitecture:arm64\nVersion:1\n",
@@ -100,20 +99,22 @@ var statusSeeds = []string{
 	"",
 }
 
-func TestParseStatusFuzzSeeds(t *testing.T) {
+func FuzzParseStatus(f *testing.F) {
 	b, err := os.ReadFile("testdata/status")
 	if err != nil {
-		t.Fatal(err)
+		f.Fatal(err)
 	}
-	for _, s := range append(slices.Clone(statusSeeds), string(b)) {
-		checkParseStatus(t, []byte(s))
+	f.Add(b)
+	for _, s := range statusSeeds {
+		f.Add([]byte(s))
 	}
+	f.Fuzz(checkParseStatus)
 }
 
-// checkParseStatus is FuzzParseStatus' check: a file it takes gives each package a version and an architecture of one
+// checkParseStatus is FuzzParseStatus' body: a file it takes gives each package a version and an architecture of one
 // word, no empty provided name, and every package that gens.Installed, whose set the plan and the build compare, finds
 // in it, at the same version.
-func checkParseStatus(t testing.TB, b []byte) {
+func checkParseStatus(t *testing.T, b []byte) {
 	t.Helper()
 	base, err := ParseStatus(b)
 	if err != nil {
