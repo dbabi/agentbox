@@ -19,7 +19,6 @@ import (
 
 	"agentbox/internal/escape"
 	"agentbox/internal/fw"
-	"agentbox/internal/git"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/quota"
@@ -379,7 +378,7 @@ func cmdSeed(args []string) error {
 // cmdReconcile is agentbox-reconcile.service (ARCHITECTURE.md §3.2): it re-applies the persistent control store to
 // whichever generation booted, before every agentbox unit: ntfy's and Tailscale's state from before a trial (§3.3), the
 // sshd drop-in that keeps agent forwarding off (§5.4),
-// the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
+// the disk reserve (§4.1), the owners of git/, state/ and memory/, the agent accounts from rootd's
 // ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
 // drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) (err error) {
@@ -400,8 +399,8 @@ func cmdReconcile(args []string) (err error) {
 	if err := quota.Ensure(); err != nil {
 		return err
 	}
-	if err := ownGitStore(git.Root); err != nil {
-		return fmt.Errorf("%s: %v", git.Root, err)
+	if err := ownStores(); err != nil {
+		return err
 	}
 	if err := applyAccounts(false); err != nil {
 		return err
