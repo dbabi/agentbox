@@ -41,6 +41,14 @@ UMask=0077
 # a core would hold the secret.set plaintext, and apport keeps a packaged binary's core (git's, systemd-creds') in
 # /var/crash whatever LimitCORE= says (#108): a core of this unit gets ELF headers and register notes, no memory pages
 CoredumpFilter=elf-headers
+# rootd bounds what it holds of the trees that agents fill (internal/wsfs, #914). This backs those bounds up: a bound that
+# misses something costs one rootd, which systemd starts again, and not the memory of the whole box. Past the limit Go gets
+# no more memory and ends rootd. Each attach session ends with it, and the ops in flight go to recovery; a task runs on.
+# Not MemoryMax=: it counts the inodes that the kernel caches for a walk too, and btrfs goes read-only when the kernel ends
+# a process at that limit while it writes the super block (§4.1)
+LimitDATA=2G
+# the Go runtime collects harder near it, so garbage never pushes rootd past LimitDATA=
+Environment=GOMEMLIMIT=1536MiB
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 # ProtectHome=yes without /run/user: rootd checks and removes each agent's stale podman pause.pid there (§4.2)
 InaccessiblePaths=/home /root
