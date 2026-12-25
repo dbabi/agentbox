@@ -91,7 +91,7 @@ gh.pr.read agent: get not_found, approve refused
 gh.pr.read human: get not_found, approve refused
 go.private.set agent: get not_found, approve refused
 go.private.set human: get not_found, approve refused
-memory.forget agent: get ok, approve ok
+memory.forget agent: get not_found, approve refused
 memory.forget human: get not_found, approve refused
 memory.purge agent: get not_found, approve refused
 memory.purge human: get not_found, approve refused
@@ -99,7 +99,7 @@ memory.read agent: get not_found, approve refused
 memory.read human: get not_found, approve refused
 memory.review agent: get not_found, approve refused
 memory.review human: get not_found, approve refused
-memory.write agent: get ok, approve ok
+memory.write agent: get not_found, approve refused
 memory.write human: get not_found, approve refused
 net.allow_domain agent: get not_found, approve refused
 net.allow_domain human: get not_found, approve refused

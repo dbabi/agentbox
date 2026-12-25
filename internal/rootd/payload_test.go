@@ -165,7 +165,7 @@ func goldenCases() []pCase {
 		{"gh.issue.comment", false, map[string]any{"remote": "origin", "number": json.Number("7"), "body": body},
 			with(ghBound, "number", int64(7), "marker", markerID, "bodySha256", sha("A body with <, > & a\ttab.\n"))},
 		{"repo.merge", false, map[string]any{"p": "app", "srcOid": oidB, "dstOid": strings.Repeat("0", 40)},
-			map[string]any{"project": "app", "srcOid": oidB, "dstOid": ""}},
+			map[string]any{"project": "app", "srcOid": oidB, "dstOid": "", "taintsMain": ""}},
 		{"repo.create", false, map[string]any{"name": "lib"}, map[string]any{"agent": "claude", "project": "lib"}},
 		{"file.write", false, map[string]any{"path": "/srv/a/x", "content": "c"}, writeBound(map[string]any{"path": "/srv/a/x", "content": "c"})},
 		{"approver.add", true, map[string]any{"name": "alice", "sshPub": sshKey}, map[string]any{"name": "alice", "sshPub": sshKey, "fingerprint": sshFinger}},
