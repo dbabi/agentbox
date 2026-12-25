@@ -334,6 +334,10 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
+- Only root can use `crontab` (milestone 7). cron runs each job in its own service, outside the limits of the agent or the app whose job it is.
+  For a job of your own, run `sudo crontab -e`, or add a file to `/etc/cron.d`, where each job names the user it runs as.
+  `sudo crontab -u <user>` is refused too. A crontab that your own user already has still runs: move its jobs to one of those two places, then delete `/var/spool/cron/crontabs/<user>`.
+  agentbox writes `/etc/cron.allow` at every boot, and `/etc/at.allow` in case you install `at`. A change you make to either is lost at the next boot.
 - If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
