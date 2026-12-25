@@ -670,16 +670,13 @@ func (t *tasks) ancestors(id string, parent sql.NullString) error {
 	return nil
 }
 
-// gateStop is agentboxd's task.stop (§4.2). agentboxd sends it again until it gets ok or no_task (#950), so only the stop
-// whose result rootd keeps alerts. A task that has ended isn't stopped again: a service that hangs would hold up each of
-// those stops too. While rootd.db can't keep what the stop says, the task is stopped all the same, but the answer isn't ok.
+// gateStop is agentboxd's task.stop (§4.2). agentboxd sends it again until it gets ok or no_task (#950). A task that has
+// ended isn't stopped again: a service that hangs would hold up each of those stops too. While rootd.db can't keep what
+// the stop says, the task is stopped all the same, but the answer isn't ok.
 func (t *tasks) gateStop(r request) reply {
-	first, ended, err := t.keepStop(r)
+	ended, err := t.keepStop(r)
 	if err != nil {
-		log.Printf("task %s: what its task.stop says is not kept: %v", r.Task, err)
-	}
-	if first && r.CLIBelowFloor != nil {
-		t.cliBelowFloor(r.Task, *r.CLIBelowFloor)
+		log.Printf("task %.40q: what its task.stop says is not kept: %v", r.Task, err)
 	}
 	rep := reply{"ok": true, "task": r.Task, "stopped": false}
 	if !ended {
@@ -691,13 +688,13 @@ func (t *tasks) gateStop(r request) reply {
 	return rep
 }
 
-// keepStop keeps what agentboxd's task.stop says of its task, the result and a failed isolation probe, in one
-// transaction. first says that it did, and is false for a task that has a result already; ended says that the task has
-// ended. A task that isn't in the registry has neither.
-func (t *tasks) keepStop(r request) (first, ended bool, err error) {
+// keepStop keeps what agentboxd's task.stop says of its task in one transaction: the result, and the alerts of a failed
+// isolation probe and of a CLI below its floor. So a stop that comes again raises none twice, and loses none. ended says
+// that the task has ended. It keeps nothing for a task that isn't in the registry.
+func (t *tasks) keepStop(r request) (ended bool, err error) {
 	tx, err := t.db.Begin()
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	defer tx.Rollback()
 	var agent string
@@ -706,14 +703,19 @@ func (t *tasks) keepStop(r request) (first, ended bool, err error) {
 		Scan(&agent, &probed, &ended, &again); {
 	case errors.Is(err, sql.ErrNoRows):
 		log.Printf("task.stop: an id that is no registered task: nothing it says is kept")
-		return false, false, nil
+		return false, nil
 	case err != nil || again:
-		return false, ended, err
+		return ended, err
 	}
-	if r.Probe != "" && probed {
-		log.Printf("task %s: an isolation probe failure after task.probed: no alert", r.Task)
-	} else if r.Probe != "" {
-		err = t.probeFailed(tx, r.Task, agent, r.Probe)
+	if c := r.CLIBelowFloor; probed && (r.Probe != "" || c != nil) {
+		log.Printf("task %s: a failed isolation probe, or a CLI below its floor, after task.probed: no alert", r.Task)
+	} else {
+		if r.Probe != "" {
+			err = t.probeFailed(tx, r.Task, agent, r.Probe)
+		}
+		if err == nil && c != nil {
+			_, err = t.queueBelowFloor(tx, r.Task, *c)
+		}
 	}
 	if err == nil {
 		err = keepResult(tx, r.Task, r.Result, r.Reported)
@@ -722,15 +724,15 @@ func (t *tasks) keepStop(r request) (first, ended bool, err error) {
 		err = tx.Commit()
 	}
 	if err != nil {
-		return false, ended, err
+		return ended, err
 	}
-	if r.Probe != "" { // its alert may be queued
+	if r.Probe != "" || r.CLIBelowFloor != nil { // an alert may be queued
 		go t.drainAudit()
 		if t.wake != nil {
 			t.wake()
 		}
 	}
-	return true, ended, nil
+	return ended, nil
 }
 
 // probeFailed queues, in tx, what a task raises whose isolation probe found a way out (taskrun.Probe): an ALERT to auditd
@@ -744,8 +746,8 @@ func (t *tasks) probeFailed(tx *sql.Tx, id, agent, check string) error {
 	msg := fmt.Sprintf("task %s (agent %s): %s: the %s check failed inside the task; it stopped before the CLI started", id, agent, taskrun.ProbeFailed, check)
 	log.Printf("ALERT %s", msg)
 	if t.alert != nil {
-		if err := queueClick(tx, "agentbox: task "+agent, msg, ""); err != nil {
-			log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
+		if err := queuePhone(tx, "agentbox: task "+agent, msg); err != nil {
+			return err
 		}
 	}
 	return queueAudit(tx, map[string]any{"type": "ALERT", "reason": taskrun.ProbeFailed, "task": id, "check": check})

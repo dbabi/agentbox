@@ -129,9 +129,11 @@ func TestCLIBelowFloor(t *testing.T) {
 		t.Fatalf("audit %v, alerts %q", recs, msgs)
 	}
 
-	// an alert that could not be kept is not lost: the next task raises it
+	// an alert that could not be kept is not lost: the next task raises it (a task.stop comes again itself, TestStopAgain)
 	r.db.Exec(`CREATE TEMP TRIGGER broken BEFORE INSERT ON audit_outbox WHEN NEW.rec LIKE '%cli_below_floor%' BEGIN SELECT RAISE(ABORT, 'disk I/O'); END`)
-	report(r.live(t), "claude", "2.1.316")
+	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: r.live(t), CLI: "claude", Version: "2.1.1"}); rep["reason"] != "cli_below_floor" {
+		t.Fatalf("task.probed below the floor: %v", rep)
+	}
 	r.db.Exec(`DROP TRIGGER broken`)
 	if recs, _ = r.floorAlerts(t); len(recs) != 3 {
 		t.Fatalf("audit %v", recs)

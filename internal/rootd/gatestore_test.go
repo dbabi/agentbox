@@ -78,17 +78,12 @@ func TestGateFields(t *testing.T) {
 	}
 }
 
-// #950: agentboxd sends a task.stop again until rootd answers ok or no_task. So rootd answers neither while it can't keep the
-// result or read the task, though it stops the task all the same. The alert on a failed isolation probe goes with the
-// result: once, however often the stop comes. A task that rootd ended by itself still gets both, and isn't stopped again.
+// #950: agentboxd sends a task.stop again until rootd answers ok or no_task. So rootd answers neither while it can't keep all
+// that the stop says or can't read the task, though it stops the task all the same. The alerts on a failed isolation probe
+// and on a CLI below its floor go with the result: once, however often the stop comes. A task that rootd ended by itself still
+// gets them, and isn't stopped again.
 func TestStopAgain(t *testing.T) {
-	r := newRig(t)
-	s := &server{db: r.db, tasks: r.t}
-	r.t.alert = func(string, string) error { return nil } // set: a phone alert is queued
-	alerts := func(id string) (n int) {
-		r.db.QueryRow(`SELECT count(*) FROM alert_outbox WHERE msg LIKE ?`, "task "+id+"%TASK_ISOLATION_PROBE%").Scan(&n)
-		return n
-	}
+	r, s := floorRig(t, "0.7.0")
 	start := func() string {
 		id := ids.New(ids.Task)
 		if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
@@ -100,15 +95,35 @@ func TestStopAgain(t *testing.T) {
 		return s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route", CLIBelowFloor: &taskrun.CLISeen{CLI: "claude", Version: "2.1.316"},
 			Result: json.RawMessage(`{"sha256":"` + strings.Repeat("ab", 32) + `","len":5}`), Reported: json.RawMessage(`[]`)})
 	}
-	kept := func(id string) (n int) {
-		r.db.QueryRow(`SELECT count(*) FROM task_registry WHERE task=? AND result_len=5 AND ended_at IS NOT NULL`, id).Scan(&n)
+	count := func(q string, args ...any) (n int) {
+		t.Helper()
+		if err := r.db.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
 		return n
+	}
+	// has checks what rootd has of a task: its result, and of the probe and of the CLI the alerts to auditd and to the phone
+	has := func(id string, result, probe, cli, phone int) {
+		t.Helper()
+		r.t.drainAudit()
+		recs := map[any]int{}
+		for _, m := range r.recs() {
+			if m["task"] == id {
+				recs[m["reason"]]++
+			}
+		}
+		got := []int{count(`SELECT count(*) FROM task_registry WHERE task=? AND result_len=5`, id), recs[taskrun.ProbeFailed], recs[taskrun.CLIBelowFloor],
+			count(`SELECT count(*) FROM alert_outbox WHERE msg LIKE ? OR msg LIKE ?`, "task "+id+"%TASK_ISOLATION_PROBE%", "claude in the task image%release "+r.t.release+" %")}
+		if want := []int{result, probe, cli, phone}; !slices.Equal(got, want) {
+			t.Fatalf("results, probe alerts, CLI alerts and phone alerts: %v, want %v", got, want)
+		}
 	}
 	id := start()
 	for i, version := range []string{"2.1.316", "9.9.9", "9.9.9"} {
-		if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts(id) != 1 {
-			t.Fatalf("%v, %d results, %d alerts", rep, kept(id), alerts(id))
+		if rep := stop(id); rep["ok"] != true || rep["stopped"] != (i == 0) {
+			t.Fatalf("stop %d: %v", i+1, rep)
 		}
+		has(id, 1, 1, 1, 2)
 		if st := s.cliStatus()["claude"].(map[string]any); st["version"] != version {
 			t.Fatalf("stop %d: agentbox status says %v, want %s", i+1, st, version)
 		}
@@ -117,33 +132,52 @@ func TestStopAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	id = start()
+	id, r.t.release = start(), "0.7.1"
 	if rep := r.t.stop(id, "timeout"); rep["ok"] != true {
 		t.Fatalf("rootd's own stop: %v", rep)
 	}
 	calls := len(r.calls)
-	if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts(id) != 1 || len(r.calls) != calls {
-		t.Fatalf("the stop of a task that rootd ended: %v, %d results, %d alerts, and it called %v", rep, kept(id), alerts(id), r.calls[calls:])
+	if rep := stop(id); rep["ok"] != true || len(r.calls) != calls {
+		t.Fatalf("the stop of a task that rootd ended: %v, and it called %v", rep, r.calls[calls:])
 	}
-	id = start()
-	if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE UPDATE OF result_sha256 ON task_registry BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if rep := stop(id); rep["ok"] != false || rep["reason"] != "registry" || alerts(id) != 0 {
-			t.Fatalf("a result that can't be kept: %v, %d alerts", rep, alerts(id))
+	has(id, 1, 1, 1, 2)
+
+	for i, write := range []string{`UPDATE OF result_sha256 ON task_registry`, `INSERT ON cli_seen`,
+		`INSERT ON audit_outbox WHEN NEW.rec LIKE '%"TASK_ISOLATION_PROBE"%'`, `INSERT ON audit_outbox WHEN NEW.rec LIKE '%"cli_below_floor"%'`,
+		`INSERT ON alert_outbox WHEN NEW.msg LIKE '%TASK_ISOLATION_PROBE%'`, `INSERT ON alert_outbox WHEN NEW.title = 'agentbox: agent CLI'`} {
+		id, r.t.release = start(), fmt.Sprint("0.8.", i)
+		if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE ` + write + ` BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if rep := stop(id); rep["ok"] != false || rep["reason"] != "registry" {
+				t.Fatalf("%s fails: %v", write, rep)
+			}
+			has(id, 0, 0, 0, 0)
+		}
+		if n := count(`SELECT count(*) FROM task_registry WHERE task=? AND end_reason='failed'`, id); n != 1 {
+			t.Fatalf("%s fails, and the task still runs", write)
+		}
+		if _, err := r.db.Exec(`DROP TRIGGER no`); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if rep := stop(id); rep["ok"] != true {
+				t.Fatalf("%s, the same stop again: %v", write, rep)
+			}
+			has(id, 1, 1, 1, 2)
 		}
 	}
-	var how string
-	if err := r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, id).Scan(&how); err != nil || how != "failed" {
-		t.Fatalf("its task: %q %v, want it stopped", how, err)
-	}
-	if _, err := r.db.Exec(`DROP TRIGGER no`); err != nil {
+	// ntfy is down and the phone's outbox is full: that costs the phone alerts alone
+	id, r.t.release = start(), "0.9.0"
+	if _, err := r.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?) INSERT INTO alert_outbox(title, msg, queued_at) SELECT 'x', 'x', 0 FROM n`, alertMax); err != nil {
 		t.Fatal(err)
 	}
-	if rep := stop(id); rep["ok"] != true || kept(id) != 1 || alerts(id) != 1 {
-		t.Fatalf("the same stop again: %v, %d results, %d alerts", rep, kept(id), alerts(id))
+	if rep := stop(id); rep["ok"] != true {
+		t.Fatalf("with a full alert outbox: %v", rep)
 	}
+	has(id, 1, 1, 1, 0)
+
 	if rep := stop(ids.New(ids.Task)); rep["ok"] != false || rep["reason"] != "no_task" {
 		t.Fatalf("no such task: %v", rep)
 	}
