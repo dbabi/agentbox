@@ -16,6 +16,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	serveSync = func() {} // the tests' serve config is a fake, and sync(2) waits for all of the machine's disks: minutes on a busy one
 	observeTaskOp = func(r request, rep reply) {
 		if r.ResolveOnly && rep["ok"] == true { // a resolveOnly hit's reply stays in agentboxd, which asks decide next (#31)
 			return
