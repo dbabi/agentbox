@@ -1,7 +1,6 @@
 package osplan
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"agentbox/internal/fw"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/seccomp"
 )
@@ -177,22 +177,13 @@ func checkWords(mode string, words []string) error {
 	return nil
 }
 
-// RunUnit runs u and waits for it. Its error holds systemd-run's own words, never apt's, which stay in the journal.
+// RunUnit runs u and waits for it. Its error names the apt-get call that failed (Run). apt's own words stay in the journal.
 func RunUnit(u Unit) error {
 	argv, err := u.Argv()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), Timeouts[u.Mode]+30*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	var out capped
-	out.max = 4096
-	c.Stdout, c.Stderr = &out, &out
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("osbuild-fetch@%s (%s): %v: %q", u.ID, u.Mode, err, bytes.TrimSpace(out.b))
-	}
-	return nil
+	return fetchunit.Run(context.Background(), Timeouts[u.Mode], argv, u.Work)
 }
 
 // AptArgv is the apt-get calls of mode in a unit, in order, against its work dir: its own state, cache, archive dir and
@@ -225,6 +216,10 @@ func AptArgv(mode, arch string, words []string, reinstall bool) [][]string {
 // journal. First it takes the services' filter (§2 Common hardening), which apt, its methods and gpgv inherit: root there
 // could make a subvolume in the work dir and set it read-only, and rootd can't delete the files of such a one (#903).
 func Run(mode, arch string, words []string, reinstall bool) error {
+	return fetchunit.End(UnitWork, "", run(mode, arch, words, reinstall))
+}
+
+func run(mode, arch string, words []string, reinstall bool) error {
 	if _, _, err := seccomp.InstallService(); err != nil {
 		return err
 	}
@@ -262,8 +257,10 @@ func Run(mode, arch string, words []string, reinstall bool) error {
 	if mode == ModePlan {
 		outs = map[int]string{0: SimFile, 1: URIsFile}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), Timeouts[mode]-fetchunit.Grace)
+	defer cancel()
 	for i, a := range AptArgv(mode, arch, words, reinstall) {
-		c := exec.Command(a[0], a[1:]...)
+		c := exec.CommandContext(ctx, a[0], a[1:]...)
 		c.Stderr = os.Stderr
 		var f *os.File
 		if name, ok := outs[i]; ok {
@@ -275,6 +272,9 @@ func Run(mode, arch string, words []string, reinstall bool) error {
 			c.Stdout = os.Stderr
 		}
 		err := c.Run()
+		if err != nil && ctx.Err() != nil { // it was killed for the time it took, and its own error doesn't say so
+			err = ctx.Err()
+		}
 		if f != nil {
 			err = errors.Join(err, f.Close())
 		}
