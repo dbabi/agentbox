@@ -567,7 +567,7 @@ On UEFI, with Secure Boot on, step 3 also gives an older generation's kernel a s
 
 4. The new shim must refuse that kernel. This box no longer starts the previous shim, so that generation must be deleted, with one alert.
 5. The new boot loader must start the box from `EFI/ubuntu`. Only then may it replace the old one in `EFI/BOOT`.
-6. `shim-signed` is upgraded again, with another refused kernel and a previous shim that this box starts. That shim must go in and start the box, and the generation must stay.
+6. `shim-signed` is upgraded again. Its newest shim gets other bytes, as a new release's would have. Another kernel is refused, and this box starts the previous shim. That shim must go in and start the box, and the generation must stay.
 7. It is upgraded once more, with no previous shim. The generation with the refused kernel must be deleted and leave `grub.cfg`.
 8. The new GRUB file is cut in half. The box must start by `EFI/BOOT` with no input. rootd must have the old boot loader put back, with one alert.
 
