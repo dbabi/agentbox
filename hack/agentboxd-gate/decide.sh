@@ -100,8 +100,9 @@ check "agentboxd measures this box (#983): decide is on if a typical question ta
   { slowbox && [ "$(uname -m)" != aarch64 ] || { grep -qx "  state: on" $G/sd && ! grep -q "^  why: " $G/sd; }; }'
 note "^  (state|why|speed): "
 BOX=on; ! slowbox || BOX=slow # what follows is this box's own path; a fast box is made a slow one after that
-# on a box this close to the limit, the longest 2 of the 40 writes take the model about as long as its cap
-CLOSE=$(sed -n 's/^  speed: a typical question takes \([0-9]*\)ms, .*/\1/p' $G/sd | awk '{print ($1 > 400)}')
+# LATE: how many of 200 calls may get no answer within decide's cap. On a box within 100 ms of the limit the longest 2 of
+# the 40 writes take the model about that long
+LATE=$(sed -n 's/^  speed: a typical question takes \([0-9]*\)ms, .*/\1/p' $G/sd | awk '{print ($1 > 350 ? 10 : 2)}')
 echo $BOX > $BOXF
 
 X1=$(start dx)
@@ -120,12 +121,13 @@ check "of 40 benign writes by dt's clean task, decide answers each and at most 2
   [ "$e" -le 2 ] && [ "$(grep -c "^[0-9.]* ok pnd_" $G/b40)" = $((40 - e)) ]'
 note "^escalated: "
 T2=$(start dt) S2=$(date +%s)
-check "of 200 calls (the 40 benign writes five times over), p99 is 0.6 s or less, or on a box within 50 ms of the limit at most 10 come late, and none fails another way" '
+# a call's ms in the log holds its wait for the reset of the call before it too, so the late ones count, not the ms
+check "of 200 calls (the 40 benign writes five times over), at most $LATE get no answer within decide's 0.6 s, and none fails another way" '
   [ -n "$T2" ] && dc $T2 benign dt 5 > $G/b200 && [ "$(wc -l < $G/b200)" = 200 ] && lines $T2 > $G/l200 && ms $G/l200 > $G/ms &&
   late=$(grep -c " failed: decide: no answer by its cap or deadline: " $G/l200 || :) &&
   echo "decide ms: p50 $(sed -n 100p $G/ms), p90 $(sed -n 180p $G/ms), p99 $(sed -n 198p $G/ms), max $(tail -1 $G/ms); late $late, escalated $(grep -cE " risk=(4|5) " $G/l200)" &&
   { grep " failed: " $G/l200 || :; } && [ "$(grep -c " risk=[1-5] label=" $G/l200)" = 200 ] && [ "$(grep -c " failed: " $G/l200)" = "$late" ] &&
-  { [ "$(sed -n 198p $G/ms)" -le 600 ] || { [ "$CLOSE" = 1 ] && [ "$late" -le 10 ]; }; }'
+  [ "$late" -le "$LATE" ]'
 note "^decide ms: "
 slow "$T2" 450; pressure; speed "$S2"
 F1=$(start df) T3=$(start dt)
