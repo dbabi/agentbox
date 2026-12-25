@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -208,5 +209,32 @@ func TestAlertOutboxAddsClick(t *testing.T) {
 	}
 	if err := o.drain(); err != nil || !slices.Equal(sent, []string{"queued before the upgrade|", "after|https://box.tail1234.ts.net/#pnd_01JD00000000000000000000ZZ"}) {
 		t.Fatalf("drain %v, sent %q", err, sent)
+	}
+}
+
+// auditAnswers is the answer of an auditd that runs, to the question that comes before the audit outbox's records.
+func auditAnswers(map[string]any) (*auditReply, error) { return &auditReply{OK: true}, nil }
+
+// #742: in a new boot auditd takes no request until rootd serves its seal. It then writes what waited on its socket, also a
+// record whose send has timed out. So a drain asks before it sends: the ALERT that an arm queued right before its reboot is
+// in the chain once. An answer that is a NACK does not hold the records back, and an empty outbox asks nothing.
+func TestDrainAuditAsksFirst(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var got []any
+	late := os.ErrDeadlineExceeded
+	ts := &tasks{db: db,
+		query: func(r map[string]any) (*auditReply, error) { got = append(got, r["type"]); return &auditReply{}, late },
+		audit: func(r map[string]any) error { got = append(got, r["reason"]); return late }}
+	must(t, queueAudit(db, map[string]any{"type": "ALERT", "reason": "grubenv_reset"}))
+	ts.drainAudit() // at rootd's start
+	late = nil
+	ts.drainAudit()
+	ts.drainAudit()
+	if want := []any{"audit.head", "audit.head", "grubenv_reset"}; !slices.Equal(got, want) {
+		t.Errorf("auditd got %q, want %q", got, want)
 	}
 }

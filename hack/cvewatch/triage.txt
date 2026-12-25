@@ -6,9 +6,10 @@
 # fixed llama-server flags, the one pinned model and keys' local path, which sends only its five fields to
 # /v1/chat/completions. They hold for decide's instance too (#31): its one client, agentboxd, sends only messages,
 # max_tokens, temperature, logprobs, top_logprobs and cache_prompt to the same path (internal/decide/decide_test.go:
-# TestRequestGolden), and no line counts on keys to drop one of these. The task image's build (#757) is the one
-# rootful podman, buildah and crun here: no network, a base ArchiveCheck passed, agentbox's seccomp profile, and the
-# release's own Containerfile, with no RUN --mount, on inputs mounted read-only.
+# TestRequestGolden), and no line counts on keys to drop one of these. The image build is the one rootful podman,
+# buildah and crun here, of the task image (#757) and of an agent's workbench on it (#758): no network, a base
+# ArchiveCheck passed, agentbox's seccomp profile, and agentbox's own Containerfile, with no RUN --mount, on inputs
+# mounted read-only.
 
 # podman
 CVE-2025-4953 podman gate hack/app-gate.sh:CVE-2025-4953 an app's RUN takes no --mount, and its build reads a root-owned copy app-<M> can't write (#748)
@@ -26,10 +27,10 @@ CVE-2022-27650 crun n/a fixed upstream in 1.4.4, before 26.04's 1.21
 CVE-2025-24965 crun n/a the krun handler, fixed in 1.20: 26.04's 1.21 has the fix, and the box runs no krun
 CVE-2026-30892 crun n/a crun exec's -u: agentbox runs no podman exec, and tasks, attach and app pods start with podman run --user
 CVE-2026-47766 crun n/a a bundle whose config mounts no /dev: podman mounts a fresh /dev in every container, and its build in every RUN step
-CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's is 1.21, with no krun, and only the task image's build runs it rootful (#757)
+CVE-2026-84042 crun n/a crun built with libkrun, rootful, from 1.29: 26.04's is 1.21, with no krun, and only the image build runs it rootful (#757, #758)
 CVE-2026-88264 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
 CVE-2026-88265 crun n/a a config that gives /dev no mount of its own: podman mounts a fresh /dev, which the advisory names safe
-CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither, in the rootful image build (#757) too
+CVE-2026-115520 crun n/a checkpoint and restore only: rootless podman has neither, and agentbox runs neither, in the rootful image build (#757, #758) too
 CVE-2026-115521 crun n/a a crafted image or mount list only makes its container's root writable: an app's is a layer in its owner's 1/N, gone at its stop; a build's RUN writes it anyway
 CVE-2026-133553 crun n/a needs a tmpcopyup tmpfs inside a volume another container shares: a task's /tmp and /home/agent and an app's /tmp are on the container's root
 
@@ -44,7 +45,7 @@ CVE-2022-4122 golang-github-containers-buildah n/a fixed in podman 4.5.0 (GHSA-4
 CVE-2022-4123 golang-github-containers-buildah n/a podman 4.1 to 4.4.1 only (GHSA-rprg-4v7q-87v7): 26.04 has 5.7.0
 CVE-2022-27651 golang-github-containers-buildah n/a fixed upstream in 1.25.0 (GHSA-c3g4-w6cv-6v7h), before 26.04's 1.42.1
 CVE-2024-1753 golang-github-containers-buildah n/a fixed upstream in 1.35.1 (GHSA-pmf3-c36m-g5cf), before 26.04's 1.42.1
-CVE-2026-44517 golang-github-containers-buildah n/a a build context from a git or tar URL: app builds take theirs from a CAS copy (#748), the task image's build from the signed release (#757)
+CVE-2026-44517 golang-github-containers-buildah n/a a build context from a git or tar URL: app builds take a CAS copy (#748), the task image's the signed release (#757), a workbench's one fixed file (#758)
 CVE-2026-79705 golang-github-containers-buildah n/a buildah's copier used outside buildah: buildah itself confines it, says the advisory
 CVE-2026-114236 golang-github-containers-buildah n/a one leaked fd per call: every podman command on the box is a process of its own
 

@@ -93,6 +93,9 @@ func cmdOsbuildApply(args []string) error {
 	fs.BoolVar(&base.DNS, "base-dns", false, "arm and rollback: DNS answers it")
 	fs.BoolVar(&base.Tailscale, "base-tailscale", false, "arm and rollback: its Tailscale is logged in")
 	fs.BoolVar(&u.ServiceState, "service-state", false, "arm: the plan has ntfy or tailscale, so a fallback restores their state")
+	fs.BoolVar(&u.BootChain, "boot-chain", false, "arm: the plan changes shim or GRUB, which the commit writes")
+	fs.BoolVar(&u.NewKernel, "new-kernel", false, "arm: the plan has a kernel")
+	fs.BoolVar(&u.Signed, "signed", false, "arm: an approver signed the plan, so its commit may write the boot loader")
 	for _, act := range []string{"enable", "disable"} {
 		fs.Func(act, "build: "+act+" this systemd `unit`, in place of a closure", func(v string) error {
 			if u.Unit != "" {
@@ -149,7 +152,7 @@ func cmdOsbuildApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	gens.AfterDelete, gens.Alert, gens.Settled = qgroupCheck, alert, trialSettled
+	gens.AfterDelete, gens.Alert, gens.Settled, gens.Record = qgroupCheck, alert, trialSettled, auditRecord
 	holdSteps("osbuild apply")
 	unlock, err := b.lock(true)
 	if err != nil {
@@ -160,7 +163,7 @@ func cmdOsbuildApply(args []string) error {
 	case gens.ApplyArm, gens.ApplyRollback:
 		_, k, _ := gens.ParseEntry(u.Entry)
 		plan := cmp.Or(u.Closure, u.Op) // a unit's row and a rollback's have no closure
-		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base, ServiceState: u.ServiceState, Rollback: u.Mode == gens.ApplyRollback}, u.Op, plan, u.NoReboot, top)
+		_, err := b.arm(gens.Built{Gen: u.Gen, Kernel: k, Entry: u.Entry, Base: u.Base, ServiceState: u.ServiceState, BootMarks: u.BootMarks, Rollback: u.Mode == gens.ApplyRollback}, u.Op, plan, u.NoReboot, top)
 		return err
 	case gens.ApplyDisarm:
 		return b.disarm(u.Gen, u.Op, top)
