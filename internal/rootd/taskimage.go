@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/image/build"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 )
 
@@ -304,7 +305,7 @@ func (m *taskImages) prune(keep ...string) {
 		if slices.Contains(keep, e.Name()) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(m.dir, e.Name())); err != nil {
+		if err := rmtree.Remove(filepath.Join(m.dir, e.Name())); err != nil {
 			log.Printf("task image: %v", err)
 		}
 	}

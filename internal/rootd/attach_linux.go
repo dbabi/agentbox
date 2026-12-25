@@ -84,6 +84,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	defer s.live.Delete(r.Name)
 	unblock := func() { attach.End(s.db, r.Name, id, nil) } // nothing ran: no scan to wait for
 	p := attach.AgentPaths(root, r.Name, id)
+	attach.RemoveRun(p) // one that a crashed rootd left is no control path; Prepare says why if it can't go
 	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
 	// writes session-home
 	cur, err := s.controls(r.Name, p, func(done <-chan struct{}) bool { return hungUp(c, done) })
@@ -185,8 +186,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	if err == nil {
 		sess, err = attach.Prepare(root, id, r.Name, r.CLI, r.Argv, uid, gid, slave.Name(), r.Term)
 	}
-	defer attach.RemoveRun(p)
 	if err != nil {
+		attach.RemoveRun(p)
 		if master != nil {
 			master.Close()
 			slave.Close()
@@ -270,6 +271,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
+	if err := attach.RemoveRun(p); err != nil { // while the block stands: the next session has its own there
+		log.Printf("agent.attach %s %s: CODEX_HOME: %v", r.Name, id, err)
+	}
 
 	tokens, serr := seen.All()
 	serr = errors.Join(werr, serr)

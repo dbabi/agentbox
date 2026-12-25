@@ -25,6 +25,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 )
 
@@ -337,7 +338,7 @@ func (s *server) appDirs(a accounts.App) error {
 	if dirAs(d, 0, 0o711) && dirAs(in, uint32(a.UID()), 0o750|fs.ModeSetgid) {
 		return nil
 	}
-	if err := os.RemoveAll(d); err != nil { // RemoveAll follows no link (openat with O_NOFOLLOW)
+	if err := rmtree.Remove(d); err != nil { // it follows no link
 		return err
 	}
 	if err := os.Mkdir(d, 0o711); err != nil {
@@ -557,7 +558,7 @@ func (s *server) appDown(a accounts.App) error {
 			return fmt.Errorf("%s: %s still has processes %v after its stop (%v, %v)", a.User(), u, appStopWait, rerr, serr)
 		}
 	}
-	return os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M)))
+	return rmtree.Remove(filepath.Join(s.appRun(), strconv.Itoa(a.M)))
 }
 
 // appFailure is app a's pod going down when no stop of rootd's made it: its start failed (cause), or its watch saw a
@@ -601,7 +602,7 @@ func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) er
 
 // dropRunDirs removes app a's run dirs: the app is down, or a removal retired it.
 func (s *server) dropRunDirs(a accounts.App) {
-	if err := os.RemoveAll(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
+	if err := rmtree.Remove(filepath.Join(s.appRun(), strconv.Itoa(a.M))); err != nil {
 		log.Printf("%s: its run dirs: %v", a.User(), err)
 	}
 }

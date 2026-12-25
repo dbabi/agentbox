@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/wsfs"
 )
 
@@ -617,6 +618,8 @@ func index(dir string, spend controlpaths.Spend) (map[string]string, []string, e
 		case e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".md"):
 			docs = append(docs, e.Rel)
 			return e.Keep(len(e.Rel) + controlpaths.DocCost)
+		case rmtree.IsAside(e.UID, e.Mode):
+			return fs.SkipDir // rootd is deleting an earlier session's CODEX_HOME, and no session can enter it
 		}
 		return nil
 	})

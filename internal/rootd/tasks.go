@@ -29,6 +29,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/rootd/witness"
 	"agentbox/internal/seccomp"
 	"agentbox/internal/secrets"
@@ -799,7 +800,7 @@ func (t *tasks) stop(id, reason string) reply {
 		} else {
 			revoke()
 		}
-		if err := os.RemoveAll(task.SockDir(v.Name, id)); err != nil {
+		if err := rmtree.Remove(task.SockDir(v.Name, id)); err != nil {
 			log.Printf("task %s: %v", id, err)
 		}
 	}

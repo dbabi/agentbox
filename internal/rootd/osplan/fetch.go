@@ -96,7 +96,7 @@ func etcFiles(mode string) []string {
 //   - no network (plan), or no private address but resolved's stub (lists, debs): the firewall lets uid 0 open approvald's
 //     and each app's loopback port (Appendix B), and a mirror's redirect must not reach them.
 func Props(mode string) []string {
-	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
+	p := []string{"PrivateTmp=disconnected", "PrivatePIDs=yes", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
 		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallFilter=seccomp", "SystemCallArchitectures=native",

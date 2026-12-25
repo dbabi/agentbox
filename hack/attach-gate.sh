@@ -66,7 +66,10 @@
 #          (#915). One with 1,001 different imports refuses the attach in the same way. A check's work is bounded too
 #          (#920): 10,000 instruction files of 64 MiB that are all hole are listed within 20 s, and 10,000 names of one
 #          text of 64 MiB, or 20,000 links that each lead through 40 more, refuse the attach within 20 s, with the command
-#          that deletes them. A check ends once its admin gives up. With 16 MiB left under rootd's
+#          that deletes them. A check ends once its admin gives up. A session leaves a chain of 200,000 dirs in its
+#          CODEX_HOME (#979): the next attach starts, nothing of the chain is left a minute later, and rootd never has
+#          1,000 files open. Such a chain in big's workspace refuses its task, and one in its session-home its attach, and
+#          each starts once the command that the refusal gives ran. With 16 MiB left under rootd's
 #          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
 #          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
 #          RESULT; no session unit is left; the chain verifies.
@@ -586,7 +589,7 @@ CTL=$(printf 'c\033[2J') # a name that clears a terminal
 check "#914 8,000 files of 16 MiB that are all hole: the credential scan before big's first task doesn't end within its 45 s, and task new gives the commands that find and delete them; the one that finds them shows a name's terminal controls as text" '
   runuser -u ag-big -- sh -c "mkdir $BW/slow \"$BW/$CTL\" && cd $BW/slow && seq 8000 | xargs truncate -s 16M" && { echo true | newtask big >/tmp/gate-f0 2>&1; r=$?; cat /tmp/gate-f0; [ $r = 1 ]; } &&
   grep -q "\"reason\":\"secret_scan_failed\"" /tmp/gate-f0 && grep -qF "$BW'\'' takes the credential scan longer than 45s" /tmp/gate-f0 &&
-  du=$(sed -n "s/.* the most KiB: \(sudo du .*\)), from a shell on the box.*/\1/p" /tmp/gate-f0) && { sh -c "$du"; sh -c "$(echo "$du" | sed s/--inodes/--apparent-size/)"; } >/tmp/gate-du && cat /tmp/gate-du &&
+  du=$(sed -n "s/.* the most KiB: \(sudo gnudu .*\)), from a shell on the box.*/\1/p" /tmp/gate-f0) && { sh -c "$du"; sh -c "$(echo "$du" | sed s/--inodes/--apparent-size/)"; } >/tmp/gate-du && cat /tmp/gate-du &&
   grep -qE "^8001[[:space:]]$BW/slow$" /tmp/gate-du && grep -qE "^131[0-9]{6}[[:space:]]$BW/slow$" /tmp/gate-du && [ "$(grep -cF "$BW/c^[[2J" /tmp/gate-du)" = 2 ] &&
   sh -c "$(way /tmp/gate-f0 | sed "s/PATTERN/slow/")" && [ ! -e $BW/slow ] && runuser -u ag-big -- rmdir "$BW/$CTL"'
 peak0
@@ -663,6 +666,32 @@ check "  ... an admin who gives up after 0.3 s ends the check: it takes less tha
   c=$(cpu); timeout 0.3 $B attach status --agent big --changes; [ $? = 124 ] && sleep 5 && n=$(( $(cpu) - c )) && all=$(cat /tmp/gate-w4.cpu) && echo "$n of $all ticks of CPU time" && [ $n -gt 5 ] && [ $n -lt $((all / 2)) ]'
 check "  ... and the attach starts once that command ran" 'sh -c "$(way /tmp/gate-w4)" && [ ! -e $BW/l ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w5 2>&1; cat -v /tmp/gate-w5; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w5'
 rm -rf $BW/d $BW/h*
+# #979: rootd held one file open for each level of a dir that it deleted. gate-opens counts its open files, ten times a second
+cat > $BW/deep.py <<'PY'
+# deep.py DIR: a chain of 200,000 dirs in DIR, the last one made first: a path can name no more than the first 2,000
+import os, sys
+os.makedirs(sys.argv[1], exist_ok=True)
+os.chdir(sys.argv[1])
+os.mkdir("0")
+for i in range(1, 200000):
+    os.mkdir(str(i))
+    os.rename(str(i - 1), str(i) + "/d")
+print("deep=%d" % (i + 1))
+PY
+deep() { runuser -u ag-big -- python3 $BW/deep.py "$1"; }
+printf 'python3 /workspace/deep.py "$CODEX_HOME"; exit\n' > /tmp/gate-d1-in
+( while [ -d /proc/$RP ] && [ ! -e /tmp/gate-opens.end ]; do ls /proc/$RP/fd | wc -l; sleep 0.1; done >/tmp/gate-opens 2>/dev/null & )
+check "#979 a session leaves a chain of 200,000 dirs in its CODEX_HOME: it ends with a clean token scan, and so does the next one" '
+  typed /tmp/gate-d1-in | timeout 600 $B attach --agent big --cli bash >/tmp/gate-d1 2>&1; cat -v /tmp/gate-d1; grep -q "^deep=200000" /tmp/gate-d1 && grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d1 &&
+  typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-d2 2>&1; cat -v /tmp/gate-d2; grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d2'
+check "  ... within a minute nothing of the chain is left, and rootd never had 1,000 files open" '
+  i=0; while ls -A $BH | grep "^\.agentbox-"; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done; touch /tmp/gate-opens.end; m=$(sort -n /tmp/gate-opens | tail -1); echo "rootd had up to $m files open"; [ "$m" -lt 1000 ]'
+check "  ... such a chain in the workspace refuses big'"'"'s task, with the command that deletes it; a task of at'"'"'s starts, and one of big'"'"'s once that command ran" '
+  deep "$BW/a dir" && { echo true | newtask big >/tmp/gate-d3 2>&1; r=$?; cat /tmp/gate-d3; [ $r = 1 ]; } && grep -qF "is more than 256 directories deep" /tmp/gate-d3 && ran at && sh -c "$(way /tmp/gate-d3)" && ran big'
+check "  ... and one in session-home its attach, which starts once the command for it ran" '
+  deep $BH/.agents/x && { $B attach --agent big --cli bash </dev/null >/tmp/gate-d4 2>&1; r=$?; cat /tmp/gate-d4; [ $r = 1 ]; } && grep -qF "is more than 256 directories deep" /tmp/gate-d4 && sh -c "$(way /tmp/gate-d4)" &&
+  typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-d5 2>&1; cat -v /tmp/gate-d5; grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d5'
+rm -rf "$BW/a dir" $BH/.agents/x
 check "  ... rootd ran through all of it with less than 1 GiB mapped, half of its limit, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
   d=$(awk "/^VmData/ {print int(\$2 / 1024)}" /proc/$RP/status) && echo "rootd has $d MiB mapped" && [ "$d" -lt 1024 ] && grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
 # rootd's LimitDATA= is the second line. With 16 MiB left under it, less than a check of 20,000 such symlinks takes, Go

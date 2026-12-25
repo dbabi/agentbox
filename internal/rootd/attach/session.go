@@ -21,6 +21,7 @@ import (
 
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 	"agentbox/internal/taskenv"
 
@@ -331,14 +332,14 @@ func fileMountpoint(home, rel string, uid, gid int) error {
 // nothing in it comes from session-home, no auth.json either (#90). Session-home is agent-writable, so every step goes
 // through an os.Root on it: a link a session left can't lead rootd outside.
 func codexHome(p Paths, uid, gid int) error {
+	if err := RemoveRun(p); err != nil { // one a session or a crashed rootd left
+		return err
+	}
 	r, err := os.OpenRoot(p.SessionHome)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	if err := r.RemoveAll(CodexDir); err != nil { // one a session or a crashed rootd left
-		return err
-	}
 	if err := r.Mkdir(CodexDir, 0o700); err != nil {
 		return err
 	}
@@ -352,15 +353,9 @@ func codexHome(p Paths, uid, gid int) error {
 	return r.Lchown(CodexDir, uid, gid)
 }
 
-// RemoveRun removes the session's CODEX_HOME, through an os.Root on session-home.
-func RemoveRun(p Paths) error {
-	r, err := os.OpenRoot(p.SessionHome)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	return r.RemoveAll(CodexDir)
-}
+// RemoveRun removes the session's CODEX_HOME, which can hold dirs of any depth (#979). Like an os.Root on session-home,
+// it follows no link in it.
+func RemoveRun(p Paths) error { return rmtree.Remove(p.Codex) }
 
 // writeHome puts b in session-home's file name, readable by the agent's account alone, through an os.Root. The file is
 // new each time: what a session left at the name goes, so rootd never writes through a link or into a file that

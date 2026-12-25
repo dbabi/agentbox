@@ -73,7 +73,7 @@ func Props(test string) []string {
 	if ap, err := netip.ParseAddrPort(test); err == nil {
 		allow += " " + ap.Addr().String()
 	}
-	return []string{"User=" + User, "Group=" + User, "PrivateTmp=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes",
+	return []string{"User=" + User, "Group=" + User, "PrivateTmp=disconnected", "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes",
 		"NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
 		"ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "ProtectProc=invisible",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes",

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"os/user"
 	"path/filepath"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 )
 
@@ -294,7 +294,7 @@ func (t *tasks) closeSession(id string) {
 		if _, err := t.sessionSvc(svc, map[string]any{"call": "revoke", "task": id}); err != nil && !errors.Is(err, ErrNoSvc) {
 			log.Printf("attach session %s: %s revoke: %v", id, svc, err)
 		}
-		if err := os.RemoveAll(task.SockDir(svc, id)); err != nil {
+		if err := rmtree.Remove(task.SockDir(svc, id)); err != nil {
 			log.Printf("attach session %s: %v", id, err)
 		}
 	}
@@ -317,7 +317,7 @@ func (s *server) sweepSessions() {
 		}
 		stale = append(stale, b)
 		for _, svc := range attach.Svcs {
-			if err := os.RemoveAll(task.SockDir(svc, b.Session)); err != nil {
+			if err := rmtree.Remove(task.SockDir(svc, b.Session)); err != nil {
 				log.Printf("attach session %s: %v", b.Session, err)
 			}
 		}

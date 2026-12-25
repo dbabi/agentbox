@@ -90,7 +90,7 @@ var (
 // ProtectKernelTunables, ProtectKernelLogs and ProtectControlGroups stay off: each mounts over a part of /proc or /sys,
 // and the kernel then refuses a RUN step's own /proc in its user namespace. PrivateNetwork alone replaces /sys.
 func Props() []string {
-	return []string{"PrivateNetwork=yes", "PrivateTmp=yes", "PrivatePIDs=yes", "PrivateIPC=yes", "ProtectHome=yes",
+	return []string{"PrivateNetwork=yes", "PrivateTmp=disconnected", "PrivatePIDs=yes", "PrivateIPC=yes", "ProtectHome=yes",
 		"PrivateDevices=yes", "ProtectKernelModules=yes", "ProtectClock=yes", "NoNewPrivileges=yes", "RestrictRealtime=yes", "LockPersonality=yes",
 		"SystemCallFilter=~@clock @cpu-emulation @debug @module @obsolete @raw-io @reboot @swap", "SystemCallFilter=~@aio:ENOSYS",
 		"SystemCallArchitectures=native", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",

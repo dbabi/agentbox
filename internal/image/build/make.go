@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osplan"
+	"agentbox/internal/rootd/rmtree"
 )
 
 // Maker makes the task image of the release at Release (#757): every input first, then one offline build, then the
@@ -70,8 +72,8 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 		return im, err
 	}
 	defer func() { // a failed build's store: gigabytes that no later attempt reads
-		if err := os.RemoveAll(filepath.Join(work, buildDir)); err != nil {
-			m.Logf("can't delete the build's work dir: %.1024q", err) // quoted and cut: the build chose the names in it
+		if err := discard(filepath.Join(work, buildDir)); err != nil {
+			m.Logf("can't delete the build's work dir: %v", err)
 		}
 	}()
 	for _, step := range []func() error{
@@ -102,16 +104,28 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	if err := os.Rename(out, im.Archive); err != nil {
 		return im, err
 	}
-	return im, os.RemoveAll(work)
+	return im, discard(work)
 }
 
 // buildDir is the build unit's work dir, in an image's <ID>/.
 const buildDir = "build"
 
+// discard deletes dir, in a dir of root's own, with whatever tree a unit made in it. It waits for that: what comes next
+// needs the space.
+func discard(dir string) error {
+	if err := rmtree.Empty(dir, 10*time.Minute, nil); err != nil {
+		return err
+	}
+	if err := os.Remove(dir); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // Clear removes the store that a build left in work, an image's <ID>/, when a restart or a power cut ended it. It returns
 // the bytes of the checked inputs there, which the next attempt takes.
 func Clear(work string) (kept uint64, err error) {
-	if err := os.RemoveAll(filepath.Join(work, buildDir)); err != nil {
+	if err := discard(filepath.Join(work, buildDir)); err != nil {
 		return 0, err
 	}
 	for _, d := range []string{debsDir, archivesDir} {
@@ -161,7 +175,7 @@ func (m Maker) debs(c *Context, work, base string) error {
 		}
 	}
 	for _, p := range []string{etc, lists, uw, filepath.Join(kept, "partial")} { // not what apt leaves of a failed download
-		if err := os.RemoveAll(p); err != nil {
+		if err := rmtree.Remove(p); err != nil {
 			return err
 		}
 	}
@@ -240,7 +254,7 @@ func (m Maker) debs(c *Context, work, base string) error {
 		return err
 	}
 	if _, err := os.Lstat(kept); err == nil {
-		if err := errors.Join(os.RemoveAll(got), os.Rename(kept, got)); err != nil {
+		if err := errors.Join(rmtree.Remove(got), os.Rename(kept, got)); err != nil {
 			return err
 		}
 	}
@@ -264,13 +278,13 @@ func (m Maker) debs(c *Context, work, base string) error {
 		if err := osplan.Dirs(uw, debsDir); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(filepath.Join(got, "partial")); err != nil {
+		if err := rmtree.Remove(filepath.Join(got, "partial")); err != nil {
 			return err
 		}
 		had = n
 	}
 	if err := osplan.CheckDebs(got, debs); err != nil { // apt takes a .deb of the right size as it is, so the next attempt would end here too
-		return errors.Join(err, os.RemoveAll(got))
+		return errors.Join(err, rmtree.Remove(got))
 	}
 	sums := map[string]string{} // for the build unit, which checks each input again: the lists have SHA-512
 	for _, d := range debs {
@@ -327,7 +341,7 @@ func (m Maker) archives(ctx context.Context, c *Context, work string) error {
 			return err
 		}
 	}
-	return os.RemoveAll(w)
+	return rmtree.Remove(w)
 }
 
 // pullUser is the archives' unit's user; a var: tests take their own.
@@ -347,7 +361,7 @@ func take(src, dst, sum string) error {
 		err = os.Chmod(dst, 0o444)
 	}
 	if err != nil {
-		return errors.Join(err, os.RemoveAll(dst)) // no file could take the place of a dir
+		return errors.Join(err, rmtree.Remove(dst)) // no file could take the place of a dir
 	}
 	return nil
 }
@@ -355,7 +369,7 @@ func take(src, dst, sum string) error {
 // build runs the one offline build, in a new dir: it reads nothing an earlier attempt's containers wrote.
 func (m Maker) build(ctx context.Context, c *Context, work, base, cfg string) error {
 	w := filepath.Join(work, buildDir)
-	if err := os.RemoveAll(w); err != nil {
+	if err := discard(w); err != nil {
 		return err
 	}
 	if err := os.Mkdir(w, 0o700); err != nil {

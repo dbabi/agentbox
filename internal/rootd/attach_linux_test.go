@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/keys"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/rmtree/rmtreetest"
 	"agentbox/internal/task"
 )
 
@@ -758,6 +759,70 @@ func TestAttachASCII(t *testing.T) {
 		want := map[bool]string{true: "u8: \u011b6n \u00e9 end", false: "u8: ?6n ? end"}[u8]
 		if !strings.Contains(string(b), want) || !u8 && strings.ContainsFunc(string(b), func(r rune) bool { return r > 0x7f }) {
 			t.Errorf("utf8 %v: the admin got %q, want %q in it", u8, b, want)
+		}
+	}
+}
+
+// #979: a session makes dirs of any depth in its CODEX_HOME, far more than rootd may have files open, and one that can't be
+// deleted. The attach ends as any other, and the next one starts while rootd still deletes the tree.
+func TestAttachDeepCodexHome(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	p := attach.AgentPaths(root, "at", "x")
+	must(t, os.MkdirAll(p.Workspace, 0o755), os.MkdirAll(p.SessionHome, 0o700))
+	tk := &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
+	deep := filepath.Join(root, "deep")
+	must(t, os.MkdirAll(filepath.Join(deep, "stuck"), 0o700), os.WriteFile(filepath.Join(deep, "stuck", "f"), nil, 0o600), os.Chmod(filepath.Join(deep, "stuck"), 0o500))
+	rmtreetest.Chain(t, deep, 200_000, 1)
+	sessions := 0
+	fr := &fakeRunner{run: func(attach.Session) error {
+		if sessions++; sessions == 1 {
+			return os.Rename(deep, filepath.Join(p.Codex, "deep"))
+		}
+		return nil
+	}}
+	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
+		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	rmtreetest.FewFiles(t, 1024)
+	for i := range 2 {
+		cli, srv := pair(t)
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+			srv.Close()
+		}()
+		out, _ := io.ReadAll(cli)
+		if !strings.Contains(string(out), AttachClean) || sessions != i+1 {
+			t.Fatalf("attach %d: %q", i+1, out)
+		}
+	}
+	left, _ := asides(t, p.SessionHome)
+	t.Logf("as the second session ends: %q", left)
+	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if fds, err := os.ReadDir("/proc/self/fd"); err != nil || len(fds) > 500 {
+			t.Fatalf("%d open files: %v", len(fds), err)
+		}
+		left, others := asides(t, p.SessionHome)
+		if len(left) > 1 || slices.Contains(others, attach.CodexDir) {
+			t.Fatalf("session-home holds %q and %q", left, others)
+		} else if len(left) == 0 { // root deletes stuck too
+			break
+		}
+		aside := filepath.Join(p.SessionHome, left[0])
+		es, _ := os.ReadDir(aside)
+		if in, err := os.ReadDir(filepath.Join(aside, "deep")); err == nil && len(es) == 1 && len(in) == 1 && in[0].Name() == "stuck" {
+			must(t, os.Chmod(filepath.Join(aside, "deep", "stuck"), 0o700)) // for t.TempDir's own removal
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("after three minutes %s holds %q with %d entries: %v", aside, es, len(in), err)
 		}
 	}
 }

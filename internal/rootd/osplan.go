@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 )
 
@@ -275,9 +276,7 @@ func (p *osPlanner) prune(keep []string) {
 	}
 	for _, e := range es {
 		if n := e.Name(); e.IsDir() && n != cur && n != prev && !slices.Contains(keep, n) {
-			if err := os.RemoveAll(filepath.Join(p.dir, n)); err != nil {
-				log.Printf("os plan: %s: %s", n, trunc(escaped(err.Error()), 1024)) // n may be a lists unit's work dir
-			}
+			removeWork("os plan", filepath.Join(p.dir, n)) // it may be a lists unit's
 		}
 	}
 }
@@ -298,13 +297,12 @@ func (p *osPlanner) writeBase(w string, status []byte) error {
 	return nil
 }
 
-// removeWork deletes a unit's work dir. The journal names what can't go: it takes disk space until an admin deletes it.
-func removeWork(what, dir string) (gone bool) {
-	err := os.RemoveAll(dir)
-	if err != nil {
-		log.Printf("%s: can't delete a work dir: %s", what, trunc(escaped(err.Error()), 1024)) // the unit chose the names in it
+// removeWork deletes a unit's work dir. The journal names what can't go (rmtree): it takes disk space until a later start
+// can delete it.
+func removeWork(what, dir string) {
+	if err := rmtree.Remove(dir); err != nil {
+		log.Printf("%s: can't delete a work dir: %v", what, err)
 	}
-	return err == nil
 }
 
 // unitID is a fresh osbuild-fetch@ instance name of kind.

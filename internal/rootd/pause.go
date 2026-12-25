@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/rmtree"
 )
 
 // PauseAbsent is checkPause's answer when the agent's podman has no pause.pid yet.
@@ -108,7 +109,7 @@ func (s *server) podmanReset(uid int, start func() error) error {
 	}
 	var err error
 	for _, d := range []string{"libpod", "containers", "crun"} {
-		err = errors.Join(err, os.RemoveAll(filepath.Join(userRun, strconv.Itoa(uid), d))) // it follows no link
+		err = errors.Join(err, rmtree.Remove(filepath.Join(userRun, strconv.Itoa(uid), d))) // it follows no link
 	}
 	return errors.Join(err, start()) // also after a dir that stays: the user keeps its manager
 }
