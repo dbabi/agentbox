@@ -667,8 +667,8 @@ func TestDenialsCommitTogether(t *testing.T) {
 	miss := func(task, op string) {
 		replied <- g.opIn(task, op, map[string]any{"app": "nosuch"})["denial"].(ops.Denial).ID
 	}
-	// 50 tasks' misses wait while another op holds the writer. last is the 51st task's: it goes once they wait
-	misses := func(last func(task string)) (kept int) {
+	// 50 tasks' misses wait while another op holds the writer, one of them to op. last is the 51st task's: it goes once they wait
+	misses := func(op string, last func(task string)) (kept int) {
 		tasks := make([]string, 51)
 		for i := range tasks {
 			tasks[i] = g.startTaskID(t)
@@ -677,7 +677,8 @@ func TestDenialsCommitTogether(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, task := range tasks[:50] {
+		go miss(tasks[0], op)
+		for _, task := range tasks[1:50] {
 			go miss(task, "app.status")
 		}
 		waiting(50)
@@ -694,14 +695,15 @@ func TestDenialsCommitTogether(t *testing.T) {
 		}
 		return kept
 	}
-	kept := misses(func(task string) { during = func() { go miss(task, "app.status"); waiting(1) } })
+	kept := misses("app.status", func(task string) { during = func() { go miss(task, "app.status"); waiting(1) } })
 	if kept != 51 || commits != 2 {
 		t.Errorf("50 misses at once, then one during their commit: %d rows in %d commits, want 51 in 2", kept, commits)
 	}
 	if _, err := g.s.db.Exec(`CREATE TRIGGER bad BEFORE INSERT ON task_denials WHEN NEW.op='app.stop' BEGIN SELECT RAISE(ABORT, 'a bad row'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if kept := misses(func(task string) { go miss(task, "app.stop"); waiting(51) }); kept != 50 {
+	// the 51st joins after the bad row, whose failure must not end the batch there
+	if kept := misses("app.stop", func(task string) { go miss(task, "app.status"); waiting(51) }); kept != 50 {
 		t.Errorf("a bad row among 51: %d rows kept, want the other 50", kept)
 	}
 }
