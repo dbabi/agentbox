@@ -3,12 +3,14 @@ package rootd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,9 +37,11 @@ func (r *rig) live(t *testing.T) string {
 	return id
 }
 
-// floorAlerts are the cli_below_floor records that auditd has, and the messages in the outbox.
+// floorAlerts are the cli_below_floor records that auditd has once every queued one went out, and the messages in the
+// outbox.
 func (r *rig) floorAlerts(t *testing.T) (recs []map[string]any, msgs []string) {
 	t.Helper()
+	r.t.drainAudit()
 	for _, m := range r.recs() {
 		if m["reason"] == taskrun.CLIBelowFloor {
 			recs = append(recs, m)
@@ -86,7 +90,7 @@ func TestCLIBelowFloor(t *testing.T) {
 	if recs, msgs = r.floorAlerts(t); len(recs) != 1 || len(msgs) != 1 {
 		t.Fatalf("a second task of the same release alerted: %v %q", recs, msgs)
 	}
-	// another CLI has its own, and so has the next release. Both go out at once: here no task.stop sends them on.
+	// another CLI has its own, and so has the next release. The outbox is woken at once: here no task.stop does that.
 	report(r.live(t), "codex", "")
 	r.t.release = "0.7.1"
 	id, woken := r.live(t), 0
@@ -135,6 +139,37 @@ func TestCLIBelowFloor(t *testing.T) {
 	report(r.live(t), "claude", "2.1.316")
 	if recs, msgs = r.floorAlerts(t); len(recs) != 4 || len(msgs) != 4 || recs[3]["release"] != "0.7.2" {
 		t.Fatalf("audit %v, alerts %q", recs, msgs)
+	}
+}
+
+// #122: neither task.probed nor task.stop waits for auditd (§4.2). The ALERT is in rootd.db before the answer, and goes
+// out in the background.
+func TestCLIBelowFloorNoWait(t *testing.T) {
+	r, s := floorRig(t, "0.7.0")
+	up := r.t.audit
+	for _, req := range []request{{Op: "task.probed", CLI: "claude", Version: "2.1.1"}, {Op: "task.stop", Reason: "failed", CLIBelowFloor: &taskrun.CLISeen{CLI: "codex"}}} {
+		req.Task = r.live(t)
+		var waited atomic.Bool
+		answered := make(chan struct{})
+		r.t.outMu.Lock()                           // no drain of the task before still runs
+		r.t.audit = func(m map[string]any) error { // an auditd that ACKs once rootd has answered
+			select {
+			case <-answered:
+				return up(m)
+			case <-time.After(5 * time.Second):
+				waited.Store(true)
+				return errors.New("i/o timeout")
+			}
+		}
+		r.t.outMu.Unlock()
+		s.handle(sockGate, peer{}, req)
+		close(answered)
+		if waited.Load() {
+			t.Errorf("%s waited for auditd", req.Op)
+		}
+		waitFor(t, func() bool {
+			return slices.ContainsFunc(r.recs(), func(m map[string]any) bool { return m["reason"] == taskrun.CLIBelowFloor && m["task"] == req.Task })
+		})
 	}
 }
 

@@ -114,6 +114,10 @@ func TestAdvisoryFloor(t *testing.T) {
 		{name: "a pin below, from npm", pins: map[string]string{"opencode": "2.2.5"}, want: []string{"opencode: image/task pins 2.2.5, below 2.2.6, which fixes GHSA-6rrh-crf8-pfvx"}},
 		{name: "a new one under the CLI's old name", edit: map[string]string{"opencode-database.json": "[" + db(id, "high", "opencode-ai", "< 2.6.7", "2.6.7") + "]"},
 			want: []string{"opencode: image/task pins 2.6.6, below 2.6.7", "opencode: taskrun.CLIFloors has 2.6.6, below 2.6.7"}},
+		{name: "a new one on the platform's package that the image pins", edit: map[string]string{"opencode-database.json": "[" + db(id, "high", "@opencode/cli-linux-arm64", "< 2.6.7", "2.6.7") + "]"},
+			want: []string{"opencode: image/task pins 2.6.6, below 2.6.7", "opencode: taskrun.CLIFloors has 2.6.6, below 2.6.7"}},
+		{name: "a new one on a platform's package on npm", edit: map[string]string{"claude-database.json": "[" + db(id, "high", cc+"-linux-x64", "< 2.1.331", "2.1.331") + "]"},
+			want: []string{"claude: image/task pins 2.1.330, below 2.1.331", "claude: taskrun.CLIFloors has 2.1.317, below 2.1.331"}},
 		{name: "a lower number that sorts higher as text", floors: map[string]string{"claude": "2.1.99"}, want: []string{"claude: taskrun.CLIFloors has 2.1.99, below 2.1.179"}},
 		{name: "a new one from the vendor alone", edit: map[string]string{"claude-vendor.json": "[" + entry(id, "high", cc, "< 2.1.331", "2.1.331") + "]"},
 			want: []string{"claude: image/task pins 2.1.330, below 2.1.331, which fixes " + id, "claude: taskrun.CLIFloors has 2.1.317, below 2.1.331, which fixes " + id}},
@@ -131,6 +135,8 @@ func TestAdvisoryFloor(t *testing.T) {
 		{name: "another package in a database entry", edit: map[string]string{"claude-database.json": "[" + db(id, "high", "claude-code-helper", "< 9.0.0", "9.0.0") + "]"}},
 		{name: "one a person read, for macOS alone", edit: map[string]string{"claude-vendor.json": "[" + entry("GHSA-5xjx-9qx6-jcrv", "high", cc, "< 9.0.0", "9.0.0") + "]"}},
 		{name: "a version in no form it reads", edit: map[string]string{"claude-vendor.json": "[" + entry(id, "high", cc, "< 2.1.331-rc.1", "2.1.331-rc.1") + "]"}, want: []string{"claude: vendor advisory " + id + `: "2.1.331-rc.1"`}},
+		{name: "a range in no form it reads", edit: map[string]string{"codex-database.json": "[" + db(id, "high", "@openai/codex", "0.160.0 and later", "") + "]"}, want: []string{"codex: database advisory " + id + `: "" for "0.160.0 and later"`}},
+		{name: "a second range with no fix", edit: map[string]string{"codex-database.json": "[" + db(id, "high", "@openai/codex", "< 0.40.0, >= 0.170.0", "0.40.0") + "]"}, want: []string{"codex: database advisory " + id}},
 		{name: "no end and no fix", edit: map[string]string{"claude-vendor.json": "[" + entry(id, "high", cc, ">= 2.0.0", "") + "]"}, want: []string{"claude: vendor advisory " + id}},
 		{name: "no package", edit: map[string]string{"claude-vendor.json": `[{"ghsa_id":"` + id + `","severity":"critical","vulnerabilities":[]}]`}, want: []string{"claude: vendor advisory " + id}},
 		{name: "an id in no form it reads", edit: map[string]string{"codex-database.json": "[" + db("x\n", "high", "@openai/codex", "< 1.0.0", "1.0.0") + "]"}, want: []string{`codex: database advisory "x\n"`}},
@@ -165,11 +171,14 @@ func TestAdvisoryFloor(t *testing.T) {
 // version clifloor reads as fixed.
 var versionTexts = []struct{ affected, fixed, want string }{
 	{"< 2.1.331", "2.1.331", "2.1.331"}, {">= 2.1.38, < 2.1.163", "2.1.163", "2.1.163"}, {"< v2.0.57", "v2.0.57", "2.0.57"}, {"<v1.0.93", "v1.0.93", "1.0.93"},
-	{"> 0.2.116 < 1.0.24", "1.0.24 and above", "1.0.24"}, {"> 0.1.1 [Beta] < 0.1.9 [Beta]", " 0.1.9 [Beta] and above", "0.1.9"}, {"0.2.0 <= 0.38.0", "0.39.0", "0.39.0"},
-	{">=1.14.30", "1.18.22", "1.18.22"},
+	{"> 0.2.116 < 1.0.24", "1.0.24 and above", "1.0.24"}, {"0.2.0 <= 0.38.0", "0.39.0", "0.39.0"},
+	{">=1.14.30", "1.18.22", "1.18.22"}, {">= 1.0.0, < 1.0.5, >= 2.0.0", "2.0.3", "2.0.3"}, {">= 1.0.0 < 1.0.5 || >= 1.1.0 < 1.1.7", "", "1.1.7"},
 	{"<= 0.23.0", "", "0.23.1"}, {"= 1.2.3", "", "1.2.4"}, {"1.2.3", "", "1.2.4"}, {"", "> 1.2.3", "1.2.4"}, {"", ">= 1.2.3", "1.2.3"}, // no fix named: the next patch
 	{"< 1.0.5, >= 1.1.0, < 1.1.7", "1.0.5, 1.1.7", "1.1.7"}, {">= 1.1.0, < 1.1.7, < 1.0.5", "1.1.7, 1.0.5", "1.1.7"}, {"<= 1.2.9", "1.2.3", "1.2.10"}, // the highest
 	{"", "< 1.2.3", ""}, {"", "<= 1.2.3", ""}, {">= 1.2.3", "", ""}, {"", "", ""}, {"*", "", ""}, // no end
+	{">= 1.0.0, < 1.0.5, >= 2.0.0", "", ""}, {"< 1.0.5, >= 2.0.0", "1.0.5", ""}, {">= 1.0.5", "1.0.5", ""}, {"> 1.0.5", "1.0.5", ""}, // a range that starts at the fix or later
+	{"~2.6.0", "", ""}, {"^2.6.0", "", ""}, {"2.6.0 and later", "", ""}, {"2.6.0 and above", "", ""}, {"2.6.0 - 2.6.6", "", ""}, {"!= 2.6.3", "", ""}, {"≥ 2.6.0", "", ""}, {"=> 2.6.0", "", ""}, // a sign or a word it doesn't know
+	{"<= 2.6.6", "none yet", ""}, {"< 2.6.6", "not 2.6.6", ""}, {"> 0.1.1 [Beta] < 0.1.9 [Beta]", " 0.1.9 [Beta] and above", ""},
 	{"< 2.1", "2.1", ""}, {"< 1.2.3.4", "", ""}, {"< 1.2.3-rc.1", "", ""}, {"< 1.2.3", "1.2.3-rc.1", ""}, {"< 99999999999.0.0", "", ""}, {"<= 1.2.999999999", "", "1.2.1000000000"}, // another form
 }
 
@@ -277,15 +286,16 @@ func TestPins(t *testing.T) {
 	good := map[string]string{"claude": "2.1.330", "codex": "0.171.0", "opencode": "2.6.6"}
 	for name, c := range map[string]struct{ from, to, want string }{
 		"two versions, npm":    {"-x64-baseline-2.6.6.tgz", "-x64-baseline-2.6.7.tgz", "opencode: image/task pins 2.6.7 and 2.6.6"},
-		"another npm package":  {"/@opencode/cli-linux-arm64/", "/@opencode/sdk-linux-arm64/", "opencode: image/task pins 1 archives"},
-		"another system's":     {"/@opencode/cli-linux-arm64/", "/@opencode/cli-darwin-arm64/", "opencode: image/task pins 1 archives"},
-		"another registry":     {"https://registry.npmjs.org/@opencode/cli-linux-arm64/", "https://npm.example/@opencode/cli-linux-arm64/", "opencode: image/task pins 1 archives"},
-		"a beta, npm":          {"-linux-arm64-2.6.6.tgz", "-linux-arm64-2.6.6-beta.1.tgz", "opencode: image/task pins 1 archives"},
+		"another npm package":  {"/@opencode/cli-linux-arm64/", "/@opencode/sdk-linux-arm64/", "opencode: image/task pins 0 archives of it for arm64"},
+		"another system's":     {"/@opencode/cli-linux-arm64/", "/@opencode/cli-darwin-arm64/", "opencode: image/task pins 0 archives of it for arm64"},
+		"another registry":     {"https://registry.npmjs.org/@opencode/cli-linux-arm64/", "https://npm.example/@opencode/cli-linux-arm64/", "opencode: image/task pins 0 archives of it for arm64"},
+		"a beta, npm":          {"-linux-arm64-2.6.6.tgz", "-linux-arm64-2.6.6-beta.1.tgz", "opencode: image/task pins 0 archives of it for arm64"},
+		"two for one, npm":     {" arm64 https://registry.npmjs.org/@opencode/", " amd64 https://registry.npmjs.org/@opencode/", "opencode: image/task pins 2 archives of it for amd64"},
 		"two versions":         {"/v2.1.330/claude-linux-x64", "/v2.1.331/claude-linux-x64", "claude: image/task pins 2.1.331 and 2.1.330"},
 		"another vendor's":     {"https://github.com/openai/codex/", "https://github.com/someone/codex/", "codex: image/task pins 0 archives"},
 		"another product's":    {"/rust-v0.171.0/", "/ts-v0.171.0/", "codex: image/task pins 0 archives"},
 		"a version in no form": {"/rust-v0.171.0/", "/rust-v0.171.0-alpha.1/", "codex: image/task pins 0 archives"},
-		"one architecture":     {"/rust-v0.171.0/codex-linux-x64", "/x/codex-linux-x64", "codex: image/task pins 1 archives"},
+		"one architecture":     {"/rust-v0.171.0/codex-linux-x64", "/x/codex-linux-x64", "codex: image/task pins 0 archives of it for amd64"},
 		"no lock at all":       {"", "", "open "},
 	} {
 		root := checkout(t, good)
@@ -311,8 +321,14 @@ func TestPins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pin, urls, err := c.pin(as); err != nil || len(urls) != 2 || semver.Compare("v"+pin, "v"+v) < 0 {
+		pin, urls, err := c.pin(as)
+		if err != nil || len(urls) != 2 || semver.Compare("v"+pin, "v"+v) < 0 {
 			t.Errorf("this checkout's %s: %q %q %v, its floor is %s", name, pin, urls, err, v)
+		}
+		for _, u := range urls {
+			if pkg, _, npm := strings.Cut(strings.TrimPrefix(u, registry), "/-/"); npm && !slices.Contains(c.npm, pkg) {
+				t.Errorf("this checkout pins %s, and the check asks the advisory database about %q", pkg, c.npm)
+			}
 		}
 	}
 }

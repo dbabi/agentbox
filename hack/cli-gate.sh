@@ -114,7 +114,7 @@ clis() {
 prelude() { cat <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
-check() { if (eval "$2") >>/tmp/cg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+check() { was=$(wc -l 2>/dev/null </tmp/cg-check.log); if (eval "$2") >>/tmp/cg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); tail -n +$((was+1)) /tmp/cg-check.log | tail -40 | sed 's/^/  | /'; fi; }
 B=/var/lib/agentbox/current/bin/agentbox
 X=/var/lib/agentbox/control/exports/cg
 W=/var/lib/agentbox/data/workspaces/cg
@@ -140,6 +140,7 @@ mkdir -p /tmp/cx && tar -xzf /tmp/claude.tgz -C /tmp/cx package/claude && instal
   tar -xzf /tmp/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/aarch64-unknown-linux-musl/bin/$b /usr/bin/$b; done
 tar --no-same-owner -xzf /tmp/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
 rm -rf /tmp/cx /tmp/claude.tgz /tmp/codex.tgz /tmp/opencode.tgz
+sync # agent add waits 5 s for its audit record to reach the disk, and a slow disk may write the CLIs for longer (#878)
 check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0" &&
   opencode --version | grep -qx "opencode v2.6.6"'
 check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent list | grep -q "\"name\":\"cg\""; } && U=$(id -u ag-cg) &&
@@ -964,12 +965,12 @@ check "#122 the pinned Claude Code, Codex and opencode each run in a task, and a
 cat > $G/p <<'P'
 agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":1,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probeMs":1,"cliBelowFloor":{"cli":"claude","version":"2.1.1"}}}'
 P
-check "#122 a running task that reports a claude below its floor itself fails, raises no alert and changes no status" 'sht < $G/p; cat $W/.gate-out; T=$(cat $G/last);
+check "#122 a running task that reports a claude below its floor itself fails, raises no alert and changes no status" 'sht < $G/p && T=$(cat $G/last) && cat $W/.gate-out &&
   [ "$(field $T end_reason)" = failed ] && journalctl -b -u agentboxd -o cat | grep "task $T: a CLI below its floor after task.probed: not forwarded" && sleep 3 &&
   [ "$(new)" = "0 0" ] && [ "$(st claude version)" = 2.1.330 ]'
 fake "2.1.316 (Claude Code)"
 k=$(n keys)
-check "#122 a claude at 2.1.316, below its floor, ends its task before it runs, and both daemons' journals say why" 'run claude 3m < $G/hi; T=$(cat $G/last); ended && [ "$(n keys)" = "$k" ] &&
+check "#122 a claude at 2.1.316, below its floor, ends its task before it runs, and both daemons' journals say why" 'run claude 3m < $G/hi && T=$(cat $G/last) && ended && [ "$(n keys)" = "$k" ] &&
   journalctl -b -u agentboxd -o cat | grep "task $T: claude \"2.1.316\" is below its floor: the task ended before it ran" &&
   journalctl -b -u agentbox-rootd -o cat | grep "task $T: cli_below_floor: claude in the task image is version 2.1.316, and release .* runs $F or later"'
 low=$(cat $G/last)
@@ -978,7 +979,7 @@ check "  ... with one ALERT in the audit chain, which names the task, the CLI, i
   for w in "\"task\":\"$low\"" "\"cli\":\"claude\"" "\"version\":\"2.1.316\"" "\"floor\":\"$F\""; do grep -qF "$w" $G/rec || exit 1; done &&
   ntfied | tail -1 | grep -q "^claude in the task image is version 2.1.316, and release .* runs $F or later"'
 check "  ... and agentbox status says below floor" '$B status; [ "$(st claude state) $(st claude version) $(st claude floor), $(st codex state)" = "below floor 2.1.316 $F, ok" ]'
-check "  ... the next task ends the same way, with no second alert" 'run claude 3m < $G/hi; ended && sleep 3 && [ "$(new)" = "1 1" ]'
+check "  ... the next task ends the same way, with no second alert" 'run claude 3m < $G/hi && ended && sleep 3 && [ "$(new)" = "1 1" ]'
 # at OUT ARGS: an attach session, its screen in OUT: again with the digest it asks for, if a task above changed a control path
 at() { o=$1; shift; sleep 5 | timeout 180 $B attach --agent cg "$@" > $o 2>&1; D=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
   [ -z "$D" ] || sleep 5 | timeout 180 $B attach --agent cg --ack-control-changes=$D "$@" > $o 2>&1; }
@@ -986,10 +987,10 @@ check "#122 an attach session of the pinned Codex runs it, and shows nothing of 
 check "#122 an attach session of the same claude ends before it runs, and says why on the screen" 'at $G/a0 --cli claude; cat $G/a0;
   grep -qF "agentbox attachrun: cli_below_floor: claude is version 2.1.316, and this release runs $F or later" $G/a0 && grep -q "session exited 1" $G/a0 && none'
 fake "claude, some version"
-check "#122 a claude whose version agentbox can not read never runs either: agentbox status says unreadable, and there is no second alert" 'run claude 3m < $G/hi; ended && $B status && sleep 3 &&
+check "#122 a claude whose version agentbox can not read never runs either: agentbox status says unreadable, and there is no second alert" 'run claude 3m < $G/hi && ended && $B status && sleep 3 &&
   [ "$(new)" = "1 1" ] && [ "$(st claude state)$(st claude version)" = unreadable ]'
 fake "$F (Claude Code)"
-check "#122 control: a claude at its floor runs" 'run claude 3m < $G/hi; [ "$(field $(cat $G/last) end_reason)" = completed ] && [ "$(markers)" = "ran " ] &&
+check "#122 control: a claude at its floor runs" 'run claude 3m < $G/hi && [ "$(field $(cat $G/last) end_reason)" = completed ] && [ "$(markers)" = "ran " ] &&
   [ "$(st claude state) $(st claude version)" = "ok $F" ]'
 rm -f $W/.gate-m/*
 

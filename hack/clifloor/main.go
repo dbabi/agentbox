@@ -40,14 +40,15 @@ type cli struct {
 	name  string   // its key in taskrun.CLIFloors
 	repo  string   // the vendor's: its security advisories, and the releases image/task pins archives of
 	tag   string   // a release's tag, before the version; "": image/task pins the npm package of each platform
-	npm   []string // its names in the advisory database, over the years, today's first
+	npm   []string // its packages in the advisory database: today's first, then its builds for the image, and older names
 	other []string // the names of other products in the vendor's advisories; any name not here counts as the CLI's
 }
 
 var clis = []cli{
-	{"claude", "anthropics/claude-code", "v", []string{"@anthropic-ai/claude-code"}, []string{"Claude Desktop", "Claude Code for VSCode", "Claude Code [Beta]"}},
-	{"codex", "openai/codex", "rust-v", []string{"@openai/codex"}, []string{"Codex IDE Extension"}},
-	{"opencode", "anomalyco/opencode", "", []string{"@opencode/cli", "opencode-ai"}, nil},
+	{"claude", "anthropics/claude-code", "v", []string{"@anthropic-ai/claude-code", "@anthropic-ai/claude-code-linux-arm64", "@anthropic-ai/claude-code-linux-x64"},
+		[]string{"Claude Desktop", "Claude Code for VSCode", "Claude Code [Beta]"}},
+	{"codex", "openai/codex", "rust-v", []string{"@openai/codex"}, []string{"Codex IDE Extension"}}, // its builds are versions of that one package
+	{"opencode", "anomalyco/opencode", "", []string{"@opencode/cli", "@opencode/cli-linux-arm64", "@opencode/cli-linux-x64-baseline", "opencode-ai"}, nil},
 }
 
 // leftOut are the advisories that don't count, each with the reason, once a person has read them. No advisory has a
@@ -95,7 +96,7 @@ func check(out io.Writer, root string, floors map[string]string, read reader, no
 	return errors.Join(bad...)
 }
 
-func (c cli) check(out io.Writer, as []build.Archive, floor string, read reader, now time.Time) (bad []error) {
+func (c cli) check(out io.Writer, as map[string][]build.Archive, floor string, read reader, now time.Time) (bad []error) {
 	pin, urls, err := c.pin(as)
 	if err != nil {
 		return []error{err}
@@ -130,8 +131,10 @@ func (c cli) check(out io.Writer, as []build.Archive, floor string, read reader,
 
 func below(v, fix string) bool { return fix != "" && semver.Compare("v"+v, "v"+fix) < 0 }
 
-// archives are the task image's pinned archives for both architectures, read as rootd reads them.
-func archives(root string) ([]build.Archive, error) {
+var arches = []string{"amd64", "arm64"}
+
+// archives are the task image's pinned archives for each architecture, read as rootd reads them.
+func archives(root string) (map[string][]build.Archive, error) {
 	c := build.Context{Files: map[string][]byte{}}
 	for _, f := range []string{"mise.lock", "archives"} {
 		b, err := os.ReadFile(filepath.Join(root, build.Dir, f))
@@ -140,33 +143,36 @@ func archives(root string) ([]build.Archive, error) {
 		}
 		c.Files[f] = b
 	}
-	var all []build.Archive
-	for _, arch := range []string{"amd64", "arm64"} {
+	all := map[string][]build.Archive{}
+	for _, arch := range arches {
 		as, err := c.Archives(arch)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, as...)
+		all[arch] = as
 	}
 	return all, nil
 }
 
 // pin is the version of c that as holds, one archive for each architecture, and their URLs.
-func (c cli) pin(as []build.Archive) (version string, urls []string, err error) {
+func (c cli) pin(as map[string][]build.Archive) (version string, urls []string, err error) {
 	re := regexp.MustCompile(`^https://github\.com/` + regexp.QuoteMeta(c.repo+"/releases/download/"+c.tag) + `(` + xyz + `)/`)
 	if c.tag == "" {
 		re = regexp.MustCompile(`^` + regexp.QuoteMeta(registry+c.npm[0]) + `-linux-[a-z0-9-]+/-/[a-z0-9-]+-(` + xyz + `)\.tgz$`)
 	}
-	for _, a := range as {
-		if m := re.FindStringSubmatch(a.URL); m != nil {
-			if version != "" && m[1] != version {
-				return "", nil, fmt.Errorf("image/task pins %s and %s", version, m[1])
+	for _, arch := range arches {
+		n := 0
+		for _, a := range as[arch] {
+			if m := re.FindStringSubmatch(a.URL); m != nil {
+				if version != "" && m[1] != version {
+					return "", nil, fmt.Errorf("image/task pins %s and %s", version, m[1])
+				}
+				n, version, urls = n+1, m[1], append(urls, a.URL)
 			}
-			version, urls = m[1], append(urls, a.URL)
 		}
-	}
-	if len(urls) != 2 {
-		return "", nil, fmt.Errorf("image/task pins %d archives of it, want one for each of amd64 and arm64", len(urls))
+		if n != 1 {
+			return "", nil, fmt.Errorf("image/task pins %d archives of it for %s, want one", n, arch)
+		}
 	}
 	return version, urls, nil
 }
@@ -261,13 +267,15 @@ const xyz = `(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}`
 // bound is a version in an advisory's text, with the comparison before it.
 var bound = regexp.MustCompile(`(<=|>=|<|>|=|)\s*v?(` + xyz + `)`)
 
-// fixOf is the lowest version a vulnerability's own texts say is fixed: the highest of the ones fixed names, and of the
-// ends of the ranges affected gives, each of which is fixed itself ("< 1.2.3") or in the next patch ("<= 1.2.3" and a
-// lone "1.2.3"). It is "" when they name none, or hold a digit in any other form.
+// fixOf is the lowest version a vulnerability's own texts say is fixed: the highest of the ones fixed names ("1.2.3" or
+// "1.2.3 and above"), and of the ends of the ranges affected gives, each of which is fixed itself ("< 1.2.3") or in the
+// next patch ("<= 1.2.3" and a lone "1.2.3"). It is "" when they name none, or a range starts at that version or later,
+// and so has no fix. It is "" too when they hold any other word or sign: one can change what a version means
+// ("~1.2.3", "1.2.3 and later").
 func fixOf(fixed, affected string) string {
-	best := ""
-	for i, text := range []string{fixed, affected} {
-		if strings.ContainsAny(bound.ReplaceAllString(text, ""), "0123456789") {
+	best, start := "", ""
+	for i, text := range []string{strings.ReplaceAll(fixed, "and above", ""), affected} {
+		if strings.Trim(bound.ReplaceAllString(text, ""), " ,|") != "" {
 			return ""
 		}
 		for _, m := range bound.FindAllStringSubmatch(text, -1) {
@@ -277,13 +285,19 @@ func fixOf(fixed, affected string) string {
 				return "" // a fix has no upper end
 			case i == 0 && op == ">", i == 1 && (op == "<=" || op == "=" || op == ""):
 				v = next(v)
-			case i == 1 && op != "<":
-				continue // where a range starts
+			case i == 1 && op != "<": // where a range starts
+				if start == "" || below(start, v) {
+					start = v
+				}
+				continue
 			}
 			if best == "" || below(best, v) {
 				best = v
 			}
 		}
+	}
+	if start != "" && !below(start, best) {
+		return ""
 	}
 	return best
 }

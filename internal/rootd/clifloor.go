@@ -85,7 +85,7 @@ func (t *tasks) cliBelowFloor(id string, c taskrun.CLISeen) {
 	if t.wake != nil {
 		t.wake()
 	}
-	t.drainAudit()
+	go t.drainAudit() // never waited for (§4.2)
 }
 
 func (t *tasks) queueBelowFloor(id string, c taskrun.CLISeen) (first bool, err error) {
