@@ -1000,16 +1000,15 @@ func TestStoresFull(t *testing.T) {
 	g := newGitRig(t)
 	var use uint64
 	g.s.qparent = func() (uint64, uint64, error) { return use, 1000, nil }
-	n := func() int {
-		time.Sleep(50 * time.Millisecond) // the ALERT goes to auditd in the background
-		return strings.Count(g.chain(), `"reason":"shared_stores_full"`)
-	}
+	n := func() int { return strings.Count(g.chain(), `"reason":"shared_stores_full"`) }
 	for _, c := range []struct {
 		use  uint64
 		want int
 	}{{910, 0}, {920, 1}, {990, 1}, {860, 1}, {849, 1}, {930, 2}} {
 		use = c.use
 		g.s.storesFull()
+		eventually(func() bool { return n() >= c.want }) // the ALERT goes to auditd in the background
+		time.Sleep(50 * time.Millisecond)                // and so would one too many
 		if got := n(); got != c.want {
 			t.Errorf("at %d‰: %d ALERTs, want %d", c.use, got, c.want)
 		}
