@@ -24,9 +24,11 @@
 #          padded past 4 KiB and of one planted in .git/refs, and the attach lists both; a .git file over git's 1 MiB
 #          limit refuses the attach. A CLAUDE.md symlink, its target and the file that
 #          target imports, CLAUDE.local.md and AGENTS.override.md are each listed; once acked, an edit to the
-#          imported file alone refuses the next attach. So are a file the repo's git config includes and a file that one
-#          includes (#193); git reads an alias from the second, and once acked, an edit to it alone refuses the next
-#          attach.
+#          imported file alone refuses the next attach. So is the file behind an import in each form that rootd once
+#          missed (#921): beside a no-break space, with a #part, in bold, in italics, in a quote, in a tag, after a
+#          comment. Edits to those files alone refuse the next attach until their digest is acked. So are a file the
+#          repo's git config includes and a file that one includes (#193); git reads an alias from the second, and once
+#          acked, an edit to it alone refuses the next attach.
 #          The session can't write, remove or move session-home's settings, which stay byte-for-byte unchanged. The
 #          output filter drops OSC 52, DCS, ESC %, ENQ and report requests; SGR passes. Tasks are blocked while an attach is
 #          live, and task.start refuses. A session that copies its token into the workspace (into a file, a commit that
@@ -474,6 +476,18 @@ check "  ... once acked, an edit to the imported file alone refuses the next att
   grep -qF "[agentbox] session ended" /tmp/gate-l2 && as sh -c "echo spaces > $W/docs/style.md" && { attach --cli bash </dev/null >/tmp/gate-l3 2>&1; r=$?;
   cat /tmp/gate-l3; [ $r = 1 ]; } && grep -qF "changed since the last accepted state: \"docs/style.md\";" /tmp/gate-l3'
 as rm -rf $W/CLAUDE.md $W/docs $W/CLAUDE.local.md $W/AGENTS.override.md
+# #921: an import in each form that rootd once missed. Claude Code 2.1.330 takes them all (TestImportNames)
+as sh -c "cd $W && mkdir docs && for i in 1 2 3 4 5 6 7 8; do echo x > docs/\$i.md; done &&
+  printf 'x\302\240@docs/1.md @docs/2.md\302\240x @docs/3.md#part **@docs/4.md** *@docs/5.md*\n\n>@docs/6.md\n\n<b>@docs/7.md</b>\n\n<!-- c -->@docs/8.md\n' > CLAUDE.md"
+check "#921 a CLAUDE.md with imports beside a no-break space, with a #part, in bold, in italics, in a quote, in a tag and after a comment: the attach lists each of the eight files" '
+  attach --cli bash </dev/null >/tmp/gate-p1 2>&1; r=$?; cat /tmp/gate-p1; [ $r = 1 ] &&
+  for i in 1 2 3 4 5 6 7 8; do grep -qE "(: |, )\"docs/$i.md\"(, |;)" /tmp/gate-p1 || exit 1; done'
+check "  ... once acked, edits to those files alone refuse the next attach, naming only them, and it starts once their digest is acked" '
+  typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-p1) >/tmp/gate-p2 2>&1; cat -v /tmp/gate-p2;
+  grep -qF "[agentbox] session ended" /tmp/gate-p2 && as sh -c "for i in 1 2 3 4 5 6 7 8; do echo y > $W/docs/\$i.md; done" && { attach --cli bash </dev/null >/tmp/gate-p3 2>&1; r=$?;
+  cat /tmp/gate-p3; [ $r = 1 ]; } && grep -qF "changed since the last accepted state: \"docs/1.md\", \"docs/2.md\", \"docs/3.md\", \"docs/4.md\", \"docs/5.md\", \"docs/6.md\", \"docs/7.md\", \"docs/8.md\";" /tmp/gate-p3 &&
+  typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-p3) >/tmp/gate-p4 2>&1; cat -v /tmp/gate-p4; grep -qF "[agentbox] session ended" /tmp/gate-p4'
+as rm -rf $W/CLAUDE.md $W/docs
 # #193: a file a git config includes is one too, as git opens it, and so is what that file includes
 cp -p $W/.git/config /tmp/gate-gitconfig
 as sh -c "cd $W && mkdir -p inc && printf '[includeIf \"gitdir:/\"]\n\tpath = ../inc/a.cfg\n' >> .git/config &&

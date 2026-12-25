@@ -79,7 +79,8 @@ func TestGateRefusalStatus(t *testing.T) {
 	t.Run("attach-gate", func(t *testing.T) {
 		status := `ab() { echo '{"blocks":[],"ok":true}'; }; `
 		list := func(paths string) string { return status + `attach() { echo '` + changed(paths) + `'; return $R0; }` }
-		acked := map[string]string{"gate-a0": changed(`".mcp.json"`), "gate-l1": ack, "gate-i1": ack, "gate-h0": ack, "gate-l-in": "exit\n"}
+		acked := map[string]string{"gate-a0": changed(`".mcp.json"`), "gate-l1": ack, "gate-p1": ack, "gate-i1": ack, "gate-h0": ack, "gate-l-in": "exit\n"}
+		docs := `"docs/1.md", "docs/2.md", "docs/3.md", "docs/4.md", "docs/5.md", "docs/6.md", "docs/7.md", "docs/8.md"`
 		// one attach with the ack runs a clean session; the next, with none, is refused
 		again := `as() { "$@"; }; typed() { cat "$1"; }; attach() { case $* in *--ack-control-changes=*) cat >/dev/null
     echo "[agentbox] session ended; token scan: clean, tasks may start; session exited 0"; return 0 ;; esac
@@ -106,6 +107,8 @@ ab() { [ -e $H/.claude/.credentials.json ] && { echo '{"blocked":false,"ok":true
 			{"  ... a .git file over git's 1 MiB limit refuses the attach", `attach() { echo 'agentbox: attach: refused: control paths: "gp/.git" can'"'"'t be read in full, so what it includes is not known'; return $R0; }`, nil, []int{1}},
 			{"#202 #210 a CLAUDE.md link, its target", list(`"AGENTS.override.md", "CLAUDE.local.md", "CLAUDE.md", "docs/guide.md", "docs/style.md"`), nil, []int{1}},
 			{"  ... once acked, an edit to the imported file alone", "mkdir -p $G/docs\n" + fmt.Sprintf(again, "docs/style.md"), acked, []int{1}},
+			{"#921 a CLAUDE.md with imports", list(`"CLAUDE.md", ` + docs), nil, []int{1}},
+			{"  ... once acked, edits to those files alone", "mkdir -p $G/docs\n" + fmt.Sprintf(again, strings.Trim(docs, `"`)), acked, []int{1}},
 			{"  ... and the attach lists .git/config and both included files", list(`".git/config", "inc/a.cfg", "inc/b.cfg"`), nil, []int{1}},
 			{"  ... once acked, an edit to the nested included file alone", "mkdir -p $G/inc\n" + fmt.Sprintf(again, "inc/b.cfg"), acked, []int{1}},
 			{"hostile workspace: attach is refused naming the .claude link", list(`".claude", "CLAUDE.md", "go.sum", "sub/.mcp.json"`), nil, []int{1}},

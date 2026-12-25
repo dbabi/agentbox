@@ -159,7 +159,7 @@ func TestHostileLinks(t *testing.T) {
 			{"ws", ".git/config", loop, ".git/config", "config", "", ""},
 			{"ws", ".git/config", loop, "l", "l", ".git/config", "[include]\npath = ../l/x\n"},
 			{"ws", "sub/.git", loop, "l", "l", "sub/.git", "gitdir: ../l/x\n"},
-			{"ws", "CLAUDE.md", loop, "l", "l", "CLAUDE.md", "@l/x"},
+			{"ws", "", "", "l", "l", "CLAUDE.md", "@l/x"},        // an import of nothing
 			{"home", ".local", loop, ".local", ".local", "", ""}, // what ~/.local/bin leads through
 		} {
 			root := t.TempDir()
@@ -170,7 +170,10 @@ func TestHostileLinks(t *testing.T) {
 			if c.file != "" {
 				os.WriteFile(filepath.Join(root, c.tree, c.file), []byte(c.body), 0o644)
 			}
-			want := &wsfs.TreeError{Root: filepath.Join(root, c.tree), Path: c.at, Why: c.why}
+			want := error(nil)
+			if c.at != "" {
+				want = &wsfs.TreeError{Root: filepath.Join(root, c.tree), Path: c.at, Why: c.why}
+			}
 			if _, err := controls(filepath.Join(root, "ws"), filepath.Join(root, "home")); !reflect.DeepEqual(err, want) {
 				t.Errorf("%s -> %.20s, %q: %v, want %v", c.link, c.to, c.body, err, want)
 			}
@@ -274,8 +277,11 @@ func TestHostileImports(t *testing.T) {
 		chain[fmt.Sprintf("d/%02d.md", i+1)] = fmt.Sprintf("@%02d.md", i)
 	}
 	many := map[string]string{claude: lines("@x%d", 400)}
+	for i := range 400 {
+		many[fmt.Sprintf("x%d", i)] = ""
+	}
 	for i := range 700 {
-		many[fmt.Sprintf("docs/%d/%s", i, claude)] = "@y"
+		many[fmt.Sprintf("docs/%d/%s", i, claude)], many[fmt.Sprintf("docs/%d/y", i)] = "@y", ""
 	}
 	for _, c := range []struct {
 		name, at, why string
@@ -283,8 +289,6 @@ func TestHostileImports(t *testing.T) {
 	}{
 		{"maxExtra different imports, twice", "", "", map[string]string{claude: strings.Repeat(lines("@/usr/%d", maxExtra), 2)}},
 		{"one more", claude, "has more than 1000 different imports", map[string]string{claude: lines("@/usr/%d", maxExtra+1)}},
-		{"an import of 4095 bytes", "", "", map[string]string{claude: "@" + strings.Repeat("./", 2047) + "x"}},
-		{"of 4096", claude, "imports a path of more than 4095 bytes", map[string]string{claude: "@" + strings.Repeat("./", 2047) + "xy"}},
 		{"many files", "docs", "brings what control-path links, imports and includes lead to over 1000 paths", many},
 		{"a chain", "d/03.md", "is at the end of a chain of control-path links, imports and includes more than 16 deep", chain},
 		{"a config of 1 MiB", "", "", map[string]string{config: strings.Repeat("#", 1<<20)}},

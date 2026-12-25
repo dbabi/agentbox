@@ -588,7 +588,8 @@ Each service runs as its own Linux user, with only the access it needs.
   - what else Claude Code runs or obeys without a question: `~/.claude/keybindings.json`, `~/.claude/settings.local.json`, `~/.claude/session-env`, `~/.claude/dev-mods`, background jobs, workflows, and the `env` map in `~/.claude.json`;
   - what the shells and tools in a session read at startup: bash's startup files, `~/.inputrc`, vim's, nano's, less's, tmux's and screen's config, the Python user site, `~/bin`, `~/.ssh`, `~/.config/git/attributes` and `~/.config/go/env`.
 - The workspace's control files include `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth, every git dir, bare repos and the dir a `commondir` file names among them, and every Python venv, the workspace root included.
-- What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file a `CLAUDE.md` imports with `@path`.
+- What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file that a `CLAUDE.md`, a rule, a command or a skill imports with `@path`.
+  rootd takes every name after an `@` that leads to a file, unless it is part of a mail address. So it can list a file that Claude Code would not import.
   So is each file that a repo's git config pulls in with `include.path` or `includeIf`, whatever its condition, and each file that one pulls in.
   The path is read as git reads it, from the including file's dir, with `~/` as `session-home`.
   A git dir in `session-home` refuses the attach, whether a `.git` file, a `.git` symlink or a relative path leads there, since a session could change it unseen.

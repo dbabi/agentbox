@@ -76,8 +76,8 @@ func Controls(p Paths) (map[string]string, error) { return controls(p.Workspace,
 func Manifest(ws string) (map[string]string, error) { return controls(ws, "") }
 
 // maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested
-// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give, and the different
-// imports, or the includes, of one file: each can lead to a path that is there already (#915).
+// deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give, and the includes, or the
+// different imports that lead to a file, of one file: each can lead to a path that is there already (#915).
 const (
 	maxExtra  = 1000
 	maxRounds = 16
@@ -103,9 +103,8 @@ func (fs froms) most(last string) string {
 	return cmp.Or(at, last)
 }
 
-// importRe is Claude Code's memory import: @path at the start of a line or after a space, with "\ " for a space.
-// shortcut: Claude Code looks in the file's Markdown, not its raw text, and follows a few forms that this misses (#921).
-var importRe = regexp.MustCompile(`(?:^|\s)@((?:[^\s\\]|\\ )+)`)
+// perProcess is a path that is another file for each process: some lead into the workspace.
+var perProcess = regexp.MustCompile(`^/(proc/(self|thread-self|[0-9]+)|dev/(fd|stdin|stdout|stderr))(/|$)`)
 
 func controls(ws, home string) (map[string]string, error) {
 	roots, err := controlpaths.FindRoots(ws)
@@ -148,7 +147,21 @@ func controls(ws, home string) (map[string]string, error) {
 		marked[from]++
 		return nil
 	}
-	// add records what p, which the control path from links to, imports or includes, leads to
+	// take records rel of tree t, which the control path from leads to through the links via, and each of those:
+	// retargeting one changes what the control path reads
+	take := func(from string, t int, rel string, via []string) error {
+		for _, v := range via {
+			t, rel := controlpaths.Where(v, trees)
+			if err := mark(from, t, rel); err != nil {
+				return err
+			}
+		}
+		if t < 0 {
+			return nil // the session's image: read-only, and nothing in it persists
+		}
+		return mark(from, t, rel)
+	}
+	// add records what p, which the control path from links to or includes, leads to
 	add := func(from, p string) error {
 		t, rel, via, err := controlpaths.Resolve(p, trees)
 		switch {
@@ -159,16 +172,7 @@ func controls(ws, home string) (map[string]string, error) {
 		case t >= 0 && trees[t].Opaque:
 			return fmt.Errorf("%q leads to %q, in %s", from, p, trees[t].Why)
 		}
-		for _, v := range via { // a link on the way is one too: retargeting it changes what the control path reads
-			t, rel := controlpaths.Where(v, trees)
-			if err := mark(from, t, rel); err != nil {
-				return err
-			}
-		}
-		if t < 0 {
-			return nil // the session's image: read-only, and nothing in it persists
-		}
-		return mark(from, t, rel)
+		return take(from, t, rel, via)
 	}
 	linkDirs := linkParents(trees)
 	// ups is every dir that k ".." from a name of dir d can reach, not ok if they are more than maxExtra
@@ -189,43 +193,112 @@ func controls(ws, home string) (map[string]string, error) {
 		}
 		return level, true
 	}
-	// names passes to each every path the import imp in the file at abs can name: as the kernel reads it, and cleaned as
-	// Node's path.resolve does, from the file's dir, from the dir of each link that leads to the file, and from the
-	// session's working dir (a command file's @path is relative to it)
-	names := func(abs, imp string, each func(string) error) error {
-		switch {
-		case strings.HasPrefix(imp, "~/"):
+	// names passes to each every path the import imp of the file at abs can name, from each dir in bases: as the kernel
+	// reads it, and cleaned as Node's path.resolve does. in is the file's dir, with a "/" after it
+	names := func(abs, in, imp string, bases []string, each func(string) error) error {
+		if imp == "~" || strings.HasPrefix(imp, "~/") {
 			imp = Home + imp[1:]
-			fallthrough
-		case path.IsAbs(imp):
-			if err := each(imp); err != nil {
-				return err
-			}
-			return each(path.Clean(imp))
+		} else if rest, ok := strings.CutPrefix(imp, in); ok {
+			imp = "./" + rest // from ${CLAUDE_SKILL_DIR}, maybe: Claude Code then takes the dir's name from the link that it came by
 		}
 		c, k := path.Clean(imp), 0
 		for c == ".." || strings.HasPrefix(c, "../") {
 			c, k = strings.TrimPrefix(strings.TrimPrefix(c, ".."), "/"), k+1
 		}
-		bs, ok := linkDirs(abs)
-		if !ok {
+		if path.IsAbs(imp) {
+			bases = []string{""}
+		} else if bases == nil {
 			return refuse(abs, "has an import, and more than %d links lead to it: each gives the import another meaning", maxExtra)
 		}
-		for _, b := range append([]string{path.Dir(abs), Workspace}, bs...) {
+		for _, b := range bases {
 			xs, ok := ups(b, k)
 			if !ok {
 				return refuse(abs, "has an import that can mean a file in more than %d dirs, through links to the dirs above it", maxExtra)
 			}
-			if err := each(b + "/" + imp); err != nil {
-				return err
+			if strings.Contains(imp, "..") { // after a link, the kernel's is another dir
+				if err := each(b + "/" + imp); err != nil {
+					return err
+				}
 			}
 			for _, x := range xs {
-				if err := each(path.Join(x, c)); err != nil {
+				if err := each(path.Join("/", x, c)); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
+	}
+	// follow takes what the instruction file d of tree t imports (#210, #921). A dir is no import, nor is what isn't there:
+	// Claude Code reads neither, and the next attach looks again.
+	follow := func(t int, d string) error {
+		at := trees[t].Abs(d)
+		in := path.Dir(at)
+		// shortcut: an import past a file's first 64 MiB is missed; that much text is past any CLI's context
+		b, _ := wsfs.ReadFile(dirs[t], d, hashCap) // a dir, FIFO or link imports nothing
+		b = b[:min(int64(len(b)), hashCap)]
+		// an import is from the file's dir, or that of a link that leads to it, or, in a command or a skill, the working dir:
+		// the workspace, or the dir whose .claude has the file
+		var bases []string
+		if ls, ok := linkDirs(at); ok {
+			bases = append(ls, in, Workspace)
+			for _, b := range bases {
+				if i := strings.LastIndex(b+"/", "/.claude/"); i > 0 {
+					bases = append(bases, b[:i])
+				}
+			}
+			slices.Sort(bases)
+			bases = slices.Compact(bases)
+		}
+		found, tried := map[string]bool{}, map[string]bool{} // the names that lead to a file; whether each can be a dir's
+		// look takes what is at p, which the import name can mean, and says whether it can be a dir
+		look := func(name, p string, slash bool) (dir bool, err error) {
+			t, rel, via, err := controlpaths.Resolve(p, trees)
+			switch {
+			case err != nil:
+				return false, nil // the session can't open p either
+			case t < 0: // the image, where nothing here tells a dir from a file
+				if dir = true; slash {
+					return true, take(at, t, rel, via)
+				}
+			case trees[t].Opaque:
+				if len(via) > 0 || t == controlpaths.TreeHome || perProcess.MatchString(path.Clean(p)) {
+					return false, fmt.Errorf("%q leads to %q, in %s", at, p, trees[t].Why)
+				}
+				return true, nil // as /dev/null, or an alias of a module that starts /dev/
+			default:
+				m, err := wsfs.Lstat(dirs[t], rel)
+				switch {
+				case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG):
+					return false, nil
+				case err == nil && m.IsDir():
+					return true, nil
+				}
+			}
+			if found[name] = true; len(found) > maxExtra {
+				return false, refuse(at, "has more than %d different imports", maxExtra)
+			}
+			return dir, take(at, t, rel, via)
+		}
+		prefix := in + "/" // once: a dir's path can take 64 KiB, and a file can have millions of imports
+		return imports(b, in, func(b []byte, slash bool) (dir bool, err error) {
+			name := string(b)
+			if len(name) >= controlpaths.PathMax { // the kernel takes none as long, but Claude Code cleans it first
+				name = path.Clean(name)
+			}
+			if dir, ok := tried[name]; ok || len(name) >= controlpaths.PathMax || strings.Contains(name, "\x00") {
+				return dir, nil
+			}
+			err = names(at, prefix, name, bases, func(p string) error {
+				d, err := look(name, p, slash)
+				dir = dir || d
+				return err
+			})
+			if len(tried) == 1<<12 {
+				clear(tried)
+			}
+			tried[name] = dir
+			return dir, err
+		})
 	}
 	if home != "" {
 		for _, hp := range HomePaths { // as a CLI opens them: through any link on the way
@@ -324,34 +397,8 @@ func controls(ws, home string) (map[string]string, error) {
 					continue
 				}
 				seen[v] = true
-				at := trees[t].Abs(d)
-				// shortcut: an import past a file's first 64 MiB is missed; that much text is past any CLI's context
-				b, _ := wsfs.ReadFile(dirs[t], d, hashCap) // a dir, FIFO or link imports nothing
-				b = b[:min(int64(len(b)), hashCap)]
-				// one at a time, and each different one once: 64 MiB hold 22 million (#915)
-				imps := map[string]bool{}
-				for m := importRe.FindSubmatchIndex(b); m != nil; m = importRe.FindSubmatchIndex(b) {
-					raw := b[m[2]:m[3]]
-					b = b[m[1]:] // an import takes every "@" that touches it, so "^" finds none at the start of the rest
-					switch {
-					case imps[string(raw)]:
-						continue
-					case len(raw) >= controlpaths.PathMax:
-						return nil, refuse(at, "imports a path of more than %d bytes", controlpaths.PathMax-1)
-					case len(imps) == maxExtra:
-						return nil, refuse(at, "has more than %d different imports", maxExtra)
-					}
-					imps[string(raw)] = true
-					imp := strings.ReplaceAll(string(raw), `\ `, " ")
-					// "@notes.md," at the end of a clause: the path as written, and without the punctuation
-					for _, imp := range []string{imp, strings.TrimRight(imp, `.,;:!?)]}'"`)} {
-						if imp == "" {
-							continue
-						}
-						if err := names(at, imp, func(n string) error { return add(at, n) }); err != nil {
-							return nil, err
-						}
-					}
+				if err := follow(t, d); err != nil {
+					return nil, err
 				}
 			}
 		}
