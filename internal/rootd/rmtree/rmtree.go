@@ -46,6 +46,10 @@ const (
 	// Remove waits for this many entries, and no longer than moment: an ordinary tree is gone by then
 	many   = 5000
 	moment = time.Second
+
+	// openTop opens the dir that a tree is in, or that Empty clears, and never through a link: where a unit made that dir,
+	// in its work dir, it could have made a link or a fifo instead
+	openTop = unix.O_DIRECTORY | unix.O_NOFOLLOW
 )
 
 // limit ends a removal that a process which still writes in the tree would keep going for good. A var: tests lower it.
@@ -56,7 +60,7 @@ var limit = time.Hour
 // then too. A large one goes on in the background. What can't be deleted is logged and stays aside for the next Sweep. An
 // error says why path is still there.
 func Remove(path string) error {
-	dir, err := os.Open(filepath.Dir(path))
+	dir, err := os.OpenFile(filepath.Dir(path), openTop, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -90,7 +94,7 @@ func Remove(path string) error {
 // process.
 func Sweep(dirs ...string) {
 	for _, p := range dirs {
-		dir, err := os.Open(p)
+		dir, err := os.OpenFile(p, openTop, 0)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -113,7 +117,7 @@ func Sweep(dirs ...string) {
 // Empty deletes what is in dir but for the names in keep, and waits for it, up to wait: for a caller that needs the space
 // again, or the rest of the dir. An error says what is left.
 func Empty(dir string, wait time.Duration, keep map[string]bool) error {
-	top, err := os.OpenFile(dir, unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	top, err := os.OpenFile(dir, openTop, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {

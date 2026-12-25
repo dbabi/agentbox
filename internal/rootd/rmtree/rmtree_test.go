@@ -222,6 +222,20 @@ func TestRemoveOther(t *testing.T) {
 	}
 	must(t, Remove(filepath.Join(dir, "none", "p")))
 	intact()
+
+	// a unit can leave a link or a fifo where a dir of its work dir should be
+	link, fifo, sub := filepath.Join(dir, "link"), filepath.Join(dir, "fifo"), filepath.Join(away, "sub")
+	must(t, os.Symlink(away, link), syscall.Mkfifo(fifo, 0o600), os.Chmod(sub, asideMode))
+	for _, d := range []string{link, fifo} {
+		if err := Remove(filepath.Join(d, "sub")); err == nil {
+			t.Errorf("Remove in %s: no error", d)
+		}
+		Sweep(d)
+		if err := Empty(d, time.Minute, nil); err == nil {
+			t.Errorf("Empty of %s: no error", d)
+		}
+	}
+	intact()
 }
 
 // The name is free once Remove returns, however large the tree is: the rest goes on being deleted beside it.
