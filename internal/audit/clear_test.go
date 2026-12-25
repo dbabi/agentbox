@@ -240,18 +240,23 @@ func TestTaintSubject(t *testing.T) {
 				t.Errorf("%s, out of the locked path: %s, want %s", when, got, want)
 			}
 			b.s.rdb = rdb
-			b.s.mu.Lock() // as a record that waits for the disk
+			b.s.mu.Lock() // as a record that waits for the disk: it has the lock, and the one connection that writes
+			tx, err := b.s.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := func() { tx.Rollback(); b.s.mu.Unlock() }
 			got := make(chan string, 1)
 			go func() { got <- answer(rootdProducer, s) }()
 			select {
 			case g := <-got:
-				b.s.mu.Unlock()
+				done()
 				if g != want {
-					t.Errorf("%s, with the lock held: %s, want %s", when, g, want)
+					t.Errorf("%s, beside a record: %s, want %s", when, g, want)
 				}
 			case <-time.After(5 * time.Second):
-				b.s.mu.Unlock()
-				t.Fatalf("%s: taint.subject waited for the lock", when)
+				done()
+				t.Fatalf("%s: taint.subject waited for a record", when)
 			}
 		}
 		if got := answer("agentboxd", s); got != fmt.Sprintf(`{"epoch":0,"subject":%q,"tainted":false}`, s) {
