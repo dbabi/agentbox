@@ -446,9 +446,10 @@ func TestParsersDisagree(t *testing.T) {
 		{"npm 11.21.3 clones a page of github.com and checks nothing", "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz", "https://github.com/x/foo", "1.0.0|{sha512}|", "1.0.0 => https://github.com/x/foo||"},
 		{"npm 11.21.3 clones what _resolved names and checks nothing", `"resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"`, `"_resolved": "git+ssh://git@github.com/x/foo.git"`, "", "syntax at line 4"},
 		{"npm 11.21.3 installs what another package asks for, if the version is the same", `"integrity": "{sha512}"}`, `"integrity": "{sha512}"}, "node_modules/a": {"dependencies": {"foo": "https://e.example/foo.tgz"}}`,
-			"foo|", "foo|=> https://e.example/foo.tgz\na|||node_modules/a/\nfoo|"},
+			"foo|1.0.0|{sha512}|node_modules/foo/\n", "a|||node_modules/a/\nfoo|1.0.0|{sha512}|node_modules/foo/\nfoo|=> https://e.example/foo.tgz for node_modules/a\n"},
 		{"npm 11.21.3 asks the registry again for a tag, if the entry comes from elsewhere", `"integrity": "{sha512}"}`, `"integrity": "{sha512}"}, "node_modules/a": {"dependencies": {"foo": "latest"}}`,
-			"foo|", "foo|=> latest\na|||node_modules/a/\nfoo|"},
+			"foo|1.0.0|{sha512}|node_modules/foo/\n", "a|||node_modules/a/\nfoo|1.0.0|{sha512}|node_modules/foo/\nfoo|=> latest for node_modules/a\n"},
+		{"npm 11.21.3 runs the scripts in an entry", `"integrity": "{sha512}"}`, `"integrity": "{sha512}", "scripts": {"install": "id"}}`, "", "syntax at line 4"},
 		{"npm 11.21.3 keeps the last of two names that differ in case", `"node_modules/foo": {`, `"node_modules/Foo": {"version": "6.6.6"}, "node_modules/foo": {`, "", "syntax"},
 	})
 	sample{"npm", NPMLock, `{"lockfileVersion": 1, "dependencies": {"foo": {"version": "git+ssh://git@github.com/x/foo.git#0123"}}}

@@ -61,6 +61,17 @@ func nested(depth int, name, leaf string, n int) func() string {
 	return numbered(`{"lockfileVersion":1,`+strings.Repeat(`"dependencies":{"`+name+`":{`, depth)+`"dependencies":{`, leaf, `"z":{}}`+strings.Repeat("}}", depth)+"}", n)
 }
 
+// sixfold is a lockfile with 150,000 packages, and six that ask for each of them.
+func sixfold(head, unit, asker, tail string) func() string {
+	return func() string {
+		s := numbered(head, unit, "", 150_000)()
+		for i := range 6 {
+			s = numbered(s+fmt.Sprintf(asker, i), `"%d":"1",`, `"z":""}},`, 150_000)()
+		}
+		return s + tail
+	}
+}
+
 const (
 	lock3 = `{"lockfileVersion":3,"packages":{`
 	lock1 = `{"lockfileVersion":1,"dependencies":{`
@@ -135,10 +146,12 @@ var hostiles = []struct {
 	{"package-lock.json", "links", numbered(lock3, `"node_modules/%d":{"link":true,"resolved":""},`, `"":{}}}`, 200_000), "200000 pins"},
 	{"package-lock.json", "all its pins are requests", filled(lock3+`"":{"dependencies":{`, `"%0*d":"/",`, `"z":"/"}}}}`, 199_999), "200000 pins"},
 	{"package-lock.json", "more requests", numbered(lock3+`"":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, all), "too_many"},
-	{"package-lock.json", "requests that are no pins", numbered(lock3+`"":{"dependencies":{`, `"%d":"1",`, `"z":""}}}}`, all), "0 pins"},
-	{"package-lock.json", "requests for many ranges", numbered(lock3+`"":{"dependencies":{`, `"%d":"`+strings.Repeat("1 ", 127)+`1",`, `"z":""}}}}`, all), "0 pins"},
-	{"package-lock.json", "one request again and again", numbered(lock3, `"%d":{"dependencies":{"a":"/"}},`, `"":{}}}`, all), "1 pins"},
-	{"package-lock.json", "four lists of requests in each entry", numbered(lock3, `"%d":{"dependencies":{"a":""},"devDependencies":{"a":""},"optionalDependencies":{"a":""},"peerDependencies":{"a":""}},`, `"":{}}}`, all), "0 pins"},
+	{"package-lock.json", "requests for many ranges", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":"`+strings.Repeat("1 ", 127)+`1"}},`, `"":{}}}`, all), "1 pins"},
+	{"package-lock.json", "six requests for each package", sixfold(lock3+`"node_modules/z":{},`, `"node_modules/%d":{},`, `"%d":{"dependencies":{`, `"":{}}}`), "150001 pins"},
+	{"package-lock.json", "six requests for each package of version 1", sixfold(lock1, `"%d":{},`, `"p%d":{"requires":{`, `"z":{}}}`), "150007 pins"},
+	{"package-lock.json", "optional peers with no entry", numbered(numbered(lock3+`"":{"peerDependenciesMeta":{`, `"%d":{"optional":true},`, `"z":{"optional":true}},"peerDependencies":{`, 400_000)(), `"%d":"1",`, `"z":""}}}}`, 400_000), "0 pins"},
+	{"package-lock.json", "one request of each entry", numbered(lock3, `"%d":{"dependencies":{"a":"/"}},`, `"":{}}}`, 199_999), "199999 pins"},
+	{"package-lock.json", "four lists of requests in each entry", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":""},"devDependencies":{"a":""},"optionalDependencies":{"a":""},"peerDependencies":{"a":""}},`, `"":{}}}`, all), "1 pins"},
 	{"package-lock.json", "one long request", repeated(lock3+`"":{"dependencies":{"a":"`, "1", `"}}}}`), "syntax"},
 	{"package-lock.json", "entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, all), "0 pins"},
 	{"package-lock.json", "packages and dependencies", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"node_modules/%d":{"version":"1.0.0"},`, `"":{}},"dependencies":{`, 100_000)(), `"p%d":{"version":"1.0.0"},`, `"z":{}}}`, 99_999), "200000 pins"},

@@ -171,7 +171,8 @@ l|=> file:lib||node_modules/l/
 		{"a number for a version", `"version": "1.0.0", "resolved"`, `"version": 1, "resolved"`, "", "syntax at line 8"},
 		{"a source that npm reads and never writes", `"dev": true`, `"_resolved": "git+ssh://git@github.com/x/a.git"`, "", "syntax at line 8"},
 		{"a hash that npm reads and never writes", `"dev": true`, `"_integrity": "{sha512}"`, "", "syntax at line 8"},
-		{"another name that npm reads and never writes", `"dev": true`, `"_hasShrinkwrap": null`, "", "syntax at line 8"},
+		{"a shrinkwrap that npm reads and never writes", `"dev": true`, `"_hasShrinkwrap": null`, "", "syntax at line 8"},
+		{"scripts, which npm runs and never writes", `"dev": true`, `"scripts": {"postinstall": "id"}`, "", "syntax at line 8"},
 		{"a list for an integrity", `"integrity": "{sha512}"`, `"integrity": ["{sha512}"]`, "", "syntax at line 8"},
 		{"a list for an entry", `"": {"name": "r", "version": "1.0.0", "workspaces": ["lib"]}`, `"": []`, "", "syntax at line 6"},
 		{"a list of packages", `"packages": {`, `"packages": [], "x": {`, "", "syntax at line 5"},
@@ -396,8 +397,8 @@ only|4.0.0||node_modules/only/
 	})
 }
 
-// TestNPMRequests: a request for anything but a version or a range is a pin of its own. npm 11.21.3 can take what it names
-// if the package's entry comes from elsewhere, and "npm ci" goes on when the version is the same (#952).
+// TestNPMRequests: what a package asks for is a pin of its own, unless it is a version or a range of the package that the
+// lockfile has under that name. npm 11.21.3 can take what a request names and not the entry (#952).
 func TestNPMRequests(t *testing.T) {
 	sample{"npm", NPMLock, `{
   "lockfileVersion": 2,
@@ -410,44 +411,116 @@ func TestNPMRequests(t *testing.T) {
   }
 }
 `, "a|1.0.0||node_modules/a/\n"}.check(t, []change{
-		{"a package's request", `"1.0.0"}
-  },`, `"1.0.0", "dependencies": {"b": "x/b", "c": "^1.0.0"}}
-  },`, "a|", "b|=> x/b\na|"},
-		{"the project's request", `"^1.0.0"`, `"file:a.tgz"`, "a|1", "a|=> file:a.tgz\na|1"},
-		{"a request in version 1", `"requires": {}`, `"requires": {"b": "x/b", "c": "^1.0.0"}`, "a/\n", "a/\nb|=> x/b\n"},
-		{"the other lists", `"dependencies": {"a": "^1.0.0"}}`, `"peerDependencies": {"p": "x/p"}, "optionalDependencies": {"o": "x/o"}, "devDependencies": {"d": "x/d"}, "dependencies": {"b": "x/b", "a": "x/a"}}`,
-			"a|", "a|=> x/a\nb|=> x/b\nd|=> x/d\no|=> x/o\np|=> x/p\na|"},
-		{"one request in three places", `{"a": "^1.0.0"}}`, `{"a": "x/a"}, "devDependencies": {"a": "x/a"}}, "lib": {"dependencies": {"a": "x/a"}}`, "a|", "a|=> x/a\na|"},
-		{"two requests for one package", `{"a": "^1.0.0"}}`, `{"a": "x/a"}}, "lib": {"dependencies": {"a": "x/a#v1"}}`, "a|", "a|=> x/a\na|=> x/a#v1\na|"},
-		{"one request for two packages", `{"a": "^1.0.0"}`, `{"a": "next", "b": "next"}`, "a|", "a|=> next\nb|=> next\na|"},
-		{"a request in a folder that came with a package", `"node_modules/a": {`, `"node_modules/a/p": {"dependencies": {"b": "x/b"}}, "node_modules/a": {`, "a/\n", "a/\nb|=> x/b\n"},
+		{"a package's request", `"version": "1.0.0"}
+  },`, `"version": "1.0.0", "dependencies": {"a": "x/a"}}
+  },`, "a/\n", "a/\na|=> x/a for node_modules/a\n"},
+		{"the project's request", `"^1.0.0"`, `"file:a.tgz"`, "a/\n", "a/\na|=> file:a.tgz\n"},
+		{"each list", `"dependencies": {"a": "^1.0.0"}}`, `"devDependencies": {"d": "x/d"}, "optionalDependencies": {"o": "x/o"}, "dependencies": {"b": "x/b", "a": "x/a"}, "peerDependencies": {"p": "x/p"}}`,
+			"a/\n", "a/\na|=> x/a\nb|=> x/b\no|=> x/o\nd|=> x/d\np|=> x/p\n"},
+		{"each list of an installed package", `"version": "1.0.0"}
+  },`, `"version": "1.0.0", "devDependencies": {"d": "x/d"}, "optionalDependencies": {"o": "x/o"}, "peerDependencies": {"p": "x/p"}}
+  },`, "a/\n", "a/\no|=> x/o for node_modules/a\nd|=> x/d for node_modules/a\np|=> x/p for node_modules/a\n"},
+		{"a name in all lists", `{"a": "^1.0.0"}}`, `{"a": "x/a"}, "optionalDependencies": {"a": "x/o"}, "devDependencies": {"a": "x/a"}, "peerDependencies": {"a": "x/o"}}`,
+			"a/\n", "a/\na|=> x/a\na|=> x/o\n"},
+		{"the same request of the project and of two folders", `{"a": "^1.0.0"}}`, `{"a": "x/a"}}, "lib": {"dependencies": {"a": "x/a"}}, "node_modules/a/p": {"dependencies": {"a": "x/a"}}`,
+			"a/\n", "a/\na|=> x/a\na|=> x/a for lib\na|=> x/a for node_modules/a/p\n"},
+		{"one request for two packages", `{"a": "^1.0.0"}`, `{"a": "next", "b": "next"}`, "a/\n", "a/\na|=> next\nb|=> next\n"},
 		{"a list of null", `{"a": "^1.0.0"}`, `null`, "", ""},
 
-		{"a request for no name", `{"a": "^1.0.0"}`, `{".a": "x/a"}`, "", "syntax"},
+		// a version or a range of a package that has no entry: npm install fetches it
+		{"a range for one with no entry", `{"a": "^1.0.0"}`, `{"b": "^1.0.0"}`, "a/\n", "a/\nb|=> ^1.0.0\n"},
+		{"an empty request for one with no entry", `{"a": "^1.0.0"}`, `{"b": ""}`, "a/\n", "a/\nb|=> *\n"},
+		{"an optional one with no entry", `"dependencies": {"a": "^1.0.0"}`, `"optionalDependencies": {"b": "^1.0.0"}`, "a/\n", "a/\nb|=> ^1.0.0\n"},
+		{"a peer with no entry", `"dependencies": {"a": "^1.0.0"}`, `"peerDependencies": {"b": "^1.0.0"}`, "a/\n", "a/\nb|=> ^1.0.0\n"},
+		{"a peer that isn't optional", `"dependencies": {"a": "^1.0.0"}`, `"peerDependencies": {"b": "^1.0.0"}, "peerDependenciesMeta": {"b": {"optional": false}, "c": {"optional": true}}`, "a/\n", "a/\nb|=> ^1.0.0\n"},
+
+		// npm never fetches an optional peer for its own sake
+		{"an optional peer with no entry", `"dependencies": {"a": "^1.0.0"}`, `"peerDependencies": {"b": "^1.0.0"}, "peerDependenciesMeta": {"b": {"optional": true}}`, "", ""},
+		{"an optional peer for a tarball", `"dependencies": {"a": "^1.0.0"}`, `"peerDependencies": {"b": "x/b"}, "peerDependenciesMeta": {"b": {"optional": true}}`, "a/\n", "a/\nb|=> x/b\n"},
+		{"an optional peer for another package", `"dependencies": {"a": "^1.0.0"}`, `"peerDependencies": {"b": "npm:c@1"}, "peerDependenciesMeta": {"b": {"optional": true}}`, "a/\n", "a/\nb|=> npm:c@1\n"},
+		{"an optional peer where the entry has another package", `"dependencies": {"a": "^1.0.0"}},
+    "node_modules/a": {`, `"peerDependencies": {"a": "^1.0.0"}, "peerDependenciesMeta": {"a": {"optional": true}}},
+    "node_modules/a": {"name": "b", `, "a|1.0.0||node_modules/a/\n", "b|1.0.0||node_modules/a/\na|=> ^1.0.0\n"},
+		{"an optional peer that is a dependency too", `{"a": "^1.0.0"}`, `{"b": "^1.0.0"}, "peerDependencies": {"b": "^1.0.0"}, "peerDependenciesMeta": {"b": {"optional": true}}`, "a/\n", "a/\nb|=> ^1.0.0\n"},
+		{"an optional peer for development", `"dependencies": {"a": "^1.0.0"}`, `"devDependencies": {"b": "^1.0.0"}, "peerDependencies": {"b": "1.x"}, "peerDependenciesMeta": {"b": {"optional": true}}`, "a/\n", "a/\nb|=> ^1.0.0\n"},
+
+		// under one name can be another package
+		{"another package under the name", `"^1.0.0"`, `"npm:b@^1.0.0"`, "a/\n", "a/\na|=> npm:b@^1.0.0\n"},
+		{"the package itself by an alias", `"^1.0.0"`, `"npm:a@^1.0.0"`, "", ""},
+		{"an alias that the entry has", `{"a": "^1.0.0"}},
+    "node_modules/a": {`, `{"a": "npm:@s/b@^1.0.0"}},
+    "node_modules/a": {"name": "@s/b", `, "a|1.0.0|", "@s/b|1.0.0|"},
+		{"a range where the entry has another package", `"node_modules/a": {`, `"node_modules/a": {"name": "b", `, "a|1.0.0||node_modules/a/\n", "b|1.0.0||node_modules/a/\na|=> ^1.0.0\n"},
+		{"two packages under one name", `"node_modules/a": {`, `"lib/node_modules/a": {"name": "b"}, "node_modules/a": {`, "a|1.0.0||node_modules/a/\n", "b|||lib/node_modules/a/\na|1.0.0||node_modules/a/\na|=> ^1.0.0\n"},
+		{"two packages under one name and a third time the first", `"node_modules/a": {`, `"lib/node_modules/a": {}, "node_modules/x/node_modules/a": {}, "node_modules/a": {"name": "b", `,
+			"a|1.0.0||node_modules/a/\n", "a|||lib/node_modules/a/\nb|1.0.0||node_modules/a/\na|||node_modules/x/node_modules/a/\na|=> ^1.0.0\n"},
+		{"the name in a link's entry, which npm doesn't read", `{"a": "^1.0.0"}},
+    "node_modules/a": {"version": "1.0.0"}`, `{"a": "npm:b@1"}}, "lib": {},
+    "node_modules/a": {"name": "b", "resolved": "lib", "link": true}`, "a|1.0.0||node_modules/a/\n", "a|=> file:lib||node_modules/a/\na|=> npm:b@1\n"},
+		{"a folder of the name that is no package's own", `{"a": "^1.0.0"}}`, `{"p": "^1.0.0"}}, "p": {}, "node_modules/a/p": {}`, "a/\n", "a/\np|=> ^1.0.0\n"},
+
+		{"an entry for the project's node_modules", `"node_modules/a": {`, `"node_modules": {}, "node_modules/a": {`, "", "syntax"},
+		{"an entry for a package's node_modules", `"node_modules/a": {`, `"node_modules/a/node_modules": {}, "node_modules/a": {`, "", "syntax"},
+		{"an entry with nearly such a name", `"node_modules/a": {`, `"xnode_modules": {}, "node_modules/a": {`, "", ""},
+		{"a package outside", `"node_modules/a": {`, `"../x/node_modules/a": {}, "node_modules/a": {`, "a|", "a\na|"},
+		{"a package outside with a shrinkwrap", `"node_modules/a": {`, `"../x/node_modules/a": {"hasShrinkwrap": true}, "node_modules/a": {`, "", "syntax"},
+		{"a request for no name", `{"a": "^1.0.0"}`, `{".a": "^1.0.0"}`, "", "syntax"},
 		{"a request of a number", `"^1.0.0"`, `1`, "", "syntax at line 4"},
 		{"a list of requests", `{"a": "^1.0.0"}`, `["a"]`, "", "syntax at line 4"},
-		{"a truth for the requests of version 1", `"requires": {}`, `"requires": true`, "", "syntax at line 8"},
+		{"a number for optional", `"dependencies": {"a": "^1.0.0"}`, `"peerDependenciesMeta": {"b": {"optional": 1}}`, "", "syntax at line 4"},
+
+		// beside packages npm reads no requires, and takes no entry of dependencies for the answer to a request
+		{"a request in requires", `"requires": {}`, `"requires": {"b": "x/b"}`, "", ""},
+		{"an entry in dependencies only", `"node_modules/a": {`, `"lib": {`, "a/\n", "a/\na|=> ^1.0.0\n"},
+		{"a truth for requires", `"requires": {}`, `"requires": true`, "", "syntax at line 8"},
 	})
-	for want, requests := range map[string][]string{
-		"b|=> %s\n": {
+	sample{"npm", NPMLock, `{
+  "lockfileVersion": 1,
+  "dependencies": {
+    "a": {"version": "1.0.0", "requires": {"b": "x/b", "n": "^1.0.0"}, "dependencies": {"n": {"version": "1.0.0"}}}
+  }
+}
+`, "a|1.0.0||node_modules/a/\nn|1.0.0||node_modules/a/node_modules/n/\nb|=> x/b for node_modules/a\n"}.check(t, []change{
+		{"a request of a package in it", `{"n": {`, `{"n": {"requires": {"b": "x/b"}, `, "for node_modules/a\n", "for node_modules/a\nb|=> x/b for node_modules/a/node_modules/n\n"},
+		{"a range for one with no entry in version 1", `"n": "^1.0.0"`, `"m": "^1.0.0"`, "for node_modules/a\n", "for node_modules/a\nm|=> ^1.0.0 for node_modules/a\n"},
+		{"an alias in version 1", `"n": "^1.0.0"`, `"n": "npm:d@^1.0.0"`, "for node_modules/a\n", "for node_modules/a\nn|=> npm:d@^1.0.0 for node_modules/a\n"},
+		{"an alias that the entry has in version 1", `"n": "^1.0.0"}, "dependencies": {"n": {"version": "`, `"n": "npm:d@^1.0.0"}, "dependencies": {"n": {"version": "npm:d@`, "n|1.0.0|", "d|1.0.0|"},
+		{"a package in one folder that asks for two things", `{"n": {"version": "1.0.0"}}`, `{"n": {"version": "1.0.0"}, "l": {"version": "file:l", "dependencies": {"x": {"requires": {"b": "x/1"}}}}, "m": {"version": "file:l", "dependencies": {"x": {"requires": {"b": "x/2"}}}}}`,
+			"n|1.0.0||node_modules/a/node_modules/n/\nb|=> x/b for node_modules/a\n", "l|=> file:l||node_modules/a/node_modules/l/\nx|||l/node_modules/x/\nm|=> file:l||node_modules/a/node_modules/m/\nn|1.0.0||node_modules/a/node_modules/n/\n" +
+				"b|=> x/b for node_modules/a\nb|=> x/1 for l/node_modules/x\nb|=> x/2 for l/node_modules/x\n"},
+		{"a request for no name in version 1", `"b": "x/b"`, `".b": "x/b"`, "", "syntax"},
+		{"packages of null", `"lockfileVersion": 1,`, `"lockfileVersion": 1, "packages": null,`, "", ""},
+		{"packages with nothing in it", `"lockfileVersion": 1,`, `"lockfileVersion": 1, "packages": {},`, "b|=> x/b for node_modules/a\n", ""},
+	})
+	for _, c := range []struct {
+		has, want string // the package under the name b, and the pin of a request for it
+		requests  []string
+	}{
+		{"b", "b|=> %s\n", []string{
 			"https://e.example/b.tgz", "HTTP://e.example/b", "git+ssh://git@github.com/x/b.git#v1", "git://e.example/b", "github:x/b", "x/b", "x/b#semver:^1.0.0", "git@github.com:x/b.git", "gist:0123",
 			"file:../b", "FILE:b", "../b", "./b", ".b", "..", "/b", "~/b", "C:b", "b.tgz", "b.TAR.GZ", "1.0.0-b.tar", "workspace:*",
 			// tags, one of them in an alias
 			"latest", "next-14", "npm:c@latest", "1.0rc1", "x.1", "1.x.0", "1.x.x.x", "1.0.0.x", "1.0.0-a..b", "~~1.0.0", "9007199254740992.0.0", "1.0.0-" + strings.Repeat("a", 251), strings.Repeat("a", 1021),
 			// ranges and aliases that the pattern leaves out, and texts that npm refuses
 			"1000000000000000.0.0", "01.0.0", "1.0.0-", "1.0.0+b", ">=1.0.0 || next", "1.0.0 ", "1|2", "npm:c", "npm:c1", "npm:.c@1.0.0", "npm:npm:c@1.0.0", " npm:c@1.0.0", "xnpm:c@1.0.0",
-		},
-		"": {
+		}},
+		{"b", "", []string{
 			"", "*", "x", "X", "1", "1.10", "1.10.0", "100000000000000.0.0", "1.x", "1.2.x", "1.x.x", "1.*.*", "1.0.0-rc.1", "1.0.0--0.x-y", "1.0.0-" + strings.Repeat("a", 250),
 			"v1", "^1.0.0", "~1.2", "~>1.2", "~> 1.2", "=1.0.0", ">1", ">=1", "<1", "<=1", "^v1", " 1.0.0", "1.0.0 - 2.0.0", ">=1 <2", "1||2", "1 || 2", "1 ||2", "~1.2 || >=3.0.0-rc.1 <4 || 5.x",
-			"npm:c@^1.0.0", "NPM:@s/c@1.0.0", "npm:c@1 || 2",
-		},
-		"syntax": {"https://e.example/\u0001", "^1.0.0\n", strings.Repeat("a", 1022)},
+		}},
+		{"c", "", []string{"npm:c@^1.0.0", "NPM:c@1.0.0", "npm:c@1 || 2"}},
+		{"@s/c", "", []string{"npm:@s/c@1.0.0"}},
+		// the last three could each look like the request of another package
+		{"b", "syntax", []string{"https://e.example/\u0001", "^1.0.0\n", strings.Repeat("a", 1022), "x/b for lib", "x/b for ", "x/b for"}},
 	} {
-		for _, r := range requests {
+		for _, r := range c.requests {
 			request, _ := json.Marshal(r)
-			ps, err := NPMLock(fmt.Appendf(nil, `{"lockfileVersion":3,"packages":{"lib":{"dependencies":{"b":%s}}}}`, request))
-			if got := show("npm", ps, err); got != strings.Replace(want, "%s", r, 1) {
+			want := c.want
+			if want != "syntax" {
+				want = c.has + "|||node_modules/b/\n" + strings.Replace(want, "%s", r, 1)
+			}
+			ps, err := NPMLock(fmt.Appendf(nil, `{"lockfileVersion":3,"packages":{"":{"dependencies":{"b":%s}},"node_modules/b":{"name":%q}}}`, request, c.has))
+			if got := show("npm", ps, err); got != want {
 				t.Errorf("%q gives %q, want %q", r, got, want)
 			}
 		}
