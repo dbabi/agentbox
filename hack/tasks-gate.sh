@@ -916,7 +916,7 @@ P
 check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and its answer is the end of that, over 60000 bytes, and names the full length" '
   rm -f $W/tf.out; T=$(new 2m < /tmp/tg-p) && wait_end $T 90 && [ "$(field $T end_reason)" = completed ] && read s b u < $W/tf.out && echo "size $s, held $((b * u))" &&
   [ "$s" = 120000015 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T &&
-  n=$(sed -n "1s/^$T: completed, exit 0, the last \([0-9]*\) of 120000015 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] &&
+  n=$(sed -n "1s/^$T: completed, exit 0, the last \([1-9][0-9]*\) of 120000015 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] && [ "$n" -le 65536 ] &&
   { head -c $((n - 15)) /dev/zero | tr "\0" x; printf "\nthe last line\n"; } > /tmp/tg-end && sed 1,3d /tmp/tg-ans | cmp - /tmp/tg-end'
 check "  ... state/ and memory/ are agentbox:agentbox 0700, state.db, its -wal and its -shm 0600; memory/ and a new file in it have the C of chattr +C" '
   rm -f /tmp/tg-attr; [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ] &&
@@ -948,14 +948,14 @@ R=$(( $(stat -f -c "%b * %S" $V) / 10 )); [ $R -ge 4294967296 ] || R=4294967296
 check "  ... a full disk stops no agentboxd: with 2/0's limit at 1 byte a task's writes fail with Disk quota exceeded; agentboxd, killed then, is ready again, the task ends, its answer is there, and the same write still fails" '
   rm -f $W/fd.* && touch $W/fd.run && p=$(systemctl show -P MainPID agentboxd) && T=$(new 5m < /tmp/tg-p) && echo $T > /tmp/tg-tfd && wait_file $W/fd.w 60 && sleep 2 && unfenced &&
   n=$(( $(stat -f -c "%a * %S" $V) + $(q20 referenced) - R )) && echo "2/0 holds $(q20 referenced); fill $n of $(stat -f -c "%a * %S" $V)" && fallocate -l $n $V/tg-fill && btrfs filesystem sync $V &&
-  { i=0; until $B quota check && [ "$(q20 max_referenced)" = 1 ]; do i=$((i+1)); [ $i -lt 15 ] || exit 1; sleep 1; done; } &&
-  sleep 2 && k=$(date +%s%3N) && systemctl kill -s KILL agentboxd.service && again $p &&
+  { i=0; until $B quota check && qfenced false && [ "$(q20 max_referenced)" = 1 ]; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done; } &&
+  sleep 2 && [ "$(systemctl show -P MainPID agentboxd)" = $p ] && k=$(date +%s%3N) && systemctl kill -s KILL agentboxd.service && again $p &&
   rm $W/fd.run && wait_end $T 120 && [ "$(field $T end_reason)" = completed ] && answer $T && [ "$(tail -1 /tmp/tg-ans)" = "the end" ] &&
   ! runuser -u ag-gt -- dd if=/dev/zero of=$W/fd.w bs=4k count=1 conv=fsync 2>/tmp/tg-fd.err && cat /tmp/tg-fd.err && grep -q "Disk quota exceeded$" /tmp/tg-fd.err &&
   awk -v k=$k -f /tmp/tg-fd.awk /tmp/tg-ans'
 rm -f $V/tg-fill $W/fd.*; btrfs filesystem sync $V
 check "  ... with the space free again, rootd gives 2/0 its limit back, and the next task completes" '
-  i=0; until $B quota check >/dev/null && [ "$(q20 max_referenced)" -gt "$(q20 referenced)" ]; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done
+  i=0; until $B quota check >/dev/null && qfenced false && [ "$(q20 max_referenced)" -gt "$(q20 referenced)" ]; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done
   pod ps -a; pod rm -f -i -t 0 task-$(cat /tmp/tg-tfd); echo "echo done > /workspace/tp.done" > /tmp/tg-p && healed'
 rm -f $W/ro.* $W/tf.out $W/tp.done
 

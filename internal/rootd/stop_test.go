@@ -532,10 +532,11 @@ func TestRunAsBounded(t *testing.T) {
 	}
 }
 
-// #950: a dispatch waits longer than the 60 s that agentboxd gives task.start in it (cmd/agentbox, forwardWait), so
-// agentboxd's answer comes first. Any other call to a service has 60 s.
+// #950: a dispatch waits longer than the 60 s that agentboxd gives task.start in it (cmd/agentbox, forwardWait) and the
+// 10 s that each of its two writes to state.db may wait (bus.Open's busy_timeout), so agentboxd's answer comes first. Any
+// other call to a service has 60 s.
 func TestSvcWait(t *testing.T) {
-	if d := svcWait(map[string]any{"call": "dispatch"}); d < 65*time.Second {
+	if d := svcWait(map[string]any{"call": "dispatch"}); d < 85*time.Second {
 		t.Errorf("a dispatch waits %v", d)
 	}
 	if d := svcWait(map[string]any{"call": "revoke"}); d != time.Minute {

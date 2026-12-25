@@ -1205,10 +1205,11 @@ func svcCall(svc string, req map[string]any) (map[string]any, error) {
 }
 
 // svcWait is svcCall's timeout. In a dispatch agentboxd itself waits 60 s for task.start, and stores the task's row before
-// and after that. Its answer has to come first: else a person reads that a task was refused, and it runs (#950).
+// and after that, each time with up to 10 s for SQLite's lock. Its answer has to come first: else a person reads that a
+// task was refused, and it runs (#950).
 func svcWait(req map[string]any) time.Duration {
 	if req["call"] == "dispatch" {
-		return 70 * time.Second
+		return 90 * time.Second
 	}
 	return 60 * time.Second
 }
