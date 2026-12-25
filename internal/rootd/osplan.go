@@ -246,7 +246,7 @@ func (p *osPlanner) fetch(w, etc string, srcs []osplan.Source, prev map[string]t
 	work := filepath.Join(w, "w")
 	status, err := os.ReadFile(p.status)
 	if err == nil {
-		err = p.writeBase(work, status)
+		err = p.writeBase(work, status, true)
 	}
 	if err != nil {
 		return nil, "", err
@@ -291,13 +291,13 @@ func (p *osPlanner) prune(keep []string) {
 }
 
 // writeBase makes work dir w's state/, 0755 under rootd's 0077 umask as _apt passes it, with the base as each unit's apt
-// reads it: its dpkg status and, where the base has them, apt's extended_states, which say what was installed only as a
-// dependency.
-func (p *osPlanner) writeBase(w string, status []byte) error {
+// reads it: its dpkg status and, of the host and where it has them, apt's extended_states, which say what was installed
+// only as a dependency. A workbench's base is an image (#758), so the host's would say nothing of it.
+func (p *osPlanner) writeBase(w string, status []byte, host bool) error {
 	if err := osplan.Mkdirs(w, "state/lists"); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(w, "state", "status"), status, 0o644); err != nil || !host {
 		return err
 	}
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(p.status), "../apt/extended_states")); err == nil {
@@ -413,8 +413,8 @@ type osPkg struct{ name string }
 // each check it skips can only refuse. Nothing downloads.
 //
 // While another OS change runs (osBusy, #29) it is BUSY before anything else. The protected floor (§3.3, #126) judges the
-// packages the request names before the slot and any unit (osfloor.Request),
-// and every entry of the closure before P (osfloor.Check): a refusal leaves no row, object or reservation.
+// packages the request names before the slot and any unit (osfloor.Request), and every entry of the closure before P
+// (osfloor.Check): a refusal leaves no row, object or reservation.
 //
 // os.plan binds a human's request here too (#740), with no agent, slot or receipt; its reinstall has apt plan --reinstall.
 func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
@@ -441,135 +441,164 @@ func (k osPkg) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		p.kick()
 		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.lists_stale", "no apt lists snapshot, or one over 7 days old: a refresh started")
 	}
-	status, err := os.ReadFile(p.status)
-	var inst map[string]string
-	var base *osfloor.Base
-	if err == nil {
-		inst, err = gens.Installed(status)
+	gen, _, err := booted()
+	n, _ := gens.GenNum(gen)
+	if err == nil && n < 1 {
+		err = fmt.Errorf("the box runs generation %q", gen)
 	}
+	in := planIn{op: k.name, kind: osfloor.Pkg, remove: k.name == "os.pkg.remove", reinstall: c.reinstall, pkgs: pkgs, x: x, dir: dir}
 	if err == nil {
-		base, err = osfloor.ParseStatus(status)
+		in.status, err = os.ReadFile(p.status)
 	}
 	if err != nil {
-		log.Printf("%s: the base's dpkg status: %v", k.name, err)
+		log.Printf("%s: the base: %v", k.name, err)
 		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_base")
 	}
-	remove := k.name == "os.pkg.remove"
-	words, bad := osplan.Words(remove, pkgs, x, inst, p.arch)
-	if bad >= 0 {
-		why := pkgs[bad] + ": the apt lists have no such package or version"
-		if remove {
-			why = pkgs[bad] + ": no such package is installed"
-		}
-		return b, denyBecause(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages/" + strconv.Itoa(bad)},
-			Expect: "valid"}), "floor.os_words", why)
-	}
-	kind := osfloor.Pkg
 	if c.protected {
-		kind = osfloor.PkgTest
+		in.kind = osfloor.PkgTest
 	}
-	if no, err := osfloor.Request(kind, remove, pkgs, base); err != nil || len(no) > 0 {
-		return b, k.refused(no, err)
+	if in.tests, err = p.sources(filepath.Join(dir, "etc")); err != nil {
+		return b, refusedClosure(k.name, nil, err)
 	}
-	t, rep := s.admitCAS(c, k.name, cas.Debs, 0) // the slot, before any unit
+	pl, acts, rep := s.planClosure(c, in)
 	if rep != nil {
 		return b, rep
 	}
-	select {
-	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
-	default:
-		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.plan_units", "two plan units run")
-	}
-	gen, _, err := booted()
-	n, _ := gens.GenNum(gen)
-	if err != nil || n < 1 {
-		log.Printf("%s: the booted generation: %q %v", k.name, gen, err)
-		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan_base")
-	}
-	es, debs, acts, err := p.plan(words, c.reinstall, snap, x, dir, status, inst)
-	switch {
-	case errors.Is(err, errNothing):
-		return b, denyBecause(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: k.name, By: "floor", Subject: ops.Subject{Pointer: "/packages"}, Expect: "valid"}),
-			"floor.os_nothing", err.Error())
-	case err != nil:
-		log.Printf("%s: plan: %v", k.name, err)
-		return b, denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osplan", trunc(err.Error(), 900))
-	}
-	pl := osplan.Plan{Kind: osplan.KindHost, BaseGen: int64(n), BaseDpkg: gens.Hash(status), Entries: es, Debs: debs, Lists: snap.Lists(), Snapshot: snap.ID}
-	if err := t.Add(pl.Bytes()); err != nil {
-		return b, casRefusal(k.name, err)
-	}
-	if len(es) > ops.MaxBoundItems {
-		lim := int64(ops.MaxBoundItems)
-		return b, denyBecause(ops.Deny(ops.AdmissionRejected, "closure_too_large", ops.Slots{Op: k.name, By: "floor", Limit: &lim}),
-			"floor.cas_admission", fmt.Sprintf("%d entries, over the %d a closure binds", len(es), ops.MaxBoundItems))
-	}
-	srcs, err := p.sources(filepath.Join(dir, "etc"))
-	var no osfloor.Refusals
+	pl.Kind, pl.BaseGen, pl.Lists, pl.Snapshot = osplan.KindHost, int64(n), snap.Lists(), snap.ID
+	inst, err := gens.Installed(in.status)
 	if err == nil {
-		no, err = osfloor.Check(kind, &pl, base, srcs...)
+		pl.EndState, err = gens.EndState(inst, acts, p.arch)
 	}
-	if err != nil || len(no) > 0 {
-		return b, k.refused(no, err)
-	}
-	if pl.EndState, err = gens.EndState(inst, acts, p.arch); err == nil {
+	if err == nil {
 		b.bound, err = pl.Bound()
 	}
 	if err != nil {
 		log.Printf("%s: bind: %v", k.name, err)
 		return b, deny(floor(ops.EffectFailed, "", k.name), "floor.osplan")
 	}
-	if !c.receipt.IsZero() && s.clock().After(c.receipt.Add(bindDeadline)) { // last: Check asks dpkg about each upgrade
-		return b, denyBecause(floor(ops.Busy, "", k.name), "floor.osplan_deadline", errLate.Error())
-	}
 	return b, nil
 }
 
-// refused is the denial of a closure the protected floor refuses, or can't judge (§3.3, §5.6): the agent gets the code
-// alone. Each refused entry goes in the DENY record's detail, and in the journal, since a task's repeats within a minute
-// share the first one's record (§9).
-func (k osPkg) refused(no osfloor.Refusals, err error) reply {
-	if err != nil {
-		log.Printf("%s: %v", k.name, err)
-		return denyBecause(floor(ops.EffectFailed, "", k.name), "floor.osfloor", trunc(err.Error(), 900))
+// planIn is what planClosure plans: op's packages on a base with dpkg status status, from the lists and apt config of
+// the snapshot at dir, whose index is x.
+type planIn struct {
+	op                string
+	kind              osfloor.Kind
+	remove, reinstall bool
+	pkgs              []string
+	status            []byte
+	x                 *osplan.Index
+	dir               string
+	tests             []osplan.Source // a test box's own origins, which the floor lets give their packages
+}
+
+// planClosure is the part of a closure's binding that a base gives (§3.3 step 1): the host's (osPkg), or a workbench's
+// image (#758). It admits the closure in the content store and returns it with apt's actions, or the refusal.
+func (s *server) planClosure(c *bindCtx, in planIn) (*osplan.Plan, []gens.Action, reply) {
+	p := s.osp
+	invalid := func(i int, rule, why string) reply {
+		ptr := "/packages"
+		if i >= 0 && in.kind != osfloor.Workbench {
+			ptr += "/" + strconv.Itoa(i)
+		}
+		return denyBecause(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: in.op, By: "floor", Subject: ops.Subject{Pointer: ptr}, Expect: "valid"}), rule, why)
 	}
-	log.Printf("%s: the protected floor refuses %s", k.name, no.Text(900))
-	return denyBecause(floor(ops.FloorNever, "protected_package", k.name), "floor.protected_package", no.Text(900))
+	var base *osfloor.Base
+	inst, err := gens.Installed(in.status)
+	if err == nil {
+		base, err = osfloor.ParseStatus(in.status)
+	}
+	if err != nil {
+		log.Printf("%s: the base's dpkg status: %v", in.op, err)
+		return nil, nil, deny(floor(ops.EffectFailed, "", in.op), "floor.osplan_base")
+	}
+	words, bad := osplan.Words(in.remove, in.pkgs, in.x, inst, p.arch)
+	if bad >= 0 {
+		why := in.pkgs[bad] + ": the apt lists have no such package or version"
+		if in.remove {
+			why = in.pkgs[bad] + ": no such package is installed"
+		}
+		return nil, nil, invalid(bad, "floor.os_words", why)
+	}
+	if no, err := osfloor.Request(in.kind, in.remove, in.pkgs, base); err != nil || len(no) > 0 {
+		return nil, nil, refusedClosure(in.op, no, err)
+	}
+	t, rep := s.admitCAS(c, in.op, cas.Debs, 0) // the slot, before any unit
+	if rep != nil {
+		return nil, nil, rep
+	}
+	select {
+	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
+	default:
+		return nil, nil, denyBecause(floor(ops.Busy, "", in.op), "floor.plan_units", "two plan units run")
+	}
+	es, debs, acts, err := p.plan(words, in, inst)
+	switch {
+	case errors.Is(err, errNothing):
+		return nil, nil, invalid(-1, "floor.os_nothing", err.Error())
+	case err != nil:
+		log.Printf("%s: plan: %v", in.op, err)
+		return nil, nil, denyBecause(floor(ops.EffectFailed, "", in.op), "floor.osplan", trunc(err.Error(), 900))
+	}
+	pl := &osplan.Plan{BaseDpkg: gens.Hash(in.status), Entries: es, Debs: debs}
+	if err := t.Add(pl.Bytes()); err != nil {
+		return nil, nil, casRefusal(in.op, err)
+	}
+	if len(es) > ops.MaxBoundItems {
+		lim := int64(ops.MaxBoundItems)
+		return nil, nil, denyBecause(ops.Deny(ops.AdmissionRejected, "closure_too_large", ops.Slots{Op: in.op, By: "floor", Limit: &lim}),
+			"floor.cas_admission", fmt.Sprintf("%d entries, over the %d a closure binds", len(es), ops.MaxBoundItems))
+	}
+	if no, err := osfloor.Check(in.kind, pl, base, in.tests...); err != nil || len(no) > 0 {
+		return nil, nil, refusedClosure(in.op, no, err)
+	}
+	if !c.receipt.IsZero() && s.clock().After(c.receipt.Add(bindDeadline)) { // last: Check asks dpkg about each upgrade
+		return nil, nil, denyBecause(floor(ops.Busy, "", in.op), "floor.osplan_deadline", errLate.Error())
+	}
+	return pl, acts, nil
+}
+
+// refusedClosure is the denial of a closure the protected floor refuses, or can't judge (§3.3, §5.6): the agent gets the
+// code alone. Each refused entry goes in the DENY record's detail, and in the journal, since a task's repeats within a
+// minute share the first one's record (§9).
+func refusedClosure(op string, no osfloor.Refusals, err error) reply {
+	if err != nil {
+		log.Printf("%s: %v", op, err)
+		return denyBecause(floor(ops.EffectFailed, "", op), "floor.osfloor", trunc(err.Error(), 900))
+	}
+	log.Printf("%s: the protected floor refuses %s", op, no.Text(900))
+	return denyBecause(floor(ops.FloorNever, "protected_package", op), "floor.protected_package", no.Text(900))
 }
 
 // errNothing is a request whose closure changes nothing: every package is already as asked.
 var errNothing = errors.New("nothing to install or remove")
 
 // plan runs one plan unit, twice if an unsigned kernel needs its signed image (osplan.Unsigned), in a work dir of its
-// own with the base's dpkg status and snapshot dir's lists and apt config bound read-only, and makes the closure.
-func (p *osPlanner) plan(words []string, reinstall bool, snap *osplan.Snapshot, x *osplan.Index, dir string, status []byte,
-	inst map[string]string) ([]osplan.Entry, []osplan.Deb, []gens.Action, error) {
+// own with the base's dpkg status and the snapshot's lists and apt config bound read-only, and makes the closure.
+func (p *osPlanner) plan(words []string, in planIn, inst map[string]string) ([]osplan.Entry, []osplan.Deb, []gens.Action, error) {
 	w, err := p.temp("plan")
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	defer removeWork("os plan", w)
-	if err := p.writeBase(w, status); err != nil {
+	if err := p.writeBase(w, in.status, in.kind != osfloor.Workbench); err != nil {
 		return nil, nil, nil, err
 	}
-	u := osplan.Unit{Mode: osplan.ModePlan, ID: unitID("plan"), Work: w, Etc: filepath.Join(dir, "etc"), Lists: filepath.Join(dir, "lists"),
-		Exe: p.exe, Arch: p.arch, Reinstall: reinstall}
-	acts, uris, err := osplan.PlanUnit(p.run, u, words, x)
+	u := osplan.Unit{Mode: osplan.ModePlan, ID: unitID("plan"), Work: w, Etc: filepath.Join(in.dir, "etc"), Lists: filepath.Join(in.dir, "lists"),
+		Exe: p.exe, Arch: p.arch, Reinstall: in.reinstall}
+	acts, uris, err := osplan.PlanUnit(p.run, u, words, in.x)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if len(acts) == 0 {
 		return nil, nil, nil, errNothing
 	}
-	es, debs, err := osplan.Closure(acts, uris, x, inst)
+	es, debs, err := osplan.Closure(acts, uris, in.x, inst)
 	return es, debs, acts, err
 }
 
-// debs is the download after approval (§5.2), which the effect runs after the INTENT (osBuild): a debs unit fetches row
-// id's closure (osplan.DebsWords) against its bound snapshot and the base it was planned on into the row's pin's staging
-// dir, cas/.stage/<id>.p; each .deb must have its bound size and hash, with nothing else there; and the tree goes into
-// CAS as the row's debs object, its bytes off the row's reservation. A removal downloads nothing: its tree is empty.
+// debs is the download of an os.pkg row's closure (fetchDebs), once the base is still the one it was planned on.
 func (s *server) debs(id string, p pendingP) (string, error) {
 	pl := s.osp
 	if pl == nil || s.cas == nil {
@@ -590,7 +619,16 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 	if gens.Hash(status) != b.BaseDpkg {
 		return "", fmt.Errorf("os plan: %s: the base's dpkg status is not the one its plan bound", id)
 	}
-	snap := filepath.Join(pl.dir, b.Snapshot)
+	return s.fetchDebs(id, b, filepath.Join(pl.dir, b.Snapshot), status, true)
+}
+
+// fetchDebs is the download after approval (§5.2), which the effect runs after the INTENT: a debs unit fetches row id's
+// closure b (osplan.DebsWords) against its bound snapshot, at snap, and its base, with dpkg status status, into the row's
+// pin's staging dir, cas/.stage/<id>.p; each .deb must have its bound size and hash, with nothing else there; and the
+// tree goes into CAS as the row's debs object, its bytes off the row's reservation. A removal downloads nothing: its tree
+// is empty. host is writeBase's.
+func (s *server) fetchDebs(id string, b osplan.Bound, snap string, status []byte, host bool) (string, error) {
+	pl := s.osp
 	pin, err := s.cas.Pin(id)
 	if err != nil {
 		return "", err
@@ -601,7 +639,7 @@ func (s *server) debs(id string, p pendingP) (string, error) {
 		return "", err
 	}
 	w := filepath.Join(stage, "w") // the pin's staging dir stays 0700; w and its dirs are 0755, as _apt passes them
-	if err := pl.writeBase(w, status); err != nil {
+	if err := pl.writeBase(w, status, host); err != nil {
 		return "", err
 	}
 	if err := osplan.Mkdirs(w, "debs"); err != nil {

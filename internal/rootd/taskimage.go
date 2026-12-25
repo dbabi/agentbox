@@ -42,7 +42,8 @@ const (
 	imageRetry  = 5 * time.Minute // after a failed build; each next retry waits twice as long, at most imageEvery
 	imageRoom   = 12 << 30        // what 2/0 must have free for a build: it took 9.9 GiB at its peak on a test VM
 	loadMax     = 10 * time.Minute
-	imageFailed = "task_image_failed" // the ALERT
+	imageFailed = "task_image_failed"        // the ALERT
+	taskRepo    = "localhost/agentbox-task:" // an agent's podman has the image by this name and its id's first 12 digits
 )
 
 // imageWait is how long a start or an attach waits for the load of its agent's image, below the 60 s that agentboxd and
@@ -57,33 +58,41 @@ type imagePending struct{ why string }
 
 func (p *imagePending) Error() string { return p.why }
 
+// errNoImage is a box that has recorded no task image.
+var errNoImage = &imagePending{"this box has not built its first task image yet: agentbox status shows the state of the build"}
+
 // builtImage is a row of task_images. Its archive is <ID>.tar.
 type builtImage struct {
 	ID, SHA256, Config, Release string
 	Built                       int64
 }
 
-// taskImages keeps the release's task image built, recorded and in the agents' podmans. nil in tasks: they run
-// TaskConfig's image, the stub's or a test's.
+// taskImages keeps the release's task image built, recorded and in the agents' podmans, and there each agent's workbench
+// image beside it (workbench.go). nil in tasks: they run TaskConfig's image, the stub's or a test's.
 type taskImages struct {
 	t       *tasks
 	dir     string                 // TaskImageDir
+	benches string                 // accounts.WorkbenchDir
 	version string                 // this rootd's release
 	release func() (string, error) // its dir
 	build   func(ctx context.Context, rel string, c *build.Context) (build.Image, error)
 	podman  func(max time.Duration, a Account, args ...string) error
 	sync    func()                   // writes what the file systems hold in memory
 	agents  func() ([]string, error) // the active ones
-	recheck chan struct{}            // cap 1: a load found an archive that isn't the recorded one
+	recheck chan struct{}            // cap 1: usable found an archive that isn't the recorded one
 
-	loadMu sync.Mutex            // one load at a time, and no archive goes while one reads it
-	mu     sync.Mutex            // the fields below
-	loaded map[uint32]string     // by an agent's uid: the config digest of the image its podman has
-	failed map[uint32]error      // why its last load failed
-	loads  map[uint32]*imageLoad // its load, waiting or running
-	state  string                // checking (at rootd's start), building, held, failed or ready
-	why    string                // held's or failed's
-	next   time.Time             // the next try
+	// one lock per agent's workbench: a build's, from its Recheck through its RESULT, a rollback's, and that of a load,
+	// which only tries for it. It is taken before loadMu, which a load takes before the agent's starts lock
+	benchLocks keyLocks
+	loadMu     sync.Mutex            // one load at a time, and no archive goes while one reads it
+	mu         sync.Mutex            // the fields below
+	loaded     map[uint32]string     // by an agent's uid: the config digest of the task image its podman has
+	bench      map[uint32]string     // and of its workbench image
+	failed     map[uint32]error      // why its last load failed
+	loads      map[uint32]*imageLoad // its load, waiting or running
+	state      string                // checking (at rootd's start), building, held, failed or ready
+	why        string                // held's or failed's
+	next       time.Time             // the next try
 }
 
 // imageLoad is one agent's load. running, which taskImages.mu guards, is its turn: it holds the agent's starts lock, or is
@@ -96,7 +105,7 @@ type imageLoad struct {
 
 // newTaskImages is the box's: the release current names, built by systemd units.
 func (s *server) newTaskImages() *taskImages {
-	return &taskImages{t: s.tasks, dir: TaskImageDir, version: s.cfg.Version,
+	return &taskImages{t: s.tasks, dir: TaskImageDir, benches: accounts.WorkbenchDir, version: s.cfg.Version,
 		release: func() (string, error) { return filepath.EvalSymlinks(task.Release) },
 		build:   s.buildTaskImage, podman: userPodman, sync: func() { syscall.Sync() },
 		agents: func() ([]string, error) {
@@ -109,7 +118,8 @@ func (s *server) newTaskImages() *taskImages {
 			}
 			return out, err
 		},
-		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, failed: map[uint32]error{}, loads: map[uint32]*imageLoad{}, state: "checking"}
+		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, bench: map[uint32]string{}, failed: map[uint32]error{},
+		loads: map[uint32]*imageLoad{}, state: "checking"}
 }
 
 // buildTaskImage builds the image of context c, the release's at rel, in TaskImageDir: root's, and traverse-only, as
@@ -157,7 +167,7 @@ func imageBackoff(n int) time.Duration {
 	return min(imageRetry<<min(n-1, 10), imageEvery)
 }
 
-// run keeps the image until ctx ends: at once, every imageEvery, when a load finds a broken archive, and after a failure
+// run keeps the image until ctx ends: at once, every imageEvery, when usable finds a broken archive, and after a failure
 // with imageBackoff. Only this loop builds the task image.
 func (m *taskImages) run(ctx context.Context) {
 	for fails := 0; ; {
@@ -177,7 +187,7 @@ func (m *taskImages) run(ctx context.Context) {
 			return
 		default:
 			fails++
-			wait, recheck = imageBackoff(fails), nil // a build that failed waits, whatever a load finds
+			wait, recheck = imageBackoff(fails), nil // a build that failed waits, whatever usable finds
 			m.set("failed", err.Error(), wait)
 			m.alert(err, wait)
 		}
@@ -270,6 +280,18 @@ func (m *taskImages) intact(r builtImage) error {
 	return err
 }
 
+// usable is intact for one that needs the archive, a load or a workbench's bind: run builds a broken one again at once.
+func (m *taskImages) usable(r builtImage) error {
+	err := m.intact(r)
+	if err != nil {
+		select {
+		case m.recheck <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
 // record makes im the image tasks run, and then drops the archive of the one before.
 func (m *taskImages) record(im build.Image) error {
 	tx, err := m.t.db.Begin()
@@ -330,19 +352,42 @@ func (m *taskImages) load(a Account) *imageLoad {
 	if l := m.loads[a.UID]; l != nil {
 		return l
 	}
+	return m.begin(a, nil)
+}
+
+// loadThen is a load of agent a, after any that waits or runs, with then, a change of its workbench, in place of its
+// workbench image's load: so a change works too when that image doesn't load. The caller holds the workbench's lock.
+func (m *taskImages) loadThen(a Account, then func() error) error {
+	for {
+		m.mu.Lock()
+		l := m.loads[a.UID]
+		mine := l == nil
+		if mine {
+			l = m.begin(a, then)
+		}
+		m.mu.Unlock()
+		if <-l.done; mine {
+			return l.err
+		}
+	}
+}
+
+// begin starts a load of agent a, with mu held.
+func (m *taskImages) begin(a Account, then func() error) *imageLoad {
 	l := &imageLoad{done: make(chan struct{})}
 	m.loads[a.UID] = l
 	go func() {
-		cfg, err := m.loadNow(a, l)
+		err := m.loadNow(a, l, then)
 		var p *imagePending
-		failed := err != nil && !errors.As(err, &p)
+		failed := err != nil && then == nil && !errors.As(err, &p) // then's error is its caller's
 		m.mu.Lock()
-		delete(m.failed, a.UID)
-		if l.err = err; err == nil {
-			m.loaded[a.UID] = cfg
-		} else if failed {
+		if then == nil {
+			delete(m.failed, a.UID)
+		}
+		if failed {
 			m.failed[a.UID] = err
 		}
+		l.err = err
 		delete(m.loads, a.UID)
 		m.mu.Unlock()
 		close(l.done)
@@ -353,11 +398,11 @@ func (m *taskImages) load(a Account) *imageLoad {
 	return l
 }
 
-// loadNow gives a's podman the recorded image and returns its config digest, once no other load runs. The agent's starts
-// lock is held, so no start of the agent runs meanwhile, and podman works before the first call (ensurePodman). podman
-// reads an archive only once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box build it again. The image
-// gets its name last, once its files are on the disk: podman takes an image that lost files to a power cut for whole.
-func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
+// loadNow gives a's podman the recorded image, and then its workbench image (loadBench) or then, once no other load runs.
+// The agent's starts lock is held, so no start of the agent runs meanwhile, and podman works before the first call
+// (ensurePodman). podman reads the archive only once its bytes are the recorded ones: IMAGE_RECORD_SHA256 has the box
+// build it again.
+func (m *taskImages) loadNow(a Account, l *imageLoad, then func() error) error {
 	m.loadMu.Lock()
 	defer m.loadMu.Unlock()
 	m.mu.Lock()
@@ -365,27 +410,53 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 	m.mu.Unlock()
 	defer m.t.starts.lock(a.Name)()
 	if m.t.fenced != nil && m.t.fenced() { // the agent's user manager is frozen
-		return "", errHeld
+		return errHeld
 	}
 	r, err := m.recorded()
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", &imagePending{"this box has not built its first task image yet: agentbox status shows the state of the build"}
+		return errNoImage
 	} else if err != nil {
-		return "", err
+		return err
 	}
 	if err := m.t.ensurePodman(a); err != nil {
-		return "", err
+		return err
 	}
-	id := strings.TrimPrefix(r.Config, "sha256:")
-	name := "localhost/agentbox-task:" + id[:12]
-	had := m.podman(30*time.Second, a, "image", "exists", name) == nil
+	held := false
+	if then == nil {
+		if unlock := m.benchLocks.lockWithin(a.Name, 100*time.Millisecond); unlock != nil { // else a build or a rollback runs, which prunes
+			defer unlock()
+			held = true
+			m.pruneBench(a) // first: what goes may be the room for a new task image
+		}
+	}
+	had, err := m.give(a, taskRepo, r.Config, m.archive(r), func() error { return m.usable(r) })
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.loaded[a.UID] = r.Config
+	m.mu.Unlock()
+	if had {
+		m.dropOld(a, r)
+	}
+	if then != nil {
+		return then()
+	}
+	return m.loadBench(a, held)
+}
+
+// give puts image cfg from its archive in a's podman, by the name repo and its id's first 12 digits, unless a's podman
+// has it, as had says. check passes before podman reads the archive; nil: it has. The image gets its name last, once its
+// files are on the disk: podman takes an image that lost files to a power cut for whole. loadNow's locks are held.
+func (m *taskImages) give(a Account, repo, cfg, archive string, check func() error) (had bool, err error) {
+	id := strings.TrimPrefix(cfg, "sha256:")
+	name := repo + id[:12]
+	had = m.podman(30*time.Second, a, "image", "exists", name) == nil
 	if !had {
-		if err := m.intact(r); err != nil {
-			select {
-			case m.recheck <- struct{}{}:
-			default:
+		if check != nil {
+			if err := check(); err != nil {
+				return false, err
 			}
-			return "", err
 		}
 		// what a load left that ended before the name; -f: with the container it ended in. Never while something of the agent's
 		// runs: a call that ran out of time or memory looks like no image, and -f would take a live task's container too
@@ -394,34 +465,33 @@ func (m *taskImages) loadNow(a Account, l *imageLoad) (string, error) {
 			rmi = []string{"rmi", "-i", id}
 		}
 		if err := m.podman(5*time.Minute, a, rmi...); err != nil {
-			return "", err
+			return false, err
 		}
 		t0 := time.Now()
-		if err := m.podman(loadMax, a, "load", "-q", "-i", m.archive(r)); err != nil {
-			return "", err
+		if err := m.podman(loadMax, a, "load", "-q", "-i", archive); err != nil {
+			return false, err
 		}
 		if err := m.podman(30*time.Second, a, "image", "exists", id); err != nil {
-			return "", fmt.Errorf("podman load gave no image %s: %v", id, err)
+			return false, fmt.Errorf("podman load gave no image %s: %v", id, err)
 		}
-		log.Printf("task image: agent %s has %s, loaded in %d s", a.Name, r.Config, int(time.Since(t0).Seconds()))
+		log.Printf("%s: agent %s has %s, loaded in %d s", name, a.Name, cfg, int(time.Since(t0).Seconds()))
 	}
 	// the first container under keep-id has podman copy the image's files to the ids it maps, seconds that no task
 	// should wait for; later ones take that copy
 	if err := m.podman(loadMax, a, "run", "--rm", "--pull=never", "--network=none", "--userns=keep-id", "--read-only", "--cap-drop=all",
-		"--security-opt=no-new-privileges", "--security-opt=seccomp="+m.t.cfg.Seccomp, "--log-driver=none", r.Config, "/usr/bin/true"); err != nil {
-		return "", err
+		"--security-opt=no-new-privileges", "--security-opt=seccomp="+m.t.cfg.Seccomp, "--log-driver=none", cfg, "/usr/bin/true"); err != nil {
+		return had, err
 	}
 	if had {
-		m.dropOld(a, r)
-		return r.Config, nil
+		return true, nil
 	}
 	m.sync()
 	for _, args := range [][]string{{"untag", id}, {"tag", id, name}} { // no name of podman's own beside it: rmi by id takes one at most (dropOld)
 		if err := m.podman(30*time.Second, a, args...); err != nil {
-			return "", err
+			return false, err
 		}
 	}
-	return r.Config, nil
+	return false, nil
 }
 
 // dropOld removes the images recorded before r from a's podman. Only a pass that found r there does it, a day after the
@@ -449,12 +519,17 @@ func (m *taskImages) dropOld(a Account, r builtImage) {
 }
 
 // ready returns once agent a's podman has an image to run, or why it has none: *imagePending past imageWait. It waits for
-// no build, and for no load but a's own that runs: until then a runs the image it has. A start calls it before it
-// registers anything.
+// no build, and for no load but a's own that runs: until then a runs the image it has. An agent with a workbench image
+// waits for that one, as its tasks need what it adds. A start calls it before it registers anything.
 func (m *taskImages) ready(a Account) error {
+	_, w, err := m.current(a)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	l := m.loads[a.UID]
-	ok := m.loaded[a.UID] != "" && (l == nil || !l.running) // a load that runs holds the starts lock, which a launch takes
+	ok := m.loaded[a.UID] != "" && (w.Config == "" || m.bench[a.UID] == w.Config) &&
+		(l == nil || !l.running) // a load that runs holds the starts lock, which a launch takes
 	m.mu.Unlock()
 	if ok {
 		return nil
@@ -476,11 +551,22 @@ func (m *taskImages) ready(a Account) error {
 	}
 }
 
-// of is the image a start of agent a runs, with the agent's starts lock held: the one its podman has.
+// of is the image a start of agent a runs, with the agent's starts lock held: its workbench image, or else the task image
+// its podman has.
 func (m *taskImages) of(a Account) (string, error) {
+	_, w, err := m.current(a)
+	if err != nil {
+		return "", err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if d := m.loaded[a.UID]; d != "" {
+	d := m.loaded[a.UID]
+	if w.Config != "" {
+		if d = w.Config; m.bench[a.UID] != d {
+			d = ""
+		}
+	}
+	if d != "" {
 		return d, nil
 	}
 	return "", &imagePending{"agent " + a.Name + "'s podman has no task image yet: try again in a minute"}
@@ -491,7 +577,7 @@ func (m *taskImages) of(a Account) (string, error) {
 func (s *server) imageLoops(ctx context.Context) {
 	s.sweepPulls() // the task image's archives come through one of them
 	if s.tasks.images != nil {
-		if _, err := s.systemctl("stop", "osbuild-image@*.service", "osbuild-fetch@task-*.service"); err != nil {
+		if _, err := s.systemctl("stop", "osbuild-image@task-*.service", "osbuild-fetch@task-*.service"); err != nil { // a workbench's is its row's (Reconcile)
 			log.Printf("task image: stopping an earlier rootd's build: %v", err)
 		}
 		go s.tasks.images.run(ctx)
