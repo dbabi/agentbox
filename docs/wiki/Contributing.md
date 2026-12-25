@@ -151,6 +151,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/apprun/`, `internal/applog/` | `apprun/` is an app's pod: the unit files rootd writes for it, the network check that runs before any of the app's code, and the relays from the app's socket to its port and from the app to the proxy's socket. `applog/` makes what an agent reads of its app's logs. |
 | `internal/onfailure/` | What the [triage task](Architecture.md#when-things-fail) gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
 | `internal/alarm/` | The timer that makes some replies of rootd and the git service take a fixed minimum time. It fires on time even while Go's garbage collector runs. `alarmtest/` checks that for its tests and the git service's. |
+| `internal/rootd/fetchunit/` | How rootd runs the units that download for it, and how such a unit says that its download failed, so that a mirror that is down leaves no failed unit. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests, and fails one that shows an app's account, uid, port or sub-id. |
 | `apt/` | The release's apt config for the OS planner and the build: `apt.conf`, `preferences`, a `sources.list` for each architecture, and the keyrings of the Ubuntu archive and Tailscale's repository. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
@@ -396,6 +397,7 @@ Then run the gate that covers what you changed:
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
 | `internal/rootd/osplan/`, `apt/`, the `os.pkg` binders in `internal/rootd/` | `hack/osplan-gate.sh`, then `hack/apply-gate.sh tpm2 install setup cycles` |
+| `internal/rootd/fetchunit/` | `hack/image-gate.sh`, then `hack/osplan-gate.sh` |
 | `internal/rootd/osfloor/`, `internal/ops/protected.go` | `hack/osfloor-gate.sh`. For `osfloor/units/`, also `hack/apply-gate.sh tpm2 install setup cycles`. |
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |

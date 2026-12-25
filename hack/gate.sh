@@ -232,7 +232,8 @@ check "seed copy scrubbed"               '[ ! -e /var/log/installer/autoinstall-
 check "disk guard saw exactly one $SER"  '[ "\$(grep -c "agentbox: disk [^ ]* ID_SERIAL=$SER\\\$" /var/log/installer/installer-journal.txt)" = 1 ]'
 check "umount -R left the live installer's /dev/pts and /sys/fs/cgroup" 'grep -q "+ mountpoint -q /sys/fs/cgroup" /var/log/installer/installer-journal.txt'
 check "firstboot script installed from stdin, 0755" '[ "\$(stat -c %a /usr/local/sbin/agentbox-firstboot)" = 755 ] && grep -q "touch /var/lib/agentbox/.firstboot-done" /usr/local/sbin/agentbox-firstboot'
-check "no failed units"                  '[ -z "\$(systemctl --failed --no-legend --plain)" ]'
+bad=\$(systemctl --failed --no-legend --plain | awk '{print \$1}' | paste -sd' ' -) # the FAIL line names them (#919)
+check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 check "dracut builds the initramfs"      'dpkg -s dracut | grep -q "Status: install ok installed"'
 if [ "$BOOT" = bios ]; then
   check "booted by BIOS (no EFI)"        '[ ! -d /sys/firmware/efi ]'
@@ -362,7 +363,8 @@ check "firstboot started what it enabled: every release unit with [Install], and
 # #218: they need nothing reconcile writes, so a failing reconcile, which ends firstboot until its next retry, leaves them up
 check "firstboot started the firewall and the health timer before reconcile" 'f=\$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) h=\$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-health.timer) r=\$(systemctl show -P InactiveExitTimestampMonotonic agentbox-reconcile.service); [ "\$f" -gt 0 ] && [ "\$h" -gt 0 ] && [ "\$f" -lt "\$r" ] && [ "\$h" -lt "\$r" ]'
 check "firstboot leaves no /run copies"  '! ls -d /run/agentbox-firstboot*'
-check "no failed units"                  '[ -z "\$(systemctl --failed --no-legend --plain)" ]'
+bad=\$(systemctl --failed --no-legend --plain | awk '{print \$1}' | paste -sd' ' -) # the FAIL line names them (#919)
+check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 # the boot has finished (first check), so any unit that rewrites grubenv in place has run; GRUB's own save_env moves no mtime
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
