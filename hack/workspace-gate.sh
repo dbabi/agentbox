@@ -1,5 +1,5 @@
 #!/bin/sh
-# Workspace ops gate (PLAN.md row 11-12; ARCHITECTURE.md §4.1, §5.3, §5.4; issue #30) on the local arm64 QEMU VM, none
+# Workspace ops gate (PLAN.md row 11-12; ARCHITECTURE.md §4.1, §5.3, §5.4; issue #30) on the local QEMU VM, none
 # mode, through the real rootd, agentboxd, auditd and the proxy: an agent's workspace.snapshot and workspace.restore,
 # and the one lock per workspace they share with a task's start snapshot and an undo's restore.
 #   hack/workspace-gate.sh [install|release|hold|restore|phone ...]   default: install hold restore phone
@@ -67,7 +67,7 @@ upfwd() { [ -f "$VM/workspace-gate.fwd" ] && running && return 0; ! running || v
   { AGENTBOX_VM_FWD=$UP_PORT hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle
   touch "$VM/workspace-gate.fwd"; }
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/wg/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/wg/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # vcheck NAME: stdin runs as root on the VM, after the helpers; PASS if it exits 0. pcheck NAME: the same after the
 # phone gate's helpers too (hack/phone-gate/lib.sh, in /run/wg/phone.sh, its files in /run/wg); its state is phone
 # status's, rowst a row's

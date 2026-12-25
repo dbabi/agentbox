@@ -1,7 +1,7 @@
 #!/bin/sh
-# Week 4 op registry gate (PLAN.md row 4, ARCHITECTURE.md §5.1) on the local QEMU VM, arm64 UEFI, none mode.
+# Week 4 op registry gate (PLAN.md row 4, ARCHITECTURE.md §5.1) on the local QEMU VM, UEFI, none mode.
 #   hack/registry-gate.sh [uefi|bios] [install|checks ...]   default: both, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the release's gen/ files reach the
 #          box by the real path (make release, install.sh).
 # checks   rootd and agentboxd start on the shipped gen/ and each logs the match with the registry digest, the one

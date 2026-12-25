@@ -80,7 +80,8 @@ func TestTasksGateLiveInventory(t *testing.T) {
 
 // TestTasksGatePIDTakeover runs tasks-gate.sh's #125 check as root, under dash in a new PID namespace, with a setpriv
 // that sleeps 0.5 s before it drops to the agent uid, as on a busy host. Until the drop, the process at the dead pause
-// process's PID is root's, so the check must wait for its exec of sleep before it reads the owner (#169).
+// process's PID is root's, so the check must wait for its exec of sleep before it reads the owner (#169). When another
+// process keeps the PID, the check tries again with the next pause process.
 func TestTasksGatePIDTakeover(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		t.Skip("needs root on Linux, for ns_last_pid, setpriv and a PID namespace")
@@ -106,15 +107,21 @@ func TestTasksGatePIDTakeover(t *testing.T) {
 	}
 	reused, pp := filepath.Join(dir, "reused"), filepath.Join(dir, "pause.pid")
 	check := strings.ReplaceAll(string(m[1]), "/tmp/tg-reused", reused)
-	// dash is PID 1 of the namespace, and its child sleep stands in for the pause process; all of them die with it
-	script := "PATH=" + dir + ":$PATH PP=" + pp + " U=70001\nsleep 600 </dev/null >/dev/null 2>&1 & echo $! > $PP\n(eval \"$1\")"
-	if out, err := exec.Command("unshare", "--pid", "--fork", "--mount-proc", "dash", "-c", script, "dash", check).CombinedOutput(); err != nil {
-		t.Fatalf("the check failed: %v\n%s", err, out)
-	}
-	p, _ := os.ReadFile(pp)
-	r, err := os.ReadFile(reused)
-	if err != nil || string(r) != string(p) {
-		t.Fatalf("the check wrote %q (%v), want the pause PID %q", r, err, p)
+	// dash is PID 1 of the namespace, and its child sleep, which upod starts, stands in for the pause process; all of
+	// them die with it. No process of the namespace can kill PID 1, so a pause.pid that names it is a PID that stays taken
+	for _, first := range []string{"upod", "echo 1 > $PP"} {
+		script := "PATH=" + dir + ":$PATH PP=" + pp + " U=70001\nupod() { sleep 600 </dev/null >/dev/null 2>&1 & echo $! > $PP; }\n" + first + "\n(eval \"$1\")"
+		if out, err := exec.Command("unshare", "--pid", "--fork", "--mount-proc", "dash", "-c", script, "dash", check).CombinedOutput(); err != nil {
+			t.Fatalf("%s: the check failed: %v\n%s", first, err, out)
+		}
+		p, _ := os.ReadFile(pp)
+		r, err := os.ReadFile(reused)
+		if err != nil || string(r) != string(p) || string(r) == "1\n" {
+			t.Fatalf("%s: the check wrote %q (%v), want the PID %q of a pause process", first, r, err, p)
+		}
+		if err := os.Remove(reused); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Git service gate (PLAN.md row 7-8; ARCHITECTURE.md §5.2, §5.3, §6.3; issues #19 and #105, and the git items of
-# PROPOSALS-v5.3 C-G4) on the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
+# PROPOSALS-v5.3 C-G4) on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
 # and rootless podman.
 #   hack/git-gate.sh [install|release|checks|floor|admit|batch ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so agentbox-git, its units, the hook
