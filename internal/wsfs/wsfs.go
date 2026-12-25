@@ -20,6 +20,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -280,6 +281,10 @@ func readNames(fd int, rel string, take func([]string) error) ([]string, error) 
 }
 
 func (w *walk) entry(rel, name string, dir int, st *unix.Stat_t) Entry {
+	return Entry{Rel: rel, Name: name, Mode: fileMode(st), UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir, walk: w}
+}
+
+func fileMode(st *unix.Stat_t) fs.FileMode {
 	m := fs.FileMode(st.Mode & 0o777)
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFDIR:
@@ -295,7 +300,7 @@ func (w *walk) entry(rel, name string, dir int, st *unix.Stat_t) Entry {
 	case unix.S_IFBLK:
 		m |= fs.ModeDevice
 	}
-	return Entry{Rel: rel, Name: name, Mode: m, UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir, walk: w}
+	return m
 }
 
 var openFn = openat // tests swap in openatNames
@@ -347,7 +352,7 @@ func openDir(dir int, name string) (int, error) {
 // ReadFile reads the regular file rel (slash-separated, below root) in full. Any symlink, "..", or absolute path on
 // the way is refused, and so is a file over max bytes.
 func ReadFile(root, rel string, max int64) ([]byte, error) {
-	f, err := openBelow(root, rel)
+	f, err := Open(root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +363,7 @@ func ReadFile(root, rel string, max int64) ([]byte, error) {
 // ReadTail reads the last max bytes of the regular file rel, which it opens as ReadFile does, and says whether the file
 // has more before them.
 func ReadTail(root, rel string, max int64) (b []byte, cut bool, err error) {
-	f, err := openBelow(root, rel)
+	f, err := Open(root, rel)
 	if err != nil {
 		return nil, false, err
 	}
@@ -371,16 +376,47 @@ func ReadTail(root, rel string, max int64) (b []byte, cut bool, err error) {
 	return b, at > 0, err
 }
 
-func openBelow(root, rel string) (*File, error) {
-	if rel == "" || strings.HasPrefix(rel, "/") || slices.Contains(strings.Split(rel, "/"), "..") {
-		return nil, &fs.PathError{Op: "open", Path: rel, Err: fs.ErrInvalid}
-	}
-	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+// Open opens the regular file rel for reading, with what ReadFile refuses on the way refused.
+func Open(root, rel string) (*File, error) {
+	fd, err := openRoot(root, rel)
 	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: root, Err: err}
+		return nil, err
 	}
 	defer unix.Close(fd)
 	return openFile(fd, rel)
+}
+
+// Lstat is the type and the permissions of what is at rel, found as Open finds it. A symlink at rel is one.
+func Lstat(root, rel string) (fs.FileMode, error) {
+	fd, err := openRoot(root, rel)
+	if err != nil {
+		return 0, err
+	}
+	defer unix.Close(fd)
+	dir, name := path.Split(rel)
+	if dir != "" {
+		if fd, err = openDir(fd, path.Clean(dir)); err != nil {
+			return 0, &fs.PathError{Op: "openat2", Path: dir, Err: err}
+		}
+		defer unix.Close(fd)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return 0, &fs.PathError{Op: "fstatat", Path: rel, Err: err}
+	}
+	return fileMode(&st), nil
+}
+
+// openRoot opens root, for rel to be opened from it.
+func openRoot(root, rel string) (int, error) {
+	if rel == "" || strings.HasPrefix(rel, "/") || slices.Contains(strings.Split(rel, "/"), "..") {
+		return -1, &fs.PathError{Op: "open", Path: rel, Err: fs.ErrInvalid}
+	}
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, &fs.PathError{Op: "open", Path: root, Err: err}
+	}
+	return fd, nil
 }
 
 // ReadAll reads the whole file, refusing one that is, or grows, over max bytes. It takes as much memory as the file has

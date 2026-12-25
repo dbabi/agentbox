@@ -6,9 +6,11 @@ package controlpaths
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -58,6 +60,16 @@ func Changed(changed []string) []string {
 	return out
 }
 
+// Spend is told what a piece of work takes, in the bytes that it reads or looks through, and the path that it is for: its
+// error ends the work. Work that is no reading counts as the bytes that take about as long (#920).
+type Spend func(at string, n int) error
+
+// LookCost is what it takes to find out what the entry at rel is, and which of the dirs above it are control paths.
+func LookCost(rel string) int { return 1<<10 + len(rel)*(strings.Count(rel, "/")+1)/4 }
+
+// OpenCost is what it takes to open what is at rel, or to find nothing there.
+func OpenCost(rel string) int { return 4<<10 + 8*len(rel) }
+
 // Roots are the dirs that are control paths by content, not by name: each venv (a dir holding pyvenv.cfg, whatever its
 // name, the workspace root included), each git dir a .git file or link or a commondir file leads to, and each bare repo
 // (a dir holding HEAD and either objects and refs or a commondir, links counted). They are workspace-relative; "." is
@@ -71,6 +83,8 @@ type Roots struct {
 
 	ws       string // the workspace dir
 	gitBytes int    // of GitDirs' paths
+	// Venvs and GitDirs again: a look at a path takes as long as the path is deep, not as the workspace has git dirs (#920)
+	venvs, gitDirs map[string]bool
 }
 
 // Is reports whether p is a control path by name or under a root: in a venv its pyvenv.cfg, bin/ (the interpreter
@@ -79,8 +93,8 @@ func (r Roots) Is(p string) bool {
 	if Is(p) {
 		return true
 	}
-	for _, v := range r.Venvs {
-		if rest, ok := Under(p, v); ok && (rest == "pyvenv.cfg" || rest == "bin" || strings.HasPrefix(rest, "bin/") || strings.HasSuffix(rest, ".pth")) {
+	for v := innermost(p, r.venvs); v != ""; v = innermost(v, r.venvs) {
+		if rest, _ := Under(p, v); rest == "pyvenv.cfg" || rest == "bin" || strings.HasPrefix(rest, "bin/") || strings.HasSuffix(rest, ".pth") {
 			return true
 		}
 	}
@@ -89,14 +103,19 @@ func (r Roots) Is(p string) bool {
 
 // GitDir returns the innermost git dir root that p is inside, or "": a git dir planted in another one's objects is its
 // own git dir, with its own config.
-func (r Roots) GitDir(p string) string {
-	in := ""
-	for _, g := range r.GitDirs {
-		if _, ok := Under(p, g); ok && (in == "" || depth(g) > depth(in)) {
-			in = g
+func (r Roots) GitDir(p string) string { return innermost(p, r.gitDirs) }
+
+// innermost returns the innermost of dirs that p is below, or "".
+func innermost(p string, dirs map[string]bool) string {
+	for i := strings.LastIndexByte(p, '/'); i > 0; i = strings.LastIndexByte(p[:i], '/') {
+		if dirs[p[:i]] {
+			return p[:i]
 		}
 	}
-	return in
+	if _, ok := Under(p, "."); ok && dirs["."] {
+		return "."
+	}
+	return ""
 }
 
 // Inert reports whether p is in the objects, history or refs (GitInert) of the innermost git dir it is in, a .git dir
@@ -135,8 +154,8 @@ func Under(p, root string) (string, bool) {
 // It also fails on a .git or commondir file it can't read in full (gitFileCap) or whose path is not plain (gitPath).
 // The agent picks how many of all these the workspace has, so FindRoots fails with a *wsfs.TreeError once what it keeps
 // of them passes the walk's bound (wsfs.Entry.Keep), or maxGitDirs.
-func FindRoots(ws string) (Roots, error) {
-	r := Roots{Links: map[string]string{}, ws: ws}
+func FindRoots(ws string, spend Spend) (Roots, error) {
+	r := Roots{Links: map[string]string{}, ws: ws, venvs: map[string]bool{}, gitDirs: map[string]bool{}}
 	common := map[string]string{} // dir: the path the commondir file in it names
 	head, objects, refs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	type gitfile struct{ g, file, dir string } // a gitdir: line g in file, in the workspace dir dir
@@ -148,9 +167,13 @@ func FindRoots(ws string) (Roots, error) {
 			return nil, err
 		}
 		defer f.Close()
-		return f.ReadAll(gitFileCap)
+		b, err := f.ReadAll(gitFileCap)
+		return b, cmp.Or(err, spend(e.Rel, OpenCost(e.Rel)+len(b)))
 	}
 	err := wsfs.Walk(ws, func(e wsfs.Entry) error {
+		if err := spend(e.Rel, LookCost(e.Rel)); err != nil {
+			return err
+		}
 		dir, link := path.Dir(e.Rel), e.Mode&fs.ModeSymlink != 0
 		kept := len(e.Rel) + EntryCost
 		if link {
@@ -182,7 +205,7 @@ func FindRoots(ws string) (Roots, error) {
 			r.Docs = append(r.Docs, e.Rel)
 			kept = len(e.Rel) + DocCost
 		case e.Name == "pyvenv.cfg":
-			r.Venvs = append(r.Venvs, dir)
+			r.venvs[dir] = true
 		case e.Name == ".git" || e.Name == "commondir":
 			b, err := read(e)
 			if err != nil {
@@ -208,7 +231,7 @@ func FindRoots(ws string) (Roots, error) {
 	}
 	trees := Trees(r.Links, nil)
 	for _, g := range gitfiles {
-		if err := r.add(trees, g.g, g.file, g.dir); err != nil {
+		if err := r.add(trees, spend, g.g, g.file, g.dir); err != nil {
 			return r, err
 		}
 	}
@@ -216,7 +239,7 @@ func FindRoots(ws string) (Roots, error) {
 	// dir; a linked commondir or pyvenv.cfg is read the same way
 	for _, l := range linked {
 		dir, name := path.Dir(l), path.Base(l)
-		t, rel, _, err := Resolve(Workspace+"/"+l, trees)
+		t, rel, _, err := Resolve(Workspace+"/"+l, trees, l, spend)
 		switch {
 		case err != nil:
 			return r, r.stop(l, err)
@@ -225,10 +248,13 @@ func FindRoots(ws string) (Roots, error) {
 		case t < 0:
 			continue // the session's image: read-only, and nothing in it persists
 		case name == "pyvenv.cfg":
-			r.Venvs = append(r.Venvs, dir)
+			r.venvs[dir] = true
 			continue
 		}
 		b, err := wsfs.ReadFile(ws, rel, gitFileCap)
+		if err := spend(l, OpenCost(rel)+len(b)); err != nil {
+			return r, err
+		}
 		switch {
 		case errors.Is(err, wsfs.ErrNotRegular) || errors.Is(err, fs.ErrNotExist):
 			if name == ".git" { // a dir: the git dir itself
@@ -245,7 +271,7 @@ func FindRoots(ws string) (Roots, error) {
 		case err != nil:
 			return r, r.stop(l, err)
 		case ok && name == ".git":
-			if err := r.add(trees, g, l, dir); err != nil {
+			if err := r.add(trees, spend, g, l, dir); err != nil {
 				return r, err
 			}
 		case ok:
@@ -256,33 +282,32 @@ func FindRoots(ws string) (Roots, error) {
 	// its objects and refs in it or in the dir its commondir names; a .git dir is a control path by name already
 	for d := range head {
 		if _, c := common[d]; (objects[d] && refs[d] || c) && path.Base(d) != ".git" {
-			r.GitDirs = append(r.GitDirs, d)
+			r.gitDirs[d] = true
 		}
 	}
 	// git reads config, hooks and info from the dir a git dir's commondir names
 	for d, g := range common {
-		if Is(d) || slices.Contains(r.GitDirs, d) || r.GitDir(d) != "" {
-			if err := r.add(trees, g, path.Join(d, "commondir"), d); err != nil {
+		if Is(d) || r.gitDirs[d] || r.GitDir(d) != "" {
+			if err := r.add(trees, spend, g, path.Join(d, "commondir"), d); err != nil {
 				return r, err
 			}
 		}
 	}
-	slices.Sort(r.GitDirs)
-	r.GitDirs = slices.Compact(r.GitDirs)
+	r.Venvs, r.GitDirs = slices.Sorted(maps.Keys(r.venvs)), slices.Sorted(maps.Keys(r.gitDirs))
 	// git reads a git dir's config and config.worktree, not a hook or a branch of that name
 	r.Configs = slices.DeleteFunc(r.Configs, func(c string) bool {
-		return path.Base(path.Dir(c)) != ".git" && !slices.Contains(r.GitDirs, path.Dir(c))
+		return path.Base(path.Dir(c)) != ".git" && !r.gitDirs[path.Dir(c)]
 	})
 	return r, nil
 }
 
 // add records the git dir that g, a path the git file file in the workspace dir dir names, leads to in a session.
-func (r *Roots) add(trees []Tree, g, file, dir string) error {
+func (r *Roots) add(trees []Tree, spend Spend, g, file, dir string) error {
 	p := g
 	if !path.IsAbs(g) {
 		p = Workspace + "/" + dir + "/" + g // not path.Join: git resolves a ".." after a link from the link's target
 	}
-	t, rel, _, err := Resolve(p, trees)
+	t, rel, _, err := Resolve(p, trees, file, spend)
 	switch {
 	case err != nil:
 		return r.stop(file, err)
@@ -312,7 +337,7 @@ func (r *Roots) gitDir(file, rel string) error {
 	if r.gitBytes += len(rel); r.gitBytes > maxGitDirs {
 		return &wsfs.TreeError{Root: r.ws, Path: file, Why: "leads to a git dir, and the git dirs' paths take more than the 16 MiB agentbox holds"}
 	}
-	r.GitDirs = append(r.GitDirs, rel)
+	r.gitDirs[rel] = true
 	return nil
 }
 
@@ -578,13 +603,20 @@ var (
 // opaque tree it enters first (-1 for neither: the session's image), the path in that tree ("." for its root), and
 // the session path of each link it followed. More than MaxLinks links is an error, as it is for the kernel, and so is a
 // path that passes through one of more than maxNames names or maxResolved bytes: no tree that a walk took in has it, and
-// a link of a few bytes can lead to one of 160 KiB.
-func Resolve(p string, trees []Tree) (int, string, []string, error) {
-	todo, cur, names := strings.Split(p, "/"), "/", 0
+// a link of a few bytes can lead to one of 160 KiB. The work, which spend can end, is for from: a path of a few bytes can
+// lead through 40 links of 4 KiB each, below a dir of 64 KiB (#920).
+func Resolve(p string, trees []Tree, from string, spend Spend) (int, string, []string, error) {
+	todo, cur, names := []string{p}, "/", 0 // todo is what is left of p, then of each link that it leads through
 	var via []string
 	for len(todo) > 0 {
-		c := todo[0]
-		todo = todo[1:]
+		if err := spend(from, len(cur)+128); err != nil {
+			return -1, "", via, err
+		}
+		last := len(todo) - 1
+		c, rest, more := strings.Cut(todo[last], "/")
+		if todo[last] = rest; !more {
+			todo = todo[:last]
+		}
 		switch c {
 		case "", ".":
 			continue
@@ -605,7 +637,7 @@ func Resolve(p string, trees []Tree) (int, string, []string, error) {
 			if path.IsAbs(l) {
 				cur, names = "/", 0
 			}
-			todo = append(strings.Split(l, "/"), todo...)
+			todo = append(todo, l)
 			continue
 		}
 		if cur, names = next, names+1; names > maxNames || len(cur) > maxResolved {
