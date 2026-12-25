@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -1154,13 +1155,13 @@ func (k *keyLocks) lockWithin(key string, d time.Duration) (unlock func()) {
 	if d <= 0 {
 		return nil
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	return k.take(key, t.C)
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return k.take(key, ctx.Done())
 }
 
-// take takes key's lock, or nothing once give fires: a nil give never does.
-func (k *keyLocks) take(key string, give <-chan time.Time) (unlock func()) {
+// take takes key's lock, or nothing once give closes: a nil give never does.
+func (k *keyLocks) take(key string, give <-chan struct{}) (unlock func()) {
 	k.mu.Lock()
 	if k.m == nil {
 		k.m = map[string]*keyLock{}

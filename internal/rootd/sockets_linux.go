@@ -151,6 +151,7 @@ func (s *server) serve(name string, c *net.UnixConn) {
 		log.Printf("%s: refused peer uid=%d groups=%v: %v", name, p.uid, p.groups, err)
 		return
 	}
+	p.gone = func(done <-chan struct{}) bool { return hungUp(c, done) }
 	limit := maxLine
 	if name == sockGate {
 		limit = maxGateLine
