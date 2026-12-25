@@ -90,7 +90,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	p := attach.AgentPaths(root, r.Name, id)
 	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
 	// writes session-home
-	cur, err := attach.Controls(p)
+	cur, err := s.controls(r.Name, p, func(done <-chan struct{}) bool { return hungUp(c, done) })
 	var changed []string
 	if err == nil {
 		changed, err = attach.ControlChanges(s.db, r.Name, cur)
