@@ -717,6 +717,8 @@ If they fail, the firmware starts the ones in `EFI/BOOT`, the path that it looks
 
 A new GRUB that starts and then hangs does not fall back by itself. Pick the disk itself in the firmware's boot menu: that starts the old boot loader, unless the new shim has revoked it.
 
+If the EFI system partition can't be mounted, the box still boots. The mount is then a failed unit, so no change commits until you repair it.
+
 ### A new shim that refuses a kernel
 
 A new shim can refuse the kernel of an older generation, because the key that signed it was revoked.
