@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"encoding/hex"
@@ -46,6 +47,7 @@ type osUnits struct {
 	words  []string                         // the last debs unit's words
 	reinst []string                         // the mode of each unit with --reinstall
 	hold   chan struct{}                    // a lists unit waits for it to close
+	date   string                           // each InRelease's Date, "" for one of 19 December 2026
 	fail   error
 }
 
@@ -229,7 +231,7 @@ func (r *osUnits) lists(dir string, srcs []osplan.Source) {
 			fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
 			os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
 		}
-		rel := fmt.Sprintf("Suite: %s\nDate: Sat, 19 Dec 2026  3:57:29 UTC\nSHA256:\n%s", s.Dist(), sums.String())
+		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, "Sat, 19 Dec 2026  3:57:29 UTC"), sums.String())
 		os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
 	}
 }
@@ -591,6 +593,13 @@ func TestOSReads(t *testing.T) {
 	if got := list(); got != kept+"]}" {
 		t.Errorf("os.generations = %s", got)
 	}
+	committedEntry = func() (string, error) { return "agentbox-gen-2-7.0.0-40-generic", nil } // apt put 7.0.0-43 there since
+	booted = func() (string, string, error) { return "gen-2", "7.0.0-40-generic", nil }
+	if got, want := list(), strings.Replace(kept, "7.0.0-43", "7.0.0-40", 1)+"]}"; got != want {
+		t.Errorf("os.generations with a newer kernel in the committed generation = %s, want %s", got, want)
+	}
+	committedEntry = func() (string, error) { return "agentbox-gen-2-7.0.0-43-generic", nil }
+	booted = func() (string, string, error) { return "gen-2", "7.0.0-43-generic", nil }
 	r.s.osb.doomed = func([]int) ([]int, error) { return nil, errors.New("grubenv") } // unknown: it lists each one there is
 	if got := list(); got != kept+`,{"booted":false,"committed":false,"gen":3,"kernel":"7.0.0-44-generic"}]}` {
 		t.Errorf("os.generations with an unreadable grubenv = %s", got)

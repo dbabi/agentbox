@@ -71,7 +71,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			refuse("%v", err)
 			return
 		}
-		if rep := s.tasks.imageGate("agent.attach", a); rep != nil { // no image to run yet (#757)
+		rep := s.tasks.kernelGate() // no agent starts on this kernel (#116)
+		if rep == nil {
+			rep = s.tasks.imageGate("agent.attach", a) // no image to run yet (#757)
+		}
+		if rep != nil {
 			log.Printf("agent.attach %s: refused: %v: %v", r.Name, rep["reason"], rep["error"])
 			c.Write(encode(rep))
 			return
