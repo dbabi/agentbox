@@ -18,8 +18,10 @@ check "python3 makes a venv with pip, and sqlite3 answers" '
 check "node, npm and npx" '[ "$(node -p "6*7")" = 42 ] && is npm --version && is npx --version'
 check "tmux runs a session" 'tmux -f /dev/null new-session -d -s t "echo in-tmux >t.out; sleep 5" && sleep 1 && grep -qx in-tmux t.out; r=$?; tmux kill-server; exit $r'
 check "ps lists the shell" 'ps -A -o pid=,ppid=,args= | grep -q "[t]askimage-tools\|[s]h"'
-check "the agent CLIs: claude, codex and its code mode host, and opencode" 'claude --version | grep -q "(Claude Code)" && codex --version | grep -q "^codex-cli " && [ -x "$(command -v codex-code-mode-host)" ] &&
-  opencode --version | grep -q "^opencode v2"'
+# only CLI TEXT: its --version prints that text alone, with N for a version. taskrun runs no CLI that prints more (#122)
+only() { v=$("$1" --version | sed -E "s/[0-9]+\.[0-9]+\.[0-9]+/N/"); echo "$1: $v"; [ "$v" = "$2" ]; }
+check "the agent CLIs: claude, codex and its code mode host, and opencode" 'only claude "N (Claude Code)" && only codex "codex-cli N" && [ -x "$(command -v codex-code-mode-host)" ] &&
+  only opencode "opencode vN"'
 check "uv makes a venv, and ast-grep matches code" '
   is uvx --version && uv venv -q --offline u && u/bin/python -c "print(1)" && ast-grep run -p "std::cout << \$A" -l cpp src/m.cc | grep -q built'
 check "go builds and runs a program with no download" '
