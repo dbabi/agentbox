@@ -360,10 +360,13 @@ func TestCallRetries(t *testing.T) {
 }
 
 // #397: a connection the gate closes before any reply byte, as each service closes one past its 64 refusals at once
-// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. The stand-in
-// closes the first connection unread, the second once it read the request, and answers the third. A reply cut off
-// after its first byte is not sent again: the gate had taken the call.
+// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. So is one that it
+// leaves with no reply, as while its disk stalls (#950). The stand-in closes the first connection unread, the second once it
+// read the request, leaves the third, and answers the fourth. A reply cut off after its first byte is not sent again: the
+// gate had taken the call.
 func TestCallRetriesUnanswered(t *testing.T) {
+	defer func(d time.Duration) { replyWait = d }(replyWait)
+	replyWait = 100 * time.Millisecond
 	sock := filepath.Join(t.TempDir(), "gate.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -382,6 +385,8 @@ func TestCallRetriesUnanswered(t *testing.T) {
 			switch i {
 			case 0, 1:
 			case 2:
+				io.Copy(io.Discard, c) // until taskrun gives up
+			case 3:
 				c.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopped":"completed"}}` + "\n"))
 			default:
 				c.Write([]byte(`{"jsonrpc":"2.0",`))
@@ -393,8 +398,8 @@ func TestCallRetriesUnanswered(t *testing.T) {
 	var slept []time.Duration
 	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
 		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
-	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second}) {
-		t.Fatalf("two connections closed unanswered, then a reply: %v after %v", err, slept)
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
+		t.Fatalf("two connections closed unanswered, one left so, then a reply: %v after %v", err, slept)
 	}
 	slept = nil
 	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err == nil || len(slept) != 0 {

@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -75,6 +76,7 @@ type Runner struct {
 // task's own processes hold every connection the gate serves it at once (#115). So is BROKER_UNAVAILABLE{gate}: the
 // gate's database gave no prompt, or took no result, and this result is the only copy (#950). So is a connection the gate
 // closes before any reply byte: past its 64 refusals at once, across every task, it closes one with no reply (§2.1, #397).
+// And so is one that gets no reply within replyWait, from a gate whose disk stalls (#950).
 // Each call taskrun makes is safe to send twice: task.fetch and task.probed change nothing more, and only the first
 // task.result counts.
 func (r *Runner) Call(method string, params, out any) error {
@@ -97,13 +99,16 @@ func (r *Runner) Call(method string, params, out any) error {
 // errBusy is a denial that says the gate can't take the call now, and names no fault of the call's (Call).
 var errBusy = errors.New("gate")
 
-// errUnanswered is a connection the gate closed before any reply byte.
-var errUnanswered = errors.New("gate closed the connection unanswered")
+// errUnanswered is a connection the gate closed, or left for replyWait, before any reply byte.
+var errUnanswered = errors.New("gate left the call unanswered")
 
-// unanswered is err as errUnanswered if it says the gate closed the connection: EOF, ECONNRESET or EPIPE, from a write
-// or a read before any reply byte. Else it is nil.
+// replyWait is how long one try waits for the gate's reply; tests shorten it.
+var replyWait = 60 * time.Second
+
+// unanswered is err as errUnanswered if it says the gate closed the connection or that replyWait passed: EOF, ECONNRESET,
+// EPIPE or a timeout, from a write or a read before any reply byte. Else it is nil.
 func unanswered(err error) error {
-	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return fmt.Errorf("%w: %v", errUnanswered, err)
 	}
 	return nil
@@ -121,7 +126,7 @@ func (r *Runner) call(req []byte, out any) error {
 		return err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(60 * time.Second))
+	c.SetDeadline(time.Now().Add(replyWait))
 	if _, err := c.Write(append(req, '\n')); err != nil {
 		if u := unanswered(err); u != nil {
 			return u
@@ -384,15 +389,21 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 			syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
 		}
 	}()
+	var mu sync.Mutex // held for a free, and for the read of the end: an orphan's next 50 MB must not free it in between
 	go func() {
 		for range time.Tick(250 * time.Millisecond) {
-			if err := freeOldest(f, maxHeld); err != nil {
+			mu.Lock()
+			err := freeOldest(f, maxHeld)
+			mu.Unlock()
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "taskrun: the output file keeps all that the CLI prints:", err)
 				return
 			}
 		}
 	}()
 	code := reap(cmd.Process.Pid)
+	mu.Lock()
+	defer mu.Unlock()
 	fi, err := f.Stat() // never a seek: the CLI and its orphans write at the one offset of the file they share with it
 	if err != nil {
 		return code, err.Error(), 0
