@@ -778,6 +778,7 @@ var executors = map[string]executor{
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// their binder plans the closure (#739); their effect builds it as a generation and reboots into its trial (#29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
+	"workbench.add_package": benchAdd{}, // plans on the agent's image (#758), and builds the next one of it
 	// a new generation with one unit enabled or disabled, and a kept one, each booted as a trial the same way (#743)
 	"os.unit.enable": osUnitOp{"enable"}, "os.unit.disable": osUnitOp{"disable"}, "os.rollback": osRollback{},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
@@ -806,6 +807,7 @@ type bindCtx struct {
 	receipt time.Time   // the request's, a submit's only: a deploy's bind ends by receipt + 50 s (#747)
 	// os.plan's (#740): apt's --reinstall, and AGENTBOX_TEST_OS_PROTECTED's leave to change protected packages
 	reinstall, protected bool
+	agent                string // whose workbench a human's request is for (workbench.plan, #758); row names an ask's
 }
 
 // skipped reports a check quote mode skips, and whether this is quote mode.
