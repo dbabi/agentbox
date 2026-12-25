@@ -36,6 +36,7 @@ const (
 	unitInputs  = "/tmp/in"
 	unitBase    = "/tmp/base.tar"
 	unitSeccomp = "/tmp/seccomp.json"
+	unitDebs    = "/tmp/debs"    // a workbench's, in place of the release
 	unitContext = "/tmp/context" // the archives' unit: the release's image/task
 )
 
@@ -63,6 +64,9 @@ type Unit struct {
 	Release, Inputs, Base, Seccomp string
 	Work, Exe, Arch                string
 	Config                         string // the base's config digest, sha256:<hex>
+	// A workbench build (#758) has these in place of Release: the hash of the closure it adds, and that closure's .debs,
+	// a tree in CAS. Its Inputs holds the closure (closureFile) and an empty debs/, where its container sees that tree.
+	Closure, Debs string
 }
 
 var (
@@ -110,12 +114,19 @@ func (u Unit) Argv() ([]string, error) {
 	if !reConfig.MatchString(u.Config) {
 		return nil, fmt.Errorf("osbuild-image: bad base config %.80q", u.Config)
 	}
-	a, err := argv("osbuild-image", u.ID, u.Arch, u.Work, Props(), [][2]string{{u.Exe, unitExe}, {u.Release, unitRelease},
+	from, cmd := [2]string{u.Release, unitRelease}, []string{"osbuild", "image", "build-task", "--arch", u.Arch}
+	if u.Closure != "" {
+		if !reSum.MatchString(u.Closure) || u.Release != "" {
+			return nil, fmt.Errorf("osbuild-image: bad closure %.80q", u.Closure)
+		}
+		from, cmd = [2]string{u.Debs, unitDebs}, []string{"osbuild", "image", "build-workbench", "--closure", u.Closure}
+	}
+	a, err := argv("osbuild-image", u.ID, u.Arch, u.Work, Props(), [][2]string{{u.Exe, unitExe}, from,
 		{u.Inputs, unitInputs}, {u.Base, unitBase}, {u.Seccomp, unitSeccomp}})
 	if err != nil {
 		return nil, err
 	}
-	return append(a, "osbuild", "image", "build-task", "--arch", u.Arch, "--base", u.Config), nil
+	return append(append(a, cmd...), "--base", u.Config), nil
 }
 
 // argv is the systemd-run of a unit of template, up to its command: props, its work dir and its read-only binds.
@@ -236,7 +247,7 @@ func Run(arch, cfg string) error {
 	return build(paths{release: unitRelease, inputs: unitInputs, base: unitBase, seccomp: unitSeccomp, work: unitWork}, arch, cfg, podman)
 }
 
-type paths struct{ release, inputs, base, seccomp, work string }
+type paths struct{ release, inputs, base, seccomp, work, debs, exe string }
 
 // podman is the unit's: its store in the work dir, so under data/images and inside 2/0, with overlay, as btrfs's own
 // driver would make a subvolume a layer, outside 2/0. A RUN step's cgroup is build/ in the unit's (Props): --cgroup-parent
@@ -260,10 +271,7 @@ func podman(args ...string) error {
 }
 
 // build checks every input again, where nothing can change it: the context against the release's SHA256SUMS, each
-// archive against its pin, each .deb against the sums rootd kept, and the base (image.Load). Then it builds with no
-// network, no pull and no cache, FROM the base's config digest, and saves the image as an OCI archive. One layer
-// (--squash-all): podman 5.7 writes it through the id map, but a new layer of its own with the host's ids, from
-// UIDBase on, which no agent's podman can unpack.
+// archive against its pin, each .deb against the sums rootd kept, and the base. Then it makes the image.
 func build(p paths, arch, cfg string, podman func(args ...string) error) error {
 	c, err := ReadContext(p.release)
 	if err != nil {
@@ -287,13 +295,21 @@ func build(p paths, arch, cfg string, podman func(args ...string) error) error {
 	if err := checkDir(filepath.Join(p.inputs, debsDir), debs); err != nil {
 		return err
 	}
+	return p.make(c.Files, cfg, podman)
+}
+
+// make checks the base (image.Load) and builds the Containerfile of files, its context, with no network, no pull and no
+// cache, FROM the base's config digest. A RUN step sees the inputs at /in, and binds, each host:container, read-only too.
+// It saves the image as an OCI archive of one layer (--squash-all): podman 5.7 writes that one through the id map, but a
+// new layer of its own with the host's ids, from UIDBase on, which no agent's podman can unpack.
+func (p paths) make(files map[string][]byte, cfg string, podman func(args ...string) error, binds ...string) error {
 	ctx := filepath.Join(p.work, "context")
 	for _, d := range []string{ctx, filepath.Join(p.work, "tmp")} { // tmp is podman's TMPDIR (Props)
 		if err := os.Mkdir(d, 0o755); err != nil {
 			return err
 		}
 	}
-	for n, b := range c.Files {
+	for n, b := range files {
 		if err := os.WriteFile(filepath.Join(ctx, n), b, 0o644); err != nil {
 			return err
 		}
@@ -302,9 +318,12 @@ func build(p paths, arch, cfg string, podman func(args ...string) error) error {
 		return fmt.Errorf("the base: %w", err)
 	}
 	ids, iid := fmt.Sprintf("0:%d:65536", UIDBase), filepath.Join(p.work, "iid")
-	if err := podman("build", "--pull=never", "--network=none", "--no-cache", "--squash-all", "--format=oci", "--from="+cfg,
-		"--userns-uid-map="+ids, "--userns-gid-map="+ids, "--security-opt=seccomp="+p.seccomp, "-v", p.inputs+":/in:ro",
-		"--iidfile", iid, "-f", filepath.Join(ctx, Containerfile), ctx); err != nil {
+	args := []string{"build", "--pull=never", "--network=none", "--no-cache", "--squash-all", "--format=oci", "--from=" + cfg,
+		"--userns-uid-map=" + ids, "--userns-gid-map=" + ids, "--security-opt=seccomp=" + p.seccomp}
+	for _, b := range append([]string{p.inputs + ":/in"}, binds...) {
+		args = append(args, "-v", b+":ro")
+	}
+	if err := podman(append(args, "--iidfile", iid, "-f", filepath.Join(ctx, Containerfile), ctx)...); err != nil {
 		return err
 	}
 	b, err := readFile(iid, 128)

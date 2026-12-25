@@ -1,5 +1,5 @@
 #!/bin/sh
-# Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local arm64 QEMU VM, none
+# Signed approvals gate (PLAN.md row 9-10; ARCHITECTURE.md §5.3, §5.4; issue #343) on the local QEMU VM, none
 # mode, through the real seed, firstboot, reconcile and sshd.
 #   hack/sign-gate.sh [install|release|checks|sshsig|laptop|heads ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so the seed's approver file, the
@@ -186,15 +186,15 @@ sys.exit(not (len(lines) == n and list(last) == ["box", "id", "h", "segment", "s
               stat.S_IMODE(os.stat(f).st_mode) == 0o600 and stat.S_IMODE(os.stat(os.path.dirname(f)).st_mode) == 0o700))
 PY
 }
-# lap_cli CHECK HOST...: $L/agentbox from the release's CLI archive for the Mac, once minisign verifies it, a check
+# lap_cli CHECK HOST...: $L/agentbox from the release's CLI archive for this host, once minisign verifies it, a check
 # named CHECK; stubs for git, less, more and vi and a logging ssh-keygen in $L/bin; and $L/ssh.conf with a block for
 # each HOST, each the VM as boxadmin with the VM key
 lap_cli() {
-  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') arch=$(uname -m)
-  [ "$arch" != x86_64 ] || arch=amd64
-  cli=$VM/release/agentbox-cli-$ver-darwin-$arch.tar.gz
-  hcheck "$1: the release's CLI archive for darwin/$arch verifies with the release key, its target in the trusted comment" \
-    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver darwin/$arch' && tar -xzf '$cli' -C '$L' agentbox"
+  ver=$(hack/vm.sh ssh 'basename "$(readlink -f /var/lib/agentbox/current)"') os=$(uname -s | tr A-Z a-z) arch=$(uname -m)
+  case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+  cli=$VM/release/agentbox-cli-$ver-$os-$arch.tar.gz
+  hcheck "$1: the release's CLI archive for $os/$arch verifies with the release key, its target in the trusted comment" \
+    sh -c "minisign -Vm '$cli' -p '$VM/keys/minisign.pub' | grep -qx 'Trusted comment: agentbox-cli $ver $os/$arch' && tar -xzf '$cli' -C '$L' agentbox"
   [ -x "$L/agentbox" ] || die "no agentbox from $cli"
   for p in git less more vi; do printf '#!/bin/sh\necho %s >> "%s/ran"\nexit 1\n' "$p" "$L" > "$L/bin/$p"; done
   printf '#!/bin/sh\necho "ssh-keygen $*" >> "%s/keygen"\nexec /usr/bin/ssh-keygen "$@"\n' "$L" > "$L/bin/ssh-keygen"

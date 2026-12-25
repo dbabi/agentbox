@@ -30,20 +30,20 @@ import (
 // osUnits stand in for the osbuild-fetch@ units, and count each mode's runs. A lists unit writes the lists of pkgs
 // (each origin's main Packages, and plain InRelease files, which the test's gpgv passes as signed by the origin's key);
 // a plan unit writes plans' simulation and URIs for its words, else an Inst of each word's newest listed version over the
-// base's and a Remv of each name-; a debs unit writes each name=version word's .deb, then debs' files over them, and apt's partial
-// dir and lock.
+// base's and a Remv of each name-, but nothing for a word the base has in that version; a debs unit writes each
+// name=version word's .deb, then debs' files over them, and apt's partial dir and lock.
 type osUnits struct {
 	mu     sync.Mutex
 	runs   map[string]int
 	pkgs   map[string]string
-	plans  map[string][2]string // words joined by a space: sim.txt, uris.txt
-	vers   map[string][2]string // a word's version and .deb bytes for the plan it makes
-	inst   map[string]string    // the base's version of each installed package
-	tests  []osplan.TestOrigin  // the planner's test origins, whose lists a lists unit writes too
-	debs   map[string]string    // a file name and the bytes a debs unit writes there
-	words  []string             // the last debs unit's words
-	reinst []string             // the mode of each unit with --reinstall
-	hold   chan struct{}        // a lists unit waits for it to close
+	plans  map[string][2]string             // words joined by a space: sim.txt, uris.txt
+	vers   map[string][2]string             // a word's version and .deb bytes for the plan it makes
+	snap   func(etc string) []osplan.Source // the sources of a unit on an image's base, by its apt config dir; nil: the host's (#758)
+	tests  []osplan.TestOrigin              // the planner's test origins, whose lists a lists unit writes too
+	debs   map[string]string                // a file name and the bytes a debs unit writes there
+	words  []string                         // the last debs unit's words
+	reinst []string                         // the mode of each unit with --reinstall
+	hold   chan struct{}                    // a lists unit waits for it to close
 	fail   error
 }
 
@@ -54,6 +54,11 @@ func pkgStanza(name, ver, body string) string {
 		len(body), sha(body), sha5(body))
 }
 
+// planBase is the dpkg status of withPlanner's base.
+const planBase = "Package: hello\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.10-5\n\n" +
+	"Package: curl\nStatus: install ok installed\nArchitecture: arm64\nVersion: 7.0\n\n" +
+	"Package: jq\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.6\n\n"
+
 // withPlanner gives s a planner whose units are osUnits, a gpgv, a dpkg and a booted generation for the test, and a
 // content store if it has none. Its snapshot lists hello (2.10-5, and 2.10-6 in resolute-security), curl, jq and big; its base
 // has hello 2.10-5, curl 7.0 and jq 1.6, so every word D-G4's cases send passes (quote_prop_test.go).
@@ -62,8 +67,7 @@ func withPlanner(t *testing.T, s *server, dir string) *osUnits {
 	u := &osUnits{runs: map[string]int{}, plans: map[string][2]string{},
 		pkgs: map[string]string{"ubuntu/resolute": pkgStanza("hello", "2.10-5", "hello5") + pkgStanza("big", "1.0", "0123456789") +
 			pkgStanza("curl", "8.0", "curl8") + pkgStanza("jq", "1.7", "jq17"), "ubuntu/resolute-security": pkgStanza("hello", "2.10-6", "hello6")},
-		vers: map[string][2]string{"hello": {"2.10-6", "hello6"}, "big": {"1.0", "0123456789"}, "curl": {"8.0", "curl8"}, "jq": {"1.7", "jq17"}},
-		inst: map[string]string{"hello": "2.10-5", "curl": "7.0", "jq": "1.6"}}
+		vers: map[string][2]string{"hello": {"2.10-6", "hello6"}, "big": {"1.0", "0123456789"}, "curl": {"8.0", "curl8"}, "jq": {"1.7", "jq17"}}}
 	saved, savedOlder, savedBooted := osplan.Gpgv, osfloor.Older, booted
 	t.Cleanup(func() { osplan.Gpgv, osfloor.Older, booted = saved, savedOlder, savedBooted })
 	osfloor.Older = func(a, b string) (bool, error) { return osplan.CompareVersions(a, b) < 0, nil }
@@ -82,9 +86,7 @@ func withPlanner(t *testing.T, s *server, dir string) *osUnits {
 	os.MkdirAll(filepath.Dir(status), 0o755)
 	os.MkdirAll(filepath.Dir(ext), 0o755)
 	os.WriteFile(ext, []byte("Package: jq\nArchitecture: arm64\nAuto-Installed: 1\n\n"), 0o644)
-	os.WriteFile(status, []byte("Package: hello\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.10-5\n\n"+
-		"Package: curl\nStatus: install ok installed\nArchitecture: arm64\nVersion: 7.0\n\n"+
-		"Package: jq\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.6\n\n"), 0o644)
+	os.WriteFile(status, []byte(planBase), 0o644)
 	if s.cas == nil {
 		d := filepath.Join(dir, "cas")
 		os.Mkdir(d, 0o755)
@@ -135,41 +137,45 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	if _, err := u.Argv(); err != nil {
 		return err
 	}
-	for _, f := range []string{"status", "extended_states"} { // each mode's apt reads the base it was given
-		if b, err := os.ReadFile(filepath.Join(u.Work, "state", f)); err != nil || len(b) == 0 {
+	srcs, err := osplan.Sources(u.Etc, u.Arch, r.tests)
+	base := []string{"status", "extended_states"} // each mode's apt reads the base it was given
+	if r.snap != nil {
+		if ss := r.snap(u.Etc); ss != nil {
+			srcs, base = ss, base[:1] // an image keeps no extended_states
+		}
+	}
+	if err != nil {
+		return err
+	}
+	var status []byte
+	for i, f := range base {
+		b, err := os.ReadFile(filepath.Join(u.Work, "state", f))
+		if err != nil || len(b) == 0 {
 			return fmt.Errorf("%s unit: the base's %s: %q, %v", u.Mode, f, b, err)
 		}
+		if i == 0 {
+			status = b
+		}
+	}
+	if _, err := os.Stat(filepath.Join(u.Work, "state", "extended_states")); err == nil && len(base) == 1 {
+		return fmt.Errorf("%s unit: an image's base has the host's extended_states", u.Mode)
 	}
 	if fail != nil {
 		return fail
 	}
 	switch u.Mode {
 	case osplan.ModeLists:
-		srcs, err := osplan.Sources(u.Etc, u.Arch, r.tests)
+		r.lists(filepath.Join(u.Work, "state", "lists"), srcs)
+	case osplan.ModePlan:
+		inst, err := gens.Installed(status)
 		if err != nil {
 			return err
 		}
-		dir := filepath.Join(u.Work, "state", "lists")
-		for _, s := range srcs {
-			var sums strings.Builder
-			for _, c := range s.Components {
-				body := ""
-				if c == "main" {
-					body = r.pkgs[s.Suite]
-				}
-				p := c + "/binary-arm64/Packages"
-				fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
-				os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
-			}
-			rel := fmt.Sprintf("Suite: %s\nDate: Sat, 19 Dec 2026  3:57:29 UTC\nSHA256:\n%s", s.Dist(), sums.String())
-			os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
-		}
-	case osplan.ModePlan:
 		out, ok := r.plans[strings.Join(u.Words, " ")]
 		if !ok {
 			for _, w := range u.Words {
 				if name, rm := strings.CutSuffix(w, "-"); rm {
-					out[0] += fmt.Sprintf("Remv %s [%s]\n", name, r.inst[name])
+					out[0] += fmt.Sprintf("Remv %s [%s]\n", name, inst[name+":arm64"])
 					continue
 				}
 				name := strings.Split(w, "=")[0]
@@ -178,7 +184,9 @@ func (r *osUnits) unit(u osplan.Unit) error {
 					return fmt.Errorf("no plan for %q", u.Words)
 				}
 				old := ""
-				if o := r.inst[name]; o != "" {
+				if o := inst[name+":arm64"]; o == v[0] && !u.Reinstall {
+					continue
+				} else if o != "" {
 					old = "[" + o + "] "
 				}
 				out[0] += fmt.Sprintf("Inst %s %s(%s x [arm64])\n", name, old, v[0])
@@ -204,6 +212,24 @@ func (r *osUnits) unit(u osplan.Unit) error {
 		r.mu.Unlock()
 	}
 	return nil
+}
+
+// lists writes the lists of pkgs from srcs into dir, as apt names them.
+func (r *osUnits) lists(dir string, srcs []osplan.Source) {
+	for _, s := range srcs {
+		var sums strings.Builder
+		for _, c := range s.Components {
+			body := ""
+			if c == "main" {
+				body = r.pkgs[s.Suite]
+			}
+			p := c + "/binary-arm64/Packages"
+			fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
+			os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
+		}
+		rel := fmt.Sprintf("Suite: %s\nDate: Sat, 19 Dec 2026  3:57:29 UTC\nSHA256:\n%s", s.Dist(), sums.String())
+		os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
+	}
 }
 
 // refreshed waits for p's running refresh, if one runs, to end.
@@ -384,9 +410,6 @@ func TestOSPkgBind(t *testing.T) {
 // closure the floor can't judge is EFFECT_FAILED. A test origin's package asks on a test box.
 func TestOSPkgFloor(t *testing.T) {
 	r := newOSRig(t)
-	for n, v := range map[string]string{"nftables": "1.1.6-1", "libnftables1": "1.1.6-1", "libc-bin": "2.43"} {
-		r.inst[n] = v
-	}
 	st, _ := os.ReadFile(r.s.osp.status)
 	st = append(st, "Package: nftables\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.1.6-1\nDepends: libnftables1 (= 1.1.6-1)\n\n"+
 		"Package: libnftables1\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.1.6-1\n\n"+

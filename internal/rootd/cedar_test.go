@@ -172,10 +172,10 @@ func TestCedarDeny(t *testing.T) {
 			t.Errorf("Cedar's %s: replied %s, task_denials %q", c.code, got.JSON(), row)
 		}
 	}
-	d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "workbench.add_package", By: "cedar"})
-	pkgs := map[string]any{"packages": []any{"pandoc"}}
-	if got := denialOf(t, "workbench.add_package", pkgs, g.cedarOp("workbench.add_package", pkgs, "deny", "", &d, appendixD().Digest())); got.Code != "FLOOR_NEVER" || got.What != "never_available" {
-		t.Errorf("workbench.add_package, which has no executor: %s", got.JSON())
+	d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: "bus.task.claim", By: "cedar"})
+	claim := map[string]any{"taskId": "t"}
+	if got := denialOf(t, "bus.task.claim", claim, g.cedarOp("bus.task.claim", claim, "deny", "", &d, appendixD().Digest())); got.Code != "FLOOR_NEVER" || got.What != "never_available" {
+		t.Errorf("bus.task.claim, which has no executor: %s", got.JSON())
 	}
 	if g.asks() != 0 || len(g.calls) != 0 || strings.Contains(g.chain(), `"type":"INTENT"`) {
 		t.Fatalf("a Cedar Deny made %d asks, %d agentbox-git calls or an INTENT", g.asks(), len(g.calls))

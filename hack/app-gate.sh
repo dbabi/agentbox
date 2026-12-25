@@ -1,6 +1,6 @@
 #!/bin/sh
 # App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747,
-# #748, #27, #750, #749, #752) on the local arm64 QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
+# #748, #27, #750, #749, #752) on the local QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
 # with a fake agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress, then its
 # exposure on the tailnet, then its logs, rollback and removal.
 #   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure|lifecycle ...]
@@ -146,10 +146,10 @@ copylib() { { echo 'mkdir -p /run/ag && cat > /run/ag/lib.sh <<"AGEOF"'; cat hac
 failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 B=/var/lib/agentbox/current/bin/agentbox
 # box CMD: CMD as root on the VM, after the box half's helpers; its stdout
-box() { { echo ". /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+box() { { echo ". /run/ag/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # xcheck NAME and xbox CMD: vcheck and box with the phone gate's helpers (hack/phone-gate/lib.sh) too
 xcheck() { if { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi; }
-xbox() { { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; echo "$1"; } | root 2>>"$LOG"; }
+xbox() { { echo ". /run/ag/phone.sh; . /run/ag/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 # hcheck, standin, guestbin, laptop, confirm, lapprove and the browser: the Mac's half of the phone gate
 # shellcheck source=hack/phone-gate/host.sh
 . hack/phone-gate/host.sh
@@ -161,7 +161,7 @@ approve() { sig=$(mktemp "$VM/sig.XXXXXX") && printf %s "$(box "h $2")" | ssh-ke
 # rowid NAME: the pending id a check stored as $G/NAME.id
 rowid() { box "cat \$G/$1.id"; }
 # probe: hack/app-gate/probe, built for the guest, at /tmp/app-probe on the VM
-probe() { GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
+probe() { GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$VM/app-probe" ./hack/app-gate/probe || die "build the probe"
   hack/vm.sh ssh 'cat > /tmp/app-probe' < "$VM/app-probe" || die "copy the probe"; }
 reboot_vm() { old=$(bootid); echo 'systemctl reboot' | root >/dev/null 2>&1 || :; wait_boot "$old" 900 || die "no SSH after the reboot"; settle; }
 # rsetup: the runtime stages' box, once a boot: rootd starts tasks with no launch, agentboxd takes the sh CLI; agents ra
@@ -202,7 +202,7 @@ vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
 esetup() {
   if [ -z "${RPID:-}" ]; then
     K="$VM/app-egress" TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-    rm -rf "$K" && mkdir -p "$K" && go build -o "$K/registry" ./hack/proxy-gate/registry && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns ||
+    rm -rf "$K" && mkdir -p "$K" && go build -o "$K/registry" ./hack/proxy-gate/registry && GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns ||
       die "build the fake registry and gate-dns"
     "$K/registry" -listen "127.0.0.1:$RP" -token "$TOKEN" -ca "$K/ca.pem" -log "$K/registry.log" >>"$LOG" 2>&1 & RPID=$!
     trap 'kill $RPID 2>/dev/null; cp "$K/registry.log" "$VM/app-gate-registry.log" 2>/dev/null || :' EXIT

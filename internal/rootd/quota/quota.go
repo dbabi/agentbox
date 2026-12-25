@@ -428,8 +428,8 @@ func Verify() error {
 
 // Qgroup is one row of `btrfs qgroup show`. A zero limit means none.
 type Qgroup struct {
-	Rfer, MaxRfer, MaxExcl uint64
-	Parents                []string
+	Rfer, Excl, MaxRfer, MaxExcl uint64
+	Parents                      []string
 }
 
 func (q Qgroup) hasParent(p string) bool {
@@ -523,6 +523,7 @@ func parseShow(b []byte) (map[string]Qgroup, error) {
 			ID      string          `json:"qgroupid"`
 			Rfer    json.RawMessage `json:"referenced"`
 			MaxRfer json.RawMessage `json:"max_referenced"`
+			Excl    json.RawMessage `json:"exclusive"`
 			MaxExcl json.RawMessage `json:"max_exclusive"`
 			Parents []string        `json:"parents"`
 		} `json:"qgroup-show"`
@@ -542,6 +543,9 @@ func parseShow(b []byte) (map[string]Qgroup, error) {
 		var err error
 		if q.Rfer, err = strconv.ParseUint(strings.Trim(string(r.Rfer), `"`), 10, 64); err != nil {
 			return nil, fmt.Errorf("quota: %s referenced %s", r.ID, r.Rfer)
+		}
+		if q.Excl, err = strconv.ParseUint(strings.Trim(string(r.Excl), `"`), 10, 64); err != nil {
+			return nil, fmt.Errorf("quota: %s exclusive %s", r.ID, r.Excl)
 		}
 		if q.MaxRfer, err = lim(r.MaxRfer); err != nil {
 			return nil, fmt.Errorf("quota: %s max_referenced %s", r.ID, r.MaxRfer)
@@ -605,6 +609,27 @@ func AgentMax(size uint64) uint64 { return size / 4 }
 
 // AgentQgroup is agent N's level-1 qgroup.
 func AgentQgroup(n int) string { return "1/" + strconv.Itoa(n) }
+
+// AgentRoom is how many bytes agent n's stores can still take: what its 1/N has left, or 2/0 if that is less (#758).
+func AgentRoom(n int) (uint64, error) {
+	qs, err := Show()
+	if err != nil {
+		return 0, err
+	}
+	return agentRoom(qs, n)
+}
+
+func agentRoom(qs map[string]Qgroup, n int) (uint64, error) {
+	q, p := qs[AgentQgroup(n)], qs[Parent]
+	if q.MaxExcl == 0 {
+		return 0, fmt.Errorf("quota: %s has no limit", AgentQgroup(n))
+	}
+	room := q.MaxExcl - min(q.MaxExcl, q.Excl)
+	if p.MaxRfer > 0 {
+		room = min(room, p.MaxRfer-min(p.MaxRfer, p.Rfer))
+	}
+	return room, nil
+}
 
 // EnsureAgent puts agent n's subvolumes in its own qgroup 1/N under 2/0 (§4.1), idempotently. limit 0 keeps the
 // limit 1/N already has, or sets AgentMax on a new one. Call it before the subvolumes hold data, or run Settle after:

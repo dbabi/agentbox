@@ -45,10 +45,10 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 // refused BUSY (nothing ran; a batch member BATCH_ABORTED), and one with a RESULT takes its state, an indeterminate one
 // with its re-offer (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd:
 // the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360), a file.write's by its
-// file's hash (#28), and an app.rollback's by its app's row (#752). Then nothing in a batch runs again (§5.2 Batches):
-// each batch row left approved or executing ends with its members (settleBatch), or once the sweep has settled a member
-// still executing. Then each task block an undo held goes, but an executing row's. Each row claimed after it is this
-// process's own execution (#528).
+// file's hash (#28), an app.rollback's by its app's row (#752), and a workbench build's by its own (#758). Then nothing
+// in a batch runs again (§5.2 Batches): each batch row left approved or executing ends with its members (settleBatch),
+// or once the sweep has settled a member still executing. Then each task block an undo held goes, but an executing
+// row's. Each row claimed after it is this process's own execution (#528).
 func (s *server) reconcileStart() {
 	if err := s.upgradeRows(); err != nil {
 		log.Printf("pending rows of an earlier release: %v; the next start tries again", err)
@@ -71,6 +71,8 @@ func (s *server) reconcileStart() {
 			log.Printf("pending %s: a file.write with an INTENT alone: %v", id, s.reconcileRow(id)) // settled by the file's hash, its temp gone (#28)
 		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='app.rollback'`, id)) == 1:
 			log.Printf("pending %s: a rollback with an INTENT alone: %v", id, s.reconcileRow(id)) // before a deploy can move the row again (#752)
+		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')=?`, id, benchOp)) == 1:
+			log.Printf("pending %s: a workbench build with an INTENT alone: %v", id, s.reconcileRow(id)) // its unit stops before a load reads the agent's workbench (#758)
 		}
 	}
 	for _, id := range s.pendingIDs(`state IN ('approved','executing') AND json_extract(op, '$.name') = 'ask.batch'`) {

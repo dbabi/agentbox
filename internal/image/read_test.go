@@ -63,6 +63,7 @@ func TestReadFile(t *testing.T) {
 		{"another file's whiteout", [][]byte{under, filled(t, reg("var/lib/dpkg/.wh.status-old", ""))}, "one", false},
 		{"a symlink there", [][]byte{under, filled(t, entry{name, "/etc/x", tar.TypeSymlink})}, "", false},
 		{"a hard link there", [][]byte{under, filled(t, entry{name, "etc/x", tar.TypeLink})}, "", false},
+		{"a dir there", [][]byte{under, filled(t, d(name+"/"))}, "", false},
 		{"a symlink above it", [][]byte{under, filled(t, entry{"var/lib", "/etc", tar.TypeSymlink})}, "", false},
 		{"over the limit", [][]byte{filled(t, reg(name, strings.Repeat("x", 65)))}, "", false},
 	} {
@@ -75,6 +76,16 @@ func TestReadFile(t *testing.T) {
 			t.Errorf("%s: %q %v", c.what, b, err)
 		}
 	}
+	// several at once, each from its own layer, or none when one is missing (#758)
+	p := write(t, Build([][]byte{under, filled(t, reg("etc/y", "y")), filled(t, reg("etc/.wh.x", ""))}, Config{Architecture: "arm64", OS: "linux"}, "x"))
+	if bs, err := ReadFiles(p, 64, name, "etc/y"); err != nil || len(bs) != 2 || string(bs[name]) != "one" || string(bs["etc/y"]) != "y" {
+		t.Errorf("two files: %q %v", bs, err)
+	}
+	for _, gone := range []string{"etc/x", "etc/z"} { // one a layer hides, one no layer has
+		if bs, err := ReadFiles(p, 64, "etc/y", gone, name); bs != nil || !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), gone) {
+			t.Errorf("with %s: %q %v", gone, bs, err)
+		}
+	}
 	// a gzip layer, as a pulled base has
 	var z bytes.Buffer
 	zw := gzip.NewWriter(&z)
@@ -85,7 +96,7 @@ func TestReadFile(t *testing.T) {
 	delete(fsys, blobPath(m.Layers[0].Digest))
 	fsys[blobPath(digest(z.Bytes()))] = z.Bytes()
 	m.Layers[0] = descriptor{MediaType: layerGzip, Digest: digest(z.Bytes()), Size: int64(z.Len())}
-	p := write(t, reseal(fsys, x, m))
+	p = write(t, reseal(fsys, x, m))
 	if b, err := ReadFile(p, name, 64); err != nil || string(b) != "one" {
 		t.Errorf("a gzip layer: %q %v", b, err)
 	}
