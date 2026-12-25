@@ -88,7 +88,8 @@ setup() { $B workbench setup dc > $N/setup 2>&1; r=$?; cat $N/setup; [ $r = 0 ] 
 held() { was=$(sq 'select count(*) from task_registry'); $B workbench setup dc > $N/setup 2>&1; r=$?; cat $N/setup; [ $r != 0 ] && grep -q "\"reason\":\"$1\"" $N/setup && [ "$(sq 'select count(*) from task_registry')" = "$was" ]; }
 end() { sq "select coalesce(end_reason, '') from task_registry where task=?" "$(cat $N/task)"; }
 ended() { [ -n "$(end)" ]; }
-said() { journalctl -b -o cat --no-pager "_SYSTEMD_USER_UNIT=agentbox-task-$(cat $N/task).service"; }
+# said: agentbox task result of the setup's task, in $N/said: how it ended, who wrote the rest, an empty line, what it printed
+said() { $B task result --task "$(cat $N/task)" > $N/said; r=$?; cat $N/said; return $r; }
 # ran UNITS: a unit whose name matches started this boot, as systemd says
 ran() { journalctl -b -o cat --no-pager | grep -E "^Started osbuild-($1)"; }
 taint() { db $M/audit/taint.db 'select tainted, source from taint where subject=?' "$1"; }
@@ -189,7 +190,7 @@ put app/.devcontainer/devcontainer.json <<'DC'
 		"where": "echo ${containerWorkspaceFolder} >> order",
 		"ask": ["sh", "tools/ask.sh"],
 	},
-	"onCreateCommand": "echo onCreate >> order && pwd > dir",
+	"onCreateCommand": "echo onCreate >> order && pwd > dir && echo out && echo err >&2",
 	"updateContentCommand": ["sh", "-c", "echo update >> order; printf '%s\\n' \"$@\" > args", "x", "it's", "a \"b\" $(id) `id`", ""],
 	"postStartCommand": "echo postStart >> order",
 }
@@ -205,7 +206,7 @@ packages:
   tree
 commands:
   /onCreateCommand
-    echo onCreate >> order && pwd > dir
+    echo onCreate >> order && pwd > dir && echo out && echo err >&2
   /updateContentCommand
     ["sh","-c","echo update >> order; printf '%s\\n' \"$@\" > args","x","it's","a \"b\" $(id) `id`",""]
   /postCreateCommand/tools
@@ -261,8 +262,8 @@ EOF
 within 1800 ended; echo "$(cat $N/task): $(end)"; said; cd $W/app; head -n 20 order dir hi tree args; [ "$(end)" = completed ] && [ "$(xargs < order)" = "onCreate update postCreate" ] &&
   [ "$(cat dir)" = /workspace/app ] && grep -qx 'Hello, world!' hi && grep -q '^tree v' tree && printf '%s\n' "it's" 'a "b" $(id) `id`' '' | cmp - args && [ ! -e /tmp/dc-host ]
 EOF
-  vcheck "  ... its unit's journal names each command by its pointer" <<'EOF'
-[ "$(said | grep '^/' | xargs)" = "/onCreateCommand /updateContentCommand /postCreateCommand/tools /postCreateCommand/ask" ]
+  vcheck "  ... agentbox task result shows what they printed, each below its pointer" <<'EOF'
+said && grep -q "^$(cat $N/task): completed, exit 0, " $N/said && [ "$(sed 1,3d $N/said | xargs)" = "/onCreateCommand out err /updateContentCommand /postCreateCommand/tools /postCreateCommand/ask" ]
 EOF
   vcheck "  ... the audit log has its taint, of source workbench.setup, before anything else of the task but its writer row, and dc's workspace is tainted now" <<'EOF'
 cat $M/audit/seg-*.jsonl | python3 -c '
@@ -280,7 +281,8 @@ printf '{"features":{"ghcr.io/rocker-org/devcontainer-features/apt-packages:1":{
 imp fails fails/.devcontainer.json && grep -qx "agent dc's image has these packages: there is nothing to sign" $N/fails && [ "$(has)" = "1 1" ] && [ -z "$(sq 'select pending from workbench_imports')" ]
 EOF
   vcheck "  ... its second command fails: the setup's task fails there, and the third one never runs" <<'EOF'
-setup && within 1800 ended; echo "$(cat $N/task): $(end)"; said; cat $W/fails/out; [ "$(end)" = failed ] && [ "$(cat $W/fails/out)" = one ] && [ "$(said | grep '^/' | xargs)" = "/onCreateCommand /updateContentCommand" ]
+setup && within 1800 ended; echo "$(cat $N/task): $(end)"; said; cat $W/fails/out; [ "$(end)" = failed ] && [ "$(cat $W/fails/out)" = one ] &&
+  grep -q "^$(cat $N/task): failed, exit 1, " $N/said && [ "$(sed 1,3d $N/said | xargs)" = "/onCreateCommand /updateContentCommand" ]
 EOF
   vcheck "task new takes no shell on this box, as on any that is not a test box" <<'EOF'
 was=$(sq 'select count(*) from task_registry'); ! echo true | $B task new --agent dc --cli sh > $N/no 2>&1; r=$?; cat $N/no; [ $r = 0 ] && [ "$(sq 'select count(*) from task_registry')" = "$was" ]

@@ -384,7 +384,7 @@ func Run(cfg Config) error {
 		denyHour: da, denyTask: dt,
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
-		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse,
+		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
@@ -602,6 +602,7 @@ type server struct {
 	qparent     func() (rfer, limit uint64, err error)
 	fullAlerted bool
 	qcounting   func() (bool, error) // quota.Counting, when a check reads the flag 0 with the fence up (#516); nil: none
+	qowned      func() error         // quota.CheckOwned, for the admin op quota.check (#950); nil: none
 
 	// the Go module cache (cache.go): whether the proxy unit runs, how rootd re-makes an empty store without it, and the
 	// store's own limit (quota.LimitSubvol)
@@ -953,14 +954,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 	case sock == sockGate && r.Op == "task.probed":
 		return s.tasks.probed(r.Task, taskrun.CLISeen{CLI: r.CLI, Version: r.Version})
 	case sock == sockGate && r.Op == "task.stop":
-		if r.Probe != "" {
-			s.tasks.probeFailed(r.Task, r.Probe)
-		}
-		if r.CLIBelowFloor != nil {
-			s.tasks.cliBelowFloor(r.Task, *r.CLIBelowFloor)
-		}
-		s.tasks.keepResult(r.Task, r.Result, r.Reported)
-		return s.tasks.stop(r.Task, r.Reason)
+		return s.tasks.gateStop(r)
 	case (sock == sockGate || strings.HasPrefix(sock, "resolve-")) && r.Op == "task.list_live":
 		// the proxy gets no canary; the gate and git get no attach session, which has no socket of theirs (#90)
 		rep := s.tasks.listLive(sock == sockGate || sock == "resolve-git" || sock == "resolve-keys", sock == "resolve-proxy" || sock == "resolve-keys")
@@ -980,7 +974,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 
 func (s *server) admin(r request, p peer) reply {
 	switch r.Op {
-	case "task.new", "task.stop", "task.list", "task.undo", "task.show":
+	case "task.new", "task.stop", "task.list", "task.undo", "task.show", "task.result":
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
@@ -1115,6 +1109,11 @@ func (s *server) admin(r request, p peer) reply {
 		return s.osSettled(p)
 	case "quota.check":
 		fenced, err := s.checkQuota()
+		if err == nil && !fenced && s.qowned != nil {
+			if err = s.qowned(); err != nil {
+				err = fmt.Errorf("%w: agentbox reconcile sets it right", err)
+			}
+		}
 		if err != nil {
 			return reply{"ok": false, "fenced": fenced, "error": err.Error()}
 		}
@@ -1241,6 +1240,8 @@ func (s *server) taskAdmin(r request, p peer) reply {
 		return s.tasks.list()
 	case "task.show":
 		return s.tasks.show(r.ID)
+	case "task.result":
+		return s.tasks.result(r.ID)
 	case "task.stop":
 		if r.Reason == "" {
 			r.Reason = "canceled"
@@ -1287,7 +1288,7 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	return s.dispatch(req, map[string]any{"call": "dispatch", "agent": r.Agent, "cli": r.CLI, "prompt": r.Prompt})
+	return s.dispatch(req, map[string]any{"call": "dispatch", "human": human, "agent": r.Agent, "cli": r.CLI, "prompt": r.Prompt})
 }
 
 // dispatch has agentboxd start the task of request req, with call: its dispatch of a prompt, or its setup (#132).

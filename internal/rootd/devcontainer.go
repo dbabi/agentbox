@@ -192,14 +192,14 @@ func (s *server) benchImport(r request, user string) reply {
 
 // setupScript is steps as one script for a task's sh -s, in project's dir of the workspace: one after another, and the
 // first that fails ends it with its status. Each is a process of its own, so none changes the next one, and reads nothing,
-// as stdin is the script. All that they print goes to stderr, the journal of the task's unit: a task's stdout is its result.
+// as stdin is the script. All that they print goes to stdout: it is the task's result, whose end agentbox task result shows.
 func setupScript(project string, steps []devcontainer.Step) string {
 	if len(steps) == 0 {
 		return ""
 	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	var b strings.Builder
-	fmt.Fprintf(&b, "exec >&2\ncd -- %s || exit\n", quote(path.Join(controlpaths.Workspace, project)))
+	fmt.Fprintf(&b, "exec 2>&1\ncd -- %s || exit\n", quote(path.Join(controlpaths.Workspace, project)))
 	for _, s := range steps {
 		fmt.Fprintf(&b, "printf '%%s\\n' %s\n", quote(s.At))
 		if s.Sh != "" {
@@ -250,5 +250,5 @@ func (s *server) benchSetup(r request, user string) reply {
 	if err != nil {
 		return importRefused(r.Op, err)
 	}
-	return s.dispatch(req, map[string]any{"call": "setup", "agent": a.Name, "prompt": i.script})
+	return s.dispatch(req, map[string]any{"call": "setup", "human": user, "agent": a.Name, "prompt": i.script})
 }

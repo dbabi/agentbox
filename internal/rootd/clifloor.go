@@ -65,16 +65,29 @@ func (t *tasks) probed(id string, c taskrun.CLISeen) reply {
 	return reply{"ok": true}
 }
 
-// cliBelowFloor records a task that ended before its CLI ran, as the CLI is below its floor or has no version taskrun
-// can read. Every task of that CLI ends the same way until the box runs an image with a newer one, so the first of a
-// release alone alerts: an ALERT to auditd and one to ntfy. As with a probe failure, only a registered task counts, and
-// not after its task.probed, when the CLI could have sent it (probeFailed).
+// cliBelowFloor is queueBelowFloor for a task.probed. As with a probe failure, only a registered task counts, and not
+// after its first task.probed, when the CLI could have sent it (probeFailed). A task.stop brings the report through keepStop.
 func (t *tasks) cliBelowFloor(id string, c taskrun.CLISeen) {
-	if !ids.Is(ids.Task, id) || !c.Valid() || !c.Below() {
-		log.Printf("a CLI below its floor, for an id that is no task or a CLI this release runs: no alert")
+	if !ids.Is(ids.Task, id) {
+		log.Printf("a CLI below its floor, for an id that is no task: no alert")
 		return
 	}
-	first, err := t.queueBelowFloor(id, c)
+	var probed, first bool
+	tx, err := t.db.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		if err = tx.QueryRow(`SELECT probed FROM task_registry WHERE task=?`, id).Scan(&probed); err != nil {
+			err = fmt.Errorf("the task's registry row: %w", err)
+		} else if probed {
+			err = errors.New("its CLI runs already")
+		}
+	}
+	if err == nil {
+		first, err = t.queueBelowFloor(tx, id, c)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		log.Printf("task %s: %s %q is below its floor, not recorded: %v", id, c.CLI, c.Version, err) // the next task tries again
 		return
@@ -88,17 +101,13 @@ func (t *tasks) cliBelowFloor(id string, c taskrun.CLISeen) {
 	go t.drainAudit() // never waited for (§4.2)
 }
 
-func (t *tasks) queueBelowFloor(id string, c taskrun.CLISeen) (first bool, err error) {
-	tx, err := t.db.Begin()
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	var probed bool
-	if err := tx.QueryRow(`SELECT probed FROM task_registry WHERE task=?`, id).Scan(&probed); err != nil {
-		return false, fmt.Errorf("the task's registry row: %w", err)
-	} else if probed {
-		return false, errors.New("its CLI runs already")
+// queueBelowFloor records, in tx, that task id ended before its CLI ran, as the CLI is below its floor or has no version
+// taskrun can read. Every task of that CLI ends the same way until the box runs an image with a newer one, so the first
+// of a release alone alerts: an ALERT to auditd and one to ntfy.
+func (t *tasks) queueBelowFloor(tx *sql.Tx, id string, c taskrun.CLISeen) (first bool, err error) {
+	if !c.Valid() || !c.Below() {
+		log.Printf("task %s: a CLI below its floor, which is one that this release runs, or none it knows: no alert", id)
+		return false, nil
 	}
 	if err := t.seeCLI(tx, c); err != nil {
 		return false, err
@@ -124,12 +133,12 @@ func (t *tasks) queueBelowFloor(id string, c taskrun.CLISeen) (first bool, err e
 			return false, err
 		}
 		if t.alert != nil {
-			if err := queueClick(tx, "agentbox: agent CLI", msg, ""); err != nil {
-				log.Printf("alert not queued: %v", err) // the outbox is full: the audit record still goes
+			if err := queuePhone(tx, "agentbox: agent CLI", msg); err != nil {
+				return false, err
 			}
 		}
 	}
-	return n == 1, tx.Commit()
+	return n == 1, nil
 }
 
 // cliStatus is agentbox status's clis section: each agent CLI's floor, and what the newest task that names it found.

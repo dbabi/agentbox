@@ -406,8 +406,8 @@ func TestWorkbenchSetup(t *testing.T) {
 		t.Fatalf("workbench.setup: %v, asked %v", rep, r.asked)
 	}
 	call := r.asked[0]
-	script := "exec >&2\ncd -- '/workspace/app' || exit\nprintf '%s\\n' '/postCreateCommand'\n/bin/sh -c -- 'npm ci' </dev/null || exit\n"
-	if len(call) != 4 || call["call"] != "setup" || call["agent"] != "claude" || call["prompt"] != script {
+	script := "exec 2>&1\ncd -- '/workspace/app' || exit\nprintf '%s\\n' '/postCreateCommand'\n/bin/sh -c -- 'npm ci' </dev/null || exit\n"
+	if len(call) != 5 || call["call"] != "setup" || call["human"] != me.Username || call["agent"] != "claude" || call["prompt"] != script {
 		t.Errorf("rootd asks agentboxd for %q", call)
 	}
 	r.starts.reset()
@@ -461,8 +461,8 @@ func TestSetupUpgrade(t *testing.T) {
 
 // TestSetupScript: the task's script runs the commands one after another in the project's dir, each in a process of its own
 // with nothing on its stdin, names each before it runs, and stops at the first that fails, with its status. A program's
-// arguments reach it as they are. Nothing goes to stdout, which is a task's result. A task's shell is dash, and a Mac's
-// /bin/sh is another, so it runs under both.
+// arguments reach it as they are. All that they print goes to stdout, which is a task's result, in the order they print it.
+// A task's shell is dash, and a Mac's /bin/sh is another, so it runs under both.
 func TestSetupScript(t *testing.T) {
 	for _, shell := range []string{"/bin/sh", "/bin/dash"} {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
@@ -496,19 +496,19 @@ func testSetupScript(t *testing.T, shell string) {
 		devcontainer.Step{At: "/postCreateCommand/d", Sh: "echo never"})
 	dir := filepath.Join(ws, "it's")
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		errs = strings.ReplaceAll(errs, real, dir) // a Mac's temp dir is below a link
+		out = strings.ReplaceAll(out, real, dir) // a Mac's temp dir is below a link
 	}
 	want := "/onCreateCommand\n/\n/updateContentCommand/it's\n" + dir + "\nX=\n/postCreateCommand/a\n[" + strings.Join(odd, "][") + "]/postCreateCommand/b\n" + dir + "\n/postCreateCommand/c\nlast\n"
-	if out != "" || status != 7 || errs != want {
-		t.Errorf("status %d, stdout %q, stderr\n got %q\nwant %q", status, out, errs, want)
+	if errs != "" || status != 7 || out != want {
+		t.Errorf("status %d, stderr %q, stdout\n got %q\nwant %q", status, errs, out, want)
 	}
-	if out, errs, status := run(".", devcontainer.Step{At: "/postCreateCommand", Argv: []string{"true"}}); out != "" || errs != "/postCreateCommand\n" || status != 0 {
+	if out, errs, status := run(".", devcontainer.Step{At: "/postCreateCommand", Argv: []string{"true"}}); errs != "" || out != "/postCreateCommand\n" || status != 0 {
 		t.Errorf("one that succeeds: %q, %q, %d", out, errs, status)
 	}
-	if out, errs, status := run("gone", devcontainer.Step{At: "/postCreateCommand", Sh: "echo ran"}); out != "" || strings.Contains(errs, "ran") || status == 0 {
+	if out, errs, status := run("gone", devcontainer.Step{At: "/postCreateCommand", Sh: "echo ran"}); errs != "" || !strings.Contains(out, "gone") || strings.Contains(out, "ran") || status == 0 {
 		t.Errorf("a project that is gone: %q, %q, %d", out, errs, status)
 	}
-	if out, errs, status := run(".", devcontainer.Step{At: "/postCreateCommand", Argv: []string{"exit", "0"}}); out != "" || status != 127 {
+	if out, errs, status := run(".", devcontainer.Step{At: "/postCreateCommand", Argv: []string{"exit", "0"}}); errs != "" || status != 127 {
 		t.Errorf("a program with the name of a shell's word: %q, %q, %d", out, errs, status)
 	}
 	if s := setupScript(".", nil); s != "" {

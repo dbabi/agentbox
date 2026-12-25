@@ -329,41 +329,51 @@ func TestCallRetries(t *testing.T) {
 		t.Fatalf("want a give-up error, got %v", err)
 	}
 
-	// #115: a gate at the task's connection cap answers CAP_REACHED{connections}; taskrun retries it as a refused connect
-	busy := filepath.Join(dir, "busy.sock")
-	ln, err := net.Listen("unix", busy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for i := 0; ; i++ {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			bufio.NewReader(c).ReadBytes('\n')
-			rep := `{"jsonrpc":"2.0","id":1,"result":{}}`
-			if i < 2 {
-				rep = `{"jsonrpc":"2.0","id":null,"error":{"code":-32010,"message":"CAP_REACHED","data":{"v":1,"code":"CAP_REACHED","what":"connections"}}}`
-			}
-			c.Write([]byte(rep + "\n"))
-			c.Close()
+	// #115: a gate at the task's connection cap answers CAP_REACHED{connections}, and one whose database took nothing
+	// answers BROKER_UNAVAILABLE{gate} (#950): taskrun retries each as a refused connect. Another denial is the answer.
+	for _, tc := range []struct {
+		code, what string
+		again      bool
+	}{{"CAP_REACHED", "connections", true}, {"BROKER_UNAVAILABLE", "gate", true}, {"BROKER_UNAVAILABLE", "egress", false}, {"CAP_REACHED", "gate", false}, {"UNKNOWN_OP", "", false}} {
+		busy := filepath.Join(dir, "busy.sock")
+		ln, err := net.Listen("unix", busy)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	slept = nil
-	r = &Runner{Sock: busy, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
-		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
-	if err := r.Call("task.result", map[string]any{}, nil); err != nil || len(slept) != 2 {
-		t.Fatalf("CAP_REACHED{connections}: %v after %v", err, slept)
+		go func() {
+			for i := 0; ; i++ {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				bufio.NewReader(c).ReadBytes('\n')
+				rep := `{"jsonrpc":"2.0","id":1,"result":{}}`
+				if i < 2 {
+					rep = `{"jsonrpc":"2.0","id":null,"error":{"code":-32010,"message":"` + tc.code + `","data":{"v":1,"code":"` + tc.code + `","what":"` + tc.what + `"}}}`
+				}
+				c.Write([]byte(rep + "\n"))
+				c.Close()
+			}
+		}()
+		slept = nil
+		r = &Runner{Sock: busy, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
+			Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
+		err = r.Call("task.result", map[string]any{}, nil)
+		if tc.again && (err != nil || len(slept) != 2) || !tc.again && (err == nil || !strings.Contains(err.Error(), tc.code) || len(slept) != 0) {
+			t.Errorf("%s{%s}: %v after %v", tc.code, tc.what, err, slept)
+		}
+		ln.Close()
 	}
 }
 
 // #397: a connection the gate closes before any reply byte, as each service closes one past its 64 refusals at once
-// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. The stand-in
-// closes the first connection unread, the second once it read the request, and answers the third. A reply cut off
-// after its first byte is not sent again: the gate had taken the call.
+// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. So is one that it
+// leaves with no reply, as while its disk stalls (#950). The stand-in closes the first connection unread, the second once it
+// read the request, leaves the third, and answers the fourth. A reply cut off after its first byte is not sent again: the
+// gate had taken the call.
 func TestCallRetriesUnanswered(t *testing.T) {
+	defer func(d time.Duration) { replyWait = d }(replyWait)
+	replyWait = 100 * time.Millisecond
 	sock := filepath.Join(t.TempDir(), "gate.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -382,6 +392,8 @@ func TestCallRetriesUnanswered(t *testing.T) {
 			switch i {
 			case 0, 1:
 			case 2:
+				io.Copy(io.Discard, c) // until taskrun gives up
+			case 3:
 				c.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopped":"completed"}}` + "\n"))
 			default:
 				c.Write([]byte(`{"jsonrpc":"2.0",`))
@@ -393,8 +405,8 @@ func TestCallRetriesUnanswered(t *testing.T) {
 	var slept []time.Duration
 	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
 		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
-	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second}) {
-		t.Fatalf("two connections closed unanswered, then a reply: %v after %v", err, slept)
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
+		t.Fatalf("two connections closed unanswered, one left so, then a reply: %v after %v", err, slept)
 	}
 	slept = nil
 	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err == nil || len(slept) != 0 {
@@ -402,7 +414,7 @@ func TestCallRetriesUnanswered(t *testing.T) {
 	}
 }
 
-// #223: 16 KiB of ESC is 96 KiB as JSON. With the most denials the result can carry, the post still fits one gate
+// #223, #950: 64 KiB of ESC is 384 KiB as JSON. With the most denials the result can carry, the post still fits one gate
 // line: only the oldest output bytes go, and a logged denial over 1 KiB is left out.
 func TestResultFits(t *testing.T) {
 	d := ops.Deny(ops.BrokerUnavailable, "egress", ops.Slots{By: "forwarder"})

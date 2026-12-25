@@ -3,20 +3,20 @@
 // (cedar.go), agentbox-denial/v1 for every refusal, and forwarding to rootd, which applies the floor on top and runs
 // nothing before auditd ACKs its INTENT.
 //
-// It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt, and serves it to the
-// task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and version it runs
-// next (#122), task.taint_self records the Go module filter's taint with auditd (§6.2), and task.result ends the task
-// through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks (task.list_live), so a running task
-// survives an agentboxd restart (§2.1).
+// It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt in state.db (store.go),
+// and serves it to the task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and
+// version it runs next (#122), task.taint_self records the Go module filter's taint with auditd (§6.2), and task.result
+// stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
+// (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// shortcut: no agentboxd-executed ops (bus, memory: weeks 7-8). Prompts live in memory, so a task dispatched before an
-// agentboxd restart can't fetch its prompt after it (weeks 7-8 keep them in the bus tables).
+// shortcut: no agentboxd-executed ops (bus, memory: weeks 7-8).
 package gate
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +33,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/bus"
 	"agentbox/internal/canary"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
@@ -127,14 +128,17 @@ type Server struct {
 	// with its socket missing.
 	Risk func(ctx context.Context, op string, args map[string]any, deadline time.Time) (decide.Verdict, error)
 
-	mu    sync.Mutex
+	mu    sync.Mutex // every request takes it, so no query of state runs while it is held
 	tasks map[string]*task
-	jobs  map[string]job
-}
+	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
 
-// job is a dispatched task's prompt, kept for its task.fetch.
-type job struct {
-	cli, prompt string
+	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
+	state *bus.DB
+	parts []storePart
+	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
+	// the pauses before a task.stop, and an end, that didn't get through go out again, and the most that a start waits for
+	// each write of its row; tests shorten them
+	stopEvery, endEvery, storeWait time.Duration
 }
 
 // MaxPrompt is the longest prompt dispatch takes, as PromptLen counts it. The dispatch line on svc-gate.sock, which
@@ -174,11 +178,12 @@ type task struct {
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
-// chain, trace, skills, canary} binds the task's gate socket; revoke{task} unlinks it, closes it and every connection
-// it accepted (§2.1); app.register{app, uid, owner} and app.revoke{app} do the same for an app's egress socket (Apps);
-// dispatch{request, agent, cli, prompt} and setup{request, agent, prompt} start a task;
-// cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new
-// set's policyDigest, or its error with the old set kept.
+// chain, trace, skills, canary, deadline} binds the task's gate socket; revoke{task, reason} unlinks it, closes it and
+// every connection it accepted (§2.1), and then ends the task's row; app.register{app, uid, owner} and app.revoke{app} do
+// the same for an app's egress socket (Apps); dispatch{request, human, agent, cli, prompt} and setup{request, human, agent,
+// prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
+// task.result{task} answers what the task's row keeps of its end; cache.purge{agent} goes to Purge; policy.reload, after a
+// policy.set, loads custom.cedar again and answers the new set's policyDigest, or its error with the old set kept.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -189,8 +194,11 @@ func (s *Server) Control(line []byte) map[string]any {
 		Trace        string
 		Skills       []string
 		Request, CLI string
+		Human        string // the user who asked for the task
 		Prompt       string
-		App, UID     int
+		Deadline     int64  // the gate's: the task's row keeps it, in Unix ms
+		Reason       string // the gate's: why rootd ended the task
+		App, UID, N  int
 		Owner        string
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -200,12 +208,15 @@ func (s *Server) Control(line []byte) map[string]any {
 	}
 	switch r.Call {
 	case "register":
-		if err := s.register(reg{Task: r.Task, Agent: r.Agent, Canary: r.Canary, Trace: r.Trace, Chain: r.Chain, Skills: r.Skills}, false); err != nil {
+		if err := s.register(reg{Task: r.Task, Agent: r.Agent, Canary: r.Canary, Trace: r.Trace, Chain: r.Chain, Skills: r.Skills, Deadline: r.Deadline}, false); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true, "socket": s.sockPath(r.Task)}
 	case "revoke":
-		return map[string]any{"ok": s.revoke(r.Task)}
+		if s.state == nil {
+			return map[string]any{"ok": s.revoke(r.Task)}
+		}
+		return map[string]any{"ok": s.revokeFor(r.Task, r.Reason)}
 	case "app.register":
 		if s.Apps == nil {
 			break
@@ -230,13 +241,35 @@ func (s *Server) Control(line []byte) map[string]any {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true}
+	case "agent.retire":
+		if s.state == nil {
+			break
+		}
+		if !agentRe.MatchString(r.Agent) || r.N < 0 {
+			return map[string]any{"ok": false, "error": "bad agent name or number"}
+		}
+		if err := s.retire(r.Agent, r.N); err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		return map[string]any{"ok": true}
+	case "task.result":
+		if s.state == nil {
+			break
+		}
+		return s.result(r.Task)
 	case "dispatch":
+		if s.state == nil {
+			break
+		}
 		if !slices.Contains(s.CLIs, r.CLI) {
 			r.CLI = "" // which dispatch refuses
 		}
-		return s.dispatch(r.Request, r.Agent, r.CLI, r.Prompt)
+		return s.dispatch(r.Request, r.Human, r.Agent, r.CLI, r.Prompt)
 	case "setup": // a devcontainer's commands (#132): no agent CLI, but a shell script that rootd made of them
-		return s.dispatch(r.Request, r.Agent, "sh", r.Prompt)
+		if s.state == nil {
+			break
+		}
+		return s.dispatch(r.Request, r.Human, r.Agent, "sh", r.Prompt)
 	case "policy.reload":
 		if s.LoadPolicy == nil {
 			break
@@ -270,42 +303,32 @@ func (s *Server) sockPath(id string) string {
 }
 
 // dispatch is rootd passing on a human's `agentbox task new` or `agentbox workbench setup` request (§4.2): agentboxd picks
-// the task id, keeps the prompt, and asks rootd to start the task with origin admin:<request>. rootd derives everything
+// the task id, stores the prompt, and asks rootd to start the task with origin admin:<request>. rootd derives everything
 // else.
-func (s *Server) dispatch(req, agent, cli, prompt string) map[string]any {
-	if !agentRe.MatchString(agent) || !taskRe.MatchString(req) || PromptLen(prompt) > MaxPrompt || cli == "" {
-		return map[string]any{"ok": false, "error": "bad dispatch: agent, request, prompt size or CLI"}
+func (s *Server) dispatch(req, human, agent, cli, prompt string) map[string]any {
+	if !agentRe.MatchString(agent) || !taskRe.MatchString(req) || !chainRe.MatchString("human:"+human) || PromptLen(prompt) > MaxPrompt ||
+		cli == "" {
+		return map[string]any{"ok": false, "error": "bad dispatch: agent, request, human, prompt size or CLI"}
+	}
+	uid, _, err := s.AgentIDs(agent)
+	if err != nil {
+		return map[string]any{"ok": false, "error": fmt.Sprintf("agent %s: %v", agent, err)}
 	}
 	id := ids.New(ids.Task)
-	s.mu.Lock()
-	if s.jobs == nil {
-		s.jobs = map[string]job{}
+	r, err := s.start(bus.Task{ID: id, Executor: executor(agent, uid), OriginatorKind: "human", OriginatorID: human, CLI: cli, Prompt: prompt,
+		Origin: "admin:" + req})
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	s.jobs[id] = job{cli, prompt}
-	s.mu.Unlock()
-	rep, err := s.Forward(map[string]any{"op": "task.start", "task": id, "agent": agent, "origin": "admin:" + req})
-	var r map[string]any
-	if err == nil {
-		err = json.Unmarshal(rep, &r)
-	}
-	if err != nil || r["ok"] != true {
-		s.mu.Lock()
-		delete(s.jobs, id)
-		s.mu.Unlock()
-		if err != nil {
-			return map[string]any{"ok": false, "error": "rootd: " + err.Error()}
-		}
-		return r
-	}
-	log.Printf("task %s (agent %s, request %s) started", id, agent, req)
 	return r
 }
 
 // reg is rootd's registration of a task, from register or a task.list_live row: its provenance from rootd's registry
-// (§4.2), its canary (#105), and for the gate its trace and its agent's skills (§5.2).
+// (§4.2), its canary (#105), and for the gate its trace, its agent's skills (§5.2) and its deadline in Unix ms.
 type reg struct {
 	Task, Agent, Canary, Trace string
 	Chain, Skills              []string
+	Deadline                   int64
 }
 
 // maxChain is the longest chain Cedar takes (Appendix D: a root and at most 4 hops, and a human).
@@ -318,7 +341,8 @@ func (s *Server) cedarGate() bool { return s.Handle == nil && s.Conn == nil }
 // register checks the dir rootd made (§2.1: a real dir, agentboxd's uid, group ag-<agent>, mode 2750), replaces only
 // this service's own stale socket in it, and binds gate.sock 0660. A task registered again with the same provenance
 // and canary keeps its socket. probed is task.list_live's, for a task rebound after a restart. The gate refuses a
-// chain Cedar can't take: over 6 members, or not ending with the task's own agent, its executor.
+// chain Cedar can't take: over 6 members, or not ending with the task's own agent, its executor. It refuses a task that
+// has ended, or whose row is another agent's, too: that one could go on acting though it counts as ended.
 func (s *Server) register(r reg, probed bool) error {
 	if !s.cedarGate() {
 		// the gate's own: a broker keeps neither, from register (rootd sends keys and its stand-in the trace) or a rebind
@@ -339,6 +363,22 @@ func (s *Server) register(r reg, probed bool) error {
 	uid, gid, err := s.AgentIDs(agent)
 	if err != nil {
 		return fmt.Errorf("agent %s: %v", agent, err)
+	}
+	if s.state != nil {
+		row := bus.Task{ID: id, Executor: executor(agent, uid), Chain: chain, Trace: r.Trace, Deadline: r.Deadline}
+		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error {
+			s.mu.Lock()
+			_, ended := s.ends[id]
+			s.mu.Unlock()
+			if ended { // rootd may come to a start only after agentboxd gave it up
+				return bus.ErrEnded
+			}
+			return bus.Register(tx, row)
+		}); errors.Is(err, bus.ErrEnded) || errors.Is(err, bus.ErrOther) {
+			return err
+		} else if err != nil {
+			return fmt.Errorf("%w: %w", errStore, err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -441,9 +481,6 @@ func (s *Server) revoke(id string) bool {
 		return false
 	}
 	t.end()
-	s.mu.Lock()
-	delete(s.jobs, id)
-	s.mu.Unlock()
 	if s.Revoked != nil {
 		s.Revoked(id)
 	}
@@ -561,7 +598,7 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	}
 	switch r.Method {
 	case "task.fetch", "task.probed", "task.result", "task.taint_self":
-		return s.taskCall(t, r)
+		return s.taskCall(t, r, gd)
 	}
 	if !known || !o.AgentCallable() {
 		return gd(ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}), "gate.unknown_op")
@@ -694,30 +731,35 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	return b
 }
 
-// taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the job, task.probed says the
-// isolation probe passed and which CLI and version starts now, and goes on to rootd, and task.result ends the task
-// through rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe, or a
-// CLI that taskrun did not run because it is below its floor (#122), goes on to rootd, which audits it and alerts,
-// unless it comes after task.probed: then the CLI sent it, and the task just fails. The stop carries result{sha256, len}
-// of the params, which taskrun wrote to the witness as END (§5.6), and reported: the id, code, what, op and subject of
-// each of its denials that passes ParseDenial, at most ops.MaxReported (#355).
-//
-// shortcut: the result itself is only logged; the bus result rows of weeks 7-8 keep it.
-func (s *Server) taskCall(t *task, r rpcReq) []byte {
+// taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the CLI and the prompt in the
+// task's row, task.probed says the isolation probe passed and which CLI and version starts now, and goes on to rootd, and
+// task.result ends the task: its row gets the result and the end (completed for exit 0, failed otherwise) first, then
+// rootd's task.stop goes out, then the answer. A second result changes nothing and gets the first one's answer. A failed
+// isolation probe, or a CLI that taskrun did not run because it is below its floor (#122), goes on to rootd, which audits
+// it and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails. The row and the stop
+// carry the sha256 and len of the params, which taskrun wrote to the witness as END (§5.6), and the id, code, what, op and
+// subject of each of its denials that passes ParseDenial, at most ops.MaxReported (#355). While state.db fails, task.fetch
+// and task.result get BROKER_UNAVAILABLE{gate}, and taskrun sends them again.
+func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte) []byte {
 	ok := func(v any) []byte {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": v})
 		return b
 	}
+	noStore := func(err error) []byte {
+		log.Printf("task %s: %s: %v", t.id, r.Method, err)
+		return gd(ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{By: "forwarder"}), "gate.state")
+	}
 	d := json.NewDecoder(bytes.NewReader(r.Params))
 	d.DisallowUnknownFields()
 	if r.Method == "task.fetch" {
-		s.mu.Lock()
-		j, found := s.jobs[t.id]
-		s.mu.Unlock()
-		if !found {
+		row, err := bus.Get(s.state.Read(), t.id)
+		if err != nil {
+			return noStore(err)
+		}
+		if row.CLI == "" || row.Ended != 0 {
 			return rpcError(r.ID, -32001, "no prompt for this task", nil)
 		}
-		res := map[string]any{"task": t.id, "cli": j.cli, "prompt": j.prompt}
+		res := map[string]any{"task": t.id, "cli": row.CLI, "prompt": row.Prompt}
 		if t.canary != "" {
 			res["canary"] = t.canary
 		}
@@ -772,22 +814,23 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 		CLIBelowFloor *taskrun.CLISeen  `json:"cliBelowFloor"`
 		Denials       []json.RawMessage `json:"denials"`
 	}
-	if r.Params == nil || d.Decode(&res) != nil || res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() {
+	if r.Params == nil || d.Decode(&res) != nil || res.Exit < 0 || res.Exit > 255 || res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() ||
+		len(res.Output) > MaxRequest { // a byte that is no UTF-8 is read as 3; taskrun sends none
 		return rpcError(r.ID, -32602, "invalid params", nil)
 	}
-	reason := "completed"
+	// rootd's JSON reader keeps whole numbers up to 2^53. The CLI's output is a file, and one with a hole can be longer
+	res.OutputLen = min(max(res.OutputLen, 0), 1<<53)
+	state := bus.Completed
 	if res.Exit != 0 {
-		reason = "failed"
+		state = bus.Failed
 	}
 	sum := sha256.Sum256(r.Params)
-	reported := []ops.Reported{}
+	result := bus.Result{Exit: res.Exit, Output: res.Output, OutputLen: res.OutputLen, SHA256: hex.EncodeToString(sum[:]), Len: len(r.Params), Denials: []ops.Reported{}}
 	for _, raw := range res.Denials {
-		if d, err := ops.ParseDenial(raw); err == nil && len(reported) < ops.MaxReported {
-			reported = append(reported, ops.ReportedOf(d))
+		if d, err := ops.ParseDenial(raw); err == nil && len(result.Denials) < ops.MaxReported {
+			result.Denials = append(result.Denials, ops.ReportedOf(d))
 		}
 	}
-	stop := map[string]any{"op": "task.stop", "task": t.id, "reason": reason, "result": map[string]any{"sha256": hex.EncodeToString(sum[:]), "len": len(r.Params)},
-		"reported": reported}
 	probe := res.Probe // the task's own text: only a check taskrun runs is logged or passed on, as rootd alerts (#214)
 	if probe != "" && !slices.Contains(taskrun.ProbeChecks, probe) {
 		probe = "unknown"
@@ -796,32 +839,51 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 	forged := t.probed
 	t.mu.Unlock()
 	if probe != "" {
-		reason, stop["reason"] = "failed", "failed"
+		state = bus.Failed
 		if forged {
 			log.Printf("task %s: a probe failure %q after task.probed: not forwarded", t.id, probe)
 		} else {
-			stop["probe"] = probe
+			result.Probe = probe
 		}
 	}
 	if c := res.CLIBelowFloor; c != nil {
-		reason, stop["reason"] = "failed", "failed"
+		state = bus.Failed
 		if forged {
 			log.Printf("task %s: a CLI below its floor after task.probed: not forwarded", t.id)
 		} else {
 			log.Printf("task %s: %s %q is below its floor: the task ended before it ran", t.id, c.CLI, c.Version)
-			stop["cliBelowFloor"] = c
+			result.CLIBelowFloor = c
 		}
 	}
-	log.Printf("task %s result: exit %d, %d output bytes, %d denials, sha256 %x, isolation probe %d ms %q", t.id, res.Exit,
-		res.OutputLen, len(res.Denials), sum, res.ProbeMS, probe)
-	if _, err := s.Forward(stop); err != nil {
-		log.Printf("task %s: task.stop: %v", t.id, err) // rootd still stops it on unit exit
+	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it
+	var first bool
+	if err := s.state.Write(context.Background(), func(tx *sql.Tx) (err error) {
+		if first, err = s.end(tx, t.id, state, ""); err != nil {
+			return err
+		}
+		if first {
+			return bus.Answered(tx, t.id, result, tainted)
+		}
+		row, err := bus.Get(tx, t.id)
+		state = row.State
+		return err
+	}); err != nil {
+		return noStore(err)
 	}
-	return ok(map[string]any{"stopped": reason})
+	if first {
+		log.Printf("task %s result: exit %d, %d output bytes, %d denials, sha256 %x, isolation probe %d ms %q", t.id, res.Exit,
+			res.OutputLen, len(res.Denials), sum, res.ProbeMS, probe)
+		s.stopTask(t.id, state)
+	}
+	if state != bus.Completed {
+		state = bus.Failed // the word for a canceled task too
+	}
+	return ok(map[string]any{"stopped": state})
 }
 
 // Rebind registers every live task rootd lists (task.list_live), after a restart, with its probe state, for the gate
-// with its trace and skills, and for the proxy every live app with an egress list.
+// with its trace and skills, and for the proxy every live app with an egress list. Before any socket is there, the gate
+// ends each open row whose task isn't listed: it ended while agentboxd was down. An error fails the start.
 func (s *Server) Rebind(list []byte) error {
 	var r struct {
 		OK    bool `json:"ok"`
@@ -837,8 +899,28 @@ func (s *Server) Rebind(list []byte) error {
 	if err := json.Unmarshal(list, &r); err != nil || !r.OK {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
 	}
+	if s.state != nil {
+		live := map[string]bool{}
+		for _, t := range r.Tasks {
+			live[t.Task] = true
+		}
+		err := s.restarted(live)
+		if err == nil {
+			s.owed, err = bus.Stops(s.state.Read())
+		}
+		if err != nil {
+			return err
+		}
+	}
 	for _, t := range r.Tasks {
-		if err := s.register(t.reg, t.Probed); err != nil {
+		err := s.register(t.reg, t.Probed)
+		if errors.Is(err, errStore) {
+			return fmt.Errorf("task %s: %w", t.Task, err)
+		}
+		if errors.Is(err, bus.ErrEnded) && !slices.Contains(s.owed, t.Task) {
+			s.owed = append(s.owed, t.Task)
+		}
+		if err != nil {
 			log.Printf("task %s: rebind: %v", t.Task, err)
 		}
 	}

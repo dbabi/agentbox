@@ -33,7 +33,7 @@ func unlock(t testing.TB, p string) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	v, err := getFlags(f)
+	v, err := GetFlags(f)
 	if err != nil {
 		t.Fatalf("get flags %s: %v", p, err)
 	}
