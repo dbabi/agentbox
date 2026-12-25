@@ -1,12 +1,13 @@
 #!/bin/sh
-# Kernel floor gate (#116, milestone 7; ARCHITECTURE.md §3.3 Updates and Fallback, §15 row 11-12) on the local QEMU VM:
-# arm64 UEFI, or with bios the amd64 one. Agent uk's tasks are real ones, each a sleep on the release's stub image.
-#   hack/kernel-gate.sh [uefi|bios] [install|setup|index|fallback|lag ...]   default: install fallback lag (m7-kernel)
+# Kernel floor gate (#116, milestone 7; ARCHITECTURE.md §3.3 Updates and Fallback, §15 row 11-12) on the local QEMU VM,
+# UEFI (the default, the host's arch) or bios (amd64). Agent uk's tasks are real ones, each a sleep on the release's stub image.
+#   hack/kernel-gate.sh [uefi|bios] [install|index|fallback|lag ...]   default: install fallback lag (m7-kernel)
 # install   hack/gate.sh none: the unattended install and the release pipeline, then setup: the test hooks and agent uk. gen-1
-#           has two kernels, the ISO's and the newer one that the install took from Ubuntu's updates.
+#           has two kernels, the ISO's and the newer one that the install took from Ubuntu's updates. setup alone does its
+#           part again on an installed box.
 # index     with no test index, a maint run records the kernel that Ubuntu's own resolute-security index names, as curl reads
 #           it there, and alerts nothing. The refresh needs Tailscale's repository (hack/preflight.sh), so this block isn't in
-#           the default.
+#           the default: m7-kernel-index runs it.
 # fallback  a boot of gen-1's older kernel, which is neither the committed entry nor a trial's, runs no agent: task new,
 #           rootd's task.start and attach get kernel_stale, with one ALERT kernel_floor and one ntfy alert. Once it is the
 #           committed entry it runs them: the ISO's kernel is at this release's own floor. A floor raised past it
