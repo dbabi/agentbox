@@ -1,9 +1,13 @@
 package gate
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
+	"os"
+	"strings"
 	"testing"
 
 	"agentbox/internal/bus"
@@ -50,8 +54,15 @@ func TestTriage(t *testing.T) {
 	}
 	// spaced and with its members in another order: the prompt holds the struct's JCS only
 	spaced := json.RawMessage(`{ "unit": "agentbox-proxy.service", "timestamps": {"restarts": 2, "inactiveEnter": 0, "activeEnter": 0}, "signal": 0, "exit_code": 0, "result": "restart" }`)
+	var lb bytes.Buffer
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
 	if !run(string(claim("agentbox-proxy.service", "claude", spaced)), `{"ok":true,"tainted":true}`) || len(sent) != 2 {
 		t.Fatalf("claim: %v", sent)
+	}
+	// hack/onfailure-gate/checks.sh reads these words
+	if w := "task " + task + " (agent claude, claude) started, tainted true"; !strings.Contains(lb.String(), w) {
+		t.Fatalf("log %q, want %q", &lb, w)
 	}
 	if sent[1]["op"] != "task.start" || sent[1]["task"] != task || sent[1]["agent"] != "claude" || sent[1]["origin"] != "daemon" || len(sent[1]) != 4 {
 		t.Fatalf("task.start: %v", sent[1])

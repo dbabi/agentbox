@@ -98,8 +98,8 @@ func readBack(q Row, set []string) error {
 	return nil
 }
 
-// explain names path in err, and what a person does about it: a directory or file that isn't agentbox's is reconcile's
-// to mend, and a damaged file is moved away by hand.
+// explain names path in err, and what a person does about it: reconcile mends a directory that is missing or isn't
+// agentbox's, and a damaged file is moved away by hand.
 func explain(path string, err error) error {
 	code := 0
 	if e := (*sqlite.Error)(nil); errors.As(err, &e) {
@@ -108,7 +108,7 @@ func explain(path string, err error) error {
 	const readOnly, corrupt, cantOpen, notADB = 8, 11, 14, 26 // sqlite.org/rescode.html
 	switch {
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission), code == readOnly, code == cantOpen:
-		return fmt.Errorf("%s: %w: run agentbox reconcile, which makes its directory and gives it to agentbox", path, err)
+		return fmt.Errorf("%s: %w: run agentbox reconcile, which makes its directory and gives it to agentbox; chown a file in it that isn't agentbox's", path, err)
 	case code == corrupt, code == notADB:
 		return fmt.Errorf("%s is damaged: %w: the wiki's Architecture page, section \"When things fail\", says how to move it away and what that loses", path, err)
 	}

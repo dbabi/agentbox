@@ -310,9 +310,6 @@ func (s *Server) dispatch(req, human, agent, cli, prompt string) map[string]any 
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	if r["ok"] == true {
-		log.Printf("task %s (agent %s, request %s) started", id, agent, req)
-	}
 	return r
 }
 

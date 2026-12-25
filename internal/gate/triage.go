@@ -65,6 +65,6 @@ func (s *Server) triageOnce(wait time.Duration) bool {
 		log.Printf("triage of %s: task %s (agent %s) not started: %v", r.Unit, r.Task, r.Agent, err)
 		return true
 	}
-	log.Printf("triage of %s: task %s (agent %s, %s) started", r.Unit, r.Task, r.Agent, r.CLI)
+	log.Printf("triage of %s: task %s", r.Unit, r.Task)
 	return true
 }

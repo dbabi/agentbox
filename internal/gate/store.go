@@ -79,6 +79,7 @@ func (s *Server) start(t bus.Task) (map[string]any, error) {
 		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.Started(tx, t.ID) }); err != nil {
 			log.Printf("task %s: its row still says submitted: %v", t.ID, err)
 		}
+		log.Printf("task %s (agent %s, %s) started, tainted %v, origin %s", t.ID, agent, t.CLI, r["tainted"], t.Origin)
 		return r, nil
 	}
 	s.settle(t.ID, func(tx *sql.Tx) error {
