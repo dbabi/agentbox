@@ -188,8 +188,10 @@ command = { executable = "/usr/local/bin/agentbox", args = [{ match = "exact", v
 // OpencodeQuiet leaves opencode its system config alone (OpencodeJSON): no config from the workspace, no update, no model
 // list from the network and nothing of Claude Code's (#164; opencode.ai/docs/config). The exports take the place of its
 // config dir in HOME: a task can't write there, and the one file opencode reads in them is agentbox's AGENTS.md (§8).
+// No file watcher either: a task's config can't change, and 2.6.6's waits without end, before the first model request,
+// once the agent's uid has no inotify instance left.
 var OpencodeQuiet = []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
-	"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_CONFIG_DIR=/opt/agentbox/exports"}
+	"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_FILEWATCHER=1", "OPENCODE_CONFIG_DIR=/opt/agentbox/exports"}
 
 // OpencodeJSON is opencode's system config, /etc/opencode/opencode.json in the task image. From 2.2.3 on it outranks user
 // and project config, and its policies stop a denied plugin, MCP server or skill before anything of it is installed,

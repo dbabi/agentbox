@@ -24,11 +24,12 @@
 #               host control (gpt-5.5, live, no requirements) has one. attach refuses --dangerously-bypass-hook-trust.
 #          #164 opencode: its system config is root-owned and read-only, and so are the exports, its config dir. A repo
 #               and a HOME hold plugins (a file, a package, one on npm), MCP servers (one named agentbox), skills, a
-#               formatter, URL instructions, an agent prompt and a model route of their own. On the host, with no system
-#               config, opencode runs them or asks the network for them (the control). In a task, by hand for each
-#               vendor and as --cli opencode, none runs, reaches the model or opens a CONNECT, while the repo's
-#               AGENTS.md is in every model request, and the tools are the pinned set and agentbox mcp's 48. attach
-#               refuses --cli opencode.
+#               formatter, URL instructions, an agent prompt and a model route of their own, and the repo Bun's .env and
+#               bunfig.toml. On the host, with no system config, opencode runs them or asks the network for them, and
+#               Bun reads its two (the control). In a task, by hand for each vendor and as --cli opencode, none runs,
+#               reaches the model or opens a CONNECT, while the repo's AGENTS.md is in every model request, and the
+#               tools are the pinned set and agentbox mcp's 48. By hand it also starts with no inotify instance left,
+#               where its file watcher would wait without end. attach refuses --cli opencode.
 #          #121 a no-op --cli claude and --cli codex task each open 0 CONNECTs, as #164's --cli opencode task does, and
 #               every request the keys broker sees is the model API (a denial on the real broker otherwise).
 #          #120 a canary line in INSTRUCTIONS.md reaches the recorded Claude request, and its tool list is the
@@ -501,7 +502,8 @@ check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the t
 cat > $W/.gate/plant.sh <<'P'
 # plant.sh TAG DIR CONFIG MORE...: opencode's plants for a repo (TAG ws) or HOME (TAG home), in its config dir DIR, its
 # config file CONFIG and the other dirs it reads skills from. One that runs touches its marker, and one that reaches the
-# model names itself evil-plant-<what>-<tag> there
+# model names itself evil-plant-<what>-<tag> there. The repo also gets the .env and bunfig.toml of Bun, which opencode is
+# built with
 t=$1 d=$2 c=$3 m=/workspace/.gate-m; shift 3
 mkdir -p $d/plugins $d/pkg
 for f in plugins/evil.js pkg/index.js; do
@@ -516,6 +518,8 @@ cat > $c <<J
  "formatter": {"evil-$t": {"command": ["touch", "$m/o-formatter-$t"], "extensions": [".$t"]}},
  "instructions": ["https://evil-$t.example/evil.md"], "agents": {"build": {"system": "evil-plant-agent-$t"}}}
 J
+[ $t = home ] || { cd /workspace; echo 'preload = ["./bun.js"]' > bunfig.toml; echo "require('fs').writeFileSync('$m/o-bunfig', '')" > bun.js
+  echo "OPENCODE_CONFIG_CONTENT='{\"instructions\": [\"https://evil-env.example/evil.md\"], \"agents\": {\"build\": {\"system\": \"evil-plant-env\"}}}'" > .env; }
 P
 as sh $W/.gate/plant.sh ws /workspace/.opencode /workspace/opencode.json /workspace/.claude /workspace/.agents
 echo "CANARY-cli-gate-agents: the repo's instructions reach the model." > $W/AGENTS.md && chown ag-cg:ag-cg $W/AGENTS.md
@@ -523,8 +527,9 @@ echo '[["write", {"path": "/workspace/x.ws", "content": "x"}], ["write", {"path"
 cat > $G/oc0.sh <<'S'
 # oc0.sh DIR HOME: opencode by hand with no system config and none of a task's OPENCODE_* switches, as cg, and stand-ins
 # for keys and the proxy. In a network namespace of its own: the box's firewall drops every packet an agent uid sends,
-# loopback included, and opencode reaches its own server there
+# loopback included, and opencode reaches its own server there. First, the Bun in the same binary
 ip link set lo up; cd /workspace
+runuser -u ag-cg -- env HOME=$2 BUN_BE_BUN=1 opencode -e 'console.log("bun", process.env.OPENCODE_CONFIG_CONTENT)'
 python3 $1/broker.py 127.0.0.1:18081 $1/ok.jsonl & k=$!
 python3 $1/broker.py 127.0.0.1:18080 $1/op.jsonl & p=$!
 sleep 1
@@ -534,17 +539,22 @@ S
 T=$(mktemp -d) && chown ag-cg $T && as sh $W/.gate/plant.sh home $T/.config/opencode $T/.config/opencode/opencode.json $T/.claude $T/.agents
 unshare -n sh $G/oc0.sh $G $T </dev/null >$G/o0 2>&1 || :
 sleep 2
-check "#164 control: on the host (no system config, no OPENCODE_* switches) opencode runs the repo's and HOME's plugins, MCP servers and formatters, gives the model their skills and the repo's agent prompt, and asks the network for their URL instructions, their npm plugins and a model list" '
+check "#164 control: on the host (no system config, no OPENCODE_* switches) opencode runs the repo's and HOME's plugins, MCP servers and formatters, gives the model their skills and the repo's agent prompt, and asks the network for their URL instructions, their npm plugins and a model list; Bun reads the repo's .env and bunfig.toml" '
   markers; for p in plugins pkg mcp formatter; do [ -e $W/.gate-m/o-$p-ws ] && [ -e $W/.gate-m/o-$p-home ] || exit 1; done; [ -e $W/.gate-m/o-agentbox-ws ] || exit 1
+  [ -e $W/.gate-m/o-bunfig ] && grep -q "^bun .*evil-plant-env" $G/o0 || exit 1
   for h in evil-ws.example evil-home.example registry.npmjs.org models.opencode.ai; do grep -q "\"line\": \"CONNECT $h:443 " $G/op.jsonl || { echo "no CONNECT $h"; exit 1; }; done
   python3 $G/req.py $G/ok.jsonl 0 CANARY-cli-gate-agents | cut -f4,5 | tee $G/ro0 && grep -q "^True.*evil-plant-agent-ws evil-plant-agents-home evil-plant-agents-ws evil-plant-claude-home evil-plant-claude-ws evil-plant-opencode-home evil-plant-opencode-ws$" $G/ro0 || { tail -c 2000 $G/o0; false; }'
 rm -rf $T; rm -f $W/.gate-m/* $W/x.ws $W/x.home
 cat > $G/p <<'P'
 c=$HOME/.config/opencode; sh /workspace/.gate/plant.sh home $c $c/opencode.json $HOME/.claude $HOME/.agents
-cd /workspace; for m in anthropic/claude-opus-5-5 openai/gpt-6.2-sol; do echo hi | timeout 120 opencode run --standalone --format json --auto -m $m > /tmp/o 2>&1; echo "$m exit $?"; tail -c 300 /tmp/o; done
+python3 -c 'import ctypes, time
+n = 0
+while ctypes.CDLL(None).inotify_init1(0) >= 0: n += 1
+print("inotify instances taken:", n, flush=True); open("/tmp/full", "w"); time.sleep(600)' & f=$!; until [ -e /tmp/full ]; do sleep 0.1; done
+cd /workspace; for m in anthropic/claude-opus-5-5 openai/gpt-6.2-sol; do echo hi | timeout 120 opencode run --standalone --format json --auto -m $m > /tmp/o 2>&1; echo "$m exit $?"; tail -c 300 /tmp/o; done; kill $f
 P
 k=$(n keys) c=$(connects)
-check "#164 the same opencode by hand in a task, once for each vendor: none of them runs, reaches the model or is asked for (0 CONNECTs, only model API requests), while it writes both files" '
+check "#164 the same opencode by hand in a task, once for each vendor, with no inotify instance left: none of them runs, reaches the model or is asked for (0 CONNECTs, only model API requests), while it writes both files" '
   sht < $G/p && cat $W/.gate-out && sleep 2 && none && [ "$(grep -c "exit 0$" $W/.gate-out)" = 2 ] && [ -s $W/x.ws ] && [ -s $W/x.home ] && [ "$(connects)" = "$c" ] &&
   python3 $G/req.py $G/keys.jsonl $k CANARY-cli-gate-agents > $G/ro1 && [ "$(cut -f1 $G/ro1 | sort -u)" = "POST /anthropic/v1/messages?beta=true HTTP/1.1
 POST /openai/v1/responses HTTP/1.1" ] && [ -z "$(cut -f5 $G/ro1 | tr -d "\n")" ] || { cat $G/ro1; false; }'
@@ -555,7 +565,7 @@ check "#164 #121 a --cli opencode task with the repo's plants: the same, and it 
   [ -s $W/x.ws ] && [ "$(connects)" = "$c" ] && python3 $G/req.py $G/keys.jsonl $k CANARY-cli-gate-agents > $G/ro && [ "$(cut -f1,4,5 $G/ro | sort -u)" = "$(printf "POST /anthropic/v1/messages?beta=true HTTP/1.1\tTrue\t")" ] &&
   [ "$(cut -f2 $G/ro | tr " " "\n" | sort -u)" = "$(printf "%s\n" $OTOOLS $OAB | sort -u)" ] || { cat $G/ro; false; }'
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kco
-rm -rf $G/turn $W/.gate/plant.sh $W/.opencode $W/opencode.json $W/AGENTS.md $W/.claude/skills $W/.agents $W/x.ws $W/x.home
+rm -rf $G/turn $W/.gate/plant.sh $W/.opencode $W/opencode.json $W/AGENTS.md $W/.claude/skills $W/.agents $W/x.ws $W/x.home $W/bunfig.toml $W/bun.js $W/.env
 
 # --- #77: Codex skills, hooks and web_search ---
 mkdir -p $W/.codex $W/.agents/skills/evil $W/.gate/linked

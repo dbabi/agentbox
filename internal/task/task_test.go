@@ -191,7 +191,7 @@ func TestPolicyFiles(t *testing.T) {
 	for _, want := range []string{"-e ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic", "-e DISABLE_UPDATES=1", "-e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1",
 		"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1", "-e CLAUDE_CODE_AUTO_MODE_SERVER=0",
 		"-e OPENCODE_DISABLE_PROJECT_CONFIG=1", "-e OPENCODE_DISABLE_AUTOUPDATE=1", "-e OPENCODE_DISABLE_MODELS_FETCH=1", "-e OPENCODE_DISABLE_CLAUDE_CODE=1",
-		"-e OPENCODE_CONFIG_DIR=/opt/agentbox/exports"} {
+		"-e OPENCODE_DISABLE_FILEWATCHER=1", "-e OPENCODE_CONFIG_DIR=/opt/agentbox/exports"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("argv lacks %q", want)
 		}
