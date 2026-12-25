@@ -38,6 +38,9 @@ const (
 	releasesFile  = "InRelease.sha256"
 )
 
+// Keyring is the Ubuntu archive's key in the apt config dir that Lists makes.
+const Keyring = "trusted.gpg.d/ubuntu-archive.gpg"
+
 // recipe names this package's build steps: raise it when they change what the same context builds, so a box builds its
 // image again.
 const recipe = "agentbox task image 1\n"
@@ -117,6 +120,7 @@ var (
 	rePlatform = regexp.MustCompile(`^\[tools\.([a-z0-9-]+)\."platforms\.([a-z0-9-]+)"\]$`)
 	reKeyValue = regexp.MustCompile(`^([a-z_]+) = (.+)$`)
 	reString   = regexp.MustCompile(`^"([^"\\]*)"$`)
+	reSnapshot = regexp.MustCompile(`(?m)^URIs: https://\S+/([0-9]{8}T[0-9]{6}Z)/$`)
 )
 
 // misePlatform is arch's platform in mise.lock.
@@ -299,4 +303,61 @@ func (c *Context) Sources(keyring string) (srcs []osplan.Source, pins map[string
 		return nil, nil, fmt.Errorf("%s and %s: want the same suites, each once", sourcesFile, releasesFile)
 	}
 	return srcs, pins, nil
+}
+
+// Snapshot is the time of the apt snapshot that ubuntu.sources names, such as 20261201T000000Z (#758). "" if sources, an
+// image's own ubuntu.sources, is not c's: an image of another release, for whose lists this one has no pins.
+func (c *Context) Snapshot(sources []byte) string {
+	m := reSnapshot.FindSubmatch(sources)
+	if m == nil || !bytes.Equal(sources, c.Files[sourcesFile]) {
+		return ""
+	}
+	return string(m[1])
+}
+
+// Lists puts the signed lists of the image's snapshot (Sources) in lists, once each InRelease is the pinned one: lists
+// unit u fetches them, on the base's dpkg status. It makes u.Etc the apt config a plan and a download read them with, from
+// apt, the release's apt/. Neither lies in u.Work, the one dir that root in a unit writes (osplan.RunUnit).
+func (c *Context) Lists(run func(osplan.Unit) error, u osplan.Unit, apt, lists string, status []byte) (*osplan.Snapshot, []osplan.Source, error) {
+	if err := osplan.Etc(apt, u.Etc, nil); err != nil {
+		return nil, nil, err
+	}
+	srcs, pins, err := c.Sources(filepath.Join(u.Etc, Keyring))
+	if err != nil {
+		return nil, nil, err
+	}
+	var list strings.Builder
+	for _, s := range srcs {
+		fmt.Fprintf(&list, "deb [signed-by=%s] %s %s %s\n", s.Key, s.URI, s.Dist(), strings.Join(s.Components, " "))
+	}
+	if err := writeFile(filepath.Join(u.Etc, "sources.list"), []byte(list.String())); err != nil {
+		return nil, nil, err
+	}
+	if err := osplan.Mkdirs(u.Work, "state/lists"); err != nil {
+		return nil, nil, err
+	}
+	if err := writeFile(filepath.Join(u.Work, "state", "status"), status); err != nil {
+		return nil, nil, err
+	}
+	u.Mode = osplan.ModeLists
+	if err := run(u); err != nil {
+		return nil, nil, err
+	}
+	if err := osplan.Dirs(u.Work, "state/lists"); err != nil {
+		return nil, nil, err
+	}
+	fetched := filepath.Join(u.Work, "state", "lists")
+	snap, err := osplan.Verify(fetched, srcs, u.Arch, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	for suite, sum := range snap.Lists() {
+		if sum != pins[suite] {
+			return nil, nil, fmt.Errorf("%s: the InRelease has SHA-256 %s, the release pins %s", suite, sum, pins[suite])
+		}
+	}
+	if err := osplan.Keep(fetched, snap); err != nil {
+		return nil, nil, err
+	}
+	return snap, srcs, os.Rename(fetched, lists)
 }
