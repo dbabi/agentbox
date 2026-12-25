@@ -258,8 +258,17 @@ func TestParseRelease(t *testing.T) {
 	r, err := ParseRelease([]byte("Origin: Ubuntu\nSuite: resolute-security\nCodename: resolute\nDate: Sat, 19 Dec 2026  3:57:02 UTC\n" +
 		"MD5Sum:\n 00 1 main/binary-arm64/Packages\nSHA256:\n " + sumOf("a") + "          1 main/binary-arm64/Packages\n"))
 	if err != nil || r.Suite != "resolute-security" || r.Date != time.Date(2026, 12, 19, 3, 57, 2, 0, time.UTC) ||
-		r.Files["main/binary-arm64/Packages"] != (FileSum{sumOf("a"), 1}) || len(r.Files) != 1 {
+		r.Files["main/binary-arm64/Packages"] != (FileSum{SHA256: sumOf("a"), Size: 1}) || len(r.Files) != 1 {
 		t.Fatalf("ParseRelease = %+v, %v", r, err)
+	}
+	// Ubuntu's list only SHA512 from 26.10 on (#744), and an archive may list both
+	if r, err := ParseRelease([]byte("Date: Sat, 19 Dec 2026  3:57:02 UTC\nSHA512:\n " + sum512("a") + " 1 a\n")); err != nil ||
+		r.Files["a"] != (FileSum{SHA512: sum512("a"), Size: 1}) {
+		t.Errorf("SHA512 alone: %+v, %v", r, err)
+	}
+	if r, err := ParseRelease([]byte("Date: Sat, 19 Dec 2026  3:57:02 UTC\nSHA512:\n " + sum512("a") + " 1 a\nSHA256:\n " + sumOf("a") + " 1 a\n")); err != nil ||
+		r.Files["a"] != (FileSum{SHA256: sumOf("a"), SHA512: sum512("a"), Size: 1}) {
+		t.Errorf("SHA512 and SHA256: %+v, %v", r, err)
 	}
 	// a real pocket's other paths, such as dep11's icons
 	if r, err := ParseRelease([]byte("Date: Sat, 19 Dec 2026  3:57:02 UTC\nSHA256:\n " + sumOf("i") + "             1024 main/dep11/icons-128x128@2.tar\n")); err != nil ||
@@ -269,7 +278,10 @@ func TestParseRelease(t *testing.T) {
 	for _, bad := range []string{"Suite: a\n", "Date: tomorrow\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nDate: Sat, 19 Dec 2026 03:57:02 UTC\n",
 		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n zz 1 a\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 ../x\n",
 		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 a\n " + sumOf("") + " 2 a\n", "no field\n",
-		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 /etc/x\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 a b\n"} {
+		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 /etc/x\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sumOf("") + " 1 a b\n",
+		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA256:\n " + sum512("") + " 1 a\n", "Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA512:\n " + sumOf("") + " 1 a\n",
+		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA512:\n " + sum512("") + " 1 a\n " + sum512("") + " 1 a\n",
+		"Date: Sat, 19 Dec 2026 03:57:02 UTC\nSHA512:\n " + sum512("") + " 1 a\nSHA256:\n " + sumOf("") + " 2 a\n"} {
 		if _, err := ParseRelease([]byte(bad)); err == nil {
 			t.Errorf("ParseRelease accepted %q", bad)
 		}
@@ -306,6 +318,31 @@ func TestVerify(t *testing.T) {
 	}, nil); err != nil {
 		t.Errorf("an InRelease with no Suite, named by its Codename: %v", err)
 	}
+	// Ubuntu's InRelease lists only SHA-512 from 26.10 on (#744), and the snapshot has each file's SHA-256 all the same
+	only512 := func(d string, s []Source) {
+		p := filepath.Join(d, ListName(s[2], "InRelease"))
+		b, _ := os.ReadFile(p)
+		rel, _, _ := strings.Cut(string(b), "SHA256:\n")
+		rel += "SHA512:\n"
+		for _, c := range s[2].Components {
+			f := c + "/binary-arm64/Packages"
+			b, _ := os.ReadFile(filepath.Join(d, ListName(s[2], f)))
+			rel += fmt.Sprintf(" %s %d %s\n", sum512(string(b)), len(b), f)
+		}
+		os.WriteFile(p, []byte(rel), 0o644)
+	}
+	if err := run(t, "", func(d string, s []Source) {
+		only512(d, s)
+		snap, err := Verify(d, s, "arm64", nil)
+		if err != nil {
+			t.Fatalf("an InRelease with SHA-512 sums alone: %v", err)
+		}
+		if _, err := LoadIndex(d, snap, s, "arm64"); err != nil {
+			t.Errorf("the index of an InRelease with SHA-512 sums alone: %v", err)
+		}
+	}, nil); err != nil {
+		t.Errorf("an InRelease with SHA-512 sums alone: %v", err)
+	}
 	// apt-get update fetches no index its InRelease lists as empty, such as resolute-backports' main (#757)
 	if err := run(t, "", func(d string, s []Source) {
 		if err := os.Remove(filepath.Join(d, ListName(s[1], "universe/binary-arm64/Packages"))); err != nil {
@@ -339,6 +376,13 @@ func TestVerify(t *testing.T) {
 		}},
 		"a changed Packages": {edit: func(d string, s []Source) {
 			os.WriteFile(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages")), []byte("Package: evil\n"), 0o644)
+		}},
+		"a changed Packages of an InRelease with SHA-512 sums alone": {edit: func(d string, s []Source) {
+			only512(d, s)
+			p := filepath.Join(d, ListName(s[2], "main/binary-arm64/Packages"))
+			b, _ := os.ReadFile(p)
+			b[0] ^= 1
+			os.WriteFile(p, b, 0o644)
 		}},
 		"a missing Packages": {edit: func(d string, s []Source) {
 			os.Remove(filepath.Join(d, ListName(s[1], "main/binary-arm64/Packages")))
@@ -932,7 +976,8 @@ func checkOrigin(t *testing.T, b []byte) {
 			t.Fatal("a Release with no Date")
 		}
 		for p, f := range r.Files {
-			if !reSumLine.MatchString(fmt.Sprintf(" %s %d %s", f.SHA256, f.Size, p)) || strings.HasPrefix(p, "/") || slices.Contains(strings.Split(p, "/"), "..") {
+			if !reSumLine.MatchString(fmt.Sprintf(" %s %d %s", f.SHA256+f.SHA512, f.Size, p)) || len(f.SHA256)%64 != 0 || len(f.SHA512)%128 != 0 ||
+				strings.HasPrefix(p, "/") || slices.Contains(strings.Split(p, "/"), "..") {
 				t.Fatalf("a file %q %+v outside the grammar", p, f)
 			}
 		}
@@ -953,6 +998,7 @@ func checkOrigin(t *testing.T, b []byte) {
 var originSeeds = []string{
 	"Origin: Ubuntu\nSuite: resolute\nDate: Thu, 23 Apr 2026 17:07:15 UTC\nSHA256:\n " + strings.Repeat("a", 64) + " 1 main/binary-arm64/Packages\n",
 	"Date: Sat, 19 Dec 2026  3:57:29 +0000\nSHA256:\n " + strings.Repeat("0", 64) + " 0 a\n\nSuite: after\n",
+	"Date: Sat, 19 Dec 2026  3:57:29 +0000\nSHA512:\n " + strings.Repeat("0", 128) + " 0 a\n",
 	"Package: hello\nVersion: 2.10-6\nArchitecture: arm64\nSize: 6\nInstalled-Size: 12\nSHA512: 00\n",
 	"Package: x\nSize: -1\n", "Package: x\n continued\nSize: 1\n", " lead\n", "Date: \x00\n", "SHA256:\n " + strings.Repeat("f", 64) + " 99999999999999999 x\n",
 	"\x99\x00\x01\x04", "\xc6\x01\x04", "\x98\x05\x06abcde",
