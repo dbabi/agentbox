@@ -159,7 +159,7 @@ func (t *npmTree) addPackages() error {
 		pin := Pin{Name: name, Version: from("", "file:"+target)}
 		if !p.Link { // npm reads no name, no version and no integrity in the entry of a link
 			pin.Name = cmp.Or(p.Name, name)
-			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, p.InBundle)
+			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, p.InBundle && at > 0)
 			if !ok || !npmName(pin.Name) || !npmVersion(p.Version) {
 				return bad
 			}
@@ -199,15 +199,15 @@ func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
 				below = p.Resolved.text
 			}
 		} else {
-			pin, err := d.pin(name)
+			pin, err := d.pin(name, d.Bundled && in != "")
 			if err != nil {
 				return err
 			}
 			if err := t.put(folder, pin); err != nil {
 				return err
 			}
-			if _, source := sourceOf(pin.Version); isFolder(source) {
-				below = strings.TrimPrefix(source, "file:")
+			if isFolder(d.Version) {
+				below = strings.TrimPrefix(d.Version, "file:")
 			}
 		}
 		if err := t.addDeps(below, d.Dependencies); err != nil {
@@ -217,12 +217,12 @@ func (t *npmTree) addDeps(in string, deps map[string]*npmDep) error {
 	return nil
 }
 
-// pin is the entry's pin, without its File.
+// pin is the entry's pin, without its File. bundled is as in locked.
 //
 // Four kinds of entry are refused, because what npm takes from them depends on the rest of the entry: a from or a
 // resolved beside no version, a resolved beside a source, a from beside a source other than git, and an integrity beside
 // git, for which npm drops the commit.
-func (d *npmDep) pin(name string) (Pin, error) {
+func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 	p, bad := Pin{Name: name}, &Error{Reason: syntax}
 	version, source := d.Version, ""
 	if alias, ok := strings.CutPrefix(version, "npm:"); ok {
@@ -234,12 +234,13 @@ func (d *npmDep) pin(name string) (Pin, error) {
 	} else if !npmVersion(version) {
 		version, source = "", version
 	}
-	unlocked := d.Resolved.text == "" && d.Integrity == "" // then npm takes the from, unless the version is a git source
+	// then npm goes by the from, also for a bundled package, unless the version is a git source
+	byFrom := d.From != "" && d.Resolved.text == "" && d.Integrity == ""
 	switch {
 	case source == "":
 		var ok bool
-		source, p.Hash, ok = locked(d.Resolved.text, d.Integrity, p.Name, version, d.Bundled)
-		if !ok || isFolder(d.Resolved.text) || version == "" && d.Resolved.text+d.From != "" || unlocked && d.From != "" && !isPlainSource(d.From) {
+		source, p.Hash, ok = locked(d.Resolved.text, d.Integrity, p.Name, version, bundled && !byFrom)
+		if !ok || isFolder(d.Resolved.text) || version == "" && d.Resolved.text+d.From != "" || byFrom && !isPlainSource(d.From) {
 			return p, bad
 		}
 	case isFolder(source):
@@ -257,7 +258,7 @@ func (d *npmDep) pin(name string) (Pin, error) {
 		}
 		p.Hash = hashes(d.Integrity, 0)
 	}
-	if unlocked && d.From != "" {
+	if byFrom {
 		source = strings.TrimPrefix(source+" "+d.From, " ")
 	}
 	p.Version = from(version, source)
@@ -270,7 +271,7 @@ var (
 	reNPMName = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `$`)
 	// a path in a package's folder that isn't in a node_modules of its own, with the package's name before it
 	reInPackage = regexp.MustCompile(`^(?:@` + npmPart + `/)?` + npmPart + `/`)
-	// what a version can look like. A package.json can also say 1.0 or 1.0rc1, which npm looks up in the registry as a tag
+	// what a version can look like. A package.json can also say 1.0 or 1.0rc1, which npm looks up in the registry
 	reNPMVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	reTarball    = regexp.MustCompile(`(?i)\.(?:tgz|tar\.gz|tar)$`)
 )
@@ -284,10 +285,11 @@ func npmVersion(s string) bool {
 }
 
 // locked is the source and the hash of a package that has a plain version, or none. The source is nothing for npm's own
-// registry, the registry for another one, and else all of resolved.
+// registry, the registry for another one, and else all of resolved. bundled is for a package that another one bundles:
+// npm fetches what the project itself bundles.
 func locked(resolved, integrity, name, version string, bundled bool) (source, hash string, ok bool) {
 	if resolved == "" && bundled {
-		return "bundled", "", true // it comes in its parent's tarball
+		return "bundled", "", true // it comes in its parent's tarball, and npm checks that one's hash
 	}
 	if resolved == "" {
 		// npm asks the registry for the name and the version, and takes the registry's sha512 over a weaker hash
@@ -374,31 +376,32 @@ func isPlainSource(source string) bool {
 	return ok && !isFolder(source)
 }
 
-// digestSize are the algorithms that npm checks, weakest first. Of several it checks only the strongest, so sha224 has to
-// be here too: it wins over sha1.
+// digestSize are the algorithms that npm checks, weakest first, with the bytes of a digest. sha224 has to be here too: it
+// wins over sha1.
 var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}
 
-// hashes are the parts of an integrity that npm can check, sorted, without their options, and without digests of fewer
-// bytes than least. With none of them npm checks nothing, or a hash of a kind that it doesn't write, such as MD5. If no
-// digest of the strongest algorithm can be right, the install always fails. A weaker hash then says nothing about the
-// package, so there is none.
+// hashes are the parts of an integrity that npm compares a package with: those of its strongest algorithm, sorted and
+// without their options. There are none if a digest of that algorithm has fewer bytes than least. There are none either
+// if no part can be right, because the install then always fails. Of a kind that npm doesn't write, such as MD5, there
+// are none too.
 func hashes(integrity string, least int) string {
 	var out []string
-	strongest, checked := 0, 0 // in bytes of a digest
+	strongest := 0 // in bytes of a digest
 	for _, s := range strings.FieldsFunc(integrity, jsSpace) {
 		s, _, _ = strings.Cut(s, "?")
 		algorithm, digest, _ := strings.Cut(s, "-")
 		n := digestSize[algorithm]
-		if digest == "" {
-			continue // npm skips it
+		if digest == "" || n < strongest {
+			continue // npm skips a part with no digest
 		}
-		strongest = max(strongest, n)
-		if n > 0 && n >= least && isDigest(digest, n) {
-			checked = max(checked, n)
+		if n > strongest {
+			out, strongest = nil, n
+		}
+		if isDigest(digest, n) {
 			out = append(out, s)
 		}
 	}
-	if checked < strongest {
+	if strongest < least {
 		return ""
 	}
 	slices.Sort(out)

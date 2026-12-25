@@ -172,7 +172,7 @@ func FuzzLockfile(f *testing.F) {
 		{"package-lock.json", `{"lockfileVersion":3,"packages":{"":{"name":"r"},"node_modules/a":{"version":"1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"{sha512} {sha1}"},` +
 			`"node_modules/a/node_modules/@s/b":{"name":"c","version":"1.10.0-rc.1","resolved":"https://npm.example/c/-/c-1.10.0-rc.1.tgz","integrity":"{sha256}"},` +
 			`"node_modules/a/node_modules/d":{"version":"1.9.0","inBundle":true},"node_modules/l":{"resolved":"lib","link":true},"lib":{}}}`,
-			"a|1.0.0|{sha1} {sha512}|node_modules/a/\nc|1.10.0-rc.1 => https://npm.example|{sha256}|node_modules/a/node_modules/@s/b/\nd|1.9.0 => bundled||node_modules/a/node_modules/d/\nl|=> file:lib||node_modules/l/\n"},
+			"a|1.0.0|{sha512}|node_modules/a/\nc|1.10.0-rc.1 => https://npm.example|{sha256}|node_modules/a/node_modules/@s/b/\nd|1.9.0 => bundled||node_modules/a/node_modules/d/\nl|=> file:lib||node_modules/l/\n"},
 		{"package-lock.json", `{"lockfileVersion":1,"dependencies":{"a":{"version":"npm:@s/b@1.0.0","integrity":"{sha512}","dependencies":{"c":{"version":"1.0.0","bundled":true}}},` +
 			`"g":{"version":"git+ssh://git@github.com/x/g.git#0123","from":"g@github:x/g"},"l":{"version":"file:lib","dependencies":{"d":{"version":"1.10.0"}}},"t":{"version":"https://e.example/t.tgz","integrity":"{sha384}"}}}`,
 			"@s/b|1.0.0|{sha512}|node_modules/a/\nc|1.0.0 => bundled||node_modules/a/node_modules/c/\ng|=> git+ssh://git@github.com/x/g.git#0123 g@github:x/g||node_modules/g/\n" +

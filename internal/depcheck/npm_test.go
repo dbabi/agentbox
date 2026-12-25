@@ -62,8 +62,10 @@ l|=> file:lib||node_modules/l/
 			`"name": "real", "resolved": "https://registry.npmjs.org/real/-/real-.tgz"`, "real|4.0.0|", "real|=> https://registry.npmjs.org/real/-/real-.tgz|"},
 		{"a git repository", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "git+ssh://git@github.com/x/a.git#0123", "a|1.0.0|{sha512}", "a|1.0.0 => git+ssh://git@github.com/x/a.git#0123|"},
 		{"npm's form on a git host", "https://registry.npmjs.org/a/-/", "https://bitbucket.org/a/-/", "a|1.0.0|{sha512}", "a|1.0.0 => https://bitbucket.org/a/-/a-1.0.0.tgz|"},
+		// npm checks this hash if the project bundles a, and not if a bundles c. Then it checks only the hash of a
 		{"a bundled package with a resolved", `"3.0.0",`, `"3.0.0", "resolved": "https://registry.npmjs.org/c/-/c-3.0.0.tgz", "integrity": "{sha384}",`, "c|3.0.0 => bundled|", "c|3.0.0|{sha384}"},
-		{"a bundled package with a hash", `"3.0.0",`, `"3.0.0", "integrity": "{sha384}",`, "", ""},
+		{"a bundled package with a hash", `"3.0.0",`, `"3.0.0", "integrity": "{sha512}",`, "", ""},
+		{"a package that the project bundles", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"inBundle": true`, "", ""},
 		{"a word for a version", `"version": "1.0.0", "resolved"`, `"version": "1.0rc1", "resolved"`, "a|1.0.0|", "a|1.0rc1 => https://registry.npmjs.org/a/-/a-1.0.0.tgz|"},
 		{"a version that ends nearly like a tarball", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tgz1", "resolved"`, "a|1.0.0|", "a|1.0.0-x.tgz1 => https://registry.npmjs.org/a/-/a-1.0.0.tgz|"},
 
@@ -72,8 +74,9 @@ l|=> file:lib||node_modules/l/
 		{"sha1 with no resolved", `"resolved": "https://registry.npmjs.org/@s/b/-/b-2.0.0.tgz", `, "", "|{sha1}|", "||"},
 		{"sha256 with no resolved", `"resolved": "https://registry.npmjs.org/real/-/real-4.0.0.tgz", `, "", "|{sha256}|", "||"},
 		{"sha256 and sha512 with no resolved", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "`, `"integrity": "{sha256} `, "", ""},
-		{"every hash", `"integrity": "{sha512}"`, `"integrity": "{sha512} {sha384}\t{sha256}  {sha224}\n{sha1} {sha512}"`, "{sha512}", "{sha1} {sha224} {sha256} {sha384} {sha512}"},
-		{"a byte order mark between two hashes", "{sha512}", "{sha512}\ufeff{sha1}", "{sha512}", "{sha1} {sha512}"},
+		{"every hash", `"integrity": "{sha512}"`, `"integrity": "{sha1} {sha384}\t{sha256}  {sha224}\n{sha512} {sha384} {sha512}"`, "", ""},
+		{"sha1 and sha224", "{sha512}", "{sha1} {sha224} {sha1}", "{sha512}", "{sha224}"},
+		{"a byte order mark between two hashes", "{sha512}", "{sha512}\ufeff{sha1}", "", ""},
 		{"a sign between two hashes that is no space in JavaScript", "{sha512}", "{sha512}\u0085{sha1}", "|{sha512}|", "||"},
 		{"two hashes of one kind", "{sha512}", "sha512-" + digest(2, 64) + " {sha512}", "{sha512}", "{sha512} sha512-" + digest(2, 64)},
 		{"options", "{sha512}", "{sha512}?x?y", "", ""},
@@ -132,7 +135,7 @@ l|=> file:lib||node_modules/l/
 		{"a tarball for a version", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tgz", "resolved"`, "", "syntax"},
 		{"a tarball of another kind", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.tar.gz", "resolved"`, "", "syntax"},
 		{"a tarball in upper case", `"version": "1.0.0", "resolved"`, `"version": "1.0.0-x.TAR", "resolved"`, "", "syntax"},
-		{"a range for a version", `"version": "1.0.0", "resolved"`, `"version": "^1.0.0", "resolved"`, "", "syntax"},
+		{"a version with the sign of a range", `"version": "1.0.0", "resolved"`, `"version": "^1.0.0", "resolved"`, "", "syntax"},
 		{"a source for a version", `"version": "1.0.0", "resolved"`, `"version": "npm:x@1.0.0", "resolved"`, "", "syntax"},
 		{"a version with a space", `"version": "1.0.0", "resolved"`, `"version": "1.0.0 => bundled", "resolved"`, "", "syntax"},
 		{"a version of 1,025 bytes", `"version": "1.0.0", "resolved"`, `"version": "` + long(1025) + `", "resolved"`, "", "syntax"},
@@ -264,7 +267,9 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a from beside a resolved without a hash", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`,
 			`"from": "github:x/a", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, "|{sha512}|", "||"},
 		{"a from of a folder beside them", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"from": "file:../a", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, "", ""},
-		{"a from of a bundled package", `"3.0.0", "bundled": true`, `"3.0.0", "bundled": true, "from": "github:x/c"`, "=> bundled", "=> bundled github:x/c"},
+		{"a from of a bundled package", `"3.0.0", "bundled": true`, `"3.0.0", "bundled": true, "from": "github:x/c"`, "=> bundled", "=> github:x/c"},
+		{"a from beside the hash of a bundled package", `"3.0.0", "bundled": true`, `"3.0.0", "bundled": true, "from": "github:x/c", "integrity": "{sha512}"`, "", ""},
+		{"a package that the project bundles", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"`, `"bundled": true`, "", ""},
 		{"no version", `"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", `, "", "a|1.0.0|", "a||"},
 		{"another tarball", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "https://e.example/a.tgz", "a|1.0.0|", "a|1.0.0 => https://e.example/a.tgz|"},
 		{"a file for a resolved", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "file:a.tgz", "a|1.0.0|", "a|1.0.0 => file:a.tgz|"},
@@ -320,7 +325,7 @@ t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 		{"a folder on a drive", "file:lib", "file:C:/lib", "", "syntax"},
 		{"a folder with a : in its name", "file:lib", "file:x:y", "", "syntax"},
 		{"a folder with a backslash", "file:lib", `file:lib\\x`, "", "syntax"},
-		{"a range for a version", `"version": "3.0.0"`, `"version": "~3.0.0"`, "", "syntax"},
+		{"a version with the sign of a range", `"version": "3.0.0"`, `"version": "~3.0.0"`, "", "syntax"},
 		{"a version of 1,025 bytes", `"5.0.0"`, `"` + long(1025) + `"`, "", "syntax"},
 	})
 }
@@ -394,17 +399,13 @@ func TestNPMSources(t *testing.T) {
 		},
 	} {
 		for _, s := range sources {
-			ps, err := NPMLock(fmt.Appendf(nil, `{"lockfileVersion":3,"packages":{"node_modules/foo":{"version":"1.0.0","resolved":%s,"integrity":%q}}}`, quoted(s), expand.Replace("{sha512}")))
+			resolved, _ := json.Marshal(s)
+			ps, err := NPMLock(fmt.Appendf(nil, `{"lockfileVersion":3,"packages":{"node_modules/foo":{"version":"1.0.0","resolved":%s,"integrity":%q}}}`, resolved, expand.Replace("{sha512}")))
 			if got := show("npm", ps, err); got != expand.Replace(strings.Replace(want, "%s", s, 1)) {
 				t.Errorf("%q gives %q, want %q", s, got, want)
 			}
 		}
 	}
-}
-
-// quoted is s as a text of JSON.
-func quoted(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\u0001", `\u0001`).Replace(s) + `"`
 }
 
 // TestPackageJSON: the names that a package.json depends on, each once (#952).
