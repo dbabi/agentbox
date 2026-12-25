@@ -261,6 +261,9 @@ func TestWitnessAlert(t *testing.T) {
 		qmu.Lock()
 		mode := qmode
 		qmu.Unlock()
+		if m["type"] == "audit.head" { // the outbox's question: the records go out in each mode
+			mode = ""
+		}
 		switch mode {
 		case "failed":
 			return nil, errors.New("auditd down")

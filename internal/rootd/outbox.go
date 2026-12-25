@@ -109,9 +109,9 @@ func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first boo
 	return true, tx.Commit()
 }
 
-// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), apps.stop's (#752), and the WRITER_DEL of an attach
-// session that rootd's start or attach.rescan ended (#210): these records never wait for auditd, so each waits here, in
-// order, until auditd ACKs it, across auditd and rootd restarts.
+// auditOutboxSchema is task.stop's audit outbox (§4.2, §9, #222), apps.stop's (#752), the WRITER_DEL of an attach session
+// that rootd's start or attach.rescan ended (#210), and the ALERTs of osbuild-apply@ units (#742): these records never wait
+// for auditd, so each waits here, in order, until auditd ACKs it, across auditd and rootd restarts.
 const auditOutboxSchema = `CREATE TABLE IF NOT EXISTS audit_outbox(id INTEGER PRIMARY KEY, rec TEXT NOT NULL CHECK(json_valid(rec)),
   queued_at INTEGER NOT NULL) STRICT;`
 
@@ -140,6 +140,10 @@ func queueAudit(x attach.Execer, rec map[string]any) error {
 	}
 	return nil
 }
+
+// QueueAudit puts rec in rootd.db's audit outbox for a command outside rootd, an osbuild-apply@ unit (#742). rootd sends it
+// within auditRetry.
+func QueueAudit(db *sql.DB, rec map[string]any) error { return queueAudit(db, rec) }
 
 // auditLater sends one of task.stop's or apps.stop's records: queued, then sent with no wait. One the outbox can't take
 // is sent once.
@@ -194,7 +198,16 @@ func (t *tasks) drainAudit() {
 			q = append(q, x)
 		}
 	}
-	rows.Close()            // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
+	if len(q) == 0 {
+		return
+	}
+	// a question first: auditd writes a record that waited on its socket even when the send has timed out, as in a new
+	// boot, whose first request waits until rootd serves the seal; sent again, it would be in the chain twice (#742)
+	if _, err := t.query(map[string]any{"type": "audit.head"}); err != nil {
+		log.Printf("audit outbox: auditd is down, the records stay queued: %v", err)
+		return
+	}
 	waits := map[any]bool{} // the ops whose INTENT stays
 	for _, x := range q {
 		op := x.rec["opId"]

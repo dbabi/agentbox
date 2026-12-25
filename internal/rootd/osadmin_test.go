@@ -103,7 +103,6 @@ func TestOSPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.plans["jq"] = [2]string{"", ""}
-	m.s.cfg.OSProtected = true // the test hook is root's now alone
 	n := m.left(t)
 	for i, tc := range []struct{ target, args, denial, reason, err string }{
 		{"os.pkg.install", `{"packages":["podman"]}`, "FLOOR_NEVER protected_package", "", "FLOOR_NEVER: Inst podman: a protected package"},
@@ -178,6 +177,7 @@ func TestOSPlanBadRequest(t *testing.T) {
 // arm and the reboot that any os row gets. The trial it boots commits by os.healthy, and the row ends executed {gen}.
 func TestOSPlanNow(t *testing.T) {
 	m := newOSSim(t)
+	m.marks = gens.BootMarks{BootChain: true}
 	building, goOn := make(chan struct{}), make(chan struct{})
 	m.during = func(step string) {
 		switch step {
@@ -216,7 +216,8 @@ func TestOSPlanNow(t *testing.T) {
 	}
 	close(goOn)
 	m.wait()
-	if got := m.did(); !slices.Equal(got, []string{"build gen-4", "arm gen-4", "systemctl reboot"}) || m.trial == nil || m.trial.NoReboot || m.trial.Op != id {
+	if got := m.did(); !slices.Equal(got, []string{"build gen-4", "arm gen-4", "systemctl reboot"}) || m.trial == nil || m.trial.NoReboot || m.trial.Op != id ||
+		m.trial.BootMarks != m.marks { // not signed: its commit writes no boot loader (#742)
 		t.Errorf("ran %q, the trial %+v", got, m.trial)
 	}
 	m.during = nil
@@ -373,8 +374,8 @@ func TestOSPlanReinstall(t *testing.T) {
 	}
 }
 
-// TestOSProtectedHook: AGENTBOX_TEST_OS_PROTECTED lets root's now change a protected package on a test box, and nothing
-// else: not without the hook, not for a P, and no other floor rule (#740).
+// TestOSProtectedHook: on a test box AGENTBOX_TEST_OS_PROTECTED lets root's now (#740) and a human's P (#742) change a
+// protected package, and nothing else: no agent's ask, and no other floor rule.
 func TestOSProtectedHook(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -384,7 +385,8 @@ func TestOSProtectedHook(t *testing.T) {
 	}{
 		{"the hook", true, true, "podman", ""},
 		{"no hook", false, true, "podman", "Inst podman: a protected package"},
-		{"a P", true, false, "podman", "Inst podman: a protected package"},
+		{"a P", true, false, "podman", ""},
+		{"a P with no hook", false, false, "podman", "Inst podman: a protected package"},
 		{"a downgrade", true, true, "hello=2.10-4", "a downgrade"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,6 +401,9 @@ func TestOSProtectedHook(t *testing.T) {
 			m.wait()
 			if ok := rep["ok"] == true; ok != (tc.want == "") || !strings.Contains(str(rep, "error"), tc.want) {
 				t.Errorf("%v, want %q", rep, tc.want)
+			}
+			if d := denial(m.osRig.ask(m.taskFor(t, "claude", 5), "claude", "os.pkg.install", "podman")); tc.hook && !tc.now && d.Code+" "+d.What != "FLOOR_NEVER protected_package" {
+				t.Errorf("an agent's ask: %+v", d)
 			}
 		})
 	}
@@ -491,12 +496,13 @@ func TestTendOS(t *testing.T) {
 		{"an emptied grubenv", func(m *osSim) { m.emptied = true }, []string{"settle gen-3"}},
 		{"a stale grub.cfg", func(m *osSim) { m.stale = "grub.cfg lists agentbox-gen-2-k" }, []string{"fixgrub gen-3"}},
 		{"both", func(m *osSim) { m.emptied, m.stale = true, "x" }, []string{"settle gen-3", "fixgrub gen-3"}},
+		{"a new boot loader", func(m *osSim) { m.loader = true }, []string{"settle gen-3"}},
 		{"a fallback of a trial with no row", func(m *osSim) { m.trial, m.boot = trial("", "boot-1"), "boot-2" }, []string{"settle gen-4"}},
 		{"an armed trial and an emptied grubenv", func(m *osSim) { m.trial, m.emptied = trial("", "boot-1"), true }, []string{"settle gen-3"}},
 		{"a trial that runs", func(m *osSim) {
-			m.trial, m.gen, m.boot, m.emptied, m.stale = trial("", "boot-1"), "gen-4", "boot-2", true, "x"
+			m.trial, m.gen, m.boot, m.emptied, m.loader, m.stale = trial("", "boot-1"), "gen-4", "boot-2", true, true, "x"
 		}, nil},
-		{"a boot that is not the committed one", func(m *osSim) { m.gen, m.emptied, m.stale = "gen-2", true, "x" }, nil},
+		{"a boot that is not the committed one", func(m *osSim) { m.gen, m.emptied, m.loader, m.stale = "gen-2", true, true, "x" }, nil},
 		{"another os command holds the flock", func(m *osSim) { m.flocked, m.emptied = true, true }, nil},
 		{"rootd is stopping", func(m *osSim) { m.s.stopping.Store(true); m.emptied = true }, nil},
 	} {

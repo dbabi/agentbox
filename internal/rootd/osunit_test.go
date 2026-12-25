@@ -373,6 +373,10 @@ func TestOSUnitExecute(t *testing.T) {
 				m.trial.Replaces != "gen-3" || m.trial.Base == nil || *m.trial.Base != m.net || m.trial.ServiceState || !m.active["ntfy.service"] {
 				t.Errorf("the lock %+v, the trial %+v", l, m.trial)
 			}
+			// a signed unit change writes a boot loader that waits, and a rollback leaves it to the next change (#742)
+			if want := (gens.BootMarks{Signed: tc.op != "os.rollback"}); m.trial.BootMarks != want {
+				t.Errorf("the trial's marks %+v, want %+v", m.trial.BootMarks, want)
+			}
 			if m.n(t, `SELECT (SELECT count(*) FROM cas) + (SELECT count(*) FROM cas_reservations)`) != 0 || m.count(osplan.ModePlan)+m.count(osplan.ModeDebs) != 0 {
 				t.Error("it planned, downloaded or stored something")
 			}
