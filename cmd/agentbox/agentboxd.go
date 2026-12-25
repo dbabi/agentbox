@@ -113,6 +113,7 @@ func cmdAgentboxd(args []string) error {
 		s.RiskOps = strings.Split(r, ",")
 		log.Printf("Cedar: riskEscalated for %v (AGENTBOX_TEST_RISK_OPS)", s.RiskOps)
 	}
+	s.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG") // test boxes only: a file in /run/agentbox-gate, where agentboxd may write
 	// before it asks rootd for the live tasks: it brings their rows up to date with that list
 	db, err := bus.Open(*stateDB)
 	if err != nil {
