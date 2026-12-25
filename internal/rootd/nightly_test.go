@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/approval"
 	"agentbox/internal/ids"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/gens"
@@ -546,6 +547,35 @@ func TestNightlyStaleBase(t *testing.T) {
 	}
 	if n := m.alerted("the nightly update failed: the dpkg status hashes to"); n != 1 {
 		t.Errorf("%d alerts: %q", n, m.alerts)
+	}
+}
+
+// TestNightlyDelta: the check just before the arm also refuses a closure that the update delta doesn't cover (#744).
+func TestNightlyDelta(t *testing.T) {
+	m := newNightSim(t)
+	m.upgrades(helloUp)
+	m.stopAtReboot()
+	b, err := osplan.ParseBound([]byte(m.bound(str(m.maint(), "op"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := m.s.updatePolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upd, err := m.s.cfg.updatePolicyDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pendingP{P: approval.P{Name: "os.update", PolicyDigest: m.s.policyDigest(), UpdatePolicyDigest: upd, FloorVersion: m.s.cfg.Version},
+		night: newNight(m.clk.now(), time.UTC, pol)}
+	if err := m.s.nightStale(p, b); err != nil {
+		t.Errorf("the closure that ran: %v", err)
+	}
+	b.Entries = append(b.Entries, osplan.Entry{Op: "Remv", Package: "jq", Arch: "arm64", Old: "1.6"})
+	var ed *effectDenial
+	if err := m.s.nightStale(p, b); !errors.As(err, &ed) || ed.d.What != "policy_changed" || ed.detail != "the closure is no longer inside the update delta" {
+		t.Errorf("with a removal: %v", err)
 	}
 }
 

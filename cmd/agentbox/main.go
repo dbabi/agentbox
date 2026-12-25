@@ -41,7 +41,7 @@ const usage = `usage:
   agentbox os plan --install PKG[=VER] ... | --remove PKG ...   (admin, on the box: the change runs once an approver signs it with agentbox approve)
   agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; update installs every newer package, protected ones too)
   agentbox os update-policy --policy delta|off   (admin: update.policy.set; delta, once an approver signs it, has the box install its updates by itself at night)
-  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN   [--no-reboot]
+  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN | update   [--no-reboot]
                 (as root: at once, with an alert and no signature)
   agentbox os status   (admin: the generations, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)

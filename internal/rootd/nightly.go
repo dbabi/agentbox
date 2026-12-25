@@ -381,18 +381,21 @@ func (s *server) policyMoved(p pendingP) (bool, error) {
 // nightPolicy says why nightly p no longer runs under its policy, STALE{policy_changed}, nil if it does. P binds the
 // policy's digest, and its signer or a rollback ends it with the file unchanged.
 func (s *server) nightPolicy(p pendingP) error {
-	stale := func(why string) error { return &effectDenial{policyChanged(p.Name), why} }
-	if moved, err := s.policyMoved(p); err != nil || moved {
-		return stale(fmt.Sprintf("the policy set, the update policy or the release changed since the update was planned (%v)", err))
+	moved, err := s.policyMoved(p)
+	var u updatePolicy
+	if err == nil && !moved {
+		u, err = s.updatePolicy()
 	}
-	u, err := s.updatePolicy()
-	if err != nil {
-		return stale("the update policy: " + err.Error())
+	var why string
+	switch {
+	case err != nil:
+		why = "the update policy: " + err.Error()
+	case moved || u.Pending != p.night.policy:
+		why = "the policy set, the update policy or the release changed since the update was planned"
+	default:
+		return nil
 	}
-	if u.Pending != p.night.policy {
-		return stale("the update policy is another approver's")
-	}
-	return nil
+	return &effectDenial{policyChanged(p.Name), why}
 }
 
 // nightStale is a nightly's whole check, at its reboot time and again just before the arm: the hours, the policy, the base,
