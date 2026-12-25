@@ -201,7 +201,7 @@ Known limits of what is built today:
 - The host firewall takes SSH only from the address ranges in the seed. By default, those are the private IPv4 ranges and IPv6 local and link-local addresses. Do not give the box a public IP address.
 - Rootful Docker is unsupported. The ports it publishes bypass the host firewall.
 - There are no automatic security updates, and a new release means a reinstall. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
-- All tasks share the host kernel. A kernel exploit escapes the container.
+- All tasks share the host kernel. A kernel exploit escapes the container. Once the kernel is more than 14 days behind Ubuntu's newest, the box starts no new task ([what to do][oldkernel]).
 - Nothing scans what a task sends through the egress proxy.
 - Your own Cedar policies can only forbid. They hold only while `agentboxd` is honest: the root daemon re-checks only its own fixed rules.
 - Once Tailscale runs, every device on your Tailscale network can reach every listener on the box, such as SSH, the approval page and ntfy. Limit that in the network's policy file ([Phone][phone]).
@@ -261,6 +261,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
 [enc]: docs/wiki/Encryption-and-Recovery.md
 [gens]: docs/wiki/Generations-and-Updates.md
+[oldkernel]: docs/wiki/Generations-and-Updates.md#get-a-newer-kernel
 [tests]: docs/wiki/Testing-and-Gates.md
 [rel]: docs/wiki/Release-Pipeline.md
 [arch]: docs/wiki/Architecture.md
