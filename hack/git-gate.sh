@@ -253,6 +253,7 @@ checks|floor|admit|batch)
   { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns.new && chmod 0755 /run/gg/gate-dns.new && mv /run/gg/gate-dns.new /run/gg/gate-dns"' ||
     die "copy gate-dns"
   { echo x; cat hack/task-secret-scan.sh; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/task-secret-scan.sh"' || die "copy the task secret scan"
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   for k in gone lapse; do
     { echo x; cat "$L/$k.pub"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > /run/gg/$k.pub'" || die "copy the $k key"
   done

@@ -34,9 +34,10 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a taint.clear INTENT every 2 s is ACKed within 1 s. An ACK waits for the disk to flush its cache,
-#           so run this with no other load on the host's disk; the log says how much of the slowest ACK that took. Once
-#           reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes.
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. An ACK waits for the disk to flush its
+#           cache, so run this with no other load on the host's disk; the log says how much of the slowest ACK that took.
+#           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
+#           ask.status doesn't say since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -362,6 +363,7 @@ EOF
   ;;
 fill)
   up
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
@@ -369,7 +371,7 @@ N=$(( $(id -u ag-of) - 70000 ))
 T=$(tnew of)
 # a tainted agent: its workspace tainted on rootd's audit socket, as a CONNECT or a read would
 cat > $G/aud.py <<'P'
-import json, socket, sys, time
+import json, socket, subprocess, sys, time
 def send(rec):
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(30)
@@ -385,24 +387,29 @@ def send(rec):
     return time.monotonic() - t, json.loads(b or b"{}")
 if sys.argv[1] == "taint":
     print(send({"type": "TAINT", "subject": sys.argv[2], "source": "gate"}))
-else: # clears SECONDS: a taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared
+else: # clears SECONDS: a signed taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared
     def flushing():  # the ms the disk has spent flushing its cache since boot: the last field of /proc/diskstats
         return max(int(l.split()[19]) for l in open("/proc/diskstats") if len(l.split()) > 19)
+    sub = "workspace:gatefill"
+    send({"type": "TAINT", "subject": sub, "source": "gate"})
+    epoch = send({"type": "taint.subject", "subject": sub})[1]["subject"]["epoch"]
     end, n, worst, nacks, disk = time.monotonic() + float(sys.argv[2]), 0, 0.0, 0, 0
     while (start := time.monotonic()) < end:
         n += 1
-        op, was = "gate-fill-%d" % n, flushing()
-        dt, r = send({"type": "INTENT", "opId": op, "name": "taint.clear", "origin": "admin", "signer": "gate",
-                      "args": {"subject": "workspace:gatefill", "contentId": "c"}, "taintEpochs": {"workspace:gatefill": 0}})
+        intent = json.loads(subprocess.run(["sh", "-c", '. /tmp/clearrec.sh; clearrec "$@"', "sh", sub, str(epoch)], stdout=subprocess.PIPE, check=True).stdout.splitlines()[0])
+        was = flushing()
+        dt, r = send(intent)
         if dt > worst:
             worst, disk = dt, flushing() - was
         nacks += not r.get("ok")
-        send({"type": "RESULT", "opId": op, "status": "failed", "errorCode": "EFFECT_FAILED"})
+        send({"type": "RESULT", "opId": intent["opId"], "status": "failed", "errorCode": "EFFECT_FAILED"})
         time.sleep(max(0, start + 2 - time.monotonic()))
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
-check "the agent's task is tainted" 'rpc of $T ask.status "{}" | grep -q "\"tainted\":true"'
+check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
+  grep -q "\"tainted\":true" $G/st.out && ! grep -q since $G/st.out &&
+  $A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep "\"tainted\":true,\"epoch\":[0-9]*,\"since\":[0-9]"'
 # about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
 # instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
 # 2/0 leave its bound, and so its limit, as they were. agentbox-git owns git/of and writes in it, as the service does:

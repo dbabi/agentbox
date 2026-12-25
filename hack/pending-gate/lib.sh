@@ -156,3 +156,24 @@ print(ops, len(res))
 sys.exit(not (len(ops) == 1 and len(res) == 1))
 PY
 }
+# clearrec SUBJECT EPOCH: the records of a signed taint.clear of SUBJECT, tainted at EPOCH, as rootd sends them (#951): the
+# INTENT, then its RESULT, executed, one line each. auditd holds no approver's key and takes h, sig and signer by their form,
+# so a key made here for this one clear signs a random h. The key is in /run, since a suite calls this on a full disk. Other
+# suites take this function out of this file on its own: it uses nothing else of it, and none of its lines starts with a brace.
+clearrec() {
+  python3 - "$1" "$2" <<'PY'
+import hashlib, json, secrets, subprocess, sys, tempfile
+subject, epoch = sys.argv[1], int(sys.argv[2])
+def new(prefix): return prefix + "_0" + "".join(secrets.choice("0123456789ABCDEFGHJKMNPQRSTVWXYZ") for _ in range(25))
+op, h = new("pnd"), secrets.token_hex(32)
+with tempfile.TemporaryDirectory(dir="/run") as d:
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "clearrec", "-f", d + "/key"], stdin=subprocess.DEVNULL, check=True)
+    sig = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-n", "agentbox-approve-v1", "-f", d + "/key"], input=h, text=True, stdout=subprocess.PIPE, check=True).stdout
+bound = {"epoch": epoch, "base": "", "treeDigest": "", "controlPaths": 0, "controlDigest": "", "added": 0, "changed": 0, "deleted": 0, "notShown": 0,
+         "gitMoves": 0, "commits": 0, "report": "", "highRisk": 0, "mismatch": 0, "diff": {"sha256": hashlib.sha256(b"").hexdigest(), "len": 0}}
+for r in ({"type": "INTENT", "opId": op, "name": "taint.clear", "origin": "admin", "signer": "gate:ssh", "args": {"subject": subject, "contentId": new("snap")},
+           "taintEpochs": {subject: epoch}, "h": h, "bound": bound, "sig": {"kind": "ssh", "armored": sig}},
+          {"type": "RESULT", "opId": op, "status": "executed"}):
+    print(json.dumps(r, separators=(",", ":")))
+PY
+}
