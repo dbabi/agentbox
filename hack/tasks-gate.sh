@@ -899,7 +899,8 @@ systemctl start agentboxd-svc-gate.socket agentboxd.service
 check "ROW13-23: agentboxd restarted mid-task: result still arrives. The task ends completed, agentbox task result prints the word, and task show has the row's SHA-256 and altered=no" '
   read A K < /tmp/tg-ro && wait_end $A 90 && [ "$(field $A end_reason)" = completed ] && read w t < $W/ro.note && read t0 t1 < /tmp/tg-rot && echo "down from $t0 to $t1, printed at $t" &&
   [ "$t0" -lt "$t" ] && [ "$t" -lt "$t1" ] && answer $A && [ "$(head -1 /tmp/tg-ans)" = "$A: completed, exit 0, the last 17 of 17 bytes" ] && [ "$(sed 1,3d /tmp/tg-ans)" = "$w" ] &&
-  $B task show --task $A > /tmp/tg-show && grep "^result" /tmp/tg-show && grep -qx "result sha256=$(row $A sha256) len=[0-9]* altered=no" /tmp/tg-show'
+  $B task show --task $A > /tmp/tg-show && grep "^witness\|^result" /tmp/tg-show && h=$(row $A sha256) && grep -q "^witness .* end=$h incomplete=no" /tmp/tg-show &&
+  grep -qx "result sha256=$h len=[0-9]* altered=no" /tmp/tg-show'
 check "ROW13-24: ... and a task that ended during the outage is marked failed: no result (failed, agentboxd_restart), exit 1" '
   read A K < /tmp/tg-ro && noresult $K "failed, agentboxd_restart"'
 check "  ... the other ends: the canceled task has no result (canceled), the one past its deadline no result (failed, timeout), and an unknown id gets no_task, each with exit 1" '
@@ -916,11 +917,11 @@ check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and 
   [ "$s" = 120000015 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T &&
   head -1 /tmp/tg-ans | grep -qx "$T: completed, exit 0, the last [0-9]* of 120000015 bytes" && [ "$(tail -1 /tmp/tg-ans)" = "the last line" ]'
 check "  ... state/ and memory/ are agentbox:agentbox 0700, state.db, its -wal and its -shm 0600; memory/ and a new file in it have the C of chattr +C" '
-  [ "$(stat -c "%U:%G %a" $V/state $V/memory | sort -u)" = "agentbox:agentbox 700" ] &&
-  [ "$(stat -c "%U %a" $V/state/state.db $V/state/state.db-wal $V/state/state.db-shm | sort -u)" = "agentbox 600" ] &&
+  rm -f /tmp/tg-attr; [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ] &&
+  [ "$(stat -c "%U %a" $V/state/state.db $V/state/state.db-wal $V/state/state.db-shm | uniq -c | xargs)" = "3 agentbox 600" ] &&
   touch $V/memory/tg && lsattr -d $V/memory $V/memory/tg | tee /tmp/tg-attr; rm -f $V/memory/tg; [ "$(grep -c "^[^ ]*C" /tmp/tg-attr)" = 2 ]'
 check "  ... both given to root by hand: agentbox reconcile gives them back" 'chown root:root $V/state $V/memory && chmod 0755 $V/state $V/memory && $B reconcile &&
-  [ "$(stat -c "%U:%G %a" $V/state $V/memory | sort -u)" = "agentbox:agentbox 700" ]'
+  [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ]'
 check "  ... in agentboxd's mount namespace root gets Read-only file system in /var/lib/agentbox, and writes state/ and memory/; its MemoryMax is 512 MiB" '
   p=$(systemctl show -P MainPID agentboxd) && ! nsenter -t $p -m touch $V/tg-ns 2>/tmp/tg-ns && cat /tmp/tg-ns && grep -q "Read-only file system" /tmp/tg-ns && [ ! -e $V/tg-ns ] &&
   nsenter -t $p -m touch $V/state/tg-ns $V/memory/tg-ns && rm $V/state/tg-ns $V/memory/tg-ns && [ "$(systemctl show -P MemoryMax agentboxd)" = 536870912 ]'

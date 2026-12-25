@@ -123,8 +123,8 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 	}
 }
 
-// ready is startChild's status for a child that sent READY=1.
-const ready = -1
+// ready is startChild's status for a child that sent READY=1. No exit status is 1000, and -1 is that of a child a signal ended.
+const ready = 1000
 
 // startChild runs `agentbox args...` in a child, as systemd starts its unit: the socket named fd on fd 3, and a notify
 // socket. Its directory is at's, for a file that a child makes there. It returns ready for a child that sent READY=1,
