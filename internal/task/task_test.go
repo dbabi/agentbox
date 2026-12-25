@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -410,6 +411,95 @@ func TestPostWritesEND(t *testing.T) {
 	}
 	if _, err := ops.ParseWitness(strings.TrimSuffix(string(g.witness), "\n")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// #122: taskrun runs the CLI's --version before it tells the gate that the probe passed. Below the CLI's floor, or with no
+// version it can read, the task ends with cliBelowFloor{cli, version} and the CLI never runs; the gate then never heard
+// task.probed, so it takes the report. At the floor, task.probed names the CLI and its version, and only a gate that
+// recorded it lets the CLI run. sh, a test box's CLI, has no version.
+func TestTaskrunFloor(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	ran := filepath.Join(dir, "ran")
+	t.Setenv("RAN", ran)
+	for _, c := range []struct {
+		name, cli, version, probed string // version: what the fake claude prints; probed: the gate's answer to task.probed
+		calls                      []string
+		below                      *taskrun.CLISeen
+	}{
+		{"below the floor", "claude", "2.1.316 (Claude Code)", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "claude", Version: "2.1.316"}},
+		{"no version", "claude", "oops", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "claude"}},
+		{"not installed", "codex", "", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "codex"}},
+		{"at the floor", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"result":{}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`, "task.result"}, nil},
+		{"at the floor, not recorded", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"error":{"code":-32001,"message":"probe state not recorded"}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`}, nil},
+		{"sh", "sh", "", `"result":{}`, []string{`task.probed {"cli":"sh","version":""}`, "task.result"}, nil},
+	} {
+		// the fake writes down each run: --version alone, unless the task runs it
+		if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho \"$1\" >> \"$RAN\"\necho '"+c.version+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(ran)
+		sdir, err := os.MkdirTemp("/tmp", "floor") // sun_path is 104 bytes on macOS
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(sdir) })
+		sock := filepath.Join(sdir, "gate.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		var res Result
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				line, _ := bufio.NewReader(conn).ReadBytes('\n')
+				var req struct {
+					Method string
+					Params json.RawMessage
+				}
+				json.Unmarshal(line, &req)
+				rep := `"result":{}`
+				if req.Method == "task.probed" {
+					rep = c.probed
+					req.Method += " " + string(req.Params)
+				} else {
+					json.Unmarshal(req.Params, &res)
+				}
+				calls = append(calls, req.Method)
+				conn.Write([]byte(`{"jsonrpc":"2.0","id":1,` + rep + "}\n"))
+				conn.Close()
+			}
+		}()
+		home := t.TempDir()
+		os.Mkdir(filepath.Join(home, ".agentbox"), 0o700)
+		r := &Runner{Sock: sock, Home: home, Deadline: time.Now().Add(time.Hour), Now: time.Now, Sleep: func(time.Duration) {}}
+		rec := &taskrun.Recorder{Log: filepath.Join(home, "denials.jsonl"), Witness: filepath.Join(home, "witness")}
+		code := r.cli(rec, Job{Task: "t", CLI: c.cli, Prompt: "hi"}, 3)
+		ln.Close()
+		<-done
+		if !slices.Equal(calls, c.calls) || !reflect.DeepEqual(res.CLIBelowFloor, c.below) {
+			t.Errorf("%s: calls %q, cliBelowFloor %+v", c.name, calls, res.CLIBelowFloor)
+		}
+		if c.below != nil && (code != 1 || res.Exit != 1 || res.ProbeMS != 3 || res.Probe != "" || !strings.HasPrefix(res.Output, "cli_below_floor: "+c.cli) || res.OutputLen != int64(len(res.Output))) {
+			t.Errorf("%s: exit %d, result %+v", c.name, code, res)
+		}
+		if b, _ := os.ReadFile(ran); c.below != nil && len(b) > 0 && string(b) != "--version\n" {
+			t.Errorf("%s: the CLI ran: %q", c.name, b)
+		}
+	}
+	// a task runs the same program that was asked for its version
+	for cli := range taskrun.CLIFloors {
+		if argv, err := CLIArgv(cli); err != nil || argv[0] != cli {
+			t.Errorf("%s runs as %q (%v)", cli, argv, err)
+		}
 	}
 }
 

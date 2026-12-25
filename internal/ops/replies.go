@@ -46,6 +46,7 @@ var LaptopRefusals = []string{"hash_mismatch", "registry_mismatch", "not_canonic
 // StartRefusals are milestone 7's reasons task.start, task.new, agent.attach and workbench.import refuse with, each a
 // fixed word that holds no request byte: a kernel past kernel.stale_deny_days (#116), maint's reboot step (#744), an
 // approved restore waiting for its claim (#30), a pool at 92% (#741), the triage caps (#755), no task image recorded
-// yet (#757), an agent CLI below its floor (#122) and a devcontainer import not yet signed (#132). Append-only.
+// yet (#757), an agent CLI below its floor (#122, which task.probed refuses with) and a devcontainer import not yet
+// signed (#132). Append-only.
 var StartRefusals = []string{"kernel_stale", "os_reboot_pending", "restore_pending", "disk_full", "onfailure_cap", "task_image_pending",
 	"cli_below_floor", "import_pending"}

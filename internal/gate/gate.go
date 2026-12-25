@@ -4,7 +4,8 @@
 // nothing before auditd ACKs its INTENT.
 //
 // It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt, and serves it to the
-// task's taskrun (task.fetch); task.probed marks the end of its isolation probe, task.taint_self records the Go module
+// task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and version it is
+// about to run (#122), task.taint_self records the Go module
 // filter's taint with auditd (§6.2), and task.result ends the task through rootd's task.stop. At start, agentboxd re-registers
 // rootd's live tasks (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
@@ -687,8 +688,9 @@ func (s *Server) answer(t *task, line []byte) []byte {
 }
 
 // taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the job, task.probed says the
-// isolation probe passed, just before the CLI starts, and goes on to rootd, and task.result ends the task through
-// rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe goes on to
+// isolation probe passed and which CLI and version starts now, and goes on to rootd, and task.result ends the task through
+// rootd's task.stop (completed for exit 0, failed otherwise) before it answers. A failed isolation probe, or a CLI that
+// taskrun did not run as it is below its floor (#122), goes on to
 // rootd, which audits it and alerts, unless it comes after task.probed: then the CLI sent it, and the task just fails.
 // The stop carries result{sha256, len} of the params, which taskrun wrote to the witness as END (§5.6), and reported:
 // the id, code, what, op and subject of each of its denials that passes ParseDenial, at most ops.MaxReported (#355).
@@ -715,15 +717,16 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 		return ok(res)
 	}
 	if r.Method == "task.probed" {
-		if r.Params == nil || d.Decode(&struct{}{}) != nil {
+		var c taskrun.CLISeen
+		if r.Params == nil || d.Decode(&c) != nil || !c.Valid() {
 			return rpcError(r.ID, -32602, "invalid params", nil)
 		}
 		t.mu.Lock()
 		t.probed = true
 		t.mu.Unlock()
-		// rootd keeps it, for an agentboxd that restarts, and alerts on no probe failure after it (#221). Not kept, the
-		// call fails, and taskrun stops before the CLI.
-		rep, err := s.Forward(map[string]any{"op": "task.probed", "task": t.id})
+		// rootd keeps it, for an agentboxd that restarts, and alerts on no probe failure after it (#221). It checks the
+		// CLI's floor again itself. Refused or not kept, the call fails, and taskrun stops before the CLI.
+		rep, err := s.Forward(map[string]any{"op": "task.probed", "task": t.id, "cli": c.CLI, "version": c.Version})
 		var rr struct{ OK bool }
 		if err == nil && (json.Unmarshal(rep, &rr) != nil || !rr.OK) {
 			err = fmt.Errorf("refused: %s", bytes.TrimSpace(rep))
@@ -754,14 +757,15 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 		return ok(map[string]any{})
 	}
 	var res struct {
-		Exit      int               `json:"exit"`
-		Output    string            `json:"output"`
-		OutputLen int64             `json:"outputLen"`
-		Probe     string            `json:"probe"`
-		ProbeMS   int64             `json:"probeMs"`
-		Denials   []json.RawMessage `json:"denials"`
+		Exit          int               `json:"exit"`
+		Output        string            `json:"output"`
+		OutputLen     int64             `json:"outputLen"`
+		Probe         string            `json:"probe"`
+		ProbeMS       int64             `json:"probeMs"`
+		CLIBelowFloor *taskrun.CLISeen  `json:"cliBelowFloor"`
+		Denials       []json.RawMessage `json:"denials"`
 	}
-	if r.Params == nil || d.Decode(&res) != nil {
+	if r.Params == nil || d.Decode(&res) != nil || res.CLIBelowFloor != nil && !res.CLIBelowFloor.Valid() {
 		return rpcError(r.ID, -32602, "invalid params", nil)
 	}
 	reason := "completed"
@@ -781,15 +785,24 @@ func (s *Server) taskCall(t *task, r rpcReq) []byte {
 	if probe != "" && !slices.Contains(taskrun.ProbeChecks, probe) {
 		probe = "unknown"
 	}
+	t.mu.Lock()
+	forged := t.probed
+	t.mu.Unlock()
 	if probe != "" {
 		reason, stop["reason"] = "failed", "failed"
-		t.mu.Lock()
-		forged := t.probed
-		t.mu.Unlock()
 		if forged {
 			log.Printf("task %s: a probe failure %q after task.probed: not forwarded", t.id, probe)
 		} else {
 			stop["probe"] = probe
+		}
+	}
+	if c := res.CLIBelowFloor; c != nil {
+		reason, stop["reason"] = "failed", "failed"
+		if forged {
+			log.Printf("task %s: a CLI below its floor after task.probed: not forwarded", t.id)
+		} else {
+			log.Printf("task %s: %s %q is below its floor: the task ended before it ran", t.id, c.CLI, c.Version)
+			stop["cliBelowFloor"] = c
 		}
 	}
 	log.Printf("task %s result: exit %d, %d output bytes, %d denials, sha256 %x, isolation probe %d ms %q", t.id, res.Exit,
