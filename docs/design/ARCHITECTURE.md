@@ -2603,6 +2603,7 @@ CREATE TABLE facts(n INTEGER PRIMARY KEY,  -- a higher n is newer. It counts the
 CREATE INDEX facts_scope ON facts(scope, state);  -- without this one and the next, the time of a read or a write would show how many facts others have
 CREATE INDEX facts_author ON facts(author, first);
 CREATE INDEX facts_ws ON facts(ws_subject, ws_epoch) WHERE ws_epoch IS NOT NULL;
+CREATE INDEX facts_op ON facts(json_extract(meta, '$.opId'));  -- after a crash, agentboxd asks which of its operations wrote (§9)
 CREATE TRIGGER facts_taint BEFORE UPDATE OF taint ON facts WHEN NEW.taint <> OLD.taint
   BEGIN SELECT RAISE(ABORT, 'taint never changes'); END;
 ```

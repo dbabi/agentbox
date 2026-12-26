@@ -332,7 +332,8 @@ func TestPutBesideReads(t *testing.T) {
 	}
 }
 
-// #34: a read, a count and a search for one id each go through an index, so none takes longer for the facts of others.
+// #34: a read, a count and a search for one id each go through an index, so none takes longer for the facts of others. A start
+// after a crash has one too: it asks for each op that was cut short.
 func TestPlans(t *testing.T) {
 	s := open(t)
 	r := Reader{Now: clock(t0)}
@@ -340,6 +341,7 @@ func TestPlans(t *testing.T) {
 		{"a read", `SELECT n FROM facts WHERE scope = :scope AND ` + readable + ` ORDER BY n`, "facts_scope (scope=? AND state=?)"},
 		{"a count", `SELECT count(*) FROM facts WHERE author = :scope AND first = :scope`, "facts_author (author=? AND first=?)"},
 		{"a forget", `SELECT n FROM facts WHERE id = :scope AND ` + readable, "sqlite_autoindex_facts_1 (id=?)"},
+		{"a start", `SELECT n FROM facts WHERE json_extract(meta, '$.opId') = :scope`, "facts_op (<expr>=?)"},
 	} {
 		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own))...)
 		if err != nil {
@@ -468,20 +470,20 @@ func TestReader(t *testing.T) {
 	}
 }
 
-// #34: a fact is found by its id only in the scope of its reader or in a project.
+// #34: a read gives a fact as it was stored. By its id a fact is found only in the scope of its reader or in a project, and
+// then nothing else in its row makes the answer an error: policy has yet to say whether the reader may know that it is there.
 func TestFindScope(t *testing.T) {
-	s := open(t)
+	s, r := open(t), Reader{Now: clock(t0)}
 	for scope, want := range map[string]bool{own: true, "project/site": true, "agent/claude": false, "agent/claude#11": false, "agent/codex#2": false} {
 		f := put(t, s, a(in(scope), released, says("title", "body"), func(f *Fact) { f.Meta.Chain = []string{"human:boxadmin", "agent:claude"} }))
-		got, err := s.Find(f.ID, own, Reader{Now: clock(t0)})
-		if err != nil || (got != nil) != want {
-			t.Errorf("%s: %+v, %v", scope, got, err)
-			continue
+		if p := read(t, s, scope, r, ""); fmt.Sprintf("%+v", p.Facts) != fmt.Sprintf("%+v", []Fact{f}) {
+			t.Errorf("%s: stored %+v, read back %+v", scope, f, p.Facts)
 		}
-		if got != nil {
-			if fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", f) {
-				t.Errorf("%s: stored %+v, read back %+v", scope, f, *got)
-			}
+		if err := exec(t, s, `UPDATE facts SET meta = '[]' WHERE id = ?`, f.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Find(f.ID, own, r); err != nil || (got != nil) != want || want && (got.ID != f.ID || got.Scope != scope) {
+			t.Errorf("%s: %+v, %v", scope, got, err)
 		}
 	}
 }

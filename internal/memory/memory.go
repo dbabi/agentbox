@@ -18,7 +18,8 @@ import (
 
 // schema is memory.db's one table. Times are Unix ms, and a higher n is newer. n counts the facts of every agent, so it
 // never leaves this package. The first two indexes keep the time of a read or a write from showing how many facts others
-// have. There is no index of the text: each search builds its own (search.go).
+// have. facts_op is for Holds: a start may ask for thousands of ops. There is no index of the text: each search builds its
+// own (search.go).
 const schema = `
 CREATE TABLE IF NOT EXISTS facts(
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS facts(
 CREATE INDEX IF NOT EXISTS facts_scope ON facts(scope, state);
 CREATE INDEX IF NOT EXISTS facts_author ON facts(author, first);
 CREATE INDEX IF NOT EXISTS facts_ws ON facts(ws_subject, ws_epoch) WHERE ws_epoch IS NOT NULL;
+CREATE INDEX IF NOT EXISTS facts_op ON facts(json_extract(meta, '$.opId'));
 CREATE TRIGGER IF NOT EXISTS facts_taint BEFORE UPDATE OF taint ON facts WHEN NEW.taint <> OLD.taint
   BEGIN SELECT RAISE(ABORT, 'taint never changes'); END;
 `
@@ -223,8 +225,6 @@ func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
 }
 
 // Holds reports whether op is the last operation that wrote or forgot some fact.
-// shortcut: it reads the whole table, once for each operation that a crash cut short; an index on the id if a start with a
-// large memory.db ever takes too long.
 func (s *Store) Holds(op string) (held bool, err error) {
 	db, err := s.open()
 	if err != nil {
