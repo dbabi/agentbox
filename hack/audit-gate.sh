@@ -244,15 +244,17 @@ systemctl start agentbox-auditd.service
 check "torn tail: auditd starts and ACKs" 'send "{\"type\":\"TAINT\",\"subject\":\"task:torn\",\"source\":\"s\"}" && grep -qF "\"type\":\"torn\"" $D/$(newest)'
 check "audit verify skips the declared torn bytes and passes" 'verify && grep -q "torn bytes .* skipped" /run/audit-verify.txt'
 
-# A backward wall-clock step across UTC midnight: logged, never rotates, never stops ACKs
-timedatectl set-ntp false >/dev/null 2>&1 || :
+# A backward wall-clock step across UTC midnight: logged, never rotates, never stops ACKs. The nightly maintenance's timer is off
+# meanwhile: from a run between 00:00 and 03:00 UTC, the step to the next midnight passes 03:00, and the crashes below would
+# end the maintenance that this starts
+systemctl stop agentbox-maint.timer; timedatectl set-ntp false >/dev/null 2>&1 || :
 now=$(date +%s) s0=$(newest); m=$(( (now / 86400 + 1) * 86400 ))
 date -u -s "@$((m + 30))" >/dev/null
 check "clock 00:00:30 UTC: ACK" 'send "{\"type\":\"TAINT\",\"subject\":\"task:clk1\",\"source\":\"s\"}"'
 date -u -s "@$((m - 30))" >/dev/null
 check "clock stepped back to 23:59:30 UTC: ACK, a clock_step with a negative delta, the same segment" '
   send "{\"type\":\"TAINT\",\"subject\":\"task:clk2\",\"source\":\"s\"}" && [ "$(newest)" = "$s0" ] && grep -F "\"type\":\"clock_step\"" $D/$s0 | grep -q "\"delta_ms\":-"'
-date -u -s "@$(( now + 5 ))" >/dev/null; timedatectl set-ntp true >/dev/null 2>&1 || :
+date -u -s "@$(( now + 5 ))" >/dev/null; timedatectl set-ntp true >/dev/null 2>&1 || :; systemctl start agentbox-maint.timer
 check "audit verify after the clock steps; segments are named by sequence only" 'verify && [ -z "$(ls $D | grep -v -e "^seg-[0-9]\{6,\}\.jsonl$" -e "^taint\.db" -e "^\.reserve$")" ]'
 
 # Crash mid-seal: SIGKILL at each seal step, with 4 KiB segments so records rotate them
