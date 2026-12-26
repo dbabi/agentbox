@@ -70,11 +70,11 @@ func hasCroot(crypttab string) bool {
 var reDrivers = regexp.MustCompile(`(?m)^\s*(?:add|force)_drivers\+?=\s*"([^"]*)"`)
 
 // RecordedDrivers maps the add_drivers (the root disk's driver chain) and force_drivers (the watchdog driver) of a
-// dracut.conf (90-agentbox.conf) to the module files of one kernel, given its modules.dep and modules.builtin.
-// Built-in drivers have no file and are skipped. A driver the kernel has in neither keeps its recorded name, so the
-// gate reports it missing, as the install's modinfo check does.
-// shortcut: no modules.alias lookup, so a renamed driver fails the gate until 90-agentbox.conf names the new one.
-func RecordedDrivers(dracutConf, modulesDep, modulesBuiltin string) []string {
+// dracut.conf (90-agentbox.conf) to the module files of one kernel, given its modules.dep, modules.builtin and
+// modules.alias. Built-in drivers have no file and are skipped. A driver in neither of the first two stands for each
+// module that has its name as an alias, as a renamed one does: dracut and modprobe take the same (#744). One that the
+// kernel has under no name keeps its recorded name, so the gate reports it missing, as the install's modinfo check does.
+func RecordedDrivers(dracutConf, modulesDep, modulesBuiltin, modulesAlias string) []string {
 	files := map[string]string{} // nvme_core -> nvme-core.ko (any compression suffix matches in the initrd list)
 	for _, l := range strings.Split(modulesDep, "\n") {
 		if f, _, ok := strings.Cut(l, ":"); ok {
@@ -86,15 +86,29 @@ func RecordedDrivers(dracutConf, modulesDep, modulesBuiltin string) []string {
 	for _, f := range strings.Fields(modulesBuiltin) {
 		files[strings.ReplaceAll(strings.TrimSuffix(path.Base(f), ".ko"), "-", "_")] = ""
 	}
+	aliases := map[string][]string{} // a renamed module's old name -> the modules that have it
+	for _, l := range strings.Split(modulesAlias, "\n") {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "alias" {
+			old := strings.ReplaceAll(f[1], "-", "_")
+			aliases[old] = append(aliases[old], strings.ReplaceAll(f[2], "-", "_"))
+		}
+	}
 	var out []string
 	for _, m := range reDrivers.FindAllStringSubmatch(dracutConf, -1) {
 		for _, d := range strings.Fields(m[1]) {
-			f, ok := files[strings.ReplaceAll(d, "-", "_")]
-			if !ok {
-				f = d + ".ko"
+			name := strings.ReplaceAll(d, "-", "_")
+			mods := aliases[name]
+			if _, ok := files[name]; ok || mods == nil {
+				mods = []string{name}
 			}
-			if f != "" {
-				out = append(out, f)
+			for _, mod := range mods {
+				f, ok := files[mod]
+				if !ok {
+					f = d + ".ko"
+				}
+				if f != "" {
+					out = append(out, f)
+				}
 			}
 		}
 	}

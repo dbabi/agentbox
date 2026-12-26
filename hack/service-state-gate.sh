@@ -2,8 +2,8 @@
 # Service-state gate (#573, milestone 7; ARCHITECTURE.md §3.2, §3.3 steps 5 to 7, §15 row 11-12) on the local QEMU VM,
 # UEFI, none mode, with internet: the Ubuntu archive, Tailscale's repository, which every plan needs, and GitHub for
 # upstream's ntfy 2.14.0, which hack/SHA256SUMS pins.
-#   hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone ...]
-#   default: all five, in order (m7-service-state)
+#   hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone|update ...]
+#   default: the first five, in order (m7-service-state). m7-service-update runs install update.
 # Each change is root's own os apply of the ntfy package over itself, so its plan has ntfy. Once its generation is built,
 # the gate puts into it what an update would bring: ntfy 2.14.0, which moves user.db from schema 5 to 6, and the next
 # release of the stand-in for Tailscale's daemon, which moves its own state too. A trial that must not commit also gets a
@@ -22,6 +22,8 @@
 #           Two reboots later user.db and tailscaled.state are byte-identical. The next build deletes both snapshots, and all
 #           failed copies but the newest of each service.
 # phone     hack/phone-gate.sh serve on the ntfy 2.14.0 that commit left, --rotate-token included.
+# update    the same change as fallback's, by a nightly os.update that no approver signs (#744): rootd stops and snapshots
+#           both services after 04:00, and the boot after the failed trial has both states back. It needs only install.
 # PASS/FAIL/ENV lines go to .vm/service-state-gate.txt, command output to .vm/service-state-gate.log; exit 1 on any FAIL or
 # ABORT, and 3 before the install where Tailscale's repository doesn't answer (hack/preflight.sh). AGENTBOX_VM_ID and
 # AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. DEADLINE is the boot deadline in seconds (default 240). Test VMs only
@@ -30,7 +32,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ "${1:-}" = none ] || { echo "usage: hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone ...]" >&2; exit 2; }
+[ "${1:-}" = none ] || { echo "usage: hack/service-state-gate.sh none [uefi|bios] [install|fallback|cuts|commit|phone|update ...]" >&2; exit 2; }
 shift
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 G=none; [ "$BOOT" = uefi ] || G=none-bios
@@ -68,6 +70,14 @@ box() { { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root 2>>"$LOG"; }
 vcheck() {
   echo "== $1" >>"$LOG"
   if { echo ". $N/lib.sh"; cat; } | root >>"$LOG" 2>&1; then log "PASS $1"; else log "FAIL $1"; fi
+}
+
+# approve NAME: the row that the box noted as NAME, signed here by the VM key and approved through pending approve's stdin
+approve() {
+  id=$(box "cat \$N/$1") && [ -n "$id" ] || die "no request to approve for $1"
+  printf %s "$(box "sq 'select h from pending where id=?' $id")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$VM/service-state.sig"
+  r=$(hack/vm.sh ssh "/var/lib/agentbox/current/bin/agentbox pending approve --id $id" < "$VM/service-state.sig" 2>>"$LOG" || :)
+  if [ "$r" = '{"ok":true,"state":"approved"}' ]; then log "PASS   ... $id is approved"; else log "FAIL   ... $id is approved: $r"; fi
 }
 
 # upstream: $NTFY, upstream's ntfy 2.14.0 for the VM's arch, from its release tarball, which must match hack/SHA256SUMS
@@ -184,6 +194,16 @@ change() {
   systemd-run --quiet --collect sh -c "exec $B os apply --reinstall --install ntfy ${2:-} > $N/$1.out 2>&1" && within 300 grep ' builds gen-' $N/$1.out || { cat $N/$1.out; return 1; }
   sed -n 's/^\(pnd_[0-9A-Z]*\) builds gen-.*/\1/p' $N/$1.out > $N/$1; sed -n 's/^pnd_.* builds \(gen-[0-9]*\)$/\1/p' $N/$1.out > $N/m
 }
+# nightly NAME: maint.run at 03:59 starts an os.update of ntfy, of which dpkg has an older version on record, and of all that
+# the archive has newer. NTP and maint's own timer, which the new time would start, are off. NAME's row and m are in $N
+nightly() {
+  within 300 idle && within 300 nofence || return 1
+  gens > $N/gens; bid > $N/boot
+  mkdir -p /etc/systemd/system/agentbox-maint.timer.d && printf '%s\n' '[Timer]' OnCalendar= 'OnCalendar=2099-01-01' > /etc/systemd/system/agentbox-maint.timer.d/50-service-gate.conf &&
+    systemctl daemon-reload && systemctl restart agentbox-maint.timer && timedatectl set-ntp false && timedatectl set-time "$(date -d "@$(( $(date +%s) + 86400 ))" +%F) 03:59:00" &&
+    sed -i '/^Package: ntfy$/,/^$/s/^Version: .*/&~gate/' /var/lib/dpkg/status && $B maint > $N/$1.out || return 1
+  cat $N/$1.out; sed -n 's/.*"op":"\(pnd_[0-9A-Z]*\)".*/\1/p' $N/$1.out > $N/$1; sq "select 'gen-' || gen from os_lock" > $N/m; [ -s $N/$1 ] && grep -q . $N/m
+}
 # plant [bad]: the built generation gets ntfy 2.14.0 and the stand-in's next release, and with bad a unit that fails
 plant() {
   t=/run/service-gate-top; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t || return 1
@@ -257,12 +277,14 @@ EOF
 }
 up() { running || start; b=none; wait_boot 900 || die "no SSH (see $VM/boot-*.log)"; setup; }
 
-# fall [STEP]: a change named fall that brings the update and a unit that fails. The box reboots into its trial by itself,
-# and falls back at the boot deadline. With STEP, reconcile in the boot after waits before that step of the restore.
+# fall CHANGE [STEP]: a change named fall, by the helper CHANGE, that brings the update and a unit that fails. The box reboots
+# into its trial by itself, and falls back at the boot deadline. With STEP, reconcile in the boot after waits before that
+# step of the restore.
 fall() {
-  vcheck "  ... the change is built; nothing is stopped yet, and nothing is armed" <<'EOF'
-hold stop; change fall && within 900 logged fall "holds before stop" && up2 && unarmed && ! snaps
+  { echo "how=$1"; cat <<'EOF'; } | vcheck "  ... the change is built; nothing is stopped yet, and nothing is armed"
+hold stop; $how fall && within 1200 logged fall "holds before stop" && up2 && unarmed && ! snaps
 EOF
+  shift
   vcheck "  ... the built generation gets ntfy 2.14.0, the stand-in's next release and a unit that fails" <<'EOF'
 plant bad && go stop
 EOF
@@ -343,7 +365,7 @@ g=$(cat $N/m); rm $S/tailscale-pre-$g; jl -b -u osbuild-apply@$g.service > $N/un
   ! snaps && within 60 up2 && same && [ ! -e $M/os/stopped.json ] && [ "$(bid)" = "$(cat $N/boot)" ]
 EOF
   log "PLAN-10: the change that moves ntfy's schema and fails health"
-  fall
+  fall change
   vcheck "PLAN-10: health refused the trial for its failed unit, and the boot deadline fell back" <<'EOF'
 fellback "system is degraded, not running"
 EOF
@@ -391,7 +413,7 @@ cuts)
   vcheck "cuts: ntfy 2.11 with user.db at schema 5 and a user of the gate's, and the older stand-in, run" <<'EOF'
 nohold; within 60 up2 && older && { users /var/lib/ntfy | grep '^user gate-before ' || adduser gate-before; } && keep
 EOF
-  fall ntfy-record
+  fall change ntfy-record
   vcheck "  ... the boot after the deadline is the committed generation's, and waits before the restore's first step" <<'EOF'
 within 300 held ntfy-record && [ "$(booted)" = "$(committed)" ] && [ "$(schema /var/lib/ntfy)" = 6 ] && [ -e $M/os/pending.json ]
 EOF
@@ -470,7 +492,29 @@ EOF
   if hack/phone-gate.sh serve >>"$LOG" 2>&1; then r=PASS; else r=FAIL; fi
   cat "$VM/phone-gate.txt" >>"$OUT"
   log "$r phone: hack/phone-gate.sh serve, --rotate-token included" ;;
-*) die "unknown scenario $s (install, fallback, cuts, commit or phone)" ;;
+update)
+  up
+  vcheck "update: ntfy 2.11 with user.db at schema 5 and a user of the gate's, and the older stand-in, run" <<'EOF'
+nohold; within 60 up2 && older && { users /var/lib/ntfy | grep '^user gate-before ' || adduser gate-before; } && keep
+EOF
+  vcheck "  ... boxadmin's update policy delta waits for an approver's signature" <<'EOF'
+runuser -u boxadmin -- $B os update-policy --policy delta > $N/policy.out 2>&1; cat $N/policy.out
+sed -n "s/^\(pnd_[0-9A-Z]*\) waits for an approver's signature: .*/\1/p" $N/policy.out > $N/policy; [ -s $N/policy ]
+EOF
+  approve policy
+  log "a nightly os.update, which nobody signs, moves ntfy's schema and fails health"
+  fall nightly
+  vcheck "  ... health refused the trial for its failed unit, and the boot deadline fell back" <<'EOF'
+fellback "system is degraded, not running"
+EOF
+  vcheck "  ... user.db is at schema 5 with the users from before the trial, and the failed copy at 6 with the trial's; Tailscale's state the same way" <<'EOF'
+older && restored
+EOF
+  vcheck "  ... the row ends failed EFFECT_FAILED, every agentbox unit is active, ntfy and tailscaled too, and the 256 MiB limit holds" <<'EOF'
+over fall && within 60 units && limits
+EOF
+  ;;
+*) die "unknown scenario $s (install, fallback, cuts, commit, phone or update)" ;;
 esac; done
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 while running; do sleep 2; done # a gate run next on this disk must not find the box still shutting down

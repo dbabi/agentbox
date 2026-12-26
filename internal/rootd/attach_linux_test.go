@@ -942,3 +942,31 @@ func TestAttachImagePending(t *testing.T) {
 		}
 	}
 }
+
+// #744: an attach while a nightly update waits to reboot the box is refused os_reboot_pending. It leaves no task block, no
+// session and no record.
+func TestAttachRebootPending(t *testing.T) {
+	root := t.TempDir()
+	db, err := OpenDB(filepath.Join(root, "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	quickStop(t, os.Getuid(), os.Getgid())
+	fr := &fakeRunner{run: func(attach.Session) error { t.Error("an attach ran while the box waits to reboot"); return nil }}
+	s := &server{db: db, audit: func(r map[string]any) error { t.Errorf("a record: %v", r); return nil }, cfg: Config{AttachRoot: root, Attach: fr}}
+	s.rebooting.Store(true)
+	cli, srv := pair(t)
+	go func() {
+		s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil)
+		srv.Close()
+	}()
+	out, _ := io.ReadAll(cli)
+	if !strings.Contains(string(out), `"reason":"os_reboot_pending"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), "nightly OS update") {
+		t.Errorf("got %s", out)
+	}
+	_, live := s.live.Load("at")
+	if b, on, err := attach.Blocked(db, "at"); on || err != nil || live {
+		t.Errorf("a refused attach left block %+v, %v, live %v", b, err, live)
+	}
+}
