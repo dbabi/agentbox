@@ -290,6 +290,7 @@ func TestBusWait(t *testing.T) {
 		calls int // 0: at least one
 	}{
 		{"submitted, working, then completed", "10s", then(row(bus.Submitted, began), row(bus.Working, began), row(bus.Completed, began)), waitDone, 3},
+		{"completed before a long --max", "1h", then(row(bus.Completed, began)), waitDone, 1},
 		{"failed", "10s", then(row(bus.Failed, began)), waitEnded, 1},
 		{"canceled", "10s", then(row(bus.Canceled, began)), waitEnded, 1},
 		{"a question", "10s", then(row(bus.Working, began), row(bus.InputRequired, began)), waitEnded, 2},
@@ -302,6 +303,8 @@ func TestBusWait(t *testing.T) {
 		for _, raise := range []bool{false, true} {
 			t.Run(c.name+map[bool]string{true: ", --raise"}[raise], func(t *testing.T) {
 				witnessed := recordTo(t)
+				max, _ := time.ParseDuration(c.max)
+				most := min(max, 25*time.Second).Milliseconds() // of one call
 				var n atomic.Int64
 				sock, _ := lineGate(t, func(req string) string {
 					var r struct {
@@ -313,7 +316,7 @@ func TestBusWait(t *testing.T) {
 						}
 					}
 					json.Unmarshal([]byte(req), &r)
-					if p := r.Params; r.Method != "bus.task.get" || p.TaskID != id || (p.Raise != nil) != raise || raise && !*p.Raise || p.WaitMs == nil || *p.WaitMs > 25000 || *p.WaitMs < 0 {
+					if p := r.Params; r.Method != "bus.task.get" || p.TaskID != id || (p.Raise != nil) != raise || raise && !*p.Raise || p.WaitMs == nil || *p.WaitMs > most || *p.WaitMs < 0 {
 						t.Errorf("request %s", req)
 						return ""
 					}
