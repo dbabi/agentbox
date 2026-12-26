@@ -70,7 +70,7 @@ func (s *server) appRecheck(id string, p pendingP) (accounts.App, reply) {
 // effectFailed is row id's effect of op that failed with err, which the human reads and the task doesn't.
 func effectFailed(id, op string, err error) effectOut {
 	log.Printf("pending %s: %s: %v", id, op, err)
-	return effectOut{d: floor(ops.EffectFailed, "", op), detail: trunc(escaped(err.Error()), 1024), err: err}
+	return effectOut{d: floor(ops.EffectFailed, failWhat(err), op), detail: trunc(escaped(err.Error()), 1024), err: err}
 }
 
 // appRollback is app.rollback's executor (§5.3, #752): it swaps the app's deployed revision, its image, context,

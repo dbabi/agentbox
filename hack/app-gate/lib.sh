@@ -260,3 +260,41 @@ gone() { for x in "[ \"\$(sq 'select state from apps where m=?' $1)\" = retired 
   "! systemctl is-active -q agentbox-ingress@$1.socket agentbox-ingress@$1.service" "! getent passwd app-$1" "! pgrep -U $((71000 + $1))" "[ ! -e /run/agentbox-apps/$1 ]" \
   "! grep -q ':$((10000 + $1))\"' \$TS/serve.json" "[ ! -e /srv/app-$1 ] && [ -d /srv/.archive/app-$1 ]" "[ ! -e \$M/data/images/app-$1 ] && [ -s \$M/data/archive/app-$1/images/logs/build.log ]"; do
   eval "$x" || { echo "app-$1 is not gone: $x"; return 1; }; done; }
+
+# --- the limit stage (#926) ---
+# gctx APP [FILE=TEXT...]: a context for rl's app APP: the probe, and a process that takes as many MiB as /srv/APP/grow
+# says once it is there; each FILE=TEXT as bctx takes it
+gctx() { _a=$1; shift; bctx rl "$_a" "run=$(printf '#!/bin/sh\n{ until [ -s /srv/%s/grow ]; do sleep 1; done; exec perl -e \047push @a, "x" x (1 << 20) . $_ for 1 .. <>; sleep\047 /srv/%s/grow; } &\nexec /app/probe serve 8000 /srv/none\n' "$_a" "$_a")" "$@"; }
+# lapps: the names of rl's live apps, on one line; lserve: within 30 s each of them runs and answers; lpids: each with its
+# probe's pid, one a line
+lapps() { sq "select group_concat(name, ' ') from apps where owner='rl' and state!='retired'"; }
+lserve() { for a in $(lapps); do i=0; until [ "$(app rl "$a" state)" = running ] && get "http://127.0.0.1:$(aport rl "$a")/" | grep -qx 'probe ok'; do
+  i=$((i+1)); [ $i -lt "${1:-30}" ] || { echo "$a: row $(app rl "$a" state), units $(units rl "$a")"; return 1; }; sleep 1; done; done; }
+lpids() { for a in $(lapps); do echo "$a $(pgrep -u "$(auid rl "$a")" -f '^/app/probe serve' | xargs)"; done; }
+# parts FILE: FILE of every app's slice, its cgroup, "<uid> <line>" a line; room APP: the MiB its part has left, as rootd
+# counts them (appMem)
+parts() { for d in /sys/fs/cgroup/user.slice/user-71[0-9][0-9][0-9].slice; do u=${d##*-}; sed "s/^/${u%.slice} /" "$d/$1"; done; }
+room() { _u=$(auid rl "$1") && { echo "max $(cat "/sys/fs/cgroup/user.slice/user-$_u.slice/memory.max")"; cat "/sys/fs/cgroup/user.slice/user-$_u.slice/memory.stat"; } |
+  awk '{v[$1] = $2} END {print int((v["max"] - v["anon"] - v["shmem"] - v["sock"] - v["kernel"] + v["slab_reclaimable"]) / 1048576)}'; }
+# podmanout: the page cache has podman's program, and counts it in no app's part (rootd's ownPodman). It prints the KiB that
+# count in each cgroup: /proc/kpagecgroup has the inode of each page's
+podmanout() { python3 - <<'EOF'
+import ctypes, mmap, os, struct, sys
+f = open("/usr/bin/podman", "rb"); n = os.fstat(f.fileno()).st_size; P = mmap.PAGESIZE; m = mmap.mmap(f.fileno(), n, mmap.MAP_PRIVATE)
+a = ctypes.addressof(ctypes.c_char.from_buffer(m)); cached = (ctypes.c_ubyte * (n // P + 1))()
+if ctypes.CDLL(None).mincore(ctypes.c_void_p(a), ctypes.c_size_t(n), cached): sys.exit("mincore failed")
+pagemap, kpagecgroup = (os.open("/proc/" + x, os.O_RDONLY) for x in ("self/pagemap", "kpagecgroup"))
+u64 = lambda fd, i: struct.unpack("Q", os.pread(fd, 8, i * 8))[0]
+cgroup = {os.stat(d).st_ino: d for d, _, _ in os.walk("/sys/fs/cgroup")}; kib = {}
+for i in range(0, n, P):
+    if cached[i // P] & 1:
+        m[i] # maps the page, so that pagemap has it
+        c = cgroup.get(u64(kpagecgroup, u64(pagemap, (a + i) // P) & (1 << 55) - 1), "?"); kib[c] = kib.get(c, 0) + P // 1024
+print(kib)
+sys.exit(sum(kib.values()) < 30000 or sum(k for c, k in kib.items() if "/user-71" in c) > 1000)
+EOF
+}
+# partfull ID: row ID failed because the kernel ended its podman call: EFFECT_FAILED{memory}, and why in rootd's journal, the
+# line's first words in $G/why
+partfull() { echo "row $1: $(st "$1") $(rsn "$1")"; journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -F "pending $1: app.deploy: " | tee /dev/stderr |
+  grep -E "the kernel ended it, as the app's part of RAM is full \([0-9]+ MiB\)" | sed -n 's/.* app\.deploy: \([^:]*\):.*/\1/p' > $G/why && [ -s $G/why ] && [ "$(st "$1") $(rsn "$1")" = "failed EFFECT_FAILED:memory" ]; }

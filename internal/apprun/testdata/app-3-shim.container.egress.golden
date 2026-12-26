@@ -25,3 +25,4 @@ Exec=app-shim --port 8000 --egress-listen 127.0.0.1:8080 --egress /egress/egress
 
 [Service]
 Environment=TMPDIR=/var/lib/agentbox/data/images/app-3/storage
+OOMScoreAdjust=0

@@ -10,6 +10,7 @@ PodmanArgs=--share=ipc,uts --security-opt=seccomp=/var/lib/agentbox/control/secc
 
 [Service]
 Environment=TMPDIR=/var/lib/agentbox/data/images/app-3/storage
+OOMScoreAdjust=0
 
 [Install]
 WantedBy=default.target
