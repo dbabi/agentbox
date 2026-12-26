@@ -49,6 +49,7 @@ func TestMilestone7Codes(t *testing.T) {
 		args, next string
 	}{
 		{CapReached, "snapshots_task", "workspace.snapshot", `{}`, "human"},
+		{CapReached, "live_apps", "app.deploy", `{"app":"web","context":"."}`, "human"},
 		{AdmissionRejected, "file_too_large", "file.write", `{"path":"/srv/web/a","content":"x"}`, "fix"},
 		{FloorNever, "kernel_floor", "os.rollback", `{"gen":3}`, "stop"},
 		{EffectFailed, "image_env", "app.deploy", `{"app":"web","context":"."}`, "fix"},
@@ -58,11 +59,12 @@ func TestMilestone7Codes(t *testing.T) {
 		{EffectFailed, "image_checkpoint", "app.deploy", `{"app":"web","context":"."}`, "fix"},
 		{EffectFailed, "image_layers", "app.deploy", `{"app":"web","context":"."}`, "fix"},
 		{EffectFailed, "image_config", "app.deploy", `{"app":"web","context":"."}`, "fix"},
+		{EffectFailed, "memory", "app.start", `{"app":"web"}`, "fix"},
 	} {
 		d := Deny(c.code, c.what, Slots{Op: c.op, By: "floor", Limit: &limit})
 		got, w, ok := CheckDenial(c.op, []byte(c.args), Sent{}, d.JSON())
-		if !ok || got.What != c.what || string(got.Next) != c.next || !slices.Contains(mustOp(c.op).Codes, got.Code) {
-			t.Errorf("%s{%s} for %s: %v %s next %s, witness %q", c.code, c.what, c.op, ok, got.What, got.Next, w)
+		if !ok || got.What != c.what || string(got.Next) != c.next || !slices.Contains(mustOp(c.op).Codes, got.Code) || c.next == "fix" && got.Remedy[0].Kind != RemFix {
+			t.Errorf("%s{%s} for %s: %v %s next %s, remedy %v, witness %q", c.code, c.what, c.op, ok, got.What, got.Next, got.Remedy, w)
 		}
 	}
 	// EGRESS_NOT_ALLOWLISTED{app} is the proxy's answer on an app's egress socket (#750), to no op: its strict parse and its
@@ -122,7 +124,7 @@ func milestone7AppendOnly(t *testing.T) {
 	added := 0
 	for _, w := range []string{"snapshots_task:human", "file_too_large:fix", "kernel_floor:stop", "image_env:fix", "image_label:fix",
 		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "login:human",
-		"chain:stop"} { // milestone 8's one (#949)
+		"live_apps:human", "memory:fix", "chain:stop"} { // the last is milestone 8's (#949)
 		if bytes.Contains(m6, []byte(" "+w)) || !bytes.Contains(g, []byte(" "+w)) {
 			t.Errorf("%s: not a new what", w)
 			continue
@@ -142,8 +144,8 @@ func milestone7AppendOnly(t *testing.T) {
 			}
 		}
 	}
-	if added != 13 {
-		t.Errorf("%d new whats, want 13", added)
+	if added != 15 {
+		t.Errorf("%d new whats, want 15", added)
 	}
 }
 

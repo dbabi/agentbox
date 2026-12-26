@@ -12,6 +12,7 @@
 #   hack/vm.sh tang up|down|thp     Tang for tpm2+tang seeds on 127.0.0.1:7500+ID, guest URL http://10.0.2.2:7500+ID (needs podman)
 #   hack/vm.sh ssh [cmd]            SSH into the VM as boxadmin with the throwaway key in .vm/id_vm
 #   hack/vm.sh cut                  power-cut the running VM (QMP system_reset)
+#   hack/vm.sh slow <bytes>         the running VM's disk writes at most so many bytes a second and reads twice as many, 0: no limit
 #   hack/vm.sh arch                 the architecture of the VM that a uefi seed gets on this host: arm64 or amd64
 #   hack/vm.sh reset                delete the VM disk, UEFI vars and TPM state
 # install boots the zero-touch ISO (hack/remaster-iso.sh, built once into .vm) through the firmware, as real hardware
@@ -261,6 +262,12 @@ cut)
   # Models a disk with no volatile write cache only: writes QEMU already handed to the host survive the reset.
   printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"system_reset"}' | nc -w 2 -U "$VM/qmp.sock" >/dev/null
   ;;
+slow)
+  # Models a slow disk, an SD card's say (#926). It lasts until the next one, over a reboot too.
+  case ${1:-} in ""|*[!0-9]*) die "usage: vm.sh slow <bytes a second>" ;; esac
+  printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"block_set_io_throttle","arguments":{"device":"d0","bps":0,"bps_rd":'"$(($1 * 2))"',"bps_wr":'"$1"',"iops":0,"iops_rd":0,"iops_wr":0}}' |
+    nc -w 2 -U "$VM/qmp.sock" | grep -c '"return"' | grep -qx 2 || die "the disk's speed: QEMU did not take it"
+  ;;
 arch) echo "$UEFI" ;;
 ssh)
   # Every reinstall makes a new host key, so this throwaway VM never records one. IdentitiesOnly: an agent holding
@@ -277,5 +284,5 @@ reset)
   rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/seed.iso" "$VM/vmlinuz" "$VM/initrd"
   echo "reset: removed VM disk, UEFI vars and TPM state (ISOs and firmware kept)"
   ;;
-*) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | arch | reset" ;;
+*) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | slow <bytes> | arch | reset" ;;
 esac
