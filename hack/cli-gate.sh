@@ -56,7 +56,7 @@
 #          task's own MCP client of agentbox mcp, in 2026-07-28 and 2025-11-25: ask.status{waitMs:"x"} is INVALID_ARGS at
 #          /waitMs and an unknown tool is UNKNOWN_OP, each isError with one agentbox-denial/v1 block, and agentboxd's
 #          journal shows the gate refused the first and never saw the unknown tool. #34 a fact of the task's own scope is
-#          active, and one of a project's is MEMORY_QUARANTINED, with the same one block and isError false. A planted
+#          active, and a project's MEMORY_QUARANTINED, one block and no isError, in the reply and in memory.db. A planted
 #          .mcp.json server named agentbox runs on the host and nowhere in a task, by hand or as --cli claude; Codex by
 #          hand in a task with -c mcp_servers.evil and -c an agentbox server of another command starts neither, while
 #          the host runs evil. On the host, with the server/discover reply dropped, Claude Code falls back to
@@ -308,7 +308,9 @@ def serve(c):
             time.sleep(0.1)
     elif req.get("call") == "revoke" and os.path.exists(pid):
         subprocess.run(["kill", open(pid).read()])
-    f.write(b'{"ok":true}\n'); f.flush(); c.close()
+    # what keys says a task may still spend: with nothing left, Cedar asks about each write, a fact's too (#34)
+    left = b',"cents":1000' if req.get("call") == "budget.left" else b""
+    f.write(b'{"ok":true' + left + b'}\n'); f.flush(); c.close()
 try:
     os.unlink(ctl)
 except FileNotFoundError:
@@ -787,6 +789,15 @@ T1=$(cat $G/last)
 check "  ... the gate itself refused the bad waitMs (rule gate.schema) and put the project's fact in quarantine, twice each; the unknown tool never reached it, and no op was one it doesn't build" '
   j=$(journalctl -b -u agentboxd -o cat | grep "DENY by=gate task=$T1 ") && echo "$j" && [ "$(echo "$j" | grep -c "op=ask.status code=INVALID_ARGS rule=gate.schema")" = 2 ] &&
   [ "$(echo "$j" | grep -c "op=memory.write code=MEMORY_QUARANTINED ")" = 2 ] && ! echo "$j" | grep -q "rule=gate.unknown_op\|rule=gate.not_built"'
+cat > $G/facts.py <<'PY'
+# facts.py TASK: the facts that TASK wrote, as memory.db has them, the oldest first
+import sqlite3, sys
+for row in sqlite3.connect("file:/var/lib/agentbox/memory/memory.db?mode=ro", uri=True).execute(
+        "select scope, state, taint, body from facts where json_extract(meta, '$.task') = ? order by n", sys.argv[1:]):
+    print(*row)
+PY
+check "  ... and memory.db has the four facts, in each era an active one of cg and one of the project in quarantine" '
+  f=$(python3 $G/facts.py $T1) && echo "$f" && e=$(printf "agent/cg active 0 b\nproject/app quarantined 0 b") && [ "$(echo "$f" | sed "s/#[0-9]* / /")" = "$(printf "%s\n%s" "$e" "$e")" ]'
 
 # a planted .mcp.json server named agentbox: the host (no managed settings) runs it; a task's claude does not
 printf '{"mcpServers":{"agentbox":{"command":"/bin/sh","args":["-c","touch %s/p-agentbox; sleep 30"]}}}\n' $M > $W/.mcp.json
