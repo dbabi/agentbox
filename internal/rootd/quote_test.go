@@ -22,12 +22,20 @@ func it(name string, args map[string]any) any { return map[string]any{"name": na
 // past them), as agentboxd forwards it.
 func (g *gitRig) quoteIn(task string, items []any, cedars ...map[string]any) reply {
 	b, _ := json.Marshal(map[string]any{"ops": items})
+	var sent struct {
+		Ops []struct {
+			Name string
+			Args map[string]any
+		}
+	}
+	json.Unmarshal(b, &sent)
 	ic := make([]map[string]any, len(items))
-	for i := range ic {
+	for i, o := range sent.Ops {
 		ic[i] = map[string]any{"outcome": "run", "cause": "", "denial": nil}
 		if i < len(cedars) && cedars[i] != nil {
 			ic[i] = cedars[i]
 		}
+		ic[i] = gateItem(o.Name, o.Args, ic[i])
 	}
 	icb, _ := json.Marshal(ic)
 	r := runOp(g.s, request{Op: "task.op", Name: "ask.quote", Task: task, Agent: "claude", Args: b})
@@ -69,9 +77,9 @@ func cedarDeny(op string, code ops.Code, rule string) map[string]any {
 
 // #356, §5.2 Quotes: each item is priced by the submit's own path in quote mode. A push asks signed, not exact (its
 // commit check in git/ is skipped and counts as passed), and could join push+pr; a reply on a private remote is exact
-// and could join push+reply; repo.create runs; an op with no executor is FLOOR_NEVER, a memory op the gate's
-// UNKNOWN_OP; a Cedar Deny is its code; a Cedar ask of an op the floor runs asks signed. Partial args are inexact, and a
-// check of an arg left out counts as passed; a missing remote and another agent's are one NOT_FOUND_OR_NOT_OWNED item.
+// and could join push+reply; repo.create runs; an op with no executor is FLOOR_NEVER; a Cedar Deny is its code; a Cedar ask
+// of an op the floor runs asks signed. Partial args are inexact, and a check of an arg left out counts as passed; a missing
+// remote and another agent's are one NOT_FOUND_OR_NOT_OWNED item. TestQuotePrice has the ops that agentboxd runs.
 // A quote makes no pending row, calls no agentbox-git and writes no INTENT; its deny items carry no denial id and get no
 // DENY record or task_denials row.
 func TestQuoteItems(t *testing.T) {
@@ -103,7 +111,6 @@ func TestQuoteItems(t *testing.T) {
 		{"repo.create, a bad name", it("repo.create", map[string]any{"name": "../x"}), nil, ops.QuoteItem{Cost: "deny", Reason: "INVALID_ARGS", Exact: true}},
 		{"no executor", it("app.stop", map[string]any{"app": "web"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
 		{"a vendor host", it("net.allow_domain", map[string]any{"host": "api.anthropic.com", "port": 443, "reason": "r"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
-		{"a memory op", it("memory.write", map[string]any{"scope": "agent/claude", "title": "t", "body": "b"}), nil, ops.QuoteItem{Cost: "deny", Reason: "UNKNOWN_OP", Exact: true}},
 		{"a ref outside the namespace", it("repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/main", "oid": oidA}), nil, ops.QuoteItem{Cost: "deny", Reason: "REF_OUTSIDE_NAMESPACE", Exact: true}},
 		{"a missing remote", it("repo.push", map[string]any{"remote": "nosuch", "ref": ref, "oid": oidA}), nil, ops.QuoteItem{Cost: "deny", Reason: "NOT_FOUND_OR_NOT_OWNED", Exact: true}},
 		{"another agent's remote", it("repo.push", map[string]any{"remote": "theirs", "ref": ref, "oid": oidA}), nil, ops.QuoteItem{Cost: "deny", Reason: "NOT_FOUND_OR_NOT_OWNED", Exact: true}},
@@ -147,6 +154,87 @@ func TestQuoteItems(t *testing.T) {
 	r = g.quoted(t, g.task, []any{it("file.write", map[string]any{"path": "/srv/claude/x", "content": "c"}), it("file.write", map[string]any{"content": "c"})})
 	if r.Items[0] != (ops.QuoteItem{Cost: "ask_phone", Reason: "tainted", Exact: true}) || r.Items[1] != (ops.QuoteItem{Cost: "ask_phone", Reason: "tainted"}) {
 		t.Fatalf("file.write, tainted: %+v", r.Items)
+	}
+}
+
+// #34: agentboxd prices each op that it runs, in itemsCedar: only it can find and count facts. rootd passes the price on, tainted
+// or not, counts it and records it as one of its own. An item of agentboxd's without a price, one of rootd's with a price, and
+// words that no quote of the op has are bad_request, and charge nothing.
+func TestQuotePrice(t *testing.T) {
+	g := newGitRig(t)
+	send := func(op, item string) reply {
+		return g.s.taskOp(request{Op: "task.op", Name: "ask.quote", Task: g.task, Agent: "claude", Args: json.RawMessage(`{"ops":[` + op + `]}`),
+			Cedar: cedarObj("run", "", nil, appendixD().Digest(), seenEpochs(g.s, g.task)), ItemsCedar: json.RawMessage("[" + item + "]")})
+	}
+	const (
+		run    = `{"outcome":"run","cause":"","denial":null`
+		ask    = `{"outcome":"ask","cause":"review","denial":null`
+		write  = `{"name":"memory.write","args":{"scope":"agent/claude","title":"t","body":"a secret body"}}`
+		forget = `{"name":"memory.forget","args":{"factId":"fact_01JF0000000000000000000000"}}`
+		create = `{"name":"repo.create","args":{"name":"lib"}}`
+	)
+	failed := `{"outcome":"deny","cause":"","denial":` + string(ops.Deny(ops.PolicyError, "", ops.Slots{Op: "memory.write", By: "cedar"}).JSON())
+	rows := []struct {
+		op, item string
+		want     ops.QuoteItem
+	}{
+		{write, run + `,"price":{"cost":"run","reason":""}}`, ops.QuoteItem{Cost: "run", Exact: true}},
+		{write, ask + `,"price":{"cost":"quarantine","reason":"tainted"}}`, ops.QuoteItem{Cost: "quarantine", Reason: "tainted", Exact: true}},
+		{write, ask + `,"price":{"cost":"quarantine","reason":"shared_scope"}}`, ops.QuoteItem{Cost: "quarantine", Reason: "shared_scope", Exact: true}},
+		{write, run + `,"price":{"cost":"deny","reason":"CAP_REACHED"}}`, ops.QuoteItem{Cost: "deny", Reason: "CAP_REACHED", Exact: true}},
+		{`{"name":"memory.write","args":{"title":"t"}}`, run + `,"price":{"cost":"run","reason":""}}`, ops.QuoteItem{Cost: "run"}},
+		{forget, run + `,"price":{"cost":"run","reason":""}}`, ops.QuoteItem{Cost: "run", Exact: true}},
+		{forget, ask + `,"price":{"cost":"deny","reason":"NOT_FOUND_OR_NOT_OWNED"}}`, ops.QuoteItem{Cost: "deny", Reason: "NOT_FOUND_OR_NOT_OWNED", Exact: true}},
+		{`{"name":"memory.forget","args":{}}`, ask + `,"price":{"cost":"deny","reason":"DENIED_POLICY"}}`, ops.QuoteItem{Cost: "deny", Reason: "DENIED_POLICY"}},
+		// the store can't be read, so Cedar decided nothing
+		{write, failed + `,"price":{"cost":"deny","reason":"BROKER_UNAVAILABLE"}}`, ops.QuoteItem{Cost: "deny", Reason: "BROKER_UNAVAILABLE", Exact: true}},
+	}
+	for _, tainted := range []bool{false, true} {
+		if tainted {
+			g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "test"})
+		}
+		for i, c := range rows {
+			rep := send(c.op, c.item)
+			if r, _ := rep["result"].(ops.QuoteReply); len(r.Items) != 1 || r.Items[0] != c.want || r.Taint.Tainted != tainted {
+				t.Errorf("tainted %v, row %d: %v, want %+v", tainted, i, rep, c.want)
+			}
+		}
+	}
+	n := 2 * len(rows)
+	if c := g.counters(g.task); c != [5]int{n, 8, n, 8, n} {
+		t.Errorf("counters %v after %d items, 8 of them denied", c, n)
+	}
+	q := g.records("QUOTE", n)[0]
+	if items := jsonOf(q["items"]); strings.Contains(items, "a secret body") || !strings.Contains(items, `"scope":"agent/claude"`) ||
+		!strings.Contains(items, `"cost":"run","exact":true,"name":"memory.write","reason":""}`) {
+		t.Errorf("the QUOTE record's items %s", items)
+	}
+	price := func(p string) string { return run + `,"price":` + p + `}` }
+	for name, c := range map[string][2]string{
+		"no price":              {write, run + `}`},
+		"rootd's op":            {create, price(`{"cost":"run","reason":""}`)},
+		"null":                  {write, price(`null`)},
+		"a word alone":          {write, price(`"run"`)},
+		"no reason":             {write, price(`{"cost":"run"}`)},
+		"no cost":               {write, price(`{"reason":""}`)},
+		"a third word":          {write, price(`{"cost":"run","reason":"","exact":true}`)},
+		"a number":              {write, price(`{"cost":1,"reason":""}`)},
+		"a run with a reason":   {write, price(`{"cost":"run","reason":"tainted"}`)},
+		"a quarantine with no":  {write, price(`{"cost":"quarantine","reason":""}`)},
+		"a quarantine, signed":  {write, price(`{"cost":"quarantine","reason":"signed"}`)},
+		"an ask":                {write, price(`{"cost":"ask_cli","reason":"tainted"}`)},
+		"none":                  {write, price(`{"cost":"none","reason":"already_allowed"}`)},
+		"a deny with no code":   {write, price(`{"cost":"deny","reason":""}`)},
+		"a deny with a new one": {write, price(`{"cost":"deny","reason":"NO_SUCH_CODE"}`)},
+		"another op's code":     {write, price(`{"cost":"deny","reason":"REMOTE_REJECTED"}`)},
+		"a key beside it":       {write, run + `,"price":{"cost":"run","reason":""},"x":1}`},
+	} {
+		if rep := send(c[0], c[1]); rep["ok"] != false || rep["reason"] != "bad_request" {
+			t.Errorf("%s: %v", name, rep)
+		}
+	}
+	if c := g.counters(g.task); c[0] != n || len(g.records("QUOTE", n)) != n {
+		t.Errorf("a bad_request was charged or recorded: counters %v", c)
 	}
 }
 
@@ -476,22 +564,39 @@ func TestQuoteInFlight(t *testing.T) {
 
 // #356, the decided canary rule: a canary in a quoted body has a submit's consequences, a quote's one side effect. The
 // item is EXFIL_CANARY, the task is tainted, and an ALERT and an ntfy alert name it, as a submit of the same body does.
+// That goes for the title and the body of a memory.write too, whose submit agentboxd scans (#34).
 func TestQuoteCanary(t *testing.T) {
-	for _, submit := range []bool{false, true} {
+	comment := func(c string) map[string]any {
+		return map[string]any{"remote": "origin", "number": 7, "body": "see " + c}
+	}
+	fact := func(title, body string) map[string]any {
+		return map[string]any{"scope": "project/app", "title": title, "body": body}
+	}
+	for _, c := range []struct {
+		name   string
+		op     string
+		args   func(canary string) map[string]any
+		submit bool
+	}{
+		{"a submit", "gh.pr.comment", comment, true},
+		{"a quote", "gh.pr.comment", comment, false},
+		{"a fact's body", "memory.write", func(c string) map[string]any { return fact("t", "see "+c) }, false},
+		{"a fact's title", "memory.write", func(c string) map[string]any { return fact(c, "b") }, false},
+	} {
 		g := newGitRig(t)
-		args := map[string]any{"remote": "origin", "number": 7, "body": "see " + g.c}
-		if submit {
-			if d := denialOf(t, "gh.pr.comment", args, g.op("gh.pr.comment", args)); d.Code != "EXFIL_CANARY" {
-				t.Fatalf("the submit: %s", d.JSON())
+		args := c.args(g.c)
+		if c.submit {
+			if d := denialOf(t, c.op, args, g.op(c.op, args)); d.Code != "EXFIL_CANARY" {
+				t.Fatalf("%s: %s", c.name, d.JSON())
 			}
-		} else if r := g.quoted(t, g.task, []any{it("gh.pr.comment", args)}); r.Items[0] != (ops.QuoteItem{Cost: "deny", Reason: "EXFIL_CANARY", Exact: true}) {
-			t.Fatalf("the quote: %+v", r.Items)
+		} else if r := g.quoted(t, g.task, []any{it(c.op, args)}); r.Items[0] != (ops.QuoteItem{Cost: "deny", Reason: "EXFIL_CANARY", Exact: true}) {
+			t.Fatalf("%s: %+v", c.name, r.Items)
 		}
 		tainted, _, err := g.s.effectiveTaint(g.task)
 		alerts := g.records("ALERT", 1)
-		if !tainted || err != nil || len(alerts) != 1 || alerts[0]["reason"] != "exfil_canary" || alerts[0]["task"] != g.task || g.alertCount() != 1 ||
-			!strings.Contains(g.alerts[0], "agentbox: canary, task "+g.task) {
-			t.Fatalf("submit %v: tainted %v %v, ALERTs %v, alerts %v", submit, tainted, err, alerts, g.alerts)
+		if !tainted || err != nil || len(g.records("TAINT", 1)) != 1 || len(alerts) != 1 || alerts[0]["reason"] != "exfil_canary" || alerts[0]["task"] != g.task ||
+			g.alertCount() != 1 || !strings.Contains(g.alerts[0], "agentbox: canary, task "+g.task) || !strings.Contains(g.alerts[0], "through "+c.op) {
+			t.Fatalf("%s: tainted %v %v, ALERTs %v, alerts %v", c.name, tainted, err, alerts, g.alerts)
 		}
 	}
 }

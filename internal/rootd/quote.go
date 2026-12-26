@@ -16,13 +16,13 @@ import (
 
 // ask.quote (ARCHITECTURE.md §5.2 Quotes, §5.4, §9, #356): what 1 to 8 planned ops would cost this task, priced by a
 // submit's own path in quote mode. agentboxd sends Cedar's outcome for each item (itemsCedar) from the request's one
-// policy set, and rootd runs the floor's order for each from the vendor host to the outcome (bindOp, bindCtx.quote),
-// then for an ask the match key's rules and the task's own caps. A quote reads rootd.db, the task's taint once and its
-// canary; it calls no service but auditd, writes no pending row, nonce or taint record, sends no ask's ntfy alert, and
-// never reads the agent's 24 h caps, the daemon pool, the quota fence or a push policy, so no agent-wide value reaches
-// its reply (D-G3). A canary in a quoted body is a submit's: the task is tainted, and a human alerted. Each quote is
-// charged against the task's and the trace's quote caps (charge), with a QUOTE record auditd ACKs before the reply,
-// which leaves at receipt + 2 s (hold).
+// policy set, with the price of an op that it runs itself (#34), and rootd runs the floor's order for each of its own ops
+// from the vendor host to the outcome (bindOp, bindCtx.quote), then for an ask the match key's rules and the task's own
+// caps. A quote reads rootd.db, the task's taint once and its canary; it calls no service but auditd, writes no pending
+// row, nonce or taint record, sends no ask's ntfy alert, and never reads the agent's 24 h caps, the daemon pool, the quota
+// fence or a push policy, so no agent-wide value reaches its reply (D-G3). A canary in a quoted body is a submit's: the task
+// is tainted, and a human alerted. Each quote is charged against the task's and the trace's quote caps (charge), with a
+// QUOTE record auditd ACKs before the reply, which leaves at receipt + 2 s (hold).
 
 // quote is ask.quote{ops} for task row, its args checked (ValidateArgs, with partial members), with Cedar's outcome
 // for the request and for each item. A policy set other than rootd's is BUSY, and so is a taint read whose epochs
@@ -116,7 +116,7 @@ func (p priced) shape() string {
 // them. A check the quote skips counts as passed if it can only refuse; one that can raise the class prices its worst
 // case, with reason unchecked; either clears exact, as a required arg left out does. The match key needs every arg:
 // without them the ask is a new key's, its worst case. A denial is a price, with no denial id, DENY record or
-// task_denials row.
+// task_denials row. An op that agentboxd runs costs what agentboxd says, unless its text has the task's canary.
 func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar cedarOutcome, tainted, fresh bool, now int64) priced {
 	o, _ := ops.Lookup(name) // a quotable op: ValidateArgs' member check
 	var missing []string
@@ -135,12 +135,14 @@ func (s *server) quoteItem(row taskRow, name string, args map[string]any, cedar 
 		d, _ := rep["denial"].(ops.Denial)
 		return price("deny", d.Code, exact)
 	}
-	if !o.Rootd {
-		// agentboxd answers its submit UNKNOWN_OP (gate.not_built) until it runs memory ops (milestone 8)
-		return price("deny", ops.UnknownOp.String(), len(missing) == 0)
+	exact := len(missing) == 0
+	if !o.Rootd { // agentboxd runs it, and only agentboxd can count and find facts (#34)
+		if rep := s.canaryScan(row.task, o, args); rep != nil {
+			return denied(rep, exact)
+		}
+		return price(cedar.price.Cost, cedar.price.Reason, exact)
 	}
 	bo, rep := s.bindOp(o, row, args, cedar, "", true, time.Time{}, false)
-	exact := len(missing) == 0
 	if bo.c != nil {
 		p.rem, exact = bo.c.res.remote, exact && len(bo.c.skips) == 0
 		p.found = p.rem.ID != ""

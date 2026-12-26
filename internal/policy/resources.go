@@ -23,11 +23,11 @@ var (
 // it comes from. An owned op's ids are <executor>/<id>, so a request names only the executor's own items. A list arg
 // is one resource per element, which Strictest combines. Every named app is the executor's own, App::"<executor>/<app>"
 // with both changed flags true (#746): app names resolve only in the executor's namespace, in rootd, so Cedar can't
-// learn whether another agent has one, and rootd answers a name the executor has no app of. Until the box keeps bus
-// tasks, inbox peers and leases where agentboxd can read them, each is the missing one: a Task with no executor, skill
-// or originator, an Inbox with no peers, a Lease with no holder. A Path has an app only under a clean /srv/<app>/, a
-// scope is agent/<name>, project/<p> or procedural, and skills are the executor's, for an Agent resource that is the
-// executor. Any other arg is an error, which the caller denies with POLICY_ERROR.
+// learn whether another agent has one, and rootd answers a name the executor has no app of. A Task here is the missing one,
+// with no executor, skill or originator: agentboxd's own lookup fills in one that the caller may see. An Inbox has no peers
+// and a Lease no holder, as the box keeps neither yet. A Path has an app only under a clean /srv/<app>/, a scope is
+// agent/<name>, project/<p> or procedural, and skills are the executor's, for an Agent resource that is the executor. Any
+// other arg is an error, which the caller denies with POLICY_ERROR.
 func ResourcesFor(op string, args map[string]any, executor string, skills []string) ([]Resource, error) {
 	o, ok := ops.Lookup(op)
 	switch {

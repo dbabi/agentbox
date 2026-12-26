@@ -275,6 +275,16 @@ func TestResultCanary(t *testing.T) {
 			t.Errorf("%s: rootd got %v, want %v", form, order, want)
 		}
 	}
+	// the answer of a task whose canary was in an op before counts as tainted, also while auditd calls the task clean
+	tk := addTask(t, s, "T9")
+	tk.canary = canary.Mint()
+	serveOps(t, map[string]entry{"bus.message.send": {inbox, func(*ownCall) (any, *ops.Denial) { t.Error("the handler ran"); return nil, nil }}})
+	if r := call(t, s, tk, req("bus.message.send", `{"to":"codex","parts":[{"text":"`+tk.canary+`"}]}`)); said(r) != "EXFIL_CANARY gate" {
+		t.Errorf("the canary in an op: %s", said(r))
+	}
+	if call(t, s, tk, post(`{"exit":0,"output":"done","outputLen":4}`)); !row(t, s, "T9").ResultTaint {
+		t.Error("the answer after it counts as clean")
+	}
 }
 
 // #292: the report of a hit goes to rootd before the refusal leaves, and the refusal waits for rootd's first answer, for 2 s
@@ -404,6 +414,27 @@ func TestGateCanaryHit(t *testing.T) {
 				}
 			}
 		})
+	})
+
+	t.Run("a task that a restart finds with a report", func(t *testing.T) {
+		s, tk := newServer(t, nil, clean)
+		if s.snapshot(tk, appendixD()).view.tainted {
+			t.Fatal("the task is tainted before its canary is found")
+		}
+		if err := s.state.Write(t.Context(), func(tx *sql.Tx) error { return bus.PutHit(tx, bus.Hit{Task: "T1", Name: op}) }); err != nil {
+			t.Fatal(err)
+		}
+		n := &Server{Dir: s.Dir, AgentIDs: s.AgentIDs}
+		n.Policy.Store(appendixD())
+		useState(t, n)
+		clean(n)
+		if err := n.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"` + trace + `","skills":[]}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.revoke("T1") })
+		if !n.snapshot(n.tasks["T1"], appendixD()).view.tainted {
+			t.Error("the task counts as clean though rootd hasn't had its report")
+		}
 	})
 
 	t.Run("state.db takes no row", func(t *testing.T) {

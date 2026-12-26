@@ -66,14 +66,16 @@ func planted(o ops.Op, args map[string]any, c string) bool {
 // A var, so tests shorten it.
 var canaryWait = 2 * time.Second
 
-// canaryHit has rootd told that op name of task, or its posted output (task.result), held the task's canary. The report is
-// a row in state.db first, so neither a restart of rootd nor one of agentboxd loses it, and rootd has answered it when
+// canaryHit has rootd told that op name of t, or its posted output (task.result), held the task's canary. The report is a
+// row in state.db first, so neither a restart of rootd nor one of agentboxd loses it, and rootd has answered it when
 // canaryHit returns, unless that takes longer than canaryWait. If state.db can't take the row, it goes out all the same.
-func (s *Server) canaryHit(task, name string) {
-	h := bus.Hit{Task: task, Name: name}
+// What else the task sends in that time must not pass as a clean task's, so the gate doesn't wait to count it as tainted.
+func (s *Server) canaryHit(t *task, name string) {
+	t.struck.Store(true)
+	h := bus.Hit{Task: t.id, Name: name}
 	s.hitsMu.Lock() // over both, so that a report which ends now doesn't take this row with it
 	if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.PutHit(tx, h) }); err != nil {
-		log.Printf("canary hit of task %s, %s: not stored, so a restart may lose it: %v", task, name, err)
+		log.Printf("canary hit of task %s, %s: not stored, so a restart may lose it: %v", t.id, name, err)
 	}
 	first := s.report(h)
 	s.hitsMu.Unlock()

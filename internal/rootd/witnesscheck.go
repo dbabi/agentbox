@@ -328,6 +328,15 @@ type TaskShow struct {
 	Witness   *TaskWitness   `json:"witness,omitempty"`
 	Result    *TaskResult    `json:"result,omitempty"`
 	Reported  []ops.Reported `json:"reported"`
+	Children  []TaskChild    `json:"children,omitempty"`
+}
+
+// TaskChild is a task that the task sent (§7): its agent, and its state: running, the reason of its end, or not_started for
+// a delegation that no task has taken up. agentboxd's task.result has the same fields, with its own row's state.
+type TaskChild struct {
+	Task  string `json:"task"`
+	Agent string `json:"agent"`
+	State string `json:"state"`
 }
 
 // TaskAsk is one of the task's ask or free rows: its state and code as pending.get shows them (effState), its fine
@@ -384,8 +393,8 @@ type TaskResult struct {
 // show is rootd-admin.sock task.show{id} (#355): task id from rootd.db alone, nothing from agentboxd: its registry row;
 // its ask and free rows; its counters and its trace's; its denial counts by code and enforcer, from task_denials while it
 // runs and from task_witness once its stop checked the witness; the witness lines with their verdicts and the mismatch
-// kinds; the result agentboxd's stop sent, altered when its digest is not the witness END; and its task-reported
-// denials.
+// kinds; the result agentboxd's stop sent, altered when its digest is not the witness END; its task-reported denials; and
+// each task it sent, oldest first.
 func (t *tasks) show(id string) reply {
 	if !ids.Is(ids.Task, id) {
 		return fail("bad_request")
@@ -457,7 +466,29 @@ func (t *tasks) show(id string) reply {
 	if rsha.Valid {
 		v.Result = &TaskResult{SHA256: rsha.String, Len: rlen.Int64, Altered: v.Witness != nil && rsha.String != v.Witness.End}
 	}
+	if v.Children, err = children(t.db, id); err != nil {
+		return reply{"ok": false, "error": err.Error()}
+	}
 	return asReply(v)
+}
+
+// children are the delegations of task id, which are what counts as its children (mayStart).
+func children(db *sql.DB, id string) ([]TaskChild, error) {
+	rows, err := db.Query(`SELECT d.task, d.executor, CASE WHEN r.task IS NULL THEN 'not_started' WHEN r.ended_at IS NULL THEN 'running' ELSE coalesce(r.end_reason, 'ended') END
+		FROM delegations d LEFT JOIN task_registry r ON r.task=d.task WHERE d.parent=? ORDER BY d.rowid`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var l []TaskChild
+	for rows.Next() {
+		var c TaskChild
+		if err := rows.Scan(&c.Task, &c.Agent, &c.State); err != nil {
+			return nil, err
+		}
+		l = append(l, c)
+	}
+	return l, rows.Err()
 }
 
 // asReply is v, a struct with an ok field, as a reply line's object: each field's JSON as v encodes it, with no HTML

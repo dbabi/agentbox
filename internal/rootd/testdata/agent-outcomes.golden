@@ -218,8 +218,18 @@ ask.quote item gh.pr.create deny INVALID_ARGS
 ask.quote item gh.pr.create deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item gh.pr.create deny POLICY_ERROR
 ask.quote item gh.pr.create deny REF_OUTSIDE_NAMESPACE
-ask.quote item memory.forget deny UNKNOWN_OP
-ask.quote item memory.write deny UNKNOWN_OP
+ask.quote item memory.forget deny DENIED_POLICY
+ask.quote item memory.forget deny NOT_FOUND_OR_NOT_OWNED
+ask.quote item memory.forget deny POLICY_ERROR
+ask.quote item memory.forget run
+ask.quote item memory.write deny BROKER_UNAVAILABLE
+ask.quote item memory.write deny CAP_REACHED
+ask.quote item memory.write deny DENIED_POLICY
+ask.quote item memory.write deny EXFIL_CANARY
+ask.quote item memory.write deny POLICY_ERROR
+ask.quote item memory.write quarantine shared_scope
+ask.quote item memory.write quarantine tainted
+ask.quote item memory.write run
 ask.quote item net.allow_domain ask_cli signed
 ask.quote item net.allow_domain ask_cli tainted
 ask.quote item net.allow_domain deny ASK_CAP

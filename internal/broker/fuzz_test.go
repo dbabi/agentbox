@@ -103,7 +103,9 @@ func FuzzAdmission(f *testing.F) {
 	} {
 		f.Add(sched)
 	}
-	f.Fuzz(func(t *testing.T, sched []byte) {
+	// run drives one schedule. It reports a stall if a timing cap closed a request that the client had sent in time, but
+	// not before the cap's time was over: a broker that the machine lets wait that long can't read what is there.
+	run := func(t *testing.T, sched []byte, last bool) (stalled bool) {
 		quiet(t, s, id)
 		took0 := took.Load() // quiet's connection and every earlier one
 		over.Store(false)
@@ -165,6 +167,10 @@ func FuzzAdmission(f *testing.F) {
 		}
 		for i, c := range cs {
 			if why := c.check(cs[:i], lim); why != "" {
+				if !last && c.late(lim) {
+					stalled = true
+					continue
+				}
 				t.Errorf("connection %d (head %d, body %d, %d sent): %d %q %q: %s", i, c.head, c.cl, c.sent, c.st, c.what, c.text, why)
 			}
 		}
@@ -172,6 +178,11 @@ func FuzzAdmission(f *testing.F) {
 			t.Errorf("more than %d requests reached the handler at once", lim.Conns)
 		}
 		quiet(t, s, id)
+		return stalled
+	}
+	f.Fuzz(func(t *testing.T, sched []byte) {
+		for try := 1; run(t, sched, try == 3); try++ { // a broker that loses what it was sent does so each time
+		}
 	})
 }
 
@@ -299,6 +310,12 @@ func (c *fuzzConn) check(prev []*fuzzConn, lim Limits) string {
 		}
 	}
 	return ""
+}
+
+// late reports whether the reply is a timing cap's and came no sooner than that cap allows.
+func (c *fuzzConn) late(lim Limits) bool {
+	return c.what == "header_timeout" && c.eof.Sub(c.dial) >= lim.HeadTimeout ||
+		c.what == "read_timeout" && !c.headAt.IsZero() && c.eof.Sub(c.headAt) >= lim.ReadTimeout
 }
 
 // quiet waits up to 3 s until the broker has taken from the task's socket every connection dialed so far, and then up

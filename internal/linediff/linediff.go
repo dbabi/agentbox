@@ -210,6 +210,7 @@ type hunk struct{ i0, i1, a0, a1, b0, b1 int }
 // hunks groups the changes of ops with up to Context kept lines around each, merging two whose context meets.
 func hunks(ops []op) []hunk {
 	var out []hunk
+	at, a, b := 0, 0, 0 // ops[:at] takes a lines of a and b of b
 	for i := 0; i < len(ops); {
 		if ops[i].k == same {
 			i++
@@ -233,26 +234,18 @@ func hunks(ops []op) []hunk {
 			end = run
 		}
 		h := hunk{i0: start, i1: end}
-		h.a0, h.b0 = lineAt(ops, start)
-		h.a1, h.b1 = h.a0, h.b0
-		for _, o := range ops[start:end] {
-			if o.k != add {
-				h.a1++
-			}
-			if o.k != del {
-				h.b1++
-			}
-		}
+		h.a0, h.b0 = lines(ops[at:start], a, b)
+		h.a1, h.b1 = lines(ops[start:end], h.a0, h.b0)
+		at, a, b = end, h.a1, h.b1
 		out = append(out, h)
 		i = end
 	}
 	return out
 }
 
-// lineAt is where ops[i] sits in a and in b: the count of a's and b's lines before it.
-func lineAt(ops []op, i int) (int, int) {
-	na, nb := 0, 0
-	for _, o := range ops[:i] {
+// lines adds to na and nb the lines of a and of b that ops takes.
+func lines(ops []op, na, nb int) (int, int) {
+	for _, o := range ops {
 		if o.k != add {
 			na++
 		}

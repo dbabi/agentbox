@@ -39,9 +39,10 @@ func peerUID(c *net.UnixConn) (uint32, error) {
 // lines calls f for each "\n"-terminated line on c and writes its reply. Ancillary data (SCM_RIGHTS included) closes
 // the connection: the gate takes no descriptors (§2.1). So does a line over limit bytes, and a line that stops partway
 // for idle, each after a typed CAP_REACHED reply, body_bytes or read_timeout (#115), which a task's (t's) socket
-// records (#457). A task's gate socket takes MaxAskRequest, and call each method's own cap (RequestCap, #357); every
-// other line protocol MaxRequest. t is nil on svc-gate.sock.
-func (s *Server) lines(t *task, c *net.UnixConn, idle time.Duration, limit int, f func([]byte) []byte) {
+// records (#457). A task's gate socket takes MaxAskRequest, and exchange each method's own cap (RequestCap, #357); every
+// other line protocol MaxRequest. t is nil on svc-gate.sock. What f returns beside a reply runs once that one has left, or
+// couldn't.
+func (s *Server) lines(t *task, c *net.UnixConn, idle time.Duration, limit int, f func([]byte) ([]byte, func(sent bool))) {
 	var buf []byte
 	b := make([]byte, 4096)
 	oob := make([]byte, unix.CmsgSpace(64*4))
@@ -72,7 +73,12 @@ func (s *Server) lines(t *task, c *net.UnixConn, idle time.Duration, limit int, 
 				s.capped(t, c, "body_bytes", int64(limit))
 				return
 			}
-			if _, err := c.Write(append(f(buf[:i]), '\n')); err != nil {
+			b, after := f(buf[:i])
+			_, err := c.Write(append(b, '\n'))
+			if after != nil {
+				after(err == nil)
+			}
+			if err != nil {
 				return
 			}
 			buf = buf[i+1:]
@@ -212,10 +218,10 @@ func (s *Server) serve(t *task, c *net.UnixConn) {
 	}
 	idle := cmp.Or(s.Idle, 10*time.Minute)
 	if s.Handle != nil {
-		s.lines(t, c, idle, MaxRequest, func(l []byte) []byte { return s.Handle(t.id, l) })
+		s.lines(t, c, idle, MaxRequest, func(l []byte) ([]byte, func(bool)) { return s.Handle(t.id, l), nil })
 		return
 	}
-	s.lines(t, c, idle, MaxAskRequest, func(l []byte) []byte { return s.call(t, l) })
+	s.lines(t, c, idle, MaxAskRequest, func(l []byte) ([]byte, func(bool)) { return s.exchange(t, l) })
 }
 
 // ServeControl serves svc-gate.sock: rootd's register and revoke, uid 0 only (§2.1).
@@ -231,7 +237,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-gate.sock: refused peer uid %d: %v", uid, err)
 				return
 			}
-			s.lines(nil, c, time.Minute, MaxRequest, func(l []byte) []byte { b, _ := json.Marshal(s.Control(l)); return b })
+			s.lines(nil, c, time.Minute, MaxRequest, func(l []byte) ([]byte, func(bool)) { b, _ := json.Marshal(s.Control(l)); return b, nil })
 		}(c.(*net.UnixConn))
 	}
 }

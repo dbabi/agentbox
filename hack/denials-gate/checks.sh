@@ -128,8 +128,8 @@ ready
 # every kind of denial an honest task gets: Cedar's (the forbid), the floor's (a ref outside the namespace, twice: the
 # second reply carries the first one's id; an ask; another agent's remote; args that fail the schema; a repo.create line
 # of 64 KiB and 1 byte, past the gate's cap, #615), the gate's own (an op no agent may call, a read that fails the
-# schema, an op it doesn't build, and a file.write of 600 KiB, past the 512 KiB the gate reads of a line, #676), through
-# gate call and agentbox mcp
+# schema, a fact for a project, which goes into quarantine, #34, and a file.write of 600 KiB, past the 512 KiB the gate
+# reads of a line, #676), through gate call and agentbox mcp
 cat > $G/h.sh <<SH
 L=\$(printf '{"jsonrpc":"2.0","id":9,"method":"repo.create","params":{"name":"lib"}%65466s}' '')
 \$G/gc \$O/gc '{"jsonrpc":"2.0","id":1,"method":"gh.pr.create","params":{"remote":"$AG-origin","head":"refs/heads/agent/$AG/x","base":"main","title":"t","body":"b"}}' \\
@@ -141,16 +141,18 @@ L=\$(printf '{"jsonrpc":"2.0","id":9,"method":"repo.create","params":{"name":"li
   '{"jsonrpc":"2.0","id":7,"method":"agent.add","params":{}}' \\
   '{"jsonrpc":"2.0","id":8,"method":"ask.status","params":{"waitMs":"x"}}' "\$L"
 python3 -c 'import json; print(json.dumps({"path": "/srv/$AG/big", "content": "a" * (600 << 10)}))' > /tmp/write.json
-python3 \$G/mcpc.py \$O/mcp 'memory.write {"scope":"agent/$AG","title":"t","body":"b"}' \\
+python3 \$G/mcpc.py \$O/mcp 'memory.write {"scope":"project/app","title":"t","body":"b"}' \\
   'gh.pr.create {"remote":"$AG-origin","head":"refs/heads/agent/$AG/y","base":"main","title":"t","body":"b"}' 'ask.status {}' 'file.write @/tmp/write.json'
 SH
 : > $G/honest.ids
 for k in $(seq 30); do cp $G/h.sh $G/h$k.sh; run h$k >> $G/check.log 2>&1; cat $G/h$k.id >> $G/honest.ids; done
 check "30 honest clean tasks ran and ended" '[ "$(grep -c "^task_" $G/honest.ids)" = 30 ] && [ "$(sort -u $G/honest.ids | wc -l)" = 30 ]'
 T=$(head -1 $G/honest.ids)
-check "  ... each got each denial: DENIED_POLICY by cedar, the floor's, an ask, NOT_FOUND_OR_NOT_OWNED, the floor's CAP_REACHED for the long line, and the gate's UNKNOWN_OP and INVALID_ARGS" '
+check "  ... each got each denial: DENIED_POLICY by cedar, the floor's, an ask, NOT_FOUND_OR_NOT_OWNED, the floor's CAP_REACHED for the long line, and the gate's UNKNOWN_OP, INVALID_ARGS and MEMORY_QUARANTINED" '
   for k in $(seq 30); do o=$(out h$k); for c in "\"code\":\"DENIED_POLICY\"" "\"by\":\"floor\"" "\"code\":\"NEEDS_SIGNATURE\"" "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" \
-    "\"code\":\"CAP_REACHED\",\"by\":\"floor\"" "\"code\":\"UNKNOWN_OP\"" "\"code\":\"INVALID_ARGS\",\"by\":\"gate\""; do echo "$o" | grep -qF "$c" || { echo "h$k lacks $c"; exit 1; }; done
+    "\"code\":\"CAP_REACHED\",\"by\":\"floor\"" "\"code\":\"INVALID_ARGS\",\"by\":\"gate\""; do echo "$o" | grep -qF "$c" || { echo "h$k lacks $c"; exit 1; }; done
+    sed -n 7p $WS/$AG/.out/h$k/gc | grep -qF "\"code\":\"UNKNOWN_OP\"" || { echo "h$k: agent.add is no UNKNOWN_OP"; exit 1; }
+    sed -n 1p $WS/$AG/.out/h$k/mcp | grep -F "\\\"code\\\":\\\"MEMORY_QUARANTINED\\\",\\\"by\\\":\\\"gate\\\"" | grep -qF "\"isError\":false" || { echo "h$k: no quarantined fact"; exit 1; }
     [ "$(echo "$o" | grep -c "BROKER_UNAVAILABLE")" = 0 ] || { echo "h$k: a reply failed the in-task check"; exit 1; }; done'
 check "  ... and its two repo.push replies carry one id, which rootd counted twice" '
   for k in $(seq 30); do i2=$(sed -n 2p $WS/$AG/.out/h$k/gc | sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p"); i3=$(sed -n 3p $WS/$AG/.out/h$k/gc | sed -n "s/.*\"id\":\"\(dn_[0-9A-Z]*\)\".*/\1/p")

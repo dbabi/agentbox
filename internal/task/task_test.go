@@ -52,7 +52,7 @@ func TestArgv(t *testing.T) {
 		"-v /run/agentbox-witness/t/" + id + ":/run/agentbox/witness:ro -v /var/lib/agentbox/control/exports/claude:/opt/agentbox/exports:ro -v /var/lib/agentbox/current/bin/agentbox:/usr/local/bin/agentbox:ro",
 		"-v /usr/bin:/usr/bin:ro",
 		"-e GIT_CONFIG_COUNT=3 -e GIT_CONFIG_KEY_0=core.hooksPath -e GIT_CONFIG_VALUE_0=/opt/agentbox/exports/nohooks -e GIT_CONFIG_KEY_1=core.fsmonitor -e GIT_CONFIG_VALUE_1=false",
-		"-e GIT_CONFIG_KEY_2=safe.bareRepository -e GIT_CONFIG_VALUE_2=explicit",
+		"-e GIT_CONFIG_KEY_2=safe.bareRepository -e GIT_CONFIG_VALUE_2=explicit -e GIT_TEMPLATE_DIR=/opt/agentbox/exports/nohooks",
 		"-e AGENTBOX_DEADLINE=1800000000000",
 		"-e GOPROXY=off localhost/agentbox-task:x /usr/local/bin/agentbox taskrun",
 	} {
@@ -60,9 +60,21 @@ func TestArgv(t *testing.T) {
 			t.Errorf("argv lacks %q:\n%s", want, s)
 		}
 	}
-	for _, bad := range []string{"--privileged", "--network=host", "--cap-add", "seccomp=unconfined", "--pid=host", "session-home"} {
+	for _, bad := range []string{"--privileged", "--network=host", "--cap-add", "seccomp=unconfined", "--pid=host", "session-home", "--volume", "--mount="} {
 		if strings.Contains(s, bad) {
 			t.Errorf("argv has %q", bad)
+		}
+	}
+	for i, v := range a[1:] { // agentboxd's databases are in no bind, nor is a directory above them (#34)
+		if a[i] == "--mount" && !strings.HasPrefix(v, "type=tmpfs,") {
+			t.Errorf("--mount %s: only a -v binds a path of the host", v)
+		}
+		src, _, _ := strings.Cut(v, ":")
+		src = strings.TrimSuffix(filepath.Clean(src), "/") + "/"
+		for _, d := range []string{"/var/lib/agentbox/memory/", "/var/lib/agentbox/state/"} {
+			if a[i] == "-v" && (strings.HasPrefix(d, src) || strings.HasPrefix(src, d)) {
+				t.Errorf("bind %s has %s", v, d)
+			}
 		}
 	}
 	if n := strings.Count(s, "systemd-run"); n != 1 {

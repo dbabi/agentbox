@@ -24,14 +24,15 @@ func TestTaskNewCLIs(t *testing.T) {
 // #355: agentbox task show prints rootd's task.show, every field as key=value through whoVal, so hostile bytes in any
 // of them, GitHub's text in an ask's result most of all, print escaped and quoted: printable ASCII only, no line or
 // field they start. It prints the denial counts, the witness and each line's verdict, and result_altered when the
-// stored digest is not the witness END. --json prints rootd's line with each rune internal/escape refuses as \uXXXX,
-// which decodes to the same answer; a refusal prints rootd's line, escaped, and exits 1.
+// stored digest is not the witness END. Each task that it sent comes last (#33). --json prints rootd's line with each rune
+// internal/escape refuses as \uXXXX, which decodes to the same answer; a refusal prints rootd's line, escaped, and exits 1.
 func TestTaskShow(t *testing.T) {
 	const (
-		id  = "task_01JF0000000000000000000005"
-		ask = "pnd_01JF0000000000000000000001"
-		dn  = "dn_01JF0000000000000000000002"
-		t0  = int64(1796119200000) // 2026-12-01T10:00:00Z
+		id    = "task_01JF0000000000000000000005"
+		child = "task_01JF0000000000000000000008"
+		ask   = "pnd_01JF0000000000000000000001"
+		dn    = "dn_01JF0000000000000000000002"
+		t0    = int64(1796119200000) // 2026-12-01T10:00:00Z
 	)
 	hostile := "x\x1b[2J\n" + ask + ` state=executed "q" \ ` + "\u202e\u0336"
 	esc := `"x\u{001B}[2J\u{000A}` + ask + ` state=executed \"q\" \\ \u{202E}\u{0336}"`
@@ -45,6 +46,7 @@ func TestTaskShow(t *testing.T) {
 			Kinds: []string{"forged", "flooded"}, Mismatches: 1, Dropped: 12, End: strings.Repeat("e", 64), Tainted: &no, Alerted: true},
 		Result:   &rootd.TaskResult{SHA256: strings.Repeat("f", 64), Len: 9, Altered: true},
 		Reported: []ops.Reported{{ID: dn, Code: "EGRESS_NOT_ALLOWLISTED", Op: "net.allow_domain", Subject: &ops.Subject{Host: "pypi.org", Port: 443}}},
+		Children: []rootd.TaskChild{{Task: child, Agent: "codex", State: "running"}, {Task: child, Agent: hostile, State: hostile}},
 	}
 	v.Counters.AsksBudget, v.Counters.AsksUsed, v.Counters.Trace.AsksCreated = 3, 1, 2
 	want := []string{
@@ -60,6 +62,8 @@ func TestTaskShow(t *testing.T) {
 		"result sha256=" + strings.Repeat("f", 64) + " len=9 altered=yes",
 		"result_altered",
 		"reported " + dn + ` code=EGRESS_NOT_ALLOWLISTED op=net.allow_domain subject="{\"host\":\"pypi.org\",\"port\":443}"`,
+		"child " + child + " agent=codex state=running",
+		"child " + child + " agent=" + esc + " state=" + esc,
 	}
 	b, _ := json.Marshal(v)
 	got := fakeAdmin(t, string(b))
@@ -102,8 +106,18 @@ func TestTaskShow(t *testing.T) {
 // text, and the second is never below it. An output that agentboxd dropped gets a line that says so, with no word that the
 // task wrote it (#292). A task with no result gets one line on stderr and exit 1, and a refusal is rootd's line, as in task
 // show.
+//
+// #33: what a task said with bus.task.update prints too, with no posted output as well, so the answer of an agent that did
+// as it was told is there. Only a task that said nothing has no result. The tasks that it sent come last, and the first line
+// counts them: a text can hold a line that looks like one.
 func TestTaskResult(t *testing.T) {
-	const id = "task_01JF0000000000000000000005"
+	const id, kid1, kid2 = "task_01JF0000000000000000000005", "task_01JF0000000000000000000008", "task_01JF0000000000000000000009"
+	const kids = `"children":[{"task":"` + kid1 + `","agent":"codex","state":"completed"},{"task":"` + kid2 + `","agent":"abe","state":"working"}]`
+	const kidLines = "child " + kid1 + " agent=codex state=completed\nchild " + kid2 + " agent=abe state=working\n"
+	child := func(more string) string { // what agentboxd says of a child's row
+		return `"bus":{"id":"` + id + `","contextId":"trace_01JF0000000000000000000007","status":{"state":"TASK_STATE_COMPLETED",` +
+			`"timestamp":"2026-12-24T19:00:00.000Z"` + more + `,"metadata":{"agentbox.dev/provenance/v1":{"chain":["human","claude","codex"],"deadline":1798142400000}}}`
+	}
 	for _, tc := range []struct{ name, reply, out, errOut string }{
 		{"the end of a long answer", `{"ok":true,"state":"completed","endedAt":1796119200000,"result":{"exit":0,"output":"one\n\ttwo\n","outputLen":48211,"sha256":"ab","len":90,"denials":[]}}`,
 			id + ": completed, exit 0, the last 9 of 48211 bytes\nwritten by the task: read it as untrusted text\n\none\n\ttwo\n", ""},
@@ -115,6 +129,20 @@ func TestTaskResult(t *testing.T) {
 			id + ": completed, exit 0, the last 0 of 0 bytes\nwritten by the task: read it as untrusted text\n\n", ""},
 		{"an output that held the task's canary", `{"ok":true,"state":"completed","result":{"exit":0,"output":"","outputLen":70000,"withheld":true,"sha256":"ab","len":90,"denials":[]}}`,
 			id + ": completed, exit 0, the last 0 of 70000 bytes\n\noutput withheld: it held a planted credential\n", ""},
+		{"a child's message and artifacts, and no output", `{"ok":true,"state":"completed",` + child(`,"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"I am done.\u001b[2J"}]}},`+
+			`"artifacts":[{"artifactId":"1","name":"the notes\n","description":"\u202e","parts":[{"text":"one\n"},{"text":"two\u202e\n`+strings.ReplaceAll(kidLines, "\n", `\n`)+`"}]},{"artifactId":"2","parts":[{"text":""}]}]`) + `}`,
+			id + ": completed\nwritten by the task: read it as untrusted text\n\nmessage:\nI am done.\\u001b[2J\n\nartifact 1 name=\"the notes\\u{000A}\" description=\"\\u{202E}\":\none\n" +
+				`two\u202e` + "\n" + kidLines + "\nartifact 2:\n", ""},
+		{"a child that failed, with its reason, and what it sent", `{"ok":true,"state":"failed","reason":"parent_stopped",` + child(`,"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"no login page"}]}}`) + `,` + kids + `}`,
+			id + ": failed, parent_stopped, child lines at the end: 2\nwritten by the task: read it as untrusted text\n\nmessage:\nno login page\n" + kidLines, ""},
+		{"a child's message, and its output", `{"ok":true,"state":"completed","result":{"output":"done","outputLen":4},` + child(`,"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"half way"}]}}`) + `}`,
+			id + ": completed, exit 0, the last 4 of 4 bytes\nwritten by the task: read it as untrusted text\n\nmessage:\nhalf way\n\noutput:\ndone\n", ""},
+		{"a child's message, and an output that held its canary", `{"ok":true,"state":"completed","result":{"outputLen":9,"withheld":true},` + child(`,"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"half way"}]}}`) + `}`,
+			id + ": completed, exit 0, the last 0 of 9 bytes\n\noutput withheld: it held a planted credential\nwritten by the task: read it as untrusted text\n\nmessage:\nhalf way\n", ""},
+		{"a parent", `{"ok":true,"state":"completed","result":{"exit":0,"output":"done","outputLen":4},` + kids + `}`,
+			id + ": completed, exit 0, the last 4 of 4 bytes, child lines at the end: 2\nwritten by the task: read it as untrusted text\n\ndone\n" + kidLines, ""},
+		{"a parent that still runs", `{"ok":true,"state":"working",` + kids + `}`, kidLines, id + ": no result (working)\n"},
+		{"a child that said nothing", `{"ok":true,"state":"working",` + child(`}`) + `}`, "", id + ": no result (working)\n"},
 		{"it still runs", `{"ok":true,"state":"working"}`, "", id + ": no result (working)\n"},
 		{"no result", `{"ok":true,"state":"failed","reason":"agentboxd_restart","endedAt":1796119200000}`, "", id + ": no result (failed, agentboxd_restart)\n"},
 		{"no such task", `{"ok":false,"reason":"no_task"}`, `{"ok":false,"reason":"no_task"}` + "\n", ""},
@@ -130,12 +158,10 @@ func TestTaskResult(t *testing.T) {
 		}
 		var code exitCode
 		switch {
-		case strings.Contains(tc.reply, `"result"`):
-			if err != nil {
-				t.Errorf("%s: %v", tc.name, err)
-			}
-		case tc.errOut != "" && (!errors.As(err, &code) || code != 1), tc.errOut == "" && (err == nil || err.Error() != "task result: refused"):
+		case tc.errOut != "" && (!errors.As(err, &code) || code != 1), strings.Contains(tc.reply, `"ok":false`) && (err == nil || err.Error() != "task result: refused"):
 			t.Errorf("%s: %v, want exit 1", tc.name, err)
+		case tc.errOut == "" && strings.Contains(tc.reply, `"ok":true`) && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
 		}
 		if l := sent(); len(l) != 1 || l[0] != `{"id":"`+id+`","op":"task.result"}` {
 			t.Errorf("%s: sent %q", tc.name, l)

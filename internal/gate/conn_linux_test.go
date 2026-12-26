@@ -253,7 +253,7 @@ func TestReadErrorEndsConnection(t *testing.T) {
 	}
 	done := make(chan bool)
 	go func() {
-		(&Server{}).lines(nil, c.(*net.UnixConn), 50*time.Millisecond, MaxRequest, func([]byte) []byte { return nil })
+		(&Server{}).lines(nil, c.(*net.UnixConn), 50*time.Millisecond, MaxRequest, func([]byte) ([]byte, func(bool)) { return nil, nil })
 		close(done)
 	}()
 	select {
@@ -477,7 +477,7 @@ func TestLineCaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go (&Server{}).lines(nil, sc.(*net.UnixConn), 200*time.Millisecond, MaxRequest, func([]byte) []byte { return []byte("{}") })
+		go (&Server{}).lines(nil, sc.(*net.UnixConn), 200*time.Millisecond, MaxRequest, func([]byte) ([]byte, func(bool)) { return []byte("{}"), nil })
 		go cl.Write(c.send)
 		cl.SetReadDeadline(time.Now().Add(5 * time.Second))
 		line, err := bufio.NewReader(cl).ReadBytes('\n')

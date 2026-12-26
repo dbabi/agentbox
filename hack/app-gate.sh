@@ -137,6 +137,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install deploy
+# the box's live apps share 15% of its RAM in equal parts of at least 72 MiB (#926): 4 GiB hold seven or eight, and the
+# deploy stage asks for more on top of da's seven
+case " $* " in *" deploy "*) export AGENTBOX_VM_MEM="${AGENTBOX_VM_MEM:-6144}" ;; esac
 OUT="$VM/app-gate.txt" LOG="$VM/app-gate.log" RP=$((7900 + ${AGENTBOX_VM_ID:-0}))
 mkdir -p "$VM"
 : > "$OUT"

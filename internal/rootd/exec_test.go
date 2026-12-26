@@ -141,9 +141,7 @@ func TestTaskOpIntentBeforeEffect(t *testing.T) {
 		// UNKNOWN_OP is the gate's code: what the floor never runs (an op the gate should have refused, or one with no
 		// effect yet) is FLOOR_NEVER{never_available}, by floor
 		{request{Op: "task.op", Name: "secret.set", Task: t1, Agent: "claude", Args: json.RawMessage(`{"name":"k","value":"v"}`)}, "FLOOR_NEVER"},
-		// a send has no handler until agentboxd has its part (#953, #33), and a claim none while no agent's list of tools has
-		// it (#949)
-		{request{Op: "task.op", Name: "bus.task.send", Task: t1, Agent: "claude", Args: json.RawMessage(`{"to":"claude","message":{"parts":[{"text":"hi"}]}}`)}, "FLOOR_NEVER"},
+		// a claim has no effect while no agent's list of tools has it (#949)
 		{request{Op: "task.op", Name: "bus.task.claim", Task: t1, Agent: "claude", Args: json.RawMessage(`{"taskId":"` + t1 + `"}`)}, "FLOOR_NEVER"},
 		// C-G3: an LLM vendor host is never on a proxy list, whatever its case or a trailing dot
 		{request{Op: "task.op", Name: "net.allow_domain", Task: t1, Agent: "claude", Args: json.RawMessage(`{"host":"API.anthropic.com.","port":443,"reason":"r"}`)}, "FLOOR_NEVER vendor_host"},
