@@ -460,16 +460,14 @@ func TestLateCall(t *testing.T) {
 // #983 TestReset: every question ends with a reset, the fixed prompt and "op" alone, before the instance gets another
 // one, and with no word of the op in it: after an answer, after one whose caller gave up at Cap, after a reply that is no
 // verdict and after an error. The instance never holds two requests.
-func TestReset(t *testing.T) {
+func TestReset(t *testing.T) { synctest.Test(t, testReset) }
+
+func testReset(t *testing.T) {
 	texts := []string{"first", "slow", "bad", "error", "last"}
 	var mu sync.Mutex
 	var got []string
 	busy := 0
-	var c *Client
-	waiting := func(n int) func() bool {
-		return func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.busy && len(c.queue) == n }
-	}
-	c = New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	c := bubbled(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		_, text, question := strings.Cut(string(b), `content:\n`)
 		text, _, _ = strings.Cut(text, `"`)
@@ -488,8 +486,6 @@ func TestReset(t *testing.T) {
 		defer func() { mu.Lock(); busy--; mu.Unlock() }()
 		time.Sleep(20 * time.Millisecond) // time for a request that didn't wait
 		switch text {
-		case "first":
-			waitFor(t, waiting(len(texts)-1))
 		case "slow":
 			time.Sleep(Cap)
 		case "error":
@@ -500,37 +496,27 @@ func TestReset(t *testing.T) {
 			return
 		}
 		w.Write(decidetest.Digit(1, 0.95))
-	})))
+	}))
 	var wg sync.WaitGroup
-	for i, text := range texts {
+	for _, text := range texts {
 		wg.Go(func() {
 			_, err := c.Risk(WithAgent(context.Background(), text), "file.write", map[string]any{"path": "/srv/web/a", "content": text}, time.Now().Add(time.Minute))
 			if (err == nil) != (text == "first" || text == "last") {
 				t.Errorf("%s: %v", text, err)
 			}
 		})
-		waitFor(t, waiting(i)) // so that they get their turns in this order
+		synctest.Wait() // so that they get their turns in this order
 	}
 	wg.Wait()
+	time.Sleep(Cap) // the last reset
 	want := []string{}
 	for _, x := range texts {
 		want = append(want, x, "reset")
 	}
-	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(got) >= len(want) })
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(got, want) {
 		t.Errorf("the instance got %q, want %q", got, want)
-	}
-}
-
-// waitFor waits up to 5 s for ok.
-func waitFor(t *testing.T, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("nothing after 5 s")
-		}
 	}
 }
 

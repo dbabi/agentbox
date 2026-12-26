@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/decide/decidetest"
@@ -34,16 +35,15 @@ type box struct {
 	onWait  func()
 }
 
-// measure is a client of b's stand-in after its Measure.
+// measure is a client of b's stand-in after its Measure, for a synctest bubble.
 func (b *box) measure(t *testing.T) *Client {
-	c, s := standin(t, nil)
-	s.Typical = func() []byte {
+	c := bubbled(t, &decidetest.Server{Typical: func() []byte {
 		a := b.answers[min(b.asked, len(b.answers)-1)]
 		b.asked++
 		b.at, b.own, b.faults, b.irqs = b.at.Add(a.took), b.own+2*a.took, b.faults+a.faults, b.irqs+a.irqs // the instance works on two of the CPUs
 		b.idle += 2*a.took - a.others
 		return decidetest.Timed(decidetest.Digit(1, 0.95), Fixed, a.took)
-	}
+	}})
 	b.run(c)
 	return c
 }
@@ -81,7 +81,9 @@ var quiet, rare = []time.Duration{0, 45 * time.Second}, []time.Duration{10 * tim
 // decide off: Risk then asks the instance nothing, and its error is ErrOff. The first question goes out at once, so it never
 // counts as slow. While others keep the CPUs busy, flood them with interrupts or push the model out of memory, or while
 // nothing says how busy the box is, no number of slow answers turns decide off; after 20 of them the questions get rare.
-func TestMeasure(t *testing.T) {
+func TestMeasure(t *testing.T) { synctest.Test(t, testMeasure) }
+
+func testMeasure(t *testing.T) {
 	const ms, many = time.Millisecond, 40
 	for _, c := range []struct {
 		name  string
@@ -183,9 +185,11 @@ func TestMeasureNoAnswer(t *testing.T) {
 
 // #983 TestMeasureTurn: the typical question waits for its turn and holds it, between two resets, so it never meets an
 // op's question in the instance.
-func TestMeasureTurn(t *testing.T) {
-	c, s := standin(t, nil)
-	during := -1
+func TestMeasureTurn(t *testing.T) { synctest.Test(t, testMeasureTurn) }
+
+func testMeasureTurn(t *testing.T) {
+	s, during := &decidetest.Server{}, -1
+	c := bubbled(t, s)
 	s.Typical = func() []byte {
 		during = s.Resets()
 		c.mu.Lock()
@@ -200,7 +204,7 @@ func TestMeasureTurn(t *testing.T) {
 	}
 	done := make(chan bool)
 	go func() { c.Measure(context.Background()); close(done) }()
-	waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.queue) == 1 })
+	synctest.Wait()
 	if s.Resets() != 0 {
 		t.Error("a request with no turn")
 	}
