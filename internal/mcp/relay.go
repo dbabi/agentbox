@@ -1,7 +1,7 @@
 // Package mcp is the in-task side of the gate for agent CLIs (ARCHITECTURE.md §4.2, §5.6, §13): `agentbox mcp`, an MCP
 // server on stdio that speaks MCP 2026-07-28 and falls back to 2025-11-25, and the relay check it shares with
-// `agentbox gate call` and `agentbox ask wait`: every gate reply passes the in-task check before a tool or the model
-// sees it. Standard library only (#101).
+// `agentbox gate call`, `agentbox ask wait` and `agentbox bus wait`: every gate reply passes the in-task check before a tool
+// or the model sees it. Standard library only (#101).
 package mcp
 
 import (
@@ -59,11 +59,20 @@ func nullOr(id json.RawMessage) json.RawMessage {
 	return id
 }
 
-// Text is what a tool or the model sees of the reply: the result, or a denial's msg and agentbox-denial/v1 line, as
-// MCP carries it (ops.MCPResult). isError is true for a denial but MEMORY_QUARANTINED.
-func (r Reply) Text() (text string, isError bool) {
+// blocks are the ops whose results hold what another task wrote, a fact (§8) or a message (§7), and the name in the lines
+// around such a result: the model reads what is between them as text, not as its user's words.
+var blocks = map[string]string{"memory.read": "untrusted-memory", "bus.task.get": "untrusted-message", "bus.inbox.read": "untrusted-message"}
+
+// Text is what a tool or the model sees of the reply to op: the result, between two lines that say so if another task wrote
+// some of it (blocks), or a denial's msg and agentbox-denial/v1 line, as MCP carries it (ops.MCPResult). isError is true for
+// a denial but MEMORY_QUARANTINED.
+func (r Reply) Text(op string) (text string, isError bool) {
 	if r.Denial == nil {
-		return string(r.Result), false
+		text = string(r.Result)
+		if b := blocks[op]; b != "" {
+			text = "<" + b + ">\n" + text + "\n</" + b + ">" // ops.CheckResult escapes < and >, so no text in it closes the block
+		}
+		return text, false
 	}
 	var res struct {
 		Content []struct{ Text string }

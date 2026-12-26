@@ -7,7 +7,7 @@ import (
 )
 
 // The codes each op an agent may call can get back in this release (ARCHITECTURE.md §5.6, X-G2), from where its
-// request goes: the gate (gate.go call), and for an op rootd runs, the floor and its executor (floor.go). An op of the
+// request goes: the gate (gate.go exchange), and for an op rootd runs, the floor and its executor (floor.go). An op of the
 // bus or of shared memory declares the codes of its handler before that lands, beside UNKNOWN_OP (gateCodes). Registry
 // sets Op.Codes from the lists below, Validate checks them, and the outcome recorders in rootd's and the gate's tests
 // fail on a reply whose code its op doesn't declare (#26).
@@ -24,7 +24,7 @@ var effectOps = []string{"app.deploy", "app.remove", "app.restart", "app.rollbac
 var (
 	// every op: the gate's line cap and schema check, and an ended task
 	anyCodes = []Code{CapReached, InvalidArgs, TaskEnded}
-	// an op only agentboxd runs: none is built yet, so the gate refuses it after its schema check
+	// an op only agentboxd runs: the gate refuses one that isn't built yet after its schema check
 	unbuiltCodes = []Code{UnknownOp}
 	// and once it runs (gateCodes): Cedar's denials, and a gate or a store that doesn't answer
 	builtCodes = []Code{DeniedPolicy, PolicyError, BrokerUnavailable}

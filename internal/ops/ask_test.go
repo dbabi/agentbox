@@ -41,6 +41,7 @@ func TestAskRegistry(t *testing.T) {
 	refuses(t, "reversible member", edited("gh.pr.create", func(o *Op) { o.Reversible = true; o.Rollback = CovLogical }), "batch member")
 	refuses(t, "CAS-writing member", edited("repo.push", func(o *Op) { o.CASBinder = true }), "batch member")
 	refuses(t, "extra member", edited("gh.issue.comment", func(o *Op) { o.Batch = []string{ShapePushReply} }), "batch shape push+reply")
+	refuses(t, "a fact in a batch", edited("memory.write", func(o *Op) { o.Batch = []string{ShapePushPR} }), "memory.write: a batch member must be live") // #34
 	refuses(t, "member left out", edited("gh.pr.create", func(o *Op) { o.Batch = nil }), "batch shape push+pr")
 	refuses(t, "unknown shape", edited("repo.push", func(o *Op) { o.Batch = append(o.Batch, "push+deploy") }), "unknown batch shape")
 	refuses(t, "quotable admin op", edited("taint.clear", func(o *Op) { o.Quotable = true }), "quotable")

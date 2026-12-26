@@ -100,8 +100,8 @@ func sigBase(receivedAt int64, receipt time.Time) time.Time {
 // the epochs Cedar's context read (#639), the standing push policy and the outcome; a push that runs reads GitHub first
 // (§5.3), and replies by receipt plus agentboxd's wait less replyMargin (#605). ask.quote, ask.batch and ask.status
 // leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
-// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go). An op of
-// server.handlers leaves after the quota fence, for a check of Cedar's outcome and of the epochs of its own (#953).
+// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go).
+// bus.task.send leaves after the quota fence, for a check of Cedar's outcome and of the epochs of its own (#953).
 // Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
 func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, digest string, items []cedarOutcome, label *ops.Label) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
@@ -149,8 +149,8 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			return rep
 		}
 	}
-	if h := s.handlers[o.Name]; h != nil {
-		return h(row, args, cedar, digest)
+	if o.Name == "bus.task.send" {
+		return s.busSend(row, args, cedar, digest) // no executor: that needs an approval template, which this op can't have
 	}
 	bo, rep := s.bindOp(o, row, args, cedar, digest, false, receipt, r.ResolveOnly)
 	if bo.c != nil {
@@ -554,12 +554,14 @@ const (
 )
 
 // cedarOutcome is Cedar's outcome for the op (§5.2): the cause of an Ask (its pending.ask_reason when the floor alone
-// would run the op), the denial of a Deny, and for the request's own outcome the taint epochs its context read (#639).
+// would run the op), the denial of a Deny, for the request's own outcome the taint epochs its context read (#639), and for
+// a quoted op that agentboxd runs, its price (priceOf).
 type cedarOutcome struct {
 	v      verdict
 	cause  string
 	d      ops.Denial
 	epochs map[string]int64
+	price  ops.QuoteItem
 }
 
 // floorOutcome is the floor's decision for o, with no side effect (§5.2, §5.3). Read, Safe and Coordination ops run.
@@ -861,8 +863,8 @@ func num(m map[string]any, k string) int64 {
 func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 // canaryScan is #105's check of every arg of a git op that leaves the box: a pushed ref, a pull request's branches, and
-// the op's free text (F1.1). It runs before the resolver and the binder, so an attempt to send the canary out counts
-// whatever else is wrong with the request.
+// the op's free text (F1.1), and of a quoted fact's title and body (#34). It runs before the resolver and the binder, so an
+// attempt to send the canary out counts whatever else is wrong with the request.
 func (s *server) canaryScan(task string, o ops.Op, args map[string]any) reply {
 	out := []string{str(args, "ref"), str(args, "head"), str(args, "base")}
 	for _, k := range o.FreeText {

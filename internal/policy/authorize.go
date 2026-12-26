@@ -64,9 +64,8 @@ type Resource struct {
 // Ref names an entity in an attribute without adding it to the entity map: an App's owner, a Task's executor.
 type Ref struct{ Type, ID string }
 
-// Delegation is the actor's delegation capability for a bus task (§7): rootd's delegations row, read by agentboxd only
-// while it is unexpired. Milestone 8 records them, with bus.task.send and bus.task.claim; until then no caller has one,
-// so a claim, update or cancel of a task sent with to: misses.
+// Delegation is the actor's delegation capability for a bus task (§7): agentboxd's row of a task that another one sent, which
+// has the deadline of rootd's delegations row, and only while that is ahead. A claim, update or cancel without it misses.
 type Delegation struct{ Task, Executor string }
 
 const (

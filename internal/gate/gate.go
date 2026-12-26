@@ -9,8 +9,8 @@
 // stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
 // (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// The ops that agentboxd runs itself, the bus's and memory's, go through one path (own.go, #292), each once its handler is
-// there. One without a handler is UNKNOWN_OP.
+// The ops that agentboxd runs itself, those of shared memory (memory.go) and of the bus, go through one path (own.go, #292),
+// each once its handler is there. One without a handler is UNKNOWN_OP.
 package gate
 
 import (
@@ -38,6 +38,7 @@ import (
 	"agentbox/internal/canary"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/taskrun"
@@ -99,8 +100,11 @@ type Server struct {
 	// task.taint_self's, and those of agentboxd's own ops (own.go). nil: none is sent.
 	Audit func(rec map[string]any) error
 	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
-	// says that memory.db can't be read now. nil, until memory sets it (#34), is such an error.
+	// says that memory.db can't be read now, and so does nil. UseMemory sets it.
 	FactHolds func(id string) (bool, error)
+	// Budgets is budgets.toml ("" is budgets.Path): the limits of the bus and of an agent's facts, which each write reads, and
+	// how long a task's row stays, which each sweep does.
+	Budgets string
 	// Purge, if set, answers rootd's cache.purge{agent}: the proxy's Go module cache (§6.2). Unset, it is an unknown call.
 	Purge func(agent string) error
 	// Revoked, if set, runs after a revoke has closed the task's socket and connections (the cache's fills, §6.2).
@@ -143,13 +147,17 @@ type Server struct {
 	tasks map[string]*task
 	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
 
+	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
+
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
-	state *bus.DB
-	parts []storePart
-	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
-	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, and the
-	// most that a start waits for each write of its row; tests shorten them
-	stopEvery, endEvery, oweEvery, storeWait time.Duration
+	state  *bus.DB
+	memory *memory.Store // the facts of shared memory (UseMemory, memory.go)
+	parts  []storePart
+	owed   []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
+	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, the most
+	// that a start waits for each write of its row, and the most that the stop of a bus task that ended itself waits for its
+	// reply to leave, from the write that ended it; tests change them
+	stopEvery, endEvery, oweEvery, storeWait, replyWait time.Duration
 
 	ownMu     sync.Mutex
 	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)
@@ -190,6 +198,8 @@ type task struct {
 	// rootd keeps it on the task's registry row, and a task rebound after an agentboxd restart takes it from
 	// task.list_live: a restart mid-probe loses no alert, and one after the probe lets none be forged (#221).
 	probed bool
+	// struck: its canary was found, so the gate counts it as tainted from then on, also before rootd has answered (canary.go)
+	struck atomic.Bool
 	// app is M on an app's socket (Apps), whose id is app-<M> and whose agent is its owner, <agent>#<N>; sock is the
 	// socket file it bound.
 	app  int
@@ -197,6 +207,10 @@ type task struct {
 	// ctx ends with the task: a handler that waits (own.go) stops then
 	ctx    context.Context
 	cancel context.CancelFunc
+	// unwait ends the task's one open wait on the bus (bus.go), and seen is what its last read of each bus task showed it;
+	// mu guards both
+	unwait context.CancelFunc
+	seen   map[string]shown
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
@@ -204,9 +218,9 @@ type task struct {
 // every connection it accepted (§2.1), and then ends the task's row; app.register{app, uid, owner} and app.revoke{app} do
 // the same for an app's egress socket (Apps); dispatch{request, human, agent, cli, prompt} and setup{request, human, agent,
 // prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
-// task.result{task} answers what the task's row keeps of its end; cache.purge{agent} goes to Purge; policy.reload, after a
-// policy.set, loads custom.cedar again and answers the new set's policyDigest, or its error with the old set kept; decide
-// answers what is known of this box's speed (Speed).
+// task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
+// cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
+// policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed).
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -423,6 +437,7 @@ func (s *Server) register(r reg, probed bool) error {
 		return errors.New("task already registered")
 	}
 	t := &task{id: id, agent: agent, canary: c, chain: chain, trace: r.Trace, skills: r.Skills, uid: uid, path: s.sockPath(id), conns: map[net.Conn]bool{}, probed: probed}
+	t.struck.Store(slices.ContainsFunc(s.owedHits, func(h bus.Hit) bool { return h.Task == id }))
 	if err := t.bind(gid, "ag-"+agent); err != nil {
 		return err
 	}
@@ -577,23 +592,24 @@ func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
 	return d
 }
 
-// call is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
+// exchange is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
 // takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
 // field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
 // an op no agent may call and one agentboxd doesn't run yet. An op that agentboxd runs itself goes on in runOwn (own.go).
 // Of the others, which rootd runs, a Read or Coordination Deny is the gate's answer, at its reply floor; a Safe, live or
 // os request goes to rootd with Cedar's outcome whatever it is, and one that fails the schema or whose line is past its
 // cap with outcome run, so rootd sees each of their denials (the witness check, §5.6, #615). Each carries the length of
-// its line, which the floor holds to the same cap.
-func (s *Server) call(t *task, line []byte) []byte {
-	b := s.answer(t, line)
+// its line, which the floor holds to the same cap. after is what has to wait until the reply has left, or couldn't: a bus
+// task that ended itself is stopped only then (bus.go). It is nil for most requests.
+func (s *Server) exchange(t *task, line []byte) (reply []byte, after func(sent bool)) {
+	reply = s.answer(t, line, &after)
 	if observeCall != nil {
-		observeCall(line, b)
+		observeCall(line, reply)
 	}
-	return b
+	return reply, after
 }
 
-// observeCall sees each request line call answers, and its reply. It is nil but in this package's tests, whose outcome
+// observeCall sees each request line exchange answers, and its reply. It is nil but in this package's tests, whose outcome
 // recorder checks every reply with the in-task checks (#26, X-G2).
 var observeCall func(line, reply []byte)
 
@@ -615,7 +631,7 @@ func taskOp(t *task, o ops.Op, args any, set *policy.Set, line int, receipt time
 		"receivedAt": (receipt.UnixMicro() + 999) / 1000}, cedar
 }
 
-func (s *Server) answer(t *task, line []byte) (reply []byte) {
+func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) {
 	receipt := time.Now()
 	var r rpcReq
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -666,7 +682,7 @@ func (s *Server) answer(t *task, line []byte) (reply []byte) {
 		return gd(aerr.Denial(o.Name, "gate"), "gate.schema")
 	}
 	if own[o.Name] != nil {
-		return s.runOwn(t, r, o, args, len(line), receipt, gd)
+		return s.runOwn(t, r, o, args, len(line), receipt, gd, after)
 	}
 	if !o.Rootd {
 		return gd(ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}), "gate.not_built")
@@ -705,16 +721,11 @@ func (s *Server) answer(t *task, line []byte) (reply []byte) {
 			}
 			cedar["denial"] = den
 		}
-		var err error
 		switch o.Name {
 		case "ask.quote":
-			fwd["itemsCedar"], err = s.priceItems(t, args, sn, false)
+			fwd["itemsCedar"] = s.priceItems(t, args, sn, false)
 		case "ask.batch":
-			fwd["membersCedar"], err = s.priceItems(t, args, sn, true)
-		}
-		if err != nil {
-			log.Printf("task %s %s: %v", t.id, o.Name, err)
-			return unavailable("gate.store")
+			fwd["membersCedar"] = s.priceItems(t, args, sn, true)
 		}
 		if s.decides(o, sn, d) {
 			// resolveOnly first (#31): a miss leaves at rootd's receipt + 200 ms, and decide never sees it
@@ -900,11 +911,11 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 			result.CLIBelowFloor = c
 		}
 	}
-	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it
+	tainted := s.taintOf(t).tainted // read after the post came in: a taint from now on is of nothing that is in it
 	if canary.Scan([]byte(result.Output), t.canary) {
 		// it would go to the task that sent this one. Dropped whole: an encoded canary has no clean edge to cut at
 		log.Printf("task %s: its output held its planted credential, so none of it is stored", t.id)
-		s.canaryHit(t.id, r.Method)
+		s.canaryHit(t, r.Method)
 		result.Output, result.Withheld, tainted = "", true, true
 	}
 	var first bool

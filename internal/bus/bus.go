@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"modernc.org/sqlite"
@@ -31,6 +32,9 @@ var ErrSetting = errors.New("a database setting reads back wrong")
 type DB struct {
 	path string
 	w, r *sql.DB
+
+	mu      sync.Mutex
+	changed chan struct{} // closed at the next commit; nil if nobody asked since the last one
 }
 
 // Open opens the database at path as rootd.OpenDB opens rootd.db: mode 0600, WAL, synchronous=FULL, and one connection
@@ -135,6 +139,12 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 		if err = f(tx); err == nil {
 			err = tx.Commit()
 		}
+		d.mu.Lock()
+		if d.changed != nil {
+			close(d.changed)
+			d.changed = nil
+		}
+		d.mu.Unlock()
 	}
 	if e := (*sqlite.Error)(nil); errors.As(err, &e) {
 		return explain(d.path, err)
@@ -142,13 +152,38 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 	return err
 }
 
+// Truncate brings what the write-ahead log holds into the file, and empties the log. Until then both can hold the text of a
+// row that a write has deleted, whatever secure_delete says. It waits for the reads that run, up to busy_timeout.
+func (d *DB) Truncate() error {
+	var busy, frames, done int
+	if err := d.w.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		return explain(d.path, err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("%s-wal isn't emptied: a read still needs it", d.path)
+	}
+	return nil
+}
+
+// Changed is closed once a Write has ended. A wait for a row takes it before it reads the row, so it misses no change.
+func (d *DB) Changed() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.changed == nil {
+		d.changed = make(chan struct{})
+	}
+	return d.changed
+}
+
 // Read is the pool for reads outside a write.
 func (d *DB) Read() *sql.DB { return d.r }
 
 // InUse is the bytes of the pages in use. The file itself never shrinks: its free pages are the next rows'.
-func (d *DB) InUse() (int64, error) {
-	var n int64
-	err := d.r.QueryRow(`SELECT (p.page_count - f.freelist_count) * s.page_size
+func (d *DB) InUse() (int64, error) { return InUse(d.r) }
+
+// InUse is DB.InUse on q's connection. A Write asks its own transaction, or it would wait for a read to end.
+func InUse(q Row) (n int64, err error) {
+	err = q.QueryRow(`SELECT (p.page_count - f.freelist_count) * s.page_size
 		FROM pragma_page_count p, pragma_freelist_count f, pragma_page_size s`).Scan(&n)
 	return n, err
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,26 @@ func quoteReply(n int) []byte {
 		r.Batch = &ops.QuoteBatch{What: "batch_shape"}
 	}
 	b, _ := json.Marshal(map[string]any{"ok": true, "result": r})
+	return b
+}
+
+// quoteFrom is rootd's reply to a quote whose items have the outcomes cs, itemsCedar: an op that agentboxd runs costs what its
+// price says (#34), and any other what Cedar's outcome alone makes of it.
+func quoteFrom(cs []map[string]any) []byte {
+	res := ops.QuoteReply{Items: make([]ops.QuoteItem, len(cs)), Asks: ops.Asks{Max: 3, Left: 3}}
+	for i, c := range cs {
+		res.Items[i] = map[any]ops.QuoteItem{"run": {Cost: "run", Exact: true}, "ask": {Cost: "ask_cli", Reason: "signed", Exact: true}}[c["outcome"]]
+		if d, ok := c["denial"].(ops.Denial); ok {
+			res.Items[i] = ops.QuoteItem{Cost: "deny", Reason: d.Code, Exact: true}
+		}
+		if p, ok := c["price"].(map[string]any); ok {
+			res.Items[i] = ops.QuoteItem{Cost: p["cost"].(string), Reason: p["reason"].(string), Exact: true}
+		}
+	}
+	if len(cs) >= 2 {
+		res.Batch = &ops.QuoteBatch{What: "batch_shape"}
+	}
+	b, _ := json.Marshal(map[string]any{"ok": true, "result": res})
 	return b
 }
 
@@ -193,7 +214,8 @@ func TestGateQuoteReplies(t *testing.T) {
 // U+202E, U+2066-U+2069 and U+E0001 at the end of each string arg leave the gate's reply byte-identical. One quote has
 // 8 items of the op, item i with payload i in the field; Cedar's outcome for each item is the same but for its denial
 // id; and the reply the task gets, here a price rootd's stand-in makes from each item's outcome, is the bytes of a
-// quote of 8 copies of the first item, or, for a free-text field, of the op with no payload.
+// quote of 8 copies of the first item, or, for a free-text field, of the op with no payload. An op that agentboxd runs has
+// its price beside the outcome (#34).
 func TestGateQuoteControlChars(t *testing.T) {
 	payloads := []string{"\x1b[31m", "\u009b2J", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\U000E0001"}
 	var fwd []map[string]any
@@ -201,21 +223,13 @@ func TestGateQuoteControlChars(t *testing.T) {
 		fwd, _ = r["itemsCedar"].([]map[string]any)
 		var a struct{ Ops []struct{ Name string } }
 		json.Unmarshal(r["args"].(json.RawMessage), &a)
-		res := ops.QuoteReply{Items: make([]ops.QuoteItem, len(fwd)), Asks: ops.Asks{Max: 3, Left: 3}}
 		for i, c := range fwd {
-			res.Items[i] = map[any]ops.QuoteItem{"run": {Cost: "run", Exact: true}, "ask": {Cost: "ask_cli", Reason: "signed", Exact: true}}[c["outcome"]]
-			if d, ok := c["denial"].(ops.Denial); ok {
-				res.Items[i] = ops.QuoteItem{Cost: "deny", Reason: d.Code, Exact: true}
-			}
-			if o, _ := ops.Lookup(a.Ops[i].Name); !o.Rootd {
-				res.Items[i] = ops.QuoteItem{Cost: "deny", Reason: "UNKNOWN_OP", Exact: true} // as rootd prices an op only agentboxd runs
+			if o, _ := ops.Lookup(a.Ops[i].Name); (c["price"] != nil) == o.Rootd {
+				t.Errorf("rootd got %v of %s", c, o.Name)
 			}
 		}
-		if len(fwd) >= 2 {
-			res.Batch = &ops.QuoteBatch{What: "batch_shape"}
-		}
-		return json.Marshal(map[string]any{"ok": true, "result": res})
-	})
+		return quoteFrom(fwd), nil
+	}, useMemory(t))
 	value := map[string]any{"string": "x", "integer": 7, "boolean": false, "array": []any{"curl"}, "object": map[string]any{}}
 	// #736: a field with a kind gets a value in its grammar
 	kindValue := map[ops.Kind]any{ops.KindPath: "/srv/web/x", ops.KindDigest: strings.Repeat("d", 64), ops.KindUnit: "x.service",
@@ -235,7 +249,8 @@ func TestGateQuoteControlChars(t *testing.T) {
 		for _, c := range fwd {
 			if d, ok := c["denial"].(ops.Denial); ok {
 				d.ID = ""
-				c = map[string]any{"outcome": c["outcome"], "cause": c["cause"], "denial": d}
+				c = maps.Clone(c)
+				c["denial"] = d
 			}
 			j, _ := json.Marshal(c)
 			cs = append(cs, string(j))

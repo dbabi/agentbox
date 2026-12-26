@@ -46,6 +46,15 @@ var appendixD = sync.OnceValue(func() *policy.Set {
 	return s
 })
 
+// call is exchange for a test with no socket. The reply counts as sent.
+func (s *Server) call(t *task, line []byte) []byte {
+	b, after := s.exchange(t, line)
+	if after != nil {
+		after(true)
+	}
+	return b
+}
+
 // newServer registers T1 (agent claude, chain [human:boxadmin, agent:claude]) on a new Server with a state.db, Appendix D
 // in force and no reply floor; each set runs first, since T1's accept loop reads the Server's fields.
 func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...func(*Server)) (*Server, *task) {
@@ -178,7 +187,7 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":6,"method":"secret.set","params":{"name":"k","value":"sk-live-1"}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":7,"method":"os.update"}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":9,"method":"procedural.set","params":{"body":"sk-live-2"}}`, "UNKNOWN_OP", ""}, // only a human sets the standing text (#954)
-		{`{"jsonrpc":"2.0","id":8,"method":"memory.write","params":{"scope":"agent/claude","title":"t","body":"b"}}`, "UNKNOWN_OP", ""},
+		{`{"jsonrpc":"2.0","id":8,"method":"bus.inbox.read","params":{}}`, "UNKNOWN_OP", ""},
 	} {
 		r := call(t, s, tk, c.req)
 		if r.Error == nil || r.Error.Code != ops.RPCDenial || r.Error.Message != c.code {

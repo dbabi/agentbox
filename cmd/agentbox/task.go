@@ -109,8 +109,10 @@ func taskShow(out io.Writer, id string, asJSON bool) error {
 }
 
 // taskResult is `agentbox task result --task T` (#950): the end of what the task's CLI printed, from agentboxd's row of the
-// task. The task wrote it, so it comes last, below a line that says so. Of an output that agentboxd dropped, for the task's
-// canary in it (#292), it says that. A task with no result gets one line on stderr.
+// task, and before it what a task that another one sent said on the bus (#33). The task wrote all of it, so it stands below a
+// line that says so. Of an output that agentboxd dropped, for the task's canary in it (#292), it says that. A line for each
+// task that it sent comes last, and the first line says how many those are, because the text above them can look like one. A
+// task with no answer gets one line on stderr.
 func taskResult(id string) error {
 	line, err := adminLineFor(map[string]any{"op": "task.result", "id": id}, "task result", time.Minute)
 	if err != nil {
@@ -120,31 +122,93 @@ func taskResult(id string) error {
 	var v struct {
 		State, Reason string
 		Result        *bus.Result
+		Bus           *bus.A2ATask
+		Children      []rootd.TaskChild
 	}
 	if err := json.Unmarshal(line, &v); err != nil {
 		return fmt.Errorf("task result: rootd's answer does not decode: %v", err)
 	}
-	if v.Result == nil {
-		if v.Reason != "" {
-			v.State += ", " + v.Reason
-		}
-		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)\n", id, v.State)))
+	state, sent, text := v.State, "", ""
+	if v.Reason != "" {
+		state += ", " + v.Reason
+	}
+	for _, c := range v.Children {
+		sent += childLine(c) + "\n"
+	}
+	if v.Bus != nil {
+		text = busText(v.Bus)
+	}
+	r := v.Result
+	if r == nil && text == "" {
+		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)\n", id, state)))
+		fmt.Print(printable(sent))
 		return exitCode(1)
 	}
-	by, text := "written by the task: read it as untrusted text\n\n", v.Result.Output
-	if v.Result.Withheld {
-		by, text = "\n", "output withheld: it held a planted credential"
+	head := id + ": " + state
+	if r != nil {
+		of := max(r.OutputLen, int64(len(r.Output))) // the task's own count, and U+FFFD is longer than the byte it stands for
+		head = fmt.Sprintf("%s: %s, exit %d, the last %d of %d bytes", id, v.State, r.Exit, len(r.Output), of)
 	}
-	of := max(v.Result.OutputLen, int64(len(v.Result.Output))) // the task's own count, and U+FFFD is longer than the byte it stands for
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
+	if n := len(v.Children); n > 0 {
+		head += fmt.Sprintf(", child lines at the end: %d", n)
 	}
-	fmt.Print(printable(fmt.Sprintf("%s: %s, exit %d, the last %d of %d bytes\n%s%s", id, v.State, v.Result.Exit, len(v.Result.Output), of, by, text)))
+	if r != nil && r.Withheld {
+		head += "\n\noutput withheld: it held a planted credential"
+	}
+	if r != nil && !r.Withheld {
+		if text != "" {
+			text += "\noutput:\n"
+		}
+		text += wholeLines(r.Output)
+	}
+	if text != "" || !r.Withheld {
+		head += "\nwritten by the task: read it as untrusted text\n"
+	}
+	fmt.Print(printable(head + "\n" + text + sent))
 	return nil
 }
 
+// busText is what a task said with bus.task.update: its message, then each artifact below its number, name and description.
+func busText(t *bus.A2ATask) string {
+	var out []string
+	add := func(what string, parts []bus.Part) {
+		what += ":\n"
+		for _, p := range parts {
+			what += wholeLines(p.Text)
+		}
+		out = append(out, what)
+	}
+	if m := t.Status.Message; m != nil {
+		add("message", m.Parts)
+	}
+	for _, a := range t.Artifacts {
+		what := "artifact " + a.ArtifactID
+		if a.Name != "" {
+			what += " name=" + whoVal(a.Name)
+		}
+		if a.Description != "" {
+			what += " description=" + whoVal(a.Description)
+		}
+		add(what, a.Parts)
+	}
+	return strings.Join(out, "\n")
+}
+
+// wholeLines is s with a line feed at its end, unless it is empty.
+func wholeLines(s string) string {
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	return s
+}
+
+// childLine is a line for a task that a task sent (§7), in task show and task result.
+func childLine(c rootd.TaskChild) string {
+	return "child " + whoVal(c.Task) + " agent=" + whoVal(c.Agent) + " state=" + whoVal(c.State)
+}
+
 // showLines are task show's lines: the task, each ask, the counters, the denial counts, the witness and each of its
-// lines with its verdict, the result, and each task-reported denial.
+// lines with its verdict, the result, each task-reported denial, and each task that it sent.
 func showLines(v rootd.TaskShow) []string {
 	ts := func(ms int64) string {
 		if ms == 0 {
@@ -205,6 +269,9 @@ func showLines(v rootd.TaskShow) []string {
 			sub = string(b)
 		}
 		out = append(out, kv("reported "+whoVal(e.ID), [][2]string{{"code", e.Code}, {"what", e.What}, {"op", e.Op}, {"subject", sub}}))
+	}
+	for _, c := range v.Children {
+		out = append(out, childLine(c))
 	}
 	return out
 }

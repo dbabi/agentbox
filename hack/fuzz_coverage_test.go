@@ -118,6 +118,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/approval FuzzParseP",
 	"agentbox/internal/audit FuzzHandle",
 	"agentbox/internal/budgets FuzzParse",
+	"agentbox/internal/bus FuzzBusObject",
 	"agentbox/internal/controlpaths FuzzFindRoots",
 	"agentbox/internal/depcheck FuzzGoSum",
 	"agentbox/internal/depcheck FuzzLockfile",
@@ -128,6 +129,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/gate FuzzCall",
 	"agentbox/internal/gate FuzzConnAdmission",
 	"agentbox/internal/gate FuzzControl",
+	"agentbox/internal/gate FuzzSmallGrammars",
 	"agentbox/internal/gitdir FuzzGitDir",
 	"agentbox/internal/mcp FuzzServe",
 	"agentbox/internal/ops FuzzBatchArgs",
@@ -201,7 +203,7 @@ func TestFuzzCoverage(t *testing.T) {
 		t.Error("internal/rootd's FuzzRequest sends no line to rootd.sock (sockGate)")
 	}
 	for _, s := range []string{`"cedar":`, `"taintEpochs":{`, `"itemsCedar":[`, `"membersCedar":[`, `"name":"ask.quote"`, `"name":"ask.batch"`, `"name":"ask.status"`,
-		`"name":"bus.agents.list"`, `"name":"bus.task.send"`} {
+		`"name":"bus.agents.list"`, `"name":"bus.task.send"`, `"price":{`} {
 		if !strings.Contains(string(body[1]), s) {
 			t.Errorf("internal/rootd's FuzzRequest has no seed with %s", s)
 		}

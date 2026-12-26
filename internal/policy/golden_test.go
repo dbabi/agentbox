@@ -17,24 +17,29 @@ var update = flag.Bool("update", false, "rewrite testdata/outcomes.golden")
 
 const goldenFile = "testdata/outcomes.golden"
 
-// The golden's agents: the executor a, its parent p and grandparent g, another agent o, and the human h.
+// The golden's agents: the executor a, its parent p, grandparent g and the two before them, f and e, another agent o, and
+// the human h. A chain has at most five agents (hop-limit).
 var goldenChains = [][]string{
 	{"agent:a"},
 	{"human:h", "agent:a"},
 	{"human:h", "agent:p", "agent:a"},
 	{"human:h", "agent:g", "agent:p", "agent:a"},
+	{"human:h", "agent:f", "agent:g", "agent:p", "agent:a"},
+	{"human:h", "agent:e", "agent:f", "agent:g", "agent:p", "agent:a"},
 }
 
 // ctxNames are the five contexts: clean, tainted, bound (tainted and workspaceBound), risk (riskEscalated) and broke
 // (budgetLeftCents 0).
 var ctxNames = []string{"clean", "tainted", "bound", "risk", "broke"}
 
-// goldenCustom is the fixed custom set: a Safe ask, a forbid on another agent's tasks, a forbid on the parent alone,
-// a Read and a Coordination ask, a shorter hop limit and a forbid on another agent's app.
+// goldenCustom is the fixed custom set: a Safe ask, a forbid on another agent's tasks, a forbid on the parent alone and one
+// on the first agent of the longest chain, a Read and a Coordination ask, a shorter hop limit and a forbid on another agent's
+// app.
 const goldenCustom = `@id("no-tainted-repo-create") forbid(principal, action == Agentbox::Action::"repo.create", resource) when { context.tainted && !context.approved };
 @id("no-foreign-tasks") forbid(principal, action in [Agentbox::Action::"bus.task.get", Agentbox::Action::"bus.task.cancel"], resource is Agentbox::Task)
   when { resource has executor && resource.executor == Agentbox::Agent::"o" };
 @id("parent-no-push") forbid(principal == Agentbox::Agent::"p", action == Agentbox::Action::"repo.push", resource);
+@id("first-no-pr") forbid(principal == Agentbox::Agent::"e", action == Agentbox::Action::"gh.pr.create", resource);
 @id("review-pkg-search") forbid(principal, action == Agentbox::Action::"pkg.search", resource) unless { context.approved };
 @id("review-lease-release") forbid(principal, action == Agentbox::Action::"bus.lease.release", resource) unless { context.approved };
 @id("short-chains") forbid(principal, action == Agentbox::Action::"bus.task.send", resource) when { context.hop > 1 };
@@ -109,7 +114,7 @@ func variants(typ string) []variant {
 	panic("no golden variants for " + typ)
 }
 
-// delegationFor is the capability milestone 8 will pass for a task: its row names the task's executor.
+// delegationFor is the delegation of a task, as agentboxd reads it from the task's row: it names the task's executor.
 func delegationFor(r Resource) *Delegation {
 	if ex, ok := r.Attrs["executor"].(Ref); ok && r.Type == "Task" {
 		return &Delegation{Task: r.ID, Executor: ex.ID}
@@ -213,7 +218,7 @@ func golden(t testing.TB) []byte {
 	return b.Bytes()
 }
 
-// TestGolden pins Authorize's outcome for every action, chains of 1 to 4 members, the five contexts and each golden
+// TestGolden pins Authorize's outcome for every action, chains of 1 to 6 members, the five contexts and each golden
 // resource, with Appendix D alone and with the fixed custom set: cedar-go's x/exp packages have no API guarantee, so
 // any change in an outcome shows here.
 func TestGolden(t *testing.T) {
