@@ -1,5 +1,5 @@
-// Package alarm is the reply floors' sleep (§5.6): rootd's padded replies (#656) and agentbox-git's 404s (#659). Each
-// floor must end on time even while the Go runtime is in a GC cycle.
+// Package alarm is the reply floors' sleep (§5.6): rootd's padded replies (#656), agentbox-git's 404s (#659) and the
+// replies that agentboxd holds itself (#292). Each floor must end on time even while the Go runtime is in a GC cycle.
 package alarm
 
 import (

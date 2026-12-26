@@ -14,7 +14,7 @@ import (
 
 // Schema is state.db's table of tasks, one row for each task that a person, the triage loop or an agent started. Times
 // are Unix ms. An index on ended_at finds the open rows and the old ones without reading past every prompt. stops has the
-// tasks whose result rootd may not have yet.
+// tasks whose result rootd may not have yet. own_ops and canary_hits have what auditd and rootd may not have yet (own.go).
 const Schema = `
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, trace_id TEXT, chain TEXT NOT NULL CHECK(json_valid(chain)), parent_id TEXT, hop INTEGER NOT NULL,
@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS tasks(
   CHECK((ended_at IS NOT NULL) = (state IN ('completed','failed','canceled')))) STRICT;
 CREATE INDEX IF NOT EXISTS tasks_ended ON tasks(ended_at);
 CREATE TABLE IF NOT EXISTS stops(task TEXT PRIMARY KEY) STRICT;
+CREATE TABLE IF NOT EXISTS own_ops(op_id TEXT PRIMARY KEY, name TEXT, task TEXT, at INTEGER, done INTEGER CHECK(done IN (0,1)), intent TEXT) STRICT;
+CREATE TABLE IF NOT EXISTS canary_hits(task TEXT, name TEXT, at INTEGER, PRIMARY KEY(task, name)) STRICT;
 `
 
 // The states that agentboxd sets. The last three are final: a row in one of them never changes again.
@@ -59,12 +61,14 @@ type Task struct {
 }
 
 // Result is what a task answered, as its row keeps it. Output is the end of what the CLI printed, and OutputLen how much
-// that was. SHA256 and Len are those of the bytes the task posted. Probe is the isolation check that failed, and
-// CLIBelowFloor the CLI that taskrun did not run (#122), if rootd must alert on it.
+// that was. Withheld says that it held the task's canary, so Output is empty. SHA256 and Len are those of the bytes the
+// task posted. Probe is the isolation check that failed, and CLIBelowFloor the CLI that taskrun did not run (#122), if
+// rootd must alert on it.
 type Result struct {
 	Exit          int              `json:"exit"`
 	Output        string           `json:"output"`
 	OutputLen     int64            `json:"outputLen"`
+	Withheld      bool             `json:"withheld,omitempty"`
 	SHA256        string           `json:"sha256"`
 	Len           int              `json:"len"`
 	Denials       []ops.Reported   `json:"denials"`
@@ -189,8 +193,11 @@ func Stopped(tx *sql.Tx, task string) error {
 }
 
 // Stops are the tasks with a result whose task.stop rootd hasn't answered.
-func Stops(db *sql.DB) ([]string, error) {
-	rows, err := db.Query(`SELECT task FROM stops`)
+func Stops(db *sql.DB) ([]string, error) { return column(db, `SELECT task FROM stops`) }
+
+// column is the one column of query's rows.
+func column(db *sql.DB, query string) ([]string, error) {
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
 	}

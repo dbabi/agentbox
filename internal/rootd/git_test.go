@@ -983,6 +983,116 @@ func TestKeysCanaryHit(t *testing.T) {
 	}
 }
 
+// #292: agentboxd reports the canary of a task on rootd.sock, one of its own ops or the output it posts. The first report
+// gives one TAINT, one ALERT and one alert to the human, which says what became of the text. A second op's adds only an
+// ALERT. The answer is unavailable, not no_task, while rootd can't read the task's row: agentboxd's report ends at no_task.
+func TestGateCanaryHit(t *testing.T) {
+	g := newGitRig(t)
+	report := func(op string) reply {
+		return g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: g.task, Name: op})
+	}
+	count := func(typ string) int { return strings.Count(g.chain(), `"type":"`+typ+`"`) }
+	g.s.db.Exec(`ALTER TABLE task_registry RENAME TO gone`)
+	if r := report("memory.write"); r["reason"] != "unavailable" {
+		t.Errorf("a report while the registry can't be read: %v", r)
+	}
+	g.s.db.Exec(`ALTER TABLE gone RENAME TO task_registry`)
+	if r := report("memory.write"); r["ok"] != true || count("TAINT") != 1 ||
+		!strings.Contains(g.chain(), `"body":{"source":"canary:memory.write","subject":"task:`+g.task+`"}`) {
+		t.Fatalf("canary.hit: %v: %s", r, g.chain())
+	}
+	waitFor(t, func() bool { return count("ALERT") == 1 })
+	if !strings.Contains(g.chain(), `"op":"memory.write","reason":"exfil_canary","task":"`+g.task+`"}`) {
+		t.Errorf("no ALERT of memory.write: %s", g.chain())
+	}
+	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "through memory.write; the request was refused") {
+		t.Errorf("alerts %v", g.alerts)
+	}
+	if r := report("task.result"); r["ok"] != true {
+		t.Errorf("a report of the output: %v", r)
+	}
+	waitFor(t, func() bool { return count("ALERT") == 2 })
+	if count("TAINT") != 1 || len(g.alerts) != 1 {
+		t.Errorf("after two reports: %d TAINT, alerts %v", count("TAINT"), g.alerts)
+	}
+	later, _ := g.startTask(t)
+	if r := g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: later, Name: "task.result"}); r["ok"] != true || len(g.alerts) != 2 ||
+		!strings.Contains(g.alerts[1], "put its canary credential into its output, which agentboxd dropped") {
+		t.Errorf("another task's output: %v, alerts %v", r, g.alerts)
+	}
+	if r := g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: "T0", Name: "memory.write"}); r["reason"] != "no_task" {
+		t.Errorf("a report of no task: %v", r)
+	}
+	for _, sock := range []string{"resolve-proxy", "ctl"} {
+		if r := g.s.handle(sock, peer{}, request{Op: "canary.hit", Task: g.task, Name: "memory.write"}); r["ok"] == true {
+			t.Errorf("%s reported a canary hit: %v", sock, r)
+		}
+	}
+}
+
+// #292: a canary report that comes late, as after an outage of auditd, taints the workspace too. The task's end took its
+// writer row, so auditd no longer taints the workspace with the task. That holds for a task that ended before the report,
+// and for one that ends while auditd takes its TAINT. The agent's next task then starts tainted. Until auditd has both TAINTs
+// the report isn't ok, so agentboxd sends it again.
+func TestLateCanaryHit(t *testing.T) {
+	for _, when := range []string{"never", "before the report", "during the TAINT", "before the report, and auditd refuses the workspace's TAINT once"} {
+		g := newGitRig(t)
+		const ws = "workspace:claude#1"
+		audited := g.s.audit
+		record := func(r map[string]any) {
+			if err := audited(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		end := func() {
+			if _, err := g.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='completed' WHERE task=?`, g.task); err != nil {
+				t.Fatal(err)
+			}
+			record(map[string]any{"type": "WRITER_DEL", "holder": "task:" + g.task})
+		}
+		hit := func() reply {
+			return g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: g.task, Name: "task.result"})
+		}
+		record(map[string]any{"type": "WRITER_ADD", "holder": "task:" + g.task, "workspace": ws})
+		switch when {
+		case "never":
+		case "before the report":
+			end()
+		case "during the TAINT":
+			g.s.audit = func(r map[string]any) error {
+				if r["subject"] == "task:"+g.task {
+					end()
+				}
+				return audited(r)
+			}
+		default:
+			end()
+			refused := false
+			g.s.audit = func(r map[string]any) error {
+				if r["subject"] == ws && !refused {
+					refused = true
+					return &audit.NACK{Code: audit.CodeDiskFull}
+				}
+				return audited(r)
+			}
+			if r := hit(); r["reason"] != "unavailable" || !refused { // no_task would end agentboxd's tries
+				t.Errorf("the task ends %s: %v, refused: %v", when, r, refused)
+			}
+		}
+		if r := hit(); r["ok"] != true {
+			t.Errorf("the task ends %s: %v", when, r)
+		}
+		next, _ := g.startTask(t)
+		record(map[string]any{"type": "WRITER_ADD", "holder": "task:" + next, "workspace": ws})
+		if tainted, _, err := g.s.effectiveTaint(next); err != nil || !tainted {
+			t.Errorf("the task ends %s: the agent's next task is tainted: %v (%v)", when, tainted, err)
+		}
+		if n := strings.Count(g.chain(), `"source":"writer:task:`+g.task+`","subject":"`+ws+`"`); n != map[bool]int{true: 0, false: 1}[when == "never"] {
+			t.Errorf("the task ends %s: %d TAINT records of the workspace", when, n)
+		}
+	}
+}
+
 // remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited. A refusal
 // says who refused (#546): GitHub's what and detail for a GitHub refusal such as a repo that moved, agentbox-git's error
 // for a bad request, each with no <nil> for a part the reply doesn't set, and "did not answer" only for unreachable or

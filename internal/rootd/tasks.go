@@ -174,6 +174,10 @@ type tasks struct {
 	// starts is agent -> its lock, which a task's start holds from its pause check until its unit runs, and an attach
 	// through its pause check: ensurePodman may stop the user manager, which must not end what another start began (#851)
 	starts keyLocks
+	// textSet has one procedural.set run at a time, and text covers its change of the file (§8). A start holds text, shared
+	// with other starts, from its read of the text to the last file it writes: a slow one must not put an old text back
+	textSet sync.Mutex
+	text    sync.RWMutex
 	// rebooting: a nightly update waits for the running tasks to end, and then reboots the box (nightly.go); nil: none
 	rebooting func() bool
 	// podmanReset clears an agent's podman state as a reboot would (server.agentReset)
@@ -625,7 +629,7 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 	if err := t.openWitness(id, acct.GID); err != nil {
 		return false, fmt.Errorf("witness: %v", err)
 	}
-	if err := task.WriteExports(filepath.Join(t.cfg.Exports, acct.Name)); err != nil {
+	if err := t.writeExports(acct.Name); err != nil {
 		return false, fmt.Errorf("exports: %v", err)
 	}
 	defer t.starts.lock(acct.Name)()

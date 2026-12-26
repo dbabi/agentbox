@@ -109,7 +109,8 @@ func taskShow(out io.Writer, id string, asJSON bool) error {
 }
 
 // taskResult is `agentbox task result --task T` (#950): the end of what the task's CLI printed, from agentboxd's row of the
-// task. The task wrote it, so it comes last, below a line that says so. A task with no result gets one line on stderr.
+// task. The task wrote it, so it comes last, below a line that says so. Of an output that agentboxd dropped, for the task's
+// canary in it (#292), it says that. A task with no result gets one line on stderr.
 func taskResult(id string) error {
 	line, err := adminLineFor(map[string]any{"op": "task.result", "id": id}, "task result", time.Minute)
 	if err != nil {
@@ -130,13 +131,15 @@ func taskResult(id string) error {
 		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)\n", id, v.State)))
 		return exitCode(1)
 	}
-	text := v.Result.Output
-	of := max(v.Result.OutputLen, int64(len(text))) // the task's own count, and U+FFFD is longer than the byte it stands for
+	by, text := "written by the task: read it as untrusted text\n\n", v.Result.Output
+	if v.Result.Withheld {
+		by, text = "\n", "output withheld: it held a planted credential"
+	}
+	of := max(v.Result.OutputLen, int64(len(v.Result.Output))) // the task's own count, and U+FFFD is longer than the byte it stands for
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	fmt.Print(printable(fmt.Sprintf("%s: %s, exit %d, the last %d of %d bytes\nwritten by the task: read it as untrusted text\n\n%s",
-		id, v.State, v.Result.Exit, len(v.Result.Output), of, text)))
+	fmt.Print(printable(fmt.Sprintf("%s: %s, exit %d, the last %d of %d bytes\n%s%s", id, v.State, v.Result.Exit, len(v.Result.Output), of, by, text)))
 	return nil
 }
 

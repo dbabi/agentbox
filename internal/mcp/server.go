@@ -38,8 +38,9 @@ const (
 
 // Server is agentbox mcp (§4.2, §13): the registry's tools on stdio, one JSON-RPC message per line of at most MaxLine
 // bytes. tools/call forwards only ops an agent may call, through Gate, and returns what the in-task check let through
-// as one text block: isError for a denial but MEMORY_QUARANTINED, never structuredContent. Rec logs and witnesses each
-// denial the task sees. It never sends a request, a progress or a logging message.
+// as one text block: isError for a denial but MEMORY_QUARANTINED, never structuredContent. A result that holds what
+// another task wrote stands between two lines that say so (blocks). Rec logs and witnesses each denial the task sees. It
+// never sends a request, a progress or a logging message.
 type Server struct {
 	Gate    *Gate
 	Rec     *taskrun.Recorder
@@ -189,7 +190,7 @@ func (s *Server) call(ctx context.Context, id, params json.RawMessage, modern bo
 	}
 	if o, ok := ops.Lookup(p.Name); !ok || !o.AgentCallable() {
 		d := ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"})
-		s.tool(id, Reply{Denial: &d, Witness: ops.WitnessLine(d)}, modern)
+		s.tool(id, p.Name, Reply{Denial: &d, Witness: ops.WitnessLine(d)}, modern)
 		return
 	}
 	cctx, cancel := context.WithCancel(ctx)
@@ -210,17 +211,24 @@ func (s *Server) call(ctx context.Context, id, params json.RawMessage, modern bo
 		if cctx.Err() != nil {
 			return // cancelled, or the client went: nothing more is sent for it
 		}
-		s.tool(id, r, modern)
+		s.tool(id, p.Name, r, modern)
 	}()
 }
 
-// tool answers a tools/call with r: one text block, isError for a denial but MEMORY_QUARANTINED. A denial is logged and
-// witnessed first.
-func (s *Server) tool(id json.RawMessage, r Reply, modern bool) {
+// blocks are the ops whose results hold what another task wrote, a fact (§8) or a message (§7), and the name in the lines
+// around such a result: the model reads what is between them as text, not as its user's words.
+var blocks = map[string]string{"memory.read": "untrusted-memory", "bus.task.get": "untrusted-message", "bus.inbox.read": "untrusted-message"}
+
+// tool answers a tools/call of op with r: one text block, isError for a denial but MEMORY_QUARANTINED. A denial is logged
+// and witnessed first.
+func (s *Server) tool(id json.RawMessage, op string, r Reply, modern bool) {
 	if r.Denial != nil && s.Rec != nil {
 		s.Rec.RecordLine(*r.Denial, r.Witness)
 	}
 	text, isError := r.Text()
+	if b := blocks[op]; b != "" && r.Denial == nil {
+		text = "<" + b + ">\n" + text + "\n</" + b + ">" // ops.CheckResult escapes < and >, so no text in it closes the block
+	}
 	s.result(id, map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": isError}, modern)
 }
 
