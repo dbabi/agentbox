@@ -145,7 +145,7 @@ check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --ve
 # podman (#757): that takes about a minute, longer than a start waits for it
 added() { { $B agent add --name "$1" || $B agent list | grep -q "\"name\":\"$1\""; } && U=$(id -u "ag-$1") || return 1
   i=0; until systemctl is-active -q "user@$U.service"; do i=$((i+1)); [ $i -lt 50 ] || return 1; sleep 0.2; done
-  i=0; until [ ! -e /var/lib/agentbox/data/images/task ] || $B status | grep -q "^  agents: .*\"$1\"" || [ $i -ge 600 ]; do i=$((i+1)); sleep 1; done; }
+  i=0; until [ ! -e /var/lib/agentbox/data/images/task ] || $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 check "agent add cg and its user manager" 'added cg'
 find $W -mindepth 1 -delete 2>/dev/null || :
 install -d -o ag-cg -g ag-cg -m 0777 $W/.gate-m && as git init -q $W && ln -sfn $W /workspace

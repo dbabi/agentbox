@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -341,9 +342,9 @@ func TestPlans(t *testing.T) {
 		{"a read", `SELECT n FROM facts WHERE scope = :scope AND ` + readable + ` ORDER BY n`, "facts_scope (scope=? AND state=?)"},
 		{"a count", `SELECT count(*) FROM facts WHERE author = :scope AND first = :scope`, "facts_author (author=? AND first=?)"},
 		{"a forget", `SELECT n FROM facts WHERE id = :scope AND ` + readable, "sqlite_autoindex_facts_1 (id=?)"},
-		{"a start", `SELECT n FROM facts WHERE json_extract(meta, '$.opId') = :scope`, "facts_op (<expr>=?)"},
+		{"a start", `SELECT n FROM facts WHERE ` + ofOp, "facts_op (<expr>=?)"},
 	} {
-		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own))...)
+		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own), sql.Named("op", "op_1"))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -785,6 +786,41 @@ func TestSweep(t *testing.T) {
 		if got := sweep(c.now); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// #34: one byte that the disk changed in the meta of a fact stops no clean-up: the fact goes with the others. facts_op is
+// an index on meta, and SQLite works out the entry of each fact that it deletes.
+func TestDeleteDamaged(t *testing.T) {
+	s := open(t)
+	put(t, s, a())
+	f := put(t, s, a())
+	put(t, s, a())
+	s.Close()
+	file, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := []byte(f.Meta.Task + `"`)
+	if n := bytes.Count(file, task); n != 1 {
+		t.Fatalf("the file has the fact's task %d times", n)
+	}
+	if err := os.WriteFile(s.path, bytes.Replace(file, task, []byte(f.Meta.Task+` `), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(s.path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var valid, left int
+	if err := s.db.Read().QueryRow(`SELECT sum(json_valid(meta)) FROM facts`).Scan(&valid); err != nil || valid != 2 {
+		t.Fatalf("%d facts have a meta that is JSON (%v), want 2", valid, err)
+	}
+	if err := s.Retire("claude", "claude#1"); err != nil {
+		t.Error(err)
+	}
+	if err := s.db.Read().QueryRow(`SELECT count(*) FROM facts`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d facts are left (%v)", left, err)
 	}
 }
 

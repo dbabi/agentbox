@@ -18,8 +18,8 @@ import (
 
 // schema is memory.db's one table. Times are Unix ms, and a higher n is newer. n counts the facts of every agent, so it
 // never leaves this package. The first two indexes keep the time of a read or a write from showing how many facts others
-// have. facts_op is for Holds: a start may ask for thousands of ops. There is no index of the text: each search builds its
-// own (search.go).
+// have. facts_op is for Holds: a start may ask for thousands of ops. Without its condition, one damaged meta would stop every
+// clean-up. There is no index of the text: each search builds its own (search.go).
 const schema = `
 CREATE TABLE IF NOT EXISTS facts(
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS facts(
 CREATE INDEX IF NOT EXISTS facts_scope ON facts(scope, state);
 CREATE INDEX IF NOT EXISTS facts_author ON facts(author, first);
 CREATE INDEX IF NOT EXISTS facts_ws ON facts(ws_subject, ws_epoch) WHERE ws_epoch IS NOT NULL;
-CREATE INDEX IF NOT EXISTS facts_op ON facts(json_extract(meta, '$.opId'));
+CREATE INDEX IF NOT EXISTS facts_op ON facts(json_extract(meta, '$.opId')) WHERE json_valid(meta);
 CREATE TRIGGER IF NOT EXISTS facts_taint BEFORE UPDATE OF taint ON facts WHEN NEW.taint <> OLD.taint
   BEGIN SELECT RAISE(ABORT, 'taint never changes'); END;
 `
@@ -224,13 +224,16 @@ func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
 	return n == 1 && err == nil, err
 }
 
+// ofOp finds the facts whose last operation is :op. SQLite takes facts_op only for a query with that index's own condition.
+const ofOp = `json_valid(meta) AND json_extract(meta, '$.opId') = :op`
+
 // Holds reports whether op is the last operation that wrote or forgot some fact.
 func (s *Store) Holds(op string) (held bool, err error) {
 	db, err := s.open()
 	if err != nil {
 		return false, err
 	}
-	err = db.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE json_extract(meta, '$.opId') = ?)`, op).Scan(&held)
+	err = db.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE `+ofOp+`)`, sql.Named("op", op)).Scan(&held)
 	return held, err
 }
 
