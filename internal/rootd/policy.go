@@ -55,7 +55,7 @@ func (s *server) policySet(r request) reply {
 		"args": map[string]any{"policy": ops.Hashed(*r.Policy)}}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
-	if err := writePolicy(s.cfg.policyPath(), []byte(*r.Policy)); err != nil {
+	if err := writeControl(s.cfg.policyPath(), []byte(*r.Policy)); err != nil {
 		aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": "failed", "detail": trunc(err.Error(), 1024)})
 		if aerr != nil {
 			log.Printf("policy.set %s: RESULT not audited: %v", id, aerr)
@@ -75,8 +75,9 @@ func (s *server) policySet(r request) reply {
 	return rep
 }
 
-// writePolicy writes custom.cedar atomically, 0644 in a dir 0755: agentboxd, which isn't root, reads it.
-func writePolicy(p string, b []byte) error {
+// writeControl writes a control file atomically, 0644 in a dir 0755: others than root read custom.cedar (agentboxd) and the
+// standing text (agentbox procedural show).
+func writeControl(p string, b []byte) error {
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -84,7 +85,7 @@ func writePolicy(p string, b []byte) error {
 	if err := os.Chmod(dir, 0o755); err != nil { // rootd's umask is 0077
 		return err
 	}
-	// the first policy.set makes the dir: a power cut must not drop it, and the forbids with it
+	// the first policy.set or procedural.set makes the dir: a power cut must not drop it, and the forbids or the text with it
 	if err := gens.SyncDir(filepath.Dir(dir)); err != nil {
 		return err
 	}

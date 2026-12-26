@@ -652,7 +652,8 @@ func TestGoFilterTaint(t *testing.T) {
 
 func TestSetupAndExports(t *testing.T) {
 	ex, home := t.TempDir(), t.TempDir()
-	if err := WriteExports(ex); err != nil {
+	const text = "Answer in German.\n"
+	if err := WriteExports(ex, text); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(filepath.Join(ex, "nohooks")); err != nil || !fi.IsDir() {
@@ -667,9 +668,12 @@ func TestSetupAndExports(t *testing.T) {
 		t.Fatalf("settings %q", b)
 	}
 	for f, dst := range map[string]string{"CLAUDE.md": ".claude/CLAUDE.md", "AGENTS.md": ".codex/AGENTS.md"} {
-		if b, _ := os.ReadFile(filepath.Join(home, dst)); string(b) != string(ops.Exports()[f]) {
+		if b, _ := os.ReadFile(filepath.Join(home, dst)); string(b) != string(ops.Exports(text)[f]) {
 			t.Fatalf("%s: %q", dst, b)
 		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(ex, "INSTRUCTIONS.md")); string(b) != text { // which CLAUDE.md imports from here
+		t.Fatalf("INSTRUCTIONS.md: %q", b)
 	}
 }
 
@@ -677,7 +681,7 @@ func TestSetupAndExports(t *testing.T) {
 // launch fails, every file is whole, and no temp file is left.
 func TestWriteExportsConcurrent(t *testing.T) {
 	want := maps.Clone(Exports)
-	for n, b := range ops.Exports() {
+	for n, b := range ops.Exports("a\n") {
 		want[n] = string(b)
 	}
 	for round := range 10 {
@@ -686,7 +690,7 @@ func TestWriteExportsConcurrent(t *testing.T) {
 		errs := make(chan error, 8)
 		var wg sync.WaitGroup
 		for range 8 {
-			wg.Go(func() { <-start; errs <- WriteExports(dir) })
+			wg.Go(func() { <-start; errs <- WriteExports(dir, "a\n") })
 		}
 		close(start)
 		wg.Wait()
