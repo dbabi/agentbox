@@ -75,7 +75,7 @@ func TestCedarRouting(t *testing.T) {
 		fwd = r
 		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
 	},
-		func(s *Server) { s.Decide = st.decide })
+		func(s *Server) { s.Decide = st.decide }, clean, useMemory(t))
 	deny := policy.Decision{Outcome: policy.Deny, Code: ops.DeniedPolicy, Rule: "cedar.custom", Diag: "member agent:claude approved=true: forbid gate-x"}
 	routed := 0
 	for _, o := range ops.Registry {

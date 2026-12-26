@@ -18,7 +18,7 @@ import (
 // AGENTBOX_TEST_RISK_OPS lists), and forwards task.op with membersCedar, one {outcome, cause, denial} per member. A
 // member's Deny is Cedar's denial of that op, by cedar with its rule, and gets Cedar's DENY record, with the policy ids
 // in its detail only, under the id membersCedar carries. Only ask.batch carries membersCedar, and a quote's items still
-// get no DENY record.
+// get no DENY record. A member that agentboxd runs has no price: rootd refuses the batch, for its shape (#34).
 func TestGateBatchMembers(t *testing.T) {
 	var mu sync.Mutex
 	var fwd map[string]any
@@ -49,7 +49,7 @@ func TestGateBatchMembers(t *testing.T) {
 		}
 		s.BudgetLeft = func(string) ([]byte, error) { budgets++; return []byte(`{"ok":true,"cents":0}`), nil }
 		s.Deny = func(r ops.DenyRecord) string { denies = append(denies, r); return "dn_01M7YTS6V13PDAY7ZA2V14TKFS" }
-	})
+	}, useMemory(t))
 	dec["gh.pr.create"] = policy.Decision{Outcome: policy.Deny, Code: ops.DeniedPolicy, Rule: "cedar.custom", Diag: "forbid gate-no-pr"}
 	push := `{"name":"repo.push","args":{"remote":"origin","ref":"refs/heads/agent/claude/x","oid":"` + strings.Repeat("a", 40) + `"}}`
 	pr := `{"name":"gh.pr.create","args":{"remote":"origin","head":"refs/heads/agent/claude/x","base":"main","title":"t","body":"b"}}`
@@ -81,6 +81,11 @@ func TestGateBatchMembers(t *testing.T) {
 		if in.Ctx.RiskEscalated || in.Ctx.Tainted || strings.Join(in.Chain, " ") != strings.Join(tk.chain, " ") {
 			t.Errorf("%s: %+v, chain %v", in.Op, in.Ctx, in.Chain)
 		}
+	}
+	call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"ask.batch","params":{"shape":"push+pr","ops":[`+push+
+		`,{"name":"memory.write","args":{"scope":"project/app","title":"t","body":"b"}}]}}`)
+	if ms, _ := fwd["membersCedar"].([]map[string]any); len(ms) != 2 || len(ms[1]) != 3 {
+		t.Errorf("a fact in a batch: forwarded %v", fwd["membersCedar"])
 	}
 	// a quote's items are prices: no DENY record
 	denies = nil

@@ -1,0 +1,306 @@
+package gate
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"agentbox/internal/budgets"
+	"agentbox/internal/bus"
+	"agentbox/internal/ids"
+	"agentbox/internal/memory"
+	"agentbox/internal/ops"
+	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
+)
+
+// Shared memory (ARCHITECTURE.md §8, #34): what memory.write, memory.read and memory.forget do of their own on the path of
+// own.go. The facts are in memory.db (internal/memory). A new fact that isn't active waits in quarantine until a human
+// releases it, and no read finds it there. That asks nobody and alerts nobody.
+
+func init() {
+	own["memory.write"], lookups["memory.write"] = writeFact, findRoom
+	own["memory.read"], lookups["memory.read"] = readFacts, findScope
+	own["memory.forget"], lookups["memory.forget"] = forgetFact, findFact
+}
+
+// fileMax is where memory.db is full for a write; tests lower it.
+var fileMax int64 = bus.TextMax
+
+// UseMemory has s keep facts in m, which is memory.db. A file that can't be opened stops only the ops on memory, each of
+// which tries again.
+func (s *Server) UseMemory(m *memory.Store) {
+	s.memory, s.FactHolds = m, m.Holds
+	// a fact says whether the last op on it wrote, so none goes before that op's row in state.db says the same
+	whenSettled := func(remove func() error) error {
+		s.factMu.Lock()
+		defer s.factMu.Unlock()
+		if err := s.settleFacts(); err != nil {
+			return err
+		}
+		return remove()
+	}
+	s.parts = append(s.parts, storePart{
+		retire: func(agent string, n int) error {
+			return whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
+		},
+		sweep: func(now time.Time) error { return whenSettled(func() error { return m.Sweep(now) }) },
+	})
+}
+
+// ownScope is the scope of t's agent, as a task names it.
+func ownScope(t *task) string { return "agent/" + t.agent }
+
+// storedScope is scope as memory.db has it. t's own has the agent's number, so an agent finds no fact of a removed one that
+// had its name. Another agent's has none: that would need to know whether the agent exists, and the answer would show it.
+func storedScope(t *task, scope string) string {
+	if scope == ownScope(t) {
+		return "agent/" + executor(t.agent, t.uid)
+	}
+	return scope
+}
+
+// unnumbered is an agent or its scope as a task sees it.
+func unnumbered(s string) string {
+	s, _, _ = strings.Cut(s, "#")
+	return s
+}
+
+// firstAgent is the first agent in t's chain: t's own, unless another agent's task sent it.
+func firstAgent(t *task) string {
+	for _, m := range t.chain {
+		if name, ok := strings.CutPrefix(m, "agent:"); ok {
+			return name
+		}
+	}
+	return t.agent
+}
+
+// factReader is what t may read beside the scope, by its taint view v.
+func factReader(t *task, v taintView) memory.Reader {
+	r := memory.Reader{Agent: executor(t.agent, t.uid), Now: time.Now}
+	if len(v.writers) == 1 {
+		w := v.writers[0].Workspace
+		r.Workspace, r.Tainted, r.Epoch = w, v.marked[w], v.epochs[w]
+	}
+	return r
+}
+
+// scopeOp is the op on memory whose resource is the scope that its args name.
+func scopeOp(op, scope string, t *task) (policy.Resource, error) {
+	rs, err := policy.ResourcesFor(op, map[string]any{"scope": scope}, t.agent, t.skills)
+	if err != nil {
+		return policy.Resource{}, err
+	}
+	return rs[0], nil
+}
+
+// findRoom is memory.write's lookup: its scope, and what the limits count so far. A quote may leave the scope out, which is
+// the task's own then.
+func findRoom(s *Server, t *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
+	scope, ok := args["scope"].(string)
+	if !ok {
+		scope = ownScope(t)
+	}
+	used, err := s.memory.Used(executor(t.agent, t.uid), firstAgent(t), t.id)
+	r, rerr := scopeOp("memory.write", scope, t)
+	return r, nil, used, errors.Join(err, rerr)
+}
+
+// findScope is memory.read's lookup, its scope alone: Cedar refuses another agent's before anything is read.
+func findScope(_ *Server, t *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
+	scope, _ := args["scope"].(string)
+	r, err := scopeOp("memory.read", scope, t)
+	return r, nil, nil, err
+}
+
+// noFact is what Cedar gets for a fact that is missing: a scope of no owner.
+var noFact = policy.Resource{Type: "MemoryScope", Attrs: map[string]any{"kind": "agent"}}
+
+// findFact is memory.forget's lookup: the fact, if the task could read it now, also where only raise would give it (find has
+// policy's part of that). One that it couldn't read is missing, as one that isn't there. A quote may leave the id out, for a
+// fact in the task's own scope.
+func findFact(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
+	scope, id := ownScope(t), args["factId"]
+	switch {
+	case id == nil:
+		r, err := scopeOp("memory.write", scope, t)
+		return r, nil, nil, err
+	case v.epochs == nil: // each forget is refused then (fate), and what policy says of a fact's scope would show that it is there
+		return noFact, nil, nil, nil
+	}
+	f, err := s.memory.Find(id.(string), storedScope(t, scope), factReader(t, v))
+	if f == nil {
+		return noFact, nil, nil, err
+	}
+	r, err := scopeOp("memory.write", unnumbered(f.Scope), t)
+	return r, nil, f, err
+}
+
+// find is what the lookup of o finds for t. A fact in a scope that policy lets t read nothing of is missing too, or a forget
+// and its quote would show that it is there. Policy says so by sn, as it would for a memory.read in this request's place.
+func (s *Server) find(t *task, o ops.Op, args map[string]any, sn snapshot) (policy.Resource, *policy.Delegation, any, error) {
+	r, del, item, err := lookups[o.Name](s, t, args, sn.view)
+	if _, ok := item.(*memory.Fact); ok { // r is its scope
+		read, _ := ops.Lookup("memory.read")
+		if s.authorize(t, read, map[string]any{"scope": r.ID}, sn, []policy.Resource{r}, nil, slices.Contains(s.RiskOps, read.Name)).Outcome != policy.Run {
+			return noFact, nil, nil, err
+		}
+	}
+	return r, del, item, err
+}
+
+// fate is how a write or a forget ends, in the words of a quote: run, quarantine and why, or deny and its code.
+type fate struct {
+	cost, reason string
+	denial       ops.Denial // what the task gets for a deny
+}
+
+// fate says how c ends, by what the lookup found, the task's taint and Cedar's decision. The handler and ask.quote both ask
+// it, so a quote is what the op then costs. l is nil in a quote, which must not show the limits that count for the agent
+// (D-G3).
+func (c *ownCall) fate(l *memory.Limits) fate {
+	deny := func(code ops.Code, what string, s ops.Slots) fate {
+		s.Op = c.o.Name
+		return fate{"deny", code.String(), ops.Deny(code, what, s)}
+	}
+	full := func(f *memory.Cap) fate { return deny(ops.CapReached, f.What, ops.Slots{By: "gate", Limit: &f.Limit}) }
+	if c.cedar.Outcome == policy.Deny { // only in a quote: runOwn answers it before the handler
+		return deny(c.cedar.Code, c.cedar.What, ops.Slots{By: "cedar", Rule: c.cedar.Rule})
+	}
+	if c.o.Name == "memory.forget" {
+		_, named := c.args["factId"]
+		switch {
+		case c.view.epochs == nil: // for each id, or the answer would show which are there
+			return deny(ops.AuditUnavailable, "", ops.Slots{By: "gate"})
+		case named && c.item == nil:
+			return deny(ops.NotFoundOrNotOwned, "", ops.Slots{By: "gate"})
+		case c.cedar.Outcome != policy.Run: // an ask that nobody could answer
+			return deny(ops.DeniedPolicy, "", ops.Slots{By: "cedar", Rule: "cedar.custom"})
+		}
+		return fate{cost: "run"}
+	}
+	title, _ := c.args["title"].(string)
+	body, _ := c.args["body"].(string)
+	used, _ := c.item.(memory.Used)
+	if len(body) > ops.MaxBody {
+		return full(&memory.Cap{What: "body_bytes", Limit: ops.MaxBody})
+	}
+	if f := used.Cap(len(title)+len(body), l); f != nil {
+		return full(f)
+	}
+	scope, named := c.args["scope"].(string)
+	switch {
+	case named && !strings.HasPrefix(scope, "agent/"):
+		return fate{cost: "quarantine", reason: "shared_scope"}
+	case named && scope != ownScope(c.t) || c.view.tainted || c.cedar.Outcome != policy.Run:
+		return fate{cost: "quarantine", reason: "tainted"} // each in the words of ops.SubmitCost
+	}
+	return fate{cost: "run"}
+}
+
+// writeFact is memory.write. The fact is active only if its fate is run and auditd took the INTENT at the epochs of the
+// view. It counts as clean only if the view is and auditd took the INTENT: with no answer, a taint may have come between.
+func writeFact(c *ownCall) (any, *ops.Denial) {
+	b, err := budgets.Read(cmp.Or(c.s.Budgets, budgets.Path))
+	if err != nil {
+		return nil, c.noStore("isn't stored", err)
+	}
+	limits := memory.Limits{Rows: b.Get("memory.agent_max_rows"), Bytes: b.Get("memory.agent_max_bytes"), File: fileMax}
+	f := c.fate(&limits)
+	if f.cost == "deny" { // before an INTENT
+		return nil, &f.denial
+	}
+	days := int64(ops.DefaultTTLDays)
+	if n, ok := c.args["ttlDays"].(json.Number); ok {
+		days, _ = n.Int64()
+	}
+	now := time.Now()
+	created, expires := now.UnixMilli(), now.Add(time.Duration(days)*24*time.Hour).UnixMilli()
+	if !ops.KindTime.Valid(created) || !ops.KindTime.Valid(expires) { // else each read that finds the fact would fail its check
+		return nil, c.noStore("isn't stored", fmt.Errorf("the clock says %v", now))
+	}
+	out, den := effect(c, c.args, func(opID string, acked bool) (map[string]any, *ops.Denial, error) {
+		fact := memory.Fact{ID: ids.New(ids.Fact), Scope: storedScope(c.t, c.args["scope"].(string)), State: memory.Quarantined, Tainted: c.view.tainted || !acked,
+			Author: executor(c.t.agent, c.t.uid), First: firstAgent(c.t), Expires: expires, Title: c.args["title"].(string), Body: c.args["body"].(string),
+			Created: created, Changed: created, Meta: memory.Meta{Task: c.t.id, Trace: c.t.trace, Chain: c.t.chain, OpID: opID}}
+		if f.cost == "run" && acked {
+			fact.State = memory.Active
+		}
+		full, err := c.s.memory.Put(fact, limits)
+		if err != nil {
+			return nil, nil, err
+		}
+		if full != nil { // another task of the agent took the room since the lookup
+			d := ops.Deny(ops.CapReached, full.What, ops.Slots{Op: c.o.Name, By: "gate", Limit: &full.Limit})
+			return nil, &d, nil
+		}
+		out := map[string]any{"id": fact.ID, "state": fact.State, "bound": false}
+		if fact.State == memory.Active {
+			return out, nil, nil
+		}
+		d := ops.Deny(ops.MemoryQuarantined, "", ops.Slots{Op: c.o.Name, By: "gate"})
+		return out, &d, nil
+	})
+	return out, den
+}
+
+// readFacts is memory.read. A task that is clean gets no fact that would taint it unless it passes raise, and nothing says
+// that one was left out. Otherwise such a fact taints the task before anything of the answer leaves, even if it isn't in
+// the answer: it had a part in the order, and in more.
+func readFacts(c *ownCall) (any, *ops.Denial) {
+	if c.view.epochs == nil { // in every scope: else the answer would show which have a tainted fact
+		return nil, c.noACK("no read", errors.New("auditd gave no taint view"))
+	}
+	scope := c.args["scope"].(string)
+	query, _ := c.args["query"].(string)
+	raise, _ := c.args["raise"].(bool)
+	r := factReader(c.t, c.view)
+	r.Clean = !raise && cleanReader(c)
+	p, err := c.s.memory.Read(c.ctx, storedScope(c.t, scope), r, query)
+	if err != nil {
+		return nil, c.noStore("isn't answered", err)
+	}
+	if p.Taints != "" {
+		if den := taintReader(c, "fact:"+p.Taints); den != nil {
+			return nil, den
+		}
+	}
+	facts := make([]any, len(p.Facts))
+	for i, f := range p.Facts {
+		row := map[string]any{"id": f.ID, "scope": scope, "title": f.Title, "body": f.Body, "author": unnumbered(f.Author), "createdAt": f.Created,
+			"tainted": f.Tainted, "approved": f.ApprovedBy != "", "bound": f.Bound()}
+		if f.Expires != 0 {
+			row["expiresAt"] = f.Expires
+		}
+		facts[i] = row
+	}
+	res := map[string]any{"facts": facts}
+	if p.More {
+		res["more"] = true
+	}
+	if p.QueryCut {
+		res["queryCut"] = true
+	}
+	return res, nil
+}
+
+// forgetFact is memory.forget. The fact stays in memory.db, where only a human still sees it.
+func forgetFact(c *ownCall) (any, *ops.Denial) {
+	if f := c.fate(nil); f.cost == "deny" {
+		return nil, &f.denial
+	}
+	_, den := effect(c, c.args, func(opID string, _ bool) (map[string]any, *ops.Denial, error) {
+		ok, err := c.s.memory.Forget(*c.item.(*memory.Fact), factReader(c.t, c.view), opID)
+		if ok {
+			return map[string]any{}, nil, nil
+		}
+		d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: c.o.Name, By: "gate"}) // another op was first
+		return nil, &d, err
+	})
+	return nil, den
+}

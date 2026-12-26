@@ -48,7 +48,7 @@ func (s *Server) snapshot(t *task, set *policy.Set) snapshot {
 	sn := snapshot{set: set}
 	done := make(chan struct{})
 	go func() { sn.budget = s.budgetOf(t.id); close(done) }()
-	sn.view = s.taintOf(t.id)
+	sn.view = s.taintOf(t)
 	<-done
 	return sn
 }
@@ -61,10 +61,11 @@ func holder(id string) string {
 	return "task:" + id
 }
 
-// taintOf is task's taint.get view. Any failure, a refusal or a view that isn't the task's is tainted and binds no
-// workspace (§9 Access), so Cedar asks rather than runs.
-func (s *Server) taintOf(task string) taintView {
-	holder := holder(task)
+// taintOf is t's taint.get view. Any failure, a refusal or a view that isn't the task's is tainted and binds no
+// workspace (§9 Access), so Cedar asks rather than runs. A task whose canary was found is tainted, also while auditd
+// doesn't have that yet.
+func (s *Server) taintOf(t *task) taintView {
+	holder := holder(t.id)
 	var line []byte
 	var err error
 	if s.TaintGet != nil {
@@ -83,17 +84,17 @@ func (s *Server) taintOf(task string) taintView {
 		} `json:"view"`
 	}
 	if s.TaintGet == nil || err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK || rep.View == nil || rep.View.Holder != holder {
-		log.Printf("task %s: taint.get: %v %.200s: tainted, and no workspace bound", task, err, bytes.TrimSpace(line))
+		log.Printf("task %s: taint.get: %v %.200s: tainted, and no workspace bound", t.id, err, bytes.TrimSpace(line))
 		return taintView{tainted: true}
 	}
-	v := taintView{writers: rep.View.Writers, marked: map[string]bool{}, epochs: map[string]int64{}}
+	v := taintView{tainted: t.struck.Load(), writers: rep.View.Writers, marked: map[string]bool{}, epochs: map[string]int64{}}
 	for _, x := range rep.View.Subjects {
 		v.tainted = v.tainted || x.Tainted
 		v.marked[x.Subject] = x.Tainted
 		v.epochs[x.Subject] = x.Epoch
 	}
 	if _, own := v.marked[holder]; !own {
-		log.Printf("task %s: taint.get: a view without the task's own subject: tainted, and no workspace bound", task)
+		log.Printf("task %s: taint.get: a view without the task's own subject: tainted, and no workspace bound", t.id)
 		return taintView{tainted: true}
 	}
 	return v
@@ -129,23 +130,24 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, esca
 	return s.authorize(t, o, args, sn, rs, nil, risk)
 }
 
-// priceItem is Cedar's decision for a quote's item or a batch's member (#356, #357). It has no decide, so riskEscalated is
-// false. An item of an op that agentboxd runs takes the op's own lookup (own.go), so a fact that is missing gets the
-// outcome of another agent's. An error says that its store can't be read. A resource that a quote's partial args leave
-// out is the caller's own at its worst case (itemResources); a member's args are whole.
-func (s *Server) priceItem(t *task, o ops.Op, args map[string]any, sn snapshot) (policy.Decision, error) {
-	if find := lookups[o.Name]; find != nil && args[o.ResourceFrom] != nil {
-		r, del, _, err := find(s, t, args, sn.view)
+// priceItem is Cedar's decision for a quote's item or a batch's member (#356, #357), and what the lookup of its op found. It
+// has no decide, so riskEscalated is false. An item of an op that agentboxd runs takes the op's own lookup (own.go), so a
+// fact that is missing gets the outcome of another agent's. An error says that its store can't be read. A resource that a
+// quote's partial args leave out is the caller's own at its worst case (itemResources, or the lookup); a member's args are
+// whole.
+func (s *Server) priceItem(t *task, o ops.Op, args map[string]any, sn snapshot) (d policy.Decision, item any, err error) {
+	if lookups[o.Name] != nil {
+		r, del, item, err := s.find(t, o, args, sn)
 		if err != nil {
-			return policy.Decision{}, err
+			return policy.Decision{}, nil, err
 		}
-		return s.authorize(t, o, args, sn, []policy.Resource{r}, del, false), nil
+		return s.authorize(t, o, args, sn, []policy.Resource{r}, del, false), item, nil
 	}
 	rs, err := s.itemResources(t, o, args)
 	if err != nil {
-		return policy.Failed("resources: " + err.Error()), nil
+		return policy.Failed("resources: " + err.Error()), nil, nil
 	}
-	return s.authorize(t, o, args, sn, rs, nil, false), nil
+	return s.authorize(t, o, args, sn, rs, nil, false), nil, nil
 }
 
 // authorize is the one submit function: each resource gets one Authorize, and Strictest combines them. del is the task's
@@ -176,8 +178,10 @@ func (s *Server) authorize(t *task, o ops.Op, args map[string]any, sn snapshot, 
 // Batches, #357), from the request's one snapshot sn, as task.op's itemsCedar or membersCedar: {outcome, cause,
 // denial} in ops' order. Each is its op's own action, per chain member, with no decide. A quote's Deny is a price, so
 // it gets no DENY record; a member's is a refusal rootd may answer the batch with, so it gets Cedar's DENY record, as
-// the request's own does, and rootd's reply keeps its id. An error is priceItem's.
-func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) ([]map[string]any, error) {
+// the request's own does, and rootd's reply keeps its id. An op that agentboxd runs has its price in a quote too, {cost,
+// reason} (fate): only agentboxd can count and find facts. rootd takes none in a batch. One whose store can't be read costs
+// what the op itself would get, and the other items keep their price.
+func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) []map[string]any {
 	ms, _ := args["ops"].([]any)
 	out := make([]map[string]any, len(ms))
 	for i, m := range ms {
@@ -185,9 +189,10 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 		name, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
 		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op an agent may call
-		d, err := s.priceItem(t, o, a, sn)
+		d, item, err := s.priceItem(t, o, a, sn)
 		if err != nil {
-			return nil, fmt.Errorf("item %d, %s: %w", i, name, err)
+			log.Printf("task %s: item %d, %s: %v", t.id, i, name, err)
+			d = policy.Failed("its item: the store can't be read")
 		}
 		c := map[string]any{"outcome": string(d.Outcome), "cause": d.Cause, "denial": nil}
 		switch {
@@ -200,14 +205,21 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 			}
 			c["denial"] = ops.Deny(d.Code, d.What, ops.Slots{Op: o.Name, By: "cedar", Rule: d.Rule})
 		}
+		if !o.Rootd && !members {
+			f := fate{cost: "deny", reason: noGate(o.Name).Code}
+			if err == nil {
+				f = (&ownCall{t: t, o: o, args: a, item: item, view: sn.view, cedar: d}).fate(nil)
+			}
+			c["price"] = map[string]any{"cost": f.cost, "reason": f.reason}
+		}
 		out[i] = c
 	}
-	return out, nil
+	return out
 }
 
 // itemResources are a quote item's resources (§5.2 Quotes): resources', but a resource arg the item's partial args
 // leave out is the caller's own item at its worst case: an owned id <executor>/, an App the executor owns with both
-// changed flags set, a Path under it in /srv/<executor>/, the executor's own memory scope.
+// changed flags set, a Path under it in /srv/<executor>/.
 func (s *Server) itemResources(t *task, o ops.Op, args map[string]any) ([]policy.Resource, error) {
 	from := o.ResourceFrom
 	if _, given := args[from]; from == "" || given {
@@ -222,8 +234,6 @@ func (s *Server) itemResources(t *task, o ops.Op, args map[string]any) ([]policy
 			a[from] = []any{""}
 		case f.Type == "integer":
 			a[from] = json.Number("0")
-		case o.Resource[0] == "MemoryScope": // memory.forget's arg names a fact, not its scope, so this is a write's
-			return policy.ResourcesFor("memory.write", map[string]any{"scope": "agent/" + t.agent}, t.agent, t.skills)
 		}
 	}
 	rs, err := s.resources(t, o, a)
@@ -276,8 +286,7 @@ func (s *Server) missing(a policy.Resource) policy.Resource {
 // workspaceBound is Cedar's workspaceBound (§8, Appendix D): a workspace-bindable write to the executor's own scope,
 // agent/<executor>, by a task whose holder is the one writer, a task, of a workspace that is tainted. Never for an
 // attach session, and never from the caller.
-// shortcut: memory.forget's scope comes from its fact, which agentboxd looks up only once milestone 8 keeps facts:
-// until then it is never bound.
+// shortcut: a memory.forget is never bound, so a tainted task can't forget: until a fact can have a binding (#961).
 func workspaceBound(o ops.Op, args map[string]any, t *task, v taintView) bool {
 	if !o.WorkspaceBindable || o.Name != "memory.write" || args["scope"] != "agent/"+t.agent || len(v.writers) != 1 {
 		return false

@@ -189,6 +189,9 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	if d := s.busLimits(s.state.Read(), t, int64(len(long)), utcDay(time.Now())); d != nil {
 		return nil, d
 	}
+	if t.struck.Load() && !c.view.marked[holder(t.id)] { // rootd gives the child the taint that auditd has of t
+		return nil, c.noACK("no send", errors.New("auditd doesn't have the taint of its canary yet"))
+	}
 	raw, d := forward(c)
 	if d != nil {
 		return nil, d
