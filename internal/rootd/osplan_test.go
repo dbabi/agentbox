@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha512"
 	"encoding/hex"
@@ -46,7 +45,7 @@ type osUnits struct {
 	words  []string                         // the last debs unit's words
 	reinst []string                         // the mode of each unit with --reinstall
 	hold   chan struct{}                    // a lists unit waits for it to close
-	date   string                           // each InRelease's Date, "" for one of 19 December 2026
+	date   string                           // each InRelease's Date, an hour before the test's start unless it sets one
 	fail   error
 }
 
@@ -67,7 +66,7 @@ const planBase = "Package: hello\nStatus: install ok installed\nArchitecture: ar
 // has hello 2.10-5, curl 7.0 and jq 1.6, so every word D-G4's cases send passes (quote_prop_test.go).
 func withPlanner(t *testing.T, s *server, dir string) *osUnits {
 	t.Helper()
-	u := &osUnits{runs: map[string]int{}, plans: map[string][2]string{},
+	u := &osUnits{runs: map[string]int{}, plans: map[string][2]string{}, date: time.Now().UTC().Add(-time.Hour).Format(time.RFC1123),
 		pkgs: map[string]string{"ubuntu/resolute": pkgStanza("hello", "2.10-5", "hello5") + pkgStanza("big", "1.0", "0123456789") +
 			pkgStanza("curl", "8.0", "curl8") + pkgStanza("jq", "1.7", "jq17"), "ubuntu/resolute-security": pkgStanza("hello", "2.10-6", "hello6")},
 		vers: map[string][2]string{"hello": {"2.10-6", "hello6"}, "big": {"1.0", "0123456789"}, "curl": {"8.0", "curl8"}, "jq": {"1.7", "jq17"}}}
@@ -232,7 +231,7 @@ func (r *osUnits) lists(dir string, srcs []osplan.Source) {
 			fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
 			os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
 		}
-		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, "Sat, 19 Dec 2026  3:57:29 UTC"), sums.String())
+		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), r.date, sums.String())
 		os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
 	}
 }

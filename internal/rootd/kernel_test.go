@@ -33,6 +33,7 @@ func newKernelRig(t *testing.T) *kernelRig {
 	r.c = r.clocked()
 	r.s.tasks.kernel, r.s.tasks.alert, r.s.tasks.boot = r.s.kernelWhy, r.s.cfg.Alert, "boot-1"
 	r.s.osp.snap, r.s.osp.idx, r.s.osp.dates = nil, nil, nil
+	r.date = r.t0.Format(time.RFC1123)
 	r.meta(t, true)
 	r.lists("7.0.0-43")
 	return r
