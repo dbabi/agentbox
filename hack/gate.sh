@@ -472,7 +472,16 @@ for i in $(seq 120); do [ "$(systemctl show -P ExecMainStartTimestampMonotonic a
 [ "$(systemctl show -P ExecMainStartTimestampMonotonic agentbox-health.service)" -gt "$(systemctl show -P FinishTimestampMonotonic)" ] &&
   ! journalctl -b -u agentbox-health.service -o cat | grep -e "^agentbox: health:" -e "^agentbox: ALERT:"
 EOF
+# #878: install.sh sets the limit in firstboot's boot, and systemd-tmpfiles sets it at each later one. The kernel keeps it
+# as a share of the free and cached memory, so the bytes it shows move with that
+limit() { vm_check "$1: the filesystem takes at most 32 MiB of unwritten data" <<'EOF'
+set -- /sys/class/bdi/btrfs-* && grep . "$1/strict_limit" "$1/max_bytes" && [ $# = 1 ] && [ "$(cat "$1/strict_limit")" = 1 ] &&
+  [ "$(cat "$1/max_bytes")" -gt $((8 << 20)) ] && [ "$(cat "$1/max_bytes")" -le $((40 << 20)) ]
+EOF
+}
+limit "firstboot's boot"
 reboot_vm
+limit "next boot"
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
 [ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl is-active agentbox-reconcile.service)" = active ]
 EOF

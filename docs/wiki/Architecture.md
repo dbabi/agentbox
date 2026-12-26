@@ -1427,6 +1427,7 @@ The table that keeps each task's prompt, state and answer is built. The claim bo
   Order comes from the sequence, never from the clock.
 - Every effect follows one order: INTENT, acknowledgement, effect, RESULT, acknowledgement.
   auditd acknowledges a record only after it is on disk.
+  A disk that is busy with other data holds the record up, so the box limits how much data can wait for it ([A slow disk](#a-slow-disk)).
 - If auditd is down, no effect runs and no tainted data is delivered.
   The exceptions only remove capability: `task.stop`, and the stop of a session that outlived a rootd restart, which rootd's start and `agentbox attach rescan` run.
 - Each field has an audit class.
@@ -1475,6 +1476,30 @@ rootd's own alerts go through that queue too. rootd sends its own alerts at once
 The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts.
 When a task ends, rootd sends one alert too, at most 6 an hour by default, once you have set up a phone ([Phone](Phone.md#an-alert-when-a-task-ends)).
 
+### A slow disk
+
+**Status:** Built (milestone 7).
+
+No action runs before its audit record is on the disk, and a record waits behind the data that is on its way there.
+By default Linux lets one program put hundreds of megabytes there, and a record then takes seconds.
+
+- On the box, at most 32 MiB of unwritten data wait for the disk, for all programs together.
+  systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
+- An agent that writes alone on the box keeps the disk's speed.
+  But no large write ends before the disk has most of it, since memory no longer hides the disk's speed.
+- When a record takes 2 seconds or more, the box sends an alert called `agentbox: slow disk`, once after each boot, and the audit log gets an `ALERT` with the reason `slow_disk`.
+  An action whose record takes 5 seconds is refused.
+
+Some disks stay slow while an agent writes a lot:
+
+- A disk that writes less than about 40 MB a second, such as an SD card or a USB stick. Use an SSD.
+- A disk with a large write cache of its own, as many hard disks have.
+- A virtual machine's disk that goes through the memory of its host. Set the disk's cache mode to `none`, as in `cache=none` for QEMU.
+
+An agent can also slow any disk down on purpose, with more reads and writes at once than the disk can take.
+Its actions and those of the other agents then wait or are refused, and none runs without its record.
+Stopping a task never waits for the log.
+
 ## When things fail
 
 | Failure | What happens | Status |
@@ -1493,6 +1518,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
+| The disk is too slow for the audit log | Every action waits for its record, and rootd refuses one that waits 5 seconds. The box sends one alert after each boot ([A slow disk](#a-slow-disk)). | Built (milestone 7) |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
@@ -1580,7 +1606,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |
 | `internal/procedural` | The [standing instructions](#standing-instructions): where the text is stored, and which texts are refused | Built (milestone 8) |
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
-| `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
+| `sysusers.d/`, `tmpfiles.d/` | The service users, the runtime directories and the limit on data that waits for the disk | Built (milestones 2, 3 and 7) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |

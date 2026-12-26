@@ -565,7 +565,8 @@ type server struct {
 	svc      *resolve.Service
 	seal     audit.Sealer
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
-	audit func(map[string]any) error
+	audit    func(map[string]any) error
+	slowOnce sync.Once // slowDisk's alert
 	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups
 	// hourly; denyTask holds one group per live task until task.stop flushes it (#349). nil: no records (tests).
 	denyHour, denyTask *audit.Coalescer

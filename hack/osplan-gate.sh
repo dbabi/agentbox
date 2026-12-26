@@ -417,8 +417,6 @@ else: # clears SECONDS: a signed taint.clear INTENT every 2 s, each answered by 
         time.sleep(max(0, start + 2 - time.monotonic()))
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
-check "the filesystem takes at most 32 MiB of unwritten data (#878)" 'set -- /sys/class/bdi/btrfs-*; grep . $1/strict_limit $1/max_bytes
-  [ $# = 1 ] && [ "$(cat $1/strict_limit)" = 1 ] && [ "$(cat $1/max_bytes)" -gt 0 ] && [ "$(cat $1/max_bytes)" -le $((40 << 20)) ]'
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
 check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
   s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |

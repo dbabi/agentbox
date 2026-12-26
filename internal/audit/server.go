@@ -41,7 +41,7 @@ const (
 	DefaultReserveBytes = 512 << 20
 	reserveSlack        = 1 << 30 // disk-full mode ends once free space is above the reserve plus 1 GiB
 	maxRecord           = 1 << 20
-	slowMs              = 2000 // the ACK of a record that the disk took this long for says so (#878)
+	slowMs              = 2000 // once the disk took this long for a record, the ACKs say so (#878)
 )
 
 // Server is agentbox-auditd: the only writer of the audit segments and taint.db.
@@ -88,6 +88,7 @@ type Server struct {
 	alerts  []string // alert reasons raised while the chain could take no record: ready writes them first
 
 	repeats map[sent]*repeats // each TAINT and CONNECT with a record in the last minute or so (#892)
+	slowest int64             // the longest that the disk took for a record, in ms (#878)
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -575,7 +576,7 @@ type Reply struct {
 	Subject *SubjectView     `json:"subject,omitempty"` // taint.subject
 	Op      *opView          `json:"op,omitempty"`
 	Head    *approval.Head   `json:"head,omitempty"`   // audit.head
-	SlowMs  int64            `json:"slowMs,omitempty"` // an ACK: how long the disk took for the record, from slowMs on (#878)
+	SlowMs  int64            `json:"slowMs,omitempty"` // an ACK: the longest that the disk took for a record so far, from slowMs on (#878)
 }
 
 // NACK codes.
@@ -866,8 +867,10 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		s.failed(err)
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
-	if ms := s.Boot() - start; ms >= slowMs {
-		rep.SlowMs = ms
+	// the slowest record so far, not this one: rootd so learns of a slow one of another producer's, and of one whose ACK it
+	// did not wait for
+	if s.slowest = max(s.slowest, s.Boot()-start); s.slowest >= slowMs {
+		rep.SlowMs = s.slowest
 	}
 	rep.OK, rep.Seq = true, seq
 	return rep

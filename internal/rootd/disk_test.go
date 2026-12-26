@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -33,7 +34,8 @@ func TestSlowDisk(t *testing.T) {
 	}
 	r := newKernelRig(t)
 	for i, boot := range []string{"boot-1", "boot-1", "boot-2"} {
-		r.s.tasks.boot = boot
+		r.s.tasks.boot, r.s.slowOnce = boot, sync.Once{} // a new rootd
+		r.s.slowDisk(3100)
 		r.s.slowDisk(3100)
 		n, want := 0, 1+i/2
 		for _, a := range r.records("ALERT", 0) {
