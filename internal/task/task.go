@@ -274,9 +274,9 @@ var Exports = map[string]string{
 		"\n[mcp_servers.agentbox]\ncommand = \"/usr/local/bin/agentbox\"\nargs = [\"mcp\"]\n",
 }
 
-// WriteExports makes ExportsDir/<agent> hold exactly Exports, the generated CLAUDE.md and AGENTS.md (ops.Exports, §8)
-// and the empty nohooks dir, root-owned and world-readable.
-func WriteExports(dir string) error {
+// WriteExports makes ExportsDir/<agent> hold exactly Exports, the generated instruction files with the standing text in
+// them (ops.Exports, §8) and the empty nohooks dir, root-owned and world-readable.
+func WriteExports(dir, text string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "nohooks"), 0o755); err != nil {
 		return err
 	}
@@ -286,7 +286,7 @@ func WriteExports(dir string) error {
 		}
 	}
 	all := maps.Clone(Exports)
-	for n, b := range ops.Exports() {
+	for n, b := range ops.Exports(text) {
 		all[n] = string(b)
 	}
 	for n, c := range all {

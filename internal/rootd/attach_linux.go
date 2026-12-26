@@ -85,7 +85,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		return
 	}
 	s.live.Store(r.Name, id)
-	defer s.live.Delete(r.Name)
+	// not Delete: once this block is gone, the agent's next attach has its own mark (#954)
+	defer s.live.CompareAndDelete(r.Name, id)
 	unblock := func() { attach.End(s.db, r.Name, id, nil) } // nothing ran: no scan to wait for
 	// after live has the session: the nightly raises its flag before it looks there (#744)
 	if rep := s.rebootPending(); rep != nil {
@@ -196,8 +197,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	if err == nil {
 		sess, err = attach.Prepare(root, id, r.Name, r.CLI, r.Argv, uid, gid, slave.Name(), r.Term)
 	}
-	defer attach.RemoveRun(p)
 	if err != nil {
+		attach.RemoveRun(p)
 		if master != nil {
 			master.Close()
 			slave.Close()
@@ -281,6 +282,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
+	if gone == nil {
+		attach.RemoveRun(p) // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+	}
 
 	tokens, serr := seen.All()
 	serr = errors.Join(werr, serr)

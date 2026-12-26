@@ -177,6 +177,7 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":5,"method":"file.delete","params":{}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":6,"method":"secret.set","params":{"name":"k","value":"sk-live-1"}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":7,"method":"os.update"}`, "UNKNOWN_OP", ""},
+		{`{"jsonrpc":"2.0","id":9,"method":"procedural.set","params":{"body":"sk-live-2"}}`, "UNKNOWN_OP", ""}, // only a human sets the standing text (#954)
 		{`{"jsonrpc":"2.0","id":8,"method":"memory.write","params":{"scope":"agent/claude","title":"t","body":"b"}}`, "UNKNOWN_OP", ""},
 	} {
 		r := call(t, s, tk, c.req)
@@ -747,7 +748,7 @@ func TestTaintSelf(t *testing.T) {
 	}
 	var got []map[string]any
 	var nack error
-	s.Taint = func(rec map[string]any) error { got = append(got, rec); return nack }
+	s.Audit = func(rec map[string]any) error { got = append(got, rec); return nack }
 	for _, p := range []string{`{}`, `{"source":"proxy:evil.example:443"}`, `{"source":"cache:go","subject":"task:T2"}`, `{"source":"cache:go","x":1}`} {
 		if r := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.taint_self","params":`+p+`}`); r.Error == nil || r.Error.Code != -32602 {
 			t.Errorf("params %s: %+v", p, r)

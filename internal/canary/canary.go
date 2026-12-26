@@ -1,8 +1,8 @@
 // Package canary is the per-task canary secret (#105). rootd mints one at task.start and plants it where a task looks
 // for credentials: the LLM key slot, GITHUB_TOKEN, ~/.netrc and gh's hosts.yml. It is no credential for anything. The
-// points where a task's output leaves the box scan for it: git pre-receive, the gh.* binders and the keys broker's
-// model requests (bus.send and memory.write when they land, #292), and a hit means the task tried to send a credential
-// out.
+// points where a task's text leaves the box or goes to another task scan for it: git pre-receive, the gh.* binders, the
+// keys broker's model requests, and agentboxd for bus messages, memory writes and the output that the task posts (#292). A
+// hit means the task tried to send a credential out.
 // It is a detection aid, not a guarantee: an encoding Scan doesn't cover (a cipher, compression) is missed.
 package canary
 

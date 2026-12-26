@@ -29,7 +29,7 @@ func cmdPolicy(args []string) error {
 		if *file == "" {
 			return adminCall(map[string]any{"op": "policy.check"}, "policy check")
 		}
-		b, err := readPolicyFile(*file)
+		b, err := readUpTo(*file, policy.MaxCustom)
 		if err != nil {
 			return err
 		}
@@ -53,7 +53,7 @@ func cmdPolicy(args []string) error {
 		if *file == "" {
 			return errors.New("policy set: --file is required (--file /dev/null restores Appendix D alone)")
 		}
-		b, err := readPolicyFile(*file)
+		b, err := readUpTo(*file, policy.MaxCustom)
 		if err != nil {
 			return err
 		}
@@ -66,12 +66,12 @@ func cmdPolicy(args []string) error {
 	return fmt.Errorf("policy: unknown subcommand %q", args[0])
 }
 
-// readPolicyFile reads at most one byte past policy.MaxCustom, so Load refuses a longer file by its length.
-func readPolicyFile(p string) ([]byte, error) {
+// readUpTo reads at most one byte past limit, so the check of what it returns refuses a longer file by its length.
+func readUpTo(p string, limit int64) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, policy.MaxCustom+1))
+	return io.ReadAll(io.LimitReader(f, limit+1))
 }
