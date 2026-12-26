@@ -278,6 +278,50 @@ func TestCedarHopLimit(t *testing.T) {
 	}
 }
 
+// #951, B-G11: auditd tells agentboxd since when each subject of a task's set is tainted, and no task learns it. The replies to
+// ask.status and ask.quote, a refusal of the gate's own and one that rootd sends back hold neither the word nor the time, in
+// ms or in s, though agentboxd asked auditd for each of them and got it.
+func TestNoTaskLearnsSince(t *testing.T) {
+	const s0 = "1798099200" // in s, so in ms too
+	set, err := policy.Load([]byte(`@id("gate-no-taint") forbid(principal, action in [Agentbox::Action::"repo.create", Agentbox::Action::"app.status"], resource) when { context.tainted };`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
+		switch r["name"] {
+		case "ask.status":
+			return []byte(`{"ok":true,"result":{"asks":{"max":3,"used":0,"granted":0,"open":0,"openBatch":0,"left":3},"taint":{"tainted":true,"workspaceBound":true},"open":[]}}`), nil
+		case "ask.quote":
+			return quoteReply(1), nil
+		}
+		b, _ := json.Marshal(map[string]any{"ok": false, "denial": r["cedar"].(map[string]any)["denial"]})
+		return b, nil
+	}, func(s *Server) {
+		s.TaintGet = func(string) ([]byte, error) {
+			asked++
+			return []byte(`{"ok":true,"view":{"holder":"task:T1","subjects":[{"subject":"task:T1","tainted":true,"epoch":1,"since":` + s0 + `123},` +
+				`{"subject":"workspace:claude#1","tainted":true,"epoch":5,"since":` + s0 + `456}],"writers":[{"holder":"task:T1","kind":"task","workspace":"workspace:claude#1"}]}}`), nil
+		}
+	})
+	s.Policy.Store(set)
+	for _, c := range []struct{ method, params, holds string }{
+		{"ask.status", `{}`, `"tainted":true`},
+		{"ask.quote", `{"ops":[{"name":"repo.create","args":{"name":"lib"}}]}`, `"items":[`},
+		{"app.status", `{"app":"web"}`, `"DENIED_POLICY"`},
+		{"repo.create", `{"name":"lib"}`, `"DENIED_POLICY"`},
+	} {
+		asked = 0
+		b := string(s.call(tk, []byte(`{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)))
+		if asked != 1 || !strings.Contains(b, c.holds) {
+			t.Errorf("%s: %d taint.get, reply %s", c.method, asked, b)
+		}
+		if strings.Contains(b, "since") || strings.Contains(b, s0) {
+			t.Errorf("%s tells the task since when it is tainted: %s", c.method, b)
+		}
+	}
+}
+
 // #348: Cedar's resources as the gate builds them: ResourcesFor's and a Domain lowercased with one trailing dot
 // removed. #746: every named app is the executor's own, App::"<executor>/<app>", whatever its name, and a clean path's
 // app under /srv/<app>/ too; on a test box the names in MissingApps (AGENTBOX_TEST_MISSING_APPS) are the missing app,
