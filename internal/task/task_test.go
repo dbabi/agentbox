@@ -65,6 +65,14 @@ func TestArgv(t *testing.T) {
 			t.Errorf("argv has %q", bad)
 		}
 	}
+	for i, v := range a[1:] { // agentboxd's databases are in no bind, nor is a directory above them (#34)
+		src, _, _ := strings.Cut(v, ":")
+		for _, d := range []string{"/var/lib/agentbox/memory", "/var/lib/agentbox/state"} {
+			if a[i] == "-v" && (strings.HasPrefix(d+"/", src+"/") || strings.HasPrefix(src, d+"/")) {
+				t.Errorf("bind %s has %s", v, d)
+			}
+		}
+	}
 	if n := strings.Count(s, "systemd-run"); n != 1 {
 		t.Errorf("%d systemd-run calls", n)
 	}

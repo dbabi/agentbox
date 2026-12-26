@@ -117,6 +117,8 @@ func TestBatchAdmission(t *testing.T) {
 			it("gh.issue.comment", map[string]any{"remote": "origin", "number": 7, "body": "b"})}, want: "ADMISSION_REJECTED{batch_shape} -", charged: true},
 		{name: "a member and an app read", shape: "push+pr", members: []any{bpush("origin", bref, oidA), it("app.logs", map[string]any{"app": "a"})},
 			want: "ADMISSION_REJECTED{batch_shape} -", charged: true},
+		{name: "a push and a fact", shape: "push+pr", members: []any{bpush("origin", bref, oidA),
+			it("memory.write", map[string]any{"scope": "project/app", "title": "t", "body": "b"})}, want: "ADMISSION_REJECTED{batch_shape} -", charged: true},
 		{name: "a reply past 16 KiB", shape: "push+reply", members: []any{bpush("origin", bref, oidA), breply("origin", 7, strings.Repeat("x", 16<<10+1))},
 			want: "ADMISSION_REJECTED{batch_text_cap} -", charged: true},
 		{name: "Cedar's Deny of ask.batch", shape: "push+pr", members: pushPR, want: "DENIED_POLICY -", charged: true, send: func(task string) reply {
@@ -274,6 +276,7 @@ func TestBatchCedar(t *testing.T) {
 		"null":                        {"ask.batch", "", "null"},
 		"an ask with no cause":        {"ask.batch", "", "[" + run + `,{"outcome":"ask","cause":"","denial":null}]`},
 		"a digest in a member":        {"ask.batch", "", "[" + run + `,{"outcome":"run","cause":"","denial":null,"policyDigest":"` + appendixD().Digest() + `"}]`},
+		"a price on a member":         {"ask.batch", "", "[" + run + `,{"outcome":"run","cause":"","denial":null,"price":{"cost":"run","reason":""}}]`},
 		"another op's denial":         {"ask.batch", "", "[" + run + `,{"outcome":"deny","cause":"","denial":` + string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "repo.push", By: "cedar", Rule: "cedar.custom"}).JSON()) + `}]`},
 		"a floor denial":              {"ask.batch", "", "[" + run + `,{"outcome":"deny","cause":"","denial":` + string(ops.Deny(ops.Busy, "", ops.Slots{Op: "gh.pr.create", By: "floor"}).JSON()) + `}]`},
 		"itemsCedar on ask.batch":     {"ask.batch", two, ""},

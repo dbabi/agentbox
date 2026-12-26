@@ -24,6 +24,8 @@ import (
 //
 // #950: agentboxd opens state.db before it asks for the list, and doesn't start without it. What it prints names the file
 // and what mends it. Exit status 78, for a setting that reads back wrong, is the one systemd doesn't start again.
+//
+// #34: agentboxd starts without memory.db, and says why no operation on shared memory works.
 func TestServiceStartNeedsLiveTasks(t *testing.T) {
 	if a := os.Getenv("AGENTBOX_START_CHILD"); a != "" {
 		var args []string
@@ -67,9 +69,9 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(dir, "state.db")
+	state, facts := filepath.Join(dir, "state.db"), filepath.Join(dir, "memory.db")
 	agentboxd := func(rootd, state string, more ...string) []string {
-		return append([]string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd, "--state-db", state}, more...)
+		return append([]string{"agentboxd", "--gen-dir", gen, "--rootd-socket", rootd, "--state-db", state, "--memory-db", facts}, more...)
 	}
 	damaged := filepath.Join(dir, "damaged.db")
 	if err := os.WriteFile(damaged, []byte(strings.Repeat("no database ", 100)), 0o600); err != nil {
@@ -104,6 +106,10 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 			"start: agentboxd does not start without its database: " + damaged + " is damaged: "},
 		{"agentboxd, a database that has no WAL", "svc-gate", "", agentboxd(rootd, ":memory:"), 78,
 			"start: agentboxd: :memory:: a database setting reads back wrong: journal_mode is memory after journal_mode=WAL, refusing to start"},
+		{"agentboxd, a damaged memory.db", "svc-gate", `{"ok":true,"tasks":[]}`, agentboxd(rootd, state, "--memory-db", damaged), ready,
+			"no operation on shared memory works, and each tries to open it again: " + damaged + " is damaged: "},
+		{"agentboxd, a memory.db that has no WAL", "svc-gate", `{"ok":true,"tasks":[]}`, agentboxd(rootd, state, "--memory-db", ":memory:"), ready,
+			"no operation on shared memory works, and each tries to open it again: :memory:: a database setting reads back wrong: journal_mode is memory"},
 		{"the proxy, no rootd", "svc-proxy", "", []string{"proxy"}, 1, ""},
 		{"the broker stand-in, no rootd", "svc-keys", "", []string{"broker-stub", "--svc", "keys"}, 1, ""},
 	} {
@@ -118,8 +124,10 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 			t.Errorf("%s: status %d, want %d and %q; it printed:\n%s", tc.name, status, tc.status, tc.want, out)
 		}
 	}
-	if fi, err := os.Stat(state); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("state.db: %v %v, want mode 0600", fi, err)
+	for _, p := range []string{state, facts} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v, want mode 0600", p, fi, err)
+		}
 	}
 }
 

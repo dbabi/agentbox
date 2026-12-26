@@ -177,8 +177,8 @@ func (s *Server) authorize(t *task, o ops.Op, args map[string]any, sn snapshot, 
 // Batches, #357), from the request's one snapshot sn, as task.op's itemsCedar or membersCedar: {outcome, cause,
 // denial} in ops' order. Each is its op's own action, per chain member, with no decide. A quote's Deny is a price, so
 // it gets no DENY record; a member's is a refusal rootd may answer the batch with, so it gets Cedar's DENY record, as
-// the request's own does, and rootd's reply keeps its id. An op that agentboxd runs has its price too, {cost, reason}
-// (fate): only agentboxd can count and find facts. No batch holds one. An error is priceItem's.
+// the request's own does, and rootd's reply keeps its id. An op that agentboxd runs has its price in a quote too, {cost,
+// reason} (fate): only agentboxd can count and find facts. rootd takes none in a batch. An error is priceItem's.
 func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) ([]map[string]any, error) {
 	ms, _ := args["ops"].([]any)
 	out := make([]map[string]any, len(ms))
@@ -202,7 +202,7 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 			}
 			c["denial"] = ops.Deny(d.Code, d.What, ops.Slots{Op: o.Name, By: "cedar", Rule: d.Rule})
 		}
-		if !o.Rootd {
+		if !o.Rootd && !members {
 			f := (&ownCall{t: t, o: o, args: a, item: item, view: sn.view, cedar: d}).fate(nil)
 			c["price"] = map[string]any{"cost": f.cost, "reason": f.reason}
 		}

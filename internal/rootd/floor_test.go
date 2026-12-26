@@ -180,9 +180,10 @@ var ownReads = []string{"app.status", "ask.quote", "ask.status", "bus.agents.lis
 
 // #26 C-G5: testdata/c-g5-floor.golden pins the floor's outcome for every op an agent may call, clean and tainted, with
 // Cedar's Run: run, or the NEEDS_SIGNATURE an ask answers with, its code, reason and channel, after the finer reason
-// only humans see; repo.push for each standing push policy case. An op this release doesn't run says what a task gets
-// instead: rootd's FLOOR_NEVER{never_available}, or the gate's UNKNOWN_OP for an op only agentboxd runs. A tainted
-// repo.push is {tainted, cli}, a tainted file.write {tainted, cli_or_phone} and a clean gh.pr.create {signed, cli}.
+// only humans see; repo.push for each standing push policy case. An op that the floor never runs says what a task gets
+// instead: rootd's FLOOR_NEVER{never_available}, or for an op only agentboxd runs, its own answer, which is UNKNOWN_OP until
+// it is built. A tainted repo.push is {tainted, cli}, a tainted file.write {tainted, cli_or_phone} and a clean gh.pr.create
+// {signed, cli}.
 func TestFloorGolden(t *testing.T) {
 	exp := int64(1_800_000_900_000)
 	outcome := func(o ops.Op, tainted bool, push string) string {
@@ -203,6 +204,8 @@ func TestFloorGolden(t *testing.T) {
 		}
 		note := ""
 		switch {
+		case !o.Rootd && strings.HasPrefix(o.Name, "memory."):
+			note = "; agentboxd runs it, and it never asks"
 		case !o.Rootd:
 			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
 		case executors[o.Name] == nil && !o.TaintsOutput && !slices.Contains(ownReads, o.Name): // a read that taints has its effect in bindOp

@@ -395,7 +395,7 @@ func FuzzCall(f *testing.F) {
 			ok, deny := outcome(held.Ops[i].Name, held.Ops[i].Args, ic)
 			io, _ := ops.Lookup(held.Ops[i].Name)
 			keys := 3
-			if !io.Rootd { // agentboxd runs it, and prices it
+			if !io.Rootd && !hasMembers { // agentboxd runs it, and prices it
 				keys = 4
 				p, _ := ic["price"].(map[string]any)
 				cost, _ := p["cost"].(string)

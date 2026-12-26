@@ -53,18 +53,26 @@ func seenEpochs(s *server, task string) map[string]int64 {
 
 // runOp is r as an honest agentboxd forwards a request Cedar runs: its cedar object names s's policy set, Appendix D
 // alone for a test server that loaded none, and the task's taint epochs as they are now, and an ask.quote has a Run for
-// each item it prices (#356), an ask.batch for each member (#357).
+// each item it prices (#356), with the price of an op that agentboxd runs (gateItem), an ask.batch for each member (#357).
 func runOp(s *server, r request) request {
 	if s.policy.Load() == nil {
 		s.policy.Store(appendixD())
 	}
 	r.Cedar = cedarObj("run", "", nil, s.policy.Load().Digest(), seenEpochs(s, r.Task))
 	if r.Name == "ask.quote" || r.Name == "ask.batch" {
-		var req struct{ Ops []json.RawMessage }
+		var req struct {
+			Ops []struct {
+				Name string
+				Args map[string]any
+			}
+		}
 		json.Unmarshal(r.Args, &req)
 		items := make([]map[string]any, len(req.Ops))
-		for i := range items {
+		for i, m := range req.Ops {
 			items[i] = map[string]any{"outcome": "run", "cause": "", "denial": nil}
+			if r.Name == "ask.quote" {
+				items[i] = gateItem(m.Name, m.Args, items[i])
+			}
 		}
 		b, _ := json.Marshal(items)
 		if r.Name == "ask.quote" {
@@ -74,6 +82,46 @@ func runOp(s *server, r request) request {
 		}
 	}
 	return r
+}
+
+// gateItem is Cedar's outcome c for op name with args as an honest agentboxd sends it in itemsCedar: if agentboxd runs the op, with
+// its price, which follows the rules of the gate's fate (#34).
+func gateItem(name string, args, c map[string]any) map[string]any {
+	if o, ok := ops.Lookup(name); !ok || o.Rootd {
+		return c
+	}
+	price := func(cost, reason string) map[string]any {
+		c = maps.Clone(c)
+		c["price"] = map[string]any{"cost": cost, "reason": reason}
+		return c
+	}
+	scope, named := args["scope"].(string)
+	d, _ := c["denial"].(ops.Denial)
+	switch {
+	case c["outcome"] == "deny":
+		return price("deny", d.Code)
+	case name == "memory.write" && named && !strings.HasPrefix(scope, "agent/"):
+		return price("quarantine", "shared_scope")
+	case c["outcome"] == "run":
+		return price("run", "")
+	case name == "memory.write":
+		return price("quarantine", "tainted")
+	}
+	return price("deny", ops.DeniedPolicy.String())
+}
+
+// gateReply is agentboxd's reply to a submit of op name that costs what its item c says (gateItem).
+func gateReply(name string, c map[string]any) reply {
+	d, _ := c["denial"].(ops.Denial)
+	switch cost := c["price"].(map[string]any)["cost"]; {
+	case cost == "run":
+		return reply{"ok": true}
+	case cost == "quarantine":
+		d = ops.Deny(ops.MemoryQuarantined, "", ops.Slots{Op: name, By: "gate"})
+	case c["outcome"] == "ask": // a forget: nobody could answer it
+		d = ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: name, By: "cedar", Rule: "cedar.custom"})
+	}
+	return reply{"ok": false, "denial": d}
 }
 
 // cedarOp is g's task sending op name with args and Cedar's outcome, cause and denial, under the policy set digest,
