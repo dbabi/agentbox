@@ -605,7 +605,8 @@ type server struct {
 	// can't match the versions the session rotated away, so it doesn't lift that block alone
 	watched sync.Map
 	// checks is agent -> one control-path check at a time (controls, #920)
-	checks keyLocks
+	checks  keyLocks
+	reviews reviews // the open taint.review calls (review.go, #165)
 
 	// the qgroup fence (checkQuota); fenceMu also guards alerted
 	fenced       atomic.Bool
@@ -706,14 +707,18 @@ const drainTimeout = 60 * time.Second
 // expiryTick is how often rootd moves the asks past their window to expired (§5.4 Expiry, #349).
 const expiryTick = 30 * time.Second
 
-// drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. It
-// reports whether they all ended.
+// drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. A review
+// ends now, and deletes its snapshot (#165). It reports whether they all ended.
 // shortcut: an attach session is not waited for; its block stays, the next start stops it, and attach rescan lifts it.
 func (s *server) drain(d time.Duration) bool {
 	s.stopping.Store(true)
 	log.Printf("stop: new requests get stopping; waiting up to %v for those in flight", d)
 	done := make(chan struct{})
-	go func() { s.reqs.Lock(); close(done) }()
+	go func() {
+		s.reviews.end(errStopping, func(*openReview) bool { return true })
+		s.reqs.Lock()
+		close(done)
+	}()
 	select {
 	case <-done:
 		return true
@@ -847,6 +852,7 @@ type request struct {
 	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
 	AckControlChanges string `json:"ackControlChanges,omitempty"`
 	AckRestart        bool   `json:"ackRestart,omitempty"`
+	Subject           string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
 	// go.private.set (§5.3)
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key

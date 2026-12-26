@@ -1,0 +1,472 @@
+package rootd
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"agentbox/internal/escape"
+	"agentbox/internal/gitdir"
+	"agentbox/internal/rootd/attach"
+	"agentbox/internal/wsfs"
+)
+
+// What a review of a workspace shows (#165; ARCHITECTURE.md §7 step 1, §5.4 steps 3 and 5): all that differs between the base,
+// which is the snapshot of the last clear, and S, the reviewed one. It leaves nothing out in silence: past a limit on paths or
+// time the review ends, and a file whose content doesn't show is named and counted. Whatever a task wrote ends its line or is
+// indented by four spaces, so it never passes for a line of agentbox's.
+
+// class is why a review shows a path. It is also the order in which the content of files is read, and gets its room.
+type class uint8
+
+const (
+	control class = iota // a control path
+	project              // any other file
+	gitLog               // a log of git's: its new lines
+	gitOwn               // any other file of git's own: only that it changed
+)
+
+const notShown = "content not shown"
+
+// change is one path that a review shows: what became of it, and what shows of that.
+type change struct {
+	rel    string // in the workspace, as a task wrote it
+	verb   string // add, change or delete; "" for a log, and for a path that only became a control path or is none any more
+	class  class
+	dir    bool
+	words  string // what its line says before the path
+	more   string // lines below that: a link's target, attributes
+	text   string // and then the diff of its content
+	hidden bool   // the content doesn't show
+	file   *sides // of a file, until all of its class are read
+}
+
+func (c *change) path() string {
+	if c.dir {
+		return shownPath(c.rel) + "/"
+	}
+	return shownPath(c.rel)
+}
+
+// line is the change's own line, with words before the path.
+func (c *change) line(words string) string {
+	if s := strings.Trim(c.verb+" "+words, " "); s != "" {
+		return s + ": " + c.path() + "\n"
+	}
+	return c.path() + "\n"
+}
+
+// sides are the size and the SHA-256 of a file in the base and in S: size -1 for no file, no sum for one that wasn't read.
+type sides struct {
+	words string // what the file's line says beside these
+	size  [2]int64
+	sum   [2]string
+}
+
+func (s *sides) String() string {
+	one := func(t int, was string) string {
+		if s.size[t] < 0 {
+			return ""
+		}
+		if s.sum[t] != "" {
+			return fmt.Sprintf("%s%d bytes, sha256 %s", was, s.size[t], s.sum[t])
+		}
+		return fmt.Sprintf("%s%d bytes", was, s.size[t])
+	}
+	return comma(one(1, ""), one(0, "was "))
+}
+
+func comma(words ...string) string {
+	return strings.Join(slices.DeleteFunc(words, func(w string) bool { return w == "" }), ", ")
+}
+
+// many is n of a thing.
+func many(n int64, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
+}
+
+// meta is what a line shows of an entry beside its content.
+type meta struct {
+	mode     fs.FileMode // with the type and the setuid, setgid and sticky bits
+	uid, gid uint32
+	target   string // of a link
+	attrs    []attribute
+}
+
+// attribute is an extended attribute, with how its value starts.
+type attribute struct {
+	name, start string
+	size        int
+	sum         [sha256.Size]byte
+}
+
+func (m *meta) attr(name string, v []byte) error {
+	m.attrs = append(m.attrs, attribute{name, string(v[:min(len(v), attrShown)]), len(v), sha256.Sum256(v)})
+	return nil
+}
+
+func readMeta(e wsfs.Entry) (*meta, error) {
+	m := &meta{mode: e.Mode | e.Special, uid: e.UID, gid: e.GID}
+	if e.Mode&fs.ModeSymlink != 0 {
+		var err error
+		if m.target, err = e.Readlink(); err != nil {
+			return nil, err
+		}
+	}
+	return m, e.Attrs(m.attr)
+}
+
+// said is what a review says of a path beside its content, whose metadata is old in the base, nil if it isn't there, and new in
+// S: the words of its line and the lines below it. A new path's owner shows unless it is owner. moved is whether the two differ.
+func said(old, new *meta, owner [2]uint32) (words, more string, moved bool) {
+	var ws []string
+	say := func(format string, args ...any) { ws = append(ws, fmt.Sprintf(format, args...)) }
+	var b strings.Builder
+	below := func(format string, args ...any) { fmt.Fprintf(&b, "    "+format+"\n", args...) }
+	kind := kindOf(new.mode)
+	other := old != nil && old.mode.Type() != new.mode.Type()
+	switch {
+	case other:
+		say("now a %s", kind)
+	case kind != "file":
+		say("%s", kind)
+	}
+	moved = old == nil || other
+	switch {
+	case kind == "link": // the mode of a link means nothing
+	case moved:
+		say("mode %s", octal(new.mode))
+	case old.mode != new.mode:
+		say("mode %s, was %s", octal(new.mode), octal(old.mode))
+		moved = true
+	}
+	switch at := [2]uint32{new.uid, new.gid}; {
+	case old == nil && at != owner:
+		say("owner %d:%d", new.uid, new.gid)
+	case old != nil && at != [2]uint32{old.uid, old.gid}:
+		say("owner %d:%d, was %d:%d", new.uid, new.gid, old.uid, old.gid)
+		moved = true
+	}
+	if other {
+		say("was a %s", kindOf(old.mode))
+	}
+	if old == nil {
+		old = &meta{}
+	}
+	if old.target != new.target {
+		if moved = true; new.target != "" {
+			below("to: %s", shownPath(new.target))
+		}
+		if old.target != "" {
+			below("was to: %s", shownPath(old.target))
+		}
+	}
+	had := map[string]attribute{}
+	for _, a := range old.attrs {
+		had[a.name] = a
+	}
+	n := b.Len()
+	for _, a := range new.attrs {
+		was, changed := had[a.name]
+		delete(had, a.name)
+		if changed && was == a {
+			continue
+		}
+		if changed {
+			below("attribute, changed: %s", shownPath(a.name))
+		} else {
+			below("attribute, new: %s", shownPath(a.name))
+		}
+		size := many(int64(a.size), "byte")
+		if a.size > len(a.start) {
+			size += fmt.Sprintf(", of which the first %d", len(a.start))
+		}
+		start, _ := escape.String(a.start)
+		below("    %s: %s", size, start)
+	}
+	for _, name := range slices.Sorted(maps.Keys(had)) {
+		below("attribute, gone: %s", shownPath(name))
+	}
+	if b.Len() > n {
+		if moved = true; old.mode != 0 {
+			say("attributes")
+		}
+	}
+	return strings.Join(ws, ", "), b.String(), moved
+}
+
+func kindOf(m fs.FileMode) string {
+	switch m.Type() {
+	case 0:
+		return "file"
+	case fs.ModeDir:
+		return "directory"
+	case fs.ModeSymlink:
+		return "link"
+	case fs.ModeNamedPipe:
+		return "FIFO"
+	case fs.ModeSocket:
+		return "socket"
+	}
+	return "device"
+}
+
+// octal is a mode as chmod takes it.
+func octal(m fs.FileMode) string {
+	n := uint32(m.Perm())
+	for i, b := range []fs.FileMode{fs.ModeSticky, fs.ModeSetgid, fs.ModeSetuid} {
+		if m&b != 0 {
+			n |= 0o1000 << i
+		}
+	}
+	return fmt.Sprintf("%04o", n)
+}
+
+// turned is whether only one of the two manifests names a path that both trees have.
+type turned uint8
+
+const (
+	asBefore turned = iota
+	nowControl
+	noControl
+)
+
+func (t turned) String() string {
+	return [...]string{"", "now a control path", "no longer a control path"}[t]
+}
+
+// gitPart is what changed in one git dir.
+type gitPart struct {
+	fresh, gone bool // the git dir itself is new, or gone
+	moves       []string
+	objects     int64
+	files       map[string]bool // what else changed, in agentbox's words: a line has what a task wrote at its end alone
+}
+
+// changed notes that the file of git's own at rest changed.
+func (g *gitPart) changed(rest string) {
+	top, _, _ := strings.Cut(rest, "/")
+	if gitdir.IsLog(rest) && top != "logs" {
+		top = "*HEAD files" // a task chose the name
+	}
+	g.files[top] = true
+}
+
+// moved is how many refs, HEADs and stash entries of the git dir are new, moved or gone: a git dir that is gone is one.
+func (g *gitPart) moved() int64 {
+	if g.gone {
+		return 1
+	}
+	return int64(len(g.moves))
+}
+
+// line is what the approval has of the git dir dir: how much moved in it.
+func (g *gitPart) line(dir string) string {
+	if g.gone {
+		return "git dir, gone: " + shownPath(dir) + "/"
+	}
+	return "git dir, " + many(g.moved(), "ref") + " moved, " + many(g.objects, "new object") + ": " + shownPath(dir) + "/"
+}
+
+// lines are what a review shows of the git dir dir.
+func (g *gitPart) lines(dir string) string {
+	at := ": " + shownPath(dir) + "/\n"
+	if g.gone {
+		return "git dir, gone" + at
+	}
+	words, changed := "git dir", "changed "
+	if g.fresh {
+		words, changed = "new git dir", "new "
+	}
+	if g.objects > 0 {
+		words, changed = words+", "+many(g.objects, "new object"), "also "+changed
+		delete(g.files, "objects")
+	}
+	if len(g.moves) > 0 { // which have their lines
+		delete(g.files, "refs")
+		delete(g.files, "HEAD")
+	}
+	if fs := slices.Sorted(maps.Keys(g.files)); len(fs) > 0 {
+		last := len(fs) - 1
+		words += ", " + changed + strings.Join(fs[:last], ", ")
+		if last > 0 {
+			words += " and "
+		}
+		words += fs[last]
+	}
+	var b strings.Builder
+	b.WriteString(words + at)
+	for _, m := range g.moves {
+		b.WriteString("    " + m + "\n")
+	}
+	return b.String()
+}
+
+// reviewed is what a review found.
+type reviewed struct {
+	digest                  string // S's tree digest
+	added, changed, deleted int64
+	notShown                int64
+	moves, objects          int64
+	controlDigest           string   // "" if no control path changed
+	diff                    string   // the paths alone, for the approval
+	hidden, git             []string // lines
+	control, files, logs    []*change
+}
+
+// finish makes the parts of the page of what the review found. digest is S's tree digest.
+func (r *reading) finish(digest string) (*reviewed, error) {
+	p := &reviewed{digest: digest}
+	var diff folded
+	dirs := map[string]bool{}
+	for t := range r.git {
+		for dir := range r.git[t] {
+			dirs[dir] = true
+		}
+	}
+	gits := slices.SortedFunc(maps.Keys(dirs), order)
+	for _, dir := range gits {
+		g, old, new := r.part(dir), r.git[0][dir], r.git[1][dir]
+		if g.fresh, g.gone = old == nil, new == nil; !g.gone {
+			g.moves = gitdir.Moves(old, new)
+		}
+		delete(r.git[0], dir)
+		delete(r.git[1], dir)
+		if !g.fresh && !g.gone && len(g.moves) == 0 && g.objects == 0 && len(g.files) == 0 {
+			continue
+		}
+		lines := g.lines(dir)
+		if err := cmp.Or(r.l.Err(r.roots[1], dir), r.count(dir, cost(lines))); err != nil {
+			return nil, err
+		}
+		p.git, p.moves, p.objects = append(p.git, lines), p.moves+g.moved(), p.objects+g.objects
+		diff.line(false, g.line(dir))
+	}
+	// stable, because a path that is another thing now has two changes
+	slices.SortStableFunc(r.changes, func(a, b *change) int { return order(a.rel, b.rel) })
+	in := map[string]int64{} // how many files of a directory have no content that shows
+	for _, c := range r.changes {
+		if c.hidden {
+			in[path.Dir(c.rel)]++
+			p.notShown++
+		}
+	}
+	h := sha256.New()
+	for _, c := range r.changes {
+		if dir := path.Dir(c.rel); c.hidden && in[dir] > 0 {
+			line := c.line(strings.TrimSuffix(c.words, ", "+notShown))
+			if in[dir] > dirNamed {
+				line = many(in[dir], "file") + " of one directory: " + shownPath(dir) + "/\n"
+				in[dir] = 0
+			}
+			if err := r.count(c.rel, cost(line)); err != nil {
+				return nil, err
+			}
+			p.hidden = append(p.hidden, line)
+		}
+		ctl := c.class == control
+		switch {
+		case c.class == gitLog:
+			p.logs = append(p.logs, c)
+			continue
+		case ctl:
+			p.control = append(p.control, c)
+			v, ok := r.named(1, c.rel)
+			attach.WriteState(h, c.rel, v, ok)
+		default:
+			p.files = append(p.files, c)
+		}
+		switch c.verb {
+		case "add":
+			p.added++
+			diff.one(c.verb, c.rel, c.dir, ctl)
+		case "delete":
+			p.deleted++
+			diff.one(c.verb, c.rel, c.dir, ctl)
+		case "change":
+			p.changed++
+			diff.line(ctl, diffLine(c.verb, c.rel, 1, 0, false))
+		default:
+			diff.line(ctl, diffLine(r.turned(c.rel).String()+":", c.rel, 1, 0, false))
+		}
+	}
+	p.diff = diff.text()
+	if len(p.control) > 0 {
+		for _, dir := range gits {
+			g := r.part(dir)
+			if g.gone {
+				g.moves = []string{"gone"}
+			}
+			for _, m := range g.moves {
+				fmt.Fprintf(h, "%q\n", dir+"/: "+m)
+			}
+		}
+		io.WriteString(h, digest)
+		p.controlDigest = hex.EncodeToString(h.Sum(nil))
+	}
+	return p, nil
+}
+
+// controlPart is the name of the part with the changed control paths, which the CLI lists again before it asks.
+const controlPart = "changed control paths"
+
+// page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out.
+func (p *reviewed) page(out func(part, text string) error) error {
+	list := func(cs []*change, last string) iter.Seq[string] {
+		return func(yield func(string) bool) {
+			for _, c := range cs {
+				if !yield(c.line(c.words)+c.more) || !yield(c.text) {
+					return
+				}
+			}
+			if len(cs) > 0 {
+				yield(last)
+			}
+		}
+	}
+	n := 0 // lines of logs
+	for _, c := range p.logs {
+		n += strings.Count(c.text, "\n")
+	}
+	for _, part := range []struct {
+		name, count string
+		lines       iter.Seq[string]
+	}{
+		{notShown, ": " + many(p.notShown, "high-risk item"), slices.Values(p.hidden)},
+		{controlPart, fmt.Sprintf(": %d", len(p.control)), list(p.control, "digest of this list: "+p.controlDigest+"\n")},
+		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
+		{"files", "", list(p.files, "")},
+		{"git logs", ": " + many(int64(n), "new line"), list(p.logs, "")},
+	} {
+		heading := "== " + part.name + part.count + " ==\n"
+		for s := range part.lines {
+			if err := out(part.name, heading+s); err != nil {
+				return err
+			}
+			heading = ""
+		}
+	}
+	return nil
+}
+
+// order is before as a comparison.
+func order(a, b string) int {
+	switch {
+	case a == b:
+		return 0
+	case before(a, b):
+		return -1
+	}
+	return 1
+}

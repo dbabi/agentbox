@@ -197,6 +197,8 @@ func (s *server) serve(name string, c *net.UnixConn) {
 					c.Write(encode(stopped(name, r)))
 				case r.Op == "audit.export":
 					s.export(c)
+				case r.Op == "taint.review":
+					s.review(c, p, r, buf[i+1:])
 				default:
 					s.attach(c, r, buf[i+1:])
 				}

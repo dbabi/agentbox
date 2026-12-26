@@ -1,0 +1,604 @@
+package rootd
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"agentbox/internal/audit"
+	"agentbox/internal/ids"
+	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
+	"agentbox/internal/secrets"
+	"agentbox/internal/wsfs"
+)
+
+// The review of a workspace before its taint is cleared (#165; ARCHITECTURE.md §7 step 1), agentbox taint review: the stream call
+// taint.review on rootd-admin.sock. rootd takes a read-only snapshot S of the workspace, sends what changed in it since the
+// snapshot of the last clear, the base (reviewtree.go, reviewpage.go), and waits for the human's answer. An answer that accepts the
+// changed control paths makes one pending taint.clear of S, for an approver to sign. The review itself clears nothing, and
+// without that row it leaves nothing.
+
+// What a review takes at most (vars: tests shorten and lower them).
+var (
+	reviewWait    = 2 * time.Hour // for the answer
+	reviewSend    = time.Minute   // for the client to take one message
+	reviewTime    = wsfs.MaxTime  // for all that it reads
+	reviewEntries = wsfs.MaxEntries
+	reviewLines   = wsfs.MaxLines
+)
+
+const (
+	reviewKind = "clean-baseline" // S's kind, whatever becomes of it
+	pathsNamed = 50               // changed control paths that a refusal names
+	maxText    = 64 << 10         // of the page, in one message
+	maxAnswer  = 4 << 10          // of the client's second line
+)
+
+// ReviewHead is the first message of a review: what it is about, and its numbers. The times are Unix ms.
+type ReviewHead struct {
+	Subject       string `json:"subject"`
+	Snapshot      string `json:"snapshot"`
+	Base          string `json:"base,omitempty"` // none: the empty tree
+	BaseClearedAt int64  `json:"baseClearedAt,omitempty"`
+	Epoch         int64  `json:"epoch"`
+	Since         int64  `json:"since"`
+	Source        string `json:"source"` // as agentbox status prints it
+	Added         int64  `json:"added"`
+	Changed       int64  `json:"changed"`
+	Deleted       int64  `json:"deleted"`
+	NotShown      int64  `json:"notShown"`
+	ControlPaths  int64  `json:"controlPaths"`
+	ControlDigest string `json:"controlDigest,omitempty"`
+	GitMoves      int64  `json:"gitMoves"`
+	NewObjects    int64  `json:"newObjects"`
+	HighRisk      int64  `json:"highRisk"` // the number that the approver types
+	Mismatch      int64  `json:"mismatch"` // 0 until #35
+	Branches      []any  `json:"branches"` // empty until #956
+}
+
+// reviewRefusal ends a review with one of ops.ReviewRefusals.
+type reviewRefusal struct{ word, detail string }
+
+func (r *reviewRefusal) Error() string {
+	if s := ops.ReviewRefusals[r.word]; r.detail == "" {
+		return s
+	} else {
+		return s + ": " + r.detail
+	}
+}
+
+// Why a review ends without an answer of its own.
+var (
+	errReviewEnded = &reviewRefusal{word: "review_ended"}
+	errHungUp      = errors.New("the client is gone")
+	errStopping    = errors.New("rootd is stopping")
+)
+
+// openReview is one taint.review, from its request to its end.
+type openReview struct {
+	c    net.Conn
+	ctx  context.Context // done once it has to end, with the cause
+	stop context.CancelCauseFunc
+	mu   sync.Mutex    // the end, and the deadlines of c
+	ws   string        // once it makes its snapshot; under reviews.mu
+	done chan struct{} // closed once it left nothing behind but a pending clear
+}
+
+// end ends the review because of why, unless it had to end already. What waits for its client returns at once.
+func (v *openReview) end(why error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.ctx.Err() == nil {
+		v.stop(why)
+		v.c.SetDeadline(time.Unix(1, 0))
+	}
+}
+
+// within gives the next read or write on the client's connection the time d, unless the review has to end.
+func (v *openReview) within(set func(time.Time) error, d time.Duration) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.ctx.Err() != nil {
+		return context.Cause(v.ctx)
+	}
+	return set(time.Now().Add(d))
+}
+
+func (v *openReview) send(r reply) error {
+	if err := v.within(v.c.SetWriteDeadline, reviewSend); err != nil {
+		return err
+	}
+	if _, err := v.c.Write(encode(r)); err != nil {
+		return cmp.Or(context.Cause(v.ctx), errHungUp) // a client that takes nothing for reviewSend is as good as gone
+	}
+	return nil
+}
+
+// last sends the review's last message. It ends the review first, so nothing cuts the message short.
+func (v *openReview) last(r reply) {
+	v.mu.Lock()
+	v.stop(nil)
+	v.c.SetWriteDeadline(time.Now().Add(replyTimeout))
+	v.mu.Unlock()
+	v.c.Write(encode(r))
+}
+
+// reviews are the open ones.
+type reviews struct {
+	mu   sync.Mutex
+	open map[*openReview]bool
+	turn keyLocks // one key, "": rootd reads for one review at a time, and holds what it read until it is sent
+}
+
+// end ends the reviews that which names, and waits until each has cleaned up.
+func (r *reviews) end(why error, which func(*openReview) bool) {
+	r.mu.Lock()
+	var old []*openReview
+	for v := range r.open {
+		if which(v) {
+			old = append(old, v)
+		}
+	}
+	r.mu.Unlock()
+	for _, v := range old {
+		v.end(why)
+		<-v.done
+	}
+}
+
+// review is taint.review{subject} on c, from p: the head, the page and end, then the client's one answer {pend, ackControlChanges?}
+// and the pending clear that it made. rest is what the client sent after its request.
+func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
+	v := &openReview{c: c, done: make(chan struct{})}
+	v.ctx, v.stop = context.WithCancelCause(context.Background())
+	defer v.stop(nil)
+	s.reviews.mu.Lock()
+	stopping := s.stopping.Load() // before drain ends the open ones, which this one is then among, or after
+	if !stopping {
+		if s.reviews.open == nil {
+			s.reviews.open = map[*openReview]bool{}
+		}
+		s.reviews.open[v] = true
+	}
+	s.reviews.mu.Unlock()
+	if stopping {
+		v.last(stopped(sockAdmin, r))
+		return
+	}
+	defer func() {
+		s.reviews.mu.Lock()
+		delete(s.reviews.open, v)
+		s.reviews.mu.Unlock()
+		close(v.done)
+	}()
+	if p.gone != nil {
+		go func() {
+			if p.gone(v.ctx.Done()) {
+				v.end(errHungUp)
+			}
+		}()
+	}
+	rep, drop, err := s.runReview(v, p, r.Subject, rest)
+	defer drop()
+	var no *reviewRefusal
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		pe.Path = secrets.Clean(pe.Path)
+	}
+	switch {
+	case err == nil:
+		v.last(rep)
+	case errors.As(err, &no):
+		log.Printf("taint.review: refused: %s", no.word)
+		v.last(reply{"ok": false, "reason": no.word, "error": no.Error()})
+	case errors.Is(err, errHungUp):
+		log.Print("taint.review: the client is gone")
+	case errors.Is(err, errStopping):
+		v.last(stopped(sockAdmin, r))
+	default:
+		log.Printf("taint.review: %s", escaped(err.Error()))
+		v.last(reply{"ok": false, "error": escaped(err.Error())})
+	}
+}
+
+// reviewSubject is a subject that a review takes: an agent, or the workspace of one with its number.
+var reviewSubject = regexp.MustCompile(`^(?:[a-z][a-z0-9-]{0,31}|workspace:([a-z][a-z0-9-]{0,31})#[1-9][0-9]{0,2})$`)
+
+// runReview runs v up to its last message, or the reason for one. drop then deletes S, unless a pending clear binds it.
+func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (rep reply, drop func(), err error) {
+	drop = func() {}
+	m := reviewSubject.FindStringSubmatch(subject)
+	if m == nil {
+		return nil, drop, &reviewRefusal{word: "bad_subject"}
+	}
+	agent := cmp.Or(m[1], subject)
+	account := func() (Account, string, error) {
+		acct, err := s.tasks.cfg.Accounts.Lookup(agent)
+		ws := accounts.WorkspaceSubject(agent, int(acct.UID))
+		if errors.Is(err, accounts.ErrNotFound) || err == nil && m[1] != "" && ws != subject {
+			err = &reviewRefusal{word: "no_agent"}
+		}
+		return acct, ws, err
+	}
+	// the name goes into P: a uid that names no user is refused, as task.new refuses it (#222)
+	human, err := user.LookupId(strconv.Itoa(int(p.uid)))
+	if err != nil {
+		return nil, drop, fmt.Errorf("uid %d names no user on this box, so the approval can't name the human: %v", p.uid, err)
+	}
+	if _, _, err := account(); err != nil {
+		return nil, drop, err
+	}
+	turn := s.reviews.turn.take("", v.ctx.Done())
+	if turn == nil {
+		return nil, drop, context.Cause(v.ctx)
+	}
+	turn = sync.OnceFunc(turn)
+	defer turn()
+	acct, ws, err := account() // again: another review can have read for minutes
+	if err != nil {
+		return nil, drop, err
+	}
+	snap := ids.New(ids.Snap)
+	taint, err := s.reviewSnapshot(v, acct, ws, snap)
+	if err != nil {
+		return nil, drop, err
+	}
+	if !taint.Tainted {
+		return reply{"ok": true, "clean": true, "subject": ws}, drop, nil
+	}
+	log.Printf("taint.review: snapshot %s of %s, epoch %d", snap, ws, taint.Epoch)
+	left := func() { s.tasks.dropSnapshot(acct, snap) }
+	shown, err := s.showReview(v, acct, ws, snap, human.Username, taint)
+	turn()
+	if err != nil {
+		return nil, left, err
+	}
+	ack, err := v.answer(rest)
+	if err != nil {
+		return nil, left, err
+	}
+	if err := shown.refuse(ack, agent); err != nil {
+		return nil, left, err
+	}
+	if _, now, err := account(); err != nil {
+		return nil, left, err
+	} else if now != ws {
+		return nil, left, &reviewRefusal{word: "no_agent"}
+	}
+	if err := context.Cause(v.ctx); err != nil {
+		return nil, left, err
+	}
+	o, _ := ops.Lookup("taint.clear")
+	id := ids.New(ids.Pending)
+	st, exp, err := s.humanRow(id, "ask", "pending", nil, o, human.Username, agent, map[string]any{"subject": ws, "contentId": snap}, shown.bound,
+		map[string]int64{ws: taint.Epoch}, 0)
+	if err != nil {
+		return nil, left, fmt.Errorf("nothing waits for a signature: %v", err)
+	}
+	log.Printf("pending %s: taint.clear of %s by human %s waits for an approver's signature, expires %s", id, ws, human.Username,
+		time.UnixMilli(exp).UTC().Format(time.RFC3339))
+	return reply{"ok": true, "pending": id, "h": st.h, "expiresAt": exp}, drop, nil
+}
+
+// reviewSnapshot makes snap, the S of v, unless the workspace is clean, and gives the taint that it has (§5.3 Snapshots carry
+// taint). It holds the agent's task block and the workspace's lock, so nothing changes the workspace from the check of what uses
+// it to the snapshot, and lets both go: nobody waits while a human reads. The block is an undo's by its name, so the next start
+// lifts one that a crash left (releaseUndos).
+func (s *server) reviewSnapshot(v *openReview, acct Account, ws, snap string) (*audit.SubjectView, error) {
+	t := s.tasks
+	if t.fenced != nil && t.fenced() {
+		return nil, &reviewRefusal{word: "quota_fence"}
+	}
+	release, err := t.hold(acct.Name, "undo:"+snap)
+	if err != nil {
+		id := s.holder(acct.Name)
+		if id == "" && !errors.Is(err, attach.ErrLive) && !errors.Is(err, attach.ErrTaskLive) {
+			return nil, err
+		}
+		return nil, &reviewRefusal{"holder", cmp.Or(id, err.Error())} // it can have ended meanwhile
+	}
+	defer s.retryRestores(acct.Name) // one that was approved meanwhile waits for the block
+	defer release()
+	if waits := s.pendingIDs(`agent=? AND state='approved' AND approved_at > ? AND json_extract(op, '$.name') = 'workspace.restore'`,
+		acct.Name, s.clock().UnixMilli()-approvalTTL.Milliseconds()); len(waits) > 0 {
+		return nil, &reviewRefusal{"holder", waits[0]}
+	}
+	s.reviews.mu.Lock()
+	v.ws = ws
+	s.reviews.mu.Unlock()
+	ctx, cancel := context.WithTimeout(v.ctx, restoreWait)
+	defer cancel()
+	unlock := t.ws.take(ws, ctx.Done())
+	if unlock == nil {
+		return nil, cmp.Or(context.Cause(v.ctx), error(&reviewRefusal{"holder", "another snapshot, restore or clear runs"}))
+	}
+	defer unlock()
+	if err := t.noNested(acct); errors.Is(err, errNested) {
+		_, which, _ := strings.Cut(err.Error(), "nested subvolumes ")
+		return nil, &reviewRefusal{"nested_subvolume", escaped(secrets.Clean(which))}
+	} else if err != nil {
+		return nil, err
+	}
+	taint := s.taintOf([]string{ws})[ws]
+	if taint == nil {
+		return nil, &reviewRefusal{word: "audit_unavailable"}
+	}
+	if err := context.Cause(v.ctx); err != nil || !taint.Tainted {
+		return taint, err
+	}
+	if err := t.snapshotAt(acct, "", "", reviewKind, snap, "admin", taint.Epoch); errors.Is(err, errNoACK) || errors.Is(err, errView) {
+		return nil, &reviewRefusal{"audit_unavailable", err.Error()}
+	} else if err != nil {
+		return nil, fmt.Errorf("the snapshot: %w", err)
+	}
+	return taint, nil
+}
+
+// holder is what keeps agent's task block (attach.Begin): its live task, the attach session or the leftover task whose block
+// stands, or the undo or restore that runs. "" if nothing does any more.
+func (s *server) holder(agent string) string {
+	var id string
+	if s.db.QueryRow(`SELECT task FROM task_registry WHERE agent=? AND ended_at IS NULL ORDER BY task`, agent).Scan(&id) == nil {
+		return id
+	}
+	if b, on, _ := attach.Blocked(s.db, agent); on {
+		return strings.TrimPrefix(b.Session, "undo:")
+	}
+	return strings.TrimPrefix(s.undoing(agent), "undo:")
+}
+
+// baseline is the snapshot of a review whose clear ran.
+type baseline struct {
+	id      string
+	cleared int64
+}
+
+// supersede ends what earlier reviews of ws left, now that v has its snapshot: a review that is still open, each clear that waits
+// for a signature or to run, as pending.deny does, and the snapshots that were never cleared. It gives the ones that were, the
+// newest first by their rows: ids and created_at come from the wall clock, which can step back (#222).
+func (s *server) supersede(v *openReview, acct Account, ws, snap, human string) ([]baseline, error) {
+	s.reviews.end(errReviewEnded, func(o *openReview) bool { return o != v && o.ws == ws })
+	clears := func(state string) []string {
+		return s.pendingIDs(`state IN (`+state+`) AND json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?`, ws)
+	}
+	var why any
+	for _, id := range clears(`'pending','approved'`) {
+		if rep := s.pendingDeny(request{ID: id}, human); rep["ok"] != true {
+			why = rep["error"]
+		}
+	}
+	if left := clears(`'pending','approved'`); len(left) > 0 {
+		return nil, &reviewRefusal{"audit_unavailable", fmt.Sprintf("%s of an earlier review is still open: %v", left[0], why)}
+	}
+	rows, err := s.db.Query(`SELECT id FROM workspace_snapshots WHERE workspace=? AND kind=? AND id != ? ORDER BY rowid DESC`, ws, reviewKind, snap)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var subs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		subs = append(subs, "snap:"+id)
+	}
+	if err := cmp.Or(rows.Err(), rows.Close()); err != nil || len(subs) == 0 {
+		return nil, err
+	}
+	var running []string // clears that run bind their snapshots
+	for _, id := range clears(`'executing'`) {
+		if _, p, err := s.loadRow(id); err == nil {
+			running = append(running, "snap:"+str(p.args, "contentId"))
+		}
+	}
+	known := s.taintOf(subs)
+	var bases []baseline
+	for _, sub := range subs {
+		id := strings.TrimPrefix(sub, "snap:")
+		switch k := known[sub]; {
+		case k == nil:
+			return nil, &reviewRefusal{word: "audit_unavailable"}
+		case k.ClearedAt == 0 && !slices.Contains(running, sub):
+			s.tasks.dropSnapshot(acct, id)
+		case k.ClearedAt > 0 && !k.Tainted:
+			bases = append(bases, baseline{id, k.ClearedAt})
+		}
+	}
+	return bases, nil
+}
+
+// answered is what a review keeps of its page once that is sent: what its clear binds, and what the answer has to accept.
+type answered struct {
+	bound  map[string]any
+	paths  int      // changed control paths
+	names  []string // the first of them
+	digest string   // of their list
+}
+
+// showReview reads what changed in snap and sends it: the head, the page and end.
+func (s *server) showReview(v *openReview, acct Account, ws, snap, human string, taint *audit.SubjectView) (*answered, error) {
+	bases, err := s.supersede(v, acct, ws, snap, human)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
+	defer cancel()
+	page, base, err := readSnapshots(&wsfs.Limit{Ctx: ctx, Entries: reviewEntries, Lines: reviewLines}, acct, snap, bases)
+	if err := cmp.Or(context.Cause(v.ctx), err); err != nil {
+		return nil, err
+	}
+	if _, err := s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=? WHERE id=?`, page.digest, snap); err != nil {
+		return nil, err
+	}
+	head := ReviewHead{Subject: ws, Snapshot: snap, Base: base.id, BaseClearedAt: base.cleared, Epoch: taint.Epoch, Since: taint.Since,
+		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
+		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: page.moves, NewObjects: page.objects,
+		HighRisk: page.notShown, Branches: []any{}}
+	if err := v.send(reply{"ok": true, "head": head}); err != nil {
+		return nil, err
+	}
+	if err := v.sendPage(page); err != nil {
+		return nil, err
+	}
+	a := &answered{paths: len(page.control), digest: page.controlDigest, bound: map[string]any{"epoch": head.Epoch, "base": head.Base,
+		"treeDigest": page.digest, "controlPaths": head.ControlPaths, "controlDigest": head.ControlDigest, "added": head.Added,
+		"changed": head.Changed, "deleted": head.Deleted, "notShown": head.NotShown, "gitMoves": head.GitMoves, "commits": int64(0),
+		"report": "", "highRisk": head.HighRisk, "mismatch": head.Mismatch, "diff": page.diff}}
+	for _, c := range page.control[:min(pathsNamed, len(page.control))] {
+		a.names = append(a.names, c.path())
+	}
+	return a, v.send(reply{"end": true})
+}
+
+// readSnapshots reads what changed in snap since the newest of bases that can be read, which it returns. One whose subvolume is
+// gone, or whose control paths can't be listed any more, is none, and without one all is new.
+func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (*reviewed, baseline, error) {
+	at := func(id string) string { return filepath.Join(acct.Snaps, id) }
+	var trees [2]attach.Tree
+	var err error
+	if trees[1], err = attach.ReviewTree(l, at(snap)); err != nil {
+		return nil, baseline{}, unread(err, acct, at(snap), "control_unresolved")
+	}
+	var base baseline
+	old := ""
+	for _, b := range bases {
+		if _, err := os.Lstat(at(b.id)); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, baseline{}, err
+		}
+		trees[0], err = attach.ReviewTree(l, at(b.id))
+		if late := l.Err(at(b.id), "."); late != nil {
+			return nil, baseline{}, unread(late, acct, at(snap), "")
+		}
+		if err == nil {
+			base, old = b, at(b.id)
+			break
+		}
+		log.Printf("taint.review: snapshot %s is no base any more: its control paths can't be listed", b.id)
+	}
+	if old == "" {
+		trees[0] = attach.Tree{}
+	}
+	page, err := readReview(l, old, at(snap), trees)
+	if err != nil {
+		return nil, baseline{}, unread(err, acct, at(snap), "")
+	}
+	return page, base, nil
+}
+
+// unread is err, of a reader of S at the path snap or of its base, as the review ends with it: too_many_paths past a limit, else
+// word, or err itself if that is "". What someone has to delete is in the live workspace, and nobody can take it out of a base.
+func unread(err error, acct Account, snap, word string) error {
+	var te *wsfs.TreeError
+	if errors.As(err, &te) {
+		live := &wsfs.TreeError{Root: acct.Workspace, Path: te.Path, Why: te.Why}
+		if te.Root != snap {
+			live.Path = "."
+		}
+		if word == "" || slices.Contains([]string{wsfs.TooMany, wsfs.TooMuch, wsfs.TooLong, wsfs.TooSlow}, te.Why) {
+			word = "too_many_paths"
+		}
+		err = live
+	}
+	if word == "" {
+		return err
+	}
+	return &reviewRefusal{word, wayOut(err, acct.Name, "run agentbox taint review "+acct.Name+" again")}
+}
+
+// sendPage sends the parts of the page. A message holds many lines, or a piece of a long one.
+func (v *openReview) sendPage(page *reviewed) error {
+	at := ""
+	var b strings.Builder
+	flush := func() error {
+		if b.Len() == 0 {
+			return nil
+		}
+		defer b.Reset()
+		return v.send(reply{"text": b.String()})
+	}
+	err := page.page(func(part, text string) error {
+		if part != at {
+			if err := cmp.Or(flush(), v.send(reply{"part": part})); err != nil {
+				return err
+			}
+			at = part
+		}
+		for b.Len()+len(text) > maxText {
+			n := maxText - b.Len()
+			for n > 0 && !utf8.RuneStart(text[n]) {
+				n--
+			}
+			b.WriteString(text[:n])
+			text = text[n:]
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		b.WriteString(text)
+		return nil
+	})
+	return cmp.Or(err, flush())
+}
+
+// answer waits for the client's one answer, which starts with rest: the digest of the control paths that the human accepts, or "".
+func (v *openReview) answer(rest []byte) (ack string, err error) {
+	if err := v.within(v.c.SetReadDeadline, reviewWait); err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(rest), v.c), maxAnswer).ReadSlice('\n')
+	switch {
+	case v.ctx.Err() != nil:
+		return "", context.Cause(v.ctx)
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return "", errReviewEnded
+	case err != nil && !errors.Is(err, bufio.ErrBufferFull):
+		return "", errHungUp
+	}
+	var a struct {
+		Pend bool   `json:"pend"`
+		Ack  string `json:"ackControlChanges"`
+	}
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.DisallowUnknownFields()
+	if err != nil || d.Decode(&a) != nil || !a.Pend {
+		return "", errors.New(`bad_request: the answer to a review is {"pend":true,"ackControlChanges"?}`)
+	}
+	return a.Ack, nil
+}
+
+// refuse is why ack, the digest of the control paths that the human accepts, makes no clear pending. The digest accepts each of
+// them, so the refusal has it only with all their names.
+func (a *answered) refuse(ack, agent string) error {
+	if a.paths == 0 || ack == a.digest {
+		return nil
+	}
+	changed := many(int64(a.paths), "control path") + " changed: " + strings.Join(a.names, ", ")
+	if a.paths > len(a.names) {
+		return &reviewRefusal{"control_paths", fmt.Sprintf("%s and %d more. agentbox taint review %s lists all of them, with the digest that accepts them",
+			changed, a.paths-len(a.names), agent)}
+	}
+	return &reviewRefusal{"control_paths", fmt.Sprintf("%s. If you accept them: agentbox taint review %s --ack-control-changes=%s", changed, agent, a.digest)}
+}
