@@ -131,7 +131,7 @@ fact_01JF0000000000000000000005 active
 scope    agent/claude: only claude can read it
 writer   claude in task_01JF0000000000000000000005, human:admin > agent:claude, 
   | trace_01JF0000000000000000000000
-taint    tainted: clean tasks skip it, and a task that asks for it gets tainted
+taint    tainted
 bound    yes: only for tasks in the workspace that it was written in, until that
   |  is cleared or restored
 dates    written 2026-12-24T08:05:00Z, never expires
@@ -152,8 +152,7 @@ writer   claude in task_01JF0000000000000000000006, human:admin > agent:claude,
   | trace_01JF0000000000000000000000
 taint    tainted, also after a release: clean tasks skip it, and a task that ask
   | s for it gets tainted
-bound    yes: only for tasks in the workspace that it was written in, until that
-  |  is cleared or restored
+bound    no longer: its workspace was cleared or restored since
 dates    written 2026-12-24T08:06:00Z, never expires
 sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
 == written by an agent: untrusted text ==
@@ -168,7 +167,7 @@ to purge:   agentbox memory purge --id fact_01JF0000000000000000000006
 
 $ agentbox memory review --id fact_01JF0000000000000000000007
 fact_01JF0000000000000000000007 forgotten
-scope    agent/claude: no agent can read it any more
+scope    agent/claude: no agent can read it
 writer   claude in task_01JF0000000000000000000007, human:admin > agent:claude, 
   | trace_01JF0000000000000000000000
 taint    tainted
@@ -185,7 +184,7 @@ to purge:   agentbox memory purge --id fact_01JF0000000000000000000007
 
 $ agentbox memory review --id fact_01JF0000000000000000000008
 fact_01JF0000000000000000000008 expired
-scope    project/site: no agent can read it any more
+scope    project/site: no agent can read it
 writer   old#3 in task_01JF0000000000000000000008, agent:old
 taint    clean
 bound    no

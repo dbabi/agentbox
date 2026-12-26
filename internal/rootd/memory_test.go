@@ -424,6 +424,15 @@ func TestFactRecords(t *testing.T) {
 			t.Errorf("a reject: %v, the records %s with %v, the fact %s, %d approvals", rep, x.records(op, c.f.ID), in, x.row(c.f.ID), n)
 		}
 	}
+	// the longest texts that a fact can have fit the approval, its page and each answer, also when each byte takes six in JSON
+	long := x.put(t, func(f *memory.Fact) {
+		f.Title, f.Body = strings.Repeat("\x01", ops.MaxTitle), strings.Repeat("\x01", ops.MaxBody)
+	})
+	id := x.pend(t, release(long))
+	x.holds(t, id)
+	if rep := x.approve(t, id); rep["state"] != "executed" || x.row(long.ID) != "project/site active 1 boxadmin:ssh -" {
+		t.Errorf("a release of the longest texts: %v, and the fact is %s", rep, x.row(long.ID))
+	}
 	for _, name := range []string{"memory.review", "memory.purge"} {
 		args := map[string]any{"factId": ids.New(ids.Fact)}
 		if name == "memory.review" {

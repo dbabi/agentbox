@@ -213,14 +213,19 @@ func (f fact) page() (d render.Doc, next []string) {
 		taint += ", also after a release" + skip
 	case state == memory.Active:
 		readers = strings.TrimPrefix(readers, "after a release ")
-		if f.Tainted {
+		if f.Tainted && !f.Bound { // the readers of a bound one are tainted already
 			taint += skip
 		}
 	case state != memory.Quarantined:
-		readers = "no agent can read it any more"
+		readers = "no agent can read it"
 	}
-	if f.Bound {
+	switch {
+	case f.Bound && state == memory.Active:
 		bound = "yes: only for tasks in the workspace that it was written in, until that is cleared or restored"
+	case f.Bound && state == memory.Quarantined:
+		bound = "no longer: its workspace was cleared or restored since"
+	case f.Bound:
+		bound = "yes"
 	}
 	switch {
 	case state == memory.Expired:
