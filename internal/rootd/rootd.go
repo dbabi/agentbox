@@ -134,6 +134,7 @@ type Config struct {
 	// AppRun holds the apps' run dirs, <M>/in ("" is apprun.RunDir), and AppUnits each app's Quadlet dir, app-<M>, and
 	// the shim root ("" is the app's XDG config dir and apprun.ShimRoot): tests set them
 	AppRun, AppUnits string
+	MemInfo          string // where appLimit reads the box's RAM (#926); "" is /proc/meminfo
 }
 
 // Socket names: each .socket unit sets FileDescriptorName= to one of these.
