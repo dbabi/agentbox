@@ -239,7 +239,7 @@ A line that starts at the left edge is the box's own. What a task wrote comes at
 The parts come in this order, and a part with nothing in it is left out:
 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many there are.
-2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same.
+2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same. A file that is `too large to compare` is listed in each review.
 3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. For the index and git's other data files, it says only that their content, mode or owner changed. The review doesn't show yet what those commits hold, or which files are staged.
 4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
 5. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
@@ -248,8 +248,8 @@ The last lines name each part that you left before its end.
 
 ### Limits
 
-- A file shows its content if it is text of at most 1 MiB. One review shows at most 64 MiB of text and compares at most 8 GiB of changed files. Past that the largest files show only their size and SHA-256, or only their size, and each is a high-risk item.
-- A review refuses more than 2 million files, links and folders, more than 1 MiB of extended attributes on one of them, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
+- A file shows its content if it is text of at most 1 MiB. One review shows at most 64 MiB of text and compares at most 8 GiB of files. Past that the largest files show only their size and SHA-256, or only their size, and each is a high-risk item.
+- A review refuses more than 2 million files, links and folders, more than 1 MiB of extended attributes on one that is new, changed or a control path, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
 - One review reads at a time. Another one waits for it.
 
 ### In a script

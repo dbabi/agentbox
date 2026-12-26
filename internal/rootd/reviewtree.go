@@ -299,7 +299,7 @@ func (r *reading) readJobs() error {
 		for _, big := range []bool{false, true} {
 			for i := range r.jobs {
 				if j := &r.jobs[i]; j.big == big && slices.Contains(group, j.class) {
-					if err := r.read(j); err != nil {
+					if err := cmp.Or(r.read(j), r.l.Err(r.roots[1], j.rel)); err != nil { // compare can leave a file unread
 						return err
 					}
 				}
@@ -381,10 +381,13 @@ func (r *reading) read(j *job) error {
 	case got.same && !moved && j.turned == asBefore && (metas[1].links < 2 || !r.differs[j.rel]):
 		return nil // one with more names shows once it was touched: another file can have one of them now
 	case got.same:
-		if words = comma(words, "same bytes"); !moved {
+		if words = comma(words, "same bytes"); !moved && j.turned != asBefore {
 			c.verb = ""
 		}
 		got.size[0] = -1 // the two sides are one
+	case j.class == control && got.sum[1] == "" && !moved && !r.differs[j.rel]: // the walk had it as the same, and that is all that is known
+		c.verb, words = "", comma(words, notCompared)
+		got.size[0] = -1
 	}
 	got.words = comma(words, j.turned.String())
 	return r.show(c)

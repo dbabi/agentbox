@@ -591,7 +591,8 @@ func TestReviewBecameGits(t *testing.T) {
 	}
 }
 
-// #165: once a review has ended it reads no more of the file that it is in, which can have 8 GiB.
+// #165: once a review has ended it reads no more of the file that it is in, which can have 8 GiB, and it opens no other one. That
+// holds after a file of which it reads nothing too.
 func TestReviewStopsInAFile(t *testing.T) {
 	ctx, end := context.WithCancelCause(t.Context())
 	l := reviewLimit(t)
@@ -605,6 +606,13 @@ func TestReviewStopsInAFile(t *testing.T) {
 	}}}, aDiff)
 	if !errors.Is(err, errStopping) || reads != 3 {
 		t.Errorf("%v after %d reads", err, reads)
+	}
+	r.roots[1] = t.TempDir()
+	putIn(t, r.roots[1], "b.bin", "x")
+	r.content = reviewContent // so it isn't read
+	r.jobs = []job{{rel: "b.bin", class: project, in: [2]bool{1: true}}, {rel: "none", class: project, in: [2]bool{1: true}}}
+	if err := r.readJobs(); !errors.Is(err, errStopping) {
+		t.Errorf("after a file that is too large to be read: %v", err)
 	}
 }
 
@@ -722,36 +730,60 @@ func TestReviewSecondName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "== changed control paths: 1 ==\n2 hard links, same bytes: CLAUDE.md\ndigest: " + p.controlDigest + "\n== files ==\n" +
-		"delete: notes.md\nadd mode 0644, 9 bytes: todo.md\n    @@ -0,0 +1,1 @@\n    +be brief\n"; page != want {
-		t.Errorf("another second name:\n%s\nwant:\n%s", page, want)
+	if want := "== changed control paths: 1 ==\nchange 2 hard links, same bytes: CLAUDE.md\ndigest: " + p.controlDigest + "\n== files ==\n" +
+		"delete: notes.md\nadd mode 0644, 9 bytes: todo.md\n    @@ -0,0 +1,1 @@\n    +be brief\n"; page != want || !strings.HasPrefix(p.diff, "change CLAUDE.md\n") {
+		t.Errorf("another second name:\n%s\nwant:\n%s\nthe approval has:\n%s", page, want, p.diff)
 	}
 }
 
 // #165: each control file is compared in full. What the walk and the manifests have of one can be as it was, though a task changed
-// it: in the clock's same tick, or in what neither of them holds.
+// it: in the clock's same tick, or in what neither of them holds. One that is too large for that is listed each time, and as a
+// change only if the walk or its mode says so.
 func TestReviewControlInFull(t *testing.T) {
 	was := stamp
 	t.Cleanup(func() { stamp = was })
 	stamp = func(wsfs.Entry) (string, error) { return "", nil }
+	review := func(name string, change func(p string) error) (*reviewed, string) {
+		base := t.TempDir()
+		putIn(t, base, "CLAUDE.md", "be brief\n")
+		snap := copied(t, base)
+		must(t, change(filepath.Join(snap, "CLAUDE.md")))
+		tree, err := attach.ReviewTree(reviewLimit(t), snap)
+		must(t, err)
+		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return p, page
+	}
+	nothing := func(string) error { return nil }
 	for _, c := range []struct {
 		name, line string
 		change     func(p string) error
 	}{
-		{"nothing", "", func(string) error { return nil }},
+		{"nothing", "", nothing},
 		{"a byte", "\nchange: CLAUDE.md\n    @@ -1,1 +1,1 @@\n    -be brief\n    +be_brief\n", func(p string) error { return os.WriteFile(p, []byte("be_brief\n"), 0o644) }},
 		{"setuid", "\nchange mode 4644, was 0644, same bytes: CLAUDE.md\n", func(p string) error { return os.Chmod(p, 0o644|fs.ModeSetuid) }},
 		{"a second name", "\nchange 2 hard links, was 1, same bytes: CLAUDE.md\n", func(p string) error { return os.Link(p, p+".too") }},
 	} {
-		base := t.TempDir()
-		putIn(t, base, "CLAUDE.md", "be brief\n")
-		snap := copied(t, base)
-		must(t, c.change(filepath.Join(snap, "CLAUDE.md")))
-		tree, err := attach.ReviewTree(reviewLimit(t), snap)
-		must(t, err)
-		_, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree})
-		if err != nil || !strings.Contains(page, c.line) || c.line == "" && page != "" {
-			t.Errorf("%s: %v\n%s\nwant:\n%s", c.name, err, page, c.line)
+		if _, page := review(c.name, c.change); !strings.Contains(page, c.line) || c.line == "" && page != "" {
+			t.Errorf("%s:\n%s\nwant:\n%s", c.name, page, c.line)
+		}
+	}
+	lower(t, &reviewContent, 17) // a byte less than both sides have
+	for _, c := range []struct {
+		name, line, diff string
+		changed          int64
+		change           func(p string) error
+	}{
+		{"nothing, but too large", "too large to compare, 9 bytes", "too large to compare: CLAUDE.md", 0, nothing},
+		{"setuid, and too large", "change mode 4644, was 0644, 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(p string) error { return os.Chmod(p, 0o644|fs.ModeSetuid) }},
+		{"touched, and too large", "change 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(string) error { stamp = was; return nil }},
+	} {
+		p, page := review(c.name, c.change)
+		want := "== content not shown: 1 high-risk item ==\n" + c.line + ": CLAUDE.md\n== changed control paths: 1 ==\n" + c.line + ", content not shown: CLAUDE.md\ndigest: " + p.controlDigest + "\n"
+		if page != want || p.diff != c.diff || p.changed != c.changed {
+			t.Errorf("%s: %d changed, the approval has %q\n%s\nwant:\n%s", c.name, p.changed, p.diff, page, want)
 		}
 	}
 }

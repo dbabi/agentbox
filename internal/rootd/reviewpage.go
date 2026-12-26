@@ -35,12 +35,15 @@ const (
 	gitOwn               // any other file of git's own: only that it changed
 )
 
-const notShown = "content not shown"
+const (
+	notShown    = "content not shown"
+	notCompared = "too large to compare"
+)
 
 // pathChange is one path that a review shows: what became of it, and what shows of that.
 type pathChange struct {
 	rel    string // in the workspace, as a task wrote it
-	verb   string // add, change or delete; "" for a log, and for a path that only became a control path or is none any more
+	verb   string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
 	class  class
 	dir    bool
 	hidden bool   // the content doesn't show
@@ -414,7 +417,7 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 			p.changed++
 			diff.line(ctl, diffLine(c.verb, c.rel, 1, 0, false))
 		default:
-			diff.line(ctl, diffLine(r.turned(c.rel).String()+":", c.rel, 1, 0, false))
+			diff.line(ctl, diffLine(cmp.Or(r.turned(c.rel).String(), notCompared)+":", c.rel, 1, 0, false))
 		}
 	}
 	p.diff = diff.text()
