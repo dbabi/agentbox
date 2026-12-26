@@ -486,7 +486,7 @@ func (s *server) appUp(a accounts.App) error {
 	// Quadlet gives the pod's unit Restart=on-failure, and systemd's limit of 5 starts in 10 s is what ends its restarts of a
 	// pod that can't start. The limit must not refuse this start for the ones before it
 	s.appCtl(a, append([]string{"reset-failed"}, units...)...)
-	if _, err := s.appCtl(a, append([]string{"start"}, units...)...); err != nil {
+	if err := s.inPart(a, func() error { _, err := s.appCtl(a, append([]string{"start"}, units...)...); return err }); err != nil {
 		return s.appFailure(a, err, s.appStruct(a))
 	}
 	if err := s.setRunning(a); err != nil {
@@ -567,6 +567,9 @@ func (s *server) appDown(a accounts.App) error {
 // at most one an hour for each app (taskAlert). It returns the start's error. An app that a removal retired meanwhile is
 // no failure: its account step ends the pod, and only its run dirs are left to go.
 func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) error {
+	if errors.Is(cause, errPartFull) {
+		st.Result = "oom-kill" // systemd knows it only as a signal, or not at all when no unit had started
+	}
 	s.egressOff(a)
 	res, err := s.db.Exec(`UPDATE apps SET state='failed', updated_at=? WHERE m=? AND state!='retired'`, s.clock().UnixMilli(), a.M)
 	if err != nil {
@@ -597,7 +600,7 @@ func (s *server) appFailure(a accounts.App, cause error, st onfailure.Struct) er
 	}
 	// its agent can start it again and again, unsigned and tainted, so its failures can't fill the outbox or the phone
 	s.taskAlert(a.User(), "app_failed", "agentbox: app", msg+" More of this app's failures in the next hour send no alert.")
-	return fmt.Errorf("%s did not start: %v", a.User(), cause)
+	return fmt.Errorf("%s did not start: %w", a.User(), cause)
 }
 
 // dropRunDirs removes app a's run dirs: the app is down, or a removal retired it.
@@ -752,6 +755,9 @@ func (s *server) reconcileApps() {
 	if err != nil {
 		log.Printf("apps at start: %v", err)
 		return
+	}
+	if slices.ContainsFunc(apps, accounts.App.Live) {
+		ownPodman()
 	}
 	for _, a := range apps {
 		if a.State != "running" {

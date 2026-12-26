@@ -161,10 +161,11 @@ Exec=app-shim --port ` + strconv.Itoa(s.Port) + outExec + `
 }
 
 // header is each file's comment, and the [Service] section each ends with: every podman command of the app stages in
-// its own store (TMPDIR), as its builds do.
+// its own store (TMPDIR), as its builds do. The OOM score 0 is the least the app's user manager can give, so once the
+// app's part of RAM is full the kernel ends a build of the app, which has 1000, before any process of its pod (#926).
 func header(a accounts.App) (head, svc string) {
 	return "# Written by agentbox rootd from " + a.User() + "'s row in rootd.db (ARCHITECTURE.md §4.2); rootd rewrites it.\n",
-		"\n[Service]\nEnvironment=TMPDIR=" + a.Storage() + "\n"
+		"\n[Service]\nEnvironment=TMPDIR=" + a.Storage() + "\nOOMScoreAdjust=0\n"
 }
 
 // Pod is the app's pod file (Files), alone for a stop, which takes its [Install] away.
