@@ -153,7 +153,7 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 Untrusted content, such as a package that a task fetched, taints the agent's workspace ([Architecture](Architecture.md#taint)). `agentbox taint review` shows what changed in the workspace since your last clear, so you can decide whether to trust it again.
 
-The first review compares the workspace with an empty one. So it lists every file, except git's own objects and refs, which it sums up. Review early, while the workspace is small.
+The first review compares the workspace with an empty one, so it lists every file. What git keeps for itself in a repo is shorter: one line for its objects and its index, and a line for each branch, tag and log entry. Review early, while the workspace is small.
 
 On the box, with the agent's name in place of `claude`:
 
@@ -209,14 +209,14 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 
 `workspace:claude#3` is the workspace of the agent `claude`, whose account on this box has the number 3. The epoch is a number that goes up each time the workspace becomes tainted or clean.
 
-A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A `!` before a path means that the box escaped characters in it, such as terminal controls. In the text of a file, a tab shows as `→`, a hidden character as its number, such as `\u{200B}`, and the text `\u{` itself as `\u{005C}u{`.
+A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. The text `\u{` itself shows as `\u{005C}u{`. A `!` before a path means that it has one of these. In the text of a file, a tab shows as `→`.
 
 The parts come in this order, and a part with nothing in it is left out:
 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many there are.
 2. **Changed control paths.** Those that a task deleted too.
-3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. The review doesn't show what those commits hold.
-4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again.
+3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. The review doesn't show yet what those commits hold, or which files are staged.
+4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here.
 5. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`.
 
 The last lines name each part that you left before its end.
