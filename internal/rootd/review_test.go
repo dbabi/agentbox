@@ -1198,8 +1198,8 @@ func TestReviewCantReadPending(t *testing.T) {
 	r.put(t, "a.txt", "one\n")
 	v := r.review(t)
 	id := pendingID(t, v.pend(""))
-	away := func() {
-		_, err := r.s.db.Exec(`ALTER TABLE pending RENAME TO away`)
+	away := func() { // which pendingRows alone names
+		_, err := r.s.db.Exec(`ALTER TABLE pending RENAME COLUMN created_at TO away`)
 		must(t, err)
 	}
 	for _, restores := range []bool{true, false} { // or only the clears, once the snapshot is made
@@ -1215,9 +1215,9 @@ func TestReviewCantReadPending(t *testing.T) {
 			away()
 		}
 		got := r.refused(t, "claude")
-		_, err := r.s.db.Exec(`ALTER TABLE away RENAME TO pending`)
+		_, err := r.s.db.Exec(`ALTER TABLE pending RENAME COLUMN away TO created_at`)
 		must(t, err)
-		if !strings.Contains(got, "no such table: pending") || snapped == restores || !slices.Equal(r.clears(t), []string{id + " pending"}) || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) {
+		if !strings.Contains(got, "no such column: created_at") || snapped == restores || !slices.Equal(r.clears(t), []string{id + " pending"}) || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) {
 			t.Errorf("restores: %v: %s; a snapshot: %v, clears %q, rows %q, want %q", restores, got, snapped, r.clears(t), r.rowsOf(reviewKind), v.head.Snapshot)
 		}
 	}
@@ -1263,11 +1263,19 @@ func TestReviewWhileClearRuns(t *testing.T) {
 	if _, _, err := r.s.loadRow(id); err == nil {
 		t.Fatal("rootd loads a row whose P doesn't have its hash")
 	}
+	crashed := ids.New(ids.Snap) // a review's that no clear came of
+	must(t, r.fb.Snapshot(r.ws, filepath.Join(r.snaps, crashed), "", true))
+	_, err = r.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,'claude',NULL,?,1)`, crashed, undoWS, reviewKind)
+	must(t, err)
+	r.ledger(t, `INSERT INTO taint(subject, tainted, epoch, source, since) VALUES(?,1,1,'x',1)`, "snap:"+crashed)
 	next := r.review(t)
 	next.hangUp()
 	if _, err := os.Stat(filepath.Join(r.snaps, v.head.Snapshot)); err != nil || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) ||
 		!slices.Equal(r.clears(t), []string{id + " executing"}) || next.head.Base != "" {
 		t.Errorf("rows %q, clears %q, base %q, the snapshot: %v", r.rowsOf(reviewKind), r.clears(t), next.head.Base, err)
+	}
+	if _, err := os.Stat(filepath.Join(r.snaps, crashed)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the snapshot that no clear came of: %v", err)
 	}
 }
 

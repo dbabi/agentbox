@@ -183,7 +183,9 @@ func (l laptop) approve(id string, mine func(p *approval.P, h string) error) err
 	if f, ok := l.out.(*os.File); ok {
 		rows, cols, _ = render.TermSize(f)
 	}
-	if err := render.Pager(l.out, l.in, c.doc, rows, cols); err != nil && err != io.EOF { // typed refuses an input that ended
+	if err := render.Pager(l.out, l.in, c.doc, rows, cols); err == io.EOF { // a terminal gives more after a Ctrl+D, so typed can't tell
+		return refusal{"typed_mismatch", "the input ended before the page did: nothing was signed"}
+	} else if err != nil {
 		return err
 	}
 	if err := typed(l.out, l.in, c.doc.Prompts); err != nil {
