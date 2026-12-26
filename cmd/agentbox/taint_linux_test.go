@@ -211,11 +211,14 @@ func TestTaintReviewHalfTerminal(t *testing.T) {
 		"no terminal to read at": func(tty *os.File) (in, out *os.File) { return tty, file },
 	} {
 		got := reviewBox(t, `{}`, examplePage)
+		toFile := false
 		shown, err := onTerminal(t, 10, 100, func(tty *os.File) error {
 			in, out := sides(tty)
+			toFile = out == file
 			return taintReview("claude", "", in, out)
 		}, hangUp)
-		if b, _ := os.ReadFile(file.Name()); shown == "" {
+		if toFile {
+			b, _ := os.ReadFile(file.Name())
 			shown = string(b)
 		}
 		if exitStatus(err) != 1 || strings.Contains(shown, " -- ") || !strings.HasSuffix(shown, "content not shown: 1\nnothing is pending: "+reviewAcks+"\n") {

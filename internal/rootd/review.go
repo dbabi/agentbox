@@ -293,7 +293,7 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	id := ids.New(ids.Pending)
 	still := func(tx *sql.Tx) error { // agent.remove denies the agent's clears once, so none may come after that
 		a, err := accounts.Lookup(tx, agent)
-		return same(a.UID(), err)
+		return cmp.Or(context.Cause(v.ctx), same(a.UID(), err))
 	}
 	st, exp, err := s.humanRow(id, "ask", "pending", runner{}, nil, o, human.Username, agent, map[string]any{"subject": ws, "contentId": snap}, shown.bound,
 		map[string]int64{ws: taint.Epoch}, 0, still)

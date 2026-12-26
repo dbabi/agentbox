@@ -222,7 +222,10 @@ func TestOwn(t *testing.T) {
 	large := h + "aa refs/heads/" + strings.Repeat("a", maxFile-len(h)-15)
 	long := "ref: refs/heads/" + strings.Repeat("a", maxRef-17)
 	line := h + "aa " + h + "bb agent <agent@box> 1798099000 +0000\tcommit: one\n"
-	ids, two := h+"aa "+h+"bb ", h+"aa "+h+"bb agent <agent@box> 1798099000 +0000\t"+strings.Repeat("x", 11)+"\n" // of 128 bytes
+	ids, two := h+"aa "+h+"bb ", h+"aa "+h+"bb agent <agent@box> 1798099000 +0000\t"+strings.Repeat("x", 10)+"\n" // of 128 bytes
+	if len(two) != 128 {
+		t.Fatalf("a line of %d bytes: no log of whole ones has %d", len(two), maxLog)
+	}
 	for _, c := range []struct {
 		rest, b string
 		mode    fs.FileMode
@@ -261,7 +264,10 @@ func TestOwn(t *testing.T) {
 		{"logs/HEAD", ids + "agent <agent@box>\n", 0o644, false},
 		{"logs/HEAD", ids + "agent <agent@box> now +0000\n", 0o644, false},
 		{"logs/HEAD", ids + "agent <agent@box> 1 UTC\n", 0o644, false},
-		{"logs/HEAD", ids + "agent <agent@box> 1 +0000 any text\n", 0o644, false},
+		{"logs/HEAD", ids + "agent <agent@box> 1 +0000 any\ttext\n", 0o644, false},
+		{"logs/HEAD", ids + "agent <agent@box> 1 +10039\n", 0o644, true}, // git takes +9999 for a zone, and writes it so
+		{"logs/HEAD", h + "aa " + strings.Repeat("b", 64) + " agent <agent@box> 1 +0000\n", 0o644, false},
+		{"logs/HEAD", strings.Repeat(strings.Repeat("b", 64)+" ", 2) + "agent <agent@box> 1 +0000\n", 0o644, true},
 		{"logs/HEAD", "run " + line, 0o644, false},
 		{"logs/HEAD", h + "aa run " + line, 0o644, false},
 		{"logs/HEAD", strings.Repeat("x", maxLog), 0o644, false},
@@ -278,7 +284,8 @@ func TestOwn(t *testing.T) {
 		{"FETCH_HEAD", h + "aa any text\n", 0o644, false},
 		{"FETCH_HEAD", h + "aa\tany text\n", 0o644, false},
 		{"FETCH_HEAD", h + "aa\tany text\tbranch 'main' of .\n", 0o644, false},
-		{"MERGE_HEAD", h + "aa\n", 0o644, true},
+		{"MERGE_HEAD", h + "aa\n" + h + "bb\n", 0o644, true},
+		{"MERGE_HEAD", h + "aa\t\tbranch 'main' of .\n", 0o644, false},
 		{"MERGE_HEAD", "any text\n", 0o644, false},
 		{"refs/heads/a", h + "aa\n", 0o644, true},
 		{"refs/heads/a", "text\n", 0o644, false},

@@ -861,6 +861,11 @@ func TestReviewLife(t *testing.T) {
 	}
 	<-v.ended
 	ended("a stop while the client takes nothing", m.raw, stop)
+	v = r.review(t)
+	now, stopping := r.s.now, sync.OnceFunc(stopAll)
+	r.s.now = func() time.Time { stopping(); return now() } // asked first as the row of the clear is made
+	ended("a stop as the clear is made", v.pend(v.head.ControlDigest), stop)
+	r.s.now = now
 	reviewSend = 200 * time.Millisecond
 	v = r.start(t, "claude") // nor may one hold up the other reviews that takes a little of the page at a time
 	for m := v.next(); m.raw != "closed"; m = v.next() {

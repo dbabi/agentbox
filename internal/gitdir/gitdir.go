@@ -120,9 +120,11 @@ func (d *Dir) Own(e wsfs.Entry, rest string) (own bool, objects int64, err error
 		_, own = d.files[rest]
 		return own, 0, nil
 	case IsLog(rest) && e.Size <= maxLog:
-		line := logLine
-		if top != "logs" {
-			line = headLine
+		line := headLine
+		if top == "logs" {
+			line = logLine
+		} else if rest == "FETCH_HEAD" {
+			line = fetchLine
 		}
 		b, err := start(e, maxLog)
 		return written(b, line), 0, err
@@ -164,9 +166,11 @@ var (
 	graph     = regexp.MustCompile(`^objects/info/commit-graphs/graph-` + oid + `\.graph$`)
 	rootRef   = regexp.MustCompile(`^[A-Z_-]+$`) // HEAD, ORIG_HEAD and the like, as git calls them
 
-	// a line of a log: the ids before and after, who did it and when, and what it was; and one of a *HEAD other than HEAD
-	logLine  = regexp.MustCompile(`^` + oid + ` ` + oid + ` [^<>]*<[^<>]*> [0-9]+ [+-][0-9]{4}(?:\t(.*))?$`)
-	headLine = regexp.MustCompile(`^` + oid + `(?:\t(?:not-for-merge)?\t.*)?$`)
+	// a line of a log: the ids before and after, who did it and when, and what it was; one of FETCH_HEAD; and one of any other
+	// *HEAD but HEAD
+	logLine   = regexp.MustCompile(`^(?:[0-9a-f]{40} ([0-9a-f]{40})|[0-9a-f]{64} ([0-9a-f]{64})) [^<>]*<[^<>]*> [0-9]+ [+-][0-9]{4,5}(?:\t(.*))?$`)
+	fetchLine = regexp.MustCompile(`^` + oid + `(?:\t(?:not-for-merge)?\t.*)?$`)
+	headLine  = regexp.MustCompile(`^` + oid + `$`)
 
 	packMagic = map[string]string{"idx": "\xfftOc", "rev": "RIDX", "bitmap": "BITM", "mtimes": "MTME"}
 )
@@ -364,7 +368,7 @@ func stash(b string) (es []entry, ok bool) {
 		if m == nil || !lf {
 			return es, false
 		}
-		es, b = append(es, entry{m[2], m[3]}), rest
+		es, b = append(es, entry{m[1] + m[2], m[3]}), rest
 	}
 	return es, true
 }
