@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -78,6 +79,26 @@ func Controls(ctx context.Context, p Paths) (map[string]string, error) {
 // refuses here too: what is there is not known.
 func Manifest(ws string) (map[string]string, error) { return controls(context.Background(), ws, "") }
 
+// Tree is what a review knows of the control paths of one tree (#165): Manifest's, each dir that its rules name, with its
+// mode, and the roots that it found them by.
+type Tree struct {
+	Paths, Dirs map[string]string
+	Roots       controlpaths.Roots
+}
+
+// ReviewTree is the control paths of the workspace, or a snapshot of one, at ws, read within l.
+func ReviewTree(l *wsfs.Limit, ws string) (Tree, error) {
+	w := newWork(l.Ctx, ws, "")
+	w.limit, w.dirsIn = l, map[string]string{}
+	m, err := w.check()
+	if errors.Is(err, errGone) {
+		_, rel := controlpaths.Where(w.took.most(Workspace), controlpaths.Trees(nil, nil))
+		err = l.Err(ws, rel)
+	}
+	w.roots.Links, w.roots.Docs = nil, nil // for the check alone
+	return Tree{m, w.dirsIn, w.roots}, err
+}
+
 // maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested
 // deeper, refuse the attach instead of walking on. maxExtra also bounds the names includes give, and the includes, or the
 // different imports that lead to a file, of one file: each can lead to a path that is there already (#915).
@@ -109,14 +130,18 @@ func (fs froms) most(last string) string {
 	return cmp.Or(at, last)
 }
 
+// Most is what most (froms) gives for weights that a review counted by absolute path, "" if no path has more than half.
+func Most(weights map[string]int) string { return froms(weights).most("") }
+
 // perProcess is a path that is another file for each process: some lead into the workspace.
 var perProcess = regexp.MustCompile(`^/(proc/(self|thread-self|[0-9]+)|dev/(fd|stdin|stdout|stderr))(/|$)`)
 
 func (w *work) controls(ws, home string) (map[string]string, error) {
-	roots, err := controlpaths.FindRoots(ws, func(rel string, n int) error { return w.spend(Workspace+"/"+rel, n) })
+	roots, err := controlpaths.FindRootsIn(w.limit, ws, func(rel string, n int) error { return w.spend(Workspace+"/"+rel, n) })
 	if err != nil {
 		return nil, err
 	}
+	w.roots = roots
 	docs := [2][]string{roots.Docs}
 	var homeLinks map[string]string
 	if home != "" {
@@ -658,7 +683,7 @@ const tooMany = "has more control paths than agentbox records (50000, or 32 MiB 
 func (w *work) walk(t int, which func(rel string, d wsfs.Entry) sel) (map[string]string, error) {
 	m := map[string]string{}
 	size, mount := 0, [2]string{Workspace, Home}[t]
-	err := wsfs.Walk(w.dirs[t], func(e wsfs.Entry) error {
+	err := w.limit.Walk(w.dirs[t], func(e wsfs.Entry) error {
 		rel := e.Rel
 		if rel == "." {
 			return nil
@@ -682,8 +707,11 @@ func (w *work) walk(t int, which func(rel string, d wsfs.Entry) sel) (map[string
 		size += printed(rel)
 		v := ""
 		switch t := e.Mode.Type(); {
-		case t.IsDir():
+		case t.IsDir() && w.dirsIn == nil:
 			return nil
+		case t.IsDir():
+			w.dirsIn[rel] = "dir " + (e.Mode | e.Special).String()
+			return e.Keep(len(rel) + controlpaths.EntryCost)
 		case t&fs.ModeSymlink != 0:
 			l, err := e.Readlink()
 			if err != nil {
@@ -741,10 +769,13 @@ func Digest(changed []string, cur map[string]string) string {
 	h := sha256.New()
 	for _, p := range changed {
 		v, ok := cur[p]
-		fmt.Fprintf(h, "%q %q %t\n", p, v, ok)
+		WriteState(h, p, v, ok)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// WriteState is what a digest of control-path changes takes of the path p, whose state is v now, or which is gone (not ok).
+func WriteState(h io.Writer, p, v string, ok bool) { fmt.Fprintf(h, "%q %q %t\n", p, v, ok) }
 
 // SaveBaseline makes cur agent's accepted control-path state.
 func SaveBaseline(db *sql.DB, agent string, cur map[string]string) error {

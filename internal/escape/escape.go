@@ -26,21 +26,28 @@ func Passes(r rune) bool {
 // is not UTF-8 as \u{00XX}; flagged reports whether anything was escaped.
 func String(s string) (out string, flagged bool) {
 	var b strings.Builder
+	from := 0 // s[from:i] passes
 	for i := 0; i < len(s); {
+		if ' ' <= s[i] && s[i] <= '~' { // nearly all of a review's text, which can be gigabytes (#165)
+			i++
+			continue
+		}
 		r, n := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case r == utf8.RuneError && n == 1:
-			fmt.Fprintf(&b, `\u{%04X}`, s[i])
-			flagged = true
-		case Passes(r):
-			b.WriteString(s[i : i+n])
-		default:
+		if bad := r == utf8.RuneError && n == 1; bad || !Passes(r) {
+			if bad {
+				r = rune(s[i])
+			}
+			b.WriteString(s[from:i])
 			fmt.Fprintf(&b, `\u{%04X}`, r)
-			flagged = true
+			from, flagged = i+n, true
 		}
 		i += n
 	}
-	return b.String(), flagged
+	if !flagged {
+		return s, false
+	}
+	b.WriteString(s[from:])
+	return b.String(), true
 }
 
 // Text is a line of a file as a review's diff shows it (#165): String, but a tab is an arrow and spaces up to the next stop
