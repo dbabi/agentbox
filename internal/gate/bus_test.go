@@ -22,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"agentbox/internal/audit"
 	"agentbox/internal/bus"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
@@ -43,18 +44,31 @@ type busRig struct {
 	onStart func(b *busRig, id string) string                // a child's start, and its answer, "" for none; nil: it runs
 	onStop  func(b *busRig, r map[string]any) (string, bool) // the answer to a task.stop; false: the task stops
 
-	mu    sync.Mutex
-	known map[string]reg // rootd's registry
-	uids  map[string]int // an agent's N
+	mu      sync.Mutex
+	known   map[string]reg  // rootd's registry
+	started map[string]bool // its answers to task.start
+	uids    map[string]int  // an agent's N
 }
 
 func newBusRig(t *testing.T, set ...func(*busRig)) *busRig {
 	t.Helper()
-	b := &busRig{T: t, l: newLedger(t), known: map[string]reg{}, uids: map[string]int{"claude": 1, "codex": 2, "gemini": 3}}
+	b := &busRig{T: t, l: newLedger(t), known: map[string]reg{}, started: map[string]bool{}, uids: map[string]int{"claude": 1, "codex": 2, "gemini": 3}}
 	for _, f := range set {
 		f(b)
 	}
 	b.s, _ = newServer(t, b.rootd, b.l.serve, b.serve)
+	t.Cleanup(func() { // a send has its answer before its child starts, so the last start may still run
+		eventually(t, "the last start", func() bool {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			for id := range b.known {
+				if _, err := bus.Head(b.s.state.Read(), id); err == nil && !b.started[id] {
+					return false
+				}
+			}
+			return true
+		})
+	})
 	return b
 }
 
@@ -88,6 +102,11 @@ func (b *busRig) rootd(r map[string]any) ([]byte, error) {
 		b.known[child] = reg{Task: child, Agent: to, Chain: append(slices.Clone(parent.Chain), "agent:"+to), Trace: parent.Trace, Deadline: parent.Deadline}
 		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d}}`, ids.New(ids.Op), child, parent.Deadline), nil)
 	case "task.start":
+		defer func() {
+			b.mu.Lock()
+			b.started[id] = true
+			b.mu.Unlock()
+		}()
 		agent := r["agent"].(string)
 		parent, isChild := strings.CutPrefix(r["origin"].(string), "parent:")
 		b.mu.Lock()
@@ -1030,7 +1049,10 @@ func newBare(t *testing.T) *bare {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() {
+		synctest.Wait() // a stop that runs still reads the database, and would try again for good without it
+		db.Close()
+	})
 	b := &bare{T: t}
 	b.s = &Server{Forward: func(r map[string]any) ([]byte, error) { b.sent.add(r); return []byte(okReply), nil }, Audit: func(map[string]any) error { return nil },
 		tasks: map[string]*task{}}
@@ -1525,4 +1547,121 @@ func TestBusPolicyLine(t *testing.T) {
 	}
 }
 
-var _ = []any{context.Background, sql.ErrNoRows, maps.Keys[map[string]int], regexp.MustCompile, synctest.Wait, canary.Mint, policy.Load}
+// #33: a part is a text. One with a file or data is refused, as is a wait that is too long, before rootd or auditd hears of it.
+func TestBusArgs(t *testing.T) {
+	b := newBusRig(t)
+	a := b.human("claude")
+	x := b.child(a, "codex", "")
+	sent := len(b.sent.of("task.op", ""))
+	for op, args := range map[string][]string{
+		"bus.task.send": {`"to":"codex"`, `"to":"codex","message":{"parts":[]}`, `"to":"codex","message":{"parts":[{"file":{"uri":"file:///etc/passwd"}}]}`,
+			`"to":"codex","message":{"parts":[{"text":"a","data":{}}]}`, `"to":"codex","message":{"parts":[{"text":"a"}]},"cli":"sh -c"`},
+		"bus.task.update": {`"taskId":"` + x.id + `"`, `"taskId":"` + x.id + `","state":"TASK_STATE_WORKING","artifacts":[{"parts":[{"data":{}}]}]`,
+			`"taskId":"` + x.id + `","state":"TASK_STATE_WORKING","reason":"timeout"`},
+		"bus.task.get": {`"taskId":"x"`, `"taskId":"` + x.id + `","waitMs":25001`, `"taskId":"` + x.id + `","raise":"true"`},
+	} {
+		for _, more := range args {
+			if r := call(t, b.s, x, req(op, `{`+more+`}`)); said(r) != "INVALID_ARGS gate" {
+				t.Errorf("%s with %s: %s", op, more, said(r))
+			}
+		}
+	}
+	if got := row(t, b.s, x.id); len(b.sent.of("task.op", "")) != sent || len(b.l.chain(t, "INTENT")) != 0 || got.Said.Message != nil || got.Said.Artifacts != nil {
+		t.Errorf("rootd got %v, auditd %v, and the row is %+v", b.sent.of("task.op", "")[sent:], b.l.chain(t, "INTENT"), got)
+	}
+}
+
+// #33: a write that fails leaves the row as it was and counts for no limit: auditd has no INTENT, or a RESULT that says so.
+func TestBusFails(t *testing.T) {
+	b := newBusRig(t)
+	a := b.human("claude")
+	x := b.child(a, "codex", "")
+	before := row(t, b.s, x.id)
+	check := func(name, want string, r rpcRep) {
+		t.Helper()
+		if got := row(t, b.s, x.id); said(r) != want || !reflect.DeepEqual(got, before) || b.writes("codex#2", "claude") != 0 || len(b.sent.stops(x.id)) != 0 {
+			t.Errorf("%s: %s, want %s, the row is %+v, %d writes, stops %v", name, said(r), want, got, b.writes("codex#2", "claude"), b.sent.stops(x.id))
+		}
+	}
+	b.l.set(func(map[string]any, func() error) error {
+		return fmt.Errorf("%w: connection refused", audit.ErrNotSent)
+	})
+	check("auditd down", "AUDIT_UNAVAILABLE gate", b.update(x, x.id, "COMPLETED", message("hi")))
+	b.l.set(nil)
+	exec(t, b.s, `CREATE TRIGGER no BEFORE UPDATE OF a2a ON tasks BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+	check("state.db takes no text", "BROKER_UNAVAILABLE{gate} forwarder", b.update(x, x.id, "COMPLETED", message("hi")))
+	exec(t, b.s, `DROP TRIGGER no`)
+	if rs := b.l.chain(t, "RESULT"); len(rs) != 1 || rs[0]["status"] != "failed" || rs[0]["name"] != "bus.task.update" {
+		t.Errorf("auditd has the RESULTs %v", rs)
+	}
+	exec(t, b.s, `UPDATE tasks SET chain = '{}' WHERE id = ?`, x.id) // no list, so it can't be read
+	if r, _ := b.get(a, x.id, ""); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" {
+		t.Errorf("a row that can't be read: %s", said(r))
+	}
+}
+
+// #33: what agentboxd answers rootd's task.result, for `agentbox task result`: of a child also what it said, as a reader who
+// asks for the tainted text gets it, but without the output, which the answer has already. Of a parent also its children.
+func TestBusTaskResult(t *testing.T) {
+	b := newBusRig(t)
+	ask := func(id string) (r struct {
+		State    string
+		Result   *bus.Result
+		Bus      *bus.A2ATask
+		Children []map[string]string
+	}) {
+		j, _ := json.Marshal(b.s.Control([]byte(`{"call":"task.result","task":"` + id + `"}`)))
+		if err := json.Unmarshal(j, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	a := b.human("claude")
+	if r := ask(a.id); r.Bus != nil || r.Children != nil || r.State != bus.Working {
+		t.Errorf("a person's task that sent nothing: %+v", r)
+	}
+	x, y := b.child(a, "codex", ""), b.child(a, "gemini", "")
+	z := b.child(x, "gemini", "")
+	b.taint(x.id)
+	b.update(x, x.id, "FAILED", message("no")+artifact("why"))
+	r := ask(x.id)
+	if r.State != bus.Failed || r.Result != nil || r.Bus == nil || r.Bus.ID != x.id || !slices.Equal(texts(*r.Bus), []string{"no", "why"}) || !of(*r.Bus).Tainted ||
+		!reflect.DeepEqual(r.Children, []map[string]string{{"task": z.id, "agent": "gemini", "state": "working"}}) {
+		t.Errorf("a child that said why: %+v %+v", r, r.Bus)
+	}
+	b.update(y, y.id, "WORKING", artifact("so far"))
+	call(t, b.s, y, post(`{"exit":0,"output":"done","outputLen":4}`))
+	if r := ask(y.id); r.Result == nil || r.Result.Output != "done" || !slices.Equal(texts(*r.Bus), []string{"so far"}) || r.Children != nil {
+		t.Errorf("a child with an output: %+v %+v", r, r.Bus)
+	}
+	// the oldest first
+	if r := ask(a.id); r.Bus != nil || !reflect.DeepEqual(r.Children, []map[string]string{{"task": x.id, "agent": "codex", "state": "failed"}, {"task": y.id, "agent": "gemini", "state": "completed"}}) {
+		t.Errorf("the parent: %+v", r)
+	}
+}
+
+// #33: the outcomes that the tests must see for the bus's three ops. agent-outcomes.golden lists what they did see, each of
+// which passed the in-task check, so one that no test makes any more would go from it without a word.
+func TestBusOutcomes(t *testing.T) {
+	if *update {
+		t.Skip("the golden is written after the tests")
+	}
+	golden, err := os.ReadFile("testdata/agent-outcomes.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for op, outcomes := range map[string][]string{
+		"bus.task.send": {"ok result{deadline,taskId}", "INVALID_ARGS gate", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
+			"BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar", "NOT_FOUND_OR_NOT_OWNED floor", "BUS_REFUSED{hop} floor", "BUS_REFUSED{children} floor", "BUS_REFUSED{cycle} floor",
+			"BUS_REFUSED{deadline} floor", "BUS_REFUSED{parent_ended} floor", "ASK_CAP{task_budget} floor", "BUSY floor", "AUDIT_UNAVAILABLE floor", "EFFECT_FAILED floor"},
+		"bus.task.get": {"ok result{task}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "AUDIT_UNAVAILABLE gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
+		"bus.task.update": {"ok result{state}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
+			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
+	} {
+		for _, o := range outcomes {
+			if !bytes.Contains(golden, []byte("\n"+op+" "+o+"\n")) {
+				t.Errorf("no test of the gate has %s %s", op, o)
+			}
+		}
+	}
+}
