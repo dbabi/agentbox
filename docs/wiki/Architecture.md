@@ -1248,7 +1248,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), and approvals that a taint change voids (milestone 6). The rest is designed (milestones 7 and 8).
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), and two commands that show whose workspace is tainted (milestone 8). The rest is designed (milestones 7 and 8): no command reviews or clears a taint yet.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1268,12 +1268,28 @@ It decides when a task's actions need a human signature.
 - **Why a taint change voids an approval:** each approval binds the taint state it saw.
   If that taint changed, rootd does not run the approved copy.
   It evaluates the operation again, and a tainted task then needs a new signature.
+- **How to see it:** `agentbox status`, on the box, has a line for each active agent (below).
+  `agentbox agent list` says the same as JSON, also for a removed agent.
+  If the audit service doesn't answer, both say `unknown`, never `clean`.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
+  It takes an SSH key on your laptop, never your phone.
   The review shows the diff against the last clean snapshot.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/`.
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
-  Taint only goes up, except for a clear that rootd delivers.
+  Taint only goes up, except for a clear that rootd delivers with an approver's signature.
+  If something taints the workspace again while a clear runs, the workspace stays tainted.
+
+The `taint` part of `agentbox status`, on a box where one of two agents fetched a package:
+
+```text
+taint
+  claude: tainted since 2026-12-24T08:00:00Z, source registry.npmjs.org:443; review: agentbox taint review claude
+  codex: clean
+```
+
+The source is what tainted the workspace first, such as a host or a task of another agent.
+`agentbox taint review`, which the line names, is designed.
 
 ## The agent bus
 

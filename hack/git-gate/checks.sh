@@ -613,14 +613,13 @@ check "#829: that push, the first since the restart, removes the maintenance loc
 
 # --- §6.3 read taint: a clean task lists the repo whose branch names a tainted task wrote ---
 # every task of an agent mounts the agent's one workspace, which T4 tainted, so gt's next task would start tainted:
-# clear the workspace as rootd's taint.clear does (an admin INTENT bound to its epoch, then RESULT executed). The
+# clear the workspace as rootd's taint.clear does (a signed admin INTENT bound to its epoch, then RESULT executed). The
 # branches stay tainted.
 WSG="workspace:gt#$(( $(id -u ag-gt) - 70000 ))"
 ri() { grep -h '"type":"READ_INTENT"' $A/seg-*.jsonl | grep "\"reader\":\"task:$1\""; } # task $1's READ_INTENTs
 check "§6.3: gt's workspace taint is cleared as rootd's taint.clear clears it; its branch agent/gt/t stays tainted" '
   E=$(sq $TDB "select epoch from taint where subject=?" "$WSG") && [ -n "$E" ] &&
-  asend "{\"type\":\"INTENT\",\"opId\":\"gg-clear-$T7\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WSG\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WSG\":$E}}" &&
-  asend "{\"type\":\"RESULT\",\"opId\":\"gg-clear-$T7\",\"status\":\"executed\"}" &&
+  . /tmp/clearrec.sh && clearrec "$WSG" $E > $G/clear && asend "$(head -n 1 $G/clear)" && asend "$(tail -n 1 $G/clear)" | grep "\"applied\":true" &&
   [ "$(taint "$WSG")" = 0 ] && [ "$(taint ref:gt/app:refs/heads/agent/gt/t)" = 1 ]'
 script t8 <<'S'
 repo; git fetch -q http://127.0.0.1:8082/app refs/heads/agent/gt/nosuch > /workspace/r0.out 2>&1; echo $? > /workspace/r0.rc
@@ -832,8 +831,7 @@ check "#303: a tainted task's push to that remote asks, reason tainted, policy o
 WSP="workspace:gp#$(( $(id -u ag-gp) - 70000 ))"
 check "#303: gp's workspace taint is cleared as rootd's taint.clear clears it; the commit stays a tainted one" '
   E=$(sq $TDB "select epoch from taint where subject=?" "$WSP") && [ -n "$E" ] &&
-  asend "{\"type\":\"INTENT\",\"opId\":\"gp-clear-$TP2\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WSP\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WSP\":$E}}" &&
-  asend "{\"type\":\"RESULT\",\"opId\":\"gp-clear-$TP2\",\"status\":\"executed\"}" && [ "$(taint "$WSP")" = 0 ]'
+  . /tmp/clearrec.sh && clearrec "$WSP" $E > $G/clear && asend "$(head -n 1 $G/clear)" && asend "$(tail -n 1 $G/clear)" | grep "\"applied\":true" && [ "$(taint "$WSP")" = 0 ]'
 script p3 <<'S'
 op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p3\",\"oid\":\"$(cat /workspace/p2.oid)\"}" op-p3
 op repo.push "{\"remote\":\"gp-origin\",\"ref\":\"refs/heads/agent/gp/p3c\",\"oid\":\"$(cat /workspace/p1.oid)\"}" op-p3c
