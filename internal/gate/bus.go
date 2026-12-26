@@ -387,7 +387,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 	if final {
 		log.Printf("task %s ended itself: %s", t.id, state)
 		stop := sync.OnceFunc(func() { s.stopTask(t.id, state) })
-		time.AfterFunc(5*time.Second, stop) // for a client that doesn't read its reply
+		time.AfterFunc(s.replyWait, stop) // for a client that doesn't read its reply
 		c.after = func(bool) { go stop() }
 	}
 	return out, nil
@@ -407,16 +407,13 @@ type shown struct {
 	hid     bool
 }
 
-// news reports whether a read of row has something to show that the task's last read of it didn't have. A first read has if
-// the row is final or asks for input. A read that hid a text doesn't count for one that raises.
+// news reports whether a read of row has something to show that the task's last read of it didn't have: the row is final, or
+// it has changed since. A question is news to a first read, and to the first one that raises after one that hid a text.
 func (t *task) news(row *bus.Task, raise bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	last, read := t.seen[row.ID]
-	if last.hid && raise {
-		read = false
-	}
-	return row.Ended != 0 || read && last.updated != row.Updated || !read && row.State == bus.InputRequired
+	return row.Ended != 0 || read && last.updated != row.Updated || (!read || last.hid && raise) && row.State == bus.InputRequired
 }
 
 // saw keeps what a read showed the task.

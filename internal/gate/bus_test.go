@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -249,6 +248,10 @@ func TestBusChain(t *testing.T) {
 	id, _ := res["taskId"].(string)
 	if said(r) != "ok" || !ids.Is(ids.Task, id) || res["deadline"] != float64(b.known[id].Deadline) || !ids.Is(ids.Op, r.Result["opId"].(string)) {
 		t.Fatalf("the send got %+v", r)
+	}
+	args, _ := json.Marshal(b.sent.of("task.op", a.id)[0]["args"])
+	if string(args) != `{"asks":2,"cli":"codex","deadline":1800000000000,"message":{"parts":[{"text":"first \u003cb\u003e\n"},{"text":"second"}]},"to":"codex"}` {
+		t.Errorf("rootd got %s", args)
 	}
 	eventually(t, "the start", func() bool { return row(t, b.s, id).State == bus.Working })
 	got, up := row(t, b.s, id), row(t, b.s, a.id)
@@ -577,21 +580,20 @@ func TestBusForged(t *testing.T) {
 	if !bytes.Contains(seen, []byte(`"metadata":{"deep":[{"k":1}],"lang":"en"}`)) || bytes.Contains(seen, []byte("agentbox.dev/x")) || bytes.Contains(seen, []byte("agentbox.dev/y")) {
 		t.Errorf("a plain key is gone, or a reserved one is left:\n%s", seen)
 	}
-	want := map[string]float64{}
-	for i, l := range lines {
-		want[fmt.Sprintf("%d %s", i, regexp.MustCompile(`bus[a-z.]*`).FindString(l))] = float64(strings.Count(l, `gentbox.dev/`))
+	var want, got []string
+	for _, l := range lines {
+		want = append(want, fmt.Sprint(regexp.MustCompile(`bus[a-z.]*`).FindString(l), strings.Count(l, `gentbox.dev/`)))
 	}
 	if len(want) != 3 {
 		t.Fatalf("%d writes had a metadata, want 3", len(want))
 	}
 	eventually(t, "the BUS_STRIPs", func() bool { return len(b.l.chain(t, "BUS_STRIP")) >= len(want) })
 	time.Sleep(10 * time.Millisecond)
-	got := map[string]float64{}
-	for i, r := range b.l.chain(t, "BUS_STRIP") {
-		got[fmt.Sprintf("%d %s", i, r["op"])] = r["count"].(float64)
+	for _, r := range b.l.chain(t, "BUS_STRIP") {
+		got = append(got, fmt.Sprint(r["op"], r["count"]))
 	}
-	if !maps.Equal(got, want) {
-		t.Errorf("auditd has the BUS_STRIPs %v, want %v", got, want)
+	if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(got)), want) { // nothing waits for one, so they come in any order
+		t.Errorf("auditd has the BUS_STRIPs %q, want %q", got, want)
 	}
 }
 
@@ -1003,6 +1005,7 @@ func TestBusEnd(t *testing.T) {
 				return `{"ok":false,"reason":"unavailable"}`, tries <= 2
 			}
 		})
+		b.s.replyWait = time.Hour // only the reply lets the stop go
 		a := b.human("claude")
 		child := b.child(a, "codex", "")
 		rep, after := b.s.exchange(child, []byte(req("bus.task.update", `{"taskId":"`+child.id+`","state":"TASK_STATE_`+state+`"`+artifact("42")+`}`)))
@@ -1214,6 +1217,16 @@ func TestBusWait(t *testing.T) {
 		}
 		expect(b, a, x.id, raise+wait, all, "INPUT_REQUIRED")
 	})
+	run("a change after a text that was hidden", func(b *bare, a, x *task) {
+		exec(b.T, b.s, `UPDATE tasks SET result_taint = 1 WHERE id = ?`, x.id)
+		update(b, x, "WORKING", message("so far"))
+		expect(b, a, x.id, "", 0, "WORKING")
+		update(b, x, "WORKING", message("further"))
+		if task := expect(b, a, x.id, raise+wait, 0, "WORKING"); !slices.Equal(texts(task), []string{"further"}) {
+			b.Errorf("with raise it got %+v", task)
+		}
+		expect(b, a, x.id, raise+wait, all, "WORKING")
+	})
 	run("a reader that is tainted meanwhile", func(b *bare, a, x *task) {
 		exec(b.T, b.s, `UPDATE tasks SET result_taint = 1 WHERE id = ?`, x.id)
 		view := b.s.TaintGet
@@ -1275,6 +1288,9 @@ func capped(r rpcRep, what string, limit int64) bool {
 // #33: bus.messages_day. The last write that it allows runs, and the next one is refused. A refused one doesn't count, a
 // restart keeps the count, and the work that another agent sends has a count of its own.
 func TestBusMessagesDay(t *testing.T) {
+	if left := time.Until(time.UnixMilli(utcDay(time.Now()) + dayMs)); left < 30*time.Second {
+		time.Sleep(left) // at midnight the count starts again
+	}
 	b := newBusRig(t)
 	a, gemini := b.human("claude"), b.human("gemini")
 	x, y, own := b.child(a, "codex", ""), b.child(gemini, "codex", ""), b.child(b.human("codex"), "codex", "")

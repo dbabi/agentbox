@@ -147,9 +147,10 @@ type Server struct {
 	state *bus.DB
 	parts []storePart
 	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
-	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, and the
-	// most that a start waits for each write of its row; tests shorten them
-	stopEvery, endEvery, oweEvery, storeWait time.Duration
+	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, the most
+	// that a start waits for each write of its row, and the most that the stop of a bus task that ended itself waits for its
+	// reply to leave; tests change them
+	stopEvery, endEvery, oweEvery, storeWait, replyWait time.Duration
 
 	ownMu     sync.Mutex
 	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)

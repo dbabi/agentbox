@@ -36,6 +36,7 @@ func (s *Server) UseState(db *bus.DB) error {
 		return err
 	}
 	s.state, s.ends, s.stopEvery, s.endEvery, s.oweEvery, s.storeWait = db, map[string]taskEnd{}, time.Second, 30*time.Second, 10*time.Second, 10*time.Second
+	s.replyWait = 5 * time.Second
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
 			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
