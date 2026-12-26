@@ -146,10 +146,17 @@ func TestReviewTable(t *testing.T) {
 	if p, page, err := reviewOf(t, reviewLimit(t), snap, snapshot()); err != nil || page != "" || p.digest != digest {
 		t.Errorf("a snapshot more, without a change: %v\n%s", err, page)
 	}
+	putIn(t, ws, "CLAUDE.md", "be brief\n")
+	base = snapshot()
+	must(t, os.Link(filepath.Join(ws, "CLAUDE.md"), filepath.Join(ws, "notes.md")))
+	if _, page, err := reviewOf(t, reviewLimit(t), base, snapshot()); err != nil || !strings.Contains(page, "\nchange 2 hard links, was 1, same bytes: CLAUDE.md\n") {
+		t.Errorf("a second name for a control path: %v\n%s", err, page)
+	}
 }
 
 // #165: a review of a million files, 100,000 of them refs, ends within its time and 512 MiB, and shows the one that changed, which
-// is the last that it comes to. A hole of 8 TiB isn't read, whatever file it is.
+// is the last that it comes to. A hole of 8 TiB isn't read, whatever file it is. More than 1 MiB of attributes on one file or
+// directory ends the review, which names it.
 func TestReviewBounds(t *testing.T) {
 	ws, snapshot := onBtrfs(t)
 	gitIn(t, ws, "init", "-q", "-b", "main", "app")
@@ -231,5 +238,26 @@ change 8796093022208 bytes, was 103 bytes, content not shown: app/.git/packed-re
 add mode 0644, 8796093022208 bytes, content not shown: big.bin
 `; page != want || p.notShown != 3 || p.moves != 1 {
 		t.Errorf("holes of 8 TiB:\n%s\nwant:\n%s", page, want)
+	}
+
+	for _, rel := range []string{"file", "dir"} {
+		ws, snapshot = onBtrfs(t)
+		p := filepath.Join(ws, rel)
+		if rel == "dir" {
+			must(t, os.Mkdir(p, 0o755))
+		} else {
+			putIn(t, ws, rel, "")
+		}
+		for i := range 65 {
+			must(t, unix.Setxattr(p, fmt.Sprintf("user.%02d", i), make([]byte, 16000), 0))
+		}
+		if _, _, err := reviewOf(t, in(time.Minute), "", snapshot()); err != nil {
+			t.Errorf("a %s with 1,040,455 bytes of attributes: %v", rel, err)
+		}
+		must(t, unix.Setxattr(p, "user.65", make([]byte, 16000), 0))
+		var te *wsfs.TreeError
+		if _, _, err := reviewOf(t, in(time.Minute), "", snapshot()); !errors.As(err, &te) || te.Path != rel {
+			t.Errorf("a %s with more than 1 MiB of attributes: %v", rel, err)
+		}
 	}
 }

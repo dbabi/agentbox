@@ -319,7 +319,9 @@ func pendingShow(id string, w io.Writer) error {
 		if f, ok := w.(*os.File); ok {
 			rows, cols, _ = render.TermSize(f)
 		}
-		err = render.Pager(w, os.Stdin, d, rows, cols)
+		if err = render.Pager(w, os.Stdin, d, rows, cols); err == io.EOF {
+			err = nil // all of it was shown, and nothing is asked
+		}
 	} else if !slices.Contains([]string{"pending", "approved", "executing"}, rep.State) {
 		fmt.Fprintf(w, "not shown: the texts it hashed are gone (%v)\n", err) // render's error names a field, never a value
 		err = nil

@@ -56,6 +56,10 @@ func TestAttrs(t *testing.T) {
 	if err := o.Attrs(ws, "f", func(string, []byte) error { return stop }); err != stop {
 		t.Errorf("an error of the caller's: %v", err)
 	}
+	var tree *TreeError
+	if err := o.Attrs(ws, "f", func(string, []byte) error { return unix.E2BIG }); !errors.As(err, &tree) || tree.Path != "f" {
+		t.Errorf("more than the caller takes: %v", err)
+	}
 	if err := attrsOf(-1, ws, "f", nil); !errors.Is(err, unix.EBADF) {
 		t.Errorf("a list that can't be read: %v", err)
 	}

@@ -183,7 +183,7 @@ func (l laptop) approve(id string, mine func(p *approval.P, h string) error) err
 	if f, ok := l.out.(*os.File); ok {
 		rows, cols, _ = render.TermSize(f)
 	}
-	if err := render.Pager(l.out, l.in, c.doc, rows, cols); err != nil {
+	if err := render.Pager(l.out, l.in, c.doc, rows, cols); err != nil && err != io.EOF { // typed refuses an input that ended
 		return err
 	}
 	if err := typed(l.out, l.in, c.doc.Prompts); err != nil {

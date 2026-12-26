@@ -43,6 +43,10 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 			return nil, "", err
 		}
 	}
+	return pageOf(l, base, snap, trees)
+}
+
+func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
 	p, err := readReview(l, base, snap, trees)
 	if err != nil {
 		return nil, "", err
@@ -636,7 +640,7 @@ func TestReviewManyTouched(t *testing.T) {
 }
 
 // #165: what a review says of an entry beside its content. An attribute's name and value end their lines, escaped, and a value
-// shows 256 bytes at most, with its whole length.
+// shows whole, however long it is. A path with more than 1 MiB of them has no review.
 func TestReviewSaid(t *testing.T) {
 	owner := [2]uint32{2003, 2003}
 	of := func(mode fs.FileMode, target string, attrs ...string) *meta {
@@ -647,6 +651,7 @@ func TestReviewSaid(t *testing.T) {
 		return m
 	}
 	root := func(m *meta) *meta { m.uid, m.gid = 0, 0; return m }
+	names := func(n uint64, m *meta) *meta { m.links = n; return m } // as a control path's file has them
 	const dir, link, hostile = fs.ModeDir | 0o755, fs.ModeSymlink | 0o777, "\x1b[2J\u202e\n== files ==\xff"
 	safe := must1(escape.String(hostile))
 	for _, c := range []struct {
@@ -662,6 +667,11 @@ func TestReviewSaid(t *testing.T) {
 		{name: "setgid", old: of(dir, ""), new: of(dir|fs.ModeSetgid, ""), words: "directory, mode 2755, was 0755"},
 		{name: "sticky", old: of(dir|fs.ModeSticky, ""), new: of(dir, ""), words: "directory, mode 0755, was 1755"},
 		{name: "owner", old: of(0o644, ""), new: root(of(0o644, "")), words: "owner 0:0, was 2003:2003"},
+		{name: "a second name", old: names(1, of(0o644, "")), new: names(2, of(0o600, "")), words: "mode 0600, was 0644, 2 hard links, was 1"},
+		{name: "one name again", old: names(2, of(0o644, "")), new: names(1, of(0o644, "")), words: "1 hard link, was 2"},
+		{name: "two names as before", old: names(2, of(0o644, "")), new: names(2, of(0o644, "")), words: "2 hard links", same: true},
+		{name: "a new file with two names", new: names(2, of(0o644, "")), words: "mode 0644, 2 hard links"},
+		{name: "a new file with one", new: names(1, of(0o644, "")), words: "mode 0644"},
 		{name: "a new link", new: of(link, hostile), words: "link", more: "    to: !" + safe + "\n"},
 		{name: "a moved link", old: of(link, "a"), new: of(link, hostile), words: "link", more: "    to: !" + safe + "\n    was to: a\n"},
 		{name: "a file for a link", old: of(link, "a"), new: of(0o600, ""), words: "now a file, mode 0600, was a link", more: "    was to: a\n"},
@@ -671,11 +681,8 @@ func TestReviewSaid(t *testing.T) {
 		{name: "attributes", old: of(0o644, "", "user.gone", "1", "user.same", "2", "user.was", "3"), new: of(0o644, "", "user."+hostile, hostile, "user.same", "2", "user.was", "4"), words: "attributes",
 			more: "    attribute, new: !user." + safe + "\n        " + fmt.Sprint(len(hostile)) + " bytes: " + safe + "\n    attribute, changed: user.was\n        1 byte: 4\n    attribute, gone: user.gone\n"},
 		{name: "one that reads as if escaped", new: of(0o644, "", `user.\u{41}`, `\u{41}`), words: "mode 0644", more: "    attribute, new: !user.\\u{005C}u{41}\n        6 bytes: \\u{005C}u{41}\n"},
-		{name: "a value of 256 bytes", new: of(0o644, "", "user.a", strings.Repeat("x", 256)), words: "mode 0644", more: "    attribute, new: user.a\n        256 bytes: " + strings.Repeat("x", 256) + "\n"},
-		{name: "a longer value", new: of(0o644, "", "user.a", strings.Repeat("x", 256)+"yz"), words: "mode 0644",
-			more: "    attribute, new: user.a\n        258 bytes, of which the first 256: " + strings.Repeat("x", 256) + "\n"},
-		{name: "a value that differs past what shows", old: of(0o644, "", "user.a", strings.Repeat("x", 300)+"y"), new: of(0o644, "", "user.a", strings.Repeat("x", 300)+"z"), words: "attributes",
-			more: "    attribute, changed: user.a\n        301 bytes, of which the first 256: " + strings.Repeat("x", 256) + "\n"},
+		{name: "a long value that differs at its end", old: of(0o644, "", "user.a", strings.Repeat("x", 9000)+"y"), new: of(0o644, "", "user.a", strings.Repeat("x", 9000)+"z"), words: "attributes",
+			more: "    attribute, changed: user.a\n        9001 bytes: " + strings.Repeat("x", 9000) + "z\n"},
 	} {
 		if words, more, moved := said(c.old, c.new, owner); words != c.words || more != c.more || moved == c.same {
 			t.Errorf("%s: %q, %v, and below it\n%s\nwant %q\n%s", c.name, words, moved, more, c.words, c.more)
@@ -684,10 +691,74 @@ func TestReviewSaid(t *testing.T) {
 	if got, want := linkTo(hostile), "    to: !"+safe+"\n"; got != want {
 		t.Errorf("a link that is as it was: %q, want %q", got, want)
 	}
+	full := of(0o644, "", "user.a", strings.Repeat("x", 1<<20-12), "user.b", "") // 1 MiB with the names
+	if err := full.attr("", []byte{0}); err != unix.E2BIG {
+		t.Errorf("attributes of more than 1 MiB: %v", err)
+	}
+}
+
+// #165: a second name for a control path lets a task change it later by another path, so it shows. One for any other file is only
+// a new file. A control path with two names shows again once a task touched it, because it can have another second name then.
+func TestReviewSecondName(t *testing.T) {
+	base := t.TempDir()
+	putIn(t, base, "CLAUDE.md", "be brief\n")
+	putIn(t, base, "a.txt", "one\n")
+	snap := copied(t, base)
+	must(t, os.Link(filepath.Join(snap, "CLAUDE.md"), filepath.Join(snap, "notes.md")), os.Link(filepath.Join(snap, "a.txt"), filepath.Join(snap, "b.txt")))
+	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "== changed control paths: 1 ==\nchange 2 hard links, was 1, same bytes: CLAUDE.md\ndigest: " + p.controlDigest + "\n== files ==\n" +
+		"add mode 0644, 4 bytes: b.txt\n    @@ -0,0 +1,1 @@\n    +one\nadd mode 0644, 9 bytes: notes.md\n    @@ -0,0 +1,1 @@\n    +be brief\n"; page != want {
+		t.Errorf("%s\nwant:\n%s", page, want)
+	}
+	if _, page, err := reviewOf(t, reviewLimit(t), snap, snap); err != nil || page != "" {
+		t.Errorf("two names, and nothing touched: %v\n%s", err, page)
+	}
+	base, snap = snap, copied(t, snap)
+	must(t, os.Remove(filepath.Join(snap, "notes.md")), os.Link(filepath.Join(snap, "CLAUDE.md"), filepath.Join(snap, "todo.md")))
+	p, page, err = reviewOf(t, reviewLimit(t), base, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "== changed control paths: 1 ==\n2 hard links, same bytes: CLAUDE.md\ndigest: " + p.controlDigest + "\n== files ==\n" +
+		"delete: notes.md\nadd mode 0644, 9 bytes: todo.md\n    @@ -0,0 +1,1 @@\n    +be brief\n"; page != want {
+		t.Errorf("another second name:\n%s\nwant:\n%s", page, want)
+	}
+}
+
+// #165: each control file is compared in full. What the walk and the manifests have of one can be as it was, though a task changed
+// it: in the clock's same tick, or in what neither of them holds.
+func TestReviewControlInFull(t *testing.T) {
+	was := stamp
+	t.Cleanup(func() { stamp = was })
+	stamp = func(wsfs.Entry) (string, error) { return "", nil }
+	for _, c := range []struct {
+		name, line string
+		change     func(p string) error
+	}{
+		{"nothing", "", func(string) error { return nil }},
+		{"a byte", "\nchange: CLAUDE.md\n    @@ -1,1 +1,1 @@\n    -be brief\n    +be_brief\n", func(p string) error { return os.WriteFile(p, []byte("be_brief\n"), 0o644) }},
+		{"setuid", "\nchange mode 4644, was 0644, same bytes: CLAUDE.md\n", func(p string) error { return os.Chmod(p, 0o644|fs.ModeSetuid) }},
+		{"a second name", "\nchange 2 hard links, was 1, same bytes: CLAUDE.md\n", func(p string) error { return os.Link(p, p+".too") }},
+	} {
+		base := t.TempDir()
+		putIn(t, base, "CLAUDE.md", "be brief\n")
+		snap := copied(t, base)
+		must(t, c.change(filepath.Join(snap, "CLAUDE.md")))
+		tree, err := attach.ReviewTree(reviewLimit(t), snap)
+		must(t, err)
+		_, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree})
+		if err != nil || !strings.Contains(page, c.line) || c.line == "" && page != "" {
+			t.Errorf("%s: %v\n%s\nwant:\n%s", c.name, err, page, c.line)
+		}
+	}
 }
 
 // #165: a file is a control path by what names it, and not one of these is by its own name. A lockfile is none. It is the same
-// whether the file that something names now is the very one of the base, or was written again with the same bytes.
+// whether the file that something names now is the very one of the base, or was written again with the same bytes, or has other
+// bytes and the walk can't tell: two writes in one tick of the clock can leave one ctime.
 func TestReviewControlByContent(t *testing.T) {
 	was := stamp
 	t.Cleanup(func() { stamp = was })
@@ -711,6 +782,7 @@ func TestReviewControlByContent(t *testing.T) {
 		{"the target of a link", "AGENTS.md.txt", "run x\n", "", ""},
 		{"an import", "docs/more.md", "run x\n", "", ""},
 		{"a git include", "git.inc", "[core]\n\tpager = sh\n", "", ""},
+		{"a git include of the same size", "git.inc", "[user]\n\tname = b\n", "", ""},
 		{"an old file that is imported now", "CLAUDE.md", "@docs/more.md\n@docs/old.md\n", "docs/old.md", "same bytes, now a control path"},
 		{"an old file that isn't any more", "CLAUDE.md", "be brief\n", "docs/more.md", "same bytes, no longer a control path"},
 		{"an old file that is no text", "CLAUDE.md", "@docs/more.md\n@docs/bin\n", "docs/bin", "same bytes, now a control path, 2 bytes, sha256 " + sumHex("\xff\n") + ", content not shown"},
@@ -719,7 +791,7 @@ func TestReviewControlByContent(t *testing.T) {
 		{"an old config in what is a bare repo now", "bare/HEAD", "ref: refs/heads/main\n", "bare/config", "same bytes, now a control path"},
 		{"a lockfile", "package-lock.json", "{\"a\": 1}\n", "", ""},
 	} {
-		for _, stamp = range []func(wsfs.Entry) (string, error){was, contentStamp} {
+		for _, stamp = range []func(wsfs.Entry) (string, error){was, contentStamp, func(wsfs.Entry) (string, error) { return "", nil }} {
 			snap := copied(t, base)
 			putIn(t, snap, c.rel, c.content)
 			if c.rel == "bare/HEAD" {

@@ -178,6 +178,43 @@ func TestTaintReviewPages(t *testing.T) {
 	}
 }
 
+// #165: an input that ends at a stop ends the review: nobody read what comes after it, so no clear is asked for, though the
+// command has the digest already. That holds for a review that found no change too.
+func TestTaintReviewInputEnds(t *testing.T) {
+	stderrTo(t)
+	const ctrlD = "\x04"
+	for _, c := range []struct {
+		name  string
+		rows  int
+		parts []render.Part
+		pages []string
+	}{
+		{"at the first stop", 10, examplePage, []string{ctrlD}},
+		{"at a later one", 10, examplePage, []string{"\n", ctrlD}},
+		{"after q", 10, examplePage, []string{"q\n", ctrlD}},
+		{"without a part", 4, nil, []string{ctrlD}},
+	} {
+		got := reviewBox(t, `{}`, c.parts)
+		out, err := onTerminal(t, c.rows, 100, func(tty *os.File) error { return taintReview("claude", reviewDigest, tty, tty) }, "", c.pages...)
+		if exitStatus(err) != 1 || !strings.HasSuffix(out, "\nnothing is pending: the input ended before the review did\n") || !slices.Equal(got(), []string{`{"op":"taint.review","subject":"claude"}`}) {
+			t.Errorf("%s: %v, rootd got %q\n%s", c.name, err, got(), out)
+		}
+	}
+}
+
+// pending get asks for nothing, so it shows the whole op and its H though the input ends at a stop.
+func TestPendingGetInputEnds(t *testing.T) {
+	ps, plain := replyBatch()
+	line, _ := batchLine(t, "push+reply", ps, plain, nil)
+	fakeAdmin(t, strings.TrimSuffix(line, "\n"))
+	was := os.Stdin
+	t.Cleanup(func() { os.Stdin = was })
+	out, err := onTerminal(t, 10, 100, func(tty *os.File) error { os.Stdin = tty; return pendingShow(pendingID, tty) }, "", "\x04")
+	if err != nil || !strings.Contains(out, "[3/3] gh.pr.comment, expires ") || !strings.Contains(out, "\nH \"") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
 // #165: the human accepts each changed control path with their number, so no q skips one of them in the list before the question.
 func TestTaintReviewListsAll(t *testing.T) {
 	stderrTo(t)

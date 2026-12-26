@@ -324,8 +324,10 @@ func (s *server) reviewSnapshot(v *openReview, acct Account, ws, snap string) (*
 	}
 	defer s.retryRestores(acct.Name) // one that was approved meanwhile waits for the block
 	defer release()
-	if waits := s.pendingIDs(`agent=? AND state='approved' AND approved_at > ? AND json_extract(op, '$.name') = 'workspace.restore'`,
-		acct.Name, s.clock().UnixMilli()-approvalTTL.Milliseconds()); len(waits) > 0 {
+	if waits, err := s.pendingRows(`agent=? AND state='approved' AND approved_at > ? AND json_extract(op, '$.name') = 'workspace.restore'`,
+		acct.Name, s.clock().UnixMilli()-approvalTTL.Milliseconds()); err != nil {
+		return nil, err
+	} else if len(waits) > 0 {
 		return nil, &reviewRefusal{"holder", waits[0]}
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, restoreWait)
@@ -380,39 +382,42 @@ type baseline struct {
 // newest first by their rows: ids and created_at come from the wall clock, which can step back (#222).
 func (s *server) supersede(v *openReview, acct Account, ws, snap, human string) ([]baseline, error) {
 	s.reviews.end(errReviewEnded, func(o *openReview) bool { return o != v && o.ws == ws })
-	clears := func(state string) []string {
-		return s.pendingIDs(`state IN (`+state+`) AND json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?`, ws)
+	waiting := func() ([]string, error) {
+		return s.pendingRows(`state IN ('pending','approved') AND json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?`, ws)
+	}
+	open, err := waiting()
+	if err != nil {
+		return nil, err
 	}
 	var why any
-	for _, id := range clears(`'pending','approved'`) {
+	for _, id := range open {
 		if rep := s.pendingDeny(request{ID: id}, human); rep["ok"] != true {
 			why = rep["error"]
 		}
 	}
-	if left := clears(`'pending','approved'`); len(left) > 0 {
-		return nil, &reviewRefusal{"audit_unavailable", fmt.Sprintf("%s of an earlier review is still open: %v", left[0], why)}
+	if open, err = waiting(); err != nil {
+		return nil, err
+	} else if len(open) > 0 {
+		return nil, &reviewRefusal{"audit_unavailable", fmt.Sprintf("%s of an earlier review is still open: %v", open[0], why)}
 	}
-	rows, err := s.db.Query(`SELECT id FROM workspace_snapshots WHERE workspace=? AND kind=? AND id != ? ORDER BY rowid DESC`, ws, reviewKind, snap)
+	rows, err := s.db.Query(`SELECT id, EXISTS (SELECT 1 FROM pending WHERE state='executing' AND json_extract(op, '$.name') = 'taint.clear'
+		AND json_extract(op, '$.args.contentId') = s.id) FROM workspace_snapshots s WHERE workspace=? AND kind=? AND id != ? ORDER BY rowid DESC`, ws, reviewKind, snap)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var subs []string
+	running := map[string]bool{} // what a clear that runs binds
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var runs bool
+		if err := rows.Scan(&id, &runs); err != nil {
 			return nil, err
 		}
-		subs = append(subs, "snap:"+id)
+		subs, running["snap:"+id] = append(subs, "snap:"+id), runs
 	}
 	if err := cmp.Or(rows.Err(), rows.Close()); err != nil || len(subs) == 0 {
 		return nil, err
-	}
-	var running []string // clears that run bind their snapshots
-	for _, id := range clears(`'executing'`) {
-		if _, p, err := s.loadRow(id); err == nil {
-			running = append(running, "snap:"+str(p.args, "contentId"))
-		}
 	}
 	known := s.taintOf(subs)
 	var bases []baseline
@@ -421,7 +426,7 @@ func (s *server) supersede(v *openReview, acct Account, ws, snap, human string) 
 		switch k := known[sub]; {
 		case k == nil:
 			return nil, &reviewRefusal{word: "audit_unavailable"}
-		case k.ClearedAt == 0 && !slices.Contains(running, sub):
+		case k.ClearedAt == 0 && !running[sub]:
 			s.tasks.dropSnapshot(acct, id)
 		case k.ClearedAt > 0 && !k.Tainted:
 			bases = append(bases, baseline{id, k.ClearedAt})

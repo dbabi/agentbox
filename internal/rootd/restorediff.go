@@ -30,8 +30,8 @@ const maxDiff = 1 << 20
 // node is one entry of a walk as a diff compares it and the digests take it: the path, and the metadata.
 // A directory's own size and ctime move with its entries, which are compared one by one, and a swap moves the root's,
 // so a directory's metadata is its type, mode and owner, and if it has any, its setuid, setgid and sticky bits and its
-// extended attributes, ACLs among them. Without one it is what earlier releases made of it, so a snapshot whose digest
-// one of them stored still restores (#165). Anything else's adds its size, its inode number, which a btrfs snapshot keeps
+// extended attributes, ACLs among them. Without one it is what it was before #165, so a snapshot that was digested then
+// still restores. Anything else's adds its size, its inode number, which a btrfs snapshot keeps
 // and a file written anew and renamed into place doesn't, its ctime, which no session can set back and every other change
 // moves, and a link's target. So a false difference adds a line, and nothing changes unseen.
 type node struct {
@@ -116,20 +116,11 @@ func feed(h hash.Hash, n node) {
 
 // treeDigest is the digest of the tree at root, as diffTrees takes each side's: the execution's re-check and
 // recovery read the live tree's.
-func treeDigest(root string) (string, error) { return digestOf(root, false) }
-
-// olderDigest is treeDigest as it was before #165: of a directory it had the type, the mode and the owner alone. The first
-// restore of a snapshot keeps the digest in its row, so a row can have this one.
-func olderDigest(root string) (string, error) { return digestOf(root, true) }
-
-func digestOf(root string, older bool) (string, error) {
+func treeDigest(root string) (string, error) {
 	h := sha256.New()
 	for n, err := range nodes(root) {
 		if err != nil {
 			return "", err
-		}
-		if older && n.dir {
-			n.meta = strings.Join(strings.SplitN(n.meta, " ", 4)[:3], " ")
 		}
 		feed(h, n)
 	}

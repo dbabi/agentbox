@@ -22,7 +22,8 @@ func (r noRead) Read([]byte) (int, error) { r.t.Fatal("the pager read its input"
 // TestPager: long lines wrap after cols columns, a rune outside ASCII counting as 2, onto rows that start with the
 // continuation prefix; the pager stops only when its input and output are both terminals, each time its rows and the
 // more line, wrapped too, fill the terminal; q skips the rest of the agent's rows, with a note on each page, but never
-// a footer or a stop; and a terminal under 20 columns, or too short for a row above the more line, is refused.
+// a footer or a stop; an input that ends at a stop is an error, after the rest; and a terminal under 20 columns, or too
+// short for a row above the more line, is refused.
 func TestPager(t *testing.T) {
 	a := strings.Repeat("a", 100)
 	if got := wrap(a, 40); !slices.Equal(got, []string{a[:40], cont + a[:36], cont + a[:24]}) {
@@ -53,8 +54,8 @@ func TestPager(t *testing.T) {
 		"":            "h1\nh2\n" + moreLine + "\n" + "f1\nf2\n" + skippedLine + "\n" + ruleLine + "\nf1\n", // EOF: nothing more can be typed
 	} {
 		b.Reset()
-		if err := pager(&b, strings.NewReader(in), d, 3, 80, true); err != nil || b.String() != want {
-			t.Errorf("typed %q:\n%s\nwant\n%s", in, b.String(), want)
+		if err := pager(&b, strings.NewReader(in), d, 3, 80, true); err != map[string]error{"q\n": io.EOF, "": io.EOF}[in] || b.String() != want {
+			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
 		}
 	}
 	// the pager reads one line at a time, leaving the rest to the prompts after it
@@ -175,8 +176,15 @@ func TestPager(t *testing.T) {
 }
 
 // #165: a review's parts. q goes to the next part, a second q at the very next stop goes to the footer, and the footer ends
-// in the parts that didn't show whole. A part that ended at a stop isn't one of them, and a q there skips nothing.
+// in the parts that didn't show whole. A part that ended at a stop isn't one of them, and a q there skips nothing. An input that
+// ends at a stop is an error, after all of that.
 func TestPagerParts(t *testing.T) {
+	ends := func(in string) error {
+		if in == "" {
+			return io.EOF
+		}
+		return nil
+	}
 	part := func(name string, lines int) Part {
 		text := "== " + name + " ==\n"
 		for i := 1; i < lines; i++ {
@@ -211,7 +219,7 @@ func TestPagerParts(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var b bytes.Buffer
-			if err := pager(&b, strings.NewReader(c.in), c.d, 6, 80, true); err != nil || b.String() != c.want {
+			if err := pager(&b, strings.NewReader(c.in), c.d, 6, 80, true); err != ends(c.in) || b.String() != c.want {
 				t.Errorf("%v\n%s\nwant\n%s", err, b.String(), c.want)
 			}
 		})
@@ -223,7 +231,7 @@ func TestPagerParts(t *testing.T) {
 		"":             "h1\nh2\nh3\nh4\nh5\n" + partLine + "\nh6\nh7\nf1\nf2\nf3\nf4\nf5\nf6\nf7\n" + leftLine + "one, two\n",
 	} {
 		var b bytes.Buffer
-		if err := pager(&b, strings.NewReader(in), long, 6, 80, true); err != nil || b.String() != want {
+		if err := pager(&b, strings.NewReader(in), long, 6, 80, true); err != ends(in) || b.String() != want {
 			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
 		}
 	}
@@ -237,7 +245,7 @@ func TestPagerParts(t *testing.T) {
 		"":             rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\na1\na2\na3\na4\na5\na6\na7\n" + skippedLine + "\n",
 	} {
 		var b bytes.Buffer
-		if err := pager(&b, strings.NewReader(in), paged, 6, 80, true); err != nil || b.String() != want {
+		if err := pager(&b, strings.NewReader(in), paged, 6, 80, true); err != ends(in) || b.String() != want {
 			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
 		}
 	}

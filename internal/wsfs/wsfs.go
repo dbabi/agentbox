@@ -61,7 +61,7 @@ type TreeError struct{ Root, Path, Why string }
 const (
 	TooMany   = "has too many files or links (agentbox holds at most 64 MiB of a tree's names and links)"
 	TooDeep   = "is more than 256 directories deep"
-	manyAttrs = "has more extended attributes than Linux can list"
+	manyAttrs = "has too many extended attributes, or too large ones"
 
 	TooMuch = "has too many files (agentbox reads at most 2,000,000 files, links and directories of one tree)"
 	TooLong = "has too many changes (agentbox lists at most 64 MiB of them)"
@@ -145,7 +145,8 @@ func (e Entry) Stop(why string) error { return &TreeError{e.walk.root, e.walk.bl
 
 // Attrs passes each extended attribute of a file or a dir to fn, in order of name: ACLs and capabilities are ones too. A value
 // is good only until fn returns. What is neither a file nor a dir gives none: a session can put none on a link, and what
-// changes the ACL of a FIFO, a socket or a device moves its ctime.
+// changes the ACL of a FIFO, a socket or a device moves its ctime. fn returns E2BIG for more than it takes: that, and more
+// names than Linux can list, is a *TreeError.
 func (e Entry) Attrs(fn func(name string, value []byte) error) error {
 	fd, err := -1, error(nil)
 	switch {

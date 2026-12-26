@@ -1180,6 +1180,38 @@ func TestReviewEarlierClear(t *testing.T) {
 	}
 }
 
+// #165: a review that can't read which restores are approved, or which clears wait, shows nothing: one of them could still run
+// beside it. The snapshot of a clear that waits stays.
+func TestReviewCantReadPending(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	v := r.review(t)
+	id := pendingID(t, v.pend(""))
+	away := func() {
+		_, err := r.s.db.Exec(`ALTER TABLE pending RENAME TO away`)
+		must(t, err)
+	}
+	for _, restores := range []bool{true, false} { // or only the clears, once the snapshot is made
+		snapped := false
+		r.fb.before = func(call string) {
+			if strings.HasPrefix(call, "snapshot") {
+				if snapped = true; !restores {
+					away()
+				}
+			}
+		}
+		if restores {
+			away()
+		}
+		got := r.refused(t, "claude")
+		_, err := r.s.db.Exec(`ALTER TABLE away RENAME TO pending`)
+		must(t, err)
+		if !strings.Contains(got, "no such table: pending") || snapped == restores || !slices.Equal(r.clears(t), []string{id + " pending"}) || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) {
+			t.Errorf("restores: %v: %s; a snapshot: %v, clears %q, rows %q, want %q", restores, got, snapped, r.clears(t), r.rowsOf(reviewKind), v.head.Snapshot)
+		}
+	}
+}
+
 // #165: an agent's restore that gets its signature while a review makes its snapshot waits for the task block, and runs once the
 // review has let it go, though no task ends then.
 func TestReviewRetriesRestore(t *testing.T) {
@@ -1206,7 +1238,8 @@ func TestReviewRetriesRestore(t *testing.T) {
 	}
 }
 
-// #165: a clear that runs needs its snapshot. A review meanwhile leaves that one alone, and doesn't compare with it.
+// #165: a clear that runs needs its snapshot. A review meanwhile leaves that one alone, and doesn't compare with it. It needs
+// nothing of the clear's row for that but the snapshot: here the row's P is one that rootd refuses to load.
 func TestReviewWhileClearRuns(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "a.txt", "one\n")
@@ -1214,8 +1247,11 @@ func TestReviewWhileClearRuns(t *testing.T) {
 	id := pendingID(t, v.pend(""))
 	_, err := r.s.db.Exec(`UPDATE pending SET state='approved', approved_at=? WHERE id=?`, r.s.clock().UnixMilli(), id)
 	must(t, err)
-	_, err = r.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, id)
+	_, err = r.s.db.Exec(`UPDATE pending SET state='executing', h='00' WHERE id=?`, id)
 	must(t, err)
+	if _, _, err := r.s.loadRow(id); err == nil {
+		t.Fatal("rootd loads a row whose P doesn't have its hash")
+	}
 	next := r.review(t)
 	next.hangUp()
 	if _, err := os.Stat(filepath.Join(r.snaps, v.head.Snapshot)); err != nil || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) ||

@@ -30,9 +30,9 @@ var (
 )
 
 const (
-	attrShown = 256 // bytes of an extended attribute's value
-	dirNamed  = 20  // files of one directory that the first part names one by one
-	lineCost  = 64  // what a line counts beside its bytes
+	maxAttrs = 1 << 20 // bytes of one path's extended attributes, all of which show
+	dirNamed = 20      // files of one directory that the first part names one by one
+	lineCost = 64      // what a line counts beside its bytes
 )
 
 // job is a file to read once the walk is over: a new one, or one that was touched. A reinstall touches hundreds of thousands
@@ -255,18 +255,18 @@ func (r *reading) part(dir string) *gitPart {
 	return g
 }
 
-// turnedPaths takes the paths that only one of the two manifests names, though nothing of them differs.
+// turnedPaths takes the control paths that the walk had as the same: those that only one of the two manifests names, and each file
+// of both, which is read all the same: a write in the clock's same tick can leave the ctime as it was.
 func (r *reading) turnedPaths() error {
 	if r.roots[0] == "" {
 		return nil
 	}
 	for t := range 2 {
 		for _, rel := range slices.Sorted(maps.Keys(r.trees[t].Paths)) {
-			turned := r.turned(rel)
-			if turned == asBefore || r.differs[rel] {
+			turned, state := r.turned(rel), r.trees[t].Paths[rel]
+			if r.differs[rel] || turned == asBefore && t == 0 {
 				continue
 			}
-			state := r.trees[t].Paths[rel]
 			c := &pathChange{rel: rel, words: comma("not a file", turned.String())}
 			if to, link := strings.CutPrefix(state, "link "); link {
 				c.words, c.more = comma("link", turned.String()), linkTo(to)
@@ -277,6 +277,9 @@ func (r *reading) turnedPaths() error {
 				}
 				f.Close()
 				r.jobs = append(r.jobs, job{rel: rel, in: [2]bool{true, true}, turned: turned, big: f.Size > reviewFile})
+				continue
+			}
+			if turned == asBefore {
 				continue
 			}
 			if err := r.show(c); err != nil {
@@ -335,6 +338,9 @@ func (r *reading) read(j *job) error {
 		}
 		st := fi.Sys().(*syscall.Stat_t)
 		metas[t], blobs[t] = &meta{mode: fi.Mode(), uid: st.Uid, gid: st.Gid}, &blob{f.Size, f}
+		if j.class == control { // a write to any other name of the file changes this one
+			metas[t].links = f.Links
+		}
 		if err := f.Attrs(r.roots[t], j.rel, metas[t].attr); err != nil {
 			return err
 		}
@@ -372,8 +378,8 @@ func (r *reading) read(j *job) error {
 	switch {
 	case metas[0] == nil:
 		c.verb = "add"
-	case got.same && !moved && j.turned == asBefore:
-		return nil
+	case got.same && !moved && j.turned == asBefore && (metas[1].links < 2 || !r.differs[j.rel]):
+		return nil // one with more names shows once it was touched: another file can have one of them now
 	case got.same:
 		if words = comma(words, "same bytes"); !moved {
 			c.verb = ""

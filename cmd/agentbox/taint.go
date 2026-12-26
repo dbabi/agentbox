@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -117,7 +118,10 @@ func taintReview(subject, ack string, in, out *os.File) error {
 	if ask {
 		doc.Pages = []render.Doc{{Header: []string{"the changed control paths again:"}, Fields: controlLines(parts)}} // no q skips a field
 	}
-	if err := render.Pager(out, in, doc, rows, cols); err != nil {
+	if err := render.Pager(out, in, doc, rows, cols); err == io.EOF {
+		fmt.Fprintln(out, "nothing is pending: the input ended before the review did")
+		return exitCode(1)
+	} else if err != nil {
 		return err
 	}
 	if ask {

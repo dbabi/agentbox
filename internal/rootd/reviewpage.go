@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 
 	"agentbox/internal/escape"
 	"agentbox/internal/gitdir"
@@ -98,19 +99,20 @@ func many(n int64, thing string) string {
 type meta struct {
 	mode     fs.FileMode // with the type and the setuid, setgid and sticky bits
 	uid, gid uint32
+	links    uint64 // how many names a control path's file has, 0 for anything else
 	target   string // of a link
 	attrs    []attribute
+	held     int // bytes of attrs
 }
 
-// attribute is an extended attribute, with how its value starts.
-type attribute struct {
-	name, start string
-	size        int
-	sum         [sha256.Size]byte
-}
+// attribute is an extended attribute.
+type attribute struct{ name, value string }
 
 func (m *meta) attr(name string, v []byte) error {
-	m.attrs = append(m.attrs, attribute{name, string(v[:min(len(v), attrShown)]), len(v), sha256.Sum256(v)})
+	if m.held += len(name) + len(v); m.held > maxAttrs {
+		return syscall.E2BIG
+	}
+	m.attrs = append(m.attrs, attribute{name, string(v)})
 	return nil
 }
 
@@ -162,6 +164,13 @@ func said(old, new *meta, owner [2]uint32) (words, more string, moved bool) {
 	if old == nil {
 		old = &meta{}
 	}
+	switch {
+	case old.links > 0 && new.links > 0 && old.links != new.links:
+		say("%s, was %d", many(int64(new.links), "hard link"), old.links)
+		moved = true
+	case new.links > 1:
+		say("%d hard links", new.links)
+	}
 	if old.target != new.target {
 		if moved = true; new.target != "" {
 			below("to: %s", shownPath(new.target))
@@ -186,12 +195,8 @@ func said(old, new *meta, owner [2]uint32) (words, more string, moved bool) {
 		} else {
 			below("attribute, new: %s", shownPath(a.name))
 		}
-		size := many(int64(a.size), "byte")
-		if a.size > len(a.start) {
-			size += fmt.Sprintf(", of which the first %d", len(a.start))
-		}
-		start, _ := escape.Exact(a.start)
-		below("    %s: %s", size, start)
+		value, _ := escape.Exact(a.value)
+		below("    %s: %s", many(int64(len(a.value)), "byte"), value)
 	}
 	for _, name := range slices.Sorted(maps.Keys(had)) {
 		below("attribute, gone: %s", shownPath(name))
