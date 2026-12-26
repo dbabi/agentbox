@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -205,6 +206,8 @@ func (r *reviewRig) left(t *testing.T) string {
 	es, _ := os.ReadDir(r.snaps)
 	return fmt.Sprintf("%d rows, %d subvolumes, block %q, %d reviews", len(r.rowsOf(reviewKind)), len(es), r.block(), len(r.s.reviews.open))
 }
+
+const nothingLeft = `0 rows, 0 subvolumes, block "", 0 reviews`
 
 // refusal is the message of a review that ends with word.
 func refusal(word, detail string) string {
@@ -562,6 +565,70 @@ func TestReviewBase(t *testing.T) {
 	}
 }
 
+// lower sets a limit for the rest of the test.
+func lower[T any](t *testing.T, limit *T, to T) {
+	t.Helper()
+	was := *limit
+	*limit = to
+	t.Cleanup(func() { *limit = was })
+}
+
+// #165: past a limit on entries, lines or time a review shows nothing. It says which one, and where in the live workspace, with
+// the command that deletes it. One entry or byte fewer gets a review.
+func TestReviewTooMuch(t *testing.T) {
+	r := newReviewRig(t)
+	es, _ := os.ReadDir(r.ws)
+	for _, e := range es {
+		must(t, os.RemoveAll(filepath.Join(r.ws, e.Name())))
+	}
+	for i := range 10 {
+		r.put(t, fmt.Sprintf("many/%d", i), "")
+	}
+	r.put(t, "a.txt", "a\n")
+	lines := 0 // of the page, each with 64 bytes beside its own
+	for l := range strings.Lines(r.review(t).page) {
+		if !strings.HasPrefix(l, "== ") && !strings.HasPrefix(l, "    ") {
+			lines += len(l) + 64
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		lower func(t *testing.T, below int)
+		why   string
+	}{
+		{"entries", func(t *testing.T, below int) { lower(t, &reviewEntries, 12-below) }, wsfs.TooMuch},
+		{"lines", func(t *testing.T, below int) { lower(t, &reviewLines, lines-below) }, wsfs.TooLong},
+		{"time", func(t *testing.T, below int) { lower(t, &reviewTime, time.Minute-time.Duration(below)*time.Minute) }, wsfs.TooSlow},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.lower(t, 1)
+			no := r.refused(t, "claude")
+			if !strings.Contains(no, `"reason":"too_many_paths"`) || !strings.Contains(no, c.why) || strings.Contains(no, r.snaps) || r.left(t) != nothingLeft {
+				t.Errorf("one too many: %s\n%s", no, r.left(t))
+			}
+			c.lower(t, 0)
+			r.review(t).hangUp()
+		})
+	}
+	// the word and the place for what a walk of S, or of the base, ends with (the limit on names has its tests in internal/wsfs)
+	acct, snap := Account{Name: "claude", Workspace: "/w"}, "/snaps/S"
+	for _, c := range []struct{ root, why, word, want, start string }{
+		{snap, wsfs.TooMany, "", "too_many_paths", `"a/b" ` + wsfs.TooMany},
+		{"/snaps/base", wsfs.TooMany, "", "too_many_paths", `'/w' ` + wsfs.TooMany},
+		{snap, wsfs.TooSlow, "control_unresolved", "too_many_paths", `"a/b" ` + wsfs.TooSlow},
+		{snap, "has too many imports", "control_unresolved", "control_unresolved", `"a/b" has too many imports: `},
+	} {
+		var no *reviewRefusal
+		if err := unread(&wsfs.TreeError{Root: c.root, Path: "a/b", Why: c.why}, acct, snap, c.word); !errors.As(err, &no) || no.word != c.want || !strings.HasPrefix(no.detail, c.start) ||
+			strings.Contains(no.detail, "/snaps/") || !strings.HasSuffix(no.detail, ", then run agentbox taint review claude again") {
+			t.Errorf("%s of %s, else %q: %v", c.why, c.root, c.word, err)
+		}
+	}
+	if err := unread(io.ErrUnexpectedEOF, acct, snap, ""); err != io.ErrUnexpectedEOF {
+		t.Errorf("a failure of the box: %v", err)
+	}
+}
+
 // holdRead makes the next review stop at the first file that it reads, until release; reading is closed once it is there.
 func holdRead(t *testing.T) (reading chan struct{}, release func()) {
 	was, free := stamp, make(chan struct{})
@@ -587,7 +654,7 @@ func TestReviewLife(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "a.txt", "one\n")
 	r.put(t, "CLAUDE.md", "be brief\n")
-	const open, none = `1 rows, 1 subvolumes, block "", 1 reviews`, `0 rows, 0 subvolumes, block "", 0 reviews`
+	const open, none = `1 rows, 1 subvolumes, block "", 1 reviews`, nothingLeft
 	// opened is a review whose page was sent: its snapshot is there, with its digest
 	opened := func(name string) *reviewer {
 		t.Helper()

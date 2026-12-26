@@ -76,10 +76,11 @@ func (s *sides) String() string {
 		if s.size[t] < 0 {
 			return ""
 		}
-		if s.sum[t] != "" {
-			return fmt.Sprintf("%s%d bytes, sha256 %s", was, s.size[t], s.sum[t])
+		if size := was + many(s.size[t], "byte"); s.sum[t] == "" {
+			return size
+		} else {
+			return size + ", sha256 " + s.sum[t]
 		}
-		return fmt.Sprintf("%s%d bytes", was, s.size[t])
 	}
 	return comma(one(1, ""), one(0, "was "))
 }

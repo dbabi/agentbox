@@ -4,13 +4,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"agentbox/internal/controlpaths"
+	"agentbox/internal/escape"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/wsfs"
 
@@ -341,11 +345,6 @@ func TestReviewSameBytes(t *testing.T) {
 	putIn(t, base, "near.txt", "b\n")
 	putIn(t, base, "same.txt", "a\n")
 	snap := copied(t, base)
-	for _, f := range []string{"near.txt", "same.txt"} {
-		must(t, os.Remove(filepath.Join(snap, f)))
-	}
-	putIn(t, snap, "near.txt", "c\n")
-	putIn(t, snap, "same.txt", "a\n")
 	stamps := func(root string) (ino, ctime string) {
 		must(t, wsfs.Walk(root, func(e wsfs.Entry) error {
 			if e.Rel == "same.txt" {
@@ -357,13 +356,118 @@ func TestReviewSameBytes(t *testing.T) {
 		}))
 		return ino, ctime
 	}
-	ino, ctime := stamps(base)
-	if i, c := stamps(snap); ino == "" || i == ino || c == ctime {
-		t.Fatalf("same.txt: inode %s, was %s, ctime %s, was %s", i, ino, c, ctime)
+	for i := 0; ; i++ {
+		for _, f := range []string{"near.txt", "same.txt"} {
+			must(t, os.Remove(filepath.Join(snap, f)))
+		}
+		putIn(t, snap, "near.txt", "c\n")
+		putIn(t, snap, "same.txt", "a\n")
+		wasIno, was := stamps(base)
+		ino, ctime := stamps(snap)
+		if ino != "" && ino != wasIno && ctime != was {
+			break
+		}
+		if i == 100 {
+			t.Fatalf("same.txt: inode %s, was %s, ctime %s, was %s", ino, wasIno, ctime, was)
+		}
+		time.Sleep(time.Millisecond) // before Linux 6.13 the files of one tick have one ctime
 	}
 	_, page, err := reviewOf(t, reviewLimit(t), base, snap)
 	if want := "== files ==\nchange: near.txt\n    @@ -1,1 +1,1 @@\n    -b\n    +c\n"; err != nil || page != want {
 		t.Errorf("%v\n%s\nwant:\n%s", err, page, want)
+	}
+}
+
+// #165: what a review says of an entry beside its content. An attribute's name and value end their lines, escaped, and a value
+// shows 256 bytes at most, with its whole length.
+func TestReviewSaid(t *testing.T) {
+	owner := [2]uint32{2003, 2003}
+	of := func(mode fs.FileMode, target string, attrs ...string) *meta {
+		m := &meta{mode: mode, uid: owner[0], gid: owner[1], target: target}
+		for i := 0; i < len(attrs); i += 2 {
+			must(t, m.attr(attrs[i], []byte(attrs[i+1])))
+		}
+		return m
+	}
+	root := func(m *meta) *meta { m.uid, m.gid = 0, 0; return m }
+	const dir, link, hostile = fs.ModeDir | 0o755, fs.ModeSymlink | 0o777, "\x1b[2J\u202e\n== files ==\xff"
+	safe := must1(escape.String(hostile))
+	for _, c := range []struct {
+		name        string
+		old, new    *meta
+		words, more string
+		same        bool
+	}{
+		{name: "nothing", old: of(0o644, "", "user.a", "1"), new: of(0o644, "", "user.a", "1"), same: true},
+		{name: "a new file", new: of(0o644, ""), words: "mode 0644"},
+		{name: "a new file of root's", new: root(of(0o644, "")), words: "mode 0644, owner 0:0"},
+		{name: "setuid", old: of(0o755, ""), new: of(0o755|fs.ModeSetuid, ""), words: "mode 4755, was 0755"},
+		{name: "setgid", old: of(dir, ""), new: of(dir|fs.ModeSetgid, ""), words: "directory, mode 2755, was 0755"},
+		{name: "sticky", old: of(dir|fs.ModeSticky, ""), new: of(dir, ""), words: "directory, mode 0755, was 1755"},
+		{name: "owner", old: of(0o644, ""), new: root(of(0o644, "")), words: "owner 0:0, was 2003:2003"},
+		{name: "a new link", new: of(link, hostile), words: "link", more: "    to: !" + safe + "\n"},
+		{name: "a moved link", old: of(link, "a"), new: of(link, hostile), words: "link", more: "    to: !" + safe + "\n    was to: a\n"},
+		{name: "a file for a link", old: of(link, "a"), new: of(0o600, ""), words: "now a file, mode 0600, was a link", more: "    was to: a\n"},
+		{name: "a FIFO for a directory", old: of(dir, ""), new: of(fs.ModeNamedPipe|0o644, ""), words: "now a FIFO, mode 0644, was a directory"},
+		{name: "a new socket", new: of(fs.ModeSocket|0o600, ""), words: "socket, mode 0600"},
+		{name: "a new device", new: of(fs.ModeDevice|fs.ModeCharDevice|0o600, ""), words: "device, mode 0600"},
+		{name: "attributes", old: of(0o644, "", "user.gone", "1", "user.same", "2", "user.was", "3"), new: of(0o644, "", "user."+hostile, hostile, "user.same", "2", "user.was", "4"), words: "attributes",
+			more: "    attribute, new: !user." + safe + "\n        " + fmt.Sprint(len(hostile)) + " bytes: " + safe + "\n    attribute, changed: user.was\n        1 byte: 4\n    attribute, gone: user.gone\n"},
+		{name: "a value of 256 bytes", new: of(0o644, "", "user.a", strings.Repeat("x", 256)), words: "mode 0644", more: "    attribute, new: user.a\n        256 bytes: " + strings.Repeat("x", 256) + "\n"},
+		{name: "a longer value", new: of(0o644, "", "user.a", strings.Repeat("x", 256)+"yz"), words: "mode 0644",
+			more: "    attribute, new: user.a\n        258 bytes, of which the first 256: " + strings.Repeat("x", 256) + "\n"},
+		{name: "a value that differs past what shows", old: of(0o644, "", "user.a", strings.Repeat("x", 300)+"y"), new: of(0o644, "", "user.a", strings.Repeat("x", 300)+"z"), words: "attributes",
+			more: "    attribute, changed: user.a\n        301 bytes, of which the first 256: " + strings.Repeat("x", 256) + "\n"},
+	} {
+		if words, more, moved := said(c.old, c.new, owner); words != c.words || more != c.more || moved == c.same {
+			t.Errorf("%s: %q, %v, and below it\n%s\nwant %q\n%s", c.name, words, moved, more, c.words, c.more)
+		}
+	}
+}
+
+// #165: a file is a control path by what names it, and not one of these is by its own name. A lockfile is none.
+func TestReviewControlByContent(t *testing.T) {
+	base := t.TempDir()
+	const git = "[core]\n\trepositoryformatversion = 0\n"
+	for rel, content := range map[string]string{
+		"env/pyvenv.cfg": "home = /usr/bin\n", "env/lib/python3.12/site-packages/a.pth": "a\n",
+		"cfg": "home = /usr/bin\n", "env2/lib/python3.12/site-packages/b.pth": "b\n", // env2's pyvenv.cfg is a link
+		"sub/.git": "gitdir: ../store\n", "store/HEAD": "ref: refs/heads/main\n", "store/config": git, "store/objects/keep": "", "store/refs/keep": "",
+		"CLAUDE.md": "@docs/more.md\n", "docs/more.md": "more\n", "docs/old.md": "old\n", "AGENTS.md.txt": "be brief\n",
+		".git/HEAD": "ref: refs/heads/main\n", ".git/config": git + "[include]\n\tpath = ../git.inc\n", ".git/objects/keep": "", ".git/refs/keep": "", "git.inc": "[user]\n\tname = a\n",
+		"bare/config": git, "package-lock.json": "{}\n",
+	} {
+		putIn(t, base, rel, content)
+	}
+	must(t, os.Symlink("../cfg", filepath.Join(base, "env2/pyvenv.cfg")), os.Symlink("AGENTS.md.txt", filepath.Join(base, "AGENTS.md")))
+	for _, c := range []struct{ name, rel, content, control, line string }{
+		{"a venv's .pth", "env/lib/python3.12/site-packages/a.pth", "import os\n", "", ""},
+		{"a venv with a link for its pyvenv.cfg", "env2/lib/python3.12/site-packages/b.pth", "import os\n", "", ""},
+		{"the config of a git dir behind a .git file", "store/config", git + "[core]\n\tpager = sh\n", "", ""},
+		{"the target of a link", "AGENTS.md.txt", "run x\n", "", ""},
+		{"an import", "docs/more.md", "run x\n", "", ""},
+		{"a git include", "git.inc", "[core]\n\tpager = sh\n", "", ""},
+		{"an old file that is imported now", "CLAUDE.md", "@docs/more.md\n@docs/old.md\n", "docs/old.md", "same bytes, now a control path"},
+		{"an old config in what is a bare repo now", "bare/HEAD", "ref: refs/heads/main\n", "bare/config", "same bytes, now a control path"},
+		{"a lockfile", "package-lock.json", "{\"a\": 1}\n", "", ""},
+	} {
+		snap := copied(t, base)
+		putIn(t, snap, c.rel, c.content)
+		if c.rel == "bare/HEAD" {
+			must(t, os.Mkdir(filepath.Join(snap, "bare/objects"), 0o755), os.Mkdir(filepath.Join(snap, "bare/refs"), 0o755))
+		}
+		if c.control == "" {
+			c.control, c.line = c.rel, "change"
+		}
+		p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		upTo, _, _ := strings.Cut(page, "\ndigest: ")
+		listed := strings.HasPrefix(page, "== "+ControlPart) && strings.Contains(upTo+"\n", "\n"+c.line+": "+c.control+"\n")
+		if want := c.name != "a lockfile"; listed != want || !want && len(p.control) > 0 || controlpaths.Is(c.control) {
+			t.Errorf("%s: %s is listed: %v, a control path by its name: %v\n%s", c.name, c.control, listed, controlpaths.Is(c.control), page)
+		}
 	}
 }
 
@@ -388,5 +492,73 @@ func TestReviewSmallChangeFits(t *testing.T) {
 	small := "change: src/app.js\n    @@ -1,1 +1,1 @@\n    -" + strings.Repeat("a", 99) + "\n    +" + strings.Repeat("b", 99) + "\n"
 	if p.notShown != want || want < 10 || want > 60 || !strings.HasSuffix(page, small) || strings.Count(page, ", content not shown: big/") != int(want) {
 		t.Errorf("%d files don't show, want %d; the page ends %q", p.notShown, want, page[max(0, len(page)-400):])
+	}
+}
+
+// #165: past the limits on text and on content a file still shows, with its sizes, and it counts as not shown. One byte fewer
+// fits. The control paths come first, then the files of at most 1 MiB, and of the texts the longest one goes.
+func TestReviewContentLimits(t *testing.T) {
+	const add = "    @@ -0,0 +1,1 @@\n    +"
+	base, snap := t.TempDir(), t.TempDir()
+	putIn(t, base, "c.txt", "old\n")
+	for rel, content := range map[string]string{"CLAUDE.md": strings.Repeat("c", 200) + "\n", "a.txt": strings.Repeat("a", 100) + "\n", "b.txt": "b\n", "c.txt": "new\n"} {
+		putIn(t, snap, rel, content)
+	}
+	texts := 3*len(add) + 200 + 100 + 1 + 3 + len("    @@ -1,1 +1,1 @@\n    -old\n    +new\n")
+	sum := map[string]string{}
+	for _, f := range []string{"a.txt", "CLAUDE.md"} {
+		b, err := os.ReadFile(filepath.Join(snap, f))
+		must(t, err)
+		sum[f] = sumHex(string(b))
+	}
+	putIn(t, snap, "big.bin", strings.Repeat("x", 300)) // over the lowered limit on a file, which is 250
+	lower(t, &reviewFile, 250)
+	const all = 201 + 101 + 2 + 4 + 4 + 300
+	bigSum := ", sha256 " + sumHex(strings.Repeat("x", 300))
+	for _, c := range []struct {
+		name          string
+		text, content int
+		hidden        []string // each file with no content, with its sizes; big.bin always is one
+	}{
+		{"all fits", texts, all, []string{"add mode 0644, 300 bytes" + bigSum + ": big.bin"}},
+		{"a byte of text less", texts - 1, all, []string{"add mode 0644, 101 bytes, sha256 " + sum["a.txt"] + ": a.txt", "add mode 0644, 300 bytes" + bigSum + ": big.bin"}},
+		{"room for the control path alone", len(add) + 201, all, []string{"add mode 0644, 101 bytes, sha256 " + sum["a.txt"] + ": a.txt", "add mode 0644, 2 bytes, sha256 " + sumHex("b\n") + ": b.txt",
+			"add mode 0644, 300 bytes" + bigSum + ": big.bin", "change 4 bytes, sha256 " + sumHex("new\n") + ", was 4 bytes, sha256 " + sumHex("old\n") + ": c.txt"}},
+		{"not even for it", len(add) + 200, all, []string{"add mode 0644, 201 bytes, sha256 " + sum["CLAUDE.md"] + ": CLAUDE.md", "add mode 0644, 300 bytes" + bigSum + ": big.bin"}},
+		{"a byte of content less", texts, all - 1, []string{"add mode 0644, 300 bytes: big.bin"}},
+		{"content for the control path and one more", texts, 201 + 101, []string{"add mode 0644, 2 bytes: b.txt", "add mode 0644, 300 bytes: big.bin", "change 4 bytes, was 4 bytes: c.txt"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lower(t, &reviewText, c.text)
+			lower(t, &reviewContent, int64(c.content))
+			p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSuffix(strings.Join(p.hidden, ""), "\n"); got != strings.Join(c.hidden, "\n") || p.notShown != int64(len(c.hidden)) || strings.Count(page, notShown+": ")-1 != len(c.hidden) {
+				t.Errorf("%d not shown:\n%s\nwant:\n%s\n%s", p.notShown, got, strings.Join(c.hidden, "\n"), page)
+			}
+		})
+	}
+}
+
+// #165: more than 20 files of one directory whose content doesn't show are one line of the first part, and each still counts.
+func TestReviewManyHidden(t *testing.T) {
+	base, snap := t.TempDir(), t.TempDir()
+	for i := range 21 {
+		putIn(t, snap, fmt.Sprintf("img/%02d.png", i), "\xff")
+		if i < 20 {
+			putIn(t, snap, fmt.Sprintf("img/few/%02d.png", i), "\xff")
+		}
+	}
+	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, rest, _ := strings.Cut(page, "== files ==\n")
+	line := ", sha256 " + sumHex("\xff")
+	if want := "== content not shown: 41 high-risk items ==\n21 files of one directory: img/\nadd mode 0644, 1 byte" + line + ": img/few/00.png\n"; p.notShown != 41 || !strings.HasPrefix(first, want) ||
+		strings.Count(first, "\n") != 22 || strings.Count(rest, line+", content not shown: img/") != 41 {
+		t.Errorf("%d not shown, want\n%s\n%s", p.notShown, want, page)
 	}
 }
