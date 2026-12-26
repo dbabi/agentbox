@@ -72,7 +72,7 @@ the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
 the proxy, the keys broker and the git service, built in milestone 5;
 and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
-The agent bus doesn't exist yet. Of shared memory, only an agent's own notes are built (milestone 8). Of decide, only its risk check is built (milestone 7).
+Of the [agent bus](#the-agent-bus) only parts are built, and of [shared memory](#shared-memory) only an agent's own notes (milestone 8). Of decide, only its risk check is built (milestone 7).
 
 ## Principles
 
@@ -891,7 +891,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are designed. Their operations are in the registry too, with their argument checks and approval templates. Only `procedural.set`, which sets your [standing instructions](#standing-instructions), runs so far. [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are built in part. All their operations are in the registry, with their argument checks and approval templates. Agents can run `bus.agents.list`, `memory.write`, `memory.read` and `memory.forget` so far, and you can run `procedural.set`, which sets your [standing instructions](#standing-instructions). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -1379,7 +1379,7 @@ The table that keeps each task's prompt, state and answer is built. The claim bo
 ## Shared memory
 
 **Status:** Built in part (milestone 8). An agent can store notes, find them and hide them. Each note is called a fact.
-No human can look at a fact in quarantine yet (issue #958). So for now an agent finds only what it wrote to its own scope.
+There is no command yet that shows a human the facts in quarantine, or releases one (issue #958). So for now an agent finds only what it wrote to its own scope.
 
 | Layer | Store | Writer | Status |
 |---|---|---|---|
@@ -1393,13 +1393,15 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 ### Storing a fact
 
 - A fact has a title, a body of at most 16 KiB, and a scope: `agent/<name>` or `project/<p>`.
-- A fact is active when an untainted task writes it to its own agent's scope.
+- A fact is active when an untainted task writes it to its own agent's scope, policy allows the write, and the audit service has recorded it.
 - Every other write goes into quarantine, where no task can read it: one by a tainted task, one to a project or to another agent, and one that policy would ask a human about.
   The task gets `MEMORY_QUARANTINED`, and no human gets a question.
+- A write over a limit stores nothing, and neither does one that your policy forbids.
 - A fact expires after 180 days, unless the task gives another time, up to 10 years.
-- A task can store 20 facts. An agent can store 2,000 facts, and 4 MiB of titles and bodies.
-  An agent's two limits are in the box's `budgets.toml`: `memory.agent_max_rows` and `memory.agent_max_bytes`.
+- A task can store 20 facts. By default an agent can store 2,000 facts, and 4 MiB of titles and bodies.
+  You can change an agent's two limits in the box's `budgets.toml`: `memory.agent_max_rows` and `memory.agent_max_bytes`.
   A fact counts until the box deletes it, also one in quarantine.
+  Once agents can send each other tasks (issue #33), the facts from the tasks of each sender count apart.
 
 ### Finding a fact
 
@@ -1412,9 +1414,9 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 ### Hiding and deleting a fact
 
 - `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope.
-- The box deletes a fact 30 days after it was hidden, expired or went into quarantine.
+- Once a day, the box deletes the facts that were hidden, expired or went into quarantine more than 30 days ago.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
-  A new agent with the same name finds none of the old facts.
+  A new agent with the same name starts with an empty scope.
 
 ### Where the facts are
 
@@ -1507,7 +1509,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives once agentboxd is back: the task sends it again until a minute before its deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
-| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works, and no agent can take the name of a removed one. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
+| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
