@@ -20,9 +20,9 @@
 #          is ADMISSION_REJECTED{context_too_large}; a link, USER and tailnet:443 refuse; each refusal with no P and no
 #          new file under cas/; a quote writes nothing; a manifest swapped during the walk changes neither the bound port
 #          nor manifestHash. Then three fresh agents fill a 40 MiB store: the deploy that doesn't fit is BUSY, with one ALERT
-#          cas_full, while a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s and agent remove executes
-#          (taint.clear's execution reruns in milestone 8); and a context of a million empty files is refused while rootd
-#          keeps answering.
+#          cas_full, while a signed taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s and agent remove
+#          executes (taint.clear's execution reruns in milestone 8); and a context of a million empty files is refused while
+#          rootd keeps answering.
 # build    rootd starts tasks with no launch and holds its runner while $G/hold exists (AGENTBOX_TEST_CLAIM_HOLD); agents ba
 #          and bb; the release's own base, which rootd pulls from Docker Hub at its start (needs the internet), and the
 #          probe (hack/app-gate/probe) in each context. Approvals are approver #1's SSH signatures made on the Mac. Covers
@@ -263,6 +263,7 @@ release)
 deploy)
   up
   copylib
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   vcheck "setup: rootd starts tasks with no launch and makes da's apps s0 to s6, agentboxd takes the sh CLI; agents da to dd, fa to fc and dz; the planted base in bases.list" <<'EOF'
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=da/s0,da/s1,da/s2,da/s3,da/s4,da/s5,da/s6\n' > $RS/agentbox-rootd.service.d/50-app-gate.conf &&
@@ -348,12 +349,14 @@ ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/r
     ok=$((ok+1)); deny $id; done; touch $G/stop; wait; [ $ok -ge 1 ]
 EOF
   # --- a full store, and a context of a million names ---
-  vcheck "three agents fill a 40 MiB store: fa and fb ask, fc's deploy that doesn't fit is BUSY twice, with one ALERT cas_full; meanwhile a taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
-collected && budget cas.max_bytes=41943040 && for a in fa fb fc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
+  vcheck "three agents fill a 40 MiB store: fa and fb ask, fc's deploy that doesn't fit is BUSY twice, with one ALERT cas_full; meanwhile a signed taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
+asend() { $B audit send --timeout 10s --socket /run/agentbox-audit/rootd.sock "$1"; }
+. /tmp/clearrec.sh && collected && budget cas.max_bytes=41943040 && for a in fa fb fc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
+  asend '{"type":"TAINT","subject":"workspace:zz#99","source":"gate"}' &&
+  e=$(asend '{"type":"taint.subject","subject":"workspace:zz#99"}' | sed -n 's/.*"tainted":true,"epoch":\([0-9]*\).*/\1/p') &&
   a0=$(alerts cas_full); rm -f $G/stop $G/acks
-( i=0; while [ ! -e $G/stop ]; do i=$((i+1)); s=$(date +%s%N)
-      $B audit send --timeout 10s --socket /run/agentbox-audit/rootd.sock "{\"type\":\"INTENT\",\"opId\":\"gate-clear-$i\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"workspace:zz#99\",\"contentId\":\"c\"},\"taintEpochs\":{\"workspace:zz#99\":0}}" > /dev/null &&
-      echo $(( ($(date +%s%N) - s) / 1000000 )) >> $G/acks || echo fail >> $G/acks; sleep 2; done ) &
+( while [ ! -e $G/stop ]; do r=$(clearrec 'workspace:zz#99' "$e" | head -n 1); s=$(date +%s%N)
+      asend "$r" > /dev/null && echo $(( ($(date +%s%N) - s) / 1000000 )) >> $G/acks || echo fail >> $G/acks; sleep 2; done ) &
   deploy fa web fill > $G/a1 && deploy fb web fill > $G/b1 && deploy fc web fill > $G/c1 && deploy fc web fill > $G/c2 &&
   $B agent remove --name dd && sleep 6; touch $G/stop; wait
   cat $G/acks; echo "$(code $G/a1) $(code $G/b1) $(code $G/c1) $(code $G/c2) alerts $(( $(alerts cas_full) - a0 ))"

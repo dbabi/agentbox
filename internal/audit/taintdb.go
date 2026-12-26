@@ -17,7 +17,8 @@ import (
 // taint.db (Appendix E). Taint rows are never deleted, so a subject's epochs never repeat. ops is auditd's own index of
 // the INTENTs it ACKed, so a RESULT can be matched to its INTENT (a clear applies only to a taint.clear whose INTENT is
 // already in the chain, §9) and rootd's recovery can reconcile by op id. reads has the source's epoch at each reader's
-// newest READ_INTENT record for that source, so a repeat that says nothing new writes none (#843).
+// newest READ_INTENT record for that source, so a repeat that says nothing new writes none (#843). open_clears lets each
+// TAINT find a clear of its subject that is on its way, without a scan of ops (raise, #951).
 const schema = `
 CREATE TABLE IF NOT EXISTS taint(subject TEXT PRIMARY KEY, tainted INTEGER NOT NULL, epoch INTEGER NOT NULL DEFAULT 0, source TEXT, since INTEGER,
                    cleared_by TEXT, cleared_at INTEGER, content_id TEXT) STRICT;
@@ -27,17 +28,21 @@ CREATE TABLE IF NOT EXISTS reads(reader TEXT NOT NULL, source TEXT NOT NULL, epo
 CREATE TABLE IF NOT EXISTS ops(op_id TEXT PRIMARY KEY, producer TEXT NOT NULL, name TEXT NOT NULL, origin TEXT, signer TEXT,
                    target TEXT, content_id TEXT, epochs TEXT NOT NULL CHECK(json_valid(epochs)),
                    intent_seq INTEGER NOT NULL, result_seq INTEGER, status TEXT) STRICT;
+CREATE INDEX IF NOT EXISTS open_clears ON ops(target) WHERE name='taint.clear' AND result_seq IS NULL;
 CREATE TRIGGER IF NOT EXISTS taint_never_deleted BEFORE DELETE ON taint BEGIN SELECT RAISE(ABORT, 'taint rows are never deleted'); END;
 `
 
+// openSQLite opens the database at path. The path is escaped, since a '#' in a file: URI ends the file's name: a fuzz seed's
+// directory has one, and all of them would share one database. With no "//", a relative path's first part is no host.
+func openSQLite(path string, pragmas ...string) (*sql.DB, error) {
+	u := url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: url.Values{"_pragma": pragmas}.Encode()}
+	return sql.Open("sqlite", u.String())
+}
+
 // openTaintReader opens a pool that only reads taint.db, beside openTaintDB's one writer: in WAL mode its reads don't
-// wait for a record's commit, so taintGet answers while another record is on its way to the disk (#26).
+// wait for a record's commit, so question answers while another record is on its way to the disk (#26).
 func openTaintReader(path string) (*sql.DB, error) {
-	q := url.Values{}
-	for _, p := range []string{"busy_timeout(5000)", "query_only(1)"} {
-		q.Add("_pragma", p)
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	db, err := openSQLite(path, "busy_timeout(5000)", "query_only(1)")
 	if err != nil {
 		return nil, err
 	}
@@ -52,11 +57,7 @@ func openTaintDB(path string, chain bool) (*sql.DB, error) {
 	if _, err := os.Stat(path); chain && err != nil {
 		return nil, fmt.Errorf("%w (%v)", lost, err)
 	}
-	q := url.Values{}
-	for _, p := range []string{"journal_mode(WAL)", "synchronous(FULL)", "busy_timeout(5000)", "foreign_keys(ON)"} {
-		q.Add("_pragma", p)
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	db, err := openSQLite(path, "journal_mode(WAL)", "synchronous(FULL)", "busy_timeout(5000)", "foreign_keys(ON)")
 	if err != nil {
 		return nil, err
 	}
@@ -147,20 +148,54 @@ func validSubject(s string) bool {
 	return false
 }
 
+// isHolder reports whether subject s is a task or a session: it may write a workspace, and nothing clears it.
+func isHolder(s string) bool {
+	return strings.HasPrefix(s, "task:") || strings.HasPrefix(s, "session:")
+}
+
 type taintRow struct {
 	Subject string `json:"subject"`
 	Tainted bool   `json:"tainted"`
 	Epoch   int64  `json:"epoch"`
+	Since   int64  `json:"since,omitempty"` // Unix ms, only while tainted: a cleared row keeps the old one
+}
+
+// SubjectView is taint.subject's answer (#951): one subject's row. Its source and since are there only while it is tainted; who
+// cleared it last, when, and with which content id stay when it is tainted again. Times are Unix ms.
+type SubjectView struct {
+	Subject   string `json:"subject"`
+	Tainted   bool   `json:"tainted"`
+	Epoch     int64  `json:"epoch"`
+	Source    string `json:"source,omitempty"`
+	Since     int64  `json:"since,omitempty"`
+	ClearedBy string `json:"clearedBy,omitempty"`
+	ClearedAt int64  `json:"clearedAt,omitempty"`
+	ContentID string `json:"contentId,omitempty"`
 }
 
 // get reads a subject; a missing row is clean at epoch 0 (§5.2).
 func get(tx *sql.Tx, subject string) (taintRow, error) {
 	r := taintRow{Subject: subject}
-	err := tx.QueryRow("SELECT tainted, epoch FROM taint WHERE subject=?", subject).Scan(&r.Tainted, &r.Epoch)
+	err := tx.QueryRow("SELECT tainted, epoch, iif(tainted, coalesce(since, 0), 0) FROM taint WHERE subject=?", subject).
+		Scan(&r.Tainted, &r.Epoch, &r.Since)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
 	return r, err
+}
+
+// lookup answers taint.subject. A task's or a session's id says nothing to a person, so the source of a workspace that its
+// writer tainted, writer:<holder>, is given as the holder's own, if it has one.
+func lookup(tx *sql.Tx, subject string) (*SubjectView, error) {
+	v := SubjectView{Subject: subject}
+	err := tx.QueryRow(`SELECT t.tainted, t.epoch, iif(t.tainted, coalesce(h.source, t.source, ''), ''), iif(t.tainted, coalesce(t.since, 0), 0),
+		coalesce(t.cleared_by, ''), coalesce(t.cleared_at, 0), coalesce(t.content_id, '')
+		FROM taint t LEFT JOIN taint h ON substr(t.source, 1, 7)='writer:' AND h.subject=substr(t.source, 8) WHERE t.subject=?`, subject).
+		Scan(&v.Tainted, &v.Epoch, &v.Source, &v.Since, &v.ClearedBy, &v.ClearedAt, &v.ContentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return &v, err
 }
 
 // changes counts the rows that this connection has changed: the same before and after a request that changes nothing.
@@ -169,14 +204,18 @@ func changes(tx *sql.Tx) (n int64, err error) {
 	return n, err
 }
 
-// raise taints subject: a tainted one stays as it is, so re-tainting never NACKs pending approvals (§5.2).
+// raise taints subject: a tainted one stays as it is, so re-tainting never NACKs pending approvals (§5.2). Only while a clear
+// of it is between its INTENT and its RESULT does its epoch move, once, so that the RESULT doesn't apply: nobody reviewed what
+// taints it now (#951). Its source and since stay, as it was never clean in between.
 // Tainting a task or session also taints every workspace it writes, in the same transaction.
 func raise(tx *sql.Tx, subject, source string, now int64) error {
 	if _, err := tx.Exec(`INSERT INTO taint(subject, tainted, epoch, source, since) VALUES(?, 1, 1, ?, ?) ON CONFLICT(subject) DO UPDATE SET
-		tainted=1, epoch=epoch+1, source=excluded.source, since=excluded.since WHERE tainted=0`, subject, source, now); err != nil {
+		tainted=1, epoch=epoch+1, source=iif(tainted, source, excluded.source), since=iif(tainted, since, excluded.since)
+		WHERE tainted=0 OR EXISTS(SELECT 1 FROM ops, json_each(ops.epochs) e WHERE ops.name='taint.clear' AND ops.result_seq IS NULL
+			AND ops.target=taint.subject AND e.key=taint.subject AND e.value=taint.epoch)`, subject, source, now); err != nil {
 		return err
 	}
-	if !strings.HasPrefix(subject, "task:") && !strings.HasPrefix(subject, "session:") {
+	if !isHolder(subject) {
 		return nil
 	}
 	var ws string
