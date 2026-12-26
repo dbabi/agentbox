@@ -1,0 +1,7 @@
+# NAME gate|loop|none SECONDS INTERVAL trace|- tuning
+quiet none 20 0.5 trace
+gate-1 gate 175 1 trace
+loop-1 loop 80 0.5 trace
+dirty64 loop 80 0.5 trace echo 33554432 > /proc/sys/vm/dirty_background_bytes; echo 67108864 > /proc/sys/vm/dirty_bytes
+nr32 loop 80 0.5 trace echo 32 > $Q/nr_requests
+gate-2 gate 175 1 trace

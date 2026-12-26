@@ -114,7 +114,7 @@ run_qemu() {
       virtio) set -- -drive "if=none,id=d1,format=qcow2,file=$(qopt "$VM/disk2.qcow2")" -device "virtio-blk-pci,drive=d1,serial=$SERIAL" "$@" ;;
     esac
   fi
-  disk="format=qcow2,file=$(qopt "$DISK")"
+  disk="format=qcow2,file=$(qopt "$DISK")${D878_CACHE:+,cache=$D878_CACHE}"
   [ -z "${AGENTBOX_BLKLOG:-}" ] ||
     disk="driver=blklogwrites,file.driver=qcow2,file.file.filename=$(qopt "$DISK"),log.driver=file,log.filename=$(qopt "$AGENTBOX_BLKLOG")"
   firmware

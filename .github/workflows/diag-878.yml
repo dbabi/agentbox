@@ -1,36 +1,40 @@
-# Temporary (#878): does the trace script run, and what disk does a runner have. Deleted once its results are read.
+# Temporary (#878): where the time of a slow audit ACK goes, and what helps. Deleted once its results are read.
 name: diag-878
 on:
   push:
-    branches: [diag-878-a]
+    branches: ['diag-878-*']
 permissions:
   contents: read
 jobs:
-  host:
+  run:
+    name: ${{ matrix.cache }} ${{ matrix.n }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {cache: writeback, n: 1, plan: plan-b.txt}
+          - {cache: none, n: 1, plan: plan-b.txt}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - run: hack/ci-apt.sh bpftrace fio btrfs-progs
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf podman netcat-openbsd bpftrace fio
+      - run: sudo chmod 666 /dev/kvm && echo quit | qemu-system-x86_64 -machine none -accel kvm -display none -monitor stdio
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h .
       - run: |
-          uname -r; nproc; free -m; lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,ROTA,SCHED,RQ-SIZE,MODEL; df -h . /mnt || :
-          for d in /sys/block/sd* /sys/block/nvme* /sys/block/vd*; do [ -e $d ] || continue; echo "== $d"; grep -s . $d/queue/{scheduler,nr_requests,max_sectors_kb,max_hw_sectors_kb,write_cache,fua,wbt_lat_usec,rotational,nr_hw_queues} $d/device/queue_depth || :; done
-          sysctl vm.dirty_ratio vm.dirty_background_ratio vm.dirty_bytes vm.dirty_background_bytes; bpftrace --version
-        shell: bash
-      - name: the disk alone
-        run: |
-          mkdir -p ~/t && cd ~/t
-          fio --name=seq --rw=write --bs=1M --size=4G --direct=1 --ioengine=libaio --iodepth=32 --runtime=30 --time_based=0 --output-format=normal | grep -E 'WRITE|lat \(|IOPS|util' | head -8
-          fio --name=seq2 --filename=seq.0.0 --rw=write --bs=1M --size=2G --direct=0 --end_fsync=1 --output-format=normal | grep -E 'WRITE|IOPS' | head -3
-          fio --name=fs --rw=write --bs=4k --size=8M --fdatasync=1 --runtime=10 --output-format=normal | grep -E 'fdatasync|sync \(|99.00th|avg=' | head -8
-          rm -f seq* fs*
-      - name: the trace script on this host's disk
-        run: |
-          cd ~/t && S=$GITHUB_WORKSPACE/hack/diag878
-          python3 $S/fsync.py a 14 & P=$!
-          sleep 1
-          sudo timeout -s INT 10 bpftrace -B line -o /tmp/trace.txt $S/trace.bt $P > /tmp/bt.log 2>&1 & 
-          sleep 5; cat /tmp/bt.log
-          dd if=/dev/zero of=big bs=1M count=3000 conv=fsync 2>&1 | tail -1
-          wait; cat /tmp/bt.log; wc /tmp/trace.txt; cut -c1 /tmp/trace.txt | sort | uniq -c | sort -rn | head; head -50 /tmp/trace.txt; grep -A18 '^W' /tmp/trace.txt | head -80
+          f=ubuntu-26.04.1-live-server-amd64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      - run: hack/gate.sh none uefi > .vm/install-gate.log 2>&1 || { tail -50 .vm/install-gate.log; exit 1; }
+      - run: hack/diag878/run.sh ${{ matrix.cache }} hack/diag878/${{ matrix.plan }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d878-${{ matrix.cache }}-${{ matrix.n }}
+          retention-days: 5
+          path: d878-out/
