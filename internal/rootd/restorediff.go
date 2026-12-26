@@ -116,11 +116,20 @@ func feed(h hash.Hash, n node) {
 
 // treeDigest is the digest of the tree at root, as diffTrees takes each side's: the execution's re-check and
 // recovery read the live tree's.
-func treeDigest(root string) (string, error) {
+func treeDigest(root string) (string, error) { return digestOf(root, false) }
+
+// olderDigest is treeDigest as it was before #165: of a directory it had the type, the mode and the owner alone. The first
+// restore of a snapshot keeps the digest in its row, so a row can have this one.
+func olderDigest(root string) (string, error) { return digestOf(root, true) }
+
+func digestOf(root string, older bool) (string, error) {
 	h := sha256.New()
 	for n, err := range nodes(root) {
 		if err != nil {
 			return "", err
+		}
+		if older && n.dir {
+			n.meta = strings.Join(strings.SplitN(n.meta, " ", 4)[:3], " ")
 		}
 		feed(h, n)
 	}

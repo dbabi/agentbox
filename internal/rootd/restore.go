@@ -85,11 +85,22 @@ func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string, wai
 	if err != nil {
 		return nil, nil, fmt.Errorf("the diff: %s", diffErr(err, acct)) // a walk error names a workspace path
 	}
-	res, err := s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=:d WHERE id=:id AND tree_digest IN ('', :d)`, sql.Named("d", d.snap), sql.Named("id", snap))
-	if err == nil {
-		if n, _ := res.RowsAffected(); n != 1 {
-			err = errors.New("the snapshot's tree is not the one its first restore read")
+	keep := func(was string) (int64, error) {
+		res, err := s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=:d WHERE id=:id AND tree_digest IN (:was, :d)`, sql.Named("d", d.snap), sql.Named("id", snap), sql.Named("was", was))
+		if err != nil {
+			return 0, err
 		}
+		return res.RowsAffected()
+	}
+	n, err := keep("")
+	if err == nil && n == 0 {
+		var was string
+		if was, err = olderDigest(filepath.Join(acct.Snaps, snap)); err == nil {
+			n, err = keep(was)
+		}
+	}
+	if err == nil && n == 0 {
+		err = errors.New("the snapshot's tree is not the one its first restore read")
 	}
 	if err != nil {
 		return nil, nil, err
