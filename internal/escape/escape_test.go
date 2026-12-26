@@ -140,3 +140,27 @@ func FuzzEscape(f *testing.F) {
 	}
 	f.Fuzz(checkEscape)
 }
+
+// #165: in the text of a file a tab is an arrow up to the next stop of 8, and a real arrow is escaped, so the two never look
+// alike. Everything else is String's.
+func TestText(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                        "",
+		"plain → text":            `plain \u{2192} text`,
+		"\tif x {":                "→       if x {",
+		"1234567\tx":              "1234567→x",
+		"12345678\tx":             "12345678→       x",
+		"a\t\tb":                  "a→      →       b",
+		"é\tb":                    "é→      b",
+		"\x1b[31m\u202e\xff\tend": `\u{001B}[31m\u{202E}\u{00FF}→   end`,
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, r := range payloads {
+		if out, _ := String("a" + string(r)); Text("a"+string(r)) != out {
+			t.Errorf("Text(%U) = %q, String has %q", r, Text("a"+string(r)), out)
+		}
+	}
+}

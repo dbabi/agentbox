@@ -83,6 +83,7 @@ func TestHostileWorkspace(t *testing.T) {
 			".claude":                 "link " + filepath.Join(out, "claude"),
 			".mcp.json":               "special p---------",
 			Home + "/.claude/rules/r": "link " + filepath.Join(out, "claude"),
+			"venv/pyvenv.cfg":         "link " + filepath.Join(out, "pyvenv.cfg"), // a venv, wherever its pyvenv.cfg is (#165)
 		}
 		for k, v := range want {
 			if m[k] != v {
@@ -93,7 +94,7 @@ func TestHostileWorkspace(t *testing.T) {
 			t.Errorf("Controls[AGENTS.md] = %q: a 2 GiB control file is recorded by size and ctime, not hashed", m["AGENTS.md"])
 		}
 		for k := range m {
-			if strings.HasPrefix(k, ".claude/") || strings.HasPrefix(k, "venv/") || k == "package-lock.json" || k == "go.sum" {
+			if strings.HasPrefix(k, ".claude/") || k == "package-lock.json" || k == "go.sum" {
 				t.Errorf("Controls has %s: through a link, or not a control path", k)
 			}
 		}

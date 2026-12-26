@@ -86,13 +86,13 @@ var Svcs = []string{"proxy", "keys"}
 // --strict-mcp-config, so the attach settings' empty allowedMcpServers does that job instead.
 const ManagedDir = "/etc/claude-code"
 
-// NoHooks is the empty dir core.hooksPath names, in tasks and in attach.
+// NoHooks is the empty dir core.hooksPath and GIT_TEMPLATE_DIR name, in tasks and in attach.
 const NoHooks = "nohooks"
 
 // GitEnv is the command-line-precedence git config of attach sessions (§4.2, Appendix C; task.Argv sets the first two
 // and the last for tasks, whose HOME holds no login): repo-local
 // .git/config can't re-enable hooks or fsmonitor, or name its own pager, editor or ssh command, and git finds no bare
-// repo by itself. Filters, aliases and diff drivers can't be pinned this way; the control-path gate covers them (.git/
+// repo by itself. A new repo gets no example hooks, which would be control paths (#165). Filters, aliases and diff drivers can't be pinned this way; the control-path gate covers them (.git/
 // and every git dir are control paths).
 var GitEnv = []string{
 	"GIT_CONFIG_COUNT=7",
@@ -103,6 +103,7 @@ var GitEnv = []string{
 	"GIT_CONFIG_KEY_4=sequence.editor", "GIT_CONFIG_VALUE_4=vi",
 	"GIT_CONFIG_KEY_5=core.sshCommand", "GIT_CONFIG_VALUE_5=ssh",
 	"GIT_CONFIG_KEY_6=safe.bareRepository", "GIT_CONFIG_VALUE_6=explicit",
+	"GIT_TEMPLATE_DIR=" + Exports + "/" + NoHooks,
 }
 
 // GitConfigs are git's per-user config files in session-home; EmptyGitConfig, in the exports, is bound read-only over

@@ -42,3 +42,20 @@ func String(s string) (out string, flagged bool) {
 	}
 	return b.String(), flagged
 }
+
+// Text is a line of a file as a review's diff shows it (#165): String, but a tab is an arrow and spaces up to the next stop
+// of 8, so code stays readable and a tab never looks like spaces. An arrow in the file itself is escaped.
+func Text(s string) string {
+	var b strings.Builder
+	for {
+		upTo, rest, tab := strings.Cut(s, "\t")
+		out, _ := String(upTo)
+		out = strings.ReplaceAll(out, "→", `\u{2192}`)
+		b.WriteString(out)
+		if !tab {
+			return b.String()
+		}
+		b.WriteString("→" + strings.Repeat(" ", 7-utf8.RuneCountInString(out)%8))
+		s = rest
+	}
+}
