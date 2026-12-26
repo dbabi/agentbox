@@ -460,6 +460,7 @@ func Run(cfg Config) error {
 		go s.accept(name, ln)
 	}
 	s.ensureCreds() // before READY=1: the broker units order after rootd and load these at start
+	s.holdSuper()   // before READY=1, which each agent's and app's user manager waits for
 	if err := notify("READY=1\nSTATUS=sets match rootd.db"); err != nil {
 		return err
 	}
@@ -512,6 +513,7 @@ func Run(cfg Config) error {
 				log.Printf("timer refill: %+v", res)
 			}
 			s.refresh(ctx)
+			s.holdSuper()
 			go s.check(true)
 		}
 	}
@@ -562,6 +564,7 @@ type server struct {
 	rdb      *sql.DB // OpenReader's pool, for a task op's reads before its first write; nil: db (tests)
 	svc      *resolve.Service
 	seal     audit.Sealer
+	super    []byte // the page that holdSuper keeps in memory
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
 	audit func(map[string]any) error
 	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups

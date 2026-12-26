@@ -746,6 +746,34 @@ check "#979 agent remove of big, with such a chain in its workspace and in its s
 check "the audit chain verifies" '$B audit verify'
 check "no session unit or container is left and no unit failed" '[ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ] &&
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'
+# #936: each fsync writes the page of btrfs's first super block. While something drops that page all the time, a process
+# at its memory limit syncs a file until the kernel kills it. Without rootd's hold on the page this leaves the disk
+# read-only until the next boot, so it is the last check
+cat >/tmp/gate-drop.py <<'PY'
+import ctypes, os, signal, struct, sys
+f, r, s, n = os.open(sys.argv[1], os.O_RDONLY), struct.pack("2Q", 65536, 4096), ctypes.create_string_buffer(40), 0
+def end(*_): print("dropped %d times, gone %d times" % (n, gone)); sys.exit(gone > 0 or n < 1000)
+signal.signal(signal.SIGTERM, end); gone = 0
+while True:
+  os.posix_fadvise(f, 65536, 4096, os.POSIX_FADV_DONTNEED); n += 1
+  gone += ctypes.CDLL(None).syscall(451, f, r, s, 0) != 0 or struct.unpack("5Q", s.raw)[0] == 0  # cachestat(2)
+PY
+cat >/tmp/gate-hog.py <<'PY'
+import ctypes, mmap, os, sys
+f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); os.ftruncate(f, 4096); m = mmap.mmap(f, 4096)
+if ctypes.CDLL(None).mlock(ctypes.byref(ctypes.c_char.from_buffer(m)), ctypes.c_size_t(4096)): sys.exit("mlock")  # so that only an fsync needs a page of the disk
+cg = "/sys/fs/cgroup" + open("/proc/self/cgroup").read().strip()[3:]
+def mem(name): return int(open(cg + "/memory." + name).read())
+top, i = mem("max"), 0; a = mmap.mmap(-1, 2 * top, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS); a.madvise(mmap.MADV_NOHUGEPAGE)
+while mem("current") + (1 << 20) < top: a[i] = 1; i += 4096
+while True: a[i] = 1; i += 4096; m[0] = i >> 12 & 255; os.fsync(f)
+PY
+kills() { dmesg | grep -c "Memory cgroup out of memory: Killed process .* (python3)"; }
+check "#936 ten processes in turn sync a file at their memory limit while the super block's page is dropped all the time: the kernel kills each, the page stays, and the disk is still writable" '
+  k=$(kills); python3 /tmp/gate-drop.py "$(findmnt -n -v -o SOURCE /)" >/tmp/gate-drop & d=$!
+  for i in $(seq 10); do systemd-run --quiet --wait --collect -p MemoryMax=64M -p MemorySwapMax=0 -p RuntimeMaxSec=60 python3 /tmp/gate-hog.py /var/tmp/gate-hog; done
+  kill $d; wait $d; r=$?; cat /tmp/gate-drop; echo "killed: $(( $(kills) - k ))"; dmesg | grep BTRFS | tail -3
+  [ $r = 0 ] && [ $(( $(kills) - k )) = 10 ] && touch /var/tmp/gate-hog && sync -f /var/tmp/gate-hog && rm /var/tmp/gate-hog'
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -i attach | tail -40
 tail -c 20000 /tmp/gate-check.log
 rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; for a in at big; do $B agent remove --name $a >/dev/null 2>&1 || :; done
