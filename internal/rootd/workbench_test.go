@@ -708,9 +708,6 @@ func TestWorkbenchFence(t *testing.T) {
 func TestWorkbenchLock(t *testing.T) {
 	r := newBenchRig(t)
 	r.box.open(t, r.s)
-	wait := appWait
-	appWait = 20 * time.Millisecond
-	t.Cleanup(func() { appWait = wait })
 	first := r.want(t, "claude", "hello")
 	in, out := make(chan bool), make(chan bool)
 	r.box.during = func(u build.Unit) error {
@@ -736,7 +733,7 @@ func TestWorkbenchLock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if rep := r.rollback(false); rep["reason"] != "busy" {
+	if rep := shortWait(func() reply { return r.rollback(false) }); rep["reason"] != "busy" {
 		t.Errorf("a rollback while a build runs: %v", rep)
 	}
 	a, _ := r.box.agents.Lookup("claude")

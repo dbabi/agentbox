@@ -431,9 +431,6 @@ func TestAppLock(t *testing.T) {
 	v1, _ := g.revisions(t)
 	a, _ := accounts.LookupApp(g.s.db, 1, "web")
 	must(t, os.MkdirAll(filepath.Join(g.s.cfg.SrvDir, a.User()), 0o700))
-	wait := appWait
-	appWait = 20 * time.Millisecond
-	t.Cleanup(func() { appWait = wait })
 	in := map[string]string{} // by op, how many were in the lock at its INTENT and at its RESULT
 	ack := g.s.audit
 	g.s.audit = func(r map[string]any) error {
@@ -455,10 +452,12 @@ func TestAppLock(t *testing.T) {
 	for op, args := range map[string]map[string]any{"app.start": app, "app.stop": app, "app.restart": app,
 		"file.write": {"path": "/srv/web/x", "content": "c"}, "app.deploy": {"app": "web", "context": "v2"}} {
 		task, asks, intents := g.startTaskID(t), g.asks(), strings.Count(g.chain(), `"INTENT"`)
-		rep := g.opIn(task, op, args)
-		if op == "app.deploy" { // its context is the deployed one, so it runs unsigned, once Cedar says run
-			rep = g.deploy(task, "web", "v2", "run")
-		}
+		rep := shortWait(func() reply {
+			if op == "app.deploy" { // its context is the deployed one, so it runs unsigned, once Cedar says run
+				return g.deploy(task, "web", "v2", "run")
+			}
+			return g.opIn(task, op, args)
+		})
 		if d := denialOf(t, op, args, rep); d.Code != "BUSY" || g.asks() != asks || strings.Count(g.chain(), `"INTENT"`) != intents {
 			t.Errorf("%s while another op holds the lock: %s", op, d.JSON())
 		}
@@ -745,9 +744,6 @@ func TestAppRemoveFails(t *testing.T) {
 // gone: the removal failed, and the app comes back up. While the quota fence is up, or another op holds the app's lock,
 // neither is settled.
 func TestAppRemoveCrash(t *testing.T) {
-	wait := appWait
-	appWait = 20 * time.Millisecond
-	t.Cleanup(func() { appWait = wait })
 	for _, c := range []struct{ point, want string }{{"app.remove.retired", "ask executed  -"}, {"pending.intent", "ask failed EFFECT_FAILED -"}} {
 		for _, first := range []string{"apps", "sweep"} {
 			t.Run(c.point+" "+first, func(t *testing.T) {
@@ -769,7 +765,7 @@ func TestAppRemoveCrash(t *testing.T) {
 				}
 				x.s.fenced.Store(false)
 				unlock := x.s.appLocks.lock(appLockKey("claude", "web"))
-				if rep := x.s.reconcileRow(id); rep["retry"] != true || !strings.Contains(str(rep, "error"), "another op on it runs") {
+				if rep := shortWait(func() reply { return x.s.reconcileRow(id) }); rep["retry"] != true || !strings.Contains(str(rep, "error"), "another op on it runs") {
 					t.Errorf("while another op holds the app's lock: %v", rep)
 				}
 				unlock()
@@ -996,12 +992,9 @@ func TestAppsStop(t *testing.T) {
 	a, _ := accounts.LookupApp(g.s.db, 1, "web")
 	queued := func() int { return g.n(t, `SELECT count(*) FROM audit_outbox`) }
 	state := func() string { return g.appRow(t, "web")["state"] }
-	wait := appWait
-	appWait = 20 * time.Millisecond
-	t.Cleanup(func() { appWait = wait })
 
 	unlock := g.s.appLocks.lock(appLockKey("claude", "web"))
-	if rep := g.adminApps("apps.stop", "claude", "web"); rep["ok"] == true || rep["reason"] != "busy" {
+	if rep := shortWait(func() reply { return g.adminApps("apps.stop", "claude", "web") }); rep["ok"] == true || rep["reason"] != "busy" {
 		t.Errorf("during a build: %v", rep)
 	}
 	unlock()
@@ -1054,7 +1047,6 @@ func TestAppsStop(t *testing.T) {
 	}
 
 	// one that waited while the app was removed stops nothing
-	appWait = 10 * time.Second
 	unlock = g.s.appLocks.lock(appLockKey("claude", "web"))
 	done := make(chan reply)
 	go func() { done <- g.adminApps("apps.stop", "claude", "web") }()
