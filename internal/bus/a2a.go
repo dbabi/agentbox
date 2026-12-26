@@ -47,7 +47,7 @@ type Artifact struct {
 }
 
 // Said is what a task has said with bus.task.update: its status message and its artifacts. The column a2a holds it as a
-// reply encodes it.
+// reply encodes it, and is NULL until the task's first update.
 type Said struct {
 	Message   *Message   `json:"message,omitempty"`
 	Artifacts []Artifact `json:"artifacts,omitempty"`
@@ -64,7 +64,7 @@ func (s *Said) Add(more Said) {
 	}
 }
 
-// encode is s as its column holds it, "" for a task that has said nothing.
+// encode is s as a reply has it, "" for a task that has said nothing.
 func (s Said) encode() string {
 	if s.Message == nil && s.Artifacts == nil {
 		return ""

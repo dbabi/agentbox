@@ -121,6 +121,18 @@ sudo /var/lib/agentbox/current/bin/agentbox policy set --file my.cedar
 
 A custom forbid holds only while agentboxd is honest: agentboxd evaluates Cedar, and rootd's floor does not re-check your forbids. See the [threat model](../../docs/THREAT-MODEL.md).
 
+### Keep tainted work from other agents
+
+A tainted task may [send work to another agent](Architecture.md#the-agent-bus). That work starts tainted, and so does everything the other agent does in its workspace from then on: each of its pushes needs your signature.
+If an agent on your box must stay clean, put this in `my.cedar`:
+
+```text
+@id("no-tainted-sends")
+forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send", resource) when { context.tainted && resource != principal };
+```
+
+A tainted task can then send work to its own agent only. Any other send gets `DENIED_POLICY`.
+
 ## Changes that you start
 
 Some changes come from you, not from an agent. On the box each of these prints a pending id, and an approver signs it on the laptop with `agentbox approve`:

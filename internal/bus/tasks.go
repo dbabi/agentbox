@@ -198,9 +198,10 @@ func Move(tx *sql.Tx, task, executor, from, to string) (bool, error) {
 		to, time.Now().UnixMilli(), task, executor, from))
 }
 
-// Say stores said as all that a working task of executor has said, and raises its taint if tainted. It reports whether it did.
+// Say stores said as all that a working task of executor has said, {} for nothing, and raises its taint if tainted. It reports
+// whether it did.
 func Say(tx *sql.Tx, task, executor string, said Said, tainted bool) (bool, error) {
-	return one(tx.Exec(`UPDATE tasks SET a2a = nullif(?,''), result_taint = max(result_taint, ?), updated_at = `+later("?")+`
+	return one(tx.Exec(`UPDATE tasks SET a2a = coalesce(nullif(?,''), '{}'), result_taint = max(result_taint, ?), updated_at = `+later("?")+`
 		WHERE id = ? AND executor = ? AND state = ?`, said.encode(), tainted, time.Now().UnixMilli(), task, executor, Working))
 }
 
@@ -257,9 +258,9 @@ func column(db *sql.DB, query string) ([]string, error) {
 }
 
 // NotStarted gives task's row the reason start_refused where rootd's revoke for the same start ended it first, as failed.
-// A row that a person canceled or that has a result keeps its end.
+// A row that a person canceled or that has a result keeps its end, and so does that of a task that has updated it.
 func NotStarted(tx *sql.Tx, task string) error {
-	_, err := tx.Exec(`UPDATE tasks SET reason = 'start_refused' WHERE id = ? AND state = ? AND reason IS NULL AND result IS NULL`, task, Failed)
+	_, err := tx.Exec(`UPDATE tasks SET reason = 'start_refused' WHERE id = ? AND state = ? AND reason IS NULL AND result IS NULL AND a2a IS NULL`, task, Failed)
 	return err
 }
 
@@ -320,7 +321,7 @@ func PairOf(agent string, chain []string) Pair {
 // Bytes is what the pair has stored: the prompts that it sent, and what its tasks said. It reads no text, only its length.
 func (p Pair) Bytes(q Row) (n int64, err error) {
 	const first = `(SELECT value FROM json_each(tasks.chain) WHERE value LIKE 'agent:%' ORDER BY key LIMIT 1) = 'agent:' || ?2`
-	err = q.QueryRow(`SELECT coalesce((SELECT sum(octet_length(a2a)) FROM tasks WHERE executor = ?1 AND `+first+`), 0) +
+	err = q.QueryRow(`SELECT coalesce((SELECT sum(octet_length(nullif(a2a, '{}'))) FROM tasks WHERE executor = ?1 AND `+first+`), 0) +
 		coalesce((SELECT sum(octet_length(prompt)) FROM tasks WHERE originator_kind = 'agent' AND originator_id = ?1 AND `+first+`), 0)`,
 		p.Agent, p.First).Scan(&n)
 	return n, err
