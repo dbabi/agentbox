@@ -43,6 +43,10 @@ const (
 	DecideSock = "/run/agentbox-llm-decide/llama.sock"
 )
 
+// DecideCgroup is the cgroup of decide's instance: systemd puts a template's instances in a slice of their own, with each
+// "-" of the name escaped. agentboxd reads there how much CPU time the instance used (#983).
+const DecideCgroup = `/sys/fs/cgroup/system.slice/system-agentbox\x2dllm.slice/` + DecideUnit
+
 // Listen is where llama-server listens, inside its instance's own network namespace (§2): nothing outside it can
 // reach that address, and the socket proxy that joined the namespace forwards the instance's socket there.
 const Listen = "127.0.0.1:8080"
