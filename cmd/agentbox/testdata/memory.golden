@@ -1,0 +1,329 @@
+$ agentbox memory review
+fact_01JF0000000000000000000001 agent/claude quarantined tainted by claude in ta
+  | sk_01JF0000000000000000000001 2026-12-24T08:01:00Z 61 bytes Build needs -p 1
+fact_01JF0000000000000000000002 project/site quarantined clean by codex in task_
+  | 01JF0000000000000000000002 2026-12-24T08:02:00Z 40 bytes Port of the test se
+  | rver
+fact_01JF0000000000000000000009 project/site quarantined clean by old#3 in task_
+  | 01JF0000000000000000000009 2026-12-24T08:09:00Z 0 bytes x
+3 facts wait: agentbox memory review --id FACT
+1 note of an ended epoch needs nothing and goes within 30 days: agentbox memory 
+  | review --all shows it
+
+$ agentbox memory review --agent claude
+fact_01JF0000000000000000000001 agent/claude quarantined tainted by claude in ta
+  | sk_01JF0000000000000000000001 2026-12-24T08:01:00Z 61 bytes Build needs -p 1
+1 fact by claude waits: agentbox memory review --id FACT
+1 note of an ended epoch needs nothing and goes within 30 days: agentbox memory 
+  | review --all shows it
+
+$ agentbox memory review --all
+fact_01JF0000000000000000000001 agent/claude quarantined tainted by claude in ta
+  | sk_01JF0000000000000000000001 2026-12-24T08:01:00Z 61 bytes Build needs -p 1
+fact_01JF0000000000000000000002 project/site quarantined clean by codex in task_
+  | 01JF0000000000000000000002 2026-12-24T08:02:00Z 40 bytes Port of the test se
+  | rver
+fact_01JF0000000000000000000003 agent/claude active tainted by claude in task_01
+  | JF0000000000000000000003 2026-12-24T08:03:00Z 1 bytes t
+fact_01JF0000000000000000000004 project/site active clean by codex in task_01JF0
+  | 000000000000000000004 2026-12-24T08:04:00Z 1 bytes t
+fact_01JF0000000000000000000005 agent/claude active tainted by claude in task_01
+  | JF0000000000000000000005 2026-12-24T08:05:00Z 1 bytes t
+fact_01JF0000000000000000000006 agent/claude quarantined tainted by claude in ta
+  | sk_01JF0000000000000000000006 2026-12-24T08:06:00Z 1 bytes t
+fact_01JF0000000000000000000007 agent/claude forgotten tainted by claude in task
+  | _01JF0000000000000000000007 2026-12-24T08:07:00Z 1 bytes t
+fact_01JF0000000000000000000008 project/site expired clean by old#3 in task_01JF
+  | 0000000000000000000008 2026-12-24T08:08:00Z 1 bytes t
+fact_01JF0000000000000000000009 project/site quarantined clean by old#3 in task_
+  | 01JF0000000000000000000009 2026-12-24T08:09:00Z 0 bytes x
+3 facts wait: agentbox memory review --id FACT
+1 note of an ended epoch needs nothing and goes within 30 days: agentbox memory 
+  | review --all shows it
+
+$ agentbox memory review --all --agent old
+fact_01JF0000000000000000000008 project/site expired clean by old#3 in task_01JF
+  | 0000000000000000000008 2026-12-24T08:08:00Z 1 bytes t
+fact_01JF0000000000000000000009 project/site quarantined clean by old#3 in task_
+  | 01JF0000000000000000000009 2026-12-24T08:09:00Z 0 bytes x
+1 fact by old waits: agentbox memory review --id FACT
+
+$ agentbox memory review --id fact_01JF0000000000000000000001
+fact_01JF0000000000000000000001 quarantined
+scope    agent/claude: after a release only claude can read it
+writer   claude in task_01JF0000000000000000000001, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted, also after a release: clean tasks skip it, and a task that ask
+  | s for it gets tainted
+bound    no
+dates    written 2026-12-24T08:01:00Z, never expires
+sha256   55c3145d011155e1b6ae7232cbaf982ba3940d05ed281e327fc2fb3e7fc6ee96
+== written by an agent: untrusted text ==
+  title (16 bytes, 16 code points)
+    "Build needs -p 1"
+  body (61 bytes, 61 code points)
+    "The linker takes 3 GB for each job."
+    "With -p 1 the build ends."
+== end of the agent's text ==
+to release: agentbox memory review --id fact_01JF0000000000000000000001 --release
+to reject:  agentbox memory review --id fact_01JF0000000000000000000001 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000001
+
+$ agentbox memory review --id fact_01JF0000000000000000000002
+fact_01JF0000000000000000000002 quarantined
+scope    project/site: after a release every agent on this box can read it
+writer   codex in task_01JF0000000000000000000002, human:admin > agent:codex, tr
+  | ace_01JF0000000000000000000000
+taint    clean
+bound    no
+dates    written 2026-12-24T08:02:00Z, expires 2100-01-01T00:00:00Z
+sha256   60165996ad153576502e12a0e237d35c39057c09d15055e74ed678b97b08d4fd
+== written by an agent: untrusted text ==
+  title (23 bytes, 23 code points)
+    "Port of the test server"
+  body (40 bytes, 40 code points)
+    "8080 is taken, so the server is on 8181."
+== end of the agent's text ==
+to release: agentbox memory review --id fact_01JF0000000000000000000002 --release
+to reject:  agentbox memory review --id fact_01JF0000000000000000000002 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000002
+
+$ agentbox memory review --id fact_01JF0000000000000000000003
+fact_01JF0000000000000000000003 active
+scope    agent/claude: only claude can read it
+writer   claude in task_01JF0000000000000000000003, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted: clean tasks skip it, and a task that asks for it gets tainted
+bound    no
+dates    written 2026-12-24T08:03:00Z, never expires
+sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
+approved admin:ssh
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "t"
+  body (1 bytes, 1 code points)
+    "b"
+== end of the agent's text ==
+to reject:  agentbox memory review --id fact_01JF0000000000000000000003 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000003
+
+$ agentbox memory review --id fact_01JF0000000000000000000004
+fact_01JF0000000000000000000004 active
+scope    project/site: every agent on this box can read it
+writer   codex in task_01JF0000000000000000000004, human:admin > agent:codex, tr
+  | ace_01JF0000000000000000000000
+taint    clean
+bound    no
+dates    written 2026-12-24T08:04:00Z, expires 2100-01-01T00:00:00Z
+sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
+approved admin:ssh
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "t"
+  body (1 bytes, 1 code points)
+    "b"
+== end of the agent's text ==
+to reject:  agentbox memory review --id fact_01JF0000000000000000000004 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000004
+
+$ agentbox memory review --id fact_01JF0000000000000000000005
+fact_01JF0000000000000000000005 active
+scope    agent/claude: only claude can read it
+writer   claude in task_01JF0000000000000000000005, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted: clean tasks skip it, and a task that asks for it gets tainted
+bound    yes: only for tasks in the workspace that it was written in, until that
+  |  is cleared or restored
+dates    written 2026-12-24T08:05:00Z, never expires
+sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "t"
+  body (1 bytes, 1 code points)
+    "b"
+== end of the agent's text ==
+to reject:  agentbox memory review --id fact_01JF0000000000000000000005 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000005
+
+$ agentbox memory review --id fact_01JF0000000000000000000006
+fact_01JF0000000000000000000006 quarantined
+scope    agent/claude: after a release only claude can read it
+writer   claude in task_01JF0000000000000000000006, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted, also after a release: clean tasks skip it, and a task that ask
+  | s for it gets tainted
+bound    yes: only for tasks in the workspace that it was written in, until that
+  |  is cleared or restored
+dates    written 2026-12-24T08:06:00Z, never expires
+sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "t"
+  body (1 bytes, 1 code points)
+    "b"
+== end of the agent's text ==
+to release: agentbox memory review --id fact_01JF0000000000000000000006 --release
+to reject:  agentbox memory review --id fact_01JF0000000000000000000006 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000006
+
+$ agentbox memory review --id fact_01JF0000000000000000000007
+fact_01JF0000000000000000000007 forgotten
+scope    agent/claude: no agent can read it any more
+writer   claude in task_01JF0000000000000000000007, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted
+bound    no
+dates    written 2026-12-24T08:07:00Z
+sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "t"
+  body (1 bytes, 1 code points)
+    "b"
+== end of the agent's text ==
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000007
+
+$ agentbox memory review --id fact_01JF0000000000000000000008
+fact_01JF0000000000000000000008 expired
+scope    project/site: no agent can read it any more
+writer   old#3 in task_01JF0000000000000000000008, agent:old
+taint    clean
+bound    no
+dates    written 2026-12-24T08:08:00Z, expired 2026-12-24T08:09:00Z
+sha256   3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "t"
+  body (1 bytes, 1 code points)
+    "b"
+== end of the agent's text ==
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000008
+
+$ agentbox memory review --id fact_01JF0000000000000000000009
+fact_01JF0000000000000000000009 quarantined
+scope    project/site: after a release every agent on this box can read it
+writer   old#3 in task_01JF0000000000000000000009, agent:old
+taint    clean
+bound    no
+dates    written 2026-12-24T08:09:00Z, never expires
+sha256   e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== written by an agent: untrusted text ==
+  title (1 bytes, 1 code points)
+    "x"
+  body (0 bytes, 0 code points)
+    ""
+== end of the agent's text ==
+to release: agentbox memory review --id fact_01JF0000000000000000000009 --release
+to reject:  agentbox memory review --id fact_01JF0000000000000000000009 --reject
+to purge:   agentbox memory purge --id fact_01JF0000000000000000000009
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --release
+{"h":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ok":true,"pending":"pnd_01M90Q8680Y1Y2C05BDH67YDBZ"}
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ waits for an approver's signature: on the laptop, run agentbox approve pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --reject
+{"id":"fact_01JF0000000000000000000001","ok":true,"state":"forgotten"}
+
+$ agentbox memory purge --id fact_01JF0000000000000000000001
+{"h":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ok":true,"pending":"pnd_01M90Q8680Y1Y2C05BDH67YDBZ"}
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ waits for an approver's signature: on the laptop, run agentbox approve pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+
+$ agentbox memory purge --id fact_01JF0000000000000000000009
+{"id":"fact_01JF0000000000000000000009","ok":true,"state":"purged"}
+
+$ agentbox memory review
+fact_01JF0000000000000000000002 project/site quarantined clean by codex in task_
+  | 01JF0000000000000000000002 2026-12-24T08:02:00Z 40 bytes Port of the test se
+  | rver
+1 fact waits: agentbox memory review --id FACT
+
+$ agentbox memory review --agent claude
+no fact by claude waits for a review
+
+$ agentbox memory review
+no fact waits for a review
+1 note of an ended epoch needs nothing and goes within 30 days: agentbox memory 
+  | review --all shows it
+
+$ agentbox memory review --id fact_01JF0000000000000000000099
+agentbox: memory review: refused: no_fact: no such fact
+(exit 1)
+
+$ agentbox memory review
+agentbox: memory review: refused: gate_unavailable: agentboxd doesn't answer; try again
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001
+agentbox: memory review: refused: purge_incomplete: old bytes may remain, run it again
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --release
+agentbox: memory review: refused: no_agent: no such active agent
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --release
+agentbox: memory review: refused: BUSY: another decision about this fact, or a purge, isn't done; try again in a minute
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --release
+agentbox: memory review: refused: quota_fence: qgroups are inconsistent: writing ops wait for the rescan
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --release
+agentbox: memory review: refused: not_quarantined: the state of the fact doesn't allow this: active
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --reject
+agentbox: memory review: refused: not_quarantined: the state of the fact doesn't allow this: forgotten
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --reject
+agentbox: memory review: refused: audit_unavailable: auditd doesn't answer; try again
+(exit 1)
+
+$ agentbox memory review --id fact_01JF0000000000000000000001 --reject
+agentbox: memory review: refused: gate_unavailable: agentboxd doesn't answer; try again: nobody knows yet whether the fact is forgotten
+(exit 1)
+
+$ agentbox memory purge --id fact_01JF0000000000000000000001
+agentbox: memory purge: refused: EFFECT_FAILED: nothing changed: disk I/O error
+(exit 1)
+
+$ agentbox memory purge --id fact_01JF0000000000000000000001
+agentbox: memory purge: refused: purge_incomplete: old bytes may remain, run it again: another process reads memory.db
+(exit 1)
+
+$ agentbox memory review
+agentbox: memory review: refused: bad_request
+(exit 1)
+
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "refused", reason "no_fact", next ""
+no such fact
+...
+
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "refused", reason "BUSY", next ""
+qgroups are inconsistent: writing ops wait for the rescan
+...
+
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "failed", reason "DENIED_POLICY", next ""
+policy doesn't let the fact's writer write there; agentboxd's journal names the rule
+...
+
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "failed", reason "AUDIT_UNAVAILABLE", next ""
+nothing was released: auditd didn't ACK that the fact is tainted: no answer
+...
+
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "failed", reason "purge_incomplete", next ""
+old bytes may remain, run it again: memory.db has over 128 MiB in use
+...
+
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "failed", reason "EFFECT_FAILED", next ""
+nothing changed; agentboxd's journal says why
+...
+
