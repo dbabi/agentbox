@@ -40,6 +40,7 @@ type osUnits struct {
 	mu     sync.Mutex
 	runs   map[string]int
 	pkgs   map[string]string
+	sims   map[string]string                // what an upgrade and a full unit say apt would change
 	plans  map[string][2]string             // words joined by a space: sim.txt, uris.txt
 	vers   map[string][2]string             // a word's version and .deb bytes for the plan it makes
 	snap   func(etc string) []osplan.Source // the sources of a unit on an image's base, by its apt config dir; nil: the host's (#758)
@@ -171,6 +172,8 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	switch u.Mode {
 	case osplan.ModeLists:
 		r.lists(filepath.Join(u.Work, "state", "lists"), srcs)
+	case osplan.ModeUpgrade, osplan.ModeFull:
+		os.WriteFile(filepath.Join(u.Work, osplan.SimFile), []byte(r.sims[u.Mode]), 0o644)
 	case osplan.ModePlan:
 		inst, err := gens.Installed(status)
 		if err != nil {

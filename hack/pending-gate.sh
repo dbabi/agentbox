@@ -405,8 +405,11 @@ EOF
   box "touch \$HOLD"
   sign "$PY"
   hcheck "clock step: an ask waits, and another is approved, its runner held before its claim" approved "$(submit "$PY")"
+  # a health run asks rootd something every 50 s: its socket would start rootd again before the clock steps
   vcheck "clock step: rootd stopped (its held runner claims nothing), the clock steps 16 min; rootd's start expires both before it listens, and neither runs" <<EOF
-held $PY && date +%s > \$G/stopx.t && systemctl stop --no-block agentbox-rootd.service && i=0 &&
+systemctl stop agentbox-health.timer && i=0 &&
+  while [ "\$(systemctl show -P ActiveState agentbox-health.service)" = activating ]; do i=\$((i+1)); [ \$i -lt 300 ] || exit 1; sleep 0.2; done &&
+  held $PY && date +%s > \$G/stopx.t && systemctl stop --no-block agentbox-rootd.service && i=0 &&
   until journalctl -u agentbox-rootd.service --since @"\$(cat \$G/stopx.t)" -o cat --no-pager | grep -q "stop: new requests get stopping"; do
     i=\$((i+1)); [ \$i -lt 150 ] || exit 1; sleep 0.2; done && rm -f \$HOLD && i=0 &&
   while systemctl is-active -q agentbox-rootd.service; do i=\$((i+1)); [ \$i -lt 300 ] || exit 1; sleep 0.2; done &&
@@ -421,7 +424,7 @@ EOF
   vcheck "recover: no failed units" <<'EOF'
 sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]
 EOF
-  echo 'journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-git -o short-precise --no-pager | tail -1500' | root > "$VM/pending-gate-recover-journal.txt" 2>&1 || :
+  echo 'journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-git -u agentbox-health -o short-precise --no-pager | tail -1500' | root > "$VM/pending-gate-recover-journal.txt" 2>&1 || :
   cp "$S/stub.log" "$VM/pending-gate-stub.log" 2>/dev/null || :
   vm_off ;;
 *) die "unknown stage $s (install, release, checks, recover)" ;;

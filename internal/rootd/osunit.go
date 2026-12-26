@@ -141,7 +141,7 @@ func (k osUnitOp) Effect(s *server, id string, p pendingP, raw json.RawMessage) 
 		if err != nil {
 			return err
 		}
-		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Entry: r.Entry}, func() string { return s.osStale(b.BaseGen, b.BaseDpkg) })
+		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Entry: r.Entry}, func() error { return staleErr(s.osStale(b.BaseGen, b.BaseDpkg)) })
 	})
 }
 
@@ -242,7 +242,7 @@ func (osRollback) Effect(s *server, id string, p pendingP, raw json.RawMessage) 
 		if err := s.moveOS(id, "built"); err != nil { // there is nothing to build
 			return err
 		}
-		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyRollback, Gen: gen, Entry: b.Entry}, func() string { return b.stale(s) })
+		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyRollback, Gen: gen, Entry: b.Entry}, func() error { return staleErr(b.stale(s)) })
 	})
 }
 

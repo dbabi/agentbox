@@ -14,7 +14,7 @@ import (
 	"agentbox/internal/rootd/rmtree"
 )
 
-// MaxOut bounds what rootd reads of a plan unit's sim.txt and uris.txt: a 1024-entry closure is about 200 KB of each.
+// MaxOut bounds what rootd reads of an offline unit's sim.txt and uris.txt: a 1024-entry closure is about 200 KB of each.
 const MaxOut = 8 << 20
 
 // PlanUnit runs plan unit u for words and parses what it wrote, again once with the signed images Unsigned adds.
@@ -49,6 +49,18 @@ func PlanUnit(run func(Unit) error, u Unit, words []string, x *Index) ([]gens.Ac
 		uris, err := gens.ParseURIs(out)
 		return acts, uris, err
 	}
+}
+
+// Upgrades runs unit u, in ModeUpgrade or ModeFull, and parses what apt would change (#744).
+func Upgrades(run func(Unit) error, u Unit) ([]gens.Action, error) {
+	if err := run(u); err != nil {
+		return nil, err
+	}
+	sim, err := ReadOut(u.Work, SimFile, MaxOut)
+	if err != nil {
+		return nil, err
+	}
+	return gens.ParseSim(sim)
 }
 
 // aptHash is apt's name for each of a Deb's algorithms.

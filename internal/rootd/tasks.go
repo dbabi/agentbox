@@ -174,6 +174,8 @@ type tasks struct {
 	// starts is agent -> its lock, which a task's start holds from its pause check until its unit runs, and an attach
 	// through its pause check: ensurePodman may stop the user manager, which must not end what another start began (#851)
 	starts keyLocks
+	// rebooting: a nightly update waits for the running tasks to end, and then reboots the box (nightly.go); nil: none
+	rebooting func() bool
 	// podmanReset clears an agent's podman state as a reboot would (server.agentReset)
 	podmanReset func(Account) error
 	// images is the task image this box built (#757); nil: cfg.Image, on a test box and in tests
@@ -218,9 +220,9 @@ var errFenced = errors.New("the task-start snapshot made qgroups inconsistent")
 // ErrNoSvc is a service with no svc-<svc>.sock on this box.
 var ErrNoSvc = errors.New("service not installed")
 
-// endReasons are task.stop's reasons, each with its words in the end alert (#136).
+// endReasons are task.stop's reasons, each with its words in the end alert (#136). The registry keeps reboot as failed.
 var endReasons = map[string]string{"completed": "finished", "failed": "failed", "canceled": "was stopped by a person", "timeout": "reached its deadline",
-	"deadline": "reached its deadline", "parent_stopped": "was stopped with its parent"}
+	"deadline": "reached its deadline", "parent_stopped": "was stopped with its parent", "reboot": "was stopped for the reboot of an OS update"}
 
 // Defaults (§4.2): a top-level task has 2 h. An admin task's ask budget is ask.per_task (3) and a daemon task's
 // ask.per_daemon_task (1), from budgets.toml (#349).
@@ -409,6 +411,10 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 		return "registry"
 	}
 	defer tx.Rollback()
+	// in this transaction: the nightly raises its flag, and then its read of the live tasks waits for this one's end
+	if t.rebooting != nil && t.rebooting() {
+		return "os_reboot_pending"
+	}
 	if b, on, err := attach.Blocked(tx, acct.Name); on || err != nil {
 		log.Printf("task.start %s: agent %s: block %s %v", id, acct.Name, b.Reason, err)
 		if b.Reason == attach.TaskNotEmpty {
@@ -933,6 +939,9 @@ func (t *tasks) stopKids(query string, args ...any) {
 // end alert queued. It reports whether this call ended the row.
 func (t *tasks) end(id, agent, reason string, leftover bool) (int64, error) {
 	how, limit := t.endHow(id, reason)
+	if reason == "reboot" {
+		reason = "failed"
+	}
 	tx, err := t.db.Begin()
 	if err != nil {
 		return 0, err

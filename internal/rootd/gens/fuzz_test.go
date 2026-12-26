@@ -72,8 +72,9 @@ func FuzzRecordedDrivers(f *testing.F) {
 	f.Add(`add_drivers+=" nvme nvme_core virtio_blk "`+"\n"+`force_drivers+=" i6300esb "`,
 		"kernel/drivers/nvme/host/nvme.ko.zst: kernel/drivers/nvme/host/nvme-core.ko.zst\nkernel/drivers/watchdog/i6300esb.ko.zst:\n",
 		"kernel/drivers/block/virtio_blk.ko\n", initrdList, crypttab)
+	f.Add(`add_drivers+=" nvme-disk "`, "kernel/drivers/nvme/host/nvme.ko.zst:\n", "", "alias nvme_disk nvme\n", "")
 	f.Fuzz(func(t *testing.T, conf, dep, builtin, list, ct string) {
-		ds := RecordedDrivers(conf, dep, builtin)
+		ds := RecordedDrivers(conf, dep, builtin, list) // the list stands in for modules.alias too: a sixth input would drop the saved corpus
 		for _, d := range ds {
 			if !strings.Contains(d, ".ko") {
 				t.Fatalf("driver file %q", d)

@@ -112,7 +112,7 @@ func TestOSPlan(t *testing.T) {
 		{"os.rollback", `{"gen":3}`, "INVALID_ARGS ", "", "INVALID_ARGS: gen-3: the committed generation"},
 		{"os.unit.enable", `{"unit":"debug-shell.service"}`, "FLOOR_NEVER protected_unit", "", "FLOOR_NEVER: the protected floor refuses to enable debug-shell.service"},
 		{"os.unit.disable", `{"unit":"sshd.service"}`, "FLOOR_NEVER protected_unit", "", "FLOOR_NEVER: the protected floor refuses to disable sshd.service, an alias of ssh.service"},
-		{"os.update", `{}`, "FLOOR_NEVER never_available", "", "FLOOR_NEVER: this release has no executor for os.update"},
+		{"os.update", `{}`, "INVALID_ARGS ", "", "INVALID_ARGS: nothing to update"},
 		{"os.pkg.install", `{"packages":["curl"]}`, "BUSY ", "busy", "busy: the trial of agentbox-gen-4-k is pending"},
 	} {
 		if tc.reason == "busy" {
@@ -550,7 +550,7 @@ func TestTendOS(t *testing.T) {
 }
 
 // TestOSStatusReply: os.status answers any admin peer with the generations, the OS lock, how far behind the kernel is
-// (#116), and the update policy and the last maintenance run that a later release fills (#740).
+// (#116), the update policy and the last maintenance run (#744), which is null before the first (#740).
 func TestOSStatusReply(t *testing.T) {
 	m := newOSSim(t)
 	saved, savedF := gensDir, failedDir
@@ -566,14 +566,15 @@ func TestOSStatusReply(t *testing.T) {
 	}
 	want := `"generations":[{"booted":false,"committed":false,"gen":2,"kernel":"` + genKernel + `"},{"booted":true,"committed":true,"gen":3,"kernel":"` + genKernel + `"}],` +
 		`"kernelLag":{"days":0,"kernel":"` + genKernel + `","newest":null},"lastMaint":null,"ok":true,"osLock":`
-	if got := strings.TrimSpace(status()); got != `{`+want+`null,"updatePolicy":"off"}` {
+	const off = `,"updatePolicy":"off","updatePolicyWhy":"no approver has signed it"}`
+	if got := strings.TrimSpace(status()); got != `{`+want+`null`+off {
 		t.Errorf("a free box: %s", got)
 	}
 	c := m.clocked()
 	rep := m.plan(0, request{Target: "os.pkg.install", Now: true, NoReboot: true}, "hello")
 	m.wait()
 	lock := fmt.Sprintf(`{"gen":4,"name":"os.pkg.install","op":"%s","state":"armed","time":%d}`, rep["op"], c.now().UnixMilli())
-	if got := strings.TrimSpace(status()); got != `{`+want+lock+`,"updatePolicy":"off"}` {
+	if got := strings.TrimSpace(status()); got != `{`+want+lock+off {
 		t.Errorf("an armed trial: %s", got)
 	}
 	booted = func() (string, string, error) { return "", "", os.ErrPermission } // withPlanner restores it
