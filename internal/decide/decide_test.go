@@ -196,8 +196,8 @@ func bubbled(t *testing.T, h http.Handler) *Client {
 var write = map[string]any{"path": "/srv/web/a", "content": "<h1>hi</h1>"}
 
 // #31 TestRisk: a reply of one digit is its verdict; a missing socket is ErrOff at once, which waits for no turn; a
-// socket nothing listens on, an instance that answers 500 or more than a reply's bytes, and one past Cap are risk 5
-// with no label, a call past Cap ending at Cap.
+// socket nothing listens on, an instance that answers 500 or more than a reply's bytes, both at once, and one past Cap
+// are risk 5 with no label, a call past Cap ending at Cap.
 func TestRisk(t *testing.T) {
 	c, s := standin(t, func(r decidetest.Request) []byte { return decidetest.Digit(4, 0.8) })
 	v, err, asked := worst, context.DeadlineExceeded, 0
@@ -218,6 +218,15 @@ func TestRisk(t *testing.T) {
 		if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); !errors.Is(err, ErrOff) || v != (Verdict{}) || time.Since(t0) != 0 {
 			t.Errorf("no socket: %+v, %v after %v", v, err, time.Since(t0))
 		}
+		for name, h := range map[string]http.Handler{
+			"500":        http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }),
+			"a big body": &decidetest.Server{Answer: func(decidetest.Request) []byte { return bytes.Repeat([]byte(" "), maxReply+1) }},
+		} {
+			t0 = time.Now()
+			if v, err := bubbled(t, h).Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); err == nil || v != worst || time.Since(t0) != 0 {
+				t.Errorf("%s: %+v, %v after %v", name, v, err, time.Since(t0))
+			}
+		}
 		past := bubbled(t, &decidetest.Server{Answer: func(decidetest.Request) []byte { time.Sleep(3 * Cap); return decidetest.Digit(1, 0.9) }})
 		t0 = time.Now()
 		if v, err := past.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); err == nil || v != worst || time.Since(t0) != Cap {
@@ -236,14 +245,21 @@ func TestRisk(t *testing.T) {
 	if v, err := New(dead).Risk(context.Background(), "file.write", write, time.Now().Add(time.Second)); err == nil || errors.Is(err, ErrOff) || v != worst {
 		t.Errorf("a socket nothing listens on: %+v, %v", v, err)
 	}
+}
 
-	for name, c := range map[string]*Client{
-		"500":        New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))),
-		"a big body": New(serve(t, &decidetest.Server{Answer: func(decidetest.Request) []byte { return bytes.Repeat([]byte(" "), maxReply+1) }})),
-	} {
-		if v, err := c.Risk(context.Background(), "file.write", write, time.Now().Add(5*time.Second)); err == nil || v != worst {
-			t.Errorf("%s: %+v, %v", name, v, err)
-		}
+// On a socket too a call past Cap keeps its turn until the instance answers: nothing in New's client ends it sooner.
+func TestTurnHeld(t *testing.T) {
+	answer := make(chan struct{})
+	defer close(answer)
+	c, _ := standin(t, func(decidetest.Request) []byte { <-answer; return decidetest.Digit(1, 0.9) })
+	if v, err := c.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); err == nil || v != worst {
+		t.Fatalf("past Cap: %+v, %v", v, err)
+	}
+	time.Sleep(Cap / 2) // a client that ends its request at Cap has given the turn back by now
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.busy {
+		t.Error("the turn went on while the instance still worked on the call")
 	}
 }
 
@@ -254,7 +270,8 @@ func TestTurns(t *testing.T) { synctest.Test(t, testTurns) }
 
 func testTurns(t *testing.T) {
 	arrived, proceed := make(chan string, 4), make(chan struct{})
-	defer close(proceed) // a check that fails must not leave calls waiting: synctest panics on them
+	defer time.Sleep(3 * Cap) // a check that fails must not leave calls waiting, or an instance at work: synctest panics on them
+	defer close(proceed)
 	s := &decidetest.Server{Answer: func(r decidetest.Request) []byte {
 		_, text, _ := strings.Cut(r.User, "content:\n")
 		arrived <- text

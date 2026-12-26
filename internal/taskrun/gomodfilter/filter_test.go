@@ -428,27 +428,38 @@ func TestFilterFull(t *testing.T) {
 		t.Fatalf("past 3 refusals: %d %q, %d refused", st, b, x.p.refused.Load())
 	}
 	x.p.full.Store(1 << 30)
-	synctest.Test(t, func(t *testing.T) { // the clock goes on only while the filter waits for its next try
-		n, start := x.p.refused.Load(), time.Now()
-		c, _, resp, err := (&Filter{Dial: x.f.Dial}).open(context.Background(), "GET /x HTTP/1.1\r\n\r\n", http.MethodGet)
-		if err != nil || !ops.Full(resp) {
-			t.Fatalf("a socket that stays full: %v, %v", resp, err)
-		}
-		c.Close()
-		// at 0, 0.1, 0.3, 0.7 and 1.5 s, and then each second
-		if n, d := x.p.refused.Load()-n, time.Since(start); n != 9 || d != 5500*time.Millisecond {
-			t.Errorf("a socket that stays full: %d tries in %v", n, d)
-		}
-	})
 	defer func(d time.Duration) { FullRetry = d }(FullRetry)
+	// tries at 0, 0.1, 0.3, 0.7 and 1.5 s, and then each second, until one comes later than FullRetry
+	for _, w := range []struct {
+		retry, took time.Duration
+		tries       int32
+	}{{FullRetry, 5500 * time.Millisecond, 9}, {4500 * time.Millisecond, 5500 * time.Millisecond, 9}, {4499 * time.Millisecond, 4500 * time.Millisecond, 8}} {
+		FullRetry = w.retry
+		synctest.Test(t, func(t *testing.T) { // the clock goes on only while the filter waits for its next try
+			f := &Filter{Dial: x.f.Dial}
+			open := func(tries int32, took time.Duration) {
+				t.Helper()
+				n, start := x.p.refused.Load(), time.Now()
+				c, _, resp, err := f.open(context.Background(), "GET /x HTTP/1.1\r\n\r\n", http.MethodGet)
+				if err != nil || !ops.Full(resp) {
+					t.Fatalf("a socket that stays full: %v, %v", resp, err)
+				}
+				c.Close()
+				if n, d := x.p.refused.Load()-n, time.Since(start); n != tries || d != took {
+					t.Errorf("a socket that stays full, asked for %v: %d tries in %v, want %d in %v", w.retry, n, d, tries, took)
+				}
+			}
+			open(w.tries, w.took)
+			open(1, 0) // after a give-up
+		})
+	}
 	FullRetry = 300 * time.Millisecond
 	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 {
 		t.Fatalf("a socket that stays full: %d, %d refused", st, x.p.refused.Load())
 	}
-	FullRetry = 20 * time.Second // what one more give-up would take
-	n, start := x.p.refused.Load(), time.Now()
-	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() != n+1 || time.Since(start) > 10*time.Second {
-		t.Fatalf("after a give-up: %d, %d more refused in %v; want one try", st, x.p.refused.Load()-n, time.Since(start))
+	n := x.p.refused.Load()
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() != n+1 {
+		t.Fatalf("after a give-up: %d, %d more refused; want one try", st, x.p.refused.Load()-n)
 	}
 	x.p.full.Store(0)
 	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 200 {

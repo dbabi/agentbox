@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -495,11 +496,24 @@ func TestByteCapAndSlotWait(t *testing.T) {
 	}
 
 	y := newFixture(t)
-	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
+	y.lim.Slots = 1                       // the store takes its slots when it opens
+	synctest.Test(t, func(t *testing.T) { // the clock goes on only while the fill waits for its slot
+		s, err := y.c.store("ga")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.slots <- struct{}{}
+		t0 := time.Now()
+		if st, _ := y.do(t, "T3", "ga", modA); st != 404 || time.Since(t0) != y.lim.SlotWait {
+			t.Errorf("a fill with no slot within the wait: %d after %v", st, time.Since(t0))
+		}
+		<-s.slots
+		y.c.Close() // this store's channels are the bubble's, and T3's: nothing outside may use them
+	})
+	y.lim.SlotWait = 100 * time.Millisecond
 	slow := y.downloading(t, "T1", "ga", zipA)
-	t0 := time.Now()
-	if st, _ := y.do(t, "T1", "ga", modA); st != 404 || time.Since(t0) < 100*time.Millisecond || time.Since(t0) > 30*time.Second {
-		t.Errorf("a fill with no slot within the wait: %d after %v", st, time.Since(t0))
+	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
+		t.Errorf("a fill with its slot held: %d", st)
 	}
 	y.up.Slow(0, 0) // the slow fill goes on
 	if st := <-slow; st != 200 {
@@ -1114,11 +1128,21 @@ func TestFailedFillsAudited(t *testing.T) {
 	// two misses of one key at once: one fill and one record; a record auditd refuses still leaves a bare 404
 	x.up.Alter("example.com/a", "v1.1.0", "zip", true)
 	x.up.Slow(300*time.Millisecond, 0)
-	var wg sync.WaitGroup
-	for range 2 {
-		wg.Go(func() { miss("T1", zipA1) })
+	for i := 0; ; i++ {
+		x.up.Log()
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { miss("T1", zipA1) })
+		}
+		wg.Wait()
+		if x.moduleGets() == 1 {
+			break
+		}
+		if i == 20 {
+			t.Fatal("two misses at once never shared a fill")
+		}
+		n += 2 // the machine stood still, so the first fill had ended when the other miss came: two fills, two records
 	}
-	wg.Wait()
 	want("T1", "example.com/a@v1.1.0.zip", "sum_mismatch")
 	x.up.Slow(0, 0)
 	x.nack["CACHE"] = true

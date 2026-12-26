@@ -642,6 +642,8 @@ func TestGateConns(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Error("a call got no connection in a minute, though others ended")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if most != MaxConns {
 		t.Errorf("at most %d at once, want %d", most, MaxConns)
 	}

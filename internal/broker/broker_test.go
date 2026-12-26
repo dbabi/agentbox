@@ -142,14 +142,21 @@ func TestAdmission(t *testing.T) {
 	const max = 1 << 20
 	var gotMu sync.Mutex
 	var got []string
-	held, end := make(chan bool, 2), make(chan bool) // a /hold is in the handler, and may end
+	held, end := make(chan bool, 2), make(chan bool) // a /hold or /take is in the handler, and a /hold may end
 	free := sync.OnceFunc(func() { close(end) })
 	defer free()
 	handler := func(tk *Task) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/hold" {
+			switch r.URL.Path {
+			case "/hold":
 				held <- true
 				<-end
+			case "/take": // the server forgets the connection
+				if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
+					t.Error(err)
+				}
+				held <- true
+				return
 			}
 			b, err := ReadBody(w, r, max)
 			if refused(w, err) {
@@ -227,13 +234,16 @@ func TestAdmission(t *testing.T) {
 	h1, h2 := dial(t, sock), dial(t, sock)
 	post(h1, "/hold", "", nil)
 	post(h2, "/hold", "", nil)
-	for range 2 {
+	inHandler := func() {
+		t.Helper()
 		select {
 		case <-held:
 		case <-time.After(30 * time.Second):
-			t.Fatal("the handler has not got both held requests")
+			t.Fatal("the handler has not got a held request")
 		}
 	}
+	inHandler()
+	inHandler()
 	c = dial(t, sock)
 	post(c, "/x", "", nil)
 	if st, w := reply(t, c); st != 429 || w != "connections" {
@@ -247,17 +257,22 @@ func TestAdmission(t *testing.T) {
 	if st, _ := reply(t, c); st != 200 {
 		t.Errorf("once the held connections ended: %d", st)
 	}
-	// revoke: the socket goes and a connection held open is closed
-	h1 = dial(t, sock)
+	// revoke: the socket goes, and so does each connection held open, also one that the server no longer knows
+	settle(t, s, "task_01JAAAAAAAAAAAAAAAAAAAAAAA", 0)
+	h1, h2 = dial(t, sock), dial(t, sock)
+	post(h2, "/take", "", nil)
+	inHandler()
 	if rep := s.Control([]byte(`{"call":"revoke","task":"task_01JAAAAAAAAAAAAAAAAAAAAAAA"}`)); rep["ok"] != true {
 		t.Fatal(rep)
 	}
 	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the socket outlived revoke: %v", err)
 	}
-	h1.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, err := h1.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("a connection outlived revoke: %v", err)
+	for i, h := range []net.Conn{h1, h2} {
+		h.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := h.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("connection %d outlived revoke: %v", i+1, err)
+		}
 	}
 }
 
