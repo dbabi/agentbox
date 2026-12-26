@@ -24,7 +24,9 @@
 #            same way in a task (the image's managed settings) or as `--cli claude`, it runs neither. A skill's frontmatter hook needs a model turn, so only the shared
 #            disableAllHooks switch is checked for it;
 #          - agent.attach is refused while a task of the agent runs;
-#          - a task tainted mid-run makes the next task start tainted;
+#          - a task tainted mid-run makes the next task start tainted; agentbox agent list and agentbox status say that gt's
+#            workspace is clean on the fresh box, tainted with that task's source and taint.db's time once it ended, unknown
+#            while auditd is stopped, when status still has its other sections, and clean after a signed clear (#951);
 #          - user-unit and container-config escapes fail;
 #          - a task that traps SIGTERM and forks `sleep infinity` leaves no process in its unit cgroup and no libpod-*
 #            cgroup under user@<uid>.service within 20 s of its timeout and of cgroup.kill, and the next task sees no
@@ -164,6 +166,7 @@ checks)
   up
   cli_copy claude /tmp/claude.tgz
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   echo 'rm -rf /run/tg-sign && mkdir -m 0755 /run/tg-sign && chown boxadmin /run/tg-sign' | root || die "the laptop's request dir"
   signer >>"$LOG" 2>&1 &
   WPID=$!
@@ -221,6 +224,11 @@ gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( 
 # again PID: agentboxd is ready, with another main process than PID. Its new process is read first: right after a kill the
 # unit still says active, and then has no process at all
 again() { i=0; until p2=$(systemctl show -P MainPID agentboxd) && [ $p2 != 0 ] && [ $p2 != $1 ] && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; }
+# tdb COLUMN: gt's workspace's COLUMN in taint.db. told TAINT LINE: gt's row of agent list ends with the JSON TAINT, and its
+# line in status is LINE (#951)
+tdb() { python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:/var/lib/agentbox/audit/taint.db?mode=ro",uri=True).execute("select "+sys.argv[1]+" from taint where subject=?",sys.argv[2:]).fetchone()[0])' "$1" "workspace:gt#$((U - 70000))"; }
+told() { $B agent list > /tmp/tg-al && $B status > /tmp/tg-st; _r=$?; cat /tmp/tg-al /tmp/tg-st
+  [ $_r = 0 ] && grep -qF "\"name\":\"gt\",\"active\":true,\"taint\":$1}" /tmp/tg-al && grep -qxF "  gt: $2" /tmp/tg-st; }
 journalctl --rotate >/dev/null 2>&1 || :
 rm -f /tmp/tg-fenced # a rerun on the same box starts with no failed fence wait
 
@@ -263,6 +271,7 @@ check "task new: rootd starts the task agentboxd dispatched; it runs the prompt 
 T1=$(cat /tmp/tg-t1 2>/dev/null || :)
 check "  ... rootd loaded the task image into the agent's podman before the launch" 'pod image exists $(pod images --format "{{.Repository}}:{{.Tag}}" | grep agentbox-task)'
 check "  ... on a fresh box it starts clean (untainted)" 'grep -q "\"tainted\":false" /tmp/tg-new1'
+check "  ... and agent list and status say that gt's workspace is clean (#951)" 'told "{\"state\":\"clean\",\"epoch\":0}" clean'
 check "  ... provenance from rootd: origin admin:<request>, chain [human:root, agent:gt] (the CLI ran as root)" '[ "$(field $T1 origin | cut -c1-10)" = admin:req_ ] &&
   [ "$(field $T1 chain)" = "[\"human:root\",\"agent:gt\"]" ]'
 check "  ... as the agent uid, no network, no caps, NoNewPrivs, seccomp filter" '[ "$(cat $W/t1.uid)" = $U ] && [ "$(cat $W/t1.net)" = lo ] &&
@@ -399,6 +408,9 @@ check "  ... while it runs, its witness FIFO and its gate, proxy, keys and git s
   [ -p /run/agentbox-witness/t/$T4/witness ] && for v in gate proxy keys git; do [ -S /run/agentbox-$v/t/$T4/$v.sock ] || exit 1; done && $B sockets check'
 touch $W/t4.go
 check "  ... and it ends normally" 'wait_end $T4 90 && [ "$(field $T4 end_reason)" = completed ]'
+check "  ... then agent list and status say that the workspace is tainted, by that task's source and since taint.db's time (#951)" 's=$(tdb since) &&
+  told "{\"state\":\"tainted\",\"since\":$s,\"source\":\"gate:mid-run\",\"epoch\":$(tdb epoch)}" \
+    "tainted since $(date -u -d @$((s / 1000)) +%Y-%m-%dT%H:%M:%SZ), source gate:mid-run; review: agentbox taint review gt"'
 echo 'touch /workspace/t5.up; i=0; while [ ! -e /workspace/t5.go ] && [ $i -lt 100 ]; do sleep 0.5; i=$((i+1)); done' > /tmp/tg-p
 check "  ... the next task starts tainted: rootd reports it, and auditd's view of the running task holds the tainted workspace" 'T5=$(new 2m < /tmp/tg-p) &&
   grep -q "\"tainted\":true" /tmp/tg-new && wait_file $W/t5.up 60 &&
@@ -438,6 +450,8 @@ check "cancel: container and sockets gone within 5 s" 'rm -f $W/t10.up; T10=$(ne
 check "cancel with auditd stopped: container and sockets gone within 5 s" 'rm -f $W/t10.up; T11=$(new 2m < /tmp/tg-p) && wait_file $W/t10.up 60 &&
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && ! systemctl is-active -q agentbox-auditd.service && [ ! -e /run/agentbox-audit/rootd.sock ] &&
   t0=$(date +%s%N) && $B task stop --task $T11 && gone_within 5000 $T11 && clean $T11'
+check "  ... agent list and status then say that the taint is unknown, and status has its other sections (#951)" '
+  told "{\"state\":\"unknown\"}" "unknown: auditd doesn'"'"'t answer" && for s in release os image clis model decide onfailure; do grep -qx $s /tmp/tg-st || exit 1; done'
 systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
 check "  ... auditd back" 'systemctl is-active -q agentbox-auditd.service'
 
@@ -734,11 +748,11 @@ check "#103: a task runs rm -rf /workspace/*; its start snapshot is a read-only 
   id=$(btrfs inspect-internal rootid $SN/$S) && btrfs --format=json qgroup show -p /var/lib/agentbox |
   python3 -c "import json,sys; q={r[\"qgroupid\"]: r[\"parents\"] for r in json.load(sys.stdin)[\"qgroup-show\"]}; sys.exit(sys.argv[2] not in q[sys.argv[1]])" 0/$id 1/$((U - 70000))'
 T=$(cat /tmp/tg-undo)
-check "  ... the workspace taint is cleared after it (auditd taint.clear, as rootd), so the restore can show the snapshot's own" '
+check "  ... the workspace taint is cleared after it (a signed taint.clear, as rootd), so the restore can show the snapshot's own" '
   asend "{\"type\":\"SUBJECT_ADD\",\"task\":\"task:$T\",\"subject\":\"$WS\"}" && E=$(wsepoch $T) && echo "epoch $E" &&
-  asend "{\"type\":\"INTENT\",\"opId\":\"tg-clear\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WS\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WS\":$E}}" &&
-  asend "{\"type\":\"RESULT\",\"opId\":\"tg-clear\",\"status\":\"executed\"}" &&
+  . /tmp/clearrec.sh && clearrec "$WS" $E > /tmp/tg-clear && asend "$(head -n 1 /tmp/tg-clear)" && asend "$(tail -n 1 /tmp/tg-clear)" | grep "\"applied\":true" &&
   asend "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep -q "\"subject\":\"$WS\",\"tainted\":false"'
+check "  ... and agent list and status say that it is clean again (#951)" 'told "{\"state\":\"clean\",\"epoch\":$(tdb epoch)}" clean'
 # the scans of gt's workspace so far: the undo leaves it unchecked, so the next task scans the restored tree (#222)
 gtscans() { journalctl -b -u agentbox-rootd -o cat | grep -c "secret scan gt: [0-9]* files"; }
 SC=$(gtscans)

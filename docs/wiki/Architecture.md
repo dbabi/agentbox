@@ -334,6 +334,10 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
+- Only root can use `crontab` (milestone 7). cron runs each job in its own service, outside the limits of the agent or the app whose job it is.
+  For a job of your own, run `sudo crontab -e`, or add a file to `/etc/cron.d`, where each job names the user it runs as.
+  `sudo crontab -u <user>` is refused too. A crontab that your own user already has still runs: move its jobs to one of those two places, then delete `/var/spool/cron/crontabs/<user>`.
+  agentbox writes `/etc/cron.allow` at every boot, and `/etc/at.allow` in case you install `at`. A change you make to either is lost at the next boot.
 - If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
@@ -1211,7 +1215,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), and approvals that a taint change voids (milestone 6). The rest is designed (milestones 7 and 8).
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), and two commands that show whose workspace is tainted (milestone 8). The rest is designed (milestones 7 and 8): no command reviews or clears a taint yet.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1231,12 +1235,28 @@ It decides when a task's actions need a human signature.
 - **Why a taint change voids an approval:** each approval binds the taint state it saw.
   If that taint changed, rootd does not run the approved copy.
   It evaluates the operation again, and a tainted task then needs a new signature.
+- **How to see it:** `agentbox status`, on the box, has a line for each active agent (below).
+  `agentbox agent list` says the same as JSON, also for a removed agent.
+  If the audit service doesn't answer, both say `unknown`, never `clean`.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
+  It takes an SSH key on your laptop, never your phone.
   The review shows the diff against the last clean snapshot.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/`.
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
-  Taint only goes up, except for a clear that rootd delivers.
+  Taint only goes up, except for a clear that rootd delivers with an approver's signature.
+  If something taints the workspace again while a clear runs, the workspace stays tainted.
+
+The `taint` part of `agentbox status`, on a box where one of two agents fetched a package:
+
+```text
+taint
+  claude: tainted since 2026-12-24T08:00:00Z, source registry.npmjs.org:443; review: agentbox taint review claude
+  codex: clean
+```
+
+The source is what tainted the workspace first, such as a host or a task of another agent.
+`agentbox taint review`, which the line names, is designed.
 
 ## The agent bus
 
