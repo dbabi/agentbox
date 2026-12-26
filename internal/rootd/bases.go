@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -26,6 +25,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/task"
 )
@@ -237,8 +237,9 @@ func (s *server) pullBase(ctx context.Context, r image.Ref) (cfg string, err err
 	}
 	t0 := time.Now()
 	if err := run(ctx, pull.Unit{ID: filepath.Base(work), Work: work, Exe: exe, Arch: runtime.GOARCH, Ref: r, Test: s.cfg.TestRegistry}); err != nil {
-		if rerr := refusalIn(work); rerr != nil {
-			return "", rerr
+		var f *fetchunit.Failed
+		if errors.As(err, &f) && slices.Contains(imageCodes, f.Code) {
+			return "", &image.Refused{Code: f.Code, Detail: "the pull unit: " + trunc(f.Detail, 512)}
 		}
 		return "", err
 	}
@@ -252,32 +253,10 @@ func (s *server) pullBase(ctx context.Context, r image.Ref) (cfg string, err err
 	return cfg, err
 }
 
-// imageCodes are the refusals a pull unit may name in refused.json: the codes of image's checks.
+// imageCodes are the refusals a pull unit may name: the codes of image's checks. The code is what rootd's reply and
+// RESULT rest on.
 var imageCodes = []string{image.BadArchive, image.BlobMismatch, image.BadEnv, image.AutoUpdate, image.Workdir, image.User,
 	image.Checkpoint, image.LayerName, image.ConfigKey, image.Label}
-
-// refusalIn is the typed refusal a pull unit left in work, if it left one: a regular file of at most 4 KiB naming one
-// of imageCodes. Its detail is the unit's, escaped: the refusal's code is what rootd's reply and RESULT rest on.
-func refusalIn(work string) error {
-	root, err := os.OpenRoot(work)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
-	if fi, err := root.Lstat(pull.Refusal); err != nil || !fi.Mode().IsRegular() || fi.Size() > 4096 {
-		return nil
-	}
-	f, err := root.Open(pull.Refusal)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var r struct{ Code, Detail string }
-	if b, err := io.ReadAll(io.LimitReader(f, 4097)); err != nil || json.Unmarshal(b, &r) != nil || !slices.Contains(imageCodes, r.Code) {
-		return nil
-	}
-	return &image.Refused{Code: r.Code, Detail: "the pull unit: " + trunc(escaped(r.Detail), 512)}
-}
 
 // keepBase writes r's archive from the layout in work into dir, then checks it: ArchiveCheck, which gives the config
 // digest, and CheckPin. Only then is it r's: <hex>.config, then <hex>.tar, root 0444. A refusal leaves no archive.
