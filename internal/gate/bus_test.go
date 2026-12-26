@@ -798,6 +798,36 @@ func TestBusLateTurn(t *testing.T) {
 	})
 }
 
+// #33: an update's text and the mark that the op wrote are there together or not at all. Else a crash between the two would
+// leave a RESULT that denies the write (#292). The reader can miss a gap between them, but it can't see one that isn't there.
+func TestBusUpdateDone(t *testing.T) {
+	b := newBusRig(t)
+	a := b.human("claude")
+	over := make(chan struct{})
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for n := 0; n == 0; {
+			select {
+			case <-over:
+				return
+			default:
+			}
+			if err := b.s.state.Read().QueryRow(`SELECT count(*) FROM own_ops JOIN tasks ON id = task WHERE done = 0 AND a2a IS NOT NULL`).Scan(&n); err != nil || n != 0 {
+				t.Errorf("%d updates are stored and not marked, %v", n, err)
+				return
+			}
+		}
+	})
+	for range 20 { // each task says one thing, so a text in its row is that of its op
+		x := b.child(a, "codex", "")
+		if r := b.update(x, x.id, "WORKING", message("hi")); said(r) != "ok" {
+			t.Errorf("the update: %s", said(r))
+		}
+	}
+	close(over)
+	reader.Wait()
+}
+
 // #33: who may read a bus task and who may update it. Each miss is the same bytes but for the denial's id, and is held to the
 // same 200 ms. The others in the same test show that no handler refuses everybody, and no reply names a task that the caller
 // didn't name, or an agent's number.
