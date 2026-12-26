@@ -1,0 +1,131 @@
+package rootd
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"slices"
+	"strings"
+	"time"
+
+	"agentbox/internal/audit"
+	"agentbox/internal/escape"
+	"agentbox/internal/ids"
+	"agentbox/internal/rootd/accounts"
+)
+
+// subjectsWait is the one deadline of a taintOf call, for its connection and all its questions: an auditd that hangs costs
+// agentbox status this once, not once for each agent, and the CLI gives up after 10 s.
+const subjectsWait = 3 * time.Second
+
+// taintOf is what auditd has about each of subjects, which are workspaces, branches, snapshots or facts (taint.subject, #951).
+// A subject that the map lacks is unknown, never clean: auditd was away or too slow, refused, or spoke of another subject.
+func (s *server) taintOf(subjects []string) map[string]*audit.SubjectView {
+	known := map[string]*audit.SubjectView{}
+	by := time.Now().Add(subjectsWait)
+	c, err := (&net.Dialer{Deadline: by}).Dial("unix", s.cfg.AuditSocket)
+	if err != nil {
+		log.Printf("taint.subject: %v", err)
+		return known
+	}
+	defer c.Close()
+	c.SetDeadline(by)
+	for _, sub := range subjects {
+		b, _ := json.Marshal(map[string]string{"type": "taint.subject", "subject": sub})
+		var line []byte
+		if _, err = c.Write(append(b, '\n')); err == nil {
+			line, err = readReply(c)
+		}
+		if err != nil {
+			log.Printf("taint.subject %s: %v", sub, err)
+			return known
+		}
+		var rep audit.Reply
+		if json.Unmarshal(line, &rep) != nil || !rep.OK || rep.Subject == nil || rep.Subject.Subject != sub {
+			log.Printf("taint.subject %s: no answer: %s %s", sub, rep.Code, rep.Detail)
+			continue
+		}
+		known[sub] = rep.Subject
+	}
+	return known
+}
+
+// agentRow is a row of agent.list: the agent, then the taint of its workspace (#951). The taint stays after active, since
+// scripts look for "name":"gt","active":true.
+type agentRow struct {
+	accounts.Agent
+	Taint agentTaint `json:"taint"`
+}
+
+// agentTaint: a clean workspace has its epoch alone, an unknown one nothing.
+type agentTaint struct {
+	State  string `json:"state"`           // tainted, clean or unknown
+	Since  int64  `json:"since,omitempty"` // Unix ms
+	Source string `json:"source,omitempty"`
+	Epoch  *int64 `json:"epoch,omitempty"`
+}
+
+func (s *server) agentRows(agents []accounts.Agent) []agentRow {
+	subs := make([]string, len(agents))
+	for i, a := range agents {
+		subs[i] = accounts.WorkspaceSubject(a.Name, a.UID())
+	}
+	known := s.taintOf(subs)
+	rows := make([]agentRow, len(agents))
+	for i, a := range agents {
+		t := agentTaint{State: "unknown"}
+		if v := known[subs[i]]; v != nil {
+			t = agentTaint{State: "clean", Since: v.Since, Source: v.Source, Epoch: &v.Epoch}
+			if v.Tainted {
+				t.State = "tainted"
+			}
+		}
+		rows[i] = agentRow{a, t}
+	}
+	return rows
+}
+
+// taintStatus is agentbox status's taint section (#951): a line for each active agent, or nil on a box with none.
+func (s *server) taintStatus() map[string]string {
+	all, err := accounts.List(s.db)
+	if err != nil {
+		return map[string]string{"error": err.Error()}
+	}
+	all = slices.DeleteFunc(all, func(a accounts.Agent) bool { return !a.Active })
+	if len(all) == 0 {
+		return nil
+	}
+	st := map[string]string{}
+	for _, r := range s.agentRows(all) {
+		switch t := r.Taint; t.State {
+		case "tainted":
+			st[r.Name] = fmt.Sprintf("tainted since %s, source %s; review: agentbox taint review %s",
+				time.UnixMilli(t.Since).UTC().Format(time.RFC3339), taintSource(t.Source), r.Name)
+		case "clean":
+			st[r.Name] = "clean"
+		default:
+			st[r.Name] = "unknown: auditd doesn't answer"
+		}
+	}
+	return st
+}
+
+// taintSource is a taint's source as a person reads it: the host that the proxy let through, or the agent whose bus task or
+// message it came with. It escapes the source: a peer chose part of it, and nothing in it may start a line or a control of its
+// own.
+func taintSource(source string) string {
+	src, _ := escape.String(source)
+	if host, ok := strings.CutPrefix(src, "proxy:"); ok {
+		return host
+	}
+	if p := strings.Split(src, ":"); len(p) == 3 && p[0] == "bus" {
+		switch {
+		case ids.Is(ids.Task, p[2]):
+			return "a bus task of " + p[1] + " (" + p[2] + ")"
+		case ids.Is(ids.Message, p[2]):
+			return "a message of " + p[1] + " (" + p[2] + ")"
+		}
+	}
+	return src
+}
