@@ -132,6 +132,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/ops/`, `gen/`, `docs/ops.md`, `docs/denials.md` | The operation registry and the denial codes table. `go generate ./internal/ops` runs `opsgen/`, which writes the files made from them: `gen/`, `internal/ops/codes_gen.go`, `docs/ops.md` and `docs/denials.md`. `gen/` holds the Cedar schema, the JSON schemas and the MCP tool list. It also holds `codes.golden`, the pinned list of denial codes, which may only grow. |
 | `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
 | `internal/bus/` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer. |
+| `internal/memory/` | The facts of shared memory: their table, the limits, what a reader may get, and the search. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |

@@ -868,6 +868,7 @@ recovery: before rootd listens on any socket (§2.1), it reconciles every 'appro
 - No new binding while pool free space is below `disk.reserve_bytes` (default 2 GiB).
 
 **Quotes (`ask.quote{ops}`).** A read op for 1 to 8 quotable ops (§5.1), own task only. rootd runs the submit's own floor function, and agentboxd its Cedar pass, with fewer inputs: no decide call, no name resolution, no GitHub call, no `osbuild-fetch`, no read of any workspace, `git/`, `cas/` or `/srv` file, no binder write, and no taint outside the caller's effective set. A skipped check that can raise the class counts at its worst case, with reason `unchecked`. A skipped check that can only refuse counts as passed. Either way the item is `exact: false`. Args may be partial.
+- An op that agentboxd runs itself gets its price from agentboxd, because only agentboxd can count and find facts (#34). The item in `itemsCedar` then has `price: {cost, reason}`, by the same function that decides the op. rootd checks both words, looks for the canary, counts the item and records it. A quote grants nothing, so a wrong price misleads only the agent. The price leaves out the agent's limits on facts and bytes, which are agent-wide values (D-G3). They show at the write.
 - Per item: `cost` ∈ {`run`, `ask_phone`, `ask_cli`, `quarantine`, `deny`, `none`}; `reason`: one of {`tainted`, `signed`, `unchecked`} for asks, {`tainted`, `shared_scope`} for quarantine, the submit's own §5.6 code for deny, `already_allowed` for none; `exact`; and `shape`, the batch shape the item could join, or none. A `memory.write` that would bind quotes as `run`.
 - With 2 or more items: `batch = {ok, shape, asks}`, or the `ADMISSION_REJECTED` what that `ask.batch` would return.
 - The reply also carries `asks` and `taint` (§5.4).
@@ -1359,24 +1360,33 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 |---|---|---|
 | Working | the CLI's own session (ephemeral HOME) | agent |
 | Episodic | redacted per-agent audit views from auditd's query call, plus nightly summaries, each in scope `agent/<subject>` (taint = max of sources; facts referenced by id, never by body) | agentboxd |
-| Semantic | `memory.db` (`modernc.org/sqlite` ✓, FTS5, `secure_delete=ON`, directory `chattr +C`) | agentboxd via `memory.write` |
+| Semantic | `memory.db` (`modernc.org/sqlite` ✓, `secure_delete=ON`, `temp_store=MEMORY`, directory `chattr +C`; no text index in it) | agentboxd via `memory.write` |
 | Procedural | `control/procedural/` (root-owned) | **humans only** |
 | Tasks | bus tables | agentboxd |
 
 - **Scopes:** `agent/<name>`, `project/<p>` and `procedural`. The Cedar `MemoryScope.kind` is the first part. An `agent` scope has `owner` = that agent.
+  - `memory.db` has an agent's own scope as `agent/<name>#<N>` and an author as `<name>#<N>` (#34). N comes from the task's uid. So a new agent with an old name finds none of the old facts. No reply shows the number.
+  - Another agent's scope is stored as it was sent. To look up its number would show whether that agent exists. A release adds the number (#958).
+- **The file (#34).** `memory.db` has no encryption of its own. In the modes `tpm2` and `tpm2+tang` it lies on the encrypted disk. In the mode `none`, anyone who holds the disk can read it. If the file can't be opened, agentboxd starts all the same, since it is the gate of every task and notes aren't worth stopping them all. Each memory op then tries to open it again, and is `BROKER_UNAVAILABLE{gate}` until that works.
 - **Write:**
-  - A fact's taint is the max of its sources' taint.
+  - A fact's taint is the max of its sources' taint. With no ACK of its INTENT a fact is tainted too, because the missing answer can hide a taint that came in between.
   - Trusted writes to `agent/<self>` commit directly only if auditd ACKs INTENT{writer, epoch} with the taint epoch agentboxd evaluated still unchanged. Otherwise the write is quarantined.
-  - **Workspace-bound writes.** A tainted own-scope write commits `active` and bound only if: the writer is an automated task (`writers.holder` is `task:<id>`); W is tainted at epoch e; fewer than `memory.bound_max_per_epoch` (50) active plus forgotten facts are bound to (W, e); and `now − taint.since(W)` is at most `memory.bound_stale_ms` (7 days). agentboxd sends INTENT{writer, taintEpochs {W: e}, title and body hashes}. auditd ACKs only if W is still tainted at e and `writers` maps the task to W. On ACK the fact commits with `taint=1`, `ws_subject=W` and `ws_epoch=e`, is indexed only in `memory_fts_ws`, and the reply is `{id, state: active, bound: true}`.
+  - **Workspace-bound writes** (#961; until then every tainted own-scope write is quarantined). A tainted own-scope write commits `active` and bound only if: the writer is an automated task (`writers.holder` is `task:<id>`); W is tainted at epoch e; fewer than `memory.bound_max_per_epoch` (50) active plus forgotten facts are bound to (W, e); and `now − taint.since(W)` is at most `memory.bound_stale_ms` (7 days). agentboxd sends INTENT{writer, taintEpochs {W: e}, title and body hashes}. auditd ACKs only if W is still tainted at e and `writers` maps the task to W. On ACK the fact commits with `taint=1`, `ws_subject=W` and `ws_epoch=e`, and the reply is `{id, state: active, bound: true}`.
   - Every other tainted write is quarantined: attach sessions, shared scopes, a tainted own-scope write while W is clean (ancestor-only taint), over the cap, past the staleness bound, or with no ACK. Shared-scope writes are quarantined even when clean. Cross-agent summaries are shared-scope writes, so they are quarantined too. decide labels are shown only as untrusted hints (§5.5).
-  - Cedar returns Ask for these writes (`tainted-ask`, `risk-ask`, `budget-ask`, or no own-scope permit). agentboxd never turns this Ask into a live prompt. It stores a quarantined row and returns `MEMORY_QUARANTINED` (§5.6). The row is not indexed, and no task can read it.
-  - A human releases a quarantined row with `agentbox memory review`, the CLI front end for `memory.review` (signed over fact ID and body hash, on the laptop only, §5.4). At release, Cedar runs again with the writing agent as principal and `approved=true`, so `memory-procedural-never` still denies procedural writes. Release sets `ws_*` to NULL, keeps `taint=1`, and indexes the fact in `memory_fts`.
+  - Cedar returns Ask for these writes (`tainted-ask`, `risk-ask`, `budget-ask`, or no own-scope permit). agentboxd never turns this Ask into a live prompt. It stores a quarantined row and returns `MEMORY_QUARANTINED` (§5.6). No task can read the row.
+  - A human releases a quarantined row with `agentbox memory review`, the CLI front end for `memory.review` (signed over fact ID and body hash, on the laptop only, §5.4). At release, Cedar runs again with the writing agent as principal and `approved=true`, so `memory-procedural-never` still denies procedural writes. Release sets `ws_*` to NULL and keeps `taint`.
   - Quarantined writes are reviews, not asks.
-  - Rate limit: 20 per task. Per-agent caps on memory rows and body bytes, bus messages and artifacts (`control/budgets.toml`). Over a cap, the write fails with `CAP_REACHED{what, limit}` (§5.6).
+  - A fact expires after 180 days, or after the write's `ttlDays`, up to 3,650. Nobody cleans up active facts, and old or wrong ones would stay in every search.
+  - Limit: 20 facts per task, counted by the task's id in `meta`, so a restart doesn't start the count again. Per-agent caps on facts and on the bytes of their titles and bodies, on bus messages and on artifacts (`control/budgets.toml`). Facts count in every state, because each takes room in the file. They count for the author and the first agent of its task's chain (`first`), so work that another agent sent has a count of its own (App. E). Over a cap, or once `memory.db` has 768 MiB in use, the write fails with `CAP_REACHED{what, limit}` (§5.6), before any INTENT.
 - **Taint and review are separate fields.** `taint` is immutable. `state` is `quarantined`, `active` or `forgotten`. Approval only releases the fact from quarantine; it never changes `taint`. Nothing marks a fact clean: `taint.clear` takes no fact (§9).
-- **Index:** `memory_fts` holds active facts without a binding, and released facts. `memory_fts_ws` holds active workspace-bound facts only. Quarantined facts are visible only through `memory review`.
-- **Read:** checked by Cedar per scope, returned as JSON with provenance. Every read joins `facts` with `f.state='active' AND (f.expires_at IS NULL OR f.expires_at > :now_ms) AND (f.ws_epoch IS NULL OR (f.ws_subject = :ws AND :ws_tainted = 1 AND f.ws_epoch = :ws_epoch))`, where `:ws`, `:ws_tainted` and `:ws_epoch` come from auditd's `taint.get` for the reader (§9). Unbound facts are ranked by FTS5 bm25 in `memory_fts`. Bound facts are matched in `memory_fts_ws`, own scope only, newest first, and never bm25-ranked. Episodic summaries and tainted unbound facts apply read taint to the reader before delivery (§9). A clean reader skips them unless it passes `raise: true`, and the reply never says whether rows were skipped. Bound facts need no READ-INTENT, because their only readers already hold the tainted W. This filter protects only against facts known to be tainted: it doesn't cover a fact that a compromised broker laundered to `taint=0` by omitting a READ-INTENT (a v5.2 residual, §10). Results are rendered as a quoted `untrusted-memory` block as defense in depth. Memory is never mounted into tasks.
-- **End of binding.** Any epoch move of W (`taint.clear`, a taint while a clear is on its way (§9), or a signed `workspace.restore`) makes that epoch's bound facts fail the read predicate at once. agentboxd then sets them `quarantined` and deletes their `memory_fts_ws` rows, before its next memory op for that agent and in the nightly sweep. Epochs never repeat, so a binding never matches again. The clear doesn't offer their release; a human releases any later, one at a time, with `memory review`.
+- **Index (#34):** none on the disk. A read with a query builds an FTS5 index (`porter unicode61`) in a private in-memory database, and drops it after. It holds exactly the facts that this reader may get, bound ones in a table of their own. At most two searches run at once, and one for each agent. Quarantined facts are visible only through `memory review`.
+  - An index over every scope would leak through its order. In a test, two facts of one agent changed places after another agent wrote private ones.
+  - A stored index needs a delete at every forget, expiry and purge, and a missed one shows a hidden fact.
+- **Read:** checked by Cedar per scope, returned as JSON with provenance. Every read has the condition `state = 'active' AND (expires_at IS NULL OR expires_at > :now_ms) AND (ws_epoch IS NULL OR (ws_subject = :ws AND :ws_tainted = 1 AND ws_epoch = :ws_epoch))`, where `:ws`, `:ws_tainted` and `:ws_epoch` come from auditd's `taint.get` for the reader (§9). Unbound facts that match the query are ranked by FTS5 bm25, and equal ones come newest first. Bound facts that match come newest first, own scope only, and are never bm25-ranked. With no query the newest facts come. Episodic summaries and tainted unbound facts apply read taint to the reader before delivery (§9). A clean reader skips them unless it passes `raise: true`, and the reply never says whether rows were skipped. Bound facts need no READ-INTENT, because their only readers already hold the tainted W. This filter protects only against facts known to be tainted: it doesn't cover a fact that a compromised broker laundered to `taint=0` by omitting a READ-INTENT (a v5.2 residual, §10). Results are rendered as a quoted `untrusted-memory` block as defense in depth. Memory is never mounted into tasks.
+  - The query is plain words, split at white space. Each of the first 32 becomes a quoted FTS5 string, and `OR` joins them. If there were more, the reply says `queryCut` (#34).
+  - A reply has at most 20 bound facts, 20 others, and 64 KiB of titles and bodies. If this reader may get more, it says `more`. A tainted unbound fact taints the reader also when it has no room in the reply, because it took part in the order and in `more` (#34).
+  - With auditd down every read is `AUDIT_UNAVAILABLE`. If only some scopes failed, the answer would show which ones have a tainted fact (#34).
+- **End of binding.** Any epoch move of W (`taint.clear`, a taint while a clear is on its way (§9), or a signed `workspace.restore`) makes that epoch's bound facts fail the read predicate at once. agentboxd then sets them `quarantined`, before its next memory op for that agent and in the nightly sweep. Epochs never repeat, so a binding never matches again. The clear doesn't offer their release; a human releases any later, one at a time, with `memory review`.
 - **Visibility.** `agentbox status` and the health view show, for each tainted workspace, the bound-fact count and the epoch age. Every `memory.digest_interval_ms` (24 h), if there are new bound facts, agentboxd sends one ntfy digest per agent from a fixed template: the count, and for each fact the first 8 hex digits of its body SHA-256 and its length. No body, title or label. It is a notification, never an ask, and one a day is enough: a phone that gets four messages a day with nothing to approve gets muted, and then its asks are missed (#949). `agentbox memory review --bound` lists the current epoch's bound facts any time, through the `memory review` renderer; releasing one is a separate signed `memory.review`.
 - **Exports:** procedural only: one standing text for every agent. Semantic facts are never exported.
   - **Set.** `agentbox procedural set --file F` sends the admin op `procedural.set`, and rootd takes the steps of `policy.set` (§5.2): the check, INTENT with the text's SHA-256 and length, the file, RESULT. The file is `control/procedural/INSTRUCTIONS.md`, root's and 0644, and nothing else writes it. An empty file and no file both mean no text. `agentbox procedural show` prints the file. The op needs no signature: the admin can become root anyway.
@@ -1399,8 +1409,9 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
   7. `Go modules come from a read-only cache. If go reports GOPROXY=off, this agent has no module access: report it; only a human can enable it.`
   8. `List every blocked action in your final result as op, code and id.`
 - **Deletion:**
-  - `memory.forget{factId}` is logical. It resolves only facts the caller could read now (§5.2). Own scope Run, procedural never. Where Cedar gives Ask, as on shared scopes, the forget is refused: nobody could answer it, and a human can reject or purge the fact instead (#949). For an unbound fact it sets `forgotten` and deletes the `memory_fts` row in one transaction. For a fact bound to W's current epoch, forgotten by a task executor, it sets `forgotten`, deletes the `memory_fts_ws` row and keeps `ws_*` until the epoch ends; `taint review` and `memory review --bound` list it by {sha256, len, title-sha256}. The nightly sweep deletes the FTS rows of expired facts.
-  - `memory.purge{factId}` is an admin op (humans via `rootd-admin.sock`, CLI only, signed). rootd forwards it to agentboxd. It deletes the rows, runs FTS `optimize`, checkpoints WAL and VACUUMs. This is best-effort, not forensic; the disk is LUKS-encrypted. Audit records hold only hashes of the title and body (§9), so purge needs no audit rewrite.
+  - `memory.forget{factId}` is logical. It resolves only facts the caller could read now (§5.2). Own scope Run, procedural never. Where Cedar gives Ask, as on shared scopes, the forget is refused: nobody could answer it, and a human can reject or purge the fact instead (#949). It sets the fact to `forgotten`. For a fact bound to W's current epoch, forgotten by a task executor, it keeps `ws_*` until the epoch ends; `taint review` and `memory review --bound` list it by {sha256, len, title-sha256}. A fact that a read gives only with `raise: true` can be forgotten without it. With auditd down every forget is `AUDIT_UNAVAILABLE`, also of an id that doesn't exist (#34).
+  - **Clean-up (#34).** Once a day, and at its start, agentboxd deletes the facts that were forgotten or quarantined, or that expired, more than 30 days ago, but none with a binding. So a human has a month to look at a quarantined fact. When an agent is removed, `agent.retire` deletes the facts in its own scope and those that others sent to it. What it wrote into a project stays. While `memory.db` can't be opened this fails, and `agent.add` of that name is refused.
+  - `memory.purge{factId}` is an admin op (humans via `rootd-admin.sock`, CLI only, signed). rootd forwards it to agentboxd. It deletes the rows, checkpoints WAL and VACUUMs. This is best-effort, not forensic, and only the disk's encryption covers what is left. Audit records hold only hashes of the title and body (§9), so purge needs no audit rewrite.
 - **Episodic layer.** Summaries reference bound facts by id only, never by body. auditd's query call never returns the records listed in §9 Access.
 - **Embeddings:** v2 (llama `--embedding` plus Go brute-force search).
 
@@ -1606,7 +1617,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
 |---|---|
 | agentboxd down | Running tasks continue. Gate calls fail closed and retry (§4.2). taskrun sends a result again until 60 s before the task's `RuntimeMaxSec` (§4.2): it waits at most 30 s between two tries, and at most 60 s for the answer to one. So the result arrives once agentboxd is back, which binds the sockets again from rootd's `task.list_live` (§2.1). A task that ended with no result meanwhile is marked failed at the restart (§7). A restart loses no prompt and no result: both are in `state.db`. rootd still runs `task.stop` on unit exit, timeout or deadline, and humans can stop a task via `rootd-admin.sock`. |
 | rootd down | Ops fail closed. At a stop, rootd answers each new gate or admin request with a typed `stopping` refusal (a task op gets `BUSY`) and waits up to 60 s for the requests in flight. It still answers the brokers' `resolve-*` sockets and auditd's seal socket: those lines run no effect, and a request in flight may need them (an approved push resolves github.com). The SIGTERM reaches rootd alone (`KillMode=mixed`), so the helpers those requests wait for keep running, and rootd stops before auditd. So an op past its INTENT ACK gets its effect and RESULT. An attach session is not waited for, and its block stays. Planned: recovery reconciles by op ID before rootd listens again; today no op has an executing row (§10). Witness lines written during the outage are lost; those witnesses are marked incomplete and raise no alert. |
-| auditd down | No effect executes and no tainted read is delivered; INTENT and READ-INTENT are never ACKed. `task.stop` still runs, and its records wait in rootd.db until auditd is back (§9). No workspace-bound fact is returned, and memory writes are quarantined. Ops, quotes and brokers answer `AUDIT_UNAVAILABLE`; `ask.status` still answers, with `taint.tainted` = true. Every proxy cache request gets 503, like CONNECT. |
+| auditd down | No effect executes and no tainted read is delivered; INTENT and READ-INTENT are never ACKed. `task.stop` still runs, and its records wait in rootd.db until auditd is back (§9). No fact is read or forgotten, and memory writes are quarantined. Ops, quotes and brokers answer `AUDIT_UNAVAILABLE`; `ask.status` still answers, with `taint.tainted` = true. Every proxy cache request gets 503, like CONNECT. |
 | Audit disk below reserve | auditd enters disk-full mode: only admin ops execute; alert (§9). |
 | Torn audit tail (crash mid-append) | auditd appends a `torn` record and restarts without human action. |
 | Wall-clock step (NTP) | Audit continues. Segments roll by size and CLOCK_BOOTTIME only; a `clock_step` record is logged. |
@@ -2574,16 +2585,26 @@ CREATE TABLE taint(subject TEXT PRIMARY KEY, tainted INTEGER NOT NULL, epoch INT
 CREATE TABLE writers(holder TEXT PRIMARY KEY, workspace TEXT NOT NULL) STRICT;  -- rw workspace mounts of task:/session: holders; rootd registers, stop deletes
 CREATE TABLE task_subjects(task TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(task, subject)) STRICT;  -- seeded at task.start; ref rows appended on tainted fetch
 CREATE TABLE reads(reader TEXT NOT NULL, source TEXT NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY(reader, source)) STRICT;  -- the source's epoch at the reader's newest READ_INTENT record for it: a repeat at that epoch that moves no taint writes no record (§9)
--- memory.db (agentboxd). taint: 0 trusted, 1 tainted. chain, task, source and confidence go in meta.
-CREATE TABLE facts(id TEXT PRIMARY KEY, scope TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('quarantined','active','forgotten')),
-                   taint INTEGER NOT NULL, author TEXT NOT NULL, approved_by TEXT, expires_at INTEGER, title TEXT, body TEXT NOT NULL,
-                   meta TEXT CHECK(json_valid(meta)), created_at INTEGER NOT NULL,
+-- memory.db (agentboxd, synchronous=FULL, secure_delete=ON, temp_store=MEMORY). It has the table swept too. No text index: each search builds its own (§8)
+CREATE TABLE facts(n INTEGER PRIMARY KEY,  -- a higher n is newer. It counts the facts of every agent, so no reply, record or log line has it
+                   id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,  -- agent/<name>#<N>, project/<p>, or agent/<name> for what another agent sent there
+                   state TEXT NOT NULL CHECK(state IN ('quarantined','active','forgotten')),
+                   taint INTEGER NOT NULL CHECK(taint IN (0,1)),  -- 0 trusted, 1 tainted
+                   author TEXT NOT NULL,  -- <name>#<N>
+                   first TEXT NOT NULL,   -- the first agent in the chain of the author's task
+                   approved_by TEXT, expires_at INTEGER, title TEXT NOT NULL, body TEXT NOT NULL,
+                   meta TEXT NOT NULL CHECK(json_valid(meta)),  -- {task, trace, chain, opId}; opId: the last write or forget (§9)
+                   created_at INTEGER NOT NULL, changed_at INTEGER NOT NULL,  -- changed_at: the last change of state
                    ws_subject TEXT, ws_epoch INTEGER,  -- set by a workspace-bound write (§8); kept while quarantined, and while forgotten in the same epoch; NULL after release
                    CHECK((ws_subject IS NULL) = (ws_epoch IS NULL)),
-                   CHECK(ws_epoch IS NULL OR (taint = 1 AND scope LIKE 'agent/%' AND ws_subject LIKE 'workspace:%'))) STRICT;
+                   CHECK(ws_epoch IS NULL OR (taint = 1 AND scope LIKE 'agent/%' AND ws_subject LIKE 'workspace:%')),
+                   CHECK(state <> 'active' OR approved_by IS NOT NULL
+                     OR (scope = 'agent/' || author AND (taint = 0 OR ws_epoch IS NOT NULL)))) STRICT;
+CREATE INDEX facts_scope ON facts(scope, state);  -- without this one and the next, the time of a read or a write would show how many facts others have
+CREATE INDEX facts_author ON facts(author, first);
 CREATE INDEX facts_ws ON facts(ws_subject, ws_epoch) WHERE ws_epoch IS NOT NULL;
-CREATE VIRTUAL TABLE memory_fts USING fts5(id UNINDEXED, title, body);     -- active facts without a binding, and released facts (§8)
-CREATE VIRTUAL TABLE memory_fts_ws USING fts5(id UNINDEXED, title, body);  -- active workspace-bound facts only; matched, never bm25-ranked
+CREATE TRIGGER facts_taint BEFORE UPDATE OF taint ON facts WHEN NEW.taint <> OLD.taint
+  BEGIN SELECT RAISE(ABORT, 'taint never changes'); END;
 ```
 New store, `data/cache/<agent>/index.db` (agentbox-proxy, `synchronous=FULL`):
 ```sql
@@ -2638,20 +2659,20 @@ The daemon-ask pool is counted from `pending` joined to `task_registry` on `orig
 
 ## Appendix F: memory record
 ```yaml
-id: mem_01JD8K3V
+id: fact_01M9GYC6W0JQSNPT8KSP3PGKSM
 scope: project/website
 state: active
-author: agent:claude
-chain: [human:boxadmin, agent:claude]
-task: T42
-source: tool:app.logs
-taint: tainted
+taint: 1
+author: claude#1
+first: claude
+approved_by: boxadmin:ssh
+expires_at: 2027-06-08T21:40:00Z
+title: "where app-website serves from"
+body: "app-website serves /srv/website/public; restart with app.restart{app: website}."
+meta: {task: task_01M9GXVQH0W7B0FA0S97K0V4T7, trace: trace_01M9GXVQH0YHF5TQ5M49HSJ8KT, chain: ["human:boxadmin", "agent:claude"], opId: op_01M9GYC6W07ATDFS1SZR3HB2NQ}
+created_at: 2026-12-10T21:40:00Z
+changed_at: 2026-12-10T22:05:00Z
 ws_subject: null
 ws_epoch: null
-confidence: 0.86
-created: 2026-11-10T21:40:00Z
-expires: 2026-12-10T21:40:00Z
-approved_by: human:boxadmin
-body: "app-website serves /srv/website/public; restart with app.restart{app: website}."
 ```
-A workspace-bound fact sets `ws_subject` to `workspace:<agent>` and `ws_epoch` to the epoch integer. The audited title is {sha256, len}, like the body.
+A workspace-bound fact has `ws_subject: workspace:<agent>#<N>` and the epoch integer in `ws_epoch`. The audited title is {sha256, len}, like the body.

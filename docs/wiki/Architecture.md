@@ -27,7 +27,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
-| Agent bus and shared memory | Designed | 8 |
+| Agent bus and shared memory | Built in part: an agent's own notes; the rest is designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
 ## The big picture
@@ -72,7 +72,7 @@ the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
 the proxy, the keys broker and the git service, built in milestone 5;
 and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
-The agent bus and memory don't exist yet. Of decide, only its risk check is built (milestone 7).
+The agent bus doesn't exist yet. Of shared memory, only an agent's own notes are built (milestone 8). Of decide, only its risk check is built (milestone 7).
 
 ## Principles
 
@@ -288,7 +288,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | Service | Runs as | Job | Status |
 |---|---|---|---|
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built (milestone 8). The agent bus and memory are designed (milestone 8). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built, and the store of an agent's own notes (milestone 8). The agent bus and the rest of memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
@@ -1378,35 +1378,58 @@ The table that keeps each task's prompt, state and answer is built. The claim bo
 
 ## Shared memory
 
-**Status:** Designed (milestone 8). Only procedural memory is built: your [standing instructions](#standing-instructions).
+**Status:** Built in part (milestone 8). An agent can store notes, find them and hide them. Each note is called a fact.
+No human can look at a fact in quarantine yet (issue #958). So for now an agent finds only what it wrote to its own scope.
 
-| Layer | Store | Writer |
-|---|---|---|
-| Working | The agent CLI's own session, in the task's throwaway home | The agent |
-| Episodic | Redacted per-agent views of the audit log, plus nightly summaries | agentboxd |
-| Semantic | `memory.db`: SQLite with full-text search | agentboxd, through `memory.write` |
-| Procedural | `control/procedural/`, owned by root | Humans only |
+| Layer | Store | Writer | Status |
+|---|---|---|---|
+| Working | The agent CLI's own session, in the task's throwaway home | The agent | Built |
+| Episodic | Redacted per-agent views of the audit log, plus nightly summaries | agentboxd | Designed |
+| Semantic | `memory.db`: a SQLite file with the facts | agentboxd, through `memory.write` | Built in part |
+| Procedural | `control/procedural/`, owned by root | Humans only | Built |
 
-- Memory has three kinds of scope: `agent/<name>`, `project/<p>` and `procedural`.
-- An agent's trusted writes to its own scope commit directly.
-- Writes to a shared scope, and tainted writes from an interactive session, go into quarantine.
-  No task can read a quarantined fact.
-- A task's tainted write to its own scope binds to its workspace's current taint epoch instead, at most 50 per epoch and within 7 days of the taint.
-  Only tasks that hold the workspace at that epoch can read a bound fact, and the next epoch move (a `taint.clear` or a signed restore) quarantines it.
-  Every other tainted write goes into quarantine.
-- No memory operation waits for a human while a task runs.
-  A write that policy would ask about goes into quarantine, and a forget that policy would ask about is refused.
-- A human releases a quarantined fact with a signed `memory.review`, on the laptop.
-  Release never clears the fact's taint.
-- Policy checks every read, per scope.
-  Reading a tainted fact taints the reader first.
-- Memory is never mounted into tasks.
-  Agents reach it only through the `memory.read` operation.
-- Procedural memory is one text, which only a human sets. Each task and each session starts with it ([Standing instructions](#standing-instructions)).
-- `memory.forget` hides a fact.
-  `memory.purge` deletes it, as a signed admin operation.
-- A task may make at most 20 memory writes.
-  Embeddings are planned for v2.
+Procedural memory is one text, which only a human sets. Each task and each session starts with it ([Standing instructions](#standing-instructions)).
+
+### Storing a fact
+
+- A fact has a title, a body of at most 16 KiB, and a scope: `agent/<name>` or `project/<p>`.
+- A fact is active when an untainted task writes it to its own agent's scope.
+- Every other write goes into quarantine, where no task can read it: one by a tainted task, one to a project or to another agent, and one that policy would ask a human about.
+  The task gets `MEMORY_QUARANTINED`, and no human gets a question.
+- A fact expires after 180 days, unless the task gives another time, up to 10 years.
+- A task can store 20 facts. An agent can store 2,000 facts, and 4 MiB of titles and bodies.
+  An agent's two limits are in the box's `budgets.toml`: `memory.agent_max_rows` and `memory.agent_max_bytes`.
+  A fact counts until the box deletes it, also one in quarantine.
+
+### Finding a fact
+
+- With `memory.read` a task reads its own agent's scope or a project. Another agent's scope is refused.
+- A search finds whole words only. English endings don't matter: `restart` finds `restarted`.
+  It finds no part of a word, and no other word that means the same, because there are no embeddings (planned for v2).
+- The best match comes first. With no search words, the newest facts come first.
+- A reply holds at most 20 facts and 64 KiB of text. It says when there are more.
+
+### Hiding and deleting a fact
+
+- `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope.
+- The box deletes a fact 30 days after it was hidden, expired or went into quarantine.
+- When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
+  A new agent with the same name finds none of the old facts.
+
+### Where the facts are
+
+- `/var/lib/agentbox/memory/memory.db` is never mounted into a task or a session. Agents reach it only through `memory.write`, `memory.read` and `memory.forget`.
+- `memory.db` has no encryption of its own. In the modes `tpm2` and `tpm2+tang` it lies on the encrypted disk. In the mode `none`, anyone who holds the disk can read it.
+- The audit log has only the length and the hash of a title and a body.
+- With the audit service down, no fact is read or hidden, and every write goes into quarantine.
+
+### Planned
+
+- A human reviews each fact in quarantine on the laptop, and releases it with a signature or deletes it (issue #958).
+  A release never clears the fact's taint. Reading a tainted fact taints the reader first, so an untainted task gets it only if it asks for such facts.
+- A tainted task can store notes for later tasks in the same tainted workspace (issue #961): at most 50, within 7 days of the taint.
+  Tasks can read them until the workspace's taint is cleared or the workspace is restored. Then they go into quarantine.
+- An interactive session can store notes too, always into quarantine (issue #961).
 
 ## Audit
 
@@ -1484,8 +1507,9 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives once agentboxd is back: the task sends it again until a minute before its deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
+| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works, and no agent can take the name of a removed one. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
-| auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
+| auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
@@ -1521,6 +1545,19 @@ systemctl start agentboxd-svc-gate.socket agentboxd.service
 
 agentboxd then makes a new, empty database.
 The old file still holds prompts and answers, so delete `/var/lib/agentbox/damaged-state` once you no longer need it.
+
+If the file in the message is `/var/lib/agentbox/memory/memory.db`, agentboxd runs without it. Moving this file away loses every fact of [shared memory](#shared-memory).
+Run these commands as root on the box:
+
+```sh
+systemctl stop agentboxd.service agentboxd-svc-gate.socket
+mkdir -m 700 /var/lib/agentbox/damaged-memory
+mv /var/lib/agentbox/memory/memory.db* /var/lib/agentbox/damaged-memory/
+systemctl start agentboxd-svc-gate.socket agentboxd.service
+```
+
+agentboxd then makes a new, empty file, and the memory operations work again.
+The old file still holds the text of the facts, so delete `/var/lib/agentbox/damaged-memory` once you no longer need it.
 
 ## Security model in brief
 
@@ -1559,6 +1596,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/ops`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list | Built (milestone 3) |
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
 | `internal/bus` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer | Built (milestone 8) |
+| `internal/memory` | The facts of shared memory: their table, the limits, what a reader may get, and the search | Built (milestone 8) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
@@ -1577,9 +1615,9 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
-| `internal/{memory,decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/{decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
+Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db` and `memory.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
 
 ## Read more
 
