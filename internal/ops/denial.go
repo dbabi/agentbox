@@ -477,6 +477,13 @@ func rebuild(c Code, d Denial) Denial {
 	return x
 }
 
+// For is d as a denial of op, for a producer that doesn't know which op it limits. Without an op the in-task check refuses it.
+func (d Denial) For(op string) Denial {
+	c, _ := LookupCode(d.Code)
+	d.Op = op
+	return rebuild(c, d)
+}
+
 // SubjectFrom takes the subject from a request's own args: only keep-class structural fields, by name (§5.6 leak rule
 // 1). The op's free text and its hash- and drop-class args never reach it.
 func SubjectFrom(op string, args map[string]json.RawMessage) Subject {

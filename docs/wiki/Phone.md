@@ -170,7 +170,7 @@ task_<26 characters> (agent claude) finished. Commits pushed: 3. Asks open: 1.
 | was lost when the box restarted | The box went down while the task ran. Start the task again. | `failed`, or `timeout` when its deadline passed before the box was back |
 
 Every task you start with `agentbox task new` or `agentbox workbench setup` sends one, and so does a task the box starts for a failed unit.
-Tasks that other tasks start are planned (milestone 8). They will send none, because their results go to the task that started them.
+A task that [another task sent](Architecture.md#the-agent-bus) sends none, because its answer goes to the task that sent it.
 
 rootd fills in fixed words from its own records.
 Nothing the task printed or named is in the alert, so a task can't put its own message on your phone.

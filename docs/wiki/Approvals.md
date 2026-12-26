@@ -91,7 +91,7 @@ Every ask costs you attention, so the box limits them, and agents can see the li
 | Limit | Default |
 |---|---|
 | Open asks per task | 3 |
-| Asks per task (its ask budget) | 3, or 1 for a task no human started. `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10. |
+| Asks per task (its ask budget) | 3, or 1 for a task no human started. A task that another one sent has none, unless its sender gives it some of its own. `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10. |
 | Asks per agent in 24 hours | 20 |
 | Asks a day from tasks no human started, box-wide | 5 |
 
@@ -120,6 +120,31 @@ sudo /var/lib/agentbox/current/bin/agentbox policy set --file my.cedar
 - Every P binds the digest of the set in force. An approval of a P made under another set is refused when it would run.
 
 A custom forbid holds only while agentboxd is honest: agentboxd evaluates Cedar, and rootd's floor does not re-check your forbids. See the [threat model](../../docs/THREAT-MODEL.md).
+
+### Keep tainted work from other agents
+
+A tainted task may [send work to another agent](Architecture.md#the-agent-bus). That work starts tainted, and so does everything the other agent does in its workspace from then on: each of its pushes needs your signature.
+If an agent on your box must stay clean, put this in `my.cedar`:
+
+```text
+@id("no-tainted-sends")
+forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send", resource) when { context.tainted && resource != principal };
+```
+
+A tainted task can then send work to its own agent only. Any other send gets `DENIED_POLICY`.
+Work that a clean task sent starts clean, even if the sender becomes tainted before that work starts. What it asks for then needs your signature, but the other agent's workspace stays untainted.
+
+### Keep other agents out of a private workspace
+
+Work that one agent sends to another runs in the other agent's workspace. It can read every file there, and its answer goes back to the sender.
+So an agent that was tricked can ask for what another agent holds. To let nobody else send work to an agent with a private workspace, here `codex`, put this in `my.cedar`:
+
+```text
+@id("no-work-for-codex")
+forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send", resource == Agentbox::Agent::"codex") when { resource != principal };
+```
+
+`codex` can still send work to itself and to other agents.
 
 ## Changes that you start
 
@@ -154,5 +179,4 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 ## Not built yet
 
 - The operations that clear taint, and that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
-- Delegation, where one agent's task hands work to another (milestone 8). The new task has no asks unless its parent gives it some of its own ask budget. Only a task in a chain that a person started can give any.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

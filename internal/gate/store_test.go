@@ -818,6 +818,38 @@ func TestSweep(t *testing.T) {
 			t.Fatal("8 days after its end the row is there")
 		}
 	})
+	t.Run("bus.keep_days", func(t *testing.T) { // #33: and a file that doesn't parse deletes nothing
+		s := fresh(t)
+		s.Budgets = filepath.Join(s.Dir, "budgets.toml")
+		file := func(text string) {
+			if err := os.WriteFile(s.Budgets, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		aged(t, s, "past", t0.Add(-time.Millisecond).UnixMilli(), false)
+		aged(t, s, "not yet", t0.Add(time.Millisecond).UnixMilli(), false)
+		midnight := utcDay(t0.Add(2 * day))
+		for _, d := range []int64{midnight - dayMs, midnight} {
+			exec(t, s, `INSERT INTO bus_days(agent, first, day, n) VALUES('claude#1', 'claude', ?, 1)`, d)
+		}
+		days := func() (n int) {
+			if err := s.state.Read().QueryRow(`SELECT count(*) FROM bus_days`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		s.sweep(t0.Add(day))
+		file("bus.keep_days = few\n")
+		s.sweep(t0.Add(2 * day))
+		if left(t, s) != 2 || days() != 2 {
+			t.Fatalf("with no budgets.toml to go by a sweep left %d rows and %d days", left(t, s), days())
+		}
+		file("bus.keep_days = 2\n")
+		s.sweep(t0.Add(2 * day))
+		if _, err := bus.Get(s.state.Read(), "past"); !errors.Is(err, sql.ErrNoRows) || left(t, s) != 1 || days() != 1 {
+			t.Fatalf("%d rows and %d days left, and the row past its time: %v", left(t, s), days(), err)
+		}
+	})
 }
 
 // Keep sweeps at agentboxd's start and every 24 hours by the monotonic clock: a box that was off for 60 days keeps its

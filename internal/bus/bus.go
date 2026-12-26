@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"modernc.org/sqlite"
@@ -31,6 +32,9 @@ var ErrSetting = errors.New("a database setting reads back wrong")
 type DB struct {
 	path string
 	w, r *sql.DB
+
+	mu      sync.Mutex
+	changed chan struct{} // closed at the next commit; nil if nobody asked since the last one
 }
 
 // Open opens the database at path as rootd.OpenDB opens rootd.db: mode 0600, WAL, synchronous=FULL, and one connection
@@ -135,11 +139,27 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 		if err = f(tx); err == nil {
 			err = tx.Commit()
 		}
+		d.mu.Lock()
+		if d.changed != nil {
+			close(d.changed)
+			d.changed = nil
+		}
+		d.mu.Unlock()
 	}
 	if e := (*sqlite.Error)(nil); errors.As(err, &e) {
 		return explain(d.path, err)
 	}
 	return err
+}
+
+// Changed is closed once a Write has ended. A wait for a row takes it before it reads the row, so it misses no change.
+func (d *DB) Changed() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.changed == nil {
+		d.changed = make(chan struct{})
+	}
+	return d.changed
 }
 
 // Read is the pool for reads outside a write.

@@ -695,3 +695,23 @@ func TestWitnessAndIDs(t *testing.T) {
 		}
 	}
 }
+
+// #33: For makes of a denial with no op the one that Deny makes with it, and only then does the in-task check take it.
+func TestDenialFor(t *testing.T) {
+	limit, day := int64(500), int64(1766620800000)
+	s := Slots{By: "gate", Limit: &limit, ResetsAt: &day}
+	bare := Deny(CapReached, "bus_messages", s)
+	if _, _, ok := CheckDenial("bus.task.update", nil, Sent{}, bare.JSON()); ok {
+		t.Fatal("a denial without its op passes the in-task check, so For has no use")
+	}
+	got := bare.For("bus.task.update")
+	s.Op = "bus.task.update"
+	want := Deny(CapReached, "bus_messages", s)
+	want.ID = bare.ID
+	if string(got.JSON()) != string(want.JSON()) {
+		t.Errorf("%s\nwant\n%s", got.JSON(), want.JSON())
+	}
+	if _, _, ok := CheckDenial("bus.task.update", nil, Sent{}, got.JSON()); !ok {
+		t.Error("the denial of the op fails the in-task check")
+	}
+}

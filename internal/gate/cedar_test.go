@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 )
@@ -64,9 +65,9 @@ func (st *stub) reset(d policy.Decision) {
 
 // #348: routing over every op, with a stub evaluator. taskrun's calls, ops no agent may call and ops agentboxd doesn't
 // run yet skip Cedar; every other op is decided once per request (once per resource) and goes to rootd with Cedar's
-// object, but for a Read or Coordination Deny, which the gate answers itself as Cedar's denial: none reaches rootd. A
-// schema failure is the gate's for a Read or Coordination op, and goes to rootd with outcome run, no Cedar pass and no
-// taint epochs for a Safe, live or os one.
+// object, but for a Read or Coordination Deny, which the gate answers itself as Cedar's denial, and for an op that agentboxd
+// runs (own.go), of which only bus.task.send reaches rootd. A schema failure is the gate's for a Read or Coordination op, and
+// goes to rootd with outcome run, no Cedar pass and no taint epochs for a Safe, live or os one.
 func TestCedarRouting(t *testing.T) {
 	var fwd map[string]any
 	st := &stub{}
@@ -91,6 +92,12 @@ func TestCedarRouting(t *testing.T) {
 			}
 			c, _ := fwd["cedar"].(map[string]any)
 			switch {
+			case own[o.Name] != nil:
+				routed++
+				sent := o.Rootd && d.Outcome != policy.Deny // bus.task.send
+				if (den.By == "cedar") != (d.Outcome == policy.Deny) || den.Code == "UNKNOWN_OP" || len(st.ins) != 1 || st.ins[0].Op != o.Name || (fwd != nil) != sent {
+					t.Errorf("%s, Cedar %s: %+v, %d Cedar passes, forwarded %v", o.Name, d.Outcome, r, len(st.ins), fwd)
+				}
 			case !o.AgentCallable() || !o.Rootd && aerr == nil:
 				if den.Code != "UNKNOWN_OP" || len(st.ins) != 0 || fwd != nil {
 					t.Errorf("%s: %s, %d Cedar passes, forwarded %v", o.Name, r.Error.Data, len(st.ins), fwd)
@@ -264,9 +271,12 @@ func TestCedarContext(t *testing.T) {
 // by cedar.hop-limit, before rootd, which has the same limit for a gate that is broken. With 4 agents the send reaches rootd.
 func TestCedarHopLimit(t *testing.T) {
 	forwarded := 0
-	s, _ := newServer(t, func(map[string]any) ([]byte, error) {
+	s, _ := newServer(t, func(r map[string]any) ([]byte, error) {
+		if r["op"] != "task.op" { // the start of the child, in the background
+			return []byte(`{"ok":false}`), nil
+		}
 		forwarded++
-		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
+		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + ids.New(ids.Task) + `","deadline":1798142400000}}`), nil
 	})
 	for agents, want := range map[int]string{4: "", 5: "BUS_REFUSED{hop} cedar cedar.hop-limit"} {
 		s.revoke("T1")
@@ -274,7 +284,7 @@ func TestCedarHopLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		forwarded = 0
-		r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":1,"method":"bus.task.send","params":{"to":"codex","message":{"parts":[{"text":"hi"}]}}}`)
+		r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":1,"method":"bus.task.send","params":{"to":"codex","cli":"codex","message":{"parts":[{"text":"hi"}]}}}`)
 		got := ""
 		if r.Error != nil {
 			var d ops.Denial

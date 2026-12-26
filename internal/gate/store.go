@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,12 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/budgets"
 	"agentbox/internal/bus"
 	"agentbox/internal/rootd/accounts"
 )
-
-// resultKeep is how long the row of a task stays after its end, with the prompt and the answer.
-const resultKeep = 7 * 24 * time.Hour
 
 // errStore marks a registration that failed at state.db: a start that went on would leave the task without its socket.
 var errStore = errors.New("the task's row")
@@ -37,6 +36,7 @@ func (s *Server) UseState(db *bus.DB) error {
 		return err
 	}
 	s.state, s.ends, s.stopEvery, s.endEvery, s.oweEvery, s.storeWait = db, map[string]taskEnd{}, time.Second, 30*time.Second, 10*time.Second, 10*time.Second
+	s.replyWait = 5 * time.Second
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
 			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
@@ -47,8 +47,17 @@ func (s *Server) UseState(db *bus.DB) error {
 				return err
 			})
 		},
-		sweep: func(now time.Time) error {
-			return db.Sweep(now, func(tx *sql.Tx) error { return bus.Drop(tx, now.Add(-resultKeep).UnixMilli()) })
+		sweep: func(now time.Time) error { // bus.keep_days is how long a row stays after its end, with the prompt and the answer
+			b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))
+			if err != nil {
+				return fmt.Errorf("no row of a task is deleted: %w", err)
+			}
+			return db.Sweep(now, func(tx *sql.Tx) error {
+				if err := bus.Drop(tx, now.UnixMilli()-b.Get("bus.keep_days")*dayMs); err != nil {
+					return err
+				}
+				return bus.DropDays(tx, utcDay(now))
+			})
 		},
 	})
 	return nil
@@ -59,21 +68,31 @@ func executor(agent string, uid uint32) string {
 	return strings.TrimPrefix(accounts.WorkspaceSubject(agent, int(uid)), "workspace:")
 }
 
-// start stores t's row, with its prompt, before it asks rootd to start the task with origin t.Origin, and returns rootd's
-// answer. No transaction is open while it waits, because rootd registers the task in that time, and revokes it if the
-// start fails. A task that rootd refuses ends as start_refused. So does one with no answer, which rootd may still start:
-// agentboxd stops it.
+// write is a write of a task's row that an answer waits for, such as one to a dispatch: rootd waits 90 s (svcWait there).
+func (s *Server) write(f func(*sql.Tx) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), s.storeWait)
+	defer cancel()
+	return s.state.Write(ctx, f)
+}
+
+// start stores t's row, with its prompt, before it launches the task, and returns rootd's answer.
 func (s *Server) start(t bus.Task) (map[string]any, error) {
-	write := func(f func(*sql.Tx) error) error { // in time for the answer to a dispatch: rootd waits 90 s (svcWait there)
-		ctx, cancel := context.WithTimeout(context.Background(), s.storeWait)
-		defer cancel()
-		return s.state.Write(ctx, f)
-	}
 	t.State = bus.Submitted
-	if err := write(func(tx *sql.Tx) error { return bus.Insert(tx, t) }); err != nil {
+	if err := s.write(func(tx *sql.Tx) error { return bus.Insert(tx, t) }); err != nil {
 		return nil, fmt.Errorf("the task can't be stored, so it doesn't start: %w", err)
 	}
-	agent, _, _ := strings.Cut(t.Executor, "#")
+	return s.launch(t)
+}
+
+// launch asks rootd to start t, whose row is stored, with origin t.Origin, and returns rootd's answer. No transaction is
+// open while it waits, because rootd registers the task in that time, and revokes it if the start fails. A task that rootd
+// refuses ends as start_refused. So does one with no answer, which rootd may still start: agentboxd stops it. The end that a
+// revoke names meanwhile goes into the row only after this, so no reader gets a refused start without its reason.
+func (s *Server) launch(t bus.Task) (map[string]any, error) {
+	answered := make(chan struct{})
+	s.starts.Store(t.ID, answered)
+	defer func() { s.starts.Delete(t.ID); close(answered) }()
+	agent := bus.Name(t.Executor)
 	line, err := s.Forward(map[string]any{"op": "task.start", "task": t.ID, "agent": agent, "origin": t.Origin})
 	var r map[string]any
 	if err == nil {
@@ -81,7 +100,7 @@ func (s *Server) start(t bus.Task) (map[string]any, error) {
 	}
 	if err == nil && r["ok"] == true {
 		// a row that stays submitted loses nothing: its prompt is served all the same
-		if err := write(func(tx *sql.Tx) error { return bus.Started(tx, t.ID) }); err != nil {
+		if err := s.write(func(tx *sql.Tx) error { return bus.Started(tx, t.ID) }); err != nil {
 			log.Printf("task %s: its row still says submitted: %v", t.ID, err)
 		}
 		log.Printf("task %s (agent %s, %s) started, tainted %v, origin %s", t.ID, agent, t.CLI, r["tainted"], t.Origin)
@@ -192,7 +211,13 @@ func (s *Server) revokeFor(task, reason string) bool {
 	}
 	s.named(task, e)
 	had := s.revoke(task)
-	go s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+	start, starting := s.starts.Load(task)
+	go func() {
+		if starting {
+			<-start.(chan struct{})
+		}
+		s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+	}()
 	return had
 }
 
@@ -312,7 +337,9 @@ func (s *Server) retire(agent string, n int) error {
 	return nil
 }
 
-// result is rootd's task.result{task}, for `agentbox task result`: task's state, and its result once it has one.
+// result is rootd's task.result{task}, for `agentbox task result`: task's state, and its result once it has one. bus is the
+// Task of one that another task sent, as bus.task.get shows it to raise: true but for its output, which result has: rootd's
+// reply has no room for a long one twice. children is each task that it sent.
 func (s *Server) result(task string) map[string]any {
 	t, err := bus.Get(s.state.Read(), task)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -331,6 +358,23 @@ func (s *Server) result(task string) map[string]any {
 	}
 	if t.Result != nil {
 		rep["result"] = t.Result
+	}
+	if t.Parent != "" {
+		a := t.A2A(true, true)
+		a.Artifacts = t.Said.Artifacts
+		rep["bus"] = a
+	}
+	sent, err := bus.Children(s.state.Read(), task)
+	if err != nil {
+		log.Printf("task.result %s: its children: %v", task, err)
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	var kids []map[string]any
+	for _, c := range sent {
+		kids = append(kids, map[string]any{"task": c.ID, "agent": bus.Name(c.Executor), "state": c.State})
+	}
+	if kids != nil {
+		rep["children"] = kids
 	}
 	return rep
 }

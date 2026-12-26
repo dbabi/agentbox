@@ -106,22 +106,43 @@ bus.task.claim DENIED_POLICY cedar
 bus.task.claim FLOOR_NEVER{never_available} floor
 bus.task.claim ok
 bus.task.get AUDIT_UNAVAILABLE gate
+bus.task.get BROKER_UNAVAILABLE{gate} forwarder
+bus.task.get DENIED_POLICY cedar
+bus.task.get INVALID_ARGS gate
 bus.task.get NOT_FOUND_OR_NOT_OWNED cedar
-bus.task.get UNKNOWN_OP gate
+bus.task.get NOT_FOUND_OR_NOT_OWNED gate
+bus.task.get TASK_ENDED gate
 bus.task.get ok
 bus.task.get ok result{task}
+bus.task.send ASK_CAP{task_budget} floor
+bus.task.send AUDIT_UNAVAILABLE floor
 bus.task.send BROKER_UNAVAILABLE{gate} forwarder
+bus.task.send BUSY floor
+bus.task.send BUS_REFUSED{children} floor
+bus.task.send BUS_REFUSED{cycle} floor
+bus.task.send BUS_REFUSED{deadline} floor
 bus.task.send BUS_REFUSED{hop} cedar
+bus.task.send BUS_REFUSED{hop} floor
+bus.task.send BUS_REFUSED{parent_ended} floor
+bus.task.send CAP_REACHED{artifacts} gate
+bus.task.send CAP_REACHED{bus_messages} gate
 bus.task.send DENIED_POLICY cedar
+bus.task.send EFFECT_FAILED floor
 bus.task.send EXFIL_CANARY gate
 bus.task.send INVALID_ARGS gate
 bus.task.send NOT_FOUND_OR_NOT_OWNED floor
-bus.task.send ok
+bus.task.send TASK_ENDED gate
 bus.task.send ok result{deadline,taskId}
+bus.task.update AUDIT_UNAVAILABLE gate
 bus.task.update BROKER_UNAVAILABLE{gate} forwarder
+bus.task.update CAP_REACHED{artifacts} gate
+bus.task.update CAP_REACHED{bus_messages} gate
+bus.task.update DENIED_POLICY cedar
 bus.task.update EXFIL_CANARY gate
+bus.task.update INVALID_ARGS gate
 bus.task.update NOT_FOUND_OR_NOT_OWNED cedar
-bus.task.update UNKNOWN_OP gate
+bus.task.update NOT_FOUND_OR_NOT_OWNED gate
+bus.task.update TASK_ENDED gate
 bus.task.update ok result{state}
 disk.usage DENIED_POLICY cedar
 disk.usage ok
