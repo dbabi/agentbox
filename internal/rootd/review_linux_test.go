@@ -183,8 +183,8 @@ func (realSnapshots) Delete(p string) error { return btrfsCmd{}.Delete(p) }
 
 // #165: a review of a million files, 100,000 of them refs, ends within its time and 512 MiB, and shows the one that changed, which
 // is the last that it comes to. One of an install of 950,000 files, beside 50,000 of the project's, ends in a clear that waits for
-// a signature (#955). If all are the project's, it ends for their number. A hole of 8 TiB isn't read, whatever file it is. More than 1 MiB of attributes on one file or
-// directory ends the review, which names it.
+// a signature (#955). If all are the project's, it ends for their number. A hole of 8 TiB isn't read, whatever file it is. More than
+// 1 MiB of attributes on one file or directory ends the review, which names it.
 func TestReviewBounds(t *testing.T) {
 	ws, snapshot := onBtrfs(t)
 	gitIn(t, ws, "init", "-q", "-b", "main", "app")

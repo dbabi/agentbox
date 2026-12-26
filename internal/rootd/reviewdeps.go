@@ -30,7 +30,7 @@ type packages struct {
 	found  bool  // the first walk left some to it
 	small  int64 // of those that aren't big, the bytes still to read: a big one gets only what they leave of reviewContent
 	lines  int   // what all lines of the review can count
-	tight  bool  // too little of that is left for a package to get lines of its own any more
+	tight  bool  // too little of that is left for a file of a package to get one of its own any more
 }
 
 // group is one package of a review.
@@ -39,10 +39,11 @@ type group struct {
 	added, changed, deleted int64 // files and links, whichever part of the page shows them
 
 	// of what only its own part shows
-	files, dirs int64
-	bytes       int64     // of the files, in S
-	cost        int       // of the lines that they have
-	sum         hash.Hash // of what those lines say, once the package's line stands for all of them; nil before
+	files int64
+	bytes int64     // of the files, in S
+	cost  int       // of the lines that it has there
+	sum   hash.Hash // of what lines would say, once the package's own stands for all of its files; nil before
+	dirs  int64     // that it stands for too
 }
 
 // What a review holds of a package beside its two names: its line, and its item in the report. And of each file with a line of its
@@ -92,9 +93,7 @@ func (r *reading) group(p depreport.Package) *group {
 	g := r.groups[p.Dir]
 	if g == nil {
 		g = &group{Package: p}
-		if r.groups[p.Dir] = g; r.tight {
-			g.sum = sha256.New()
-		}
+		r.groups[p.Dir] = g
 		r.l.Lines -= g.itemCost()
 	}
 	return g
@@ -124,10 +123,13 @@ func (r *reading) inItem(c *pathChange) {
 	if c.class != dependency {
 		return
 	}
-	if c.of = g; c.dir {
-		g.dirs++
-	} else if g.files++; c.file != nil && c.file.size[1] > 0 {
-		g.bytes += c.file.size[1]
+	if c.of = g; !c.dir {
+		if g.files++; c.file != nil && c.file.size[1] > 0 {
+			g.bytes += c.file.size[1]
+		}
+		if r.tight && g.sum == nil { // the directories before its first file keep their lines: no file may ever come
+			g.sum = sha256.New()
+		}
 	}
 	r.entry(&r.paths[1], c)
 }
@@ -158,10 +160,13 @@ func (r *reading) charge(c *pathChange, n int) {
 }
 
 // share lets the lines of packages stand for their files, of those with the most to give first, until a sixteenth of all lines is
-// free. If they don't have as much, no package gets lines of its own from here on: a review that looks through all that it has for
+// free. If they don't have as much, no file of a package gets a line from here on: a review that looks through all that it has for
 // each small package would never end. It is false if none has any to give.
 func (r *reading) share() bool {
 	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.sum != nil || g.files == 0 })
+	if len(gs) == 0 {
+		return false
+	}
 	slices.SortFunc(gs, func(a, b *group) int { return cmp.Or(cmp.Compare(b.cost, a.cost), strings.Compare(a.Dir, b.Dir)) })
 	free := 0
 	for _, g := range gs {
@@ -184,13 +189,16 @@ func (r *reading) share() bool {
 		}
 		return shares(c)
 	})
-	return len(gs) > 0
+	return true
 }
 
 // share adds to the sum of its package what the line of c would say without its text.
 func (c *pathChange) share() {
 	if c.file != nil {
 		c.hide()
+	}
+	if c.dir {
+		c.of.dirs++
 	}
 	fmt.Fprintf(c.of.sum, "%q %s%s", c.rel, c.line(c.words), c.more)
 }

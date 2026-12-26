@@ -455,14 +455,15 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 	got := &compared{sides: &sides{size: [2]int64{-1, -1}}}
 	both := [2]*blob{old, new}
 	read, short := [2]bool{show == aDiff || show == newLines, show != nothing}, true // whose text it takes
-	total := int64(0)
+	total, big := int64(0), false
 	for t, b := range both {
 		if b != nil {
-			got.size[t], total, short = b.size, total+b.size, short && !(read[t] && b.size > reviewFile)
+			got.size[t], total, big = b.size, total+b.size, big || b.size > reviewFile
+			short = short && !(read[t] && b.size > reviewFile)
 		}
 	}
 	left := reviewContent - r.content
-	if r.second {
+	if r.second && big {
 		left -= r.small
 	}
 	if total > left {

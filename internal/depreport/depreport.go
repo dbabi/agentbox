@@ -39,16 +39,18 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 	if v["."] {
 		eco = "python"
 	}
+	end := -1 // of rel up to name
 	for i, name := range names {
 		if i == file && !link || i < file && name == ".git" {
 			break
 		}
+		end += 1 + len(name)
 		switch {
 		case name == "node_modules":
 			eco, at = "npm", i+1
 		case name == "vendor" && (eco == "" || eco == "python" && site == 0):
 			eco, at = "go", i+1
-		case eco == "" && v[strings.Join(names[:i+1], "/")]:
+		case eco == "" && v[rel[:end]]:
 			eco, at = "python", i+1
 		case eco == "python" && site == 0 && name == "site-packages" && i < file:
 			site = i + 1

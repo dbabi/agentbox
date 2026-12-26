@@ -440,29 +440,36 @@ add mode 0644, 2 bytes: node_modules/small/1.js
 	}
 }
 
-// #955: once the packages have less than a sixteenth of all lines to give, none gets lines of its own any more, also where one more
-// would fit: else a review that looks through all its paths for each of 100,000 small packages would never end.
+// #955: once the packages have less than a sixteenth of all lines to give, no file of theirs gets a line any more, also where one more
+// would fit, and also in a package that an earlier part of the page has already: else a review that looks through all its paths for each
+// of 60,000 small packages would never end. A directory still has its line: with no file in it, no package's line stands for it.
 func TestReviewPackagesWithoutRoom(t *testing.T) {
-	base := treeOf(t, map[string]string{"node_modules/a/same.js": "", "node_modules/z/same.js": ""})
+	base := treeOf(t, map[string]string{"node_modules/a/same.js": "", "node_modules/y/same.js": "", "node_modules/z/same.js": ""})
 	snap := copied(t, base)
-	for i := range 100 {
+	for i := range 300 {
 		putIn(t, snap, "app/"+strings.Repeat("a", 200)+fmt.Sprint(i), "")
 	}
-	for _, f := range []string{"a/1.js", "a/2.js", "a/3.js", "a/4.js", "a/5.js", "z/1.js"} {
+	for i := range 12 {
+		putIn(t, snap, fmt.Sprintf("node_modules/a/%02d.js", i), "1\n")
+	}
+	for _, f := range []string{"y/01.js", "z/01.js", "z/CLAUDE.md"} {
 		putIn(t, snap, "node_modules/"+f, "1\n")
 	}
+	must(t, os.Mkdir(snap+"/node_modules/zz", 0o755))
 	l := reviewLimit(t)
 	if _, _, err := reviewOf(t, l, base, snap); err != nil {
 		t.Fatal(err)
 	}
-	file := len("add mode 0644, 2 bytes: node_modules/z/1.js\n") + 64 + 192
-	z := 1024 + 2*(len("z")+len("node_modules/z"))
-	l.Lines = wsfs.MaxLines - l.Lines - z - file - 1 // a byte less than all but z needs
-	if 5*file < z+file || 5*file > l.Lines/16 {
-		t.Fatalf("the lines of a count %d, those of z %d, of %d", 5*file, z+file, l.Lines)
+	const dir = "add directory, mode 0755: node_modules/zz/\n"
+	file := len("add mode 0644, 2 bytes: node_modules/y/01.js\n") + 64 + 192
+	y := 1024 + 2*(len("y")+len("node_modules/y"))
+	zz := 1024 + 2*(len("zz")+len("node_modules/zz")) + len(dir) + 64 + 192
+	l.Lines = wsfs.MaxLines - l.Lines - y - file - file - zz - 1 // a byte less than all takes that comes before y
+	if 12*file < y+file+file+zz+1 || 12*file > l.Lines/16 {
+		t.Fatalf("the lines of a count %d, what comes after them %d, and all %d", 12*file, y+file+file+zz, l.Lines)
 	}
 	p, page, err := reviewOf(t, l, base, snap)
-	if err != nil || strings.Contains(page, "== files of dependency packages ==") || strings.Count(page, " not shown, ") != 2 || p.notShown != 6 || p.highRisk != 2 {
+	if err != nil || !strings.HasSuffix(page, "== files of dependency packages ==\n"+dir) || strings.Count(page, " not shown, ") != 3 || p.notShown != 14 || p.highRisk != 3 {
 		t.Errorf("%v: %+v\n%.3000s", err, p, page)
 	}
 }
@@ -473,7 +480,7 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	const add, change = "    @@ -0,0 +1,1 @@\n    +", "    @@ -1,1 +1,1 @@\n    -one\n    +"
 	long, short := strings.Repeat("l", 100)+"\n", strings.Repeat("s", 50)+"\n"
 	base, snap := treeOf(t, map[string]string{"zz.txt": "one\n"}), treeOf(t, map[string]string{
-		"node_modules/a/0.bin": strings.Repeat("x", 300), "node_modules/a/1.js": short, "vendor/x/y/z/z.go": long, "zz.txt": strings.Repeat("z", 200) + "\n"})
+		"node_modules/a/0.bin": strings.Repeat("x", 300), "node_modules/a/1.js": short, "node_modules/a/empty.js": "", "vendor/x/y/z/z.go": long, "zz.txt": strings.Repeat("z", 200) + "\n"})
 	lower(t, &reviewFile, 250)
 	texts, content := len(change)+201+2*len(add)+101+51, 4+201+51+101+300
 	bin := "add mode 0644, 300 bytes, sha256 " + sumHex(strings.Repeat("x", 300)) + ", content not shown: node_modules/a/0.bin\n"
@@ -490,6 +497,7 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 		{"text for the project alone", len(change) + 201, content, []string{bin, js, z}},
 		{"a byte of content less", texts, content - 1, []string{unread}},
 		{"content for the small ones alone", texts, content - 300, []string{unread}},
+		{"content for the first of them", texts, 4 + 201 + 51, []string{unread, "add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go\n"}},
 	} {
 		lower(t, &reviewText, c.text)
 		lower(t, &reviewContent, int64(c.content))
