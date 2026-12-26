@@ -84,8 +84,8 @@ VM="$ROOT/.vm"
 OUT="$VM/v53-gate.txt" LOG="$VM/v53-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0})) SSH_PORT=$((2222 + ${AGENTBOX_VM_ID:-0}))
 A=/var/lib/agentbox/current/bin/agentbox
-# the box's live apps share 15% of its RAM in equal parts: of 4 GiB, each of this gate's nine gets 68 MiB, and on arm64
-# podman was killed at 83 while it loaded an app's image
+# the box's live apps share 15% of its RAM in equal parts of at least 72 MiB (#926): 4 GiB hold eight at most, and this
+# gate has nine
 export AGENTBOX_VM_MEM="${AGENTBOX_VM_MEM:-8192}"
 mkdir -p "$VM"
 : > "$OUT"

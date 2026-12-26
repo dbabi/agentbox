@@ -44,6 +44,21 @@ func TestCodesTable(t *testing.T) {
 	}
 }
 
+// #926: a cap on live apps isn't one that a budget sets, so its denial names the command that makes room; every other
+// cap a human lifts keeps its code's own.
+func TestLiveAppsDenial(t *testing.T) {
+	eight := int64(8)
+	for what, want := range map[string]string{"live_apps": "agentbox app remove", "snapshots_task": "agentbox budget set"} {
+		d := Deny(CapReached, what, Slots{Op: "app.deploy", By: "floor", Limit: &eight})
+		if len(d.Remedy) != 1 || d.Remedy[0].Kind != RemHuman || d.Remedy[0].Admin != want {
+			t.Errorf("%s: %s", what, d.JSON())
+		}
+	}
+	if d := Deny(CapReached, "live_apps", Slots{Op: "app.deploy", Limit: &eight}); d.Msg != "This box's RAM holds at most 8 live apps, and it has no room for a new one." {
+		t.Errorf("%s", d.Msg)
+	}
+}
+
 // #221 R167: the golden list pins each code's next and each of its whats with its next, so opsgen and CI refuse a
 // what renamed, removed or moved, or a next changed, as they refuse a code renamed. A new code goes at the end of the
 // table, and a new what at the end of its code's list.

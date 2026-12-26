@@ -15,6 +15,7 @@
   {"name": "os-apply-powercuts-tpm2", "run": "hack/apply-gate.sh tpm2 install setup cuts"},
   {"name": "os-apply-bootchain-tpm2", "run": "AGENTBOX_BOOTCHAIN_CUTS=4 hack/apply-gate.sh tpm2 install setup bootchain"},
   {"name": "m7-app-build", "run": "hack/app-gate.sh install build recover"},
+  {"name": "m7-app-limit", "run": "hack/app-gate.sh install limit"},
   {"name": "m7-os-exec", "run": "hack/osexec-gate.sh install refused stops fallback trial room"},
   {"name": "m7-workspace", "run": "hack/workspace-gate.sh install hold restore phone"},
   {"name": "os-apply-cycles-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup cycles"},
