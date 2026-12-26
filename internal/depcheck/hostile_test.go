@@ -266,7 +266,8 @@ func TestHostileFiles(t *testing.T) {
 		var memory int
 		size, got, _ := strings.Cut(line, " MiB, ")
 		fmt.Sscan(size, &memory)
-		t.Logf("%s: %s: %.1f MiB, %.2f s, %s", h.reader, h.what, float64(len(text))/(1<<20), cpu.Seconds(), line)
+		// %q, because GitHub makes an error of each line that has "x.go: " in it
+		t.Logf("%q: %s: %.1f MiB, %.2f s, %s", h.reader, h.what, float64(len(text))/(1<<20), cpu.Seconds(), line)
 		if got != h.want || memory == 0 || memory >= 1024 || cpu >= 10*time.Second {
 			t.Errorf("%s: %s: %q after %v with %d MiB, want %q within 10 s and below 1 GiB", h.reader, h.what, got, cpu, memory, h.want)
 		}
