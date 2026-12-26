@@ -428,7 +428,8 @@ func TestFilterFull(t *testing.T) {
 		t.Fatalf("past 3 refusals: %d %q, %d refused", st, b, x.p.refused.Load())
 	}
 	x.p.full.Store(1 << 30)
-	defer func(d time.Duration) { FullRetry = d }(FullRetry)
+	whole := FullRetry
+	defer func() { FullRetry = whole }()
 	// tries at 0, 0.1, 0.3, 0.7 and 1.5 s, and then each second, until one comes later than FullRetry
 	for _, w := range []struct {
 		retry, took time.Duration
@@ -466,6 +467,7 @@ func TestFilterFull(t *testing.T) {
 		t.Fatalf("a socket with room again: %d", st)
 	}
 	x.p.full.Store(1)
+	FullRetry = whole // a slow machine asks again too
 	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 200 || x.p.refused.Load() != n+2 {
 		t.Fatalf("one refusal after a served reply: %d, want it asked again", st)
 	}

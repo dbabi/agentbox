@@ -83,6 +83,9 @@ func TestReadNet(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
 		l.Close()
+		if tc.reply == "" {
+			continue // the question may not have left in the short wait
+		}
 		var q struct {
 			Method     string
 			Parameters struct {

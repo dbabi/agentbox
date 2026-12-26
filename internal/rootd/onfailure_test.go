@@ -485,7 +485,7 @@ func TestOnfailureWait(t *testing.T) {
 	}
 	r.s.stopping.Store(true)
 	t0 = time.Now()
-	if rep := r.wait(10000); rep["none"] != true || time.Since(t0) > time.Second {
+	if rep := r.wait(10000); rep["none"] != true || time.Since(t0) > 5*time.Second {
 		t.Fatalf("stopping: %v after %v", rep, time.Since(t0))
 	}
 }

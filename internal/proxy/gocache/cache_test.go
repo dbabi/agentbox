@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -102,7 +103,7 @@ func newFixture(t testing.TB) *fixture {
 		os.Mkdir(filepath.Join(x.root, a), 0o700)
 	}
 	x.lim = DefaultLimits()
-	x.lim.SlotWait = time.Second
+	x.lim.SlotWait = time.Minute // short only where no slot comes: a machine that stands still must not look like that
 	x.c = New(Config{Root: x.root, Key: up.VKey, Roots: pool, Limits: func() (Limits, error) { return x.lim, nil },
 		Upstream: func(ctx context.Context, task, host string) (net.Conn, error) {
 			if !x.isLive(task) {
@@ -510,8 +511,8 @@ func TestByteCapAndSlotWait(t *testing.T) {
 		<-s.slots
 		y.c.Close() // this store's channels are the bubble's, and T3's: nothing outside may use them
 	})
-	y.lim.SlotWait = 100 * time.Millisecond
 	slow := y.downloading(t, "T1", "ga", zipA)
+	y.lim.SlotWait = 100 * time.Millisecond
 	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
 		t.Errorf("a fill with its slot held: %d", st)
 	}
@@ -519,6 +520,7 @@ func TestByteCapAndSlotWait(t *testing.T) {
 	if st := <-slow; st != 200 {
 		t.Errorf("the slow fill: %d", st)
 	}
+	y.lim.SlotWait = time.Minute
 	if st, _ := y.do(t, "T1", "ga", modA); st != 200 {
 		t.Errorf("once the slot is free: %d", st)
 	}
@@ -584,11 +586,14 @@ func TestMismatchAndCorrupt(t *testing.T) {
 	if len(x.records("CACHE", "blob_corrupt")) != 1 || len(x.fills("stored")) != 2 {
 		t.Fatalf("records %v", x.recs)
 	}
-	time.Sleep(10 * time.Millisecond) // alerts go out on their own goroutine
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if strings.Join(x.alerts, ",") != "ga sum_mismatch,ga sum_mismatch,ga sum_mismatch,ga blob_corrupt" {
-		t.Errorf("alerts %q", x.alerts)
+	alerts := func() []string { x.mu.Lock(); defer x.mu.Unlock(); return slices.Sorted(slices.Values(x.alerts)) }
+	want := []string{"ga blob_corrupt", "ga sum_mismatch", "ga sum_mismatch", "ga sum_mismatch"}
+	for end := time.Now().Add(time.Minute); len(alerts()) < len(want) && time.Now().Before(end); { // each goes out on its own goroutine
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(10 * time.Millisecond) // for one too many
+	if got := alerts(); !slices.Equal(got, want) {
+		t.Errorf("alerts %q", got)
 	}
 }
 
@@ -903,7 +908,7 @@ func TestCapsAgainAfterTheSlot(t *testing.T) {
 	x := newFixture(t)
 	x.lim.Slots, x.lim.TaskFillMaxBytes = 1, 1 // the store takes its slots when it opens
 	s, _ := x.c.store("ga")
-	x.up.Slow(200*time.Millisecond, 0)
+	x.up.Slow(time.Hour, 0)
 	first := make(chan int)
 	go func() { st, _ := x.do(t, "T1", "ga", zipA); first <- st }()
 	for i := 0; len(s.slots) == 0; i++ {
@@ -912,6 +917,7 @@ func TestCapsAgainAfterTheSlot(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	go func() { time.Sleep(200 * time.Millisecond); x.up.Slow(0, 0) }() // the first goes on once the next one waits
 	if st, _ := x.do(t, "T1", "ga", zipA1); st != 404 {
 		t.Errorf("a fill past the cap the fill ahead of it reached: %d", st)
 	}
@@ -1187,8 +1193,9 @@ func TestFailedFillsAudited(t *testing.T) {
 
 	// no fill slot within the wait
 	y := newFixture(t)
-	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
+	y.lim.Slots = 1 // the store takes its slots when it opens
 	slow := y.downloading(t, "T1", "ga", zipA)
+	y.lim.SlotWait = 100 * time.Millisecond
 	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
 		t.Errorf("a fill with no slot within the wait: %d", st)
 	}
@@ -1196,6 +1203,7 @@ func TestFailedFillsAudited(t *testing.T) {
 	if st := <-slow; st != 200 {
 		t.Errorf("the slow fill: %d", st)
 	}
+	y.lim.SlotWait = time.Minute
 	w = map[string]any{"type": "CACHE", "event": "fill", "agent": "ga", "task": "T1", "key": "go:example.com/a@v1.0.0.mod",
 		"result": "failed", "reason": "busy"}
 	if f := y.fills("failed"); len(f) != 1 || !reflect.DeepEqual(f[0], w) {
