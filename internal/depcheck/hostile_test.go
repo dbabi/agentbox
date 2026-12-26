@@ -150,6 +150,8 @@ var hostiles = []struct {
 	{"package-lock.json", "requests for many ranges", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":"`+strings.Repeat("1 ", 127)+`1"}},`, `"":{}}}`, all), "1 pins"},
 	{"package-lock.json", "six requests for each package", sixfold(lock3+`"node_modules/z":{},`, `"node_modules/%d":{},`, `"%d":{"dependencies":{`, `"":{}}}`), "150001 pins"},
 	{"package-lock.json", "six requests for each package of version 1", sixfold(lock1, `"%d":{},`, `"p%d":{"requires":{`, `"z":{}}}`), "150007 pins"},
+	{"package-lock.json", "a request for each package from one with a path of 8 MiB", numbered(numbered(lock3+`"node_modules/z":{"dependencies":{"a":"/"}},`, `"node_modules/%d":{},`,
+		`"`+strings.Repeat("p", 8<<20)+`":{"dependencies":{`, 150_000)(), `"%d":"1",`, `"z":""}}}}`, 150_000), "syntax"},
 	{"package-lock.json", "optional peers with no entry", numbered(numbered(lock3+`"":{"peerDependenciesMeta":{`, `"%d":{"optional":true},`, `"z":{"optional":true}},"peerDependencies":{`, 400_000)(), `"%d":"1",`, `"z":""}}}}`, 400_000), "0 pins"},
 	{"package-lock.json", "one request of each entry", numbered(lock3, `"%d":{"dependencies":{"a":"/"}},`, `"":{}}}`, 199_999), "199999 pins"},
 	{"package-lock.json", "four lists of requests in each entry", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":""},"devDependencies":{"a":""},"optionalDependencies":{"a":""},"peerDependencies":{"a":""}},`, `"":{}}}`, all), "1 pins"},

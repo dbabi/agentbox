@@ -2,6 +2,7 @@ package depcheck
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"maps"
 	"path"
@@ -129,7 +130,7 @@ func (l *list) npmLock(b []byte) error {
 	if err := unmarshal(b, &in); err != nil {
 		return err
 	}
-	t := &npmTree{list: l, packages: in.Packages, at: map[string]Pin{}, has: map[string]string{}}
+	t := &npmTree{list: l, packages: in.Packages, at: map[[sha256.Size]byte]Pin{}, has: map[string]string{}}
 	if err := t.addPackages(); err != nil {
 		return err
 	}
@@ -139,11 +140,12 @@ func (l *list) npmLock(b []byte) error {
 	return t.addRequests()
 }
 
-// npmTree is a lockfile's packages, and the pins so far by their folder, in lower case from its first node_modules on.
+// npmTree is a lockfile's packages, and the pins so far by the hash of their folder, in lower case from its first
+// node_modules on. The paths themselves could take 200 MB.
 type npmTree struct {
 	*list
 	packages map[string]*npmPackage
-	at       map[string]Pin
+	at       map[[sha256.Size]byte]Pin
 
 	// The packages that can ask for others, and which package each name stands for, "" if it is more than one. Both are
 	// of dependencies only if the file has no packages: beside packages npm reads no requires
@@ -167,7 +169,7 @@ func (t *npmTree) put(folder string, p Pin) error {
 		p.Hash = ""
 	}
 	at := strings.Index("/"+folder, "/node_modules/")
-	key := folder[:at] + strings.ToLower(folder[at:])
+	key := sha256.Sum256([]byte(folder[:at] + strings.ToLower(folder[at:])))
 	if q, ok := t.at[key]; ok {
 		if p != q {
 			return &Error{Reason: syntax}
@@ -252,7 +254,7 @@ func (t *npmTree) addPackages() error {
 	t.askers = make([]npmAsker, 0, len(keys))
 	for _, key := range keys {
 		p := t.packages[key]
-		if p == nil || key != "" && path.Clean(key) != key || key == "." || strings.HasPrefix(key, "/") {
+		if p == nil || len(key) > maxText || key != "" && path.Clean(key) != key || key == "." || strings.HasPrefix(key, "/") {
 			return bad
 		}
 		if path.Base(key) == "node_modules" {
@@ -280,14 +282,14 @@ func (t *npmTree) addPackages() error {
 			continue // the project, a workspace or the target of a link: its files are the project's own
 		}
 		name := key[at+len("node_modules/"):]
-		if len(name) <= maxText && reInPackage.MatchString(name) {
+		if reInPackage.MatchString(name) {
 			continue // a folder that came with the package around it: npm makes links to it, but never fetches it
 		}
 		pin := Pin{Name: name, Version: from("", "file:"+target)}
 		if !p.Link { // npm reads no name, no version and no integrity in the entry of a link
 			pin.Name = cmp.Or(p.Name, name)
 			top, _, _ := strings.Cut(key, "/node_modules/")
-			outer := t.packages[top] // p itself, if it lies in no other package
+			outer := t.packages[top] // of the outermost package, which can be p, or nil if that one has no entry
 			bundled := p.InBundle && (outer == nil || !outer.InBundle)
 			source, hash, ok := locked(p.Resolved.text, p.Integrity, pin.Name, p.Version, bundled)
 			if !ok || !npmName(pin.Name) || !npmVersion(p.Version) {
