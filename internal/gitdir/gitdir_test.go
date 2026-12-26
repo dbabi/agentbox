@@ -185,6 +185,10 @@ func TestMoves(t *testing.T) {
 	if got := Moves(nil, old); len(got) != 8 { // HEAD, main, old, v1, origin's two, two entries
 		t.Errorf("a new git dir: %q", got)
 	}
+	write(t, base, ".git/refs/stash", one+"\n")
+	if elsewhere, _, _ := read(t, base); !slices.Equal(Moves(elsewhere, old), []string{"moved from " + one + " to " + stash0 + ": refs/stash"}) {
+		t.Errorf("refs/stash back where its log ends: %q", Moves(elsewhere, old))
+	}
 
 	// what was unreadable in the base is no less a move, and one alone where it can be read now
 	for rest, now := range map[string]string{"packed-refs": "", "refs/heads/a": one + "\n"} {
@@ -218,6 +222,7 @@ func TestOwn(t *testing.T) {
 	large := h + "aa refs/heads/" + strings.Repeat("a", maxFile-len(h)-15)
 	long := "ref: refs/heads/" + strings.Repeat("a", maxRef-17)
 	line := h + "aa " + h + "bb agent <agent@box> 1798099000 +0000\tcommit: one\n"
+	ids, two := h+"aa "+h+"bb ", h+"aa "+h+"bb agent <agent@box> 1798099000 +0000\t"+strings.Repeat("x", 11)+"\n" // of 128 bytes
 	for _, c := range []struct {
 		rest, b string
 		mode    fs.FileMode
@@ -251,11 +256,18 @@ func TestOwn(t *testing.T) {
 		{"logs/HEAD", line + strings.TrimSuffix(line, "\n"), 0o644, false},
 		{"logs/HEAD", h + "aa\n", 0o644, false},
 		{"logs/HEAD", h + "aa " + h + "bb\n", 0o644, false},
+		{"logs/HEAD", ids + " <> 1 -0130\n" + ids + "an\tagent <a b> 1 +0000\n", 0o644, true},
+		{"logs/HEAD", ids + "any text\n", 0o644, false},
+		{"logs/HEAD", ids + "agent <agent@box>\n", 0o644, false},
+		{"logs/HEAD", ids + "agent <agent@box> now +0000\n", 0o644, false},
+		{"logs/HEAD", ids + "agent <agent@box> 1 UTC\n", 0o644, false},
+		{"logs/HEAD", ids + "agent <agent@box> 1 +0000 any text\n", 0o644, false},
 		{"logs/HEAD", "run " + line, 0o644, false},
 		{"logs/HEAD", h + "aa run " + line, 0o644, false},
 		{"logs/HEAD", strings.Repeat("x", maxLog), 0o644, false},
 		{"logs/HEAD", line + strings.Repeat("x", maxLog-2*len(line)-1) + "\n" + line, 0o644, false},
-		{"logs/HEAD", strings.Repeat(line, 1+maxLog/len(line)), 0o644, false}, // too large to look at
+		{"logs/HEAD", strings.Repeat(two, maxLog/len(two)), 0o644, true},
+		{"logs/HEAD", strings.Repeat(two, maxLog/len(two)+1), 0o644, false}, // too large to look at
 		{"logs/ORIG_HEAD", line, 0o644, true},
 		{"logs/refs/heads/a.sh", line, 0o644, true},
 		{"logs/refs/heads/a.sh", "any text\n", 0o644, false},
@@ -264,6 +276,8 @@ func TestOwn(t *testing.T) {
 		{"logs/notes.txt", line, 0o644, false},
 		{"FETCH_HEAD", h + "aa\t\tbranch 'main' of .\n" + h + "bb\tnot-for-merge\tbranch 'old' of .\n", 0o644, true},
 		{"FETCH_HEAD", h + "aa any text\n", 0o644, false},
+		{"FETCH_HEAD", h + "aa\tany text\n", 0o644, false},
+		{"FETCH_HEAD", h + "aa\tany text\tbranch 'main' of .\n", 0o644, false},
 		{"MERGE_HEAD", h + "aa\n", 0o644, true},
 		{"MERGE_HEAD", "any text\n", 0o644, false},
 		{"refs/heads/a", h + "aa\n", 0o644, true},

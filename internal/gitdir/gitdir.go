@@ -119,9 +119,13 @@ func (d *Dir) Own(e wsfs.Entry, rest string) (own bool, objects int64, err error
 	case rest == "HEAD" || rest == "packed-refs" || top == "refs":
 		_, own = d.files[rest]
 		return own, 0, nil
-	case IsLog(rest):
-		b, err := start(e, maxLog+1)
-		return len(b) <= maxLog && logged(b, strings.HasPrefix(rest, "logs/")), 0, err
+	case IsLog(rest) && e.Size <= maxLog:
+		line := logLine
+		if top != "logs" {
+			line = headLine
+		}
+		b, err := start(e, maxLog)
+		return written(b, line), 0, err
 	}
 	b, err := start(e, 12)
 	if err != nil {
@@ -160,6 +164,10 @@ var (
 	graph     = regexp.MustCompile(`^objects/info/commit-graphs/graph-` + oid + `\.graph$`)
 	rootRef   = regexp.MustCompile(`^[A-Z_-]+$`) // HEAD, ORIG_HEAD and the like, as git calls them
 
+	// a line of a log: the ids before and after, who did it and when, and what it was; and one of a *HEAD other than HEAD
+	logLine  = regexp.MustCompile(`^` + oid + ` ` + oid + ` [^<>]*<[^<>]*> [0-9]+ [+-][0-9]{4}(?:\t(.*))?$`)
+	headLine = regexp.MustCompile(`^` + oid + `(?:\t(?:not-for-merge)?\t.*)?$`)
+
 	packMagic = map[string]string{"idx": "\xfftOc", "rev": "RIDX", "bitmap": "BITM", "mtimes": "MTME"}
 )
 
@@ -174,20 +182,11 @@ func start(e wsfs.Entry, n int64) (string, error) {
 	return string(b), err
 }
 
-// logged reports whether git writes lines such as those of b in a log, which start with the ids before and after, or, if log
-// is false, in a *HEAD file, which start with one id.
-func logged(b string, log bool) bool {
+// written reports whether each line of b is one as line has it.
+func written(b string, line *regexp.Regexp) bool {
 	for b != "" {
-		line, rest, lf := strings.Cut(b, "\n")
-		id, _, _ := strings.Cut(line, "\t")
-		if log {
-			ids := strings.SplitN(line, " ", 3)
-			if len(ids) < 3 || !isID(ids[1]) {
-				return false
-			}
-			id = ids[0]
-		}
-		if !lf || !isID(id) {
+		l, rest, lf := strings.Cut(b, "\n")
+		if !lf || !line.MatchString(l) {
 			return false
 		}
 		b = rest
@@ -356,8 +355,6 @@ func packed(b string) (refs map[string]string, ok bool) {
 
 // entry is one entry of the stash: the id of its commit, and its message.
 type entry struct{ id, text string }
-
-var logLine = regexp.MustCompile(`^` + oid + ` ` + oid + ` [^\t]*(?:\t(.*))?$`)
 
 // stash is the entries in the log of refs/stash with b in it, oldest first.
 func stash(b string) (es []entry, ok bool) {

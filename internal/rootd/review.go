@@ -289,9 +289,6 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	if err := shown.refuse(ack, agent); err != nil {
 		return nil, left, err
 	}
-	if err := context.Cause(v.ctx); err != nil {
-		return nil, left, err
-	}
 	o, _ := ops.Lookup("taint.clear")
 	id := ids.New(ids.Pending)
 	still := func(tx *sql.Tx) error { // agent.remove denies the agent's clears once, so none may come after that

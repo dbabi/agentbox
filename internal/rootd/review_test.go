@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net"
 	"os"
@@ -833,7 +834,14 @@ func TestReviewLife(t *testing.T) {
 		}
 		return was(e)
 	}
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ended("a file that is gone", r.refused(t, "claude"), `{"error":"openat2 (a name holding a github-pat): no such file or directory","ok":false}`)
+	log.SetOutput(os.Stderr)
+	if got := logs.String(); !strings.Contains(got, "taint.review: openat2 (a name holding a github-pat): no such file or directory\n") || strings.Contains(got, token) {
+		t.Errorf("rootd's log of a file that is gone:\n%s", got)
+	}
 	stamp = was
 	os.Remove(filepath.Join(r.ws, token))
 
@@ -1436,7 +1444,7 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/refs/heads/s-"+name(token), id+"\n")
 		r.put(t, ".git/refs/stash", id+"\n")
 		r.put(t, ".git/logs/refs/stash", zeros+" "+id+" agent <agent@box> 1798099000 +0000\tOn main: "+to(hostile+"\xff")+"\n")
-		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+zeros+" "+id+" "+to("== git ==")+"\n")
+		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(" == git ==")+"\n")
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
 		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
 		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}

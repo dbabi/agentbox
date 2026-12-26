@@ -544,21 +544,28 @@ func TestReviewGitLine(t *testing.T) {
 	}
 }
 
-// #165: a file that is one of git's own now, and was none, shows what it was, as any other file does.
+// #165: a file that is one of git's own now, and was none in the base, shows what it was, as any other file does.
 func TestReviewBecameGits(t *testing.T) {
 	id := strings.Repeat("a", 40)
-	log, object := zeros+" "+id+" agent <agent@box>\n", "objects/aa/"+strings.Repeat("a", 38)
-	for _, c := range []struct{ name, rel, was, is, want string }{
-		{"a log with a line that git doesn't write", ".git/logs/HEAD", log + "a note\n", log, "change: .git/logs/HEAD\n    @@ -1,2 +1,1 @@\n     " + log + "    -a note\n"},
-		{"a script with an object's name", ".git/" + object, "#!/bin/sh\n", "x\x01\xff", "change 3 bytes, sha256 " + sumHex("x\x01\xff") + ", was 10 bytes, sha256 " +
+	log, object := zeros+" "+id+" agent <agent@box> 1798099000 +0000\n", "objects/aa/"+strings.Repeat("a", 38)
+	lost := func(rel string) string { return "change: " + rel + "\n    @@ -1,2 +1,1 @@\n     " + log + "    -" }
+	for _, c := range []struct {
+		name, rel, was, is string
+		objects            int64
+		want               string
+	}{
+		{"a log with a line that git doesn't write", ".git/logs/HEAD", log + "a note\n", log, 0, lost(".git/logs/HEAD") + "a note\n"},
+		{"a script with an object's name", ".git/" + object, "#!/bin/sh\n", "x\x01\xff", 1, "change 3 bytes, sha256 " + sumHex("x\x01\xff") + ", was 10 bytes, sha256 " +
 			sumHex("#!/bin/sh\n") + ", content not shown: .git/" + object + "\n"},
-		{"HEAD that was a link", ".git/HEAD", "-> refs/heads/main", "ref: refs/heads/main\n", "change now a file, mode 0644, was a link: .git/HEAD\n    was to: refs/heads/main\n" +
+		{"HEAD that was a link", ".git/HEAD", "-> refs/heads/main", "ref: refs/heads/main\n", 0, "change now a file, mode 0644, was a link: .git/HEAD\n    was to: refs/heads/main\n" +
 			"    @@ -0,0 +1,1 @@\n    +ref: refs/heads/main\n"},
-		{"a log of what is a git dir only now", "bare/logs/HEAD", log + log, log, "change: bare/logs/HEAD\n    @@ -1,2 +1,1 @@\n     " + log + "    -" + log},
+		{"a log of what is a git dir only now", "bare/logs/HEAD", log + log, log, 0, lost("bare/logs/HEAD") + log},
+		{"a log of what was in another git dir", ".git/logs/refs/heads/old/index", log + log, log, 0, lost(".git/logs/refs/heads/old/index") + log},
 	} {
 		base := t.TempDir()
 		putIn(t, base, "app/a.txt", "one\n")
 		putIn(t, base, ".git/index", "DIRC")
+		putIn(t, base, "old/.git", "gitdir: ../.git/logs/refs/heads/old\n")
 		if to, link := strings.CutPrefix(c.was, "-> "); link {
 			must(t, os.Symlink(to, filepath.Join(base, c.rel)))
 		} else {
@@ -567,14 +574,15 @@ func TestReviewBecameGits(t *testing.T) {
 		snap := copied(t, base)
 		must(t, os.Remove(filepath.Join(snap, c.rel)))
 		putIn(t, snap, c.rel, c.is)
+		must(t, os.Remove(filepath.Join(snap, "old/.git")))
 		putIn(t, snap, "app/.git", "gitdir: ../bare\n")
 		p, page, err := reviewOf(t, reviewLimit(t), base, snap)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		_, files, _ := strings.Cut(page, "== files ==\n")
-		if files != c.want || p.objects != 0 || len(p.logs) != 0 {
-			t.Errorf("%s: %d objects, files\n%s\nwant\n%s\nthe page\n%s", c.name, p.objects, files, c.want, page)
+		if files != c.want || p.objects != c.objects || len(p.logs) != 0 {
+			t.Errorf("%s: %d objects, files\n%s\nwant %d and\n%s\nthe page\n%s", c.name, p.objects, files, c.objects, c.want, page)
 		}
 	}
 }
@@ -819,7 +827,7 @@ func TestReviewLargeFilesLast(t *testing.T) {
 	lower(t, &reviewFile, 250)
 	lower(t, &reviewContent, 400)
 	base, snap := t.TempDir(), t.TempDir()
-	line := zeros + " " + zeros + " " + strings.Repeat("x", 17) + "\n" // 100 bytes
+	line := zeros + " " + zeros + " agent <a> 1 +0000\n" // 100 bytes
 	putIn(t, base, ".git/logs/HEAD", line+line+line)
 	putIn(t, snap, ".git/logs/HEAD", line)
 	putIn(t, base, ".git/logs/ORIG_HEAD", line)
@@ -830,6 +838,23 @@ func TestReviewLargeFilesLast(t *testing.T) {
 	if want := "change 100 bytes, was 300 bytes: .git/logs/HEAD\nchange 300 bytes, was 100 bytes: .git/logs/ORIG_HEAD\nadd mode 0644, 251 bytes: 0.bin\n"; err != nil ||
 		strings.Join(p.hidden, "") != want || !strings.Contains(page, "\n    +"+strings.Repeat("a", 249)+"\n") {
 		t.Errorf("%v, not shown:\n%s\nwant:\n%s\n%s", err, strings.Join(p.hidden, ""), want, page)
+	}
+
+	// and among git's own files: the index of a would leave no room for that of b, which is as it was
+	base, snap = t.TempDir(), t.TempDir()
+	all := 0
+	for _, root := range []string{base, snap} {
+		for rel, content := range map[string]string{"a/.git/HEAD": "ref: refs/heads/main\n", "a/.git/index": "DIRC", "b/.git/index": "DIRC"} {
+			if root == snap && rel == "a/.git/index" {
+				content += strings.Repeat("x", 300)
+			}
+			putIn(t, root, rel, content)
+			all += len(content)
+		}
+	}
+	lower(t, &reviewContent, int64(all-1))
+	if _, page, err := reviewOf(t, reviewLimit(t), base, snap); err != nil || !strings.HasSuffix(page, "== git: 0 refs moved, 0 new objects; their content is not shown here ==\ngit dir, changed index: a/.git/\n") {
+		t.Errorf("%v\n%s", err, page)
 	}
 }
 

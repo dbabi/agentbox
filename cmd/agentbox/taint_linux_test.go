@@ -221,6 +221,11 @@ func TestTaintReviewHalfTerminal(t *testing.T) {
 		if exitStatus(err) != 1 || strings.Contains(shown, " -- ") || !strings.HasSuffix(shown, "content not shown: 1\nnothing is pending: "+reviewAcks+"\n") {
 			t.Errorf("%s: %v\n%s", name, err, shown)
 		}
+		for _, p := range examplePage {
+			if !strings.Contains(shown, "\n"+p.Text) {
+				t.Errorf("%s: it lacks\n%s\n%s", name, p.Text, shown)
+			}
+		}
 		if want := []string{`{"op":"taint.review","subject":"claude"}`, `{"pend":true}`}; !slices.Equal(got(), want) {
 			t.Errorf("%s: rootd got %q", name, got())
 		}

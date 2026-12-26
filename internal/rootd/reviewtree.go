@@ -141,7 +141,9 @@ func (r *reading) differ(a, b *node) error {
 	} else if dir, rest := r.trees[t].Roots.InGit(n.rel); gitdir.IsGits(rest) {
 		own, objects, err := r.own(t, n, dir, rest)
 		if err == nil && own && a != nil && b != nil { // else what the base had there is shown nowhere
-			own, _, err = r.own(0, a, dir, rest)
+			if own, _, err = r.own(0, a, dir, rest); !own {
+				r.part(dir).objects += objects // it is a new one all the same
+			}
 		}
 		if err != nil {
 			return err
@@ -199,12 +201,12 @@ func (r *reading) later(n *node, j job) error {
 	return n.e.Keep(len(j.rel) + 64)
 }
 
-// own reports whether n, at rest below dir in tree t, is one of the files of a git dir's own there, and how many objects it
-// holds (gitdir.Dir.Own). A log is read for it, all of them from an eighth of reviewContent, because the control paths are read
-// later. One that isn't read is no log of git's, so it shows as any other file does.
+// own reports whether n, at rest below dir, is one of the own files of the git dir dir in tree t, and how many objects it holds
+// (gitdir.Dir.Own). A log is read for it, all of them from an eighth of reviewContent, because the control paths are read later.
+// One that isn't read is no log of git's, so it shows as any other file does.
 func (r *reading) own(t int, n *node, dir, rest string) (own bool, objects int64, err error) {
 	d := r.git[t][dir]
-	if d == nil {
+	if in, _ := r.trees[t].Roots.InGit(n.rel); d == nil || in != dir { // another git dir can have been around it in the base
 		return false, 0, nil
 	}
 	if n.e.Mode.IsRegular() && gitdir.IsLog(rest) {
