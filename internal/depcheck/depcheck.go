@@ -3,10 +3,10 @@
 // names that a Go file or a package.json names itself. The dependency report (#35) compares these pins before and
 // after a task, and Owners says which package a changed file belongs to.
 //
-// A task can write every one of these files. So a reader is a pure function of the file's bytes: it opens nothing, its
-// time and memory have limits, and it gives pins or one error, never both. Where the package manager and the text could
-// disagree, it refuses the file and doesn't guess: a refused file is one more item to review, and a wrong guess hides a
-// change.
+// A task can write every one of these files. So a reader is a pure function of the file's bytes, and for a RECORD of its
+// path too: it opens nothing, its time and memory have limits, and it gives pins or one error, never both. Where the
+// package manager and the text could disagree, it refuses the file and doesn't guess: a refused file is one more item to
+// review, and a wrong guess hides a change.
 package depcheck
 
 import (
@@ -112,7 +112,7 @@ func plain(s string) bool {
 // inside says whether p is a relative path in its shortest form that stays below its root.
 func inside(p string) bool { return fs.ValidPath(p) && p != "." }
 
-// lines gives each line with its number, from 1, and without its end, "\n" or "\r\n".
+// lines gives each line with its number, from 1, and without its end: "\n", "\r\n", or "\r" at the end of the file.
 func lines(b []byte) iter.Seq2[int, string] {
 	return func(yield func(int, string) bool) {
 		n := 0
@@ -165,8 +165,8 @@ func Reader(path string) func([]byte) ([]Pin, error) {
 
 // Owners gives a function that finds the package that owns a path: the pin with the longest File that covers it, by
 // whole parts. A folder's pin owns the folder's own path too, because a link can take its place. A File that two
-// different pins have has no owner, and neither has what lies in it. pins are those of one modules.txt, of one npm
-// lockfile, or of every RECORD of one environment.
+// different pins have has no owner, and neither has what lies in it, unless a longer File covers that. pins are those of
+// one modules.txt, of one npm lockfile, or of every RECORD of one environment.
 func Owners(pins []Pin) func(path string) (Pin, bool) {
 	pins = slices.Clone(pins) // the caller may sort or change its own
 	at := map[string]*Pin{}   // nil for a File of two different pins

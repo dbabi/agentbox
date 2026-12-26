@@ -19,17 +19,17 @@ var (
 )
 
 // Record reads the RECORD of one installed package. file is its own path, relative to the environment: the package's
-// name, in its PEP 503 form, and its version come from the folder that holds it. Each row is a pin that owns one file.
-// A row's hash is left out, because a task can write that too.
+// name, in its PEP 503 form, and its version come from the folder that holds it. Each row for a file in the environment
+// is a pin that owns this file. A row's hash is left out, because a task can write that too.
 func Record(file string, b []byte) ([]Pin, error) {
 	return read("python", b, func(l *list, b []byte) error { return l.record(file, b) })
 }
 
 func (l *list) record(file string, b []byte) error {
-	dir := path.Dir(file)
 	if len(file) > maxText || !inside(file) || path.Base(file) != "RECORD" {
 		return &Error{Reason: syntax}
 	}
+	dir := path.Dir(file)
 	m := reDistInfo.FindStringSubmatch(path.Base(dir))
 	if m == nil {
 		return &Error{Reason: syntax}
@@ -71,7 +71,8 @@ func (l *list) record(file string, b []byte) error {
 		if !inside(p) {
 			continue // the package put it outside the environment
 		}
-		if err := l.add(line, Pin{Name: name, Version: version, File: p}); err != nil {
+		// p can be the start of a much longer text, which the pin would keep
+		if err := l.add(line, Pin{Name: name, Version: version, File: strings.Clone(p)}); err != nil {
 			return err
 		}
 	}

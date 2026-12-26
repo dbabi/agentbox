@@ -125,7 +125,7 @@ func (l *list) npmLock(b []byte) error {
 		return &Error{Reason: badFormat} // before the rest is decoded, which a newer version can hold in another form
 	}
 	if bytes.Count(b, []byte("{")) > maxObjects {
-		return &Error{Reason: tooMany} // each takes 200 bytes or more of memory, even "a":{}
+		return &Error{Reason: tooMany} // an object takes 200 bytes or more of memory, even an empty one
 	}
 	var in struct {
 		Packages     map[string]*npmPackage `json:"packages"`
@@ -174,13 +174,13 @@ func (t *npmTree) put(folder string, p Pin) error {
 	}
 	at := strings.Index("/"+folder, "/node_modules/")
 	key := sha256.Sum256([]byte(folder[:at] + strings.ToLower(folder[at:])))
-	if q, ok := t.at[key]; ok {
-		if p != q {
-			return &Error{Reason: syntax}
-		}
-		if !t.fits(len(folder)) {
-			return &Error{Reason: tooMany} // the path of each can stay in askers
-		}
+	q, again := t.at[key]
+	switch {
+	case again && p != q:
+		return &Error{Reason: syntax}
+	case (again || p.File == "") && !t.fits(len(folder)):
+		return &Error{Reason: tooMany} // askers can keep a path that no pin has
+	case again:
 		return nil
 	}
 	t.at[key] = p
@@ -279,7 +279,7 @@ func (t *npmTree) addPackages() error {
 			}
 			// npm fails on a link whose target has no entry or is a link. It installs none outside a node_modules, and it
 			// drops an entry below a link: what lies there is below the link's target. The text of the target has a limit
-			// before it is cleaned too, because addDeps cleans it again for each package below the link
+			// of its own, because addDeps cleans it again for each package below the link
 			to := t.packages[target]
 			if at < 0 || !p.Resolved.ok || len(p.Resolved.text) > maxText || to == nil || to.Link || holds(keys, key) {
 				return bad
@@ -416,7 +416,8 @@ func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 const (
 	npmPart = `[A-Za-z0-9_~!*'()-][A-Za-z0-9_~!*'().-]*`
 	npmNum  = `(?:0|[1-9][0-9]{0,14})` // npm takes a version for a tag if it has a number from 2^53 on
-	npmIs   = `(?:~>?|\^|[<>]=?|=)? ?v?(?:(?:` + npmNum + `\.){0,2}(?:` + npmNum + `|[*xX])|` + npmNum + `(?:\.[*xX]){2}|(?:` + npmNum + `\.){2}` + npmNum + `-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
+	// x, 1, 1.x, 1.x.x, 1.2, 1.2.x, 1.2.3 or 1.2.3-a.b, with its sign. Each has one way through, or it would be slow
+	npmIs = `(?:~>?|\^|[<>]=?|=)? ?v?(?:[*xX]|` + npmNum + `(?:\.(?:[*xX](?:\.[*xX])?|` + npmNum + `(?:\.(?:[*xX]|` + npmNum + `(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))?))?)`
 )
 
 var (
@@ -490,7 +491,7 @@ func fetched(source string) (checked, ok bool) {
 			return false, false
 		}
 		if _, err := strconv.ParseUint(cmp.Or(m[2], "0"), 10, 16); err != nil {
-			return false, false // npm makes the port a part of the path
+			return false, false // npm fails on such a port, or makes it a part of the path
 		}
 		return !isRepository(scheme, strings.TrimPrefix(strings.ToLower(m[1]), "www."), strings.TrimPrefix(m[3], "/")), true
 	case "git", "git+ssh", "git+https", "git+http", "git+file", "git+rsync", "git+ftp", "github", "gitlab", "bitbucket", "gist":
@@ -579,7 +580,9 @@ func (l *list) packageJSON(b []byte) error {
 	names := map[string]bool{}
 	for _, m := range []map[string]jsontext.Value{in.Dependencies, in.Dev, in.Optional, in.Peer} {
 		for name := range m {
-			names[name] = true
+			if names[name] = true; len(names) > MaxPins {
+				return &Error{Reason: tooMany} // before they are sorted
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {

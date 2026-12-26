@@ -18,7 +18,9 @@ import (
 var readers = map[string]func([]byte) ([]Pin, error){
 	"go.mod": GoMod, "go.work": GoWork, "go.sum": GoSum, "modules.txt": ModulesTxt, "x.go": GoImports, "package-lock.json": NPMLock, "package.json": PackageJSON,
 	"RECORD": recordOf("a-1.0.dist-info"), "deep RECORD": recordOf(strings.Repeat("d/", 450) + "a-1.0.dist-info"), "pyvenv.cfg": PyVenv,
-	"RECORD in a long folder": func(b []byte) ([]Pin, error) { return Record(strings.Repeat("d", 990)+"/a-1.0.dist-info/RECORD", b) },
+	"RECORD in a long folder": func(b []byte) ([]Pin, error) {
+		return Record("d/"+strings.Repeat("d", 988)+"/a-1.0.dist-info/RECORD", b)
+	},
 }
 
 // repeated is head, then unit as often as it fits in 16 MiB, then tail.
@@ -79,6 +81,9 @@ const (
 	other = `{"lockfileVersion":3,"x":`
 	all   = MaxFile
 )
+
+// outside is the start of a lockfile whose packages lie in a folder with a long name beside the project.
+var outside = lock1 + `"l":{"version":"file:../` + strings.Repeat("n", 980) + `","dependencies":{`
 
 // hostiles are files made to take time or memory. want is what the reader gives: the number of its pins, or its error.
 var hostiles = []struct {
@@ -168,6 +173,8 @@ var hostiles = []struct {
 		`","dependencies":{`+numbered("", `"%d":{},`, `"z":{}`, 2000)()+"}},", `"z":{}}}`, 199), "too_many"},
 	{"package-lock.json", "the same with packages that packages has too", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"`+strings.Repeat("n", 980)+`/node_modules/%d":{},`,
 		`"":{}},"dependencies":{`, 2000)(), `"l%d":{"version":"file:`+strings.Repeat("n", 980)+`","dependencies":{`+numbered("", `"%d":{},`, `"z":{}`, 2000)()+"}},", `"z":{}}}`, 198), "2200 pins"},
+	{"package-lock.json", "a folder outside the project with many packages", numbered(outside, `"%d":{"requires":{"1":""}},`, `"z":{}}}}}`, 199_000), "too_many"},
+	{"package-lock.json", "the same with most of the paths that fit", numbered(outside, `"%d":{"requires":{"1":""}},`, `"z":{}}}}}`, 66_000), "66002 pins"},
 	{"package-lock.json", "all pins below 60 packages", nested(60, "a", `"%d":{"version":"1.0.0"},`, 70_000), "70061 pins"},
 	{"package-lock.json", "all pins with a path near 1,024 bytes", nested(4, strings.Repeat("n", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 63_000), "63005 pins"},
 	{"package-lock.json", "all pins with such a path in upper case", nested(4, strings.Repeat("N", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 63_000), "63005 pins"},
@@ -207,7 +214,8 @@ var hostiles = []struct {
 	{"RECORD", "paths that leave", repeated("", "../../../../x,,\n", ""), "too_many at line 200001"},
 	{"RECORD", "lines", repeated("", "\n", ""), "syntax at line 1"},
 	{"deep RECORD", "all its pins", numbered("", "%d,,\n", "", 71_000), "71000 pins"},
-	{"RECORD in a long folder", "paths that leave", repeated("", "..,,\n", ""), "too_many at line 200001"},
+	{"RECORD in a long folder", "paths that leave", repeated("", "../..,,\n", ""), "too_many at line 200001"},
+	{"RECORD in a long folder", "all its pins, each with a short path", filled("", "..,%0*d,\n", "", 200_000), "200000 pins"},
 
 	{"pyvenv.cfg", "all its pins", repeated("home = /usr/bin\n", "a=b\n", ""), "1 pins"},
 	{"pyvenv.cfg", "lines", repeated("home = /usr/bin\n", "\n", ""), "1 pins"},
