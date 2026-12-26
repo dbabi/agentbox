@@ -50,20 +50,24 @@ type ownCall struct {
 	cedar   policy.Decision // Run, or Ask for memory.write and memory.forget
 	opID    string          // of the INTENT: effect's, or rootd's after forward
 	receipt time.Time
+	after   func(sent bool) // what the handler leaves for when its reply has left, or couldn't
 
 	s     *Server
 	set   *policy.Set
 	line  int  // the length of the request's line, for forward
 	again bool // the path may run once more
-	stale bool // effect asks for that: the task's taint has moved since the view
+	stale bool // the handler asks for that: the task's taint has moved since the view (effect), or it has waited (wait)
 }
 
 // runOwn answers op o, once the task is live and args pass the schema: the scan for the task's canary, the taint view, the
 // op's item, Cedar, the risk of a memory write, the handler, the check of its result and the floor of a miss. A Cedar Deny
 // ends it before the handler. If effect finds the view out of date, it starts once more at the view, so that the lookup,
 // Cedar and the handler see the task's new taint.
-func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line int, receipt time.Time, gd func(ops.Denial, string) []byte) []byte {
+func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line int, receipt time.Time, gd func(ops.Denial, string) []byte, after *func(bool)) []byte {
 	refuse := func(d ops.Denial) []byte {
+		if d.Op == "" { // countWrite's
+			d = d.For(o.Name)
+		}
 		switch {
 		case d.By == "floor": // rootd has recorded and timed it (forward)
 		case slices.Contains([]string{ops.InvalidArgs.String(), ops.TaskEnded.String(), ops.BrokerUnavailable.String()}, d.Code):
@@ -106,6 +110,7 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 		}
 		c := &ownCall{ctx: t.ctx, t: t, o: o, args: args, item: item, view: sn.view, cedar: d, receipt: receipt, s: s, set: set, line: line, again: again}
 		result, den := own[o.Name](c)
+		*after = c.after
 		switch {
 		case c.stale:
 			continue

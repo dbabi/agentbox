@@ -101,6 +101,9 @@ type Server struct {
 	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
 	// says that memory.db can't be read now. nil, until memory sets it (#34), is such an error.
 	FactHolds func(id string) (bool, error)
+	// Budgets is budgets.toml ("" is budgets.Path): the limits of the bus, which each write reads, and how long a task's row
+	// stays, which each sweep does.
+	Budgets string
 	// Purge, if set, answers rootd's cache.purge{agent}: the proxy's Go module cache (§6.2). Unset, it is an unknown call.
 	Purge func(agent string) error
 	// Revoked, if set, runs after a revoke has closed the task's socket and connections (the cache's fills, §6.2).
@@ -194,6 +197,10 @@ type task struct {
 	// ctx ends with the task: a handler that waits (own.go) stops then
 	ctx    context.Context
 	cancel context.CancelFunc
+	// unwait ends the task's one open wait on the bus (bus.go), and seen is what its last read of each bus task showed it;
+	// mu guards both
+	unwait context.CancelFunc
+	seen   map[string]shown
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
@@ -567,23 +574,24 @@ func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
 	return d
 }
 
-// call is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
+// exchange is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
 // takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
 // field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
 // an op no agent may call and one agentboxd doesn't run yet. An op that agentboxd runs itself goes on in runOwn (own.go).
 // Of the others, which rootd runs, a Read or Coordination Deny is the gate's answer, at its reply floor; a Safe, live or
 // os request goes to rootd with Cedar's outcome whatever it is, and one that fails the schema or whose line is past its
 // cap with outcome run, so rootd sees each of their denials (the witness check, §5.6, #615). Each carries the length of
-// its line, which the floor holds to the same cap.
-func (s *Server) call(t *task, line []byte) []byte {
-	b := s.answer(t, line)
+// its line, which the floor holds to the same cap. after is what has to wait until the reply has left, or couldn't: a bus
+// task that ended itself is stopped only then (bus.go). It is nil for most requests.
+func (s *Server) exchange(t *task, line []byte) (reply []byte, after func(sent bool)) {
+	reply = s.answer(t, line, &after)
 	if observeCall != nil {
-		observeCall(line, b)
+		observeCall(line, reply)
 	}
-	return b
+	return reply, after
 }
 
-// observeCall sees each request line call answers, and its reply. It is nil but in this package's tests, whose outcome
+// observeCall sees each request line exchange answers, and its reply. It is nil but in this package's tests, whose outcome
 // recorder checks every reply with the in-task checks (#26, X-G2).
 var observeCall func(line, reply []byte)
 
@@ -605,7 +613,7 @@ func taskOp(t *task, o ops.Op, args any, set *policy.Set, line int, receipt time
 		"receivedAt": (receipt.UnixMicro() + 999) / 1000}, cedar
 }
 
-func (s *Server) answer(t *task, line []byte) (reply []byte) {
+func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) {
 	receipt := time.Now()
 	var r rpcReq
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -656,7 +664,7 @@ func (s *Server) answer(t *task, line []byte) (reply []byte) {
 		return gd(aerr.Denial(o.Name, "gate"), "gate.schema")
 	}
 	if own[o.Name] != nil {
-		return s.runOwn(t, r, o, args, len(line), receipt, gd)
+		return s.runOwn(t, r, o, args, len(line), receipt, gd, after)
 	}
 	if !o.Rootd {
 		return gd(ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}), "gate.not_built")

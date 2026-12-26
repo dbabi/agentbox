@@ -46,6 +46,15 @@ var appendixD = sync.OnceValue(func() *policy.Set {
 	return s
 })
 
+// call is exchange for a test with no socket. The reply counts as sent.
+func (s *Server) call(t *task, line []byte) []byte {
+	b, after := s.exchange(t, line)
+	if after != nil {
+		after(true)
+	}
+	return b
+}
+
 // newServer registers T1 (agent claude, chain [human:boxadmin, agent:claude]) on a new Server with a state.db, Appendix D
 // in force and no reply floor; each set runs first, since T1's accept loop reads the Server's fields.
 func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...func(*Server)) (*Server, *task) {

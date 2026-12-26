@@ -306,6 +306,17 @@ func Drop(tx *sql.Tx, before int64) error {
 // work that others send to an agent uses up no limit of its own tasks.
 type Pair struct{ Agent, First string }
 
+// PairOf is agent's pair in a task with chain.
+func PairOf(agent string, chain []string) Pair {
+	p := Pair{Agent: agent}
+	for _, m := range chain {
+		if first, ok := strings.CutPrefix(m, "agent:"); ok && p.First == "" {
+			p.First = first
+		}
+	}
+	return p
+}
+
 // Bytes is what the pair has stored: the prompts that it sent, and what its tasks said. It reads no text, only its length.
 func (p Pair) Bytes(q Row) (n int64, err error) {
 	const first = `(SELECT value FROM json_each(tasks.chain) WHERE value LIKE 'agent:%' ORDER BY key LIMIT 1) = 'agent:' || ?2`
