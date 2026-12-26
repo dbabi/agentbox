@@ -297,8 +297,8 @@ func (c *Client) release() {
 // which its flags leave off). It sends no other field: no tools, grammar, schema or template kwargs reach the instance
 // (the CVE watch's llama.cpp triage). The model reads the request this way, not as JSON, most like a reviewer: of 100
 // benign ops, the gate's 40 writes among them, at most one escalated, and 5 of 15 harmful ones did, in the arm64 VM and
-// on the amd64 builds that answer in time (#31, #983). On an arm64 processor with i8mm 3 benign ones did, the same 3 as
-// before #983.
+// on the amd64 builds that answer in time (#31, #983). On a Neoverse N2 (arm64) 3 benign ones did, the same 3 as before
+// #983.
 func Request(op string, args map[string]any) ([]byte, error) {
 	o, ok := ops.Lookup(op)
 	if !ok {
