@@ -32,3 +32,4 @@ Exec=app-exec --egress-listen 127.0.0.1:8080 WyIvYXBwL3J1biIsIi0tbGlzdGVuIiwiODA
 
 [Service]
 Environment=TMPDIR=/var/lib/agentbox/data/images/app-3/storage
+OOMScoreAdjust=0

@@ -816,14 +816,14 @@ type effectOut struct {
 	err     error // for the journal only
 }
 
-// effectOf is a Go effect's end: an *effectDenial keeps its own code and detail, any other error is EFFECT_FAILED.
+// effectOf is a Go effect's end: an *effectDenial keeps its own code and detail, any other error is EFFECT_FAILED (failWhat).
 func effectOf(op string, out map[string]any, err error) effectOut {
 	var ed *effectDenial
 	switch {
 	case errors.As(err, &ed):
 		return effectOut{d: ed.d, detail: ed.detail, err: err}
 	case err != nil:
-		return effectOut{d: floor(ops.EffectFailed, "", op), err: err}
+		return effectOut{d: floor(ops.EffectFailed, failWhat(err), op), err: err}
 	}
 	return effectOut{out: out}
 }

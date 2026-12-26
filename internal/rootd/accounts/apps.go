@@ -160,6 +160,12 @@ func liveApp(q querier, where string, args ...any) (App, error) {
 	return a, err
 }
 
+// LiveApps is how many apps are live: each holds a part of RAM, whether its pod runs or not (AppSliceDropIn).
+func LiveApps(q querier) (n int, err error) {
+	err = q.QueryRow(`SELECT count(*) FROM apps WHERE state!='retired'`).Scan(&n)
+	return n, err
+}
+
 // Alloc allocates app M for the active agent ownerN, named owner, in tx: M is one more than the largest app id, retired
 // ones included, at most 999 (§4.1). It writes the ids row, named <owner>/<app>, and the apps row, in state building.
 // Only #748's effect and the AGENTBOX_TEST_APPS hook call it; the account step (EnsureAppStore, then reconcile) follows

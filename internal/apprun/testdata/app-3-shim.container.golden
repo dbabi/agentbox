@@ -24,3 +24,4 @@ Exec=app-shim --port 8000
 
 [Service]
 Environment=TMPDIR=/var/lib/agentbox/data/images/app-3/storage
+OOMScoreAdjust=0
