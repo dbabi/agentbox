@@ -65,9 +65,10 @@
 #          one ntfy alert, and status says decide is off. On the real instance again, with a loop on every CPU in the
 #          slice of an agent's tasks and one in that of its app, agentboxd starts again and decide stays on, a late
 #          answer being an ask, and so it does with an app that takes the CPUs only while decide answers. After a reboot
-#          with both loops running from before agentboxd's start it is on too. The model goes again after. The chain
-#          verifies. For a failed latency check, the log lists each slow call, the VM's CPU pressure and the model's
-#          time a prompt token, and .vm/decide-hostload.txt the host's load every 10 s.
+#          with both loops running from before agentboxd's start it is on too. With the loops gone, agentboxd finds the
+#          box as it was at first; one within 100 ms of the limit may come out either way each time. The model goes again
+#          after. The chain verifies. For a failed latency check, the log lists each slow call, the VM's CPU pressure and
+#          the model's time a prompt token, and .vm/decide-hostload.txt the host's load every 10 s.
 # After the last stage, agent remove takes gt, gc and decide's dt, dx and df off the box: host-gates runs its later
 # gates there, and quota-ntfy's expect no agent.
 # PASS/FAIL lines go to .vm/agentboxd-gate.txt, command output to .vm/agentboxd-gate.log; exit 1 on any FAIL.

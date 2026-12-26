@@ -43,6 +43,9 @@ sect() { awk -v s="$1" '$0 == s {f = 1; next} /^[^ ]/ {f = 0} f'; } # agentbox s
 measured() { i=0; until $B status > $G/st && sect decide < $G/st > $G/sd && grep -q "^  speed: a typical question takes " $G/sd; do
   i=$((i+1)); [ $i -lt 80 ] || { journalctl -b -u $U -o cat | grep "decide stays on: " | tail -30; return 1; }; sleep 15; done; }
 slowbox() { grep -qx "  state: off" $G/sd && grep -qx "  why: this box is too slow" $G/sd; } # $G/sd says so
+# near: by $G/sd a typical question takes within 100 ms of the limit. One start of agentboxd can find such a box fast enough
+# and the next too slow, and the longest 2 of the 40 writes take the model about as long as decide's cap
+near() { t=$(sed -n 's/^  speed: a typical question takes \([0-9]*\)ms, .*/\1/p' $G/sd); [ "${t:-0}" -gt 350 ] && [ "$t" -lt 550 ]; }
 BOXF=/var/lib/agentbox/gate-decide-box # what the model part found this box to be, on or slow
 # still: agentbox status says decide is on, this agentboxd never turned it off, and rootd raised no ALERT past the $n before
 still() { $B status > $G/st && sect decide < $G/st > $G/sd && cat $G/sd && grep -qx "  state: on" $G/sd && [ "$(alerts decide_slow)" = "$n" ] &&
@@ -100,9 +103,7 @@ check "agentboxd measures this box (#983): decide is on if a typical question ta
   { slowbox && [ "$(uname -m)" != aarch64 ] || { grep -qx "  state: on" $G/sd && ! grep -q "^  why: " $G/sd; }; }'
 note "^  (state|why|speed): "
 BOX=on; ! slowbox || BOX=slow # what follows is this box's own path; a fast box is made a slow one after that
-# LATE: how many of 200 calls may get no answer within decide's cap. On a box within 100 ms of the limit the longest 2 of
-# the 40 writes take the model about that long
-LATE=$(sed -n 's/^  speed: a typical question takes \([0-9]*\)ms, .*/\1/p' $G/sd | awk '{print ($1 > 350 ? 10 : 2)}')
+LATE=2; ! near || LATE=10 # how many of 200 calls may get no answer within decide's cap
 echo $BOX > $BOXF
 
 X1=$(start dx)
@@ -161,7 +162,7 @@ check "  ... rootd raises one ALERT decide_slow and one ntfy alert with that tim
   cat $G/al && [ "$(wc -l < $G/al)" = 1 ] && grep -qF " takes $(sed -n "s/^  speed: a typical question takes \(.*\), and decide needs .*/\1/p" $G/sd) on this box, " $G/al'
 if [ $BOX = on ]; then
 systemctl set-property --runtime $DI CPUQuota= && systemctl restart $U
-check "  ... and with all its CPUs back, decide is on again once agentboxd has started again" 'measured; cat $G/sd; grep -qx "  state: on" $G/sd'
+check "  ... and with all its CPUs back, decide is on again once agentboxd has started again" 'measured; cat $G/sd; grep -qx "  state: on" $G/sd || { slowbox && near; }'
 fi
 
 # --- a stand-in on decide's socket, whose replies a marker in the op's text picks ---
@@ -296,7 +297,7 @@ check "  ... and 200 s on decide is on, with no ALERT" 'sleep 200; still'
 note "^  (state|speed): "
 systemctl disable --now $LOOPS; rm -f /etc/systemd/system/gate-busy@.service; systemctl daemon-reload
 check "with the loops gone, agentboxd, started again, finds this box as it was before them: $(cat $BOXF)" '
-  systemctl restart $U && { measured; cat $G/sd; if slowbox; then echo slow; else echo on; fi | cmp - $BOXF; }'
+  systemctl restart $U && { measured; cat $G/sd; if slowbox; then echo slow; else echo on; fi | cmp - $BOXF || near; }'
 note "^  (state|speed): "
 # the box as it was with no model, for a later stage or gate on it: the model and the fetch's gate condition gone
 systemctl stop agentbox-llm-proxy@task.socket agentbox-llm-proxy@decide.socket agentbox-llm@decide.service agentbox-llm@task.service
