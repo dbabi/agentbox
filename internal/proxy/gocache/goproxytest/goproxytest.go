@@ -57,6 +57,7 @@ type Server struct {
 	gone    map[string]bool // path@version: 410 for every file
 	unlog   map[string]bool // path@version: served, but never in the checksum log
 	delay   time.Duration   // before each module file reply
+	slowed  chan struct{}   // closed by the next Slow, which ends the delay of the replies that wait
 	rate    int64           // bytes per second of a module file reply; 0: no limit
 	log     []string
 
@@ -227,11 +228,15 @@ func (s *Server) Unlogged(path, version string, on bool) {
 	s.unlog[path+"@"+version] = on
 }
 
-// Slow delays each module file reply by d and sends it at rate bytes per second (0: no limit).
+// Slow delays each module file reply by d and sends it at rate bytes per second (0: no limit). A reply that an earlier
+// Slow delays goes on at once.
 func (s *Server) Slow(d time.Duration, rate int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.delay, s.rate = d, rate
+	if s.slowed != nil {
+		close(s.slowed)
+	}
+	s.delay, s.rate, s.slowed = d, rate, make(chan struct{})
 }
 
 // Log returns every request served since the last Log, and clears it: "GET /example.com/a/@v/v1.0.0.zip" for the
@@ -293,7 +298,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	delay, rate := s.delay, s.rate
+	delay, rate, slowed := s.delay, s.rate, s.slowed
 	s.mu.Unlock()
 	if strings.HasPrefix(p, "/sumdb/") { // the live proxy.golang.org answers every path under it so (#445)
 		http.Error(w, "not found", http.StatusNotFound)
@@ -349,7 +354,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			data = slices.Clone(data)
 			data[len(data)-1] ^= 1
 		}
-		time.Sleep(delay)
+		select {
+		case <-time.After(delay):
+		case <-slowed:
+		case <-r.Context().Done(): // the client hung up
+			return
+		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
 		send(w, data, rate)
 	default:

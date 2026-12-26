@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -176,6 +177,23 @@ func (x *fixture) fills(result string) []map[string]any {
 		}
 	}
 	return r
+}
+
+// downloading starts a fill that would take a minute, and returns once upstream has its request. x.up.Slow(0, 0) lets it
+// go on. st gets its status.
+func (x *fixture) downloading(t *testing.T, task, agent, line string) (st chan int) {
+	t.Helper()
+	x.up.Log()
+	x.up.Slow(time.Minute, 0)
+	st = make(chan int, 1)
+	go func() { s, _ := x.do(t, task, agent, line); st <- s }()
+	for i := 0; x.moduleGets() == 0; i++ {
+		if i == 2000 {
+			t.Fatal("the fill sent upstream no request")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return st
 }
 
 func (x *fixture) moduleGets() int {
@@ -478,25 +496,29 @@ func TestByteCapAndSlotWait(t *testing.T) {
 	}
 
 	y := newFixture(t)
-	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
-	s, _ := y.c.store("ga")
-	y.up.Slow(time.Second, 0)
-	slow := make(chan int)
-	go func() { st, _ := y.do(t, "T1", "ga", zipA); slow <- st }()
-	for i := 0; len(s.slots) == 0; i++ {
-		if i == 200 {
-			t.Fatal("the slow fill never took the slot")
+	y.lim.Slots = 1                       // the store takes its slots when it opens
+	synctest.Test(t, func(t *testing.T) { // the clock goes on only while the fill waits for its slot
+		s, err := y.c.store("ga")
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(5 * time.Millisecond)
+		s.slots <- struct{}{}
+		t0 := time.Now()
+		if st, _ := y.do(t, "T3", "ga", modA); st != 404 || time.Since(t0) != y.lim.SlotWait {
+			t.Errorf("a fill with no slot within the wait: %d after %v", st, time.Since(t0))
+		}
+		<-s.slots
+		y.c.Close() // this store's channels are the bubble's, and T3's: nothing outside may use them
+	})
+	y.lim.SlotWait = 100 * time.Millisecond
+	slow := y.downloading(t, "T1", "ga", zipA)
+	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
+		t.Errorf("a fill with its slot held: %d", st)
 	}
-	t0 := time.Now()
-	if st, _ := y.do(t, "T1", "ga", modA); st != 404 || time.Since(t0) < 100*time.Millisecond || time.Since(t0) > 900*time.Millisecond {
-		t.Errorf("a fill with no slot within the wait: %d after %v", st, time.Since(t0))
-	}
+	y.up.Slow(0, 0) // the slow fill goes on
 	if st := <-slow; st != 200 {
 		t.Errorf("the slow fill: %d", st)
 	}
-	y.up.Slow(0, 0)
 	if st, _ := y.do(t, "T1", "ga", modA); st != 200 {
 		t.Errorf("once the slot is free: %d", st)
 	}
@@ -728,10 +750,7 @@ func TestPurgeRevokeSweep(t *testing.T) {
 		t.Fatal("no purge record")
 	}
 	// a slow upstream: the task is revoked mid-download
-	x.up.Slow(time.Second, 0)
-	done := make(chan int)
-	go func() { st, _ := x.do(t, "T1", "ga", zipA1); done <- st }()
-	time.Sleep(300 * time.Millisecond)
+	done := x.downloading(t, "T1", "ga", zipA1)
 	x.mu.Lock()
 	x.live["T1"] = false
 	x.mu.Unlock()
@@ -1109,11 +1128,21 @@ func TestFailedFillsAudited(t *testing.T) {
 	// two misses of one key at once: one fill and one record; a record auditd refuses still leaves a bare 404
 	x.up.Alter("example.com/a", "v1.1.0", "zip", true)
 	x.up.Slow(300*time.Millisecond, 0)
-	var wg sync.WaitGroup
-	for range 2 {
-		wg.Go(func() { miss("T1", zipA1) })
+	for i := 0; ; i++ {
+		x.up.Log()
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { miss("T1", zipA1) })
+		}
+		wg.Wait()
+		if x.moduleGets() == 1 {
+			break
+		}
+		if i == 20 {
+			t.Fatal("two misses at once never shared a fill")
+		}
+		n += 2 // the machine stood still, so the first fill had ended when the other miss came: two fills, two records
 	}
-	wg.Wait()
 	want("T1", "example.com/a@v1.1.0.zip", "sum_mismatch")
 	x.up.Slow(0, 0)
 	x.nack["CACHE"] = true
@@ -1122,10 +1151,7 @@ func TestFailedFillsAudited(t *testing.T) {
 	x.up.Alter("example.com/a", "v1.1.0", "zip", false)
 
 	// the task's revoke during the download
-	x.up.Slow(time.Second, 0)
-	done := make(chan int)
-	go func() { st, _ := x.do(t, "T2", "ga", zipA); done <- st }()
-	time.Sleep(300 * time.Millisecond)
+	done := x.downloading(t, "T2", "ga", zipA)
 	x.mu.Lock()
 	x.live["T2"] = false
 	x.mu.Unlock()
@@ -1162,19 +1188,11 @@ func TestFailedFillsAudited(t *testing.T) {
 	// no fill slot within the wait
 	y := newFixture(t)
 	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
-	s, _ := y.c.store("ga")
-	y.up.Slow(time.Second, 0)
-	slow := make(chan int)
-	go func() { st, _ := y.do(t, "T1", "ga", zipA); slow <- st }()
-	for i := 0; len(s.slots) == 0; i++ {
-		if i == 200 {
-			t.Fatal("the slow fill never took the slot")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	slow := y.downloading(t, "T1", "ga", zipA)
 	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
 		t.Errorf("a fill with no slot within the wait: %d", st)
 	}
+	y.up.Slow(0, 0) // the slow fill goes on
 	if st := <-slow; st != 200 {
 		t.Errorf("the slow fill: %d", st)
 	}
@@ -1185,7 +1203,6 @@ func TestFailedFillsAudited(t *testing.T) {
 	}
 
 	// a checksum database lookup that fails (its notes don't verify with this key), in a store with no tree state yet
-	y.up.Slow(0, 0)
 	y.c.cfg.Key = SumKey
 	if st, _ := y.do(t, "T2", "gb", zipA1); st != 404 {
 		t.Errorf("a failed lookup: %d", st)
@@ -1205,14 +1222,7 @@ func TestFailedFillsAudited(t *testing.T) {
 		}
 	}
 	y.c.cfg.Free = func(string) (int64, error) { return 100 << 30, nil }
-	y.up.Slow(time.Second, 0)
-	go func() { st, _ := y.do(t, "T3", "ga", zipA1); slow <- st }()
-	for i := 0; len(s.slots) == 0; i++ {
-		if i == 200 {
-			t.Fatal("the slow fill never took the slot")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	slow = y.downloading(t, "T3", "ga", zipA1)
 	y.mu.Lock()
 	y.live["T3"] = false
 	y.mu.Unlock()
