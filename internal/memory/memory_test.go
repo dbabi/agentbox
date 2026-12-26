@@ -196,6 +196,15 @@ func TestOpenLater(t *testing.T) {
 			"Holds":  func() error { _, err := s.Holds("op_1"); return err },
 			"Sweep":  func() error { return s.Sweep(t0) },
 			"Retire": func() error { return s.Retire("claude", "claude#1") },
+			"List":   func() error { _, _, err := s.List("", true, "", t0, func(Fact, int64) bool { return true }); return err },
+			"Get":    func() error { _, err := s.Get("fact_1"); return err },
+			"Counts": func() error { _, err := s.Counts(t0); return err },
+			"Release": func() error {
+				return s.Release(context.Background(), "fact_1", "", "", t0, func(Fact) (string, error) { return "", nil })
+			},
+			"Reject":    func() error { return s.Reject(context.Background(), "fact_1", "", t0) },
+			"Purge":     func() error { return s.Purge(context.Background(), "fact_1", "", t0) },
+			"EndPurges": func() error { _, err := s.EndPurges(context.Background()); return err },
 		}
 		for name, use := range uses {
 			if err := use(); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -212,7 +221,7 @@ func TestOpenLater(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, use := range uses {
-			if err := use(); err != nil {
+			if err := use(); err != nil && !errors.Is(err, ErrNoFact) {
 				t.Errorf("%s, once it can be opened: %s: %v", c.path, name, err)
 			}
 		}
@@ -223,6 +232,9 @@ func TestOpenLater(t *testing.T) {
 	var none *Store
 	if _, err := none.Read(context.Background(), own, Reader{Now: clock(t0)}, "word"); err == nil {
 		t.Error("a store that isn't there answers a read")
+	}
+	if err := none.Purge(context.Background(), "fact_1", "", t0); err == nil || errors.Is(err, ErrNoFact) {
+		t.Errorf("a store that isn't there answers a purge: %v", err)
 	}
 }
 
