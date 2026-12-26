@@ -150,7 +150,8 @@ check "30 honest clean tasks ran and ended" '[ "$(grep -c "^task_" $G/honest.ids
 T=$(head -1 $G/honest.ids)
 check "  ... each got each denial: DENIED_POLICY by cedar, the floor's, an ask, NOT_FOUND_OR_NOT_OWNED, the floor's CAP_REACHED for the long line, and the gate's UNKNOWN_OP, INVALID_ARGS and MEMORY_QUARANTINED" '
   for k in $(seq 30); do o=$(out h$k); for c in "\"code\":\"DENIED_POLICY\"" "\"by\":\"floor\"" "\"code\":\"NEEDS_SIGNATURE\"" "\"code\":\"NOT_FOUND_OR_NOT_OWNED\"" \
-    "\"code\":\"CAP_REACHED\",\"by\":\"floor\"" "\"code\":\"UNKNOWN_OP\"" "\"code\":\"INVALID_ARGS\",\"by\":\"gate\""; do echo "$o" | grep -qF "$c" || { echo "h$k lacks $c"; exit 1; }; done
+    "\"code\":\"CAP_REACHED\",\"by\":\"floor\"" "\"code\":\"INVALID_ARGS\",\"by\":\"gate\""; do echo "$o" | grep -qF "$c" || { echo "h$k lacks $c"; exit 1; }; done
+    sed -n 7p $WS/$AG/.out/h$k/gc | grep -qF "\"code\":\"UNKNOWN_OP\"" || { echo "h$k: agent.add is no UNKNOWN_OP"; exit 1; }
     sed -n 1p $WS/$AG/.out/h$k/mcp | grep -F "\\\"code\\\":\\\"MEMORY_QUARANTINED\\\",\\\"by\\\":\\\"gate\\\"" | grep -qF "\"isError\":false" || { echo "h$k: no quarantined fact"; exit 1; }
     [ "$(echo "$o" | grep -c "BROKER_UNAVAILABLE")" = 0 ] || { echo "h$k: a reply failed the in-task check"; exit 1; }; done'
 check "  ... and its two repo.push replies carry one id, which rootd counted twice" '
