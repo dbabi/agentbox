@@ -1,7 +1,7 @@
 #!/bin/sh
 # Milestone 4 session-home gate (PLAN.md row 5-6, ARCHITECTURE.md §4.2 Interactive sessions, §4.3) on the local
 # QEMU VM, none mode, through the real rootd, auditd and ntfy.
-#   hack/attach-gate.sh [install|checks ...]   default: both, in order
+#   hack/attach-gate.sh [install|checks|readonly ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd's agent.attach arrives the
 #          real way (make release, install.sh).
 # checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (hack/clis.sh's
@@ -76,6 +76,12 @@
 #          ends rootd: systemd has it back within 15 s, a running task runs on, and a live session ends, its block kept
 #          until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no session unit is left; the
 #          chain verifies.
+# readonly A process at its memory limit that writes can turn the disk read-only in two ways (#936). While something drops
+#          the page of btrfs's first super block all the time, ten in turn sync a file until the kernel kills them: the
+#          page stays, so none does it the first way. With rootd stopped nothing holds the page, and they do. Then health
+#          restarts the box, rootd still stopped. The next boot takes writes, and says why with one alert, one audit
+#          record and the kernel's words in health's journal. Once more, within the hour, the box stays up read-only, and
+#          is back after a restart by hand.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -746,10 +752,19 @@ check "#979 agent remove of big, with such a chain in its workspace and in its s
 check "the audit chain verifies" '$B audit verify'
 check "no session unit or container is left and no unit failed" '[ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ] &&
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'
-# #936: each fsync writes the page of btrfs's first super block. While something drops that page all the time, a process
-# at its memory limit syncs a file until the kernel kills it. Without rootd's hold on the page this leaves the disk
-# read-only until the next boot, so it is the last check
-cat >/tmp/gate-drop.py <<'PY'
+journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -i attach | tail -40
+tail -c 20000 /tmp/gate-check.log
+rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; for a in at big; do $B agent remove --name $a >/dev/null 2>&1 || :; done
+echo "fails=$fails"
+EOF
+  ;;
+readonly)
+  up
+  cat >"$VM/readonly.sh" <<'EOF'
+fails=0
+exec 2>&1
+check() { echo "== $1"; if (eval "$2") </dev/null; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+cat >/run/gate-drop.py <<'PY'
 import ctypes, os, signal, struct, sys
 f, r, s, n = os.open(sys.argv[1], os.O_RDONLY), struct.pack("2Q", 65536, 4096), ctypes.create_string_buffer(40), 0
 def end(*_): print("dropped %d times, gone %d times" % (n, gone)); sys.exit(gone > 0 or n < 1000)
@@ -758,7 +773,7 @@ while True:
   os.posix_fadvise(f, 65536, 4096, os.POSIX_FADV_DONTNEED); n += 1
   gone += ctypes.CDLL(None).syscall(451, f, r, s, 0) != 0 or struct.unpack("5Q", s.raw)[0] == 0  # cachestat(2)
 PY
-cat >/tmp/gate-hog.py <<'PY'
+cat >/run/gate-hog.py <<'PY'
 import ctypes, mmap, os, sys
 f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); os.ftruncate(f, 4096); m = mmap.mmap(f, 4096)
 if ctypes.CDLL(None).mlock(ctypes.byref(ctypes.c_char.from_buffer(m)), ctypes.c_size_t(4096)): sys.exit("mlock")  # so that only an fsync needs a page of the disk
@@ -769,18 +784,50 @@ while mem("current") + (1 << 20) < top: a[i] = 1; i += 4096
 while True: a[i] = 1; i += 4096; m[0] = i >> 12 & 255; os.fsync(f)
 PY
 kills() { dmesg | grep -c "Memory cgroup out of memory: Killed process .* (python3)"; }
-check "#936 ten processes in turn sync a file at their memory limit while the super block's page is dropped all the time: the kernel kills each, the page stays, and the disk is still writable" '
-  k=$(kills); python3 /tmp/gate-drop.py "$(findmnt -n -v -o SOURCE /)" >/tmp/gate-drop & d=$!
-  for i in $(seq 10); do systemd-run --quiet --wait --collect -p MemoryMax=64M -p MemorySwapMax=0 -p RuntimeMaxSec=60 python3 /tmp/gate-hog.py /var/tmp/gate-hog; done
-  kill $d; wait $d; r=$?; cat /tmp/gate-drop; echo "killed: $(( $(kills) - k ))"; dmesg | grep BTRFS | tail -3
-  [ $r = 0 ] && [ $(( $(kills) - k )) = 10 ] && touch /var/tmp/gate-hog && sync -f /var/tmp/gate-hog && rm /var/tmp/gate-hog'
-journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -i attach | tail -40
-tail -c 20000 /tmp/gate-check.log
-rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; for a in at big; do $B agent remove --name $a >/dev/null 2>&1 || :; done
+rw() { touch /var/tmp/gate-rw && sync -f /var/tmp/gate-rw; } 2>/dev/null
+# hogs N: up to N processes in turn, until the disk is read-only; r is 0 if the page stayed
+hogs() {
+  k=$(kills) n=0; python3 /run/gate-drop.py "$(findmnt -n -v -o SOURCE /)" >/run/gate-drop & d=$!
+  while [ $n -lt $1 ] && rw; do n=$((n+1)); systemd-run --quiet --wait --collect -p MemoryMax=64M -p MemorySwapMax=0 -p RuntimeMaxSec=60 python3 /run/gate-hog.py /var/tmp/gate-hog; done
+  kill $d; wait $d; r=$?; k=$(( $(kills) - k )); cat /run/gate-drop; echo "$n ran, the kernel killed $k"; dmesg | grep BTRFS | tail -8
+}
+H="journalctl -b -o cat -u agentbox-health.service"
+# health runs when this script says so
+systemctl stop agentbox-health.timer agentbox-health.service
+EOF
+  { cat "$VM/readonly.sh"; cat <<'EOF'
+check "#936 ten processes in turn sync a file at their memory limit while the super block's page is dropped all the time: the kernel kills each, and the page stays" '
+  hogs 10; [ $n -gt 0 ] && [ $k = $n ] && [ $r = 0 ] && ! dmesg | grep "get super block page"'
+systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
+check "#936 with rootd stopped nothing holds the page, and such a process turns the disk read-only" 'hogs 40; ! rw && findmnt -n -o VFS-OPTIONS,FS-OPTIONS /'
+systemctl start --no-block agentbox-health.service
 echo "fails=$fails"
 EOF
-  ;;
-*) die "unknown stage $s (install or checks)" ;;
+  } >"$VM/readonly-1.sh"
+  B=$(bootid)
+  guest <"$VM/readonly-1.sh"
+  T=$(date +%s)
+  if wait_boot "$B" 300; then log "PASS #936 health restarts the box: SSH answers again after $(( $(date +%s) - T )) s"
+  else log "FAIL #936 health restarts the box"; die "the box is still up, or down for good (see $LOG)"; fi
+  up
+  { echo "B=$B"; cat "$VM/readonly.sh"; cat <<'EOF'
+systemctl start agentbox-health.service; systemctl start agentbox-health.service
+check "#936 the disk takes writes again, and one alert, one audit record and the kernel's words in health's journal say why" '
+  $H; rw && [ "$($H | grep -c "^agentbox: alert sent: the box.s disk turned read-only, and the box was restarted")" = 1 ] &&
+  $H | grep -q "^agentbox: ALERT: the disk turned read-only in boot $B" && $H | grep "BTRFS.*forced readonly" && ! $H | grep "Killed process.*(" &&
+  for i in $(seq 30); do [ "$(cat /var/lib/agentbox/audit/seg-*.jsonl | grep -c "\"reason\":\"disk_readonly\"")" = 1 ] && break; sleep 1; done && [ $i -lt 30 ] &&
+  /var/lib/agentbox/current/bin/agentbox audit verify'
+systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
+check "#936 read-only once more within the hour, the box stays up" '
+  hogs 40; ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && /var/lib/agentbox/current/bin/agentbox os health; sleep 20; [ "$(systemctl is-system-running)" != stopping ]'
+echo "fails=$fails"
+EOF
+  } >"$VM/readonly-2.sh"
+  guest <"$VM/readonly-2.sh"
+  B=$(bootid); echo 'systemctl reboot --force' | root >>"$LOG" 2>&1 || :
+  if wait_boot "$B" 300 && echo 'touch /var/tmp/gate-rw && sync -f /var/tmp/gate-rw && rm -f /var/tmp/gate-*' | root >>"$LOG" 2>&1
+  then log "PASS #936 a restart by hand brings it back"; else log "FAIL #936 a restart by hand brings it back"; fi ;;
+*) die "unknown stage $s (install, checks or readonly)" ;;
 esac; done
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "attach gate: FAIL; see $OUT"; exit 1; }

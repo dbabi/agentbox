@@ -34,6 +34,7 @@ var alertKeys = map[string][]string{
 	"shared_stores_full": nil,                                            // #27
 	"task_image_failed":  {"release"},                                    // #757
 	"cli_below_floor":    {"task", "cli", "version", "floor", "release"}, // #122
+	"disk_readonly":      nil,                                            // #936
 }
 
 // connectKeys are a CONNECT record's: an app's tunnel the proxy opened (#750), which taints nothing, since an app is

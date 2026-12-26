@@ -403,12 +403,15 @@ var healthBox = struct {
 // stale grub.cfg. An unhealthy trial waits: the boot deadline falls back. A trial that runs with no deadline has nothing
 // that would, so this alerts and reboots into the committed generation itself (#741). It exits 0 unless it can't run, so a
 // not-yet-healthy trial never fails a unit. A run while a unit that writes /bootpart works is skipped, with exit 0, but
-// for its memory, disk and unit checks.
+// for its memory, disk and unit checks. A disk that turned read-only restarts the box (#936).
 func osHealth() error {
+	b := healthBox
+	if checkReadOnly() { // first, since the other checks write
+		return b.fallBack() // of a trial too
+	}
 	checkMemory() // also on a run that the lock skips
 	checkDisk()
 	checkUnits() // so is the unit check (#755)
-	b := healthBox
 	unlock, err := b.lock(false)
 	if errors.Is(err, gens.ErrLocked) {
 		fmt.Println(err) // the timer comes back
