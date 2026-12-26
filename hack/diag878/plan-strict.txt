@@ -1,0 +1,36 @@
+# NAME mode SECONDS INTERVAL trace|- MB/s tuning
+gap16.hog hog 30 0.5 trace 0 dirty 16; gaps
+gap16f.hog hog 30 0.5 trace 0 dirty 16; statflush; gaps
+base-1.hog hog 40 0.5 trace 0
+strict16-1.hog hog 40 0.5 trace 0 strict 16
+strict32-1.hog hog 40 0.5 trace 0 strict 32
+strict64-1.hog hog 40 0.5 trace 0 strict 64
+strict32b-1.hog hog 40 0.5 trace 0 strict 32 1
+base.100 hog 40 0.5 trace 100
+dirty16.100 hog 40 0.5 trace 100 dirty 16
+dirty32.100 hog 40 0.5 trace 100 dirty 32
+dirty16f.100 hog 40 0.5 trace 100 dirty 16; statflush
+strict16.100 hog 40 0.5 trace 100 strict 16
+strict32.100 hog 40 0.5 trace 100 strict 32
+strict64.100 hog 40 0.5 trace 100 strict 64
+strict32b.100 hog 40 0.5 trace 100 strict 32 1
+base.inf hog 40 0.5 trace 0 OPTS="-p MemoryMax=infinity"
+dirty32.inf hog 40 0.5 trace 0 dirty 32; OPTS="-p MemoryMax=infinity"
+strict16.inf hog 40 0.5 trace 0 strict 16; OPTS="-p MemoryMax=infinity"
+strict32.inf hog 40 0.5 trace 0 strict 32; OPTS="-p MemoryMax=infinity"
+base.m200 hog 40 0.5 trace 0 OPTS="-p MemoryMax=200M"
+strict32.m200 hog 40 0.5 trace 0 strict 32; OPTS="-p MemoryMax=200M"
+base.loop loop 75 0.5 trace 0
+strict16.loop loop 75 0.5 trace 0 strict 16
+strict32.loop loop 75 0.5 trace 0 strict 32
+strict64.loop loop 75 0.5 trace 0 strict 64
+s-base speed 0 0 - 0
+s-strict16 speed 0 0 - 0 strict 16
+s-strict32 speed 0 0 - 0 strict 32
+s-strict64 speed 0 0 - 0 strict 64
+base-2.hog hog 40 0.5 - 0
+strict16-2.hog hog 40 0.5 - 0 strict 16
+strict32-2.hog hog 40 0.5 - 0 strict 32
+base-3.hog hog 40 0.5 - 0
+strict16-3.hog hog 40 0.5 - 0 strict 16
+strict32-3.hog hog 40 0.5 - 0 strict 32
