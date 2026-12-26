@@ -215,6 +215,10 @@ func TestOpenLater(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	var none *Store
+	if _, err := none.Read(context.Background(), own, Reader{Now: t0}, "word"); err == nil {
+		t.Error("a store that isn't there answers a read")
+	}
 }
 
 // #34: each limit counts in the transaction that stores the fact: the last fact that fits is stored, and the next one gets
@@ -573,6 +577,44 @@ func TestOrder(t *testing.T) {
 	if len(shared) != 2 || slices.Equal(shared, before) {
 		t.Errorf("one index for all gives the same order, %q, so this test shows nothing", shared)
 	}
+}
+
+// #34: an agent searches one at a time, and all agents together two. A further search waits until one of them ends, or gives
+// up when its task does. A read without a word builds no index, so it doesn't wait.
+func TestTurns(t *testing.T) {
+	s := open(t)
+	put(t, s, a(in("project/site"), released, says("t", "nginx")))
+	search := func(agent, query string, waits bool) {
+		t.Helper()
+		ctx, cancel := t.Context(), func() {}
+		if waits {
+			ctx, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
+		}
+		defer cancel()
+		p, err := s.Read(ctx, "project/site", Reader{Agent: agent, Now: t0}, query)
+		if waits != errors.Is(err, context.DeadlineExceeded) || !waits && (err != nil || len(p.Facts) != 1) {
+			t.Errorf("%s searches for %q: %d facts, %v; it should wait: %v", agent, query, len(p.Facts), err, waits)
+		}
+	}
+	turn := func(agent string) func() {
+		t.Helper()
+		end, err := s.turn(t.Context(), agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return end
+	}
+	first := turn("claude#1")
+	search("claude#1", "nginx", true)
+	search("claude#1", "", false)
+	search("codex#2", "nginx", false)
+	second := turn("codex#2")
+	search("gemini#3", "nginx", true)
+	first()
+	search("gemini#3", "nginx", false)
+	search("claude#1", "nginx", false)
+	second()
+	search("codex#2", "nginx", false)
 }
 
 // #34: no text of a query is an SQL error, and behind a stored word each of them finds that fact.

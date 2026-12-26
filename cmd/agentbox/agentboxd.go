@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/gate"
 	"agentbox/internal/llm"
 	"agentbox/internal/mcp"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd"
@@ -57,6 +58,7 @@ func cmdAgentboxd(args []string) error {
 	rootdSock := fs.String("rootd-socket", rootdGateSock, "rootd.sock, where gate requests go")
 	policyFile := fs.String("policy", policy.CustomPath, "the custom Cedar forbids agentboxd loads with Appendix D (another file only for tests)")
 	stateDB := fs.String("state-db", "/var/lib/agentbox/state/state.db", "the database with each task's prompt and result (another file only for tests)")
+	memoryDB := fs.String("memory-db", "/var/lib/agentbox/memory/memory.db", "the database with the facts of shared memory (another file only for tests)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -123,6 +125,12 @@ func cmdAgentboxd(args []string) error {
 	if err := s.UseState(db); err != nil {
 		return stateError(err)
 	}
+	facts, err := memory.Open(*memoryDB)
+	if err != nil { // no reason to stop the gate of every task
+		log.Printf("no operation on shared memory works, and each tries to open it again: %v", err)
+	}
+	defer facts.Close()
+	s.UseMemory(facts)
 	if err := rebindLive(*rootdSock, 10*time.Second, s.Rebind); err != nil {
 		return err
 	}

@@ -19,8 +19,9 @@ const (
 	maxRead  = 64 << 10         // bytes of titles and bodies in one read
 )
 
-// Reader is what decides, beside the scope, which facts a task may read.
+// Reader is who reads, and what decides beside the scope which facts that is.
 type Reader struct {
+	Agent     string // whose searches run one at a time
 	Now       time.Time
 	Workspace string // the one that the task writes in, or ""
 	Tainted   bool   // whether that is tainted, and Epoch since when
@@ -84,22 +85,27 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 	if err != nil {
 		return p, err
 	}
-	tx, err := db.Read().BeginTx(ctx, nil) // all of this read sees one state of the file
-	if err != nil {
-		return p, err
-	}
-	defer tx.Rollback()
 	var match string
 	match, p.QueryCut = Match(query)
 	var x *index
 	text := `'', ''`
 	if match != "" {
+		end, err := s.turn(ctx, r.Agent)
+		if err != nil {
+			return p, err
+		}
+		defer end()
 		if x, err = newIndex(); err != nil {
 			return p, err
 		}
 		defer x.close()
 		text = `title, body`
 	}
+	tx, err := db.Read().BeginTx(ctx, nil) // all of this read sees one state of the file
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT n, id, taint, ws_epoch IS NOT NULL, `+text+` FROM facts WHERE scope = :scope
 		AND NOT (:clean = 1 AND taint = 1 AND ws_epoch IS NULL) AND `+readable+` ORDER BY n`, r.args(sql.Named("scope", scope), sql.Named("clean", r.Clean))...)
 	if err != nil {
@@ -156,6 +162,28 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 	}
 	p.More = len(p.Facts) < len(found[0])+len(found[1])
 	return p, nil
+}
+
+// turn waits until agent may search. Each search holds an index of a whole scope in memory, so an agent gets one at a time,
+// and all agents together two. An error says that ctx has ended.
+func (s *Store) turn(ctx context.Context, agent string) (end func(), err error) {
+	mine, _ := s.agents.LoadOrStore(agent, make(chan struct{}, 1))
+	turns := []chan struct{}{mine.(chan struct{}), s.searches}
+	for i, t := range turns {
+		select {
+		case t <- struct{}{}:
+		case <-ctx.Done():
+			for _, t := range turns[:i] {
+				<-t
+			}
+			return nil, ctx.Err()
+		}
+	}
+	return func() {
+		for _, t := range turns {
+			<-t
+		}
+	}, nil
 }
 
 // Match is text as a query of FTS5: its first maxWords words, each as a quoted string, with OR between them. cut says that

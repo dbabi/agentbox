@@ -109,6 +109,9 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 		switch {
 		case c.stale:
 			continue
+		case den != nil && den.By == "cedar": // the handler refuses what Cedar asks about, and the record says why Cedar asks
+			d.Code, d.Rule = ops.DeniedPolicy, den.Rule
+			return denied(r.ID, s.cedarDenial(t, o, r.Params, d))
 		case den != nil:
 			return refuse(*den)
 		}

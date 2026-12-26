@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -74,22 +75,28 @@ type Meta struct {
 	OpID  string   `json:"opId"`
 }
 
-// Store is memory.db.
+// Store is memory.db. A nil one is a file that never opens.
 type Store struct {
 	path string
 	mu   sync.Mutex
 	db   *bus.DB // nil until the file has opened
+	// the turns of searches (turn): two at once, and one of each agent
+	searches chan struct{}
+	agents   sync.Map // its name -> chan struct{}
 }
 
 // Open is the store in the file at path. An error says why that can't be opened now. The Store is there all the same, and
 // each use of it tries once more.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path}
+	s := &Store{path: path, searches: make(chan struct{}, 2)}
 	_, err := s.open()
 	return s, err
 }
 
 func (s *Store) open() (*bus.DB, error) {
+	if s == nil {
+		return nil, errors.New("there is no memory store")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {

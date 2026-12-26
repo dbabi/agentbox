@@ -9,8 +9,8 @@
 // stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
 // (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// The ops that agentboxd runs itself, the bus's and memory's, go through one path (own.go, #292), each once its handler is
-// there. One without a handler is UNKNOWN_OP.
+// The ops that agentboxd runs itself, those of shared memory (memory.go) and of the bus, go through one path (own.go, #292),
+// each once its handler is there. One without a handler is UNKNOWN_OP.
 package gate
 
 import (
@@ -38,6 +38,7 @@ import (
 	"agentbox/internal/canary"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/taskrun"
@@ -99,8 +100,10 @@ type Server struct {
 	// task.taint_self's, and those of agentboxd's own ops (own.go). nil: none is sent.
 	Audit func(rec map[string]any) error
 	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
-	// says that memory.db can't be read now. nil, until memory sets it (#34), is such an error.
+	// says that memory.db can't be read now, and so does nil. UseMemory sets it.
 	FactHolds func(id string) (bool, error)
+	// Budgets is budgets.toml ("" is budgets.Path): an agent's limits on its facts, which each memory.write reads.
+	Budgets string
 	// Purge, if set, answers rootd's cache.purge{agent}: the proxy's Go module cache (§6.2). Unset, it is an unknown call.
 	Purge func(agent string) error
 	// Revoked, if set, runs after a revoke has closed the task's socket and connections (the cache's fills, §6.2).
@@ -141,9 +144,10 @@ type Server struct {
 	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
 
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
-	state *bus.DB
-	parts []storePart
-	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
+	state  *bus.DB
+	memory *memory.Store // the facts of shared memory (UseMemory, memory.go)
+	parts  []storePart
+	owed   []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
 	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, and the
 	// most that a start waits for each write of its row; tests shorten them
 	stopEvery, endEvery, oweEvery, storeWait time.Duration
