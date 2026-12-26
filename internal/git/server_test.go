@@ -1047,7 +1047,8 @@ func TestServePushCap(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := work(t, "big.bin", string(big))
-		out, err := gitTry(w, env, "-c", "http.postBuffer="+c.postBuffer, "push", c.url+"/app", "HEAD:"+ref)
+		// uncompressed: on a busy machine git took over broker.BodyGrace to deflate the 8 MiB, and its body was cut for that
+		out, err := gitTry(w, env, "-c", "pack.compression=0", "-c", "http.postBuffer="+c.postBuffer, "push", c.url+"/app", "HEAD:"+ref)
 		got := remoteLines(out)
 		if err == nil || !strings.Contains(got, "remote: fatal: pack exceeds maximum allowed size") ||
 			!strings.Contains(out, "! [remote rejected] HEAD -> agent/claude/big (unpacker error)") {
