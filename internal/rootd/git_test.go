@@ -1032,9 +1032,10 @@ func TestGateCanaryHit(t *testing.T) {
 
 // #292: a canary report that comes late, as after an outage of auditd, taints the workspace too. The task's end took its
 // writer row, so auditd no longer taints the workspace with the task. That holds for a task that ended before the report,
-// and for one that ends while auditd takes its TAINT. The agent's next task then starts tainted.
+// and for one that ends while auditd takes its TAINT. The agent's next task then starts tainted. Until auditd has both TAINTs
+// the report isn't ok, so agentboxd sends it again.
 func TestLateCanaryHit(t *testing.T) {
-	for _, when := range []string{"never", "before the report", "during the TAINT"} {
+	for _, when := range []string{"never", "before the report", "during the TAINT", "before the report, and auditd refuses the workspace's TAINT once"} {
 		g := newGitRig(t)
 		const ws = "workspace:claude#1"
 		audited := g.s.audit
@@ -1049,8 +1050,12 @@ func TestLateCanaryHit(t *testing.T) {
 			}
 			record(map[string]any{"type": "WRITER_DEL", "holder": "task:" + g.task})
 		}
+		hit := func() reply {
+			return g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: g.task, Name: "task.result"})
+		}
 		record(map[string]any{"type": "WRITER_ADD", "holder": "task:" + g.task, "workspace": ws})
 		switch when {
+		case "never":
 		case "before the report":
 			end()
 		case "during the TAINT":
@@ -1060,8 +1065,20 @@ func TestLateCanaryHit(t *testing.T) {
 				}
 				return audited(r)
 			}
+		default:
+			end()
+			g.s.audit = func(r map[string]any) error {
+				if r["subject"] == ws {
+					g.s.audit = audited
+					return &audit.NACK{Code: audit.CodeDiskFull}
+				}
+				return audited(r)
+			}
+			if r := hit(); r["ok"] == true {
+				t.Errorf("the task ends %s: %v", when, r)
+			}
 		}
-		if r := g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: g.task, Name: "task.result"}); r["ok"] != true {
+		if r := hit(); r["ok"] != true {
 			t.Errorf("the task ends %s: %v", when, r)
 		}
 		next, _ := g.startTask(t)
@@ -1069,7 +1086,7 @@ func TestLateCanaryHit(t *testing.T) {
 		if tainted, _, err := g.s.effectiveTaint(next); err != nil || !tainted {
 			t.Errorf("the task ends %s: the agent's next task is tainted: %v (%v)", when, tainted, err)
 		}
-		if n := strings.Count(g.chain(), `"subject":"`+ws+`"`); n != map[bool]int{true: 0, false: 1}[when == "never"] {
+		if n := strings.Count(g.chain(), `"source":"writer:task:`+g.task+`","subject":"`+ws+`"`); n != map[bool]int{true: 0, false: 1}[when == "never"] {
 			t.Errorf("the task ends %s: %d TAINT records of the workspace", when, n)
 		}
 	}
