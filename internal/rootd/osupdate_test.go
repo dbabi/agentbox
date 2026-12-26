@@ -168,6 +168,9 @@ func TestOSUpdateRefused(t *testing.T) {
 				m.testOrigin("podman")
 				m.offer(t, "test/proposed", "podman", "5.7.0", "5.8.0")
 			}},
+		{"a package that the floor never takes", "FLOOR_NEVER protected_package", "FLOOR_NEVER: Inst kdump-tools 1.10 -> 1.11: it reserves memory for a crash kernel", func(m *osSim) {
+			m.offer(t, "ubuntu/resolute-updates", "kdump-tools", "1.10", "1.11")
+		}},
 		{"apt fails", "EFFECT_FAILED ", "EFFECT_FAILED: exit status 100", func(m *osSim) {
 			run := m.s.osp.run
 			m.s.osp.run = func(u osplan.Unit) error {

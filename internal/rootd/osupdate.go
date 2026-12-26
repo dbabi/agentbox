@@ -128,10 +128,7 @@ func (s *server) planUpdate(b updateBase, mode string) (*updatePlan, error) {
 
 // upgrades is what apt would change for mode on b, as the words of a plan unit (osplan.UpdateWords).
 func (p *osPlanner) upgrades(b updateBase, mode string) ([]string, error) {
-	if err := os.MkdirAll(p.work, 0o700); err != nil {
-		return nil, err
-	}
-	w, err := os.MkdirTemp(p.work, mode+"-")
+	w, err := p.temp(mode)
 	if err != nil {
 		return nil, err
 	}

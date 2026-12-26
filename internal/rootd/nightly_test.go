@@ -279,6 +279,9 @@ func TestNightlyHeld(t *testing.T) {
 			m.vers["hello"] = [2]string{"9.9", "hello99"}
 			m.upgrades("Inst hello [2.10-5] (9.9 x [arm64])\n")
 		}},
+		{"an upgrade in the delta that the floor refuses", "kdump-tools", "outside_delta", "holds kdump-tools: ", func(t *testing.T, m *nightSim) {
+			m.offer(t, "ubuntu/resolute-updates", "kdump-tools", "1.10", "1.11")
+		}},
 		{"a removal that only the full request has", "jq-", "outside_delta", "holds jq-: ", func(t *testing.T, m *nightSim) {
 			m.sims = map[string]string{osplan.ModeFull: "Remv jq [1.6]\n"}
 		}},
@@ -419,6 +422,18 @@ func TestNightlyWindow(t *testing.T) {
 			m.s.live.Store("claude", "ses_1") // the drain waits for it
 			m.on("04:30", func() { m.dropSigner(t) })
 		}},
+		{"the policy turned off between the drain and the arm", "failed STALE:policy_changed", "the policy set, the update policy or the release changed", "", func(t *testing.T, m *nightSim) {
+			m.services = true // so rootd saves the state of ntfy and Tailscale in between
+			m.during = func(step string) {
+				if step == gens.ApplyServiceSnapshots {
+					m.updates(peer{uid: 0}, "off")
+				}
+			}
+		}},
+		{"a session that doesn't stop", "failed EFFECT_FAILED", "no reboot came by 06:00: the next night builds again", "the nightly update failed: no reboot came by 06:00", func(t *testing.T, m *nightSim) {
+			m.s.live.Store("claude", "ses_1")
+			m.s.cfg.Attach = &drains{s: &server{}} // its Stop doesn't end the session
+		}},
 		{"a build that ends after 06:00", "failed EFFECT_FAILED", "no reboot came by 06:00: the next night builds again", "the nightly update failed: no reboot came by 06:00", func(t *testing.T, m *nightSim) {
 			m.during = func(step string) {
 				if step == gens.ApplyBuild {
@@ -438,7 +453,8 @@ func TestNightlyWindow(t *testing.T) {
 			if st := m.row(id); rep["os"] != "started" || st != tc.state || m.lock(t).op != "" || m.s.rebooting.Load() {
 				t.Fatalf("maint.run: %v, the row %s, rebooting %v", rep, st, m.s.rebooting.Load())
 			}
-			if got := m.did(); !slices.Equal(got, built) || m.trial != nil || !slices.Equal(m.disk, []int{1, 2, 3}) {
+			got := slices.DeleteFunc(m.did(), func(l string) bool { return m.services && l == gens.ApplyServiceSnapshots+" gen-4" })
+			if !slices.Equal(got, built) || m.trial != nil || !slices.Equal(m.disk, []int{1, 2, 3}) {
 				t.Errorf("ran %q, on disk %v", got, m.disk)
 			}
 			if !eventually(func() bool {
@@ -456,7 +472,7 @@ func TestNightlyWindow(t *testing.T) {
 			}
 
 			// the next night, once an approver has signed again where that was the cause
-			m.during, m.buildErr = nil, ""
+			m.during, m.buildErr, m.services = nil, "", false
 			m.s.live.Delete("claude")
 			m.s.sleep = func(d time.Duration) { m.clk.add(d.Milliseconds()) }
 			if _, err := m.s.updatePolicy(); err != nil {
@@ -547,9 +563,9 @@ func TestNightlyStaleBase(t *testing.T) {
 		t.Errorf("lastMaint: %+v", l)
 	}
 
-	// and once more only: a second change leaves it to the next night, with one alert
+	// and once more only: a second change leaves it to the next night, with one alert, and one of what both plans held
 	m = newNightSim(t)
-	m.upgrades(helloUp)
+	m.sims = map[string]string{osplan.ModeUpgrade: helloUp, osplan.ModeFull: helloUp + "Remv jq [1.6]\n"}
 	m.during = func(step string) {
 		if step == gens.ApplyBuild {
 			edit()
@@ -559,8 +575,24 @@ func TestNightlyStaleBase(t *testing.T) {
 	if got := m.did(); !slices.Equal(got, []string{"build gen-4", "disarm gen-4", "build gen-5", "disarm gen-5"}) || m.lock(t).op != "" {
 		t.Errorf("ran %q", got)
 	}
-	if n := m.alerted("the nightly update failed: the dpkg status hashes to"); n != 1 {
+	if n := m.alerted("the nightly update failed: the dpkg status hashes to"); n != 1 || m.alerted("holds jq-: ") != 1 {
 		t.Errorf("%d alerts: %q", n, m.alerts)
+	}
+}
+
+// TestNightlyOffWhilePlanning: a policy turned off while maint.run still plans under it lets nothing build (#744).
+func TestNightlyOffWhilePlanning(t *testing.T) {
+	m := newNightSim(t)
+	m.upgrades(helloUp)
+	run := m.s.osp.run
+	m.s.osp.run = func(u osplan.Unit) error {
+		if u.Mode == osplan.ModeFull {
+			m.updates(peer{uid: 0}, "off")
+		}
+		return run(u)
+	}
+	if rep := m.maint(); rep["os"] != "off" || m.count(osplan.ModeDebs) != 0 || len(m.did()) != 0 || m.lock(t).op != "" {
+		t.Errorf("maint.run: %v", rep)
 	}
 }
 
