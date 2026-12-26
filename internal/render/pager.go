@@ -1,9 +1,12 @@
 package render
 
 import (
+	"bufio"
 	"fmt"
 	"io"
+	"iter"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,9 +20,16 @@ const (
 	// line of its own.
 	cont        = "  | "
 	moreLine    = "-- Enter: the next page. q, then Enter: skip the rest of the untrusted text -- "
+	partLine    = "-- Enter: the next page. q, then Enter: the next part -- "
+	endLine     = "-- Enter: the next page. q, then Enter: the end -- "
 	skippedLine = "  (the rest of the untrusted text is skipped)"
+	leftLine    = "left before the end: "
 	minCols     = 20 // the narrowest terminal Pager writes to; moreLine takes at most 5 rows there
 )
+
+// Part is one named part of a text that a human leaves a part at a time (#165). Text holds its lines, each with an LF, and
+// the first of them says what the part is.
+type Part struct{ Name, Text string }
 
 // Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text, the footer
 // and the summary, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows
@@ -30,6 +40,9 @@ const (
 // 20 columns is refused, and one too short to show a row above the more line too: there the terminal would wrap rows
 // itself, and agent text would reach column 0 with no cont. Each line goes through escape.String first, so even a
 // Doc built by hand sends the terminal no control.
+//
+// In a Doc with Parts, q goes to the next part, and a q at the very next stop goes to the footer, which then ends in the name
+// of each part that the human didn't see whole. A row is made when it is shown, because a review can have millions (#165).
 func Pager(w io.Writer, in io.Reader, d Doc, rows, cols int) error {
 	return pager(w, in, d, rows, cols, terminal(w) && terminal(in))
 }
@@ -52,12 +65,6 @@ func terminal(x any) bool {
 	return err == nil
 }
 
-type row struct {
-	s     string
-	agent bool // the agent's text, which q skips
-	page  int  // 0 for the Doc's own rows, k for its kth page
-}
-
 func pager(w io.Writer, in io.Reader, d Doc, rows, cols int, pause bool) error {
 	if rows == 0 {
 		rows = 24
@@ -68,80 +75,150 @@ func pager(w io.Writer, in io.Reader, d Doc, rows, cols int, pause bool) error {
 	if cols < minCols {
 		return fmt.Errorf("render: the terminal is %d columns wide: the pager needs %d", cols, minCols)
 	}
-	more := wrap(moreLine, cols)
-	if pause && rows <= len(more) {
-		return fmt.Errorf("render: the terminal is %d rows tall: the pager needs %d at %d columns", rows, len(more)+1, cols)
+	more := moreLine
+	if len(d.Parts) > 0 {
+		more = partLine // longer than endLine
 	}
-	var all []row
-	add := func(lines []string, agent bool, page int) {
-		for _, l := range lines {
-			s, _ := escape.String(l)
-			for _, r := range wrap(s, cols) {
-				all = append(all, row{r, agent, page})
-			}
-		}
+	below := len(slices.Collect(wrap(more, cols)))
+	if pause && rows <= below {
+		return fmt.Errorf("render: the terminal is %d rows tall: the pager needs %d at %d columns", rows, below+1, cols)
 	}
-	for k, p := range append([]Doc{d}, d.Pages...) {
-		add(p.Header, false, k)
-		add(p.Fields, false, k)
-		add(p.Text, true, k)
-		add(p.Footer, false, k)
-		add(p.Summary, false, k)
+	s := &screen{w: bufio.NewWriter(w), in: in, cols: cols, room: rows - below, pause: pause, more: more}
+	for _, p := range append([]Doc{d}, d.Pages...) {
+		s.whole(p.Header, p.Fields)
+		s.text(p.Text)
+		left := s.parts(p.Parts)
+		s.whole(p.Footer)
+		if len(left) > 0 {
+			s.whole([]string{leftLine + strings.Join(left, ", ")})
+		}
+		s.whole(p.Summary)
 	}
-	n, skip, noted := 0, false, -1
-	for _, r := range all {
-		if skip && r.agent && noted == r.page {
-			continue // its page's note is out: no stop for a row the pager doesn't show
-		}
-		if pause && n == rows-len(more) {
-			// its last row with no LF: the terminal echoes the human's Enter, so the page and the more line fill the screen
-			if _, err := io.WriteString(w, strings.Join(more, "\n")); err != nil {
-				return err
-			}
-			a, err := answer(in)
-			if err != nil { // EOF: nothing more can be typed, and nothing ended the line
-				if _, err := io.WriteString(w, "\n"); err != nil {
-					return err
-				}
-				pause = false
-			}
-			if err != nil || strings.EqualFold(strings.TrimSpace(a), "q") {
-				skip = true
-			}
-			n = 0
-		}
-		s := r.s
-		if skip && r.agent {
-			s, noted = skippedLine, r.page
-		}
-		if _, err := io.WriteString(w, s+"\n"); err != nil {
-			return err
-		}
-		n++
-	}
-	return nil
+	return s.w.Flush()
 }
 
-// wrap splits an escaped line into rows of at most cols columns, every row after the first starting with cont.
-func wrap(s string, cols int) []string {
-	var rows []string
-	var b strings.Builder
-	w := 0
-	for _, r := range s {
-		n := 1
-		if r >= utf8.RuneSelf {
-			n = 2
-		}
-		if w+n > cols {
-			rows = append(rows, b.String())
-			b.Reset()
-			b.WriteString(cont)
-			w = len(cont)
-		}
-		b.WriteRune(r)
-		w += n
+// screen is where pager writes, a row at a time, and what the human typed at its stops.
+type screen struct {
+	w     *bufio.Writer // it keeps its first error
+	in    io.Reader
+	cols  int
+	room  int    // rows above the more line
+	n     int    // rows since the last stop
+	pause bool   // it stops when they fill the room
+	more  string // the line it stops with
+	q     bool   // the answer to the last stop was q
+	skip  bool   // so was one before it, or nothing more can be typed or shown
+}
+
+// rows are the rows of one line of a Doc.
+func (s *screen) rows(line string) iter.Seq[string] {
+	e, _ := escape.String(line)
+	return wrap(e, s.cols)
+}
+
+func (s *screen) row(r string) {
+	s.w.WriteString(r)
+	s.w.WriteByte('\n')
+	s.n++
+}
+
+// stop waits for the human's line before a row that has no room, and reports whether it did.
+func (s *screen) stop() bool {
+	if !s.pause || s.n < s.room {
+		return false
 	}
-	return append(rows, b.String())
+	// its last row with no LF: the terminal echoes the human's Enter, so the page and the more line fill the screen
+	s.w.WriteString(strings.Join(slices.Collect(wrap(s.more, s.cols)), "\n"))
+	var a string
+	err := s.w.Flush()
+	if err == nil {
+		a, err = answer(s.in)
+	}
+	if err != nil { // EOF: nothing more can be typed, and nothing ended the line
+		s.w.WriteByte('\n')
+		s.pause = false
+	}
+	s.n, s.q = 0, strings.EqualFold(strings.TrimSpace(a), "q")
+	s.skip = s.skip || s.q || !s.pause
+	return true
+}
+
+// whole writes lines that no q skips.
+func (s *screen) whole(blocks ...[]string) {
+	for _, lines := range blocks {
+		for _, l := range lines {
+			for r := range s.rows(l) {
+				s.stop()
+				s.row(r)
+			}
+		}
+	}
+}
+
+// text writes the untrusted text of one page, or, from a q on, one note in its place.
+func (s *screen) text(lines []string) {
+	for _, l := range lines {
+		for r := range s.rows(l) {
+			s.stop()
+			if s.skip {
+				s.row(skippedLine) // and no stop for a row that doesn't show
+				return
+			}
+			s.row(r)
+		}
+	}
+}
+
+// parts writes ps and returns the names of those that the human left before their end.
+func (s *screen) parts(ps []Part) (left []string) {
+part:
+	for i, p := range ps {
+		begun := false
+		for l := range strings.Lines(p.Text) {
+			for r := range s.rows(strings.TrimSuffix(l, "\n")) {
+				again := s.q
+				s.more = partLine
+				if again || i == len(ps)-1 {
+					s.more = endLine
+				}
+				stopped := s.stop()
+				if ended := s.skip && !s.pause; ended || stopped && s.q && again {
+					for _, p := range ps[i:] {
+						left = append(left, p.Name)
+					}
+					return left
+				}
+				if stopped && s.q && begun {
+					left = append(left, p.Name)
+					continue part
+				}
+				s.row(r)
+				begun = true
+			}
+		}
+	}
+	return left
+}
+
+// wrap are the rows of an escaped line, of at most cols columns, every row after the first starting with cont.
+func wrap(s string, cols int) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		lead, from, w := "", 0, 0
+		for i, r := range s {
+			n := 1
+			if r >= utf8.RuneSelf {
+				n = 2
+			}
+			if w+n > cols {
+				if !yield(lead + s[from:i]) {
+					return
+				}
+				lead, from, w = cont, i, len(cont)
+			}
+			w += n
+		}
+		yield(lead + s[from:])
+	}
 }
 
 // answer reads one line from in a byte at a time, so the prompts that follow the pager get every later byte. It keeps
