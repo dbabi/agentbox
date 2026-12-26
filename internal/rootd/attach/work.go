@@ -34,6 +34,11 @@ type work struct {
 	err    error           // what ended the work: each spend after it gives it again
 	hashed map[wsfs.FileID]string
 	buf    []byte
+
+	// for a review (#165), nil for an attach
+	limit  *wsfs.Limit
+	dirsIn map[string]string // Tree.Dirs
+	roots  controlpaths.Roots
 }
 
 var (
@@ -61,8 +66,15 @@ func (w *work) spend(at string, n int) error {
 
 // controls is one check of the workspace ws, and of session-home unless home is "".
 func controls(ctx context.Context, ws, home string) (map[string]string, error) {
-	w := &work{ctx: ctx, dirs: [2]string{ws, home}, next: rand.N(budget/256 + 1), took: froms{}, hashed: map[wsfs.FileID]string{}}
-	m, err := w.controls(ws, home)
+	return newWork(ctx, ws, home).check()
+}
+
+func newWork(ctx context.Context, ws, home string) *work {
+	return &work{ctx: ctx, dirs: [2]string{ws, home}, next: rand.N(budget/256 + 1), took: froms{}, hashed: map[wsfs.FileID]string{}}
+}
+
+func (w *work) check() (map[string]string, error) {
+	m, err := w.controls(w.dirs[0], w.dirs[1])
 	switch { // whatever the check made of the error that ended its work
 	case w.err == errSpent:
 		return nil, w.refuse(w.took.most(Workspace), overBudget)

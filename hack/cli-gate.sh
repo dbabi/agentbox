@@ -43,7 +43,7 @@
 #               and (#182) a venv at the workspace root, a bare repo and a git dir's commondir target: the next attach
 #               is refused naming each, until --ack-control-changes quotes the digest the refusal printed; git in
 #               the task finds no bare repo by itself.
-#               (taint review has no CLI yet.)
+#               (agentbox taint review, which lists them too, has Go tests: internal/rootd/review_test.go.)
 #          #137 a canary name and email where a human keeps theirs: the admin's GECOS (usermod -c), the system's and
 #               the admin's global git identity, and the comment of a second key the install seeds. A shell task's scan
 #               (hack/task-secret-scan.sh, the canary as its needles) finds neither in any file it can read or in any

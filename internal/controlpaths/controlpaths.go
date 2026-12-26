@@ -123,14 +123,22 @@ func innermost(p string, dirs map[string]bool) string {
 // Inert reports whether p is in the objects, history or refs (GitInert) of the innermost git dir it is in, a .git dir
 // or a root: those can't steer git or a CLI, so the manifest leaves them out.
 func (r Roots) Inert(p string) bool {
+	_, rest := r.InGit(p)
+	return rest != "" && slices.Contains(GitInert, strings.SplitN(rest, "/", 2)[0])
+}
+
+// InGit is the innermost git dir that p is in, a .git dir or a root, and p's path below it; both are "" for any other path.
+func (r Roots) InGit(p string) (dir, rest string) {
 	in, segs := r.GitDir(p), strings.Split(p, "/")
 	for i := range len(segs) - 1 {
 		if segs[i] == ".git" && (in == "" || i+1 > depth(in)) {
 			in = strings.Join(segs[:i+1], "/")
 		}
 	}
-	rest, ok := Under(p, in)
-	return in != "" && ok && slices.Contains(GitInert, strings.SplitN(rest, "/", 2)[0])
+	if rest, ok := Under(p, in); in != "" && ok {
+		return in, rest
+	}
+	return "", ""
 }
 
 func depth(p string) int {
@@ -156,7 +164,10 @@ func Under(p, root string) (string, bool) {
 // It also fails on a .git or commondir file it can't read in full (gitFileCap) or whose path is not plain (gitPath).
 // The agent picks how many of all these the workspace has, so FindRoots fails with a *wsfs.TreeError once what it keeps
 // of them passes the walk's bound (wsfs.Entry.Keep), or maxGitDirs.
-func FindRoots(ws string, spend Spend) (Roots, error) {
+func FindRoots(ws string, spend Spend) (Roots, error) { return FindRootsIn(nil, ws, spend) }
+
+// FindRootsIn is FindRoots within the limit l.
+func FindRootsIn(l *wsfs.Limit, ws string, spend Spend) (Roots, error) {
 	r := Roots{Links: map[string]string{}, ws: ws, venvs: map[string]bool{}, gitDirs: map[string]bool{}}
 	common := map[string]string{} // dir: the path the commondir file in it names
 	head, objects, refs := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -172,7 +183,7 @@ func FindRoots(ws string, spend Spend) (Roots, error) {
 		b, err := f.ReadAll(gitFileCap)
 		return b, cmp.Or(err, spend(e.Rel, OpenCost(e.Rel)+len(b)))
 	}
-	err := wsfs.Walk(ws, func(e wsfs.Entry) error {
+	err := l.Walk(ws, func(e wsfs.Entry) error {
 		if err := spend(e.Rel, LookCost(e.Rel)); err != nil {
 			return err
 		}
@@ -247,11 +258,11 @@ func FindRoots(ws string, spend Spend) (Roots, error) {
 			return r, r.stop(l, err)
 		case t > TreeWorkspace:
 			return r, fmt.Errorf("%q leads into %s: point it into the workspace", l, trees[t].Why)
-		case t < 0:
-			continue // the session's image: read-only, and nothing in it persists
-		case name == "pyvenv.cfg":
+		case name == "pyvenv.cfg": // whatever it leads to: python runs the .pth files beside it
 			r.venvs[dir] = true
 			continue
+		case t < 0:
+			continue // the session's image: read-only, and nothing in it persists
 		}
 		b, err := wsfs.ReadFile(ws, rel, gitFileCap)
 		if err := spend(l, OpenCost(rel)+len(b)); err != nil {

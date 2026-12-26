@@ -401,6 +401,25 @@ func TestPowercutWorkflow(t *testing.T) {
 	}
 }
 
+// TestReviewWorkflow: the two tests of a workspace review that need real btrfs snapshots need root, so the unprivileged run skips
+// them and ci-skips.txt allows that. ci.yml's root step then runs both on a btrfs image and fails unless each passed, so the skips
+// never hide them (#165).
+func TestReviewWorkflow(t *testing.T) {
+	ci, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"          sudo mount -o loop \"$RUNNER_TEMP/review.img\" /mnt/review\n",
+		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
+		"          for t in TestReviewTable TestReviewBounds; do\n            grep -q -- \"--- PASS: $t \" review-root.log || {",
+	} {
+		if !strings.Contains(string(ci), want) {
+			t.Errorf("ci.yml lacks %q", strings.TrimSpace(want))
+		}
+	}
+}
+
 // TestBiosGateMatrix: ci.yml's bios job runs gate.sh in every mode gate.sh takes on BIOS, tpm2+tang with its Tang-down
 // boots included (#128). That mode needs podman for vm.sh's Tang container and netcat-openbsd for nc -U, which types
 // the recovery key at the console. The job installs both, so it does not depend on what the runner image ships.

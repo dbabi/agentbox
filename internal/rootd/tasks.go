@@ -209,6 +209,7 @@ type auditReply struct {
 	View *struct {
 		Subjects []taintSubject `json:"subjects"`
 	} `json:"view"`
+	Subject *taintSubject `json:"subject"` // taint.subject
 }
 
 type taintSubject struct {
