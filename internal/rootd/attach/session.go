@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/procedural"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
@@ -169,8 +170,10 @@ func AgentPaths(root, agent, id string) Paths {
 	}
 }
 
-// WriteExports writes the attach exports for one agent (root-owned, read-only to the session).
-func WriteExports(dir string) error {
+// WriteExports writes the attach exports for one agent (root-owned, read-only to the session). The standing text (§8) is
+// claudeMd in Claude Code's settings, which it takes from managed settings alone: a file of rootd's in ~/.claude would be
+// a changed control file.
+func WriteExports(dir, text string) error {
 	// explicit modes: rootd runs with UMask=0077, and the session's uid must read these
 	for _, d := range []string{filepath.Dir(dir), dir, filepath.Join(dir, NoHooks)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -180,7 +183,11 @@ func WriteExports(dir string) error {
 			return err
 		}
 	}
-	b, _ := json.MarshalIndent(settings, "", "  ")
+	set := maps.Clone(settings)
+	if text != "" {
+		set["claudeMd"] = text
+	}
+	b, _ := json.MarshalIndent(set, "", "  ")
 	for name, body := range map[string][]byte{SettingsFile: append(b, '\n'), "codex-config.toml": []byte(CodexConfig), EmptyGitConfig: nil} {
 		if err := writeFile(filepath.Join(dir, name), body); err != nil {
 			return err
@@ -232,10 +239,14 @@ func Prepare(root, id, agent, cli string, extra []string, uid, gid int, tty, ter
 	if fi, err := os.Lstat(p.Workspace); err != nil || !fi.IsDir() {
 		return Session{}, fmt.Errorf("no workspace dir %s", p.Workspace)
 	}
-	if err := WriteExports(p.Exports); err != nil {
+	text, err := procedural.Read(procedural.File(filepath.Join(root, "control")))
+	if err != nil {
 		return Session{}, err
 	}
-	if err := codexHome(p, uid, gid); err != nil {
+	if err := WriteExports(p.Exports, text); err != nil {
+		return Session{}, err
+	}
+	if err := codexHome(p, text, uid, gid); err != nil {
 		return Session{}, err
 	}
 	if term == "" || !regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`).MatchString(term) {
@@ -328,10 +339,11 @@ func fileMountpoint(home, rel string, uid, gid int) error {
 	return nil
 }
 
-// codexHome is the session's fresh CODEX_HOME in session-home: rootd's config alone. Its model provider is keys, so
-// nothing in it comes from session-home, no auth.json either (#90). Session-home is agent-writable, so every step goes
-// through an os.Root on it: a link a session left can't lead rootd outside.
-func codexHome(p Paths, uid, gid int) error {
+// codexHome is the session's fresh CODEX_HOME in session-home: rootd's config, and the standing text (§8) as AGENTS.md if
+// there is one. Its model provider is keys, so nothing in it comes from session-home, no auth.json either (#90).
+// Session-home is agent-writable, so every step goes through an os.Root on it: a link a session left can't lead rootd
+// outside.
+func codexHome(p Paths, text string, uid, gid int) error {
 	if err := RemoveRun(p); err != nil { // one a session or a crashed rootd left
 		return err
 	}
@@ -343,12 +355,17 @@ func codexHome(p Paths, uid, gid int) error {
 	if err := r.Mkdir(CodexDir, 0o700); err != nil {
 		return err
 	}
-	cfg := CodexDir + "/config.toml"
-	if err := r.WriteFile(cfg, []byte(CodexConfig), 0o444); err != nil {
-		return err
+	files := map[string]string{"config.toml": CodexConfig}
+	if text != "" {
+		files["AGENTS.md"] = text
 	}
-	if err := r.Chmod(cfg, 0o444); err != nil {
-		return err
+	for name, body := range files {
+		if err := r.WriteFile(CodexDir+"/"+name, []byte(body), 0o444); err != nil {
+			return err
+		}
+		if err := r.Chmod(CodexDir+"/"+name, 0o444); err != nil {
+			return err
+		}
 	}
 	return r.Lchown(CodexDir, uid, gid)
 }

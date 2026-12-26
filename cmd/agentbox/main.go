@@ -106,6 +106,7 @@ const usage = `usage:
   agentbox remote push-policy --id ID --policy allow|off   (admin: push.policy.set; allow waits for an approver's signature)
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
+  agentbox procedural set --file F | show   (admin: procedural.set, F becomes the standing text that every task and session starts with; --file /dev/null: no text; show prints the text)
   agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID [--strike K,... | --all]   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H; a batch's deny strikes its pages K, from 1, or all)
   agentbox op resolve --id ID --outcome executed|failed   (admin: op.resolve, settles an indeterminate write as you found it on the remote)
   agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] ID   (on the laptop: fetches the op, checks and shows it, then signs its H)
@@ -296,6 +297,8 @@ func run(args []string) error {
 		return cmdRemote(args[1:])
 	case "policy":
 		return cmdPolicy(args[1:])
+	case "procedural":
+		return cmdProcedural(args[1:])
 	case "pending":
 		return cmdPending(args[1:])
 	case "op":

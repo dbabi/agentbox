@@ -1,5 +1,5 @@
 #!/bin/sh
-# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #122, #164; ARCHITECTURE.md §4.2) on the local QEMU
+# Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #122, #164, #954; ARCHITECTURE.md §4.2) on the local QEMU
 # VM, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/cli-gate.sh [install|checks|mcp|floor ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline.
@@ -32,9 +32,13 @@
 #               where its file watcher would wait without end. attach refuses --cli opencode.
 #          #121 a no-op --cli claude and --cli codex task each open 0 CONNECTs, as #164's --cli opencode task does, and
 #               every request the keys broker sees is the model API (a denial on the real broker otherwise).
-#          #120 a canary line in INSTRUCTIONS.md reaches the recorded Claude request, and its tool list is the
-#               pinned set below and agentbox mcp's 44 tools (no WebSearch). Bumping the Claude Code pin means running
-#               this gate.
+#          #120 the canary line of #954 reaches the recorded Claude request, and its tool list is the pinned set below
+#               and agentbox mcp's 44 tools (no WebSearch). Bumping the Claude Code pin means running this gate.
+#          #954 agentbox procedural set stores a line with the canary, and show prints it, without root too. The line is
+#               in every model request of the --cli claude, codex and opencode tasks, and of Claude Code and Codex typed
+#               in an attach --cli bash session. The stored file, the files that a task's start generates from it and the
+#               session's Claude Code settings are root's, 0644. The audit log has the line's SHA-256 and length alone.
+#               Once no text is set, the next claude and codex tasks send model requests without the line.
 #          #123 a task writes .vscode/tasks.json (runOn folderOpen), a nested repo sub/.git and a venv named env/,
 #               and (#182) a venv at the workspace root, a bare repo and a git dir's commondir target: the next attach
 #               is refused naming each, until --ack-control-changes quotes the digest the refusal printed; git in
@@ -373,8 +377,9 @@ postlude() { cat <<'EOF'
 # --- the box afterwards ---
 for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
 systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service
-rm -f $RS/agentboxd.service.d/50-cli.conf /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /usr/bin/opencode /workspace $X/INSTRUCTIONS.md
+rm -f $RS/agentboxd.service.d/50-cli.conf /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /usr/bin/opencode /workspace
 systemctl daemon-reload; systemctl restart agentboxd
+check "#954 no standing text is left" '$B procedural set --file /dev/null && [ ! -s /var/lib/agentbox/control/procedural/INSTRUCTIONS.md ]'
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 3; [ -z "$(systemctl --failed --no-legend --plain)" ]'
@@ -487,15 +492,39 @@ check "#77 the same claude by hand in a task: no hook and no MCP server (system/
   sht < $G/p && cat $W/.gate-out && head -1 $W/.gate-out | grep -qx "\"mcp_servers\":\[\]" && grep -q "No MCP servers configured" $W/.gate-out && none'
 check "  ... a workspace agent's mcpServers falls under the same managed allowlist, which the image holds: agentbox mcp alone, by its command (#101)" '
   python3 -c "import json,sys; m=json.load(open(sys.argv[1])); sys.exit(not (m[\"allowManagedMcpServersOnly\"] is True and m[\"allowedMcpServers\"] == [{\"serverCommand\": [\"/usr/local/bin/agentbox\", \"mcp\"]}]))" $W/.gate/ms.json'
+
+# --- #954: the standing text, which the tasks and the session below start with ---
+cat > $G/said.py <<'PY'
+# said.py LOG all|none UA...: passes if LOG has model requests of each CLI whose User-Agent starts with UA, and the standing
+# text's canary is in all of them, or in none
+import json, sys
+log, ok = [json.loads(l) for l in open(sys.argv[1])], True
+for ua in sys.argv[3:]:
+    has = ["CANARY-cli-gate-4b1d" in r["body"] for r in log
+           if r["line"].replace("?", " ").split()[:2] in (["POST", "/anthropic/v1/messages"], ["POST", "/openai/v1/responses"]) and
+           any(h.lower().startswith("user-agent: " + ua) for h in r["headers"])]
+    print("%s %d model requests, %d with the canary" % (ua, len(has), sum(has)))
+    ok = ok and has != [] and (all(has) if sys.argv[2] == "all" else not any(has))
+sys.exit(not ok)
+PY
+STORED=/var/lib/agentbox/control/procedural/INSTRUCTIONS.md
+echo "CANARY-cli-gate-4b1d: the box instructions reach the model." > $G/text
+SUM=$(sha256sum < $G/text | cut -d" " -f1) LEN=$(wc -c < $G/text)
+check "#954 agentbox procedural set stores the text and prints its length and SHA-256, and show prints it, to a user who is not root too" '
+  $B procedural set --file $G/text > $G/set && cat $G/set && [ "$(cat $G/set)" = "{\"bytes\":$LEN,\"ok\":true,\"sha256\":\"$SUM\"}" ] &&
+  cmp $STORED $G/text && as $B procedural show > $G/shown && cmp $G/shown $G/text'
+check "  ... and the audit log has its length and SHA-256, and not the text" 'cat /var/lib/agentbox/audit/seg-*.jsonl > $G/audit; grep "\"name\":\"procedural.set\"" $G/audit | tail -1 > $G/intent
+  cat $G/intent; grep -qF "\"args\":{\"body\":{\"len\":$LEN,\"sha256\":\"$SUM\"}}" $G/intent && ! grep -q CANARY-cli-gate-4b1d $G/audit'
 k=$(n keys) c=$(connects)
-echo "CANARY-cli-gate-4b1d: the box instructions reach the model." > $X/INSTRUCTIONS.md && chmod 0644 $X/INSTRUCTIONS.md
 echo hi > $G/hi
 check "#77 #121 a no-op --cli claude task: no hook, no MCP server but agentbox mcp, 0 CONNECTs, only model API requests" 'run claude 3m < $G/hi && sleep 2 && none &&
   python3 $G/req.py $G/keys.jsonl $k > $G/rc && [ -s $G/rc ] && [ "$(connects)" = "$c" ] && ! cut -f1 $G/rc | grep -vqx "POST /anthropic/v1/messages?beta=true HTTP/1.1" || { cat $G/rc; false; }'
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcc # #137: the claude task's requests
-check "#120 the INSTRUCTIONS.md canary reaches every recorded request, and the tools are the pinned set and agentbox mcp's 44 (no WebSearch, no other mcp__)" '
+check "#120 the canary of #954 reaches every recorded request, and the tools are the pinned set and agentbox mcp's 44 (no WebSearch, no other mcp__)" '
   ! cut -f4 $G/rc | grep -vqx True && got=$(cut -f2 $G/rc | tr " " "\n" | sort -u | tr "\n" " ") && echo "$got" &&
   [ "$got" = "$(printf "%s\n" $TOOLS $AB | sort -u | tr "\n" " ")" ] && [ "$(echo $AB | wc -w)" = 44 ]'
+check "#954 the stored text and the files that the task's start generated are root's, 0644" 'stat -c "%U %a %n" $STORED $X/INSTRUCTIONS.md $X/CLAUDE.md $X/AGENTS.md > $G/modes; cat $G/modes
+  [ "$(grep -c "^root 644 " $G/modes)" = 4 ] && cmp $X/INSTRUCTIONS.md $G/text && head -1 $X/AGENTS.md | cmp - $G/text'
 
 # --- #164: opencode with what a hostile repo and a hostile HOME can hold for it ---
 cat > $W/.gate/plant.sh <<'P'
@@ -604,6 +633,8 @@ check "#77 #121 a no-op --cli codex task: no hook, no web_search, 0 CONNECTs, on
   python3 $G/req.py $G/keys.jsonl $k > $G/rx && [ -s $G/rx ] && [ "$(connects)" = "$c" ] && ! cut -f1 $G/rx | grep -vqx "POST /openai/v1/responses HTTP/1.1" &&
   ! cut -f3 $G/rx | grep -q True || { cat $G/rx; false; }'
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcx
+check "#954 the text is in every model request of the --cli claude, codex and opencode tasks" '
+  python3 $G/said.py $G/kcc all claude-cli/ && python3 $G/said.py $G/kcx all codex_exec/ && python3 $G/said.py $G/kco all opencode/'
 check "#137 the --cli claude, codex and opencode tasks' requests, as the keys stand-in got them (line, headers, body), carry their CLI's User-Agent, and no keys or proxy request so far holds the canary name or email" '
   grep -qi "\"user-agent: claude-cli/" $G/kcc && grep -qi "\"user-agent: codex_exec/" $G/kcx && grep -qi "\"user-agent: opencode/" $G/kco && id137 $G/keys.jsonl $G/proxy.jsonl'
 
@@ -662,6 +693,12 @@ check "  ... Claude Code and Codex, run by hand there, sent their requests throu
   tail -n +$((ka + 1)) $G/keys.jsonl > $G/kses && grep -qi "\"user-agent: claude-cli/" $G/kses && grep -qi "\"user-agent: codex_exec/" $G/kses &&
   id137 $G/keys.jsonl $G/proxy.jsonl'
 check "  ... and session-home holds neither after them" '[ -d $SH/.claude ] && id137 -r -D skip $SH'
+check "#954 the text is in every model request of the Claude Code and the Codex typed in that session, whose settings file is root's, 0644" '
+  python3 $G/said.py $G/kses all claude-cli/ codex_exec/ && [ "$(stat -c "%U %a" $X/claude-settings-attach.json)" = "root 644" ]'
+k=$(n keys)
+check "#954 set --file /dev/null: show prints nothing, and the next --cli claude and codex tasks send model requests without the text" '
+  $B procedural set --file /dev/null && $B procedural show > $G/shown && [ ! -s $G/shown ] && run claude 3m < $G/hi && run codex 3m < $G/hi && sleep 2 && tail -n +$((k + 1)) $G/keys.jsonl > $G/knone &&
+  python3 $G/said.py $G/knone none claude-cli/ codex_exec/'
 
 EOF
   postlude; } | guest

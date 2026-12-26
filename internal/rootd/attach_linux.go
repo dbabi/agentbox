@@ -86,7 +86,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		return
 	}
 	s.live.Store(r.Name, id)
-	defer s.live.Delete(r.Name)
+	// not Delete: once this block is gone, the agent's next attach has its own mark (#954)
+	defer s.live.CompareAndDelete(r.Name, id)
 	unblock := func() { attach.End(s.db, r.Name, id, nil) } // nothing ran: no scan to wait for
 	// after live has the session: the nightly raises its flag before it looks there (#744)
 	if rep := s.rebootPending(); rep != nil {
@@ -283,9 +284,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
-	rmtree.Empty(p.Codex, codexWait, nil)       // RemoveRun says what stays
-	if err := attach.RemoveRun(p); err != nil { // while the block stands: the next session has its own there
-		log.Printf("agent.attach %s %s: CODEX_HOME: %v", r.Name, id, err)
+	if gone == nil { // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+		rmtree.Empty(p.Codex, codexWait, nil) // RemoveRun says what stays
+		if err := attach.RemoveRun(p); err != nil {
+			log.Printf("agent.attach %s %s: CODEX_HOME: %v", r.Name, id, err)
+		}
 	}
 
 	tokens, serr := seen.All()
