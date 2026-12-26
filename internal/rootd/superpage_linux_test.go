@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -18,8 +19,16 @@ func TestMapPage(t *testing.T) {
 	}
 	defer f.Close()
 	fd := int(f.Fd())
+	if _, err := f.Write(make([]byte, 2*superOff)); err != nil {
+		t.Fatal(err)
+	}
+	all, err := unix.Mmap(fd, 0, 2*superOff, unix.PROT_READ, unix.MAP_SHARED) // for mincore: no page of it is touched
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Munmap(all)
 	// the pages of the file that are cached once the kernel was asked to drop all of them
-	kept := func() (n uint64) {
+	kept := func() (n int) {
 		t.Helper()
 		if err := unix.Fsync(fd); err != nil {
 			t.Fatal(err)
@@ -27,14 +36,14 @@ func TestMapPage(t *testing.T) {
 		if err := unix.Fadvise(fd, 0, 0, unix.FADV_DONTNEED); err != nil {
 			t.Fatal(err)
 		}
-		var st unix.Cachestat_t
-		if err := unix.Cachestat(uint(fd), &unix.CachestatRange{}, &st, 0); err != nil {
-			t.Fatal(err)
+		in := make([]byte, len(all)/pageLen)
+		if _, _, e := unix.Syscall(unix.SYS_MINCORE, uintptr(unsafe.Pointer(&all[0])), uintptr(len(all)), uintptr(unsafe.Pointer(&in[0]))); e != 0 {
+			t.Fatal("mincore: ", e)
 		}
-		return st.Cache
-	}
-	if _, err := f.Write(make([]byte, 2*superOff)); err != nil {
-		t.Fatal(err)
+		for _, b := range in {
+			n += int(b & 1)
+		}
+		return n
 	}
 	if n := kept(); n != 0 {
 		t.Skipf("%s keeps %d pages that nothing holds", file, n)
