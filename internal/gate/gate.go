@@ -444,11 +444,12 @@ func (t *task) bind(gid uint32, group string) error {
 	return nil
 }
 
-// end unlinks t's socket, closes it and every connection it accepted, and ends each handler that waits.
+// end ends each handler that waits, first, so that no op begins to write from here on (effect), and then unlinks t's socket and
+// closes it and every connection it accepted.
 func (t *task) end() {
+	t.cancel()
 	os.Remove(t.path)
 	t.ln.Close()
-	t.cancel()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.ended = true

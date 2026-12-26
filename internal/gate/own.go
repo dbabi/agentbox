@@ -254,7 +254,7 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 	}
 	err := s.audit(map[string]any{"type": "INTENT", "opId": op.ID, "name": op.Name, "agent": c.t.agent, "task": op.Task, "chain": c.t.chain,
 		"args": ops.Classify(c.o.Args, args), "taintEpochs": epochs, "ts": time.Now().UnixMilli()})
-	acked, kept := err == nil, true
+	acked := err == nil
 	if acked {
 		c.opID = op.ID
 	} else {
@@ -262,7 +262,6 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 		if errors.As(err, &nack) || errors.Is(err, audit.ErrNotSent) {
 			// auditd has no such op, so it takes no RESULT, and a task can't pile up rows while auditd is down. If only the
 			// answer got lost, auditd may have the INTENT: the row stays, and its RESULT goes out later
-			kept = false
 			if err := s.ownRow(bus.DropOp, op.ID); err != nil {
 				log.Printf("op %s: its row stays until auditd is asked again: %v", op.ID, err)
 			}
@@ -273,9 +272,9 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 			return nil, none
 		}
 	}
-	out, d, err := c.write(&op, acked, kept, fn)
-	if err != nil { // whether it wrote is for sendResults to find out, from the fact or the row
-		log.Printf("op %s: its RESULT waits: %v", op.ID, err)
+	out, d, err := c.write(&op, acked, fn)
+	if err != nil { // that is for sendResults to find out, from the fact or the row
+		log.Printf("op %s: whether it wrote isn't known: %v", op.ID, err)
 	} else if acked {
 		more := map[string]any{}
 		if !op.Done && d != nil {
@@ -290,10 +289,10 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 	return out, d
 }
 
-// write runs fn for effect, and op and its row, if it is kept, then say whether fn wrote. An error means that they don't
-// yet. Ops on memory do this one at a time, and each only once the rows of those before are right (settleFacts): nothing but
-// the fact says what such an op did, and fn may write to the same fact.
-func (c *ownCall) write(op *bus.OwnOp, acked, kept bool, fn func(string, bool) (map[string]any, *ops.Denial, error)) (map[string]any, *ops.Denial, error) {
+// write runs fn for effect, and op and its row then say whether fn wrote. An error means that they don't yet. Ops on memory
+// do this one at a time, and each only once the rows of those before are right (settleFacts): nothing but the fact says what
+// such an op did, and fn may write to the same fact.
+func (c *ownCall) write(op *bus.OwnOp, acked bool, fn func(string, bool) (map[string]any, *ops.Denial, error)) (map[string]any, *ops.Denial, error) {
 	s, memory := c.s, isMemory(op.Name)
 	if memory {
 		s.factMu.Lock()
@@ -310,12 +309,9 @@ func (c *ownCall) write(op *bus.OwnOp, acked, kept bool, fn func(string, bool) (
 	if err != nil {
 		out, d = nil, c.noStore(op.ID, err)
 	}
-	switch {
-	case !kept:
-		return out, d, nil
-	case out != nil:
+	if out != nil {
 		op.Done, err = true, s.ownRow(bus.OpDone, op.ID)
-	case !memory:
+	} else if !memory {
 		*op, err = bus.GetOp(s.state.Read(), op.ID) // fn may have failed after its transaction
 	}
 	if err != nil && memory {

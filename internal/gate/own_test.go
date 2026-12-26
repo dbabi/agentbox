@@ -633,26 +633,28 @@ func TestTaintReader(t *testing.T) {
 	}
 }
 
-// facts is a test's memory.db: whether the fact of each op was stored, or why it can't be read.
+// facts is a test's memory.db: the id of the last op that wrote each fact, or why it can't be read. With one set, each op
+// writes the same fact.
 type facts struct {
 	mu   sync.Mutex
-	held map[string]bool
+	one  bool
+	held []string
 	err  error
 }
 
 func (f *facts) put(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.held == nil {
-		f.held = map[string]bool{}
+	if f.one {
+		f.held = nil
 	}
-	f.held[id] = true
+	f.held = append(f.held, id)
 }
 
 func (f *facts) holds(id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.held[id], f.err
+	return slices.Contains(f.held, id), f.err
 }
 
 func (f *facts) fail(err error) {
@@ -1035,31 +1037,39 @@ func TestOwnEffectFails(t *testing.T) {
 	}
 }
 
-// #292: ops on memory write one at a time, and each only once the row of the one before says whether that wrote: nothing but
-// the fact can tell, and the next op may write to the same one.
+// #292: two ops on memory that write the same fact, the second while the first one's fn is about to fail after its commit.
+// The fact keeps only the last op's id, so the first one's RESULT is right only if the second waits until its row is.
 func TestOwnEffectOrder(t *testing.T) {
-	l, w := newLedger(t), &writes{err: errors.New("disk I/O error")} // which no fn returns before it wrote
+	l, w := newLedger(t), &writes{err: errors.New("disk I/O error"), facts: facts{one: true}}
 	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
 	tk := addTask(t, s, reader)
 	serveOps(t, w.entries(t, s))
-	first, second := "", make(chan bool)
-	w.before = func(_, id string) {
-		if first == "" {
-			first = id
-		} else if o, err := bus.GetOp(s.state.Read(), first); err != nil || !o.Done {
-			t.Errorf("the second op writes, and the row of the first says done %v (%v)", o.Done, err)
+	intents, second := make(chan bool, 2), make(chan bool)
+	l.set(func(rec map[string]any, send func() error) error {
+		err := send()
+		if rec["type"] == "INTENT" {
+			intents <- true
 		}
-	}
-	w.after = func(_, id string) {
-		if id == first {
+		return err
+	})
+	var once sync.Once
+	w.after = func(string, string) {
+		once.Do(func() {
+			<-intents
 			go func() { s.call(tk, []byte(writeLines["memory.write"])); close(second) }()
-			time.Sleep(50 * time.Millisecond)
-		}
+			<-intents
+			time.Sleep(50 * time.Millisecond) // in which an op that doesn't wait would write
+		})
 	}
 	call(t, s, tk, writeLines["memory.write"])
 	<-second
-	if len(w.acked) != 2 {
-		t.Errorf("%d writes of 2", len(w.acked))
+	s.sendResults()
+	var got []string
+	for _, r := range l.chain(t, "INTENT") {
+		got = append(got, l.record(t, r["opId"].(string)))
+	}
+	if !slices.Equal(got, []string{"1 [executed]", "1 [executed]"}) || len(opRows(t, s)) != 0 {
+		t.Errorf("the chain has %q of two ops that wrote, and the rows %v stay", got, opRows(t, s))
 	}
 }
 
@@ -1162,6 +1172,9 @@ func TestOwnResultsWait(t *testing.T) {
 	n.sendResults()
 	if left := opRows(t, n); !slices.Equal(left, rows[:1]) {
 		t.Errorf("of the rows %v auditd refuses the first one's RESULT and has no INTENT of the other, and %v stay", rows, left)
+	}
+	if len(n.ownOps) != 0 {
+		t.Errorf("agentboxd still keeps the states %v", n.ownOps)
 	}
 }
 

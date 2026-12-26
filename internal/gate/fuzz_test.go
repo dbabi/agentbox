@@ -34,8 +34,8 @@ func quietLog(f *testing.F) {
 // Each line finds T1's row open (#950). Only a task.result ends it: with a result that is valid JSON and at most 20
 // denials of five fields, and one task.stop of the task itself. The four ops that write for another task run in agentboxd
 // (#292), three with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
-// a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches a handler, and
-// none is in an output that the row keeps.
+// a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches a handler. The
+// row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -204,8 +204,14 @@ func FuzzCall(f *testing.F) {
 			if err := d.Decode(&res); err != nil || !json.Valid(kept.Result) || len(res.Denials) > 20 || stops[0]["task"] != "T1" || stops[0]["reason"] != kept.State || fwd != nil {
 				t.Fatalf("%s: the result %s (%v), sent %v and %v", line, kept.Result, err, stops, fwd)
 			}
-			if canary.Scan([]byte(res.Output), tk.canary) || res.Withheld && (res.Output != "" || !kept.ResultTaint) {
-				t.Fatalf("%s: the task's canary is in the result %s, or it is withheld and kept, tainted %v", line, kept.Result, kept.ResultTaint)
+			var sent struct{ Output string }
+			json.Unmarshal(q.Params, &sent)
+			hit := canary.Scan([]byte(sent.Output), tk.canary)
+			if hit {
+				sent.Output = ""
+			}
+			if res.Withheld != hit || res.Output != sent.Output || hit && !kept.ResultTaint {
+				t.Fatalf("%s: canary %v, and the row has the result %s, tainted %v", line, hit, kept.Result, kept.ResultTaint)
 			}
 			return
 		}

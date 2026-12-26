@@ -316,9 +316,9 @@ var (
 )
 
 // hold keeps a reply of the gate's own, with denial d if it is one, until its floor: every ask.quote or ask.batch reply
-// until receipt + 2 s, a NOT_FOUND_OR_NOT_OWNED until receipt + 200 ms. It waits as rootd's floors do, so the wait ends on
-// time in a garbage collection too. A reply past its floor by more than padLate is still sent, and logged, and a miss gets a
-// PAD_OVERRUN{op, code, ms} behind it (§9): rootd times each ask.quote and ask.batch itself.
+// until receipt + 2 s, a NOT_FOUND_OR_NOT_OWNED until receipt + 200 ms. It waits with alarm.Sleep, as rootd's floors do. A
+// reply past its floor by more than padLate is still sent, and logged, and a miss gets a PAD_OVERRUN{op, code, ms} behind it
+// (§9): rootd times each ask.quote and ask.batch itself.
 func (s *Server) hold(d ops.Denial, op string, receipt time.Time) {
 	floor, ask := missFloor, op == "ask.quote" || op == "ask.batch"
 	switch {
