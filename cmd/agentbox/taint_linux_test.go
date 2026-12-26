@@ -90,6 +90,7 @@ func TestTaintReviewAsks(t *testing.T) {
 		{"a closed terminal", `{}`, "", hangUp, question, "", false},
 		{"the digest", `{}`, reviewDigest, hangUp, "content not shown: 1\n" + pending, accepted, true},
 		{"no changed control path", `{"controlPaths":0,"controlDigest":""}`, "", hangUp, "content not shown: 1\n" + pending, `{"pend":true}`, true},
+		{"a digest for none", `{"controlPaths":0,"controlDigest":""}`, reviewDigest, hangUp, "content not shown: 1\n" + pending, accepted, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := reviewBox(t, c.fields, examplePage)

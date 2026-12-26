@@ -180,10 +180,11 @@ func (r *reviewRig) refused(t *testing.T, subject string) string {
 	t.Helper()
 	v := r.start(t, subject)
 	no := v.read()
-	<-v.ended
 	if v.head.Subject != "" {
 		t.Errorf("a review of %s has a head", subject)
+		v.hangUp()
 	}
+	<-v.ended
 	return no
 }
 
@@ -657,6 +658,7 @@ func TestReviewTooMuch(t *testing.T) {
 		{snap, wsfs.TooMany, "", "too_many_paths", `"a/b" ` + wsfs.TooMany},
 		{"/snaps/base", wsfs.TooMany, "", "too_many_paths", `'/w' ` + wsfs.TooMany},
 		{snap, wsfs.TooSlow, "control_unresolved", "too_many_paths", `"a/b" ` + wsfs.TooSlow},
+		{snap, wsfs.TooMany, "control_unresolved", "too_many_paths", `"a/b" ` + wsfs.TooMany},
 		{snap, "has too many imports", "control_unresolved", "control_unresolved", `"a/b" has too many imports: `},
 	} {
 		var no *reviewRefusal
@@ -721,9 +723,11 @@ func TestReviewLife(t *testing.T) {
 	v := opened("a refusal")
 	ended("a refusal", v.pend(""), refusal("control_paths", "1 control path changed: CLAUDE.md. If you accept them: agentbox taint review claude --ack-control-changes="+v.head.ControlDigest))
 
-	v = opened("an answer that is none")
-	v.c.Write([]byte("{\"pend\":false}\n"))
-	ended("an answer that is none", v.last(), `{"error":"bad_request: the answer to a review is {\"pend\":true,\"ackControlChanges\"?}","ok":false}`)
+	for _, answer := range []string{`{"pend":false}`, `{"pend":true,"ack":"` + strings.Repeat("0", 64) + `"}`, `{"pend":true}` + strings.Repeat(" ", maxAnswer), "yes"} {
+		v = opened("an answer that is none")
+		v.c.Write([]byte(answer + "\n"))
+		ended("an answer that is none", v.last(), `{"error":"bad_request: the answer to a review is {\"pend\":true,\"ackControlChanges\"?}","ok":false}`)
+	}
 
 	func() {
 		short(t, &reviewWait, 300*time.Millisecond)
@@ -751,6 +755,20 @@ func TestReviewLife(t *testing.T) {
 	release()
 	<-v.ended
 	ended("a client that hangs up while rootd reads", "", "")
+
+	// the box fails while rootd reads: the error names no credential
+	const token = "ghp_0123456789abcdefghijABCDEFGHIJ012345"
+	r.put(t, token, "x\n")
+	was := stamp
+	stamp = func(e wsfs.Entry) (string, error) {
+		if e.Rel == token {
+			defer os.Remove(filepath.Join(r.snaps, r.rowsOf(reviewKind)[0], token))
+		}
+		return was(e)
+	}
+	ended("a file that is gone", r.refused(t, "claude"), `{"error":"openat2 (a name holding a github-pat): no such file or directory","ok":false}`)
+	stamp = was
+	os.Remove(filepath.Join(r.ws, token))
 
 	// a client that takes nothing is as good as gone
 	short(t, &reviewSend, 200*time.Millisecond)
@@ -918,6 +936,56 @@ func TestReviewTurn(t *testing.T) {
 	third.hangUp()
 	if got := r.clears(t); !slices.Equal(got, []string{id + " pending"}) {
 		t.Errorf("the clears: %q, want %s pending", got, id)
+	}
+}
+
+// #165: an earlier clear that rootd can't deny can still be signed, so no new review shows anything beside it, and its snapshot
+// stays.
+func TestReviewEarlierClear(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	v := r.review(t)
+	id := pendingID(t, v.pend(""))
+	_, err := r.s.db.Exec(`CREATE TRIGGER held BEFORE UPDATE ON pending BEGIN SELECT RAISE(ABORT, 'held'); END`)
+	must(t, err)
+	if got := r.refused(t, "claude"); !strings.HasPrefix(got, `{"error":"`+ops.ReviewRefusals["audit_unavailable"]+": "+id+" of an earlier review is still open: nothing changed: ") ||
+		!strings.HasSuffix(got, `"reason":"audit_unavailable"}`) || !slices.Equal(r.clears(t), []string{id + " pending"}) || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) {
+		t.Errorf("%s; clears %q, rows %q", got, r.clears(t), r.rowsOf(reviewKind))
+	}
+	_, err = r.s.db.Exec(`DROP TRIGGER held`)
+	must(t, err)
+	r.review(t).hangUp()
+	if got := r.clears(t); !slices.Equal(got, []string{id + " denied"}) || r.left(t) != nothingLeft {
+		t.Errorf("once it can: clears %q, left %s", got, r.left(t))
+	}
+}
+
+// #165: an agent's restore that gets its signature while a review makes its snapshot waits for the task block, and runs once the
+// review has let it go, though no task ends then.
+func TestReviewRetriesRestore(t *testing.T) {
+	r := newReviewRig(t)
+	r.budgets(t, "")
+	r.put(t, "a.txt", "one\n")
+	maker := r.live(t)
+	_, snap := r.snapOf(maker)
+	r.end(t, maker)
+	r.put(t, "b.txt", "two\n")
+	task := r.live(t)
+	_, id := r.restoreAsk(t, task, snap)
+	r.end(t, task)
+	var signed reply
+	sign := sync.OnceFunc(func() { signed = r.approve(t, id) })
+	r.fb.before = func(string) { sign() }
+	r.review(t).hangUp()
+	state := func() (s string) {
+		must(t, r.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&s))
+		return s
+	}
+	for i := 0; i < 1000 && state() != "executed"; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if signed["state"] != "approved" || state() != "executed" || exists(filepath.Join(r.ws, "b.txt")) {
+		t.Errorf("signed during the snapshot: %v; then it is %s", signed, state())
 	}
 }
 
