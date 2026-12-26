@@ -50,6 +50,7 @@ var m7Fuzz = []string{
 	"agentbox/internal/budgets FuzzParse",
 	"agentbox/internal/controlpaths FuzzFindRoots",
 	"agentbox/internal/decide FuzzDecideReply",
+	"agentbox/internal/devcontainer FuzzDevcontainer",
 	"agentbox/internal/fw FuzzParseTable",
 	"agentbox/internal/gate FuzzAppControl",
 	"agentbox/internal/gate FuzzCall",

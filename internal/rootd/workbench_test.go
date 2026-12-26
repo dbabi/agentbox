@@ -1149,13 +1149,18 @@ func TestWorkbenchRollback(t *testing.T) {
 	}
 }
 
-// TestWorkbenchRemoved: agent.remove takes the agent's workbench rows with it, and stops the units of its build that runs
-// (#758): a later agent of the same name, with another N, starts from the task image.
+// TestWorkbenchRemoved: agent.remove takes the agent's workbench rows with it, its images' and its last import's (#132), and
+// stops the units of its build that runs (#758): a later agent of the same name, with another N, starts from the task image.
 func TestWorkbenchRemoved(t *testing.T) {
 	r := newBenchRig(t)
 	r.box.open(t, r.s)
 	r.built(t, r.want(t, "claude", "hello"))
 	kept := r.built(t, r.want(t, "codex", "hello"))
+	for _, uid := range r.box.agents {
+		if _, err := r.s.db.Exec(`INSERT INTO workbench_imports(agent_n, path, script, pending) VALUES(?,'.devcontainer.json','','')`, benchN(Account{UID: uid})); err != nil {
+			t.Fatal(err)
+		}
+	}
 	id := ids.New(ids.Pending)
 	if _, err := r.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at, kind)
 		VALUES(?,'t','claude','{"name":"workbench.add_package"}','{}',?,?,'executing','',2,1,'run')`, id, id, id); err != nil {
@@ -1187,5 +1192,8 @@ func TestWorkbenchRemoved(t *testing.T) {
 	_, codex := r.left(t, "codex")
 	if len(claude) != 0 || !slices.Equal(codex, []string{kept}) {
 		t.Errorf("rows of claude %q, of codex %q", claude, codex)
+	}
+	if n, all := r.n(t, `SELECT count(*) FROM workbench_imports WHERE agent_n=?`, benchN(Account{UID: r.box.agents["codex"]})), r.n(t, `SELECT count(*) FROM workbench_imports`); n != 1 || all != 1 {
+		t.Errorf("imports: %d of codex, %d in all", n, all)
 	}
 }
