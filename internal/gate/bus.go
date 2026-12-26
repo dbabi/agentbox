@@ -234,7 +234,11 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	go func() {
 		r, err := s.launch(row)
 		if err == nil && r["ok"] != true {
-			err = fmt.Errorf("rootd refused it: %q", fmt.Sprint(r["reason"])) // not its error too, which can name files of the child
+			why := r["reason"]
+			if d, ok := r["denial"].(map[string]any); ok { // instead of a reason: the child's workspace is busy
+				why = d["code"]
+			}
+			err = fmt.Errorf("rootd refused it: %q", fmt.Sprint(why)) // not its error too, which can name files of the child
 		}
 		if err != nil {
 			log.Printf("task %s, sent by task %s, doesn't start: %v", row.ID, t.id, err)
@@ -304,14 +308,14 @@ func (s *Server) countWrite(tx *sql.Tx, t *task, n int64) *ops.Denial {
 	return nil
 }
 
-// said is all that the task has said once it says more as well. It is refused if the task has ended or its deadline is over
-// by now, if one task may not hold that much, or if count, which gets the bytes that come on top, refuses it.
+// said is all that the task has said once it says more as well. It is refused if the task has ended, was revoked or is past
+// its deadline by now, if one task may not hold that much, or if count, which gets the bytes that come on top, refuses it.
 func (c *ownCall) said(q bus.Row, more bus.Said, count func(n int64) *ops.Denial) (bus.Said, *ops.Denial, error) {
 	row, err := bus.Get(q, c.t.id)
 	if err != nil {
 		return bus.Said{}, nil, err
 	}
-	if row.Ended != 0 || row.Deadline <= time.Now().UnixMilli() {
+	if c.ctx.Err() != nil || row.Ended != 0 || row.Deadline <= time.Now().UnixMilli() {
 		return bus.Said{}, c.deny(ops.TaskEnded), nil
 	}
 	before := row.Said.Len()
@@ -347,6 +351,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 	if d != nil {
 		return nil, d
 	}
+	var stop func()
 	out, d := effect(c, args.(map[string]any), func(opID string, _ bool) (map[string]any, *ops.Denial, error) {
 		var d *ops.Denial
 		err := s.write(func(tx *sql.Tx) (err error) {
@@ -382,6 +387,11 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 		if d != nil || err != nil {
 			return nil, d, ignore(err, errRefused)
 		}
+		if final {
+			log.Printf("task %s ended itself: %s", t.id, state)
+			stop = sync.OnceFunc(func() { s.stopTask(t.id, state) })
+			time.AfterFunc(s.replyWait, stop) // for an auditd that is slow, or a client that doesn't read its reply
+		}
 		return map[string]any{"state": asked}, nil, nil
 	})
 	if d != nil {
@@ -391,9 +401,6 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 		busStrip(c, stripped)
 	}
 	if final {
-		log.Printf("task %s ended itself: %s", t.id, state)
-		stop := sync.OnceFunc(func() { s.stopTask(t.id, state) })
-		time.AfterFunc(s.replyWait, stop) // for a client that doesn't read its reply
 		c.after = func(bool) { go stop() }
 	}
 	return out, nil

@@ -86,8 +86,12 @@ func (s *Server) start(t bus.Task) (map[string]any, error) {
 
 // launch asks rootd to start t, whose row is stored, with origin t.Origin, and returns rootd's answer. No transaction is
 // open while it waits, because rootd registers the task in that time, and revokes it if the start fails. A task that rootd
-// refuses ends as start_refused. So does one with no answer, which rootd may still start: agentboxd stops it.
+// refuses ends as start_refused. So does one with no answer, which rootd may still start: agentboxd stops it. The end that a
+// revoke names meanwhile goes into the row only after this, so no reader gets a refused start without its reason.
 func (s *Server) launch(t bus.Task) (map[string]any, error) {
+	answered := make(chan struct{})
+	s.starts.Store(t.ID, answered)
+	defer func() { s.starts.Delete(t.ID); close(answered) }()
 	agent := bus.Name(t.Executor)
 	line, err := s.Forward(map[string]any{"op": "task.start", "task": t.ID, "agent": agent, "origin": t.Origin})
 	var r map[string]any
@@ -207,7 +211,13 @@ func (s *Server) revokeFor(task, reason string) bool {
 	}
 	s.named(task, e)
 	had := s.revoke(task)
-	go s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+	start, starting := s.starts.Load(task)
+	go func() {
+		if starting {
+			<-start.(chan struct{})
+		}
+		s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+	}()
 	return had
 }
 

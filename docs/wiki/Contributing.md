@@ -1,7 +1,7 @@
 agentbox is early alpha. It is not for production use.
 Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
 No real hardware has run it yet.
-The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another are built, and their Go tests passed. Shared memory is designed but not built.
+The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another are built, but no box has run one yet. Shared memory is designed but not built.
 
 This page covers how to set up, change, test and submit code.
 

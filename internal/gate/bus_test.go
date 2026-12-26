@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -97,9 +98,15 @@ func (b *busRig) rootd(r map[string]any) ([]byte, error) {
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		parent, to, child := b.known[id], r["args"].(map[string]any)["to"].(string), ids.New(ids.Task)
-		b.known[child] = reg{Task: child, Agent: to, Chain: append(slices.Clone(parent.Chain), "agent:"+to), Trace: parent.Trace, Deadline: parent.Deadline}
-		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d}}`, ids.New(ids.Op), child, parent.Deadline), nil)
+		args := r["args"].(map[string]any)
+		parent, to, child := b.known[id], args["to"].(string), ids.New(ids.Task)
+		deadline := parent.Deadline
+		if asked, ok := args["deadline"].(json.Number); ok {
+			n, _ := asked.Int64()
+			deadline = min(deadline, n)
+		}
+		b.known[child] = reg{Task: child, Agent: to, Chain: append(slices.Clone(parent.Chain), "agent:"+to), Trace: parent.Trace, Deadline: deadline}
+		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d}}`, ids.New(ids.Op), child, deadline), nil)
 	case "task.start":
 		defer func() {
 			b.mu.Lock()
@@ -243,21 +250,21 @@ const raise = `,"raise":true`
 func TestBusChain(t *testing.T) {
 	b := newBusRig(t)
 	a := b.human("claude")
-	asked := fmt.Sprint(time.Now().Add(20 * time.Minute).UnixMilli()) // the row gets the one that rootd answers with
-	r := call(t, b.s, a, req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"first <b>\n"},{"text":"second"}]},"cli":"codex","deadline":`+asked+`,"asks":2}`))
+	asked := time.Now().Add(20 * time.Minute).UnixMilli() // sooner than the end of the sender
+	r := call(t, b.s, a, req("bus.task.send", fmt.Sprintf(`{"to":"codex","message":{"parts":[{"text":"first <b>\n"},{"text":"second"}]},"cli":"codex","deadline":%d,"asks":2}`, asked)))
 	res, _ := r.Result["result"].(map[string]any)
 	id, _ := res["taskId"].(string)
-	if said(r) != "ok" || !ids.Is(ids.Task, id) || res["deadline"] != float64(b.known[id].Deadline) || !ids.Is(ids.Op, r.Result["opId"].(string)) {
+	if said(r) != "ok" || !ids.Is(ids.Task, id) || res["deadline"] != float64(asked) || !ids.Is(ids.Op, r.Result["opId"].(string)) {
 		t.Fatalf("the send got %+v", r)
 	}
 	args, _ := json.Marshal(b.sent.of("task.op", a.id)[0]["args"])
-	if string(args) != `{"asks":2,"cli":"codex","deadline":`+asked+`,"message":{"parts":[{"text":"first \u003cb\u003e\n"},{"text":"second"}]},"to":"codex"}` {
+	if string(args) != fmt.Sprintf(`{"asks":2,"cli":"codex","deadline":%d,"message":{"parts":[{"text":"first \u003cb\u003e\n"},{"text":"second"}]},"to":"codex"}`, asked) {
 		t.Errorf("rootd got %s", args)
 	}
 	eventually(t, "the start", func() bool { return row(t, b.s, id).State == bus.Working })
 	got, up := row(t, b.s, id), row(t, b.s, a.id)
 	want := bus.Task{ID: id, Trace: up.Trace, Chain: []string{"human:boxadmin", "agent:claude", "agent:codex"}, Parent: a.id, Hop: up.Hop + 1, Executor: "codex#2",
-		OriginatorKind: "agent", OriginatorID: "claude#1", CLI: "codex", State: bus.Working, Deadline: b.known[id].Deadline, Created: got.Created, Updated: got.Updated,
+		OriginatorKind: "agent", OriginatorID: "claude#1", CLI: "codex", State: bus.Working, Deadline: asked, Created: got.Created, Updated: got.Updated,
 		Prompt: "You run bus task " + id + ", sent by agent claude. When you are done, call bus.task.update with this id, state TASK_STATE_COMPLETED and your " +
 			"answer in artifacts; your task then ends at once. If you can't do it, use TASK_STATE_FAILED and say why. To ask the sender something, use " +
 			"TASK_STATE_INPUT_REQUIRED with a message and read the answer with bus.inbox.read. You see only the text below, not the files or repositories " +
@@ -336,10 +343,32 @@ func (l *rootdLog) of(op, task string) (out []map[string]any) {
 	return out
 }
 
+// journal is what agentboxd logs while a test runs.
+type journal struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (j *journal) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.b.Write(p)
+}
+
+func (j *journal) has(words string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return bytes.Contains(j.b.Bytes(), []byte(words))
+}
+
 // #33: what a start leaves in the child's row. The sender has its answer before rootd has started the child, and the fake
-// rootd calls agentboxd back from inside the start, so a lock or a transaction that is held meanwhile would hang here.
+// rootd calls agentboxd back from inside the start, so a lock or a transaction that is held meanwhile would hang here. Why
+// rootd refused a start is in the journal alone, as rootd's word for it: its error may name files of the other agent.
 func TestBusSendStart(t *testing.T) {
-	const refused = `{"ok":false,"reason":"disk_full"}`
+	const file = "/home/ag-2/x"
+	const refused = `{"ok":false,"reason":"disk_full","error":"` + file + `"}`
+	const busy = `{"ok":false,"denial":{"code":"BUSY"},"error":"` + file + `"}`
+	why := map[string]string{refused: `rootd refused it: "disk_full"`, busy: `rootd refused it: "BUSY"`, "": "rootd: i/o timeout"}
 	says := func(state, more string) func(b *busRig, id string) {
 		return func(b *busRig, id string) {
 			b.register(id)
@@ -357,8 +386,16 @@ func TestBusSendStart(t *testing.T) {
 	}{
 		{"it starts", func(b *busRig, id string) { b.register(id) }, okReply, "working ", ""},
 		{"refused", nil, refused, "failed start_refused", ""},
-		{"refused after a register", func(b *busRig, id string) { b.register(id); b.revoke(id, "failed") }, refused, "failed start_refused", ""},
+		{"refused after a register", func(b *busRig, id string) {
+			b.register(id)
+			b.revoke(id, "failed")
+			time.Sleep(20 * time.Millisecond) // whoever reads the end now gets no reason
+			if got := row(b.T, b.s, id); got.Ended != 0 {
+				b.Errorf("before rootd's answer the row is %s %q", got.State, got.Reason)
+			}
+		}, busy, "failed start_refused", ""},
 		{"no answer", nil, "", "failed start_refused", "failed"},
+		{"a person stops it before the ok", func(b *busRig, id string) { b.register(id); b.revoke(id, "canceled") }, okReply, "canceled ", ""},
 		{"an update before the ok", says("WORKING", message("quick")), okReply, "working ", ""},
 		{"a question before the ok", says("INPUT_REQUIRED", message("quick")), okReply, "input_required ", ""},
 		{"an end before the ok", says("COMPLETED", message("quick")), okReply, "completed ", "completed"},
@@ -366,6 +403,9 @@ func TestBusSendStart(t *testing.T) {
 		{"an end without a word and no answer", says("FAILED", ""), "", "failed ", "failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			var logged journal
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
 			answered := make(chan struct{})
 			b := newBusRig(t, func(b *busRig) {
 				b.onStart = func(b *busRig, id string) string {
@@ -391,6 +431,9 @@ func TestBusSendStart(t *testing.T) {
 			if c.stop != "" {
 				eventually(t, "the stop", func() bool { return len(b.sent.stops(id)) > 0 })
 			}
+			if w := why[c.reply]; w != "" {
+				eventually(t, "the journal's "+w, func() bool { return logged.has(id + ", sent by task " + a.id + ", doesn't start: " + w + "\n") })
+			}
 			time.Sleep(10 * time.Millisecond) // and it stays
 			if at() != c.want {
 				t.Errorf("the row is %s, want %s", at(), c.want)
@@ -402,8 +445,8 @@ func TestBusSendStart(t *testing.T) {
 			}
 			r, task := b.get(a, id, "")
 			_, reason, _ := strings.Cut(c.want, " ")
-			if j, _ := json.Marshal(r); said(r) != "ok" || of(task).Reason != reason || bytes.Contains(j, []byte("disk_full")) {
-				t.Errorf("the sender reads %s", j)
+			if j, _ := json.Marshal(r); said(r) != "ok" || of(task).Reason != reason || regexp.MustCompile("disk_full|BUSY|"+file).Match(j) || logged.has(file) {
+				t.Errorf("the sender reads %s, and the journal has rootd's error: %v", j, logged.has(file))
 			}
 			if reason == "" {
 				return
@@ -651,11 +694,16 @@ func TestBusMoves(t *testing.T) {
 }
 
 // #33: two updates of one task race to end it, and each has its INTENT before either writes. One wins, and the row has that
-// one's state and text alone. The day has room for one, and what the other gets is that the task has ended.
+// one's state and text alone. The day has room for one, and what the other gets is that the task has ended. The winner's stop
+// waits for both answers, or it could be what refuses the other.
 func TestBusFinalRace(t *testing.T) {
-	b := newBusRig(t)
+	var answered chan struct{}
+	b := newBusRig(t, func(b *busRig) {
+		b.onStop = func(*busRig, map[string]any) (string, bool) { <-answered; return "", false }
+	})
 	a := b.human("claude")
 	for i := range 10 {
+		answered = make(chan struct{})
 		b.budget("bus.messages_day = %d\n", i+1)
 		child := b.child(a, "codex", "")
 		var both sync.WaitGroup
@@ -673,6 +721,7 @@ func TestBusFinalRace(t *testing.T) {
 			wg.Go(func() { got[i] = said(b.update(child, child.id, st, artifact(st))) })
 		}
 		wg.Wait()
+		close(answered)
 		b.l.set(nil)
 		won, r := slices.Index(got, "ok"), row(t, b.s, child.id)
 		if won < 0 || got[1-won] != "TASK_ENDED gate" || r.State != strings.ToLower(states[won]) || len(r.Said.Artifacts) != 1 || r.Said.Artifacts[0].Parts[0].Text != states[won] {
@@ -721,6 +770,32 @@ func TestBusLate(t *testing.T) {
 			t.Errorf("%s: %s, and the row is %+v", name, said(r), got)
 		}
 	}
+}
+
+// #33: an update that waits for its turn at state.db while rootd revokes its task writes nothing, not even a text.
+func TestBusLateTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBare(t)
+		x := b.task(busItem, "codex", reader, bus.Working, "human:boxadmin", "agent:claude")
+		turn := make(chan struct{})
+		b.s.Audit = func(rec map[string]any) error {
+			if rec["type"] == "INTENT" { // from here on another write has state.db
+				has := make(chan struct{})
+				go b.s.state.Write(context.Background(), func(*sql.Tx) error { close(has); <-turn; return nil })
+				<-has
+			}
+			return nil
+		}
+		got := make(chan string)
+		go func() { got <- said((&busRig{T: t, s: b.s}).update(x, x.id, "WORKING", message("late"))) }()
+		synctest.Wait()
+		b.s.named(x.id, taskEnd{state: bus.Canceled}) // what a revoke does first
+		x.cancel()
+		close(turn)
+		if r := <-got; r != "TASK_ENDED gate" || row(t, b.s, x.id).Said.Message != nil {
+			t.Errorf("the update: %s, and the row is %+v", r, row(t, b.s, x.id))
+		}
+	})
 }
 
 // #33: who may read a bus task and who may update it. Each miss is the same bytes but for the denial's id, and is held to the
@@ -1324,25 +1399,40 @@ func TestBusWait(t *testing.T) {
 	})
 }
 
-// #33: a client that never reads its reply holds the stop of its task back for 5 s at most.
-func TestBusEndUnread(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBare(t)
-		x := b.task(busItem, "codex", reader, bus.Working, "human:boxadmin", "agent:claude")
-		if _, after := b.s.exchange(x, []byte(req("bus.task.update", `{"taskId":"`+x.id+`","state":"TASK_STATE_COMPLETED"}`))); after == nil {
-			t.Fatal("nothing waits for the reply")
-		}
-		time.Sleep(5*time.Second - time.Millisecond)
-		synctest.Wait()
-		if n := len(b.sent.stops(x.id)); n != 0 {
-			t.Errorf("rootd got %d stops before that", n)
-		}
-		time.Sleep(time.Millisecond)
-		synctest.Wait()
-		if st := b.sent.stops(x.id); len(st) != 1 || st[0]["reason"] != bus.Completed {
-			t.Errorf("rootd got %v", st)
-		}
-	})
+// #33: a task that ended itself is stopped 5 s later at most, though its client never reads the reply, or auditd takes long
+// for the RESULT, which comes before the reply.
+func TestBusEndHeld(t *testing.T) {
+	for name, slow := range map[string]time.Duration{"a client that doesn't read": 0, "an auditd that is slow": 10 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBare(t)
+				b.s.Audit = func(rec map[string]any) error {
+					if rec["type"] == "RESULT" {
+						time.Sleep(slow)
+					}
+					return nil
+				}
+				x := b.task(busItem, "codex", reader, bus.Working, "human:boxadmin", "agent:claude")
+				var update sync.WaitGroup
+				update.Go(func() {
+					if _, after := b.s.exchange(x, []byte(req("bus.task.update", `{"taskId":"`+x.id+`","state":"TASK_STATE_COMPLETED"}`))); after == nil {
+						t.Error("nothing waits for the reply")
+					}
+				})
+				time.Sleep(5*time.Second - time.Millisecond)
+				synctest.Wait()
+				if n := len(b.sent.stops(x.id)); n != 0 {
+					t.Errorf("rootd got %d stops before that", n)
+				}
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				if st := b.sent.stops(x.id); len(st) != 1 || st[0]["reason"] != bus.Completed {
+					t.Errorf("rootd got %v", st)
+				}
+				update.Wait()
+			})
+		})
+	}
 }
 
 // budget has agentboxd read these lines as its budgets.toml.
@@ -1360,8 +1450,17 @@ func capped(r rpcRep, what string, limit int64) bool {
 	return said(r) == "CAP_REACHED{"+what+"} gate" && d.Limit != nil && *d.Limit == limit && (d.ResetsAt != nil) == (what == "bus_messages")
 }
 
+// queries counts those that a bus.Row gets.
+type queries struct {
+	bus.Row
+	n int
+}
+
+func (c *queries) QueryRow(q string, args ...any) *sql.Row { c.n++; return c.Row.QueryRow(q, args...) }
+
 // #33: bus.messages_day. The last write that it allows runs, and the next one is refused. A refused one doesn't count, a
-// restart keeps the count, and the work that another agent sends has a count of its own.
+// restart keeps the count, and the work that another agent sends has a count of its own. A task can repeat a refused write as
+// often as it likes, so that costs one look at the count, and not one at each row of the pair.
 func TestBusMessagesDay(t *testing.T) {
 	if left := time.Until(time.UnixMilli(utcDay(time.Now()) + dayMs)); left < 30*time.Second {
 		time.Sleep(left) // at midnight the count starts again
@@ -1394,6 +1493,9 @@ func TestBusMessagesDay(t *testing.T) {
 		}
 	}
 	refused("after 3 writes")
+	if q := (&queries{Row: b.s.state.Read()}); b.s.busLimits(q, x, 1, utcDay(time.Now())) == nil || q.n != 1 {
+		t.Errorf("a refusal took %d queries", q.n)
+	}
 	if got := row(t, b.s, x.id); got.State != bus.Working || b.writes("codex#2", "claude") != 3 {
 		t.Errorf("after the refusals %d writes count, and the row is %+v", b.writes("codex#2", "claude"), got)
 	}

@@ -143,13 +143,15 @@ type Server struct {
 	tasks map[string]*task
 	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
 
+	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
+
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
 	state *bus.DB
 	parts []storePart
 	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
 	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, the most
 	// that a start waits for each write of its row, and the most that the stop of a bus task that ended itself waits for its
-	// reply to leave; tests change them
+	// reply to leave, from the write that ended it; tests change them
 	stopEvery, endEvery, oweEvery, storeWait, replyWait time.Duration
 
 	ownMu     sync.Mutex

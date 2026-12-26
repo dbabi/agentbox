@@ -1393,14 +1393,14 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
   [One line in your own policy](Approvals.md#keep-tainted-work-from-other-agents) stops such sends.
 - Reading the text of a tainted task taints the reader, before it gets any of the text.
 - So an untainted reader first gets the task's state, times and origin only, as if the task had said nothing.
-  With `raise: true` it gets the text too, and is tainted. In the shell that is `agentbox bus wait --raise`.
+  With `raise: true` it gets the text too, and is tainted. In the shell that is `agentbox bus wait <task id> --raise`.
 - With the audit service down, no task reads another one.
 
 ### Rights and origin
 
-- For operations with side effects, rights intersect across the whole chain.
-  A child can never do more than any of its ancestors.
-  That holds for [the hosts it reaches](#the-proxy) too.
+- An operation with side effects runs only if your policy allows it to every agent in the chain.
+  Whether a repo, an app or a file is the agent's own is checked for the agent that runs the task.
+- A task reaches only hosts that [every agent above it may reach too](#the-proxy).
 - rootd records each task's origin and chain. What a reply says about them comes from there.
   agentboxd strips any `agentbox.dev/*` metadata that an agent supplies, so an agent can't forge them.
 - A task that works for another agent sees only tasks of the same trace, never what its own agent does for others.
@@ -1434,7 +1434,7 @@ So what others send to an agent uses up nothing of its own.
 
 ### What you see of it
 
-- `agentbox task show` and `agentbox task result` print the tasks that a task sent, and what a task answered ([Stopping a task](#stopping-a-task)).
+- `agentbox task result` prints what a task answered. It and `agentbox task show` list the tasks that a task sent ([Stopping a task](#stopping-a-task)).
 - `agentbox task stop` stops a task and every task below it.
 - Your phone gets no alert when a task ends that another one sent. Its answer goes to the sender.
 
