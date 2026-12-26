@@ -1,0 +1,246 @@
+package gitdir
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"agentbox/internal/wsfs"
+)
+
+// git runs git in dir with fixed names and times, so each run of a test gives the same ids.
+func git(t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=agent", "GIT_AUTHOR_EMAIL=agent@box",
+		"GIT_COMMITTER_NAME=agent", "GIT_COMMITTER_EMAIL=agent@box", "GIT_AUTHOR_DATE=1798099000 +0000", "GIT_COMMITTER_DATE=1798099000 +0000")
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %q: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// repo is a repo with two commits on main, a packed branch and tag, a remote's HEAD, and two stash entries.
+func repo(t testing.TB) string {
+	t.Helper()
+	d := t.TempDir()
+	git(t, d, "init", "-q", "-b", "main")
+	write(t, d, "a.txt", "one\n")
+	git(t, d, "add", ".")
+	git(t, d, "commit", "-qm", "first")
+	git(t, d, "branch", "old")
+	git(t, d, "tag", "-am", "a tag", "v1")
+	git(t, d, "pack-refs", "--all")
+	write(t, d, "a.txt", "two\n")
+	git(t, d, "commit", "-qam", "second")
+	git(t, d, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(t, d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	for _, s := range []string{"three\n", "four\n"} {
+		write(t, d, "a.txt", s)
+		git(t, d, "stash", "push", "-qm", "work on "+strings.TrimSpace(s))
+	}
+	return d
+}
+
+func write(t testing.TB, dir, name, s string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// read is the git dir .git of dir as a walk finds it, with the paths in it that aren't git's own.
+func read(t testing.TB, dir string) (d *Dir, others []string, objects int64) {
+	t.Helper()
+	if err := wsfs.Walk(dir, func(e wsfs.Entry) error {
+		if e.Rel == ".git" && e.IsDir() {
+			d = &Dir{}
+		}
+		rest, in := strings.CutPrefix(e.Rel, ".git/")
+		if !in {
+			return nil
+		}
+		if err := d.Take(e, rest); err != nil {
+			return err
+		}
+		if IsGits(rest) {
+			own, n, err := d.Own(e, rest)
+			if objects += n; !own {
+				others = append(others, rest)
+			}
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return d, others, objects
+}
+
+// #165: each change of a ref, HEAD or the stash gives its exact line, one line a move, and everything of git's own is known for
+// it. A repack, and the same repo again, give none.
+func TestMoves(t *testing.T) {
+	base := repo(t)
+	old, others, _ := read(t, base)
+	if len(others) != 0 {
+		t.Errorf("not known as git's own: %q", others)
+	}
+	id := func(rev string) string { return git(t, base, "rev-parse", rev) }
+	one, two, tag := id("main~"), id("main"), id("v1")
+	stash0, stash1 := id("stash@{0}"), id("stash@{1}")
+	for _, c := range []struct {
+		name string
+		do   func(d string)
+		want []string
+	}{
+		{"nothing", func(string) {}, nil},
+		{"git pack-refs", func(d string) { git(t, d, "pack-refs", "--all") }, nil},
+		{"git gc", func(d string) { git(t, d, "gc", "-q") }, nil},
+		{"a new branch", func(d string) { git(t, d, "update-ref", "refs/heads/next", one) }, []string{"new at " + one + ": refs/heads/next"}},
+		{"a new tag", func(d string) { git(t, d, "tag", "v2") }, []string{"new at " + two + ": refs/tags/v2"}},
+		{"a branch that moves, from packed to loose", func(d string) { git(t, d, "update-ref", "refs/heads/old", two) },
+			[]string{"moved from " + one + " to " + two + ": refs/heads/old"}},
+		{"a deleted branch and tag", func(d string) { git(t, d, "branch", "-qD", "old"); git(t, d, "tag", "-d", "v1") },
+			[]string{"gone, was at " + one + ": refs/heads/old", "gone, was at " + tag + ": refs/tags/v1"}},
+		{"HEAD on another branch", func(d string) { git(t, d, "symbolic-ref", "HEAD", "refs/heads/old") },
+			[]string{"moved from refs/heads/main to refs/heads/old: HEAD"}},
+		{"HEAD on a commit", func(d string) { git(t, d, "checkout", "-q", "--detach") }, []string{"moved from refs/heads/main to " + two + ": HEAD"}},
+		{"new first, then moved, then gone", func(d string) {
+			git(t, d, "update-ref", "refs/heads/z", one)
+			git(t, d, "update-ref", "refs/heads/main", one)
+			git(t, d, "update-ref", "-d", "refs/heads/old")
+		}, []string{"new at " + one + ": refs/heads/z", "moved from " + two + " to " + one + ": refs/heads/main", "gone, was at " + one + ": refs/heads/old"}},
+		{"the last stash entry dropped", func(d string) { git(t, d, "stash", "drop", "-q") }, []string{"gone stash entry, was at " + stash0 + ": On main: work on four"}},
+		{"the first one dropped", func(d string) { git(t, d, "stash", "drop", "-q", "stash@{1}") }, []string{"gone stash entry, was at " + stash1 + ": On main: work on three"}},
+		{"the stash cleared", func(d string) { git(t, d, "stash", "clear") }, []string{"gone stash entry, was at " + stash1 + ": On main: work on three",
+			"gone stash entry, was at " + stash0 + ": On main: work on four"}},
+		{"refs/stash without its log", func(d string) {
+			git(t, d, "update-ref", "--no-deref", "refs/stash", one)
+			os.Remove(d + "/.git/logs/refs/stash")
+		},
+			[]string{"new at " + one + ": refs/stash", "gone stash entry, was at " + stash1 + ": On main: work on three", "gone stash entry, was at " + stash0 + ": On main: work on four"}},
+		{"a ref that isn't one", func(d string) { write(t, d, ".git/refs/heads/old", one+"\nrm -rf /\n") },
+			[]string{"can't be read as git writes it, so it counts as moved: refs/heads/old"}},
+		{"a ref with a bad name", func(d string) { write(t, d, ".git/refs/heads/a\x1b[2J\u202e", one+"\n") },
+			[]string{"new at " + one + `: !refs/heads/a\u{001B}[2J\u{202E}`}},
+		{"packed-refs over 16 MiB", func(d string) { os.Truncate(d+"/.git/packed-refs", 8<<40) }, []string{"is over 16 MiB, so it counts as moved: packed-refs"}},
+		{"packed-refs out of order", func(d string) {
+			write(t, d, ".git/packed-refs", "# pack-refs with: peeled fully-peeled sorted \n"+one+" refs/heads/old\n"+one+" refs/heads/a\n")
+		}, []string{"can't be read as git writes it, so it counts as moved: packed-refs"}},
+		{"words in the header of packed-refs", func(d string) {
+			b, _ := os.ReadFile(d + "/.git/packed-refs")
+			write(t, d, ".git/packed-refs", strings.Replace(string(b), " sorted ", " sorted run-me ", 1))
+		}, []string{"can't be read as git writes it, so it counts as moved: packed-refs"}},
+		{"a reftable", func(d string) { write(t, d, ".git/reftable/tables.list", "x\n") },
+			[]string{"has its refs in a reftable, which agentbox can't read, so it counts as moved: reftable"}},
+		{"HEAD as a link", func(d string) { os.Remove(d + "/.git/HEAD"); os.Symlink("refs/heads/main", d+"/.git/HEAD") },
+			[]string{"can't be read as git writes it, so it counts as moved: HEAD"}},
+		{"an empty stash log", func(d string) { write(t, d, ".git/logs/refs/stash", "no entry\n") },
+			[]string{"can't be read as git writes it, so it counts as moved: logs/refs/stash", "new at " + stash0 + ": refs/stash"}},
+	} {
+		d := t.TempDir()
+		if err := os.CopyFS(d, os.DirFS(base)); err != nil {
+			t.Fatal(err)
+		}
+		c.do(d)
+		dir, _, _ := read(t, d)
+		if got := Moves(old, dir); !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+		if got := Moves(dir, dir); strings.Contains(strings.Join(c.want, ""), "counts as moved") != (len(got) > 0) {
+			t.Errorf("%s, with itself: %q", c.name, got)
+		}
+	}
+	if got := Moves(nil, old); len(got) != 8 { // HEAD, main, old, v1, origin's two, two entries
+		t.Errorf("a new git dir: %q", got)
+	}
+
+	// what was unreadable in the base is no less a move
+	bad := &Dir{}
+	bad.put("packed-refs", "x", "")
+	if got := Moves(bad, &Dir{}); !slices.Equal(got, []string{"can't be read as git writes it in the base, so it counts as moved: packed-refs"}) {
+		t.Errorf("a bad base: %q", got)
+	}
+}
+
+// #165: what stands among git's objects, refs and logs is git's own only by both its name and its form, and each object and
+// each one in a pack counts.
+func TestOwn(t *testing.T) {
+	d := repo(t)
+	_, _, loose := read(t, d)
+	if n := git(t, d, "count-objects"); loose == 0 || !strings.HasPrefix(n, fmt.Sprint(loose, " objects,")) {
+		t.Errorf("%d loose objects, git counts %s", loose, n)
+	}
+	git(t, d, "gc", "-q")
+	git(t, d, "repack", "-qadb")
+	git(t, d, "multi-pack-index", "write")
+	git(t, d, "fetch", "-q", ".", "main")
+	_, others, packed := read(t, d)
+	if !slices.Equal(others, []string{"objects/info/packs"}) || packed != loose {
+		t.Errorf("after git gc: %d objects, was %d; not known as git's own: %q", packed, loose, others)
+	}
+
+	h := strings.Repeat("a", 38)
+	for _, c := range []struct {
+		rest, b string
+		mode    fs.FileMode
+		own     bool
+	}{
+		{"objects/aa/" + h, "x\x01rest", 0o444, true},
+		{"objects/aa/" + h, "#!/bin/sh\n", 0o644, false},
+		{"objects/aa/" + h, "x\x01rest", 0o755, false},
+		{"objects/aa/" + h, "x\x01rest", 0o444 | fs.ModeSetuid, false},
+		{"objects/aa/" + h, "", 0o444, false},
+		{"objects/aa/" + h[1:], "x\x01rest", 0o444, false},
+		{"objects/aa/" + h + ".sh", "x\x01rest", 0o444, false},
+		{"objects/info/alternates", "/other\n", 0o644, false},
+		{"objects/pack/pack-aa" + h + ".pack", "PACK\x00\x00\x00\x02\x00\x00\x00\x07", 0o444, true},
+		{"objects/pack/pack-aa" + h + ".pack", "PACK", 0o444, false},
+		{"objects/pack/pack-aa" + h + ".idx", "PACK", 0o444, false},
+		{"objects/pack/pack-aa" + h + ".keep", "read me\n", 0o444, false},
+		{"objects/run.sh", "x\x01rest", 0o644, false},
+		{"index", "DIRC\x00\x00\x00\x02", 0o644, true},
+		{"index", "text", 0o644, false},
+		{"logs/HEAD", "any text", 0o644, true},
+		{"logs/HEAD", "any text", 0o755, false},
+		{"FETCH_HEAD", "any text", 0o644, true},
+		{"refs/heads/a", h + "aa\n", 0o644, true},
+		{"refs/heads/a", "text\n", 0o644, false},
+		{"HEAD", "ref: refs/heads/a\n", 0o644, true},
+		{"HEAD", "ref: refs/heads/a b\n", 0o644, false},
+		{"packed-refs", h + "aa refs/heads/a\n", 0o644, true},
+		{"packed-refs", h + "aa refs/heads/a", 0o644, false},
+	} {
+		ws := t.TempDir()
+		write(t, ws, ".git/"+c.rest, c.b)
+		if err := os.Chmod(filepath.Join(ws, ".git", c.rest), c.mode); err != nil {
+			t.Fatal(err)
+		}
+		_, others, n := read(t, ws)
+		wantN := int64(0)
+		if c.own && strings.HasPrefix(c.rest, "objects/") {
+			wantN = 1
+			if strings.HasSuffix(c.rest, ".pack") {
+				wantN = 7
+			}
+		}
+		if slices.Contains(others, c.rest) == c.own || n != wantN {
+			t.Errorf("%s with %q, mode %v: own %v, %d objects; others %q", c.rest, c.b, c.mode, !c.own, n, others)
+		}
+	}
+	for rest, want := range map[string][2]bool{"objects/a/b": {true, false}, "logs/HEAD": {true, true}, "ORIG_HEAD": {true, true}, "HEAD": {true, false},
+		"config": {}, "hooks/pre-commit": {}, "worktrees/w/HEAD": {}, "indexes": {}, "COMMIT_EDITMSG": {}} {
+		if IsGits(rest) != want[0] || IsLog(rest) != want[1] {
+			t.Errorf("%s: IsGits %v, IsLog %v", rest, IsGits(rest), IsLog(rest))
+		}
+	}
+}

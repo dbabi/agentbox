@@ -9,7 +9,7 @@ import (
 )
 
 // attrs passes each extended attribute of the open file or dir fd to fn, in order of name. One that is gone since the
-// listing is left out.
+// listing is left out, and so is SELinux's label: a host that runs SELinux puts one on each file, and no task can set it.
 func attrs(fd int, fn func(name string, value []byte) error) error {
 	list, err := grown(func(b []byte) (int, error) { return unix.Flistxattr(fd, b) })
 	switch {
@@ -23,6 +23,9 @@ func attrs(fd int, fn func(name string, value []byte) error) error {
 	names := bytes.Split(bytes.TrimSuffix(list, []byte{0}), []byte{0})
 	slices.SortFunc(names, bytes.Compare)
 	for _, n := range names {
+		if string(n) == "security.selinux" {
+			continue
+		}
 		v, err := grown(func(b []byte) (int, error) { return unix.Fgetxattr(fd, string(n), b) })
 		if errors.Is(err, unix.ENODATA) {
 			continue
