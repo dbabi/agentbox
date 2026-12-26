@@ -58,10 +58,7 @@ func (c *pathChange) path() string {
 
 // line is the change's own line, with words before the path.
 func (c *pathChange) line(words string) string {
-	if s := strings.Trim(c.verb+" "+words, " "); s != "" {
-		return s + ": " + c.path() + "\n"
-	}
-	return c.path() + "\n"
+	return strings.Trim(c.verb+" "+words, " ") + ": " + c.path() + "\n"
 }
 
 // sides are the size and the SHA-256 of a file in the base and in S: size -1 for no file, no sum for one that wasn't read.

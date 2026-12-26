@@ -198,7 +198,7 @@ add mode 0644, 2 bytes: swap/in
     @@ -0,0 +1,1 @@
     +x
 == git logs: 1 new line ==
-.git/logs/refs/heads/next
+log: .git/logs/refs/heads/next
     %[7]s %[6]s agent <agent@box> 1798099000 +0000
 `, sumHex(logo+"2"), sumHex(logo+"1"), sumHex(full2+"!"), sumHex(full+"!"), hex.EncodeToString(h.Sum(nil)), next, zeros)
 	if page != want {

@@ -122,7 +122,7 @@ func TestTaintReviewPages(t *testing.T) {
 		{Name: "changed control paths", Text: "== changed control paths: 2 ==\nadd directory, mode 0755: .vscode/\nadd mode 0644, 20 bytes: .vscode/" + fake +
 			"\n    @@ -0,0 +1,1 @@\n    +" + fake + "\ndigest: " + reviewDigest + "\n"},
 		{Name: "files", Text: files},
-		{Name: "git logs", Text: "== git logs: 31 new lines ==\n.git/logs/HEAD\n" + strings.Repeat("    a line\n", 30) + "    the last line\n"},
+		{Name: "git logs", Text: "== git logs: 31 new lines ==\nlog: .git/logs/HEAD\n" + strings.Repeat("    a line\n", 30) + "    the last line\n"},
 	}
 	footer := "----------------------------------------\nworkspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" +
 		"changed control paths: 2; high-risk items: 1; content not shown: 1\n"
@@ -135,7 +135,7 @@ func TestTaintReviewPages(t *testing.T) {
 		has    []string
 		hasNot []string
 	}{
-		{"q on the first page", []string{"q\n"}, "left before the end: files\n", []string{next + "q\n== git logs: 31 new lines ==\n.git/logs/HEAD\n", end, last[1]}, last[:1]},
+		{"q on the first page", []string{"q\n"}, "left before the end: files\n", []string{next + "q\n== git logs: 31 new lines ==\nlog: .git/logs/HEAD\n", end, last[1]}, last[:1]},
 		{"q q", []string{"\n", "q\n", "q\n"}, "left before the end: files, git logs\n", []string{"f002.txt", end + "q\n" + footer}, last},
 		{"q, Enter, q", []string{"\n", "\n", "q\n", "\n", "q\n"}, "left before the end: files\n", []string{"f025.txt", last[1]}, last[:1]},
 		{"every page", nil, "", last, nil},

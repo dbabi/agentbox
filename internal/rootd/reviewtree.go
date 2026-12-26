@@ -332,6 +332,7 @@ func (r *reading) read(j *job) error {
 		if r.part(dir).new(rest, j.objects); j.class == gitOwn || !got.hidden && got.text == "" {
 			return nil // it only lost lines
 		}
+		got.words = "log" // a task named the dirs that it is in, so its path can't start the line
 		return r.show(c)
 	}
 	words, more, moved := said(metas[0], metas[1], r.owner)

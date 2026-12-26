@@ -74,7 +74,7 @@ change: src/main.go
     +→       new()
 `},
 	{Name: "git logs", Text: `== git logs: 1 new line ==
-.git/logs/HEAD
+log: .git/logs/HEAD
     0000 3f2a agent <agent@box> 1798099000 +0000→      commit: add a page
 `},
 }

@@ -465,10 +465,31 @@ func TestReviewSubjects(t *testing.T) {
 		}
 		v.hangUp()
 	}
+	again := new(atomic.Bool)
+	r.s.tasks.cfg.Accounts = remade{dirAccounts{r.ws, r.snaps}, again}
+	v := r.review(t)
+	again.Store(true)
+	if got := v.pend(""); got != refusal("no_agent", "") || r.clears(t) != nil {
+		t.Errorf("an agent that was removed and added again while a human read: %s, %q", got, r.clears(t))
+	}
 	r.s.tasks.cfg.Accounts = noAccounts{}
 	if got := r.refused(t, "claude"); got != refusal("no_agent", "") {
 		t.Errorf("a removed agent: %s", got)
 	}
+}
+
+// remade is claude's account, with the next uid once again is true.
+type remade struct {
+	dirAccounts
+	again *atomic.Bool
+}
+
+func (m remade) Lookup(a string) (Account, error) {
+	acct, err := m.dirAccounts.Lookup(a)
+	if m.again.Load() {
+		acct.UID++
+	}
+	return acct, err
 }
 
 // ledger changes auditd's taint.db itself, as no producer can: a clear needs an approver's signature.
@@ -826,8 +847,34 @@ func TestReviewTurn(t *testing.T) {
 	if no := second.read(); no != "" || r.fb.count("snapshot") != 2 {
 		t.Errorf("the second: %s, %d snapshots", no, r.fb.count("snapshot"))
 	}
-	first.hangUp()
 	second.hangUp()
+	id := pendingID(t, first.pend("")) // a review of another workspace ends neither this one nor its clear
+	third := r.start(t, "codex")
+	if no := third.read(); no != "" {
+		t.Errorf("the third: %s", no)
+	}
+	third.hangUp()
+	if got := r.clears(t); !slices.Equal(got, []string{id + " pending"}) {
+		t.Errorf("the clears: %q, want %s pending", got, id)
+	}
+}
+
+// #165: a clear that runs needs its snapshot. A review meanwhile leaves that one alone, and doesn't compare with it.
+func TestReviewWhileClearRuns(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	v := r.review(t)
+	id := pendingID(t, v.pend(""))
+	_, err := r.s.db.Exec(`UPDATE pending SET state='approved', approved_at=? WHERE id=?`, r.s.clock().UnixMilli(), id)
+	must(t, err)
+	_, err = r.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, id)
+	must(t, err)
+	next := r.review(t)
+	next.hangUp()
+	if _, err := os.Stat(filepath.Join(r.snaps, v.head.Snapshot)); err != nil || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) ||
+		!slices.Equal(r.clears(t), []string{id + " executing"}) || next.head.Base != "" {
+		t.Errorf("rows %q, clears %q, base %q, the snapshot: %v", r.rowsOf(reviewKind), r.clears(t), next.head.Base, err)
+	}
 }
 
 // #165: the clear that waits binds what the head says, and the laptop's renderer takes it. Its 15 minutes start at the answer.
@@ -1044,7 +1091,7 @@ func TestReviewHostileText(t *testing.T) {
 		gitIn(t, r.ws, "init", "-q", "-b", "main")
 		gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
 		id := gitIn(t, r.ws, "rev-parse", "HEAD")
-		file, dir, secret := "p"+name(inName), "c"+name(inName), "s-"+name(token)
+		file, dir, repo, secret := "p"+name(inName), "c"+name(inName), "g"+name(inName), "s-"+name(token)
 		r.put(t, file, "one\n")
 		r.put(t, dir+"/CLAUDE.md", "be brief\n")
 		r.put(t, secret, "two\n")
@@ -1058,7 +1105,8 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/logs/refs/stash", zeros+" "+id+" agent <agent@box> 1798099000 +0000\tOn main: "+to(hostile+"\xff")+"\n")
 		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+to("== git ==")+"\n")
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
-		return []string{dir + "/CLAUDE.md", dir, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
+		r.put(t, repo+"/.git/logs/HEAD", "one\n")
+		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
 	}
 	type seen struct {
 		head, page, refusal string
@@ -1093,6 +1141,11 @@ func TestReviewHostileText(t *testing.T) {
 		"    +== files ==\n", "    +delete: main.go\n", "    == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n"} {
 		if !strings.Contains(got.page, w) {
 			t.Errorf("the page lacks %q", w)
+		}
+	}
+	for _, p := range paths {
+		if strings.Contains(got.page, "\n"+shownPath(p)) {
+			t.Errorf("a line of the page starts with %q", p)
 		}
 	}
 	// the harmless names in place of the hostile ones, and of each indented line only that it is there
