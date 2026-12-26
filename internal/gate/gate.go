@@ -208,8 +208,9 @@ type task struct {
 // every connection it accepted (§2.1), and then ends the task's row; app.register{app, uid, owner} and app.revoke{app} do
 // the same for an app's egress socket (Apps); dispatch{request, human, agent, cli, prompt} and setup{request, human, agent,
 // prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
-// task.result{task} answers what the task's row keeps of its end; cache.purge{agent} goes to Purge; policy.reload, after a
-// policy.set, loads custom.cedar again and answers the new set's policyDigest, or its error with the old set kept.
+// task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
+// cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
+// policyDigest, or its error with the old set kept.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
