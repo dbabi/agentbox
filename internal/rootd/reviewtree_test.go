@@ -143,7 +143,7 @@ change: z/CLAUDE.md
      be brief
     -@../docs/was.md
     +@../docs/now.md
-digest of this list: %[5]s
+digest: %[5]s
 == git: 1 ref moved, 1 new object; their content is not shown here ==
 git dir, 1 new object, also changed logs: .git/
     new at %[6]s: refs/heads/next

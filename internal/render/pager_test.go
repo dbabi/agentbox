@@ -222,6 +222,19 @@ func TestPagerParts(t *testing.T) {
 			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
 		}
 	}
+	// a page after the parts goes on in the same screen, and a q for the parts doesn't skip its text; one after them does
+	paged := short
+	paged.Pages = []Doc{{Header: []string{"again:"}, Text: []string{"a1", "a2", "a3", "a4", "a5", "a6"}}}
+	for in, want := range map[string]string{
+		"q\nq\n\n\n": rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + endLine + "a2\na3\na4\na5\na6\n",
+		"q\nq\nq\n":  rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + endLine + skippedLine + "\n",
+		"":           rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\n" + skippedLine + "\n",
+	} {
+		var b bytes.Buffer
+		if err := pager(&b, strings.NewReader(in), paged, 6, 80, true); err != nil || b.String() != want {
+			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
+		}
+	}
 	var b bytes.Buffer
 	if err := Pager(&b, noRead{t}, d, 6, 80); err != nil || b.String() != rows(d, 0, 49) {
 		t.Errorf("not a terminal: %v\n%s", err, b.String())

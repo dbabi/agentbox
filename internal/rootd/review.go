@@ -483,11 +483,6 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 	var base baseline
 	old := ""
 	for _, b := range bases {
-		if _, err := os.Lstat(at(b.id)); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return nil, baseline{}, err
-		}
 		trees[0], err = attach.ReviewTree(l, at(b.id))
 		if late := l.Err(at(b.id), "."); late != nil {
 			return nil, baseline{}, unread(late, acct, at(snap), "")
@@ -496,7 +491,7 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 			base, old = b, at(b.id)
 			break
 		}
-		log.Printf("taint.review: snapshot %s is no base any more: its control paths can't be listed", b.id)
+		log.Printf("taint.review: snapshot %s is no base any more: it is gone, or its control paths can't be listed", b.id)
 	}
 	if old == "" {
 		trees[0] = attach.Tree{}

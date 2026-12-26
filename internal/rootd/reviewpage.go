@@ -418,8 +418,12 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 	return p, nil
 }
 
-// controlPart is the name of the part with the changed control paths, which the CLI lists again before it asks.
-const controlPart = "changed control paths"
+// The CLI lists the changed control paths again before it asks: the part that has them, and the start of its last line, which
+// names none.
+const (
+	ControlPart  = "changed control paths"
+	ControlsLast = "digest: " // with the 64 digits it fits in 80 columns, so no pager breaks it for a script
+)
 
 // page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out.
 func (p *reviewed) page(out func(part, text string) error) error {
@@ -444,7 +448,7 @@ func (p *reviewed) page(out func(part, text string) error) error {
 		lines       iter.Seq[string]
 	}{
 		{notShown, ": " + many(p.notShown, "high-risk item"), slices.Values(p.hidden)},
-		{controlPart, fmt.Sprintf(": %d", len(p.control)), list(p.control, "digest of this list: "+p.controlDigest+"\n")},
+		{ControlPart, fmt.Sprintf(": %d", len(p.control)), list(p.control, ControlsLast+p.controlDigest+"\n")},
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
 		{"files", "", list(p.files, "")},
 		{"git logs", ": " + many(int64(n), "new line"), list(p.logs, "")},

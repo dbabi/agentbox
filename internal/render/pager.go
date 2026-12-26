@@ -42,7 +42,8 @@ type Part struct{ Name, Text string }
 // Doc built by hand sends the terminal no control.
 //
 // In a Doc with Parts, q goes to the next part, and a q at the very next stop goes to the footer, which then ends in the name
-// of each part that the human didn't see whole. A row is made when it is shown, because a review can have millions (#165).
+// of each part that the human didn't see whole. Neither skips the text of a page after it. A row is made when it is shown,
+// because a review can have millions (#165).
 func Pager(w io.Writer, in io.Reader, d Doc, rows, cols int) error {
 	return pager(w, in, d, rows, cols, terminal(w) && terminal(in))
 }
@@ -107,7 +108,8 @@ type screen struct {
 	pause bool   // it stops when they fill the room
 	more  string // the line it stops with
 	q     bool   // the answer to the last stop was q
-	skip  bool   // so was one before it, or nothing more can be typed or shown
+	skip  bool   // so was one before it
+	ended bool   // nothing more can be typed or shown
 }
 
 // rows are the rows of one line of a Doc.
@@ -136,10 +138,10 @@ func (s *screen) stop() bool {
 	}
 	if err != nil { // EOF: nothing more can be typed, and nothing ended the line
 		s.w.WriteByte('\n')
-		s.pause = false
+		s.pause, s.ended = false, true
 	}
 	s.n, s.q = 0, strings.EqualFold(strings.TrimSpace(a), "q")
-	s.skip = s.skip || s.q || !s.pause
+	s.skip = s.skip || s.q
 	return true
 }
 
@@ -160,7 +162,7 @@ func (s *screen) text(lines []string) {
 	for _, l := range lines {
 		for r := range s.rows(l) {
 			s.stop()
-			if s.skip {
+			if s.skip || s.ended {
 				s.row(skippedLine) // and no stop for a row that doesn't show
 				return
 			}
@@ -171,6 +173,10 @@ func (s *screen) text(lines []string) {
 
 // parts writes ps and returns the names of those that the human left before their end.
 func (s *screen) parts(ps []Part) (left []string) {
+	if len(ps) == 0 {
+		return nil
+	}
+	defer func() { s.skip, s.more = false, endLine }()
 part:
 	for i, p := range ps {
 		begun := false
@@ -182,7 +188,7 @@ part:
 					s.more = endLine
 				}
 				stopped := s.stop()
-				if ended := s.skip && !s.pause; ended || stopped && s.q && again {
+				if s.ended || stopped && s.q && again {
 					for _, p := range ps[i:] {
 						left = append(left, p.Name)
 					}

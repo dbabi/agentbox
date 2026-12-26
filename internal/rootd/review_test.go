@@ -277,7 +277,7 @@ func TestReviewAck(t *testing.T) {
 
 	r.put(t, ".vscode/tasks.json", `{"version":"2.0.0"}`+"\n")
 	v := r.review(t)
-	if v.head.ControlPaths != 2 || !strings.Contains(v.page, "\ndigest of this list: "+v.head.ControlDigest+"\n") {
+	if v.head.ControlPaths != 2 || !strings.Contains(v.page, "\ndigest: "+v.head.ControlDigest+"\n") {
 		t.Fatalf("%+v\n%s", v.head, v.page)
 	}
 	want := refusal("control_paths", "2 control paths changed: .vscode/, .vscode/tasks.json. If you accept them: agentbox taint review claude --ack-control-changes="+v.head.ControlDigest)
