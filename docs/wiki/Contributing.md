@@ -395,6 +395,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
 | `internal/rootd/kernelfloor/`, `internal/rootd/kernel.go` | `hack/kernel-gate.sh` |
 | `internal/rootd/gens/service.go`, `internal/rootd/osservices.go`, `cmd/agentbox/service.go`, or the order of reconcile's steps | `hack/service-state-gate.sh none` |
+| `internal/rootd/nightly.go`, `osupdate.go` or `updatepolicy.go`, or the planner's update modes | `hack/update-gate.sh`, then `hack/service-state-gate.sh none install update` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
 | `internal/rootd/osplan/`, `apt/`, the `os.pkg` binders in `internal/rootd/` | `hack/osplan-gate.sh`, then `hack/apply-gate.sh tpm2 install setup cycles` |

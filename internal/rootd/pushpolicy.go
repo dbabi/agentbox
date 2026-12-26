@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS push_policies(remote TEXT PRIMARY KEY, remote_url TEX
 // pushCovered is floorOutcome's push when a standing policy covers a clean task's repo.push (pushView).
 const pushCovered = "covered"
 
-// runner is who a run row names (§5.3): for a repo.push that a standing push policy lets run, the policy's signer and
-// the pnd_ id of the P that set it; for any other run row, no one.
+// runner is who a run row names (§5.3): for a repo.push that a standing push policy lets run, and for a nightly os.update
+// (#744), the policy's signer and the pnd_ id of the P that set it; for any other run row, no one.
 type runner struct{ signer, policyID string }
 
 // covers reads in q whether the standing push policy of the remote bound in b covers a push by owner (§5.3): the policy
