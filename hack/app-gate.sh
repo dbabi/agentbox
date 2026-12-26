@@ -1,9 +1,9 @@
 #!/bin/sh
 # App gate (PLAN.md row 11-12; ARCHITECTURE.md §2, §2.1, §4.1, §4.2, §5.2, §5.3, §5.4, §6.1, §6.2, §11; issues #747,
-# #748, #27, #750, #749, #752) on the local QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
+# #748, #27, #750, #749, #752, #926) on the local QEMU VM, none mode, through the real rootd, auditd, proxy and podman,
 # with a fake agentboxd: app.deploy's bind, then its build, then the app's pod, shim, ingress and egress, then its
 # exposure on the tailnet, then its logs, rollback and removal.
-#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure|lifecycle ...]
+#   hack/app-gate.sh [install|release|deploy|build|recover|runtime|ingress|full|reboot|egress|boot|exposure|lifecycle|limit ...]
 # With no stage: install deploy.
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -117,6 +117,19 @@
 #          its account and archives its data; a new deploy of the name is app M+1. agentbox app remove, with rootd dead
 #          after its first step, and with a serve write that fails, ends at rootd's next start. Needs the internet;
 #          makes runtime's setup if missing.
+# limit    as many apps as the box's RAM holds (#926), on this VM's 4 GB, with a disk as slow as an SD card until the reboot:
+#          agent rl's new apps, one after another, until one is refused. Covers: each one builds and runs, and all of them
+#          answer; no process of an app's slice was ended for memory; the slices' parts are 15% of RAM together, each at
+#          least accounts.MinAppPart; an app's process has OOM score 0 and none of podman's memory settings. The refused
+#          one is CAP_REACHED{live_apps} with the number of live apps, for another agent too, and leaves no P, stored file,
+#          reservation, account or smaller part. With all of them live, a redeploy of one runs its new image, with nothing
+#          in the page cache at its start. A part has a memory.high while a build runs in it, and only then. A build that
+#          takes 200 MiB, a build in an app whose own process grows meanwhile until the part is full, and a redeploy of
+#          that app then, each end EFFECT_FAILED{memory}, which rootd's journal, agentbox audit denial and the task's
+#          ask.status say; the app keeps its image and every process. No other app restarts and no ALERT app_failed comes.
+#          Once rl stops that app, as the answer says, the same deploy runs. agentbox app remove of one makes room for a
+#          new one. After a reboot all of them run again. Agent remove rl then takes them all. Needs the internet; makes
+#          runtime's setup if missing.
 # PASS/FAIL lines go to .vm/app-gate.txt, command output to .vm/app-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -954,6 +967,9 @@ s=$(sock ra net) && stat -c '%U %G %a %n' ${s%/*} $s && [ "$(stat -c '%U %G %a' 
 a=$(journalctl -b -u agentbox-proxy.service -o short-unix --no-pager | grep "app-$m of ra#[0-9]* registered: $s\$" | head -1) b=$(journalctl -b _UID=$u -o short-unix --no-pager | grep "Starting app-$m-pod" | head -1); echo "$a"; echo "$b"
 [ -n "$a" ] && [ -n "$b" ] && awk "BEGIN {exit !(${a%% *} < ${b%% *})}" && [ "$(journalctl -b -u agentbox-proxy.service -o cat --no-pager | grep -c ' task task_.* registered: ')" = 0 ]
 EOF
+  vcheck "  ... podman's own program, in the page cache since this boot, counts in no app's part (#926)" <<'EOF'
+podmanout
+EOF
   vcheck "  ... and it goes out again, TLS end to end, with its CONNECT record, once this boot's resolver and route to the registry are back" <<'EOF'
 m=$(app ra net m) && c0=$(arec CONNECT $m | wc -l) && enet && touch $G/enet && m0=$(rmark) && i=0 || exit 1; until hello ra net; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done
 rsince $m0 req | grep ' host=reg.gate.test GET /hello' && [ "$(arec CONNECT $m | wc -l)" -gt "$c0" ] && [ "$(con ra net common.gate.test:443)" = "403 EGRESS_NOT_ALLOWLISTED app fix" ] && [ -z "$(systemctl --failed --no-legend --plain)" ]
@@ -1363,5 +1379,117 @@ EOF
   rm -rf "${L:?}"
   failed && exit 1
   log "app gate lifecycle: all checks passed" ;;
+limit)
+  up
+  copylib
+  rsetup
+  MIN=$(sed -n 's/^const MinAppPart = \([0-9]*\) << 20$/\1/p' internal/rootd/accounts/os.go) # MiB
+  vcheck "setup: agent rl" <<'EOF'
+alerts app_failed > $G/af; [ "$(sq "select count(*) from ids where kind='agent' and name='rl' and state='active'")" = 1 ] || $B agent add --name rl > /dev/null
+EOF
+  # podman writes an image into the page cache faster than this takes it, and an app's part has little room for that
+  hack/vm.sh slow 20971520
+  # --- new apps until the box is full ---
+  n=0
+  while [ $n -lt 40 ]; do
+    a=a$((n + 1))
+    id=$(box "gctx $a; stored > \$G/before; parts memory.max > \$G/parts; echo \"\$(rows) \$(held)\" > \$G/counts; deploy rl $a $a > /dev/null; pnd \$G/rep || :")
+    [ -n "$id" ] || break
+    n=$((n + 1))
+    approve "limit: rl's new app $a asks, and a human approves it" "$id"
+    vcheck "  ... it builds and runs, and all $n of rl's apps answer; its process has OOM score 0, and podman's memory settings are its user manager's and not its own" <<EOF
+waitst $id executed 900 && [ "\$(units rl $a)" = "active active active " ] && lserve || exit 1
+u=\$(auid rl $a); for f in memory.max memory.peak memory.events; do parts \$f | grep "^\$u " | xargs echo \$f; done
+actl rl $a show-environment | grep -xc -e GLIBC_TUNABLES=glibc.malloc.hugetlb=0 -e GOGC=25 | grep -qx 2 && p=\$(pgrep -u \$u -f '^/app/probe serve') && [ "\$(cat /proc/\$p/oom_score_adj)" = 0 ] &&
+  tr '\\0' '\\n' < /proc/\$p/environ > \$G/env && grep -q ^PATH= \$G/env && ! grep -e ^GLIBC_TUNABLES= -e ^GOGC= \$G/env
+EOF
+    ! failed || die "$a does not run; see $OUT and $LOG"
+  done
+  vcheck "limit: with $n apps of rl's live, the next new one is CAP_REACHED{live_apps} with the number of live apps as its limit, and names agentbox app remove; it leaves no P, stored file, reservation, account or data dir, and each app's part as it was" <<'EOF'
+l=$(sq "select count(*) from apps where state!='retired'") m=$(($(sq 'select max(m) from apps') + 1)) && cat $G/rep && [ "$(code $G/rep) $(what $G/rep) $(den $G/rep limit)" = "CAP_REACHED live_apps $l" ] &&
+  grep -qF 'agentbox app remove' $G/rep && [ "$(rows) $(held)" = "$(cat $G/counts)" ] && nonew $G/before && parts memory.max | diff $G/parts - &&
+  ! getent passwd app-$m && [ ! -e $M/data/images/app-$m ] && [ ! -e /srv/app-$m ] && $B audit denial "$(den $G/rep id)" | tee /dev/stderr | grep -q "$l apps are live"
+EOF
+  vcheck "  ... another agent's new app is refused too" <<'EOF'
+bctx rb a1 && deploy rb a1 a1 && [ "$(code $G/rep) $(what $G/rep)" = "CAP_REACHED live_apps" ]
+EOF
+  vcheck "limit: every live app's slice has its part, at least $MIN MiB, with no swap and, as no step runs, no memory.high; together they are at most 15% of RAM, and with one more app they would be smaller than $MIN MiB; no process in one was ended for memory" <<EOF
+parts memory.max | awk -v n="\$(sq "select count(*) from apps where state!='retired'")" -v k="\$(awk '/^MemTotal:/ {print \$2}' /proc/meminfo)" -v m=$MIN '{s += \$2; if (\$2 < m * 1048576) low = 1}
+  END {all = k * 1024 * 0.15; print NR " parts, " s " bytes together, of " k " kB of RAM"; exit (NR != n || low || s > all || all / (NR + 1) >= m * 1048576)}' || exit 1
+! parts memory.swap.max | grep -v ' 0\$' && ! parts memory.high | grep -v ' max\$' && ! parts memory.events | grep ' oom_kill ' | grep -v ' 0\$'
+EOF
+
+  # --- with all of them live ---
+  # redeploy NAME APP WHAT CONTEXT [THEN]: rl's redeploy of APP from the context that the command CONTEXT makes asks, THEN runs, and
+  # a human approves it; its id is in $G/NAME.id, its task in $G/NAME.task, and APP's image and every app's process in $G/img and $G/pids
+  redeploy() {
+    vcheck "limit: with all of them live, $3 asks" <<EOF
+$4 && app rl $2 image_digest > \$G/img && lpids > \$G/pids && deploy rl $2 $2 > /dev/null && id=\$(pnd \$G/rep) && [ -n "\$id" ] && echo \$id > \$G/$1.id && echo \$t > \$G/$1.task && ${5:-:}
+EOF
+    approve "  ... a human approves it" "$(rowid "$1")"
+  }
+  # ended NAME APP: that deploy ends as the kernel ended podman, and everything runs on
+  ended() {
+    vcheck "  ... the kernel ends its podman call: EFFECT_FAILED{memory}, as rl's task reads it; rootd's journal and agentbox audit denial say why; $2 keeps its image, and its process runs on, as every other app's does" <<EOF
+id=\$(cat \$G/$1.id); final \$id 600; partfull \$id && denied \$id memory "\$(head -1 \$G/why)" && op rl "\$(cat \$G/$1.task)" ask.status "{\"id\":\"\$id\"}" &&
+  grep -q '"code":"EFFECT_FAILED"' \$G/rep && grep -q '"what":"memory"' \$G/rep && [ "\$(app rl $2 image_digest)" = "\$(cat \$G/img)" ] && lpids | diff \$G/pids - && lserve
+EOF
+  }
+  # ran NAME APP: that deploy runs APP's new image
+  ran() {
+    vcheck "  ... it builds once and runs the new image, and no other app restarted" <<EOF
+id=\$(cat \$G/$1.id) && waitst \$id executed 900 && [ "\$(built \$id)" = 1 ] && [ "\$(app rl $2 image_digest)" != "\$(cat \$G/img)" ] && lserve &&
+  grep -v '^$2 ' \$G/pids > \$G/others && lpids | grep -v '^$2 ' | diff \$G/others -
+EOF
+  }
+  redeploy r1 a2 "a redeploy of a2 with another marker, which is to start with nothing in the page cache," "gctx a2 marker=two" "sync && echo 3 > /proc/sys/vm/drop_caches"
+  ran r1 a2
+  vcheck "  ... podman's own program, in the page cache again since that deploy, counts in no app's part" <<'EOF'
+podmanout
+EOF
+  redeploy r2 a2 "a redeploy of a2 whose RUN takes 200 MiB" 'gctx a2 "Containerfile=$(cf "COPY . /app" "RUN perl -e '"'"'\$x = q(x) x 209715200'"'"'" "CMD [\"/app/run\"]")"'
+  ended r2 a2
+  redeploy r3 a1 "a redeploy of a1 whose RUN sleeps" 'gctx a1 "Containerfile=$(cf "COPY . /app" "RUN sleep 286" "CMD [\"/app/run\"]")" && echo $(($(room a1) - 12)) > $G/grow'
+  vcheck "  ... while its RUN sleeps, with OOM score 1000, its unit's own limit below the part and a memory.high under each of the two, the a1 that runs takes all but some 10 MiB of what its part had left before the build" <<'EOF'
+u=$(auid rl a1) && i=0; until p=$(pgrep -u $u -xf 'sleep 286' | head -1) && [ -n "$p" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done
+c=/sys/fs/cgroup$(sed -n 's|^0::\(.*/agentbox-build-[^/]*\).*|\1|p' /proc/$p/cgroup) && own=$(cat "$c/memory.max") ohigh=$(cat "$c/memory.high") && d=/sys/fs/cgroup/user.slice/user-$u.slice && part=$(cat $d/memory.max) high=$(cat $d/memory.high)
+echo "$(cat $G/grow) MiB; $c has $own bytes, memory.high $ohigh, of the part's $part, memory.high $high"
+[ "$(cat /proc/$p/oom_score_adj)" = 1000 ] && [ "$own" -lt "$part" ] && [ "$ohigh" -lt "$own" ] && [ "$high" = $(((part - part / 16) / 4096 * 4096)) ]; r=$?; cp $G/grow /srv/app-$(app rl a1 m)/grow; exit $r
+EOF
+  ended r3 a1
+  redeploy r4 a1 "a redeploy of a1, whose part is nearly full now," "gctx a1 marker=two"
+  ended r4 a1
+  vcheck "limit: a1 still holds what it took, no part has a memory.high, no ALERT app_failed came, fwcheck passes, and no unit failed" <<'EOF'
+p=$(pgrep -u $(auid rl a1) -x perl) && echo "$(room a1) MiB left" && grep VmRSS /proc/$p/status && [ "$(awk '/^VmRSS:/ {print $2}' /proc/$p/status)" -gt $(($(cat $G/grow) * 1024)) ] && ! parts memory.high | grep -v ' max$' &&
+  [ "$(alerts app_failed)" = "$(cat $G/af)" ] && $B fwcheck && [ -z "$(systemctl --failed --no-legend --plain)" ] && rm /srv/app-$(app rl a1 m)/grow
+EOF
+
+  redeploy r5 a1 "the same deploy, once rl has stopped a1 as the answer says," 't=$(tnew rl) && op rl "$t" app.stop "{\"app\":\"a1\"}" > /dev/null && grep -q "\"ok\":true" $G/rep && gctx a1 marker=two'
+  ran r5 a1
+
+  # --- room again, a reboot, and the end ---
+  vcheck "limit: the admin's agentbox app remove of a2 makes a P" <<'EOF'
+runuser -u boxadmin -- $B app remove --agent rl --app a2 > $G/rm; cat $G/rm; id=$(sed -n 's/.*"pending":"\(pnd_[0-9A-Z]*\)".*/\1/p' $G/rm) && [ -n "$id" ] && echo $id > $G/rm.id
+EOF
+  approve "  ... a human approves it" "$(rowid rm)"
+  vcheck "  ... then there is room for one new app, which asks" <<'EOF'
+waitst $(cat $G/rm.id) executed 300 && gctx b1 && deploy rl b1 b1 && id=$(pnd $G/rep) && [ -n "$id" ] && echo $id > $G/b1.id
+EOF
+  approve "  ... a human approves it" "$(rowid b1)"
+  vcheck "  ... it builds and runs, and all $n of rl's apps answer" <<EOF
+waitst \$(cat \$G/b1.id) executed 900 && lserve && [ "\$(lapps | wc -w)" = $n ]
+EOF
+  af=$(box 'cat $G/af')
+  hack/vm.sh slow 0
+  reboot_vm
+  copylib
+  vcheck "limit: after a reboot all $n of them run again and answer, with no ALERT app_failed and no failed unit" <<EOF
+lserve 180 && [ "\$(lapps | wc -w)" = $n ] && [ "\$(alerts app_failed)" = "$af" ] && [ -z "\$(systemctl --failed --no-legend --plain)" ]
+EOF
+  vcheck "limit: agent remove rl takes all of them, and leaves no process and no failed unit" <<'EOF'
+u=$(for a in $(lapps); do auid rl $a; done | paste -sd, -) && [ -n "$u" ] && $B agent remove --name rl > /dev/null && [ -z "$(lapps)" ] && ! pgrep -U $u && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+  failed && exit 1
+  log "app gate limit: all checks passed" ;;
 *) die "unknown stage $s" ;;
 esac; done

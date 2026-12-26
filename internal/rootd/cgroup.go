@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,6 +18,19 @@ func populated(cg string) (bool, error) {
 		return false, nil
 	}
 	return err != nil || bytes.Contains(b, []byte("populated 1")), err
+}
+
+// cgroupKeys reads a cgroup file of "key value" lines, as memory.stat and memory.events are: no keys when it can't be read.
+func cgroupKeys(cg, file string) map[string]uint64 {
+	b, _ := os.ReadFile(filepath.Join(cg, file))
+	m := map[string]uint64{}
+	for l := range strings.Lines(string(b)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			m[k] = n
+		}
+	}
+	return m
 }
 
 // waitEmpty blocks until cg has no processes ("") or until backstop ("deadline"). watchEvents, when it works, wakes it on

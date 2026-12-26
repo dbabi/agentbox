@@ -133,15 +133,17 @@ var CodeTable = []CodeDef{
 		Whats: cat(ws(Human, "memory_writes_task", "memory_rows", "memory_bytes", "bus_messages", "artifacts", "push_bytes_day"),
 			ws(Stop, "quote_items_task", "quote_items_trace"), ws(Fix, "body_bytes", "decoded_bytes", "header_bytes"),
 			ws(Retry, "header_timeout", "read_timeout", "connections"), ws(Human, "gh_reads_hour"), ws(Fix, "ref_updates", "ref_update_bytes"),
-			ws(Human, "snapshots_task")),
+			ws(Human, "snapshots_task", "live_apps")),
 		Slots: []string{slotWhat, slotLimit, slotResetsAt}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"quote_items_task": rnone, "quote_items_trace": rnone, "body_bytes": rfix, "decoded_bytes": rfix,
 			"header_bytes": rfix, "header_timeout": rretry, "read_timeout": rretry, "connections": rretry, "ref_updates": rfix, "ref_update_bytes": rfix},
-		Admin: "agentbox budget set", AfterMs: 1000,
+		WhatMsg: map[string]string{"live_apps": "This box's RAM holds at most {limit} live apps, and it has no room for a new one."},
+		Admin:   "agentbox budget set", WhatAdmin: map[string]string{"live_apps": "agentbox app remove"}, AfterMs: 1000,
 		Note: "broker admission (#115): `body_bytes` and `decoded_bytes` (413), `header_bytes` (431), `header_timeout` and `read_timeout` (408), `connections` (429) per task; " +
 			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, or a tainted task's once its pushes tainted 4096 refs (#770), " +
 			"`ref_update_bytes` over the bytes 4096 take (413); " +
-			"`snapshots_task`: a task's workspace.snapshot count, `workspace.snapshots_task` (#30)"},
+			"`snapshots_task`: a task's workspace.snapshot count, `workspace.snapshots_task` (#30); " +
+			"`live_apps`: a new app's deploy, once one more would leave each live app less RAM than a deploy needs, human{agentbox app remove} (#926)"},
 	// cedar: hop-limit; floor: rootd checks the limits of a bus.task.send; gate: a cancel (§7)
 	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar", "floor"}, HTTP: 409, Msg: "{op} is refused by a bus limit.",
 		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone,
@@ -199,12 +201,14 @@ var CodeTable = []CodeDef{
 	// #748: an app build whose image fails the image check; the app keeps the image it had, and the human sees the IMAGE_*
 	// code. Only the agent's own Containerfile and context made it, on a checked base, so a changed deploy can pass.
 	{Name: "EFFECT_FAILED", Next: Human, By: floorOnly, HTTP: 500, Msg: "{op} failed while running.",
-		Whats: ws(Fix, "image_env", "image_label", "image_workdir", "image_user", "image_checkpoint", "image_layers", "image_config"),
+		Whats: ws(Fix, "image_env", "image_label", "image_workdir", "image_user", "image_checkpoint", "image_layers", "image_config", "memory"),
 		Slots: []string{slotWhat}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"image_env": rfix, "image_label": rfix, "image_workdir": rfix, "image_user": rfix, "image_checkpoint": rfix,
-			"image_layers": rfix, "image_config": rfix},
-		Admin: "agentbox task show",
-		Note:  "no effect output; `image_*`: the app's built image failed the image check, so the app keeps its image (#748)"},
+			"image_layers": rfix, "image_config": rfix, "memory": rfix},
+		WhatMsg: map[string]string{"memory": "The app's part of RAM is full, so {op} could not finish. Make the app or its build need less, or stop the app and deploy it again."},
+		Admin:   "agentbox task show",
+		Note: "no effect output; `image_*`: the app's built image failed the image check, so the app keeps its image (#748); " +
+			"`memory`: a deploy, start, restart or rollback found the app's part of RAM full: the kernel ended a process of it, or rootd started none (#926)"},
 	{Name: "INDETERMINATE", Next: Human, By: floorOnly, HTTP: 500, Msg: "It is unknown whether {op} took effect; a human resolves it.",
 		Remedy: rhuman, Admin: "agentbox op resolve"},
 	{Name: "BATCH_ABORTED", Next: Ask, By: floorOnly, HTTP: 409, Msg: "An earlier member of the batch failed or was refused; {op} never ran.",

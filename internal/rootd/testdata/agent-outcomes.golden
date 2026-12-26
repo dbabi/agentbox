@@ -6,7 +6,9 @@ app.deploy ADMISSION_REJECTED{context_too_large} floor
 app.deploy ADMISSION_REJECTED{own_cas_pending} floor
 app.deploy ASK_CAP{task_budget} floor
 app.deploy BUSY floor
+app.deploy CAP_REACHED{live_apps} floor
 app.deploy DENIED_POLICY cedar
+app.deploy EFFECT_FAILED floor
 app.deploy FLOOR_NEVER{exposure_443} floor
 app.deploy FLOOR_NEVER{vendor_host} floor
 app.deploy HUMAN_ONLY{deputy_host} floor
@@ -33,6 +35,7 @@ app.restart ASK_DENIED floor
 app.restart BUSY floor
 app.restart DENIED_POLICY cedar
 app.restart EFFECT_FAILED floor
+app.restart EFFECT_FAILED{memory} floor
 app.restart INDETERMINATE floor
 app.restart NEEDS_SIGNATURE floor
 app.restart NOT_FOUND_OR_NOT_OWNED cedar
@@ -54,6 +57,7 @@ app.start ASK_DENIED floor
 app.start BUSY floor
 app.start DENIED_POLICY cedar
 app.start EFFECT_FAILED floor
+app.start EFFECT_FAILED{memory} floor
 app.start INDETERMINATE floor
 app.start NEEDS_SIGNATURE floor
 app.start NOT_FOUND_OR_NOT_OWNED cedar
@@ -345,6 +349,8 @@ ask.status member repo.push executed
 ask.status member repo.push failed REMOTE_REJECTED
 ask.status member repo.push refused BATCH_ABORTED
 ask.status ok
+ask.status row app.deploy failed EFFECT_FAILED
+ask.status row app.deploy failed EFFECT_FAILED{memory}
 ask.status row ask.batch executed result{headOid,oid,remote}
 ask.status row ask.batch executed result{oid,remote}
 ask.status row ask.batch failed REMOTE_REJECTED{other}
