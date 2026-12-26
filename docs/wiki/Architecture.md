@@ -1394,7 +1394,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 
 - A fact has a title, a body of at most 16 KiB, and a scope: `agent/<name>` or `project/<p>`.
 - A fact is active when an untainted task writes it to its own agent's scope, policy allows the write, and the audit service has recorded it.
-- Every other write goes into quarantine, where no task can read it: one by a tainted task, one to a project or to another agent, and one that policy would ask a human about.
+- Every other write that is stored goes into quarantine, where no task can read it: one by a tainted task, one to a project or to another agent, and one that policy would ask a human about.
   The task gets `MEMORY_QUARANTINED`, and no human gets a question.
 - A write over a limit stores nothing, and neither does one that your policy forbids.
 - A fact expires after 180 days, unless the task gives another time, up to 10 years.
@@ -1413,8 +1413,10 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 
 ### Hiding and deleting a fact
 
-- `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope.
+- `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope that it can read.
+  A forget that policy would ask a human about is refused.
 - Once a day, the box deletes the facts that were hidden, expired or went into quarantine more than 30 days ago.
+  It deletes nothing for a day after its clock has jumped.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
   A new agent with the same name starts with an empty scope.
 
@@ -1423,7 +1425,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 - `/var/lib/agentbox/memory/memory.db` is never mounted into a task or a session. Agents reach it only through `memory.write`, `memory.read` and `memory.forget`.
 - `memory.db` has no encryption of its own. In the modes `tpm2` and `tpm2+tang` it lies on the encrypted disk. In the mode `none`, anyone who holds the disk can read it.
 - The audit log has only the length and the hash of a title and a body.
-- With the audit service down, no fact is read or hidden, and every write goes into quarantine.
+- With the audit service down, no fact is read or hidden, and each new one goes into quarantine.
 
 ### Planned
 
