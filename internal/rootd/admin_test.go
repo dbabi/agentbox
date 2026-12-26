@@ -385,7 +385,7 @@ func TestDrainAnswers(t *testing.T) {
 }
 
 // #273: a box set up wrong is a refusal, which systemd never restarts: rootd.db in another mode than WAL with
-// synchronous=FULL, and no agentbox-audit user or group, or an id of theirs past an int32.
+// synchronous=FULL and secure_delete, and no agentbox-audit user or group, or an id of theirs past an int32.
 func TestStartRefusals(t *testing.T) {
 	mem, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -394,6 +394,15 @@ func TestStartRefusals(t *testing.T) {
 	defer mem.Close()
 	if err := walFull(mem); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "journal_mode=memory") {
 		t.Fatalf("an in-memory store: %v", err)
+	}
+	// #958: one that doesn't overwrite what it deletes keeps the text of a purged fact
+	keeps, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "rootd.db")+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=secure_delete(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeps.Close()
+	if err := walFull(keeps); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "secure_delete=0") {
+		t.Fatalf("a store without secure_delete: %v", err)
 	}
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
