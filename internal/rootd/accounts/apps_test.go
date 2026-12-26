@@ -234,6 +234,9 @@ func TestAppsSchema(t *testing.T) {
 	if w, err := alloc(t, db, a.N, "claude", "web"); err != nil || w.M != 2 {
 		t.Fatalf("claude's web again: %+v %v", w, err)
 	}
+	if n, err := LiveApps(db); err != nil || n != 1 { // the retired one has no part of RAM
+		t.Errorf("%d live apps, want 1: %v", n, err)
+	}
 	for _, q := range []string{`DELETE FROM apps WHERE m=2`, `UPDATE apps SET m=9 WHERE m=2`, `UPDATE apps SET owner='codex' WHERE m=2`,
 		`UPDATE apps SET owner_n=2 WHERE m=2`, `UPDATE apps SET name='api' WHERE m=2`, `UPDATE apps SET created_at=1 WHERE m=2`,
 		`UPDATE apps SET state='running' WHERE m=1`, `UPDATE apps SET updated_at=1 WHERE m=1`,

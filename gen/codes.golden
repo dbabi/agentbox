@@ -5,7 +5,7 @@ NOT_FOUND_OR_NOT_OWNED stop
 DENIED_POLICY stop
 POLICY_ERROR human
 MEMORY_QUARANTINED human
-CAP_REACHED human memory_writes_task:human memory_rows:human memory_bytes:human bus_messages:human artifacts:human push_bytes_day:human quote_items_task:stop quote_items_trace:stop body_bytes:fix decoded_bytes:fix header_bytes:fix header_timeout:retry read_timeout:retry connections:retry gh_reads_hour:human ref_updates:fix ref_update_bytes:fix snapshots_task:human
+CAP_REACHED human memory_writes_task:human memory_rows:human memory_bytes:human bus_messages:human artifacts:human push_bytes_day:human quote_items_task:stop quote_items_trace:stop body_bytes:fix decoded_bytes:fix header_bytes:fix header_timeout:retry read_timeout:retry connections:retry gh_reads_hour:human ref_updates:fix ref_update_bytes:fix snapshots_task:human live_apps:human
 BUS_REFUSED stop hop:stop children:stop cycle:stop deadline:stop parent_ended:stop not_cancelable:stop
 LEASE_HELD retry
 NEEDS_SIGNATURE wait
@@ -20,7 +20,7 @@ HUMAN_ONLY human deputy_host:human
 REF_OUTSIDE_NAMESPACE fix
 OID_NOT_IN_REMOTE_REPO fix
 REMOTE_REJECTED human pr_exists:fix no_commits:fix ruleset:stop not_found:human other:human rate_limited:retry unreachable:retry
-EFFECT_FAILED human image_env:fix image_label:fix image_workdir:fix image_user:fix image_checkpoint:fix image_layers:fix image_config:fix
+EFFECT_FAILED human image_env:fix image_label:fix image_workdir:fix image_user:fix image_checkpoint:fix image_layers:fix image_config:fix memory:fix
 INDETERMINATE human
 BATCH_ABORTED ask
 NESTED_SUBVOLUME human

@@ -48,11 +48,11 @@ type deployedRow struct {
 	egress                             []string
 }
 
-// Bind is the deploy's binder (§5.2): in quote mode nothing, as a quote reads no workspace or CAS. Else, in order:
-// binding admission before any read (own_cas_pending, BUSY); the walk from the workspace's dirfd into the ticket's
-// staging dir (wsfs.WalkAt), its files' bytes charged to the ticket, a link, FIFO, socket, device or bad name
-// INVALID_ARGS at /context, a cap ADMISSION_REJECTED{context_too_large}; the manifest and the Containerfile parsed from
-// the copy, each refusal before any P;
+// Bind is the deploy's binder (§5.2): in quote mode nothing, as a quote reads no workspace or CAS. Else, in order: a new
+// app has room on the box (appLimit); binding admission before any read (own_cas_pending, BUSY); the walk from the
+// workspace's dirfd into the ticket's staging dir (wsfs.WalkAt), its files' bytes charged to the ticket, a link, FIFO,
+// socket, device or bad name INVALID_ARGS at /context, a cap ADMISSION_REJECTED{context_too_large}; the manifest and the
+// Containerfile parsed from the copy, each refusal before any P;
 // the diff against the app's deployed context; the copy Put as cas/ctx/<casDigest>; all of it by receipt + 50 s, else
 // BUSY. A refusal leaves no copy and no object. The binding is unchanged when the app exists and its row records the
 // same CAS, Containerfile and base digests, port, exposure and egress, so the floor runs it unsigned for a clean task.
@@ -61,6 +61,11 @@ func (appDeploy) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 	b := binding{args: maps.Clone(args)}
 	if c.skipped("refuse") {
 		return b, nil
+	}
+	if c.res.app.M == 0 {
+		if full := s.appLimit(s.reader(), op); full != nil {
+			return b, denyBecause(full.d, "floor.live_apps", full.detail)
+		}
 	}
 	fail := func(rule string, err error) (binding, reply) {
 		log.Printf("%s task %s: %s: %v", op, c.row.task, rule, err)

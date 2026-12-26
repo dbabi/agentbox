@@ -322,6 +322,9 @@ func TestDropIns(t *testing.T) {
 	// Quadlet reads only the app's root-owned dir: never /run/user/<uid>/containers/systemd, which the app's uid writes,
 	// nor /etc/containers/systemd/users
 	want += "Environment=QUADLET_UNIT_DIRS=/var/lib/agentbox/control/xdg/app-7/config/containers/systemd\n"
+	// #926: podman in the app's part of RAM asks for no huge pages, and collects its heap sooner; the pod's units may have
+	// the box's own OOM score, 0
+	want += "Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=0 GOGC=25\nOOMScoreAdjust=0\n"
 	if d := app.UserDropIn(); d != want || app.userDropIn() != "/etc/systemd/system/user@71007.service.d/50-agentbox.conf" ||
 		app.sliceDropIn() != "/etc/systemd/system/user-71007.slice.d/50-agentbox.conf" {
 		t.Errorf("an app's user@ drop-in:\n%s\nwant\n%s", d, want)
@@ -389,6 +392,18 @@ func TestSliceDropIn(t *testing.T) {
 			if v, w := part(SliceDropIn(n, m)), part(AppSliceDropIn(m)); v <= 0 || w <= 0 || n*v > 6000 || m*w > 1500 {
 				t.Fatalf("%d agents and %d apps: %d‱ each agent, %d‱ each app", n, m, v, w)
 			}
+		}
+	}
+	// #926: MaxApps is the most apps whose parts, as the drop-in gives them, are at least MinAppPart: eight on a 4 GB VM,
+	// seven on amd64 with UEFI, whose firmware keeps more of the RAM
+	for _, c := range []struct {
+		kib  uint64
+		want int
+	}{{256 << 10, 0}, {3978053, 8}, {3915928, 7}, {1 << 30, MaxN}, {512 << 10, 1}, {2 << 20, 4}, {16 << 20, 34}, {64 << 20, 136}} {
+		n := MaxApps(c.kib << 10)
+		app := func(n int) uint64 { return c.kib << 10 / 10000 * uint64(part(AppSliceDropIn(n))) }
+		if n != c.want || n > 0 && app(n) < MinAppPart || n < MaxN && app(n+1) >= MinAppPart {
+			t.Errorf("%d kB of RAM: at most %d apps, want %d", c.kib, n, c.want)
 		}
 	}
 }

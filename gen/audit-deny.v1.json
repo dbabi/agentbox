@@ -212,6 +212,7 @@
                 "gh_reads_hour",
                 "header_bytes",
                 "header_timeout",
+                "live_apps",
                 "memory_bytes",
                 "memory_rows",
                 "memory_writes_task",
@@ -633,7 +634,8 @@
                 "image_label",
                 "image_layers",
                 "image_user",
-                "image_workdir"
+                "image_workdir",
+                "memory"
               ],
               "type": "string"
             }
@@ -1307,10 +1309,12 @@
           "image_user",
           "image_workdir",
           "kernel_floor",
+          "live_apps",
           "llm",
           "llm_vendor",
           "login",
           "max_tokens",
+          "memory",
           "memory_bytes",
           "memory_rows",
           "memory_writes_task",
