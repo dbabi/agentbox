@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod} # caches modules and builds, keyed on go.sum
       # GitHub sets CI=true, so the tests that need these tools fail instead of skipping
-      - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs btrfs-progs # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback; nodejs, with no npm: TestPageUnderNode (#354); btrfs-progs: the workspace review
+      - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback; nodejs, with no npm: TestPageUnderNode (#354)
       # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up;
       # -count=1, so no result replays from the test cache, which setup-go restores. go test runs four packages at a time,
       # each once, in the order named: the two that take minutes go first (#937)
@@ -50,6 +50,7 @@ jobs:
       - name: go test the workspace review on btrfs as root
         if: matrix.tests == 'plain'
         run: |
+          hack/ci-apt.sh btrfs-progs
           truncate -s 8G "$RUNNER_TEMP/review.img"
           mkfs.btrfs -q "$RUNNER_TEMP/review.img"
           sudo mkdir /mnt/review

@@ -204,7 +204,10 @@ func (r *reviewRig) clears(t *testing.T) (out []string) {
 func (r *reviewRig) left(t *testing.T) string {
 	t.Helper()
 	es, _ := os.ReadDir(r.snaps)
-	return fmt.Sprintf("%d rows, %d subvolumes, block %q, %d reviews", len(r.rowsOf(reviewKind)), len(es), r.block(), len(r.s.reviews.open))
+	r.s.reviews.mu.Lock()
+	open := len(r.s.reviews.open)
+	r.s.reviews.mu.Unlock()
+	return fmt.Sprintf("%d rows, %d subvolumes, block %q, %d reviews", len(r.rowsOf(reviewKind)), len(es), r.block(), open)
 }
 
 const nothingLeft = `0 rows, 0 subvolumes, block "", 0 reviews`

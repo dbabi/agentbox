@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"container/heap"
 	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"iter"
 	"maps"
@@ -324,7 +323,7 @@ func (r *reading) read(j *job) error {
 	if err != nil {
 		return err
 	}
-	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: &got.sides}
+	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: got.sides}
 	if j.class >= gitLog {
 		if got.same {
 			return nil
@@ -364,7 +363,7 @@ const (
 
 // compared is what a review found of the two sides of a file.
 type compared struct {
-	sides
+	*sides
 	same   bool
 	text   string
 	hidden bool // there is no text, though it should be there
@@ -374,7 +373,7 @@ type compared struct {
 // too (#956). Text of at most reviewFile a side shows; of anything else there are the sizes and sums, and past reviewContent the
 // sizes alone.
 func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, error) {
-	got := &compared{sides: sides{size: [2]int64{-1, -1}}}
+	got := &compared{sides: &sides{size: [2]int64{-1, -1}}}
 	both := [2]*blob{old, new}
 	read, short := [2]bool{show == aDiff || show == newLines, show != nothing}, true // whose text it takes
 	total := int64(0)
@@ -403,7 +402,7 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 		if _, err := io.CopyBuffer(to, stopping{b, func() error { return r.l.Err(r.roots[t], rel) }}, r.buf); err != nil {
 			return nil, err
 		}
-		got.sum[t], text[t] = hex.EncodeToString(h.Sum(nil)), all.String()
+		got.sum[t], text[t] = string(h.Sum(nil)), all.String()
 	}
 	got.same = old != nil && new != nil && got.sum[0] == got.sum[1]
 	switch {

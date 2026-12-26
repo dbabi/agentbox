@@ -42,10 +42,10 @@ type pathChange struct {
 	verb   string // add, change or delete; "" for a log, and for a path that only became a control path or is none any more
 	class  class
 	dir    bool
+	hidden bool   // the content doesn't show
 	words  string // what its line says before the path
 	more   string // lines below that: a link's target, attributes
 	text   string // and then the diff of its content
-	hidden bool   // the content doesn't show
 	file   *sides // of a file, until all of its class are read
 }
 
@@ -68,7 +68,7 @@ func (c *pathChange) line(words string) string {
 type sides struct {
 	words string // what the file's line says beside these
 	size  [2]int64
-	sum   [2]string
+	sum   [2]string // its bytes, not in hex: a review can hold a million
 }
 
 func (s *sides) String() string {
@@ -79,7 +79,7 @@ func (s *sides) String() string {
 		if size := was + many(s.size[t], "byte"); s.sum[t] == "" {
 			return size
 		} else {
-			return size + ", sha256 " + s.sum[t]
+			return fmt.Sprintf("%s, sha256 %x", size, s.sum[t])
 		}
 	}
 	return comma(one(1, ""), one(0, "was "))
