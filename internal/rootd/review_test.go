@@ -463,6 +463,22 @@ func TestReviewRefusals(t *testing.T) {
 	}
 }
 
+// #165: an error with paths of a task's in it names no credential, whatever follows it, and else says what it did.
+func TestReviewMasked(t *testing.T) {
+	npm := "npm_" + strings.Repeat("0123456789ab", 3)
+	const none = "(a name holding a npm-access-token)"
+	for in, want := range map[string]string{
+		`"/w/a\"b/c\\" leads to "/w/\x1b\xff", in /proc`: `"/w/a\"b/c\\" leads to "/w/\x1b\xff", in /proc`,
+		`"/w/` + npm + `\"\t/x" leads to "/w/y"`:         `"/w/` + none + `/x" leads to "/w/y"`,
+		`"/w/` + "\u0336" + `" is no file`:               `"/w/\u0336" is no file`,
+		"open /w/" + npm:                                 "open /w/" + none,
+	} {
+		if got := masked(in); got != want {
+			t.Errorf("masked(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
 // noSnapshots is a btrfs whose disk is full.
 type noSnapshots struct{ Btrfs }
 
