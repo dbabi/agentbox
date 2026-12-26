@@ -232,8 +232,8 @@ func (s *Server) note(rec map[string]any) {
 }
 
 // effect is the write of an op, fn, between its two audit records (§9): the INTENT, with args and the view's epochs, whose
-// ACK comes first, and the RESULT. A row of own_ops is there from before the INTENT until auditd has the RESULT, so a
-// restart between any two steps leaves one RESULT, which sendResults sends. fn never runs again.
+// ACK comes first, and the RESULT. A row of own_ops is there from before the INTENT until auditd has the RESULT, so after a
+// restart between any two steps an INTENT gets its one RESULT, which sendResults sends. fn never runs again.
 //
 // fn gets the op's id, and returns outputs only if it wrote, an empty map if it has none. A denial may come beside them. If
 // it writes state.db, it calls bus.OpDone in the same transaction. A fact keeps the id in memory.db, and effect calls OpDone.
