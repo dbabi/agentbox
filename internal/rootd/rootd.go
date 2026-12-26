@@ -471,7 +471,7 @@ func Run(cfg Config) error {
 	go s.sweepLoop(ctx)            // recovery's sweep, every 60 s: approved rows to the runner, executing ones to Reconcile
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
-	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket: ALERT model_missing, decide_off (#287, #31)
+	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket and speed: ALERT model_missing, decide_off, decide_slow (#287, #31, #983)
 	go s.sweepAside()              // the trees whose removal an earlier rootd did not finish, however large
 	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer

@@ -15,7 +15,9 @@ Type=exec
 User=agentbox-llm-decide
 Group=agentbox-llm-decide
 # the flags (§2): the model by -m, so no router starts that loads models on request; no slots endpoint, web UI or its
-# MCP proxy; no prompt cache in RAM or kept across requests; one slot; no network fetch; no fit probe
+# MCP proxy; no prompt cache in RAM or kept across requests; one slot; no network fetch; no fit probe. agentboxd's
+# requests ask for the cache across requests themselves (cache_prompt), for the fixed start of their prompt alone (§5.5,
+# #983)
 ExecStart=/usr/bin/llama-server --host 127.0.0.1 --port 8080 -m /var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf --no-slots --no-webui --no-webui-mcp-proxy --no-cache-prompt --cache-ram 0 -np 1 --offline -c 8192 --fit off
 # the start job ends only once /health answers 200: the proxy, ordered after this unit, forwards to a loaded model,
 # and decide's first call finds a loaded model (llama-server answers 503 while it loads)
