@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -169,6 +171,23 @@ func standin(t *testing.T, answer func(decidetest.Request) []byte) (*Client, *de
 	return New(serve(t, s)), s
 }
 
+// direct is a transport that calls the handler itself. A synctest bubble's clock never goes on while a call waits on a
+// socket.
+type direct struct{ http.Handler }
+
+func (d direct) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	d.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+// bubbled is a Client of h for a synctest bubble.
+func bubbled(t *testing.T, h http.Handler) *Client {
+	c := New(t.TempDir()) // Risk asks only that the path is there
+	c.http.Transport = direct{h}
+	return c
+}
+
 var write = map[string]any{"path": "/srv/web/a", "content": "<h1>hi</h1>"}
 
 // #31 TestRisk: a reply of one digit is its verdict; a missing socket is ErrOff at once, which waits for no turn; a
@@ -216,15 +235,19 @@ func TestRisk(t *testing.T) {
 
 // #31 TestTurns: one call at a time; a waiting call goes by agent turn, the agent served longest ago first, and an
 // agent's own calls in the order they came. A call whose deadline passes while it waits gets risk 5 and never reaches
-// the instance.
-func TestTurns(t *testing.T) {
-	arrived, proceed := make(chan string), make(chan struct{})
-	c, s := standin(t, func(r decidetest.Request) []byte {
+// the instance. In the bubble time passes only once every call waits, so a busy machine makes none late.
+func TestTurns(t *testing.T) { synctest.Test(t, testTurns) }
+
+func testTurns(t *testing.T) {
+	arrived, proceed := make(chan string, 4), make(chan struct{})
+	defer close(proceed) // a check that fails must not leave calls waiting: synctest panics on them
+	s := &decidetest.Server{Answer: func(r decidetest.Request) []byte {
 		_, text, _ := strings.Cut(r.User, "content:\n")
 		arrived <- text
 		<-proceed
 		return decidetest.Digit(1, 0.9)
-	})
+	}}
+	c := bubbled(t, s)
 	call := func(agent, text string, deadline time.Duration) chan error {
 		done := make(chan error, 1)
 		go func() {
@@ -234,16 +257,13 @@ func TestTurns(t *testing.T) {
 		return done
 	}
 	waiting := func(n int) {
-		for i := 0; i < 500; i++ {
-			c.mu.Lock()
-			l := len(c.queue)
-			c.mu.Unlock()
-			if l == n {
-				return
-			}
-			time.Sleep(2 * time.Millisecond)
+		t.Helper()
+		synctest.Wait()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if len(c.queue) != n {
+			t.Fatalf("%d calls waiting, want %d", len(c.queue), n)
 		}
-		t.Fatalf("not %d calls waiting", n)
 	}
 	first := call("a", "a1", time.Minute)
 	if got := <-arrived; got != "a1" {
@@ -282,7 +302,7 @@ func TestTurns(t *testing.T) {
 	// holds two requests and the next call gets all of its own Cap
 	var mu sync.Mutex
 	active, most := 0, 0
-	slow := New(serve(t, &decidetest.Server{Answer: func(r decidetest.Request) []byte {
+	slow := bubbled(t, &decidetest.Server{Answer: func(r decidetest.Request) []byte {
 		mu.Lock()
 		active++
 		most = max(most, active)
@@ -294,14 +314,14 @@ func TestTurns(t *testing.T) {
 		active--
 		mu.Unlock()
 		return decidetest.Digit(1, 0.9)
-	}}))
+	}})
 	t0 := time.Now()
 	if _, err := slow.Risk(WithAgent(context.Background(), "a"), "file.write", map[string]any{"path": "/srv/web/a", "content": "slow"},
-		time.Now().Add(time.Minute)); err == nil || time.Since(t0) > Cap+500*time.Millisecond {
+		time.Now().Add(time.Minute)); err == nil || time.Since(t0) != Cap {
 		t.Fatalf("a call past its cap: %v after %v", err, time.Since(t0))
 	}
 	if v, err := slow.Risk(WithAgent(context.Background(), "b"), "file.write", map[string]any{"path": "/srv/web/a", "content": "quick"},
-		time.Now().Add(time.Minute)); err != nil || v.Risk != 1 || time.Since(t0) < 2*Cap {
+		time.Now().Add(time.Minute)); err != nil || v.Risk != 1 || time.Since(t0) != 2*Cap {
 		t.Errorf("the next call: %+v, %v after %v, while the instance still worked on the first", v, err, time.Since(t0))
 	}
 	mu.Lock()
