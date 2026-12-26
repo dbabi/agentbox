@@ -950,6 +950,41 @@ func (b *busRig) taint(id string) {
 	b.l.rootd(b.T, `{"type":"TAINT","subject":"task:`+id+`","source":"evil.example:443"}`)
 }
 
+// #34: a task whose canary was found sends no work before auditd has it as tainted: rootd gives a child the taint that auditd
+// has of the sender. rootd can take long to have auditd say so.
+func TestBusCanary(t *testing.T) {
+	b := newBusRig(t)
+	told, answer, rootd := make(chan struct{}), make(chan struct{}), b.s.Forward
+	b.s.Forward = func(r map[string]any) ([]byte, error) {
+		if r["op"] == "canary.hit" {
+			close(told)
+			<-answer
+			b.taint(r["task"].(string))
+		}
+		return rootd(r)
+	}
+	tk := b.human("claude")
+	tk.canary = canary.Mint()
+	send := func(text string) string {
+		var rep rpcRep
+		json.Unmarshal(b.s.call(tk, []byte(req("bus.task.send", `{"to":"codex"`+message(text)+`}`))), &rep)
+		return said(rep)
+	}
+	refused := make(chan string, 1)
+	go func() { refused <- send(tk.canary) }()
+	<-told
+	if got := send("do it"); got != "AUDIT_UNAVAILABLE gate" {
+		t.Errorf("a send while auditd has the task as clean: %s", got)
+	}
+	close(answer)
+	if got := <-refused; got != "EXFIL_CANARY gate" {
+		t.Errorf("the canary: %s", got)
+	}
+	if got := send("do it"); got != "ok" {
+		t.Errorf("a send of the tainted task: %s", got)
+	}
+}
+
 // asClean is a read's reply for a comparison: with the task's id and the times left out.
 func asClean(r rpcRep) string {
 	j, _ := json.Marshal(r)
@@ -1900,7 +1935,7 @@ func TestBusOutcomes(t *testing.T) {
 	for op, outcomes := range map[string][]string{
 		"bus.task.send": {"ok result{deadline,taskId}", "INVALID_ARGS gate", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar", "NOT_FOUND_OR_NOT_OWNED floor", "BUS_REFUSED{hop} floor", "BUS_REFUSED{children} floor", "BUS_REFUSED{cycle} floor",
-			"BUS_REFUSED{deadline} floor", "BUS_REFUSED{parent_ended} floor", "ASK_CAP{task_budget} floor", "BUSY floor", "AUDIT_UNAVAILABLE floor", "EFFECT_FAILED floor"},
+			"BUS_REFUSED{deadline} floor", "BUS_REFUSED{parent_ended} floor", "ASK_CAP{task_budget} floor", "BUSY floor", "AUDIT_UNAVAILABLE floor", "AUDIT_UNAVAILABLE gate", "EFFECT_FAILED floor"},
 		"bus.task.get": {"ok result{task}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "AUDIT_UNAVAILABLE gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
 		"bus.task.update": {"ok result{state}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},

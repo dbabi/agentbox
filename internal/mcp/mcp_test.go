@@ -108,7 +108,8 @@ func view(id, state string) ops.StatusReply {
 }
 
 // honest answers as agentboxd's gate does: UNKNOWN_OP for a name no agent may call, INVALID_ARGS from the registry
-// schema, UNKNOWN_OP for an op the gate doesn't run (memory.write), rootd's reply for the rest.
+// schema, UNKNOWN_OP for an op that nothing runs yet (bus.inbox.read), its own reply to a clean write of a fact (#34), and
+// rootd's reply for the rest.
 func honest(method string, params json.RawMessage) string {
 	o, ok := ops.Lookup(method)
 	if !ok || !o.AgentCallable() {
@@ -117,16 +118,23 @@ func honest(method string, params json.RawMessage) string {
 	if _, aerr := o.ValidateArgs(params); aerr != nil {
 		return rpcDenial("1", aerr.Denial(o.Name, "gate"))
 	}
-	if !o.Rootd {
-		return rpcDenial("1", ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}))
-	}
 	switch method {
+	case "memory.write":
+		var a struct{ Scope string }
+		json.Unmarshal(params, &a)
+		if a.Scope != "agent/a" {
+			return rpcDenial("1", ops.Deny(ops.MemoryQuarantined, "", ops.Slots{Op: method, By: "gate"}))
+		}
+		return rpcResult(map[string]any{"opId": opID, "result": map[string]any{"id": "fact_01KBZ0000000000000000000AA", "state": "active", "bound": false}})
 	case "ask.status":
 		var a struct{ ID string }
 		json.Unmarshal(params, &a)
 		return rpcResult(view(a.ID, "pending"))
 	case "repo.create":
 		return rpcResult(map[string]any{"opId": opID})
+	}
+	if !o.Rootd {
+		return rpcDenial("1", ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}))
 	}
 	return rpcDenial("1", ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: method, By: "floor", Pending: pnd, Reason: "signed"}))
 }
@@ -286,8 +294,9 @@ func meta(v string) string {
 }
 
 // The 2026-07-28 era: server/discover, the _meta keys, resultType, ttlMs and cacheScope, -32022 with the supported
-// list; C-G1's open clause: ask.status{waitMs:"x"} is INVALID_ARGS at /waitMs, an unknown tool and memory.write are
-// UNKNOWN_OP, each isError with one agentbox-denial/v1 block; taskrun's task.* never reach the gate.
+// list; C-G1's open clause: ask.status{waitMs:"x"} is INVALID_ARGS at /waitMs, an unknown tool and bus.inbox.read are
+// UNKNOWN_OP, each isError with one agentbox-denial/v1 block; taskrun's task.* never reach the gate. A write to the agent's
+// own memory scope is a result, and one to a project is MEMORY_QUARANTINED: one such block, but no isError (C-G8).
 func TestServeModern(t *testing.T) {
 	m := meta(Modern)
 	c := golden(t, "modern", honest, []string{
@@ -297,7 +306,9 @@ func TestServeModern(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{` + m + `}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"waitMs":"x"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{` + m + `,"name":"no.such_tool","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{` + m + `,"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{` + m + `,"name":"bus.inbox.read","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{` + m + `,"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{` + m + `,"name":"memory.write","arguments":{"scope":"project/app","title":"t","body":"b"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{` + m + `,"name":"task.result","arguments":{"exit":0}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{` + m + `,"name":"ask.status","arguments":{"id":"` + pnd + `","waitMs":25000}}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{` + m + `,"name":"repo.create","arguments":{"name":"app"}}}`,
@@ -308,11 +319,12 @@ func TestServeModern(t *testing.T) {
 		`{"jsonrpc":"2.0","id":null,"method":"ping"}`,
 		`not json`,
 	})
-	if want := []string{"ask.status", "memory.write", "ask.status", "repo.create"}; !slices.Equal(c.methods, want) {
+	if want := []string{"ask.status", "bus.inbox.read", "memory.write", "memory.write", "ask.status", "repo.create"}; !slices.Equal(c.methods, want) {
 		t.Errorf("the gate got %v, want %v: no unknown tool or task.* goes out", c.methods, want)
 	}
-	// the gate's UNKNOWN_OP names no op, so memory.write's line carries the op the task sent (#355)
-	checkWitness(t, c.witness, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "memory.write UNKNOWN_OP gate", "- UNKNOWN_OP gate"})
+	// the gate's UNKNOWN_OP names no op, so bus.inbox.read's line carries the op the task sent (#355)
+	checkWitness(t, c.witness, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "bus.inbox.read UNKNOWN_OP gate", "memory.write MEMORY_QUARANTINED gate",
+		"- UNKNOWN_OP gate"})
 }
 
 // The 2025-11-25 era: initialize (any requested version gets 2025-11-25), then its own shapes; ping before it; the
@@ -326,15 +338,17 @@ func TestServeLegacy(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"progressToken":0}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ask.status","arguments":{"waitMs":"x"}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no.such_tool"}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"bus.inbox.read","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"memory.write","arguments":{"scope":"agent/a","title":"t","body":"b"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"memory.write","arguments":{"scope":"project/app","title":"t","body":"b"}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask.status","arguments":{"id":"` + pnd + `"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"server/discover"}`,
 		`{"jsonrpc":"2.0","id":9,"method":"server/discover","params":{` + meta(Modern) + `}}`,
 	})
-	if want := []string{"ask.status", "memory.write", "ask.status"}; !slices.Equal(c.methods, want) {
+	if want := []string{"ask.status", "bus.inbox.read", "memory.write", "memory.write", "ask.status"}; !slices.Equal(c.methods, want) {
 		t.Errorf("the gate got %v, want %v", c.methods, want)
 	}
-	checkWitness(t, c.witness, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "memory.write UNKNOWN_OP gate"})
+	checkWitness(t, c.witness, []string{"ask.status INVALID_ARGS gate", "- UNKNOWN_OP gate", "bus.inbox.read UNKNOWN_OP gate", "memory.write MEMORY_QUARANTINED gate"})
 }
 
 func checkWitness(t *testing.T, got, want []string) {

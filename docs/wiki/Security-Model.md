@@ -1,4 +1,4 @@
-> **Early alpha. Not for production use.** Today agentbox is an installer, an OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts, sealed task containers, the egress proxy, the LLM keys broker, the git service, Cedar policies and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Shared memory is not built. No external security review has happened yet.
+> **Early alpha. Not for production use.** Today agentbox is an installer, an OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts, sealed task containers, the egress proxy, the LLM keys broker, the git service, Cedar policies and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, but a box has run only the storing so far. No external security review has happened yet.
 
 This page summarizes the agentbox threat model. It covers what agentbox protects, who it defends against, the trust boundaries, and the risks that remain.
 
@@ -55,7 +55,7 @@ Everything else depends on parts that are designed, not built.
 
 | Attacker | Way in | Defense today | Planned |
 |---|---|---|---|
-| Prompt injection, the most likely attacker | Web pages, package READMEs, issues and pull requests, logs, other agents' messages, shared memory | Tasks are sealed: no network, and nothing but the workspace carries over to the next task, apart from the agent's git repos on the box and its read-only Go module cache. A task reaches the internet only through the egress proxy, to its agent's allowlist, and a model only through the keys broker. The proxy taints each task it connects. A task pushes only to its agent's repos on the box. Cedar policies decide each request, and every operation of a tainted task, except reads and safe ones such as `repo.create`, waits for your signature. What a tainted task sends to another agent starts a tainted task there, and a task that reads a tainted answer is tainted first. An agent you run outside a task is not confined. | Messages between running tasks, and shared memory with quarantine and taint (milestone 8) |
+| Prompt injection, the most likely attacker | Web pages, package READMEs, issues and pull requests, logs, other agents' messages, shared memory | Tasks are sealed: no network, and nothing but the workspace carries over to the next task, apart from the agent's git repos on the box, its read-only Go module cache and its notes in shared memory. A task reaches the internet only through the egress proxy, to its agent's allowlist, and a model only through the keys broker. The proxy taints each task it connects. A task pushes only to its agent's repos on the box. Cedar policies decide each request, and every operation of a tainted task, except reads and safe ones such as `repo.create`, waits for your signature. What a tainted task sends to another agent starts a tainted task there, and a task that reads a tainted answer is tainted first. A note that a tainted task stores goes into quarantine, where no task can read it. An agent you run outside a task is not confined. | Messages between running tasks, and your review of the notes in quarantine (milestone 8) |
 | A compromised agent CLI or dependency | Code that runs inside a task | One disposable rootless container per task, with no network, no capabilities and a seccomp profile. **Built.** All tasks share the host kernel. | microVM tasks (v2) |
 | A thief | The disk alone, or the whole powered-off machine | Disk encryption. **Built.** | A signed PCR 11 policy for `tpm2` mode (v2) |
 | Someone on your LAN or Tailscale network | Open ports, the approval page | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. Besides SSH and replies to the box's own connections, it lets in only DHCP replies, IPv6 neighbor discovery and multicast listener queries, and Tailscale's UDP port 41641. It accepts everything that arrives over Tailscale. agentbox never installs Tailscale. Once you set up the phone path, `tailscale serve` publishes the approval page on port 443 and ntfy on port 8443 to your tailnet. The page holds no key, and a phone approval needs a confirmed passkey and covers reversible requests only. An app is served there only once you signed for it, never at the approval page's address, and it must check its visitors itself. | Limit the tailnet's access to those two ports, and to each app, in its policy file ([Phone](Phone.md)) |
@@ -105,13 +105,13 @@ agentbox trusts these anchors today:
 
 ### Designed, not built
 
-In the design, shared memory and the rest of the agent bus join `agentboxd`, the gate and policy daemon.
+In the design, the rest of the agent bus and of shared memory joins `agentboxd`, the gate and policy daemon.
 
 | Boundary | Planned control |
 |---|---|
 | Agent to agent | Typed messages between running tasks, with provenance and sticky taint. The [tasks that one agent sends to another](Architecture.md#the-agent-bus) have both already. |
 | Model to policy | Models propose, and code decides. No model output grants a permission. |
-| Memory to prompts | Shared memory with quarantine and taint. |
+| Memory to prompts | A person reviews each note in quarantine, and releases it with a signature or deletes it. The [quarantine](Architecture.md#shared-memory) is built. |
 
 Taint marks work that has touched untrusted content.
 

@@ -46,9 +46,9 @@ func parseCedar(name string, args, raw json.RawMessage) (c cedarOutcome, digest 
 
 // parseItems reads an ask.quote's itemsCedar (#356) or an ask.batch's membersCedar (#357): one {outcome, cause,
 // denial} for each of its args' ops, in order, each as outcomeOf reads it for that op and its args. The cedar object's
-// digest covers them: agentboxd took them from the same policy set. Any other op has neither, an ask.quote no
-// membersCedar and an ask.batch no itemsCedar, and args that fail the schema get the floor's INVALID_ARGS. ok=false is
-// bad_request.
+// digest covers them: agentboxd took them from the same policy set. A quoted op that agentboxd runs has its price too, as
+// priceOf reads it (#34), and nothing else has one. Any other op has neither, an ask.quote no membersCedar and an ask.batch
+// no itemsCedar, and args that fail the schema get the floor's INVALID_ARGS. ok=false is bad_request.
 func parseItems(name string, args, items, members json.RawMessage) ([]cedarOutcome, bool) {
 	raw := items
 	switch {
@@ -75,12 +75,32 @@ func parseItems(name string, args, items, members json.RawMessage) ([]cedarOutco
 	out := make([]cedarOutcome, len(list))
 	for i, m := range list {
 		c, ok := outcomeOf(req.Ops[i].Name, req.Ops[i].Args, m)
+		if o, _ := ops.Lookup(req.Ops[i].Name); ok && name == "ask.quote" && !o.Rootd {
+			c.price, ok = priceOf(o, m["price"])
+			delete(m, "price")
+		}
 		if !ok || len(m) != 3 {
 			return nil, false
 		}
 		out[i] = c
 	}
 	return out, true
+}
+
+// priceOf reads agentboxd's price {cost, reason} of o, an op that it runs (#34): run, quarantine and why, or deny with a code
+// that o can get back.
+func priceOf(o ops.Op, raw json.RawMessage) (p ops.QuoteItem, ok bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || len(m) != 2 || !textOf(m, "cost", &p.Cost) || !textOf(m, "reason", &p.Reason) {
+		return p, false
+	}
+	switch p.Cost {
+	case "run":
+		return p, p.Reason == ""
+	case "quarantine":
+		return p, p.Reason == "tainted" || p.Reason == "shared_scope"
+	}
+	return p, p.Cost == "deny" && slices.Contains(o.Codes, p.Reason)
 }
 
 // textOf reads m[k] into p: present and a string, not null.

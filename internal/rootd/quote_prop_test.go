@@ -193,8 +193,9 @@ func freshArgs(o ops.Op, n int) map[string]any {
 	return a
 }
 
-// propCedar is one case's Cedar outcome: Run, an Ask with a cause, or a Deny of op with a code Cedar returns.
+// propCedar is one case's Cedar outcome: Run, an Ask with a cause, or a Deny of op with a code Cedar returns for it.
 func propCedar(rng *rand.Rand, op string) map[string]any {
+	o, _ := ops.Lookup(op)
 	switch r := rng.IntN(20); {
 	case r < 12:
 		return map[string]any{"outcome": "run", "cause": "", "denial": nil}
@@ -202,7 +203,7 @@ func propCedar(rng *rand.Rand, op string) map[string]any {
 		return map[string]any{"outcome": "ask", "cause": []string{"review", "spend", "tainted"}[r%3], "denial": nil}
 	case r < 18:
 		return cedarDeny(op, ops.DeniedPolicy, "cedar.custom")
-	case r < 19:
+	case r < 19 && slices.Contains(o.Codes, ops.NotFoundOrNotOwned.String()): // each agent may write to each scope, or ask to
 		return cedarDeny(op, ops.NotFoundOrNotOwned, "")
 	}
 	return cedarDeny(op, ops.PolicyError, "")
@@ -214,8 +215,9 @@ func propCedar(rng *rand.Rand, op string) map[string]any {
 // SubmitCost of the submit's reply; an inexact one's equals the submit with each skipped input at its worst case:
 // every arg it left out given a fresh valid value, and agentbox-git's checks passing, with the reason unchecked
 // standing for signed. A quote calls no agentbox-git and writes no pending row, task_denials row or INTENT, so no
-// binder forgot its quote-mode skips. A memory op's submit is the gate's UNKNOWN_OP (TestCedarRouting), as agentboxd
-// doesn't run them until milestone 8. A canary hit, a quote's one side effect, is checked on its own (TestQuoteCanary).
+// binder forgot its quote-mode skips. A memory op's price and its submit's reply are agentboxd's, here a stand-in's
+// (gateItem, #34; TestMemoryQuotes in internal/gate has the real ones). A canary hit, a quote's one side effect, is checked
+// on its own (TestQuoteCanary).
 func TestQuoteMatchesSubmit(t *testing.T) {
 	var quotable, bound []ops.Op // bound: the ops rootd binds, whose paths reach past FLOOR_NEVER, 3 cases in 4
 	for _, o := range ops.Registry {
@@ -373,7 +375,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			}
 			sub = rpcOf(r)
 		} else {
-			sub = rpcOf(reply{"ok": false, "denial": ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"})})
+			sub = rpcOf(gateReply(o.Name, gateItem(o.Name, filled, cedar)))
 		}
 		s := ops.SubmitCost(o.Name, args, sub)
 		if q.Cost != s.Cost || q.Reason != s.Reason && !(!q.Exact && q.Reason == "unchecked" && s.Reason == "signed") {
@@ -392,7 +394,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 	for _, k := range []string{"run true", "run false", "ask_cli true", "ask_cli false", "ask_phone true", "ask_phone false", "deny true", "deny false",
 		"ask_cli signed", "ask_cli tainted", "ask_phone unchecked", "deny ASK_DENIED", "deny ASK_CAP", "deny INDETERMINATE", "deny REMOTE_REJECTED",
 		"deny NOT_FOUND_OR_NOT_OWNED", "deny REF_OUTSIDE_NAMESPACE", "deny INVALID_ARGS", "deny DENIED_POLICY", "deny POLICY_ERROR", "deny FLOOR_NEVER",
-		"deny UNKNOWN_OP"} {
+		"quarantine tainted", "quarantine shared_scope"} {
 		if stats[k] < quoteCases/1000 {
 			t.Errorf("%d cases priced %s", stats[k], k)
 		}

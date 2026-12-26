@@ -24,7 +24,7 @@ var effectOps = []string{"app.deploy", "app.remove", "app.restart", "app.rollbac
 var (
 	// every op: the gate's line cap and schema check, and an ended task
 	anyCodes = []Code{CapReached, InvalidArgs, TaskEnded}
-	// an op only agentboxd runs: none is built yet, so the gate refuses it after its schema check
+	// an op only agentboxd runs: the gate refuses one that isn't built yet after its schema check
 	unbuiltCodes = []Code{UnknownOp}
 	// and once it runs (gateCodes): Cedar's denials, and a gate or a store that doesn't answer
 	builtCodes = []Code{DeniedPolicy, PolicyError, BrokerUnavailable}

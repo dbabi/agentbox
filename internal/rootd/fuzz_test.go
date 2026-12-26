@@ -45,9 +45,9 @@ func (stubNft) List(string) ([]string, error) { return nil, nil }
 // FuzzParseEntry covers, and its lines through the same decode. The gate socket is rootd.sock: its task ops carry
 // Cedar's object (#348) with the taint epochs it read (#639), with an ask.quote's itemsCedar (#356) or an ask.batch's
 // membersCedar (#357), which rootd checks before anything else. One task is live, at claude, beside a second agent, codex:
-// it may send tasks and list the agents (#953), and an op of any other task ends at TASK_ENDED. After the last line no
-// task has more than its 5 children, and what it gave them is what its asks_granted says. hack's TestFuzzCoverage checks
-// that the gate socket and those shapes stay in the seeds (#361).
+// it may send tasks, list the agents (#953) and quote ops on shared memory (#34), and an op of any other task ends at
+// TASK_ENDED. After the last line no task has more than its 5 children, and what it gave them is what its asks_granted says.
+// hack's TestFuzzCoverage checks that the gate socket and those shapes stay in the seeds (#361).
 func FuzzRequest(f *testing.F) {
 	socks := []string{sockSeal, "resolve-keys", "resolve-git", "resolve-proxy", "resolve-ntfy", sockGate}
 	cedarDeny := string(ops.Deny(ops.DeniedPolicy, "", ops.Slots{Op: "file.write", By: "cedar", Rule: "cedar.custom"}).JSON())
@@ -106,7 +106,18 @@ func FuzzRequest(f *testing.F) {
 		return bus(`"name":"bus.task.send","args":{"message":{"parts":[{"text":"hi"}]},` + args + `}`)
 	}
 	works := []string{bus(`"name":"bus.agents.list","args":{}`), send(`"to":"codex"`), send(`"to":"claude","cli":"claude","asks":1,"deadline":1800000060000`)}
+	// #34: a quoted op that agentboxd runs has its price, {cost, reason}; without one, with one on an op of rootd's, and with
+	// other words the line is bad_request
+	priced := func(item, price string) string {
+		return bus(`"name":"ask.quote","args":{"ops":[` + item + `]},"itemsCedar":[{"outcome":"run","cause":"","denial":null` + price + `}]`)
+	}
+	const write = `{"name":"memory.write","args":{"scope":"project/app","title":"t","body":"b"}}`
+	const forget = `{"name":"memory.forget","args":{"factId":"fact_01JD000000000000000000000Z"}}`
+	works = append(works, priced(write, `,"price":{"cost":"run","reason":""}`), priced(write, `,"price":{"cost":"quarantine","reason":"shared_scope"}`),
+		priced(forget, `,"price":{"cost":"deny","reason":"NOT_FOUND_OR_NOT_OWNED"}`))
 	seeds = append(seeds, works...)
+	seeds = append(seeds, priced(write, ""), priced(write, `,"price":{"cost":"deny","reason":""}`), priced(write, `,"price":["run",""]`),
+		priced(`{"name":"repo.create","args":{"name":"lib"}}`, `,"price":{"cost":"run","reason":""}`))
 	for _, l := range seeds {
 		for i := range socks {
 			f.Add([]byte{uint8(i)}, []byte(l))
@@ -180,7 +191,7 @@ func FuzzRequest(f *testing.F) {
 				t.Fatalf("an allowlisted resolve on a fresh rootd: reply %q", out) // #222: the resolve path stays reachable
 			}
 			if i == 0 && sock == sockGate && slices.Contains(works, string(line)) && rep["ok"] != true {
-				t.Fatalf("a live task's %s on a fresh rootd: reply %q", line, out) // and so does the send's (#953)
+				t.Fatalf("a live task's %s on a fresh rootd: reply %q", line, out) // and so do the send's (#953) and the quote's (#34)
 			}
 		}
 		var over int

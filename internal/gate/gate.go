@@ -9,8 +9,8 @@
 // stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
 // (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// The ops that agentboxd runs itself, the bus's and memory's, go through one path (own.go, #292), each once its handler is
-// there. One without a handler is UNKNOWN_OP.
+// The ops that agentboxd runs itself, those of shared memory (memory.go) and of the bus, go through one path (own.go, #292),
+// each once its handler is there. One without a handler is UNKNOWN_OP.
 package gate
 
 import (
@@ -38,6 +38,7 @@ import (
 	"agentbox/internal/canary"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/taskrun"
@@ -99,10 +100,10 @@ type Server struct {
 	// task.taint_self's, and those of agentboxd's own ops (own.go). nil: none is sent.
 	Audit func(rec map[string]any) error
 	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
-	// says that memory.db can't be read now. nil, until memory sets it (#34), is such an error.
+	// says that memory.db can't be read now, and so does nil. UseMemory sets it.
 	FactHolds func(id string) (bool, error)
-	// Budgets is budgets.toml ("" is budgets.Path): the limits of the bus, which each write reads, and how long a task's row
-	// stays, which each sweep does.
+	// Budgets is budgets.toml ("" is budgets.Path): the limits of the bus and of an agent's facts, which each write reads, and
+	// how long a task's row stays, which each sweep does.
 	Budgets string
 	// Purge, if set, answers rootd's cache.purge{agent}: the proxy's Go module cache (§6.2). Unset, it is an unknown call.
 	Purge func(agent string) error
@@ -149,9 +150,10 @@ type Server struct {
 	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
 
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
-	state *bus.DB
-	parts []storePart
-	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
+	state  *bus.DB
+	memory *memory.Store // the facts of shared memory (UseMemory, memory.go)
+	parts  []storePart
+	owed   []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
 	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, the most
 	// that a start waits for each write of its row, and the most that the stop of a bus task that ended itself waits for its
 	// reply to leave, from the write that ended it; tests change them
@@ -196,6 +198,8 @@ type task struct {
 	// rootd keeps it on the task's registry row, and a task rebound after an agentboxd restart takes it from
 	// task.list_live: a restart mid-probe loses no alert, and one after the probe lets none be forged (#221).
 	probed bool
+	// struck: its canary was found, so the gate counts it as tainted from then on, also before rootd has answered (canary.go)
+	struck atomic.Bool
 	// app is M on an app's socket (Apps), whose id is app-<M> and whose agent is its owner, <agent>#<N>; sock is the
 	// socket file it bound.
 	app  int
@@ -433,6 +437,7 @@ func (s *Server) register(r reg, probed bool) error {
 		return errors.New("task already registered")
 	}
 	t := &task{id: id, agent: agent, canary: c, chain: chain, trace: r.Trace, skills: r.Skills, uid: uid, path: s.sockPath(id), conns: map[net.Conn]bool{}, probed: probed}
+	t.struck.Store(slices.ContainsFunc(s.owedHits, func(h bus.Hit) bool { return h.Task == id }))
 	if err := t.bind(gid, "ag-"+agent); err != nil {
 		return err
 	}
@@ -716,16 +721,11 @@ func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) 
 			}
 			cedar["denial"] = den
 		}
-		var err error
 		switch o.Name {
 		case "ask.quote":
-			fwd["itemsCedar"], err = s.priceItems(t, args, sn, false)
+			fwd["itemsCedar"] = s.priceItems(t, args, sn, false)
 		case "ask.batch":
-			fwd["membersCedar"], err = s.priceItems(t, args, sn, true)
-		}
-		if err != nil {
-			log.Printf("task %s %s: %v", t.id, o.Name, err)
-			return unavailable("gate.store")
+			fwd["membersCedar"] = s.priceItems(t, args, sn, true)
 		}
 		if s.decides(o, sn, d) {
 			// resolveOnly first (#31): a miss leaves at rootd's receipt + 200 ms, and decide never sees it
@@ -911,11 +911,11 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 			result.CLIBelowFloor = c
 		}
 	}
-	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it
+	tainted := s.taintOf(t).tainted // read after the post came in: a taint from now on is of nothing that is in it
 	if canary.Scan([]byte(result.Output), t.canary) {
 		// it would go to the task that sent this one. Dropped whole: an encoded canary has no clean edge to cut at
 		log.Printf("task %s: its output held its planted credential, so none of it is stored", t.id)
-		s.canaryHit(t.id, r.Method)
+		s.canaryHit(t, r.Method)
 		result.Output, result.Withheld, tainted = "", true, true
 	}
 	var first bool

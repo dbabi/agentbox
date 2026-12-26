@@ -1,6 +1,6 @@
 Short answers to common questions. For an overview, start at [Home](README.md).
 
-agentbox is early alpha. Answers about shared memory describe the design. It is not built yet. Of the agent bus, a task can send work to another agent, but no box has run that yet. The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built.
+agentbox is early alpha. The agent bus and shared memory are built in part: a task can send work to another agent, and an agent can keep notes for its later tasks. Of both, a box has run only the storing of a note so far. The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built.
 
 ## The basics
 
