@@ -59,8 +59,9 @@ fi
 # system, like the units: systemd-sysusers and systemd-tmpfiles read them at every boot.
 install -m 0644 "$R/$VER/sysusers.d/agentbox.conf" "$L/sysusers.d/agentbox.conf"
 systemd-sysusers "$L/sysusers.d/agentbox.conf"
-install -m 0644 "$R/$VER/tmpfiles.d/agentbox.conf" "$L/tmpfiles.d/agentbox.conf"
-systemd-tmpfiles --create "$L/tmpfiles.d/agentbox.conf"
+# agentbox-disk.conf limits the data that waits for the disk (§9, #878).
+install -m 0644 "$R/$VER"/tmpfiles.d/* "$L/tmpfiles.d/"
+systemd-tmpfiles --create "$L"/tmpfiles.d/agentbox*.conf
 # The brokers' credentials (#108): rootd encrypts each secret.set value with systemd-creds, using this host key in
 # none mode (the TPM2 in the tpm2 modes); setup makes the key once and leaves an existing one as it is.
 systemd-creds setup >/dev/null || die "systemd-creds setup failed"

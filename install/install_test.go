@@ -44,7 +44,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 		"L=/usr/lib\n", "L="+box+"/usr/lib\n", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
 	for name, body := range map[string]string{"install.sh": s, "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
-		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n",
+		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
 		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n",
 		"image/linux-arm64/task.oci.tar": "oci\n", "image/task/Containerfile": "FROM x\n", "SHA256SUMS": "x  image/linux-arm64/task.oci.tar\n", "apt/apt.conf": "//\n",
 		"apt/preferences": "#\n", "apt/sources.list.arm64": "#\n", "apt/sources.list.amd64": "#\n", "apt/trusted.gpg.d/a.gpg": "k\n"} {
@@ -89,7 +89,7 @@ func TestSyncBeforeRename(t *testing.T) {
 	// the users and dirs the units name exist, and the ruleset that names them passes nft -c, before the units are
 	// loaded and enabled; sysusers and tmpfiles run on the installed copies
 	var at []int
-	for _, w := range []string{"sysusers " + box + "/usr/lib/sysusers.d/agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
+	for _, w := range []string{"sysusers " + box + "/usr/lib/sysusers.d/agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox-disk.conf " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
 		"agentbox fw load -c", "systemctl daemon-reload", "systemctl enable agentbox-x.service"} {
 		if i := slices.Index(got, w); i < 0 {
 			t.Errorf("want %q; got:\n%s", w, b)

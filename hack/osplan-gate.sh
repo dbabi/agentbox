@@ -35,8 +35,10 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. An ACK waits for the disk to flush its
-#           cache, so run this with no other load on the host's disk; the log says how much of the slowest ACK that took.
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s (#878). The box's filesystem takes at
+#           most 32 MiB of unwritten data. An ACK waits for the disk to flush its cache, so run this with no other load on
+#           the host's disk; the log says how much of the slowest ACK that took. The VM's writes go past this host's memory
+#           (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no real disk's cache holds that much.
 #           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
 #           ask.status doesn't say since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
@@ -48,6 +50,7 @@ VM="$ROOT/.vm"
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 G=none; [ "$BOOT" = uefi ] || G=none-bios
 [ $# -gt 0 ] || set -- install lists plan reads admission maint
+case " $* " in *" fill "*) export AGENTBOX_VM_CACHE="${AGENTBOX_VM_CACHE:-none}" ;; esac
 OUT="$VM/osplan-gate.txt" LOG="$VM/osplan-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -414,6 +417,8 @@ else: # clears SECONDS: a signed taint.clear INTENT every 2 s, each answered by 
         time.sleep(max(0, start + 2 - time.monotonic()))
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
+check "the filesystem takes at most 32 MiB of unwritten data (#878)" 'set -- /sys/class/bdi/btrfs-*; grep . $1/strict_limit $1/max_bytes
+  [ $# = 1 ] && [ "$(cat $1/strict_limit)" = 1 ] && [ "$(cat $1/max_bytes)" -gt 0 ] && [ "$(cat $1/max_bytes)" -le $((40 << 20)) ]'
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
 check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
   s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |
