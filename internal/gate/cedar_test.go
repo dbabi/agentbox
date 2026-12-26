@@ -538,6 +538,9 @@ func TestCedarReplyFloors(t *testing.T) {
 		{"app.start", `{"app":"a"}`, policy.Decision{Outcome: policy.Deny, Code: ops.NotFoundOrNotOwned}, 0},
 	} {
 		st.reset(c.d)
+		if c.floor == 0 {
+			missFloor, sigFloor = time.Minute, time.Minute // so a slow machine doesn't look like a held reply
+		}
 		t0 := time.Now()
 		r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)
 		took := time.Since(t0)

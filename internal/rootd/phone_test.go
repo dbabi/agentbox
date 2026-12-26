@@ -336,9 +336,9 @@ func TestPhoneChecks(t *testing.T) {
 		x.wait()
 		x.ran.Store(0)
 	}
-	first := x.records(1, "ALERT", `"reason":"phone_assertion"`)
-	if len(first) == 0 || !strings.Contains(first[0], `"check":"origin"`) || !strings.Contains(first[0], `"count":1`) || !strings.Contains(first[0], `"id":"pnd_`) {
-		t.Errorf("the first ALERT phone_assertion: %v", first)
+	// each ALERT goes out on a goroutine of its own, so the first can land after the later ones' count
+	if len(x.records(1, "ALERT", `"check":"origin"`, `"count":1,`, `"id":"pnd_`, `"reason":"phone_assertion"`)) == 0 {
+		t.Errorf("no ALERT phone_assertion names the first refusal's row and check: %v", x.records(1, "ALERT", `"reason":"phone_assertion"`))
 	}
 }
 
