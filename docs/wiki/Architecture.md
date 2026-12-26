@@ -1426,6 +1426,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   It deletes nothing in its first day. It also waits a day if its clock went back, or if more than two days passed since the last cleanup.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
   A new agent with the same name starts with an empty scope.
+  If agentboxd can't delete them at that moment, they stay until you add an agent with that name (issue #1014).
 
 ### Where the facts are
 

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"sync"
 	"time"
 
@@ -239,12 +240,14 @@ func (s *Store) Holds(op string) (held bool, err error) {
 }
 
 // Sweep deletes each fact that was quarantined or forgotten, or that expired, more than ops.KeepFactDays before now. It
-// leaves those with a binding. bus.DB.Sweep says when a sweep deletes nothing.
+// leaves those with a binding. bus.DB.Sweep says when a sweep deletes nothing. The log is emptied all the same: an earlier
+// clean-up may have found a read in its way.
 func (s *Store) Sweep(now time.Time) error {
 	db, err := s.open()
 	if err != nil {
 		return err
 	}
+	defer empty(db)
 	return drop(func(f func(*sql.Tx) error) error { return db.Sweep(now, f) },
 		`ws_epoch IS NULL AND (expires_at < :old OR state <> 'active' AND changed_at < :old)`,
 		sql.Named("old", now.Add(-ops.KeepFactDays*24*time.Hour).UnixMilli()))
@@ -257,8 +260,17 @@ func (s *Store) Retire(agent, executor string) error {
 	if err != nil {
 		return err
 	}
+	defer empty(db)
 	return drop(func(f func(*sql.Tx) error) error { return db.Write(context.Background(), f) },
 		`scope IN ('agent/' || :agent, 'agent/' || :executor)`, sql.Named("agent", agent), sql.Named("executor", executor))
+}
+
+// empty ends a clean-up: the text of what it deleted is then in neither file. An error is no reason to refuse the clean-up,
+// because the next sweep does this again.
+func empty(db *bus.DB) {
+	if err := db.Truncate(); err != nil {
+		log.Printf("deleted facts can still be read in the file until the next sweep: %v", err)
+	}
 }
 
 // drop deletes the facts that meet cond, at most dropStep in each transaction that write runs. SQLite overwrites what it

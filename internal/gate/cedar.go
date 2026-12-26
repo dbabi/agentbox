@@ -48,7 +48,7 @@ func (s *Server) snapshot(t *task, set *policy.Set) snapshot {
 	sn := snapshot{set: set}
 	done := make(chan struct{})
 	go func() { sn.budget = s.budgetOf(t.id); close(done) }()
-	sn.view = s.taintOf(t.id)
+	sn.view = s.taintOf(t)
 	<-done
 	return sn
 }
@@ -61,10 +61,11 @@ func holder(id string) string {
 	return "task:" + id
 }
 
-// taintOf is task's taint.get view. Any failure, a refusal or a view that isn't the task's is tainted and binds no
-// workspace (§9 Access), so Cedar asks rather than runs.
-func (s *Server) taintOf(task string) taintView {
-	holder := holder(task)
+// taintOf is t's taint.get view. Any failure, a refusal or a view that isn't the task's is tainted and binds no
+// workspace (§9 Access), so Cedar asks rather than runs. A task whose canary was found is tainted, also while auditd
+// doesn't have that yet.
+func (s *Server) taintOf(t *task) taintView {
+	holder := holder(t.id)
 	var line []byte
 	var err error
 	if s.TaintGet != nil {
@@ -83,17 +84,17 @@ func (s *Server) taintOf(task string) taintView {
 		} `json:"view"`
 	}
 	if s.TaintGet == nil || err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK || rep.View == nil || rep.View.Holder != holder {
-		log.Printf("task %s: taint.get: %v %.200s: tainted, and no workspace bound", task, err, bytes.TrimSpace(line))
+		log.Printf("task %s: taint.get: %v %.200s: tainted, and no workspace bound", t.id, err, bytes.TrimSpace(line))
 		return taintView{tainted: true}
 	}
-	v := taintView{writers: rep.View.Writers, marked: map[string]bool{}, epochs: map[string]int64{}}
+	v := taintView{tainted: t.struck.Load(), writers: rep.View.Writers, marked: map[string]bool{}, epochs: map[string]int64{}}
 	for _, x := range rep.View.Subjects {
 		v.tainted = v.tainted || x.Tainted
 		v.marked[x.Subject] = x.Tainted
 		v.epochs[x.Subject] = x.Epoch
 	}
 	if _, own := v.marked[holder]; !own {
-		log.Printf("task %s: taint.get: a view without the task's own subject: tainted, and no workspace bound", task)
+		log.Printf("task %s: taint.get: a view without the task's own subject: tainted, and no workspace bound", t.id)
 		return taintView{tainted: true}
 	}
 	return v

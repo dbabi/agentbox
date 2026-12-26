@@ -194,6 +194,8 @@ type task struct {
 	// rootd keeps it on the task's registry row, and a task rebound after an agentboxd restart takes it from
 	// task.list_live: a restart mid-probe loses no alert, and one after the probe lets none be forged (#221).
 	probed bool
+	// struck: its canary was found, so the gate counts it as tainted from then on, also before rootd has answered (canary.go)
+	struck atomic.Bool
 	// app is M on an app's socket (Apps), whose id is app-<M> and whose agent is its owner, <agent>#<N>; sock is the
 	// socket file it bound.
 	app  int
@@ -427,6 +429,7 @@ func (s *Server) register(r reg, probed bool) error {
 		return errors.New("task already registered")
 	}
 	t := &task{id: id, agent: agent, canary: c, chain: chain, trace: r.Trace, skills: r.Skills, uid: uid, path: s.sockPath(id), conns: map[net.Conn]bool{}, probed: probed}
+	t.struck.Store(slices.ContainsFunc(s.owedHits, func(h bus.Hit) bool { return h.Task == id }))
 	if err := t.bind(gid, "ag-"+agent); err != nil {
 		return err
 	}
@@ -899,11 +902,11 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 			result.CLIBelowFloor = c
 		}
 	}
-	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it
+	tainted := s.taintOf(t).tainted // read after the post came in: a taint from now on is of nothing that is in it
 	if canary.Scan([]byte(result.Output), t.canary) {
 		// it would go to the task that sent this one. Dropped whole: an encoded canary has no clean edge to cut at
 		log.Printf("task %s: its output held its planted credential, so none of it is stored", t.id)
-		s.canaryHit(t.id, r.Method)
+		s.canaryHit(t, r.Method)
 		result.Output, result.Withheld, tainted = "", true, true
 	}
 	var first bool

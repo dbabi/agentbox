@@ -722,6 +722,7 @@ func TestHostileQueries(t *testing.T) {
 		"":           {"", false},
 		"- * \x00":   {"", false},
 		"½":          {`"½"`, false},
+		"\ue123":     {"\"\ue123\"", false},
 		`a "b" c-d`:  {`"a" OR """b""" OR "c-d"`, false},
 		"a\x00\n\tb": {`"a" OR "b"`, false},
 		strings.TrimSpace(strings.Repeat("w ", 32)): {strings.Repeat(`"w" OR `, 31) + `"w"`, false},
@@ -730,6 +731,10 @@ func TestHostileQueries(t *testing.T) {
 		if match, cut := Match(q); match != want.match || cut != want.cut {
 			t.Errorf("%.40q is %.80q, cut %v", q, match, cut)
 		}
+	}
+	put(t, s, a(says("t", "\ue123"))) // a private-use character, which FTS5 has as a word
+	if got := reads(t, s, own, r, "\ue123"); !slices.Equal(got, []string{"\ue123"}) {
+		t.Errorf("a search for U+E123 finds %q", got)
 	}
 	if p := read(t, s, own, r, strings.Repeat("w ", 33)); !p.QueryCut || len(p.Facts) != 0 {
 		t.Errorf("33 words: %+v", p)
@@ -852,33 +857,66 @@ func TestRetire(t *testing.T) {
 	}
 }
 
-// #34: SQLite overwrites what a delete frees, so the text of a deleted fact isn't in the file any more.
+// #34: SQLite overwrites what a delete frees, and each clean-up empties the write-ahead log. So the text of a deleted fact is in
+// neither file any more, wherever it was before. A read that is in the way for too long fails no clean-up, and the next
+// sweep empties the log.
 func TestSecureDelete(t *testing.T) {
-	s := open(t)
-	marker := "marker-7f3a"
-	put(t, s, a(says("t", strings.Repeat(marker, 1000))))
-	has := func() bool {
+	const marker = "marker-7f3a"
+	has := func(s *Store) (in []string) {
 		t.Helper()
-		if _, err := s.db.Read().Exec(`PRAGMA query_only = OFF`); err != nil {
-			t.Fatal(err)
+		for _, f := range []string{"memory.db", "memory.db-wal"} {
+			b, err := os.ReadFile(filepath.Join(filepath.Dir(s.path), f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), marker) {
+				in = append(in, f)
+			}
 		}
-		if _, err := s.db.Read().Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(s.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Contains(string(b), marker)
+		return in
 	}
-	if !has() {
-		t.Fatal("the file doesn't hold the text while the fact is there")
+	old := func(f *Fact) { f.State, f.Changed = Forgotten, t0.Add(-31*day).UnixMilli() }
+	for name, clean := range map[string]func(*Store) error{
+		"Retire": func(s *Store) error { return s.Retire("claude", "claude#1") },
+		"Sweep":  func(s *Store) error { return errors.Join(s.Sweep(t0), s.Sweep(t0.Add(25*time.Hour))) },
+	} {
+		for _, where := range []string{"memory.db-wal", "memory.db"} {
+			s := open(t)
+			put(t, s, a(says("t", strings.Repeat(marker, 1000)), old))
+			if where == "memory.db" {
+				if err := s.db.Truncate(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := has(s); !slices.Equal(got, []string{where}) {
+				t.Fatalf("%s: the text is in %v before, want %s", name, got, where)
+			}
+			if err := clean(s); err != nil || len(has(s)) != 0 {
+				t.Errorf("%s with the text in %s: %v, and it is still in %v", name, where, err, has(s))
+			}
+		}
 	}
-	if err := s.Retire("claude", "claude#1"); err != nil {
+
+	s := open(t)
+	put(t, s, a(says("t", strings.Repeat(marker, 1000))))
+	if err := exec(t, s, `PRAGMA busy_timeout = 50`); err != nil {
 		t.Fatal(err)
 	}
-	if has() {
-		t.Error("the file still holds the text of the deleted fact")
+	read, err := s.db.Read().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Rollback()
+	var n int
+	if err := read.QueryRow(`SELECT count(*) FROM facts`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("%d facts, %v", n, err)
+	}
+	if err := s.Retire("claude", "claude#1"); err != nil || len(has(s)) == 0 {
+		t.Fatalf("a clean-up beside a read: %v, and the text is in %v", err, has(s))
+	}
+	read.Rollback()
+	if err := s.Sweep(t0); err != nil || len(has(s)) != 0 {
+		t.Errorf("the next sweep: %v, and the text is still in %v", err, has(s))
 	}
 }
 

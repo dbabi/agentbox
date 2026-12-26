@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/bus"
+	"agentbox/internal/canary"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
@@ -98,11 +100,17 @@ func useMemory(t testing.TB) func(*Server) {
 // agentNo is the number of each agent of these tests.
 var agentNo = map[string]uint32{"claude": 1, "codex": 2, "gemini": 3}
 
+// noSocket is the listener of a task that has none.
+type noSocket struct{ net.Listener }
+
+func (noSocket) Close() error { return nil }
+
 // task is a new task of the last agent in chain, and writes in that agent's workspace.
 func (r *memRig) task(t testing.TB, chain ...string) *task {
 	t.Helper()
 	agent := chain[len(chain)-1]
-	tk := &task{id: ids.New(ids.Task), agent: agent, trace: trace, uid: accounts.UIDBase + agentNo[agent], ctx: context.Background()}
+	tk := &task{id: ids.New(ids.Task), agent: agent, trace: trace, uid: accounts.UIDBase + agentNo[agent], ln: noSocket{}}
+	tk.ctx, tk.cancel = context.WithCancel(context.Background())
 	for _, a := range chain {
 		tk.chain = append(tk.chain, "agent:"+a)
 	}
@@ -1059,11 +1067,62 @@ func TestMemorySameName(t *testing.T) {
 	if rep := r.do(t, fresh, "memory.forget", map[string]any{"factId": left.ID}); said(rep) != "NOT_FOUND_OR_NOT_OWNED gate" {
 		t.Errorf("the new agent forgets the old one's fact: %s", said(rep))
 	}
-	if got := claude(old); len(got) != 4 {
+	if got := claude(r.task(t, "claude")); len(got) != 4 {
 		t.Errorf("the row that is back is not the old agent's: it reads %v", got)
 	}
 	if got := titles(t, r.do(t, fresh, "memory.read", map[string]any{"scope": "project/site"})); !slices.Equal(got, []string{"site"}) {
 		t.Errorf("the new agent reads %v in the project", got)
+	}
+}
+
+// #34: a write that waits for auditd while its agent is removed stores nothing. Its scope is empty by then, and nothing would
+// empty it once more.
+func TestMemoryRetired(t *testing.T) {
+	r := newMemRig(t)
+	claude, codex := r.task(t, "claude"), r.task(t, "codex")
+	r.write(t, claude, "agent/claude", "t", "before")
+	r.l.set(func(rec map[string]any, send func() error) error {
+		err := send()
+		if rec["type"] == "INTENT" {
+			r.l.set(nil)
+			if rep := r.s.Control([]byte(`{"call":"agent.retire","agent":"claude","n":1}`)); rep["ok"] != true || len(r.facts(t)) != 0 {
+				t.Errorf("agent.retire: %v, %d facts are left", rep, len(r.facts(t)))
+			}
+		}
+		return err
+	})
+	if rep := r.write(t, claude, "agent/claude", "t", "after"); said(rep) != "TASK_ENDED gate" || len(r.facts(t)) != 0 {
+		t.Errorf("a write that the removal overtook: %s, %d facts", said(rep), len(r.facts(t)))
+	}
+	if rep := r.write(t, codex, "agent/codex", "t", "b"); said(rep) != "ok" {
+		t.Errorf("another agent's write: %s", said(rep))
+	}
+}
+
+// #34: a task whose canary was found counts as tainted at once. rootd can take long to have auditd say so, and no later task
+// may read what the task notes in that time.
+func TestMemoryCanary(t *testing.T) {
+	r := newMemRig(t)
+	tk, next := r.task(t, "claude"), r.task(t, "claude")
+	tk.canary = canary.Mint()
+	told, answer := make(chan struct{}), make(chan struct{})
+	r.s.Forward = func(map[string]any) ([]byte, error) { close(told); <-answer; return []byte(okReply), nil }
+	refused := make(chan string, 1)
+	go func() {
+		var rep rpcRep
+		json.Unmarshal(r.s.call(tk, []byte(req("memory.write", params(map[string]any{"scope": "agent/claude", "title": "t", "body": tk.canary})))), &rep)
+		refused <- said(rep)
+	}()
+	<-told
+	if rep := r.write(t, tk, "agent/claude", "t", "b"); said(rep) != "MEMORY_QUARANTINED gate" || !r.newest(t).Tainted || len(r.l.tainted(t, "task:"+tk.id)) != 0 {
+		t.Errorf("a write while rootd has the report: %s, %+v, auditd has %v as tainted", said(rep), r.newest(t), r.l.tainted(t, "task:"+tk.id))
+	}
+	if rep := r.write(t, next, "agent/claude", "t", "b"); said(rep) != "ok" {
+		t.Errorf("another task's write: %s", said(rep))
+	}
+	close(answer)
+	if got := <-refused; got != "EXFIL_CANARY gate" {
+		t.Errorf("the canary: %s", got)
 	}
 }
 
@@ -1475,7 +1534,7 @@ func TestMemoryRestart(t *testing.T) {
 		},
 	} {
 		cut()
-		r.write(t, tk, "agent/claude", "t", "b")
+		r.write(t, r.task(t, "claude"), "agent/claude", "t", "b")
 		id := r.newest(t).Meta.OpID
 		exec(t, r.s, `UPDATE own_ops SET done = 0`)
 		r.l.set(nil)

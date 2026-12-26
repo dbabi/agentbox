@@ -157,6 +157,7 @@ func FuzzCall(f *testing.F) {
 			}
 		}
 		fwd, stops, reply, tk.probed, ran, marked = nil, nil, rep, false, false, len(rep) > 0 && rep[0] == 't'
+		tk.struck.Store(false) // the last line can have held the canary
 		return s.call(tk, line)
 	}
 	d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON()

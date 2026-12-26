@@ -142,6 +142,19 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 	return err
 }
 
+// Truncate brings what the write-ahead log holds into the file, and empties the log. Until then both can hold the text of a
+// row that a write has deleted, whatever secure_delete says. It waits for the reads that run, up to busy_timeout.
+func (d *DB) Truncate() error {
+	var busy, frames, done int
+	if err := d.w.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		return explain(d.path, err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("%s-wal isn't emptied: a read still needs it", d.path)
+	}
+	return nil
+}
+
 // Read is the pool for reads outside a write.
 func (d *DB) Read() *sql.DB { return d.r }
 

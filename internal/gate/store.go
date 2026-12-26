@@ -299,8 +299,20 @@ func (s *Server) sweep(now time.Time) {
 	}
 }
 
-// retire is rootd's agent.retire{agent, n}, sent when it removes the agent: each store lets go of what it holds for it.
+// retire is rootd's agent.retire{agent, n}, sent when it removes the agent: each store lets go of what it holds for it. The
+// sockets of its tasks close before, so an op that waits for auditd stores nothing afterwards (effect).
 func (s *Server) retire(agent string, n int) error {
+	var open []string
+	s.mu.Lock()
+	for id, t := range s.tasks {
+		if executor(t.agent, t.uid) == executor(agent, uint32(accounts.UIDBase+n)) {
+			open = append(open, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range open {
+		s.revoke(id)
+	}
 	for _, p := range s.parts {
 		if p.retire == nil {
 			continue

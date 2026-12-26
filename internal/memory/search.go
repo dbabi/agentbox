@@ -189,9 +189,9 @@ func (s *Store) turn(ctx context.Context, agent string) (end func(), err error) 
 }
 
 // Match is text as a query of FTS5: its first maxWords words, each as a quoted string, with OR between them. cut says that
-// it had more. Text without a letter or a number has no word that FTS5 could find, and gives "".
+// it had more. Text without a letter, a number or a private-use character has no word that FTS5 could find, and gives "".
 func Match(text string) (match string, cut bool) {
-	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.L, unicode.N, unicode.Co) }) {
 		return "", false
 	}
 	words := strings.FieldsFunc(text, func(r rune) bool { return r == 0 || unicode.IsSpace(r) }) // FTS5 stops at a NUL

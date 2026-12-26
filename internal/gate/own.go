@@ -75,7 +75,7 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 		return denied(r.ID, d)
 	}
 	if planted(o, args, t.canary) {
-		s.canaryHit(t.id, o.Name)
+		s.canaryHit(t, o.Name)
 		return refuse(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: o.Name, By: "gate"}))
 	}
 	set := s.Policy.Load()
