@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -39,7 +40,7 @@ func TestSlowDisk(t *testing.T) {
 		r.s.slowDisk(3100)
 		n, want := 0, 1+i/2
 		for _, a := range r.records("ALERT", 0) {
-			if a["reason"] == "slow_disk" && a["ms"] == 3100.0 {
+			if b, _ := json.Marshal(a); string(b) == `{"ms":3100,"reason":"slow_disk"}` {
 				n++
 			}
 		}
