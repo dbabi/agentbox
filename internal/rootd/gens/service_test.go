@@ -594,6 +594,7 @@ func TestPruneServices(t *testing.T) {
 		b.write(filepath.Join(SnapshotsDir, n, "state"), n)
 	}
 	b.write(filepath.Join(SnapshotsDir, "tailscale-pre-gen-4"), "a file, not a subvolume")
+	b.write(filepath.Join(SnapshotsDir, "ntfy-failed-gen-9", "own", ".uuid"), "a subvolume that the service made in its state")
 	left := func(keep ...string) []string {
 		l := append(append(keep, others...), "tailscale-pre-gen-4")
 		slices.Sort(l)

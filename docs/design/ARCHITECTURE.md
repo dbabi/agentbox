@@ -397,7 +397,7 @@ Its phases:
 7. **Retention.** Keep current, previous and one more generation.
    - **As built (#743).** It keeps the three generations that were committed last: the committed one, and the two that `os/previous` names. The first of those is the one that the committed one replaced. After a rollback that is the newer of the two, so the generation the box left stays, also after a second rollback. On a box that has committed fewer trials since, the record is shorter. The newest others then stay in place of the missing ones, but none that is newer than all on record: that one never committed.
    - `os.generations` lists what retention keeps, which is what a rollback can name, plus the trial in flight.
-   - A build's start also deletes every service snapshot from before a trial, and each service's failed copies but the newest. It touches only names in `@snapshots` that it parses exactly: `<svc>-pre-gen-<n>`, that with `.restore`, and `<svc>-failed-gen-<n>` (#573).
+   - A build's start also deletes every service snapshot from before a trial, and each service's failed copies but the newest. It touches only names in `@snapshots` that it parses exactly: `<svc>-pre-gen-<n>`, that with `.restore`, and `<svc>-failed-gen-<n>` (#573). A copy goes with every subvolume that the service made in its state (#759).
    - Never delete the generation named in `/proc/cmdline`, by `saved_entry` or by `/bootpart/agentbox/committed`.
    - A generation can go before its turn: when the new shim refuses its kernel, and the shim before it can't take its place (step 6, #742).
    - Refuse and alert if the fstab of any kept generation still references `gens/gen-K`.
