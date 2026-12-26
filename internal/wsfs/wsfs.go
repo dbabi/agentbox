@@ -81,18 +81,18 @@ func (e *TreeError) Error() string { return fmt.Sprintf("%q %s", e.Path, e.Why) 
 type Entry struct {
 	Rel   string      // slash-separated, relative to the walk's root; "." for the root
 	Name  string      // base name
-	Mode  fs.FileMode // type, permission bits and the sticky bit
+	Mode  fs.FileMode // type, permission bits and those of Special
 	UID   uint32      // the owner
 	GID   uint32
 	Ino   uint64 // the inode number, which a btrfs snapshot keeps
 	Size  int64
 	Ctime time.Time // a session can't set ctime back, so it bounds when the entry last changed
-
-	Special fs.FileMode // the setuid, setgid and sticky bits, which Mode doesn't have
-
-	dir  int // the parent's fd, open only during the callback
-	walk *walk
+	dir   int       // the parent's fd, open only during the callback
+	walk  *walk
 }
+
+// Special is the bits of a mode beside its type and its permission bits.
+const Special = fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
 
 func (e Entry) IsDir() bool { return e.Mode.IsDir() }
 
@@ -402,24 +402,17 @@ func readNames(fd int, rel string, take func([]string) error) ([]string, error) 
 }
 
 func (w *walk) entry(rel, name string, dir int, st *unix.Stat_t) Entry {
-	return Entry{Rel: rel, Name: name, Mode: fileMode(st), UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()),
-		Special: special(st), dir: dir, walk: w}
-}
-
-func special(st *unix.Stat_t) (m fs.FileMode) {
-	for _, b := range []struct {
-		bit  uint32
-		mode fs.FileMode
-	}{{unix.S_ISUID, fs.ModeSetuid}, {unix.S_ISGID, fs.ModeSetgid}, {unix.S_ISVTX, fs.ModeSticky}} {
-		if uint32(st.Mode)&b.bit != 0 {
-			m |= b.mode
-		}
-	}
-	return m
+	return Entry{Rel: rel, Name: name, Mode: fileMode(st), UID: st.Uid, GID: st.Gid, Ino: uint64(st.Ino), Size: st.Size, Ctime: time.Unix(st.Ctim.Unix()), dir: dir, walk: w}
 }
 
 func fileMode(st *unix.Stat_t) fs.FileMode {
 	m := fs.FileMode(st.Mode & 0o777)
+	if st.Mode&unix.S_ISUID != 0 {
+		m |= fs.ModeSetuid
+	}
+	if st.Mode&unix.S_ISGID != 0 {
+		m |= fs.ModeSetgid
+	}
 	if st.Mode&unix.S_ISVTX != 0 {
 		m |= fs.ModeSticky
 	}

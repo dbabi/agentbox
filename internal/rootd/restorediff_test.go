@@ -85,7 +85,7 @@ func TestRestoreDiffConstants(t *testing.T) {
 		for _, rel := range []string{"d", ".", "a.txt"} {
 			d, err := diffTrees(pinned(cur, as), pinned(cur, func(e *wsfs.Entry) {
 				if e.Rel == rel {
-					e.Special = bit
+					e.Mode |= bit
 				}
 			}))
 			// of a file, the ctime tells

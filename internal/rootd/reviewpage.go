@@ -115,7 +115,7 @@ func (m *meta) attr(name string, v []byte) error {
 }
 
 func readMeta(e wsfs.Entry) (*meta, error) {
-	m := &meta{mode: e.Mode | e.Special, uid: e.UID, gid: e.GID}
+	m := &meta{mode: e.Mode, uid: e.UID, gid: e.GID}
 	if e.Mode&fs.ModeSymlink != 0 {
 		var err error
 		if m.target, err = e.Readlink(); err != nil {

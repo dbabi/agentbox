@@ -97,7 +97,7 @@ func (d *Dir) put(rest, b, why string) {
 // objects it holds: the review shows those as numbers and moved refs, or as the text of a log. Whatever else stands in
 // their place, as a script with the name of an object does, is not. Take has had e.
 func (d *Dir) Own(e wsfs.Entry, rest string) (own bool, objects int64, err error) {
-	if e.Special != 0 || !e.IsDir() && (!e.Mode.IsRegular() || e.Mode.Perm()&0o111 != 0) {
+	if e.Mode&wsfs.Special != 0 || !e.IsDir() && (!e.Mode.IsRegular() || e.Mode.Perm()&0o111 != 0) {
 		return false, 0, nil
 	}
 	some := errors.New("it has an attribute")

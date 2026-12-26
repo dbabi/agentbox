@@ -80,10 +80,10 @@ func nodesIn(l *wsfs.Limit, root string, see func(wsfs.Entry) error) iter.Seq2[n
 
 // nodeOf is e with its metadata.
 func nodeOf(e wsfs.Entry) (node, error) {
-	n := node{rel: e.Rel, dir: e.IsDir(), meta: fmt.Sprintf("%x %d %d", uint32(e.Mode&(fs.ModeType|fs.ModePerm)), e.UID, e.GID), e: e}
+	n := node{rel: e.Rel, dir: e.IsDir(), meta: fmt.Sprintf("%x %d %d", uint32(e.Mode&^wsfs.Special), e.UID, e.GID), e: e}
 	if n.dir {
-		if e.Special != 0 {
-			n.meta += fmt.Sprintf(" special %x", uint32(e.Special))
+		if bits := e.Mode & wsfs.Special; bits != 0 {
+			n.meta += fmt.Sprintf(" special %x", uint32(bits))
 		}
 		return n, e.Attrs(func(name string, v []byte) error {
 			n.meta += fmt.Sprintf(" attribute %q %x", name, sha256.Sum256(v))

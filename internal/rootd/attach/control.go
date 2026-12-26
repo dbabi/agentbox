@@ -713,7 +713,7 @@ func (w *work) walk(t int, which func(rel string, d wsfs.Entry) sel) (map[string
 		case t.IsDir() && w.dirsIn == nil:
 			return nil
 		case t.IsDir():
-			w.dirsIn[rel] = "dir " + (e.Mode | e.Special).String()
+			w.dirsIn[rel] = "dir " + e.Mode.String()
 			return e.Keep(len(rel) + controlpaths.EntryCost)
 		case t&fs.ModeSymlink != 0:
 			l, err := e.Readlink()

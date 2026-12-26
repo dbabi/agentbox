@@ -484,7 +484,7 @@ func TestUndoOlderDigest(t *testing.T) {
 	for n, err := range nodes(root) {
 		must(t, err)
 		if n.dir { // the code of main at 18eeefc0
-			n.meta = fmt.Sprintf("%x %d %d", uint32(n.e.Mode), n.e.UID, n.e.GID)
+			n.meta = fmt.Sprintf("%x %d %d", uint32(n.e.Mode&(fs.ModeType|fs.ModePerm)), n.e.UID, n.e.GID)
 		}
 		feed(h, n)
 	}

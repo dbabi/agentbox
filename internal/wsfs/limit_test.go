@@ -71,7 +71,7 @@ func TestLimit(t *testing.T) {
 	}
 }
 
-// #165: a walk gives the setuid, setgid and sticky bits apart from Mode, whose value digests of earlier releases hold.
+// #165: a walk gives the setuid, setgid and sticky bits.
 func TestSpecialBits(t *testing.T) {
 	ws := t.TempDir()
 	os.WriteFile(filepath.Join(ws, "suid"), nil, 0o644)
@@ -82,8 +82,8 @@ func TestSpecialBits(t *testing.T) {
 	}
 	want := map[string]fs.FileMode{"suid": fs.ModeSetuid, "both": fs.ModeSetgid | fs.ModeSticky, "plain": 0}
 	if err := Walk(ws, func(e Entry) error {
-		if w, ok := want[e.Rel]; ok && (e.Special != w || e.Mode&(fs.ModeSetuid|fs.ModeSetgid) != 0 || e.Mode.Perm() != 0o755) {
-			t.Errorf("%s: %v and %v, want %v", e.Rel, e.Mode, e.Special, w)
+		if w, ok := want[e.Rel]; ok && (e.Mode&Special != w || e.Mode.Perm() != 0o755) {
+			t.Errorf("%s: %v, want %v", e.Rel, e.Mode, w)
 		}
 		return nil
 	}); err != nil {
