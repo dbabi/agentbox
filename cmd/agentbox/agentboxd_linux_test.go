@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -34,6 +33,9 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 			os.Exit(2)
 		}
 		os.Setenv("LISTEN_PID", strconv.Itoa(os.Getpid())) // systemd sets it to the service's own pid
+		if f := os.Getenv("AGENTBOX_START_TEST_BOX"); f != "" {
+			testBox = f // so this child is on a test box, where hooks work
+		}
 		err := run(args)
 		fmt.Println("start:", err)
 		os.Exit(exitStatus(err))
@@ -119,7 +121,7 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 		if tc.want == "" {
 			tc.want = "start: task.list_live: "
 		}
-		status, out := startChild(t, filepath.Join(dir, strconv.Itoa(i)), tc.fd, tc.args)
+		status, out := startChild(t, filepath.Join(dir, strconv.Itoa(i)), tc.fd, tc.args, nil)
 		select {
 		case <-replies: // the start ended before it asked
 		default:
@@ -140,8 +142,9 @@ const ready = 1000
 
 // startChild runs `agentbox args...` in a child, as systemd starts its unit: the socket named fd on fd 3, and a notify
 // socket. Its directory is at's, for a file that a child makes there. It returns ready for a child that sent READY=1,
-// then killed it, or the child's exit status, and what it printed.
-func startChild(t *testing.T, at, fd string, args []string) (int, string) {
+// then killed it, or the child's exit status, and what it printed. Before that kill it calls up, unless that is nil, with a
+// func that gives what the child has printed so far.
+func startChild(t *testing.T, at, fd string, args []string, up func(out func() string), env ...string) (int, string) {
 	t.Helper()
 	ln, err := net.Listen("unix", at+".sock")
 	if err != nil {
@@ -160,35 +163,43 @@ func startChild(t *testing.T, at, fd string, args []string) (int, string) {
 	defer nc.Close()
 	a, _ := json.Marshal(args)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestServiceStartNeedsLiveTasks$")
-	var out bytes.Buffer
-	cmd.Dir, cmd.Stdout, cmd.Stderr = filepath.Dir(at), &out, &out
-	cmd.Env = append(os.Environ(), "AGENTBOX_START_CHILD="+string(a), "LISTEN_FDS=1", "LISTEN_FDNAMES="+fd, "NOTIFY_SOCKET="+at+".notify")
+	log, err := os.Create(at + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	out := func() string { b, _ := os.ReadFile(log.Name()); return string(b) }
+	cmd.Dir, cmd.Stdout, cmd.Stderr = filepath.Dir(at), log, log
+	cmd.Env = append(append(os.Environ(), "AGENTBOX_START_CHILD="+string(a), "LISTEN_FDS=1", "LISTEN_FDNAMES="+fd, "NOTIFY_SOCKET="+at+".notify"), env...)
 	cmd.ExtraFiles = []*os.File{f}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	up := make(chan bool, 1)
+	told := make(chan bool, 1)
 	go func() {
 		b := make([]byte, 512)
 		n, err := nc.Read(b)
-		up <- err == nil && strings.Contains(string(b[:n]), "READY=1")
+		told <- err == nil && strings.Contains(string(b[:n]), "READY=1")
 	}()
 	select {
 	case <-exited:
-		return cmd.ProcessState.ExitCode(), out.String()
-	case r := <-up:
+		return cmd.ProcessState.ExitCode(), out()
+	case r := <-told:
+		if up != nil {
+			up(out)
+		}
 		cmd.Process.Kill()
 		<-exited
 		if !r {
 			t.Errorf("%q: a notification without READY=1", args)
 		}
-		return ready, out.String()
+		return ready, out()
 	case <-time.After(30 * time.Second):
 		cmd.Process.Kill()
 		<-exited
 		t.Errorf("%q: no exit and no READY=1 in 30 s", args)
-		return 0, out.String()
+		return 0, out()
 	}
 }
