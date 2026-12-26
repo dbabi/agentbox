@@ -31,8 +31,8 @@ CREATE INDEX IF NOT EXISTS workspace_snapshots_ws ON workspace_snapshots(workspa
 
 // KeepTaskStart and KeepAgent are how many task-start and agent snapshots each workspace keeps (#103, #30). The
 // task-start snapshots of tasks that another task started have a KeepTaskStart of their own, so the work that tasks send
-// takes no one's undo point (#953). Only those two kinds are pruned: clean-baseline and pre-restore snapshots stay until
-// a human removes them.
+// takes no one's undo point (#953). Only those two kinds are pruned: pre-restore snapshots stay until a human removes them,
+// and so do clean-baseline ones that a clear took; a review deletes its own unless a clear binds it (#165).
 const (
 	KeepTaskStart = 5
 	KeepAgent     = 10
@@ -90,8 +90,16 @@ func (btrfsCmd) Delete(p string) error {
 
 func (btrfsCmd) Exchange(a, b string) error { return gens.Exchange(a, b) }
 
-// wsTaint is the workspace's row in auditd's view of holder, which must hold it (as a writer or a subject).
+// wsTaint is the workspace's row in auditd's view of holder, which must hold it (as a writer or a subject), or its row as it is
+// if holder is "": no task may hold a workspace that a review snapshots (#165).
 func (t *tasks) wsTaint(holder, ws string) (taintSubject, error) {
+	if holder == "" {
+		rep, err := t.query(map[string]any{"type": "taint.subject", "subject": ws})
+		if err != nil || !rep.OK || rep.Subject == nil {
+			return taintSubject{}, fmt.Errorf("%w taint.subject: %v", errView, err)
+		}
+		return *rep.Subject, nil
+	}
 	rep, err := t.query(map[string]any{"type": "taint.get", "holder": holder})
 	if err != nil || !rep.OK || rep.View == nil {
 		return taintSubject{}, fmt.Errorf("auditd taint.get: %v", err)
@@ -124,23 +132,31 @@ func (t *tasks) snapshot(acct Account, holder, task, kind, id string, d time.Dur
 
 // snapshotLocked takes a read-only snapshot of acct's workspace into its qgroup 1/N and records it (§5.3 Snapshots carry
 // taint), with the workspace's lock held. It refuses NESTED_SUBVOLUME first (§4.1): a nested subvolume would be an
-// empty dir in the snapshot. The INTENT binds the workspace epoch, so it is ACKed only if the taint is unchanged; take
-// then raises snap:<id> to the taint the workspace has after the btrfs call. A snapshot whose TAINT, row or RESULT
-// failed is deleted, its subvolume first (dropFailed). holder is a task whose auditd view holds the workspace; id is
-// the snapshot's: a new one, or the pre-restore id a restore's P binds (#360); origin is admin for an undo's
-// pre-restore snapshot, which auditd takes in disk-full mode too (#222), and rootd for any other.
+// empty dir in the snapshot. holder is a task whose auditd view holds the workspace; id is the snapshot's: a new one, or
+// the pre-restore id a restore's P binds (#360); origin is admin for an undo's pre-restore snapshot, which auditd takes in
+// disk-full mode too (#222), and rootd for any other.
 func (t *tasks) snapshotLocked(acct Account, holder, task, kind, id, origin string) error {
-	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	if err := t.noNested(acct); err != nil {
 		return err
 	}
-	cur, err := t.wsTaint(holder, ws)
+	cur, err := t.wsTaint(holder, accounts.WorkspaceSubject(acct.Name, int(acct.UID)))
 	if err != nil {
 		return err
 	}
-	if err := t.audit(map[string]any{"type": "INTENT", "opId": id, "name": "workspace.snapshot", "origin": origin, "agent": acct.Name,
-		"task": task, "taintEpochs": map[string]int64{ws: cur.Epoch}}); err != nil {
-		return fmt.Errorf("audit: the snapshot INTENT was not ACKed: %v", err)
+	return t.snapshotAt(acct, holder, task, kind, id, origin, cur.Epoch)
+}
+
+// snapshotAt is snapshotLocked past its checks, which read epoch. The INTENT binds it, so it is ACKed only if the taint is
+// unchanged; take then raises snap:<id> to the taint the workspace has after the btrfs call. A snapshot whose TAINT, row or
+// RESULT failed is deleted, its subvolume first (dropSnapshot). A review's snapshot has no holder and no task (#165).
+func (t *tasks) snapshotAt(acct Account, holder, task, kind, id, origin string, epoch int64) error {
+	intent := map[string]any{"type": "INTENT", "opId": id, "name": "workspace.snapshot", "origin": origin, "agent": acct.Name,
+		"taintEpochs": map[string]int64{accounts.WorkspaceSubject(acct.Name, int(acct.UID)): epoch}}
+	if task != "" {
+		intent["task"] = task
+	}
+	if err := t.audit(intent); err != nil {
+		return fmt.Errorf("%w: the snapshot INTENT was not ACKed: %v", errNoACK, err)
 	}
 	snapped, err := t.take(acct, holder, task, kind, id)
 	status, detail := "executed", ""
@@ -148,13 +164,16 @@ func (t *tasks) snapshotLocked(acct Account, holder, task, kind, id, origin stri
 		status, detail = "failed", err.Error()
 	}
 	if aerr := t.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail}); err == nil && aerr != nil {
-		err = fmt.Errorf("audit: the snapshot RESULT was not ACKed: %v", aerr)
+		err = fmt.Errorf("%w: the snapshot RESULT was not ACKed: %v", errNoACK, aerr)
 	}
 	if err != nil && snapped {
-		t.dropFailed(acct, id)
+		t.dropSnapshot(acct, id)
 	}
 	return err
 }
+
+// errNoACK is a snapshot one of whose records auditd didn't take.
+var errNoACK = errors.New("audit")
 
 // take is a snapshot between its INTENT's ACK and its RESULT, in the workspace's lock: AGENTBOX_TEST_SNAPSHOT_HOLD's
 // hold (test VMs only), the btrfs call, then snap:<id> raised to the workspace taint read after it (§5.3). That read
@@ -180,25 +199,28 @@ func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool,
 		}
 	}
 	if err == nil && after.Tainted {
-		err = t.audit(map[string]any{"type": "TAINT", "subject": "snap:" + id, "source": ws})
+		if err = t.audit(map[string]any{"type": "TAINT", "subject": "snap:" + id, "source": ws}); err != nil {
+			err = fmt.Errorf("%w: the TAINT of the snapshot was not ACKed: %v", errNoACK, err)
+		}
 	}
-	if err == nil {
-		_, err = t.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,?,?,?,?)`,
+	if err == nil { // no task is NULL: only a snapshot with a task can be restored
+		_, err = t.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,?,nullif(?,''),?,?)`,
 			id, ws, acct.Name, task, kind, t.now())
 	}
 	return snapped, err
 }
 
-// dropFailed deletes failed snapshot id, its subvolume first: if that fails, its row, if written, stays so prune
-// deletes the subvolume later, and names no task, so no restore finds it (#222).
-func (t *tasks) dropFailed(acct Account, id string) {
+// dropSnapshot deletes snapshot id, one that failed or a review's that nothing needs any more (#165), its subvolume first: if
+// that fails, its row, if written, stays so that prune, or for a review's the next review or start, deletes the subvolume
+// later, and names no task, so no restore finds it (#222).
+func (t *tasks) dropSnapshot(acct Account, id string) {
 	if derr := t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)); derr != nil && !errors.Is(derr, os.ErrNotExist) {
-		log.Printf("snapshot %s: the subvolume of a failed snapshot: %v; its row, if any, stays for prune", id, derr)
+		log.Printf("snapshot %s: its subvolume is not deleted: %v; its row, if any, stays, so it goes later", id, derr)
 		if _, derr := t.db.Exec(`UPDATE workspace_snapshots SET task=NULL WHERE id=?`, id); derr != nil {
-			log.Printf("snapshot %s: the row of a failed snapshot still names its task: %v", id, derr)
+			log.Printf("snapshot %s: its row still names its task: %v", id, derr)
 		}
 	} else if _, derr := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); derr != nil {
-		log.Printf("snapshot %s: the row of a failed snapshot: %v", id, derr)
+		log.Printf("snapshot %s: its subvolume is deleted, but not its row: %v", id, derr)
 	}
 }
 
@@ -245,7 +267,8 @@ func (t *tasks) prune(acct Account, kind string) {
 
 // sweepSnapshots runs at rootd's start, before the accept loops, so no snapshot is in flight (#224): a rootd that
 // stopped between a snapshot and its row left a subvolume that no row names, which prune never deletes. It deletes
-// each one in an active agent's snapshots dir.
+// each one in an active agent's snapshots dir, and each snapshot of a review that ended with the rootd that ran it, so that
+// no clear names it (#165).
 func (t *tasks) sweepSnapshots() {
 	if t.cfg.Btrfs == nil {
 		return
@@ -263,6 +286,10 @@ func (t *tasks) sweepSnapshots() {
 		if err != nil {
 			log.Printf("snapshot sweep %s: %v", a.Name, err)
 			continue
+		}
+		for _, id := range t.unclaimed(accounts.WorkspaceSubject(acct.Name, int(acct.UID))) {
+			log.Printf("snapshot sweep %s: %s goes: its review ended when rootd stopped", a.Name, id)
+			t.dropSnapshot(acct, id)
 		}
 		es, err := os.ReadDir(acct.Snaps)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -287,6 +314,24 @@ func (t *tasks) sweepSnapshots() {
 			log.Printf("snapshot sweep %s: %s deleted: no row names it, so rootd stopped while it was made", a.Name, id)
 		}
 	}
+}
+
+// unclaimed is the snapshots that reviews of ws made and that no taint.clear names, whatever became of it.
+func (t *tasks) unclaimed(ws string) (ids []string) {
+	rows, err := t.db.Query(`SELECT id FROM workspace_snapshots s WHERE workspace=? AND kind='clean-baseline' AND NOT EXISTS(SELECT 1 FROM pending p
+		WHERE json_extract(p.op, '$.name') = 'taint.clear' AND json_extract(p.op, '$.args.contentId') = s.id)`, ws)
+	if err != nil {
+		log.Printf("snapshot sweep %s: the snapshots of its reviews: %v", ws, err)
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // snapshotExec is workspace.snapshot's executor (§5.3, #30): a Safe op, so a clean or a tainted task's runs unsigned,
@@ -395,7 +440,7 @@ func (snapshotExec) Effect(s *server, _ string, p pendingP, _ json.RawMessage) e
 	snapped, err := t.take(acct, "task:"+p.Task, p.Task, "agent", snap)
 	if err != nil {
 		if snapped {
-			t.dropFailed(acct, snap)
+			t.dropSnapshot(acct, snap)
 		}
 		return effectOf(p.Name, nil, err)
 	}

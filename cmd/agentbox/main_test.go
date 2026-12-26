@@ -498,6 +498,13 @@ func fakeAdminBytes(t *testing.T, reply []byte) (got func() []string) {
 // fakeAdminFunc is fakeAdminBytes with the answer to each request line from reply.
 func fakeAdminFunc(t *testing.T, reply func(line string) string) (got func() []string) {
 	t.Helper()
+	return fakeAdminTalk(t, func(line string, _ func() string, w io.Writer) { io.WriteString(w, reply(line)) })
+}
+
+// fakeAdminTalk is fakeAdminFunc for a call whose client writes more lines after its request, which next reads: "" is the end
+// of the connection (#165).
+func fakeAdminTalk(t *testing.T, talk func(line string, next func() string, w io.Writer)) (got func() []string) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "admin") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)
@@ -519,11 +526,18 @@ func fakeAdminFunc(t *testing.T, reply func(line string) string) (got func() []s
 			if err != nil {
 				return
 			}
-			line, _ := bufio.NewReader(c).ReadString('\n')
-			mu.Lock()
-			lines = append(lines, strings.TrimSpace(line))
-			mu.Unlock()
-			io.WriteString(c, reply(strings.TrimSpace(line)))
+			r := bufio.NewReader(c)
+			next := func() string {
+				line, _ := r.ReadString('\n')
+				line = strings.TrimSpace(line)
+				if line != "" {
+					mu.Lock()
+					lines = append(lines, line)
+					mu.Unlock()
+				}
+				return line
+			}
+			talk(next(), next, c)
 			c.Close()
 		}
 	}()
