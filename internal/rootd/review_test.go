@@ -1068,6 +1068,36 @@ func TestReviewLongLine(t *testing.T) {
 	}
 }
 
+// #165: the end of a review can come at any byte of its page. The client still gets whole messages, in order, and then the last one.
+func TestReviewCut(t *testing.T) {
+	page := &reviewed{hidden: []string{"a\n"}, git: []string{"b\n", "c\n"}, files: []*pathChange{{rel: "d", words: "add"}}}
+	last := string(encode(reply{"last": true}))
+	sent := func(take int64) string { // to a client that takes so many bytes before the end
+		c, client := net.Pipe()
+		v := &openReview{c: c}
+		v.ctx, v.stop = context.WithCancelCause(t.Context())
+		go func() {
+			v.sendPage(page)
+			v.last(reply{"last": true})
+			c.Close()
+		}()
+		first, _ := io.ReadAll(io.LimitReader(client, take))
+		v.end(errStopping)
+		rest, _ := io.ReadAll(client)
+		return string(first) + string(rest)
+	}
+	whole, _ := strings.CutSuffix(sent(1<<20), last)
+	if n := strings.Count(whole, "\n"); n != 6 {
+		t.Fatalf("%d messages: %s", n, whole)
+	}
+	for n := range int64(len(whole)) {
+		got, ok := strings.CutSuffix(sent(n), last)
+		if !ok || !strings.HasPrefix(whole, got) || got != "" && !strings.HasSuffix(got, "\n") || int64(len(got)) < n {
+			t.Fatalf("the end after %d bytes: %q", n, got)
+		}
+	}
+}
+
 // #165: rootd reads for one review at a time, also of two agents: the second makes no snapshot until the first one's page is sent.
 func TestReviewTurn(t *testing.T) {
 	r := newReviewRig(t)

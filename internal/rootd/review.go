@@ -102,7 +102,7 @@ type openReview struct {
 	mu   sync.Mutex    // the end, and the deadlines of c
 	ws   string        // once it is its turn; under reviews.mu
 	done chan struct{} // closed once it left nothing behind but a pending clear
-	cut  []byte        // what the client didn't take of the message that the end came in
+	cut  []byte        // what the client didn't take once the end came: the rest of a message, and any after it
 }
 
 // end ends the review because of why, unless it had to end already. What waits for its client returns at once.
@@ -128,14 +128,14 @@ func (v *openReview) within(set func(time.Time) error, d time.Duration) error {
 func (v *openReview) send(r reply) error {
 	b := encode(r)
 	if n, err := v.c.Write(b); err != nil {
-		v.cut = b[n:]
+		v.cut = append(v.cut, b[n:]...)
 		return cmp.Or(context.Cause(v.ctx), errHungUp) // a client that is too slow for reviewSend is as good as gone
 	}
 	return nil
 }
 
-// last sends the review's last message, after the rest of one that its end cut short. It ends the review first, so nothing cuts
-// this one.
+// last sends the review's last message, after what the end cut off, so the client gets whole ones. It ends the review first, so
+// nothing cuts this one.
 func (v *openReview) last(r reply) {
 	v.mu.Lock()
 	v.stop(nil)
