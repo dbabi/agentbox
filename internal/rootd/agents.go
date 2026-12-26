@@ -158,8 +158,9 @@ func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, er
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
 // policies go, and so does its cache alert window (#471), the triage setting that names it with the triage rows no
-// task started yet (#755), what rootd.db holds of its apps (dropApps), its workbench images (#758) and its last
-// devcontainer import (#132), and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
+// task started yet (#755), the delegations to it that no task has started (#953), what rootd.db holds of its apps
+// (dropApps), its workbench images (#758) and its last devcontainer import (#132), and its open asks end denied, as a
+// task's do when it ends other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
 		if err := dropApps(tx, `owner=?1`, name); err != nil {
@@ -180,6 +181,9 @@ func retireRows(name string) func(*sql.Tx) error {
 			}
 		}
 		if err := triageRetire(tx, name); err != nil { // #755
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM delegations WHERE executor=? AND NOT EXISTS(SELECT 1 FROM task_registry t WHERE t.task=delegations.task)`, name); err != nil {
 			return err
 		}
 		return settle(tx, final{state: "denied", reason: ops.TaskEnded.String()}, `agent=:agent AND state IN ('pending','approved')`, sql.Named("agent", name))

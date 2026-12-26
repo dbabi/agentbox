@@ -509,7 +509,7 @@ func (t *tasks) dropAck(acct Account, host string) error {
 // activeAgents is every active agent: the workspaces a grant scans. Without the list there is no scan, so the grant
 // is refused.
 func (s *server) activeAgents() ([]string, error) {
-	all, err := accounts.List(s.db)
+	all, err := accounts.List(s.reader())
 	if err != nil {
 		return nil, err
 	}

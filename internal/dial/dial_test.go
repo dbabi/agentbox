@@ -91,6 +91,7 @@ func TestResolve(t *testing.T) {
 		"br.example": `{"ok":false,"reason":"bad_request"}`, "empty.example": `{"ok":true,"addrs":[]}`,
 		"zone.example": `{"ok":true,"addrs":["fe80::1%eth0"]}`, "mapped.example": `{"ok":true,"addrs":["::ffff:93.184.215.14"]}`,
 		"name.example": `{"ok":true,"addrs":["a.example"]}`, "junk.example": `ok`, "closed.example": ``,
+		"chain.example": `{"ok":false,"reason":"not_in_chain"}`,
 	})
 	got, err := Resolve(context.Background(), f.sock, "task_01", "a.example", 443)
 	if err != nil || !slices.Equal(got, []netip.Addr{netip.MustParseAddr("93.184.215.14"), netip.MustParseAddr("2606:2800:21f:cb07::1")}) {
@@ -110,7 +111,8 @@ func TestResolve(t *testing.T) {
 	for host, want := range map[string]string{"nl.example": resolve.NotAllowlisted, "np.example": resolve.NonPublic,
 		"nx.example": resolve.NoSuchName, "un.example": resolve.Unavailable, "br.example": resolve.Unavailable,
 		"empty.example": resolve.Unavailable, "zone.example": resolve.Unavailable, "mapped.example": resolve.Unavailable,
-		"name.example": resolve.Unavailable, "junk.example": resolve.Unavailable, "closed.example": resolve.Unavailable} {
+		"name.example": resolve.Unavailable, "junk.example": resolve.Unavailable, "closed.example": resolve.Unavailable,
+		"chain.example": resolve.NotInChain} {
 		if a, err := Resolve(context.Background(), f.sock, "", host, 443); reason(err) != want || a != nil {
 			t.Errorf("%s: %v %v, want %s", host, a, err, want)
 		}

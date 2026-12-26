@@ -111,6 +111,7 @@ bus.task.get UNKNOWN_OP gate
 bus.task.get ok
 bus.task.get ok result{task}
 bus.task.send BROKER_UNAVAILABLE{gate} forwarder
+bus.task.send BUS_REFUSED{hop} cedar
 bus.task.send DENIED_POLICY cedar
 bus.task.send EXFIL_CANARY gate
 bus.task.send INVALID_ARGS gate

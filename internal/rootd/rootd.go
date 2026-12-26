@@ -421,7 +421,7 @@ func Run(cfg Config) error {
 	if cfg.Tasks.Image == "" {
 		s.tasks.images = s.newTaskImages()
 	}
-	svc.TaskAgent = s.tasks.agentOf // before the accept loops start, so every resolve request sees it
+	svc.TaskAgents = s.tasks.agentsOf // before the accept loops start, so every resolve request sees it
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()                       // sends the audit outbox's records at start
 	go s.tasks.resendLoop(ctx, auditRetry) // and every 10 s: WITNESS and GATE_MISMATCH auditd hasn't ACKed (#355)
@@ -555,6 +555,9 @@ type server struct {
 	// reconcile of a row in it answers "running now" (#528)
 	inflight sync.Map
 	reads    ghReads // gh.*.read per agent per UTC hour
+	// handlers are the ops with an effect that rootd runs with no executor, by name: an executor needs an approval
+	// template, which a coordination op can't have. nil: none (#33 adds bus.task.send, busSend, with agentboxd's part).
+	handlers map[string]func(row taskRow, args map[string]any, cedar cedarOutcome, digest string) reply
 	db       *sql.DB
 	rdb      *sql.DB // OpenReader's pool, for a task op's reads before its first write; nil: db (tests)
 	svc      *resolve.Service

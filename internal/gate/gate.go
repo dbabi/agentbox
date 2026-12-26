@@ -81,9 +81,10 @@ type Server struct {
 	Name string
 	// Handle, if set, answers each line on a task socket instead of the gate (a test stand-in for a broker).
 	Handle func(task string, line []byte) []byte
-	// Conn, if set, serves each connection on a task socket instead of the line protocol (a broker that speaks HTTP).
-	// The connection already passed the peer check, closes on any ancillary data, and revoke closes it.
-	Conn func(task, agent string, c net.Conn)
+	// Conn, if set, serves each connection on a task socket instead of the line protocol (a broker that speaks HTTP),
+	// with the chain rootd registered the task with (none for an attach session). The connection already passed the peer
+	// check, closes on any ancillary data, and revoke closes it.
+	Conn func(task, agent string, chain []string, c net.Conn)
 	// Conns is how many connections one task's socket serves at once; 0 is MaxConns.
 	Conns int
 	// Idle is how long a line-protocol task connection may send nothing before it closes, after

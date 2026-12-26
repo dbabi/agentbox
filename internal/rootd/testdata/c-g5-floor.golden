@@ -23,8 +23,8 @@ ask.quote clean: run
 ask.quote tainted: run
 ask.status clean: run
 ask.status tainted: run
-bus.agents.list clean: run; no executor in this release: FLOOR_NEVER{never_available}
-bus.agents.list tainted: run; no executor in this release: FLOOR_NEVER{never_available}
+bus.agents.list clean: run
+bus.agents.list tainted: run
 bus.inbox.ack clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
 bus.inbox.ack tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
 bus.inbox.read clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP

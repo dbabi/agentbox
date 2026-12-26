@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -134,18 +135,20 @@ func bare(w io.Writer, status int) {
 
 // Serve answers one origin-form request under /_cache/ on task's own proxy socket, in §6.2's order: grammar,
 // allowlist, the taint record, then hit or fill. Steps 1 and 2 read only the request and the policy; everything that
-// depends on the cache's state comes after the task's taint is ACKed.
-func (c *Cache) Serve(w io.Writer, task, agent string, req *http.Request) {
-	if !reAgent.MatchString(agent) {
+// depends on the cache's state comes after the task's taint is ACKed. chain is the agents of the task's chain, its own
+// last: the cache is that one's, and serves only while each of them may reach both hosts, as for a CONNECT (#953).
+func (c *Cache) Serve(w io.Writer, task string, chain []string, req *http.Request) {
+	if len(chain) == 0 || !reAgent.MatchString(chain[len(chain)-1]) {
 		bare(w, http.StatusNotFound)
 		return
 	}
+	agent := chain[len(chain)-1]
 	f, st := gomodfilter.Request(req, Prefix, []string{"mod", "zip"}, c.cfg.Private(agent))
 	if st != 0 {
 		bare(w, st)
 		return
 	}
-	if !c.cfg.Allowed(agent) {
+	if slices.ContainsFunc(chain, func(a string) bool { return !c.cfg.Allowed(a) }) {
 		bare(w, http.StatusNotFound)
 		return
 	}
