@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -247,6 +248,33 @@ func TestCedarContext(t *testing.T) {
 	s.BudgetLeft = func(task string) ([]byte, error) { budgets = append(budgets, task); return []byte(budget), nil }
 	if got := ctx("repo.create", `{"name":"lib"}`); got.Hop != 1 || strings.Join(st.ins[0].Skills, ",") != "review" {
 		t.Errorf("a child task: %+v, skills %v", got, st.ins[0].Skills)
+	}
+}
+
+// #953: Appendix D itself, with no stand-in for Cedar, ends the send of a task with 5 agents in its chain: BUS_REFUSED{hop}
+// by cedar.hop-limit, before rootd, which has the same limit for a gate that is broken. With 4 agents the send reaches rootd.
+func TestCedarHopLimit(t *testing.T) {
+	forwarded := 0
+	s, _ := newServer(t, func(map[string]any) ([]byte, error) {
+		forwarded++
+		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
+	})
+	for agents, want := range map[int]string{4: "", 5: "BUS_REFUSED{hop} cedar cedar.hop-limit"} {
+		s.revoke("T1")
+		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["human:boxadmin"` + strings.Repeat(`,"agent:claude"`, agents) + `]}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		forwarded = 0
+		r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":1,"method":"bus.task.send","params":{"to":"codex","message":{"parts":[{"text":"hi"}]}}}`)
+		got := ""
+		if r.Error != nil {
+			var d ops.Denial
+			json.Unmarshal(r.Error.Data, &d)
+			got = fmt.Sprintf("%s{%s} %s %s", d.Code, d.What, d.By, d.Rule)
+		}
+		if got != want || (forwarded == 1) != (want == "") {
+			t.Errorf("%d agents: %q, forwarded %d times, want %q", agents, got, forwarded, want)
+		}
 	}
 }
 
@@ -596,12 +624,12 @@ func TestCedarRebind(t *testing.T) {
 // the gate's, and keeps neither: rootd's register to it after the rebind is the same registration, with no trace (the
 // proxy's) or with the task's trace, which rootd sends the keys stand-in as it does keys.
 func TestCedarRebindBroker(t *testing.T) {
-	s, _ := newServer(t, nil, func(s *Server) { s.Conn = func(string, string, net.Conn) {} })
+	s, _ := newServer(t, nil, func(s *Server) { s.Conn = func(string, string, []string, net.Conn) {} })
 	s.revoke("T1")
 	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"],"trace":"` + trace + `","skills":[]}]}`)); err != nil {
 		t.Fatal(err)
 	}
-	if tk := s.tasks["T1"]; tk == nil || tk.trace != "" || tk.skills != nil {
+	if tk := s.tasks["T1"]; tk == nil || tk.trace != "" || tk.skills != nil || !slices.Equal(tk.chain, []string{"agent:claude"}) { // the proxy reads the chain (#953)
 		t.Fatalf("rebound %+v", tk)
 	}
 	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"]}`)); rep["ok"] != true {

@@ -49,7 +49,7 @@ type osUnits struct {
 	words  []string                         // the last debs unit's words
 	reinst []string                         // the mode of each unit with --reinstall
 	hold   chan struct{}                    // a lists unit waits for it to close
-	date   string                           // each InRelease's Date, "" for one of 19 December 2026
+	date   string                           // each InRelease's Date, "" for listsAt
 	fail   error
 }
 
@@ -222,6 +222,9 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	return nil
 }
 
+// listsAt is an hour before the tests began. rootd alerts about lists that are over listsStale old, so a fixed Date ran out.
+var listsAt = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+
 // lists writes the lists of pkgs from srcs into dir, as apt names them.
 func (r *osUnits) lists(dir string, srcs []osplan.Source) {
 	for _, s := range srcs {
@@ -235,7 +238,7 @@ func (r *osUnits) lists(dir string, srcs []osplan.Source) {
 			fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
 			os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
 		}
-		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, "Sat, 19 Dec 2026  3:57:29 UTC"), sums.String())
+		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, listsAt.Format(time.RFC1123)), sums.String())
 		os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
 	}
 }
