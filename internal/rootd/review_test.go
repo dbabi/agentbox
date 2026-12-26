@@ -1,0 +1,886 @@
+package rootd
+
+import (
+	"bufio"
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"agentbox/internal/audit"
+	"agentbox/internal/ids"
+	"agentbox/internal/ops"
+	"agentbox/internal/render"
+	"agentbox/internal/rootd/attach"
+	"agentbox/internal/wsfs"
+)
+
+// reviewRig is an undoRig whose rootd asks the rig's own auditd about a taint on a socket, as on a box. A download has tainted
+// claude's workspace.
+type reviewRig struct {
+	*undoRig
+	full atomic.Bool // the audit disk is
+}
+
+func newReviewRig(t *testing.T) *reviewRig {
+	t.Helper()
+	r := &reviewRig{undoRig: newUndoRig(t)}
+	r.a.Avail = func() (uint64, error) {
+		if r.full.Load() {
+			return 1000, nil
+		}
+		return 1 << 40, nil
+	}
+	r.s.cfg.AuditSocket = auditSock(t)
+	l, err := net.Listen("unix", r.s.cfg.AuditSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go r.a.Serve(l, audit.Producer{Name: "rootd", UID: uint32(os.Getuid())})
+	must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": undoWS, "source": "proxy:registry.npmjs.org:443"}))
+	return r
+}
+
+// reviewer is the client's end of one taint.review.
+type reviewer struct {
+	t     *testing.T
+	c     *net.UnixConn
+	in    *bufio.Reader
+	gone  chan struct{} // closed when it hangs up, as poll tells rootd on a box
+	ended chan struct{} // closed once rootd's side is done
+	head  ReviewHead
+	parts []string
+	page  string
+}
+
+// start sends taint.review of subject.
+func (r *reviewRig) start(t *testing.T, subject string) *reviewer {
+	t.Helper()
+	cli, srv := unixPair(t)
+	v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), gone: make(chan struct{}), ended: make(chan struct{})}
+	go func() {
+		defer close(v.ended)
+		defer srv.Close()
+		r.s.review(srv, peer{uid: uint32(os.Getuid()), gone: func(done <-chan struct{}) bool {
+			select {
+			case <-v.gone:
+				return true
+			case <-done:
+				return false
+			}
+		}}, request{Op: "taint.review", Subject: subject}, nil)
+	}()
+	return v
+}
+
+// message is one line that rootd sent, raw as it came: "closed" for none.
+type message struct {
+	Head       *ReviewHead
+	Part, Text string
+	End        bool
+	raw        string
+}
+
+func (v *reviewer) next() (m message) {
+	v.t.Helper()
+	b, err := v.in.ReadBytes('\n')
+	if err != nil {
+		return message{raw: "closed"}
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	if err := d.Decode(&m); err != nil {
+		v.t.Fatalf("rootd sent %.200q: %v", b, err)
+	}
+	m.raw = strings.TrimSpace(string(b))
+	return m
+}
+
+// read takes the head and the page, and gives the message that came in their place, "" if none did.
+func (v *reviewer) read() string {
+	v.t.Helper()
+	m := v.next()
+	if m.Head == nil {
+		return m.raw
+	}
+	v.head = *m.Head
+	var b strings.Builder
+	for m = v.next(); m.Part != "" || m.Text != ""; m = v.next() {
+		if m.Part != "" {
+			v.parts = append(v.parts, m.Part)
+		}
+		if b.WriteString(m.Text); len(m.Text) > maxText {
+			v.t.Errorf("a message with %d bytes of text", len(m.Text))
+		}
+	}
+	if v.page = b.String(); m.raw != `{"end":true}` {
+		return m.raw
+	}
+	return ""
+}
+
+// pend answers with ack and gives rootd's last message.
+func (v *reviewer) pend(ack string) string {
+	v.t.Helper()
+	a := reply{"pend": true}
+	if ack != "" {
+		a["ackControlChanges"] = ack
+	}
+	if _, err := v.c.Write(encode(a)); err != nil {
+		v.t.Fatal(err)
+	}
+	return v.last()
+}
+
+// last is rootd's last message, once it is done.
+func (v *reviewer) last() string {
+	v.t.Helper()
+	m := v.next()
+	<-v.ended
+	return m.raw
+}
+
+// hangUp closes the connection and waits until rootd is done.
+func (v *reviewer) hangUp() {
+	close(v.gone)
+	v.c.Close()
+	<-v.ended
+}
+
+// review is a whole review of claude's workspace, read, whose answer still waits.
+func (r *reviewRig) review(t *testing.T) *reviewer {
+	t.Helper()
+	v := r.start(t, "claude")
+	if no := v.read(); no != "" {
+		t.Fatalf("the review: %s", no)
+	}
+	return v
+}
+
+// refused is how a review of subject ends that shows nothing.
+func (r *reviewRig) refused(t *testing.T, subject string) string {
+	t.Helper()
+	v := r.start(t, subject)
+	no := v.read()
+	<-v.ended
+	if v.head.Subject != "" {
+		t.Errorf("a review of %s has a head", subject)
+	}
+	return no
+}
+
+// clears is each taint.clear row: its id and state, oldest first.
+func (r *reviewRig) clears(t *testing.T) (out []string) {
+	t.Helper()
+	rows, err := r.s.db.Query(`SELECT id || ' ' || state FROM pending WHERE json_extract(op, '$.name') = 'taint.clear' ORDER BY rowid`)
+	must(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var s string
+		must(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	return out
+}
+
+// left is what reviews have left: the rows of their snapshots, the subvolumes, and claude's task block.
+func (r *reviewRig) left(t *testing.T) string {
+	t.Helper()
+	es, _ := os.ReadDir(r.snaps)
+	return fmt.Sprintf("%d rows, %d subvolumes, block %q, %d reviews", len(r.rowsOf(reviewKind)), len(es), r.block(), len(r.s.reviews.open))
+}
+
+// refusal is the message of a review that ends with word.
+func refusal(word, detail string) string {
+	return strings.TrimSpace(string(encode(reply{"ok": false, "reason": word, "error": (&reviewRefusal{word, detail}).Error()})))
+}
+
+// shownFor is the approval of pending row id as the laptop shows it.
+func (r *reviewRig) shownFor(t *testing.T, id string) render.Doc {
+	t.Helper()
+	p := r.loaded(t, id)
+	o, _ := ops.Lookup(p.Name)
+	d, err := render.Single(o, &p.P, p.plain, false)
+	if err != nil {
+		t.Fatalf("the approval of %s: %v", id, err)
+	}
+	return d
+}
+
+// did is the btrfs calls and the audit records of what do does, each in a few words, with S for the snapshot of a review.
+func (r *reviewRig) did(do func()) (calls, records []string) {
+	r.fb.mu.Lock()
+	n := len(r.fb.calls)
+	r.fb.mu.Unlock()
+	from := len(r.chain())
+	do()
+	snap := regexp.MustCompile(`snap_[0-9A-Z]{26}`)
+	r.fb.mu.Lock()
+	defer r.fb.mu.Unlock()
+	for _, c := range r.fb.calls[n:] {
+		calls = append(calls, snap.ReplaceAllString(c, "S"))
+	}
+	for l := range strings.Lines(r.chain()[from:]) {
+		var rec struct {
+			Type string
+			Body map[string]any
+		}
+		json.Unmarshal([]byte(l), &rec)
+		w := []string{rec.Type}
+		for _, k := range []string{"name", "origin", "task", "subject", "source", "taintEpochs", "status"} {
+			if v := rec.Body[k]; v != nil {
+				w = append(w, fmt.Sprint(v))
+			}
+		}
+		records = append(records, snap.ReplaceAllString(strings.Join(w, " "), "S"))
+	}
+	return calls, records
+}
+
+func pendingID(t *testing.T, last string) string {
+	t.Helper()
+	var m struct {
+		OK      bool
+		Pending string
+	}
+	if json.Unmarshal([]byte(last), &m); !m.OK || m.Pending == "" {
+		t.Fatalf("no clear is pending: %s", last)
+	}
+	return m.Pending
+}
+
+// #165, v5.3's gate: a task wrote .vscode/tasks.json, and the clear is refused with its name and makes no row until the human
+// accepts it, with the digest that the review printed. A workspace in which only notes.txt changed gets its row without one.
+func TestReviewAck(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "notes.txt", "hello\n")
+	id := pendingID(t, r.review(t).pend(""))
+	if got := r.clears(t); !slices.Equal(got, []string{id + " pending"}) {
+		t.Fatalf("notes.txt alone: %q", got)
+	}
+
+	r.put(t, ".vscode/tasks.json", `{"version":"2.0.0"}`+"\n")
+	v := r.review(t)
+	if v.head.ControlPaths != 2 || !strings.Contains(v.page, "\ndigest of this list: "+v.head.ControlDigest+"\n") {
+		t.Fatalf("%+v\n%s", v.head, v.page)
+	}
+	want := refusal("control_paths", "2 control paths changed: .vscode/, .vscode/tasks.json. If you accept them: agentbox taint review claude --ack-control-changes="+v.head.ControlDigest)
+	if got := v.pend(""); got != want {
+		t.Errorf("no digest: %s\nwant %s", got, want)
+	}
+	if got := r.clears(t); !slices.Equal(got, []string{id + " denied"}) { // the new review ended the old one's clear
+		t.Errorf("after the refusal: %q", got)
+	}
+
+	// what the review printed is the same in the next one of the same workspace, and any change moves it
+	first := v.head.ControlDigest
+	cur, err := attach.Manifest(r.ws)
+	must(t, err)
+	acks := map[string]string{"what an attach takes for the same change": attach.Digest([]string{".vscode/tasks.json"}, cur)}
+	r.put(t, ".vscode/tasks.json", `{"version":"2.0.1"}`+"\n")
+	acks["one from before a control path changed again"] = first
+	v = r.review(t)
+	acks["one from before a plain file changed"] = v.head.ControlDigest
+	v.hangUp()
+	r.put(t, "notes.txt", "hallo\n")
+	for name, ack := range acks {
+		v := r.review(t)
+		if got := v.pend(ack); !strings.HasPrefix(got, `{"error":"`+ops.ReviewRefusals["control_paths"]) || !strings.HasSuffix(got, `"reason":"control_paths"}`) {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	v = r.review(t)
+	good := v.head.ControlDigest
+	v.hangUp()
+	if n := len(r.clears(t)); n != 1 || len(acks) != 3 {
+		t.Errorf("%d clears", n)
+	}
+	id = pendingID(t, r.review(t).pend(good)) // printed by the run before it
+	if got := r.clears(t); len(got) != 2 || got[1] != id+" pending" {
+		t.Errorf("with the printed digest: %q", got)
+	}
+
+	// 51 changed control paths: the refusal has 50 names, and the digest is in the review alone
+	for i := range 49 {
+		r.put(t, fmt.Sprintf("d%02d/CLAUDE.md", i), "be brief\n")
+	}
+	v = r.review(t)
+	good = v.head.ControlDigest
+	names := []string{".vscode/", ".vscode/tasks.json"}
+	for i := range 48 {
+		names = append(names, fmt.Sprintf("d%02d/CLAUDE.md", i))
+	}
+	want = refusal("control_paths", "51 control paths changed: "+strings.Join(names, ", ")+
+		" and 1 more. agentbox taint review claude lists all of them, with the digest that accepts them")
+	if got := v.pend(""); got != want || v.head.ControlPaths != 51 || !strings.Contains(v.page, good) {
+		t.Errorf("51 control paths: %s\nwant %s", got, want)
+	}
+	pendingID(t, r.review(t).pend(good))
+}
+
+// #165: each reason not to review has its word, and names what is in the way. Up to the snapshot it changes nothing, but for a
+// nested subvolume, which taints the workspace as anywhere else. Each row runs again without its cause, and gets its snapshot: one
+// of them with a full audit disk, which stops tasks and no review.
+func TestReviewRefusals(t *testing.T) {
+	shortWaits(t, 50*time.Millisecond)
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	db, tk := r.s.db, r.s.tasks
+	made := []string{"INTENT workspace.snapshot admin map[workspace:claude#1:1]", "TAINT snap:S workspace:claude#1", "RESULT executed"}
+	const snapshot, gone = "snapshot claude S ro=true", "delete S"
+	task, ses, left := ids.New(ids.Task), ids.New(ids.Session), ids.New(ids.Task)
+	restore := r.undone(t, r.run(t, nil))
+	exec := func(q string, args ...any) { _, err := db.Exec(q, args...); must(t, err) }
+	for _, c := range []struct {
+		name           string
+		cause          func() (undo func())
+		want           string
+		calls, records []string
+	}{
+		{"the quota fence", func() func() {
+			tk.fenced = func() bool { return true }
+			return func() { tk.fenced = nil }
+		}, refusal("quota_fence", ""), nil, nil},
+		{"a live task", func() func() {
+			id, _ := r.startTask(t)
+			exec(`UPDATE task_registry SET task=? WHERE task=?`, task, id)
+			return func() { exec(`UPDATE task_registry SET ended_at=1, end_reason='completed' WHERE task=?`, task) }
+		}, refusal("holder", task), nil, nil},
+		{"an attach session", func() func() {
+			must(t, attach.Begin(db, "claude", ses, time.Now()))
+			return func() { must(t, attach.End(db, "claude", ses, nil)) }
+		}, refusal("holder", ses), nil, nil},
+		{"a leftover task", func() func() {
+			must(t, attach.BlockTask(db, "claude", left, time.Now()))
+			return func() { must(t, attach.ClearTask(db, left)) }
+		}, refusal("holder", left), nil, nil},
+		{"an approved restore that waits", func() func() {
+			exec(`UPDATE pending SET state='approved', approved_at=? WHERE id=?`, r.s.clock().UnixMilli(), restore)
+			return func() { exec(`UPDATE pending SET state='denied', plaintext=NULL WHERE id=?`, restore) }
+		}, refusal("holder", restore), nil, nil},
+		{"a restore that runs", func() func() {
+			tk.undos.Store("claude", "undo:"+restore)
+			return func() { tk.undos.Delete("claude") }
+		}, refusal("holder", restore), nil, nil},
+		{"another snapshot", func() func() { return tk.wsLock(undoWS, time.Second) }, refusal("holder", "another snapshot, restore or clear runs"), nil, nil},
+		{"no answer from auditd", func() func() {
+			was := r.s.cfg.AuditSocket
+			r.s.cfg.AuditSocket += ".gone"
+			return func() { r.s.cfg.AuditSocket = was }
+		}, refusal("audit_unavailable", ""), nil, nil},
+		{"no ACK of the snapshot's TAINT", func() func() {
+			was := tk.audit
+			tk.audit = func(m map[string]any) error {
+				if m["type"] == "TAINT" {
+					return errors.New("no answer")
+				}
+				return was(m)
+			}
+			return func() { tk.audit = was }
+		}, refusal("audit_unavailable", "audit: the TAINT of the snapshot was not ACKed: no answer"), []string{snapshot, gone}, []string{made[0], "RESULT failed"}},
+		{"btrfs fails", func() func() {
+			tk.cfg.Btrfs = noSnapshots{r.fb}
+			return func() { tk.cfg.Btrfs = r.fb }
+		}, `{"error":"the snapshot: btrfs: no space left","ok":false}`, nil, []string{made[0], "RESULT failed"}},
+		{"a control path that leads out of the workspace", func() func() {
+			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, "CLAUDE.md")))
+			return func() { must(t, os.Remove(filepath.Join(r.ws, "CLAUDE.md"))) }
+		}, refusal("control_unresolved", `"/workspace/CLAUDE.md" leads to "/workspace/CLAUDE.md", in /proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
+		{"a nested subvolume", func() func() {
+			was := tk.nested
+			tk.nested = func(string) ([]string, error) { return []string{"/w/a\x1b"}, nil }
+			r.full.Store(true)
+			must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": "snap:" + ids.New(ids.Snap), "source": undoWS})) // auditd looks at its disk
+			return func() { tk.nested = was }
+		}, refusal("nested_subvolume", `["/w/a\x1b"]; remove them by hand first`), nil, []string{"TAINT workspace:claude#1 nested_subvolume"}},
+	} {
+		undo := c.cause()
+		var got string
+		calls, records := r.did(func() { got = r.refused(t, "claude") })
+		if got != c.want || !slices.Equal(calls, c.calls) || !slices.Equal(records, c.records) {
+			t.Errorf("%s: %s\nwant %s\nbtrfs %q, want %q\nrecords %q\nwant    %q", c.name, got, c.want, calls, c.calls, records, c.records)
+		}
+		if got := r.left(t); !strings.HasPrefix(got, "0 rows, 1 subvolumes") || !strings.HasSuffix(got, " 0 reviews") {
+			t.Errorf("%s: it left %s", c.name, got)
+		}
+		undo()
+		calls, records = r.did(func() { r.review(t).hangUp() })
+		if r.full.Load() {
+			if err := r.s.audit(map[string]any{"type": "INTENT", "opId": ids.New(ids.Snap), "name": "workspace.snapshot", "origin": "rootd", "agent": "claude"}); err == nil {
+				t.Error("the audit disk isn't full")
+			}
+		}
+		if !slices.Equal(calls, []string{snapshot, gone}) || !slices.Equal(records, made) {
+			t.Errorf("%s, without it: btrfs %q, records %q", c.name, calls, records)
+		}
+	}
+}
+
+// noSnapshots is a btrfs whose disk is full.
+type noSnapshots struct{ Btrfs }
+
+func (noSnapshots) Snapshot(string, string, string, bool) error {
+	return errors.New("btrfs: no space left")
+}
+
+// #165: a subject that isn't a workspace of this box is refused before anything is read, and an agent that is gone, or was made
+// again since, is none. claude and workspace:claude#1 are the same workspace.
+func TestReviewSubjects(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	for subject, word := range map[string]string{"": "bad_subject", "Claude": "bad_subject", "claude ": "bad_subject", "workspace:claude": "bad_subject",
+		"workspace:claude#01": "bad_subject", "workspace:claude#0": "bad_subject", "ref:claude/app:refs/heads/main": "bad_subject", "snap:" + ids.New(ids.Snap): "bad_subject",
+		"workspace:claude#1\n": "bad_subject", "workspace:claude#2": "no_agent"} {
+		var got string
+		if calls, records := r.did(func() { got = r.refused(t, subject) }); got != refusal(word, "") || calls != nil || records != nil {
+			t.Errorf("%q: %s, btrfs %q, records %q", subject, got, calls, records)
+		}
+	}
+	for _, subject := range []string{"claude", undoWS} {
+		v := r.start(t, subject)
+		if no := v.read(); no != "" || v.head.Subject != undoWS {
+			t.Errorf("%s: %s, %+v", subject, no, v.head)
+		}
+		v.hangUp()
+	}
+	r.s.tasks.cfg.Accounts = noAccounts{}
+	if got := r.refused(t, "claude"); got != refusal("no_agent", "") {
+		t.Errorf("a removed agent: %s", got)
+	}
+}
+
+// ledger changes auditd's taint.db itself, as no producer can: a clear needs an approver's signature.
+func (r *reviewRig) ledger(t *testing.T, q string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(r.a.Dir, "taint.db")+"?_pragma=busy_timeout(5000)")
+	must(t, err)
+	defer db.Close()
+	_, err = db.Exec(q, args...)
+	must(t, err)
+}
+
+// taints is every row of the ledger, a line each.
+func (r *reviewRig) taints(t *testing.T) (s string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(r.a.Dir, "taint.db")+"?_pragma=busy_timeout(5000)")
+	must(t, err)
+	defer db.Close()
+	must(t, db.QueryRow(`SELECT group_concat(concat_ws(' ', subject, tainted, epoch, quote(source), quote(since), quote(cleared_at)), char(10)) FROM (SELECT * FROM taint ORDER BY subject)`).Scan(&s))
+	return s
+}
+
+// #165: the base is the newest snapshot of this workspace that a review made and whose clear auditd has, by the order of the
+// rows; else it is the empty tree. Each case has a newer one that is wrong. A review deletes those that were never cleared.
+func TestReviewBase(t *testing.T) {
+	r := newReviewRig(t)
+	acct, _ := r.s.tasks.cfg.Accounts.Lookup("claude")
+	for name, c := range map[string]struct {
+		rows []string // what each is, oldest first: "cleared" and what else, by the words below
+		want int      // whose is the base, -1 for the empty tree
+		left int      // how many rows are left beside the review's own
+	}{
+		"no row, as agent.add leaves it":        {nil, -1, 0},
+		"one that is tainted":                   {[]string{"cleared", "tainted"}, 0, 1},
+		"one that auditd doesn't know":          {[]string{"cleared", "unknown"}, 0, 1},
+		"the newer of two":                      {[]string{"cleared", "cleared"}, 1, 2},
+		"one that is tainted again":             {[]string{"cleared", "cleared tainted"}, 0, 2},
+		"a clean one of another kind":           {[]string{"cleared", "cleared agent", "cleared task-start", "cleared pre-restore"}, 0, 4},
+		"one of another agent's workspace":      {[]string{"cleared", "cleared elsewhere"}, 0, 2},
+		"one without a subvolume":               {[]string{"cleared", "cleared gone"}, 0, 2},
+		"one whose control paths lead to /proc": {[]string{"cleared", "cleared unlistable"}, 0, 2},
+		"one written after the clock went back": {[]string{"cleared", "cleared early"}, 1, 2},
+		"none that will do":                     {[]string{"tainted", "unknown", "cleared agent", "cleared gone"}, -1, 2},
+	} {
+		_, err := r.s.db.Exec(`DELETE FROM workspace_snapshots`)
+		must(t, err, os.RemoveAll(r.snaps), os.MkdirAll(r.snaps, 0o700))
+		var made []string
+		for i, what := range c.rows {
+			is := func(w string) bool { return slices.Contains(strings.Fields(what), w) }
+			id, kind, ws, at := ids.New(ids.Snap), reviewKind, undoWS, int64(1000+i)
+			for _, k := range []string{"agent", "task-start", "pre-restore"} {
+				if is(k) {
+					kind = k
+				}
+			}
+			if is("elsewhere") {
+				ws = "workspace:codex#2"
+			}
+			if is("early") {
+				at = 1
+			}
+			r.put(t, "v.txt", fmt.Sprintln("version", i))
+			if is("unlistable") {
+				must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, "CLAUDE.md")))
+			}
+			if !is("gone") {
+				must(t, r.fb.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), "", true))
+			}
+			os.Remove(filepath.Join(r.ws, "CLAUDE.md"))
+			_, err := r.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,'claude',NULL,?,?)`, id, ws, kind, at)
+			must(t, err)
+			if !is("unknown") {
+				var cleared any
+				if is("cleared") {
+					cleared = 5000 + i
+				}
+				r.ledger(t, `INSERT INTO taint(subject, tainted, epoch, source, since, cleared_at) VALUES(?,?,2,'x',1,?)`, "snap:"+id, is("tainted"), cleared)
+			}
+			made = append(made, id)
+		}
+		r.put(t, "v.txt", "version now\n")
+		v := r.review(t)
+		base, at, page := "", int64(0), "== files ==\nadd mode 0644, 12 bytes: v.txt\n    @@ -0,0 +1,1 @@\n    +version now\n"
+		if c.want >= 0 {
+			base, at = made[c.want], int64(5000+c.want)
+			page = fmt.Sprintf("== files ==\nchange: v.txt\n    @@ -1,1 +1,1 @@\n    -version %d\n    +version now\n", c.want)
+		}
+		if v.head.Base != base || v.head.BaseClearedAt != at || v.page != page {
+			t.Errorf("%s: base %q cleared at %d, want %q at %d of %q\n%s", name, v.head.Base, v.head.BaseClearedAt, base, at, made, v.page)
+		}
+		v.hangUp()
+		var n int
+		r.s.db.QueryRow(`SELECT count(*) FROM workspace_snapshots`).Scan(&n)
+		if n != c.left {
+			t.Errorf("%s: %d rows are left, want %d", name, n, c.left)
+		}
+	}
+}
+
+// holdRead makes the next review stop at the first file that it reads, until release; reading is closed once it is there.
+func holdRead(t *testing.T) (reading chan struct{}, release func()) {
+	was, free := stamp, make(chan struct{})
+	reading = make(chan struct{})
+	var once sync.Once
+	stamp = func(e wsfs.Entry) (string, error) {
+		once.Do(func() { close(reading); <-free })
+		return was(e)
+	}
+	t.Cleanup(func() { stamp = was })
+	return reading, sync.OnceFunc(func() { close(free) })
+}
+
+// short sets one of the times of a review to d for the test.
+func short(t *testing.T, p *time.Duration, d time.Duration) {
+	was := *p
+	*p = d
+	t.Cleanup(func() { *p = was })
+}
+
+// #165: a review that ends without a clear leaves nothing: no row, no subvolume, no block, and no pending clear.
+func TestReviewLife(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	r.put(t, "CLAUDE.md", "be brief\n")
+	const open, none = `1 rows, 1 subvolumes, block "", 1 reviews`, `0 rows, 0 subvolumes, block "", 0 reviews`
+	// opened is a review whose page was sent: its snapshot is there, with its digest
+	opened := func(name string) *reviewer {
+		t.Helper()
+		v := r.review(t)
+		var ws, kind, digest string
+		var task sql.NullString
+		must(t, r.s.db.QueryRow(`SELECT workspace, kind, task, tree_digest FROM workspace_snapshots WHERE id=?`, v.head.Snapshot).Scan(&ws, &kind, &task, &digest))
+		tree, err := treeDigest(filepath.Join(r.snaps, v.head.Snapshot))
+		if got := r.left(t); got != open || ws != undoWS || kind != "clean-baseline" || task.Valid || digest != tree || err != nil {
+			t.Fatalf("%s: %s; its row: %s %s task %v, digest %q, want %q (%v)", name, got, ws, kind, task, digest, tree, err)
+		}
+		return v
+	}
+	ended := func(name, got, want string) {
+		t.Helper()
+		if left, clears := r.left(t), r.clears(t); got != want || left != none || clears != nil {
+			t.Errorf("%s: %s\nwant %s\nleft %s, %q", name, got, want, left, clears)
+		}
+	}
+	opened("a client that hangs up").hangUp()
+	ended("a client that hangs up", "", "")
+
+	v := opened("a refusal")
+	ended("a refusal", v.pend(""), refusal("control_paths", "1 control path changed: CLAUDE.md. If you accept them: agentbox taint review claude --ack-control-changes="+v.head.ControlDigest))
+
+	v = opened("an answer that is none")
+	v.c.Write([]byte("{\"pend\":false}\n"))
+	ended("an answer that is none", v.last(), `{"error":"bad_request: the answer to a review is {\"pend\":true,\"ackControlChanges\"?}","ok":false}`)
+
+	func() {
+		short(t, &reviewWait, 300*time.Millisecond)
+		ended("no answer in time", opened("no answer in time").last(), refusal("review_ended", ""))
+	}()
+	reviewWait = time.Hour
+
+	v = opened("a newer review")
+	next := r.review(t)
+	if got := v.last(); got != refusal("review_ended", "") || r.left(t) != open {
+		t.Errorf("a newer review: %s, left %s", got, r.left(t))
+	}
+	next.hangUp()
+	ended("a newer review", "", "")
+
+	// while rootd still reads
+	reading, release := holdRead(t)
+	v = r.start(t, "claude")
+	<-reading
+	if got := r.left(t); got != open {
+		t.Fatalf("while rootd reads: %s", got)
+	}
+	close(v.gone)
+	v.c.Close()
+	release()
+	<-v.ended
+	ended("a client that hangs up while rootd reads", "", "")
+
+	// a client that takes nothing is as good as gone
+	short(t, &reviewSend, 200*time.Millisecond)
+	r.put(t, "big.txt", strings.Repeat("0123456789abcdef\n", 60000))
+	v = r.start(t, "claude")
+	<-v.ended
+	ended("a client that takes nothing", "", "")
+	os.Remove(filepath.Join(r.ws, "big.txt"))
+
+	v = opened("a stop")
+	if !r.s.drain(10 * time.Second) {
+		t.Error("the stop waited for the review")
+	}
+	r.s.reqs.Unlock()
+	ended("a stop", v.last(), strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))))
+	if got := r.refused(t, "claude"); got != strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))) {
+		t.Errorf("a review of a rootd that stops: %s", got)
+	}
+}
+
+// #165: after rootd's restart, the snapshot that a waiting clear names is still there, and one whose review ended with the old
+// rootd is not; nor is what a rootd leaves that was killed while it made one. No agent can restore either.
+func TestReviewRestart(t *testing.T) {
+	r := newReviewRig(t)
+	r.budgets(t, "")
+	r.put(t, "a.txt", "one\n")
+	v := r.review(t)
+	id := pendingID(t, v.pend(""))
+	kept := v.head.Snapshot
+	acct, _ := r.s.tasks.cfg.Accounts.Lookup("claude")
+	left, half := ids.New(ids.Snap), ids.New(ids.Snap)
+	must(t, r.s.tasks.snapshotAt(acct, "", "", reviewKind, left, "admin", 1)) // the old rootd stopped once it had made it
+	must(t, r.fb.Snapshot(r.ws, filepath.Join(r.snaps, half), "", true), attach.Begin(r.s.db, "claude", "undo:"+half, time.Now()))
+	if got := r.left(t); got != `2 rows, 3 subvolumes, block "undo:`+half+`", 0 reviews` {
+		t.Fatalf("before the restart: %s", got)
+	}
+	r.s.releaseUndos()
+	r.s.tasks.sweepSnapshots()
+	if got := r.left(t); got != `1 rows, 1 subvolumes, block "", 0 reviews` || !slices.Equal(r.rowsOf(reviewKind), []string{kept}) || !slices.Equal(r.clears(t), []string{id + " pending"}) {
+		t.Errorf("after it: %s, rows %q, clears %q", got, r.rowsOf(reviewKind), r.clears(t))
+	}
+
+	task := r.live(t)
+	_, own := r.snapOf(task)
+	r.restoreAsk(t, task, own)
+	args := map[string]any{"id": kept}
+	if d := denialOf(t, "workspace.restore", args, r.opIn(task, "workspace.restore", args)); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
+		t.Errorf("an agent's restore of a review's snapshot: %s", d.JSON())
+	}
+}
+
+// #165: a review reads its snapshot, not the workspace: while it is open a task starts, a snapshot runs and the workspace is
+// replaced, and the page is the one of the review before. A review doesn't change the taint, nor its epoch.
+func TestReviewIsOfItsSnapshot(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	r.put(t, "CLAUDE.md", "be brief\n")
+	first := r.review(t)
+	first.hangUp()
+	taints := func() taintSubject { return r.taintOf(t, undoWS) }
+	was := taints()
+	reading, release := holdRead(t)
+	v := r.start(t, "claude")
+	<-reading
+	id, rep := r.startTaskOf(t)
+	if rep["ok"] != true || !strings.Contains(fmt.Sprint(r.rowsOf("task-start")), "snap_") {
+		t.Errorf("a task's start during a review: %v", rep)
+	}
+	must(t, os.Rename(r.ws, r.ws+".old"), os.Mkdir(r.ws, 0o700))
+	r.put(t, "b.txt", "two\n")
+	release()
+	if no := v.read(); no != "" || v.page != first.page || v.head.ControlDigest != first.head.ControlDigest || !strings.Contains(v.page, ": a.txt\n") {
+		t.Errorf("%s\n%s\nwant\n%s", no, v.page, first.page)
+	}
+	pendingID(t, v.pend(v.head.ControlDigest))
+	r.end(t, id)
+	if now := taints(); now != was {
+		t.Errorf("the workspace's taint: %+v, was %+v", now, was)
+	}
+}
+
+// codexToo is claude's account and one of codex's, whose dirs are beside claude's.
+type codexToo struct{ dirAccounts }
+
+func (c codexToo) Lookup(a string) (Account, error) {
+	acct, err := c.dirAccounts.Lookup("claude")
+	if a == "codex" {
+		acct.Name, acct.UID, acct.Workspace, acct.Snaps = a, acct.UID+1, acct.Workspace+".codex", acct.Snaps+".codex"
+	}
+	return acct, err
+}
+
+// #165: rootd reads for one review at a time, also of two agents: the second makes no snapshot until the first one's page is sent.
+func TestReviewTurn(t *testing.T) {
+	r := newReviewRig(t)
+	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
+	r.put(t, "a.txt", "one\n")
+	must(t, os.Mkdir(r.ws+".codex", 0o700), r.s.audit(map[string]any{"type": "TAINT", "subject": "workspace:codex#2", "source": "connect:x.example:443"}))
+	reading, release := holdRead(t)
+	first := r.start(t, "claude")
+	<-reading
+	second := r.start(t, "codex")
+	time.Sleep(200 * time.Millisecond)
+	if n := r.fb.count("snapshot"); n != 1 {
+		t.Errorf("%d snapshots while the first review reads", n)
+	}
+	release()
+	if no := first.read(); no != "" {
+		t.Fatalf("the first: %s", no)
+	}
+	if no := second.read(); no != "" || r.fb.count("snapshot") != 2 {
+		t.Errorf("the second: %s, %d snapshots", no, r.fb.count("snapshot"))
+	}
+	first.hangUp()
+	second.hangUp()
+}
+
+// #165: the clear that waits binds what the head says, and the laptop's renderer takes it. Its 15 minutes start at the answer.
+// The signed clear ends refused until #910 runs it, and auditd's ledger stays as it was.
+func TestReviewClear(t *testing.T) {
+	r := newReviewRig(t)
+	acct, _ := r.s.tasks.cfg.Accounts.Lookup("claude")
+	const many = 23
+	gitIn(t, r.ws, "init", "-q", "-b", "main")
+	gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
+	for i := range 3 {
+		r.put(t, fmt.Sprintf("changed%d.txt", i), "one\n")
+	}
+	base := ids.New(ids.Snap)
+	must(t, os.MkdirAll(r.snaps, 0o700), r.fb.Snapshot(r.ws, filepath.Join(acct.Snaps, base), "", true))
+	for i := range many { // the files that a task deleted since then
+		must(t, os.WriteFile(filepath.Join(acct.Snaps, base, fmt.Sprintf("old-name-%06d", i)), nil, 0o644))
+	}
+	_, err := r.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,'claude',NULL,?,1)`, base, undoWS, reviewKind)
+	must(t, err)
+	r.ledger(t, `INSERT INTO taint(subject, tainted, epoch, source, since, cleared_at) VALUES(?,0,2,'x',1,77)`, "snap:"+base)
+	r.ledger(t, `UPDATE taint SET epoch=11 WHERE subject=?`, undoWS)
+	for i := range 3 {
+		r.put(t, fmt.Sprintf("changed%d.txt", i), "two\n")
+	}
+	for i := range 4 { // and a dir each: 8 added
+		r.put(t, fmt.Sprintf("new%d/CLAUDE.md", i), "be brief\n")
+	}
+	r.put(t, "changed0.txt", "\xff") // two that don't show
+	r.put(t, "changed1.txt", "\xfe")
+	for i := range 5 {
+		gitIn(t, r.ws, "update-ref", fmt.Sprintf("refs/heads/b%d", i), gitIn(t, r.ws, "commit-tree", "-m", fmt.Sprint(i), "main^{tree}"))
+	}
+	for i := range 2 {
+		gitIn(t, r.ws, "commit-tree", "-m", fmt.Sprint("no ref ", i), "main^{tree}")
+	}
+
+	now := time.Now()
+	r.s.now = func() time.Time { return now }
+	v := r.review(t)
+	h := v.head
+	want := ReviewHead{Subject: undoWS, Snapshot: h.Snapshot, Base: base, BaseClearedAt: 77, Epoch: 11, Since: h.Since, Source: "registry.npmjs.org:443",
+		Added: 8, Changed: 3, Deleted: many, NotShown: 2, ControlPaths: 4, ControlDigest: h.ControlDigest, GitMoves: 5, NewObjects: 7, HighRisk: 2, Branches: []any{}}
+	if !reflect.DeepEqual(h, want) || len(h.ControlDigest) != 64 || h.Since < now.Add(-10*time.Minute).UnixMilli() || h.Since > now.UnixMilli() {
+		t.Errorf("the head: %+v\nwant %+v", h, want)
+	}
+	before := r.taints(t)
+	now = now.Add(40 * time.Minute)
+	last := v.pend(h.ControlDigest)
+	id := pendingID(t, last)
+	p := r.loaded(t, id)
+	exp := now.Add(15 * time.Minute).UnixMilli()
+	if got := strings.TrimSpace(string(encode(reply{"ok": true, "pending": id, "h": r.hOf(id), "expiresAt": exp}))); last != got || p.P.ExpiresAt != exp {
+		t.Errorf("the reply: %s\nwant %s; the approval expires at %d", last, got, p.P.ExpiresAt)
+	}
+	var tk, human, agent string
+	var size int
+	must(t, r.s.db.QueryRow(`SELECT task, human, agent, length(op) FROM pending WHERE id=?`, id).Scan(&tk, &human, &agent, &size))
+	me, _ := user.Current()
+	if tk != "" || human != me.Username || agent != "claude" || p.Task != "" || !slices.Equal(p.Chain, []string{"human:" + me.Username}) || !maps.Equal(p.TaintEpochs, map[string]int64{undoWS: 11}) || size > 512<<10 {
+		t.Errorf("the row: task %q, human %q, agent %q, %d bytes, %+v", tk, human, agent, size, p.P)
+	}
+	digest, err := treeDigest(filepath.Join(r.snaps, h.Snapshot))
+	must(t, err)
+	diff := p.plain["diff"]
+	bound := map[string]any{"epoch": 11, "base": base, "treeDigest": digest, "controlPaths": 4, "controlDigest": h.ControlDigest, "added": 8, "changed": 3,
+		"deleted": many, "notShown": 2, "gitMoves": 5, "commits": 0, "report": "", "highRisk": 2, "mismatch": 0, "diff": hashOf(diff)}
+	if got := string(encode(p.P.Bound)); got != string(encode(bound)) || string(encode(p.P.Args)) != string(encode(reply{"subject": undoWS, "contentId": h.Snapshot})) {
+		t.Errorf("bound: %s\nwant   %s\nargs %v", got, encode(bound), p.Args)
+	}
+	if want := `add 2 entries, 1 control paths: new0/
+add 2 entries, 1 control paths: new1/
+add 2 entries, 1 control paths: new2/
+add 2 entries, 1 control paths: new3/
+git dir, 5 refs moved, 7 new objects: .git/
+change changed0.txt
+change changed1.txt
+change changed2.txt
+delete old-name-000000
+`; !strings.HasPrefix(diff, want) || strings.Count(diff, "\n") != 7+many {
+		t.Errorf("the paths:\n%s\nwant\n%s...", diff, want)
+	}
+	if d := r.shownFor(t, id); !slices.Equal(d.Prompts, []render.Prompt{{Label: "Type the number of high-risk items to sign", Want: "2"}}) {
+		t.Errorf("the approval asks for %+v", d.Prompts)
+	}
+
+	if rep := r.approve(t, id); rep["ok"] == true {
+		t.Errorf("a signed clear: %v", rep)
+	}
+	var state, reason string
+	must(t, r.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&state, &reason))
+	if state != "refused" || reason != "EFFECT_FAILED" || r.taints(t) != before {
+		t.Errorf("a signed clear ended %s, %s; the ledger\n%s\nwas\n%s", state, reason, r.taints(t), before)
+	}
+}
+
+// #165: 100,000 changed paths make an approval that the laptop takes: their list stops at 1 MiB, control paths first, the counts
+// stay exact, P is under 512 KiB and the reply that carries both under 4 MiB, though each path has what JSON escapes.
+func TestReviewClearOfMany(t *testing.T) {
+	r := newReviewRig(t)
+	const many = 100_000
+	rd := &reading{l: reviewLimit(t), roots: [2]string{1: "/snap"}, parts: map[string]*gitPart{}}
+	for i := range many {
+		verb := []string{"add", "change", "delete", "change"}[i%4]
+		rd.changes = append(rd.changes, &change{rel: fmt.Sprintf(`"\"%06d`, i), verb: verb, class: project})
+	}
+	rd.changes = append(rd.changes, &change{rel: "z/CLAUDE.md", verb: "change", class: control})
+	p, err := rd.finish(strings.Repeat("a", 64))
+	must(t, err)
+	if p.added != many/4 || p.changed != many/2+1 || p.deleted != many/4 || len(p.diff) > 1<<20 || len(p.diff) < 1<<20-100 {
+		t.Errorf("%d added, %d changed, %d deleted, %d bytes of paths", p.added, p.changed, p.deleted, len(p.diff))
+	}
+	lines := strings.Split(p.diff, "\n")
+	if n := len(lines) - 1; lines[0] != "change z/CLAUDE.md" || lines[1] != `add "\"000000` || lines[n] != fmt.Sprintf("and %d more lines, not shown: the diff stops at 1 MiB", many+1-n) {
+		t.Errorf("the paths: %q ... %q", lines[:3], lines[n])
+	}
+	o, _ := ops.Lookup("taint.clear")
+	id := ids.New(ids.Pending)
+	st, _, err := r.s.humanRow(id, "ask", "pending", nil, o, "boxadmin", "claude", map[string]any{"subject": undoWS, "contentId": ids.New(ids.Snap)},
+		map[string]any{"epoch": int64(1), "base": "", "treeDigest": p.digest, "controlPaths": int64(1), "controlDigest": p.controlDigest, "added": p.added,
+			"changed": p.changed, "deleted": p.deleted, "notShown": int64(0), "gitMoves": int64(0), "commits": int64(0), "report": "", "highRisk": int64(0),
+			"mismatch": int64(0), "diff": p.diff}, map[string]int64{undoWS: 1}, 0)
+	must(t, err)
+	if rep := encode(r.s.pendingGet(id)); len(st.op) > 512<<10 || len(rep) > 4<<20 {
+		t.Errorf("P has %d bytes, the reply %d", len(st.op), len(rep))
+	}
+	r.shownFor(t, id)
+}

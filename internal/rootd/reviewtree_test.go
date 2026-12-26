@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,5 +226,143 @@ add 2 entries: swap/`; p.diff != want {
 	}
 	if p.digest != digest {
 		t.Errorf("the tree digest %s, want %s", p.digest, digest)
+	}
+}
+
+// movedLines is the lines of the page's git part that name what moved.
+func movedLines(p *reviewed) (out []string) {
+	for _, s := range p.git {
+		for l := range strings.Lines(s) {
+			if m, in := strings.CutPrefix(l, "    "); in {
+				out = append(out, strings.TrimSuffix(m, "\n"))
+			}
+		}
+	}
+	return out
+}
+
+// #165: what a task does to refs, HEAD and the stash gives its exact lines and number of moves, though no file of the project
+// changes: also in a submodule's git dir and a linked worktree's. The same repo copied gives nothing.
+func TestReviewGitMoves(t *testing.T) {
+	base, sub := t.TempDir(), t.TempDir()
+	gitIn(t, sub, "init", "-q", "-b", "main")
+	gitIn(t, sub, "commit", "-q", "--allow-empty", "-m", "of the submodule")
+	gitIn(t, base, "init", "-q", "-b", "main")
+	putIn(t, base, "a.txt", "one\n")
+	gitIn(t, base, "add", ".")
+	gitIn(t, base, "commit", "-qm", "first")
+	gitIn(t, base, "branch", "old")
+	gitIn(t, base, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub, "lib")
+	gitIn(t, base, "commit", "-qm", "second")
+	putIn(t, base, "a.txt", "two\n")
+	gitIn(t, base, "stash", "push", "-qm", "half done")
+	gitIn(t, base, "worktree", "add", "-q", "-b", "topic", "wt")
+	putIn(t, base, "wt/.git", "gitdir: /workspace/.git/worktrees/wt\n") // as a task's git writes it
+	one, two, stash := gitIn(t, base, "rev-parse", "old"), gitIn(t, base, "rev-parse", "main"), gitIn(t, base, "rev-parse", "stash")
+	inLib := gitIn(t, sub, "rev-parse", "main")
+
+	for _, c := range []struct {
+		name string
+		do   func(ws string)
+		want []string
+		only bool // no file and no control path changes
+	}{
+		{"nothing", func(string) {}, nil, true},
+		{"a branch", func(ws string) { gitIn(t, ws, "update-ref", "refs/heads/next", one) }, []string{"new at " + one + ": refs/heads/next"}, true},
+		{"a tag", func(ws string) { gitIn(t, ws, "tag", "v1", one) }, []string{"new at " + one + ": refs/tags/v1"}, true},
+		{"HEAD", func(ws string) { putIn(t, ws, ".git/HEAD", "ref: refs/heads/old\n") }, []string{"moved from refs/heads/main to refs/heads/old: HEAD"}, true},
+		{"a new stash entry", func(ws string) {
+			putIn(t, ws, "a.txt", "three\n")
+			gitIn(t, ws, "stash", "push", "-qm", "more")
+		}, []string{"new stash entry at STASH: On main: more"}, true},
+		{"a dropped stash entry", func(ws string) { gitIn(t, ws, "stash", "drop", "-q") }, []string{"gone stash entry, was at " + stash + ": On main: half done"}, true},
+		{"a deleted branch", func(ws string) { gitIn(t, ws, "branch", "-qD", "old") }, []string{"gone, was at " + one + ": refs/heads/old"}, true},
+		{"a branch of the submodule", func(ws string) { gitIn(t, ws+"/.git/modules/lib", "update-ref", "refs/heads/next", inLib) },
+			[]string{"new at " + inLib + ": refs/heads/next"}, true},
+		{"HEAD of the linked worktree", func(ws string) { putIn(t, ws, ".git/worktrees/wt/HEAD", two+"\n") },
+			[]string{"moved from refs/heads/topic to " + two + ": HEAD"}, true},
+		{"no .git any more", func(ws string) { must(t, os.RemoveAll(ws+"/.git")) }, nil, false},
+	} {
+		snap := copied(t, base)
+		c.do(snap)
+		p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for i := range c.want {
+			if strings.Contains(c.want[i], "STASH") {
+				c.want[i] = strings.Replace(c.want[i], "STASH", gitIn(t, snap, "rev-parse", "stash"), 1)
+			}
+		}
+		moves := int64(len(c.want))
+		if c.name == "no .git any more" { // each of the three is one line and one move
+			moves = 3
+			if want := "git dir, gone: .git/\ngit dir, gone: .git/modules/lib/\ngit dir, gone: .git/worktrees/wt/\n"; strings.Join(p.git, "") != want {
+				t.Errorf("%s: %q", c.name, p.git)
+			}
+		}
+		if got := movedLines(p); !slices.Equal(got, c.want) || p.moves != moves || c.only != (len(p.files)+len(p.control) == 0) || p.notShown != 0 {
+			t.Errorf("%s: %d moves\n got %q\nwant %q\n%s", c.name, p.moves, got, c.want, page)
+		}
+	}
+}
+
+// #165: objects that no ref names are counted, though a commit of them shows nowhere else, and not those that the base has. A
+// script that a task names like an object is none: it shows as a file.
+func TestReviewHiddenCommit(t *testing.T) {
+	base := t.TempDir()
+	gitIn(t, base, "init", "-q", "-b", "main")
+	putIn(t, base, "a.txt", "one\n")
+	gitIn(t, base, "add", ".")
+	gitIn(t, base, "commit", "-qm", "first") // three objects
+	snap, out := copied(t, base), t.TempDir()
+	putIn(t, out, "blob", "hidden\n")
+	blob := gitIn(t, snap, "hash-object", "-w", filepath.Join(out, "blob"))
+	id, err := hex.DecodeString(blob)
+	must(t, err)
+	putIn(t, out, "tree", "100644 hidden.txt\x00"+string(id))
+	gitIn(t, snap, "commit-tree", "-m", "hidden", gitIn(t, snap, "hash-object", "-w", "-t", "tree", filepath.Join(out, "tree")))
+	script := ".git/objects/ab/" + strings.Repeat("c", 38)
+	putIn(t, snap, script, "#!/bin/sh\n")
+	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "== git: 0 refs moved, 3 new objects; their content is not shown here ==\ngit dir, 3 new objects: .git/\n" +
+		"== files ==\nadd mode 0644, 10 bytes: " + script + "\n    @@ -0,0 +1,1 @@\n    +#!/bin/sh\n"; page != want || p.objects != 3 || p.moves != 0 {
+		t.Errorf("%d new objects, %d moves:\n%s\nwant:\n%s", p.objects, p.moves, page, want)
+	}
+}
+
+// #165: a file that was written again with the same bytes isn't in a review, though its inode number and its ctime moved, by
+// which a walk compares it first. Its neighbour with one other byte is.
+func TestReviewSameBytes(t *testing.T) {
+	base := t.TempDir()
+	putIn(t, base, "near.txt", "b\n")
+	putIn(t, base, "same.txt", "a\n")
+	snap := copied(t, base)
+	for _, f := range []string{"near.txt", "same.txt"} {
+		must(t, os.Remove(filepath.Join(snap, f)))
+	}
+	putIn(t, snap, "near.txt", "c\n")
+	putIn(t, snap, "same.txt", "a\n")
+	stamps := func(root string) (ino, ctime string) {
+		must(t, wsfs.Walk(root, func(e wsfs.Entry) error {
+			if e.Rel == "same.txt" {
+				s, err := stamp(e)
+				ino, ctime, _ = strings.Cut(s, " ")
+				return err
+			}
+			return nil
+		}))
+		return ino, ctime
+	}
+	ino, ctime := stamps(base)
+	if i, c := stamps(snap); ino == "" || i == ino || c == ctime {
+		t.Fatalf("same.txt: inode %s, was %s, ctime %s, was %s", i, ino, c, ctime)
+	}
+	_, page, err := reviewOf(t, reviewLimit(t), base, snap)
+	if want := "== files ==\nchange: near.txt\n    @@ -1,1 +1,1 @@\n    -b\n    +c\n"; err != nil || page != want {
+		t.Errorf("%v\n%s\nwant:\n%s", err, page, want)
 	}
 }
