@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod} # caches modules and builds, keyed on go.sum
       # GitHub sets CI=true, so the tests that need these tools fail instead of skipping
-      - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback; nodejs, with no npm: TestPageUnderNode (#354)
+      - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs btrfs-progs # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback; nodejs, with no npm: TestPageUnderNode (#354); btrfs-progs: the workspace review
       # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up;
       # -count=1, so no result replays from the test cache, which setup-go restores. go test runs four packages at a time,
       # each once, in the order named: the two that take minutes go first (#937)
@@ -45,6 +45,22 @@ jobs:
           sudo env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" go test -count=1 -v ./internal/audit/... > audit-root.log 2>&1 || { cat audit-root.log; exit 1; }
           cat audit-root.log
           if grep -- '--- SKIP' audit-root.log; then echo 'privileged audit run skipped tests' >&2; exit 1; fi
+      # two tests of agentbox taint review read real btrfs snapshots, one of them of a million files (#165). Only root can make
+      # them, so the unprivileged run skips both; here a skip, or no test of that name, fails the step
+      - name: go test the workspace review on btrfs as root
+        if: matrix.tests == 'plain'
+        run: |
+          truncate -s 8G "$RUNNER_TEMP/review.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/review.img"
+          sudo mkdir /mnt/review
+          sudo mount -o loop "$RUNNER_TEMP/review.img" /mnt/review
+          go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }
+          cat review-root.log
+          for t in TestReviewTable TestReviewBounds; do
+            grep -q -- "--- PASS: $t " review-root.log || { echo "$t did not pass" >&2; exit 1; }
+          done
+          sudo umount /mnt/review
+          rm "$RUNNER_TEMP/review.img" # the steps after this one get its room on the disk back
       # tasks-gate.sh's PID takeover check (#169) under a slow setpriv; the grep fails the step if the test skipped or is gone
       - name: go test the tasks gate's PID takeover as root
         if: matrix.tests == 'plain'

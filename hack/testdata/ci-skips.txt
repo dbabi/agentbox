@@ -4,6 +4,9 @@
 
 # needs root for the agentbox-powercut container's loop devices; the "go test the power-cut replay as root" step runs it
 agentbox/hack TestPowercutCheck
+# real btrfs snapshots need root and a btrfs; the "go test the workspace review on btrfs as root" step runs both
+agentbox/internal/rootd TestReviewTable
+agentbox/internal/rootd TestReviewBounds
 # chattr needs CAP_LINUX_IMMUTABLE; the "go test internal/audit as root" step reruns this package and fails on any skip.
 # Tests only: the nightly fuzz jobs run unprivileged, so a fuzz target that skips here would never fuzz (#270)
 agentbox/internal/audit Test*
