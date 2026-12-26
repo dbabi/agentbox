@@ -135,8 +135,8 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, esca
 // quote's partial args leave out is the caller's own at its worst case (itemResources, or the lookup); a member's args are
 // whole.
 func (s *Server) priceItem(t *task, o ops.Op, args map[string]any, sn snapshot) (d policy.Decision, item any, err error) {
-	if find := lookups[o.Name]; find != nil {
-		r, del, item, err := find(s, t, args, sn.view)
+	if lookups[o.Name] != nil {
+		r, del, item, err := s.find(t, o, args, sn)
 		if err != nil {
 			return policy.Decision{}, nil, err
 		}

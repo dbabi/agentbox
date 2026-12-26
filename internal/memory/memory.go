@@ -1,6 +1,7 @@
 // Package memory is shared memory (ARCHITECTURE.md §8): facts that a task writes and that a later one finds by their words.
 // They are in memory.db, which only agentboxd opens: no task and no attach session has the file. agentboxd's gate decides
-// which facts are active. The others wait in quarantine, where no read finds them, until a human releases them.
+// which new facts are active. The others wait in quarantine until a human releases them. A read finds active facts alone, so
+// none that waits and none that a task has forgotten.
 package memory
 
 import (
@@ -161,11 +162,11 @@ func (s *Store) Used(author, first, task string) (Used, error) {
 	if err != nil {
 		return Used{}, err
 	}
-	return used(db, db.Read(), author, first, task)
+	return used(db.Read(), author, first, task)
 }
 
-func used(db *bus.DB, q bus.Row, author, first, task string) (u Used, err error) {
-	if u.File, err = db.InUse(); err != nil {
+func used(q bus.Row, author, first, task string) (u Used, err error) {
+	if u.File, err = bus.InUse(q); err != nil {
 		return u, err
 	}
 	err = q.QueryRow(`SELECT count(*), coalesce(sum(octet_length(title) + octet_length(body)), 0), coalesce(sum(json_extract(meta, '$.task') = ?), 0)
@@ -186,7 +187,7 @@ func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
 	}
 	var full *Cap
 	err = db.Write(context.Background(), func(tx *sql.Tx) error {
-		u, err := used(db, tx, f.Author, f.First, f.Meta.Task)
+		u, err := used(tx, f.Author, f.First, f.Meta.Task)
 		if err != nil {
 			return err
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,11 +33,13 @@ func TestTaintReaderSocket(t *testing.T) {
 			t.Fatal(full, err)
 		}
 		tk := addTask(t, s, reader)
-		held, release := make(chan struct{}), make(chan struct{})
+		held, acked := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(acked) })
+		defer release()
 		l.set(func(_ map[string]any, send func() error) error {
 			err := send()
 			close(held)
-			<-release
+			<-acked
 			return err
 		})
 		c := dial(t, tk.path)
@@ -50,7 +53,7 @@ func TestTaintReaderSocket(t *testing.T) {
 		if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("%s: the ACK is held, and %d bytes are there (%v)", line, n, err)
 		}
-		close(release)
+		release()
 		c.SetReadDeadline(time.Now().Add(10 * time.Second))
 		if got, err := bufio.NewReader(c).ReadBytes('\n'); err != nil || !bytes.Contains(got, []byte(text)) {
 			t.Errorf("%s: after the ACK the task got %s (%v)", line, got, err)

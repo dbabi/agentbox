@@ -146,9 +146,11 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 func (d *DB) Read() *sql.DB { return d.r }
 
 // InUse is the bytes of the pages in use. The file itself never shrinks: its free pages are the next rows'.
-func (d *DB) InUse() (int64, error) {
-	var n int64
-	err := d.r.QueryRow(`SELECT (p.page_count - f.freelist_count) * s.page_size
+func (d *DB) InUse() (int64, error) { return InUse(d.r) }
+
+// InUse is DB.InUse on q's connection. A Write asks its own transaction, or it would wait for a read to end.
+func InUse(q Row) (n int64, err error) {
+	err = q.QueryRow(`SELECT (p.page_count - f.freelist_count) * s.page_size
 		FROM pragma_page_count p, pragma_freelist_count f, pragma_page_size s`).Scan(&n)
 	return n, err
 }

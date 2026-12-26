@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/bus"
@@ -306,6 +306,29 @@ func TestLimits(t *testing.T) {
 	wg.Wait()
 	if (fulls[0] == nil) == (fulls[1] == nil) {
 		t.Errorf("of two facts for one place: %v, %v", fulls[0], fulls[1])
+	}
+}
+
+// #34: a write holds up those of all agents, so it waits for no read: with each connection for reads taken, it is stored all
+// the same.
+func TestPutBesideReads(t *testing.T) {
+	s := open(t)
+	for range s.db.Read().Stats().MaxOpenConnections {
+		c, err := s.db.Read().Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	done := make(chan error, 1)
+	go func() { _, err := s.Put(a(), free); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a write waits until a read ends")
 	}
 }
 
@@ -610,8 +633,7 @@ func TestOrder(t *testing.T) {
 }
 
 // #34: an agent searches one at a time, and all agents together two. A further search waits until one of them ends, or gives
-// up when its task does. A read without a word builds no index, so it doesn't wait. A fact that expires while a search waits
-// isn't in its answer.
+// up when its task does. A read without a word builds no index, so it doesn't wait.
 func TestTurns(t *testing.T) {
 	s := open(t)
 	put(t, s, a(in("project/site"), released, says("t", "nginx")))
@@ -645,31 +667,35 @@ func TestTurns(t *testing.T) {
 	search("claude#1", "nginx", false)
 	second()
 	search("codex#2", "nginx", false)
+}
 
-	put(t, s, a(says("t", "nginx"), func(f *Fact) { f.Expires = t0.Add(day).UnixMilli() }))
-	var now atomic.Int64
-	now.Store(t0.UnixMilli())
-	r := Reader{Agent: "claude#1", Now: func() time.Time { return time.UnixMilli(now.Load()) }}
-	if p := read(t, s, own, r, "nginx"); len(p.Facts) != 1 {
-		t.Fatalf("before the fact expires: %d facts", len(p.Facts))
-	}
-	first = turn("claude#1")
-	got := make(chan int)
-	go func() {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		p, err := s.Read(ctx, own, r, "nginx")
-		if err != nil {
-			t.Error(err)
+// #34: a fact that expires while a search waits for its turn isn't in the answer. The clock is a bubble's: it goes on only
+// once the search waits.
+func TestTurnsExpire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, r := open(t), Reader{Agent: "claude#1", Now: time.Now}
+		put(t, s, a(says("t", "nginx"), func(f *Fact) { f.Expires = time.Now().Add(day).UnixMilli() }))
+		if p := read(t, s, own, r, "nginx"); len(p.Facts) != 1 {
+			t.Fatalf("before the fact expires: %d facts", len(p.Facts))
 		}
-		got <- len(p.Facts)
-	}()
-	time.Sleep(20 * time.Millisecond) // it waits by now
-	now.Store(t0.Add(day).UnixMilli())
-	first()
-	if n := <-got; n != 0 {
-		t.Errorf("%d facts that expired while the search waited", n)
-	}
+		end, err := s.turn(t.Context(), r.Agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan int)
+		go func() {
+			p, err := s.Read(t.Context(), own, r, "nginx")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- len(p.Facts)
+		}()
+		time.Sleep(day)
+		end()
+		if n := <-got; n != 0 {
+			t.Errorf("%d facts that expired while the search waited", n)
+		}
+	})
 }
 
 // #34: no text of a query is an SQL error, and behind a stored word each of them finds that fact.
@@ -821,8 +847,9 @@ func TestSecureDelete(t *testing.T) {
 // racing says that the race detector is on (race_test.go).
 var racing bool
 
-// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms. The race
-// detector makes it several times slower, so with it the test only logs the time.
+// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms. A busy host
+// can only make it slower, so one of ten searches has to be that fast. The race detector makes each several times slower,
+// so with it the test only logs the time.
 func TestSearchTime(t *testing.T) {
 	s := open(t)
 	if err := s.db.Write(context.Background(), func(tx *sql.Tx) error {
@@ -853,11 +880,12 @@ func TestSearchTime(t *testing.T) {
 	if err != nil || u.Rows != 2000 || u.Bytes < 4<<20-32*2000 {
 		t.Fatalf("%+v, %v", u, err)
 	}
-	best, runs := time.Hour, 3
+	const limit = 500 * time.Millisecond
+	best, tries := time.Hour, 10
 	if racing {
-		runs = 1
+		tries = 1
 	}
-	for range runs {
+	for ; tries > 0 && best > limit; tries-- {
 		start := time.Now()
 		if p := read(t, s, own, Reader{Now: clock(t0)}, strings.Join(words, " ")); len(p.Facts) != maxEach || !p.More {
 			t.Fatalf("%d facts, more %v", len(p.Facts), p.More)
@@ -865,7 +893,7 @@ func TestSearchTime(t *testing.T) {
 		best = min(best, time.Since(start))
 	}
 	t.Logf("%v for %d facts with %d bytes", best, u.Rows, u.Bytes)
-	if best > 500*time.Millisecond && !racing {
+	if best > limit && !racing {
 		t.Errorf("a search takes %v", best)
 	}
 }

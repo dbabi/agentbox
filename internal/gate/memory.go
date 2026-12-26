@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,21 +35,20 @@ var fileMax int64 = bus.TextMax
 // which tries again.
 func (s *Server) UseMemory(m *memory.Store) {
 	s.memory, s.FactHolds = m, m.Holds
+	// a fact says whether the last op on it wrote, so none goes before that op's row in state.db says the same
+	whenSettled := func(remove func() error) error {
+		s.factMu.Lock()
+		defer s.factMu.Unlock()
+		if err := s.settleFacts(); err != nil {
+			return err
+		}
+		return remove()
+	}
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
-			s.factMu.Lock()
-			defer s.factMu.Unlock()
-			if err := s.settleFacts(); err != nil { // the facts that go now say whether these ops wrote
-				return err
-			}
-			return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n)))
+			return whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
 		},
-		sweep: func(now time.Time) error {
-			if err := s.settleFacts(); err != nil { // for the same reason
-				return err
-			}
-			return m.Sweep(now)
-		},
+		sweep: func(now time.Time) error { return whenSettled(func() error { return m.Sweep(now) }) },
 	})
 }
 
@@ -118,9 +118,12 @@ func findScope(_ *Server, t *task, args map[string]any, _ taintView) (policy.Res
 	return r, nil, nil, err
 }
 
-// findFact is memory.forget's lookup: the fact, if the task could read it now, also where only raise would give it. A fact
-// that it couldn't read, or that is in a scope that policy lets it read nothing of, is missing, as one that isn't there. A
-// quote may leave the id out, for a fact in the task's own scope.
+// noFact is what Cedar gets for a fact that is missing: a scope of no owner.
+var noFact = policy.Resource{Type: "MemoryScope", Attrs: map[string]any{"kind": "agent"}}
+
+// findFact is memory.forget's lookup: the fact, if the task could read it now, also where only raise would give it (find has
+// policy's part of that). One that it couldn't read is missing, as one that isn't there. A quote may leave the id out, for a
+// fact in the task's own scope.
 func findFact(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
 	scope, id := ownScope(t), args["factId"]
 	if id == nil {
@@ -128,19 +131,24 @@ func findFact(s *Server, t *task, args map[string]any, v taintView) (policy.Reso
 		return r, nil, nil, err
 	}
 	f, err := s.memory.Find(id.(string), storedScope(t, scope), factReader(t, v))
-	if f == nil || !s.mayRead(t, unnumbered(f.Scope), v) {
-		return policy.Resource{Type: "MemoryScope", Attrs: map[string]any{"kind": "agent"}}, nil, nil, err // of no owner
+	if f == nil {
+		return noFact, nil, nil, err
 	}
 	r, err := scopeOp("memory.write", unnumbered(f.Scope), t)
 	return r, nil, f, err
 }
 
-// mayRead reports whether policy lets t read scope. It counts the spend that t has left as 0: no rule of Appendix D for a
-// read looks at it.
-func (s *Server) mayRead(t *task, scope string, v taintView) bool {
-	o, _ := ops.Lookup("memory.read")
-	r, err := scopeOp(o.Name, scope, t)
-	return err == nil && s.authorize(t, o, map[string]any{"scope": scope}, snapshot{set: s.Policy.Load(), view: v}, []policy.Resource{r}, nil, false).Outcome == policy.Run
+// find is what the lookup of o finds for t. A fact in a scope that policy lets t read nothing of is missing too, or a forget
+// and its quote would show that it is there. Policy says so by sn, as it would for a memory.read in this request's place.
+func (s *Server) find(t *task, o ops.Op, args map[string]any, sn snapshot) (policy.Resource, *policy.Delegation, any, error) {
+	r, del, item, err := lookups[o.Name](s, t, args, sn.view)
+	if _, ok := item.(*memory.Fact); ok { // r is its scope
+		read, _ := ops.Lookup("memory.read")
+		if s.authorize(t, read, map[string]any{"scope": r.ID}, sn, []policy.Resource{r}, nil, slices.Contains(s.RiskOps, read.Name)).Outcome != policy.Run {
+			return noFact, nil, nil, err
+		}
+	}
+	return r, del, item, err
 }
 
 // fate is how a write or a forget ends, in the words of a quote: run, quarantine and why, or deny and its code.

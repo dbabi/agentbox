@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -503,7 +504,8 @@ func TestMemoryForget(t *testing.T) {
 }
 
 // #34 (§5.2 Resolution): in a scope that policy lets a task read nothing of, each fact is missing to its forget, and to a quote
-// of one. A fact that is in a scope which it may read goes, and the other task then forgets its own.
+// of one. A fact that is in a scope which it may read goes, and the other task then forgets its own. Policy may look at all that
+// it sees of a read. One that comes while a forget runs counts from the next op on.
 func TestMemoryForgetUnread(t *testing.T) {
 	r := newMemRig(t)
 	tk, codex := r.task(t, "claude"), r.task(t, "codex")
@@ -541,7 +543,17 @@ func TestMemoryForgetUnread(t *testing.T) {
 	if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": mine.ID}); said(rep) != "ok" {
 		t.Errorf("a forget in a scope that the task may read: %s", said(rep))
 	}
+	spends, err := policy.Load([]byte(`@id("spends") forbid(principal, action == Agentbox::Action::"memory.read", resource) when { context.budgetLeftCents > 0 };`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.Policy.Store(spends)
+	if rep := r.do(t, codex, "memory.forget", map[string]any{"factId": theirs.ID}); said(rep) != "NOT_FOUND_OR_NOT_OWNED gate" {
+		t.Errorf("a forget of a task that may read nothing while it has spend left: %s", said(rep))
+	}
 	r.s.Policy.Store(all)
+	view := r.s.TaintGet
+	r.s.TaintGet = func(holder string) ([]byte, error) { r.s.Policy.Store(spends); return view(holder) }
 	if rep := r.do(t, codex, "memory.forget", map[string]any{"factId": theirs.ID}); said(rep) != "ok" {
 		t.Errorf("the same forget, once policy lets the task read its scope: %s", said(rep))
 	}
@@ -594,6 +606,10 @@ func TestMemoryLimits(t *testing.T) {
 			r.write(t, tk, []string{"agent/claude", "project/site"}[i%2], "t", "b") // in every state
 		}
 		two(t, r, tk, tk, "b", "memory_writes_task")
+		r.s.Risk = func(context.Context, string, map[string]any, time.Time) (decide.Verdict, error) {
+			t.Error("decide is asked about a write that the task's own limit refuses")
+			return decide.Verdict{}, nil
+		}
 		refused(t, r, tk, "b", "memory_writes_task", ops.MaxTaskFacts)
 		r.start(t) // which forgets what only it knew
 		refused(t, r, tk, "b", "memory_writes_task", ops.MaxTaskFacts)
@@ -1366,7 +1382,7 @@ func TestMemoryLeaks(t *testing.T) {
 	do(tk, "memory.write", text)
 	do(tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "pelican"})
 	do(tk, "memory.forget", map[string]any{"factId": mine})
-	r.db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(`DROP TABLE facts`); return err })
+	r.sql(t, `DROP TABLE facts`)
 	for op, args := range map[string]map[string]any{"memory.write": text, "memory.read": {"scope": "agent/claude", "query": "pelican"}, "memory.forget": {"factId": mine}} {
 		r.l.serve(r.s)
 		do(tk, op, args)
@@ -1461,6 +1477,58 @@ func TestMemoryRestart(t *testing.T) {
 		r.s.sendResults()
 		if got := r.l.record(t, id); got != "1 [executed]" {
 			t.Errorf("a write that a restart cut short, and whose fact then went by %s: the chain has %s", what, got)
+		}
+	}
+}
+
+// #34, #292: what a fact says of the op that wrote it is gone with the fact. So neither the sweep nor agent.retire deletes one
+// between the op's write and the row in state.db that says so.
+func TestMemoryDeletesWait(t *testing.T) {
+	r := newMemRig(t)
+	tk, now := r.task(t, "claude"), time.Now()
+	part := r.s.parts[len(r.s.parts)-1]
+	if err := part.sweep(now); err != nil {
+		t.Fatal(err)
+	}
+	for what, clean := range map[string]func() error{
+		"agent.retire": func() error { return part.retire("claude", 1) },
+		"the sweep":    func() error { return part.sweep(now.Add(25 * time.Hour)) },
+	} {
+		hold := make(chan struct{})
+		free := sync.OnceFunc(func() { close(hold) })
+		defer free()
+		r.l.set(func(rec map[string]any, send func() error) error { // from the INTENT's ACK on, state.db takes no row
+			err := send()
+			if held := make(chan struct{}); rec["type"] == "INTENT" {
+				go r.s.state.Write(context.Background(), func(*sql.Tx) error { close(held); <-hold; return nil })
+				<-held
+			}
+			return err
+		})
+		wrote, cleaned := make(chan string, 1), make(chan error, 1)
+		go func() {
+			var rep rpcRep
+			json.Unmarshal(r.s.call(tk, []byte(req("memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`))), &rep)
+			wrote <- said(rep)
+		}()
+		for i := 0; len(r.facts(t)) == 0; i++ {
+			if i == 1000 {
+				t.Fatalf("%s: no fact is stored", what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		id := r.newest(t).Meta.OpID
+		r.sql(t, `UPDATE facts SET state = 'forgotten', changed_at = 1`)
+		go func() { cleaned <- clean() }()
+		select {
+		case err := <-cleaned:
+			t.Errorf("%s ran before the op's row says that it wrote: %v, and %d facts are left", what, err, len(r.facts(t)))
+			cleaned <- nil
+		case <-time.After(50 * time.Millisecond):
+		}
+		free()
+		if rep, err := <-wrote, <-cleaned; rep != "ok" || err != nil || len(r.facts(t)) != 0 || r.l.record(t, id) != "1 [executed]" {
+			t.Errorf("%s after the write: %s, %v, %d facts are left, and the chain has %s", what, rep, err, len(r.facts(t)), r.l.record(t, id))
 		}
 	}
 }

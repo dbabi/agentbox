@@ -282,6 +282,11 @@ func FuzzCall(f *testing.F) {
 				changed += begin[id] + " -> " + v + "; "
 			}
 		}
+		for id, v := range begin {
+			if is[id] == "" {
+				changed += v + " is gone; "
+			}
+		}
 		wrote := map[string]string{"memory.write": " -> active 0 agent/" + me + "; ", "memory.forget": "active 0 agent/" + me + " -> forgotten 0 agent/" + me + "; "}[q.Method]
 		switch {
 		case r.Result != nil && wrote != "" && changed == wrote, changed == "" && code != "MEMORY_QUARANTINED" && (r.Result == nil || wrote == ""):
@@ -305,15 +310,20 @@ func FuzzCall(f *testing.F) {
 			if scope == "agent/claude" {
 				scope = "agent/" + me
 			}
-			due := map[string]bool{} // what the read may give, and whether it is tainted
+			raise, _ := sent["raise"].(bool)
+			due := map[string]bool{}  // what the read may give, and whether it is tainted
+			taints := auditd() == 't' // whether the task is tainted after it
 			for id, v := range is {
-				if v == "active 0 "+scope || marked && v == "active 1 "+scope {
+				if v == "active 0 "+scope || (raise || auditd() == 't') && v == "active 1 "+scope {
 					due[id] = v == "active 1 "+scope
+					taints = taints || due[id]
 				}
 			}
 			query, _ := sent["query"].(string)
-			if match, _ := memory.Match(query); match == "" && len(got.Result.Facts) != len(due) {
-				t.Fatalf("%s with %s gives %s, want %v", line, rep, out, due)
+			match, _ := memory.Match(query)
+			all := match == "" || slices.Contains(strings.Split(match, " OR "), `"kestrel"`) // each fact has that word
+			if marked != taints || all && len(got.Result.Facts) != len(due) {
+				t.Fatalf("%s with %s gives %s, want %v, and the task is tainted: %v, want %v", line, rep, out, due, marked, taints)
 			}
 			for _, g := range got.Result.Facts {
 				if tainted, ok := due[g.ID]; !ok || g.Tainted != tainted {
