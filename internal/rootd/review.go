@@ -40,9 +40,9 @@ import (
 
 // What a review takes at most (vars: tests shorten and lower them).
 var (
-	reviewWait    = 2 * time.Hour // for the answer
-	reviewSend    = time.Minute   // for the client to take one message
-	reviewTime    = wsfs.MaxTime  // for all that it reads
+	reviewWait    = 2 * time.Hour   // for the answer
+	reviewSend    = 5 * time.Minute // for the client to take the page: no other review reads until it has it
+	reviewTime    = wsfs.MaxTime    // for all that it reads
 	reviewEntries = wsfs.MaxEntries
 	reviewLines   = wsfs.MaxLines
 )
@@ -100,7 +100,7 @@ type openReview struct {
 	ctx  context.Context // done once it has to end, with the cause
 	stop context.CancelCauseFunc
 	mu   sync.Mutex    // the end, and the deadlines of c
-	ws   string        // once it makes its snapshot; under reviews.mu
+	ws   string        // once it is its turn; under reviews.mu
 	done chan struct{} // closed once it left nothing behind but a pending clear
 }
 
@@ -125,11 +125,8 @@ func (v *openReview) within(set func(time.Time) error, d time.Duration) error {
 }
 
 func (v *openReview) send(r reply) error {
-	if err := v.within(v.c.SetWriteDeadline, reviewSend); err != nil {
-		return err
-	}
 	if _, err := v.c.Write(encode(r)); err != nil {
-		return cmp.Or(context.Cause(v.ctx), errHungUp) // a client that takes nothing for reviewSend is as good as gone
+		return cmp.Or(context.Cause(v.ctx), errHungUp) // a client that is too slow for reviewSend is as good as gone
 	}
 	return nil
 }
@@ -150,7 +147,7 @@ type reviews struct {
 	turn keyLocks // one key, "": rootd reads for one review at a time, and holds what it read until it is sent
 }
 
-// end ends the reviews that which names, and waits until each has cleaned up.
+// end ends the reviews that which names, all of them at once, and waits until each has cleaned up.
 func (r *reviews) end(why error, which func(*openReview) bool) {
 	r.mu.Lock()
 	var old []*openReview
@@ -162,6 +159,8 @@ func (r *reviews) end(why error, which func(*openReview) bool) {
 	r.mu.Unlock()
 	for _, v := range old {
 		v.end(why)
+	}
+	for _, v := range old {
 		<-v.done
 	}
 }
@@ -258,6 +257,9 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	if err != nil {
 		return nil, drop, err
 	}
+	s.reviews.mu.Lock()
+	v.ws = ws
+	s.reviews.mu.Unlock()
 	snap := ids.New(ids.Snap)
 	taint, err := s.reviewSnapshot(v, acct, ws, snap)
 	if err != nil {
@@ -323,9 +325,6 @@ func (s *server) reviewSnapshot(v *openReview, acct Account, ws, snap string) (*
 		acct.Name, s.clock().UnixMilli()-approvalTTL.Milliseconds()); len(waits) > 0 {
 		return nil, &reviewRefusal{"holder", waits[0]}
 	}
-	s.reviews.mu.Lock()
-	v.ws = ws
-	s.reviews.mu.Unlock()
 	ctx, cancel := context.WithTimeout(v.ctx, restoreWait)
 	defer cancel()
 	unlock := t.ws.take(ws, ctx.Done())
@@ -455,6 +454,9 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
 		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: page.moves, NewObjects: page.objects,
 		HighRisk: page.notShown, Branches: []any{}}
+	if err := v.within(v.c.SetWriteDeadline, reviewSend); err != nil {
+		return nil, err
+	}
 	if err := v.send(reply{"ok": true, "head": head}); err != nil {
 		return nil, err
 	}
@@ -466,7 +468,7 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		"changed": head.Changed, "deleted": head.Deleted, "notShown": head.NotShown, "gitMoves": head.GitMoves, "commits": int64(0),
 		"report": "", "highRisk": head.HighRisk, "mismatch": head.Mismatch, "diff": page.diff}}
 	for _, c := range page.control[:min(pathsNamed, len(page.control))] {
-		a.names = append(a.names, c.path())
+		a.names = append(a.names, oneWord(c.path()))
 	}
 	return a, v.send(reply{"end": true})
 }
@@ -493,9 +495,6 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 		}
 		log.Printf("taint.review: snapshot %s is no base any more: it is gone, or its control paths can't be listed", b.id)
 	}
-	if old == "" {
-		trees[0] = attach.Tree{}
-	}
 	page, err := readReview(l, old, at(snap), trees)
 	if err != nil {
 		return nil, baseline{}, unread(err, acct, at(snap), "")
@@ -516,6 +515,8 @@ func unread(err error, acct Account, snap, word string) error {
 			word = "too_many_paths"
 		}
 		err = live
+	} else if word != "" {
+		err = errors.New(secrets.Clean(err.Error())) // the paths in it are a task's
 	}
 	if word == "" {
 		return err
@@ -582,6 +583,15 @@ func (v *openReview) answer(rest []byte) (ack string, err error) {
 		return "", errors.New(`bad_request: the answer to a review is {"pend":true,"ackControlChanges"?}`)
 	}
 	return a.Ack, nil
+}
+
+// oneWord is a path as a line of a review shows it, for a list in a sentence. With a space in it, a task could write how the
+// sentence goes on.
+func oneWord(shown string) string {
+	if !strings.Contains(shown, " ") {
+		return shown
+	}
+	return "!" + strings.TrimPrefix(strings.ReplaceAll(shown, " ", `\u{0020}`), "!")
 }
 
 // refuse is why ack, the digest of the control paths that the human accepts, makes no clear pending. The digest accepts each of

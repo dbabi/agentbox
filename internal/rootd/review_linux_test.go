@@ -93,7 +93,7 @@ func TestReviewTable(t *testing.T) {
 		{"device", node(unix.S_IFCHR), func(in string) error { return errors.Join(os.Chmod(in+"a", 0o644), node(unix.S_IFCHR)(in+"c")) },
 			"change device: device/a\nadd device, mode 0644: device/c\n"},
 		{"dir-to-file", full, func(in string) error { return errors.Join(os.RemoveAll(in+"a"), file(in+"a")) },
-			"delete: dir-to-file/a/\nadd mode 0644, 4 bytes: dir-to-file/a\n" + wrote + "delete: dir-to-file/a/f\n"},
+			"delete: dir-to-file/a/\ndelete: dir-to-file/a/f\nadd mode 0644, 4 bytes: dir-to-file/a\n" + wrote},
 		{"empty", file, func(in string) error { return os.WriteFile(in+"c", nil, 0o644) }, "add mode 0644, 0 bytes: empty/c\n"},
 		{"empty-dir", dir, func(in string) error { return dir(in + "c") }, "add directory, mode 0755: empty-dir/c/\n"},
 		{"fifo", node(unix.S_IFIFO), func(in string) error { return errors.Join(os.Chmod(in+"a", 0o644), node(unix.S_IFIFO)(in+"c")) },

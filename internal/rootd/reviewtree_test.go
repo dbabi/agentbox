@@ -1,8 +1,10 @@
 package rootd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -95,6 +97,7 @@ func TestReviewPage(t *testing.T) {
 		"main.go":     "package main\n\nfunc main() {\n\tprintln(1)\n}\n",
 		"docs/was.md": "was\n", "docs/now.md": "now\n", "z/CLAUDE.md": "be brief\n@../docs/was.md\n",
 		"full.txt": full, "over.txt": full + "!", "nul.txt": "a\x00b\n", "img/logo.png": logo + "1",
+		"became/a": "a\n", "became/b": "b\n", "olddir.txt": "bye\n", "img/was.png": logo,
 	} {
 		putIn(t, base, rel, content)
 	}
@@ -105,11 +108,13 @@ func TestReviewPage(t *testing.T) {
 	snap := copied(t, base)
 	in := func(rel string) string { return filepath.Join(snap, rel) }
 	full2 := strings.TrimSuffix(full, "e\n") + "X\n"
-	must(t, os.Remove(in("old.txt")), os.RemoveAll(in("olddir")), os.Remove(in("swap")), os.Remove(in("link")), os.Remove(in("same.txt")))
+	must(t, os.Remove(in("old.txt")), os.RemoveAll(in("olddir")), os.Remove(in("swap")), os.Remove(in("link")), os.Remove(in("same.txt")),
+		os.RemoveAll(in("became")), os.Remove(in("olddir.txt")))
 	for rel, content := range map[string]string{
 		"same.txt": "same\n", "swap/in": "x\n", "main.go": "package main\n\nfunc main() {\n\tprintln(2)\n}\n",
 		"z/CLAUDE.md": "be brief\n@../docs/now.md\n", ".vscode/tasks.json": `{"version":"2.0.0"}` + "\n",
 		"full.txt": full2, "over.txt": full2 + "!", "nul.txt": "a\x00c\n", "img/logo.png": logo + "2", "new.txt": "new\n", "empty.txt": "", "open": "no newline",
+		"became": "x\n", "img/was.png": "text\n",
 	} {
 		putIn(t, snap, rel, content)
 	}
@@ -132,8 +137,9 @@ func TestReviewPage(t *testing.T) {
 		fmt.Fprintf(h, "%q %q %t\n", c[0], c[1], c[1] != "")
 	}
 	fmt.Fprintf(h, "%q\n%s", ".git/: new at "+next+": refs/heads/next", digest)
-	want := fmt.Sprintf(`== content not shown: 2 high-risk items ==
+	want := fmt.Sprintf(`== content not shown: 3 high-risk items ==
 change 9 bytes, sha256 %[1]s, was 9 bytes, sha256 %[2]s: img/logo.png
+change 5 bytes, sha256 %[8]s, was 8 bytes, sha256 %[9]s: img/was.png
 change 1048577 bytes, sha256 %[3]s, was 1048577 bytes, sha256 %[4]s: over.txt
 == changed control paths: 5 ==
 add directory, mode 0755: .vscode/
@@ -154,6 +160,12 @@ digest: %[5]s
 git dir, 1 new object, also changed logs: .git/
     new at %[6]s: refs/heads/next
 == files ==
+delete: became/
+delete: became/a
+delete: became/b
+add mode 0644, 2 bytes: became
+    @@ -0,0 +1,1 @@
+    +x
 add mode 0644, 0 bytes: empty.txt
 add directory, mode 0755: emptydir/
 change: full.txt
@@ -164,6 +176,7 @@ change: full.txt
     -0123456789abcde
     +0123456789abcdX
 change 9 bytes, sha256 %[1]s, was 9 bytes, sha256 %[2]s, content not shown: img/logo.png
+change 5 bytes, sha256 %[8]s, was 8 bytes, sha256 %[9]s, content not shown: img/was.png
 change link: link
     to: run.sh
     was to: main.go
@@ -185,6 +198,7 @@ change: nul.txt
 delete: old.txt
 delete: olddir/
 delete: olddir/a
+delete: olddir.txt
 add mode 0644, 10 bytes: open
     @@ -0,0 +1,1 @@
     +no newline
@@ -200,7 +214,7 @@ add mode 0644, 2 bytes: swap/in
 == git logs: 1 new line ==
 log: .git/logs/refs/heads/next
     %[7]s %[6]s agent <agent@box> 1798099000 +0000
-`, sumHex(logo+"2"), sumHex(logo+"1"), sumHex(full2+"!"), sumHex(full+"!"), hex.EncodeToString(h.Sum(nil)), next, zeros)
+`, sumHex(logo+"2"), sumHex(logo+"1"), sumHex(full2+"!"), sumHex(full+"!"), hex.EncodeToString(h.Sum(nil)), next, zeros, sumHex("text\n"), sumHex(logo))
 	if page != want {
 		t.Errorf("the page:\n%s\nwant:\n%s\n%+v", page, want, p)
 	}
@@ -209,16 +223,20 @@ now a control path: docs/now.md
 no longer a control path: docs/was.md
 change z/CLAUDE.md
 git dir, 1 ref moved, 1 new object: .git/
+delete 3 entries: became/
+add became
 add empty.txt
 add 1 entries: emptydir/
 change full.txt
 change img/logo.png
+change img/was.png
 change link
 change main.go
 add new.txt
 change nul.txt
 delete old.txt
 delete 2 entries: olddir/
+delete olddir.txt
 add open
 change over.txt
 add pipe
@@ -227,7 +245,7 @@ delete swap
 add 2 entries: swap/`; p.diff != want {
 		t.Errorf("the approval's paths:\n%s\nwant:\n%s", p.diff, want)
 	}
-	if got := [...]int64{p.added, p.changed, p.deleted, p.notShown, p.moves, p.objects}; got != [...]int64{9, 8, 4, 2, 1, 1} {
+	if got := [...]int64{p.added, p.changed, p.deleted, p.notShown, p.moves, p.objects}; got != [...]int64{10, 9, 8, 3, 1, 1} {
 		t.Errorf("added, changed, deleted, not shown, moves, new objects: %v", got)
 	}
 	if p.digest != digest {
@@ -341,11 +359,13 @@ func TestReviewHiddenCommit(t *testing.T) {
 }
 
 // #165: a file that was written again with the same bytes isn't in a review, though its inode number and its ctime moved, by
-// which a walk compares it first. Its neighbour with one other byte is.
+// which a walk compares it first. Its neighbour with one other byte is. A link that was made again is as it was, but nobody can
+// tell of a FIFO what it held, so it shows.
 func TestReviewSameBytes(t *testing.T) {
 	base := t.TempDir()
 	putIn(t, base, "near.txt", "b\n")
 	putIn(t, base, "same.txt", "a\n")
+	must(t, os.Symlink("same.txt", filepath.Join(base, "link")), unix.Mkfifo(filepath.Join(base, "pipe"), 0o644))
 	snap := copied(t, base)
 	stamps := func(root string) (ino, ctime string) {
 		must(t, wsfs.Walk(root, func(e wsfs.Entry) error {
@@ -375,8 +395,140 @@ func TestReviewSameBytes(t *testing.T) {
 		time.Sleep(time.Millisecond) // before Linux 6.13 the files of one tick have one ctime
 	}
 	_, page, err := reviewOf(t, reviewLimit(t), base, snap)
-	if want := "== files ==\nchange: near.txt\n    @@ -1,1 +1,1 @@\n    -b\n    +c\n"; err != nil || page != want {
+	if want := "== files ==\nchange: near.txt\n    @@ -1,1 +1,1 @@\n    -b\n    +c\nchange FIFO: pipe\n"; err != nil || page != want {
 		t.Errorf("%v\n%s\nwant:\n%s", err, page, want)
+	}
+}
+
+// #165: no snapshot is the base of a first review, and a task can change the mode of its workspace's root as well: it shows unless
+// it is as agentbox made it.
+func TestReviewRoot(t *testing.T) {
+	for _, c := range []struct {
+		mode fs.FileMode
+		want string
+	}{
+		{0o700, ""},
+		{0o755, "== files ==\nchange directory, mode 0755, was 0700: ./\n"},
+		{0o700 | fs.ModeSticky, "== files ==\nchange directory, mode 1700, was 0700: ./\n"},
+	} {
+		ws := t.TempDir()
+		must(t, os.Chmod(ws, c.mode))
+		if _, page, err := reviewOf(t, reviewLimit(t), "", ws); err != nil || page != c.want {
+			t.Errorf("a root of mode %v: %v\n%s\nwant:\n%s", c.mode, err, page, c.want)
+		}
+	}
+}
+
+// #165: of git's own files a review has one line for a git dir, by the names that git gives them. One that was written again with
+// the same bytes isn't in it, and one with other bytes or another mode is. The large ones are read last, so that what they take
+// can't make the others count as changed.
+func TestReviewGitLine(t *testing.T) {
+	const none = "== git: 0 refs moved, 0 new objects; their content is not shown here ==\n"
+	base, id, object := t.TempDir(), strings.Repeat("a", 40), "objects/aa/"+strings.Repeat("a", 38)
+	files := map[string]string{"HEAD": "ref: refs/heads/main\n", "refs/heads/main": id + "\n", "index": "DIRC, the old one", object: "x\x01 of an object",
+		"logs/HEAD": "one\ntwo\nthree\n", "FETCH_HEAD": "one\n"}
+	for rel, content := range files {
+		putIn(t, base, ".git/"+rel, content)
+	}
+	for _, c := range []struct {
+		name string
+		do   func(t *testing.T, ws, git string)
+		want string
+	}{
+		{"each one written again", func(t *testing.T, _, git string) {}, ""},
+		{"another index", func(t *testing.T, _, git string) { putIn(t, git, "index", "DIRC, the new one") }, none + "git dir, changed index: .git/\n"},
+		{"the index with another mode", func(t *testing.T, _, git string) { must(t, os.Chmod(git+"/index", 0o600)) }, none + "git dir, changed index: .git/\n"},
+		{"an object with another mode, and no index", func(t *testing.T, _, git string) { must(t, os.Chmod(git+"/"+object, 0o444), os.Remove(git+"/index")) },
+			none + "git dir, changed index and objects: .git/\n"},
+		{"a log that only lost a line", func(t *testing.T, _, git string) { putIn(t, git, "logs/HEAD", "one\nthree\n") }, none + "git dir, changed logs: .git/\n"},
+		{"a file that git names for what it fetched", func(t *testing.T, _, git string) { putIn(t, git, "FETCH_HEAD", "two\n") },
+			none + "git dir, changed *HEAD files: .git/\n== git logs: 1 new line ==\nlog: .git/FETCH_HEAD\n    two\n"},
+		{"a new log and a new object", func(t *testing.T, _, git string) {
+			putIn(t, git, "logs/refs/heads/main", "four\n")
+			putIn(t, git, "objects/aa/"+strings.Repeat("b", 38), "x\x01 of another one")
+		}, "== git: 0 refs moved, 1 new object; their content is not shown here ==\ngit dir, 1 new object, also changed logs: .git/\n" +
+			"== git logs: 1 new line ==\nlog: .git/logs/refs/heads/main\n    four\n"},
+		{"a new log with no room for its text", func(t *testing.T, _, git string) {
+			lower(t, &reviewText, 8)
+			putIn(t, git, "logs/refs/heads/main", "four\n")
+			putIn(t, git, "logs/HEAD", "four\n")
+		}, "== content not shown: 2 high-risk items ==\nchange log, 5 bytes, sha256 " + sumHex("four\n") + ", was 14 bytes, sha256 " + sumHex(files["logs/HEAD"]) + ": .git/logs/HEAD\n" +
+			"add log, 5 bytes, sha256 " + sumHex("four\n") + ": .git/logs/refs/heads/main\n" + none + "git dir, changed logs: .git/\n" +
+			"== git logs: 0 new lines ==\nchange log, 5 bytes, sha256 " + sumHex("four\n") + ", was 14 bytes, sha256 " + sumHex(files["logs/HEAD"]) + ", content not shown: .git/logs/HEAD\n" +
+			"add log, 5 bytes, sha256 " + sumHex("four\n") + ", content not shown: .git/logs/refs/heads/main\n"},
+		{"a new git dir", func(t *testing.T, ws, _ string) {
+			for rel, content := range files {
+				putIn(t, ws, "app/.git/"+rel, content)
+			}
+		}, "== changed control paths: 1 ==\nadd directory, mode 0755: app/.git/\ndigest: \n" +
+			"== git: 2 refs moved, 1 new object; their content is not shown here ==\nnew git dir, 1 new object, also new *HEAD files, index and logs: app/.git/\n" +
+			"    new at refs/heads/main: HEAD\n    new at " + id + ": refs/heads/main\n== files ==\nadd directory, mode 0755: app/\n" +
+			"== git logs: 4 new lines ==\nlog: app/.git/FETCH_HEAD\n    one\nlog: app/.git/logs/HEAD\n    one\n    two\n    three\n"},
+		{"an index too large for what may still be read", func(t *testing.T, _, git string) {
+			lower(t, &reviewFile, 100)
+			lower(t, &reviewContent, 2*int64(len(files["HEAD"])+len(files["refs/heads/main"])+len(files["logs/HEAD"])+len(files["FETCH_HEAD"])+len(files[object]))+100)
+			putIn(t, git, "index", "DIRC"+strings.Repeat("x", 200))
+		}, none + "git dir, changed index: .git/\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			snap := copied(t, base)
+			c.do(t, snap, filepath.Join(snap, ".git"))
+			p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page = strings.Replace(page, ControlsLast+p.controlDigest, ControlsLast, 1); page != c.want {
+				t.Errorf("%s\nwant:\n%s", page, c.want)
+			}
+		})
+	}
+}
+
+// #165: once a review has ended it reads no more of the file that it is in, which can have 8 GiB.
+func TestReviewStopsInAFile(t *testing.T) {
+	ctx, end := context.WithCancelCause(t.Context())
+	l := reviewLimit(t)
+	l.Ctx = ctx
+	r, reads := &reading{l: l, buf: make([]byte, 1<<10)}, 0
+	_, err := r.compare("a.bin", nil, &blob{reviewFile + 1, stopping{endless{}, func() error {
+		if reads++; reads == 3 {
+			end(errStopping)
+		}
+		return nil
+	}}}, aDiff)
+	if !errors.Is(err, errStopping) || reads != 3 {
+		t.Errorf("%v after %d reads", err, reads)
+	}
+}
+
+// endless is a file of zeros without an end.
+type endless struct{}
+
+func (endless) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+// #165: what a review keeps of the files that it reads after its walk counts in the 64 MiB of that walk: 1,500 files that were
+// touched, with paths of 50,000 bytes, are too many for it.
+func TestReviewManyTouched(t *testing.T) {
+	was, n := stamp, 0
+	t.Cleanup(func() { stamp = was })
+	stamp = func(wsfs.Entry) (string, error) { n++; return fmt.Sprint(n), nil } // each time another one
+	ws := t.TempDir()
+	at, err := os.OpenRoot(ws)
+	must(t, err)
+	for range 200 {
+		name := strings.Repeat("d", 249)
+		must(t, at.Mkdir(name, 0o755))
+		in, err := at.OpenRoot(name)
+		must(t, err, at.Close())
+		at = in
+	}
+	defer at.Close()
+	for i := range 1500 {
+		f, err := at.Create(fmt.Sprintf("%05d", i))
+		must(t, err, f.Close())
+	}
+	if p, _, err := reviewOf(t, reviewLimit(t), ws, ws); err == nil || !strings.HasSuffix(err.Error(), wsfs.TooMany) {
+		t.Errorf("%v, %+v", err, p)
 	}
 }
 
@@ -427,8 +579,11 @@ func TestReviewSaid(t *testing.T) {
 	}
 }
 
-// #165: a file is a control path by what names it, and not one of these is by its own name. A lockfile is none.
+// #165: a file is a control path by what names it, and not one of these is by its own name. A lockfile is none. It is the same
+// whether the file that something names now is the very one of the base, or was written again with the same bytes.
 func TestReviewControlByContent(t *testing.T) {
+	was := stamp
+	t.Cleanup(func() { stamp = was })
 	base := t.TempDir()
 	const git = "[core]\n\trepositoryformatversion = 0\n"
 	for rel, content := range map[string]string{
@@ -437,11 +592,11 @@ func TestReviewControlByContent(t *testing.T) {
 		"sub/.git": "gitdir: ../store\n", "store/HEAD": "ref: refs/heads/main\n", "store/config": git, "store/objects/keep": "", "store/refs/keep": "",
 		"CLAUDE.md": "@docs/more.md\n", "docs/more.md": "more\n", "docs/old.md": "old\n", "AGENTS.md.txt": "be brief\n",
 		".git/HEAD": "ref: refs/heads/main\n", ".git/config": git + "[include]\n\tpath = ../git.inc\n", ".git/objects/keep": "", ".git/refs/keep": "", "git.inc": "[user]\n\tname = a\n",
-		"bare/config": git, "package-lock.json": "{}\n",
+		"bare/config": git, "package-lock.json": "{}\n", "docs/bin": "\xff\n",
 	} {
 		putIn(t, base, rel, content)
 	}
-	must(t, os.Symlink("../cfg", filepath.Join(base, "env2/pyvenv.cfg")), os.Symlink("AGENTS.md.txt", filepath.Join(base, "AGENTS.md")))
+	must(t, os.Symlink("../cfg", filepath.Join(base, "env2/pyvenv.cfg")), os.Symlink("AGENTS.md.txt", filepath.Join(base, "AGENTS.md")), os.Symlink("old.md", filepath.Join(base, "docs/link.md")))
 	for _, c := range []struct{ name, rel, content, control, line string }{
 		{"a venv's .pth", "env/lib/python3.12/site-packages/a.pth", "import os\n", "", ""},
 		{"a venv with a link for its pyvenv.cfg", "env2/lib/python3.12/site-packages/b.pth", "import os\n", "", ""},
@@ -450,25 +605,31 @@ func TestReviewControlByContent(t *testing.T) {
 		{"an import", "docs/more.md", "run x\n", "", ""},
 		{"a git include", "git.inc", "[core]\n\tpager = sh\n", "", ""},
 		{"an old file that is imported now", "CLAUDE.md", "@docs/more.md\n@docs/old.md\n", "docs/old.md", "same bytes, now a control path"},
+		{"an old file that isn't any more", "CLAUDE.md", "be brief\n", "docs/more.md", "same bytes, no longer a control path"},
+		{"an old file that is no text", "CLAUDE.md", "@docs/more.md\n@docs/bin\n", "docs/bin", "same bytes, now a control path, 2 bytes, sha256 " + sumHex("\xff\n") + ", content not shown"},
+		{"an old link", "CLAUDE.md", "@docs/more.md\n@docs/link.md\n", "docs/link.md\n    to: old.md", "link, now a control path"},
 		{"an old config in what is a bare repo now", "bare/HEAD", "ref: refs/heads/main\n", "bare/config", "same bytes, now a control path"},
 		{"a lockfile", "package-lock.json", "{\"a\": 1}\n", "", ""},
 	} {
-		snap := copied(t, base)
-		putIn(t, snap, c.rel, c.content)
-		if c.rel == "bare/HEAD" {
-			must(t, os.Mkdir(filepath.Join(snap, "bare/objects"), 0o755), os.Mkdir(filepath.Join(snap, "bare/refs"), 0o755))
-		}
-		if c.control == "" {
-			c.control, c.line = c.rel, "change"
-		}
-		p, page, err := reviewOf(t, reviewLimit(t), base, snap)
-		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		upTo, _, _ := strings.Cut(page, "\ndigest: ")
-		listed := strings.HasPrefix(page, "== "+ControlPart) && strings.Contains(upTo+"\n", "\n"+c.line+": "+c.control+"\n")
-		if want := c.name != "a lockfile"; listed != want || !want && len(p.control) > 0 || controlpaths.Is(c.control) {
-			t.Errorf("%s: %s is listed: %v, a control path by its name: %v\n%s", c.name, c.control, listed, controlpaths.Is(c.control), page)
+		for _, stamp = range []func(wsfs.Entry) (string, error){was, contentStamp} {
+			snap := copied(t, base)
+			putIn(t, snap, c.rel, c.content)
+			if c.rel == "bare/HEAD" {
+				must(t, os.Mkdir(filepath.Join(snap, "bare/objects"), 0o755), os.Mkdir(filepath.Join(snap, "bare/refs"), 0o755))
+			}
+			if c.control == "" {
+				c.control, c.line = c.rel, "change"
+			}
+			p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			_, part, _ := strings.Cut(page, "== "+ControlPart)
+			part, _, _ = strings.Cut(part, "\n"+ControlsLast)
+			listed := strings.Contains(part+"\n", "\n"+c.line+": "+c.control+"\n")
+			if want := c.name != "a lockfile"; listed != want || !want && len(p.control) > 0 || controlpaths.Is(c.control) {
+				t.Errorf("%s: %s is listed: %v, a control path by its name: %v\n%s", c.name, c.control, listed, controlpaths.Is(c.control), page)
+			}
 		}
 	}
 }
@@ -492,8 +653,13 @@ func TestReviewSmallChangeFits(t *testing.T) {
 	one := len(full) + 5<<16 + len("    @@ -0,0 +1,65536 @@\n")
 	want := int64(64 - (64<<20-2*105)/one)
 	small := "change: src/app.js\n    @@ -1,1 +1,1 @@\n    -" + strings.Repeat("a", 99) + "\n    +" + strings.Repeat("b", 99) + "\n"
-	if p.notShown != want || want < 10 || want > 60 || !strings.HasSuffix(page, small) || strings.Count(page, ", content not shown: big/") != int(want) {
+	if p.notShown != want || want < 10 || want > 60 || !strings.HasSuffix(page, small) {
 		t.Errorf("%d files don't show, want %d; the page ends %q", p.notShown, want, page[max(0, len(page)-400):])
+	}
+	for i := range int64(64) { // of texts as long as each other the last ones go
+		if hidden := strings.Contains(page, fmt.Sprintf(", content not shown: big/%02d.txt\n", i)); hidden != (i >= 64-want) {
+			t.Errorf("big/%02d.txt doesn't show: %v", i, hidden)
+		}
 	}
 }
 

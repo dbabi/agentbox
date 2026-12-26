@@ -353,6 +353,16 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 	}
 	// stable, because a path that is another thing now has two changes
 	slices.SortStableFunc(r.changes, func(a, b *pathChange) int { return order(a.rel, b.rel) })
+	for i := 1; i < len(r.changes); i++ { // what stands in a directory's place comes after all that was in it, as in a walk (inStep)
+		c := r.changes[i]
+		if was := r.changes[i-1]; !was.dir || c.dir || c.rel != was.rel {
+			continue
+		}
+		for ; i+1 < len(r.changes) && strings.HasPrefix(r.changes[i+1].rel, c.rel+"/"); i++ {
+			r.changes[i] = r.changes[i+1]
+		}
+		r.changes[i] = c
+	}
 	in := map[string]int64{} // how many files of a directory have no content that shows
 	for _, c := range r.changes {
 		if c.hidden {

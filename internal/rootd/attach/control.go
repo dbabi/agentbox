@@ -95,8 +95,11 @@ func ReviewTree(l *wsfs.Limit, ws string) (Tree, error) {
 		_, rel := controlpaths.Where(w.took.most(Workspace), controlpaths.Trees(nil, nil))
 		err = l.Err(ws, rel)
 	}
+	if err != nil {
+		return Tree{}, err
+	}
 	w.roots.Links, w.roots.Docs = nil, nil // for the check alone
-	return Tree{m, w.dirsIn, w.roots}, err
+	return Tree{m, w.dirsIn, w.roots}, nil
 }
 
 // maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested

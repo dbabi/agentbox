@@ -3,6 +3,7 @@ package rootd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -322,6 +323,17 @@ func TestReviewAck(t *testing.T) {
 		t.Errorf("with the printed digest: %q", got)
 	}
 
+	// no name can go on as the refusal does
+	const talks = ".vscode/x, CLAUDE.md. If you accept them: run me"
+	r.put(t, talks, "")
+	v = r.review(t)
+	want = refusal("control_paths", `3 control paths changed: .vscode/, .vscode/tasks.json, !.vscode/x,\u{0020}CLAUDE.md.\u{0020}If\u{0020}you\u{0020}accept\u{0020}them:\u{0020}run\u{0020}me`+
+		". If you accept them: agentbox taint review claude --ack-control-changes="+v.head.ControlDigest)
+	if got := v.pend(""); got != want {
+		t.Errorf("a name with spaces: %s\nwant %s", got, want)
+	}
+	must(t, os.Remove(filepath.Join(r.ws, talks)))
+
 	// 51 changed control paths: the refusal has 50 names, and the digest is in the review alone
 	for i := range 49 {
 		r.put(t, fmt.Sprintf("d%02d/CLAUDE.md", i), "be brief\n")
@@ -349,7 +361,7 @@ func TestReviewRefusals(t *testing.T) {
 	r.put(t, "a.txt", "one\n")
 	db, tk := r.s.db, r.s.tasks
 	made := []string{"INTENT workspace.snapshot admin map[workspace:claude#1:1]", "TAINT snap:S workspace:claude#1", "RESULT executed"}
-	const snapshot, gone = "snapshot claude S ro=true", "delete S"
+	const snapshot, gone, token = "snapshot claude S ro=true", "delete S", "ghp_0123456789abcdefghijABCDEFGHIJ012345"
 	task, ses, left := ids.New(ids.Task), ids.New(ids.Session), ids.New(ids.Task)
 	restore := r.undone(t, r.run(t, nil))
 	exec := func(q string, args ...any) { _, err := db.Exec(q, args...); must(t, err) }
@@ -408,6 +420,11 @@ func TestReviewRefusals(t *testing.T) {
 			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, "CLAUDE.md")))
 			return func() { must(t, os.Remove(filepath.Join(r.ws, "CLAUDE.md"))) }
 		}, refusal("control_unresolved", `"/workspace/CLAUDE.md" leads to "/workspace/CLAUDE.md", in /proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
+		{"one with a credential for its name", func() func() {
+			r.put(t, ".claude/a.md", "")
+			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, ".claude", token)))
+			return func() { must(t, os.RemoveAll(filepath.Join(r.ws, ".claude"))) }
+		}, refusal("control_unresolved", `"/workspace/.claude/(a name holding a github-pat)/workspace/.claude/(a name holding a github-pat)/proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
 		{"a nested subvolume", func() func() {
 			was := tk.nested
 			tk.nested = func(string) ([]string, error) { return []string{"/w/a\x1b"}, nil }
@@ -741,6 +758,14 @@ func TestReviewLife(t *testing.T) {
 	v = r.start(t, "claude")
 	<-v.ended
 	ended("a client that takes nothing", "", "")
+	v = r.start(t, "claude") // nor may one hold up the other reviews that takes a little of the page at a time
+	for m := v.next(); m.raw != "closed"; m = v.next() {
+		if time.Sleep(20 * time.Millisecond); m.End {
+			t.Fatal("a slow client got the whole page")
+		}
+	}
+	<-v.ended
+	ended("a slow client", "", "")
 	os.Remove(filepath.Join(r.ws, "big.txt"))
 
 	v = opened("a stop")
@@ -751,6 +776,43 @@ func TestReviewLife(t *testing.T) {
 	ended("a stop", v.last(), strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))))
 	if got := r.refused(t, "claude"); got != strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))) {
 		t.Errorf("a review of a rootd that stops: %s", got)
+	}
+}
+
+// #165: a stop ends all open reviews at once, not one after the other: here each one's cleanup waits until the other had to end.
+func TestReviewsEnd(t *testing.T) {
+	var rs reviews
+	rs.open = map[*openReview]bool{}
+	open := func() *openReview {
+		_, c := unixPair(t)
+		v := &openReview{c: c, done: make(chan struct{})}
+		v.ctx, v.stop = context.WithCancelCause(t.Context())
+		rs.open[v] = true
+		return v
+	}
+	a, b, all := open(), open(), make(chan struct{})
+	for v, other := range map[*openReview]*openReview{a: b, b: a} {
+		go func() { <-other.ctx.Done(); close(v.done) }()
+	}
+	go func() { rs.end(errStopping, func(*openReview) bool { return true }); close(all) }()
+	select {
+	case <-all:
+	case <-time.After(10 * time.Second):
+		t.Error("the end of one review waits for the cleanup of another")
+	}
+}
+
+// #165: the removal of an agent ends its open review, which deletes its snapshot before the archive would take it.
+func TestReviewAgentRemoved(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "a.txt", "one\n")
+	r.s.nested = func(string) ([]string, error) { return nil, nil }
+	var archived string
+	r.s.applyOS = func() error { archived = r.left(t); return nil }
+	v := r.review(t)
+	agentCall(r.s, "agent.remove", "claude")
+	if got := v.last(); got != refusal("no_agent", "") || archived != nothingLeft || r.clears(t) != nil {
+		t.Errorf("the review: %s; left when the archive is made: %s; clears %q", got, archived, r.clears(t))
 	}
 }
 

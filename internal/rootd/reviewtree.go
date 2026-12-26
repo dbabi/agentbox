@@ -6,6 +6,7 @@ import (
 	"container/heap"
 	"crypto/sha256"
 	"io"
+	"io/fs"
 	"iter"
 	"maps"
 	"slices"
@@ -132,9 +133,6 @@ func (r *reading) differ(a, b *node) error {
 	if b == nil {
 		n, t = a, 0
 	}
-	if a == nil && n.rel == "." {
-		return nil // the empty tree has no root
-	}
 	c := &pathChange{rel: n.rel, class: project, dir: n.dir}
 	_, was := r.named(0, n.rel)
 	_, is := r.named(1, n.rel)
@@ -155,7 +153,10 @@ func (r *reading) differ(a, b *node) error {
 	}
 	var old *meta
 	var err error
-	if a != nil && !(a.e.Mode.IsRegular() && b.e.Mode.IsRegular()) {
+	switch {
+	case a == nil && b.rel == ".": // the root of the empty tree is as agentbox makes a workspace (accounts.EnsureStore)
+		old = &meta{mode: fs.ModeDir | 0o700, uid: b.e.UID, gid: b.e.GID}
+	case a != nil && !(a.e.Mode.IsRegular() && b.e.Mode.IsRegular()):
 		if old, err = readMeta(a.e); err != nil {
 			return err
 		}
@@ -174,14 +175,20 @@ func (r *reading) differ(a, b *node) error {
 		return err
 	}
 	words, more, moved := said(old, new, r.owner)
-	if c.words, c.more, c.verb = comma(words, turned.String()), more, "add"; a != nil {
-		if !moved && turned == asBefore && new.target != "" {
-			return nil // a link that was made again, to the same target
-		}
-		c.verb = "change"
+	c.words, c.more, c.verb = comma(words, turned.String()), more, "change"
+	switch {
+	case old == nil:
+		c.verb = "add"
+	case !moved && turned != asBefore && new.target != "": // the link itself is as it was
+		c.verb, c.more = "", linkTo(new.target)
+	case !moved && (a == nil || new.target != ""):
+		return nil // a root as agentbox made it, or a link that was made again, to the same target
 	}
 	return r.show(c)
 }
+
+// linkTo is the line below that of a link, whose target didn't change.
+func linkTo(target string) string { return "    to: " + shownPath(target) + "\n" }
 
 // later is a file to read once the walk is over.
 func (r *reading) later(n *node, j job) error {
@@ -240,7 +247,7 @@ func (r *reading) turnedPaths() error {
 			state := r.trees[t].Paths[rel]
 			c := &pathChange{rel: rel, words: comma("not a file", turned.String())}
 			if to, link := strings.CutPrefix(state, "link "); link {
-				c.words, c.more = comma("link", turned.String()), "    to: "+shownPath(to)+"\n"
+				c.words, c.more = comma("link", turned.String()), linkTo(to)
 			} else if !strings.HasPrefix(state, "special ") {
 				f, err := wsfs.Open(r.roots[1], rel)
 				if err != nil {
@@ -324,18 +331,21 @@ func (r *reading) read(j *job) error {
 		return err
 	}
 	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: got.sides}
+	words, more, moved := said(metas[0], metas[1], r.owner)
 	if j.class >= gitLog {
+		dir, rest := r.trees[1].Roots.InGit(j.rel)
 		if got.same {
+			if moved {
+				r.part(dir).changed(rest)
+			}
 			return nil
 		}
-		dir, rest := r.trees[1].Roots.InGit(j.rel)
 		if r.part(dir).new(rest, j.objects); j.class == gitOwn || !got.hidden && got.text == "" {
 			return nil // it only lost lines
 		}
 		got.words = "log" // a task named the dirs that it is in, so its path can't start the line
 		return r.show(c)
 	}
-	words, more, moved := said(metas[0], metas[1], r.owner)
 	c.verb, c.more = "change", more
 	switch {
 	case metas[0] == nil:
