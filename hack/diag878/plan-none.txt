@@ -1,0 +1,30 @@
+# NAME mode SECONDS INTERVAL trace|- MB/s tuning
+base.hog hog 40 0.5 trace 0
+base.loop loop 75 0.5 trace 0
+dirty16.hog hog 40 0.5 trace 0 dirty 16
+dirty16.loop loop 75 0.5 trace 0 dirty 16
+dirty32.hog hog 40 0.5 trace 0 dirty 32
+dirty32.loop loop 75 0.5 trace 0 dirty 32
+pace.hog hog 40 0.5 trace 0 pace 100 8
+pace.loop loop 75 0.5 trace 0 pace 100 8
+canary.hog hog 40 0.5 trace 0 canary 20 0.02
+canary.loop loop 75 0.5 trace 0 canary 20 0.02
+iocost.hog hog 40 0.5 trace 0 iocost 20
+iocost.loop loop 75 0.5 trace 0 iocost 20
+bfq.hog hog 40 0.5 trace 0 bfq
+bfq.loop loop 75 0.5 trace 0 bfq
+rt.hog hog 40 0.5 trace 0 rt
+rt.loop loop 75 0.5 trace 0 rt
+memhigh.hog hog 40 0.5 trace 0 OPTS="-p MemoryHigh=64M"
+direct.base direct 40 0.5 trace 0
+s-base speed 0 0 - 0
+s-dirty16 speed 0 0 - 0 dirty 16
+s-dirty32 speed 0 0 - 0 dirty 32
+s-dirty64 speed 0 0 - 0 dirty 64
+s-pace speed 0 0 - 0 pace 100 8
+nr32rt.hog hog 40 0.5 trace 0 rt; nr 32
+nr32rt.loop loop 75 0.5 trace 0 rt; nr 32
+direct.nr32rt direct 40 0.5 trace 0 rt; nr 32
+nr16.hog hog 40 0.5 trace 0 nr 16
+nr16.loop loop 75 0.5 trace 0 nr 16
+direct.nr16 direct 40 0.5 trace 0 nr 16

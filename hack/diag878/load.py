@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""load.py NAME SECONDS INTERVAL [gate|loop|none] [-- systemd-run options]
+"""load.py NAME SECONDS INTERVAL [gate|loop|hog|direct|none] [-- systemd-run options]
 
 Sends auditd a taint.clear INTENT and its failed RESULT every INTERVAL seconds for SECONDS, as stage fill of
 hack/osplan-gate.sh does, while a writer works as the agent does there: 1 GiB blobs, git add, commit, push.
 gate: 2/0 is nearly full, three pushes. loop: no limit, pushes until SECONDS are over. none: no writer.
+hog: one writer fills files through the page cache as fast as it can. direct: the same past the page cache, 64 MiB at once.
 Writes /run/d878/NAME.json: each ACK, the stacks of auditd while one is slow, the disk's queue every 20 ms."""
 import json, os, random, socket, subprocess, sys, threading, time
 
@@ -128,7 +129,15 @@ while [ "$(cut -d. -f1 /proc/uptime)" -lt "$1" ]; do
 done
 """
 writer = None
-if mode != "none":
+if mode in ("hog", "direct"):
+    sh("rm -rf %s; mkdir -p %s && chown agentbox-git: %s" % (W, W, W))
+    how = ["--ioengine=psync", "--direct=0"] if mode == "hog" else ["--ioengine=libaio", "--direct=1", "--iodepth=64"]
+    writer = subprocess.Popen(["systemd-run", "--quiet", "--collect", "--pipe", "--wait", "--unit=d878-load", "--slice=d878.slice", "--uid=agentbox-git",
+                               "-p", "IOAccounting=yes", "-p", "MemoryAccounting=yes", "-p", "MemoryMax=700M", "-p", "MemorySwapMax=0", "-E", "LD_LIBRARY_PATH=/opt/bt/lib"] + extra +
+                              ["/opt/bt/fio", "--name=w", "--filename=%s/hog" % W, "--rw=write", "--bs=1M", "--size=3G", "--time_based", "--runtime=%d" % (seconds - 6),
+                               "--refill_buffers", "--buffer_compress_percentage=0", "--output-format=terse", "--terse-version=3"] + how,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+elif mode != "none":
     sh("rm -rf %s; mkdir -p %s && chown agentbox-git: %s" % (W, W, W))
     sh("runuser -u agentbox-git -- env HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null sh -c 'mkdir -p -m 0700 %s/git/d878 && { [ -d %s/git/d878/fill.git ] || git init -q --bare %s/git/d878/fill.git; }'" % (M, M, M))
     until = int(time.clock_gettime(time.CLOCK_BOOTTIME) + seconds - 8)
@@ -162,5 +171,8 @@ b = sorted(x for a in acks for x in (a[1], a[3]))
 q = lambda v, p: v[min(len(v) - 1, int(len(v) * p))] * 1000
 print("RUN %-22s acks %3d intent p50 %6.0f p90 %6.0f p99 %6.0f max %6.0f ms; all max %6.0f; over 1 s %d; nacks %d" % (
     name, len(i), q(i, .5), q(i, .9), q(i, .99), i[-1] * 1000, b[-1] * 1000, sum(x > 1 for x in b), nacks), flush=True)
+if mode in ("hog", "direct"):
+    f = [l for l in out.splitlines() if l.startswith("3;")]
+    out = "the writer: %.0f MB/s" % (int(f[0].split(";")[47]) * 1024 / 1e6) if f else out
 sec = [(s[2]) for s in samples]
-print("    wrote %d MB in %.0f s; writer: %s" % ((sec[-1] - sec[0]) * 512 / 1e6, samples[-1][0] - samples[0][0], out.strip().replace("\n", "\n            ")), flush=True)
+print("    %s: wrote %d MB in %.0f s; writer: %s" % (name, (sec[-1] - sec[0]) * 512 / 1e6, samples[-1][0] - samples[0][0], out.strip().replace("\n", "\n            ")), flush=True)

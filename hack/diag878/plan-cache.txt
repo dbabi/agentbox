@@ -1,0 +1,13 @@
+# NAME mode SECONDS INTERVAL trace|- MB/s tuning
+base.hog hog 60 2 trace 0
+base.loop loop 110 2 trace 0
+dirty16.hog hog 60 2 trace 0 dirty 16
+dirty16.loop loop 110 2 trace 0 dirty 16
+dirty32.hog hog 60 2 trace 0 dirty 32
+dirty32.loop loop 110 2 trace 0 dirty 32
+pace.hog hog 60 2 trace 0 pace 100 8
+pace.loop loop 110 2 trace 0 pace 100 8
+flush.hog hog 60 2 trace 0 dirty 32; flusher 32
+flush.loop loop 110 2 trace 0 dirty 32; flusher 32
+flushonly.hog hog 60 2 trace 0 flusher 32
+flushonly.loop loop 110 2 trace 0 flusher 32

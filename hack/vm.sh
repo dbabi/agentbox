@@ -117,6 +117,7 @@ run_qemu() {
   disk="format=qcow2,file=$(qopt "$DISK")${D878_CACHE:+,cache=$D878_CACHE}"
   [ -z "${AGENTBOX_BLKLOG:-}" ] ||
     disk="driver=blklogwrites,file.driver=qcow2,file.file.filename=$(qopt "$DISK"),log.driver=file,log.filename=$(qopt "$AGENTBOX_BLKLOG")"
+  [ -z "${D878_FAST:-}" ] || set -- -drive "if=none,id=d9,format=raw,file=$D878_FAST" -device nvme,drive=d9,serial=FAST0 "$@"
   firmware
   set -- -smp 4 -m "${AGENTBOX_VM_MEM:-4096}" -display none \
     -drive "if=none,id=d0,$disk" -device "$dev,drive=d0,serial=$SERIAL" \

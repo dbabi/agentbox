@@ -40,6 +40,10 @@ def stage(st):  # which part of the ACK a kernel stack belongs to
         part = "data"
         if has("mutex_lock", "rwsem", "down_write"):
             part = "lock of the inode"
+    elif has("btree_writepages", "write_one_eb"):  # the stack is cut off below: a log commit or a transaction commit
+        part = "metadata of a commit"
+    elif has("extent_writepage", "submit_one_bio", "extent_write_cache_pages"):
+        part = "data"
     elif has("btrfs_buffered_write", "btrfs_do_write_iter", "vfs_write", "pwrite"):
         part = "write()"
     else:
