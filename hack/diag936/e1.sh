@@ -5,7 +5,9 @@ O=$1; D=$(mktemp -d); IMG=${IMG:-/var/tmp/sb.img}; M=/mnt/sb; mkdir -p $M $O
 exec > >(tee -a $O/e1.txt) 2>&1
 uname -a; free -m; grep -E 'CONFIG_(LRU_GEN|LRU_GEN_ENABLED|TRANSPARENT_HUGEPAGE_ALWAYS|TRANSPARENT_HUGEPAGE_MADVISE|MEMCG|BTRFS_FS|HZ|PREEMPT.*)=' /boot/config-$(uname -r); cat /sys/kernel/mm/lru_gen/enabled; swapon --show
 for p in sbhog sbdrop sbhold; do gcc -O1 -o $D/$p $p.c || exit 1; done
-fresh() { umount $M 2>/dev/null; [ -z "${L:-}" ] || losetup -d $L; rm -f $IMG; truncate -s 3G $IMG; L=$(losetup -f --show $IMG); mkfs.btrfs -q -f $L; mount $L $M; }
+modprobe brd rd_nr=1 rd_size=2097152 || exit 1 # a RAM disk: a loop device's worker charges its own pages to the process that syncs
+L=/dev/ram0; blockdev --getsize64 $L
+fresh() { umount $M 2>/dev/null; mkfs.btrfs -q -f $L; mount $L $M; }
 cached() { python3 - "$1" "$2" <<'P'
 import ctypes,os,sys,struct
 f=os.open(sys.argv[1],os.O_RDONLY); r=struct.pack('QQ',int(sys.argv[2]),4096); s=ctypes.create_string_buffer(40)
@@ -38,4 +40,4 @@ for i in 1 2 3; do trial S$i-syncfs-drop-first syncfs 100M 65536 0 none; done
 for i in 1 2 3; do trial T$i-syncfs-drop-second syncfs 100M 67108864 0 none; done
 for i in 1 2 3; do trial U$i-syncfs-drop-both syncfs 100M "65536 67108864" 0 none; done
 for i in 1 2 3; do trial V$i-syncfs-drop-both-hold-first syncfs 100M "65536 67108864" 65536 none; done
-umount $M; losetup -d $L; rm -f $IMG
+umount $M
