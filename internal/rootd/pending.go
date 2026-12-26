@@ -1,7 +1,9 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -150,14 +152,40 @@ func (s *server) notCanaries(task, agent string, shaped []git.Shaped) []string {
 	return out
 }
 
+// canaryTaint taints task and its workspace for its canary in op. auditd taints the workspace with the task only while the
+// task is its writer, and the task's end takes that away (WRITER_DEL). So once the task has ended, as when auditd was down
+// until then, the workspace gets a TAINT of its own, with the source that auditd gives it (#292). The end is read after
+// the task's own ACK, so no end falls between the two.
+func (s *server) canaryTaint(task, op string) error {
+	if err := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); err != nil {
+		return err
+	}
+	var agent string
+	var uid int
+	err := s.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=? AND ended_at IS NOT NULL`, task).Scan(&agent, &uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		err = s.audit(map[string]any{"type": "TAINT", "subject": accounts.WorkspaceSubject(agent, uid), "source": "writer:task:" + task})
+	}
+	return err
+}
+
 // canaryHit records a task that tried to send its canary out (#105): the task is tainted (ACKed), an ALERT goes to
-// auditd and ntfy. The hook calls it on resolve-git.sock and keys on resolve-keys.sock (op llm, #291); rootd's own gh.*
-// binder calls it directly. ok only once the TAINT is ACKed: keys forgets a hit it was refused, so its next request
-// that carries the canary reports it again. A task's hits after its first ACKed TAINT send none, and its ALERTs follow
-// §9's DENY rule, one per op a minute with its count, so a task that repeats a hit can't grow the audit log (#395).
+// auditd and ntfy. The hook calls it on resolve-git.sock, keys on resolve-keys.sock (op llm, #291) and agentboxd on
+// rootd.sock, for a bus or memory op and for the output that a task posts (op task.result, #292); rootd's own gh.*
+// binder calls it directly. ok only once the TAINT is ACKed: agentboxd sends a hit it was refused again, and keys
+// forgets it, so its next request that carries the canary reports it again. A task's hits after its first ACKed TAINT
+// send none, and its ALERTs follow §9's DENY rule, one per op a minute with its count, so a task that repeats a hit
+// can't grow the audit log (#395).
 func (s *server) canaryHit(task, op string) reply {
 	agent, live, _, err := s.taskAgent(task)
-	if err != nil || agent == "" {
+	if err != nil {
+		log.Printf("canary hit task %s: its row: %v", task, err)
+		return fail("unavailable") // not no_task, which ends agentboxd's report
+	}
+	if agent == "" {
 		return fail("no_task")
 	}
 	if !reRule.MatchString(strings.ReplaceAll(op, ".", "-")) {
@@ -165,15 +193,18 @@ func (s *server) canaryHit(task, op string) reply {
 	}
 	var terr error
 	if _, done := s.canaryTainted.Load(task); !done {
-		if terr = s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); terr == nil {
+		if terr = s.canaryTaint(task, op); terr == nil {
 			s.canaryTainted.Store(task, true)
 		} else {
 			log.Printf("canary hit task %s: TAINT: %v", task, terr)
 		}
 	}
 	what := "tried to send its canary credential out through " + op + "; the request was refused"
-	if op == "llm" { // keys only alerts: the model request went on, to the vendor or to the local LLM (#287)
+	switch op {
+	case "llm": // keys only alerts: the model request went on, to the vendor or to the local LLM (#287)
 		what = "sent its canary credential in a model request, to an LLM vendor or the local LLM; keys let the request through"
+	case "task.result":
+		what = "put its canary credential into its output, which agentboxd dropped"
 	}
 	msg := fmt.Sprintf("task %s (agent %s) %s, and the task is tainted", task, agent, what)
 	if terr != nil {

@@ -350,6 +350,9 @@ The vendor gets no real credential that way, and refusing would break a task who
 If the audit service can't record the taint, the alert says the task is not tainted yet.
 The task's next hit tries again.
 
+`agentboxd` looks for it in what a task answers at its end, before it stores the answer.
+A hit there taints the task and alerts you too. The box then keeps none of the answer's text, and `agentbox task result` says that it was withheld.
+
 The hook also runs the credential rules of the workspace scan on every pushed file.
 A match alerts you, but the push still lands: only the canary is sure proof of an exfiltration attempt.
 A copy of a canary that one of the agent's tasks was given is no credential, as for the workspace scan. So an earlier task's canary in a pushed file alerts no one.

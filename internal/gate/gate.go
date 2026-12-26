@@ -9,7 +9,8 @@
 // stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
 // (task.list_live), so a running task survives an agentboxd restart (§2.1).
 //
-// shortcut: no agentboxd-executed ops (bus, memory: weeks 7-8).
+// The ops that agentboxd runs itself, the bus's and memory's, go through one path (own.go, #292), each once its handler is
+// there. One without a handler is UNKNOWN_OP.
 package gate
 
 import (
@@ -94,8 +95,12 @@ type Server struct {
 	Busy func(task string, c net.Conn, limit int64)
 	// CLIs are the agent CLIs dispatch accepts.
 	CLIs []string
-	// Taint sends one record on agentboxd's auditd producer socket and returns nil only on its ACK (task.taint_self).
-	Taint func(rec map[string]any) error
+	// Audit sends one record on agentboxd's auditd producer socket and returns nil only on its ACK (audit.Send):
+	// task.taint_self's, and those of agentboxd's own ops (own.go). nil: none is sent.
+	Audit func(rec map[string]any) error
+	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
+	// says that memory.db can't be read now. nil, until memory sets it (#34), is such an error.
+	FactHolds func(id string) (bool, error)
 	// Purge, if set, answers rootd's cache.purge{agent}: the proxy's Go module cache (§6.2). Unset, it is an unknown call.
 	Purge func(agent string) error
 	// Revoked, if set, runs after a revoke has closed the task's socket and connections (the cache's fills, §6.2).
@@ -123,6 +128,8 @@ type Server struct {
 	// #746): every other named app is the executor's own. The hook only takes permits away, so the gates can still
 	// check what Cedar's missing permit gives, which no real request can get now.
 	MissingApps []string
+	// PadLog, on a test box, is the file that gets a line for each reply the gate holds to a floor (AGENTBOX_TEST_PAD_LOG).
+	PadLog string
 	// Decide is Cedar's decision for one resource; nil: (*policy.Set).Authorize. Tests stub it.
 	Decide func(set *policy.Set, in policy.Input) policy.Decision
 	// Risk is decide's verdict on a side-effect op of a clean task (decide.Client.Risk, §5.5, #31). nil: no decide, as
@@ -137,9 +144,17 @@ type Server struct {
 	state *bus.DB
 	parts []storePart
 	owed  []string // the tasks whose task.stop Keep sends again: those in bus.Stops, and live ones whose row is final
-	// the pauses before a task.stop, and an end, that didn't get through go out again, and the most that a start waits for
-	// each write of its row; tests shorten them
-	stopEvery, endEvery, storeWait time.Duration
+	// the pauses before a task.stop, an end, and a RESULT or a canary report that didn't get through go out again, and the
+	// most that a start waits for each write of its row; tests shorten them
+	stopEvery, endEvery, oweEvery, storeWait time.Duration
+
+	ownMu     sync.Mutex
+	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)
+	factMu    sync.Mutex     // the write of one op on memory, until its row says whether it wrote
+	resultsMu sync.Mutex     // one round of sendResults
+	hitsMu    sync.Mutex
+	hits      map[bus.Hit]chan struct{} // the canary reports that rootd doesn't have yet (canary.go)
+	owedHits  []bus.Hit                 // those from before a restart
 }
 
 // MaxPrompt is the longest prompt dispatch takes, as PromptLen counts it. The dispatch line on svc-gate.sock, which
@@ -176,6 +191,9 @@ type task struct {
 	// socket file it bound.
 	app  int
 	sock os.FileInfo
+	// ctx ends with the task: a handler that waits (own.go) stops then
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
@@ -433,11 +451,14 @@ func (t *task) bind(gid uint32, group string) error {
 		return err
 	}
 	t.ln = ln
+	t.ctx, t.cancel = context.WithCancel(context.Background())
 	return nil
 }
 
-// end unlinks t's socket and closes it and every connection it accepted.
+// end ends each handler that waits, first, so that no op begins to write from here on (effect), and then unlinks t's socket and
+// closes it and every connection it accepted.
 func (t *task) end() {
+	t.cancel()
 	os.Remove(t.path)
 	t.ln.Close()
 	t.mu.Lock()
@@ -549,10 +570,11 @@ func (s *Server) refused(t *task, d ops.Denial) ops.Denial {
 // call is one JSON-RPC request on task t's socket. The task and agent come from the socket, never the request, and rootd
 // takes the chain from its own registry row (§4.2): params are only the op's args, and the registry schema refuses any
 // field it doesn't declare. Past the registry and schema checks Cedar decides it (§5.2), but for taskrun's own calls,
-// an op no agent may call and one agentboxd doesn't run yet. A Read or Coordination Deny is the gate's answer, at its
-// reply floor; a Safe, live or os request goes to rootd with Cedar's outcome whatever it is, and one that fails the
-// schema or whose line is past its cap with outcome run, so rootd sees each of their denials (the witness check, §5.6,
-// #615). Each carries the length of its line, which the floor holds to the same cap.
+// an op no agent may call and one agentboxd doesn't run yet. An op that agentboxd runs itself goes on in runOwn (own.go).
+// Of the others, which rootd runs, a Read or Coordination Deny is the gate's answer, at its reply floor; a Safe, live or
+// os request goes to rootd with Cedar's outcome whatever it is, and one that fails the schema or whose line is past its
+// cap with outcome run, so rootd sees each of their denials (the witness check, §5.6, #615). Each carries the length of
+// its line, which the floor holds to the same cap.
 func (s *Server) call(t *task, line []byte) []byte {
 	b := s.answer(t, line)
 	if observeCall != nil {
@@ -565,7 +587,25 @@ func (s *Server) call(t *task, line []byte) []byte {
 // recorder checks every reply with the in-task checks (#26, X-G2).
 var observeCall func(line, reply []byte)
 
-func (s *Server) answer(t *task, line []byte) []byte {
+// rootdReply is rootd's answer to a task.op.
+type rootdReply struct {
+	OK     bool            `json:"ok"`
+	OpID   string          `json:"opId"`
+	Result json.RawMessage `json:"result"`
+	Denial json.RawMessage `json:"denial"`
+}
+
+// taskOp is the task.op that rootd gets for task t's op o with args, decided under set: the caller puts Cedar's outcome in
+// cedar, which is run until then. line is the length of the request's line.
+func taskOp(t *task, o ops.Op, args any, set *policy.Set, line int, receipt time.Time) (fwd, cedar map[string]any) {
+	// taintEpochs: the taint Cedar's context read, which rootd's floor compares with its own (#639); none with no read
+	cedar = map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest(), "taintEpochs": map[string]int64{}}
+	// receivedAt, the receipt in Unix ms rounded up: rootd's 2 s floor counts from it, so decide's time doesn't show (#31)
+	return map[string]any{"op": "task.op", "name": o.Name, "args": args, "task": t.id, "agent": t.agent, "cedar": cedar, "lineLen": line,
+		"receivedAt": (receipt.UnixMicro() + 999) / 1000}, cedar
+}
+
+func (s *Server) answer(t *task, line []byte) (reply []byte) {
 	receipt := time.Now()
 	var r rpcReq
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -576,8 +616,12 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	if r.JSONRPC != "2.0" || !rpcID.Match(r.ID) {
 		return rpcError(nil, -32600, "invalid request", nil)
 	}
-	if r.Method == "ask.quote" || r.Method == "ask.batch" {
-		defer hold(ops.Denial{}, r.Method, receipt) // every reply, the gate's own refusals too (§5.2 Quotes, Batches)
+	if r.Method == "ask.quote" || r.Method == "ask.batch" { // every reply, the gate's own refusals too (§5.2 Quotes, Batches)
+		defer func() {
+			var e struct{ Error struct{ Data ops.Denial } }
+			json.Unmarshal(reply, &e)
+			s.hold(e.Error.Data, r.Method, receipt)
+		}()
 	}
 	// gd logs and returns one of the gate's own denials; rule says why, for the journal only (a denial carries a rule
 	// only for Cedar, §5.6 leak rule 5).
@@ -611,23 +655,19 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	if aerr != nil && !(floorClass && o.Rootd) {
 		return gd(aerr.Denial(o.Name, "gate"), "gate.schema")
 	}
+	if own[o.Name] != nil {
+		return s.runOwn(t, r, o, args, len(line), receipt, gd)
+	}
 	if !o.Rootd {
 		return gd(ops.Deny(ops.UnknownOp, "", ops.Slots{By: "gate"}), "gate.not_built")
 	}
-	// No gate code says rootd is unreachable: the task gets what its own forwarder shows for an unreachable gate.
-	unavailable := func(rule string) []byte {
-		return gd(ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{Op: o.Name, By: "forwarder"}), rule)
-	}
+	unavailable := func(rule string) []byte { return gd(noGate(o.Name), rule) }
 	set := s.Policy.Load() // the request's one policy set: Cedar's outcome and the digest rootd checks come from it
 	if set == nil {
 		log.Printf("task %s %s: no Cedar policy set", t.id, o.Name)
 		return unavailable("gate.no_policy")
 	}
-	// taintEpochs: the taint Cedar's context read, which rootd's floor compares with its own (#639); none with no read
-	cedar := map[string]any{"outcome": string(policy.Run), "cause": "", "denial": nil, "policyDigest": set.Digest(), "taintEpochs": map[string]int64{}}
-	// receivedAt, the receipt in Unix ms rounded up: rootd's 2 s floor counts from it, so decide's time doesn't show (#31)
-	fwd := map[string]any{"op": "task.op", "name": o.Name, "args": r.Params, "task": t.id, "agent": t.agent, "cedar": cedar, "lineLen": len(line),
-		"receivedAt": (receipt.UnixMicro() + 999) / 1000}
+	fwd, cedar := taskOp(t, o, r.Params, set, len(line), receipt)
 	// refusal relays rootd's denial, only if it passes the in-task check for this request (§5.6 Integrity), and sent as
 	// Deny encodes it: the bytes rootd built, with no repeated or case-folded key that another reader would read apart
 	refusal := func(rep []byte, raw json.RawMessage) []byte {
@@ -640,7 +680,7 @@ func (s *Server) answer(t *task, line []byte) []byte {
 	}
 	if aerr == nil && !over {
 		sn := s.snapshot(t, set)
-		d := s.price(t, o, args, sn, false, false)
+		d := s.price(t, o, args, sn, false)
 		cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
 		if sn.view.epochs != nil {
 			cedar["taintEpochs"] = sn.view.epochs
@@ -649,27 +689,29 @@ func (s *Server) answer(t *task, line []byte) []byte {
 			den := s.cedarDenial(t, o, r.Params, d)
 			if !floorClass {
 				if o.Name != "ask.quote" { // held to its reply's floor already
-					hold(den, o.Name, receipt)
+					s.hold(den, o.Name, receipt)
 				}
 				return denied(r.ID, den)
 			}
 			cedar["denial"] = den
 		}
+		var err error
 		switch o.Name {
 		case "ask.quote":
-			fwd["itemsCedar"] = s.priceItems(t, args, sn, false)
+			fwd["itemsCedar"], err = s.priceItems(t, args, sn, false)
 		case "ask.batch":
-			fwd["membersCedar"] = s.priceItems(t, args, sn, true)
+			fwd["membersCedar"], err = s.priceItems(t, args, sn, true)
+		}
+		if err != nil {
+			log.Printf("task %s %s: %v", t.id, o.Name, err)
+			return unavailable("gate.store")
 		}
 		if s.decides(o, sn, d) {
 			// resolveOnly first (#31): a miss leaves at rootd's receipt + 200 ms, and decide never sees it
 			ro := maps.Clone(fwd)
 			ro["resolveOnly"], ro["cedar"] = true, maps.Clone(cedar)
 			rep, err := s.Forward(ro)
-			var rr struct {
-				OK     bool            `json:"ok"`
-				Denial json.RawMessage `json:"denial"`
-			}
+			var rr rootdReply
 			switch {
 			case err != nil:
 				log.Printf("task %s %s: rootd: %v", t.id, o.Name, err)
@@ -683,7 +725,7 @@ func (s *Server) answer(t *task, line []byte) []byte {
 			v := s.risk(t, o, args, receipt)
 			if v.Risk >= decide.Escalate {
 				// priced again with riskEscalated, and the stricter outcome stands (Appendix D)
-				if e := policy.Strictest(d, s.price(t, o, args, sn, false, true)); e != d {
+				if e := policy.Strictest(d, s.price(t, o, args, sn, true)); e != d {
 					d = e
 					cedar["outcome"], cedar["cause"] = string(d.Outcome), d.Cause
 					if d.Outcome == policy.Deny {
@@ -701,12 +743,7 @@ func (s *Server) answer(t *task, line []byte) []byte {
 		log.Printf("task %s %s: rootd: %v", t.id, o.Name, err)
 		return unavailable("gate.rootd_unreachable")
 	}
-	var rr struct {
-		OK     bool            `json:"ok"`
-		OpID   string          `json:"opId"`
-		Result json.RawMessage `json:"result"`
-		Denial json.RawMessage `json:"denial"`
-	}
+	var rr rootdReply
 	if json.Unmarshal(rep, &rr) != nil {
 		return unavailable("gate.rootd_reply")
 	}
@@ -796,10 +833,7 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		if r.Params == nil || d.Decode(&p) != nil || p.Source != TaintSelfSource {
 			return rpcError(r.ID, -32602, "invalid params", nil)
 		}
-		if s.Taint == nil {
-			return rpcError(r.ID, -32001, "taint not recorded", nil)
-		}
-		if err := s.Taint(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": TaintSelfSource}); err != nil {
+		if err := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": TaintSelfSource}); err != nil {
 			log.Printf("task %s: task.taint_self: %v", t.id, err)
 			return rpcError(r.ID, -32001, "taint not recorded", nil)
 		}
@@ -857,6 +891,12 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		}
 	}
 	tainted := s.taintOf(t.id).tainted // read after the post came in: a taint from now on is of nothing that is in it
+	if canary.Scan([]byte(result.Output), t.canary) {
+		// it would go to the task that sent this one. Dropped whole: an encoded canary has no clean edge to cut at
+		log.Printf("task %s: its output held its planted credential, so none of it is stored", t.id)
+		s.canaryHit(t.id, r.Method)
+		result.Output, result.Withheld, tainted = "", true, true
+	}
 	var first bool
 	if err := s.state.Write(context.Background(), func(tx *sql.Tx) (err error) {
 		if first, err = s.end(tx, t.id, state, ""); err != nil {
@@ -908,6 +948,12 @@ func (s *Server) Rebind(list []byte) error {
 		err := s.restarted(live)
 		if err == nil {
 			s.owed, err = bus.Stops(s.state.Read())
+		}
+		if err == nil {
+			s.owedHits, err = bus.Hits(s.state.Read())
+		}
+		if err == nil {
+			err = s.restartedOps()
 		}
 		if err != nil {
 			return err
