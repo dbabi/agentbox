@@ -482,6 +482,7 @@ func TestAuditExport(t *testing.T) {
 // triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
 // adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
 // adds the kernel's. #951 adds each agent's taint, once the box has an agent.
+// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -499,7 +500,7 @@ func TestStatusReply(t *testing.T) {
 	b, _ := json.Marshal(rep)
 	model := `{"bytes":675710816,"decide":"inactive","name":"Qwen2.5-0.5B-Instruct Q8_0","sha256":"` + llm.ModelSHA256 + `","state":"missing","task":"inactive","url":"` + llm.ModelURL + `"}`
 	clis := `{"claude":{"floor":"` + taskrun.CLIFloors["claude"] + `","state":"not seen"},"codex":{"floor":"` + taskrun.CLIFloors["codex"] + `","state":"not seen"},"opencode":{"floor":"` + taskrun.CLIFloors["opencode"] + `","state":"not seen"}}`
-	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","state":"off"},"image":{"image":"stub","state":"test image"},"kernel":{"agents":"may start","floor":"` +
+	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","speed":"unknown: agentboxd gave no answer: service not installed","state":"off","why":"its socket is missing"},"image":{"image":"stub","state":"test image"},"kernel":{"agents":"may start","floor":"` +
 		kernelfloor.Minimum + `","lists":"none read","running":"` + genKernel + `"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
 		ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)

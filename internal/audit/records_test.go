@@ -20,8 +20,8 @@ func TestAlertReasons(t *testing.T) {
 	b := newBox(t)
 	var logged []string
 	b.s.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
-	if len(alertKeys) != 18 {
-		t.Fatalf("%d milestone 7 ALERT reasons, want 18", len(alertKeys))
+	if len(alertKeys) != 19 {
+		t.Fatalf("%d milestone 7 ALERT reasons, want 19", len(alertKeys))
 	}
 	rec := func(reason string, keys []string) string {
 		m := map[string]any{"type": "ALERT", "reason": reason}
