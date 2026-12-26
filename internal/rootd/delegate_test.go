@@ -32,9 +32,8 @@ import (
 	"agentbox/internal/rootd/resolve"
 )
 
-// busRig is gitRig's rootd with bus.task.send in its handlers, where #33 puts it, a second agent, codex, and stubs for what
-// a start runs. The test stands in for agentboxd: its calls are lines on rootd.sock, and a child is a real send that a real
-// task.start took up.
+// busRig is gitRig's rootd with a second agent, codex, and stubs for what a start runs. The test stands in for agentboxd:
+// its calls are lines on rootd.sock, and a child is a real send that a real task.start took up.
 type busRig struct {
 	*gitRig
 	dir  string
@@ -73,7 +72,6 @@ func newBusRig(t *testing.T) *busRig {
 	if gateSock != nil {
 		b.gate = gateSock(t, s)
 	}
-	s.handlers = map[string]func(taskRow, map[string]any, cedarOutcome, string) reply{"bus.task.send": s.busSend}
 	s.audit = func(rec map[string]any) error {
 		b.bmu.Lock()
 		f := b.onAudit
@@ -481,9 +479,8 @@ func TestSendRules(t *testing.T) {
 	b.send(t, human(1), to("codex", "asks", 1))
 }
 
-// A task.op of a server with no handler for it is FLOOR_NEVER{never_available}, as every op with no executor, and a handler
-// runs only past the quota fence. Cedar's word comes first, for the list of the agents too: its Deny, and BUSY for one that
-// another policy set gave.
+// A send runs only past the quota fence. Cedar's word comes first, for the list of the agents too: its Deny, and BUSY for
+// one that another policy set gave.
 func TestSendOrder(t *testing.T) {
 	b := newBusRig(t)
 	p := b.human(t, "claude", 0, "")
@@ -515,10 +512,6 @@ func TestSendOrder(t *testing.T) {
 		if got := fmt.Sprintf("%s{%s} %s", d.Code, d.What, d.By); got != c.want {
 			t.Errorf("%s, cedar %s: %s, want %s", c.r.Name, c.cedar, got, c.want)
 		}
-	}
-	b.s.handlers = nil // until #33
-	if d := denialIn(t, req.Name, to("codex"), b.line(t, req)); d.Code != "FLOOR_NEVER" || d.What != "never_available" {
-		t.Errorf("no handler: %s", d.JSON())
 	}
 	if l := b.left(); l.delegations != 0 || l.intents != 0 {
 		t.Errorf("the refused sends left %+v", l)
@@ -1199,6 +1192,45 @@ func TestAgentsListAndRemoval(t *testing.T) {
 	}
 	if why := b.start(t, others, "zed", "parent:"+p); why != "" {
 		t.Errorf("zed's: %s", why)
+	}
+}
+
+// #33: agentbox task show names each task that a task sent, the oldest first, with rootd's own state of it: one that no
+// start took up counts as a child too (mayStart), so it is there. A child's child isn't, and a task that sent nothing has no
+// list.
+func TestShowChildren(t *testing.T) {
+	b := newBusRig(t)
+	b.agent(t, "abe")
+	show := func(id string) (l []string) {
+		t.Helper()
+		var v TaskShow
+		if err := json.Unmarshal(encode(b.s.handle(sockAdmin, peer{}, request{Op: "task.show", ID: id})), &v); err != nil || !v.OK {
+			t.Fatalf("task show %s: %+v, %v", id, v, err)
+		}
+		for _, c := range v.Children {
+			l = append(l, c.Task+" "+c.Agent+" "+c.State)
+		}
+		return l
+	}
+	p := b.human(t, "claude", 0, "")
+	failed := b.child(t, p, to("codex"))
+	b.stop(t, failed, "failed")
+	runs := b.child(t, p, to("abe"))
+	waits, _ := b.send(t, p, to("claude"))
+	below := b.child(t, runs, to("codex"))
+	want := []string{failed + " codex failed", runs + " abe running", waits + " claude not_started"}
+	if got := show(p); !slices.Equal(got, want) {
+		t.Errorf("the parent's children %q, want %q", got, want)
+	}
+	if got := show(runs); !slices.Equal(got, []string{below + " codex running"}) {
+		t.Errorf("the child's children %q", got)
+	}
+	if got := show(below); got != nil {
+		t.Errorf("%s sent nothing, and has %q", below, got)
+	}
+	b.stop(t, p, "completed") // it ends every task below
+	if got := show(p); !slices.Equal(got, []string{want[0], runs + " abe parent_stopped", want[2]}) {
+		t.Errorf("after the parent's end: %q", got)
 	}
 }
 

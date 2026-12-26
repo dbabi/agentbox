@@ -46,10 +46,10 @@ type childReq struct {
 	asks, deadline int64
 }
 
-// busSend is bus.task.send (§7), a handler (server.handlers): rootd writes the delegation that agentboxd starts the child
-// with. The rules (mayStart) run on the read pool first, so a task that repeats a refused call adds no INTENT, and again
-// in the transaction that writes the rows. That transaction holds the op's RESULT too (audit_outbox), so a delegation and
-// its record are there together or not at all; the RESULT is sent in the background, as task.stop's records are.
+// busSend is bus.task.send (§7): rootd writes the delegation that agentboxd starts the child with. The rules (mayStart) run
+// on the read pool first, so a task that repeats a refused call adds no INTENT, and again in the transaction that writes the
+// rows. That transaction holds the op's RESULT too (audit_outbox), so a delegation and its record are there together or not
+// at all; the RESULT is sent in the background, as task.stop's records are.
 func (s *server) busSend(row taskRow, args map[string]any, cedar cedarOutcome, digest string) reply {
 	o, _ := ops.Lookup("bus.task.send")
 	if rep := s.ownRead(o.Name, cedar, digest); rep != nil {
