@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/ops"
@@ -418,24 +419,41 @@ func TestConnectFull(t *testing.T) {
 	if ds := Recent(rec.Log, 10); len(ds) != 0 {
 		t.Fatalf("a refusal asked again was logged: %+v", ds)
 	}
-	f.Retry = 300 * time.Millisecond
+	f.Retry = BrokerRetry
+	ask := func() (line string, took time.Duration) {
+		synctest.Test(t, func(t *testing.T) { // the clock goes on only while the forwarder waits for its next try
+			c, s := net.Pipe()
+			start := time.Now()
+			go f.tunnel(hijacked{conn: s}, httptest.NewRequest(http.MethodConnect, "ok.example:443", nil))
+			b, _ := io.ReadAll(c)
+			line, _, _ = strings.Cut(string(b), "\r\n")
+			took = time.Since(start)
+		})
+		return line, took
+	}
 	full.Store(1 << 30)
-	start := time.Now()
-	c, _, line = connect()
-	c.Close()
-	if line != "HTTP/1.1 429 agentbox CAP_REACHED (run: agentbox why)\r\n" || time.Since(start) < 300*time.Millisecond {
-		t.Fatalf("a socket that stays full: %q after %v", line, time.Since(start))
+	line, took := ask() // tries at 0, 0.1, 0.3, 0.7 and 1.5 s, and then each second
+	if line != "HTTP/1.1 429 agentbox CAP_REACHED (run: agentbox why)" || refused.Load() != 2+9 || took != 5500*time.Millisecond {
+		t.Fatalf("a socket that stays full: %q after %d tries in %v", line, refused.Load()-2, took)
 	}
 	if ds := Recent(rec.Log, 10); len(ds) != 1 || ds[0].Code != "CAP_REACHED" {
 		t.Fatalf("log: %+v", ds)
 	}
 	// a proxy that closes with no reply, as it does past 64 refusals at once: asked again, then the forwarder's own 503
 	closeAll.Store(true)
-	c, _, line = connect()
-	c.Close()
-	if line != "HTTP/1.1 503 agentbox BROKER_UNAVAILABLE (run: agentbox why)\r\n" {
-		t.Fatalf("no reply: %q", line)
+	if line, took = ask(); line != "HTTP/1.1 503 agentbox BROKER_UNAVAILABLE (run: agentbox why)" || took != 5500*time.Millisecond {
+		t.Fatalf("no reply: %q after %v", line, took)
 	}
+}
+
+// hijacked is the server's end of a client's connection, for a handler that takes it over.
+type hijacked struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (h hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
 }
 
 // R193: a client that hangs up or times out before the broker answers leaves no BROKER_UNAVAILABLE in the log and no

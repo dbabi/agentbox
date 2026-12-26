@@ -227,8 +227,13 @@ func TestAdmission(t *testing.T) {
 	h1, h2 := dial(t, sock), dial(t, sock)
 	post(h1, "/hold", "", nil)
 	post(h2, "/hold", "", nil)
-	<-held
-	<-held
+	for range 2 {
+		select {
+		case <-held:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the handler has not got both held requests")
+		}
+	}
 	c = dial(t, sock)
 	post(c, "/x", "", nil)
 	if st, w := reply(t, c); st != 429 || w != "connections" {

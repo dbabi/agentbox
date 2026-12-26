@@ -1001,7 +1001,7 @@ func TestHeadCapMemory(t *testing.T) {
 		slow := pre + strings.Repeat("a", maxHead-1-len(pre)) // a byte short of the cap, with no end
 		runtime.GC()
 		runtime.ReadMemStats(&m0)
-		cs := make([]net.Conn, MaxConns)
+		cs, start := make([]net.Conn, MaxConns), time.Now()
 		for i := range cs {
 			c, s := net.Pipe()
 			defer c.Close()
@@ -1024,8 +1024,8 @@ func TestHeadCapMemory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d := denied(t, resp, 408, "CAP_REACHED"); d.What != "header_timeout" {
-				t.Fatalf("a head held a byte short of the cap: %s", d.What)
+			if d := denied(t, resp, 408, "CAP_REACHED"); d.What != "header_timeout" || time.Since(start) != headTimeout {
+				t.Fatalf("a head held a byte short of the cap: %s after %v", d.What, time.Since(start))
 			}
 		}
 	})

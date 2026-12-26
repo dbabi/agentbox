@@ -178,7 +178,8 @@ func (x *fixture) fills(result string) []map[string]any {
 	return r
 }
 
-// downloading starts a fill that would take a minute, and returns once upstream has its request. st gets its status.
+// downloading starts a fill that would take a minute, and returns once upstream has its request. x.up.Slow(0, 0) lets it
+// go on. st gets its status.
 func (x *fixture) downloading(t *testing.T, task, agent, line string) (st chan int) {
 	t.Helper()
 	x.up.Log()
@@ -495,24 +496,15 @@ func TestByteCapAndSlotWait(t *testing.T) {
 
 	y := newFixture(t)
 	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
-	s, _ := y.c.store("ga")
-	y.up.Slow(time.Second, 0)
-	slow := make(chan int)
-	go func() { st, _ := y.do(t, "T1", "ga", zipA); slow <- st }()
-	for i := 0; len(s.slots) == 0; i++ {
-		if i == 200 {
-			t.Fatal("the slow fill never took the slot")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	slow := y.downloading(t, "T1", "ga", zipA)
 	t0 := time.Now()
-	if st, _ := y.do(t, "T1", "ga", modA); st != 404 || time.Since(t0) < 100*time.Millisecond || time.Since(t0) > 900*time.Millisecond {
+	if st, _ := y.do(t, "T1", "ga", modA); st != 404 || time.Since(t0) < 100*time.Millisecond || time.Since(t0) > 30*time.Second {
 		t.Errorf("a fill with no slot within the wait: %d after %v", st, time.Since(t0))
 	}
+	y.up.Slow(0, 0) // the slow fill goes on
 	if st := <-slow; st != 200 {
 		t.Errorf("the slow fill: %d", st)
 	}
-	y.up.Slow(0, 0)
 	if st, _ := y.do(t, "T1", "ga", modA); st != 200 {
 		t.Errorf("once the slot is free: %d", st)
 	}
@@ -1172,19 +1164,11 @@ func TestFailedFillsAudited(t *testing.T) {
 	// no fill slot within the wait
 	y := newFixture(t)
 	y.lim.Slots, y.lim.SlotWait = 1, 100*time.Millisecond // the store takes its slots when it opens
-	s, _ := y.c.store("ga")
-	y.up.Slow(time.Second, 0)
-	slow := make(chan int)
-	go func() { st, _ := y.do(t, "T1", "ga", zipA); slow <- st }()
-	for i := 0; len(s.slots) == 0; i++ {
-		if i == 200 {
-			t.Fatal("the slow fill never took the slot")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	slow := y.downloading(t, "T1", "ga", zipA)
 	if st, _ := y.do(t, "T1", "ga", modA); st != 404 {
 		t.Errorf("a fill with no slot within the wait: %d", st)
 	}
+	y.up.Slow(0, 0) // the slow fill goes on
 	if st := <-slow; st != 200 {
 		t.Errorf("the slow fill: %d", st)
 	}
@@ -1195,7 +1179,6 @@ func TestFailedFillsAudited(t *testing.T) {
 	}
 
 	// a checksum database lookup that fails (its notes don't verify with this key), in a store with no tree state yet
-	y.up.Slow(0, 0)
 	y.c.cfg.Key = SumKey
 	if st, _ := y.do(t, "T2", "gb", zipA1); st != 404 {
 		t.Errorf("a failed lookup: %d", st)

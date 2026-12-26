@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/ops"
@@ -426,10 +427,22 @@ func TestFilterFull(t *testing.T) {
 	if st, b := x.get(t, "/example.com/m/@v/v1.0.0.zip"); st != 200 || b != "zipbytes" || x.p.refused.Load() != 3 {
 		t.Fatalf("past 3 refusals: %d %q, %d refused", st, b, x.p.refused.Load())
 	}
+	x.p.full.Store(1 << 30)
+	synctest.Test(t, func(t *testing.T) { // the clock goes on only while the filter waits for its next try
+		n, start := x.p.refused.Load(), time.Now()
+		c, _, resp, err := (&Filter{Dial: x.f.Dial}).open(context.Background(), "GET /x HTTP/1.1\r\n\r\n", http.MethodGet)
+		if err != nil || !ops.Full(resp) {
+			t.Fatalf("a socket that stays full: %v, %v", resp, err)
+		}
+		c.Close()
+		// at 0, 0.1, 0.3, 0.7 and 1.5 s, and then each second
+		if n, d := x.p.refused.Load()-n, time.Since(start); n != 9 || d != 5500*time.Millisecond {
+			t.Errorf("a socket that stays full: %d tries in %v", n, d)
+		}
+	})
 	defer func(d time.Duration) { FullRetry = d }(FullRetry)
 	FullRetry = 300 * time.Millisecond
-	x.p.full.Store(1 << 30)
-	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() < 5 {
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 {
 		t.Fatalf("a socket that stays full: %d, %d refused", st, x.p.refused.Load())
 	}
 	FullRetry = 20 * time.Second // what one more give-up would take

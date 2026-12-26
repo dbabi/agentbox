@@ -120,10 +120,11 @@ func TestWitnessLateDrain(t *testing.T) {
 		t.Errorf("a reader that comes after Drain: %+v", r)
 	}
 
-	if _, err := pw.WriteString(strings.Repeat(line, 100)); err != nil {
+	more := strings.Repeat(line, 20) // more than one read takes, and less than the smallest pipe holds, 4 KiB
+	if _, err := pw.WriteString(more); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := io.ReadAll(&fifo{pr, 1}); err != nil || len(b) == 0 || len(b) == 100*len(line) {
+	if b, err := io.ReadAll(&fifo{pr, 1}); err != nil || len(b) == 0 || len(b) == len(more) {
 		t.Errorf("a reader with 1 byte left to take: %d bytes, %v", len(b), err)
 	}
 }

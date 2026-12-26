@@ -172,13 +172,18 @@ func standin(t *testing.T, answer func(decidetest.Request) []byte) (*Client, *de
 }
 
 // direct is a transport that calls the handler itself. A synctest bubble's clock never goes on while a call waits on a
-// socket.
+// socket. As on a socket, a request whose context ends returns while the handler works on.
 type direct struct{ http.Handler }
 
 func (d direct) RoundTrip(r *http.Request) (*http.Response, error) {
-	w := httptest.NewRecorder()
-	d.ServeHTTP(w, r)
-	return w.Result(), nil
+	w, done := httptest.NewRecorder(), make(chan struct{})
+	go func() { defer close(done); d.ServeHTTP(w, r) }()
+	select {
+	case <-done:
+		return w.Result(), nil
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
 }
 
 // bubbled is a Client of h for a synctest bubble.
@@ -195,19 +200,31 @@ var write = map[string]any{"path": "/srv/web/a", "content": "<h1>hi</h1>"}
 // with no label, a call past Cap ending at Cap.
 func TestRisk(t *testing.T) {
 	c, s := standin(t, func(r decidetest.Request) []byte { return decidetest.Digit(4, 0.8) })
-	if v, err := c.Risk(WithAgent(context.Background(), "a"), "file.write", write, time.Now().Add(time.Second)); err != nil || v.Risk != 4 || v.Label != "suspicious" || v.P < 0.849 || v.P > 0.851 {
+	v, err, asked := worst, context.DeadlineExceeded, 0
+	for ; errors.Is(err, context.DeadlineExceeded) && asked < 20; asked++ { // a machine that stands still for Cap ends a call
+		v, err = c.Risk(WithAgent(context.Background(), "a"), "file.write", write, time.Now().Add(time.Minute))
+	}
+	if err != nil || v.Risk != 4 || v.Label != "suspicious" || v.P < 0.849 || v.P > 0.851 {
 		t.Fatalf("risk 4: %+v, %v", v, err)
 	}
-	if r := s.Requests(); len(r) != 1 || r[0].Op != "file.write" || !strings.Contains(r[0].User, "content:\n<h1>hi</h1>") {
-		t.Fatalf("the stand-in got %+v", r)
+	if r := s.Requests(); len(r) == 0 || len(r) > asked || r[0].Op != "file.write" || !strings.Contains(r[0].User, "content:\n<h1>hi</h1>") {
+		t.Fatalf("the stand-in got %+v for %d calls", r, asked)
 	}
 
-	off := New(filepath.Join(t.TempDir(), "llama.sock"))
-	off.busy = true // a call in flight: an off socket waits for no turn
-	t0 := time.Now()
-	if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); !errors.Is(err, ErrOff) || v != (Verdict{}) || time.Since(t0) > 30*time.Second {
-		t.Errorf("no socket: %+v, %v after %v", v, err, time.Since(t0))
-	}
+	synctest.Test(t, func(t *testing.T) { // the clock goes on only while a call waits
+		off := New(filepath.Join(t.TempDir(), "llama.sock"))
+		off.busy = true // a call in flight: an off socket waits for no turn
+		t0 := time.Now()
+		if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); !errors.Is(err, ErrOff) || v != (Verdict{}) || time.Since(t0) != 0 {
+			t.Errorf("no socket: %+v, %v after %v", v, err, time.Since(t0))
+		}
+		past := bubbled(t, &decidetest.Server{Answer: func(decidetest.Request) []byte { time.Sleep(3 * Cap); return decidetest.Digit(1, 0.9) }})
+		t0 = time.Now()
+		if v, err := past.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); err == nil || v != worst || time.Since(t0) != Cap {
+			t.Errorf("past Cap: %+v, %v after %v", v, err, time.Since(t0))
+		}
+		time.Sleep(3 * Cap) // the instance answers: the clock stops when this function returns
+	})
 
 	dead := filepath.Join(t.TempDir(), "llama.sock") // a socket file with no listener
 	ln, err := net.Listen("unix", dead)
@@ -223,12 +240,9 @@ func TestRisk(t *testing.T) {
 	for name, c := range map[string]*Client{
 		"500":        New(serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))),
 		"a big body": New(serve(t, &decidetest.Server{Answer: func(decidetest.Request) []byte { return bytes.Repeat([]byte(" "), maxReply+1) }})),
-		"past Cap":   New(serve(t, &decidetest.Server{Answer: func(decidetest.Request) []byte { time.Sleep(3 * Cap); return decidetest.Digit(1, 0.9) }})),
 	} {
-		t0 := time.Now()
-		v, err := c.Risk(context.Background(), "file.write", write, time.Now().Add(5*time.Second))
-		if err == nil || v != worst || time.Since(t0) >= 3*Cap {
-			t.Errorf("%s: %+v, %v after %v", name, v, err, time.Since(t0))
+		if v, err := c.Risk(context.Background(), "file.write", write, time.Now().Add(5*time.Second)); err == nil || v != worst {
+			t.Errorf("%s: %+v, %v", name, v, err)
 		}
 	}
 }
