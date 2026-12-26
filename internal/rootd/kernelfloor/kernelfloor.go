@@ -14,9 +14,9 @@ import (
 )
 
 // Minimum is the release's floor: the lowest kernel its agents run on, today the one Ubuntu Server 26.04.1's ISO installs.
-// A release raises it past a kernel that gives root away, and agents then stop on each box below it until that box updates,
-// so it can't pass the ISO's before agentbox os update exists (#744). It is a version as uname -r and a boot entry name it,
-// of the generic flavor, which the install has: other flavors count theirs from 1001.
+// A release raises it past a kernel that gives root away, and agents then stop on each box below it until that box updates
+// (agentbox os update, #744). It is a version as uname -r and a boot entry name it, of the generic flavor, which the
+// install has: other flavors count theirs from 1001.
 const Minimum = "7.0.0-30"
 
 // Release splits a kernel release as uname -r and a boot entry name it: 7.0.0-43-generic is version 7.0.0-43 of generic.

@@ -87,6 +87,13 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	s.live.Store(r.Name, id)
 	defer s.live.Delete(r.Name)
 	unblock := func() { attach.End(s.db, r.Name, id, nil) } // nothing ran: no scan to wait for
+	// after live has the session: the nightly raises its flag before it looks there (#744)
+	if rep := s.rebootPending(); rep != nil {
+		unblock()
+		log.Printf("agent.attach %s: refused: %v", r.Name, rep["reason"])
+		c.Write(encode(rep))
+		return
+	}
 	p := attach.AgentPaths(root, r.Name, id)
 	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
 	// writes session-home

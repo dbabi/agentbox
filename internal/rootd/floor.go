@@ -739,15 +739,17 @@ var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
-	"net.allow_domain": egressOp{},  // an agent's ask, or a human-started P (#359)
-	"app.deploy":       appDeploy{}, // the bind (#747), then the build (#748)
+	"update.policy.set": updatePolicyExec{}, // a human-started P (#744)
+	"net.allow_domain":  egressOp{},         // an agent's ask, or a human-started P (#359)
+	"app.deploy":        appDeploy{},        // the bind (#747), then the build (#748)
 	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
 	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
 	"app.rollback": appRollback{}, "app.remove": appRemove{}, // an agent's ask, and agentbox app remove's human-started P (#752)
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// their binder plans the closure (#739); their effect builds it as a generation and reboots into its trial (#29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
-	"workbench.add_package": benchAdd{}, // plans on the agent's image (#758), and builds the next one of it
+	"os.update":             osUpdate{osPkg{"os.update"}}, // a human-started P, root's own, and the nightly's under the update policy (#744)
+	"workbench.add_package": benchAdd{},                   // plans on the agent's image (#758), and builds the next one of it
 	// a new generation with one unit enabled or disabled, and a kept one, each booted as a trial the same way (#743)
 	"os.unit.enable": osUnitOp{"enable"}, "os.unit.disable": osUnitOp{"disable"}, "os.rollback": osRollback{},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)

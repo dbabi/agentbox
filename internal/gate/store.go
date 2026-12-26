@@ -187,7 +187,7 @@ func (s *Server) revokeFor(task, reason string) bool {
 		e.state = bus.Canceled
 	case "parent_stopped":
 		e = taskEnd{bus.Canceled, reason}
-	case "timeout", "deadline":
+	case "timeout", "deadline", "reboot":
 		e.reason = reason
 	}
 	s.named(task, e)

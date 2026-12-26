@@ -57,7 +57,7 @@ func LoadIndex(dir string, s *Snapshot, srcs []Source, arch string) (*Index, err
 			if slices.Contains(o.Packages, ln) {
 				continue // read hashes it as it goes
 			}
-			if got, n, err := fileSum(filepath.Join(dir, ln)); err != nil || got != want.SHA256 || n != want.Size {
+			if got, err := fileSum(filepath.Join(dir, ln)); err != nil || got.SHA256 != want.SHA256 || got.Size != want.Size {
 				return nil, fmt.Errorf("%s: %s changed since its snapshot (%v)", o.Suite, ln, err)
 			}
 		}

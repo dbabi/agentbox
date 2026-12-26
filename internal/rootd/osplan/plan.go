@@ -1,6 +1,7 @@
 package osplan
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"agentbox/internal/jcs"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/gens"
 )
 
@@ -98,6 +100,52 @@ func Unsigned(acts []gens.Action, x *Index) []string {
 	}
 	slices.Sort(add)
 	return slices.Compact(add)
+}
+
+// UpdateWords are apt's words for an os.update (§3.3 Updates, #744): acts, what apt upgrades, and the removal of each of
+// olds, the base's old kernels. A closure has a limit, so they are in the order in which they matter: what
+// resolute-security gives, then the protected packages, then by name. What comes from Tailscale's repository is left out:
+// the floor lets no OS change have it without a delta rule, and no rule takes that repository, so one new version of it
+// would hold every other update back.
+func UpdateWords(acts []gens.Action, olds []string, x *Index) []string {
+	type word struct {
+		s    string
+		rank int
+	}
+	rank := func(name, suite string) int {
+		switch {
+		case suite == ops.Origins[0].Suite:
+			return 0
+		case ops.Listed(ops.ProtectedPackages, name):
+			return 1
+		}
+		return 2
+	}
+	var ws []word
+	for _, n := range olds {
+		ws = append(ws, word{n + "-", rank(n, "")})
+	}
+	for _, a := range acts {
+		switch {
+		case slices.Contains(olds, a.Package):
+		case a.Op == "Remv":
+			ws = append(ws, word{a.Package + "-", rank(a.Package, "")})
+		default:
+			suite, key := "", ""
+			if vs := x.Lookup(a.Package, a.Version, a.Arch); len(vs) > 0 { // Closure refuses one that no origin lists
+				suite, key = x.Origins[vs[0].Origin].Suite, x.Origins[vs[0].Origin].Key
+			}
+			if key != ops.TailscaleKey {
+				ws = append(ws, word{a.Package + "=" + a.Version, rank(a.Package, suite)})
+			}
+		}
+	}
+	slices.SortFunc(ws, func(a, b word) int { return cmp.Or(a.rank-b.rank, strings.Compare(a.s, b.s)) })
+	words := make([]string, len(ws))
+	for i, w := range ws {
+		words[i] = w.s
+	}
+	return words
 }
 
 // DebsWords are the words a debs unit downloads closure es with: each Inst at its version and each removal, so apt
