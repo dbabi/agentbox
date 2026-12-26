@@ -66,9 +66,13 @@ func TestArgv(t *testing.T) {
 		}
 	}
 	for i, v := range a[1:] { // agentboxd's databases are in no bind, nor is a directory above them (#34)
+		if a[i] == "--mount" && !strings.HasPrefix(v, "type=tmpfs,") {
+			t.Errorf("--mount %s: only a -v binds a path of the host", v)
+		}
 		src, _, _ := strings.Cut(v, ":")
-		for _, d := range []string{"/var/lib/agentbox/memory", "/var/lib/agentbox/state"} {
-			if a[i] == "-v" && (strings.HasPrefix(d+"/", src+"/") || strings.HasPrefix(src, d+"/")) {
+		src = strings.TrimSuffix(src, "/") + "/"
+		for _, d := range []string{"/var/lib/agentbox/memory/", "/var/lib/agentbox/state/"} {
+			if a[i] == "-v" && (strings.HasPrefix(d, src) || strings.HasPrefix(src, d)) {
 				t.Errorf("bind %s has %s", v, d)
 			}
 		}

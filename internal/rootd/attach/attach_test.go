@@ -461,8 +461,9 @@ func TestPrepare(t *testing.T) {
 		if strings.Contains(m.Src, "agentbox-gate") || strings.Contains(m.Src, "agentbox-git") || strings.HasPrefix(m.Dst, "/run/agentbox/gate") || strings.HasPrefix(m.Dst, "/run/agentbox/git") {
 			t.Errorf("a gate or git socket in the session: %+v", m)
 		}
-		for _, d := range []string{filepath.Join(root, "memory"), filepath.Join(root, "state")} { // agentboxd's databases, as in a task (#34)
-			if strings.HasPrefix(d+"/", m.Src+"/") || strings.HasPrefix(m.Src, d+"/") {
+		src := strings.TrimSuffix(m.Src, "/") + "/"
+		for _, d := range []string{filepath.Join(root, "memory") + "/", filepath.Join(root, "state") + "/"} { // agentboxd's databases, as in a task (#34)
+			if strings.HasPrefix(d, src) || strings.HasPrefix(src, d) {
 				t.Errorf("a bind of %s in the session: %+v", d, m)
 			}
 		}
