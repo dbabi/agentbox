@@ -222,7 +222,7 @@ func TestRefillFailsClosed(t *testing.T) {
 // adds its element; every broker resolution is refused unavailable; ntfy still resolves NtfyEntry alone.
 func TestNtfyRefreshReadsNoList(t *testing.T) {
 	r := newRefill(t)
-	r.s.TaskAgent = func(string) (string, bool) { return "claude", true }
+	r.s.TaskAgents = func(string) []string { return []string{"claude"} }
 	var denied []string
 	r.s.Deny = func(svc, entry, reason, detail string) { denied = append(denied, svc+" "+entry+" "+reason) }
 	if err := os.WriteFile(filepath.Join(r.dir, "service.list"), []byte("keys a.example.com:443 by hand\n"), 0o644); err != nil {

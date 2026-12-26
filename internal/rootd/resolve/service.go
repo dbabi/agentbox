@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS clock(id INTEGER PRIMARY KEY CHECK (id = 1), boot_id 
 // Sets are the destination sets rootd owns.
 var Sets = fw.DstSets
 
-// Service is rootd's resolver. Every field but Deny and TaskAgent is required.
+// Service is rootd's resolver. Every field but Deny and TaskAgents is required.
 type Service struct {
 	DB       *sql.DB
 	Dir      string // EgressDir
@@ -52,9 +53,9 @@ type Service struct {
 	Timeout time.Duration          // set element timeout: 10 min (Appendix B)
 	// Deny receives each refusal; detail (addresses, the failed check) is for audit only.
 	Deny func(svc, entry, reason, detail string)
-	// TaskAgent maps a live task to its agent, for the proxy's per-agent list (rootd's task registry). nil: the
-	// proxy resolves nothing.
-	TaskAgent func(task string) (string, bool)
+	// TaskAgents maps a live task to the agents of its chain, its own last, for the proxy's per-agent lists (rootd's task
+	// registry); none for a task that is not live. nil: the proxy resolves nothing.
+	TaskAgents func(task string) []string
 	// Pref64 lists the NAT64 prefixes networkd learned (Networkd.Pref64); nil skips that source.
 	Pref64 func(context.Context) ([]netip.Prefix, error)
 	// TCPFlows lists the destination and mark of every TCP conntrack entry (nl.TCPFlows), for the answers past
@@ -83,41 +84,49 @@ func (s *Service) deny(svc string, e Entry, reason, detail string) *Refused {
 // record the answers in rootd.db, then add them to <svc>_dst with the element timeout. It returns the addresses in
 // resolved's order and their expiry.
 func (s *Service) Resolve(ctx context.Context, svc, task string, e Entry) ([]netip.Addr, time.Time, error) {
-	agent := ""
-	if svc == "proxy" {
-		ok := false
-		if s.TaskAgent != nil {
-			agent, ok = s.TaskAgent(task)
-		}
-		if !ok {
-			return nil, time.Time{}, s.deny(svc, e, NotAllowlisted, "no live task "+task)
-		}
+	if svc != "proxy" {
+		return s.resolve(ctx, svc, e, func(l *Lists) string { return unless(l.Allowed(svc, "", e)) })
 	}
-	return s.resolve(ctx, svc, e, func(l *Lists) bool { return l.Allowed(svc, agent, e) })
+	var agents []string
+	if s.TaskAgents != nil {
+		agents = s.TaskAgents(task)
+	}
+	if len(agents) == 0 {
+		return nil, time.Time{}, s.deny(svc, e, NotAllowlisted, "no live task "+task)
+	}
+	return s.resolve(ctx, svc, e, func(l *Lists) string { return l.RefusedChain(agents, e) })
+}
+
+// unless is the refusal of an entry that no list names, or "" when one does.
+func unless(allowed bool) string {
+	if allowed {
+		return ""
+	}
+	return NotAllowlisted
 }
 
 // ResolveApp is Resolve for app m, which the proxy names for a CONNECT on the app's egress socket (#750): m's own list
 // must name e. rootd removes that list before the app stops, so an app that is not up resolves nothing.
 func (s *Service) ResolveApp(ctx context.Context, m int, e Entry) ([]netip.Addr, time.Time, error) {
-	return s.resolve(ctx, "proxy", e, func(l *Lists) bool { return l.AllowedApp(m, e) })
+	return s.resolve(ctx, "proxy", e, func(l *Lists) string { return unless(l.AllowedApp(m, e)) })
 }
 
-// resolve is Resolve once the holder is known: names says whether the lists let it reach e.
-func (s *Service) resolve(ctx context.Context, svc string, e Entry, names func(*Lists) bool) ([]netip.Addr, time.Time, error) {
-	allowed := func() (bool, error) {
+// resolve is Resolve once the holder is known: refused says why the lists don't let it reach e, or "".
+func (s *Service) resolve(ctx context.Context, svc string, e Entry, refused func(*Lists) string) ([]netip.Addr, time.Time, error) {
+	check := func() (string, error) {
 		if svc == "ntfy" { // rootd's own entry reads no list: a bad line in one stops no ntfy_dst refresh (#432)
-			return e == NtfyEntry, nil
+			return unless(e == NtfyEntry), nil
 		}
 		l, err := LoadLists(s.Dir)
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		return names(l), nil
+		return refused(l), nil
 	}
-	if ok, err := allowed(); err != nil {
+	if why, err := check(); err != nil {
 		return nil, time.Time{}, s.deny(svc, e, Unavailable, err.Error())
-	} else if !ok {
-		return nil, time.Time{}, s.deny(svc, e, NotAllowlisted, "")
+	} else if why != "" {
+		return nil, time.Time{}, s.deny(svc, e, why, "")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -181,8 +190,8 @@ func (s *Service) resolve(ctx context.Context, svc string, e Entry, names func(*
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ok, err := allowed(); err != nil || !ok { // removed while we resolved: the removal's revocation already ran
-		return nil, time.Time{}, s.deny(svc, e, NotAllowlisted, "removed during resolution")
+	if why, err := check(); err != nil || why != "" { // removed while we resolved: the removal's revocation already ran
+		return nil, time.Time{}, s.deny(svc, e, cmp.Or(why, NotAllowlisted), "removed during resolution")
 	}
 	now := s.Now()
 	exp := now.Add(s.Timeout)

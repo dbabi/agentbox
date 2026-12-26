@@ -29,6 +29,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/rootd/witness"
 	"agentbox/internal/seccomp"
 	"agentbox/internal/secrets"
@@ -234,6 +235,14 @@ const (
 	minDeadline     = 10 * time.Second
 )
 
+// The limits of the tasks that a task starts (§7 Limits): its children in its whole life, the hops of a chain below its
+// root, and the live tasks of one trace at one agent.
+const (
+	maxChildren  = 5
+	maxHops      = 4
+	maxTraceLive = 8
+)
+
 // readBudgets is t.budgets, or the defaults when it is unset.
 func (t *tasks) readBudgets() (budgets.Budgets, error) {
 	if t.budgets == nil {
@@ -432,10 +441,10 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 	} else if on {
 		return "restore_pending"
 	}
+	var x int
 	if si.parent.Valid {
 		// provenance's checks again, in this transaction: a parent's task.stop (end) or the delegation's expiry since
 		// then refuses the child. BEGIN IMMEDIATE on rootd.db's one connection orders this against end() (#222)
-		var x int
 		if tx.QueryRow(`SELECT 1 FROM task_registry WHERE task=? AND ended_at IS NULL`, si.parent.String).Scan(&x) != nil {
 			return "parent_ended"
 		}
@@ -443,6 +452,8 @@ func (t *tasks) register(id string, acct Account, si startInfo) string {
 			id, si.parent.String, acct.Name, t.now()).Scan(&x) != nil {
 			return "no_delegation"
 		}
+	} else if err := tx.QueryRow(`SELECT 1 FROM delegations WHERE task=?`, id).Scan(&x); !errors.Is(err, sql.ErrNoRows) {
+		return "bad_origin" // a send made this id (#953): its task starts as the sender's child or not at all
 	}
 	if si.request != "" {
 		res, err := tx.Exec(`UPDATE task_requests SET task=? WHERE id=? AND task IS NULL`, id, si.request)
@@ -526,13 +537,17 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 			return si, "parent_ended"
 		}
 		var asks int
-		if err := t.db.QueryRow(`SELECT asks FROM delegations WHERE task=? AND parent=? AND executor=? AND expires_at > ?`, id, p, agent, now).Scan(&asks); err != nil {
+		var until int64
+		if err := t.db.QueryRow(`SELECT asks, expires_at FROM delegations WHERE task=? AND parent=? AND executor=? AND expires_at > ?`, id, p, agent, now).Scan(&asks, &until); err != nil {
 			return si, "no_delegation"
 		}
 		json.Unmarshal([]byte(pchain), &si.chain)
+		if len(resolve.ChainAgents(si.chain)) == 0 {
+			return si, "registry" // the child of a chain that can't be read would reach every host of its own agent (§6.2)
+		}
 		si.chain = append(si.chain, "agent:"+agent)
 		si.parent = sql.NullString{String: p, Valid: true}
-		si.trace, si.deadline, si.asks = ptrace, pdl, asks
+		si.trace, si.deadline, si.asks = ptrace, min(pdl, until), asks // the delegation's expiry is the child's deadline
 		// taint(child) := the parent's effective taint, registered with auditd before the child runs; the child's own
 		// set then holds each ancestor's subjects (launch), so a parent tainted later taints it too
 		var err error
@@ -1031,12 +1046,22 @@ func (t *tasks) live() ([]liveRow, error) {
 	return out, rows.Err()
 }
 
-// agentOf is the resolver's TaskAgent: the agent of a task the registry holds live, so a proxy resolution is checked
-// against that agent's list and a task that ended resolves nothing (§6.2).
+// agentOf is the agent of a task the registry holds live.
 func (t *tasks) agentOf(task string) (string, bool) {
 	var agent string
 	err := t.db.QueryRow(`SELECT agent FROM task_registry WHERE task=? AND ended_at IS NULL`, task).Scan(&agent)
 	return agent, err == nil
+}
+
+// agentsOf is the resolver's TaskAgents: the agents of the chain of a task the registry holds live, its own last, so a
+// proxy resolution is checked against the list of each one, and a task that ended resolves nothing (§6.2).
+func (t *tasks) agentsOf(task string) []string {
+	var b string
+	var chain []string
+	if t.db.QueryRow(`SELECT chain FROM task_registry WHERE task=? AND ended_at IS NULL`, task).Scan(&b) != nil || json.Unmarshal([]byte(b), &chain) != nil {
+		return nil
+	}
+	return resolve.ChainAgents(chain)
 }
 
 // listLive answers task.list_live (§2.1): a restarted service rebinds these tasks' sockets. Only the gate, git and keys

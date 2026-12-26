@@ -325,7 +325,7 @@ func (s *standin) conn(task string, t *taskSock, c *net.UnixConn) {
 			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(forged), forged)
 			return
 		}
-		s.cache.Serve(c, task, t.agent, req)
+		s.cache.Serve(c, task, []string{t.agent}, req)
 	default:
 		c.Write(ops.ConnectReply(ops.Deny(ops.EgressWrongRoute, "plain_http", ops.Slots{By: "proxy", Expect: "use CONNECT"})))
 	}
