@@ -501,8 +501,9 @@ func TestDispatchFetchResult(t *testing.T) {
 		return []byte(`{"ok":true}`), nil
 	})
 	s.CLIs = []string{"claude"}
-	for _, bad := range []string{`"human":"boxadmin","cli":"sh"`, `"human":"","cli":"claude"`, `"human":"a b","cli":"claude"`} {
-		if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","agent":"claude","prompt":"x",` + bad + `}`)); rep["ok"] != false || len(sent) != 0 {
+	for _, bad := range []string{`"call":"dispatch","human":"boxadmin","cli":"sh"`, `"call":"dispatch","human":"boxadmin"`, // sh only through a setup (#132)
+		`"call":"dispatch","human":"","cli":"claude"`, `"call":"dispatch","human":"a b","cli":"claude"`, `"call":"setup"`, `"call":"setup","human":"a b"`} {
+		if rep := s.Control([]byte(`{"request":"req_1","agent":"claude","prompt":"x",` + bad + `}`)); rep["ok"] != false || len(sent) != 0 {
 			t.Fatalf("%s must be refused before rootd: %v", bad, rep)
 		}
 	}
@@ -530,6 +531,21 @@ func TestDispatchFetchResult(t *testing.T) {
 	}
 	if last := sent[len(sent)-1]; last["op"] != "task.stop" || last["task"] != id || last["reason"] != "failed" {
 		t.Fatalf("task.stop: %v", last)
+	}
+	// #132: the setup of a workbench starts the same way, with rootd's shell script as its prompt
+	if rep := s.Control([]byte(`{"call":"setup","request":"req_2","human":"boxadmin","agent":"claude","prompt":"make"}`)); rep["ok"] != true {
+		t.Fatalf("setup: %v", rep)
+	}
+	last := sent[len(sent)-1]
+	id, _ = last["task"].(string)
+	if last["op"] != "task.start" || last["origin"] != "admin:req_2" || last["agent"] != "claude" {
+		t.Fatalf("a setup's task.start: %v", last)
+	}
+	if r := call(t, s, addTask(t, s, id), `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`); r.Error != nil || r.Result["prompt"] != "make" || r.Result["cli"] != "sh" {
+		t.Fatalf("a setup's fetch: %+v", r)
+	}
+	if rep := (&Server{}).Control([]byte(`{"call":"setup"}`)); rep["error"] != "unknown call" {
+		t.Fatalf("a setup on a broker, which keeps no task: %v", rep)
 	}
 	// #106: a failed isolation probe goes on to rootd, which alerts
 	probe := `{"jsonrpc":"2.0","id":4,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`
