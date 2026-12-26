@@ -251,6 +251,7 @@ func TestOwnPath(t *testing.T) {
 		d := ops.Deny(c, what, ops.Slots{Op: "bus.task.cancel", By: by})
 		return &d
 	}
+	bad := (&ops.ArgError{Field: "/taskId", Expect: "valid"}).Denial("bus.task.cancel", "gate")
 	for _, c := range []struct {
 		name, args string
 		cedar      policy.Decision
@@ -269,6 +270,7 @@ func TestOwnPath(t *testing.T) {
 		{"a denial beside a result", args, run, state("TASK_STATE_CANCELED"), deny(ops.BusRefused, "not_cancelable", "gate"), nil, "BUS_REFUSED{not_cancelable} gate", 1, 1, true},
 		{"the handler's store", args, run, nil, deny(ops.BrokerUnavailable, "gate", "forwarder"), nil, "BROKER_UNAVAILABLE{gate} forwarder", 0, 1, true},
 		{"a task that ended meanwhile", args, run, nil, deny(ops.TaskEnded, "", "gate"), nil, "TASK_ENDED gate", 0, 1, true},
+		{"args that only the handler can check", args, run, nil, &bad, nil, "INVALID_ARGS gate", 0, 1, true},
 		{"a store that the lookup can't read", args, run, nil, nil, errors.New("disk I/O error"), "BROKER_UNAVAILABLE{gate} forwarder", 0, 0, false},
 		{"Cedar's Deny", args, policy.Decision{Outcome: policy.Deny, Code: ops.DeniedPolicy, Rule: "cedar.custom"}, nil, nil, nil, "DENIED_POLICY cedar", 1, 1, false},
 		{"args that fail the schema", `{"taskId":"x"}`, run, nil, nil, nil, "INVALID_ARGS gate", 0, 0, false},
@@ -1074,7 +1076,8 @@ func TestOwnEffectOrder(t *testing.T) {
 	}
 }
 
-// #292: a task that is revoked while auditd stores the INTENT writes nothing more, and the RESULT says so.
+// #292: a task that is revoked while auditd stores the INTENT writes nothing more, and the RESULT says so. That holds from
+// before its socket is gone: here the revoke gets no further than that.
 func TestOwnEffectRevoked(t *testing.T) {
 	l, w := newLedger(t), &writes{}
 	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
@@ -1084,11 +1087,14 @@ func TestOwnEffectRevoked(t *testing.T) {
 		l.set(func(rec map[string]any, send func() error) error {
 			err := send()
 			if rec["type"] == "INTENT" {
-				s.Control([]byte(`{"call":"revoke","task":"` + id + `"}`))
+				tk.mu.Lock() // end needs it to close the connections
+				go s.Control([]byte(`{"call":"revoke","task":"` + id + `"}`))
+				eventually(t, "the socket of "+id+" is gone", func() bool { _, err := os.Lstat(tk.path); return err != nil })
 			}
 			return err
 		})
 		r := call(t, s, tk, line)
+		tk.mu.Unlock()
 		if rs := l.chain(t, "RESULT"); said(r) != "TASK_ENDED gate" || len(w.acked) != 0 || len(opRows(t, s)) != 0 || rs[len(rs)-1]["name"] != op ||
 			rs[len(rs)-1]["status"] != "failed" || rs[len(rs)-1]["errorCode"] != "TASK_ENDED" {
 			t.Errorf("%s: %s, %d writes, rows %v, RESULTs %v", op, said(r), len(w.acked), opRows(t, s), rs)
