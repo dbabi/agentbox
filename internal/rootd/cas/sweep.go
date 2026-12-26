@@ -193,7 +193,7 @@ func (s *Store) dropOrphan(kind Kind, name string) error {
 	if err := s.DB.QueryRow(`SELECT count(*) FROM cas WHERE kind=? AND digest=?`, kind, name).Scan(&n); err != nil || n > 0 {
 		return err
 	}
-	log.Printf("cas sweep: %s/%s has no row: removed", kind.dir(), name)
+	log.Printf("cas sweep: %s/%.200q has no row: removed", kind.dir(), name)
 	return removeTree(filepath.Join(s.dir(), kind.dir(), name))
 }
 
@@ -211,9 +211,9 @@ func (s *Store) sweepStage() error {
 			continue
 		}
 		if err := removeTree(s.stagePath(e.Name())); err != nil {
-			errs = append(errs, fmt.Errorf("cas: staging %s: %v", e.Name(), err))
+			errs = append(errs, fmt.Errorf("cas: staging %.200q: %v", e.Name(), err))
 		} else {
-			log.Printf("cas sweep: removed the staging leftover %s", e.Name())
+			log.Printf("cas sweep: removed the staging leftover %.200q", e.Name())
 		}
 	}
 	return errors.Join(errs...)

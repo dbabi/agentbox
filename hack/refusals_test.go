@@ -87,7 +87,7 @@ func TestGateRefusalStatus(t *testing.T) {
   echo '` + changed(`"%s"`) + `'; return $R0; }`
 		spent := func(dir string) string {
 			return `work() { :; }; peak() { :; }; cpu() { echo 0; }; ab() { echo "agentbox: attach: refused: control paths: \"` + dir + `\" takes most of the work of one control-path check, which reads and follows at most 8 GiB in all: ` +
-				`take out what it doesn't need, or delete it, from a shell on the box, also while the agent's tasks are blocked: sudo -u ag-big rm -rf -- '/big/` + dir + `' (if it says permission denied, run it with chmod -R u+rwX in place of rm -rf first), then attach again"; return $R0; }`
+				`take out what it doesn't need, or delete it, from a shell on the box, also while the agent's tasks are blocked: sudo -u ag-big rm -rf -- '/big/` + dir + `' (if it says permission denied, run it with gnuchmod -R u+rwX in place of rm -rf first), then attach again"; return $R0; }`
 		}
 		runRefusals(t, "attach-gate.sh", "B=ab H=$G W=$G BW=/big OTOK=gate-oauth-out", []string{"digest", "way", "spent"}, []refusal{
 			{"attach is refused while workspace control paths changed", list(`".claude/settings.json", ".git/config", ".git/hooks/pre-commit", ".mcp.json"`), nil, []int{1}},

@@ -263,7 +263,7 @@ check "a restart mid-pull: the slow base's unit runs as agentbox-pull, in a pull
 check "  ... rootd restarts: the unit is stopped, its dir and any half-written archive go, and nothing is kept or listed" '
   systemctl restart agentbox-rootd.service && i=0
   until [ -z "$(systemctl list-units --plain --no-legend "osbuild-pull@*")" ] && [ -z "$(ls -A $IMG/pull)" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 0.2; done
-  none slow && journalctl -q -u agentbox-rootd.service --since "-5min" | grep -q "an earlier rootd left are gone"'
+  none slow && journalctl -q -u agentbox-rootd.service --since "-5min" | grep -q "half-written archives that an earlier rootd left"'
 check "from inside a unit with osbuild-pull@'s properties, as agentbox-pull: rootd-admin.sock and /run/systemd/private refuse it, agentbox's state is out of view, 127.0.0.2 and approvald's port are unreachable, and the gate registry answers" '
   inpull > /tmp/ig-probe.out; cat /tmp/ig-probe.out; grep -qx "user agentbox-pull" /tmp/ig-probe.out &&
   grep -q "^refused /run/agentbox-rootd/rootd-admin.sock" /tmp/ig-probe.out && grep -q "^refused /run/systemd/private" /tmp/ig-probe.out &&
