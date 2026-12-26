@@ -1,6 +1,7 @@
 package witness
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,13 @@ func writer(t *testing.T, root, task string) *os.File {
 		t.Fatal(err)
 	}
 	return os.NewFile(uintptr(fd), "witness")
+}
+
+// cpu is the CPU time this process has used. A machine that is busy or stands still stretches the clock's time, not this.
+func cpu() time.Duration {
+	var u syscall.Rusage
+	syscall.Getrusage(syscall.RUSAGE_SELF, &u)
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
 }
 
 func TestWitness(t *testing.T) {
@@ -92,6 +100,35 @@ func TestReopen(t *testing.T) {
 	w2.Remove()
 }
 
+// #935: Drain takes all that the pipe holds, also when rootd gets to read only after it, and it waits for no writer that
+// is still there. One that goes on writing gets about maxPipe more bytes read.
+func TestWitnessLateDrain(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close() // open until the end: a writer that is still there
+	line := ops.WitnessLine(ops.Deny(ops.BrokerUnavailable, "egress", ops.Slots{By: "forwarder"})) + "\n"
+	if _, err := pw.WriteString(strings.Repeat(line, 3) + "END " + strings.Repeat("a", 64) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	w := &W{f: pr, done: make(chan struct{})}
+	pr.SetReadDeadline(time.Now()) // as Drain does, before the reader has read a byte
+	go w.read()
+	if r := w.Drain(); len(r.Lines) != 3 || r.Bad != 0 || r.Dropped != 0 || r.End != strings.Repeat("a", 64) {
+		t.Errorf("a reader that comes after Drain: %+v", r)
+	}
+
+	more := strings.Repeat(line, 20) // more than one read takes, and less than the smallest pipe holds, 4 KiB
+	if _, err := pw.WriteString(more); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(&fifo{pr, 1}); err != nil || len(b) == 0 || len(b) == len(more) {
+		t.Errorf("a reader with 1 byte left to take: %d bytes, %v", len(b), err)
+	}
+}
+
 // #222 R55: END lines after the first and bytes with no newline count against MaxKept, so a flood of either shows in
 // Dropped; the last END is still kept.
 func TestWitnessFloodCounted(t *testing.T) {
@@ -138,21 +175,21 @@ func TestWitnessPastBudget(t *testing.T) {
 }
 
 // #222 R188: past MaxKept a flood costs rootd one read(2) per 64 KiB and no pattern match per line. 64 MiB of 2-byte
-// lines take rootd's reader not much longer than a reader that only copies them out of a FIFO; 256-byte reads and a
-// match per line took over 50 times as long. Every line still counts, and the END line after the flood is kept.
+// lines take rootd's reader not much more CPU than a reader that only copies them out of a FIFO; 256-byte reads and a
+// match per line took over 50 times as much. Every line still counts, and the END line after the flood is kept.
 func TestWitnessFloodCheap(t *testing.T) {
 	root := t.TempDir()
 	chunk := []byte(strings.Repeat("x\n", 32<<10))
 	flood := func(task string) time.Duration { // the pipe holds 64 KiB: the writes end once the reader took nearly all
 		f := writer(t, root, task)
 		defer f.Close()
-		t0 := time.Now()
+		t0 := cpu()
 		for i := 0; i < 1024; i++ {
 			if _, err := f.Write(chunk); err != nil {
 				t.Fatal(err)
 			}
 		}
-		took := time.Since(t0)
+		took := cpu() - t0
 		f.WriteString("END " + strings.Repeat("b", 64) + "\n")
 		return took
 	}
@@ -175,8 +212,8 @@ func TestWitnessFloodCheap(t *testing.T) {
 			}
 		}
 	}()
-	// three floods through each reader, taken in turn, and the fastest of each counts: CPU that other processes take
-	// during one flood fails nothing (#427)
+	// three floods through each reader, taken in turn, and the cheapest of each counts: caches that other processes fill
+	// during one flood fail nothing (#427)
 	var copies, reads []time.Duration
 	for range 3 {
 		copies = append(copies, flood("copy"))
@@ -193,8 +230,8 @@ func TestWitnessFloodCheap(t *testing.T) {
 	}
 	cf.Close()
 	floor, took := slices.Min(copies), slices.Min(reads)
-	t.Logf("64 MiB, 3 times each: rootd's reader %v, a copy %v", reads, copies)
+	t.Logf("64 MiB, 3 times each: rootd's reader %v of CPU, a copy %v", reads, copies)
 	if took > 8*floor+100*time.Millisecond {
-		t.Fatalf("64 MiB of lines past MaxKept took rootd's reader %v, a reader that only copies them %v", took, floor)
+		t.Fatalf("64 MiB of lines past MaxKept took rootd's reader %v of CPU, a reader that only copies them %v", took, floor)
 	}
 }

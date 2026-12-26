@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,9 @@ const maxLine = 256 // longer than any witness line: the rest of it counts as on
 
 // readSize is the reader's buffer: one read(2) takes up to a full pipe, not one line's worth (#222).
 const readSize = 64 << 10
+
+// maxPipe is the most a pipe can hold: a writer may grow it to fs.pipe-max-size, 1 MiB unless the box sets another.
+const maxPipe = 1 << 20
 
 var (
 	nl     = []byte("\n")
@@ -116,9 +120,32 @@ func open(dir string, incomplete bool) (*W, error) {
 	return w, nil
 }
 
+// fifo reads the FIFO. It waits for writers until Drain, whose deadline ends every wait. From then on it takes what the
+// pipe still holds, and ends once the pipe is empty, so a rootd that gets no CPU for a while loses no line. It also ends
+// after about left bytes, so a writer that is still there can't hold up the stop.
+type fifo struct {
+	f    *os.File
+	left int
+}
+
+func (r *fifo) Read(b []byte) (n int, err error) {
+	if n, err = r.f.Read(b); !errors.Is(err, os.ErrDeadlineExceeded) {
+		return n, err
+	}
+	c, err := r.f.SyscallConn()
+	if err != nil || r.left <= 0 {
+		return 0, io.EOF
+	}
+	if cerr := c.Control(func(fd uintptr) { n, err = syscall.Read(int(fd), b) }); cerr != nil || err != nil { // EAGAIN: empty
+		return 0, io.EOF
+	}
+	r.left -= n
+	return n, nil
+}
+
 func (w *W) read() {
 	defer close(w.done)
-	br := bufio.NewReaderSize(w.f, readSize)
+	br := bufio.NewReaderSize(&fifo{w.f, maxPipe}, readSize)
 	for {
 		if w.r.Dropped > 0 { // past MaxKept: the whole lines buffered go in bulk
 			if err := w.skim(br); err != nil {
@@ -229,7 +256,7 @@ func (w *W) add(b []byte, n int) {
 // Drain reads what writers left in the pipe and stops reading. Call it once the task's cgroup is empty: with no writer
 // left, everything written is already in the pipe.
 func (w *W) Drain() Result {
-	w.f.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	w.f.SetReadDeadline(time.Now()) // ends fifo's wait, not its reads
 	<-w.done
 	w.mu.Lock()
 	defer w.mu.Unlock()

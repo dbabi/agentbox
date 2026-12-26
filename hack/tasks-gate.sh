@@ -214,13 +214,15 @@ cg() { echo /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service; }
 # clean ID: the unit cgroup has no process (or is gone), and nothing named libpod-* is left under user@<uid>.service
 clean() { u=$(cg)/app.slice/agentbox-task-$1.service; { [ ! -e $u/cgroup.events ] || grep -qx 'populated 0' $u/cgroup.events; } &&
   [ -z "$(find $(cg) -name 'libpod-*' 2>/dev/null)" ]; }
+# up: the time since the boot in ms. The date won't do to compare two moments: chrony may step it by more than a second
+up() { read -r up _ < /proc/uptime; echo $(( ${up%.*}${up#*.} * 10 )); }
 # within S ID: clean within S seconds; prints the time it took
-within() { t0=$(date +%s%N); while ! clean $2; do [ $(( ($(date +%s%N) - t0) / 1000000 )) -lt $(( $1 * 1000 )) ] || return 1; sleep 0.1; done
-  echo "clean after $(( ($(date +%s%N) - t0) / 1000000 )) ms"; }
+within() { t0=$(up); while ! clean $2; do [ $(( $(up) - t0 )) -lt $(( $1 * 1000 )) ] || return 1; sleep 0.1; done
+  ms=$(( $(up) - t0 )); echo "clean after $ms ms"; [ $ms -lt $(( $1 * 1000 )) ]; }
 socks_gone() { for v in gate proxy keys git; do [ ! -e /run/agentbox-$v/t/$1 ] || return 1; done; }
 # gone_within MS ID: the container and every socket dir of ID are gone within MS of $t0 (set by the caller)
-gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( ($(date +%s%N) - t0) / 1000000 )) -lt 10000 ] || return 1; sleep 0.1; done
-  ms=$(( ($(date +%s%N) - t0) / 1000000 )); echo "gone after $ms ms"; [ $ms -lt $1 ]; }
+gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( $(up) - t0 )) -lt 10000 ] || return 1; sleep 0.1; done
+  ms=$(( $(up) - t0 )); echo "gone after $ms ms"; [ $ms -lt $1 ]; }
 # again PID: agentboxd is ready, with another main process than PID. Its new process is read first: right after a kill the
 # unit still says active, and then has no process at all
 again() { i=0; until p2=$(systemctl show -P MainPID agentboxd) && [ $p2 != 0 ] && [ $p2 != $1 ] && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; }
@@ -434,8 +436,8 @@ check "  ... the user manager reads only the root-owned XDG dirs; its one CONTAI
 TRAP='trap "" TERM; sleep infinity & while :; do date +%s%N >> /workspace/leak-$L; sleep 0.2; done'
 echo "L=a; $TRAP" > /tmp/tg-p
 check "timeout: a task that traps SIGTERM and forks sleep infinity is gone from its unit cgroup within 20 s of RuntimeMaxSec" '
-  T7=$(new 12s < /tmp/tg-p) && echo $T7 > /tmp/tg-t7 && wait_file $W/leak-a 30 && dl=$(field $T7 deadline) &&
-  while [ $(($(date +%s%3N))) -lt $dl ]; do sleep 0.1; done && within 20 $T7 && wait_end $T7 30 && [ "$(field $T7 end_reason)" = timeout ]'
+  T7=$(new 12s < /tmp/tg-p) && t7=$(up) && echo $T7 > /tmp/tg-t7 && wait_file $W/leak-a 30 &&
+  while [ $(( $(up) - t7 )) -lt 12000 ]; do sleep 0.1; done && within 20 $T7 && wait_end $T7 30 && [ "$(field $T7 end_reason)" = timeout ]'
 echo "L=b; $TRAP" > /tmp/tg-p
 check "cgroup.kill (agentbox task stop): the same task is gone within 20 s" 'T8=$(new 2m < /tmp/tg-p) && echo $T8 > /tmp/tg-t8 && wait_file $W/leak-b 30 &&
   $B task stop --task $T8 && within 20 $T8 && [ "$(field $T8 end_reason)" = canceled ]'
@@ -446,10 +448,10 @@ check "  ... the next task sees no workspace writes from either" 'T9=$(new 2m < 
 # --- #13: cancel within 5 s, also with auditd stopped ---
 echo 'touch /workspace/t10.up; sleep 600' > /tmp/tg-p
 check "cancel: container and sockets gone within 5 s" 'rm -f $W/t10.up; T10=$(new 2m < /tmp/tg-p) && wait_file $W/t10.up 60 && pod container exists task-$T10 &&
-  t0=$(date +%s%N) && $B task stop --task $T10 && gone_within 5000 $T10 && clean $T10'
+  t0=$(up) && $B task stop --task $T10 && gone_within 5000 $T10 && clean $T10'
 check "cancel with auditd stopped: container and sockets gone within 5 s" 'rm -f $W/t10.up; T11=$(new 2m < /tmp/tg-p) && wait_file $W/t10.up 60 &&
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && ! systemctl is-active -q agentbox-auditd.service && [ ! -e /run/agentbox-audit/rootd.sock ] &&
-  t0=$(date +%s%N) && $B task stop --task $T11 && gone_within 5000 $T11 && clean $T11'
+  t0=$(up) && $B task stop --task $T11 && gone_within 5000 $T11 && clean $T11'
 check "  ... agent list and status then say that the taint is unknown, and status has its other sections (#951)" '
   told "{\"state\":\"unknown\"}" "unknown: auditd doesn'"'"'t answer" && for s in release os image clis model decide onfailure; do grep -qx $s /tmp/tg-st || exit 1; done'
 systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
@@ -902,18 +904,18 @@ answer() { $B task result --task $1 > /tmp/tg-ans && head -c 400 /tmp/tg-ans; }
 noresult() { $B task result --task $1 > /tmp/tg-no 2> /tmp/tg-no2; r=$?; cat /tmp/tg-no /tmp/tg-no2; [ $r = 1 ] && [ ! -s /tmp/tg-no ] && [ "$(cat /tmp/tg-no2)" = "$1: no result ($2)" ]; }
 cat > /tmp/tg-p <<'P'
 touch /workspace/ro.a; while [ ! -e /workspace/ro.go ]; do sleep 0.1; done
-w=$(od -An -N8 -tx8 /dev/urandom | tr -d ' '); echo $w; echo "$w $(date +%s%3N)" > /workspace/ro.note
+w=$(od -An -N8 -tx8 /dev/urandom | tr -d ' '); echo $w; read -r up _ < /proc/uptime; echo "$w $(( ${up%.*}${up#*.} * 10 ))" > /workspace/ro.note
 P
 echo 'touch /workspace/ro.b; sleep 600' > /tmp/tg-p2
 check "#950: while agentboxd.service and its socket are down, one task prints a word and ends, and another's cgroup is killed; both rows still say working right before the start" '
   rm -f $W/ro.* && A=$(new 5m < /tmp/tg-p) && K=$(new 5m < /tmp/tg-p2) && echo "$A $K" > /tmp/tg-ro && wait_file $W/ro.a 60 && wait_file $W/ro.b 60 &&
-  systemctl stop agentboxd.service agentboxd-svc-gate.socket && ! systemctl is-active agentboxd.service agentboxd-svc-gate.socket && t0=$(date +%s%3N) &&
+  systemctl stop agentboxd.service agentboxd-svc-gate.socket && ! systemctl is-active agentboxd.service agentboxd-svc-gate.socket && t0=$(up) &&
   touch $W/ro.go && wait_file $W/ro.note 30 && echo 1 > $(cg)/app.slice/agentbox-task-$K.service/cgroup.kill && wait_end $K 60 && [ "$(field $K end_reason)" = failed ] &&
-  sleep 2 && [ "$(row $A state) $(row $K state)" = "working working" ] && ! systemctl is-active agentboxd.service agentboxd-svc-gate.socket && echo "$t0 $(date +%s%3N)" > /tmp/tg-rot'
+  sleep 2 && [ "$(row $A state) $(row $K state)" = "working working" ] && ! systemctl is-active agentboxd.service agentboxd-svc-gate.socket && echo "$t0 $(up)" > /tmp/tg-rot'
 systemctl start agentboxd-svc-gate.socket agentboxd.service
 check "ROW13-23: agentboxd restarted mid-task: result still arrives. The task ends completed, agentbox task result prints the word, and task show has the row's SHA-256 and altered=no" '
   read A K < /tmp/tg-ro && wait_end $A 90 && [ "$(field $A end_reason)" = completed ] && read w t < $W/ro.note && read t0 t1 < /tmp/tg-rot && echo "down from $t0 to $t1, printed at $t" &&
-  [ "$t0" -lt "$t" ] && [ "$t" -lt "$t1" ] && answer $A && [ "$(head -1 /tmp/tg-ans)" = "$A: completed, exit 0, the last 17 of 17 bytes" ] && [ "$(sed 1,3d /tmp/tg-ans)" = "$w" ] &&
+  [ "$t0" -le "$t" ] && [ "$t" -lt "$t1" ] && answer $A && [ "$(head -1 /tmp/tg-ans)" = "$A: completed, exit 0, the last 17 of 17 bytes" ] && [ "$(sed 1,3d /tmp/tg-ans)" = "$w" ] &&
   $B task show --task $A > /tmp/tg-show && grep "^witness\|^result" /tmp/tg-show && h=$(row $A sha256) && grep -q "^witness .* end=$h incomplete=no" /tmp/tg-show &&
   grep -qx "result sha256=$h len=[0-9]* altered=no" /tmp/tg-show'
 check "ROW13-24: ... and a task that ended during the outage is marked failed: no result (failed, agentboxd_restart), exit 1" '
@@ -946,7 +948,7 @@ check "  ... in agentboxd's mount namespace root gets Read-only file system in /
 cat > /tmp/tg-p <<'P'
 while [ -e /workspace/fd.run ]; do
   if e=$(dd if=/dev/zero of=/workspace/fd.w bs=4k count=1 conv=fsync 2>&1); then e=written; fi
-  echo "$(date +%s%3N) $e" | head -1; sleep 0.5
+  read -r up _ < /proc/uptime; echo "$(( ${up%.*}${up#*.} * 10 )) $e" | head -1; sleep 0.5
 done
 echo "the end"
 P
@@ -963,7 +965,7 @@ check "  ... a full disk stops no agentboxd: with 2/0's limit at 1 byte a task's
   rm -f $W/fd.* && touch $W/fd.run && p=$(systemctl show -P MainPID agentboxd) && [ "$p" != 0 ] && T=$(new 5m < /tmp/tg-p) && echo $T > /tmp/tg-tfd && wait_file $W/fd.w 60 && sleep 2 && unfenced &&
   n=$(( $(stat -f -c "%a * %S" $V) + $(q20 referenced) - R )) && echo "2/0 holds $(q20 referenced); fill $n of $(stat -f -c "%a * %S" $V)" && fallocate -l $n $V/tg-fill && btrfs filesystem sync $V &&
   { i=0; until qok && [ "$(q20 max_referenced)" = 1 ] && sleep 2 && qok; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done; } &&
-  k=$(date +%s%3N) && kill -KILL $p && again $p &&
+  k=$(up) && kill -KILL $p && again $p &&
   rm $W/fd.run && wait_end $T 120 && [ "$(field $T end_reason)" = completed ] && answer $T && [ "$(tail -1 /tmp/tg-ans)" = "the end" ] &&
   ! runuser -u ag-gt -- dd if=/dev/zero of=$W/fd.w bs=4k count=1 conv=fsync 2>/tmp/tg-fd.err && cat /tmp/tg-fd.err && grep -q "Disk quota exceeded$" /tmp/tg-fd.err &&
   awk -v k=$k -f /tmp/tg-fd.awk /tmp/tg-ans'
@@ -1042,6 +1044,7 @@ check "#136: a task runs when the box goes down (the VM reboots next)" '[ -e $W/
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "quota: |rule=floor\.quota_fence"
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|ALERT" | tail -80
 journalctl -b -u agentboxd -o short-precise --no-pager | tail -30
+journalctl -b -u chrony -o short-precise --no-pager | tail -20
 cat /tmp/tg-check.log | tail -80
 echo "fails=$fails"
 EOF

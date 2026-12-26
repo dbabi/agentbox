@@ -675,24 +675,30 @@ func TestGateConns(t *testing.T) {
 		return rpcResult(map[string]any{"opId": opID})
 	})
 	gc := NewGate(g.sock)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	var wg sync.WaitGroup
 	for range MaxConns + 2 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if r := gc.Call(context.Background(), "repo.create", json.RawMessage(`{"name":"app"}`)); r.Refused {
+			if r := gc.Call(ctx, "repo.create", json.RawMessage(`{"name":"app"}`)); r.Refused {
 				t.Errorf("%s", r.Line())
 			}
 		}()
 	}
-	time.Sleep(300 * time.Millisecond)
-	mu.Lock()
-	if open != MaxConns {
-		t.Errorf("%d connections open at once, want %d", open, MaxConns)
+	full := func() bool { mu.Lock(); defer mu.Unlock(); return open >= MaxConns }
+	for end := time.Now().Add(30 * time.Second); !full() && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
 	}
-	mu.Unlock()
+	time.Sleep(300 * time.Millisecond) // a call past MaxConns has the time to connect
 	close(release)
 	wg.Wait()
+	if ctx.Err() != nil {
+		t.Error("a call got no connection in a minute, though others ended")
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	if most != MaxConns {
 		t.Errorf("at most %d at once, want %d", most, MaxConns)
 	}

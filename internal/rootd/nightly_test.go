@@ -84,15 +84,19 @@ func (m *nightSim) last(t *testing.T) (l struct {
 	return l
 }
 
-// rows is how many rows the box has, and heldAlerts its os_update_held records.
+// rows is how many rows the box has, and heldAlerts its os_update_held records, once it has one.
 func (m *nightSim) rows(t *testing.T) int { return m.n(t, `SELECT count(*) FROM pending`) }
 
-func (m *nightSim) heldAlerts(n int) (out []map[string]any) {
-	for _, r := range m.records("ALERT", n) {
-		if r["reason"] == "os_update_held" {
-			out = append(out, r)
+func (m *nightSim) heldAlerts() (out []map[string]any) {
+	untilEnough(func() bool {
+		out = nil
+		for _, r := range m.records("ALERT", 0) {
+			if r["reason"] == "os_update_held" {
+				out = append(out, r)
+			}
 		}
-	}
+		return len(out) > 0
+	})
 	return out
 }
 
@@ -307,7 +311,7 @@ func TestNightlyHeld(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newNightSim(t)
 			tc.set(t, m)
-			rows, alerts, recs := m.rows(t), len(m.alerts), len(m.records("ALERT", 0))
+			rows, alerts := m.rows(t), len(m.alerts)
 			rep := m.maint()
 			if rep["ok"] != true || rep["os"] != "held" || rep["op"] != nil {
 				t.Fatalf("maint.run: %v", rep)
@@ -319,7 +323,7 @@ func TestNightlyHeld(t *testing.T) {
 				!strings.HasPrefix(m.alerts[alerts], "agentbox: os update: ") {
 				t.Errorf("the alerts: %q", m.alerts[alerts:])
 			}
-			h := m.heldAlerts(recs + 1)
+			h := m.heldAlerts()
 			if len(h) != 1 || fmt.Sprint(h[0]["held"]) != "["+tc.held+"]" || h[0]["why"] != tc.why || len(str(h[0], "closureHash")) != 64 {
 				t.Errorf("os_update_held: %v", h)
 			}
@@ -335,12 +339,11 @@ func TestNightlyHoldsBeside(t *testing.T) {
 	m := newNightSim(t)
 	m.sims = map[string]string{osplan.ModeUpgrade: helloUp, osplan.ModeFull: helloUp + "Remv jq [1.6]\n"}
 	m.stopAtReboot()
-	recs := len(m.records("ALERT", 0))
 	rep := m.maint()
 	if es, _ := m.closure(t, str(rep, "op")); rep["os"] != "started" || es != "Inst hello" {
 		t.Errorf("maint.run: %v, %s", rep, es)
 	}
-	if h := m.heldAlerts(recs + 1); len(h) != 1 || fmt.Sprint(h[0]["held"]) != "[jq-]" || h[0]["why"] != "outside_delta" || m.alerted("holds jq-:") != 1 {
+	if h := m.heldAlerts(); len(h) != 1 || fmt.Sprint(h[0]["held"]) != "[jq-]" || h[0]["why"] != "outside_delta" || m.alerted("holds jq-:") != 1 {
 		t.Errorf("os_update_held: %v, %q", h, m.alerts)
 	}
 	if l := m.last(t); l.OS != "started" || l.Why != "outside_delta" || strings.Join(l.Held, "") != "jq-" {
@@ -554,9 +557,8 @@ func TestNightlyStaleBase(t *testing.T) {
 	m.sims = map[string]string{osplan.ModeUpgrade: helloUp, osplan.ModeFull: helloUp + "Remv jq [1.6]\n"}
 	m.on("03:30", func() { edit(); m.sims[osplan.ModeFull] = helloUp })
 	m.stopAtReboot()
-	recs := len(m.records("ALERT", 0))
 	m.maint()
-	if h := m.heldAlerts(recs + 1); len(h) != 1 || m.alerted("holds") != 1 {
+	if h := m.heldAlerts(); len(h) != 1 || m.alerted("holds") != 1 {
 		t.Errorf("held alerts: %v, %q", h, m.alerts)
 	}
 	if l := m.last(t); l.OS != "started" || l.Why != "" || len(l.Held) != 0 {
