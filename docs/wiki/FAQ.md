@@ -86,7 +86,17 @@ OpenShell and nono are sandboxes. You install them on a computer you already hav
 
 agentbox is the whole machine. It installs Ubuntu, encrypts the disk, changes packages with a way back, and runs the agents. That fits a spare machine that only agents use. It does not fit your daily computer, because the install wipes the disk.
 
-OpenShell and nono work today. agentbox can't do real work yet. [Comparison](Comparison.md) puts agentbox next to seven other projects and says what they do better.
+OpenShell and nono work today. agentbox can't do real work yet. [Comparison](Comparison.md) puts agentbox next to eight other projects and says what they do better.
+
+### How is it different from t3os?
+
+Both install stock Ubuntu Server on a spare machine that only agents use.
+
+t3os puts the wall around the machine. Its agents have `sudo` without a password, and every agent can read every login on the machine. Its docs tell you to keep everything private off it.
+
+agentbox puts a wall around each task. A task has no root and no keys. It reaches only the hosts you allow, and risky steps wait for your signature.
+
+t3os runs on real PCs today, and agentbox has run only in virtual machines. If there is nothing private on the machine, t3os is the better choice.
 
 ### Why not OneCLI or Agent Vault plus Docker?
 

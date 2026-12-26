@@ -81,7 +81,7 @@ func newPolicyBox(t *testing.T) *policyBox {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	old, oldTimeout := svcDir, reloadTimeout
-	svcDir, reloadTimeout = dir, time.Second
+	svcDir, reloadTimeout = dir, time.Minute // a machine that stands still must not look like an agentboxd that does
 	t.Cleanup(func() { svcDir, reloadTimeout = old, oldTimeout })
 	b := &policyBox{path: filepath.Join(dir, "policy", "custom.cedar"), nack: map[string]bool{}}
 	b.s = &server{cfg: Config{Policy: b.path, Restart: func(unit string, ifRunning bool) error {
@@ -230,6 +230,7 @@ func TestPolicySetOrder(t *testing.T) {
 // reply's warning. rootd's own set moves in every case: the file is written.
 func TestPolicyReloadPaths(t *testing.T) {
 	b := newPolicyBox(t)
+	reloadTimeout = 200 * time.Millisecond // each case ends in a restart, also one whose answer comes too late by chance
 	want := mustLoad(t, testForbid).Digest()
 	for _, c := range []struct {
 		name string
@@ -238,7 +239,13 @@ func TestPolicyReloadPaths(t *testing.T) {
 		{"refused", func() string { return `{"ok":false,"error":"custom.cedar: not owned by root"}` }},
 		{"another digest", func() string { return `{"ok":true,"policyDigest":"` + strings.Repeat("0", 64) + `"}` }},
 		{"no reply", func() string { return "" }},
-		{"late", func() string { time.Sleep(1500 * time.Millisecond); return `{"ok":true,"policyDigest":"` + want + `"}` }},
+		{"late", func() string {
+			select {
+			case <-t.Context().Done():
+			case <-time.After(30 * time.Second):
+			}
+			return `{"ok":true,"policyDigest":"` + want + `"}`
+		}},
 		{"not JSON", func() string { return "x" }},
 	} {
 		b.set(t, "")
@@ -247,7 +254,9 @@ func TestPolicyReloadPaths(t *testing.T) {
 		if rep["ok"] != true || rep["policyDigest"] != want || rep["warning"] != nil || !slices.Equal(b.restarts, []string{"agentboxd.service"}) || b.s.policy.Load().Digest() != want {
 			t.Errorf("%s: reply %v, restarts %q", c.name, rep, b.restarts)
 		}
-		if ev := b.log(); len(ev) < 3 || !strings.HasPrefix(ev[len(ev)-2], "restart agentboxd.service") || !strings.Contains(ev[len(ev)-1], `"type":"RESULT"`) {
+		// the stand-in's own event may come only once rootd has given up on it
+		ev := slices.DeleteFunc(b.log(), func(e string) bool { return strings.HasPrefix(e, "gate ") })
+		if len(ev) < 3 || !strings.HasPrefix(ev[len(ev)-2], "restart agentboxd.service") || !strings.Contains(ev[len(ev)-1], `"type":"RESULT"`) {
 			t.Errorf("%s: events %q", c.name, ev)
 		}
 	}

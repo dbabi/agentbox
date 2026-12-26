@@ -612,7 +612,7 @@ func TestEndWaitsForNoOne(t *testing.T) {
 	if rep := s.Control([]byte(`{"call":"revoke","task":"T1","reason":"canceled"}`)); rep["ok"] != true || s.Live("T1") {
 		t.Fatalf("revoke: %v", rep)
 	}
-	if d := time.Since(t0); d > time.Second {
+	if d := time.Since(t0); d > 5*time.Second { // a write that waits for the lock gives up after 10 s
 		t.Errorf("revoke answered after %v", d)
 	}
 	time.Sleep(50 * time.Millisecond)

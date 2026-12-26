@@ -55,8 +55,13 @@ func newDecideRig(t *testing.T, set ...func(*Server)) *decideRig {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.calls = append(r.calls, decide.AgentOf(ctx)+" "+op)
-			if d := time.Until(deadline); d < decideWait-time.Second || d > decideWait {
+			if d := time.Until(deadline); d > decideWait {
 				t.Errorf("decide's deadline %v from now, want %v after the receipt", d, decideWait)
+			}
+			for _, f := range r.fwd { // rootd got the op first, with the receipt in ms
+				if d := (deadline.UnixMicro()+999)/1000 - f["receivedAt"].(int64); d != decideWait.Milliseconds() {
+					t.Errorf("decide's deadline %d ms after the receipt, want %v", d, decideWait)
+				}
 			}
 			return r.verdict, r.err
 		}

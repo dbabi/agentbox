@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -863,6 +865,8 @@ func TestMissReadsUnlocked(t *testing.T) {
 // once the open list changes); a second wait of the task releases the first; one task's calls start 1 s apart.
 func TestAskStatusWaits(t *testing.T) {
 	g := newGitRig(t)
+	var looks atomic.Int64 // a call reads the clock each time it looks at rootd.db
+	g.s.now = func() time.Time { looks.Add(1); return time.Now() }
 	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
 	for _, w := range []int{-1, 25001} {
 		args := map[string]any{"waitMs": w}
@@ -880,44 +884,57 @@ func TestAskStatusWaits(t *testing.T) {
 		go func() { start := time.Now(); v, _ := g.status(t, g.task, args); c <- res{v, time.Since(start)} }()
 		return c
 	}
+	// waits is wait, and returns once the call waits: it took the task's slot, looked at rootd.db and looks again
+	waits := func(args map[string]any) chan res {
+		slot := g.s.statusSlot(g.task)
+		release := func() chan struct{} { slot.mu.Lock(); defer slot.mu.Unlock(); return slot.release }
+		before, c := release(), wait(args)
+		for release() == before && len(c) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		for n := looks.Load(); looks.Load() < n+2 && len(c) == 0; {
+			time.Sleep(time.Millisecond)
+		}
+		return c
+	}
 	// the row leaves the open states: the wait ends at once, with its new state
-	w1 := wait(map[string]any{"id": a.ID, "waitMs": 20000})
-	time.Sleep(100 * time.Millisecond)
+	w1 := waits(map[string]any{"id": a.ID, "waitMs": 20000})
 	g.s.pendingAdmin(request{Op: "pending.deny", ID: a.ID}, "boxadmin:admin")
 	if r := <-w1; r.v.Ask.State != "denied" || r.took > 5*time.Second {
 		t.Fatalf("a wait whose row was denied: %s after %v", r.v.Ask.State, r.took)
 	}
 	// a second wait releases the first, which answers the open row as it is
 	b := g.comment(t, g.task, 2)
-	w2 := wait(map[string]any{"id": b.ID, "waitMs": 20000})
-	time.Sleep(100 * time.Millisecond)
+	w2 := waits(map[string]any{"id": b.ID, "waitMs": 20000})
 	w3 := wait(map[string]any{"id": b.ID, "waitMs": 300})
 	if r := <-w2; r.v.Ask.State != "pending" || r.took > 5*time.Second {
 		t.Fatalf("the first of two waits: %s after %v", r.v.Ask.State, r.took)
 	}
-	if r := <-w3; r.took < 250*time.Millisecond {
+	if r := <-w3; r.took < 300*time.Millisecond {
 		t.Fatalf("the second wait ended after %v, before its 300 ms", r.took)
 	}
 	// with no id: until the open list changes
-	w4 := wait(map[string]any{"waitMs": 20000})
-	time.Sleep(100 * time.Millisecond)
+	w4 := waits(map[string]any{"waitMs": 20000})
 	g.s.pendingAdmin(request{Op: "pending.deny", ID: b.ID}, "boxadmin:admin")
 	if r := <-w4; len(r.v.Open) != 0 || r.took > 5*time.Second {
 		t.Fatalf("a wait with no id: %v after %v", r.v.Open, r.took)
 	}
-	// 1 s apart: three calls at once start at 0, 1 and 2 s
+	// 1 s apart: of three calls at once, the second waits 1 s for its turn and the third 2 s. The clock stands still here,
+	// and the sleeps are only written down: on a busy machine a call that comes late waits less.
 	statusGap = time.Second
-	start := time.Now()
+	g.clocked()
+	var mu sync.Mutex
+	var slept []time.Duration
+	g.s.sleep = func(d time.Duration) { mu.Lock(); slept = append(slept, d); mu.Unlock() }
 	var c []chan res
 	for range 3 {
 		c = append(c, wait(map[string]any{}))
 	}
-	var took []time.Duration
 	for _, ch := range c {
-		took = append(took, (<-ch).took)
+		<-ch
 	}
-	slices.Sort(took)
-	if took[0] > 500*time.Millisecond || took[1] < 900*time.Millisecond || took[2] < 1900*time.Millisecond || time.Since(start) > 4*time.Second {
-		t.Fatalf("three calls at once took %v", took)
+	slices.Sort(slept)
+	if !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second}) {
+		t.Fatalf("three calls at once waited %v for their turns", slept)
 	}
 }

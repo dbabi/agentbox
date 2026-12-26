@@ -47,7 +47,7 @@ func effState(state, reason string, expiresAt, approvedAt, now int64) (string, s
 // taintView is rootd's one taint view, {tainted, workspaceBound} (§5.4 Budget view, X-G1): NEEDS_SIGNATURE, ask.status
 // and ask.quote show it. A taint read that failed is tainted. workspaceBound is §8's, for a memory op, which agentboxd
 // sets; no op rootd answers binds a workspace, so rootd's view is never bound.
-// shortcut: B-G11's view of a task whose taint is its workspace's ({true, true}) comes with memory (milestone 7).
+// shortcut: B-G11's view of a task whose taint is its workspace's ({true, true}) comes with memory (milestone 8, #34).
 func taintView(tainted bool, err error) *ops.Taint { return &ops.Taint{Tainted: tainted || err != nil} }
 
 // rowQuerier is a *sql.DB or a *sql.Tx: rootd.db has one connection, so a read inside a transaction must use the

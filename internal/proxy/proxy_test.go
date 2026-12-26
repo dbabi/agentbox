@@ -897,7 +897,6 @@ func TestFailClosed(t *testing.T) {
 		t.Fatalf("%+v, %d dials", d, r.dial.n())
 	}
 	defer func(d time.Duration) { headTimeout = d }(headTimeout)
-	headTimeout = 300 * time.Millisecond
 	for _, c := range []struct {
 		head, what string
 		status     int
@@ -909,6 +908,9 @@ func TestFailClosed(t *testing.T) {
 		{"CONNECT registry.example.com:443 HTTP/1.1\r\n", "", 0, true},
 		{"CONNECT regi", "", 0, true},
 	} {
+		if headTimeout = time.Minute; c.what == "header_timeout" { // short only here: the other heads must get through on a slow machine
+			headTimeout = 300 * time.Millisecond
+		}
 		cl, s := pair(t)
 		done := make(chan struct{})
 		go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
@@ -923,7 +925,7 @@ func TestFailClosed(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Serve waited past the head limit")
 		}
-		cl.SetReadDeadline(time.Now().Add(time.Second))
+		cl.SetReadDeadline(time.Now().Add(time.Minute))
 		b, _ := io.ReadAll(cl)
 		if c.what == "" {
 			if len(b) != 0 {

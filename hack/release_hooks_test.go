@@ -133,8 +133,19 @@ func TestNoTestHooksInRelease(t *testing.T) {
 // TestNoMilestone6Shortcuts: milestone 6 leaves no shortcut behind (#361). No comment block that marks a shortcut names
 // one of its issues (#22-#26, #303, #133, #143) or weeks 9-10, the plan's name for it.
 func TestNoMilestone6Shortcuts(t *testing.T) {
-	m6 := regexp.MustCompile(`#(2[2-6]|303|133|143)\b|\bweeks? (9|10)\b|\b9-10\b|\b9–10\b`)
-	comment := regexp.MustCompile(`^\s*(//|#|\*|--)`)
+	noShortcuts(t, `#(2[2-6]|303|133|143)\b|\bweeks? (9|10)\b|\b9[-–]10\b`)
+}
+
+// TestNoMilestone7Shortcuts: nor does milestone 7 (#759): #27-#32, #110, #116, #122, #126, #132, #144, #164, #173, #287 and
+// #573, its number, or weeks 11-12.
+func TestNoMilestone7Shortcuts(t *testing.T) {
+	noShortcuts(t, `#(2[7-9]|3[0-2]|110|116|122|126|132|144|164|173|287|573)\b|(?i)\b(milestone |m)7\b|\bweeks? 1[12]\b|\b11([-–]| to )12\b`)
+}
+
+// noShortcuts fails for each comment block of the repo's code that marks a shortcut and that re matches.
+func noShortcuts(t *testing.T, re string) {
+	names := regexp.MustCompile(re)
+	comment := regexp.MustCompile(`^\s*(//|#|\*|--)\s*`)
 	n := 0
 	filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -149,7 +160,9 @@ func TestNoMilestone6Shortcuts(t *testing.T) {
 		switch filepath.Ext(p) {
 		case ".go", ".sh", ".tmpl", ".py", ".js", ".cedar", ".toml", ".service", ".socket", ".conf", ".yml":
 		default:
-			return nil
+			if d.Name() != "Containerfile" {
+				return nil
+			}
 		}
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -163,10 +176,10 @@ func TestNoMilestone6Shortcuts(t *testing.T) {
 			n++
 			block := lines[i]
 			for j := i + 1; j < len(lines) && comment.MatchString(lines[j]) && !strings.Contains(lines[j], "shortcut:"); j++ {
-				block += "\n" + lines[j]
+				block += " " + comment.ReplaceAllString(lines[j], "")
 			}
-			if m6.MatchString(block) {
-				t.Errorf("%s:%d: a shortcut names milestone 6:\n%s", p, i+1, block)
+			if names.MatchString(block) {
+				t.Errorf("%s:%d: a shortcut of a finished milestone: %s", p, i+1, block)
 			}
 		}
 		return nil

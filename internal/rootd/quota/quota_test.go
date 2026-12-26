@@ -281,8 +281,8 @@ func TestParseUUID(t *testing.T) {
 func TestQgroupsGone(t *testing.T) {
 	dir := t.TempDir()
 	os.Mkdir(filepath.Join(dir, "0_258"), 0o755)
-	go func() { time.Sleep(300 * time.Millisecond); os.Remove(filepath.Join(dir, "0_258")) }()
 	t0 := time.Now()
+	go func() { time.Sleep(300 * time.Millisecond); os.Remove(filepath.Join(dir, "0_258")) }()
 	if err := qgroupsGone(dir, []string{"258", "300"}, 5*time.Second); err != nil || time.Since(t0) < 300*time.Millisecond {
 		t.Fatalf("after %v: %v", time.Since(t0), err)
 	}

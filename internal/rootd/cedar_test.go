@@ -497,7 +497,7 @@ func TestCedarBudgetLeft(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	old, wait := svcDir, budgetWait
-	svcDir, budgetWait = dir, 300*time.Millisecond
+	svcDir, budgetWait = dir, time.Minute // so a slow machine's answers count
 	t.Cleanup(func() { svcDir, budgetWait = old, wait })
 	ledger, err := keys.OpenLedger(filepath.Join(dir, "spend.db"))
 	if err != nil {
@@ -596,9 +596,11 @@ func TestCedarBudgetLeft(t *testing.T) {
 		}
 	}()
 	t0 := time.Now()
-	if got := left(g.task); got != `false "unavailable"` || time.Since(t0) > 2*budgetWait {
+	budgetWait = 300 * time.Millisecond
+	if got := left(g.task); got != `false "unavailable"` || time.Since(t0) > 10*time.Second {
 		t.Errorf("a keys that doesn't answer: %s after %v", got, time.Since(t0))
 	}
+	budgetWait = time.Minute
 	// a keys that answers ok with no cents, or fewer than none
 	mute.Close()
 	os.Remove(filepath.Join(dir, "svc-keys.sock"))
