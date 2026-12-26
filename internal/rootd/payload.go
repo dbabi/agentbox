@@ -147,9 +147,9 @@ func (s *server) humanPRow(id string, t *cas.Ticket, o ops.Op, user, agent strin
 
 // humanRow inserts the row of a P that human user started, with task "", and returns P as the row keeps it and its expiry:
 // kind ask in state pending, for an approver to sign, or kind run in state executing, which runs at once (osNow), by root or
-// under the update policy that by names.
+// under the update policy that by names. with runs in the row's transaction, and its error leaves no row.
 func (s *server) humanRow(id, kind, state string, by runner, t *cas.Ticket, o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64,
-	until int64) (storedP, int64, error) {
+	until int64, with ...func(*sql.Tx) error) (storedP, int64, error) {
 	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
@@ -174,6 +174,11 @@ func (s *server) humanRow(id, kind, state string, by runner, t *cas.Ticket, o op
 	}
 	if err := t.Bind(tx, id); err != nil {
 		return storedP{}, 0, err
+	}
+	for _, f := range with {
+		if err := f(tx); err != nil {
+			return storedP{}, 0, err
+		}
 	}
 	return st, in.expiresAt, tx.Commit()
 }

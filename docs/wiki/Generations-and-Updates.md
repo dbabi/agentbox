@@ -799,7 +799,7 @@ So rootd counts for how many days Ubuntu has had a newer kernel than the one tha
 | Days behind | What happens |
 |---|---|
 | 7 | You get one alert. |
-| More than 14 | No new task or attach session starts. `task new` and `attach` are refused with `kernel_stale`. What runs already goes on. |
+| More than 14 | No new task or attach session starts. `task new`, `workbench setup` and `attach` are refused with `kernel_stale`. What runs already goes on. |
 
 The `kernel` line of `agentbox os status` shows the count.
 

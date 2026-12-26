@@ -139,6 +139,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox os update` | An update of the whole OS, the kernel included, as a new generation ([Generations and Updates](Generations-and-Updates.md#update-the-os)) |
 | `agentbox os update-policy --policy delta` | A policy for nightly updates, which then need no signature of their own ([Generations and Updates](Generations-and-Updates.md#at-night)) |
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
+| `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 

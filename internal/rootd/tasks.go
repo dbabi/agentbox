@@ -42,7 +42,7 @@ import (
 // in Appendix E: §4.2 has rootd record each `agentbox task new` request, its human and its agent, and start it once.
 // result_sha256, result_len and reported are the first result agentboxd's task.stop sent, after rootd's check (#355).
 // commits, boot and alerted are the end alert's (#136, endAlert): the new commits in the task's pushes, the boot it
-// started in, and whether its end sent an alert.
+// started in, and whether its end sent an alert. A request's taint is the source that taints its task from the start (#132).
 const taskSchema = `
 CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, agent TEXT NOT NULL, uid INTEGER NOT NULL, chain TEXT NOT NULL CHECK(json_valid(chain)),
                            origin TEXT NOT NULL, trace TEXT NOT NULL, deadline INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS quote_events(agent TEXT NOT NULL, trace TEXT NOT NULL
                          deny INTEGER NOT NULL CHECK(deny BETWEEN 0 AND items), at_ms INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS quote_events_agent ON quote_events(agent, at_ms);
 CREATE TABLE IF NOT EXISTS task_requests(id TEXT PRIMARY KEY, human TEXT NOT NULL, agent TEXT NOT NULL,
-                           asks INTEGER NOT NULL CHECK(asks BETWEEN 0 AND 10), deadline INTEGER NOT NULL, created_at INTEGER NOT NULL, task TEXT UNIQUE) STRICT;
+                           asks INTEGER NOT NULL CHECK(asks BETWEEN 0 AND 10), deadline INTEGER NOT NULL, created_at INTEGER NOT NULL, task TEXT UNIQUE,
+                           taint TEXT) STRICT;
 `
 
 // Account is an agent's Unix account (ARCHITECTURE.md §4.1).
@@ -241,6 +242,12 @@ func (t *tasks) now() int64 { return t.cfg.Now().UnixMilli() }
 
 // newRequest records a human's `agentbox task new` (rootd-admin.sock) and returns its id.
 func (t *tasks) newRequest(human, agent string, asks int, deadline time.Duration) (string, error) {
+	return t.newTaintedRequest(human, agent, asks, deadline, "")
+}
+
+// newTaintedRequest is newRequest of a task that is tainted from its start, with taint as the source: "" for one that isn't
+// (#132).
+func (t *tasks) newTaintedRequest(human, agent string, asks int, deadline time.Duration, taint string) (string, error) {
 	if _, err := t.cfg.Accounts.Lookup(agent); err != nil {
 		return "", fmt.Errorf("agent %s: %v", agent, err)
 	}
@@ -251,8 +258,8 @@ func (t *tasks) newRequest(human, agent string, asks int, deadline time.Duration
 		return "", errors.New("--deadline must be 10s to 2h")
 	}
 	id := ids.New(ids.Request)
-	_, err := t.db.Exec(`INSERT INTO task_requests(id, human, agent, asks, deadline, created_at) VALUES(?,?,?,?,?,?)`,
-		id, human, agent, asks, t.now()+deadline.Milliseconds(), t.now())
+	_, err := t.db.Exec(`INSERT INTO task_requests(id, human, agent, asks, deadline, created_at, taint) VALUES(?,?,?,?,?,?,nullif(?,''))`,
+		id, human, agent, asks, t.now()+deadline.Milliseconds(), t.now(), taint)
 	return id, err
 }
 
@@ -496,10 +503,11 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 		var human, ragent string
 		var asks int
 		var dl int64
-		err := t.db.QueryRow(`SELECT human, agent, asks, deadline FROM task_requests WHERE id=? AND task IS NULL`, req).Scan(&human, &ragent, &asks, &dl)
+		err := t.db.QueryRow(`SELECT human, agent, asks, deadline, coalesce(taint, '') FROM task_requests WHERE id=? AND task IS NULL`, req).Scan(&human, &ragent, &asks, &dl, &si.source)
 		if err != nil || ragent != agent {
 			return si, "no_unused_request"
 		}
+		si.taint = si.source != ""
 		si.request = req
 		si.chain, si.trace, si.deadline, si.asks = []string{"human:" + human, "agent:" + agent}, ids.New(ids.Trace), dl, asks
 	case strings.HasPrefix(origin, "parent:"):
@@ -1217,11 +1225,11 @@ func svcCall(svc string, req map[string]any) (map[string]any, error) {
 	return svcCallFor(svc, req, svcWait(req))
 }
 
-// svcWait is svcCall's timeout. In a dispatch agentboxd itself waits 60 s for task.start, and up to 10 s for each of its two
-// writes of the task's row, before and after that. Its answer has to come first: else a person reads that a task was
-// refused, and it runs (#950).
+// svcWait is svcCall's timeout. In a dispatch or a setup agentboxd itself waits 60 s for task.start, and up to 10 s for each
+// of its two writes of the task's row, before and after that. Its answer has to come first: else a person reads that a task
+// was refused, and it runs (#950).
 func svcWait(req map[string]any) time.Duration {
-	if req["call"] == "dispatch" {
+	if req["call"] == "dispatch" || req["call"] == "setup" {
 		return 90 * time.Second
 	}
 	return 60 * time.Second
