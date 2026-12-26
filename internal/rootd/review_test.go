@@ -366,7 +366,6 @@ func TestReviewAck(t *testing.T) {
 // nested subvolume, which taints the workspace as anywhere else. Each row runs again without its cause, and gets its snapshot: one
 // of them with a full audit disk, which stops tasks and no review.
 func TestReviewRefusals(t *testing.T) {
-	shortWaits(t, 50*time.Millisecond)
 	r := newReviewRig(t)
 	r.put(t, "a.txt", "one\n")
 	db, tk := r.s.db, r.s.tasks
@@ -407,7 +406,11 @@ func TestReviewRefusals(t *testing.T) {
 			tk.undos.Store("claude", "undo:"+restore)
 			return func() { tk.undos.Delete("claude") }
 		}, refusal("holder", restore), nil, nil},
-		{"another snapshot", func() func() { return tk.wsLock(undoWS, time.Second) }, refusal("holder", "another snapshot, restore or clear runs"), nil, nil},
+		{"another snapshot", func() func() {
+			unlock, was := tk.wsLock(undoWS, restoreWait), restoreWait
+			restoreWait = 50 * time.Millisecond // not for the other rows: a machine that stands still so long makes a free lock look held
+			return func() { restoreWait = was; unlock() }
+		}, refusal("holder", "another snapshot, restore or clear runs"), nil, nil},
 		{"no answer from auditd", func() func() {
 			was := r.s.cfg.AuditSocket
 			r.s.cfg.AuditSocket += ".gone"
@@ -799,7 +802,7 @@ func TestReviewLife(t *testing.T) {
 
 	func() {
 		short(t, &reviewWait, 300*time.Millisecond)
-		ended("no answer in time", opened("no answer in time").last(), refusal("review_ended", ""))
+		ended("no answer in time", r.review(t).last(), refusal("review_ended", ""))
 	}()
 	reviewWait = time.Hour
 
@@ -875,6 +878,7 @@ func TestReviewLife(t *testing.T) {
 	}
 	<-v.ended
 	ended("a slow client", "", "")
+	reviewSend = time.Minute
 	os.Remove(filepath.Join(r.ws, "big.txt"))
 
 	r.fb.before = func(call string) { // the control paths aren't read any more once the snapshot is made
@@ -1197,10 +1201,7 @@ func TestReviewRetriesRestore(t *testing.T) {
 		must(t, r.s.db.QueryRow(`SELECT state FROM pending WHERE id=?`, id).Scan(&s))
 		return s
 	}
-	for i := 0; i < 1000 && state() != "executed"; i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if signed["state"] != "approved" || state() != "executed" || exists(filepath.Join(r.ws, "b.txt")) {
+	if ran := eventually(func() bool { return state() == "executed" }); signed["state"] != "approved" || !ran || exists(filepath.Join(r.ws, "b.txt")) {
 		t.Errorf("signed during the snapshot: %v; then it is %s", signed, state())
 	}
 }

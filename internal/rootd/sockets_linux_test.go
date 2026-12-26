@@ -246,9 +246,7 @@ func TestReviewServe(t *testing.T) {
 		cli, srv := pair(t)
 		v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), ended: make(chan struct{})}
 		go func() { r.s.serve(sock, srv); close(v.ended) }()
-		if _, err := cli.Write([]byte(lines)); err != nil {
-			t.Fatal(err)
-		}
+		cli.Write([]byte(lines)) // fails if rootd has closed on a peer that is no admin by then
 		return v
 	}
 	over := func(name string, v *reviewer) {
