@@ -2,6 +2,7 @@ package gitdir
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,8 +10,8 @@ import (
 )
 
 // FuzzGitDir (#165): a task writes HEAD, the refs and the stash's log that a review reads as root, so they hold any bytes. Two
-// versions of them never crash the reader, each line of what moved is printable, and two that differ in a ref give a move,
-// as two that git could read in two ways do. The seeds are what git wrote, before and after git pack-refs: those give none.
+// versions of them never crash the reader, and each line of what moved is printable. They give a move if they differ in a ref or
+// in the stash, or if git could read one in two ways, and only then. The seeds are what git wrote, before and after git pack-refs.
 func FuzzGitDir(f *testing.F) {
 	d := repo(f)
 	loose, _, _ := read(f, d)
@@ -27,6 +28,7 @@ func FuzzGitDir(f *testing.F) {
 	f.Add(a[0], a[1], a[2], a[3], a[0], a[1], a[2], a[3])
 	f.Add("ref: refs/heads/next\n", a[1], "", a[3], a[1], "", a[2], a[3][:strings.IndexByte(a[3], '\n')+1])
 	f.Add("ref: refs/heads/\x1b[2J\n", "\u202e\n", "# pack-refs with: sorted\n", "\t\n", "", " ", "^", "\x00")
+	f.Add(a[0], "", strings.Replace(b[2], " refs/heads/old\n", " refs/heads/main\n", 1), a[3], a[0], "", b[2], a[3])
 	f.Fuzz(func(t *testing.T, head1, ref1, packed1, log1, head2, ref2, packed2, log2 string) {
 		dir := func(head, ref, packed, log string) *Dir {
 			d := &Dir{}
@@ -47,18 +49,18 @@ func FuzzGitDir(f *testing.F) {
 		if len(x.bad) == 0 && len(Moves(x, x)) != 0 {
 			t.Fatalf("a git dir moves to itself: %q", Moves(x, x))
 		}
-		// a loose ref and HEAD hold nothing but what they name, so another byte is another ref
-		p1, _ := packed(x.files["packed-refs"])
-		p2, _ := packed(y.files["packed-refs"])
-		delete(p1, "refs/heads/main") // the loose one hides it
-		delete(p2, "refs/heads/main")
+		refs := func(d *Dir, loose string) map[string]string {
+			all, _ := packed(d.files["packed-refs"])
+			if loose != "" { // it goes before a packed one, and holds nothing but what it names
+				all["refs/heads/main"] = strings.TrimSuffix(loose, "\n")
+			}
+			return all
+		}
 		s1, _ := stash(x.files[stashLog])
 		s2, _ := stash(y.files[stashLog])
-		delete(p1, "refs/stash")
-		delete(p2, "refs/stash")
-		differ := head1 != head2 || ref1 != "" && ref2 != "" && ref1 != ref2 || !maps.Equal(p1, p2) || len(s1) != len(s2) || len(x.bad)+len(y.bad) > 0
-		if differ && len(moves) == 0 {
-			t.Fatalf("no move between\n%q\n%q", x, y)
+		differ := head1 != head2 || !maps.Equal(refs(x, ref1), refs(y, ref2)) || !slices.Equal(s1, s2) || len(x.bad)+len(y.bad) > 0
+		if differ != (len(moves) > 0) {
+			t.Fatalf("they differ: %v, and what moved is %q:\n%q\n%q", differ, moves, x, y)
 		}
 	})
 }

@@ -97,6 +97,11 @@ func TestMoves(t *testing.T) {
 	id := func(rev string) string { return git(t, base, "rev-parse", rev) }
 	one, two, tag := id("main~"), id("main"), id("v1")
 	stash0, stash1 := id("stash@{0}"), id("stash@{1}")
+	log, err := os.ReadFile(base + "/.git/logs/refs/stash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry1, entry0, _ := strings.Cut(string(log), "\n") // the oldest one comes first
 	for _, c := range []struct {
 		name string
 		do   func(d string)
@@ -123,6 +128,12 @@ func TestMoves(t *testing.T) {
 		{"the first one dropped", func(d string) { git(t, d, "stash", "drop", "-q", "stash@{1}") }, []string{"gone stash entry, was at " + stash1 + ": On main: work on three"}},
 		{"the stash cleared", func(d string) { git(t, d, "stash", "clear") }, []string{"gone stash entry, was at " + stash1 + ": On main: work on three",
 			"gone stash entry, was at " + stash0 + ": On main: work on four"}},
+		{"a stash entry twice", func(d string) { write(t, d, ".git/logs/refs/stash", string(log)+entry0) }, []string{"new stash entry at " + stash0 + ": On main: work on four"}},
+		{"the stash in another order", func(d string) {
+			write(t, d, ".git/logs/refs/stash", entry0+entry1+"\n")
+			write(t, d, ".git/refs/stash", stash1+"\n")
+		}, []string{"moved stash entry at " + stash0 + ": On main: work on four", "moved stash entry at " + stash1 + ": On main: work on three"}},
+		{"refs/stash elsewhere than its log ends", func(d string) { write(t, d, ".git/refs/stash", one+"\n") }, []string{"new at " + one + ": refs/stash"}},
 		{"refs/stash without its log", func(d string) {
 			git(t, d, "update-ref", "--no-deref", "refs/stash", one)
 			os.Remove(d + "/.git/logs/refs/stash")
@@ -164,11 +175,14 @@ func TestMoves(t *testing.T) {
 		t.Errorf("a new git dir: %q", got)
 	}
 
-	// what was unreadable in the base is no less a move
-	bad := &Dir{}
-	bad.put("packed-refs", "x", "")
-	if got := Moves(bad, &Dir{}); !slices.Equal(got, []string{"can't be read as git writes it in the base, so it counts as moved: packed-refs"}) {
-		t.Errorf("a bad base: %q", got)
+	// what was unreadable in the base is no less a move, and one alone where it can be read now
+	for rest, now := range map[string]string{"packed-refs": "", "refs/heads/a": one + "\n"} {
+		bad, fine := &Dir{}, &Dir{}
+		bad.put(rest, "x", "")
+		fine.put(rest, now, "")
+		if got := Moves(bad, fine); !slices.Equal(got, []string{"can't be read as git writes it in the base, so it counts as moved: " + rest}) {
+			t.Errorf("a bad %s in the base: %q", rest, got)
+		}
 	}
 }
 
@@ -190,6 +204,7 @@ func TestOwn(t *testing.T) {
 	}
 
 	h := strings.Repeat("a", 38)
+	large := h + "aa refs/heads/" + strings.Repeat("a", maxFile-len(h)-15)
 	for _, c := range []struct {
 		rest, b string
 		mode    fs.FileMode
@@ -200,13 +215,20 @@ func TestOwn(t *testing.T) {
 		{"objects/aa/" + h, "x\x01rest", 0o755, false},
 		{"objects/aa/" + h, "x\x01rest", 0o444 | fs.ModeSetuid, false},
 		{"objects/aa/" + h, "", 0o444, false},
+		{"objects/aa/" + h, "x\x02rest", 0o444, false}, // no zlib stream starts so
 		{"objects/aa/" + h[1:], "x\x01rest", 0o444, false},
 		{"objects/aa/" + h + ".sh", "x\x01rest", 0o444, false},
 		{"objects/info/alternates", "/other\n", 0o644, false},
 		{"objects/pack/pack-aa" + h + ".pack", "PACK\x00\x00\x00\x02\x00\x00\x00\x07", 0o444, true},
 		{"objects/pack/pack-aa" + h + ".pack", "PACK", 0o444, false},
+		{"objects/pack/pack-aa" + h + ".pack", "#!/bin/sh -e\n", 0o444, false},
 		{"objects/pack/pack-aa" + h + ".idx", "PACK", 0o444, false},
 		{"objects/pack/pack-aa" + h + ".keep", "read me\n", 0o444, false},
+		{"objects/pack/multi-pack-index", "MIDX\x01", 0o444, true},
+		{"objects/pack/multi-pack-index", "read me\n", 0o444, false},
+		{"objects/info/commit-graph", "CGPH\x01", 0o444, true},
+		{"objects/info/commit-graph", "read me\n", 0o444, false},
+		{"objects/info/commit-graphs/graph-aa" + h + ".graph", "read me\n", 0o444, false},
 		{"objects/run.sh", "x\x01rest", 0o644, false},
 		{"index", "DIRC\x00\x00\x00\x02", 0o644, true},
 		{"index", "text", 0o644, false},
@@ -217,8 +239,12 @@ func TestOwn(t *testing.T) {
 		{"refs/heads/a", "text\n", 0o644, false},
 		{"HEAD", "ref: refs/heads/a\n", 0o644, true},
 		{"HEAD", "ref: refs/heads/a b\n", 0o644, false},
+		{"HEAD", "ref: refs/heads/a.lock\n", 0o644, false},
 		{"packed-refs", h + "aa refs/heads/a\n", 0o644, true},
 		{"packed-refs", h + "aa refs/heads/a", 0o644, false},
+		{"packed-refs", h + "aa refs/heads/a\n" + h + "bb refs/heads/a\n", 0o644, false},
+		{"packed-refs", large + "\n", 0o644, true},
+		{"packed-refs", large + "a\n", 0o644, false},
 	} {
 		ws := t.TempDir()
 		write(t, ws, ".git/"+c.rest, c.b)
@@ -227,14 +253,14 @@ func TestOwn(t *testing.T) {
 		}
 		_, others, n := read(t, ws)
 		wantN := int64(0)
-		if c.own && strings.HasPrefix(c.rest, "objects/") {
+		switch {
+		case c.own && strings.HasPrefix(c.rest, "objects/aa/"):
 			wantN = 1
-			if strings.HasSuffix(c.rest, ".pack") {
-				wantN = 7
-			}
+		case c.own && strings.HasSuffix(c.rest, ".pack"):
+			wantN = 7
 		}
 		if slices.Contains(others, c.rest) == c.own || n != wantN {
-			t.Errorf("%s with %q, mode %v: own %v, %d objects; others %q", c.rest, c.b, c.mode, !c.own, n, others)
+			t.Errorf("%s with %.60q, mode %v: own %v, %d objects; others %q", c.rest, c.b, c.mode, !c.own, n, others)
 		}
 	}
 	for rest, want := range map[string][2]bool{"objects/a/b": {true, false}, "logs/HEAD": {true, true}, "ORIG_HEAD": {true, true}, "HEAD": {true, false},

@@ -218,25 +218,40 @@ func Moves(old, new *Dir) []string {
 	}
 	a, _ := stash(old.files[stashLog])
 	b, _ := stash(new.files[stashLog])
-	out = slices.Concat(out, moved, gone, entries("new stash entry at ", b, a))
+	fresh, kept := split(b, a)
+	lost, before := split(a, b)
+	out = slices.Concat(out, moved, gone)
+	entry := func(what string, e entry) { out = append(out, what+e.id+": "+marked(e.text)) }
+	for _, e := range fresh {
+		entry("new stash entry at ", e)
+	}
+	for i, e := range kept {
+		if e != before[i] { // git stash pop takes the last one
+			entry("moved stash entry at ", e)
+		}
+	}
 	if new.bad[stashLog] == "" {
-		out = append(out, entries("gone stash entry, was at ", a, b)...)
+		for _, e := range lost {
+			entry("gone stash entry, was at ", e)
+		}
 	}
 	return out
 }
 
-// entries is a line with the words what for each entry of a that b lacks.
-func entries(what string, a, b []entry) (out []string) {
+// split is the entries of a that b lacks, and those that it has.
+func split(a, b []entry) (lacks, has []entry) {
 	n := map[entry]int{}
 	for _, e := range b {
 		n[e]++
 	}
 	for _, e := range a {
 		if n[e]--; n[e] < 0 {
-			out = append(out, what+e.id+": "+marked(e.text))
+			lacks = append(lacks, e)
+		} else {
+			has = append(has, e)
 		}
 	}
-	return out
+	return lacks, has
 }
 
 // refs is each ref and HEAD with what it holds, as git finds it: a loose ref goes before a packed one. refs/stash is one only
