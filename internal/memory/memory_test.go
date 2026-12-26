@@ -196,7 +196,10 @@ func TestOpenLater(t *testing.T) {
 			"Holds":  func() error { _, err := s.Holds("op_1"); return err },
 			"Sweep":  func() error { return s.Sweep(t0) },
 			"Retire": func() error { return s.Retire("claude", "claude#1") },
-			"List":   func() error { _, _, err := s.List("", true, "", t0, func(Fact, int64) bool { return true }); return err },
+			"List": func() error {
+				_, _, err := s.List("", true, "", t0, func(Fact, int64) bool { return true })
+				return err
+			},
 			"Get":    func() error { _, err := s.Get("fact_1"); return err },
 			"Counts": func() error { _, err := s.Counts(t0); return err },
 			"Release": func() error {
