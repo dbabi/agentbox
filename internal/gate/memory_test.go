@@ -68,6 +68,13 @@ func (r *memRig) start(t testing.TB) {
 	if r.s != nil {
 		s.tasks = r.s.tasks
 	}
+	s.AgentIDs = func(agent string) (uint32, uint32, error) {
+		n, ok := agentNo[agent]
+		if !ok {
+			return 0, 0, fmt.Errorf("user: unknown user ag-%s", agent)
+		}
+		return accounts.UIDBase + n, accounts.UIDBase + n, nil
+	}
 	s.Forward = func(req map[string]any) ([]byte, error) {
 		items, ok := req["itemsCedar"].([]map[string]any)
 		if !ok {
@@ -231,13 +238,33 @@ func (r *memRig) sql(t testing.TB, q string, args ...any) {
 	}
 }
 
-// release does what a human's release of f will do (#958): the TAINT of a tainted fact goes to auditd first.
+// release releases f as rootd does once a human has signed it (#958): the TAINT of a tainted fact goes to auditd first.
 func (r *memRig) release(t testing.TB, f memory.Fact) {
 	t.Helper()
 	if f.Tainted {
 		r.taint(t, "fact:"+f.ID)
 	}
-	r.sql(t, `UPDATE facts SET state = 'active', approved_by = 'boxadmin:ssh', changed_at = ? WHERE id = ?`, time.Now().UnixMilli(), f.ID)
+	if rep := r.human(t, "memory.release", map[string]any{"factId": f.ID, "bodyHash": f.BodyHash(), "approvedBy": "boxadmin:ssh"}); rep["state"] != "active" {
+		t.Fatalf("a release of %s in %s: %v", f.ID, f.Scope, rep)
+	}
+}
+
+// human has agentboxd answer call as rootd asks it for a person, on svc-gate.sock.
+func (r *memRig) human(t testing.TB, call string, args map[string]any) (rep map[string]any) {
+	t.Helper()
+	req := map[string]any{"call": call}
+	maps.Copy(req, args)
+	line, err := json.Marshal(req)
+	if err == nil {
+		line, err = json.Marshal(r.s.Control(line))
+	}
+	if err == nil {
+		err = json.Unmarshal(line, &rep)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
 }
 
 // shared is a fact that author wrote into scope and a human released.
@@ -741,8 +768,8 @@ func TestMemoryStates(t *testing.T) {
 				if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": f.ID}); said(rep) != "ok" {
 					t.Fatal(said(rep))
 				}
-			} else { // no op does this yet
-				r.sql(t, `UPDATE facts SET state = 'forgotten' WHERE id = ?`, f.ID)
+			} else if rep := r.human(t, "memory.reject", map[string]any{"factId": f.ID, "bodyHash": f.BodyHash()}); rep["state"] != "forgotten" {
+				t.Fatal(rep)
 			}
 			check("forgotten", f, false)
 

@@ -39,9 +39,9 @@ func (e Incomplete) Error() string { return fmt.Sprintf("a purge has begun and i
 // Whys are the reasons why a purge can't end now.
 var Whys = []string{"another process reads memory.db", "memory.db has over 128 MiB in use", "SQLite failed"}
 
-// vacuumMax is the most bytes in use for which a purge writes the file anew. That takes about twice as much memory, and
-// agentboxd, the gate of every task, may use 512 MiB. Tests lower it.
-var vacuumMax int64 = 128 << 20
+// VacuumMax is the most bytes in use for which a purge writes the file anew. That takes about twice as much memory, and
+// agentboxd, the gate of every task, may use 512 MiB. A var: tests lower it.
+var VacuumMax int64 = 128 << 20
 
 // Shown is f's state as a person sees it at now.
 func (f Fact) Shown(now time.Time) string {
@@ -137,7 +137,11 @@ func get(q bus.Row, id string) (Fact, error) {
 
 // Count is what one author, <name>#<N>, has in the file. Rows and Bytes are what its limits count, so those of its own tasks
 // (Limits).
-type Count struct{ Waiting, Rows, Bytes int64 }
+type Count struct {
+	Waiting int64 `json:"waiting"`
+	Rows    int64 `json:"rows"`
+	Bytes   int64 `json:"bytes"`
+}
 
 // Counts is the Count of each author that has a fact, of a removed agent too.
 func (s *Store) Counts(now time.Time) (map[string]Count, error) {
@@ -234,7 +238,7 @@ func (s *Store) alone(ctx context.Context) (db *bus.DB, done func(), err error) 
 	select {
 	case s.door <- struct{}{}:
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoUse, ctx.Err())
 	}
 	s.file.Lock()
 	done = func() { s.file.Unlock(); <-s.door }
@@ -243,7 +247,7 @@ func (s *Store) alone(ctx context.Context) (db *bus.DB, done func(), err error) 
 	}
 	if err != nil {
 		done()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoUse, err)
 	}
 	return db, done, nil
 }
@@ -273,8 +277,8 @@ func (s *Store) clean(db *bus.DB) error {
 		s.Hold()
 	}
 	n, err := db.InUse()
-	if err == nil && n > vacuumMax {
-		return Incomplete{Whys[1], fmt.Errorf("%d bytes are in use, over %d", n, vacuumMax)}
+	if err == nil && n > VacuumMax {
+		return Incomplete{Whys[1], fmt.Errorf("%d bytes are in use, over %d", n, VacuumMax)}
 	}
 	if err == nil {
 		err = db.Vacuum()

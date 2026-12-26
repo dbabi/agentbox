@@ -161,7 +161,7 @@ type Server struct {
 
 	ownMu     sync.Mutex
 	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)
-	factMu    sync.Mutex     // the write of one op on memory, until its row says whether it wrote
+	facts     chan struct{}  // room for one: who changes facts now (lockFacts)
 	resultsMu sync.Mutex     // one round of sendResults
 	hitsMu    sync.Mutex
 	hits      map[bus.Hit]chan struct{} // the canary reports that rootd doesn't have yet (canary.go)
@@ -220,7 +220,8 @@ type task struct {
 // prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
 // task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
 // cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
-// policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed).
+// policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed); memory.list,
+// memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts (review.go).
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -237,6 +238,7 @@ func (s *Server) Control(line []byte) map[string]any {
 		Reason       string // the gate's: why rootd ended the task
 		App, UID, N  int
 		Owner        string
+		factReq
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -325,6 +327,11 @@ func (s *Server) Control(line []byte) map[string]any {
 		}
 		v := s.Speed()
 		return map[string]any{"ok": true, "known": v.Known, "slow": v.Slow, "tookMs": v.Took.Milliseconds()}
+	case "memory.list", "memory.get", "memory.counts", "memory.release", "memory.reject", "memory.purge":
+		if s.memory == nil {
+			break
+		}
+		return s.factCall(r.Call, r.Agent, r.factReq)
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

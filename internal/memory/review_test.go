@@ -404,14 +404,14 @@ func TestPurges(t *testing.T) {
 // a second purge or the next sweep does it. So does a purge of a file with too much in use, and one whose SQLite fails. In
 // each case the text is still there before. A first step that fails deletes nothing.
 func TestPurgeIncomplete(t *testing.T) {
-	defer func(n int64) { vacuumMax = n }(vacuumMax)
+	defer func(n int64) { VacuumMax = n }(VacuumMax)
 	const text = "body of a purge that can't end"
 	for _, c := range []struct {
 		name, why string
 		stop      func(*Store) (end func())
 	}{
 		{"another process reads", Whys[0], func(s *Store) func() { return elsewhere(t, s) }},
-		{"too much in use", Whys[1], func(*Store) func() { old := vacuumMax; vacuumMax = 1 << 10; return func() { vacuumMax = old } }},
+		{"too much in use", Whys[1], func(*Store) func() { old := VacuumMax; VacuumMax = 1 << 10; return func() { VacuumMax = old } }},
 		{"SQLite fails", Whys[2], func(s *Store) func() {
 			if err := exec(t, s, `CREATE TRIGGER stop BEFORE DELETE ON purges BEGIN SELECT RAISE(ABORT, 'stopped'); END`); err != nil {
 				t.Fatal(err)
@@ -535,7 +535,7 @@ func TestUseWaits(t *testing.T) {
 		go func() { purged <- s.Purge(t.Context(), f.ID, f.BodyHash(), t0) }()
 		<-held
 		start := time.Now()
-		if _, err := s.Get(other.ID); err == nil || !strings.Contains(err.Error(), "a purge has it") || time.Since(start) != 10*time.Second {
+		if _, err := s.Get(other.ID); !errors.Is(err, ErrNoUse) || !strings.Contains(err.Error(), "a purge has") || time.Since(start) != 10*time.Second {
 			t.Errorf("a use beside a purge, after %v: %v", time.Since(start), err)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

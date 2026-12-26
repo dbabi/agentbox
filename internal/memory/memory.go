@@ -81,8 +81,11 @@ type Meta struct {
 	OpID  string   `json:"opId"`
 }
 
+// ErrNoUse marks a call that got no use of the file, so it read and changed nothing: the file doesn't open, or a purge has it.
+var ErrNoUse = errors.New("memory.db can't be used now")
+
 // errNone is what a nil Store answers.
-var errNone = errors.New("there is no memory store")
+var errNone = fmt.Errorf("%w: there is no memory store", ErrNoUse)
 
 // Store is memory.db. A nil one is a file that never opens.
 type Store struct {
@@ -120,13 +123,13 @@ func (s *Store) use() (db *bus.DB, done func(), err error) {
 	select {
 	case s.door <- struct{}{}:
 	case <-time.After(useWait):
-		return nil, nil, fmt.Errorf("%s: a purge has it since %v", s.path, useWait)
+		return nil, nil, fmt.Errorf("%w: a purge has %s since %v", ErrNoUse, s.path, useWait)
 	}
 	s.file.RLock() // at once: a purge that has it is at the door
 	<-s.door
 	if db, err = s.open(); err != nil {
 		s.file.RUnlock()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoUse, err)
 	}
 	return db, s.file.RUnlock, nil
 }

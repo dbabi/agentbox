@@ -210,7 +210,7 @@ func TestOpenLater(t *testing.T) {
 			"EndPurges": func() error { _, err := s.EndPurges(context.Background()); return err },
 		}
 		for name, use := range uses {
-			if err := use(); err == nil || !strings.Contains(err.Error(), c.want) {
+			if err := use(); !errors.Is(err, ErrNoUse) || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("%s: %s: %v, want %q", c.path, name, err, c.want)
 			}
 		}
@@ -236,7 +236,7 @@ func TestOpenLater(t *testing.T) {
 	if _, err := none.Read(context.Background(), own, Reader{Now: clock(t0)}, "word"); err == nil {
 		t.Error("a store that isn't there answers a read")
 	}
-	if err := none.Purge(context.Background(), "fact_1", "", t0); err == nil || errors.Is(err, ErrNoFact) {
+	if err := none.Purge(context.Background(), "fact_1", "", t0); !errors.Is(err, ErrNoUse) {
 		t.Errorf("a store that isn't there answers a purge: %v", err)
 	}
 }
