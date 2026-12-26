@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -55,8 +57,13 @@ func newDecideRig(t *testing.T, set ...func(*Server)) *decideRig {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.calls = append(r.calls, decide.AgentOf(ctx)+" "+op)
-			if d := time.Until(deadline); d < decideWait-time.Second || d > decideWait {
+			if d := time.Until(deadline); d > decideWait {
 				t.Errorf("decide's deadline %v from now, want %v after the receipt", d, decideWait)
+			}
+			for _, f := range r.fwd { // rootd got the op first, with the receipt in ms
+				if d := (deadline.UnixMicro()+999)/1000 - f["receivedAt"].(int64); d != decideWait.Milliseconds() {
+					t.Errorf("decide's deadline %d ms after the receipt, want %v", d, decideWait)
+				}
 			}
 			return r.verdict, r.err
 		}
@@ -116,6 +123,33 @@ func TestDecideAsks(t *testing.T) {
 				t.Errorf("%s: no receivedAt in %v", c.name, f)
 			}
 		}
+	}
+}
+
+// #983 TestDecideSlow: on a box that is too slow for decide, an op runs as Cedar says and its journal line says why. The
+// decide call answers what agentboxd knows of the box's speed; without a decide it is an unknown call.
+func TestDecideSlow(t *testing.T) {
+	v := decide.Speed{Known: true, Slow: true, Took: 812 * time.Millisecond}
+	r := newDecideRig(t, func(s *Server) { s.Speed = func() decide.Speed { return v } })
+	r.verdict, r.err = decide.Verdict{}, fmt.Errorf("%w: this box is too slow", decide.ErrOff)
+	var lb strings.Builder
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
+	_, fwd, _ := r.send(t, "file.write", cleanWrite)
+	if len(fwd) != 2 || fwd[1]["cedar"].(map[string]any)["outcome"] != "run" || fwd[1]["label"] != nil {
+		t.Errorf("to rootd: %v", fwd)
+	}
+	if want := "decide task=T1 agent=claude op=file.write off: this box is too slow, so no risk and no label"; !strings.Contains(lb.String(), want) {
+		t.Errorf("no journal line %q in %q", want, lb.String())
+	}
+	for _, want := range []string{`{"known":true,"ok":true,"slow":true,"tookMs":812}`, `{"known":true,"ok":true,"slow":false,"tookMs":240}`} {
+		if rep, _ := json.Marshal(r.s.Control([]byte(`{"call":"decide"}`))); string(rep) != want {
+			t.Errorf("the decide call: %s, want %s", rep, want)
+		}
+		v = decide.Speed{Known: true, Took: 240 * time.Millisecond}
+	}
+	if rep := (&Server{}).Control([]byte(`{"call":"decide"}`)); rep["ok"] != false || rep["error"] != "unknown call" {
+		t.Errorf("the decide call with no decide: %v", rep)
 	}
 }
 

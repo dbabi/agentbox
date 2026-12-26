@@ -103,7 +103,6 @@ func TestDelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.delay = 300 * time.Millisecond
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -112,18 +111,20 @@ func TestDelay(t *testing.T) {
 	go r.Serve(l)
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(caPEM)
-	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "reg.gate.test"},
+	c := &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "reg.gate.test"},
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, "tcp", l.Addr().String())
 		}}}
-	for path, slow := range map[string]bool{"/npm/gate-app": true, "/npm/gate-dep-01/-/gate-dep-01-1.0.0.tgz": true, "/hello": false} {
+	for path, delay := range map[string]time.Duration{"/npm/gate-app": 100 * time.Millisecond,
+		"/npm/gate-dep-01/-/gate-dep-01-1.0.0.tgz": 100 * time.Millisecond, "/hello": time.Hour} { // an answer at all shows that /hello didn't wait
+		r.delay = delay
 		start := time.Now()
 		resp, err := c.Get("https://reg.gate.test" + path)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(path, err)
 		}
 		resp.Body.Close()
-		if took := time.Since(start); resp.StatusCode != 200 || (took >= r.delay) != slow {
+		if took := time.Since(start); resp.StatusCode != 200 || path != "/hello" && took < delay {
 			t.Fatalf("%s: %d after %v", path, resp.StatusCode, took)
 		}
 	}

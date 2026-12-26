@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"time"
 
 	"agentbox/internal/decide"
@@ -32,14 +33,15 @@ func (s *Server) decides(o ops.Op, sn snapshot, d policy.Decision) bool {
 }
 
 // risk is decide's verdict on op o with args of task t, by receipt + decideWait, logged with its time. With decide off
-// (no socket) nothing escalates and no label goes; any other failure is risk 5 with no label.
+// (no socket, or a box that is too slow, #983) nothing escalates and no label goes; any other failure is risk 5 with no
+// label.
 func (s *Server) risk(t *task, o ops.Op, args map[string]any, receipt time.Time) decide.Verdict {
 	t0 := time.Now()
 	v, err := s.Risk(decide.WithAgent(context.Background(), t.agent), o.Name, args, receipt.Add(decideWait))
 	ms := time.Since(t0).Milliseconds()
 	switch {
 	case errors.Is(err, decide.ErrOff):
-		log.Printf("decide task=%s agent=%s op=%s off: no socket, so no risk and no label", t.id, t.agent, o.Name)
+		log.Printf("decide task=%s agent=%s op=%s %s, so no risk and no label", t.id, t.agent, o.Name, strings.TrimPrefix(err.Error(), "decide is "))
 		return decide.Verdict{}
 	case err != nil:
 		log.Printf("decide task=%s agent=%s op=%s risk=5 label=none ms=%d failed: %v", t.id, t.agent, o.Name, ms, err)

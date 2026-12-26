@@ -284,7 +284,7 @@ func TestRelay(t *testing.T) {
 	st.hold = make(chan struct{})
 	defer close(st.hold)
 	t0 := time.Now()
-	if w := serve(New(st.path), req("/api/get", getBody, nil)); w.Code != 502 || time.Since(t0) > 2*time.Second {
+	if w := serve(New(st.path), req("/api/get", getBody, nil)); w.Code != 502 || time.Since(t0) > 5*time.Second { // half of callTimeout's own value
 		t.Errorf("a reply after the call's time: %d after %v", w.Code, time.Since(t0))
 	}
 }

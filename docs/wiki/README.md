@@ -73,7 +73,7 @@ Not built yet:
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
-Every gate ran on an amd64 UEFI VM with Secure Boot on. Two checks fail there, because the runner is slow: one of the audit log ([#878](https://github.com/dbabi/agentbox/issues/878)) and decide's ([#983](https://github.com/dbabi/agentbox/issues/983)).
+Every gate ran on an amd64 UEFI VM with Secure Boot on. One check of the audit log fails there, because the runner's disk is slow ([#878](https://github.com/dbabi/agentbox/issues/878)).
 Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
 The milestone 2 to 6 gates ran in `none` mode only, except the keys broker's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.
@@ -84,7 +84,7 @@ No real machine has run agentbox yet.
 |---|---|---|
 | [Getting Started](Getting-Started.md) | From zero to a passing install test in a QEMU VM on an Apple Silicon Mac. Then a first install on a real PC. | Built; the real-PC part has not run |
 | [FAQ](FAQ.md) | Short answers: why Ubuntu and btrfs, which agents it will run, whether it is ready for production. | n/a |
-| [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS and three credential gateways: network, keys, approvals, and what they do better. | n/a |
+| [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS, t3os and three credential gateways: network, keys, approvals, and what they do better. | n/a |
 | [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The zero-touch USB install on a PC: the disk serial, a real seed, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |

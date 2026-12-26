@@ -161,7 +161,13 @@ func TestBuild(t *testing.T) {
 		if h.Typeflag != tar.TypeReg || h.Mode != mode[h.Name] || h.Uid != 0 || h.Gid != 0 || h.Uname != "root" {
 			t.Errorf("%s: type %c mode %o owner %d:%d %s", h.Name, h.Typeflag, h.Mode, h.Uid, h.Gid, h.Uname)
 		}
+		if strings.HasSuffix(h.Name, ".tar") && h.Name != task.ArchiveName("amd64") && h.Name != task.ArchiveName("arm64") {
+			t.Errorf("%s: an image in the release, though each box builds its own (#757)", h.Name)
+		}
 		if m, ok := machine[h.Name]; ok {
+			if bytes.Contains(b, []byte("internal/decide/decidetest")) {
+				t.Errorf("%s links the tests' stand-in for the local model", h.Name)
+			}
 			if f, err := elf.NewFile(bytes.NewReader(b)); err != nil || f.Machine != m || !bytes.Contains(b, []byte("1.2.3-test")) {
 				t.Errorf("%s: want a %v ELF that carries the version (%v)", h.Name, m, err)
 			}

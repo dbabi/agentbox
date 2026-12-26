@@ -27,12 +27,16 @@ func TestWaitReady(t *testing.T) {
 	if err := WaitReady(ctx, strings.TrimPrefix(srv.URL, "http://")); err != nil || n.Load() != 3 {
 		t.Errorf("WaitReady: %v after %d polls", err, n.Load())
 	}
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	var asked atomic.Int64
 	loading := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1) == 3 { // its first answers are in, however slow the machine is
+			cancel()
+		}
 		http.Error(w, "loading", http.StatusServiceUnavailable)
 	}))
 	defer loading.Close()
-	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
 	if err := WaitReady(ctx, strings.TrimPrefix(loading.URL, "http://")); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Errorf("never ready: %v", err)
 	}

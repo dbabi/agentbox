@@ -34,7 +34,7 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 Where it has run, all in QEMU:
 
 - arm64 UEFI with Secure Boot on: every part.
-- amd64 UEFI with Secure Boot on: every part. On a slow disk, one check of the audit log fails ([#878](https://github.com/dbabi/agentbox/issues/878)). On most PCs, decide's local model is too slow ([#983](https://github.com/dbabi/agentbox/issues/983)).
+- amd64 UEFI with Secure Boot on: every part. On a slow disk, one check of the audit log fails ([#878](https://github.com/dbabi/agentbox/issues/878)). Many of these machines were too slow for decide's local model, so decide was off there.
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
 - Real hardware: not run.
@@ -63,7 +63,7 @@ Where it has run, all in QEMU:
 - **Updates must not break the box.** A new OS generation boots once and stays only if healthy. Otherwise the box falls back on its own.
 - **Stock parts.** agentbox uses the stock Ubuntu Server installer, archive and packages. There is no custom distro. You trust Ubuntu's packages, plus agentbox's own scripts and Go services, all in this repo.
 
-[Comparison][comp] puts agentbox next to seven other projects that limit what coding agents can do, such as OpenShell and nono. It also says what they do better.
+[Comparison][comp] puts agentbox next to eight other projects, such as OpenShell, nono and t3os. It also says what they do better.
 
 ## Quickstart
 
