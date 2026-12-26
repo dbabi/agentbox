@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"agentbox/internal/wsfs"
 )
@@ -567,6 +568,25 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n2 added, 2 files not shown, 401 bytes, 2 files not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
 	if p, page, err := reviewOf(t, less, base, snap); err != nil || !strings.Contains(page, want) || p.notShown != 6 || p.highRisk != 3 {
 		t.Errorf("no lines and no content: %v, %+v\n%s\nwant\n%s", err, p, page, want)
+	}
+}
+
+// #955: a hole takes no room on the disk, so a task can make files whose sizes add up to more than an int64 holds. Two sides of one
+// are too large to read, and the bytes of a package are then the most that fits.
+func TestReviewHolesAddUp(t *testing.T) {
+	const hole = int64(1) << 62
+	r := &reading{l: reviewLimit(t), packages: packages{groups: map[string]*group{}, tight: true}}
+	unread := iotest.ErrReader(errors.New("it was read"))
+	if got, err := r.compare("a", &blob{hole, unread}, &blob{hole, unread}, aDiff); err != nil || !got.hidden || got.size != [2]int64{hole, hole} || r.content != 0 {
+		t.Errorf("two sides of 4 EiB: %+v, %v, and %d bytes counted as read", got, err, r.content)
+	}
+	for i := range 3 {
+		r.inItem(&pathChange{rel: fmt.Sprint("node_modules/a/", i), verb: "add", class: dependency, file: &sides{size: [2]int64{-1, hole}}})
+	}
+	g := r.groups["node_modules/a"]
+	want := "3 added, 3 files not shown, 9223372036854775807 bytes, 3 files not read, sha256 " + sumHex("") + ": a, node_modules/a\n"
+	if got := g.line(g.Item(g.added, g.changed, g.deleted)); got != want {
+		t.Errorf("three files of 4 EiB: %q\nwant %q", got, want)
 	}
 }
 

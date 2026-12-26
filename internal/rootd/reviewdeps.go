@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"maps"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -127,7 +128,8 @@ func (r *reading) inItem(c *pathChange) {
 	}
 	if c.of = g; !c.dir {
 		if g.files++; c.file != nil {
-			if g.bytes += c.file.size[1]; c.file.sum[1] == "" {
+			size := c.file.size[1]
+			if g.bytes = size + min(g.bytes, math.MaxInt64-size); c.file.sum[1] == "" { // holes can add up to more than that
 				g.unread++
 			}
 		}

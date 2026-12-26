@@ -466,7 +466,7 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 	if r.second && big {
 		left -= r.small
 	}
-	if total > left {
+	if total < 0 || total > left { // holes can add up to more than an int64 holds
 		got.hidden = true
 		return got, nil
 	}
