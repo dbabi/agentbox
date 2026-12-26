@@ -40,6 +40,8 @@ func (b *box) measure(t *testing.T) *Client {
 	c := bubbled(t, &decidetest.Server{Typical: func() []byte {
 		a := b.answers[min(b.asked, len(b.answers)-1)]
 		b.asked++
+		// it may take longer than Cap, which is for an op's question alone
+		time.Sleep(a.took)
 		b.at, b.own, b.faults, b.irqs = b.at.Add(a.took), b.own+2*a.took, b.faults+a.faults, b.irqs+a.irqs // the instance works on two of the CPUs
 		b.idle += 2*a.took - a.others
 		return decidetest.Timed(decidetest.Digit(1, 0.95), Fixed, a.took)

@@ -459,7 +459,7 @@ func TestLateCall(t *testing.T) {
 
 // #983 TestReset: every question ends with a reset, the fixed prompt and "op" alone, before the instance gets another
 // one, and with no word of the op in it: after an answer, after one whose caller gave up at Cap, after a reply that is no
-// verdict and after an error. The instance never holds two requests.
+// verdict and after an error. The instance never holds two requests, and no answer waits for the reset after it.
 func TestReset(t *testing.T) { synctest.Test(t, testReset) }
 
 func testReset(t *testing.T) {
@@ -500,9 +500,13 @@ func testReset(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, text := range texts {
 		wg.Go(func() {
-			_, err := c.Risk(WithAgent(context.Background(), text), "file.write", map[string]any{"path": "/srv/web/a", "content": text}, time.Now().Add(time.Minute))
+			t0 := time.Now()
+			_, err := c.Risk(WithAgent(context.Background(), text), "file.write", map[string]any{"path": "/srv/web/a", "content": text}, t0.Add(time.Minute))
 			if (err == nil) != (text == "first" || text == "last") {
 				t.Errorf("%s: %v", text, err)
+			}
+			if d := time.Since(t0); text == "first" && d != 20*time.Millisecond {
+				t.Errorf("the first answer took %v, want the instance's 20 ms with no wait for the reset after it", d)
 			}
 		})
 		synctest.Wait() // so that they get their turns in this order

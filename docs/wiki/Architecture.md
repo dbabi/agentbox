@@ -1006,7 +1006,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
   No answer in time counts as high risk. So does a request longer than decide takes: 512 bytes, with each free text cut to 256.
   A tainted task's operations never reach decide.
 - decide needs a processor that answers a typical question within 450 ms. `agentboxd` measures that each time it starts.
-  Four fast cores are enough: on amd64, cores with AVX2. With two, it depends on the processor.
+  Four fast cores are enough. On amd64 they need AVX2. With two cores, or on an old PC, decide can be off.
 - On a slower box decide turns off after 2 to 3 quiet minutes. Then each operation runs or asks as the policies say, and no ask has a label.
   You get one alert, and `agentbox status` says why decide is off and how long a question takes.
 - No agent can turn decide off by keeping the processor busy.
