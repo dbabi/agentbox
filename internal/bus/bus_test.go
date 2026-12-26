@@ -396,15 +396,15 @@ func TestOwnRows(t *testing.T) {
 			t.Errorf("%s: %v, want no row", id, err)
 		}
 	}
-	a, b := Hit{"T1", "memory.write"}, Hit{"T1", "task.result"}
-	for _, h := range []Hit{a, a, b} {
+	a := Hit{"T1", "memory.write"}
+	for _, h := range []Hit{a, a, {"T1", "task.result"}, {"T2", "memory.write"}} {
 		write(func(tx *sql.Tx) error { return PutHit(tx, h) })
 	}
-	if hits, err := Hits(d.Read()); err != nil || len(hits) != 2 {
-		t.Errorf("%v, %v, want one for each operation", hits, err)
+	if hits, err := Hits(d.Read()); err != nil || len(hits) != 3 {
+		t.Errorf("%v, %v, want one for each task and operation", hits, err)
 	}
 	write(func(tx *sql.Tx) error { return DropHit(tx, a) })
-	if hits, err := Hits(d.Read()); err != nil || !slices.Equal(hits, []Hit{b}) {
-		t.Errorf("%v, %v, want %v alone", hits, err, b)
+	if hits, err := Hits(d.Read()); err != nil || len(hits) != 2 || slices.Contains(hits, a) {
+		t.Errorf("%v, %v, want all but %v", hits, err, a)
 	}
 }

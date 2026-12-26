@@ -205,6 +205,8 @@ func TestAgentboxdTaints(t *testing.T) {
 			t.Errorf("%s: tainted %v, want %v", s, got.Tainted, want)
 		}
 	}
+	b.clear("op-c", tainted) // from now on it is as clean as the other
+	b.nack("agentboxd", `{"type":"READ_INTENT","reader":"`+clean+`","source":"`+tainted+`"}`, CodeBadRecord)
 	b.verify()
 }
 

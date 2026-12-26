@@ -61,8 +61,8 @@ func planted(o ops.Op, args map[string]any, c string) bool {
 	return w.Hit()
 }
 
-// canaryWait is how long a refusal, or the end of a task, waits for rootd's first answer to its report: with a rootd that
-// runs, the task is tainted before it reads the refusal, as docs/denials.md promises. A var, so tests shorten it.
+// canaryWait is how long a refusal, or the end of a task, waits for rootd's first answer to its report: while rootd and
+// auditd run, the task is tainted before it reads the refusal, as docs/denials.md promises. A var, so tests shorten it.
 var canaryWait = 2 * time.Second
 
 // canaryHit has rootd told that op name of task, or its posted output (task.result), held the task's canary. The report is

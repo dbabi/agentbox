@@ -296,6 +296,11 @@ func TestOwnPath(t *testing.T) {
 			t.Errorf("%s: the task got %v, want %v", c.name, r.Result, want)
 		}
 	}
+	st.reset(run)
+	result, refusal, lost = json.RawMessage(`{"state":"done","state":"TASK_STATE_CANCELED"}`), nil, nil
+	if b := s.call(tk, []byte(req("bus.task.cancel", args))); string(b) != `{"id":1,"jsonrpc":"2.0","result":{"opId":"","result":{"state":"TASK_STATE_CANCELED"}}}` {
+		t.Errorf("of a result with a repeated key the task got %s", b)
+	}
 	set := s.Policy.Swap(nil)
 	if r := call(t, s, tk, req("bus.task.cancel", args)); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" {
 		t.Errorf("with no policy set: %s", said(r))
@@ -315,6 +320,9 @@ func TestOwnTables(t *testing.T) {
 		t.Errorf("handlers of %v, lookups of %v", a, b)
 	}
 	for op := range own {
+		if own[op] == nil || lookups[op] == nil {
+			t.Errorf("%s has a handler or a lookup that is nil", op)
+		}
 		if o, ok := ops.Lookup(op); !ok || !o.AgentCallable() || o.Rootd && op != "bus.task.send" && op != "bus.task.claim" {
 			t.Errorf("%s has a handler, and isn't an op of agentboxd's", op)
 		}
@@ -339,7 +347,7 @@ func TestOwnWait(t *testing.T) {
 		t.Fatalf("the handler didn't wait: %s", b)
 	case <-time.After(20 * time.Millisecond):
 	}
-	s.revoke("T1")
+	s.Control([]byte(`{"call":"revoke","task":"T1"}`))
 	select {
 	case <-reply:
 	case <-time.After(10 * time.Second):
@@ -375,6 +383,11 @@ func TestOwnRisk(t *testing.T) {
 		if said(rep) != "ok" || len(fwd) != 0 || len(calls) != c.asked || len(outcomes) != 1 || string(outcomes[0].Outcome) != c.want || outcomes[0].Cause != c.cause {
 			t.Errorf("%s: %s, Cedar's %v, %d to rootd, decide %v", c.name, said(rep), outcomes, len(fwd), calls)
 		}
+	}
+	outcomes, r.tainted = nil, false
+	r.s.Decide = (&stub{d: policy.Decision{Outcome: policy.Deny, Code: ops.DeniedPolicy, Rule: "cedar.custom"}}).decide
+	if rep, _, calls := r.send(t, "memory.write", write); said(rep) != "DENIED_POLICY cedar" || len(calls) != 0 || len(outcomes) != 0 {
+		t.Errorf("a write that Cedar denies: %s, decide %v, the handler got %v", said(rep), calls, outcomes)
 	}
 }
 
@@ -427,6 +440,9 @@ func TestOwnForward(t *testing.T) {
 		if c.want == "ok" && (r.Result["opId"] != opID || r.Result["result"].(map[string]any)["taskId"] != busItem) {
 			t.Errorf("%s: the task got %v", c.name, r.Result)
 		}
+		if strings.HasSuffix(c.want, " floor") && !bytes.Contains(answer, r.Error.Data) {
+			t.Errorf("%s: the task got %s of rootd's %s", c.name, r.Error.Data, answer)
+		}
 	}
 	b, _ := json.Marshal(fwd["args"])
 	cedar, _ := json.Marshal(fwd["cedar"])
@@ -452,11 +468,17 @@ func TestOwnQuote(t *testing.T) {
 		}
 		return r, nil, nil, lost
 	}
-	serveOps(t, map[string]entry{"memory.forget": {find, func(*ownCall) (any, *ops.Denial) { t.Error("a quote ran the op"); return nil, nil }}})
+	h := func(*ownCall) (any, *ops.Denial) { t.Error("a quote ran the op"); return nil, nil }
+	looked := 0
+	serveOps(t, map[string]entry{"memory.forget": {find, h}, "memory.write": {func(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
+		looked++
+		return scopeOf(s, t, args, v)
+	}, h}})
+	op := "memory.forget"
 	quote := func(args string) (string, string) {
 		t.Helper()
 		fwd = nil
-		r := call(t, s, tk, req("ask.quote", `{"ops":[{"name":"memory.forget","args":`+args+`}]}`))
+		r := call(t, s, tk, req("ask.quote", `{"ops":[{"name":"`+op+`","args":`+args+`}]}`))
 		items, _ := fwd["itemsCedar"].([]map[string]any)
 		if len(items) != 1 {
 			return said(r), ""
@@ -477,6 +499,13 @@ func TestOwnQuote(t *testing.T) {
 	if got, item := quote(`{"factId":"` + mine + `"}`); got != "BROKER_UNAVAILABLE{gate} forwarder" || item != "" {
 		t.Errorf("a store that can't be read: %s, rootd got %s", got, item)
 	}
+	op = "memory.write"
+	for args, n := range map[string]int{`{"scope":"agent/claude"}`: 1, `{"title":"t"}`: 0} {
+		looked = 0
+		if _, item := quote(args); item != "map[cause: denial:<nil> outcome:run]" || looked != n {
+			t.Errorf("a quoted write %s is priced %s after %d lookups, want %d", args, item, looked, n)
+		}
+	}
 }
 
 // #292 (§9 Access): the gate asks auditd for session:<id> when the id is an attach session's, and that session is never
@@ -484,7 +513,8 @@ func TestOwnQuote(t *testing.T) {
 func TestOwnHolder(t *testing.T) {
 	l, st := newLedger(t), &stub{d: policy.Decision{Outcome: policy.Run}}
 	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.Decide = st.decide })
-	serveOps(t, map[string]entry{"memory.write": {scopeOf, func(*ownCall) (any, *ops.Denial) { return nil, nil }}})
+	var view taintView
+	serveOps(t, map[string]entry{"memory.write": {scopeOf, func(c *ownCall) (any, *ops.Denial) { view = c.view; return nil, nil }}})
 	session := "ses_01JF0000000000000000000000"
 	l.rootd(t, `{"type":"WRITER_ADD","holder":"session:`+session+`","workspace":"`+ws+`"}`, `{"type":"WRITER_ADD","holder":"task:`+reader+`","workspace":"workspace:claude#2"}`,
 		`{"type":"TAINT","subject":"`+ws+`","source":"x"}`, `{"type":"TAINT","subject":"workspace:claude#2","source":"x"}`)
@@ -496,8 +526,9 @@ func TestOwnHolder(t *testing.T) {
 		if said(r) != "ok" || len(st.ins) != 1 || !st.ins[0].Ctx.Tainted || st.ins[0].Ctx.WorkspaceBound != bound {
 			t.Errorf("%s: %s, Cedar's inputs %+v, want bound %v", id, said(r), st.ins, bound)
 		}
-		if want := map[string]string{session: "session:" + session, reader: "task:" + reader}[id]; !slices.Equal(l.asked, []string{want}) {
-			t.Errorf("%s: the gate asked for %v, want %s", id, l.asked, want)
+		want := map[string]string{session: "session:" + session, reader: "task:" + reader}[id]
+		if _, ok := view.epochs[want]; !ok || !slices.Equal(l.asked, []string{want}) {
+			t.Errorf("%s: the gate asked for %v and has the epochs %v, want %s", id, l.asked, view.epochs, want)
 		}
 	}
 }
@@ -526,6 +557,8 @@ func TestTaintReader(t *testing.T) {
 		{"a fact that auditd has as clean", nil, []string{"fact:" + fact}, "", true, "AUDIT_UNAVAILABLE gate", nil, nil},
 		{"a reader that is tainted", []string{`{"type":"TAINT","subject":"task:` + reader + `","source":"x"}`}, []string{"bus:codex:" + busItem}, "", false, "ok",
 			nil, []string{"task:" + reader, ws}},
+		{"a reader that is tainted, and a fact that auditd has as clean", []string{`{"type":"TAINT","subject":"task:` + reader + `","source":"x"}`}, []string{"fact:" + fact}, "", false,
+			"ok", nil, []string{"task:" + reader, ws}},
 		{"a tainted parent alone", []string{`{"type":"SUBJECT_ADD","task":"task:` + reader + `","subject":"task:` + other + `"}`, `{"type":"TAINT","subject":"task:` + other + `","source":"x"}`},
 			[]string{"bus:codex:" + busItem}, "", true, "ok", []string{`{"source":"bus:codex:` + busItem + `","subject":"task:` + reader + `"}`},
 			[]string{"task:" + reader, "task:" + other, ws}},
@@ -631,6 +664,7 @@ func (f *facts) fail(err error) {
 // writers are two ops that write through effect: bus.message.send a row of state.db, and memory.write a fact. before and
 // after run around the write. count is how often each op id wrote.
 type writes struct {
+	looked        int // lookups
 	facts         facts
 	before, after func(op, id string)
 	quarantine    bool  // the fn says so of a fact that it stored after an ACK too
@@ -689,7 +723,15 @@ func (w *writes) entries(t *testing.T, s *Server) map[string]entry {
 		}
 		return out, nil
 	}
-	return map[string]entry{"bus.message.send": {inbox, run}, "memory.write": {scopeOf, run}}
+	count := func(find lookup) lookup {
+		return func(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.looked++
+			return find(s, t, args, v)
+		}
+	}
+	return map[string]entry{"bus.message.send": {count(inbox), run}, "memory.write": {count(scopeOf), run}}
 }
 
 // ops that write, as a task sends them.
@@ -802,6 +844,7 @@ func TestOwnEffectAudit(t *testing.T) {
 		return `{"type":"SUBJECT_ADD","task":"task:` + reader + `","subject":"ref:` + s + `"}`
 	}
 	taint := func(s string) string { return `{"type":"TAINT","subject":"ref:` + s + `","source":"x"}` }
+	var queued func() error
 	for _, c := range []struct {
 		name, op string
 		hook     func(t *testing.T, l *ledger, n int, typ string, send func() error) error // of the nth record
@@ -856,6 +899,16 @@ func TestOwnEffectAudit(t *testing.T) {
 			}
 			return send()
 		}, "AUDIT_UNAVAILABLE gate", 1, nil, "0 []", "0 []", 1},
+		{"an auditd that starts reads the RESULT first", "bus.message.send", func(_ *testing.T, _ *ledger, n int, _ string, send func() error) error {
+			switch n {
+			case 1:
+				queued = send
+				return lost
+			case 2:
+				return errors.Join(send(), queued())
+			}
+			return send()
+		}, "AUDIT_UNAVAILABLE gate", 1, nil, "0 []", "1 [failed]", 1},
 		{"the RESULT's answer is lost", "bus.message.send", func(_ *testing.T, _ *ledger, n int, _ string, send func() error) error {
 			if err := send(); n != 2 {
 				return err
@@ -897,8 +950,8 @@ func TestOwnEffectAudit(t *testing.T) {
 			})
 			w.before = func(string, string) { s.sendResults() }
 			r := call(t, s, tk, writeLines[c.op])
-			if said(r) != c.want || w.ran != c.ran || !slices.Equal(w.acked, c.acked) || len(opRows(t, s)) != c.rows {
-				t.Errorf("the task got %s, the handler ran %d times, its write %v, and %v stay", said(r), w.ran, w.acked, opRows(t, s))
+			if said(r) != c.want || w.ran != c.ran || w.looked != c.ran || !slices.Equal(w.acked, c.acked) || len(opRows(t, s)) != c.rows {
+				t.Errorf("the task got %s after %d lookups, the handler ran %d times, its write %v, and %v stay", said(r), w.looked, w.ran, w.acked, opRows(t, s))
 			}
 			if want := map[bool]string{true: "", false: last}[!slices.Contains(c.acked, true)]; said(r) == "ok" && r.Result["opId"] != want {
 				t.Errorf("the task got %v for op %s", r.Result, last)
@@ -967,15 +1020,68 @@ func TestOwnEffectFails(t *testing.T) {
 	}
 	id := opRows(t, s)[0]
 	s.sendResults()
+	if rs := l.chain(t, "RESULT"); len(rs) != n {
+		t.Errorf("while memory.db can't be read its RESULT is %v", rs[n:])
+	}
 	ran := len(w.acked)
-	if r := call(t, s, tk, writeLines["memory.write"]); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" || len(w.acked) != ran || len(l.chain(t, "RESULT")) != n ||
-		len(opRows(t, s)) != 1 {
-		t.Errorf("while memory.db can't be read: %s, %d writes, RESULTs %v, rows %v", said(r), len(w.acked)-ran, l.chain(t, "RESULT")[n:], opRows(t, s))
+	if r := call(t, s, tk, writeLines["memory.write"]); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" || len(w.acked) != ran || !slices.Equal(opRows(t, s), []string{id}) ||
+		result()["status"] != "failed" || result()["errorCode"] != "BROKER_UNAVAILABLE" {
+		t.Errorf("another fact then: %s, %d writes, RESULT %v, rows %v", said(r), len(w.acked)-ran, result(), opRows(t, s))
 	}
 	w.facts.fail(nil)
 	s.sendResults()
 	if got := l.record(t, id); got != "1 [executed]" || len(opRows(t, s)) != 0 {
 		t.Errorf("once it can be read: %s, rows %v", got, opRows(t, s))
+	}
+}
+
+// #292: ops on memory write one at a time, and each only once the row of the one before says whether that wrote: nothing but
+// the fact can tell, and the next op may write to the same one.
+func TestOwnEffectOrder(t *testing.T) {
+	l, w := newLedger(t), &writes{err: errors.New("disk I/O error")} // which no fn returns before it wrote
+	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
+	tk := addTask(t, s, reader)
+	serveOps(t, w.entries(t, s))
+	first, second := "", make(chan bool)
+	w.before = func(_, id string) {
+		if first == "" {
+			first = id
+		} else if o, err := bus.GetOp(s.state.Read(), first); err != nil || !o.Done {
+			t.Errorf("the second op writes, and the row of the first says done %v (%v)", o.Done, err)
+		}
+	}
+	w.after = func(_, id string) {
+		if id == first {
+			go func() { s.call(tk, []byte(writeLines["memory.write"])); close(second) }()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	call(t, s, tk, writeLines["memory.write"])
+	<-second
+	if len(w.acked) != 2 {
+		t.Errorf("%d writes of 2", len(w.acked))
+	}
+}
+
+// #292: a task that is revoked while auditd stores the INTENT writes nothing more, and the RESULT says so.
+func TestOwnEffectRevoked(t *testing.T) {
+	l, w := newLedger(t), &writes{}
+	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
+	serveOps(t, w.entries(t, s))
+	for op, id := range map[string]string{"bus.message.send": reader, "memory.write": other} {
+		tk, line := addTask(t, s, id), writeLines[op]
+		l.set(func(rec map[string]any, send func() error) error {
+			err := send()
+			if rec["type"] == "INTENT" {
+				s.Control([]byte(`{"call":"revoke","task":"` + id + `"}`))
+			}
+			return err
+		})
+		r := call(t, s, tk, line)
+		if rs := l.chain(t, "RESULT"); said(r) != "TASK_ENDED gate" || len(w.acked) != 0 || len(opRows(t, s)) != 0 || rs[len(rs)-1]["name"] != op ||
+			rs[len(rs)-1]["status"] != "failed" || rs[len(rs)-1]["errorCode"] != "TASK_ENDED" {
+			t.Errorf("%s: %s, %d writes, rows %v, RESULTs %v", op, said(r), len(w.acked), opRows(t, s), rs)
+		}
 	}
 }
 
@@ -1050,8 +1156,12 @@ func TestOwnResultsWait(t *testing.T) {
 		return send()
 	})
 	n.sendResults()
+	if left := opRows(t, n); !slices.Equal(left, rows) { // auditd may still read the INTENT
+		t.Errorf("after one UNKNOWN_OP %v stay", left)
+	}
+	n.sendResults()
 	if left := opRows(t, n); !slices.Equal(left, rows[:1]) {
-		t.Errorf("of the rows %v auditd refuses the first one's RESULT, and %v stay", rows, left)
+		t.Errorf("of the rows %v auditd refuses the first one's RESULT and has no INTENT of the other, and %v stay", rows, left)
 	}
 }
 

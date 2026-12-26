@@ -54,6 +54,7 @@ ask.quote item gh.pr.create run
 ask.quote item memory.forget deny UNKNOWN_OP
 ask.quote item memory.forget run
 ask.quote item memory.write deny UNKNOWN_OP
+ask.quote item memory.write run
 ask.quote item net.allow_domain ask_cli signed
 ask.quote item os.pkg.install ask_cli signed
 ask.quote item os.pkg.remove ask_cli signed
@@ -89,6 +90,7 @@ bus.lease.release UNKNOWN_OP gate
 bus.message.send AUDIT_UNAVAILABLE gate
 bus.message.send BROKER_UNAVAILABLE{gate} forwarder
 bus.message.send EXFIL_CANARY gate
+bus.message.send TASK_ENDED gate
 bus.message.send UNKNOWN_OP gate
 bus.message.send ok
 bus.message.send ok result{messageId}
@@ -151,8 +153,10 @@ memory.forget ok
 memory.read UNKNOWN_OP gate
 memory.write BROKER_UNAVAILABLE{gate} forwarder
 memory.write CAP_REACHED{body_bytes} gate
+memory.write DENIED_POLICY cedar
 memory.write EXFIL_CANARY gate
 memory.write MEMORY_QUARANTINED gate
+memory.write TASK_ENDED gate
 memory.write UNKNOWN_OP gate
 memory.write ok
 memory.write ok result{bound,id,state}

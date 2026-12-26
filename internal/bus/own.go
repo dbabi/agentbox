@@ -7,8 +7,8 @@ import (
 )
 
 // OwnOp is one row of own_ops: an operation that agentboxd runs itself, from before its INTENT until auditd has its RESULT
-// (ARCHITECTURE.md §9). Done says that the operation wrote, so its RESULT is executed. Intent is the INTENT record of an
-// operation that ran before auditd had one, until auditd has it.
+// or takes none (ARCHITECTURE.md §9). Done says that the operation wrote, so its RESULT is executed. Intent is the INTENT
+// record of an operation that ran before auditd had one, until auditd has it.
 type OwnOp struct {
 	ID, Name, Task string
 	Done           bool
@@ -34,7 +34,7 @@ func IntentSent(tx *sql.Tx, id string) error {
 	return err
 }
 
-// DropOp deletes the row: auditd has the RESULT, or never had the INTENT.
+// DropOp deletes the row: auditd has the RESULT, or takes none, because it has no such INTENT.
 func DropOp(tx *sql.Tx, id string) error {
 	_, err := tx.Exec(`DELETE FROM own_ops WHERE op_id = ?`, id)
 	return err

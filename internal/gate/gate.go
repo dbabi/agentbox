@@ -149,6 +149,7 @@ type Server struct {
 
 	ownMu     sync.Mutex
 	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)
+	factMu    sync.Mutex     // the write of one op on memory, until its row says whether it wrote
 	resultsMu sync.Mutex     // one round of sendResults
 	hitsMu    sync.Mutex
 	hits      map[bus.Hit]chan struct{} // the canary reports that rootd doesn't have yet (canary.go)

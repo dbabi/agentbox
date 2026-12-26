@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// NACK is auditd's refusal of a record: the chain has no such record.
+// NACK is auditd's refusal of a record. It has no effect in auditd's ledger, so an op whose INTENT was refused gets
+// UNKNOWN_OP for its RESULT. With AUDIT_UNAVAILABLE the chain may have the record all the same.
 type NACK struct{ Code string }
 
 func (e *NACK) Error() string { return "audit: NACK " + e.Code }

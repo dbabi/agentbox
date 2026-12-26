@@ -140,6 +140,13 @@ func (c *ownCall) noACK(what string, err error) *ops.Denial {
 	return &d
 }
 
+// noStore is what a task gets for a write whose store failed.
+func (c *ownCall) noStore(opID string, err error) *ops.Denial {
+	log.Printf("task %s %s %s: %v", c.t.id, c.o.Name, opID, err)
+	d := noGate(c.o.Name)
+	return &d
+}
+
 // taintReader records that the task is about to read source, a tainted text: fact:<id>, or bus:<agent>:<task or message
 // id> with the agent that wrote it. The handler calls it before any byte of the text leaves, and not for a clean one. A
 // denial means that auditd has no such record, so nothing may leave. It asks nothing of auditd if the task itself is
@@ -232,24 +239,14 @@ func (s *Server) note(rec map[string]any) {
 // it writes state.db, it calls bus.OpDone in the same transaction. A fact keeps the id in memory.db, and effect calls OpDone.
 //
 // With no ACK fn doesn't run. Only a memory.write goes on, with acked false: it stores the fact in quarantine, where no task
-// can read it (§8). If auditd says that the task's taint has moved since the view, the path starts again, once.
+// can read it (§8). If auditd says that the task's taint has moved since the view, the path starts again, once. fn doesn't
+// run either if the task was revoked meanwhile.
 func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (outputs map[string]any, d *ops.Denial, err error)) (map[string]any, *ops.Denial) {
 	s, op := c.s, bus.OwnOp{ID: ids.New(ids.Op), Name: c.o.Name, Task: c.t.id}
-	fail := func(err error) (map[string]any, *ops.Denial) {
-		log.Printf("task %s %s %s: %v", op.Task, op.Name, op.ID, err)
-		d := noGate(op.Name)
-		return nil, &d
-	}
-	if isMemory(op.Name) {
-		if err := s.settleFacts(); err != nil { // fn may overwrite the id that a fact holds
-			return fail(err)
-		}
-	}
-	after := settled
-	s.mark(op.ID, running)
-	defer func() { s.mark(op.ID, after) }()
+	s.move(op.ID, settled, running)
+	defer s.move(op.ID, running, settled)
 	if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.PutOp(tx, op) }); err != nil {
-		return fail(err)
+		return nil, c.noStore(op.ID, err)
 	}
 	epochs := c.view.epochs
 	if epochs == nil {
@@ -276,27 +273,10 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 			return nil, none
 		}
 	}
-	out, d, err := fn(op.ID, acked)
-	if err != nil {
-		out, d = fail(err)
-	}
-	if !kept {
-		return out, d
-	}
-	switch {
-	case out != nil:
-		op.Done, err = true, s.ownRow(bus.OpDone, op.ID)
-	case err == nil || !isMemory(op.Name):
-		op, err = bus.GetOp(s.state.Read(), op.ID) // fn may have failed after its transaction
-	}
+	out, d, err := c.write(&op, acked, kept, fn)
 	if err != nil { // whether it wrote is for sendResults to find out, from the fact or the row
 		log.Printf("op %s: its RESULT waits: %v", op.ID, err)
-		if isMemory(op.Name) {
-			after = unread
-		}
-		return out, d
-	}
-	if acked {
+	} else if acked {
 		more := map[string]any{}
 		if !op.Done && d != nil {
 			more["errorCode"] = d.Code
@@ -310,23 +290,62 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 	return out, d
 }
 
+// write runs fn for effect, and op and its row, if it is kept, then say whether fn wrote. An error means that they don't
+// yet. Ops on memory do this one at a time, and each only once the rows of those before are right (settleFacts): nothing but
+// the fact says what such an op did, and fn may write to the same fact.
+func (c *ownCall) write(op *bus.OwnOp, acked, kept bool, fn func(string, bool) (map[string]any, *ops.Denial, error)) (map[string]any, *ops.Denial, error) {
+	s, memory := c.s, isMemory(op.Name)
+	if memory {
+		s.factMu.Lock()
+		defer s.factMu.Unlock()
+		if err := s.settleFacts(); err != nil {
+			return nil, c.noStore(op.ID, err), nil
+		}
+	}
+	if c.ctx.Err() != nil {
+		d := ops.Deny(ops.TaskEnded, "", ops.Slots{Op: op.Name, By: "gate"})
+		return nil, &d, nil
+	}
+	out, d, err := fn(op.ID, acked)
+	if err != nil {
+		out, d = nil, c.noStore(op.ID, err)
+	}
+	switch {
+	case !kept:
+		return out, d, nil
+	case out != nil:
+		op.Done, err = true, s.ownRow(bus.OpDone, op.ID)
+	case !memory:
+		*op, err = bus.GetOp(s.state.Read(), op.ID) // fn may have failed after its transaction
+	}
+	if err != nil && memory {
+		s.move(op.ID, running, unread)
+	}
+	return out, d, err
+}
+
 // What an op that has a row in own_ops waits for before sendResults may send its RESULT.
 const (
 	settled = iota // nothing: the row says whether it wrote
 	running        // effect runs it, and sends the RESULT itself
 	unread         // its fact says whether it wrote, and memory.db hasn't been asked (settleFacts)
+	unknown        // nothing, and auditd has answered UNKNOWN_OP once (sendResult)
 )
 
-// mark says what op id waits for.
-func (s *Server) mark(id string, state int) {
+// move has op id wait for to, and reports false if it doesn't wait for from.
+func (s *Server) move(id string, from, to int) bool {
 	s.ownMu.Lock()
 	defer s.ownMu.Unlock()
+	if s.ownOps[id] != from {
+		return false
+	}
 	if s.ownOps == nil {
 		s.ownOps = map[string]int{}
 	}
-	if s.ownOps[id] = state; state == settled {
+	if s.ownOps[id] = to; to == settled {
 		delete(s.ownOps, id)
 	}
+	return true
 }
 
 // waiting is the ops that wait for state.
@@ -361,7 +380,7 @@ func (s *Server) restartedOps() error {
 			return err
 		}
 		if isMemory(op.Name) && !op.Done {
-			s.mark(id, unread)
+			s.move(id, settled, unread)
 		}
 	}
 	if err := s.settleFacts(); err != nil {
@@ -371,7 +390,8 @@ func (s *Server) restartedOps() error {
 }
 
 // settleFacts asks memory.db about each op that is unread, and has its row say so if the op wrote. An error says that it
-// can't be read now, and the rest of them stay unread.
+// can't be read now, and the rest of them stay unread. A round of sendResults may do this while an op on memory writes: that
+// op began only once each row was right.
 func (s *Server) settleFacts() error {
 	for _, id := range s.waiting(unread) {
 		held, err := false, errors.New("there is no memory store")
@@ -384,7 +404,7 @@ func (s *Server) settleFacts() error {
 		if err != nil {
 			return fmt.Errorf("whether op %s wrote its fact: %w", id, err)
 		}
-		s.mark(id, settled)
+		s.move(id, unread, settled)
 	}
 	return nil
 }
@@ -441,19 +461,26 @@ func (s *Server) sendRow(id string) error {
 }
 
 // sendResult sends op's RESULT, with more of its keys, and deletes the row once auditd has it. UNKNOWN_OP says that auditd
-// never had the INTENT.
-// shortcut: an auditd that starts reads what waited on its socket in any order, so it can answer UNKNOWN_OP and then take
-// the INTENT, which then has no RESULT. rootd's outbox asks auditd for its head first; do that here if this is ever seen.
+// never had the INTENT, but an auditd that starts reads what waited on its socket in any order, so the INTENT may still
+// come. The row therefore goes only when auditd says so again in a later round. effect's own RESULT follows an ACK of the
+// INTENT, so for that one the first answer counts.
 func (s *Server) sendResult(op bus.OwnOp, more map[string]any) error {
 	rec := map[string]any{"type": "RESULT", "opId": op.ID, "name": op.Name, "status": "failed"}
 	if op.Done {
 		rec["status"] = "executed"
 	}
 	maps.Copy(rec, more)
-	if err := s.audit(rec); err != nil && !nacked(err, audit.CodeDuplicate, audit.CodeUnknownOp) {
-		return err
+	err := s.audit(rec)
+	if nacked(err, audit.CodeUnknownOp) && !s.move(op.ID, settled, unknown) || nacked(err, audit.CodeDuplicate) {
+		err = nil
 	}
-	return s.ownRow(bus.DropOp, op.ID)
+	if err == nil {
+		err = s.ownRow(bus.DropOp, op.ID)
+	}
+	if err == nil {
+		s.move(op.ID, unknown, settled)
+	}
+	return err
 }
 
 // nacked reports whether err is auditd's refusal with one of codes.
