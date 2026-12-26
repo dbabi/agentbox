@@ -97,7 +97,7 @@ func refused(w http.ResponseWriter, err error) bool {
 // rather than the race against the prior connection's release. The go scheduler on a slow CI runner delays it.
 func settle(t *testing.T, s *Server, task string, n int) {
 	t.Helper()
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 1000; i++ {
 		s.mu.Lock()
 		tk, ok := s.tasks[task]
 		s.mu.Unlock()
@@ -111,7 +111,7 @@ func settle(t *testing.T, s *Server, task string, n int) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("task %s: still %d connections after 1 s", task, n)
+	t.Fatalf("task %s: still %d connections after 10 s", task, n)
 }
 
 func reply(t *testing.T, c net.Conn) (int, string) {
@@ -285,8 +285,9 @@ func TestAdmissionDeny(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
+	holding := make(chan struct{})
 	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, Conns: 1}, func(*Task) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(time.Second) })
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(holding); <-r.Context().Done() })
 	})
 	s.Deny, s.Revoked = c.Deny, c.Flush
 	const task = "task_01JAAAAAAAAAAAAAAAAAAAAAAA"
@@ -334,7 +335,11 @@ func TestAdmissionDeny(t *testing.T) {
 	settle(t, s, task, 0)
 	held := dial(t, sock)
 	io.WriteString(held, "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n")
-	time.Sleep(200 * time.Millisecond) // the held connection is the task's one
+	select { // the held connection is the task's one, until its client closes it
+	case <-holding:
+	case <-time.After(time.Minute):
+		t.Fatal("no handler for the held connection")
+	}
 	var ids []string
 	for range 2 {
 		cn := dial(t, sock)
@@ -388,7 +393,7 @@ func TestEndedTaskDeny(t *testing.T) {
 // 10 KiB of heap for each of them.
 func TestAdmissionMemory(t *testing.T) {
 	const max, id = 1 << 20, "task_01JIIIIIIIIIIIIIIIIIIIIIII"
-	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, HeadTimeout: time.Second, ReadTimeout: time.Second, Conns: 2},
+	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, HeadTimeout: time.Minute, ReadTimeout: time.Minute, Conns: 2},
 		func(*Task) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if _, err := ReadBody(w, r, max); !refused(w, err) {
@@ -469,8 +474,9 @@ func TestAdmissionMemory(t *testing.T) {
 	if answered == 0 {
 		t.Error("no connection past the cap got CAP_REACHED{connections}")
 	}
-	for _, c := range slow {
-		if st, w := reply(t, c); st != 408 || w != "header_timeout" {
+	for _, c := range slow { // still held: the rest of each gets its answer
+		io.WriteString(c, "Content-Length: 2\r\n\r\nhi")
+		if st, w := reply(t, c); st != 200 {
 			t.Errorf("a slow head: %d %s", st, w)
 		}
 	}

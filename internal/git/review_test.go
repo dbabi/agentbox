@@ -160,10 +160,12 @@ func TestSocketAdmission(t *testing.T) {
 	}
 	c.Close()
 	for _, c := range held {
+		c.(*net.UnixConn).CloseWrite()
+		c.SetReadDeadline(time.Now().Add(time.Minute))
+		io.Copy(io.Discard, c) // until the server has closed its end too, and so counts the connection no more
 		c.Close()
 	}
 	held = nil
-	time.Sleep(100 * time.Millisecond)
 
 	c, err = net.Dial("unix", sock)
 	if err != nil {
@@ -209,7 +211,7 @@ func TestAgentSpools(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // for one too many
 	if n := files(); n != AgentSpools {
 		t.Fatalf("%d spool files for %d bodies of one agent", n, AgentSpools+1)
 	}
@@ -219,7 +221,7 @@ func TestAgentSpools(t *testing.T) {
 			t.Errorf("a stalled push that held a slot: %d %q", st, what)
 		}
 	}
-	time.Sleep(broker.BodyGrace / 2)
+	time.Sleep(100 * time.Millisecond) // a pace that had started with the wait would cut it now
 	io.WriteString(cs[AgentSpools], "0\r\n\r\n")
 	if st, what := denialOf(t, cs[AgentSpools]); st == 408 || what != "" {
 		t.Errorf("the push that waited for a slot: %d %q", st, what)

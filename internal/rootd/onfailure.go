@@ -280,8 +280,8 @@ func (s *server) claimTriage() (reply, error) {
 	if berr != nil {
 		return nil, nil // no claim while the caps can't be read: the rows wait, and task new refuses meanwhile too (#349)
 	}
-	if s.rebooting.Load() {
-		return nil, nil // nor before a nightly update's reboot, when task.start refuses it: the rows wait for the next boot (#744)
+	if s.rebooting.Load() || s.tasks.kernelGate() != nil {
+		return nil, nil // nor before a nightly update's reboot (#744) or on a kernel that runs no agent (#116): task.start refuses then, and the rows wait for the next boot
 	}
 	now := s.clock().UnixMilli()
 	var rep reply

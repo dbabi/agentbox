@@ -523,23 +523,21 @@ func TestResend(t *testing.T) {
 	if _, err := r.db.Exec(`DELETE FROM audit_outbox`); err != nil {
 		t.Fatal(err)
 	}
-	up := func(b bool) { r.mu.Lock(); r.auditUp = b; r.mu.Unlock() }
 	id, write := witnessTask(t, r)
 	write(ids.New(ids.Denial) + " repo.push ASK_DENIED floor")
-	up(false)
+	ack := r.t.audit
+	r.t.audit = func(map[string]any) error { return errors.New("auditd down") } // for good: this rootd can still be sending when the next one starts
 	r.t.stop(id, "completed")
 	queued := func(typ string) int {
 		var n int
 		r.db.QueryRow(`SELECT count(*) FROM audit_outbox WHERE json_extract(rec, '$.type') = ? AND json_extract(rec, '$.task') = ?`, typ, id).Scan(&n)
 		return n
 	}
-	time.Sleep(100 * time.Millisecond) // the stop's own drain finds auditd down
 	if queued("WITNESS") != 1 || queued("GATE_MISMATCH") != 1 || len(r.recs()) > 1 {
 		t.Fatalf("with auditd down: %d WITNESS, %d GATE_MISMATCH queued; sent %v", queued("WITNESS"), queued("GATE_MISMATCH"), r.types())
 	}
 	// at start: a restarted rootd's resume sends them
-	up(true)
-	r.t = &tasks{db: r.db, cfg: r.t.cfg, audit: r.t.audit, query: r.t.query, noWatch: true}
+	r.t = &tasks{db: r.db, cfg: r.t.cfg, audit: ack, query: r.t.query, noWatch: true}
 	r.t.resume()
 	if len(recsOf(r, id, "WITNESS", 1)) != 1 || len(recsOf(r, id, "GATE_MISMATCH", 1)) != 1 {
 		t.Fatalf("at start: %v", r.types())
@@ -553,6 +551,7 @@ func TestResend(t *testing.T) {
 	// every period: auditd down at the stop and back later, and the loop sends them with no other trigger
 	id, write = witnessTask(t, r)
 	write(ids.New(ids.Denial) + " repo.create DENIED_POLICY cedar")
+	up := func(b bool) { r.mu.Lock(); r.auditUp = b; r.mu.Unlock() }
 	up(false)
 	r.t.stop(id, "completed")
 	time.Sleep(100 * time.Millisecond)

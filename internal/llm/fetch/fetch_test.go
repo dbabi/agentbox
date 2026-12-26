@@ -129,8 +129,10 @@ func TestFetchRefusals(t *testing.T) {
 		}, "no byte in"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stall = 300 * time.Millisecond
-			defer func() { stall = 2 * time.Minute }()
+			if tc.name == "a stall" { // short only here: a machine that stands still must not look like a host that stalls
+				stall = 300 * time.Millisecond
+				defer func() { stall = 2 * time.Minute }()
+			}
 			srv, roots := host(t, tc.h)
 			dir := t.TempDir()
 			err := fetch(context.Background(), Client(roots, addr(srv)), srv.URL+"/m.gguf", dir, int64(len(body)), sum(body))
@@ -184,7 +186,6 @@ func (c cutEOF) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, io.EOF }
 // verifies, and stops at maxUnsized: a stall, other bytes and a body the host says is past it are outside failures that
 // leave nothing.
 func TestFileUnsized(t *testing.T) {
-	stall = 300 * time.Millisecond
 	defer func() { stall = 2 * time.Minute }()
 	get := func(dst string, h http.HandlerFunc) error {
 		srv, roots := host(t, h)
@@ -216,13 +217,14 @@ func TestFileUnsized(t *testing.T) {
 			w.Header().Set("Content-Length", strconv.Itoa(maxUnsized+1))
 			w.WriteHeader(http.StatusOK)
 		},
-		"no byte in": func(w http.ResponseWriter, r *http.Request) {
-			w.(http.Flusher).Flush()
-			w.Write(body[:100])
+		"no byte in": func(w http.ResponseWriter, r *http.Request) { // not even a first one
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
 		},
 	} {
+		if stall = 2 * time.Minute; want == "no byte in" {
+			stall = 300 * time.Millisecond
+		}
 		dir := t.TempDir()
 		err := get(filepath.Join(dir, "a.tgz"), h)
 		if o := (*Outside)(nil); !errors.As(err, &o) || !strings.Contains(err.Error(), want) {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -443,16 +444,22 @@ func TestStopRecordsKept(t *testing.T) {
 	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
 		t.Fatalf("start: %v", rep)
 	}
-	up := func(b bool) { r.mu.Lock(); r.auditUp = b; r.mu.Unlock() }
-	up(false)
+	r.t.audit = func(map[string]any) error { return errors.New("auditd down") } // for good: this rootd can still be sending when the next one starts
 	r.reset()
 	r.t.keepStop(request{Task: id, Probe: "route"}) // agentboxd's task.stop{probe}
 	if rep := r.t.stop(id, "failed"); rep["ok"] != true {
 		t.Fatalf("stop: %v", rep)
 	}
-	time.Sleep(200 * time.Millisecond) // the sends, which fail
-	up(true)
-	restarted := &tasks{cfg: r.t.cfg, db: r.db, audit: r.t.audit, query: r.t.query, noWatch: true}
+	var nack map[string]string // the code auditd refuses a record with, by its type
+	restarted := &tasks{cfg: r.t.cfg, db: r.db, query: r.t.query, noWatch: true, audit: func(m map[string]any) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if c := nack[m["type"].(string)]; c != "" {
+			return &auditNACK{code: c, detail: ""}
+		}
+		r.records = append(r.records, m)
+		return nil
+	}}
 	restarted.resume()
 	want := []string{"ALERT", "WITNESS", "WRITER_DEL"}
 	for i := 0; i < 100 && len(r.recs()) < len(want); i++ {
@@ -470,16 +477,9 @@ func TestStopRecordsKept(t *testing.T) {
 
 	// disk-full mode refuses the ALERT and the WITNESS for now, and a bad record for good; the WRITER_DEL behind them goes
 	r.reset()
-	nack := map[string]string{"ALERT": "DISK_FULL", "WITNESS": "DISK_FULL", "BOGUS": "BAD_RECORD"}
-	restarted.audit = func(m map[string]any) error {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if c := nack[m["type"].(string)]; c != "" {
-			return &auditNACK{code: c, detail: ""}
-		}
-		r.records = append(r.records, m)
-		return nil
-	}
+	r.mu.Lock()
+	nack = map[string]string{"ALERT": "DISK_FULL", "WITNESS": "DISK_FULL", "BOGUS": "BAD_RECORD"}
+	r.mu.Unlock()
 	id = ids.New(ids.Task)
 	if rep := restarted.start(id, "claude", "daemon"); rep["ok"] != true {
 		t.Fatalf("start: %v", rep)

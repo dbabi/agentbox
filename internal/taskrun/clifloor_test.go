@@ -1,6 +1,8 @@
 package taskrun
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,6 +121,10 @@ echo a warning >&2; echo "2.1.330 (Claude Code)"`)
 		fakeCLI(t, "claude", `exec 3>"$ALIVE"; `+c.script)
 		start := time.Now()
 		s, err := CheckCLI("claude")
+		for errors.Is(err, context.DeadlineExceeded) && versionWait < 10*time.Second { // it was over before the run began: the machine stood still
+			versionWait *= 2
+			s, err = CheckCLI("claude")
+		}
 		if s != (CLISeen{"claude", c.version}) || (err == nil) != (c.err == "") || err != nil && (!strings.HasPrefix(err.Error(), "cli_below_floor: claude") || !strings.Contains(err.Error(), c.err) || strings.HasSuffix(err.Error(), `said ""`)) {
 			t.Errorf("%s: %+v, %v", name, s, err)
 		}
