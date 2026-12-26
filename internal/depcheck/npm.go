@@ -125,7 +125,7 @@ func (l *list) npmLock(b []byte) error {
 		return &Error{Reason: badFormat} // before the rest is decoded, which a newer version can hold in another form
 	}
 	if bytes.Count(b, []byte("{")) > maxObjects {
-		return &Error{Reason: tooMany} // an object takes 200 bytes or more of memory, even an empty one
+		return &Error{Reason: tooMany} // an object can take 200 bytes of memory and more, even an empty one
 	}
 	var in struct {
 		Packages     map[string]*npmPackage `json:"packages"`
@@ -286,7 +286,7 @@ func (t *npmTree) addPackages() error {
 			}
 		}
 		if at < 0 {
-			continue // the project, a workspace or the target of a link: its files are the project's own
+			continue // the project, a workspace or the target of a link: npm fetches none of these
 		}
 		name := key[at+len("node_modules/"):]
 		if reInPackage.MatchString(name) {
@@ -381,8 +381,9 @@ func (d *npmDep) pin(name string, bundled bool) (Pin, error) {
 	} else if !npmVersion(version) {
 		version, source = "", version
 	}
-	// then npm goes by the from, unless the version is a git source. It does so for a bundled package too, if the parent's
-	// tarball lacks it. Beside a plain version, a from that names the registry is an error here
+	// then npm goes by the from, unless the version is a git source, where the pin shows it all the same. npm does so for a
+	// bundled package too, if the parent's tarball lacks it. Beside a plain version, a from that names the registry is an
+	// error here
 	byFrom := d.From != "" && d.Resolved.text == "" && d.Integrity == ""
 	switch {
 	case source == "":
@@ -427,7 +428,7 @@ var (
 	// what a version can look like. A package.json can also say 1.0 or 1.0rc1, which npm looks up in the registry
 	reNPMVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	reTarball    = regexp.MustCompile(`(?i)\.(?:tgz|tar\.gz|tar)$`)
-	// what npm surely takes for a version or a range. It knows more of them, but 1.x.7 for one is a tag
+	// what npm surely takes for a version or a range. It knows more of them, but 1.x.7 for one is a tag (semver 7.8.6)
 	reRange = regexp.MustCompile(`^(?:(?i:npm:)(?:@` + npmPart + `/)?` + npmPart + `@)?` + npmIs + `(?:(?: | - | ?\|\| ?)` + npmIs + `)*$`)
 )
 

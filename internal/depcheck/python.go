@@ -69,7 +69,7 @@ func (l *list) record(file string, b []byte) error {
 			p = path.Join(path.Dir(dir), p)
 		}
 		if !inside(p) {
-			continue // the package put it outside the environment
+			continue // outside the environment, or absolute: where the environment lies isn't known here
 		}
 		// p can be the start of a much longer text, which the pin would keep
 		if err := l.add(line, Pin{Name: name, Version: version, File: strings.Clone(p)}); err != nil {

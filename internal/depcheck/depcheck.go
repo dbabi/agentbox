@@ -28,7 +28,7 @@ type Pin struct {
 	Eco     string // go, npm or python
 	Name    string
 	Version string // "1.2.3", "1.2.3 => source", "=> source" with no version, or ""
-	Hash    string // the hashes that the package manager checks, sorted, a space between them; "" for none
+	Hash    string // the hashes that the package manager checks, but no MD5, sorted, a space between them; "" for none
 	File    string // what the package owns; a folder ends in "/"; "" for nothing
 	Direct  bool   // the project names it itself: GoImports, PackageJSON
 }
