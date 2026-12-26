@@ -912,6 +912,23 @@ func TestRunPodmanOneWriter(t *testing.T) {
 	}
 }
 
+// #926: a podman call has what the app's part has left as its own limit. The error of one that fails ends with its stderr,
+// or with its exit status if that is empty, as a build's is: it goes to the build's log.
+func TestRunPodmanLimit(t *testing.T) {
+	s, a, bin := &server{}, accounts.App{M: 7}, t.TempDir()
+	s.cfg.Tasks.Cgroup = t.TempDir()
+	setPart(t, s, a, "75497472", 20<<20)
+	must(t, os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\necho \"$*\"\nprintf %s \"$STDERR\" >&2\nexit 3\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for stderr, want := range map[string]string{"": "podman load as app-7: exit status 3", "Error: no room\n": "podman load as app-7: exit status 3: Error: no room"} {
+		t.Setenv("STDERR", stderr)
+		var out strings.Builder
+		if err := s.runPodman(context.Background(), a, "", &out, "load"); err == nil || err.Error() != want || !strings.Contains(out.String(), " MemoryMax=54525952 ") {
+			t.Errorf("%v, want %q: %s", err, want, out.String())
+		}
+	}
+}
+
 // #748: agent.remove's retire drops what its apps kept in CAS, the deployed context and the previous one: no app of a
 // retired agent ever runs again, and a holder no row frees would keep its context for good.
 func TestDeployRetireHolders(t *testing.T) {

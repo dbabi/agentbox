@@ -106,7 +106,10 @@ func (s *server) runPodman(ctx context.Context, a accounts.App, unit string, out
 		cmd.Stdout, cmd.Stderr = w, w
 	}
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("podman %s as %s: %v: %s", args[0], a.User(), err, strings.TrimSpace(errb.String()))
+		if e := strings.TrimSpace(errb.String()); e != "" {
+			err = fmt.Errorf("%v: %s", err, e)
+		}
+		return fmt.Errorf("podman %s as %s: %v", args[0], a.User(), err)
 	}
 	return nil
 }

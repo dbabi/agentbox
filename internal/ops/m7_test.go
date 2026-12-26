@@ -63,8 +63,8 @@ func TestMilestone7Codes(t *testing.T) {
 	} {
 		d := Deny(c.code, c.what, Slots{Op: c.op, By: "floor", Limit: &limit})
 		got, w, ok := CheckDenial(c.op, []byte(c.args), Sent{}, d.JSON())
-		if !ok || got.What != c.what || string(got.Next) != c.next || !slices.Contains(mustOp(c.op).Codes, got.Code) {
-			t.Errorf("%s{%s} for %s: %v %s next %s, witness %q", c.code, c.what, c.op, ok, got.What, got.Next, w)
+		if !ok || got.What != c.what || string(got.Next) != c.next || !slices.Contains(mustOp(c.op).Codes, got.Code) || c.next == "fix" && got.Remedy[0].Kind != RemFix {
+			t.Errorf("%s{%s} for %s: %v %s next %s, remedy %v, witness %q", c.code, c.what, c.op, ok, got.What, got.Next, got.Remedy, w)
 		}
 	}
 	// EGRESS_NOT_ALLOWLISTED{app} is the proxy's answer on an app's egress socket (#750), to no op: its strict parse and its
