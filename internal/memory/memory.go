@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -17,7 +18,7 @@ import (
 	"agentbox/internal/ops"
 )
 
-// schema is memory.db's one table. Times are Unix ms, and a higher n is newer. n counts the facts of every agent, so it
+// schema is memory.db's tables: the facts, and the purges that have begun (Purge). Times are Unix ms, and a higher n is newer. n counts the facts of every agent, so it
 // never leaves this package. The first two indexes keep the time of a read or a write from showing how many facts others
 // have. facts_op is for Holds: a start may ask for thousands of ops. Without its condition, one damaged meta would stop every
 // clean-up. With it, the entry of such a fact stays, which misleads nobody: no op is asked about after a clean-up. There is no
@@ -39,6 +40,7 @@ CREATE INDEX IF NOT EXISTS facts_ws ON facts(ws_subject, ws_epoch) WHERE ws_epoc
 CREATE INDEX IF NOT EXISTS facts_op ON facts(json_extract(meta, '$.opId')) WHERE json_valid(meta);
 CREATE TRIGGER IF NOT EXISTS facts_taint BEFORE UPDATE OF taint ON facts WHEN NEW.taint <> OLD.taint
   BEGIN SELECT RAISE(ABORT, 'taint never changes'); END;
+CREATE TABLE IF NOT EXISTS purges(id TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
 `
 
 // The states of a fact.
@@ -79,11 +81,20 @@ type Meta struct {
 	OpID  string   `json:"opId"`
 }
 
+// errNone is what a nil Store answers.
+var errNone = errors.New("there is no memory store")
+
 // Store is memory.db. A nil one is a file that never opens.
 type Store struct {
 	path string
 	mu   sync.Mutex
 	db   *bus.DB // nil until the file has opened
+	// A use of the file holds file shared (use), and a purge holds it alone (alone). The purge has the one place at the door
+	// too, and a use only passes there: so none starts while a purge waits or runs, and no use waits longer than useWait.
+	door chan struct{}
+	file sync.RWMutex
+	// Hold is a test's wait between the two steps of a purge
+	Hold func()
 	// the turns of searches (turn): two at once, and one of each agent
 	searches chan struct{}
 	agents   sync.Map // its name -> chan struct{}
@@ -92,15 +103,35 @@ type Store struct {
 // Open is the store in the file at path. An error says why that can't be opened now. The Store is there all the same, and
 // each use of it tries once more.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, searches: make(chan struct{}, 2)}
+	s := &Store{path: path, door: make(chan struct{}, 1), searches: make(chan struct{}, 2)}
 	_, err := s.open()
 	return s, err
 }
 
-func (s *Store) open() (*bus.DB, error) {
+// useWait is how long a use waits for a purge to end. A var: tests shorten it.
+var useWait = 10 * time.Second
+
+// use is the open file, for as long as its caller doesn't call done. A caller that waits for anything else calls that first,
+// or a purge waits too.
+func (s *Store) use() (db *bus.DB, done func(), err error) {
 	if s == nil {
-		return nil, errors.New("there is no memory store")
+		return nil, nil, errNone
 	}
+	select {
+	case s.door <- struct{}{}:
+	case <-time.After(useWait):
+		return nil, nil, fmt.Errorf("%s: a purge has it since %v", s.path, useWait)
+	}
+	s.file.RLock() // at once: a purge that has it is at the door
+	<-s.door
+	if db, err = s.open(); err != nil {
+		s.file.RUnlock()
+		return nil, nil, err
+	}
+	return db, s.file.RUnlock, nil
+}
+
+func (s *Store) open() (*bus.DB, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
@@ -162,10 +193,11 @@ func (u Used) Cap(size int, l *Limits) *Cap {
 
 // Used counts for a write by task, one of author with the first agent first in its chain.
 func (s *Store) Used(author, first, task string) (Used, error) {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return Used{}, err
 	}
+	defer done()
 	return used(db.Read(), author, first, task)
 }
 
@@ -181,10 +213,11 @@ func used(q bus.Row, author, first, task string) (u Used, err error) {
 // Put stores f as the newest fact, unless it would pass a limit: then it stores nothing and returns that. It counts again,
 // because two tasks of one agent can write at once.
 func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	meta, err := json.Marshal(f.Meta)
 	if err != nil {
 		return nil, err
@@ -210,10 +243,11 @@ func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
 // Forget has f, which Find returned, say that op forgot it. The row stays, and its binding. false: r can't read it any more.
 // It goes by the id, because SQLite gives the n of a row that is gone to a later one.
 func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	var n int64
 	err = db.Write(context.Background(), func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE facts SET state = 'forgotten', changed_at = :now_ms, meta = json_set(meta, '$.opId', :op)
@@ -231,10 +265,11 @@ const ofOp = `json_valid(meta) AND json_extract(meta, '$.opId') = :op`
 
 // Holds reports whether op is the last operation that wrote or forgot some fact.
 func (s *Store) Holds(op string) (held bool, err error) {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	err = db.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE `+ofOp+`)`, sql.Named("op", op)).Scan(&held)
 	return held, err
 }
@@ -243,10 +278,11 @@ func (s *Store) Holds(op string) (held bool, err error) {
 // leaves those with a binding. bus.DB.Sweep says when a sweep deletes nothing. The log is emptied all the same: an earlier
 // clean-up may have found a read in its way.
 func (s *Store) Sweep(now time.Time) error {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return err
 	}
+	defer done()
 	defer empty(db)
 	return drop(func(f func(*sql.Tx) error) error { return db.Sweep(now, f) },
 		`ws_epoch IS NULL AND (expires_at < :old OR state <> 'active' AND changed_at < :old)`,
@@ -256,10 +292,11 @@ func (s *Store) Sweep(now time.Time) error {
 // Retire deletes the facts in the scope of a removed agent: its own, and those that others sent to its name. executor is
 // <agent>#<N>. What it wrote elsewhere stays.
 func (s *Store) Retire(agent, executor string) error {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return err
 	}
+	defer done()
 	defer empty(db)
 	return drop(func(f func(*sql.Tx) error) error { return db.Write(context.Background(), f) },
 		`scope IN ('agent/' || :agent, 'agent/' || :executor)`, sql.Named("agent", agent), sql.Named("executor", executor))

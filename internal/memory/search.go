@@ -54,10 +54,11 @@ func scan(row *sql.Row) (f Fact, err error) {
 // it. It has its ID and Scope alone: policy may still hide it, so no error about the rest of its row may show that it is
 // there. nil: there is none.
 func (s *Store) Find(id, own string, r Reader) (*Fact, error) {
-	db, err := s.open()
+	db, done, err := s.use()
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	var f Fact
 	err = db.Read().QueryRow(`SELECT id, scope FROM facts WHERE id = :id AND (scope = :own OR scope LIKE 'project/%') AND `+readable,
 		r.args(sql.Named("id", id), sql.Named("own", own))...).Scan(&f.ID, &f.Scope)
@@ -83,9 +84,8 @@ type Page struct {
 // Read is what r may read in scope: the facts that match query, the best ones first, or the newest ones for a query with no
 // word (Match). Facts with a binding come newest first, and by turns with the others.
 func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) (p Page, err error) {
-	db, err := s.open()
-	if err != nil {
-		return p, err
+	if s == nil {
+		return p, errNone
 	}
 	var match string
 	match, p.QueryCut = Match(query)
@@ -103,6 +103,11 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 		defer x.close()
 		text = `title, body`
 	}
+	db, done, err := s.use() // after the turn: a purge waits for no search that only waits
+	if err != nil {
+		return p, err
+	}
+	defer done()
 	tx, err := db.Read().BeginTx(ctx, nil) // all of this read sees one state of the file
 	if err != nil {
 		return p, err
