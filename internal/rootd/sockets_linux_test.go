@@ -234,6 +234,94 @@ func TestAuditExportServe(t *testing.T) {
 	}
 }
 
+// #165: taint.review takes over its connection on rootd-admin.sock, where the client's answer can come in one write with the call.
+// A client that goes leaves nothing: while rootd reads, while it waits for the answer, or by the end of its input alone, which
+// still gets the whole page. A peer that is no admin gets no byte and has nothing read for it, and rootd.sock has no such call.
+func TestReviewServe(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "notes.txt", "hello\n")
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	const call = `{"op":"taint.review","subject":"claude"}` + "\n"
+	start := func(sock, lines string) *reviewer {
+		cli, srv := pair(t)
+		v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), ended: make(chan struct{})}
+		go func() { r.s.serve(sock, srv); close(v.ended) }()
+		if _, err := cli.Write([]byte(lines)); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	over := func(name string, v *reviewer) {
+		t.Helper()
+		select {
+		case <-v.ended:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: rootd still reviews", name)
+		}
+		if left := r.left(t); left != nothingLeft {
+			t.Errorf("%s: %s", name, left)
+		}
+	}
+
+	reading, release := holdRead(t)
+	v := start(sockAdmin, call)
+	<-reading
+	r.s.reviews.mu.Lock()
+	var held *openReview
+	for held = range r.s.reviews.open {
+	}
+	r.s.reviews.mu.Unlock()
+	v.c.Close()
+	<-held.ctx.Done() // poll told rootd, which reads and writes nothing meanwhile
+	release()
+	over("gone while rootd reads", v)
+
+	v = start(sockAdmin, call)
+	if no := v.read(); no != "" || !strings.Contains(v.page, "+hello\n") {
+		t.Fatalf("the review: %s\n%s", no, v.page)
+	}
+	v.c.Close()
+	over("gone before the answer", v)
+
+	v = start(sockAdmin, call)
+	v.c.CloseWrite()
+	if no := v.read(); no != "" || !strings.Contains(v.page, "+hello\n") || v.last() != "closed" {
+		t.Errorf("the end of the client's input: %s\n%s", no, v.page)
+	}
+	over("the end of the client's input", v)
+
+	for sock, want := range map[string]string{sockAdmin: "closed", sockGate: `{"ok":false,"reason":"bad_request"}`} {
+		calls, records := r.did(func() {
+			if sock == sockAdmin {
+				asIDs(t, nil, map[string]uint32{"agentbox-admin": uint32(os.Getgid()) + 1})
+			}
+			v = start(sock, call)
+			v.c.CloseWrite()
+			if got := v.next().raw; got != want {
+				t.Errorf("%s, no admin: %s", sock, got)
+			}
+			over(sock, v)
+		})
+		asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+		if len(calls)+len(records) > 0 {
+			t.Errorf("%s, no admin: %q, %q", sock, calls, records)
+		}
+	}
+
+	v = start(sockAdmin, call+`{"pend":true}`+"\n")
+	if no := v.read(); no != "" {
+		t.Fatalf("the review: %s", no)
+	}
+	id := pendingID(t, v.last())
+	if got := r.clears(t); len(got) != 1 || got[0] != id+" pending" {
+		t.Errorf("an answer in one write with the call: %q", got)
+	}
+	r.s.stopping.Store(true)
+	if got := start(sockAdmin, call).last(); !strings.Contains(got, `"reason":"stopping"`) {
+		t.Errorf("while rootd stops: %s", got)
+	}
+}
+
 // #920: one control-path check of an agent runs at a time. Whoever asked for another waits, until they hang up; a client that
 // only ends its input still gets its reply.
 func TestChangesWait(t *testing.T) {

@@ -90,10 +90,10 @@ const ManagedDir = "/etc/claude-code"
 const NoHooks = "nohooks"
 
 // GitEnv is the command-line-precedence git config of attach sessions (§4.2, Appendix C; task.Argv sets the first two
-// and the last for tasks, whose HOME holds no login): repo-local
+// and the last two for tasks, whose HOME holds no login): repo-local
 // .git/config can't re-enable hooks or fsmonitor, or name its own pager, editor or ssh command, and git finds no bare
-// repo by itself. A new repo gets no example hooks, which would be control paths (#165). Filters, aliases and diff drivers can't be pinned this way; the control-path gate covers them (.git/
-// and every git dir are control paths).
+// repo by itself. A new repo gets no example hooks, which would be control paths (#165). Filters, aliases and diff
+// drivers can't be pinned this way; the control-path gate covers them (.git/ and every git dir are control paths).
 var GitEnv = []string{
 	"GIT_CONFIG_COUNT=7",
 	"GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + Exports + "/" + NoHooks,

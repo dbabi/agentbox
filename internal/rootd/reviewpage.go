@@ -36,7 +36,7 @@ const (
 
 const notShown = "content not shown"
 
-// change is one path that a review shows: what became of it, and what shows of that.
+// pathChange is one path that a review shows: what became of it, and what shows of that.
 type pathChange struct {
 	rel    string // in the workspace, as a task wrote it
 	verb   string // add, change or delete; "" for a log, and for a path that only became a control path or is none any more

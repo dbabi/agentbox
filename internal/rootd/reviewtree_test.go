@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/escape"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/task"
 	"agentbox/internal/wsfs"
 
 	"golang.org/x/sys/unix"
@@ -560,5 +562,43 @@ func TestReviewManyHidden(t *testing.T) {
 	if want := "== content not shown: 41 high-risk items ==\n21 files of one directory: img/\nadd mode 0644, 1 byte" + line + ": img/few/00.png\n"; p.notShown != 41 || !strings.HasPrefix(first, want) ||
 		strings.Count(first, "\n") != 22 || strings.Count(rest, line+", content not shown: img/") != 41 {
 		t.Errorf("%d not shown, want\n%s\n%s", p.notShown, want, page)
+	}
+}
+
+// #165: a clone that git makes in a task, or in an attach session, has no example hooks: each would be one more control path to
+// review. The same clone without GIT_TEMPLATE_DIR has them, so it's the variable that keeps them out and not this machine's git.
+func TestCloneHasNoExamples(t *testing.T) {
+	src, exports := t.TempDir(), t.TempDir()
+	gitIn(t, src, "init", "-q", "-b", "main")
+	gitIn(t, src, "commit", "-q", "--allow-empty", "-m", "one")
+	must(t, os.Mkdir(filepath.Join(exports, attach.NoHooks), 0o755))
+	envs := map[string][]string{"an attach session": attach.GitEnv}
+	for argv := task.Argv(task.Spec{}); len(argv) > 1; argv = argv[1:] {
+		if argv[0] == "-e" && strings.HasPrefix(argv[1], "GIT_") {
+			envs["a task"] = append(envs["a task"], argv[1])
+		}
+	}
+	controls := func(env []string) []string {
+		ws := t.TempDir()
+		c := exec.Command("git", "clone", "-q", src, filepath.Join(ws, "app"))
+		c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		for _, v := range env {
+			c.Env = append(c.Env, strings.ReplaceAll(v, attach.Exports, exports))
+		}
+		if b, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git clone with %q: %v\n%s", env, err, b)
+		}
+		m, err := attach.Manifest(ws)
+		must(t, err)
+		return slices.Sorted(maps.Keys(m))
+	}
+	for name, env := range envs {
+		if got := controls(env); !slices.Equal(got, []string{"app/.git/config"}) {
+			t.Errorf("a clone in %s has the control paths %q, want its config alone", name, got)
+		}
+		without := slices.DeleteFunc(slices.Clone(env), func(v string) bool { return strings.HasPrefix(v, "GIT_TEMPLATE_DIR=") })
+		if got := controls(without); len(got) <= 10 {
+			t.Errorf("a clone in %s without the variable has only the control paths %q: this test shows nothing here", name, got)
+		}
 	}
 }
