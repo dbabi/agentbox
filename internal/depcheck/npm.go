@@ -107,9 +107,10 @@ func unmarshal(b []byte, to any) error {
 // request names and not the entry, and "npm ci" goes on when the version is the same. "npm install" also fetches what has
 // no entry. So the pins have every package, and every source but the registry, that the lockfile can make npm take.
 //
-// Three things change no pin. If nobody asks for the source of an entry from elsewhere, npm can take the registry's
-// package of the same name and version. If an entry doesn't fit a range, "npm install" can take another version. And the
-// bin of an entry says which commands npm links to that package's files.
+// Four things change no pin. If nobody asks for the source of an entry from elsewhere, npm can take the registry's
+// package of the same name and version. If an entry doesn't fit a range, "npm install" can take another version. The bin
+// of an entry says which commands npm links to that package's files. And an entry with neither a resolved nor an
+// integrity gets both from a yarn.lock beside the lockfile, if there is one.
 func NPMLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).npmLock) }
 
 func (l *list) npmLock(b []byte) error {
@@ -118,6 +119,9 @@ func (l *list) npmLock(b []byte) error {
 	}
 	if err := unmarshal(b, &v); err != nil {
 		return err
+	}
+	if bytes.Contains(b, []byte("<<<<<<<")) && bytes.Contains(b, []byte("=======")) && bytes.Contains(b, []byte(">>>>>>>")) {
+		return &Error{Reason: syntax} // npm takes such a file for one with a merge conflict, and drops lines of it
 	}
 	switch string(v.LockfileVersion) {
 	case "1", "2", "3":
@@ -128,11 +132,17 @@ func (l *list) npmLock(b []byte) error {
 		return &Error{Reason: tooMany} // an object can take 200 bytes of memory and more, even an empty one
 	}
 	var in struct {
+		Version      string                 `json:"version"`
 		Packages     map[string]*npmPackage `json:"packages"`
 		Dependencies map[string]*npmDep     `json:"dependencies"`
 	}
 	if err := unmarshal(b, &in); err != nil {
 		return err
+	}
+	if in.Packages[""] == nil && !npmVersion(in.Version) {
+		// npm takes the file itself for a missing entry of the project. A folder in its version then gives the package in
+		// that folder the file's resolved and integrity, and in version 1 all packages lie below that folder
+		return &Error{Reason: syntax}
 	}
 	t := &npmTree{list: l, packages: in.Packages, at: map[[sha256.Size]byte]Pin{}, has: map[string]string{}}
 	if err := t.addPackages(); err != nil {
@@ -263,6 +273,9 @@ func (t *npmTree) addPackages() error {
 		p := t.packages[key]
 		if p == nil || len(key) > maxText || key != "" && path.Clean(key) != key || key == "." || strings.HasPrefix(key, "/") {
 			return bad
+		}
+		if strings.Contains(key, `\`) {
+			return bad // npm finds an entry by its key and by the same key with / for each \, and the last one wins
 		}
 		if path.Base(key) == "node_modules" {
 			return bad // with such an entry, no package in the folder is the answer to a request any more

@@ -136,6 +136,8 @@ l|=> file:lib||node_modules/l/
 		{"a name with a space", "node_modules/al", "node_modules/a l", "", "syntax"},
 		{"a name with a backslash", "node_modules/al", `node_modules/a\\l`, "", "syntax"},
 		{"a name with a control character", "node_modules/al", `node_modules/a\u0000l`, "", "syntax"},
+		{"a backslash before node_modules", `"lib": {`, `"lib\\node_modules/x": {"version": "1.0.0"}, "lib": {`, "", "syntax"},
+		{"a folder with a backslash", `"lib": {`, `"x\\y": {}, "lib": {`, "", "syntax"},
 		{"a name of 1,011 bytes, 1,025 with its folder", "node_modules/al", "node_modules/a" + long(1010), "", "syntax"},
 		{"an alias that is no name", `"name": "real"`, `"name": "re al"`, "", "syntax"},
 		{"an alias with two slashes", `"name": "real"`, `"name": "@s/re/al"`, "", "syntax"},
@@ -156,6 +158,7 @@ l|=> file:lib||node_modules/l/
 
 		// JSON, and the version of the lockfile
 		{"version 2", `"lockfileVersion": 3`, `"lockfileVersion": 2`, "", ""},
+		{"a folder for the version of a project that has an entry", `"lockfileVersion": 3,`, `"lockfileVersion": 3, "version": "file:node_modules/a",`, "", ""},
 		{"a name twice", `"name": "real"`, `"name": "real", "name": "real"`, "", "syntax at line 11"},
 		{"a name twice in what isn't read", `"dev": true`, `"x": {"y": 1, "y": 1}`, "", "syntax at line 8"},
 		{"an entry twice", `"node_modules/al"`, `"node_modules/a"`, "", "syntax at line 11"},
@@ -277,6 +280,8 @@ l|=> file:lib||node_modules/l/
 d|5.0.0||lib/node_modules/d/
 t|=> https://e.example/t.tgz|{sha384}|node_modules/t/
 `}.check(t, []change{
+		{"a version of the project", `"lockfileVersion": 1,`, `"lockfileVersion": 1, "version": "1.0.0",`, "", ""},
+		{"a folder for the version of the project", `"lockfileVersion": 1,`, `"lockfileVersion": 1, "version": "file:lib",`, "", "syntax"},
 		{"no resolved", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", `, "", "", ""},
 		{"neither resolved nor integrity", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}", `, "", "|{sha512}|", "||"},
 		{"a from instead of them", `"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "{sha512}"`, `"from": "github:x/a"`, "a|1.0.0|{sha512}|", "a|1.0.0 => github:x/a||"},

@@ -451,6 +451,21 @@ func TestParsersDisagree(t *testing.T) {
 			"foo|1.0.0|{sha512}|node_modules/foo/\n", "a|||node_modules/a/\nfoo|1.0.0|{sha512}|node_modules/foo/\nfoo|=> latest for node_modules/a\n"},
 		{"npm 11.21.3 runs the scripts in an entry", `"integrity": "{sha512}"}`, `"integrity": "{sha512}", "scripts": {"install": "id"}}`, "", "syntax at line 4"},
 		{"npm 11.21.3 keeps the last of two names that differ in case", `"node_modules/foo": {`, `"node_modules/Foo": {"version": "6.6.6"}, "node_modules/foo": {`, "", "syntax"},
+		{"npm 11.21.3 keeps the last of two keys that differ in / and \\", `"integrity": "{sha512}"}`, `"integrity": "{sha512}"}, "node_modules\\foo": {"version": "6.6.6"}`, "", "syntax"},
+		{"npm 11.21.3 takes a file with the three signs of a merge conflict for one, and drops lines of it", "  \"dependencies\"", "  \"x\": \"<<<<<<< ======= >>>>>>>\",\n  \"dependencies\"", "", "syntax"},
+		{"npm 11.21.3 takes six < for no such sign", "  \"dependencies\"", "  \"x\": \"<<<<<< ======= >>>>>>>\",\n  \"dependencies\"", "", ""},
+		{"npm 11.21.3 takes six = for no such sign", "  \"dependencies\"", "  \"x\": \"<<<<<<< ====== >>>>>>>\",\n  \"dependencies\"", "", ""},
+		{"npm 11.21.3 takes six > for no such sign", "  \"dependencies\"", "  \"x\": \"<<<<<<< ======= >>>>>>\",\n  \"dependencies\"", "", ""},
+		{"npm 11.21.3 gives foo the file's own source and hash, if packages lacks both foo and the project", `2,
+  "packages": {
+    "node_modules/foo"`, `2, "version": "file:node_modules/foo", "resolved": "https://e.example/foo/-/foo-1.0.0.tgz", "integrity": "{sha384}",
+  "packages": {
+    "node_modules/bar"`, "", "syntax"},
+		{"npm 11.21.3 doesn't, if the file's own version is no folder", `2,
+  "packages": {
+    "node_modules/foo"`, `2, "version": "1.0.0", "resolved": "https://e.example/foo/-/foo-1.0.0.tgz", "integrity": "{sha384}",
+  "packages": {
+    "node_modules/bar"`, "foo|1.0.0|{sha512}|node_modules/foo/\n", "bar|1.0.0 => https://registry.npmjs.org/foo/-/foo-1.0.0.tgz|{sha512}|node_modules/bar/\nfoo|2.0.0||node_modules/foo/\n"},
 	})
 	sample{"npm", NPMLock, `{"lockfileVersion": 1, "dependencies": {"foo": {"version": "git+ssh://git@github.com/x/foo.git#0123"}}}
 `, "foo|=> git+ssh://git@github.com/x/foo.git#0123||node_modules/foo/\n"}.check(t, []change{
