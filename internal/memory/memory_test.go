@@ -739,9 +739,6 @@ func TestSecureDelete(t *testing.T) {
 	s := open(t)
 	marker := "marker-7f3a"
 	put(t, s, a(says("t", strings.Repeat(marker, 1000))))
-	if err := s.db.Write(context.Background(), func(*sql.Tx) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	has := func() bool {
 		t.Helper()
 		if _, err := s.db.Read().Exec(`PRAGMA query_only = OFF`); err != nil {
