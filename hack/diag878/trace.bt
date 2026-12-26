@@ -1,0 +1,35 @@
+#!/usr/bin/env bpftrace
+/* $1 = auditd's pid. I: a request goes to the disk. C: it is done. B: auditd hands a bio to the block layer. W: a thread of
+   auditd slept uninterruptibly for 0.3 ms or more, with its kernel stack. All times: CLOCK_MONOTONIC, ns. */
+config = { max_map_keys = 65536; }
+BEGIN { printf("T0 %llu\n", nsecs(monotonic)); }
+rawtracepoint:block_rq_issue
+{
+  $rq = (struct request *)arg0;
+  printf("I %llu %llx %x %u %llu %d %s\n", nsecs(monotonic), arg0, $rq->cmd_flags, $rq->__data_len, $rq->__sector, pid, comm);
+}
+rawtracepoint:block_rq_complete
+{
+  printf("C %llu %llx %u\n", nsecs(monotonic), arg0, arg2);
+}
+rawtracepoint:block_bio_queue
+/pid == $1/
+{
+  $b = (struct bio *)arg0;
+  printf("B %llu %x %u %llu %d\n", nsecs(monotonic), $b->bi_opf, $b->bi_iter.bi_size, $b->bi_iter.bi_sector, tid);
+}
+tracepoint:sched:sched_switch
+/pid == $1 && (args.prev_state & 2)/
+{
+  @o[tid] = nsecs(monotonic);
+  @k[tid] = kstack(18);
+}
+tracepoint:sched:sched_switch
+/@o[args.next_pid]/
+{
+  $d = nsecs(monotonic) - @o[args.next_pid];
+  if ($d > 300000) { printf("W %llu %llu %d%s\n", @o[args.next_pid], $d, args.next_pid, @k[args.next_pid]); }
+  delete(@o, args.next_pid);
+  delete(@k, args.next_pid);
+}
+END { clear(@o); clear(@k); }
