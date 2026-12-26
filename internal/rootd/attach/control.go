@@ -461,6 +461,8 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 		switch {
 		case slices.Contains(GitConfigs, rel):
 			return skip // the empty git config Prepare binds over it: rootd makes the file, the session can't write it
+		case rmtree.IsAside(d.UID, d.Mode):
+			return skip // as in index: a session can give it the name of a control path
 		case linked || homePath(rel):
 			return record
 		case above && d.Mode&fs.ModeSymlink != 0:
