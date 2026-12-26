@@ -339,8 +339,8 @@ func TestTaintWriteRules(t *testing.T) {
 		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":0}`,
 		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":false}`,
 		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","epoch":7}`,
-		`{"type":"INTENT","opId":"op-p","name":"taint.clear","origin":"admin","args":{"subject":"workspace:alice#1","contentId":"S1"},"taintEpochs":{"workspace:alice#1":1}}`,
-		`{"type":"RESULT","opId":"op-p","name":"taint.clear","status":"executed"}`,
+		clearRec(clearID(9), "workspace:alice#1", "S1", 1),
+		`{"type":"RESULT","opId":"` + clearID(9) + `","name":"taint.clear","status":"executed"}`,
 		`{"type":"WRITER_DEL","holder":"task:T1"}`,
 		// #211 R93: a producer never supplies tainted, whatever the value (§9)
 		`{"type":"TAINT","subject":"workspace:alice#1","source":"x","tainted":-0}`,
@@ -371,19 +371,20 @@ func TestTaintWriteRules(t *testing.T) {
 	for _, f := range []string{`"tainted":0`, `"tainted":1`, `"Epoch":2`} {
 		b.nack(rootdProducer, `{"type":"TAINT","subject":"workspace:alice#1","source":"x",`+f+`}`, CodeBadRecord)
 	}
-	clr := `{"type":"INTENT","opId":"op-1","name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":"workspace:alice#1","contentId":"S1"},"taintEpochs":{"workspace:alice#1":%d}}`
-	r := b.nack(rootdProducer, strings.Replace(clr, "%d", "0", 1), CodeStale)
+	clr := func(n int, epoch int64) string { return clearRec(clearID(n), "workspace:alice#1", "S1", epoch) }
+	r := b.nack(rootdProducer, clr(1, 2), CodeStale)
 	if r.Moved["workspace:alice#1"] != 1 {
 		t.Fatalf("STALE must name the current epoch: %+v", r)
 	}
-	b.nack(rootdProducer, `{"type":"RESULT","opId":"op-1","status":"executed"}`, CodeUnknownOp) // no INTENT yet
-	b.ok(rootdProducer, strings.Replace(clr, "%d", "1", 1))
-	b.nack(rootdProducer, strings.Replace(clr, "%d", "1", 1), CodeDuplicate)
-	b.nack("agentboxd", `{"type":"RESULT","opId":"op-1","status":"executed"}`, CodeUnknownOp) // op-1 is rootd's
+	b.nack(rootdProducer, result(clearID(1), "executed"), CodeUnknownOp) // no INTENT yet
+	b.ok(rootdProducer, clr(1, 1))
+	b.nack(rootdProducer, clr(1, 1), CodeDuplicate)
+	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-1","name":"app.start"}`)
+	b.nack("agentboxd", result("op-1", "executed"), CodeUnknownOp) // op-1 is rootd's
 	if r := b.taint("workspace:alice#1"); !r.Tainted {
 		t.Fatal("INTENT alone cleared")
 	}
-	if rep := b.ok(rootdProducer, `{"type":"RESULT","opId":"op-1","status":"executed"}`); rep.Applied == nil || !*rep.Applied {
+	if rep := b.ok(rootdProducer, result(clearID(1), "executed")); rep.Applied == nil || !*rep.Applied {
 		t.Fatalf("clear not applied: %+v", rep)
 	}
 	if r := b.taint("workspace:alice#1"); r.Tainted || r.Epoch != 2 {
@@ -394,9 +395,9 @@ func TestTaintWriteRules(t *testing.T) {
 		t.Fatalf("re-taint after a clear: want epoch 3, got %+v", r)
 	}
 	// a clear whose epoch moved between INTENT and RESULT doesn't apply
-	b.ok(rootdProducer, strings.Replace(strings.Replace(clr, "op-1", "op-2", 1), "%d", "3", 1))
+	b.ok(rootdProducer, clr(2, 3))
 	b.ok(rootdProducer, restoreRec("pnd_01JF0000000000000000000R03", "workspace:alice#1", "S9"))
-	if rep := b.ok(rootdProducer, `{"type":"RESULT","opId":"op-2","status":"executed"}`); rep.Applied == nil || *rep.Applied {
+	if rep := b.ok(rootdProducer, result(clearID(2), "executed")); rep.Applied == nil || *rep.Applied {
 		t.Fatalf("a clear applied after its epoch moved: %+v", rep)
 	}
 	if r := b.taint("workspace:alice#1"); !r.Tainted || r.Epoch != 4 {
@@ -406,15 +407,16 @@ func TestTaintWriteRules(t *testing.T) {
 		b.nack(rootdProducer, strings.Replace(restoreRec("pnd_01JF0000000000000000000R04", "workspace:alice#1", "S9"), `"workspace:alice#1"`, `"`+ws+`"`, 1), CodeBadRecord)
 	}
 	b.nack(rootdProducer, `{"type":"INTENT","opId":"op-w","name":"app.deploy","workspace":"workspace:alice#1"}`, CodeBadRecord)
-	b.nack(rootdProducer, `{"type":"INTENT","opId":"op-4","name":"taint.clear","origin":"admin","args":{"subject":"task:T1","contentId":"x"},"taintEpochs":{"task:T1":0}}`, CodeBadRecord)
+	b.ok("proxy", `{"type":"TAINT","subject":"task:T1","source":"proxy:h:443"}`)
+	b.nack(rootdProducer, clearRec(clearID(4), "task:T1", "x", 1), CodeBadRecord)
 	if _, err := b.s.db.Exec("DELETE FROM taint"); err == nil {
 		t.Fatal("taint rows must never be deleted")
 	}
 
 	// #770: a TAINT of a ref that is tainted already changes nothing, so auditd ACKs it with no seq and no record, from any
-	// producer. A clear whose INTENT came before a repeat applies, as when a repeat had its record: neither moves the epoch.
-	// The first TAINT after the clear taints the ref again, at a new epoch, with its record. A task's repeat a minute later
-	// keeps its record (#892): the proxy's say where the task connected
+	// producer (one during a clear changes the epoch: TestTaintDuringClear). The first TAINT after a clear taints the ref
+	// again, at a new epoch, with its record. A task's repeat a minute later keeps its record (#892): the proxy's say where
+	// the task connected
 	const ref = "ref:claude/app:refs/heads/agent/claude/x"
 	for i := int64(0); i < 3; i++ {
 		n0 := len(b.reasons("TAINT"))
@@ -424,8 +426,6 @@ func TestTaintWriteRules(t *testing.T) {
 		if seq, r := taint(rootdProducer, "push:task:T1"), b.taint(ref); seq == 0 || !r.Tainted || r.Epoch != 2*i+1 {
 			t.Fatalf("the ref's first TAINT after %d clears: seq %d, %+v", i, seq, r)
 		}
-		b.ok(rootdProducer, fmt.Sprintf(`{"type":"INTENT","opId":"op-ref%d","name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":%q,"contentId":"c"},"taintEpochs":{%q:%d}}`,
-			i, ref, ref, 2*i+1))
 		for range 5 {
 			if a, b := taint(rootdProducer, "push:task:T2"), taint("git", "merge"); a != 0 || b != 0 {
 				t.Fatalf("repeats have seq %d and %d, want none", a, b)
@@ -435,9 +435,7 @@ func TestTaintWriteRules(t *testing.T) {
 		if n, r := len(b.reasons("TAINT"))-n0, b.taint(ref); n != 1+5 || !r.Tainted || r.Epoch != 2*i+1 {
 			t.Fatalf("%d TAINT records for one ref's first, its 10 repeats and 5 of a task's; the ref %+v", n, r)
 		}
-		if rep := b.ok(rootdProducer, fmt.Sprintf(`{"type":"RESULT","opId":"op-ref%d","status":"executed"}`, i)); rep.Applied == nil || !*rep.Applied || b.taint(ref).Tainted {
-			t.Fatalf("the ref's clear: %+v, %+v", rep, b.taint(ref))
-		}
+		b.clear(clearID(int(10+i)), ref)
 	}
 	b.verify()
 }
@@ -445,9 +443,8 @@ func TestTaintWriteRules(t *testing.T) {
 // clear is an approver's taint.clear of subject: its INTENT at the subject's epoch, then its RESULT.
 func (b *box) clear(op, subject string) {
 	b.t.Helper()
-	b.ok(rootdProducer, fmt.Sprintf(`{"type":"INTENT","opId":%q,"name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":%q,"contentId":"c"},"taintEpochs":{%q:%d}}`,
-		op, subject, subject, b.taint(subject).Epoch))
-	if rep := b.ok(rootdProducer, fmt.Sprintf(`{"type":"RESULT","opId":%q,"status":"executed"}`, op)); rep.Applied == nil || !*rep.Applied || b.taint(subject).Tainted {
+	b.ok(rootdProducer, clearRec(op, subject, "c", b.taint(subject).Epoch))
+	if rep := b.ok(rootdProducer, result(op, "executed")); rep.Applied == nil || !*rep.Applied || b.taint(subject).Tainted {
 		b.t.Fatalf("the clear of %s: %+v", subject, rep)
 	}
 }
@@ -482,12 +479,12 @@ func TestReadIntentRepeats(t *testing.T) {
 	if !b.taint("task:T1").Tainted || b.taint(ws).Epoch != 1 {
 		t.Fatalf("the reader %+v and its workspace %+v, want both tainted", b.taint("task:T1"), b.taint(ws))
 	}
-	b.clear("op-ws", ws)
+	b.clear(clearID(1), ws)
 	listings(10, "the workspace cleared since")
 	if r := b.taint(ws); !r.Tainted || r.Epoch != 3 {
 		t.Fatalf("a repeat after the workspace's clear: %+v, want it tainted again", r)
 	}
-	b.clear("op-ref", ref) // git's own list still has the ref, so a listing still sends its READ_INTENT
+	b.clear(clearID(2), ref) // git's own list still has the ref, so a listing still sends its READ_INTENT
 	listings(10, "the ref cleared since")
 	b.ok(rootdProducer, taint)
 	listings(10, "the ref tainted again")
@@ -578,7 +575,9 @@ func TestRepeats(t *testing.T) {
 				t.Fatal("after auditd's restart: want a record for the first request only")
 			}
 			counts("both restarts", 1, 1000, 3, 2, 1, 1, 1)
-			b.clear("op-ws", ws)
+			if typ == "TAINT" { // a CONNECT taints nothing to clear
+				b.clear(clearID(1), ws)
+			}
 			if n := send(2); typ == "TAINT" {
 				if r := b.taint(ws); n != 1 || !r.Tainted || r.Epoch != 3 {
 					t.Fatalf("a task's repeat after its workspace's clear: %d records and %+v, want one, and it tainted again", n, r)
@@ -730,8 +729,8 @@ func TestDiskFull(t *testing.T) {
 	if _, err := os.Stat(res); !os.IsNotExist(err) {
 		t.Fatal("disk-full mode keeps the reserve")
 	}
-	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-c","name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":"workspace:alice#1","contentId":"S1"},"taintEpochs":{"workspace:alice#1":1}}`)
-	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-c","status":"executed"}`)
+	b.ok(rootdProducer, clearRec(clearID(1), "workspace:alice#1", "S1", 1))
+	b.ok(rootdProducer, result(clearID(1), "executed"))
 	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-r","name":"agent.remove","origin":"admin","signer":"boxadmin:ssh","args":{"name":"bob"}}`)
 	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-r","status":"executed"}`)
 	if r := b.taint("workspace:alice#1"); r.Tainted {
@@ -1543,8 +1542,8 @@ func TestSnapshotUndoRecords(t *testing.T) {
 	b.ok(rootdProducer, `{"type":"TAINT","subject":"snap:`+snap+`","source":"`+ws+`"}`)
 	b.ok(rootdProducer, `{"type":"RESULT","opId":"`+snap+`","status":"executed","detail":""}`)
 	b.ok(rootdProducer, `{"type":"WRITER_DEL","holder":"task:T1"}`)
-	b.ok(rootdProducer, `{"type":"INTENT","opId":"op-c","name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":"`+ws+`","contentId":"S1"},"taintEpochs":{"`+ws+`":1}}`)
-	b.ok(rootdProducer, `{"type":"RESULT","opId":"op-c","status":"executed"}`)
+	b.ok(rootdProducer, clearRec(clearID(1), ws, "S1", 1))
+	b.ok(rootdProducer, result(clearID(1), "executed"))
 	if r := b.taint(ws); r.Tainted {
 		t.Fatal("not cleared")
 	}
@@ -1667,6 +1666,34 @@ func TestEmptyFirstSegmentCreatedAgain(t *testing.T) {
 		t.Fatalf("seg 1 takes records without +a: flags %#x (%v)", fl, err)
 	}
 	b.verify()
+}
+
+// The ledger is the file that its path names, also by a relative path and with characters that end a name in a file: URI.
+func TestTaintDBPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"audit", "a#b?c%41 d"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "taint.db")
+		db, err := openTaintDB(path, false)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		defer db.Close()
+		rdb, err := openTaintReader(path)
+		if err != nil {
+			t.Fatalf("%s: the read pool: %v", path, err)
+		}
+		defer rdb.Close()
+		var n int
+		if err := rdb.QueryRow("SELECT count(*) FROM taint").Scan(&n); err != nil {
+			t.Errorf("%s: the read pool: %v", path, err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the ledger is another file: %v", err)
+		}
+	}
 }
 
 // #211 R87: taint.db holds the taint the chain records. auditd does not start when taint.db is missing or empty beside

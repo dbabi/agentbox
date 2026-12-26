@@ -58,8 +58,8 @@ func hookGuard(daemon string) error {
 
 // statusSections are the sections of rootd's status reply that agentbox status prints, in this order, before the test
 // hooks (#736). Each milestone 7 issue that fills one adds its key to the reply: os (#29), kernel (#116), image
-// (#757), clis (#122), model (#287), decide (#31) and onfailure (#755).
-var statusSections = []string{"release", "os", "kernel", "image", "clis", "model", "decide", "onfailure"}
+// (#757), clis (#122), model (#287), decide (#31) and onfailure (#755). taint has a line for each active agent (#951).
+var statusSections = []string{"release", "os", "kernel", "image", "clis", "model", "decide", "onfailure", "taint"}
 
 // cmdStatus is agentbox status (#736): rootd's status reply, a section at a time in statusSections' order, then the
 // test hooks each agentbox unit runs with. --banner, the login banner's, prints the OS lock while an OS change is under

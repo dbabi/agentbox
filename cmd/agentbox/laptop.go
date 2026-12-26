@@ -253,6 +253,20 @@ func (rep getReply) summary() ([]string, error) {
 	return render.Summary(l, rep.Tainted)
 }
 
+// wayOut is the line that agentbox approve adds to the page of a tainted task's push p (#951): how such asks end. It names the
+// workspace of the task's own agent, at the epoch that p binds; at epoch 0 that one was never tainted, and the taint is a
+// workspace's of a task further up its chain. The phone's page and the box's pending get don't have the line.
+// shortcut: p doesn't say which of its subjects is tainted. A workspace that was cleared once, in a task whose parent alone got
+// tainted since, is named too, and its review finds it clean. If that turns out common, have pending.get say which one it is.
+func wayOut(p *approval.P) []string {
+	for sub, epoch := range p.TaintEpochs {
+		if strings.HasPrefix(sub, "workspace:"+p.Agent+"#") && epoch > 0 {
+			return []string{sub + " is tainted, so no push policy covers this push. To clear it, on the box: agentbox taint review " + p.Agent}
+		}
+	}
+	return nil
+}
+
 // checked is a pending.get reply that passed checkReply: its P, or an ask.batch's BatchP; the SSHSIG namespace its H
 // is signed under; the audit head its heads line names; the Doc the human reads; and the reply.
 type checked struct {
@@ -299,6 +313,9 @@ func checkReply(out []byte, id string) (checked, error) {
 		}
 		if doc.Summary, err = rep.summary(); err != nil {
 			return checked{rep: rep}, err
+		}
+		if rep.Tainted && p.Name == "repo.push" {
+			doc.Summary = append(doc.Summary, wayOut(p)...)
 		}
 		return checked{p: p, ns: approval.Namespace, head: p.AuditHead, doc: doc, rep: rep}, nil
 	}

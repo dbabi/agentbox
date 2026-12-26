@@ -168,7 +168,7 @@ func TestAgentOps(t *testing.T) {
 	if c["n"] != 3 || c["uid"] != 70003 {
 		t.Fatalf("after removing b (n 2), c got %v", c)
 	}
-	if rep := call("agent.list", ""); rep["ok"] != true || len(rep["agents"].([]accounts.Agent)) != 3 {
+	if rep := call("agent.list", ""); rep["ok"] != true || len(rep["agents"].([]agentRow)) != 3 {
 		t.Fatalf("list: %v", rep)
 	}
 	recs = nil
@@ -479,9 +479,10 @@ func TestAuditExport(t *testing.T) {
 
 // #736: status on rootd-admin.sock replies {ok, release: {version, registryDigest}}, agentbox status's first section:
 // the release this rootd runs and the digest of the registry it checked at start. #755 adds its onfailure section: the
-// triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off, and with #983 what agentboxd,
-// here not there to ask, knows of the box's speed. #29 adds the OS lock's. #757 adds the task image's: here a test box's
-// own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116 adds the kernel's.
+// triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
+// adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
+// adds the kernel's. #951 adds each agent's taint, once the box has an agent.
+// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -503,5 +504,11 @@ func TestStatusReply(t *testing.T) {
 		kernelfloor.Minimum + `","lists":"none read","running":"` + genKernel + `"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
 		ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)
+	}
+	if _, err := accounts.Add(db, "claude", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"]) != "map[claude:unknown: auditd doesn't answer]" || rep["decide"] == nil {
+		t.Errorf("status with an agent and no auditd: %v", rep)
 	}
 }
