@@ -111,10 +111,11 @@ func (g *group) count(verb string) {
 	}
 }
 
-// inItem counts c in the package that it is in, unless it is a directory or a path that is as it was. gitsIn counts git's.
+// inItem counts c in the package that it is in, unless it is a directory or has no verb: a path that is as it was, or a log, which
+// gitsIn counted.
 func (r *reading) inItem(c *pathChange) {
 	p, in := r.packageOf(c)
-	if !in || c.class == gitLog || c.class != dependency && (c.dir || c.verb == "") {
+	if !in || c.class != dependency && (c.dir || c.verb == "") {
 		return
 	}
 	g := r.group(p)

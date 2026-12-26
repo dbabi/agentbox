@@ -231,6 +231,7 @@ func TestReviewPackagesPage(t *testing.T) {
 		"vendor/x/y/z/z.go": "package z\n", "a.b/node_modules/n/1.js": "one\n", "a/node_modules/n/1.js": "one\n"})
 	gitIn(t, base, "init", "-q", "-b", "main", "vendor/x/y/z")
 	gitIn(t, base+"/vendor/x/y/z", "commit", "-q", "--allow-empty", "-m", "first")
+	gitIn(t, base+"/vendor/x/y/z", "update-ref", "refs/heads/gone", "main")
 	snap := copied(t, base)
 	for rel, content := range map[string]string{"main.go": "two\n", "logo.png": "\xfe", "node_modules/a/index.js": "two\n", "node_modules/a/CLAUDE.md": "be brief\n", "node_modules/a/logo.png": "\xff",
 		".venv/pyvenv.cfg": "home = /usr/bin\n", ".venv/share/man.1": "a manual\n", ".venv/lib/site-packages/six.py": "six\n", ".venv/lib/site-packages/p/x.py": "x\n",
@@ -241,6 +242,8 @@ func TestReviewPackagesPage(t *testing.T) {
 	repo := snap + "/vendor/x/y/z"
 	next := gitIn(t, repo, "commit-tree", "-p", "main", "-m", "next", "main^{tree}")
 	gitIn(t, repo, "update-ref", "refs/heads/next", next)
+	gitIn(t, repo, "update-ref", "-d", "refs/heads/gone")
+	must(t, os.Chmod(repo+"/.git/refs/heads/main", 0o600))
 
 	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
 	if err != nil {
@@ -256,9 +259,10 @@ add mode 0644, 9 bytes: node_modules/a/CLAUDE.md
     @@ -0,0 +1,1 @@
     +be brief
 digest: %[3]s
-== git: 1 ref moved, 1 new object; their content is not shown here ==
-git dir, 1 new object, also changed logs: vendor/x/y/z/.git/
+== git: 2 refs moved, 1 new object; their content is not shown here ==
+git dir, 1 new object, also changed logs and refs: vendor/x/y/z/.git/
     new at %[4]s: refs/heads/next
+    gone, was at %[6]s: refs/heads/gone
 == dependency packages: 8, all high-risk ==
 report REPORT
 3 added: .venv, .venv
@@ -268,7 +272,7 @@ report REPORT
 2 added, 1 changed: a, node_modules/a
 1 added: b, node_modules/b
 1 deleted: old, node_modules/old
-3 added: x/y/z, vendor/x/y/z
+3 added, 1 changed, 2 deleted: x/y/z, vendor/x/y/z
 no lockfile was read, so a planted file and an upgrade look the same here
 == files ==
 add directory, mode 0755: .venv/
@@ -312,7 +316,7 @@ add link: node_modules/b
     to: ../b
 delete: node_modules/old/
 delete: node_modules/old/index.js
-`, sumHex("\xfe"), sumHex("\xff"), p.controlDigest, next, zeros)
+`, sumHex("\xfe"), sumHex("\xff"), p.controlDigest, next, zeros, gitIn(t, repo, "rev-parse", "main"))
 	if page != want {
 		t.Errorf("the page:\n%s\nwant:\n%s", page, want)
 	}
@@ -322,7 +326,7 @@ delete: node_modules/old/index.js
 	// the approval has the packages' paths last, so that the end of its 1 MiB takes theirs first
 	if want := `add 5 entries, 1 control paths: .venv/
 add node_modules/a/CLAUDE.md
-git dir, 1 ref moved, 1 new object: vendor/x/y/z/.git/
+git dir, 2 refs moved, 1 new object: vendor/x/y/z/.git/
 add logo.png
 change main.go
 add 4 entries: .venv/lib/site-packages/
@@ -440,11 +444,12 @@ add mode 0644, 2 bytes: node_modules/small/1.js
 	}
 }
 
-// #955: once the packages have less than a sixteenth of all lines to give, no file of theirs gets a line any more, also where one more
-// would fit, and also in a package that an earlier part of the page has already: else a review that looks through all its paths for each
-// of 60,000 small packages would never end. A directory still has its line: with no file in it, no package's line stands for it.
+// #955: packages give up their lines until a sixteenth of all is free, and the text that showed below them makes room for that of the
+// next ones. Once they have less than that to give, no file of theirs gets a line any more, also where one more would fit, and also in
+// a package that an earlier part of the page has already: else a review that looks through all its paths for each of 60,000 small
+// packages would never end. A directory still has its line: with no file in it, no package's line stands for it.
 func TestReviewPackagesWithoutRoom(t *testing.T) {
-	base := treeOf(t, map[string]string{"node_modules/a/same.js": "", "node_modules/y/same.js": "", "node_modules/z/same.js": ""})
+	base := treeOf(t, map[string]string{"node_modules/a/same.js": "", "node_modules/b/same.js": "", "node_modules/y/same.js": "", "node_modules/z/same.js": ""})
 	snap := copied(t, base)
 	for i := range 300 {
 		putIn(t, snap, "app/"+strings.Repeat("a", 200)+fmt.Sprint(i), "")
@@ -456,21 +461,38 @@ func TestReviewPackagesWithoutRoom(t *testing.T) {
 		putIn(t, snap, "node_modules/"+f, "1\n")
 	}
 	must(t, os.Mkdir(snap+"/node_modules/zz", 0o755))
-	l := reviewLimit(t)
-	if _, _, err := reviewOf(t, l, base, snap); err != nil {
-		t.Fatal(err)
-	}
-	const dir = "add directory, mode 0755: node_modules/zz/\n"
+	const text, dir = "    @@ -0,0 +1,1 @@\n    +1\n", "add directory, mode 0755: node_modules/zz/\n"
 	file := len("add mode 0644, 2 bytes: node_modules/y/01.js\n") + 64 + 192
 	y := 1024 + 2*(len("y")+len("node_modules/y"))
 	zz := 1024 + 2*(len("zz")+len("node_modules/zz")) + len(dir) + 64 + 192
-	l.Lines = wsfs.MaxLines - l.Lines - y - file - file - zz - 1 // a byte less than all takes that comes before y
-	if 12*file < y+file+file+zz+1 || 12*file > l.Lines/16 {
-		t.Fatalf("the lines of a count %d, what comes after them %d, and all %d", 12*file, y+file+file+zz, l.Lines)
-	}
-	p, page, err := reviewOf(t, l, base, snap)
-	if err != nil || !strings.HasSuffix(page, "== files of dependency packages ==\n"+dir) || strings.Count(page, " not shown, ") != 3 || p.notShown != 14 || p.highRisk != 3 {
-		t.Errorf("%v: %+v\n%.3000s", err, p, page)
+	for _, c := range []struct {
+		name   string
+		b      int // files
+		listed string
+	}{
+		{"less than a sixteenth", 0, dir},
+		{"a sixteenth, of two packages", 10, "add mode 0644, 2 bytes: node_modules/y/01.js\n" + text + "add mode 0644, 2 bytes: node_modules/z/01.js\n" + text + dir},
+	} {
+		for i := range c.b {
+			putIn(t, snap, fmt.Sprintf("node_modules/b/%02d.js", i), "1\n")
+		}
+		l := reviewLimit(t)
+		if _, _, err := reviewOf(t, l, base, snap); err != nil {
+			t.Fatal(err)
+		}
+		l.Lines = wsfs.MaxLines - l.Lines - y - file - file - zz - 1 // a byte less than all takes that comes before y
+		if free, a := (12+c.b)*file, 12*file; free < y+file+file+zz+1 || a > l.Lines/16 || (free > l.Lines/16) != (c.b > 0) {
+			t.Fatalf("%s: the lines of a and b count %d, what comes after them %d, and all %d", c.name, free, y+file+file+zz, l.Lines)
+		}
+		lower(t, &reviewText, (1+12+c.b+1)*len(text)) // that of the control path, of a, of b and of y, whose text comes before its line
+		p, page, err := reviewOf(t, l, base, snap)
+		folded := 2 // y and z too
+		if c.b > 0 {
+			folded = 0
+		}
+		if err != nil || !strings.HasSuffix(page, "== files of dependency packages ==\n"+c.listed) || strings.Count(page, " not shown, ") != 1+min(1, c.b)+folded || p.notShown != int64(12+c.b+folded) {
+			t.Errorf("%s: %v, %d not shown, items %+v\n%s", c.name, err, p.notShown, p.items, page[max(0, strings.Index(page, "== files of")):])
+		}
 	}
 }
 
@@ -479,12 +501,12 @@ func TestReviewPackagesWithoutRoom(t *testing.T) {
 func TestReviewPackagesGetTheRest(t *testing.T) {
 	const add, change = "    @@ -0,0 +1,1 @@\n    +", "    @@ -1,1 +1,1 @@\n    -one\n    +"
 	long, short := strings.Repeat("l", 100)+"\n", strings.Repeat("s", 50)+"\n"
-	base, snap := treeOf(t, map[string]string{"zz.txt": "one\n"}), treeOf(t, map[string]string{
-		"node_modules/a/0.bin": strings.Repeat("x", 300), "node_modules/a/1.js": short, "node_modules/a/empty.js": "", "vendor/x/y/z/z.go": long, "zz.txt": strings.Repeat("z", 200) + "\n"})
+	base, snap := treeOf(t, map[string]string{"zz.txt": "one\n"}), treeOf(t, map[string]string{"node_modules/a/0.bin": strings.Repeat("x", 300), "node_modules/a/1.js": short,
+		"node_modules/a/empty.js": "", "vendor/x/y/z/z.go": long, "vendor/x/y/z/zz.bin": strings.Repeat("y", 300), "zz.txt": strings.Repeat("z", 200) + "\n"})
 	lower(t, &reviewFile, 250)
-	texts, content := len(change)+201+2*len(add)+101+51, 4+201+51+101+300
-	bin := "add mode 0644, 300 bytes, sha256 " + sumHex(strings.Repeat("x", 300)) + ", content not shown: node_modules/a/0.bin\n"
-	unread := "add mode 0644, 300 bytes, content not shown: node_modules/a/0.bin\n"
+	texts, content := len(change)+201+2*len(add)+101+51, 4+201+51+101+300+300
+	bin, unread := "add mode 0644, 300 bytes, sha256 "+sumHex(strings.Repeat("x", 300))+", content not shown: node_modules/a/0.bin\n", "add mode 0644, 300 bytes, content not shown: node_modules/a/0.bin\n"
+	last, lastUnread := "add mode 0644, 300 bytes, sha256 "+sumHex(strings.Repeat("y", 300))+", content not shown: vendor/x/y/z/zz.bin\n", "add mode 0644, 300 bytes, content not shown: vendor/x/y/z/zz.bin\n"
 	z := "add mode 0644, 101 bytes, sha256 " + sumHex(long) + ", content not shown: vendor/x/y/z/z.go\n"
 	js := "add mode 0644, 51 bytes, sha256 " + sumHex(short) + ", content not shown: node_modules/a/1.js\n"
 	for _, c := range []struct {
@@ -492,12 +514,12 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 		text, content int
 		hidden        []string
 	}{
-		{"all fits", texts, content, []string{bin}},
-		{"a byte of text less", texts - 1, content, []string{bin, z}},
-		{"text for the project alone", len(change) + 201, content, []string{bin, js, z}},
-		{"a byte of content less", texts, content - 1, []string{unread}},
-		{"content for the small ones alone", texts, content - 300, []string{unread}},
-		{"content for the first of them", texts, 4 + 201 + 51, []string{unread, "add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go\n"}},
+		{"all fits", texts, content, []string{bin, last}},
+		{"a byte of text less", texts - 1, content, []string{bin, z, last}},
+		{"text for the project alone", len(change) + 201, content, []string{bin, js, z, last}},
+		{"a byte of content less", texts, content - 1, []string{bin, lastUnread}},
+		{"content for the small ones alone", texts, content - 600, []string{unread, lastUnread}},
+		{"content for the first of them", texts, 4 + 201 + 51, []string{unread, "add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go\n", lastUnread}},
 	} {
 		lower(t, &reviewText, c.text)
 		lower(t, &reviewContent, int64(c.content))
@@ -521,13 +543,13 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	l := reviewLimit(t)
 	want := "add mode 0644, 400 bytes, sha256 " + sumHex(strings.Repeat("x", 400)) + ": zz.bin\n"
 	p, page, err := reviewOf(t, l, base, snap)
-	if err != nil || strings.Join(p.hidden, "") != want || p.notShown != 4 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 4 {
+	if err != nil || strings.Join(p.hidden, "") != want || p.notShown != 5 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 5 {
 		t.Fatalf("a large file of the project's: %v, not shown %q, want %q\n%s", err, p.hidden, want, page)
 	}
 	// and the line of a package says how many of its files the sum has nothing of
 	own := "== files of dependency packages ==\n" // what the two packages can give: a directory's line can't go before a file comes
 	for line := range strings.Lines(page) {
-		if strings.Contains(line, ": node_modules/a/") || strings.Contains(line, ": vendor/x/y/z/z.go") {
+		if strings.Contains(line, ": node_modules/a/") || strings.Contains(line, ": vendor/x/y/z/z") {
 			own += line
 		}
 	}
@@ -540,11 +562,182 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 `)
 	z = sumHex(`"vendor/x/y/z" add directory, mode 0755: vendor/x/y/z/
 "vendor/x/y/z/z.go" add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go
+"vendor/x/y/z/zz.bin" add mode 0644, 300 bytes, content not shown: vendor/x/y/z/zz.bin
 `)
-	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n1 added, 1 file and 1 directory not shown, 101 bytes, 1 file not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
-	if p, page, err := reviewOf(t, less, base, snap); err != nil || !strings.Contains(page, want) || p.notShown != 5 || p.highRisk != 3 {
+	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n2 added, 2 files and 1 directory not shown, 401 bytes, 2 files not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
+	if p, page, err := reviewOf(t, less, base, snap); err != nil || !strings.Contains(page, want) || p.notShown != 6 || p.highRisk != 3 {
 		t.Errorf("no lines and no content: %v, %+v\n%s\nwant\n%s", err, p, page, want)
 	}
+}
+
+// #955: whatever the limits are, a page leaves nothing of a package out in silence: each file and directory has a line, or the line of
+// its package counts it. The items stay the same, and what is left of the lines is what the page doesn't take. A review ends for its
+// number of lines only if the project's own, the packages and their directories take more than there are.
+func TestReviewLeavesNothingOut(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(955, 2))
+	seen := map[string]int{}
+	for range 80 {
+		roots := []string{"node_modules/a/", "node_modules/b/", "node_modules/@s/c/", "web/node_modules/a/", "vendor/x/y/z/", "env/lib/site-packages/p/", "env/share/", "src/"}
+		var trees [2]string
+		for i := range trees {
+			files := map[string]string{"env/pyvenv.cfg": ""}
+			for _, root := range roots {
+				for range rnd.IntN(6) {
+					name := []string{"", "sub/", "sub/deep/"}[rnd.IntN(3)] + []string{"1", "2", "3", "4", "CLAUDE.md"}[rnd.IntN(5)]
+					files[root+name] = strings.Repeat("x", rnd.IntN(40)) + "\n"
+				}
+			}
+			trees[i] = treeOf(t, files)
+			for _, root := range append(roots, "web/node_modules/c/", "web/node_modules/d/", "web/node_modules/e/") { // three have nothing but directories
+				if rnd.IntN(3) == 0 {
+					must(t, os.MkdirAll(filepath.Join(trees[i], root, "empty"), 0o755))
+				}
+			}
+		}
+		for i := range 60 { // long lines of the project's: so a sixteenth of all is more than a package takes, as in a real review
+			must(t, os.Symlink(strings.Repeat("l", 900), filepath.Join(trees[1], fmt.Sprintf("env/%02d", i))))
+		}
+		for range 4 {
+			lower(t, &reviewText, rnd.IntN(2000))
+			lower(t, &reviewContent, rnd.Int64N(3000))
+			lower(t, &reviewFile, 10+rnd.Int64N(40))
+			l := reviewLimit(t)
+			all, whole, err := reviewOf(t, l, trees[0], trees[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			used := wsfs.MaxLines - l.Lines
+			if took := taken(all); took != used {
+				t.Fatalf("the page takes %d of the lines, and the review counted %d\n%.3000s", took, used, whole)
+			}
+			enough, least := used, used // without the lines of the packages' files, and without those of their directories too
+			for _, c := range all.inPackages {
+				if !c.dir {
+					enough -= c.cost()
+				}
+				if c.of.files > 0 {
+					least -= c.cost()
+				}
+			}
+			l = reviewLimit(t)
+			lines := least - 300 + rnd.IntN(300+[]int{used, enough, least + 300}[rnd.IntN(3)]-least+1)
+			l.Lines = lines
+			got, page, err := reviewOf(t, l, trees[0], trees[1])
+			if te := new(wsfs.TreeError); errors.As(err, &te) {
+				if seen["refused"]++; te.Why != wsfs.TooLong || lines >= enough {
+					t.Fatalf("%v with %d lines, and %d are enough", err, lines, enough)
+				}
+				continue
+			}
+			if lines < least {
+				t.Fatalf("%d lines were enough, and the page needs %d\n%.3000s", lines, least, page)
+			}
+			if err != nil || !slices.Equal(got.items, all.items) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
+				t.Fatalf("with %d of %d lines: %v\n%.3000s\nwant\n%.3000s", lines, used, err, page, whole)
+			}
+			if took := taken(got); took != lines-l.Lines {
+				t.Fatalf("with %d lines the page takes %d, and the review counted %d\n%.3000s", lines, took, lines-l.Lines, page)
+			}
+			want, have := entriesOf(all), entriesOf(got)
+			if !maps.Equal(want, have) {
+				t.Fatalf("with %d of %d lines the packages have these entries: %v\nwant %v\n%.3000s", lines, used, have, want, page)
+			}
+			unseen, own := int64(0), int64(0)
+			for _, cs := range [][]*pathChange{got.control, got.files, got.logs} {
+				for _, c := range cs {
+					if c.hidden {
+						own++
+					}
+				}
+			}
+			for _, c := range got.inPackages {
+				if c.hidden {
+					unseen++
+				}
+			}
+			listed := map[string]bool{} // the packages with a line for a directory or a file
+			for _, c := range got.inPackages {
+				listed[shownPath(c.of.Dir)] = true
+			}
+			for i, item := range got.items {
+				files, _ := notShownOf(got.packages[i])
+				unseen += files
+				switch {
+				case files == 0:
+					seen["a line for each file"]++
+				case listed[item.Dir]: // it was the first one without room, or came after it
+					seen["a line for its files, but not for all directories"]++
+				default:
+					seen["a line for the whole package"]++
+				}
+			}
+			if got.notShown != own+unseen || got.highRisk != own+int64(len(got.items)) {
+				t.Fatalf("%d not shown, of which %d are the project's, and %d high-risk items\n%.3000s", own+unseen, own, len(got.items), page)
+			}
+		}
+	}
+	for _, kind := range []string{"refused", "a line for each file", "a line for the whole package", "a line for its files, but not for all directories"} {
+		if seen[kind] < 20 {
+			t.Errorf("%q came up %d times", kind, seen[kind])
+		}
+	}
+	t.Logf("%v", seen)
+}
+
+// taken is what the lines of p count.
+func taken(p *reviewed) (n int) {
+	groups := map[string]int{}
+	for _, i := range p.items {
+		groups[i.Dir] = 1024 + 2*(len(i.Name)+len(i.Dir))
+	}
+	for _, cs := range [][]*pathChange{p.control, p.files, p.logs, p.inPackages} {
+		for _, c := range cs {
+			if n += c.cost(); c.of != nil {
+				groups[shownPath(c.of.Dir)] = c.of.itemCost()
+			}
+		}
+	}
+	for _, line := range slices.Concat(p.hidden, p.git) {
+		n += cost(line)
+	}
+	for _, c := range groups {
+		n += c
+	}
+	return n
+}
+
+// notShownOf is how many files and directories the line of a package stands for.
+func notShownOf(line string) (files, dirs int64) {
+	for _, word := range strings.Split(line, ", ") {
+		if rest, is := strings.CutSuffix(word, " not shown"); is {
+			var of string
+			if n, _ := fmt.Sscanf(rest, "%d %s and %d", &files, &of, &dirs); n == 0 {
+				panic(line)
+			}
+		}
+	}
+	return files, dirs
+}
+
+// entriesOf is how many files and directories of each package p tells of, by a line of their own or by the package's.
+func entriesOf(p *reviewed) map[string][2]int64 {
+	in := map[string][2]int64{}
+	for _, c := range p.inPackages {
+		n := in[shownPath(c.of.Dir)]
+		if c.dir {
+			n[1]++
+		} else {
+			n[0]++
+		}
+		in[shownPath(c.of.Dir)] = n
+	}
+	for i, item := range p.items {
+		files, dirs := notShownOf(p.packages[i])
+		if n := in[item.Dir]; files+dirs > 0 {
+			in[item.Dir] = [2]int64{n[0] + files, n[1] + dirs}
+		}
+	}
+	return in
 }
 
 // #955: one pyvenv.cfg makes a venv of the whole project, which a task can plant. Its files count in the venv's item then, and

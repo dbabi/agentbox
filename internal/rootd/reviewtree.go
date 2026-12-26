@@ -526,7 +526,7 @@ func indented(diff string, added bool) string {
 		b.WriteString(escape.Text(line))
 		b.WriteByte('\n')
 	}
-	return strings.Clone(b.String()) // without the room that is left in b: a review can hold a million of these
+	return b.String()
 }
 
 // show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
