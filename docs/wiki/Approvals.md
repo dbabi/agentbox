@@ -153,7 +153,7 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 Untrusted content, such as a package that a task fetched, taints the agent's workspace ([Architecture](Architecture.md#taint)). `agentbox taint review` shows what changed in the workspace since your last clear, so you can decide whether to trust it again.
 
-The first review compares the workspace with an empty one, so it shows every file. Review early, while the workspace is small.
+The first review compares the workspace with an empty one. So it lists every file, except git's own objects and refs, which it sums up. Review early, while the workspace is small.
 
 On the box, with the agent's name in place of `claude`:
 
@@ -163,7 +163,7 @@ agentbox taint review claude
 
 1. The box takes a read-only snapshot of the workspace and compares it with the snapshot of your last clear. This can take up to 10 minutes. It changes nothing in the workspace.
 2. The command shows what differs, a page at a time. Press Enter for the next page. Type `q` and press Enter for the next part. Do that again at the next stop to go to the end.
-3. If control paths changed, the command lists them again and asks for their number. Control paths are the files an agent CLI, an IDE or git reads as instructions or config, such as `CLAUDE.md` or a repo's `.git/config` ([Architecture](Architecture.md#interactive-sessions) lists them). Any other answer makes nothing pending.
+3. If control paths changed, the command lists them again and asks for their number. You can't skip this list. Control paths are the files an agent CLI, an IDE or git reads as instructions or config, such as `CLAUDE.md` or a repo's `.git/config` ([Architecture](Architecture.md#interactive-sessions) lists them). Any other answer makes nothing pending.
 4. The command prints a pending id, which expires after 15 minutes. An approver signs it on the laptop with `agentbox approve`. The approval lists the changed paths, but not their content.
 
 A workspace without taint prints `workspace:claude#3 is clean: nothing to clear`. While a task or session of the agent runs, or an approved restore waits to run, the command refuses and names it.
@@ -209,21 +209,21 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 
 `workspace:claude#3` is the workspace of the agent `claude`, whose account on this box has the number 3. The epoch is a number that goes up each time the workspace becomes tainted or clean.
 
-A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A `!` before a path means that the box escaped characters in it, such as terminal controls. In the text of a file, a tab shows as `→`.
+A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A `!` before a path means that the box escaped characters in it, such as terminal controls. In the text of a file, a tab shows as `→`, a hidden character as its number, such as `\u{200B}`, and the text `\u{` itself as `\u{005C}u{`.
 
 The parts come in this order, and a part with nothing in it is left out:
 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many there are.
 2. **Changed control paths.** Those that a task deleted too.
 3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. The review doesn't show what those commits hold.
-4. **Files.** Every other file, link and folder. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again.
+4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again.
 5. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`.
 
 The last lines name each part that you left before its end.
 
 ### Limits
 
-- A file shows its content if it is text of at most 1 MiB. One review shows at most 64 MiB of text and reads at most 8 GiB of changed files. Past that the largest files show only their size and SHA-256, or only their size, and each is a high-risk item.
+- A file shows its content if it is text of at most 1 MiB. One review shows at most 64 MiB of text and compares at most 8 GiB of changed files. Past that the largest files show only their size and SHA-256, or only their size, and each is a high-risk item.
 - A review refuses more than 2 million files, links and folders, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
 - One review reads at a time. Another one waits for it.
 
