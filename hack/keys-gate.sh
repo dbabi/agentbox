@@ -482,7 +482,7 @@ c = conn(); post(c, 256 << 20, (mib for _ in range(256))); print("body", *status
 z, zero = zlib.compressobj(9, zlib.DEFLATED, 31), bytes(1 << 20) # gzip: 1 GiB of zeros in about 1 MiB
 bomb = b"".join(z.compress(zero) for _ in range(1024)) + z.flush()
 c = conn(); post(c, len(bomb), [bomb], "Content-Encoding: gzip\r\n"); print("bomb", *status(c)); c.close()
-c = conn(); c.sendall(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\n"); t = time.monotonic(); r = status(c); print("slowhead", *r, int(time.monotonic() - t)); c.close()
+t = time.monotonic(); c = conn(); c.sendall(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: k\r\n"); r = status(c); print("slowhead", *r, int(time.monotonic() - t)); c.close()
 print("dn header_timeout", last["dn"])
 time.sleep(0.5) # the refused ones are closed on both sides now, so only the 16 below count
 held = []

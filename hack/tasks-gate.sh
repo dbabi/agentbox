@@ -218,7 +218,7 @@ clean() { u=$(cg)/app.slice/agentbox-task-$1.service; { [ ! -e $u/cgroup.events 
 up() { read -r up _ < /proc/uptime; echo $(( ${up%.*}${up#*.} * 10 )); }
 # within S ID: clean within S seconds; prints the time it took
 within() { t0=$(up); while ! clean $2; do [ $(( $(up) - t0 )) -lt $(( $1 * 1000 )) ] || return 1; sleep 0.1; done
-  echo "clean after $(( $(up) - t0 )) ms"; }
+  ms=$(( $(up) - t0 )); echo "clean after $ms ms"; [ $ms -lt $(( $1 * 1000 )) ]; }
 socks_gone() { for v in gate proxy keys git; do [ ! -e /run/agentbox-$v/t/$1 ] || return 1; done; }
 # gone_within MS ID: the container and every socket dir of ID are gone within MS of $t0 (set by the caller)
 gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( $(up) - t0 )) -lt 10000 ] || return 1; sleep 0.1; done
@@ -436,8 +436,8 @@ check "  ... the user manager reads only the root-owned XDG dirs; its one CONTAI
 TRAP='trap "" TERM; sleep infinity & while :; do date +%s%N >> /workspace/leak-$L; sleep 0.2; done'
 echo "L=a; $TRAP" > /tmp/tg-p
 check "timeout: a task that traps SIGTERM and forks sleep infinity is gone from its unit cgroup within 20 s of RuntimeMaxSec" '
-  T7=$(new 12s < /tmp/tg-p) && echo $T7 > /tmp/tg-t7 && wait_file $W/leak-a 30 && dl=$(field $T7 deadline) &&
-  while [ $(($(date +%s%3N))) -lt $dl ]; do sleep 0.1; done && within 20 $T7 && wait_end $T7 30 && [ "$(field $T7 end_reason)" = timeout ]'
+  T7=$(new 12s < /tmp/tg-p) && t7=$(up) && echo $T7 > /tmp/tg-t7 && wait_file $W/leak-a 30 &&
+  while [ $(( $(up) - t7 )) -lt 12000 ]; do sleep 0.1; done && within 20 $T7 && wait_end $T7 30 && [ "$(field $T7 end_reason)" = timeout ]'
 echo "L=b; $TRAP" > /tmp/tg-p
 check "cgroup.kill (agentbox task stop): the same task is gone within 20 s" 'T8=$(new 2m < /tmp/tg-p) && echo $T8 > /tmp/tg-t8 && wait_file $W/leak-b 30 &&
   $B task stop --task $T8 && within 20 $T8 && [ "$(field $T8 end_reason)" = canceled ]'
