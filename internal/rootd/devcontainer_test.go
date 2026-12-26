@@ -391,6 +391,11 @@ func TestWorkbenchSetup(t *testing.T) {
 		t.Errorf("under the quota fence: %v", rep)
 	}
 	r.s.fenced.Store(false)
+	r.s.rebooting.Store(true)
+	if rep := refused("before the reboot of a nightly update", "nightly OS update"); rep["reason"] != "os_reboot_pending" { // #744
+		t.Errorf("before the reboot of a nightly update: %v", rep)
+	}
+	r.s.rebooting.Store(false)
 	r.s.tasks.kernel = func() string { return "kernel 7.0.0-43-generic is old" }
 	if rep := refused("on a kernel that no agent may start on", "7.0.0-43-generic is old"); rep["reason"] != "kernel_stale" {
 		t.Errorf("on a kernel that no agent may start on: %v", rep)

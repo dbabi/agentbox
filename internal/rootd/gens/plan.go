@@ -24,7 +24,7 @@ type Action struct {
 type URI struct {
 	URL, File string
 	Size      int64
-	HashType  string // MD5Sum, SHA1, SHA256 or SHA512: the first hash the signed index lists
+	HashType  string // MD5Sum, SHA1, SHA256 or SHA512; empty where apt prints no hash: the index has only a SHA-512
 	Hash      string
 }
 
@@ -33,7 +33,7 @@ var (
 	reVer  = regexp.MustCompile(`^[A-Za-z0-9.+~:-]+$`)
 	reInst = regexp.MustCompile(`^Inst (\S+)(?: \[(\S+)\])? \((\S+) .+ \[([a-z0-9-]+)\]\)`) // apt's origins: rootd's index names them
 	reRemv = regexp.MustCompile(`^(Remv|Purg) (\S+)(?: \[(\S+)\])?`)
-	reURI  = regexp.MustCompile(`^'([^']+)' ([A-Za-z0-9.+~_%-]+\.deb) ([0-9]+) (MD5Sum|SHA1|SHA256|SHA512):([0-9a-f]+)$`)
+	reURI  = regexp.MustCompile(`^'([^']+)' ([A-Za-z0-9.+~_%-]+\.deb) ([0-9]+)(?: (MD5Sum|SHA1|SHA256|SHA512):([0-9a-f]+)| ?)$`)
 )
 
 // ParseSim reads the Inst/Remv lines of `apt-get -s install`; Purg is refused (week 1 plans never purge).
