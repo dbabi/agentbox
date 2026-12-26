@@ -12,12 +12,11 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         include:
-          - {cache: none, n: 1, plan: plan-none.txt, fast: 1}
-          - {cache: writeback, n: 256, plan: plan-cache.txt, hostcache: 256}
-          - {cache: writeback, n: all, plan: plan-cache.txt}
+          - {cache: none, n: sata, plan: plan-sata.txt, bus: sata}
+          - {cache: none, n: luks, plan: plan-luks.txt, mode: tpm2}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -31,7 +30,8 @@ jobs:
           mkdir -p .vm
           curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
             curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
-      - run: hack/gate.sh none uefi > .vm/install-gate.log 2>&1 || { tail -50 .vm/install-gate.log; exit 1; }
+      - run: hack/gate.sh ${{ matrix.mode || 'none' }} uefi > .vm/install-gate.log 2>&1 || { tail -50 .vm/install-gate.log; exit 1; }
+        env: {DISKBUS: '${{ matrix.bus }}'}
       - run: hack/diag878/run.sh ${{ matrix.cache }} hack/diag878/${{ matrix.plan }}
         env: {FAST: '${{ matrix.fast }}', HOSTCACHE: '${{ matrix.hostcache }}'}
       - if: always()

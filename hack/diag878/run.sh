@@ -40,6 +40,7 @@ grep -v '^#' "$PLAN" | while read -r name mode secs every trace mbs tuning; do
   echo "::group::$name"
   { printf '%s\n' "$FILL"; echo "MODE=$mode NAME=$name SECS=$secs EVERY=$every TRACE=$trace OPTS="; echo 'tuning() { :'; printf '%s\n' "$tuning"; echo '}'; cat <<'X'; } > "$O/run.guest"
 . /tmp/tune.sh; . /tmp/speed.sh; reset; tuning; show
+if [ $MODE = oom ]; then oom $NAME; reset; exit 0; fi
 if [ $MODE = speed ]; then speed $NAME; [ ! -d /mnt/fast ] || WHERE=/mnt/fast speed $NAME-fast; reset; exit 0; fi
 if [ $MODE = gate ]; then
   asgit mkdir -p -m 0700 $M/git/d878; n=$(( $(room) - (1 << 30) )); [ $n -le 0 ] || asgit fallocate -l $n $F; echo "room $(room)"
@@ -58,7 +59,7 @@ X
   python3 $S/host.py "$O/$name.host.json" & HP=$!
   root < "$O/run.guest" 2>&1 | grep -v 'delete(@\|~~~\|WARNING: Return' | tee -a "$O/out.log"
   kill $HP; wait $HP || :
-  [ "$mode" != speed ] || { echo "::endgroup::"; grep -h SPEED "$O/out.log" | tail -12; continue; }
+  case $mode in speed|oom) echo "::endgroup::"; grep -h "SPEED\|OOM" "$O/out.log" | tail -12; continue ;; esac
   get "/run/d878/$name.json" "$O/$name.json"
   t=-; if [ "$trace" = trace ]; then get "/run/d878/$name.trace" "$O/$name.trace"; t=$O/$name.trace; fi
   echo "rm -f /run/d878/$name.*" | root

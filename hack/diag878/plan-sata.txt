@@ -1,0 +1,29 @@
+# NAME mode SECONDS INTERVAL trace|- MB/s tuning
+base-1.hog hog 40 0.5 trace 0
+base-1.loop loop 75 0.5 trace 0
+dirty16-1.hog hog 40 0.5 trace 0 dirty 16
+dirty16-1.loop loop 75 0.5 trace 0 dirty 16
+dirty32-1.hog hog 40 0.5 trace 0 dirty 32
+dirty32-1.loop loop 75 0.5 trace 0 dirty 32
+dirty8-1.hog hog 40 0.5 trace 0 dirty 8
+dirty16rt-1.hog hog 40 0.5 trace 0 dirty 16; rt
+rt-1.hog hog 40 0.5 trace 0 rt
+none16-1.hog hog 40 0.5 trace 0 dirty 16; echo none > $Q/scheduler
+base-2.hog hog 40 0.5 - 0
+dirty8-2.hog hog 40 0.5 - 0 dirty 8
+dirty16-2.hog hog 40 0.5 - 0 dirty 16
+dirty32-2.hog hog 40 0.5 - 0 dirty 32
+base-3.hog hog 40 0.5 - 0
+dirty8-3.hog hog 40 0.5 - 0 dirty 8
+dirty16-3.hog hog 40 0.5 - 0 dirty 16
+dirty32-3.hog hog 40 0.5 - 0 dirty 32
+base.60 hog 40 0.5 trace 60
+dirty8.60 hog 40 0.5 trace 60 dirty 8
+dirty16.60 hog 40 0.5 trace 60 dirty 16
+dirty32.60 hog 40 0.5 trace 60 dirty 32
+s-base speed 0 0 - 0
+s-dirty8 speed 0 0 - 0 dirty 8
+s-dirty16 speed 0 0 - 0 dirty 16
+s-dirty32 speed 0 0 - 0 dirty 32
+direct.base direct 40 0.5 trace 0
+direct.rt direct 40 0.5 trace 0 rt

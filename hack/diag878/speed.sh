@@ -15,3 +15,14 @@ speed() {
   a=$(now); run sh -c "cp -r $W/share $W/share2; rm -rf $W/share2"; b=$(now); took files+rm 0 $a $b s
   rm -rf $W; sync
 }
+# oom LABEL: how often the kernel ends a process of a slice with an eighth of a small box's memory whose one writer writes
+# twice that (#985), six times. Prints an OOM line.
+oom() {
+  W=/var/tmp/d878o; mkdir -p $W; systemctl start d878o.slice; systemctl set-property --runtime d878o.slice MemoryMax=291M MemorySwapMax=0
+  E=/sys/fs/cgroup/d878o.slice/memory.events n=0 a=$(awk '/^oom_kill / {print $2}' $E)
+  for i in 1 2 3 4 5 6; do
+    b=$(awk '/^oom_kill / {print $2}' $E); systemd-run --quiet --collect --wait --slice=d878o.slice sh -c "head -c 629145600 /dev/urandom > $W/x" || :
+    [ "$(awk '/^oom_kill / {print $2}' $E)" = "$b" ] || n=$((n + 1)); rm -f $W/x; sync
+  done
+  echo "OOM $1: $n of 6 runs, $(( $(awk '/^oom_kill / {print $2}' $E) - a )) processes ended"; systemctl stop d878o.slice
+}
