@@ -77,8 +77,8 @@ const usage = `usage:
   agentbox gate call --socket /run/agentbox-gate/t/<task>/gate.sock JSON-RPC...   (a task-side client: prints each reply the in-task check passes, else BROKER_UNAVAILABLE{gate} and exits 1)
   agentbox task new --agent A [--cli claude|codex|opencode] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
   agentbox task stop --task T | list   (admin, on the box)
-  agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check)
-  agentbox task result --task T   (admin, on the box: what the task answered, the end of what its CLI printed; exits 1 when it has no result)
+  agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check, and the tasks it sent)
+  agentbox task result --task T   (admin, on the box: what the task answered: what it sent back to its sender, and the end of what its CLI printed; exits 1 when it has no result)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S [--login] -- CLI [ARGS...]   (an attach session container's PID 1)
@@ -119,6 +119,7 @@ const usage = `usage:
   agentbox why [<CODE> | --errno <E>]   (in a task: recent denials, or fixed guidance; no gate call)
   agentbox mcp   (in a task: the MCP server the task's CLI runs, the registry's tools on stdio)
   agentbox ask wait <pnd id> [--max 600s]   (in a task: waits on an ask; exits 0 executed, 77 ended otherwise, 75 still open, 1 denied, 2 usage)
+  agentbox bus wait <task id> [--max 600s] [--raise]   (in a task: waits on a task it sent; exits 0 completed, 77 ended otherwise or asks for input, 75 still open, 1 denied, 2 usage)
 `
 
 type multi []string
@@ -321,6 +322,8 @@ func run(args []string) error {
 		return cmdMCP(args[1:])
 	case "ask":
 		return cmdAsk(args[1:])
+	case "bus":
+		return cmdBus(args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return nil

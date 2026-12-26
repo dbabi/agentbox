@@ -43,7 +43,7 @@ func CheckDenial(op string, args []byte, sent Sent, reply []byte) (d Denial, wit
 }
 
 // oplessOK reports whether d, a denial that names no op, may answer op: only the gate's refusals that come before it
-// reads an op an agent may call (gate.go call, conn_linux.go lines): CAP_REACHED{body_bytes} for a line over its cap,
+// reads an op an agent may call (gate.go exchange, conn_linux.go lines): CAP_REACHED{body_bytes} for a line over its cap,
 // CAP_REACHED{read_timeout} for one the client didn't finish writing, and UNKNOWN_OP for a method the registry doesn't
 // let an agent call or the gate doesn't build (only rootd's ops are built in this release). Any other op-less denial
 // would answer a request with no op for the witness check to read (#355).

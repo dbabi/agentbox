@@ -25,28 +25,28 @@ ask.status clean: run
 ask.status tainted: run
 bus.agents.list clean: run
 bus.agents.list tainted: run
-bus.inbox.ack clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.inbox.ack tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.inbox.read clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.inbox.read tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.lease.acquire clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.lease.acquire tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.lease.heartbeat clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.lease.heartbeat tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.lease.release clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.lease.release tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.message.send clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.message.send tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.task.cancel clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.task.cancel tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.inbox.ack clean: run; agentboxd runs it, so it never gets here
+bus.inbox.ack tainted: run; agentboxd runs it, so it never gets here
+bus.inbox.read clean: run; agentboxd runs it, so it never gets here
+bus.inbox.read tainted: run; agentboxd runs it, so it never gets here
+bus.lease.acquire clean: run; agentboxd runs it, so it never gets here
+bus.lease.acquire tainted: run; agentboxd runs it, so it never gets here
+bus.lease.heartbeat clean: run; agentboxd runs it, so it never gets here
+bus.lease.heartbeat tainted: run; agentboxd runs it, so it never gets here
+bus.lease.release clean: run; agentboxd runs it, so it never gets here
+bus.lease.release tainted: run; agentboxd runs it, so it never gets here
+bus.message.send clean: run; agentboxd runs it, so it never gets here
+bus.message.send tainted: run; agentboxd runs it, so it never gets here
+bus.task.cancel clean: run; agentboxd runs it, so it never gets here
+bus.task.cancel tainted: run; agentboxd runs it, so it never gets here
 bus.task.claim clean: run; no executor in this release: FLOOR_NEVER{never_available}
 bus.task.claim tainted: run; no executor in this release: FLOOR_NEVER{never_available}
-bus.task.get clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.task.get tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.get clean: run; agentboxd runs it, so it never gets here
+bus.task.get tainted: run; agentboxd runs it, so it never gets here
 bus.task.send clean: run; no executor in this release: FLOOR_NEVER{never_available}
 bus.task.send tainted: run; no executor in this release: FLOOR_NEVER{never_available}
-bus.task.update clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.task.update tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.task.update clean: run; agentboxd runs it, so it never gets here
+bus.task.update tainted: run; agentboxd runs it, so it never gets here
 disk.usage clean: run; no executor in this release: FLOOR_NEVER{never_available}
 disk.usage tainted: run; no executor in this release: FLOOR_NEVER{never_available}
 file.write clean: run

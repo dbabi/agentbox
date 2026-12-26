@@ -575,12 +575,6 @@ func TestMemoryForgetUnread(t *testing.T) {
 	}
 }
 
-// capped reports whether rep is CAP_REACHED{what} of the gate at limit.
-func capped(rep rpcRep, what string, limit int64) bool {
-	d := denial(rep)
-	return said(rep) == "CAP_REACHED{"+what+"} gate" && d.Limit != nil && *d.Limit == limit
-}
-
 // #34: the last write that fits a limit is stored, and one more is refused with its limit, before an INTENT. The other
 // limits are far away each time.
 func TestMemoryLimits(t *testing.T) {

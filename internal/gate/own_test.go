@@ -133,6 +133,9 @@ type ledger struct {
 	mu    sync.Mutex
 	hook  func(rec map[string]any, send func() error) error // what becomes of a record of the gate; nil: auditd gets it
 	asked []string                                          // the holders whose views the gate got
+
+	down   sync.RWMutex
+	closed bool
 }
 
 func newLedger(t testing.TB) *ledger {
@@ -142,8 +145,24 @@ func newLedger(t testing.TB) *ledger {
 	if err := l.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() {
+		l.down.Lock()
+		l.closed = true
+		l.down.Unlock()
+		l.Close()
+	})
 	return l
+}
+
+// Handle is auditd's, until the test ends. A record that nothing waits for, as a PAD_OVERRUN, may come after that, and
+// auditd would make a file for it in the directory that the test removes.
+func (l *ledger) Handle(p string, uid uint32, pid int32, line []byte) audit.Reply {
+	l.down.RLock()
+	defer l.down.RUnlock()
+	if l.closed {
+		return audit.Reply{Code: audit.CodeUnavailable}
+	}
+	return l.Server.Handle(p, uid, pid, line)
 }
 
 // serve has s keep its records in l and take its taint views from it.

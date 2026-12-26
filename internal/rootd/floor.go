@@ -100,8 +100,8 @@ func sigBase(receivedAt int64, receipt time.Time) time.Time {
 // the epochs Cedar's context read (#639), the standing push policy and the outcome; a push that runs reads GitHub first
 // (§5.3), and replies by receipt plus agentboxd's wait less replyMargin (#605). ask.quote, ask.batch and ask.status
 // leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
-// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go). An op of
-// server.handlers leaves after the quota fence, for a check of Cedar's outcome and of the epochs of its own (#953).
+// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go).
+// bus.task.send leaves after the quota fence, for a check of Cedar's outcome and of the epochs of its own (#953).
 // Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
 func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, digest string, items []cedarOutcome, label *ops.Label) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
@@ -149,8 +149,8 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			return rep
 		}
 	}
-	if h := s.handlers[o.Name]; h != nil {
-		return h(row, args, cedar, digest)
+	if o.Name == "bus.task.send" {
+		return s.busSend(row, args, cedar, digest) // no executor: that needs an approval template, which this op can't have
 	}
 	bo, rep := s.bindOp(o, row, args, cedar, digest, false, receipt, r.ResolveOnly)
 	if bo.c != nil {

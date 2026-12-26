@@ -114,7 +114,7 @@ func label(op string) string {
 	return "-"
 }
 
-// Rootd records rootd's reply line b to a task.op of op with args, as agentboxd relays it (gate.go call): a denial
+// Rootd records rootd's reply line b to a task.op of op with args, as agentboxd relays it (gate.go exchange): a denial
 // passes ops.CheckDenial, an ask.quote or ask.status result ops.CheckAskReply, and any other result, as the gate's
 // {opId, result}, ops.CheckResult. A refusal with no denial is a line agentboxd never sends (bad_request): the gate
 // would answer the task BROKER_UNAVAILABLE{gate}.

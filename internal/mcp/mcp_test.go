@@ -445,7 +445,7 @@ func TestCheck(t *testing.T) {
 			t.Errorf("%s: an honest reply comes out as %s, want %s", c.method, r.Line(), c.line)
 		}
 	}
-	if _, isErr := (Reply{Denial: &quar}).Text(); isErr {
+	if _, isErr := (Reply{Denial: &quar}).Text("memory.write"); isErr {
 		t.Error("MEMORY_QUARANTINED is isError: the write was stored")
 	}
 	d := ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: "repo.push", By: "floor", Pending: pnd, Reason: "signed"})

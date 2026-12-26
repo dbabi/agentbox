@@ -174,7 +174,6 @@ func FuzzRequest(f *testing.F) {
 				Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil }, Now: time.Now, Clock: func() (string, int64) { return "boot", 0 },
 				Timeout: 10 * time.Minute}}
 		s.policy.Store(appendixD())
-		s.handlers = map[string]func(taskRow, map[string]any, cedarOutcome, string) reply{"bus.task.send": s.busSend} // as #33 sets it
 		for i, line := range bytes.SplitN(lines, []byte("\n"), 32) {
 			sock := socks[0]
 			if len(sel) > 0 {

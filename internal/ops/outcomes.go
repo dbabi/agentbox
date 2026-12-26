@@ -7,7 +7,7 @@ import (
 )
 
 // The codes each op an agent may call can get back in this release (ARCHITECTURE.md §5.6, X-G2), from where its
-// request goes: the gate (gate.go call), and for an op rootd runs, the floor and its executor (floor.go). An op of the
+// request goes: the gate (gate.go exchange), and for an op rootd runs, the floor and its executor (floor.go). An op of the
 // bus or of shared memory declares the codes of its handler before that lands, beside UNKNOWN_OP (gateCodes). Registry
 // sets Op.Codes from the lists below, Validate checks them, and the outcome recorders in rootd's and the gate's tests
 // fail on a reply whose code its op doesn't declare (#26).

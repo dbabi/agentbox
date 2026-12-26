@@ -1,7 +1,7 @@
 agentbox is early alpha. It is not for production use.
 Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
 No real hardware has run it yet.
-The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. The agent bus and shared memory are designed but not built.
+The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another are built, but no box has run one yet. Shared memory is designed but not built.
 
 This page covers how to set up, change, test and submit code.
 
@@ -131,7 +131,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/ntfy/` | ntfy's config, ACLs, unit drop-in, the phone's ntfy token and fwcheck's ntfy check. |
 | `internal/ops/`, `gen/`, `docs/ops.md`, `docs/denials.md` | The operation registry and the denial codes table. `go generate ./internal/ops` runs `opsgen/`, which writes the files made from them: `gen/`, `internal/ops/codes_gen.go`, `docs/ops.md` and `docs/denials.md`. `gen/` holds the Cedar schema, the JSON schemas and the MCP tool list. It also holds `codes.golden`, the pinned list of denial codes, which may only grow. |
 | `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
-| `internal/bus/` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer. |
+| `internal/bus/` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer. It also has the A2A objects of a task between agents. |
 | `internal/memory/` | The facts of shared memory: their table, the limits, what a reader may get, and the search. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. It also measures whether the box is fast enough for the model. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
