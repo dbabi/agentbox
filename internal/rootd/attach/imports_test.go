@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"agentbox/internal/procedural"
 )
 
 // The instruction files that importNames has texts of.
@@ -222,5 +225,43 @@ func TestImportsInAnyText(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("%q: %v, and evil.md found: %v", text, err, found)
 		}
+	}
+}
+
+// #954: procedural.set refuses a standing text exactly if this scan finds an import in it that leads into the workspace, or
+// below /proc or /dev/fd. The two are written apart. No text here has a quote or a placeholder: only a command or a skill
+// has those.
+func TestStandingTextImports(t *testing.T) {
+	parts := []string{"@", "@", "@", "/workspace/", "/workspace/", "workspace", "/proc/self/", "proc", "/dev/fd/", "/", "/", "../", "../", "../", "..", "~/", "~", ".", "x", "x",
+		" ", "\\ ", "\\", "\\[", "[", "](x)", "#", "*", "`", "<", "<!--", "-->", "<!-- a -->", "\u00a0", "\u3002"}
+	rnd, led := rand.New(rand.NewPCG(9, 54)), 0
+	for range 100_000 {
+		text, in := "", ""
+		for range 1 + rnd.IntN(14) {
+			text += parts[rnd.IntN(len(parts))]
+		}
+		if err := imports([]byte(text), "/opt/agentbox/exports", func(int) error { return nil }, func(name []byte) (bool, error) {
+			p := string(name)
+			if rest, ok := strings.CutPrefix(p, "~/"); ok {
+				p = Home + "/" + rest
+			} else if !path.IsAbs(p) {
+				p = "/opt/agentbox/exports/" + p
+			}
+			if p = path.Clean(p); strings.HasPrefix(p, Workspace+"/") || strings.HasPrefix(p, "/proc/") || strings.HasPrefix(p, "/dev/fd/") {
+				in = p
+			}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := procedural.Check(text); (err != nil) != (in != "") {
+			t.Fatalf("%q: %v, and this scan finds %q", text, err, in)
+		}
+		if in != "" {
+			led++
+		}
+	}
+	if led < 1000 {
+		t.Fatalf("only %d texts lead into the workspace", led)
 	}
 }
