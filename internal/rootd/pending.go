@@ -1,7 +1,9 @@
 package rootd
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -150,6 +152,26 @@ func (s *server) notCanaries(task, agent string, shaped []git.Shaped) []string {
 	return out
 }
 
+// canaryTaint taints task and its workspace for its canary in op. auditd taints the workspace with the task only while the
+// task is its writer, and the task's end takes that away (WRITER_DEL). So once the task has ended, as when auditd was down
+// until then, the workspace gets a TAINT of its own, with the source that auditd gives it (#292). The end is read after
+// the task's own ACK, so no end falls between the two.
+func (s *server) canaryTaint(task, op string) error {
+	if err := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); err != nil {
+		return err
+	}
+	var agent string
+	var uid int
+	err := s.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=? AND ended_at IS NOT NULL`, task).Scan(&agent, &uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		err = s.audit(map[string]any{"type": "TAINT", "subject": accounts.WorkspaceSubject(agent, uid), "source": "writer:task:" + task})
+	}
+	return err
+}
+
 // canaryHit records a task that tried to send its canary out (#105): the task is tainted (ACKed), an ALERT goes to
 // auditd and ntfy. The hook calls it on resolve-git.sock, keys on resolve-keys.sock (op llm, #291) and agentboxd on
 // rootd.sock, for a bus or memory op and for the output that a task posts (op task.result, #292); rootd's own gh.*
@@ -171,7 +193,7 @@ func (s *server) canaryHit(task, op string) reply {
 	}
 	var terr error
 	if _, done := s.canaryTainted.Load(task); !done {
-		if terr = s.audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": "canary:" + op}); terr == nil {
+		if terr = s.canaryTaint(task, op); terr == nil {
 			s.canaryTainted.Store(task, true)
 		} else {
 			log.Printf("canary hit task %s: TAINT: %v", task, terr)

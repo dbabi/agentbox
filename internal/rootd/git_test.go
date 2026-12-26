@@ -1030,6 +1030,51 @@ func TestGateCanaryHit(t *testing.T) {
 	}
 }
 
+// #292: a canary report that comes late, as after an outage of auditd, taints the workspace too. The task's end took its
+// writer row, so auditd no longer taints the workspace with the task. That holds for a task that ended before the report,
+// and for one that ends while auditd takes its TAINT. The agent's next task then starts tainted.
+func TestLateCanaryHit(t *testing.T) {
+	for _, when := range []string{"never", "before the report", "during the TAINT"} {
+		g := newGitRig(t)
+		const ws = "workspace:claude#1"
+		audited := g.s.audit
+		record := func(r map[string]any) {
+			if err := audited(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		end := func() {
+			if _, err := g.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='completed' WHERE task=?`, g.task); err != nil {
+				t.Fatal(err)
+			}
+			record(map[string]any{"type": "WRITER_DEL", "holder": "task:" + g.task})
+		}
+		record(map[string]any{"type": "WRITER_ADD", "holder": "task:" + g.task, "workspace": ws})
+		switch when {
+		case "before the report":
+			end()
+		case "during the TAINT":
+			g.s.audit = func(r map[string]any) error {
+				if r["subject"] == "task:"+g.task {
+					end()
+				}
+				return audited(r)
+			}
+		}
+		if r := g.s.handle(sockGate, peer{}, request{Op: "canary.hit", Task: g.task, Name: "task.result"}); r["ok"] != true {
+			t.Errorf("the task ends %s: %v", when, r)
+		}
+		next, _ := g.startTask(t)
+		record(map[string]any{"type": "WRITER_ADD", "holder": "task:" + next, "workspace": ws})
+		if tainted, _, err := g.s.effectiveTaint(next); err != nil || !tainted {
+			t.Errorf("the task ends %s: the agent's next task is tainted: %v (%v)", when, tainted, err)
+		}
+		if n := strings.Count(g.chain(), `"subject":"`+ws+`"`); n != map[bool]int{true: 0, false: 1}[when == "never"] {
+			t.Errorf("the task ends %s: %d TAINT records of the workspace", when, n)
+		}
+	}
+}
+
 // remote.set (App. E): GitHub gives the node id and visibility; the local repo is made; the row is audited. A refusal
 // says who refused (#546): GitHub's what and detail for a GitHub refusal such as a repo that moved, agentbox-git's error
 // for a bad request, each with no <nil> for a part the reply doesn't set, and "did not answer" only for unreachable or
