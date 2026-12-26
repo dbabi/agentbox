@@ -208,7 +208,7 @@ func (s Service) save(p *Pending) error {
 		if there, err := snapshotThere(n); err != nil {
 			return err
 		} else if there {
-			if _, err := deleteSubvol(filepath.Join(SnapshotsDir, n)); err != nil {
+			if _, err := deleteCopy(filepath.Join(SnapshotsDir, n)); err != nil {
 				return err
 			}
 		}
@@ -352,7 +352,7 @@ func (s Service) restore(gen string) (err error) {
 		if there, err := snapshotThere(s.pre(gen) + restoring); err != nil {
 			return err
 		} else if there {
-			if _, err := deleteSubvol(copied); err != nil {
+			if _, err := deleteCopy(copied); err != nil {
 				return err
 			}
 		}
@@ -403,7 +403,7 @@ func deleteSnapshots(names []string) (ids []string, err error) {
 		if terr == nil && there {
 			logf("delete %s", n)
 			var id string
-			if id, terr = deleteSubvol(filepath.Join(SnapshotsDir, n)); terr == nil {
+			if id, terr = deleteCopy(filepath.Join(SnapshotsDir, n)); terr == nil {
 				ids = append(ids, id)
 			}
 		}
@@ -412,13 +412,17 @@ func deleteSnapshots(names []string) (ids []string, err error) {
 	return ids, err
 }
 
+// deleteCopy deletes p, a copy of a service's state, and returns its id. -R: the service's own uid can make a subvolume in
+// its state, and no subvolume that holds another can be deleted. A generation gets no -R: what it holds is a human's.
+func deleteCopy(p string) (string, error) { return deleteSubvol(p, "-R") }
+
 // deleteSubvol deletes subvolume sv and returns its id.
-func deleteSubvol(sv string) (string, error) {
+func deleteSubvol(sv string, opts ...string) (string, error) {
 	id, err := run("btrfs", "inspect-internal", "rootid", sv)
 	if err != nil {
 		return "", err
 	}
-	_, err = run("btrfs", "subvolume", "delete", sv)
+	_, err = run("btrfs", slices.Concat([]string{"subvolume", "delete"}, opts, []string{sv})...)
 	return strings.TrimSpace(string(id)), err
 }
 

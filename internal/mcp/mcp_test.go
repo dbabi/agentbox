@@ -655,10 +655,15 @@ func TestCallWait(t *testing.T) {
 		return 100 * time.Millisecond
 	}
 	oid := strings.Repeat("a", 40)
+	over := make(chan struct{})
 	slow := newGate(t, func(method string, _ json.RawMessage) string {
-		time.Sleep(300 * time.Millisecond)
 		if method == "repo.push" {
+			time.Sleep(300 * time.Millisecond)
 			return rpcResult(map[string]any{"opId": pnd, "result": map[string]any{"oid": oid, "remote": "origin"}})
+		}
+		select { // no answer until the call has ended, however long the machine stands still
+		case <-over:
+		case <-time.After(time.Minute):
 		}
 		return rpcResult(map[string]any{"opId": opID})
 	})
@@ -667,7 +672,9 @@ func TestCallWait(t *testing.T) {
 	if r := g.Call(context.Background(), "repo.push", json.RawMessage(push)); r.Denial != nil || !strings.Contains(string(r.Result), oid) {
 		t.Errorf("a push answered in 300 ms: %s", r.Line())
 	}
-	if r := g.Call(context.Background(), "repo.create", json.RawMessage(`{"name":"app"}`)); !r.Refused || r.Denial.Op != "" {
+	r := g.Call(context.Background(), "repo.create", json.RawMessage(`{"name":"app"}`))
+	close(over)
+	if !r.Refused || r.Denial.Op != "" {
 		t.Errorf("a repo.create answered past its wait: %s", r.Line())
 	}
 }
@@ -727,7 +734,7 @@ func TestCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	hungUp := make(chan bool, 1)
+	asked, hungUp := make(chan struct{}, 1), make(chan bool, 1)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -742,7 +749,8 @@ func TestCancel(t *testing.T) {
 					io.WriteString(c, rpcResult(map[string]any{"opId": opID})+"\n")
 					return
 				}
-				c.SetReadDeadline(time.Now().Add(3 * time.Second)) // the wait: until the client hangs up, or 3 s
+				asked <- struct{}{}
+				c.SetReadDeadline(time.Now().Add(time.Minute)) // the wait: until the client hangs up, or a minute
 				_, err := br.ReadByte()
 				hungUp <- errors.Is(err, io.EOF)
 			}()
@@ -750,15 +758,14 @@ func TestCancel(t *testing.T) {
 	}()
 	c := serve(t, &Server{Gate: NewGate(sock), Rec: &taskrun.Recorder{}, Version: "test"})
 	io.WriteString(c.in, `{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{`+meta(Modern)+`,"name":"ask.status","arguments":{"waitMs":25000}},"x":1}`+"\n")
-	time.Sleep(100 * time.Millisecond)
-	io.WriteString(c.in, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"w"}}`+"\n")
-	select {
-	case closed := <-hungUp:
-		if !closed {
-			t.Fatal("the cancel did not close the call's gate connection")
-		}
-	case <-time.After(4 * time.Second):
+	select { // a cancel that comes before the call's connection ends the call without one
+	case <-asked:
+	case <-time.After(time.Minute):
 		t.Fatal("no gate connection for the call")
+	}
+	io.WriteString(c.in, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"w"}}`+"\n")
+	if !<-hungUp {
+		t.Fatal("the cancel did not close the call's gate connection")
 	}
 	if r := c.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, 2*time.Second); !strings.HasPrefix(r, `{"id":1,`) {
 		t.Fatalf("after the cancel: %s", r)

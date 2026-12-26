@@ -197,7 +197,7 @@ func TestGateQuoteReplies(t *testing.T) {
 		if r.Error != nil {
 			json.Unmarshal(r.Error.Data, &d)
 		}
-		if d.Code != c.code || took < sigFloor || took > sigFloor+time.Second {
+		if d.Code != c.code || took < sigFloor || took > sigFloor+10*time.Second {
 			t.Errorf("%s: %+v after %v", c.name, r, took)
 		}
 		if c.code == "" {

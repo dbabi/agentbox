@@ -136,8 +136,8 @@ func TestVMNetPortBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	time.AfterFunc(time.Second, func() { l.Close() })
 	start := time.Now()
+	time.AfterFunc(time.Second, func() { l.Close() })
 	if b, err := exec.Command(vmnet, port, "--", "true").CombinedOutput(); err != nil {
 		t.Fatalf("vmnet with its SSH port busy for 1 s: %v\n%s", err, b)
 	}
