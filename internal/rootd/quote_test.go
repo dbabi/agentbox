@@ -22,14 +22,20 @@ func it(name string, args map[string]any) any { return map[string]any{"name": na
 // past them), as agentboxd forwards it.
 func (g *gitRig) quoteIn(task string, items []any, cedars ...map[string]any) reply {
 	b, _ := json.Marshal(map[string]any{"ops": items})
+	var sent struct {
+		Ops []struct {
+			Name string
+			Args map[string]any
+		}
+	}
+	json.Unmarshal(b, &sent)
 	ic := make([]map[string]any, len(items))
-	for i := range ic {
+	for i, o := range sent.Ops {
 		ic[i] = map[string]any{"outcome": "run", "cause": "", "denial": nil}
 		if i < len(cedars) && cedars[i] != nil {
 			ic[i] = cedars[i]
 		}
-		m := items[i].(map[string]any)
-		ic[i] = gateItem(m["name"].(string), m["args"].(map[string]any), ic[i])
+		ic[i] = gateItem(o.Name, o.Args, ic[i])
 	}
 	icb, _ := json.Marshal(ic)
 	r := runOp(g.s, request{Op: "task.op", Name: "ask.quote", Task: task, Agent: "claude", Args: b})
