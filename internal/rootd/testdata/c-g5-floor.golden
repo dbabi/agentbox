@@ -61,12 +61,12 @@ gh.pr.create clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 gh.pr.create tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 gh.pr.read clean: run
 gh.pr.read tainted: run
-memory.forget clean: run; agentboxd runs it, and it never asks
-memory.forget tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; agentboxd runs it, and it never asks
-memory.read clean: run; agentboxd runs it, and it never asks
-memory.read tainted: run; agentboxd runs it, and it never asks
-memory.write clean: run; agentboxd runs it, and it never asks
-memory.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; agentboxd runs it, and it never asks
+memory.forget clean: run; agentboxd runs it, so it never gets here
+memory.forget tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; agentboxd runs it, so it never gets here
+memory.read clean: run; agentboxd runs it, so it never gets here
+memory.read tainted: run; agentboxd runs it, so it never gets here
+memory.write clean: run; agentboxd runs it, so it never gets here
+memory.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; agentboxd runs it, so it never gets here
 net.allow_domain clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 net.allow_domain tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 os.generations clean: run

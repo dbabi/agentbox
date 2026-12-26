@@ -205,7 +205,7 @@ func TestFloorGolden(t *testing.T) {
 		note := ""
 		switch {
 		case !o.Rootd && strings.HasPrefix(o.Name, "memory."):
-			note = "; agentboxd runs it, and it never asks"
+			note = "; agentboxd runs it, so it never gets here"
 		case !o.Rootd:
 			note = "; agentboxd runs it, not built in this release: UNKNOWN_OP"
 		case executors[o.Name] == nil && !o.TaintsOutput && !slices.Contains(ownReads, o.Name): // a read that taints has its effect in bindOp

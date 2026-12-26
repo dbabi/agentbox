@@ -60,7 +60,7 @@ func TestArgv(t *testing.T) {
 			t.Errorf("argv lacks %q:\n%s", want, s)
 		}
 	}
-	for _, bad := range []string{"--privileged", "--network=host", "--cap-add", "seccomp=unconfined", "--pid=host", "session-home"} {
+	for _, bad := range []string{"--privileged", "--network=host", "--cap-add", "seccomp=unconfined", "--pid=host", "session-home", "--volume", "--mount="} {
 		if strings.Contains(s, bad) {
 			t.Errorf("argv has %q", bad)
 		}
@@ -70,7 +70,7 @@ func TestArgv(t *testing.T) {
 			t.Errorf("--mount %s: only a -v binds a path of the host", v)
 		}
 		src, _, _ := strings.Cut(v, ":")
-		src = strings.TrimSuffix(src, "/") + "/"
+		src = strings.TrimSuffix(filepath.Clean(src), "/") + "/"
 		for _, d := range []string{"/var/lib/agentbox/memory/", "/var/lib/agentbox/state/"} {
 			if a[i] == "-v" && (strings.HasPrefix(d, src) || strings.HasPrefix(src, d)) {
 				t.Errorf("bind %s has %s", v, d)
