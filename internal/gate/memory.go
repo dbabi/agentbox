@@ -126,9 +126,12 @@ var noFact = policy.Resource{Type: "MemoryScope", Attrs: map[string]any{"kind": 
 // fact in the task's own scope.
 func findFact(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
 	scope, id := ownScope(t), args["factId"]
-	if id == nil {
+	switch {
+	case id == nil:
 		r, err := scopeOp("memory.write", scope, t)
 		return r, nil, nil, err
+	case v.epochs == nil: // each forget is refused then (fate), and what policy says of a fact's scope would show that it is there
+		return noFact, nil, nil, nil
 	}
 	f, err := s.memory.Find(id.(string), storedScope(t, scope), factReader(t, v))
 	if f == nil {

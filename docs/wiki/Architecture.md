@@ -1414,9 +1414,9 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 ### Hiding and deleting a fact
 
 - `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope that it can read.
-  A forget that policy would ask a human about is refused.
+  A forget that policy forbids, or would ask a human about, is refused.
 - Once a day, the box deletes the facts that were hidden, expired or went into quarantine more than 30 days ago.
-  It deletes nothing for a day after its clock has jumped.
+  It deletes nothing in its first day. It also waits a day if its clock went back, or if more than two days passed since the last cleanup.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
   A new agent with the same name starts with an empty scope.
 

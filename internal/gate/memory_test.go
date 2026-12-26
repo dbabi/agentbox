@@ -533,12 +533,14 @@ func TestMemoryForgetUnread(t *testing.T) {
 				}
 				return a
 			}
+			r.quoted = nil
 			got := r.line(c.tk, op, args(c.id))
 			item := r.quoted
+			r.quoted = nil
 			if miss := r.line(c.tk, op, args(fact)); got != miss || !strings.Contains(got, "NOT_FOUND_OR_NOT_OWNED") {
 				t.Errorf("%s of %s for a fact of %s gives\n%s\nand for none\n%s", op, c.tk.agent, r.fact(t, c.id).Scope, got, miss)
 			}
-			if !reflect.DeepEqual(item, r.quoted) {
+			if !reflect.DeepEqual(item, r.quoted) || len(item) != strings.Count(op, "quote") {
 				t.Errorf("a quote of %s for a fact of %s gives rootd %v, and for none %v", c.tk.agent, r.fact(t, c.id).Scope, item, r.quoted)
 			}
 		}
@@ -944,8 +946,8 @@ func TestMemoryKnownLimitReadIntentDropped(t *testing.T) {
 }
 
 // ROW13-10, the half about memory: while auditd is down each read fails, with the same bytes for a scope that has a tainted fact
-// and for an empty one, and so does each forget, also of a fact that there isn't. A scope that Cedar refuses stays a miss. The
-// same ops work before and after. While only its disk is full, auditd still gives the view, so a read fails only if it has to
+// and for an empty one, and so does each forget, also of a fact that there isn't, whatever policy says of a forget in the scope
+// of the one that there is. A scope that Cedar refuses stays a miss. The same ops work before and after. While only its disk is full, auditd still gives the view, so a read fails only if it has to
 // taint its reader.
 func TestMemoryNoAudit(t *testing.T) {
 	r := newMemRig(t)
@@ -987,6 +989,13 @@ func TestMemoryNoAudit(t *testing.T) {
 	works("before")
 	noAudit(r.s)
 	all("AUDIT_UNAVAILABLE gate")
+	kept, err := policy.Load([]byte(`@id("kept") forbid(principal, action == Agentbox::Action::"memory.forget", resource == Agentbox::MemoryScope::"agent/claude");`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := r.s.Policy.Swap(kept)
+	all("AUDIT_UNAVAILABLE gate")
+	r.s.Policy.Store(set)
 	if rep := r.do(t, tk, "memory.read", map[string]any{"scope": "agent/codex"}); said(rep) != "NOT_FOUND_OR_NOT_OWNED cedar" {
 		t.Errorf("another agent's scope: %s", said(rep))
 	}
@@ -1505,8 +1514,13 @@ func TestMemoryDeletesWait(t *testing.T) {
 		defer free()
 		r.l.set(func(rec map[string]any, send func() error) error { // from the INTENT's ACK on, state.db takes no row
 			err := send()
-			if held := make(chan struct{}); rec["type"] == "INTENT" {
-				go r.s.state.Write(context.Background(), func(*sql.Tx) error { close(held); <-hold; return nil })
+			if rec["type"] == "INTENT" {
+				held := make(chan struct{})
+				took := sync.OnceFunc(func() { close(held) })
+				go func() {
+					defer took()
+					r.s.state.Write(context.Background(), func(*sql.Tx) error { took(); <-hold; return nil })
+				}()
 				<-held
 			}
 			return err

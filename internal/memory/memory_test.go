@@ -320,12 +320,12 @@ func TestPutBesideReads(t *testing.T) {
 		}
 		defer c.Close()
 	}
-	done := make(chan error, 1)
-	go func() { _, err := s.Put(a(), free); done <- err }()
+	done := make(chan string, 1)
+	go func() { full, err := s.Put(a(), free); done <- fmt.Sprint(full, err) }()
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Error(err)
+	case got := <-done:
+		if got != "<nil> <nil>" {
+			t.Error(got)
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("a write waits until a read ends")
