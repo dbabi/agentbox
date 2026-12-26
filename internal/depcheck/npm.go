@@ -1,6 +1,7 @@
 package depcheck
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"errors"
@@ -123,6 +124,9 @@ func (l *list) npmLock(b []byte) error {
 	default:
 		return &Error{Reason: badFormat} // before the rest is decoded, which a newer version can hold in another form
 	}
+	if bytes.Count(b, []byte("{")) > maxObjects {
+		return &Error{Reason: tooMany} // each takes 200 bytes or more of memory, even "a":{}
+	}
 	var in struct {
 		Packages     map[string]*npmPackage `json:"packages"`
 		Dependencies map[string]*npmDep     `json:"dependencies"`
@@ -173,6 +177,9 @@ func (t *npmTree) put(folder string, p Pin) error {
 	if q, ok := t.at[key]; ok {
 		if p != q {
 			return &Error{Reason: syntax}
+		}
+		if !t.fits(len(folder)) {
+			return &Error{Reason: tooMany} // the path of each can stay in askers
 		}
 		return nil
 	}
@@ -494,7 +501,7 @@ func fetched(source string) (checked, ok bool) {
 
 // isRepository says whether npm takes an address for a git repository. It does on these five hosts, unless the path is
 // one of a tarball. npm fetches and checks a few of the others after all, such as one with no user or no project. The
-// answer is still true then, which costs the pin its hash and hides nothing.
+// answer is still true then, and the pin has no hash, as if npm didn't check it.
 func isRepository(scheme, host, p string) bool {
 	third := append(strings.Split(p, "/"), "", "")[2]
 	switch host {
@@ -535,7 +542,7 @@ var digestSize = map[string]int{"sha1": 20, "sha224": 28, "sha256": 32, "sha384"
 func hashes(integrity string, least int) string {
 	var out []string
 	strongest := least // in bytes of a digest
-	for _, s := range strings.FieldsFunc(integrity, jsSpace) {
+	for s := range strings.FieldsFuncSeq(integrity, jsSpace) {
 		s, _, _ = strings.Cut(s, "?")
 		algorithm, digest, _ := strings.Cut(s, "-")
 		n := digestSize[algorithm]

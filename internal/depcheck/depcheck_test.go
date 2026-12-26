@@ -483,7 +483,7 @@ func TestParsersDisagree(t *testing.T) {
 }
 
 // TestLimits: each reader takes a file of 16 MiB, and not one byte more. It gives 200,000 pins, and an error for one
-// more (#952).
+// more. Lines, objects and the text of all pins have limits too (#952).
 func TestLimits(t *testing.T) {
 	if MaxFile != 16777216 || MaxPins != 200000 {
 		t.Fatal(MaxFile, MaxPins)
@@ -552,12 +552,40 @@ func TestLimits(t *testing.T) {
 			t.Errorf("%s with 200,001 pins: %d pins, %v, want %s", c.name, len(ps), err, want)
 		}
 	}
-	for name, read := range map[string]func([]byte) ([]Pin, error){"module m": GoMod, "go 1.26": GoWork} {
-		if ps, err := read([]byte(name + strings.Repeat("\n", 200_000))); err != nil {
-			t.Errorf("%s, and 200,000 lines: %d pins, %v", name, len(ps), err)
+	list := func(unit, sep string, n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, unit+sep, i)
 		}
-		if ps, err := read([]byte(name + strings.Repeat("\n", 200_001))); ps != nil || err == nil || err.Error() != "too_many at line 200001" {
-			t.Errorf("%s, and 200,001 lines: %d pins, %v", name, len(ps), err)
+		return strings.TrimSuffix(b.String(), sep)
+	}
+	for _, c := range []struct {
+		name string
+		read func([]byte) ([]Pin, error)
+		most int
+		text func(n int) string
+		pins int    // of a file with the most
+		want string // for one more
+	}{
+		{"lines of a go.mod", GoMod, 200_000, func(n int) string { return "module m" + strings.Repeat("\n", n) }, 0, "too_many at line 200001"},
+		{"lines of a go.work", GoWork, 200_000, func(n int) string { return "go 1.26" + strings.Repeat("\n", n) }, 0, "too_many at line 200001"},
+		{"lines of a RECORD that give no pin", recordOf("a-1.0.dist-info"), 200_000, func(n int) string { return strings.Repeat("/,,\n", n) }, 0, "too_many at line 200001"},
+		{"objects in a package-lock.json", NPMLock, 400_000, func(n int) string {
+			return `{"lockfileVersion":3,"packages":{` + list(`"%d":{}`, ",", n-2) + "}}"
+		}, 0, "too_many"},
+		// 1,024 for each pin: 4 for its name and version, 991 for the folder, and here 29 for the file
+		{"bytes of text", func(b []byte) ([]Pin, error) { return Record(long(990)+"/a-1.0.dist-info/RECORD", b) }, 64 << 20, func(n int) string {
+			return list("%029d,,\n", "", 65_535) + fmt.Sprintf("%0*d,,", 29+n-64<<20, 65_535)
+		}, 65_536, "too_many at line 65536"},
+		{"links to one folder, each with the same 1,000 packages, whose paths have 998 bytes", NPMLock, 67, func(n int) string {
+			return `{"lockfileVersion":1,"dependencies":{` + list(`"l%d":{"version":"file:`+long(980)+`","dependencies":{`+list(`"%d":{}`, ",", 1000)+"}}", ",", n) + "}}"
+		}, 1067, "too_many"},
+	} {
+		if ps, err := c.read([]byte(c.text(c.most))); err != nil || len(ps) != c.pins {
+			t.Errorf("%d %s: %d pins, %v, want %d", c.most, c.name, len(ps), err, c.pins)
+		}
+		if ps, err := c.read([]byte(c.text(c.most + 1))); ps != nil || err == nil || err.Error() != c.want {
+			t.Errorf("%d %s: %d pins, %v, want %s", c.most+1, c.name, len(ps), err, c.want)
 		}
 	}
 }

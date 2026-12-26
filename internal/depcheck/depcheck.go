@@ -48,7 +48,7 @@ func (e *Error) Error() string {
 
 const (
 	tooLarge  = "too_large" // over MaxFile
-	tooMany   = "too_many"  // over MaxPins, or over maxLines
+	tooMany   = "too_many"  // over MaxPins, maxTexts, maxLines or maxObjects
 	syntax    = "syntax"    // breaks a rule of its format or of its reader
 	badFormat = "version"   // a lockfileVersion other than 1, 2 or 3
 )
@@ -57,9 +57,11 @@ const (
 const MaxFile, MaxPins = 16 << 20, 200_000
 
 const (
-	maxText  = 1024    // bytes of a Name, a Version or a File
-	maxLine  = 4096    // bytes of a line of a go.mod, a go.work or a RECORD
-	maxLines = 200_000 // of a go.mod or a go.work
+	maxText    = 1024     // bytes of a Name, a Version or a File
+	maxTexts   = 64 << 20 // bytes of all of them together. An entry of 6 bytes can have a path of 1,024
+	maxLine    = 4096     // bytes of a line of a go.mod, a go.work or a RECORD
+	maxLines   = 200_000  // of a go.mod, a go.work or a RECORD
+	maxObjects = 400_000  // "{" in an npm lockfile, about twice as many as npm writes into 16 MiB
 )
 
 // read gives the pins that f adds to its list for a file that isn't too large, or the one error.
@@ -74,10 +76,17 @@ func read(eco string, b []byte, f func(*list, []byte) error) ([]Pin, error) {
 	return l.pins, nil
 }
 
-// list is the pins of one file so far.
+// list is the pins of one file so far, and the bytes of their texts.
 type list struct {
-	eco  string
-	pins []Pin
+	eco   string
+	pins  []Pin
+	texts int
+}
+
+// fits counts n more bytes of text, and says whether they are within maxTexts.
+func (l *list) fits(n int) bool {
+	l.texts += n
+	return l.texts <= maxTexts
 }
 
 // add checks what every pin has to keep, whatever file it comes from.
@@ -87,7 +96,7 @@ func (l *list) add(line int, p Pin) error {
 			return &Error{syntax, line}
 		}
 	}
-	if len(l.pins) == MaxPins {
+	if len(l.pins) == MaxPins || !l.fits(len(p.Name)+len(p.Version)+len(p.File)) {
 		return &Error{tooMany, line}
 	}
 	p.Eco = l.eco

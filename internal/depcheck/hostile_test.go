@@ -18,6 +18,7 @@ import (
 var readers = map[string]func([]byte) ([]Pin, error){
 	"go.mod": GoMod, "go.work": GoWork, "go.sum": GoSum, "modules.txt": ModulesTxt, "x.go": GoImports, "package-lock.json": NPMLock, "package.json": PackageJSON,
 	"RECORD": recordOf("a-1.0.dist-info"), "deep RECORD": recordOf(strings.Repeat("d/", 450) + "a-1.0.dist-info"), "pyvenv.cfg": PyVenv,
+	"RECORD in a long folder": func(b []byte) ([]Pin, error) { return Record(strings.Repeat("d", 990)+"/a-1.0.dist-info/RECORD", b) },
 }
 
 // repeated is head, then unit as often as it fits in 16 MiB, then tail.
@@ -27,7 +28,7 @@ func repeated(head, unit, tail string) func() string {
 	}
 }
 
-// numbered is head, then up to n units as far as they fit in 16 MiB, then tail. A unit has one %d, its number.
+// numbered is head, then up to n units as far as they fit in 16 MiB, then tail. A unit has one %d or %x, its number.
 func numbered(head, unit, tail string, n int) func() string {
 	return func() string {
 		var b strings.Builder
@@ -145,24 +146,31 @@ var hostiles = []struct {
 	{"package-lock.json", "more pins of version 1", numbered(lock1, `"%d":{},`, `"z":{}}}`, all), "too_many"},
 	{"package-lock.json", "links", numbered(lock3, `"node_modules/%d":{"link":true,"resolved":""},`, `"":{}}}`, 200_000), "200000 pins"},
 	{"package-lock.json", "all its pins are requests", filled(lock3+`"":{"dependencies":{`, `"%0*d":"/",`, `"z":"/"}}}}`, 199_999), "200000 pins"},
-	{"package-lock.json", "all its pins are requests of a package with a path near 1,024 bytes", numbered(lock3+`"`+strings.Repeat("n", 1000)+`":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, 199_999), "200000 pins"},
-	{"package-lock.json", "more requests", numbered(lock3+`"":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, all), "too_many"},
+	{"package-lock.json", "all its pins are requests of a package with a path near 1,024 bytes", numbered(lock3+`"`+strings.Repeat("n", 1000)+`":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, 66_000), "66001 pins"},
+	{"package-lock.json", "more requests", numbered(lock3+`"":{"dependencies":{`, `"%x":"/",`, `"z":"/"}}}}`, all), "too_many"},
 	{"package-lock.json", "requests for many ranges", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":"`+strings.Repeat("1 ", 127)+`1"}},`, `"":{}}}`, all), "1 pins"},
 	{"package-lock.json", "six requests for each package", sixfold(lock3+`"node_modules/z":{},`, `"node_modules/%d":{},`, `"%d":{"dependencies":{`, `"":{}}}`), "150001 pins"},
 	{"package-lock.json", "six requests for each package of version 1", sixfold(lock1, `"%d":{},`, `"p%d":{"requires":{`, `"z":{}}}`), "150007 pins"},
+	{"package-lock.json", "the same with most of the text that fits", sixfold(lock1+`"l":{"version":"file:`+strings.Repeat("n", 380)+`","dependencies":{`,
+		`"%d":{"requires":{"1":""}},`, `"p%d":{"requires":{`, `"z":{}}}}}`), "150008 pins"},
 	{"package-lock.json", "a request for each package from one with a path of 8 MiB", numbered(numbered(lock3+`"node_modules/z":{"dependencies":{"a":"/"}},`, `"node_modules/%d":{},`,
 		`"`+strings.Repeat("p", 8<<20)+`":{"dependencies":{`, 150_000)(), `"%d":"1",`, `"z":""}}}}`, 150_000), "syntax"},
-	{"package-lock.json", "optional peers with no entry", numbered(numbered(lock3+`"":{"peerDependenciesMeta":{`, `"%d":{"optional":true},`, `"z":{"optional":true}},"peerDependencies":{`, 400_000)(), `"%d":"1",`, `"z":""}}}}`, 400_000), "0 pins"},
-	{"package-lock.json", "one request of each entry", numbered(lock3, `"%d":{"dependencies":{"a":"/"}},`, `"":{}}}`, 199_999), "199999 pins"},
-	{"package-lock.json", "four lists of requests in each entry", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":""},"devDependencies":{"a":""},"optionalDependencies":{"a":""},"peerDependencies":{"a":""}},`, `"":{}}}`, all), "1 pins"},
+	{"package-lock.json", "optional peers with no entry", numbered(numbered(lock3+`"":{"peerDependenciesMeta":{`, `"%d":{"optional":true},`, `"z":{"optional":true}},"peerDependencies":{`, 399_000)(), `"%d":"1",`, `"z":""}}}}`, 399_000), "0 pins"},
+	{"package-lock.json", "one request of each entry", numbered(lock3, `"%d":{"dependencies":{"a":"/"}},`, `"":{}}}`, 199_000), "199000 pins"},
+	{"package-lock.json", "four lists of requests in each entry", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":""},"devDependencies":{"a":""},"optionalDependencies":{"a":""},"peerDependencies":{"a":""}},`, `"":{}}}`, 79_000), "1 pins"},
 	{"package-lock.json", "one long request", repeated(lock3+`"":{"dependencies":{"a":"`, "1", `"}}}}`), "syntax"},
-	{"package-lock.json", "entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, all), "0 pins"},
+	{"package-lock.json", "entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, 399_000), "0 pins"},
+	{"package-lock.json", "more entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, all), "too_many"},
 	{"package-lock.json", "packages and dependencies", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"node_modules/%d":{"version":"1.0.0"},`, `"":{}},"dependencies":{`, 100_000)(), `"p%d":{"version":"1.0.0"},`, `"z":{}}}`, 99_999), "200000 pins"},
 	{"package-lock.json", "a long way to the target of a link with many packages below it", numbered(`{"lockfileVersion":2,"packages":{"lib":{},"node_modules/l":{"link":true,"resolved":"`+strings.Repeat("./", 4<<20)+
-		`lib"}},"dependencies":{"l":{"dependencies":{`, `"%d":{},`, `"z":{}}}}}`, all), "syntax"},
-	{"package-lock.json", "all pins below 60 packages", nested(60, "a", `"%d":{"version":"1.0.0"},`, 199_939), "200000 pins"},
-	{"package-lock.json", "all pins with a path near 1,024 bytes", nested(4, strings.Repeat("n", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 199_995), "200000 pins"},
-	{"package-lock.json", "all pins with such a path in upper case", nested(4, strings.Repeat("N", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 199_995), "200000 pins"},
+		`lib"}},"dependencies":{"l":{"dependencies":{`, `"%d":{},`, `"z":{}}}}}`, 399_000), "syntax"},
+	{"package-lock.json", "links to one folder, each with the same packages", numbered(lock1, `"l%d":{"version":"file:`+strings.Repeat("n", 980)+
+		`","dependencies":{`+numbered("", `"%d":{},`, `"z":{}`, 2000)()+"}},", `"z":{}}}`, 199), "too_many"},
+	{"package-lock.json", "the same with packages that packages has too", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"`+strings.Repeat("n", 980)+`/node_modules/%d":{},`,
+		`"":{}},"dependencies":{`, 2000)(), `"l%d":{"version":"file:`+strings.Repeat("n", 980)+`","dependencies":{`+numbered("", `"%d":{},`, `"z":{}`, 2000)()+"}},", `"z":{}}}`, 198), "2200 pins"},
+	{"package-lock.json", "all pins below 60 packages", nested(60, "a", `"%d":{"version":"1.0.0"},`, 70_000), "70061 pins"},
+	{"package-lock.json", "all pins with a path near 1,024 bytes", nested(4, strings.Repeat("n", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 63_000), "63005 pins"},
+	{"package-lock.json", "all pins with such a path in upper case", nested(4, strings.Repeat("N", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 63_000), "63005 pins"},
 	{"package-lock.json", "packages nested in packages", repeated(`{"lockfileVersion":1,`, `"dependencies":{"a":{`, ""), "syntax at line 1"},
 	{"package-lock.json", "4,000 packages nested in packages", nested(4000, "a", `"%d":{},`, 1), "syntax"},
 	{"package-lock.json", "4,000 packages with long names, nested below a link that leads out", numbered(lock1+`"l":{"version":"file:../x",`+
@@ -172,7 +180,7 @@ var hostiles = []struct {
 	{"package-lock.json", "one long string", repeated(other+`"`, "a", `"}`), "0 pins"},
 	{"package-lock.json", "one long string of escapes", repeated(other+`"`, `\u0041`, `"}`), "0 pins"},
 	{"package-lock.json", "an open quote", repeated(other+`"`, "a", ""), "syntax at line 1"},
-	{"package-lock.json", "names that nobody reads", numbered(other+"{", `"%d":0,`, `"z":0}}`, all), "0 pins"},
+	{"package-lock.json", "names that nobody reads", numbered(other+"{", `"%x":0,`, `"z":0}}`, all), "0 pins"},
 	{"package-lock.json", "commas", repeated(other+"[", "0,", "0]}"), "0 pins"},
 	{"package-lock.json", "one long number", repeated(`{"lockfileVersion":`, "1", "}"), "version"},
 	{"package-lock.json", "lines", repeated(`{"lockfileVersion":3`, "\n", "}"), "0 pins"},
@@ -181,9 +189,10 @@ var hostiles = []struct {
 	{"package-lock.json", "one long version", repeated(lock3+`"node_modules/a":{"version":"`, "1", `"}}}`), "syntax"},
 	{"package-lock.json", "one long source", repeated(lock3+`"node_modules/a":{"resolved":"https://e.co/`, "/.", `"}}}`), "syntax"},
 	{"package-lock.json", "one long integrity", numbered(lock3+`"node_modules/a":{"resolved":"https://e.co/","integrity":"`, "sha1-%027d= ", `"}}}`, all), "1 pins"},
+	{"package-lock.json", "one integrity of short words", repeated(lock3+`"node_modules/a":{"integrity":"`, "a ", `"}}}`), "1 pins"},
 
 	{"package.json", "all its pins", filled(`{"dependencies":{`, `"%0*d":"",`, `"z":""}}`, 199_999), "200000 pins"},
-	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%d":0,`, `"z":0}}`, all), "too_many"},
+	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%x":0,`, `"z":0}}`, all), "too_many"},
 	{"package.json", "one long name", repeated(`{"dependencies":{"`, "a", `":0}}`), "syntax"},
 	{"package.json", "nested lists", repeated(`{"dependencies":{"a":`, "[", ""), "syntax at line 1"},
 
@@ -195,9 +204,10 @@ var hostiles = []struct {
 	{"RECORD", "commas", repeated("", ",", ""), "syntax at line 1"},
 	{"RECORD", "lines of commas", repeated("", strings.Repeat(",", 4096)+"\n", ""), "syntax at line 1"},
 	{"RECORD", "commas in quotes over many lines", repeated(`"`, "\n\""+strings.Repeat(",", 4000)+`"`, ""), "syntax at line 1"},
-	{"RECORD", "paths that leave", repeated("", "../../../../x,,\n", ""), "0 pins"},
+	{"RECORD", "paths that leave", repeated("", "../../../../x,,\n", ""), "too_many at line 200001"},
 	{"RECORD", "lines", repeated("", "\n", ""), "syntax at line 1"},
-	{"deep RECORD", "all its pins", numbered("", "%d,,\n", "", 200_000), "200000 pins"},
+	{"deep RECORD", "all its pins", numbered("", "%d,,\n", "", 71_000), "71000 pins"},
+	{"RECORD in a long folder", "paths that leave", repeated("", "..,,\n", ""), "too_many at line 200001"},
 
 	{"pyvenv.cfg", "all its pins", repeated("home = /usr/bin\n", "a=b\n", ""), "1 pins"},
 	{"pyvenv.cfg", "lines", repeated("home = /usr/bin\n", "\n", ""), "1 pins"},

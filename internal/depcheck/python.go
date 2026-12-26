@@ -36,6 +36,9 @@ func (l *list) record(file string, b []byte) error {
 	}
 	name, version := strings.ToLower(reNameRuns.ReplaceAllString(m[1], "-")), m[2]
 	for n, s := range lines(b) {
+		if n > maxLines {
+			return &Error{tooMany, n} // rows that give no pin cost time too
+		}
 		// an odd number of quotes is a field that goes on in the next line. encoding/csv would take it, and up to a
 		// gigabyte for a file of them. It also skips an empty line, on which Python fails. And Python ends a line at some
 		// of the characters that aren't plain
