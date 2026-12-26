@@ -172,7 +172,7 @@ func (s *server) benchImport(r request, user string) reply {
 	if c.id != "" {
 		o, _ := ops.Lookup(benchOp)
 		var st storedP
-		st, _, err = s.humanRow(c.id, "ask", "pending", c.ticket, o, user, a.Name, b.args, b.bound, nil, 0, keep)
+		st, _, err = s.humanRow(c.id, "ask", "pending", runner{}, c.ticket, o, user, a.Name, b.args, b.bound, nil, 0, keep)
 		rep["pending"], rep["h"] = c.id, st.h
 	} else if tx, terr := s.db.Begin(); terr != nil {
 		err = terr
@@ -243,7 +243,10 @@ func (s *server) benchSetup(r request, user string) reply {
 	if err != nil {
 		return importRefused(r.Op, err)
 	}
-	if rep = s.tasks.kernelGate(); rep == nil { // both here too, as for task.new
+	if rep = s.rebootPending(); rep == nil { // all three here too, as for task.new
+		rep = s.tasks.kernelGate()
+	}
+	if rep == nil {
 		rep = s.tasks.secretGate(a, r.AckSecrets)
 	}
 	if rep != nil {

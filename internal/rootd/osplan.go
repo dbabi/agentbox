@@ -765,28 +765,3 @@ func (s *server) generations() ([]map[string]any, error) {
 	}
 	return rows, nil
 }
-
-// maintRun is maint.run from uid 0 (#739): agentbox-maint.timer's root oneshot at 03:00. Its first step refreshes the
-// lists snapshot; an unreachable mirror fails no unit, it is logged, and the kernel step after it (watchKernel, #116)
-// alerts once the lists are too old. That step changes nothing in the OS, so it runs whatever else does. While another OS
-// change runs (osBusy, #29) the rest changes nothing, and says busy: the next night's run tries again.
-func (s *server) maintRun(p peer) reply {
-	if p.uid != 0 {
-		return fail("bad_request")
-	}
-	rep := reply{"ok": true, "lists": "refreshed", "kernel": "checked"}
-	if s.osp == nil {
-		rep["lists"] = "none"
-	} else if err := s.refreshLists(); err != nil {
-		log.Printf("maint.run: lists refresh: %v", err)
-		rep["lists"] = "failed"
-	}
-	if s.watchKernel() != nil {
-		rep["kernel"] = "failed"
-	}
-	if why := s.osBusy(); why != "" {
-		log.Printf("maint.run: busy: %s", why)
-		rep["os"] = "busy"
-	}
-	return rep
-}

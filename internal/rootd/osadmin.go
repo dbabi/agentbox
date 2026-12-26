@@ -62,7 +62,7 @@ func (s *server) osPlan(r request, p peer) reply {
 		return s.planRefused("", rep)
 	}
 	if r.Now {
-		return s.osNow(o, ex, c, b, r.NoReboot)
+		return s.osNow(o, ex, c, b, osRun{human: "root", noReboot: r.NoReboot})
 	}
 	return s.humanPRow(c.id, c.ticket, o, name, "", b.args, b.bound, nil, 0)
 }
@@ -77,37 +77,50 @@ func (s *server) planRefused(agent string, rep reply) reply {
 	return reply{"ok": false, "denial": d, "error": d.Code + ": " + why}
 }
 
-// osNow runs root's change of the OS at once: root can change the box anyway, so it needs no signature, and an ALERT and
-// one ntfy alert say that it had none. Every other step is an approved row's: a run row with the chain human:root, the
-// executor's re-check, the INTENT, whose ACK this answers at with {ok, op, gen}, and then the effect, whose end is the
-// row's. noReboot leaves the reboot into the trial to root.
-func (s *server) osNow(o ops.Op, ex executor, c *bindCtx, b binding, noReboot bool) reply {
+// osRun is how osNow runs a change of the OS that no approver signs: root's, or the nightly's under the update policy.
+type osRun struct {
+	human    string          // its chain: root, or the approver who signed the policy
+	noReboot bool            // root's: the reboot into the trial is left to root
+	by       runner          // the nightly's: the policy's signer, and the P that set it
+	night    *nightRun       // the nightly's hours
+	ended    func(effectOut) // runs once the effect has ended and the row with it
+}
+
+// osNow runs a change of the OS at once. Root can change the box anyway, so it needs no signature, and an ALERT and one ntfy
+// alert say that it had none; the nightly's row names the update policy instead (#744). Every other step is an approved
+// row's: a run row with the chain human:<human>, the executor's re-check, the INTENT, whose ACK this answers at with
+// {ok, op, gen}, and then the effect, whose end is the row's.
+func (s *server) osNow(o ops.Op, ex executor, c *bindCtx, b binding, run osRun) reply {
 	id := c.id
 	if !s.reqs.TryRLock() { // the effect outlives this request, and a stop of rootd waits for it as for an approved row's (executeLater)
 		return reply{"ok": false, "error": "rootd is stopping: nothing started"}
 	}
 	s.inflight.Store(id, true) // from before the row exists, so no sweep inspects it while this runs it (#528)
 	end := func() { s.inflight.Delete(id); s.reqs.RUnlock() }
-	p, raw, gen, rep := s.osStart(o, ex, c, b)
+	p, raw, gen, rep := s.osStart(o, ex, c, b, run)
 	if rep != nil {
 		end()
 		return rep
 	}
-	p.noReboot = noReboot
 	go func() {
 		defer end()
-		if out := ex.Effect(s, id, p, raw); !out.unknown { // unknown: rootd stops, or the trial waits for root's reboot
-			s.ended(id, p, out)
+		out := ex.Effect(s, id, p, raw)
+		if out.unknown { // rootd stops, or the trial waits for root's reboot
+			return
+		}
+		s.ended(id, p, out)
+		if run.ended != nil {
+			run.ended(out)
 		}
 	}()
 	return reply{"ok": true, "op": id, "gen": int64(gen)}
 }
 
 // osStart is osNow up to the INTENT's ACK: the row, its re-check, which takes the OS lock and gen's number, the INTENT and
-// the alerts. A reply ends it: the row is refused, or left executing for recovery when the ACK is lost, and nothing ran.
-func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding) (p pendingP, raw json.RawMessage, gen int, rep reply) {
+// root's alerts. A reply ends it: the row is refused, or left executing for recovery when the ACK is lost, and nothing ran.
+func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding, run osRun) (p pendingP, raw json.RawMessage, gen int, rep reply) {
 	id := c.id
-	st, _, err := s.humanRow(id, "run", "executing", c.ticket, o, "root", "", b.args, b.bound, nil, 0)
+	st, _, err := s.humanRow(id, "run", "executing", run.by, c.ticket, o, run.human, "", b.args, b.bound, nil, 0)
 	if err != nil {
 		return p, nil, 0, reply{"ok": false, "error": "nothing started: " + err.Error()}
 	}
@@ -115,6 +128,7 @@ func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding) (p pendin
 	if p, err = loadP(st.op, st.h, sql.NullString{String: st.plaintext, Valid: true}, true); err != nil { // buildP made it: a rootd bug
 		return p, nil, 0, s.refusal(id, floor(ops.EffectFailed, "", o.Name), "the stored P does not hold: "+err.Error())
 	}
+	p.noReboot, p.night = run.noReboot, run.night
 	if rep := ex.Recheck(s, id, p, raw); rep != nil {
 		if rep["reason"] == ops.Busy.String() {
 			rep["reason"], rep["error"] = "busy", "busy: "+str(rep, "error")
@@ -123,11 +137,18 @@ func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding) (p pendin
 	}
 	l, err := readOSLock(s.db)
 	if err == nil {
-		err = s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "admin", "args": p.P.Args, "h": st.h, "bound": raw,
-			"agent": "", "task": "", "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()})
+		intent := map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "admin", "args": p.P.Args, "h": st.h, "bound": raw,
+			"agent": "", "task": "", "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}
+		if run.night != nil {
+			intent["signer"], intent["policyId"] = run.by.signer, run.by.policyID
+		}
+		err = s.audit(intent)
 	}
 	if err != nil {
 		return p, nil, 0, s.intentLost(id, o.Name, err)
+	}
+	if run.night != nil {
+		return p, raw, l.gen, nil
 	}
 	go s.audit(map[string]any{"type": "ALERT", "reason": "os_root_apply", "op": id})
 	does := "builds"
@@ -139,25 +160,31 @@ func (s *server) osStart(o ops.Op, ex executor, c *bindCtx, b binding) (p pendin
 }
 
 // alertOS logs msg as an ALERT and queues one ntfy alert of it.
-func (s *server) alertOS(msg string) {
+func (s *server) alertOS(msg string) { s.alertTitled("agentbox: os apply", msg) }
+
+func (s *server) alertTitled(title, msg string) {
 	log.Printf("ALERT %s", msg)
 	if s.cfg.Alert == nil {
 		return
 	}
-	if err := s.cfg.Alert("agentbox: os apply", msg); err != nil {
+	if err := s.cfg.Alert(title, msg); err != nil {
 		log.Printf("alert not queued: %v", err)
 	}
 }
 
 // osState is os.status: the generations as os.generations lists them, what holds the OS, how far behind the kernel is
-// (#116), and the update policy, which is off until #744 sets one, as lastMaint is null.
+// (#116), the update policy, with why it is off, and what the last maint.run did (lastMaint).
 func (s *server) osState() reply {
 	rows, err := s.generations()
 	l, lerr := readOSLock(s.reader())
-	if err := errors.Join(err, lerr); err != nil {
+	last, merr := s.lastMaint()
+	if err := errors.Join(err, lerr, merr); err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	rep := reply{"ok": true, "generations": rows, "osLock": nil, "updatePolicy": "off", "lastMaint": nil, "kernelLag": s.kernelLag()}
+	rep := reply{"ok": true, "generations": rows, "osLock": nil, "updatePolicy": "delta", "lastMaint": last, "kernelLag": s.kernelLag()}
+	if _, err := s.updatePolicy(); err != nil {
+		rep["updatePolicy"], rep["updatePolicyWhy"] = "off", err.Error()
+	}
 	if l.op != "" {
 		rep["osLock"] = map[string]any{"op": l.op, "name": opName(s.reader(), l.op), "gen": int64(l.gen), "state": l.state, "time": l.at}
 	}

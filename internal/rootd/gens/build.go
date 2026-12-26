@@ -305,16 +305,16 @@ func build(j Job, root, boot string, sums []string) (string, error) {
 				return "", err
 			}
 		}
-		dep, err := os.ReadFile(filepath.Join(root, "usr/lib/modules", k, "modules.dep"))
-		if err != nil {
-			return "", fmt.Errorf("initrd gate: %v", err)
-		}
-		builtin, err := os.ReadFile(filepath.Join(root, "usr/lib/modules", k, "modules.builtin")) // shipped in linux-modules-K
-		if err != nil {
-			return "", fmt.Errorf("initrd gate: %v", err)
+		var mods [3]string
+		for i, n := range []string{"modules.dep", "modules.builtin", "modules.alias"} { // builtin is shipped in linux-modules-K, depmod writes the others
+			b, err := os.ReadFile(filepath.Join(root, "usr/lib/modules", k, n))
+			if err != nil {
+				return "", fmt.Errorf("initrd gate: %v", err)
+			}
+			mods[i] = string(b)
 		}
 		km := mode
-		km.Drivers = RecordedDrivers(string(conf), string(dep), string(builtin))
+		km.Drivers = RecordedDrivers(string(conf), mods[0], mods[1], mods[2])
 		if miss := InitrdProblems(string(list), string(crypttab), km); len(miss) > 0 {
 			return "", fmt.Errorf("initrd gate: initrd.img-%s: %s", k, strings.Join(miss, "; "))
 		}
