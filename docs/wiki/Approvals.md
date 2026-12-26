@@ -266,7 +266,7 @@ report 5ad1...
 no lockfile was read, so a planted file and an upgrade look the same here
 ```
 
-A line says how many files and links of the package were added, changed or deleted, then its name and its folder. A file that belongs to no single package, such as `node_modules/.package-lock.json`, counts for the folder it is in. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list. The approval on the laptop shows it too.
+A line says how many files and links of the package were added, changed or deleted, then its name and its folder. A file that belongs to no single package, such as `node_modules/.package-lock.json`, counts for the folder it is in. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of these packages and their numbers. The approval on the laptop shows it too.
 
 The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`.
 

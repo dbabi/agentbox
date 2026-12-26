@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"agentbox/internal/escape"
@@ -28,20 +29,24 @@ type Package struct {
 	Loose bool
 }
 
-// Package is the package that holds the file at rel, if a dependency tree does. link is whether that file is a link.
+// Package is the package that holds the file at rel, if a dependency tree does. link is whether that file is a link, or was one.
 //
 // The innermost tree owns a file, with two exceptions: a vendor/ in an installed package is part of that package, and a venv in
-// another tree is part of that tree, so nobody merges packages with a pyvenv.cfg. .git/ is no tree and holds none.
+// another tree is part of that tree, so nobody merges packages with a pyvenv.cfg. .git/ is no tree and holds none: it is part of the
+// directory that it is in.
 func (v Venvs) Package(rel string, link bool) (Package, bool) {
 	names := strings.Split(rel, "/")
-	file := len(names) - 1    // the names before it are directories
+	file := len(names) - 1 // the names before it are directories
+	if git := slices.Index(names[:file], ".git"); git >= 0 {
+		file, link = git, false
+	}
 	eco, at, site := "", 0, 0 // the tree, and how many names lead to it and to its site-packages/
 	if v["."] {
 		eco = "python"
 	}
 	end := -1 // of rel up to name
 	for i, name := range names {
-		if i == file && !link || i < file && name == ".git" {
+		if i == file && !link {
 			break
 		}
 		end += 1 + len(name)
@@ -69,6 +74,9 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 		}
 	case "go":
 		n = max(0, min(dirs, 3))
+		if vendor := slices.Index(names[at:at+n], "vendor"); vendor >= 0 {
+			n = vendor
+		}
 	case "python":
 		if from = site; site > 0 && file > site {
 			n = 1

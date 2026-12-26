@@ -63,6 +63,9 @@ func TestReviewPackages(t *testing.T) {
 			files{"node_modules/.bin/tsc": "-> ../b/tsc", "node_modules/here": "-> ../here", "node_modules/@s/here": "-> ../../here", "web/node_modules": "-> ../node_modules"},
 			[]string{"npm 1 changed: .bin, node_modules/.bin", "npm 1 added: @s/here, node_modules/@s/here", "npm 1 added: here, node_modules/here",
 				"npm 1 added: node_modules, web/node_modules", "npm 1 deleted: old, web/node_modules/old"}},
+		{"a file in place of a link", nil, files{"node_modules/a": "-> ../a", "node_modules/@s": "-> ../s", "web/node_modules": "-> ../deps", "cmd/vendor": "-> ../deps", "node_modules/old": "1", "src/node_modules": "1"},
+			files{"node_modules/a": "1", "node_modules/@s": "1", "web/node_modules": "1", "cmd/vendor": "1", "node_modules/old": "-> ../old", "src/node_modules": "2"},
+			[]string{"go 1 changed: vendor, cmd/vendor", "npm 1 changed: @s, node_modules/@s", "npm 1 changed: a, node_modules/a", "npm 1 changed: old, node_modules/old", "npm 1 changed: node_modules, web/node_modules"}},
 		{"go: three directories, or fewer", nil, files{"vendor/modules.txt": "1"},
 			files{"vendor/modules.txt": "2", "vendor/gopkg.in/yaml.v3/yaml.go": "1", "vendor/github.com/a/b/b.go": "1", "vendor/github.com/a/b/in/in.go": "1", "vendor/github.com/a/c/c.go": "1", "cmd/vendor/x/x.go": "1"},
 			[]string{"go 1 added: x, cmd/vendor/x", "go 1 changed: vendor, vendor", "go 2 added: github.com/a/b, vendor/github.com/a/b", "go 1 added: github.com/a/c, vendor/github.com/a/c",
@@ -187,13 +190,15 @@ func TestReviewEachFileOnce(t *testing.T) {
 				}
 				continue
 			}
-			i := 1
+			i, kind := 1, holds(p, is)
 			if !a {
 				i = 0
 			} else if !b {
-				i, is = 2, was
+				i = 2
 			}
-			kind := holds(p, is)
+			if a && kind == "" { // it was in one, or it is only there no more
+				kind = holds(p, was)
+			}
 			if seen[kind]++; kind != "" {
 				want[i]++
 				seen[[]string{"added", "changed", "deleted"}[i]]++
@@ -465,7 +470,7 @@ func TestReviewPackagesWithoutRoom(t *testing.T) {
 	const text, dir = "    @@ -0,0 +1,1 @@\n    +1\n", "add directory, mode 0755: node_modules/zz/\n"
 	file := len("add mode 0644, 2 bytes: node_modules/y/01.js\n") + 64 + 192
 	y := 1024 + 2*(len("y")+len("node_modules/y"))
-	zz := 1024 + 2*(len("zz")+len("node_modules/zz")) + len(dir) + 64 + 192
+	zz := len(dir) + 64 + 192 // it makes no item
 	for _, c := range []struct {
 		name   string
 		b      int // files
@@ -547,11 +552,10 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	if err != nil || strings.Join(p.hidden, "") != want || p.notShown != 5 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 5 {
 		t.Fatalf("a large file of the project's: %v, not shown %q, want %q\n%s", err, p.hidden, want, page)
 	}
-	// and the line of a package says how many of its files the sum has nothing of. The first directory of z takes a's lines, and then
-	// there is no room for a file any more
-	own := "== files of dependency packages ==\n" // what the two packages can give: a directory's line can't go before a file comes
+	// and the line of a package says how many of its files the sum has nothing of
+	own := "== files of dependency packages ==\n" // what the two packages can give
 	for line := range strings.Lines(page) {
-		if strings.Contains(line, ": node_modules/a/") || strings.Contains(line, ": vendor/x/y/z/z") {
+		if strings.Contains(line, ": node_modules/a/") || strings.Contains(line, ": vendor/x/y/z/") {
 			own += line
 		}
 	}
@@ -562,10 +566,11 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 "node_modules/a/1.js" add mode 0644, 51 bytes, content not shown: node_modules/a/1.js
 "node_modules/a/empty.js" add mode 0644, 0 bytes, sha256 ` + sumHex("") + `, content not shown: node_modules/a/empty.js
 `)
-	z = sumHex(`"vendor/x/y/z/z.go" add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go
+	z = sumHex(`"vendor/x/y/z" add directory, mode 0755: vendor/x/y/z/
+"vendor/x/y/z/z.go" add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go
 "vendor/x/y/z/zz.bin" add mode 0644, 300 bytes, content not shown: vendor/x/y/z/zz.bin
 `)
-	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n2 added, 2 files not shown, 401 bytes, 2 files not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
+	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n2 added, 2 files and 1 directory not shown, 401 bytes, 2 files not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
 	if p, page, err := reviewOf(t, less, base, snap); err != nil || !strings.Contains(page, want) || p.notShown != 6 || p.highRisk != 3 {
 		t.Errorf("no lines and no content: %v, %+v\n%s\nwant\n%s", err, p, page, want)
 	}
@@ -706,22 +711,16 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 
 // taken is what the lines of p count.
 func taken(p *reviewed) (n int) {
-	groups := map[string]int{}
 	for _, i := range p.items {
-		groups[i.Dir] = 1024 + 2*(len(i.Name)+len(i.Dir))
+		n += 1024 + 2*(len(i.Name)+len(i.Dir))
 	}
 	for _, cs := range [][]*pathChange{p.control, p.files, p.logs, p.inPackages} {
 		for _, c := range cs {
-			if n += c.cost(); c.of != nil {
-				groups[shownPath(c.of.Dir)] = c.of.itemCost()
-			}
+			n += c.cost()
 		}
 	}
 	for _, line := range slices.Concat(p.hidden, p.git) {
 		n += cost(line)
-	}
-	for _, c := range groups {
-		n += c
 	}
 	return n
 }
@@ -778,7 +777,7 @@ func TestReviewPlantedVenv(t *testing.T) {
 		t.Errorf("%+v\n%s\nwant it to start\n%s", p, page, start)
 	}
 	used := wsfs.MaxLines - l.Lines
-	_, last, _ := strings.Cut(page, "lib/site-packages/p/\n") // the line of the one file of a package: only that can go
+	_, last, _ := strings.Cut(page, "lib/site-packages/\n") // the lines of the one package with a file: only they can go
 	own := linesOf("== files of dependency packages ==\n" + last)
 	for lines, fits := range map[int]bool{used - own: true, used - own - 1: false} {
 		l := reviewLimit(t)
@@ -877,9 +876,8 @@ func TestReviewBindsPackages(t *testing.T) {
 		return fmt.Sprintf(`{"added":%d,"changed":%d,"class":"tree","deleted":%d,"dir":"%s","eco":"%s","files":%d,"name":"%s","why":"changed since the last review; no lockfile was read"}`,
 			added, changed, deleted, dir, eco, added+changed+deleted, name)
 	}
-	seen := map[string]bool{}
 	for more := range 2 {
-		if more == 1 {
+		if more == 1 { // one more file, and the report written by hand has another number
 			r.put(t, "node_modules/logo/more.js", "1\n")
 		}
 		v := r.review(t)
@@ -894,10 +892,6 @@ func TestReviewBindsPackages(t *testing.T) {
 			bound("mismatch") != "0" || r.asks(t, id) != "Type the number of high-risk items to sign: 5" {
 			t.Errorf("%+v\nbound %v\n%s\nwant\n%s", v.head, p.P.Bound, v.page, list)
 		}
-		seen[bound("report")] = true
-	}
-	if len(seen) != 2 {
-		t.Errorf("one more file, and the report is the same: %v", seen)
 	}
 }
 

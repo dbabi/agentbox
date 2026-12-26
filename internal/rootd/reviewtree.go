@@ -141,7 +141,8 @@ func (r *reading) differ(a, b *node) error {
 	if b == nil {
 		n, t = a, 0
 	}
-	c := &pathChange{rel: n.rel, class: project, dir: n.dir, link: n.e.Mode&fs.ModeSymlink != 0}
+	link := func(n *node) bool { return n != nil && n.e.Mode&fs.ModeSymlink != 0 }
+	c := &pathChange{rel: n.rel, class: project, dir: n.dir, link: link(a) || link(b)}
 	_, was := r.named(0, n.rel)
 	_, is := r.named(1, n.rel)
 	dir, rest := r.trees[t].Roots.InGit(n.rel)
@@ -374,11 +375,12 @@ func (r *reading) read(j *job) error {
 			return err
 		}
 	}
+	c := &pathChange{rel: j.rel, class: j.class, link: j.old != nil && j.old.target != ""}
 	show := aDiff
 	switch {
 	case j.class == gitLog:
 		show = newLines
-	case j.class == gitOwn, j.class == dependency && r.shared(j.rel):
+	case j.class == gitOwn, j.class == dependency && r.shared(c):
 		show = nothing
 	case j.turned == nowControl:
 		show = allOfIt // nobody has read it as a control path
@@ -387,7 +389,7 @@ func (r *reading) read(j *job) error {
 	if err != nil {
 		return err
 	}
-	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: got.sides}
+	c.text, c.hidden, c.file = got.text, got.hidden, got.sides
 	words, more, moved := said(metas[0], metas[1], r.owner)
 	if j.class == gitLog || j.class == gitOwn {
 		dir, rest := r.trees[1].Roots.InGit(j.rel)
@@ -592,7 +594,9 @@ func (r *reading) room() error {
 	return r.l.Line(r.roots[1], 0, func() string {
 		weights := map[string]int{}
 		for dir, g := range r.groups {
-			weights["/"+dir] += g.itemCost()
+			if g.changes() > 0 {
+				weights["/"+dir] += g.itemCost()
+			}
 		}
 		for _, c := range r.changes {
 			weights["/"+c.rel] += c.cost()

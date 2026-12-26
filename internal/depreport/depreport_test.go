@@ -65,6 +65,8 @@ func TestPackage(t *testing.T) {
 
 		// but a vendor/ in an installed package is that package's
 		{"vendor/github.com/a/b/vendor/github.com/c/d/d.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "vendor/github.com/a/b"}},
+		{"vendor/gopkg.in/yaml.v3/vendor/x/x.go", Package{Eco: "go", Name: "gopkg.in/yaml.v3", Dir: "vendor/gopkg.in/yaml.v3"}},
+		{"vendor/vendor/x/x.go", Package{Eco: "go", Name: "vendor", Dir: "vendor"}},
 		{"node_modules/a/vendor/zlib/zlib.js", Package{Eco: "npm", Name: "a", Dir: "node_modules/a"}},
 		{"node_modules/a/vendor@", Package{Eco: "npm", Name: "a", Dir: "node_modules/a"}},
 		{"vendor/github.com/a/b/node_modules/c/vendor/d/d.js", Package{Eco: "npm", Name: "c", Dir: "vendor/github.com/a/b/node_modules/c"}},
@@ -79,11 +81,16 @@ func TestPackage(t *testing.T) {
 		{"env-a/vendor/env/lib/python3/site-packages/p/x.py", Package{Eco: "go", Name: "env/lib/python3", Dir: "env-a/vendor/env/lib/python3"}},
 		{"env-a/lib/python3/site-packages/pyvenv.cfg", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
 
-		// .git/ is no tree and holds none
+		// .git/ is no tree and holds none, and it is part of what it is in
 		{".git/refs/heads/vendor/x", Package{}},
 		{".git/node_modules/a/index.js", Package{}},
 		{"app/.git/lib/python3/site-packages/p/x.py", Package{}},
 		{"vendor/github.com/a/b/.git/refs/heads/node_modules/x", Package{Eco: "go", Name: "github.com/a/b", Dir: "vendor/github.com/a/b"}},
+		{"vendor/gopkg.in/yaml.v3/.git/config", Package{Eco: "go", Name: "gopkg.in/yaml.v3", Dir: "vendor/gopkg.in/yaml.v3"}},
+		{"node_modules/.git/HEAD", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"node_modules/.git/x@", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"node_modules/@scope/.git/HEAD", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"env-a/lib/python3/site-packages/.git/HEAD", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
 		{"env-a/.git/site-packages/p/x.py", Package{"python", "env-a", "env-a", loose}},
 	} {
 		rel, link := strings.CutSuffix(c.path, "@")

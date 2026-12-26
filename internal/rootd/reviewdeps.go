@@ -90,18 +90,24 @@ func (r *reading) packageOf(c *pathChange) (depreport.Package, bool) {
 	return r.venvs.Package(c.rel, c.link)
 }
 
-// group is the package p of this review. Its line counts from the first time on.
+// group is the package p of this review.
 func (r *reading) group(p depreport.Package) *group {
 	g := r.groups[p.Dir]
 	if g == nil {
 		g = &group{Package: p}
 		r.groups[p.Dir] = g
-		r.l.Lines -= g.itemCost()
 	}
 	return g
 }
 
-func (g *group) count(verb string) {
+// changes is how many files and links of g changed: with none it is no item.
+func (g *group) changes() int64 { return g.added + g.changed + g.deleted }
+
+// took counts one of them, and with the first the line of the item.
+func (r *reading) took(g *group, verb string) {
+	if g.changes() == 0 {
+		r.l.Lines -= g.itemCost()
+	}
 	switch verb {
 	case "add":
 		g.added++
@@ -121,7 +127,7 @@ func (r *reading) inItem(c *pathChange) {
 	}
 	g := r.group(p)
 	if !c.dir {
-		g.count(c.verb)
+		r.took(g, c.verb)
 	}
 	if c.class != dependency {
 		return
@@ -147,13 +153,13 @@ func (r *reading) gitsIn(dir, verb string) error {
 	if !in {
 		return nil
 	}
-	r.group(p).count(verb)
+	r.took(r.group(p), verb)
 	return r.room()
 }
 
-// shared is whether the line of its package stands for the file at rel.
-func (r *reading) shared(rel string) bool {
-	p, _ := r.venvs.Package(rel, false)
+// shared is whether the line of its package stands for c.
+func (r *reading) shared(c *pathChange) bool {
+	p, _ := r.packageOf(c)
 	g := r.groups[p.Dir]
 	return g != nil && g.sum != nil
 }
@@ -215,7 +221,7 @@ func (r *reading) readPackages() error {
 			return err
 		}
 	}
-	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.added+g.changed+g.deleted == 0 })
+	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.changes() == 0 })
 	slices.SortFunc(gs, func(a, b *group) int { return strings.Compare(a.Dir, b.Dir) })
 	p.highRisk = p.notShown + int64(len(gs))
 	for _, g := range gs {
