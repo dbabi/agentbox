@@ -57,7 +57,7 @@ func newDeployRig(t *testing.T) *deployRig {
 }
 
 // withDeploy gives the rig what a deploy binds from: a content store, one base system.info lists, by ref and config
-// digest, and a context in ws/ctx, the rig's claude's workspace.
+// digest, and a context in ws/ctx, the rig's claude's workspace, on a box with 16 GiB of RAM.
 func (g *gitRig) withDeploy(t *testing.T, ws string) (casDir, base, cfg string) {
 	t.Helper()
 	casDir = g.withCAS(t)
@@ -71,7 +71,15 @@ func (g *gitRig) withDeploy(t *testing.T, ws string) (casDir, base, cfg string) 
 		}
 	}
 	writeContext(t, filepath.Join(ws, "ctx"), base, nil)
+	g.setRAM(t, 16<<20)
 	return casDir, base, cfg
+}
+
+// setRAM is the box's RAM from here on, in kB.
+func (g *gitRig) setRAM(t *testing.T, kb int) {
+	t.Helper()
+	g.s.cfg.MemInfo = filepath.Join(g.dir, "meminfo")
+	must(t, os.WriteFile(g.s.cfg.MemInfo, fmt.Appendf(nil, "MemTotal:       %d kB\nMemFree:          204800 kB\n", kb), 0o600))
 }
 
 // context writes the context at rel in claude's workspace (writeContext).
@@ -378,6 +386,55 @@ func TestDeployNearFull(t *testing.T) {
 	g.s.casAlert.mu.Unlock()
 	if d.Code != "NEEDS_SIGNATURE" || alerted {
 		t.Errorf("%s; cas_full alerted %v", d.JSON(), alerted)
+	}
+}
+
+// ramFor is the least RAM, in MiB steps of kB, on which rootd holds n live apps.
+func ramFor(n int) int {
+	for kb := 0; ; kb += 1 << 10 {
+		if accounts.MaxApps(uint64(kb)<<10) == n {
+			return kb
+		}
+	}
+}
+
+// #926: a box holds as many live apps as its RAM gives each a part a deploy works in. With that many live, a new app's
+// deploy is CAP_REACHED{live_apps} before anything is read or kept: no row, no copy, no app. It names the limit and the
+// command that makes room. A redeploy of an app the box has asks as ever, and so does a new app's deploy once an app is
+// gone. A box whose RAM rootd can't read takes no new app.
+func TestDeployAppLimit(t *testing.T) {
+	g := newDeployRig(t)
+	live, err := accounts.LiveApps(g.s.db)
+	must(t, err)
+	g.setRAM(t, ramFor(live))
+	rows := g.n(t, `SELECT count(*) FROM pending`)
+	for _, rel := range []string{"ctx", "nosuch"} { // the box is full, whatever the context holds
+		d := denialOf(t, "app.deploy", map[string]any{"app": "web", "context": rel}, g.deploy(g.startTaskID(t), "web", rel, "run"))
+		if d.Code != "CAP_REACHED" || d.What != "live_apps" || d.Next != ops.Human || d.Limit == nil || *d.Limit != int64(live) || d.Remedy[0].Admin != "agentbox app remove" {
+			t.Errorf("a new app on a full box: %s", d.JSON())
+		}
+	}
+	if n, _ := accounts.LiveApps(g.s.db); n != live || len(g.stored(t)) != 0 || g.n(t, `SELECT count(*) FROM pending`) != rows || g.n(t, `SELECT count(*) FROM cas_reservations`) != 0 {
+		t.Errorf("the refusals left %d apps, %v in cas/, %d rows", n, g.stored(t), g.n(t, `SELECT count(*) FROM pending`)-rows)
+	}
+	asks := func(name, app string) {
+		t.Helper()
+		d := denialOf(t, "app.deploy", nil, g.deploy(g.startTaskID(t), app, "ctx", "run"))
+		if d.Code != "NEEDS_SIGNATURE" {
+			t.Errorf("%s: %s", name, d.JSON())
+		}
+		if _, err := g.s.db.Exec(`UPDATE pending SET state='denied', reason='ASK_DENIED', plaintext=NULL WHERE id=?`, d.ID); err != nil { // its CAS slot
+			t.Fatal(err)
+		}
+	}
+	asks("a redeploy on a full box", "other")
+	if _, err := g.s.db.Exec(`UPDATE apps SET state='retired' WHERE name='claude'`); err != nil {
+		t.Fatal(err)
+	}
+	asks("a new app once one is gone", "web")
+	must(t, os.Remove(g.s.cfg.MemInfo))
+	if d := denialOf(t, "app.deploy", nil, g.deploy(g.startTaskID(t), "web", "ctx", "run")); d.Code != "EFFECT_FAILED" || d.What != "" {
+		t.Errorf("a new app on a box of unknown RAM: %s", d.JSON())
 	}
 }
 

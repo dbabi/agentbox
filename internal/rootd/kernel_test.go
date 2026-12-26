@@ -29,7 +29,7 @@ type kernelRig struct {
 
 func newKernelRig(t *testing.T) *kernelRig {
 	t.Helper()
-	r := &kernelRig{osSim: newOSSim(t), t0: time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)}
+	r := &kernelRig{osSim: newOSSim(t), t0: listsAt.Add(time.Minute)}
 	r.c = r.clocked()
 	r.s.tasks.kernel, r.s.tasks.alert, r.s.tasks.boot = r.s.kernelWhy, r.s.cfg.Alert, "boot-1"
 	r.s.osp.snap, r.s.osp.idx, r.s.osp.dates = nil, nil, nil
@@ -141,7 +141,7 @@ func TestKernelStale(t *testing.T) {
 		t.Errorf("os.status's kernelLag: %s", lag)
 	}
 	st := r.s.kernelStatus()
-	if st["running"] != genKernel || st["newest"] != "7.0.0-56" || st["daysBehind"] != int64(14) || st["lists"] != "2027-01-03T04:14:24Z" || st["agents"] != r.s.kernelWhy() {
+	if st["running"] != genKernel || st["newest"] != "7.0.0-56" || st["daysBehind"] != int64(14) || st["lists"] != r.c.now().UTC().Format(time.RFC3339) || st["agents"] != r.s.kernelWhy() {
 		t.Errorf("status's kernel section: %v", st)
 	}
 

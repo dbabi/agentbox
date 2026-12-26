@@ -461,10 +461,12 @@
         "image_user",
         "image_workdir",
         "kernel_floor",
+        "live_apps",
         "llm",
         "llm_vendor",
         "login",
         "max_tokens",
+        "memory",
         "memory_bytes",
         "memory_rows",
         "memory_writes_task",
@@ -795,6 +797,7 @@
         "gh_reads_hour": "human",
         "header_bytes": "fix",
         "header_timeout": "retry",
+        "live_apps": "human",
         "memory_bytes": "human",
         "memory_rows": "human",
         "memory_writes_task": "human",
@@ -840,7 +843,8 @@
         "image_label": "fix",
         "image_layers": "fix",
         "image_user": "fix",
-        "image_workdir": "fix"
+        "image_workdir": "fix",
+        "memory": "fix"
       }
     },
     "EGRESS_DIAL_FAILED": {

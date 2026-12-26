@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and nightly updates are not built yet. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and the box can update itself at night. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -26,7 +26,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, the local models and decide's risk check; the rest is designed | 7 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory | Designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
@@ -85,7 +85,7 @@ These eight rules shape the whole design.
 2. **Agents never change the running OS.**
    OS changes are installed offline into a copy of the OS, called a generation.
    The box boots the new generation once, and keeps it only if a health check passes.
-   *Built for package changes, by the admin (milestone 1) and by agents (milestone 7), and for unit changes and rollbacks (milestone 7). Nightly updates are designed (milestone 7).*
+   *Built for package changes, by the admin (milestone 1) and by agents (milestone 7), and for unit changes, rollbacks and nightly updates (milestone 7).*
 3. **No network for agents or apps.**
    Task containers have no network at all.
    Traffic leaves only through the task's own Unix sockets, to the brokers.
@@ -197,10 +197,11 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   The trial's own records and the package lists are in `/var/lib/agentbox/os/`. A change's `.deb` files are in the content store.
 - rootd starts every unit that writes to `/bootpart`, GRUB's files included: its own sandbox can't write there.
   After a fallback, or when `grubenv` was emptied, it starts one that puts the boot files right.
+- *Built (milestone 7):* `agentbox os update` upgrades every package, the ones that no other change may touch included.
+  With a policy that you signed, the box does it by itself at night, between 03:00 and 06:00 ([Generations and Updates](Generations-and-Updates.md#update-the-os)).
 - *Built (milestone 7):* shim and GRUB are on the EFI system partition, or in a BIOS disk's boot area, which all generations share.
   A commit writes a new version of either only for a change that you signed.
   On UEFI, the old one stays until the new one has started the box ([Generations and Updates](Generations-and-Updates.md#the-boot-loader)).
-  No change can bring a new shim or GRUB until nightly updates are built, since both are protected packages.
 
 On the box, as its admin:
 
@@ -273,13 +274,8 @@ They are not on the disk, where they would sit outside every quota.
 
 - **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop, as an admin's `agentbox os plan` does. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
 - **Unit changes and rollbacks** (*built, milestone 7*). An agent may also request `os.unit.enable` and `os.unit.disable`, which change one systemd unit in a new generation, and `os.rollback`, which boots an older one. They need the same signature, and take the same trial ([units](Generations-and-Updates.md#enable-or-disable-a-unit), [rollbacks](Generations-and-Updates.md#roll-back-to-an-older-generation)).
-- **A protected floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. `os.unit` operations can't touch protected units, such as `nftables.service`, `ssh.service` and agentbox's own. rootd refuses such a request before a human sees it.
+- **A protected floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. `os.unit` operations can't touch protected units, such as `nftables.service`, `ssh.service` and agentbox's own. rootd refuses such a request before a human sees it. Only `os.update` upgrades protected packages, and no agent can request it.
 - **A limit on the kernel's age** (*built, milestone 7*). All tasks share one kernel. The box alerts you once it is 7 days behind Ubuntu's newest signed one, and past 14 days it starts no new task. Each release also names the oldest kernel its agents may run on. After a boot into an older one, such as a fallback, the agents stay stopped ([An old kernel](Generations-and-Updates.md#an-old-kernel)).
-
-### Designed parts of the OS layer
-
-- **Nightly `os.update`** (milestone 7). It runs unsigned only if the whole change stays inside a signed update policy. Today no update runs on its own: the seed masks apt's daily timers.
-  Until it is built, `agentbox os update` answers `FLOOR_NEVER`.
 
 ## The services
 
@@ -578,6 +574,7 @@ Each service runs as its own Linux user, with only the access it needs.
   If the workspace holds a nested subvolume, the task does not start (`NESTED_SUBVOLUME`), and rootd taints the workspace.
   A snapshot whose audit records fail is deleted, so undo never restores it.
 - rootd keeps the last 5 of these per agent and deletes older ones, but not one that an open restore names.
+  Tasks that another task started have 5 of their own, so the work that agents send each other never uses up your undo points.
   It never deletes other snapshots, such as the one an undo takes.
 - `agentbox task undo --task <id>` asks to put the workspace back as it was when that task started.
   It changes nothing yet. It prints a pending id, and an approver signs it on the laptop with `agentbox approve <id>`.
@@ -817,6 +814,12 @@ OpenAI offers no long-lasting token for a personal plan. So a `codex` session us
 - An app can be exposed on the tailnet only ([below](#apps-on-your-tailnet)).
   Exposure to the LAN is out of scope for v1.
 - App images build offline, from a content-addressed snapshot of the build context.
+- The apps share 15% of the box's memory in equal parts, and an app's builds run in its own part.
+  If a build needs more than the running app leaves it, the deploy fails with `EFFECT_FAILED` and `memory`. The app runs on.
+- A new app makes every part smaller at once, so an app already past its new part is ended.
+- On a slow disk, such as an SD card, a deploy waits for the disk so that it doesn't run out of memory. The running app can answer more slowly meanwhile.
+- Each part is at least 72 MiB, enough to deploy a small app. So a box with 4 GB of RAM holds eight apps, or seven if its firmware keeps more of the RAM.
+  The deploy of one more is refused with `CAP_REACHED`, before anything changes. `agentbox app remove` makes room.
 - A build starts from a base on an allowlist that only a human edits, `agentbox app base add|remove|list`.
   Each base is pinned by digest. rootd fetches it, checks every blob, the manifest, the config and its labels, and only then keeps it.
   The box starts with one base, the task image's `ubuntu:26.04`, and `system.info` tells an agent which bases are ready.
@@ -854,7 +857,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). The operations of milestone 8 are in the registry too, with their argument checks and approval templates, and none of them runs yet. [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are designed. Their operations are in the registry too, with their argument checks and approval templates, and none of them runs yet. [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -971,7 +974,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ### Root's own OS changes
 
-An admin asks for an OS change with `agentbox os plan`, `os unit` or `os rollback`, and an approver signs it on the laptop.
+An admin asks for an OS change with `agentbox os plan`, `os unit`, `os rollback` or `os update`, and an approver signs it on the laptop.
 Root can change the box anyway, so `sudo agentbox os apply` needs no signature: rootd runs the change at once.
 It takes the same path as a signed one, with the same protected packages and units, build, trial and health check.
 Each one leaves an alert in the audit log and sends one ntfy alert.
@@ -1046,11 +1049,15 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
   On the box, `agentbox egress allow [--agent <name>] <host>:<port>` asks for one agent's list, or for `common.list` with no `--agent`. It prints the pending id that `agentbox approve` takes on the laptop.
   A host already on the agent's lists answers `alreadyAllowed`, with no ask.
 - `agentbox egress remove [--agent <name>] <host>:<port>` takes an entry off at once, with no signature.
+- A task that another agent's task started reaches a host only if every agent above it may reach the host too, by its own list or by `common.list`.
+  Otherwise an agent with a short list could have another agent send its data on.
+  When only an agent above lacks the host, the refusal is `EGRESS_NOT_ALLOWLISTED` with the word `chain`, and nothing that the task asks for changes it.
+  A person opens the host to such a task by adding it to the list of each agent that lacks it.
 - For each connection, the proxy checks the allowlist, gets addresses from rootd and connects.
   It records the connection with auditd before any byte flows.
   The log gets at most one record a minute for each host, with the number of connections.
 - It follows no redirects, and it does not intercept TLS.
-- An open connection lasts only while the agent's lists allow its host.
+- An open connection lasts only while the lists of the task's agent, and of every agent above it, allow its host.
   Every 5 s the proxy reads the lists again.
   It then closes an agent's connections to a host its own list dropped, even if another agent's list still names it.
 - All traffic through the proxy taints the task.
@@ -1063,7 +1070,7 @@ Built today (milestone 5): the proxy and its Go module cache.
 Milestone 7 adds the apps' sockets.
 Each task's socket takes one request per connection.
 A CONNECT to an IP address, an unlisted name or an LLM vendor host is refused before rootd is asked.
-rootd re-checks the agent's list and resolves the name.
+rootd re-checks the lists and resolves the name.
 A private, special-purpose or LAN answer refuses the whole name.
 The proxy dials only rootd's addresses, within one 10 s budget, and auditd acknowledges the task's taint before the tunnel opens.
 A plain HTTP request is refused.
@@ -1087,6 +1094,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 
 - The proxy keeps one store of Go module files for each agent whose allowlist has `proxy.golang.org:443` and `sum.golang.org:443`.
   It is `/var/lib/agentbox/data/cache/<agent>`, a btrfs subvolume with its own size limit, and tasks can't write it.
+  A task that another agent's task started is served only if both hosts are open to it.
 - Inside each task, a filter on `127.0.0.1:8083` is the first `GOPROXY` entry.
   It passes only exact `.info`, `.mod` and `.zip` requests.
   Lists, `@latest`, checksum lookups and private paths get its own `404`, so `go` asks `proxy.golang.org` through the tunnel.
@@ -1301,7 +1309,9 @@ The source is what tainted the workspace first, such as a host or a task of anot
 
 ## The agent bus
 
-**Status:** Designed (milestone 8). The table that keeps each task's prompt, state and answer is built. The claim board (issue #971) and leases (issue #972) come after the bus.
+**Status:** Designed (milestone 8), and built in part: a task can list the box's agents by name (`bus.agents.list`), and rootd's checks of a send, below, are built.
+No task can send work yet. That needs agentboxd's part (issue #33).
+The table that keeps each task's prompt, state and answer is built. The claim board (issue #971) and leases (issue #972) come after the bus.
 
 - Agents hand work to each other over an internal bus.
   Its objects follow the A2A v1 shapes: Task, Message and AgentCard.
@@ -1310,10 +1320,19 @@ The source is what tainted the workspace first, such as a host or a task of anot
 - Humans start top-level tasks through rootd's admin socket.
 - A parent task can send a task to a named agent (`to:`), or post it to a claim board (`skills:`).
   On the board, exactly one agent with the right skill claims it.
-- Limits: at most 4 hops, no cycles, at most 5 children per task, and a 2-hour default deadline.
-  Budgets apply per trace, so a fan-out is capped as a whole.
+- rootd checks the limits of a send itself, because agentboxd reads what agents write and may be compromised:
+  - A chain has at most 4 hops below its first agent.
+  - No agent sends work back to an agent above it. A task may send work to its own agent.
+  - A task has at most 5 children in its whole life. One that ended or was canceled still counts.
+    Only the removal of an agent frees the places of tasks that it hadn't started.
+  - One agent runs at most 8 tasks of the same trace at once. A trace is a first task and everything started below it.
+  - A child's deadline is the one its parent asks for, but never later than the parent's own or 2 hours from now. A send that leaves it less than 10 seconds is refused.
+- A child gets no asks for approval unless its parent gives it some of its own, and they never come back.
+  Only a task in a chain that a person started can give any.
+- Budgets apply per trace, so a fan-out is capped as a whole.
 - For operations with side effects, rights intersect across the whole chain.
   A child can never do more than any of its ancestors.
+  That holds for [the hosts it reaches](#the-proxy) too.
 - rootd records each task's origin and chain.
   agentboxd strips any `agentbox.dev/*` metadata that an agent supplies, so provenance can't be forged that way.
 - Leases give agents mutual exclusion.

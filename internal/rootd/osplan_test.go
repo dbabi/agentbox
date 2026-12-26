@@ -37,6 +37,7 @@ type osUnits struct {
 	mu     sync.Mutex
 	runs   map[string]int
 	pkgs   map[string]string
+	sims   map[string]string                // what an upgrade and a full unit say apt would change
 	plans  map[string][2]string             // words joined by a space: sim.txt, uris.txt
 	vers   map[string][2]string             // a word's version and .deb bytes for the plan it makes
 	snap   func(etc string) []osplan.Source // the sources of a unit on an image's base, by its apt config dir; nil: the host's (#758)
@@ -45,7 +46,7 @@ type osUnits struct {
 	words  []string                         // the last debs unit's words
 	reinst []string                         // the mode of each unit with --reinstall
 	hold   chan struct{}                    // a lists unit waits for it to close
-	date   string                           // each InRelease's Date, "" for one of 19 December 2026
+	date   string                           // each InRelease's Date, "" for listsAt
 	fail   error
 }
 
@@ -168,6 +169,8 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	switch u.Mode {
 	case osplan.ModeLists:
 		r.lists(filepath.Join(u.Work, "state", "lists"), srcs)
+	case osplan.ModeUpgrade, osplan.ModeFull:
+		os.WriteFile(filepath.Join(u.Work, osplan.SimFile), []byte(r.sims[u.Mode]), 0o644)
 	case osplan.ModePlan:
 		inst, err := gens.Installed(status)
 		if err != nil {
@@ -216,6 +219,9 @@ func (r *osUnits) unit(u osplan.Unit) error {
 	return nil
 }
 
+// listsAt is an hour before the tests began. rootd alerts about lists that are over listsStale old, so a fixed Date ran out.
+var listsAt = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+
 // lists writes the lists of pkgs from srcs into dir, as apt names them.
 func (r *osUnits) lists(dir string, srcs []osplan.Source) {
 	for _, s := range srcs {
@@ -229,7 +235,7 @@ func (r *osUnits) lists(dir string, srcs []osplan.Source) {
 			fmt.Fprintf(&sums, " %s %d %s\n", sha(body), len(body), p)
 			os.WriteFile(filepath.Join(dir, osplan.ListName(s, p)), []byte(body), 0o644)
 		}
-		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, "Sat, 19 Dec 2026  3:57:29 UTC"), sums.String())
+		rel := fmt.Sprintf("Suite: %s\nDate: %s\nSHA256:\n%s", s.Dist(), cmp.Or(r.date, listsAt.Format(time.RFC1123)), sums.String())
 		os.WriteFile(filepath.Join(dir, osplan.ListName(s, "InRelease")), []byte(rel), 0o644)
 	}
 }

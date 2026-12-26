@@ -101,7 +101,8 @@ func sigBase(receivedAt int64, receipt time.Time) time.Time {
 // the epochs Cedar's context read (#639), the standing push policy and the outcome; a push that runs reads GitHub first
 // (§5.3), and replies by receipt plus agentboxd's wait less replyMargin (#605). ask.quote, ask.batch and ask.status
 // leave for their handlers after the args: a quote prices each of its items with this order from the vendor host
-// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go).
+// (bindOp) to the outcome, with no push policy (quote.go), and a batch's admission binds each member (batch.go). An op of
+// server.handlers leaves after the quota fence, for a check of Cedar's outcome and of the epochs of its own (#953).
 // Nothing before the outcome makes a P, an INTENT or a lookup the order puts later.
 func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, digest string, items []cedarOutcome, label *ops.Label) reply {
 	row, ended := s.liveTask(r.Task, r.Agent, r.Name)
@@ -141,10 +142,16 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	if o.Name == "system.info" {
 		return s.systemInfo(cedar, digest) // rootd's own read of the release and the checked bases: no INTENT (#173)
 	}
+	if o.Name == "bus.agents.list" {
+		return s.busAgents(cedar, digest) // rootd's own read of its agents: no INTENT (#953)
+	}
 	if o.Class != ops.Read {
 		if rep := s.fenceDeny(o.Name); rep != nil {
 			return rep
 		}
+	}
+	if h := s.handlers[o.Name]; h != nil {
+		return h(row, args, cedar, digest)
 	}
 	bo, rep := s.bindOp(o, row, args, cedar, digest, false, receipt, r.ResolveOnly)
 	if bo.c != nil {
@@ -306,26 +313,35 @@ func (s *server) pendingID() string {
 	return ids.New(ids.Pending)
 }
 
-// run is a read the floor lets run (§5.2): INTENT with the audit classes applied, bound to the effective taint epochs,
-// auditd's ACK, the read, RESULT. moved reports an INTENT auditd NACKed because an epoch moved since the taint read:
-// nothing ran, and the floor answers BUSY.
-func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep reply, moved bool) {
+// intent writes the INTENT of p, an op with no pending row (§5.2), with the audit classes applied and bound to the
+// effective taint epochs, and waits for auditd's ACK. moved reports one auditd NACKed because an epoch moved since the
+// taint read, which the floor answers BUSY; rep is the denial of any other INTENT with no ACK. Nothing may run after either.
+func (s *server) intent(o ops.Op, p pendingP) (id string, rep reply, moved bool) {
 	logged := ops.Classify(o.Args, p.args)
 	if s.cfg.RawAudit {
 		logged = p.args // AGENTBOX_TEST_AUDIT_RAW: a producer that forgot its classes; the sink must NACK it
 	}
-	id := ids.New(ids.Op)
+	id = ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "gate", "args": logged,
 		"agent": p.Agent, "task": p.Task, "chain": p.Chain, "taintEpochs": p.TaintEpochs, "ts": time.Now().UnixMilli()}); err != nil {
 		log.Printf("%s %s task %s: INTENT not ACKed, nothing ran: %v", id, o.Name, p.Task, err)
 		var nack *auditNACK
 		if errors.As(err, &nack) && nack.code == audit.CodeStale {
-			return nil, true
+			return "", nil, true
 		}
 		if errors.As(err, &nack) && nack.code == audit.CodeBadRecord {
-			return deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record"), false // a rootd bug: a human must look
+			return "", deny(floor(ops.EffectFailed, "", o.Name), "audit.bad_record"), false // a rootd bug: a human must look
 		}
-		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
+		return "", deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_ack"), false
+	}
+	return id, nil, false
+}
+
+// run is a read the floor lets run (§5.2): its INTENT (intent), the read, RESULT. moved is intent's: nothing ran.
+func (s *server) run(o ops.Op, p pendingP, eff func(id string) effectOut) (rep reply, moved bool) {
+	id, rep, moved := s.intent(o, p)
+	if rep != nil || moved {
+		return rep, moved
 	}
 	out := eff(id)
 	res := map[string]any{"type": "RESULT", "opId": id, "status": "executed"}
@@ -754,15 +770,17 @@ var executors = map[string]executor{
 	"repo.push": gitOp{"repo.push"}, "gh.pr.create": gitOp{"gh.pr.create"}, "gh.pr.comment": gitOp{"gh.pr.comment"},
 	"gh.issue.comment": gitOp{"gh.issue.comment"}, "repo.merge": gitOp{"repo.merge"}, "repo.create": repoCreate{},
 	"approver.add": approverExec{}, "passkey.confirm": passkeyConfirmExec{}, "push.policy.set": pushPolicyExec{}, // human-started P (#24, #353, #303)
-	"net.allow_domain": egressOp{},  // an agent's ask, or a human-started P (#359)
-	"app.deploy":       appDeploy{}, // the bind (#747), then the build (#748)
+	"update.policy.set": updatePolicyExec{}, // a human-started P (#744)
+	"net.allow_domain":  egressOp{},         // an agent's ask, or a human-started P (#359)
+	"app.deploy":        appDeploy{},        // the bind (#747), then the build (#748)
 	// an agent's own app's pod, Safe and unsigned (§5.3, apprun.go)
 	"app.start": appRunExec{}, "app.stop": appRunExec{}, "app.restart": appRunExec{},
 	"app.rollback": appRollback{}, "app.remove": appRemove{}, // an agent's ask, and agentbox app remove's human-started P (#752)
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// their binder plans the closure (#739); their effect builds it as a generation and reboots into its trial (#29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
-	"workbench.add_package": benchAdd{}, // plans on the agent's image (#758), and builds the next one of it
+	"os.update":             osUpdate{osPkg{"os.update"}}, // a human-started P, root's own, and the nightly's under the update policy (#744)
+	"workbench.add_package": benchAdd{},                   // plans on the agent's image (#758), and builds the next one of it
 	// a new generation with one unit enabled or disabled, and a kept one, each booted as a trial the same way (#743)
 	"os.unit.enable": osUnitOp{"enable"}, "os.unit.disable": osUnitOp{"disable"}, "os.rollback": osRollback{},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
@@ -829,14 +847,14 @@ type effectOut struct {
 	err     error // for the journal only
 }
 
-// effectOf is a Go effect's end: an *effectDenial keeps its own code and detail, any other error is EFFECT_FAILED.
+// effectOf is a Go effect's end: an *effectDenial keeps its own code and detail, any other error is EFFECT_FAILED (failWhat).
 func effectOf(op string, out map[string]any, err error) effectOut {
 	var ed *effectDenial
 	switch {
 	case errors.As(err, &ed):
 		return effectOut{d: ed.d, detail: ed.detail, err: err}
 	case err != nil:
-		return effectOut{d: floor(ops.EffectFailed, "", op), err: err}
+		return effectOut{d: floor(ops.EffectFailed, failWhat(err), op), err: err}
 	}
 	return effectOut{out: out}
 }

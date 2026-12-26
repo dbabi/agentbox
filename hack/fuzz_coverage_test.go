@@ -86,12 +86,14 @@ var m7Fuzz = []string{
 	"agentbox/internal/rootd FuzzRequest",
 	"agentbox/internal/rootd FuzzRootdDeny",
 	"agentbox/internal/rootd FuzzServeApps",
+	"agentbox/internal/rootd FuzzUpdatePolicy",
 	"agentbox/internal/rootd/attach FuzzFilter",
 	"agentbox/internal/rootd/attach FuzzInPack",
 	"agentbox/internal/rootd/gens FuzzDefaultRoute",
 	"agentbox/internal/rootd/gens FuzzEndState",
 	"agentbox/internal/rootd/gens FuzzInstallDevices",
 	"agentbox/internal/rootd/gens FuzzParseSim",
+	"agentbox/internal/rootd/gens FuzzRecordedDrivers",
 	"agentbox/internal/rootd/gens FuzzServiceSnapshotName",
 	"agentbox/internal/rootd/gens FuzzUnitExecs",
 	"agentbox/internal/rootd/osfloor FuzzParseStatus",
@@ -112,8 +114,10 @@ var m8Fuzz = []string{
 	"agentbox/internal/approval FuzzParseP",
 	"agentbox/internal/audit FuzzHandle",
 	"agentbox/internal/budgets FuzzParse",
+	"agentbox/internal/dial FuzzParseReply",
 	"agentbox/internal/gate FuzzAppControl",
 	"agentbox/internal/gate FuzzCall",
+	"agentbox/internal/gate FuzzConnAdmission",
 	"agentbox/internal/gate FuzzControl",
 	"agentbox/internal/mcp FuzzServe",
 	"agentbox/internal/ops FuzzBatchArgs",
@@ -125,6 +129,8 @@ var m8Fuzz = []string{
 	"agentbox/internal/ops FuzzParseDenial",
 	"agentbox/internal/ops FuzzQuoteReply",
 	"agentbox/internal/ops FuzzStatusReply",
+	"agentbox/internal/proxy/gocache FuzzSumdb",
+	"agentbox/internal/proxy/gocache FuzzZip",
 	"agentbox/internal/render FuzzRender",
 	"agentbox/internal/rootd FuzzBuildP",
 	"agentbox/internal/rootd FuzzRequest",
@@ -184,7 +190,8 @@ func TestFuzzCoverage(t *testing.T) {
 	if !regexp.MustCompile(`socks := \[\]string\{[^}\n]*\bsockGate\b`).Match(body[1]) {
 		t.Error("internal/rootd's FuzzRequest sends no line to rootd.sock (sockGate)")
 	}
-	for _, s := range []string{`"cedar":`, `"taintEpochs":{`, `"itemsCedar":[`, `"membersCedar":[`, `"name":"ask.quote"`, `"name":"ask.batch"`, `"name":"ask.status"`} {
+	for _, s := range []string{`"cedar":`, `"taintEpochs":{`, `"itemsCedar":[`, `"membersCedar":[`, `"name":"ask.quote"`, `"name":"ask.batch"`, `"name":"ask.status"`,
+		`"name":"bus.agents.list"`, `"name":"bus.task.send"`} {
 		if !strings.Contains(string(body[1]), s) {
 			t.Errorf("internal/rootd's FuzzRequest has no seed with %s", s)
 		}

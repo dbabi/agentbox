@@ -62,7 +62,7 @@ const (
 
 // The caps on what an archive or a pull may hold (#173): a JSON blob is at most maxJSON, a layer entry's name at most
 // maxName bytes and maxDepth components, the layers at most maxUnpacked bytes in all once ungzipped; a manifest names
-// at most MaxLayers layers, each blob at most MaxBlob bytes and all of them at most MaxTotal.
+// at most MaxLayers layers, and a pull's are at most MaxBlob bytes each and MaxTotal in all.
 const (
 	maxName   = 4096
 	maxDepth  = 64
@@ -320,7 +320,7 @@ func check(p string) (Image, error) {
 }
 
 // readManifest reads an OCI image manifest's own bytes (#173): OCI types only, a config of at most maxJSON bytes and 1
-// to MaxLayers layers of tar or gzip, within MaxBlob each and MaxTotal in all, and annotations in the allowlist.
+// to MaxLayers layers of tar or gzip, and annotations in the allowlist.
 func readManifest(mb []byte) (manifest, error) {
 	var m manifest
 	if err := strict(mb, &m); err != nil || m.SchemaVersion != 2 || m.MediaType != manifestType || m.Config.MediaType != configType ||
@@ -336,16 +336,12 @@ func readManifest(mb []byte) (manifest, error) {
 	if err := annotations(m.Config.Annotations, allowedBlob); err != nil {
 		return manifest{}, err
 	}
-	var total int64
 	for i, l := range m.Layers {
 		if l.MediaType != layerTar && l.MediaType != layerGzip {
 			return manifest{}, refuse(BadArchive, "layer %d media type %.80q: want an OCI tar or tar+gzip layer", i, l.MediaType)
 		}
-		if !reDigest.MatchString(l.Digest) || l.Size < 0 || l.Size > MaxBlob {
-			return manifest{}, refuse(BadArchive, "layer %d descriptor %.80s of %d bytes: want a sha256 digest and at most %d bytes", i, l.Digest, l.Size, int64(MaxBlob))
-		}
-		if total += l.Size; total > MaxTotal {
-			return manifest{}, refuse(BadArchive, "the layers are over %d bytes in all", int64(MaxTotal))
+		if !reDigest.MatchString(l.Digest) || l.Size < 0 {
+			return manifest{}, refuse(BadArchive, "layer %d descriptor %.80s of %d bytes: want a sha256 digest and a size", i, l.Digest, l.Size)
 		}
 		if err := annotations(l.Annotations, allowedBlob); err != nil {
 			return manifest{}, err
@@ -376,14 +372,19 @@ type Blob struct {
 }
 
 // ParseManifest checks an OCI image manifest's bytes as ArchiveCheck does (readManifest), so a pull refuses it before
-// any blob, and returns its config's blob, then each layer's.
+// any blob, and returns its config's blob, then each layer's. The layers are within MaxBlob each and MaxTotal in all: an
+// app's saved image, whose layers are not gzipped (#926), may be larger, up to maxUnpacked.
 func ParseManifest(mb []byte) ([]Blob, error) {
 	m, err := readManifest(mb)
 	if err != nil {
 		return nil, err
 	}
 	out := []Blob{{m.Config.Digest, m.Config.Size}}
-	for _, l := range m.Layers {
+	var total int64
+	for i, l := range m.Layers {
+		if total += l.Size; l.Size > MaxBlob || total > MaxTotal {
+			return nil, refuse(BadArchive, "layer %d of %d bytes: at most %d a layer and %d in all", i, l.Size, int64(MaxBlob), int64(MaxTotal))
+		}
 		out = append(out, Blob{l.Digest, l.Size})
 	}
 	return out, nil

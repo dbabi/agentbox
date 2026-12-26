@@ -16,7 +16,7 @@ At the time of writing:
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
-- There are no automatic security updates: apt's daily timers are masked. Packages do not change on their own. To change one, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. This wiki gives the binary's full path on the box, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. The name `agentbox` alone works too. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH. The box alerts you once its kernel is 7 days behind Ubuntu's newest. Past 14 days it starts no new task ([what to do](Generations-and-Updates.md#get-a-newer-kernel)).
+- Security updates are not automatic by default: apt's daily timers are masked. You can sign a policy that lets the box [update itself at night](Generations-and-Updates.md#at-night). To change a package, an admin runs `agentbox os plan` on the box, then signs the change on the laptop with `agentbox approve`. This wiki gives the binary's full path on the box, for example `/var/lib/agentbox/current/bin/agentbox os plan --install <pkg>`. The name `agentbox` alone works too. The box alerts you once its kernel is 7 days behind Ubuntu's newest. Past 14 days it starts no new task ([what to do](Generations-and-Updates.md#get-a-newer-kernel)).
 - An installed box cannot update its agentbox release. A new release means a reinstall.
 
 ### Which agents run in it?
@@ -96,7 +96,7 @@ OneCLI and Agent Vault are gateways: proxies that hold the real keys and add the
 2. **Choose what waits for you.** OneCLI can hold a request for up to 3 minutes while you decide. If nobody answers, it isn't sent. A new service starts as "Always allow", so nothing waits until you set that up.
 3. **Look after the machine.** Disk encryption, OS updates and a way back after a bad update are up to you.
 
-agentbox is built to do all three on a machine that only agents use, but it is not ready yet. For now, you start or approve each OS change yourself, and nothing updates the kernel for you.
+agentbox is built to do all three on a machine that only agents use, but it is not ready yet.
 
 Don't start with Agent Vault. Its docs say that it is no longer maintained, and send everyone to a newer product of its maker, Infisical.
 
@@ -150,7 +150,7 @@ btrfs makes OS generations cheap. It also keeps the OS and your data apart, in o
 - ntfy and Tailscale keep their state in two more subvolumes. If a change of either package fails its trial, both get their state from before the trial back ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
 - All subvolumes share one pool with zstd compression. In the encrypted modes, that pool sits inside one LUKS2 volume.
 - btrfs quotas keep a disk reserve: one parent quota group, `2/0`, caps every store agents and apps can fill, so the OS and agentbox's control state always have room (built in milestone 2). Each agent also gets its own quota group under `2/0`, with its own limit (built in milestone 4).
-- Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` makes a restore of the workspace from it, which runs once an approver signs it on the laptop (built).
+- Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` makes a restore of the workspace from it, which runs once an approver signs it on the laptop (built). The last 5 snapshots of each agent stay. Tasks that another task started have 5 of their own, so they never use up your undo points.
 
 The power-cut test harness replays the VM disk at each flush. It runs `btrfs check --readonly` on every replayed state. At the time of writing, every checked state passed. Those checks ran only on an unencrypted (`none`) disk. The harness does not model writes that land out of order between flushes, torn (partly written) sectors, or disks that ignore flushes. [Testing and Gates](Testing-and-Gates.md) has the full list.
 
@@ -220,7 +220,7 @@ Yes, for the install and for package changes. The first boot also needs your rel
 | First boot | The release URL from the seed, over HTTPS, and the Ubuntu archive: the release's `install.sh` installs the `ntfy` package. Firstboot retries 60 seconds after each failure, with no limit. |
 | After first boot | ntfy reaches `ntfy.sh` on port 443, for phone push. The firewall lets `_ntfy` reach only the addresses rootd resolved for that name. |
 | A task's work | The hosts you allow for the brokers: the LLM vendors for the keys broker, GitHub for the git service, and each agent's allowlisted hosts for the egress proxy. The firewall lets each broker reach only the addresses rootd resolved for its names. |
-| A package change, and rootd's nightly maintenance at 03:00 | The Ubuntu archive and Tailscale's package repository, from short-lived `osbuild-fetch@` units that can't reach private addresses: their signed package lists, and the packages of an approved change. The build then installs them with no network. |
+| A package change, and rootd's nightly maintenance at 03:00 | The Ubuntu archive and Tailscale's package repository, from short-lived `osbuild-fetch@` units that can't reach private addresses: their signed package lists, and the packages of an approved change or a nightly update. The build then installs them with no network. |
 | Disk unlock at each boot | `tpm2+tang`: the Tang server on your LAN. `tpm2` and `none`: nothing. |
 
 Two more points:

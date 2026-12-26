@@ -43,7 +43,7 @@ func (e *Error) Error() string { return "dial " + e.What + ": " + e.Err.Error() 
 func (e *Error) Unwrap() error { return e.Err }
 
 // Resolve asks rootd on sock for host:port and returns its checked addresses in order. The proxy names the task it
-// resolves for; keys and git pass "". Any failure is a *resolve.Refused with one of the four reasons a broker maps to
+// resolves for; keys and git pass "". Any failure is a *resolve.Refused with one of the five reasons a broker maps to
 // its denial (§6.2 step 2): rootd's own, or unavailable when rootd can't be asked.
 func Resolve(ctx context.Context, sock, task, host string, port uint16) ([]netip.Addr, error) {
 	return Dialer{Sock: sock, Task: task}.resolve(ctx, host, port)
@@ -91,7 +91,7 @@ func parseReply(line []byte) ([]netip.Addr, error) {
 	}
 	if !rep.OK {
 		switch rep.Reason {
-		case resolve.NotAllowlisted, resolve.NonPublic, resolve.NoSuchName:
+		case resolve.NotAllowlisted, resolve.NotInChain, resolve.NonPublic, resolve.NoSuchName:
 			return nil, &resolve.Refused{Reason: rep.Reason}
 		}
 		return nil, &resolve.Refused{Reason: resolve.Unavailable, Detail: "rootd: " + rep.Reason}
