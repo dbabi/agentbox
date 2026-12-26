@@ -1,0 +1,129 @@
+package depreport
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// #955: which package a path belongs to, by its names, by whether a link is there, and by which directories are venvs.
+func TestPackage(t *testing.T) {
+	venvs := Venvs{"env-a": true, "node_modules": true, "node_modules/@scope": true, "node_modules/x/env": true, "vendor/github.com": true,
+		"env-a/lib/python3/site-packages": true, "env-a/lib/python3/site-packages/p": true, "env-a/vendor/env": true, "app/.git": true}
+	const loose = true
+	for _, c := range []struct {
+		path string // ends in "@" for a link
+		want Package
+	}{
+		// a tree is one of three kinds of directory, at any depth
+		{"src/app.js", Package{}},
+		{"env-b/lib/python3/site-packages/p/x.py", Package{}},
+		{"node_modules", Package{}}, // a file of that name
+		{"src/vendor", Package{}},
+		{"my-vendor/a/x.go", Package{}},
+		{"node_modules/a/index.js", Package{Eco: "npm", Name: "a", Dir: "node_modules/a"}},
+		{"web/ui/node_modules/a/lib/deep/index.js", Package{Eco: "npm", Name: "a", Dir: "web/ui/node_modules/a"}},
+
+		// npm: the first directory or link, or two names in a scope; every other file is the tree's
+		{"node_modules/.package-lock.json", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"node_modules/.bin/tsc@", Package{Eco: "npm", Name: ".bin", Dir: "node_modules/.bin"}},
+		{"node_modules/local@", Package{Eco: "npm", Name: "local", Dir: "node_modules/local"}},
+		{"node_modules/@scope/tool/index.js", Package{Eco: "npm", Name: "@scope/tool", Dir: "node_modules/@scope/tool"}},
+		{"node_modules/@scope/tool/lib/index.js", Package{Eco: "npm", Name: "@scope/tool", Dir: "node_modules/@scope/tool"}},
+		{"node_modules/@scope/tool@", Package{Eco: "npm", Name: "@scope/tool", Dir: "node_modules/@scope/tool"}},
+		{"node_modules/@scope/notes.txt", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"node_modules/@scope@", Package{Eco: "npm", Name: "@scope", Dir: "node_modules/@scope"}},
+		{"web/node_modules@", Package{Eco: "npm", Name: "node_modules", Dir: "web/node_modules"}}, // a link in the tree's place
+
+		// go: the first three directories, or fewer
+		{"vendor/modules.txt", Package{Eco: "go", Name: "vendor", Dir: "vendor"}},
+		{"vendor/README@", Package{Eco: "go", Name: "vendor", Dir: "vendor"}},
+		{"vendor/github.com/x.go", Package{Eco: "go", Name: "github.com", Dir: "vendor/github.com"}},
+		{"vendor/gopkg.in/yaml.v3/yaml.go", Package{Eco: "go", Name: "gopkg.in/yaml.v3", Dir: "vendor/gopkg.in/yaml.v3"}},
+		{"vendor/github.com/a/b/b.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "vendor/github.com/a/b"}},
+		{"cmd/vendor/github.com/a/b/c/d/d.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "cmd/vendor/github.com/a/b"}},
+		{"cmd/vendor@", Package{Eco: "go", Name: "vendor", Dir: "cmd/vendor"}},
+
+		// python: the first directory below site-packages/; the rest is the venv's, and what isn't below there is its own
+		{"env-a/lib/python3/site-packages/p/x.py", Package{Eco: "python", Name: "p", Dir: "env-a/lib/python3/site-packages/p"}},
+		{"env-a/lib/python3/site-packages/p/site-packages/q/x.py", Package{Eco: "python", Name: "p", Dir: "env-a/lib/python3/site-packages/p"}},
+		{"env-a/lib/python3/site-packages/p-1.dist-info/RECORD", Package{Eco: "python", Name: "p-1.dist-info", Dir: "env-a/lib/python3/site-packages/p-1.dist-info"}},
+		{"env-a/lib/python3/site-packages/six.py", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
+		{"env-a/lib/python3/site-packages/p@", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
+		{"env-a/pyvenv.cfg", Package{"python", "env-a", "env-a", loose}},
+		{"env-a/bin/python@", Package{"python", "env-a", "env-a", loose}},
+		{"env-a/lib/python3/site-packages@", Package{"python", "env-a", "env-a", loose}},
+		{"env-a@", Package{"python", "env-a", "env-a", loose}},
+		{"env-b@", Package{}},
+
+		// the innermost tree owns a file
+		{"node_modules/a/node_modules/b/index.js", Package{Eco: "npm", Name: "b", Dir: "node_modules/a/node_modules/b"}},
+		{"vendor/github.com/a/b/node_modules/c/index.js", Package{Eco: "npm", Name: "c", Dir: "vendor/github.com/a/b/node_modules/c"}},
+		{"env-a/lib/python3/site-packages/p/node_modules/c/index.js", Package{Eco: "npm", Name: "c", Dir: "env-a/lib/python3/site-packages/p/node_modules/c"}},
+		{"env-a/vendor/github.com/a/b/b.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "env-a/vendor/github.com/a/b"}},
+
+		// but a vendor/ in an installed package is that package's
+		{"vendor/github.com/a/b/vendor/github.com/c/d/d.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "vendor/github.com/a/b"}},
+		{"node_modules/a/vendor/zlib/zlib.js", Package{Eco: "npm", Name: "a", Dir: "node_modules/a"}},
+		{"node_modules/a/vendor@", Package{Eco: "npm", Name: "a", Dir: "node_modules/a"}},
+		{"vendor/github.com/a/b/node_modules/c/vendor/d/d.js", Package{Eco: "npm", Name: "c", Dir: "vendor/github.com/a/b/node_modules/c"}},
+		{"env-a/lib/python3/site-packages/pip/_vendor/idna/x.py", Package{Eco: "python", Name: "pip", Dir: "env-a/lib/python3/site-packages/pip"}},
+		{"env-a/lib/python3/site-packages/p/vendor/x/x.py", Package{Eco: "python", Name: "p", Dir: "env-a/lib/python3/site-packages/p"}},
+
+		// and a venv in another tree is that tree's, so a planted pyvenv.cfg merges no packages
+		{"node_modules/pyvenv.cfg", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"node_modules/@scope/pyvenv.cfg", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
+		{"node_modules/x/env/lib/python3/site-packages/p/x.py", Package{Eco: "npm", Name: "x", Dir: "node_modules/x"}},
+		{"vendor/github.com/pyvenv.cfg", Package{Eco: "go", Name: "github.com", Dir: "vendor/github.com"}},
+		{"env-a/vendor/env/lib/python3/site-packages/p/x.py", Package{Eco: "go", Name: "env/lib/python3", Dir: "env-a/vendor/env/lib/python3"}},
+		{"env-a/lib/python3/site-packages/pyvenv.cfg", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
+
+		// .git/ is no tree and holds none
+		{".git/refs/heads/vendor/x", Package{}},
+		{".git/node_modules/a/index.js", Package{}},
+		{"app/.git/lib/python3/site-packages/p/x.py", Package{}},
+		{"vendor/github.com/a/b/.git/refs/heads/node_modules/x", Package{Eco: "go", Name: "github.com/a/b", Dir: "vendor/github.com/a/b"}},
+		{"env-a/.git/site-packages/p/x.py", Package{"python", "env-a", "env-a", loose}},
+	} {
+		rel, link := strings.CutSuffix(c.path, "@")
+		if got, in := venvs.Package(rel, link); got != c.want || in != (c.want.Dir != "") {
+			t.Errorf("%s: %+v, %v\nwant %+v", c.path, got, in, c.want)
+		}
+	}
+
+	// a workspace that is a venv itself
+	venvs = Venvs{".": true, ".venv": true}
+	for rel, want := range map[string]Package{
+		"src/app.js":                     {"python", ".", ".", loose},
+		"node_modules/a/index.js":        {Eco: "npm", Name: "a", Dir: "node_modules/a"},
+		"vendor/gopkg.in/yaml.v3/y.go":   {Eco: "go", Name: "gopkg.in/yaml.v3", Dir: "vendor/gopkg.in/yaml.v3"},
+		"lib/python3/site-packages/p/x":  {Eco: "python", Name: "p", Dir: "lib/python3/site-packages/p"},
+		".venv/lib/site-packages/q/x.py": {Eco: "python", Name: "q", Dir: ".venv/lib/site-packages/q"},
+	} {
+		if got, in := venvs.Package(rel, false); got != want || !in {
+			t.Errorf("in a venv, %s: %+v, %v\nwant %+v", rel, got, in, want)
+		}
+	}
+}
+
+// #955: a clear binds the SHA-256 of this text, which is written by hand: the RFC 8785 form of a report. A name is printed as a
+// review's lines have it.
+func TestReport(t *testing.T) {
+	const why = `"why":"changed since the last review; no lockfile was read"`
+	token := "ghp_" + strings.Repeat("aB3dE6gH9k", 3) + "mN0pQr"
+	a, _ := Venvs{}.Package("node_modules/@scope/tool/index.js", false)
+	b, _ := Venvs{}.Package("web/vendor/"+token+"/a\nb<&>.go/x.go", false)
+	r := New("snap_1", "snap_2", []Item{a.Item(12, 1, 0), b.Item(0, 0, 3)})
+	want := `{"base":"snap_1","by":"count","high":[` +
+		`{"added":12,"changed":1,"class":"tree","deleted":0,"dir":"node_modules/@scope/tool","eco":"npm","files":13,"name":"@scope/tool",` + why + `},` +
+		`{"added":0,"changed":0,"class":"tree","deleted":3,"dir":"!web/vendor/(a name holding a github-pat)/a\\u{000A}b<&>.go","eco":"go","files":3,"name":"!(a name holding a github-pat)/a\\u{000A}b<&>.go",` + why + `}` +
+		`],"routine":{"count":0,"direct":[]},"snapshot":"snap_2","v":"agentbox-depreport/v1"}`
+	if got, err := r.Digest(); err != nil || got != fmt.Sprintf("%x", sha256.Sum256([]byte(want))) {
+		t.Errorf("%s, %v is not the SHA-256 of\n%s\n%+v", got, err, want, r)
+	}
+	want = `{"base":"","by":"count","high":[],"routine":{"count":0,"direct":[]},"snapshot":"snap_2","v":"agentbox-depreport/v1"}`
+	if got, err := New("", "snap_2", nil).Digest(); err != nil || got != fmt.Sprintf("%x", sha256.Sum256([]byte(want))) {
+		t.Errorf("an empty one: %s, %v is not the SHA-256 of\n%s", got, err, want)
+	}
+}

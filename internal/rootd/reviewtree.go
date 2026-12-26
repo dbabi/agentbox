@@ -62,27 +62,34 @@ type reading struct {
 	content int64 // read so far, of reviewContent
 	texts   heaviest
 	buf     []byte
+	packages
+
+	page  reviewed
+	paths [2]folded // for the approval: the packages' come last
 }
 
 // readReview compares S, at the path snap, with the base, or with the empty tree if base is "". trees are their control paths.
 // All that it reads is within l.
 func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, error) {
 	r := &reading{l: l, roots: [2]string{base, snap}, trees: trees, git: [2]map[string]*gitdir.Dir{{}, {}}, differs: map[string]bool{}, parts: map[string]*gitPart{}, buf: make([]byte, 64<<10)}
+	r.packages = packages{venvs: venvsOf(trees), groups: map[string]*group{}, lines: l.Lines}
+	digest, err := r.walk(r.see)
+	for _, next := range []func() error{r.turnedPaths, r.readJobs, func() error { return r.finish(digest) }, r.readPackages} {
+		if err == nil {
+			err = next()
+		}
+	}
+	return &r.page, err
+}
+
+// walk gives differ each path that differs, and the digest of S. see is what gets each entry of tree t.
+func (r *reading) walk(see func(t int) func(wsfs.Entry) error) (digest string, err error) {
 	var old iter.Seq2[node, error] = func(func(node, error) bool) {}
-	if base != "" {
-		old = nodesIn(l, base, r.see(0))
+	if r.roots[0] != "" {
+		old = nodesIn(r.l, r.roots[0], see(0))
 	}
-	digests, err := inStep(old, nodesIn(l, snap, r.see(1)), r.differ)
-	if err == nil {
-		err = r.turnedPaths()
-	}
-	if err == nil {
-		err = r.readJobs()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return r.finish(digests[1])
+	digests, err := inStep(old, nodesIn(r.l, r.roots[1], see(1)), r.differ)
+	return digests[1], err
 }
 
 // see is what gets each entry of tree t from the walk: the refs of every git dir count, not only those that differ.
@@ -127,18 +134,32 @@ func (r *reading) turned(rel string) turned {
 	return asBefore
 }
 
-// differ takes a path whose metadata differs between the two trees (inStep). A regular file of S is read later.
+// differ takes a path whose metadata differs between the two trees (inStep). A regular file of S is read later, and what only the
+// packages' part of the page shows is for the second walk.
 func (r *reading) differ(a, b *node) error {
 	n, t := b, 1
 	if b == nil {
 		n, t = a, 0
 	}
-	c := &pathChange{rel: n.rel, class: project, dir: n.dir}
+	c := &pathChange{rel: n.rel, class: project, dir: n.dir, link: n.e.Mode&fs.ModeSymlink != 0}
 	_, was := r.named(0, n.rel)
 	_, is := r.named(1, n.rel)
+	dir, rest := r.trees[t].Roots.InGit(n.rel)
+	size, big := toRead(a, b)
+	if p, in := r.packageOf(c); in && !p.Loose && !was && !is && !gitdir.IsGits(rest) {
+		if c.class = dependency; !r.second {
+			r.found = true
+			if !big {
+				r.small += size
+			}
+			return nil
+		}
+	} else if r.second {
+		return nil
+	}
 	if was || is {
 		c.class, r.differs[n.rel] = control, true
-	} else if dir, rest := r.trees[t].Roots.InGit(n.rel); gitdir.IsGits(rest) {
+	} else if gitdir.IsGits(rest) {
 		own, objects, err := r.own(t, n, dir, rest)
 		if err == nil && own && a != nil && b != nil { // else what the base had there is shown nowhere
 			if own, _, err = r.own(0, a, dir, rest); !own {
@@ -171,9 +192,14 @@ func (r *reading) differ(a, b *node) error {
 		turned = r.turned(b.rel)
 	}
 	if b.e.Mode.IsRegular() {
-		j := job{rel: b.rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}}
-		j.big = b.e.Size > reviewFile || j.in[0] && a.e.Size > reviewFile
-		return r.later(b, j)
+		j := job{rel: b.rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}, big: big}
+		if !r.second {
+			return r.later(b, j)
+		}
+		if !big {
+			r.small -= size
+		}
+		return r.read(&j)
 	}
 	new, err := readMeta(b.e)
 	if err != nil {
@@ -222,6 +248,9 @@ func (r *reading) own(t int, n *node, dir, rest string) (own bool, objects int64
 func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
 	g, log := r.part(dir), gitdir.IsLog(rest)
 	switch {
+	case b == nil && !a.dir:
+		g.changed(rest, false)
+		return r.gitsIn(dir, "delete")
 	case b == nil || b.dir && a != nil:
 		g.changed(rest, b != nil)
 	case b.dir: // a new one says nothing that what is in it doesn't
@@ -235,6 +264,7 @@ func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
 		return r.later(b, job{rel: b.rel, class: gitLog, in: [2]bool{1: true}})
 	default:
 		g.new(rest, objects)
+		return r.gitsIn(dir, "add")
 	}
 	return nil
 }
@@ -293,9 +323,8 @@ func (r *reading) turnedPaths() error {
 // readJobs reads the files that the walk left: the control paths first, then the rest of the project, and in each those of at
 // most reviewFile first. So neither one huge file nor a thousand of them can use up what the others need.
 func (r *reading) readJobs() error {
-	left := reviewText
+	r.texts.left = reviewText
 	for _, group := range [][]class{{control}, {project, gitLog}, {gitOwn}} {
-		r.texts = heaviest{left: left}
 		for _, big := range []bool{false, true} {
 			for i := range r.jobs {
 				if j := &r.jobs[i]; j.big == big && slices.Contains(group, j.class) {
@@ -305,12 +334,12 @@ func (r *reading) readJobs() error {
 				}
 			}
 		}
-		left = r.texts.left
 		for _, c := range r.texts.changes {
 			c.file = nil
 		}
+		r.texts.changes = nil
 	}
-	r.jobs, r.texts = nil, heaviest{}
+	r.jobs = nil
 	return nil
 }
 
@@ -349,7 +378,7 @@ func (r *reading) read(j *job) error {
 	switch {
 	case j.class == gitLog:
 		show = newLines
-	case j.class == gitOwn:
+	case j.class == gitOwn, j.class == dependency && r.shared(j.rel):
 		show = nothing
 	case j.turned == nowControl:
 		show = allOfIt // nobody has read it as a control path
@@ -360,10 +389,18 @@ func (r *reading) read(j *job) error {
 	}
 	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: got.sides}
 	words, more, moved := said(metas[0], metas[1], r.owner)
-	if j.class >= gitLog {
+	if j.class == gitLog || j.class == gitOwn {
 		dir, rest := r.trees[1].Roots.InGit(j.rel)
 		if moved {
 			r.part(dir).changed(rest, true)
+		}
+		if verb := "change"; moved || !got.same {
+			if metas[0] == nil {
+				verb = "add"
+			}
+			if err := r.gitsIn(dir, verb); err != nil {
+				return err
+			}
 		}
 		if got.same {
 			return nil
@@ -421,7 +458,11 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 			got.size[t], total, short = b.size, total+b.size, short && !(read[t] && b.size > reviewFile)
 		}
 	}
-	if total > reviewContent-r.content {
+	left := reviewContent - r.content
+	if r.second {
+		left -= r.small
+	}
+	if total > left {
 		got.hidden = true
 		return got, nil
 	}
@@ -486,6 +527,10 @@ func indented(diff string, added bool) string {
 
 // show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
 func (r *reading) show(c *pathChange) error {
+	if r.inItem(c); c.of != nil && c.of.sum != nil {
+		c.share()
+		return r.room()
+	}
 	r.changes = append(r.changes, c)
 	switch {
 	case c.file == nil:
@@ -499,13 +544,12 @@ func (r *reading) show(c *pathChange) error {
 			x := heap.Pop(&r.texts).(*pathChange)
 			n := len(x.line(x.words))
 			if x.hide(); x != c {
-				if err := r.count(x.rel, len(x.line(x.words))-n); err != nil {
-					return err
-				}
+				r.charge(x, len(x.line(x.words))-n)
 			}
 		}
 	}
-	return r.count(c.rel, cost(c.line(c.words)+c.more))
+	r.charge(c, cost(c.line(c.words)+c.more))
+	return r.room()
 }
 
 // hide makes a file one whose content doesn't show: its line has the sizes and the sums.
@@ -521,10 +565,21 @@ func (c *pathChange) hide() {
 // cost is what lines count.
 func cost(lines string) int { return len(lines) + lineCost*strings.Count(lines, "\n") }
 
-// count takes n of what the lines of a review can count, for the path at rel.
-func (r *reading) count(rel string, n int) error {
-	return r.l.Line(r.roots[1], n, func() string {
+// count takes n of what the lines of a review can count.
+func (r *reading) count(n int) error {
+	r.l.Lines -= n
+	return r.room()
+}
+
+// room is an error if the lines take more than they can count, once no package has any to give up.
+func (r *reading) room() error {
+	for r.l.Lines < 0 && r.share() {
+	}
+	return r.l.Line(r.roots[1], 0, func() string {
 		weights := map[string]int{}
+		for dir, g := range r.groups {
+			weights["/"+dir] += g.itemCost()
+		}
 		for _, c := range r.changes {
 			weights["/"+c.rel] += cost(c.line(c.words) + c.more)
 		}

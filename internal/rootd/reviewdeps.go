@@ -1,0 +1,244 @@
+package rootd
+
+import (
+	"cmp"
+	"container/heap"
+	"crypto/sha256"
+	"fmt"
+	"hash"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"agentbox/internal/depreport"
+	"agentbox/internal/rootd/attach"
+	"agentbox/internal/wsfs"
+)
+
+// The installed packages in a review of a workspace (#955; ARCHITECTURE.md §7 "Dependency report"). One npm install changes
+// thousands of files, which nobody reads. So the page has one line for each package that changed, the human types how many there
+// are, and what became of their files comes last. The project's own files get the lines and the text before them: a second
+// walk of the two trees reads the files of the packages, and keeps none of them but for its line.
+
+// packages is what a review knows of the installed packages.
+type packages struct {
+	venvs  depreport.Venvs
+	groups map[string]*group // by their directories
+
+	second bool  // the walk that reads their files
+	found  bool  // the first walk left some to it
+	small  int64 // of those that aren't big, the bytes still to read: a big one gets only what they leave of reviewContent
+	lines  int   // what all lines of the review can count
+}
+
+// group is one package of a review.
+type group struct {
+	depreport.Package
+	added, changed, deleted int64 // files and links, whichever part of the page shows them
+
+	// of what only its own part shows
+	files, dirs int64
+	bytes       int64     // of the files, in S
+	cost        int       // of the lines that they have
+	sum         hash.Hash // of what those lines say, once the package's line stands for all of them; nil before
+}
+
+// itemCost is what the line of a package can count beside its two names, and its place in the report too.
+const itemCost = 512
+
+func (g *group) itemCost() int {
+	i := g.Item(0, 0, 0)
+	return itemCost + 2*(len(i.Name)+len(i.Dir))
+}
+
+// venvsOf are the venvs of both trees.
+func venvsOf(trees [2]attach.Tree) depreport.Venvs {
+	v := depreport.Venvs{}
+	for _, dir := range slices.Concat(trees[0].Roots.Venvs, trees[1].Roots.Venvs) {
+		v[dir] = true
+	}
+	return v
+}
+
+// toRead is how much of the content of a file a review reads, both sides of it, and whether one of them is too large to show.
+func toRead(a, b *node) (size int64, big bool) {
+	if b == nil || !b.e.Mode.IsRegular() {
+		return 0, false
+	}
+	for _, n := range []*node{a, b} {
+		if n != nil && n.e.Mode.IsRegular() {
+			size, big = size+n.e.Size, big || n.e.Size > reviewFile
+		}
+	}
+	return size, big
+}
+
+// packageOf is the package that c is in. A directory is where a file right below it would be.
+func (r *reading) packageOf(c *pathChange) (depreport.Package, bool) {
+	if c.dir {
+		return r.venvs.Package(c.rel+"/x", false)
+	}
+	return r.venvs.Package(c.rel, c.link)
+}
+
+// group is the package p of this review. Its line counts from the first time on.
+func (r *reading) group(p depreport.Package) *group {
+	g := r.groups[p.Dir]
+	if g == nil {
+		g = &group{Package: p}
+		r.groups[p.Dir] = g
+		r.l.Lines -= g.itemCost()
+	}
+	return g
+}
+
+func (g *group) count(verb string) {
+	switch verb {
+	case "add":
+		g.added++
+	case "change":
+		g.changed++
+	case "delete":
+		g.deleted++
+	}
+}
+
+// inItem counts c in the package that it is in, unless it is a directory or a path that is as it was. gitsIn counts git's.
+func (r *reading) inItem(c *pathChange) {
+	p, in := r.packageOf(c)
+	if !in || c.class == gitLog || c.class != dependency && (c.dir || c.verb == "") {
+		return
+	}
+	g := r.group(p)
+	if !c.dir {
+		g.count(c.verb)
+	}
+	if c.class != dependency {
+		return
+	}
+	if c.of = g; c.dir {
+		g.dirs++
+	} else if g.files++; c.file != nil && c.file.size[1] > 0 {
+		g.bytes += c.file.size[1]
+	}
+	r.entry(&r.paths[1], c)
+}
+
+// gitsIn counts a file of git's own in the package that the git dir dir is in: by the dir, because no branch is a package, whatever its
+// name is.
+func (r *reading) gitsIn(dir, verb string) error {
+	p, in := r.venvs.Package(path.Join(dir, "HEAD"), false)
+	if !in {
+		return nil
+	}
+	r.group(p).count(verb)
+	return r.room()
+}
+
+// shared is whether the line of its package stands for the file at rel.
+func (r *reading) shared(rel string) bool {
+	p, _ := r.venvs.Package(rel, false)
+	g := r.groups[p.Dir]
+	return g != nil && g.sum != nil
+}
+
+// charge takes n of what the lines can count, for the line of c.
+func (r *reading) charge(c *pathChange, n int) {
+	if r.l.Lines -= n; c.of != nil {
+		c.of.cost += n
+	}
+}
+
+// share lets the lines of packages stand for their files, of those with the most to give first, until a sixteenth of all lines is
+// free. It is false if none has any to give.
+func (r *reading) share() bool {
+	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.sum != nil || g.files == 0 })
+	slices.SortFunc(gs, func(a, b *group) int { return cmp.Or(cmp.Compare(b.cost, a.cost), strings.Compare(a.Dir, b.Dir)) })
+	free := 0
+	for _, g := range gs {
+		if g.sum, free = sha256.New(), free+g.cost; free >= r.lines/16 {
+			break
+		}
+	}
+	r.l.Lines += free
+	shares := func(c *pathChange) bool { return c.of != nil && c.of.sum != nil }
+	r.texts.changes = slices.DeleteFunc(r.texts.changes, func(c *pathChange) bool {
+		if shares(c) {
+			r.texts.left += len(c.text)
+		}
+		return shares(c)
+	})
+	heap.Init(&r.texts)
+	r.changes = slices.DeleteFunc(r.changes, func(c *pathChange) bool {
+		if shares(c) {
+			c.share()
+		}
+		return shares(c)
+	})
+	return len(gs) > 0
+}
+
+// share adds to the sum of its package what the line of c would say without its text.
+func (c *pathChange) share() {
+	if c.file != nil {
+		c.hide()
+	}
+	fmt.Fprintf(c.of.sum, "%q %s%s", c.rel, c.line(c.words), c.more)
+}
+
+// readPackages reads the files that the first walk left, and makes the packages' parts of the page.
+func (r *reading) readPackages() error {
+	p, own := &r.page, len(r.changes)
+	if r.found {
+		r.second = true
+		if _, err := r.walk(func(int) func(wsfs.Entry) error { return nil }); err != nil {
+			return err
+		}
+	}
+	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.added+g.changed+g.deleted == 0 })
+	slices.SortFunc(gs, func(a, b *group) int { return strings.Compare(a.Dir, b.Dir) })
+	p.highRisk = p.notShown + int64(len(gs))
+	for _, g := range gs {
+		i := g.Item(g.added, g.changed, g.deleted)
+		p.items, p.packages = append(p.items, i), append(p.packages, g.line(i))
+		if g.sum != nil {
+			p.notShown += g.files
+		}
+	}
+	p.inPackages = r.changes[own:]
+	slices.SortStableFunc(p.inPackages, func(a, b *pathChange) int { return strings.Compare(a.of.Dir, b.of.Dir) })
+	for _, c := range p.inPackages {
+		if c.hidden {
+			p.notShown++
+		}
+	}
+	list, last := &r.paths[0], &r.paths[1]
+	list.end()
+	last.end()
+	list.rest, list.diffLines.n = append(list.rest, last.rest...), list.diffLines.n+last.diffLines.n
+	p.diff = list.text()
+	return nil
+}
+
+// line is the package's line on the page, for i, its item. Its name comes in one word: a comma and a space in it would make it end
+// as another package's line does.
+func (g *group) line(i depreport.Item) string {
+	var words []string
+	for _, n := range []struct {
+		n    int64
+		word string
+	}{{i.Added, "added"}, {i.Changed, "changed"}, {i.Deleted, "deleted"}} {
+		if n.n > 0 {
+			words = append(words, fmt.Sprintf("%d %s", n.n, n.word))
+		}
+	}
+	if g.sum != nil {
+		files := many(g.files, "file")
+		if g.dirs > 0 {
+			files += " and " + many(g.dirs, "directory")
+		}
+		words = append(words, files+" not shown", many(g.bytes, "byte"), fmt.Sprintf("sha256 %x", g.sum.Sum(nil)))
+	}
+	return comma(words...) + ": " + oneWord(i.Name) + ", " + i.Dir + "\n"
+}

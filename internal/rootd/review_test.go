@@ -264,6 +264,12 @@ func (r *reviewRig) did(do func()) (calls, records []string) {
 	return calls, records
 }
 
+// noPackages is what a page says of the packages when none changed, for the ids of the base and of S. The report is written by hand.
+func noPackages(base, snap string) (part, report string) {
+	report = sumHex(`{"base":"` + base + `","by":"count","high":[],"routine":{"count":0,"direct":[]},"snapshot":"` + snap + `","v":"agentbox-depreport/v1"}`)
+	return "== dependency packages: 0 ==\nreport " + report + "\n", report
+}
+
 func pendingID(t *testing.T, last string) string {
 	t.Helper()
 	var m struct {
@@ -618,7 +624,8 @@ func TestReviewBase(t *testing.T) {
 			base, at = made[c.want], int64(5000+c.want)
 			page = fmt.Sprintf("== files ==\nchange: v.txt\n    @@ -1,1 +1,1 @@\n    -version %d\n    +version now\n", c.want)
 		}
-		if v.head.Base != base || v.head.BaseClearedAt != at || v.page != page {
+		none, _ := noPackages(base, v.head.Snapshot)
+		if page = none + page; v.head.Base != base || v.head.BaseClearedAt != at || v.page != page {
 			t.Errorf("%s: base %q cleared at %d, want %q at %d of %q\n%s", name, v.head.Base, v.head.BaseClearedAt, base, at, made, v.page)
 		}
 		v.hangUp()
@@ -654,7 +661,7 @@ func TestReviewTooMuch(t *testing.T) {
 	lower(t, &reviewText, len("    @@ -0,0 +1,1 @@\n    +")+101) // b.txt's text makes a.txt's go again, whose line gets longer
 	lines := 0                                                   // of the page, each with 64 bytes beside its own
 	for l := range strings.Lines(r.review(t).page) {
-		if !strings.HasPrefix(l, "== ") && !strings.HasPrefix(l, "    ") {
+		if !strings.HasPrefix(l, "== ") && !strings.HasPrefix(l, "    ") && !strings.HasPrefix(l, "report ") {
 			lines += len(l) + 64
 		}
 	}
@@ -1051,7 +1058,11 @@ func TestReviewIsOfItsSnapshot(t *testing.T) {
 	must(t, os.Rename(r.ws, r.ws+".old"), os.Mkdir(r.ws, 0o700))
 	r.put(t, "b.txt", "two\n")
 	release()
-	if no := v.read(); no != "" || v.page != first.page || v.head.ControlDigest != first.head.ControlDigest || !strings.Contains(v.page, ": a.txt\n") {
+	no := v.read()
+	none, _ := noPackages("", v.head.Snapshot)
+	firstNone, _ := noPackages("", first.head.Snapshot)
+	first.page = strings.Replace(first.page, firstNone, none, 1) // the report names the snapshot
+	if no != "" || v.page != first.page || v.head.ControlDigest != first.head.ControlDigest || !strings.Contains(v.page, ": a.txt\n") {
 		t.Errorf("%s\n%s\nwant\n%s", no, v.page, first.page)
 	}
 	pendingID(t, v.pend(v.head.ControlDigest))
@@ -1104,7 +1115,7 @@ func TestReviewCut(t *testing.T) {
 		return string(first) + string(rest)
 	}
 	whole, _ := strings.CutSuffix(sent(1<<20), last)
-	if n := strings.Count(whole, "\n"); n != 6 {
+	if n := strings.Count(whole, "\n"); n != 8 {
 		t.Fatalf("%d messages: %s", n, whole)
 	}
 	for n := range int64(len(whole)) {
@@ -1323,8 +1334,9 @@ func TestReviewClear(t *testing.T) {
 	digest, err := treeDigest(filepath.Join(r.snaps, h.Snapshot))
 	must(t, err)
 	diff := p.plain["diff"]
+	_, report := noPackages(base, h.Snapshot)
 	bound := map[string]any{"epoch": 11, "base": base, "treeDigest": digest, "controlPaths": 4, "controlDigest": h.ControlDigest, "added": 8, "changed": 3,
-		"deleted": many, "notShown": 2, "gitMoves": 5, "commits": 0, "report": "", "highRisk": 2, "mismatch": 0, "diff": hashOf(diff)}
+		"deleted": many, "notShown": 2, "gitMoves": 5, "commits": 0, "report": report, "highRisk": 2, "mismatch": 0, "diff": hashOf(diff)}
 	if got := string(encode(p.P.Bound)); got != string(encode(bound)) || string(encode(p.P.Args)) != string(encode(reply{"subject": undoWS, "contentId": h.Snapshot})) {
 		t.Errorf("bound: %s\nwant   %s\nargs %v", got, encode(bound), p.Args)
 	}
@@ -1365,8 +1377,8 @@ func TestReviewClearOfMany(t *testing.T) {
 		rd.changes = append(rd.changes, &pathChange{rel: fmt.Sprintf(`"\"%06d`, i), verb: verb, class: project})
 	}
 	rd.changes = append(rd.changes, &pathChange{rel: "z/CLAUDE.md", verb: "change", class: control})
-	p, err := rd.finish(strings.Repeat("a", 64))
-	must(t, err)
+	must(t, rd.finish(strings.Repeat("a", 64)), rd.readPackages())
+	p := &rd.page
 	if p.added != many/4 || p.changed != many/2+1 || p.deleted != many/4 || len(p.diff) > 1<<20 || len(p.diff) < 1<<20-100 {
 		t.Errorf("%d added, %d changed, %d deleted, %d bytes of paths", p.added, p.changed, p.deleted, len(p.diff))
 	}
