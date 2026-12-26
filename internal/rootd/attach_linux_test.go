@@ -618,7 +618,6 @@ func TestAttachEndLine(t *testing.T) {
 	defer db.Close()
 	quickStop(t, os.Getuid(), os.Getgid())
 	wait := drainWait
-	drainWait = 200 * time.Millisecond
 	t.Cleanup(func() { drainWait = wait })
 	p := attach.AgentPaths(root, "at", "x")
 	os.MkdirAll(p.Workspace, 0o755)
@@ -630,9 +629,14 @@ func TestAttachEndLine(t *testing.T) {
 		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
 	var held *os.File
 	var got string // what the session got: its argv, env, mounts
-	// session runs one attach whose session writes out on its terminal, keeps it open in held if hold, and returns err
+	// session runs one attach whose session writes out on its terminal, keeps it open in held if hold, and returns err. With
+	// hold it returns only once the admin has read out, for rootd then drops what it has not relayed at its drain timeout.
 	session := func(out string, hold bool, err error) string {
 		t.Helper()
+		read := make(chan struct{})
+		if drainWait = time.Minute; hold {
+			drainWait = 200 * time.Millisecond
+		}
 		fr.run = func(sess attach.Session) error {
 			got = fmt.Sprintf("%+v", sess)
 			tty, e := os.OpenFile(sess.TTY, os.O_RDWR, 0)
@@ -642,6 +646,7 @@ func TestAttachEndLine(t *testing.T) {
 			tty.Write([]byte(out))
 			if hold {
 				held = tty
+				<-read
 			} else {
 				tty.Close()
 			}
@@ -650,10 +655,20 @@ func TestAttachEndLine(t *testing.T) {
 		cli, srv := pair(t)
 		done := make(chan struct{})
 		go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
-		b, _ := io.ReadAll(cli)
+		r := bufio.NewReader(cli)
+		var b []byte
+		for hold && !strings.HasSuffix(string(b), out) {
+			c, err := r.ReadByte()
+			if err != nil {
+				break
+			}
+			b = append(b, c)
+		}
+		close(read)
+		rest, _ := io.ReadAll(r)
 		cli.CloseWrite()
 		<-done
-		return string(b)
+		return string(b) + string(rest)
 	}
 	out := session("hello\r\n", false, nil)
 	n := nonce(t, out)
@@ -668,7 +683,7 @@ func TestAttachEndLine(t *testing.T) {
 		"\r\n[agentbox] session ended; token scan: clean, tasks may start; session exited 3"+AttachEnd(n2)) {
 		t.Errorf("a session that printed the clean line and exited 3: the stream does not end with rootd's line for it, with a new nonce: %q", out)
 	}
-	out = session("held\r\n", true, nil)
+	out = session("held", true, nil)
 	defer held.Close()
 	if clean := "\r\n" + AttachClean + AttachEnd(nonce(t, out)); !strings.Contains(out, "held") || !strings.HasSuffix(out, clean) {
 		t.Errorf("a session whose terminal stays open: the stream does not end with %q: %q", clean, out)
@@ -679,6 +694,7 @@ func TestAttachEndLine(t *testing.T) {
 
 	// an admin that reads nothing while the session floods its terminal: the relay is stuck in its write, and rootd
 	// cuts that too, so the session still ends and lifts the block before the admin reads a byte
+	drainWait = 200 * time.Millisecond
 	var flood *os.File
 	ran := make(chan struct{})
 	fr.run = func(sess attach.Session) error {

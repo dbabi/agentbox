@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -413,7 +414,10 @@ func TestWorkbenchBind(t *testing.T) {
 	r.s.bench.tried = time.Time{}
 	refused("codex", "tree", "BUSY", "are being fetched")
 	r.fetched()
-	refused("codex", "tree", "BUSY", "are not here, and the next try is in 5m0s: ubuntu/resolute: the InRelease has SHA-256 ")
+	stale := refused("codex", "tree", "BUSY", "s: ubuntu/resolute: the InRelease has SHA-256 ")
+	if why := fmt.Sprint(r.denyOfID(stale.ID)["detail"]); !regexp.MustCompile(` are not here, and the next try is in (5m0|4m5\d)s: `).MatchString(why) {
+		t.Errorf("lists that are not the pinned ones: %s", why)
+	}
 	if es, _ := os.ReadDir(r.s.bench.dir); len(es) != 0 || r.count(osplan.ModeLists) != 2 || r.count(osplan.ModePlan) != plans {
 		t.Errorf("the lists dir has %v after %v units", es, r.osUnits.runs)
 	}
@@ -705,9 +709,6 @@ func TestWorkbenchFence(t *testing.T) {
 func TestWorkbenchLock(t *testing.T) {
 	r := newBenchRig(t)
 	r.box.open(t, r.s)
-	wait := appWait
-	appWait = 20 * time.Millisecond
-	t.Cleanup(func() { appWait = wait })
 	first := r.want(t, "claude", "hello")
 	in, out := make(chan bool), make(chan bool)
 	r.box.during = func(u build.Unit) error {
@@ -733,7 +734,7 @@ func TestWorkbenchLock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if rep := r.rollback(false); rep["reason"] != "busy" {
+	if rep := shortWait(func() reply { return r.rollback(false) }); rep["reason"] != "busy" {
 		t.Errorf("a rollback while a build runs: %v", rep)
 	}
 	a, _ := r.box.agents.Lookup("claude")

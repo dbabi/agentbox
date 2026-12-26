@@ -373,7 +373,7 @@ func TestCallRetries(t *testing.T) {
 // gate had taken the call.
 func TestCallRetriesUnanswered(t *testing.T) {
 	defer func(d time.Duration) { replyWait = d }(replyWait)
-	replyWait = 100 * time.Millisecond
+	replyWait = time.Minute
 	sock := filepath.Join(t.TempDir(), "gate.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -403,8 +403,13 @@ func TestCallRetriesUnanswered(t *testing.T) {
 	}()
 	now := time.Unix(0, 0)
 	var slept []time.Duration
-	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
-		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
+	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now }, Sleep: func(d time.Duration) {
+		slept = append(slept, d)
+		now = now.Add(d)
+		if replyWait = time.Minute; len(slept) == 2 { // only the third connection gets no reply; a busy machine answers the others late
+			replyWait = 100 * time.Millisecond
+		}
+	}}
 	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
 		t.Fatalf("two connections closed unanswered, one left so, then a reply: %v after %v", err, slept)
 	}

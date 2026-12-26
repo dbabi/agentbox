@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,11 +111,12 @@ func FuzzConnAdmission(f *testing.F) {
 		if onProxy {
 			path = pt.path
 		}
+		dial := time.Now()
 		uc, err := net.Dial("unix", path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := &admConn{c: uc.(*net.UnixConn), proxy: onProxy, dial: time.Now()}
+		c := &admConn{c: uc.(*net.UnixConn), proxy: onProxy, dial: dial}
 		c.last = c.dial
 		if onProxy {
 			c.ok = k/len(psizes)%2 == 0
@@ -167,6 +169,8 @@ func FuzzConnAdmission(f *testing.F) {
 		{0, 12, 0, 1, 0, rest, 3, 0, 0, 0, 0, 0, 1, 1, rest, 4, 1, 0},      // a slow reply, a hang-up, then another line
 		{5, 15, 0, 5, 15, 1, 2, 20, 0, 4, 3, 0, 4, 20, 0},                  // 16 at once on each socket
 		{0, 5, 0, 1, 0, 7, 3, 0, 0, 0, 5, 1, 1, 1, 7, 3, 1, 0},             // hang-ups mid-line and mid-head
+		{0, 0, 0, 1, 0, 0, 6, 0, 0, 4, 0, 0, 0, 0, 0, 1, 1, 0, 6, 1, 0, 4, 1, 0, 2, 20, 0, 2, 20, 0, 2, 20, 0, 2, 20, 0, 2, 20, 0,
+			2, 20, 0, 2, 20, 0, 2, 20, 0, 2, 20, 0, 0, 0, 0, 1, 2, rest, 4, 2, 0}, // two lines cut off, 180 ms, then a whole one: no slot stays taken
 	} {
 		f.Add(sched)
 	}
@@ -174,6 +178,8 @@ func FuzzConnAdmission(f *testing.F) {
 		tasks++
 		id := "F" + strconv.Itoa(tasks)
 		gt, pt := fuzzTask(t, gs, id), fuzzTask(t, ps, id)
+		stalled := noteStalls()
+		defer stalled()
 		h0 := liveHeap()
 		var cs []*admConn
 		defer func() {
@@ -226,7 +232,7 @@ func FuzzConnAdmission(f *testing.F) {
 			c.close()
 		}
 		for i, c := range cs {
-			if why := c.check(cs[:i], conns, limit); why != "" {
+			if why := c.check(cs[:i], conns, limit, stalled()); why != "" {
 				t.Errorf("connection %d (proxy %v, size %d, %d of %d sent, cut %v): served %v, status %d, %s{%s}: %s", i, c.proxy,
 					c.size, c.sent, c.n, c.cut, c.served, c.st, c.d.Code, c.d.What, why)
 			}
@@ -277,7 +283,7 @@ type admConn struct {
 	proxy, ok       bool     // proxy.sock; the CONNECT's target is on the list
 	segs            [][]byte // the request: n bytes, a head of size bytes or a line of size bytes and its "\n"
 	n, size, sent   int
-	dial, last, end time.Time     // dialed, the last write, the server's close read or the client's hang-up
+	dial, last, end time.Time     // dialed, the last write's start, the server's close read or the client's hang-up
 	hup             time.Time     // the client's first hang-up or half-close
 	whole           time.Time     // the request's last byte sent
 	idle, gap       time.Duration // the longest the client sent nothing: before its first byte, and while its request was partway
@@ -295,8 +301,8 @@ func (c *admConn) write(n int) error {
 	if c.closed || c.shut || c.gone || c.got || c.sent == c.n {
 		return nil
 	}
-	c.silent(time.Now())
-	c.c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	start, sent := time.Now(), c.sent
+	c.c.SetWriteDeadline(start.Add(3 * time.Second))
 	off := c.sent
 	for _, s := range c.segs {
 		if off >= len(s) {
@@ -316,19 +322,24 @@ func (c *admConn) write(n int) error {
 			break
 		}
 	}
-	c.last = time.Now()
+	// The process can stand still just before a write or just after it (#935). So the silence before this one lasted up to
+	// its end, and the next one counts from its start.
+	end := time.Now()
+	c.silent(sent, end)
+	c.last = start
 	if c.whole.IsZero() && c.sent == c.n {
-		c.whole = c.last
+		c.whole = end
 	}
 	return nil
 }
 
-// silent counts the client's silence up to now: from the dial while it sent nothing, or while its request was partway.
-func (c *admConn) silent(now time.Time) {
+// silent counts the client's silence up to now, with sent bytes of its request out: from the dial while it sent
+// nothing, or while its request was partway.
+func (c *admConn) silent(sent int, now time.Time) {
 	switch {
-	case c.sent == 0:
+	case sent == 0:
 		c.idle = max(c.idle, now.Sub(c.dial))
-	case c.sent < c.n:
+	case sent < c.n:
 		c.gap = max(c.gap, now.Sub(c.last))
 	}
 }
@@ -357,26 +368,64 @@ func (c *admConn) close() {
 	}
 }
 
-// free is the latest time the server can have let go of c's slot, by what c's client saw: zero while it may still
-// hold it. That is end, with two exceptions. The server learns that a client hung up first only at its next read or
-// write, and a busy machine can start on the connection late: that gets limit more. After the proxy's CAP_REACHED at a
-// head cap, capped half-closes after the reply, then reads on until the client hangs up or half-closes, for at most 1 s
-// (#168), which soon cuts to limit (#685).
-func (c *admConn) free(limit time.Duration) time.Time {
-	if c.left {
-		return c.end.Add(limit)
-	}
-	if c.end.IsZero() || !c.proxy || c.d.What != "header_bytes" && c.d.What != "header_timeout" {
-		return c.end
-	}
-	drained := c.end.Add(limit) // the drain's deadline is set just after the half-close, which the client read at end
+// free is the latest time the server can have let go of c's slot, by what c's client saw: more after from, or a zero
+// from while it may still hold it. That is end, with two exceptions. The server learns that a client hung up first only
+// at its next read or write, and a busy machine can start on the connection late: that gets limit more. After the
+// proxy's CAP_REACHED at a head cap, capped half-closes after the reply, then reads on until the client hangs up or
+// half-closes, for at most 1 s (#168), which soon cuts to limit (#685).
+func (c *admConn) free(limit time.Duration) (from time.Time, more time.Duration) {
 	switch {
-	case c.hup.IsZero() || c.hup.After(drained):
-		return drained
+	case c.left:
+		return c.end, limit
+	case c.end.IsZero() || !c.proxy || c.d.What != "header_bytes" && c.d.What != "header_timeout":
+		return c.end, 0
+	case c.hup.IsZero() || c.hup.After(c.end.Add(limit)): // the drain's deadline is set just after the half-close, which the client read at end
+		return c.end, limit
 	case c.hup.After(c.end):
-		return c.hup
+		return c.hup, 0
 	}
-	return c.end
+	return c.end, 0
+}
+
+// stalls are the times this whole process stood still, as on a busy machine or in a frozen container: the server and the
+// client could do nothing, and each time cap ran on.
+type stalls [][2]time.Time
+
+// noteStalls notes each 5 ms sleep of its own that ends over 10 ms late, until the first call of what it returns.
+func noteStalls() func() stalls {
+	var at stalls
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for on := true; on; {
+			due := time.Now().Add(5 * time.Millisecond)
+			select {
+			case <-quit:
+				on = false
+			case <-time.After(5 * time.Millisecond):
+			}
+			if now := time.Now(); now.Sub(due) > 10*time.Millisecond {
+				at = append(at, [2]time.Time{due, now})
+			}
+		}
+	}()
+	return sync.OnceValue(func() stalls { close(quit); <-done; return at })
+}
+
+// awake is the time from one moment to another without the stalls in it.
+func (s stalls) awake(from, to time.Time) time.Duration {
+	d := to.Sub(from)
+	for _, st := range s {
+		a, b := st[0], st[1]
+		if a.Before(from) {
+			a = from
+		}
+		if b.After(to) {
+			b = to
+		}
+		d -= max(b.Sub(a), 0)
+	}
+	return d
 }
 
 // read reads the answer within 3 s: the gate's line, the proxy's reply and then its close (a tunnel's once the echo has
@@ -390,7 +439,7 @@ func (c *admConn) read() error {
 	c.c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	br := bufio.NewReader(c.c)
 	_, err := br.Peek(1)
-	c.silent(time.Now())
+	c.silent(c.sent, time.Now())
 	c.got = true
 	if errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET) {
 		c.end = time.Now()
@@ -451,8 +500,8 @@ func (c *admConn) read() error {
 
 // check is "" if c's answer is one its socket can give for what c sent and when, else why not. prev are the
 // connections dialed before c; conns is each socket's cap and limit each time cap. A time cap allows 150 ms of
-// scheduling slack.
-func (c *admConn) check(prev []*admConn, conns int, limit time.Duration) string {
+// scheduling slack, and the server the time of the stalls in st as well (#935).
+func (c *admConn) check(prev []*admConn, conns int, limit time.Duration, st stalls) string {
 	const slack = 150 * time.Millisecond
 	by := "gate"
 	if c.proxy {
@@ -501,8 +550,8 @@ func (c *admConn) check(prev []*admConn, conns int, limit time.Duration) string 
 		// before this one's dial
 		held := 0
 		for _, p := range prev {
-			free := p.free(limit)
-			if p.proxy == c.proxy && p.d.What != "connections" && (free.IsZero() || free.After(c.dial.Add(-slack))) {
+			from, more := p.free(limit)
+			if p.proxy == c.proxy && p.d.What != "connections" && (from.IsZero() || st.awake(from, c.dial) < more+slack) {
 				held++
 			}
 		}
@@ -540,7 +589,7 @@ func TestAdmConnReset(t *testing.T) {
 	if err := c.read(); err != nil {
 		t.Fatalf("the server's close with the line unread: %v", err)
 	}
-	if why := c.check(nil, 2, limit); why != "" || !c.got || c.served || c.d.Code != "" {
+	if why := c.check(nil, 2, limit, nil); why != "" || !c.got || c.served || c.d.Code != "" {
 		t.Errorf("got %v, served %v, %s: %s", c.got, c.served, c.d.Code, why)
 	}
 }
@@ -560,11 +609,11 @@ func TestAdmConnDrain(t *testing.T) {
 		end: t0.Add(39 * time.Millisecond)}
 	tunnel := &admConn{proxy: true, got: true, served: true, st: 200, dial: t0.Add(21 * time.Millisecond)}
 	c := &admConn{proxy: true, got: true, st: 429, d: capped("connections"), dial: t0.Add(302 * time.Millisecond)}
-	if why := c.check([]*admConn{drained, tunnel}, 2, limit); why != "" {
+	if why := c.check([]*admConn{drained, tunnel}, 2, limit, nil); why != "" {
 		t.Errorf("a refusal while a 431's drain holds a slot: %s", why)
 	}
 	drained.hup = t0.Add(50 * time.Millisecond) // the client hung up, so the drain ended then
-	if why := c.check([]*admConn{drained, tunnel}, 2, limit); why == "" {
+	if why := c.check([]*admConn{drained, tunnel}, 2, limit, nil); why == "" {
 		t.Error("a refusal 252 ms after the client hung up on its 431 passes")
 	}
 }
@@ -580,8 +629,36 @@ func TestAdmConnLeft(t *testing.T) {
 	c := &admConn{proxy: true, got: true, st: 429, d: ops.Deny(ops.CapReached, "connections", ops.Slots{By: "proxy", Limit: &two})}
 	for after, ok := range map[time.Duration]bool{200 * time.Millisecond: true, 500 * time.Millisecond: false} {
 		c.dial = t0.Add(after)
-		if why := c.check([]*admConn{left, tunnel}, 2, limit); (why == "") != ok {
+		if why := c.check([]*admConn{left, tunnel}, 2, limit, nil); (why == "") != ok {
 			t.Errorf("a refusal %v after an earlier client hung up: %q, want it to pass: %v", after, why, ok)
+		}
+	}
+}
+
+// TestAdmConnStall (#935): a time cap can run out while the whole process stands still, and the server acts on it only
+// once it goes on. Inputs 60307f3befe7c538 and ba49ebd604dd9216 were refused right after such a stall, before the server
+// let go of a slot that was due during it.
+func TestAdmConnStall(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	two := int64(2)
+	t0 := time.Now()
+	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
+	left := &admConn{proxy: true, closed: true, left: true, end: t0}
+	tunnel := &admConn{proxy: true, got: true, served: true, st: 200}
+	c := &admConn{proxy: true, got: true, st: 429, dial: ms(700), d: ops.Deny(ops.CapReached, "connections", ops.Slots{By: "proxy", Limit: &two})}
+	for _, tc := range []struct {
+		what string
+		st   stalls
+		ok   bool
+	}{
+		{"no stall", nil, false},
+		{"a stall over the time the slot was due", stalls{{ms(290), ms(690)}}, true},
+		{"two short ones", stalls{{ms(10), ms(160)}, {ms(400), ms(550)}}, true},
+		{"one before the hang-up, one after the refusal", stalls{{ms(-400), ms(0)}, {ms(700), ms(1100)}}, false},
+		{"one that began before the hang-up", stalls{{ms(-400), ms(200)}}, false},
+	} {
+		if why := c.check([]*admConn{left, tunnel}, 2, limit, tc.st); (why == "") != tc.ok {
+			t.Errorf("%s: a refusal 700 ms after an earlier client hung up: %q, want it to pass: %v", tc.what, why, tc.ok)
 		}
 	}
 }

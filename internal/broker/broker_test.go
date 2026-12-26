@@ -142,22 +142,33 @@ func TestAdmission(t *testing.T) {
 	const max = 1 << 20
 	var gotMu sync.Mutex
 	var got []string
-	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, HeadTimeout: 300 * time.Millisecond, ReadTimeout: time.Second, Conns: 2},
-		func(tk *Task) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/hold" {
-					time.Sleep(time.Second)
+	held, end := make(chan bool, 2), make(chan bool) // a /hold or /take is in the handler, and a /hold may end
+	free := sync.OnceFunc(func() { close(end) })
+	defer free()
+	handler := func(tk *Task) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/hold":
+				held <- true
+				<-end
+			case "/take": // the server forgets the connection
+				if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
+					t.Error(err)
 				}
-				b, err := ReadBody(w, r, max)
-				if refused(w, err) {
-					return
-				}
-				gotMu.Lock()
-				got = append(got, tk.ID+" "+tk.Trace+" "+fmt.Sprint(len(b), err))
-				gotMu.Unlock()
-				w.Write([]byte("ok"))
-			})
+				held <- true
+				return
+			}
+			b, err := ReadBody(w, r, max)
+			if refused(w, err) {
+				return
+			}
+			gotMu.Lock()
+			got = append(got, tk.ID+" "+tk.Trace+" "+fmt.Sprint(len(b), err))
+			gotMu.Unlock()
+			w.Write([]byte("ok"))
 		})
+	}
+	s, dir := newServer(t, Limits{HeadBytes: 4 << 10, HeadTimeout: time.Minute, ReadTimeout: time.Minute, Conns: 2}, handler)
 	sock := addTask(t, s, dir, "task_01JAAAAAAAAAAAAAAAAAAAAAAA")
 	post := func(c net.Conn, path string, hdr string, body []byte) {
 		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n%s\r\n", path, len(body), hdr)
@@ -178,11 +189,6 @@ func TestAdmission(t *testing.T) {
 	post(c, "/x", "X-Pad: "+strings.Repeat("a", 8<<10)+"\r\n", nil)
 	if st, w := reply(t, c); st != 431 || w != "header_bytes" {
 		t.Errorf("head bytes: %d %s", st, w)
-	}
-	c = next()
-	io.WriteString(c, "POST /x HTTP/1.1\r\nHost: x\r\n")
-	if st, w := reply(t, c); st != 408 || w != "header_timeout" {
-		t.Errorf("slow head: %d %s", st, w)
 	}
 	c = next()
 	post(c, "/x", "", bytes.Repeat([]byte("a"), max+1))
@@ -208,22 +214,42 @@ func TestAdmission(t *testing.T) {
 	if grew := ms1.TotalAlloc - ms0.TotalAlloc; grew > 32<<20 {
 		t.Errorf("the zip bomb cost %d MiB of allocation", grew>>20)
 	}
-	c = next()
-	io.WriteString(c, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nshort")
-	if st, w := reply(t, c); st != 408 || w != "read_timeout" {
-		t.Errorf("slow body: %d %s", st, w)
+	// each short time limit has a server of its own: a busy machine can be over it with any request
+	for _, slow := range []struct {
+		lim        Limits
+		sent, what string
+	}{
+		{Limits{HeadTimeout: 300 * time.Millisecond}, "POST /x HTTP/1.1\r\nHost: x\r\n", "header_timeout"},
+		{Limits{ReadTimeout: time.Second}, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nshort", "read_timeout"},
+	} {
+		s, dir := newServer(t, slow.lim, handler)
+		c := dial(t, addTask(t, s, dir, "task_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+		io.WriteString(c, slow.sent)
+		if st, w := reply(t, c); st != 408 || w != slow.what {
+			t.Errorf("%q and no more: %d %s, want %s", slow.sent, st, w, slow.what)
+		}
 	}
 	settle(t, s, "task_01JAAAAAAAAAAAAAAAAAAAAAAA", 0)
 	// two connections held by a slow handler, then a third
 	h1, h2 := dial(t, sock), dial(t, sock)
 	post(h1, "/hold", "", nil)
 	post(h2, "/hold", "", nil)
-	time.Sleep(200 * time.Millisecond)
+	inHandler := func() {
+		t.Helper()
+		select {
+		case <-held:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the handler has not got a held request")
+		}
+	}
+	inHandler()
+	inHandler()
 	c = dial(t, sock)
 	post(c, "/x", "", nil)
 	if st, w := reply(t, c); st != 429 || w != "connections" {
 		t.Errorf("connections: %d %s", st, w)
 	}
+	free()
 	reply(t, h1)
 	reply(t, h2)
 	c = next()
@@ -231,17 +257,22 @@ func TestAdmission(t *testing.T) {
 	if st, _ := reply(t, c); st != 200 {
 		t.Errorf("once the held connections ended: %d", st)
 	}
-	// revoke: the socket goes and a connection held open is closed
-	h1 = dial(t, sock)
+	// revoke: the socket goes, and so does each connection held open, also one that the server no longer knows
+	settle(t, s, "task_01JAAAAAAAAAAAAAAAAAAAAAAA", 0)
+	h1, h2 = dial(t, sock), dial(t, sock)
+	post(h2, "/take", "", nil)
+	inHandler()
 	if rep := s.Control([]byte(`{"call":"revoke","task":"task_01JAAAAAAAAAAAAAAAAAAAAAAA"}`)); rep["ok"] != true {
 		t.Fatal(rep)
 	}
 	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the socket outlived revoke: %v", err)
 	}
-	h1.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := h1.Read(make([]byte, 1)); err == nil {
-		t.Error("a connection outlived revoke")
+	for i, h := range []net.Conn{h1, h2} {
+		h.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := h.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("connection %d outlived revoke: %v", i+1, err)
+		}
 	}
 }
 

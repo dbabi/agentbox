@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/ops"
@@ -358,7 +359,7 @@ func TestWhy(t *testing.T) {
 // again within Retry, so a CONNECT past a short burst still gets its tunnel and logs nothing; one that stays full gets
 // the proxy's 429 after Retry, logged once.
 func TestConnectFull(t *testing.T) {
-	f, sock, rec := setup(t, "egress", 300*time.Millisecond)
+	f, sock, rec := setup(t, "egress", time.Minute)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -418,23 +419,48 @@ func TestConnectFull(t *testing.T) {
 	if ds := Recent(rec.Log, 10); len(ds) != 0 {
 		t.Fatalf("a refusal asked again was logged: %+v", ds)
 	}
-	full.Store(1 << 30)
-	start := time.Now()
-	c, _, line = connect()
-	c.Close()
-	if line != "HTTP/1.1 429 agentbox CAP_REACHED (run: agentbox why)\r\n" || time.Since(start) < 300*time.Millisecond {
-		t.Fatalf("a socket that stays full: %q after %v", line, time.Since(start))
+	ask := func(retry time.Duration) (line string, took time.Duration) {
+		f.Retry = retry
+		synctest.Test(t, func(t *testing.T) { // the clock goes on only while the forwarder waits for its next try
+			c, s := net.Pipe()
+			start := time.Now()
+			go f.tunnel(hijacked{conn: s}, httptest.NewRequest(http.MethodConnect, "ok.example:443", nil))
+			b, _ := io.ReadAll(c)
+			line, _, _ = strings.Cut(string(b), "\r\n")
+			took = time.Since(start)
+		})
+		return line, took
 	}
-	if ds := Recent(rec.Log, 10); len(ds) != 1 || ds[0].Code != "CAP_REACHED" {
-		t.Fatalf("log: %+v", ds)
+	full.Store(1 << 30)
+	// tries at 0, 0.1, 0.3, 0.7 and 1.5 s, and then each second, until one comes later than f.Retry
+	for i, x := range []struct {
+		retry, took time.Duration
+		tries       int32
+	}{{BrokerRetry, 5500 * time.Millisecond, 9}, {4500 * time.Millisecond, 5500 * time.Millisecond, 9}, {4499 * time.Millisecond, 4500 * time.Millisecond, 8}} {
+		n := refused.Load()
+		line, took := ask(x.retry)
+		if n = refused.Load() - n; line != "HTTP/1.1 429 agentbox CAP_REACHED (run: agentbox why)" || n != x.tries || took != x.took {
+			t.Fatalf("a socket that stays full, asked for %v: %q after %d tries in %v", x.retry, line, n, took)
+		}
+		if ds := Recent(rec.Log, 10); len(ds) != i+1 || ds[0].Code != "CAP_REACHED" {
+			t.Fatalf("log: %+v", ds)
+		}
 	}
 	// a proxy that closes with no reply, as it does past 64 refusals at once: asked again, then the forwarder's own 503
 	closeAll.Store(true)
-	c, _, line = connect()
-	c.Close()
-	if line != "HTTP/1.1 503 agentbox BROKER_UNAVAILABLE (run: agentbox why)\r\n" {
-		t.Fatalf("no reply: %q", line)
+	if line, took := ask(BrokerRetry); line != "HTTP/1.1 503 agentbox BROKER_UNAVAILABLE (run: agentbox why)" || took != 5500*time.Millisecond {
+		t.Fatalf("no reply: %q after %v", line, took)
 	}
+}
+
+// hijacked is the server's end of a client's connection, for a handler that takes it over.
+type hijacked struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (h hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
 }
 
 // R193: a client that hangs up or times out before the broker answers leaves no BROKER_UNAVAILABLE in the log and no
