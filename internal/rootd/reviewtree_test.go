@@ -366,3 +366,27 @@ func TestReviewSameBytes(t *testing.T) {
 		t.Errorf("%v\n%s\nwant:\n%s", err, page, want)
 	}
 }
+
+// #165: large files can't push out a small change: of 64 new files of 1 MiB, whose text doesn't fit beside it, some are left out
+// and counted, and the 100 bytes that changed in a file after them show.
+func TestReviewSmallChangeFits(t *testing.T) {
+	base := t.TempDir()
+	putIn(t, base, "src/app.js", strings.Repeat("a", 99)+"\n")
+	snap := copied(t, base)
+	putIn(t, snap, "src/app.js", strings.Repeat("b", 99)+"\n")
+	full := strings.Repeat("0123456789abcde\n", 1<<16)
+	for i := range 64 {
+		putIn(t, snap, fmt.Sprintf("big/%02d.txt", i), full)
+	}
+	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a line takes 5 bytes more on the page, and each file has a line before its text
+	one := len(full) + 5<<16 + len("    @@ -0,0 +1,65536 @@\n")
+	want := int64(64 - (64<<20-2*105)/one)
+	small := "change: src/app.js\n    @@ -1,1 +1,1 @@\n    -" + strings.Repeat("a", 99) + "\n    +" + strings.Repeat("b", 99) + "\n"
+	if p.notShown != want || want < 10 || want > 60 || !strings.HasSuffix(page, small) || strings.Count(page, ", content not shown: big/") != int(want) {
+		t.Errorf("%d files don't show, want %d; the page ends %q", p.notShown, want, page[max(0, len(page)-400):])
+	}
+}

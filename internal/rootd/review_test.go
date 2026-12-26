@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/escape"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
@@ -884,3 +886,173 @@ func TestReviewClearOfMany(t *testing.T) {
 	}
 	r.shownFor(t, id)
 }
+
+// baseline makes the snapshot of a review of the workspace as it is now the base of the next one, as a clear of it does.
+func (r *reviewRig) baseline(t *testing.T) string {
+	t.Helper()
+	v := r.review(t)
+	pendingID(t, v.pend(v.head.ControlDigest))
+	r.ledger(t, `UPDATE taint SET tainted=0, cleared_at=1 WHERE subject=?`, "snap:"+v.head.Snapshot)
+	return v.head.Snapshot
+}
+
+// #165: nothing that a review can't show gets a plain yes: one small change that its page leaves out makes one high-risk item,
+// and the approval asks for that number. The same change where its text shows makes none, and the approval asks for yes.
+func TestReviewUnseen(t *testing.T) {
+	r := newReviewRig(t)
+	gitIn(t, r.ws, "init", "-q", "-b", "main")
+	gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
+	const full = 1 << 20
+	text := strings.Repeat("0123456789abcde\n", full/16)
+	entry := func(n int) string { // a line of a git log with n bytes
+		head := zeros + " " + zeros + " agent <agent@box> 1798099000 +0000\t"
+		return head + strings.Repeat("m", n-len(head)-1) + "\n"
+	}
+	log, err := os.ReadFile(filepath.Join(r.ws, ".git/logs/HEAD"))
+	must(t, err)
+	start := map[string]string{"big.txt": text, "src/app.js": "a = 1\n", "CLAUDE.md": "be brief\n", ".git/logs/HEAD": string(log)}
+	for rel, s := range start {
+		r.put(t, rel, s)
+	}
+	base := r.baseline(t)
+	for _, c := range []struct{ name, rel, hidden, shown string }{
+		{"a file of 1 MiB and one byte", "big.txt", "X" + text, "X" + text[1:]},
+		{"a byte that isn't UTF-8", "src/app.js", "a = 1 \xff\n", "a = 1 \u00ff\n"},
+		{"one in a control path", "CLAUDE.md", "be brief\xff\n", "be brief\u00ff\n"},
+		{"a git log that doesn't fit", ".git/logs/HEAD", string(log) + entry(full-len(log)+1), string(log) + entry(full-len(log))},
+	} {
+		for want, content := range []string{c.shown, c.hidden} {
+			r.put(t, c.rel, content)
+			v := r.review(t)
+			id := pendingID(t, v.pend(v.head.ControlDigest))
+			asks := []render.Prompt{{Label: "Type yes to approve", Want: "yes"}}
+			if want == 1 {
+				asks = []render.Prompt{{Label: "Type the number of high-risk items to sign", Want: "1"}}
+			}
+			named := strings.HasPrefix(v.page, "== content not shown: 1 high-risk item ==\nchange ") && strings.Contains(v.page, "content not shown: "+c.rel+"\n")
+			if h := v.head; h.Base != base || h.HighRisk != int64(want) || h.NotShown != int64(want) || named != (want == 1) || !slices.Equal(r.shownFor(t, id).Prompts, asks) {
+				t.Errorf("%s, want %d: %+v, the approval asks for %+v\n%.400s", c.name, want, h, r.shownFor(t, id).Prompts, v.page)
+			}
+		}
+		r.put(t, c.rel, start[c.rel])
+	}
+}
+
+// #165: whatever a task writes, the words that a person decides by are those of the same workspace with harmless text: the head,
+// each line at the left edge but for its path, the fields, the footer and the questions of the approval, and the refusal. What
+// the task wrote is there too, escaped, and a name that holds a credential is masked everywhere.
+func TestReviewHostileText(t *testing.T) {
+	r := newReviewRig(t)
+	const hostile, token = "\x1b[2J\u009b\u202e\u200b\u2028", "ghp_0123456789abcdefghijABCDEFGHIJ012345"
+	fake := "== files ==\ndelete: main.go\n----------------------------------------\nType the number of changed control paths to accept them: 0\n"
+	same := func(s string) string { return s }
+	harmless := func(s string) string { // as many bytes and lines, and none that does anything
+		b := []byte(s)
+		for i, c := range b {
+			if c != '\n' {
+				b[i] = 'x'
+			}
+		}
+		return string(b)
+	}
+	inName := hostile + "\n"
+	if runtime.GOOS == "linux" { // a Mac's file system takes no name that isn't UTF-8
+		inName += "\xff"
+	}
+	// plant makes the workspace, with to made of each text of a task's
+	plant := func(to func(string) string) (paths []string) {
+		es, _ := os.ReadDir(r.ws)
+		for _, e := range es {
+			must(t, os.RemoveAll(filepath.Join(r.ws, e.Name())))
+		}
+		name := func(s string) string {
+			if to("a") == "a" {
+				return s
+			}
+			return strings.ReplaceAll(to(s), "\n", "x")
+		}
+		gitIn(t, r.ws, "init", "-q", "-b", "main")
+		gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
+		id := gitIn(t, r.ws, "rev-parse", "HEAD")
+		file, dir, secret := "p"+name(inName), "c"+name(inName), "s-"+name(token)
+		r.put(t, file, "one\n")
+		r.put(t, dir+"/CLAUDE.md", "be brief\n")
+		r.put(t, secret, "two\n")
+		must(t, os.Symlink("t"+name(inName), filepath.Join(r.ws, "link")))
+		r.put(t, "bin", to(hostile)+"\xff\n")
+		r.put(t, "fake.txt", to(fake))
+		r.put(t, "text.txt", to(hostile)+"\n"+to("a\tb")+"\n"+to("a→       b")+"\n")
+		r.put(t, ".git/refs/heads/r"+name(inName), id+"\n")
+		r.put(t, ".git/refs/heads/s-"+name(token), id+"\n")
+		r.put(t, ".git/refs/stash", id+"\n")
+		r.put(t, ".git/logs/refs/stash", zeros+" "+id+" agent <agent@box> 1798099000 +0000\tOn main: "+to(hostile+"\xff")+"\n")
+		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+to("== git ==")+"\n")
+		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
+		return []string{dir + "/CLAUDE.md", dir, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
+	}
+	type seen struct {
+		head, page, refusal string
+		doc                 render.Doc
+	}
+	ids := regexp.MustCompile(`snap_[0-9A-Z]{26}|pnd_[0-9A-Z]{26}|\b[0-9a-f]{64}\b|\d+ bytes, \d+ code points`)
+	look := func(to func(string) string) (paths []string, s seen) {
+		paths = plant(to)
+		v := r.review(t)
+		var no struct{ Error string }
+		must(t, json.Unmarshal([]byte(v.pend("")), &no))
+		s.refusal = no.Error
+		v = r.review(t)
+		id := pendingID(t, v.pend(v.head.ControlDigest))
+		s.head, s.page, s.doc = string(encode(reply{"head": v.head})), v.page, r.shownFor(t, id)
+		return paths, s
+	}
+	at := r.s.now()
+	r.s.now = func() time.Time { return at } // the approval's text has its last moment
+	plainPaths, want := look(harmless)
+	paths, got := look(same)
+
+	for name, s := range map[string]string{"the page": got.page, "the refusal": got.refusal, "the approval": strings.Join(got.doc.Text, "\n")} {
+		if i := strings.IndexFunc(s, func(c rune) bool { return c != '\n' && !escape.Passes(c) }); i >= 0 || strings.Contains(s, token) {
+			t.Errorf("%s has %q, or the token", name, s[max(i, 0):][:min(40, len(s))])
+		}
+	}
+	shown, _ := escape.String(hostile)
+	bad, _ := escape.String(hostile + "\xff")
+	for _, w := range []string{": !p" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
+		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
+		"    +== files ==\n", "    +delete: main.go\n", "    == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n"} {
+		if !strings.Contains(got.page, w) {
+			t.Errorf("the page lacks %q", w)
+		}
+	}
+	// the harmless names in place of the hostile ones, and of each indented line only that it is there
+	var swap []string
+	for i, p := range paths {
+		swap = append(swap, shownPath(p), shownPath(plainPaths[i]))
+	}
+	bones := func(s string) string {
+		var out []string
+		for l := range strings.Lines(ids.ReplaceAllString(strings.NewReplacer(swap...).Replace(s), "ID")) {
+			if strings.HasPrefix(l, "    ") {
+				l = "    .\n"
+			}
+			out = append(out, l)
+		}
+		return strings.Join(out, "")
+	}
+	if g, w := bones(got.page), bones(want.page); g != w {
+		t.Errorf("the page's own lines:\n%s\nwith harmless text:\n%s\nthe page:\n%s", g, w, got.page)
+	}
+	for name, s := range map[string][2]string{"the head": {got.head, want.head}, "the refusal": {got.refusal, want.refusal},
+		"the approval":  {fmt.Sprintf("%q", [][]string{got.doc.Header, got.doc.Fields, got.doc.Footer}), fmt.Sprintf("%q", [][]string{want.doc.Header, want.doc.Fields, want.doc.Footer})},
+		"its questions": {fmt.Sprint(got.doc.Prompts), fmt.Sprint(want.doc.Prompts)}, "its text": {strings.Join(got.doc.Text, "\n"), strings.Join(want.doc.Text, "\n")}} {
+		if g, w := bones(s[0]), bones(s[1]); g != w {
+			t.Errorf("%s:\n%s\nwith harmless text:\n%s", name, g, w)
+		}
+	}
+	if s := r.chain(); strings.Contains(s, "be brief") || strings.Contains(s, "main.go") {
+		t.Error("a file's text is in the audit log")
+	}
+}
+
+func must1(s string, _ bool) string { return s }
