@@ -91,7 +91,7 @@ Every ask costs you attention, so the box limits them, and agents can see the li
 | Limit | Default |
 |---|---|
 | Open asks per task | 3 |
-| Asks per task (its ask budget) | 3, or 1 for a task no human started. `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10. |
+| Asks per task (its ask budget) | 3, or 1 for a task no human started. A task that another one sent has none, unless its sender gives it some of its own. `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10. |
 | Asks per agent in 24 hours | 20 |
 | Asks a day from tasks no human started, box-wide | 5 |
 
@@ -166,5 +166,4 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 ## Not built yet
 
 - The operations that clear taint, and that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
-- Delegation, where one agent's task hands work to another (milestone 8). The new task has no asks unless its parent gives it some of its own ask budget. Only a task in a chain that a person started can give any.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

@@ -53,7 +53,7 @@ Where it has run, all in QEMU:
 
 - Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
-- The agent bus and shared memory. Both are designed, not built.
+- The agent bus and shared memory. A task can send work to another agent, but no box has run that yet. Shared memory is designed, not built.
 
 ## Why
 
@@ -141,6 +141,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Phone approvals | A passkey on your phone can approve two reversible requests, on a page served only on your Tailscale network: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. See [Phone][phone]. |
 | Workspace snapshots | An agent can snapshot its workspace and ask to put it back to an earlier snapshot. The restore waits for your approval. |
 | Apps | An agent can deploy an app. The box builds it offline and runs it in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your Tailscale network, never at the approval page's address. That has run only against a stand-in for Tailscale. The agent reads its app's logs, and can ask you to roll it back or remove it. |
+| Work between agents | A task can send work to another agent, wait for the answer and read it. The other agent works in a task of its own, with no more rights than the sender, and starts tainted if the sender is tainted. Only Go tests have run this so far, no box. See [Architecture][arch]. |
 | Alerts on your phone | The box's own [ntfy](https://ntfy.sh) server sends its alerts to your phone over Tailscale: a request that waits for you, a failure, or a task that ended. See [Phone][phone]. |
 
 [Architecture][arch] covers the rest, such as the operation registry, the task environment and `agentbox why`.
@@ -149,7 +150,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 
 | Feature | Plan |
 |---|---|
-| Agent bus and memory | Messages between agents. Shared memory with quarantine and taint. |
+| Rest of the agent bus, and memory | Messages between running tasks. Shared memory with quarantine and taint. |
 
 ## Architecture
 
@@ -218,7 +219,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
 7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, nightly OS updates, an LLM that runs on the box, the task image with the agent CLIs, and packages that you add to an agent's image. Left: the final gate (#759).
-8. **Agent bus and shared memory: planned.**
+8. **Agent bus and shared memory: in progress.** Built, but not yet run on a box: a task that sends work to another agent. Left: messages between running tasks, shared memory, the clear of a tainted workspace, and the final gate (#968).
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
 ## Contributing
