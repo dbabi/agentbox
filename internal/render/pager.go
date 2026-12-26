@@ -32,16 +32,16 @@ const (
 // the first of them says what the part is.
 type Part struct{ Name, Text string }
 
-// Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text, the footer
-// and the summary, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows
-// that start with cont; each rune outside ASCII counts as 2 columns, the most a terminal draws one with. Only when in
-// and w are both terminals does it stop, each time the rows it wrote and the more line, wrapped the same way, fill
-// rows: Enter shows the next page, and q skips the rest of the untrusted text, with a note on each page it skips, but
-// never a footer or a stop. An input that ends at a stop skips the rest of the untrusted text, and of the parts, with the same
-// notes. What is left shows without a stop, and then comes the error io.EOF: nobody read it. rows or cols 0 is a size TIOCGWINSZ did not give: 24 rows, 80 columns. A terminal under 20 columns is refused,
-// and one too short to show a row above the more line too: there the terminal would wrap rows itself, and agent text would
-// reach column 0 with no cont. So it reads the terminal's size again after each stop. Each line goes through escape.String
-// first, so even a Doc built by hand sends the terminal no control.
+// Pager is the built-in pager (§5.4 step 5): it writes d to w, the header, the fields, the untrusted text, the footer and the
+// summary, then each of a batch's pages the same way, one line per row. A line wider than cols columns wraps onto rows that start
+// with cont; each rune outside ASCII counts as 2 columns, the most a terminal draws one with. Only when in and w are both
+// terminals does it stop, each time the rows it wrote and the more line, wrapped the same way, fill rows: Enter shows the next
+// page, and q skips the rest of the untrusted text, with a note on each page it skips, but never a footer or a stop. An input
+// that ends at a stop skips the rest of the untrusted text, and of the parts, with the same notes. What is left shows without a
+// stop, and then comes the error io.EOF: nobody read it. rows or cols 0 is a size TIOCGWINSZ did not give: 24 rows, 80 columns. A
+// terminal under 20 columns is refused, and one too short to show a row above the more line too: there the terminal would wrap
+// rows itself, and agent text would reach column 0 with no cont. So it reads the terminal's size again after each stop. Each line
+// goes through escape.String first, so even a Doc built by hand sends the terminal no control.
 //
 // In a Doc with Parts, q goes to the next part, and a q at the very next stop goes to the footer, which then ends in the name
 // of each part that the human didn't see whole. What comes after the parts always shows whole. A row is made when it is shown,

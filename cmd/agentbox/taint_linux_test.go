@@ -218,7 +218,7 @@ func TestApproveInputEnds(t *testing.T) {
 }
 
 // pending get asks for nothing, so it goes on to the last member and the H though the input ends at a stop. As after a q, a note
-// stands for the rest of each untrusted text.
+// stands for the rest of each member's untrusted text.
 func TestPendingGetInputEnds(t *testing.T) {
 	ps, plain := replyBatch()
 	line, _ := batchLine(t, "push+reply", ps, plain, nil)
@@ -226,7 +226,7 @@ func TestPendingGetInputEnds(t *testing.T) {
 	was := os.Stdin
 	t.Cleanup(func() { os.Stdin = was })
 	out, err := onTerminal(t, 10, 100, func(tty *os.File) error { os.Stdin = tty; return pendingShow(pendingID, tty) }, "", "\x04")
-	if err != nil || !strings.Contains(out, "[3/3] gh.pr.comment, expires ") || strings.Count(out, "\n  (the rest of the untrusted text is skipped)\n") != 2 || !strings.Contains(out, "\nH \"") {
+	if err != nil || !strings.Contains(out, "[3/3] gh.pr.comment, expires ") || strings.Count(out, "\n  (the rest of the untrusted text is skipped)\n") != 3 || !strings.Contains(out, "\nH \"") {
 		t.Errorf("%v\n%s", err, out)
 	}
 }
