@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -952,6 +953,69 @@ func TestSendTaintMoved(t *testing.T) {
 		t.Errorf("it left %+v", l)
 	}
 	b.send(t, p, args)
+}
+
+// #33: a child starts with the taint that its sender had at the send, because the message is all that it gets from it. A sender
+// tainted before the start taints what the child asks for, but not the workspace that it writes. One whose workspace a person
+// clears before the start still starts a tainted child.
+func TestSendTaintAtSend(t *testing.T) {
+	b := newBusRig(t)
+	of := func(task string) map[string]bool {
+		t.Helper()
+		rep, err := b.s.tasks.query(map[string]any{"type": "taint.get", "holder": "task:" + task})
+		if err != nil || rep.View == nil {
+			t.Fatalf("taint.get: %+v %v", rep, err)
+		}
+		on := map[string]bool{}
+		for _, s := range rep.View.Subjects {
+			on[s.Subject] = s.Tainted
+		}
+		return on
+	}
+	audit := func(recs ...map[string]any) {
+		t.Helper()
+		for _, r := range recs {
+			if err := b.auth(r); err != nil {
+				t.Fatalf("%s: %v", r["type"], err)
+			}
+		}
+	}
+	start := func(id, parent string) {
+		t.Helper()
+		if why := b.start(t, id, "codex", "parent:"+parent); why != "" {
+			t.Fatalf("the child's start: %s", why)
+		}
+	}
+	const mine, theirs = "workspace:claude#1", "workspace:codex#2"
+
+	p := b.human(t, "claude", 0, "")
+	id, _ := b.send(t, p, to("codex"))
+	audit(map[string]any{"type": "TAINT", "subject": "task:" + p, "source": "test"})
+	start(id, p)
+	if got, want := of(id), (map[string]bool{"task:" + id: false, theirs: false, "task:" + p: true, mine: true}); !maps.Equal(got, want) {
+		t.Errorf("a sender tainted after its send: the child's view is %v, want %v", got, want)
+	}
+	if next := b.human(t, "codex", 0, ""); of(next)[theirs] {
+		t.Error("the next task of the child's agent starts tainted")
+	}
+
+	b = newBusRig(t)
+	audit(map[string]any{"type": "TAINT", "subject": mine, "source": "test"})
+	p = b.human(t, "claude", 0, "")
+	id, _ = b.send(t, p, to("codex"))
+	clear, sum := ids.New(ids.Pending), strings.Repeat("0", 64)
+	audit(map[string]any{"type": "INTENT", "opId": clear, "name": "taint.clear", "origin": "admin", "signer": "boxadmin:ssh",
+		"args": map[string]any{"subject": mine, "contentId": ids.New(ids.Snap)}, "taintEpochs": map[string]any{mine: 1}, "h": sum, "sig": map[string]any{"kind": "ssh", "armored": "x"},
+		"bound": map[string]any{"epoch": 1, "base": "", "treeDigest": "", "controlPaths": 0, "controlDigest": "", "added": 0, "changed": 0, "deleted": 0,
+			"notShown": 0, "gitMoves": 0, "commits": 0, "report": "", "highRisk": 0, "mismatch": 0, "diff": map[string]any{"sha256": sum, "len": 0}}},
+		map[string]any{"type": "RESULT", "opId": clear, "status": "executed"})
+	if of(p)[mine] {
+		t.Fatal("the clear left the sender's workspace tainted")
+	}
+	start(id, p)
+	if got, want := of(id), (map[string]bool{"task:" + id: true, theirs: true, "task:" + p: false, mine: false}); !maps.Equal(got, want) {
+		t.Errorf("a sender cleared after its send: the child's view is %v, want %v", got, want)
+	}
 }
 
 // The child's deadline is one number: in the answer, the delegation, the registry and the unit's RuntimeMaxSec. It is the

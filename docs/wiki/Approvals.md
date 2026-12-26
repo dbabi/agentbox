@@ -132,6 +132,19 @@ forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send"
 ```
 
 A tainted task can then send work to its own agent only. Any other send gets `DENIED_POLICY`.
+Work that a clean task sent starts clean, even if the sender becomes tainted before that work starts. What it asks for then needs your signature, but the other agent's workspace stays untainted.
+
+### Keep other agents out of a private workspace
+
+Work that one agent sends to another runs in the other agent's workspace. It can read every file there, and its answer goes back to the sender.
+So an agent that was tricked can ask for what another agent holds. To let nobody else send work to an agent with a private workspace, here `codex`, put this in `my.cedar`:
+
+```text
+@id("no-work-for-codex")
+forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send", resource == Agentbox::Agent::"codex") when { resource != principal };
+```
+
+`codex` can still send work to itself and to other agents.
 
 ## Changes that you start
 

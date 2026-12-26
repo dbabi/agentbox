@@ -184,8 +184,9 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
 		{"task_registry", "commits", commitsCol}, {"task_registry", "boot", "TEXT"}, {"task_registry", "alerted", alertedCol}, // #136
-		{"task_denials", "n", denialsN},      // #355
-		{"task_requests", "taint", "TEXT"}} { // #132
+		{"task_denials", "n", denialsN},         // #355
+		{"task_requests", "taint", "TEXT"},      // #132
+		{"delegations", "tainted", sentTaint}} { // #33
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err

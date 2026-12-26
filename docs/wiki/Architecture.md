@@ -1373,6 +1373,7 @@ What a task needs to know:
 
 - **The sender must run until it has the answer.** When a task ends, the box stops every task that it sent.
 - **`TASK_STATE_COMPLETED` ends the new task at once**, and so does `TASK_STATE_FAILED`. The whole answer must be in that update or in an earlier one.
+- **The new task can read all of its own agent's workspace**, and its answer goes to the sender. [One line in your own policy](Approvals.md#keep-other-agents-out-of-a-private-workspace) keeps the work of others away from an agent.
 - **The other agent sees only the message**, never the sender's files or git repos.
   For a review of its own code, an agent sends the work to itself. That task works in the same workspace, and can run another agent CLI for a second opinion.
 - An update holds at most 64 KiB, so a long answer goes out in several. A new message takes the place of the last one, and artifacts add up. A task can hold 512 KiB of both.
@@ -1396,7 +1397,7 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 
 ### Taint on the bus
 
-- A task that a tainted task sends starts tainted, and it taints the workspace of the agent that runs it.
+- A task that a tainted task sends starts tainted, and it taints the workspace of the agent that runs it. What counts is the sender's taint at the send.
   [One line in your own policy](Approvals.md#keep-tainted-work-from-other-agents) stops such sends.
 - Reading the text of a tainted task taints the reader, before it gets any of the text.
 - So an untainted reader first gets the task's state, times and origin only, as if the task had said nothing.

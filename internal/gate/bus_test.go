@@ -1776,6 +1776,22 @@ func TestBusPolicyLine(t *testing.T) {
 			t.Errorf("%s, a tainted send: %s %s", c.name, said(r), denial(r).Rule)
 		}
 	}
+
+	line = regexp.MustCompile("(?s)```text\n(@id\\(\"no-work-for-codex\"\\).*?)```").FindSubmatch(page)
+	if line == nil {
+		t.Fatal("docs/wiki/Approvals.md has no policy no-work-for-codex")
+	}
+	if set, err = policy.Load(line[1]); err != nil {
+		t.Fatal(err)
+	}
+	b := newBusRig(t)
+	b.s.Policy.Store(set)
+	for _, c := range []struct{ from, to, want string }{{"claude", "codex", "DENIED_POLICY cedar"}, {"claude", "claude", "ok"}, {"codex", "codex", "ok"},
+		{"codex", "claude", "ok"}} {
+		if r := call(t, b.s, b.human(c.from), req("bus.task.send", `{"to":"`+c.to+`","message":{"parts":[{"text":"go"}]}}`)); said(r) != c.want {
+			t.Errorf("no work for codex: %s to %s: %s, want %s", c.from, c.to, said(r), c.want)
+		}
+	}
 }
 
 // #33: a part is a text. One with a file or data is refused, as is a wait that is too long, before rootd or auditd hears of it.

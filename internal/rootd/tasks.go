@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS task_registry(task TEXT PRIMARY KEY, parent TEXT, age
                            CHECK(asks_used + asks_granted <= asks_budget)) STRICT;
 CREATE INDEX IF NOT EXISTS task_registry_parent ON task_registry(parent, ended_at);
 CREATE TABLE IF NOT EXISTS delegations(task TEXT PRIMARY KEY, parent TEXT NOT NULL, executor TEXT NOT NULL, allowed_transitions TEXT NOT NULL CHECK(json_valid(allowed_transitions)),
-                         expires_at INTEGER NOT NULL, version INTEGER NOT NULL, asks INTEGER NOT NULL DEFAULT 0) STRICT;
+                         expires_at INTEGER NOT NULL, version INTEGER NOT NULL, asks INTEGER NOT NULL DEFAULT 0, tainted ` + sentTaint + `) STRICT;
 CREATE TABLE IF NOT EXISTS trace_quota(trace TEXT PRIMARY KEY, quote_items INTEGER NOT NULL DEFAULT 0 CHECK(quote_items >= 0),
                          quote_deny INTEGER NOT NULL DEFAULT 0, asks_created INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE TABLE IF NOT EXISTS quote_events(agent TEXT NOT NULL, trace TEXT NOT NULL, task TEXT NOT NULL, items INTEGER NOT NULL CHECK(items > 0),
@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS task_requests(id TEXT PRIMARY KEY, human TEXT NOT NUL
                            asks INTEGER NOT NULL CHECK(asks BETWEEN 0 AND 10), deadline INTEGER NOT NULL, created_at INTEGER NOT NULL, task TEXT UNIQUE,
                            taint TEXT) STRICT;
 `
+
+// sentTaint is a delegation's tainted: its parent's effective taint at the send (#33). A row that doesn't say is tainted.
+const sentTaint = "INTEGER NOT NULL DEFAULT 1 CHECK(tainted IN (0,1))"
 
 // Account is an agent's Unix account (ARCHITECTURE.md §4.1).
 type Account struct {
@@ -539,7 +542,11 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 		}
 		var asks int
 		var until int64
-		if err := t.db.QueryRow(`SELECT asks, expires_at FROM delegations WHERE task=? AND parent=? AND executor=? AND expires_at > ?`, id, p, agent, now).Scan(&asks, &until); err != nil {
+		// taint(child) := the parent's effective taint at the send, which the send's INTENT bound, registered with auditd before
+		// the child runs. What the parent reads later reaches the child only over the bus, where each read taints. The child's
+		// own set still holds each ancestor's subjects (launch), so a parent tainted later taints what the child asks for.
+		if err := t.db.QueryRow(`SELECT asks, expires_at, tainted FROM delegations WHERE task=? AND parent=? AND executor=? AND expires_at > ?`,
+			id, p, agent, now).Scan(&asks, &until, &si.taint); err != nil {
 			return si, "no_delegation"
 		}
 		json.Unmarshal([]byte(pchain), &si.chain)
@@ -549,14 +556,7 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 		si.chain = append(si.chain, "agent:"+agent)
 		si.parent = sql.NullString{String: p, Valid: true}
 		si.trace, si.deadline, si.asks = ptrace, min(pdl, until), asks // the delegation's expiry is the child's deadline
-		// taint(child) := the parent's effective taint, registered with auditd before the child runs; the child's own
-		// set then holds each ancestor's subjects (launch), so a parent tainted later taints it too
-		var err error
-		if si.taint, _, err = t.effectiveTaint("task:" + p); err != nil {
-			log.Printf("task.start %s: the parent's taint: %v", id, err)
-			return si, "audit_unavailable"
-		}
-		si.source = "bus:" + pagent + ":" + p // the form that a read from the bus gives its reader's taint (#949)
+		si.source = "bus:" + pagent + ":" + p                          // the form that a read from the bus gives its reader's taint (#949)
 	default:
 		return si, "bad_origin"
 	}

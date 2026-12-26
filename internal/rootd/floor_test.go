@@ -715,7 +715,7 @@ func TestDenialsCommitTogether(t *testing.T) {
 // #23: a rootd.db from before #23 gets pending's kind, ask_reason and next with ALTER TABLE at open, and task_denials;
 // an old row is kind ask and keeps its values. #303: and pending.policy_id, NULL in an old row, and push_policies, one
 // STRICT row per remote. #355: and task_denials.n, 1 in an old row, task_registry's result_sha256, result_len and
-// reported, NULL in an old row, and task_witness.
+// reported, NULL in an old row, and task_witness. #33: and delegations.tainted, 1 in an old row.
 func TestPendingMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rootd.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -737,7 +737,10 @@ func TestPendingMigration(t *testing.T) {
 		origin TEXT NOT NULL, trace TEXT NOT NULL, deadline INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, end_reason TEXT,
 		asks_budget INTEGER NOT NULL, asks_used INTEGER NOT NULL DEFAULT 0, asks_granted INTEGER NOT NULL DEFAULT 0, asks_created INTEGER NOT NULL DEFAULT 0,
 		quote_items INTEGER NOT NULL DEFAULT 0, quote_deny INTEGER NOT NULL DEFAULT 0, probed INTEGER NOT NULL DEFAULT 0) STRICT;
-		INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, asks_budget) VALUES('task_T','claude',70001,'[]','daemon','trace_T',9,1)`); err != nil {
+		INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, asks_budget) VALUES('task_T','claude',70001,'[]','daemon','trace_T',9,1);
+		CREATE TABLE delegations(task TEXT PRIMARY KEY, parent TEXT NOT NULL, executor TEXT NOT NULL, allowed_transitions TEXT NOT NULL,
+		expires_at INTEGER NOT NULL, version INTEGER NOT NULL, asks INTEGER NOT NULL DEFAULT 0) STRICT;
+		INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES('task_C','task_T','claude','[]',9,1)`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -763,6 +766,9 @@ func TestPendingMigration(t *testing.T) {
 	var rlen sql.NullInt64
 	if err := db.QueryRow(`SELECT (SELECT n FROM task_denials WHERE id='dn_0'), (SELECT n FROM task_denials WHERE id='dn_1')`).Scan(&n0, &n1); err != nil || n0 != 1 || n1 != 1 {
 		t.Fatalf("task_denials.n: %v, %d %d", err, n0, n1)
+	}
+	if err := db.QueryRow(`SELECT tainted FROM delegations`).Scan(&n0); err != nil || n0 != 1 {
+		t.Fatalf("the old delegation's tainted: %v, %d", err, n0)
 	}
 	if err := db.QueryRow(`SELECT result_sha256, result_len, reported FROM task_registry WHERE task='task_T'`).Scan(&sha, &rlen, &rep); err != nil ||
 		sha.Valid || rlen.Valid || rep.Valid {

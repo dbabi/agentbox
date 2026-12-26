@@ -55,7 +55,7 @@ func (s *server) busSend(row taskRow, args map[string]any, cedar cedarOutcome, d
 	if rep := s.ownRead(o.Name, cedar, digest); rep != nil {
 		return rep
 	}
-	_, epochs, err := s.effectiveTaint(row.task)
+	tainted, epochs, err := s.effectiveTaint(row.task)
 	if err != nil {
 		log.Printf("%s task %s: taint.get: %v", o.Name, row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
@@ -75,7 +75,7 @@ func (s *server) busSend(row taskRow, args map[string]any, cedar cedarOutcome, d
 	if rep != nil {
 		return rep
 	}
-	out, rep := s.delegate(o, row, c, op)
+	out, rep := s.delegate(o, row, c, tainted, op)
 	if rep != nil {
 		d, _ := rep["denial"].(ops.Denial)
 		s.tasks.auditLater(map[string]any{"type": "RESULT", "opId": op, "status": "failed", "errorCode": d.Code})
@@ -85,9 +85,9 @@ func (s *server) busSend(row taskRow, args map[string]any, cedar cedarOutcome, d
 	return reply{"ok": true, "opId": op, "result": out}
 }
 
-// delegate is op's transaction: the rules once more, the delegation of a new task id, the asks it takes from the parent
-// for good, and the RESULT. A refusal or a failure leaves none of them.
-func (s *server) delegate(o ops.Op, row taskRow, c childReq, op string) (map[string]any, reply) {
+// delegate is op's transaction: the rules once more, the delegation of a new task id with the parent's taint, the asks it
+// takes from the parent for good, and the RESULT. A refusal or a failure leaves none of them.
+func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op string) (map[string]any, reply) {
 	fail := func(code ops.Code, rule string, err error) (map[string]any, reply) {
 		log.Printf("%s %s task %s: no delegation: %v", op, o.Name, row.task, err)
 		return nil, deny(floor(code, "", o.Name), rule)
@@ -102,8 +102,8 @@ func (s *server) delegate(o ops.Op, row taskRow, c childReq, op string) (map[str
 		return nil, rep
 	}
 	out := map[string]any{"taskId": ids.New(ids.Task), "deadline": dl}
-	if _, err = tx.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) VALUES(?,?,?,?,?,1,?)`,
-		out["taskId"], row.task, c.to, childStates, dl, c.asks); err == nil {
+	if _, err = tx.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version, asks, tainted) VALUES(?,?,?,?,?,1,?,?)`,
+		out["taskId"], row.task, c.to, childStates, dl, c.asks, tainted); err == nil {
 		_, err = tx.Exec(`UPDATE task_registry SET asks_granted=asks_granted+? WHERE task=?`, c.asks, row.task)
 	}
 	if err != nil {
