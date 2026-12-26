@@ -2,14 +2,21 @@ package gate
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"agentbox/internal/canary"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 	"agentbox/internal/taskrun"
 )
 
@@ -25,26 +32,62 @@ func quietLog(f *testing.F) {
 // line past its cap only for those ops, with outcome run (#615), each with the line's length. Only an ask.quote carries
 // itemsCedar, one outcome for each item it prices (#356), and only an ask.batch membersCedar, one for each member (#357).
 // Each line finds T1's row open (#950). Only a task.result ends it: with a result that is valid JSON and at most 20
-// denials of five fields, and one task.stop of the task itself.
+// denials of five fields, and one task.stop of the task itself. The four ops that write for another task run in agentboxd
+// (#292), three with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
+// a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches a handler. The
+// row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
 	var stops []map[string]any
 	var reply []byte
 	s, tk := newServer(f, func(req map[string]any) ([]byte, error) {
-		if req["op"] == "task.stop" {
+		switch req["op"] {
+		case "task.stop":
 			stops = append(stops, req)
-			return []byte(`{"ok":true}`), nil // else it goes out again
+			return []byte(okReply), nil // else it goes out again
+		case "canary.hit":
+			return []byte(okReply), nil
 		}
 		fwd = req
 		return reply, nil
 	})
 	exec(f, s, `UPDATE tasks SET cli = 'claude', prompt = 'do it' WHERE id = 'T1'`)
+	tk.canary = canary.Prefix + strings.Repeat("a", canary.Len-len(canary.Prefix)-2) + "AA"
+	defer func(d time.Duration) { canaryWait = d }(canaryWait)
+	canaryWait = time.Minute // a host that stalls sends the reply no sooner
+	var ran bool
+	var holds func(v any) bool // whether one of the strings or keys in v has the canary, in any form that is scanned for
+	holds = func(v any) bool {
+		switch v := v.(type) {
+		case string:
+			return canary.Scan([]byte(v), tk.canary)
+		case []any:
+			return slices.ContainsFunc(v, holds)
+		case map[string]any:
+			return holds(slices.Collect(maps.Values(v))) || slices.ContainsFunc(slices.Collect(maps.Keys(v)), func(k string) bool { return holds(k) })
+		}
+		return false
+	}
+	handle := func(run func(c *ownCall) (json.RawMessage, *ops.Denial)) ownFunc {
+		return func(c *ownCall) (any, *ops.Denial) {
+			if ran = true; holds(c.args) {
+				panic(fmt.Sprint("the handler of ", c.o.Name, " got the task's canary: ", c.args))
+			}
+			res, d := run(c)
+			return res, d
+		}
+	}
+	echo := handle(func(*ownCall) (json.RawMessage, *ops.Denial) { return reply, nil })
+	serveOps(f, map[string]entry{"bus.message.send": {inbox, echo}, "bus.task.update": {executedBy(map[string]string{busItem: "claude", other: "codex"}), echo},
+		"memory.write": {scopeOf, echo}, "bus.task.send": {func(_ *Server, _ *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
+			return policy.Resource{Type: "Agent", ID: args["to"].(string), Attrs: map[string]any{"skills": []string{}}}, nil, nil, nil
+		}, handle(forward)}})
 	run := func(t testing.TB, line, rep []byte) []byte {
 		if stops != nil { // the last line ended the row
 			exec(t, s, `UPDATE tasks SET state = 'working', ended_at = NULL, result = NULL, result_taint = 0 WHERE id = 'T1'`)
 		}
-		fwd, stops, reply, tk.probed = nil, nil, rep, false
+		fwd, stops, reply, tk.probed, ran = nil, nil, rep, false, false
 		return s.call(tk, line)
 	}
 	d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON()
@@ -79,6 +122,20 @@ func FuzzCall(f *testing.F) {
 		// #615: a Safe op's line a byte past its cap, and the floor's refusal
 		{`{"jsonrpc":"2.0","id":13,"method":"repo.create","params":{"name":"lib"}` + strings.Repeat(" ", MaxRequest-71) + `}`,
 			`{"ok":false,"denial":` + string(ops.Deny(ops.CapReached, "body_bytes", ops.Slots{Op: "repo.create", By: "floor", Limit: &limit}).JSON()) + `}`},
+		// #292: each op that agentboxd runs itself, with a result that passes its check, with one that doesn't and with the canary
+		{req("bus.message.send", `{"to":"claude","parts":[{"text":"<b>","metadata":{"k":["v"]}},{"text":""}]}`), `{"messageId":"msg_01JF0000000000000000000000"}`},
+		{req("bus.message.send", `{"to":"claude","parts":[{"text":"`+tk.canary[:9]+`"},{"text":"`+tk.canary[9:]+`"}]}`), `{}`},
+		{req("bus.message.send", `{"to":"claude","parts":[{"text":"t","metadata":{"`+hex.EncodeToString([]byte(tk.canary))+`":1}}]}`), `{"messageId":"msg_x","messageId":"msg_01JF0000000000000000000000"}`},
+		{req("bus.message.send", `{"to":"claude","parts":[{"text":"t"}]}`), `{"messageId":"msg_x","messageId":"msg_01JF0000000000000000000000"}`},
+		{req("bus.task.update", `{"taskId":"`+busItem+`","state":"TASK_STATE_COMPLETED","artifacts":[{"parts":[{"text":"t"}],"name":"n","description":"d"}]}`), `{"state":"done"}`},
+		{req("bus.task.update", `{"taskId":"`+busItem+`","state":"TASK_STATE_FAILED","message":{"parts":[{"text":"t"}],"metadata":{"`+tk.canary+`":1}}}`), `{}`},
+		{req("bus.task.update", `{"taskId":"`+other+`","state":"TASK_STATE_FAILED"}`), `{}`},
+		{req("memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`), `{"id":"` + fact + `","state":"active","bound":false}`},
+		{req("memory.write", `{"scope":"agent/claude","title":"t","body":"\u0073`+tk.canary[1:]+`"}`), `null`},
+		{req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"<b>"}],"role":"user"}}`),
+			`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + other + `","deadline":1800000000000}}`},
+		{req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"t"}]},"asks":1}`), `{"ok":true,"opId":"x","result":{"taskId":"` + other + `"}}`},
+		{req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"`+tk.canary+`"}]}}`), `{"ok":true}`},
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
@@ -87,10 +144,10 @@ func FuzzCall(f *testing.F) {
 	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.fetch","params":{}}`), []byte(`{"ok":true}`))
 	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.probed","params":{"cli":"claude","version":"2.1.90"}}`), []byte(`{"ok":true}`))
 	many := strings.TrimSuffix(strings.Repeat(string(d)+",", 25), ",")
-	own := strings.Replace(string(d), `"msg":"`, `"msg":"x `, 1)
-	for _, p := range []string{`{"exit":0,"output":"done","outputLen":4,"probeMs":3,"denials":[` + string(d) + `]}`, `{"exit":3,"output":"","outputLen":0,"denials":[` + own + `,` + many + `]}`,
+	itsOwn := strings.Replace(string(d), `"msg":"`, `"msg":"x `, 1)
+	for _, p := range []string{`{"exit":0,"output":"done","outputLen":4,"probeMs":3,"denials":[` + string(d) + `]}`, `{"exit":3,"output":"","outputLen":0,"denials":[` + itsOwn + `,` + many + `]}`,
 		`{"exit":1,"output":"route","outputLen":5,"probe":"route","probeMs":3}`, `{"exit":1,"output":"old","outputLen":3,"cliBelowFloor":{"cli":"claude","version":"1.0.0"}}`,
-		`{"exit":255,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`} {
+		`{"exit":255,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`, `{"exit":0,"output":"key: ` + tk.canary + `","outputLen":113}`} {
 		line := []byte(`{"jsonrpc":"2.0","id":15,"method":"task.result","params":` + p + `}`)
 		if run(f, line, nil); row(f, s, "T1").Result == nil {
 			f.Fatalf("the seed %s stores no result", line)
@@ -116,12 +173,27 @@ func FuzzCall(f *testing.F) {
 		if r.Error != nil && r.Error.Code == ops.RPCDenial && !inTask(line, r.Error.Message, r.Error.Data) {
 			t.Fatalf("%s: the denial fails the in-task check: %s", line, out)
 		}
+		var q rpcReq
+		json.NewDecoder(bytes.NewReader(line)).Decode(&q)
+		if r.Result != nil && own[q.Method] != nil {
+			again, _, _, ok := ops.CheckResult(q.Method, r.Result)
+			if !ok || !ran || !bytes.Equal(again, r.Result) { // so it is what the check gave, not what the handler did
+				t.Fatalf("%s with %s: the result %s, the handler ran: %v", line, rep, out, ran)
+			}
+		}
+		if r.Error != nil && r.Error.Message == ops.ExfilCanary.String() && fwd == nil && ran {
+			t.Fatalf("%s: the handler ran, and the task got %s", line, out)
+		}
+		if r.Result != nil && q.Method == "task.result" && len(stops) != 1 {
+			t.Fatalf("%s: rootd got %v, and the task %s", line, stops, out)
+		}
 		if kept := row(t, s, "T1"); (kept.Result != nil) != (len(stops) == 1) || (kept.Ended != 0) != (len(stops) == 1) || len(stops) > 1 {
 			t.Fatalf("%s: the row is %s with the result %s, sent %v", line, kept.State, kept.Result, stops)
 		} else if len(stops) == 1 {
 			var res struct {
 				Exit, Len     int
 				Output, Probe string
+				Withheld      bool
 				OutputLen     int64
 				SHA256        string
 				Denials       []struct {
@@ -134,6 +206,15 @@ func FuzzCall(f *testing.F) {
 			d.DisallowUnknownFields()
 			if err := d.Decode(&res); err != nil || !json.Valid(kept.Result) || len(res.Denials) > 20 || stops[0]["task"] != "T1" || stops[0]["reason"] != kept.State || fwd != nil {
 				t.Fatalf("%s: the result %s (%v), sent %v and %v", line, kept.Result, err, stops, fwd)
+			}
+			var sent struct{ Output string }
+			json.Unmarshal(q.Params, &sent)
+			hit := canary.Scan([]byte(sent.Output), tk.canary)
+			if hit {
+				sent.Output = ""
+			}
+			if res.Withheld != hit || res.Output != sent.Output || hit && !kept.ResultTaint {
+				t.Fatalf("%s: canary %v, and the row has the result %s, tainted %v", line, hit, kept.Result, kept.ResultTaint)
 			}
 			return
 		}
@@ -150,6 +231,7 @@ func FuzzCall(f *testing.F) {
 		if !ok || !o.AgentCallable() || !o.Rootd || fwd["task"] != "T1" || fwd["agent"] != "claude" {
 			t.Fatalf("%s forwarded %v", line, fwd)
 		}
+		args, _ := json.Marshal(fwd["args"])
 		c, _ := fwd["cedar"].(map[string]any)
 		floorClass := o.Class == ops.Safe || o.Class == ops.Live || o.Class == ops.OS
 		// outcome: Run or Ask with no denial, or a Deny by cedar that passes the in-task check for op with args
@@ -164,31 +246,31 @@ func FuzzCall(f *testing.F) {
 			}
 			return false, false
 		}
-		ok, isDeny := outcome(o.Name, fwd["args"].(json.RawMessage), c)
+		ok, isDeny := outcome(o.Name, args, c)
 		if e, _ := c["taintEpochs"].(map[string]int64); !ok || isDeny && !floorClass || len(c) != 5 || c["policyDigest"] != digest || e == nil {
 			t.Fatalf("%s forwarded the cedar object %v", line, c)
 		}
 		items, has := fwd["itemsCedar"].([]map[string]any)
 		members, hasMembers := fwd["membersCedar"].([]map[string]any)
-		_, aerr := o.ValidateArgs(fwd["args"].(json.RawMessage))
+		_, aerr := o.ValidateArgs(args)
 		if has != (o.Name == "ask.quote") || hasMembers != (o.Name == "ask.batch" && aerr == nil) {
 			t.Fatalf("%s forwarded itemsCedar %v, membersCedar %v", line, fwd["itemsCedar"], fwd["membersCedar"])
 		}
 		if hasMembers {
 			items, has = members, true
 		}
-		var q struct {
+		var held struct {
 			Ops []struct {
 				Name string          `json:"name"`
 				Args json.RawMessage `json:"args"`
 			} `json:"ops"`
 		}
-		json.Unmarshal(fwd["args"].(json.RawMessage), &q)
-		if has && len(items) != len(q.Ops) {
+		json.Unmarshal(args, &held)
+		if has && len(items) != len(held.Ops) {
 			t.Fatalf("%s forwarded %d item outcomes", line, len(items))
 		}
 		for i, ic := range items {
-			if ok, _ := outcome(q.Ops[i].Name, q.Ops[i].Args, ic); !ok || len(ic) != 3 {
+			if ok, _ := outcome(held.Ops[i].Name, held.Ops[i].Args, ic); !ok || len(ic) != 3 {
 				t.Fatalf("%s forwarded item %d's outcome %v", line, i, ic)
 			}
 		}

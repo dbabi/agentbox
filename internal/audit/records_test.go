@@ -184,7 +184,8 @@ func TestAgentboxdOps(t *testing.T) {
 }
 
 // #949: what taints a task that reads the bus or shared memory. A text of another agent does at once, and a fact only when
-// the fact itself is tainted.
+// the fact itself is tainted. A read of a fact that the ledger has as clean gets no ACK (#292): agentboxd asks only for one
+// that it has as tainted, and an ACK would let the text out to a reader that stays clean.
 func TestAgentboxdTaints(t *testing.T) {
 	b := newBox(t)
 	subject := func(typ, id string) string { return typ + ":" + ids.New(id) }
@@ -193,7 +194,12 @@ func TestAgentboxdTaints(t *testing.T) {
 	b.ok("agentboxd", `{"type":"TAINT","subject":"`+bus+`","source":"bus:codex:`+ids.New(ids.Message)+`"}`)
 	b.ok("agentboxd", `{"type":"TAINT","subject":"`+tainted+`","source":"`+bus+`"}`)
 	b.ok("agentboxd", `{"type":"READ_INTENT","reader":"`+memory+`","source":"`+tainted+`"}`)
-	b.ok("agentboxd", `{"type":"READ_INTENT","reader":"`+clean+`","source":"`+fact+`"}`)
+	if r := b.nack("agentboxd", `{"type":"READ_INTENT","reader":"`+clean+`","source":"`+fact+`"}`, CodeBadRecord); r.Detail != "READ_INTENT: the ledger has this fact as clean" {
+		t.Errorf("a read of a clean fact: the reason is %q", r.Detail)
+	}
+	if n := len(b.reasons("READ_INTENT")); n != 1 {
+		t.Errorf("%d READ_INTENT records in the log, want the tainted fact's alone", n)
+	}
 	for s, want := range map[string]bool{bus: true, tainted: true, memory: true, clean: false, fact: false} {
 		if got := b.taint(s); got.Tainted != want {
 			t.Errorf("%s: tainted %v, want %v", s, got.Tainted, want)

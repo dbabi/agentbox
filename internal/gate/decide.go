@@ -14,7 +14,8 @@ import (
 
 // decide at the gate (ARCHITECTURE.md §5.5, Appendix D; #31): after Cedar's first pass, a side-effect op of a clean
 // task goes to rootd with resolveOnly, then to decide, and a risk of 4 or more prices it again with riskEscalated; the
-// stricter outcome stands, and the label goes to rootd beside it, outside P and H.
+// stricter outcome stands, and the label goes to rootd beside it, outside P and H. Of the ops that agentboxd runs itself
+// decide sees only memory.write, with no resolveOnly and no label (own.go, #292).
 
 // decideWait is how long after the gate's receipt decide may take, its turn's wait included: the op then reaches
 // rootd with room left before its reply's 2 s floor, which counts from the gate's receipt (receivedAt).

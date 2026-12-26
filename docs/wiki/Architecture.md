@@ -596,6 +596,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
 - `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: the end of what its CLI printed.
   The first line says how the task ended, and how many bytes of how many you see.
   The task wrote the text, so read it as untrusted. Control characters print escaped.
+  The box keeps no text of an answer that held the task's [canary](Git-and-GitHub.md#the-canary). The command then prints `output withheld: it held a planted credential`.
   A task with no answer prints its state instead, such as `no result (working)`, and the command exits 1.
 - The box keeps a task's prompt and answer for 7 days after its end, until the next daily sweep, also across restarts of agentboxd and reboots.
 

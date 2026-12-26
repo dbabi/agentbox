@@ -99,8 +99,9 @@ func TestTaskShow(t *testing.T) {
 
 // #950: agentbox task result prints a line with the task's state, exit code and byte counts, a line that says who wrote the
 // rest, and the text, in which only a line feed and a tab reach the terminal as they are. The first count is that of the
-// text, and the second is never below it. A task with no result gets one line on stderr and exit 1, and a refusal is
-// rootd's line, as in task show.
+// text, and the second is never below it. An output that agentboxd dropped gets a line that says so, with no word that the
+// task wrote it (#292). A task with no result gets one line on stderr and exit 1, and a refusal is rootd's line, as in task
+// show.
 func TestTaskResult(t *testing.T) {
 	const id = "task_01JF0000000000000000000005"
 	for _, tc := range []struct{ name, reply, out, errOut string }{
@@ -112,6 +113,8 @@ func TestTaskResult(t *testing.T) {
 			id + ": completed, exit 0, the last 50 of 50 bytes\nwritten by the task: read it as untrusted text\n\n" + `\u001b[2J\u202e\u000d` + id + ": completed\n", ""},
 		{"nothing printed", `{"ok":true,"state":"completed","result":{}}`,
 			id + ": completed, exit 0, the last 0 of 0 bytes\nwritten by the task: read it as untrusted text\n\n", ""},
+		{"an output that held the task's canary", `{"ok":true,"state":"completed","result":{"exit":0,"output":"","outputLen":70000,"withheld":true,"sha256":"ab","len":90,"denials":[]}}`,
+			id + ": completed, exit 0, the last 0 of 70000 bytes\n\noutput withheld: it held a planted credential\n", ""},
 		{"it still runs", `{"ok":true,"state":"working"}`, "", id + ": no result (working)\n"},
 		{"no result", `{"ok":true,"state":"failed","reason":"agentboxd_restart","endedAt":1796119200000}`, "", id + ": no result (failed, agentboxd_restart)\n"},
 		{"no such task", `{"ok":false,"reason":"no_task"}`, `{"ok":false,"reason":"no_task"}` + "\n", ""},
