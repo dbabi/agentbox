@@ -202,7 +202,8 @@ func TestTaskStartAdmin(t *testing.T) {
 	}
 }
 
-// A daemon task starts tainted; a child of a live parent inherits its effective taint, and needs a delegation.
+// A daemon task starts tainted; a child of a live parent inherits its effective taint, and needs a delegation. The child's
+// taint names the parent's agent, for the person who has to find out where it came from (#951).
 func TestTaskStartTaint(t *testing.T) {
 	r := newRig(t)
 	r.wsTaint = true
@@ -218,9 +219,14 @@ func TestTaskStartTaint(t *testing.T) {
 		t.Fatalf("no delegation: %v", rep)
 	}
 	r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,?,'[]',?,1)`, c, d, "claude", int64(1_900_000_000_000))
+	r.db.Exec(`UPDATE task_registry SET agent='codex' WHERE task=?`, d)
+	r.reset()
 	rep := r.t.start(c, "claude", "parent:"+d)
 	if rep["ok"] != true || rep["tainted"] != true || !slices.Equal(rep["chain"].([]string), []string{"agent:claude", "agent:claude"}) {
 		t.Fatalf("child: %v", rep)
+	}
+	if got := r.recs(); len(got) < 2 || got[1]["type"] != "TAINT" || got[1]["subject"] != "task:"+c || got[1]["source"] != "bus:codex:"+d {
+		t.Fatalf("the child's taint: %v", got)
 	}
 	if rep := r.t.start(ids.New(ids.Task), "claude", "parent:task_01JD000000000000000000000Z"); rep["reason"] != "no_parent" {
 		t.Fatalf("missing parent: %v", rep)
