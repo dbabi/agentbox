@@ -279,6 +279,21 @@ func TestProxyLists(t *testing.T) {
 	}
 }
 
+// #953: a chain is one human:<name> or none, then an agent:<name> each (§4.2). ChainAgents is its agents in order, and none
+// for a chain of any other form, whichever member is the odd one, so a task reaches nothing that way.
+func TestChainAgents(t *testing.T) {
+	for _, c := range []struct{ chain, want []string }{
+		{[]string{"human:x", "agent:ga", "agent:gb", "agent:ga"}, []string{"ga", "gb", "ga"}},
+		{[]string{"agent:ga"}, []string{"ga"}},
+		{nil, nil}, {[]string{"human:x"}, nil}, {[]string{"ga"}, nil}, {[]string{"human", "agent:ga"}, nil}, {[]string{"agent:ga", "gb"}, nil},
+		{[]string{"agent:ga", "human:x", "agent:gb"}, nil}, {[]string{"human:x", "human:y", "agent:ga"}, nil}, {[]string{"", "agent:ga"}, nil},
+	} {
+		if got := ChainAgents(c.chain); !slices.Equal(got, c.want) {
+			t.Errorf("ChainAgents(%q) = %q, want %q", c.chain, got, c.want)
+		}
+	}
+}
+
 // #359: an edit names its list: keys' or git's rows of service.list, or for the proxy common.list (no agent) or an
 // agent's own list, and no other, so no edit writes another file of the dir: an agent named keys or git has its own
 // list, never service.list. A deputy host goes on an agent's own list, never common.list, and an agent's list leaves
@@ -790,8 +805,9 @@ func TestResolveOwnNetworks(t *testing.T) {
 	}
 }
 
-// rootd checks a proxy resolution again against the lists of the task's own agent, whatever the proxy checked (§6.2):
-// an entry only another agent's list names, and a task rootd doesn't know, get not_allowlisted and reach no set.
+// rootd checks a proxy resolution again against the lists of the agents of the task's chain, whatever the proxy checked
+// (§6.2): an entry only another agent's list names, and a task rootd doesn't know, get not_allowlisted, and one that the
+// task's own agent may reach and an agent above it may not gets not_in_chain (#953). None of them reaches a set.
 func TestProxyResolutionChecksTaskAgent(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "rootd.db"))
@@ -803,7 +819,7 @@ func TestProxyResolutionChecksTaskAgent(t *testing.T) {
 	if _, err := db.Exec(Schema); err != nil {
 		t.Fatal(err)
 	}
-	for n, b := range map[string]string{"ga.list": "a.example.com:443\n", "gb.list": "b.example.com:443\n", "common.list": "c.example.com:443\n"} {
+	for n, b := range map[string]string{"ga.list": "a.example.com:443\nd.example.com:443\n", "gb.list": "b.example.com:443\nd.example.com:443\n", "common.list": "c.example.com:443\n"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -812,16 +828,17 @@ func TestProxyResolutionChecksTaskAgent(t *testing.T) {
 	nft := &fakeNft{map[string]map[string]bool{}}
 	s := &Service{DB: db, Dir: dir, Now: time.Now, Clock: fixedClock, Timeout: 10 * time.Minute, Nft: nft, Own: noOwn,
 		Resolver: fakeDNS{"a.example.com": {a("93.184.215.1")}, "b.example.com": {a("93.184.215.2")}, "c.example.com": {a("93.184.215.3")},
-			"ipv4only.arpa": wka},
+			"d.example.com": {a("93.184.215.4")}, "ipv4only.arpa": wka},
 		Route: func(netip.Addr) string { return "" }, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
-		TaskAgent: func(task string) (string, bool) {
-			ag, ok := map[string]string{"T1": "ga", "T2": "gb"}[task]
-			return ag, ok
+		TaskAgents: func(task string) []string {
+			return map[string][]string{"T1": {"ga"}, "T2": {"gb"}, "T3": {"ga", "gb"}, "T4": {"gb", "ga", "gb"}}[task]
 		}}
 	for _, c := range []struct{ task, host, want string }{
 		{"T2", "a.example.com", NotAllowlisted + " "}, {"T1", "b.example.com", NotAllowlisted + " "},
 		{"T9", "a.example.com", NotAllowlisted + " no live task T9"},
+		{"T3", "b.example.com", NotInChain + " "}, {"T3", "a.example.com", NotAllowlisted + " "}, {"T4", "b.example.com", NotInChain + " "},
 		{"T1", "a.example.com", "ok"}, {"T2", "b.example.com", "ok"}, {"T1", "c.example.com", "ok"}, {"T2", "c.example.com", "ok"},
+		{"T3", "d.example.com", "ok"}, {"T3", "c.example.com", "ok"}, {"T4", "d.example.com", "ok"},
 	} {
 		got := "ok"
 		if _, _, err := s.Resolve(context.Background(), "proxy", c.task, Entry{c.host, 443}); err != nil {
@@ -838,7 +855,25 @@ func TestProxyResolutionChecksTaskAgent(t *testing.T) {
 			t.Fatalf("task %s, %s: a refused name reached proxy_dst4: %v", c.task, c.host, nft.sets)
 		}
 	}
+	// a list that loses the entry while its name resolves
+	for list, want := range map[string]string{"ga": NotInChain, "gb": NotAllowlisted} {
+		for _, l := range []string{"ga", "gb"} {
+			EditList(dir, "proxy", l, Entry{"e.example.com", 443}, true)
+		}
+		s.Resolver = resolverFunc(func(string) ([]netip.Addr, error) {
+			EditList(dir, "proxy", list, Entry{"e.example.com", 443}, false)
+			return []netip.Addr{a("93.184.215.5")}, nil
+		})
+		_, _, err := s.Resolve(context.Background(), "proxy", "T3", Entry{"e.example.com", 443})
+		if r, ok := err.(*Refused); !ok || r.Reason != want || r.Detail != "removed during resolution" {
+			t.Errorf("%s.list lost the entry during the resolution: %v, want %s", list, err, want)
+		}
+	}
 }
+
+type resolverFunc func(name string) ([]netip.Addr, error)
+
+func (f resolverFunc) ResolveHostname(_ context.Context, n string) ([]netip.Addr, error) { return f(n) }
 
 type failNft struct {
 	*fakeNft
