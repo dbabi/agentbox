@@ -174,6 +174,7 @@ func TestPair(t *testing.T) {
 		row("old", "b#9", "b#9", "123", text(9), chain("b", "b")),                                                      // an earlier agent of that name
 		Task{ID: "bare", Executor: "b#2", OriginatorKind: "human", OriginatorID: "me", State: Working, Said: text(11)}, // rootd has not registered it
 	)
+	exec(t, d, `UPDATE tasks SET a2a = '{}' WHERE id = 'own'`) // it ended itself without a word
 	for p, want := range map[Pair]int{{"b#2", "b"}: 3, {"b#2", "c"}: text(5).Len() + 5, {"c#3", "c"}: 7, {"c#3", "b"}: 0, {"a#1", "c"}: text(1).Len(),
 		{"b#9", "b"}: 3 + text(9).Len(), {"b", "b"}: 0} {
 		if got, err := p.Bytes(d.Read()); err != nil || got != int64(want) {

@@ -318,10 +318,11 @@ func PairOf(agent string, chain []string) Pair {
 	return p
 }
 
-// Bytes is what the pair has stored: the prompts that it sent, and what its tasks said. It reads no text, only its length.
+// Bytes is what the pair has stored: the prompts that it sent, and what its tasks said, for which {}, of 2 bytes, is nothing.
+// It reads no text, only its length: octet_length of a column alone takes that from the row's header.
 func (p Pair) Bytes(q Row) (n int64, err error) {
 	const first = `(SELECT value FROM json_each(tasks.chain) WHERE value LIKE 'agent:%' ORDER BY key LIMIT 1) = 'agent:' || ?2`
-	err = q.QueryRow(`SELECT coalesce((SELECT sum(octet_length(nullif(a2a, '{}'))) FROM tasks WHERE executor = ?1 AND `+first+`), 0) +
+	err = q.QueryRow(`SELECT coalesce((SELECT sum(iif(octet_length(a2a) > 2, octet_length(a2a), 0)) FROM tasks WHERE executor = ?1 AND `+first+`), 0) +
 		coalesce((SELECT sum(octet_length(prompt)) FROM tasks WHERE originator_kind = 'agent' AND originator_id = ?1 AND `+first+`), 0)`,
 		p.Agent, p.First).Scan(&n)
 	return n, err
