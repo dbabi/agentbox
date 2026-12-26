@@ -230,21 +230,26 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	if m == nil {
 		return nil, drop, &reviewRefusal{word: "bad_subject"}
 	}
-	agent := cmp.Or(m[1], subject)
-	account := func() (Account, string, error) {
+	agent, ws := cmp.Or(m[1], subject), ""
+	if m[1] != "" {
+		ws = subject
+	}
+	account := func() (Account, error) { // once its workspace is known, a later agent of the name is another one
 		acct, err := s.tasks.cfg.Accounts.Lookup(agent)
-		ws := accounts.WorkspaceSubject(agent, int(acct.UID))
-		if errors.Is(err, accounts.ErrNotFound) || err == nil && m[1] != "" && ws != subject {
+		is := accounts.WorkspaceSubject(agent, int(acct.UID))
+		if errors.Is(err, accounts.ErrNotFound) || err == nil && is != cmp.Or(ws, is) {
 			err = &reviewRefusal{word: "no_agent"}
+		} else if err == nil {
+			ws = is
 		}
-		return acct, ws, err
+		return acct, err
 	}
 	// the name goes into P: a uid that names no user is refused, as task.new refuses it (#222)
 	human, err := user.LookupId(strconv.Itoa(int(p.uid)))
 	if err != nil {
 		return nil, drop, fmt.Errorf("uid %d names no user on this box, so the approval can't name the human: %v", p.uid, err)
 	}
-	if _, _, err := account(); err != nil {
+	if _, err := account(); err != nil {
 		return nil, drop, err
 	}
 	turn := s.reviews.turn.take("", v.ctx.Done())
@@ -253,13 +258,13 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	}
 	turn = sync.OnceFunc(turn)
 	defer turn()
-	acct, ws, err := account() // again: another review can have read for minutes
+	s.reviews.mu.Lock()
+	v.ws = ws // from here on the agent's removal ends this review
+	s.reviews.mu.Unlock()
+	acct, err := account() // again: another review can have read for minutes
 	if err != nil {
 		return nil, drop, err
 	}
-	s.reviews.mu.Lock()
-	v.ws = ws
-	s.reviews.mu.Unlock()
 	snap := ids.New(ids.Snap)
 	taint, err := s.reviewSnapshot(v, acct, ws, snap)
 	if err != nil {
@@ -282,10 +287,8 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	if err := shown.refuse(ack, agent); err != nil {
 		return nil, left, err
 	}
-	if _, now, err := account(); err != nil {
+	if _, err := account(); err != nil {
 		return nil, left, err
-	} else if now != ws {
-		return nil, left, &reviewRefusal{word: "no_agent"}
 	}
 	if err := context.Cause(v.ctx); err != nil {
 		return nil, left, err
@@ -334,7 +337,7 @@ func (s *server) reviewSnapshot(v *openReview, acct Account, ws, snap string) (*
 	defer unlock()
 	if err := t.noNested(acct); errors.Is(err, errNested) {
 		_, which, _ := strings.Cut(err.Error(), "nested subvolumes ")
-		return nil, &reviewRefusal{"nested_subvolume", escaped(secrets.Clean(which))}
+		return nil, &reviewRefusal{"nested_subvolume", masked(which)}
 	} else if err != nil {
 		return nil, err
 	}
@@ -485,11 +488,7 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 	var base baseline
 	old := ""
 	for _, b := range bases {
-		trees[0], err = attach.ReviewTree(l, at(b.id))
-		if late := l.Err(at(b.id), "."); late != nil {
-			return nil, baseline{}, unread(late, acct, at(snap), "")
-		}
-		if err == nil {
+		if trees[0], err = attach.ReviewTree(l, at(b.id)); err == nil {
 			base, old = b, at(b.id)
 			break
 		}
@@ -500,6 +499,22 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 		return nil, baseline{}, unread(err, acct, at(snap), "")
 	}
 	return page, base, nil
+}
+
+// quotedPath is a path in an error, as %q writes it.
+var quotedPath = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// masked is the text of an error, which has paths of a task's, with no name in one that holds a credential. Each quoted path is
+// looked at as it is: once %q has escaped what follows a credential, no rule may know that any more. It is then in ASCII, as
+// wayOut has a path: %q lets through what strikes out its neighbour, or can't be seen.
+func masked(text string) string {
+	return secrets.Clean(quotedPath.ReplaceAllStringFunc(text, func(q string) string {
+		p, err := strconv.Unquote(q)
+		if err != nil {
+			return q
+		}
+		return strconv.QuoteToASCII(secrets.Clean(p))
+	}))
 }
 
 // unread is err, of a reader of S at the path snap or of its base, as the review ends with it: too_many_paths past a limit, else
@@ -516,7 +531,7 @@ func unread(err error, acct Account, snap, word string) error {
 		}
 		err = live
 	} else if word != "" {
-		err = errors.New(secrets.Clean(err.Error())) // the paths in it are a task's
+		err = errors.New(masked(err.Error()))
 	}
 	if word == "" {
 		return err
@@ -588,10 +603,10 @@ func (v *openReview) answer(rest []byte) (ack string, err error) {
 // oneWord is a path as a line of a review shows it, for a list in a sentence. With a space in it, a task could write how the
 // sentence goes on.
 func oneWord(shown string) string {
-	if !strings.Contains(shown, " ") {
-		return shown
+	if strings.Contains(shown, " ") && !strings.Contains(shown, `\u{`) {
+		shown = "!" + shown // nothing else in it was escaped
 	}
-	return "!" + strings.TrimPrefix(strings.ReplaceAll(shown, " ", `\u{0020}`), "!")
+	return strings.ReplaceAll(shown, " ", `\u{0020}`)
 }
 
 // refuse is why ack, the digest of the control paths that the human accepts, makes no clear pending. The digest accepts each of

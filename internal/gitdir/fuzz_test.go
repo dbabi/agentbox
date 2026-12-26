@@ -28,7 +28,13 @@ func FuzzGitDir(f *testing.F) {
 	f.Add(a[0], a[1], a[2], a[3], a[0], a[1], a[2], a[3])
 	f.Add("ref: refs/heads/next\n", a[1], "", a[3], a[1], "", a[2], a[3][:strings.IndexByte(a[3], '\n')+1])
 	f.Add("ref: refs/heads/\x1b[2J\n", "\u202e\n", "# pack-refs with: sorted\n", "\t\n", "", " ", "^", "\x00")
-	f.Add(a[0], "", strings.Replace(b[2], " refs/heads/old\n", " refs/heads/main\n", 1), a[3], a[0], "", b[2], a[3])
+	one, two := git(f, d, "rev-parse", "main~"), git(f, d, "rev-parse", "main")
+	back := strings.Replace(b[2], two+" refs/heads/main\n", one+" refs/heads/main\n", 1)
+	if _, ok := packed(back); !ok || back == b[2] {
+		f.Fatalf("main isn't packed: %q", b[2])
+	}
+	f.Add(a[0], "", b[2], a[3], a[0], "", back, a[3])
+	f.Add(a[0], a[1], git(f, d, "rev-parse", "stash")+" refs/stash\n", a[3], a[0], a[1], "", a[3])
 	f.Fuzz(func(t *testing.T, head1, ref1, packed1, log1, head2, ref2, packed2, log2 string) {
 		dir := func(head, ref, packed, log string) *Dir {
 			d := &Dir{}

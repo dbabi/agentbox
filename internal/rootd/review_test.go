@@ -351,6 +351,12 @@ func TestReviewAck(t *testing.T) {
 		t.Errorf("51 control paths: %s\nwant %s", got, want)
 	}
 	pendingID(t, r.review(t).pend(good))
+	// a path with a space in it is one word of the refusal, and none reads like another one
+	for shown, want := range map[string]string{"a/b": "a/b", "x y": `!x\u{0020}y`, "!x y": `!!x\u{0020}y`, `!x\u{200B}y`: `!x\u{200B}y`, `!x\u{200B} y`: `!x\u{200B}\u{0020}y`} {
+		if got := oneWord(shown); got != want {
+			t.Errorf("oneWord(%q) = %q, want %q", shown, got, want)
+		}
+	}
 }
 
 // #165: each reason not to review has its word, and names what is in the way. Up to the snapshot it changes nothing, but for a
@@ -362,7 +368,8 @@ func TestReviewRefusals(t *testing.T) {
 	r.put(t, "a.txt", "one\n")
 	db, tk := r.s.db, r.s.tasks
 	made := []string{"INTENT workspace.snapshot admin map[workspace:claude#1:1]", "TAINT snap:S workspace:claude#1", "RESULT executed"}
-	const snapshot, gone, token = "snapshot claude S ro=true", "delete S", "ghp_0123456789abcdefghijABCDEFGHIJ012345"
+	const snapshot, gone = "snapshot claude S ro=true", "delete S"
+	npm := "npm_" + strings.Repeat("0123456789ab", 3) // its rule wants a space, a quote or the end after it
 	task, ses, left := ids.New(ids.Task), ids.New(ids.Session), ids.New(ids.Task)
 	restore := r.undone(t, r.run(t, nil))
 	exec := func(q string, args ...any) { _, err := db.Exec(q, args...); must(t, err) }
@@ -416,23 +423,23 @@ func TestReviewRefusals(t *testing.T) {
 		{"btrfs fails", func() func() {
 			tk.cfg.Btrfs = noSnapshots{r.fb}
 			return func() { tk.cfg.Btrfs = r.fb }
-		}, `{"error":"the snapshot: btrfs: no space left","ok":false}`, nil, []string{made[0], "RESULT failed"}},
+		}, `{"error":"the snapshot: btrfs: no space left\\x1b","ok":false}`, nil, []string{made[0], "RESULT failed"}},
 		{"a control path that leads out of the workspace", func() func() {
 			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, "CLAUDE.md")))
 			return func() { must(t, os.Remove(filepath.Join(r.ws, "CLAUDE.md"))) }
 		}, refusal("control_unresolved", `"/workspace/CLAUDE.md" leads to "/workspace/CLAUDE.md", in /proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
 		{"one with a credential for its name", func() func() {
 			r.put(t, ".claude/a.md", "")
-			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, ".claude", token)))
+			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, ".claude", npm+"\t")))
 			return func() { must(t, os.RemoveAll(filepath.Join(r.ws, ".claude"))) }
-		}, refusal("control_unresolved", `"/workspace/.claude/(a name holding a github-pat)/workspace/.claude/(a name holding a github-pat)/proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
+		}, refusal("control_unresolved", `"/workspace/.claude/(a name holding a npm-access-token)" leads to "/workspace/.claude/(a name holding a npm-access-token)", in /proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
 		{"a nested subvolume", func() func() {
 			was := tk.nested
-			tk.nested = func(string) ([]string, error) { return []string{"/w/a\x1b"}, nil }
+			tk.nested = func(string) ([]string, error) { return []string{"/w/a\x1b\u0336", "/w/" + npm + "\t/b"}, nil }
 			r.full.Store(true)
 			must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": "snap:" + ids.New(ids.Snap), "source": undoWS})) // auditd looks at its disk
 			return func() { tk.nested = was }
-		}, refusal("nested_subvolume", `["/w/a\x1b"]; remove them by hand first`), nil, []string{"TAINT workspace:claude#1 nested_subvolume"}},
+		}, refusal("nested_subvolume", `["/w/a\x1b\u0336" "/w/(a name holding a npm-access-token)/b"]; remove them by hand first`), nil, []string{"TAINT workspace:claude#1 nested_subvolume"}},
 	} {
 		undo := c.cause()
 		var got string
@@ -460,7 +467,7 @@ func TestReviewRefusals(t *testing.T) {
 type noSnapshots struct{ Btrfs }
 
 func (noSnapshots) Snapshot(string, string, string, bool) error {
-	return errors.New("btrfs: no space left")
+	return errors.New("btrfs: no space left\x1b")
 }
 
 // #165: a subject that isn't a workspace of this box is refused before anything is read, and an agent that is gone, or was made
@@ -626,8 +633,10 @@ func TestReviewTooMuch(t *testing.T) {
 	for i := range 10 {
 		r.put(t, fmt.Sprintf("many/%d", i), "")
 	}
-	r.put(t, "a.txt", "a\n")
-	lines := 0 // of the page, each with 64 bytes beside its own
+	r.put(t, "a.txt", strings.Repeat("a", 100)+"\n")
+	r.put(t, "b.txt", "b\n")
+	lower(t, &reviewText, len("    @@ -0,0 +1,1 @@\n    +")+101) // b.txt's text makes a.txt's go again, whose line gets longer
+	lines := 0                                                   // of the page, each with 64 bytes beside its own
 	for l := range strings.Lines(r.review(t).page) {
 		if !strings.HasPrefix(l, "== ") && !strings.HasPrefix(l, "    ") {
 			lines += len(l) + 64
@@ -638,7 +647,7 @@ func TestReviewTooMuch(t *testing.T) {
 		lower func(t *testing.T, below int)
 		why   string
 	}{
-		{"entries", func(t *testing.T, below int) { lower(t, &reviewEntries, 12-below) }, wsfs.TooMuch},
+		{"entries", func(t *testing.T, below int) { lower(t, &reviewEntries, 13-below) }, wsfs.TooMuch},
 		{"lines", func(t *testing.T, below int) { lower(t, &reviewLines, lines-below) }, wsfs.TooLong},
 		{"time", func(t *testing.T, below int) { lower(t, &reviewTime, time.Minute-time.Duration(below)*time.Minute) }, wsfs.TooSlow},
 	} {
@@ -717,6 +726,14 @@ func TestReviewLife(t *testing.T) {
 			t.Errorf("%s: %s\nwant %s\nleft %s, %q", name, got, want, left, clears)
 		}
 	}
+	stop := strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"}))))
+	stopAll := func() { // as a stop does, but it doesn't wait for them
+		r.s.reviews.mu.Lock()
+		defer r.s.reviews.mu.Unlock()
+		for v := range r.s.reviews.open {
+			v.end(errStopping)
+		}
+	}
 	opened("a client that hangs up").hangUp()
 	ended("a client that hangs up", "", "")
 
@@ -776,6 +793,17 @@ func TestReviewLife(t *testing.T) {
 	v = r.start(t, "claude")
 	<-v.ended
 	ended("a client that takes nothing", "", "")
+	reviewSend = time.Minute
+	v = r.start(t, "claude") // and a stop ends its review at once: the last message comes in the middle of a line of the page
+	v.in.Peek(1)
+	time.Sleep(50 * time.Millisecond) // the page is longer than what the socket holds
+	stopAll()
+	all, err := io.ReadAll(v.in)
+	if <-v.ended; err != nil || !strings.HasSuffix(string(all), stop+"\n") || strings.Contains(string(all), `"end":true`) {
+		t.Errorf("a stop while the client takes nothing: %q (%v)", all[max(0, len(all)-200):], err)
+	}
+	ended("a stop while the client takes nothing", "", "")
+	reviewSend = 200 * time.Millisecond
 	v = r.start(t, "claude") // nor may one hold up the other reviews that takes a little of the page at a time
 	for m := v.next(); m.raw != "closed"; m = v.next() {
 		if time.Sleep(20 * time.Millisecond); m.End {
@@ -786,13 +814,21 @@ func TestReviewLife(t *testing.T) {
 	ended("a slow client", "", "")
 	os.Remove(filepath.Join(r.ws, "big.txt"))
 
+	r.fb.before = func(call string) { // the control paths aren't read any more once the snapshot is made
+		if strings.HasPrefix(call, "snapshot") {
+			stopAll()
+		}
+	}
+	ended("a stop before rootd reads", r.refused(t, "claude"), stop)
+	r.fb.before = nil
+
 	v = opened("a stop")
 	if !r.s.drain(10 * time.Second) {
 		t.Error("the stop waited for the review")
 	}
 	r.s.reqs.Unlock()
-	ended("a stop", v.last(), strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))))
-	if got := r.refused(t, "claude"); got != strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))) {
+	ended("a stop", v.last(), stop)
+	if got := r.refused(t, "claude"); got != stop {
 		t.Errorf("a review of a rootd that stops: %s", got)
 	}
 }
@@ -820,18 +856,65 @@ func TestReviewsEnd(t *testing.T) {
 	}
 }
 
-// #165: the removal of an agent ends its open review, which deletes its snapshot before the archive would take it.
+// #165: the removal of an agent ends its open review, and no other agent's. The review deletes its snapshot before the archive
+// would take it, and one that has looked the agent up just before that makes none.
 func TestReviewAgentRemoved(t *testing.T) {
-	r := newReviewRig(t)
-	r.put(t, "a.txt", "one\n")
-	r.s.nested = func(string) ([]string, error) { return nil, nil }
-	var archived string
-	r.s.applyOS = func() error { archived = r.left(t); return nil }
+	removable := func() (r *reviewRig, archived *string) {
+		r, archived = newReviewRig(t), new(string)
+		r.put(t, "a.txt", "one\n")
+		r.s.nested = func(string) ([]string, error) { return nil, nil }
+		r.s.applyOS = func() error { *archived = r.left(t); return nil }
+		return r, archived
+	}
+	r, archived := removable()
+	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
+	must(t, os.Mkdir(r.ws+".codex", 0o700), r.s.audit(map[string]any{"type": "TAINT", "subject": "workspace:codex#2", "source": "connect:x.example:443"}))
+	other := r.start(t, "codex")
+	if no := other.read(); no != "" {
+		t.Fatalf("a review of codex: %s", no)
+	}
 	v := r.review(t)
 	agentCall(r.s, "agent.remove", "claude")
-	if got := v.last(); got != refusal("no_agent", "") || archived != nothingLeft || r.clears(t) != nil {
-		t.Errorf("the review: %s; left when the archive is made: %s; clears %q", got, archived, r.clears(t))
+	if got := v.last(); got != refusal("no_agent", "") || *archived != `1 rows, 0 subvolumes, block "", 1 reviews` || r.clears(t) != nil {
+		t.Errorf("the review: %s; left when the archive is made: %s; clears %q", got, *archived, r.clears(t))
 	}
+	pendingID(t, other.pend(""))
+
+	r, archived = removable()
+	looks, removal := 0, sync.WaitGroup{}
+	r.s.tasks.cfg.Accounts = looked{dirAccounts{r.ws, r.snaps}, func() {
+		if looks++; looks != 2 { // the one before the snapshot
+			return
+		}
+		r.s.reviews.mu.Lock()
+		defer r.s.reviews.mu.Unlock()
+		for v := range r.s.reviews.open {
+			r.s.reviews.mu.Unlock()
+			done := make(chan struct{})
+			removal.Go(func() { agentCall(r.s, "agent.remove", "claude"); close(done) })
+			select {
+			case <-done:
+			case <-v.ctx.Done():
+			}
+			r.s.reviews.mu.Lock()
+		}
+	}}
+	got := r.refused(t, "claude")
+	if removal.Wait(); got != refusal("no_agent", "") || r.fb.count("snapshot") != 0 {
+		t.Errorf("a review as the agent goes: %s, %d snapshots; left when the archive is made: %s", got, r.fb.count("snapshot"), *archived)
+	}
+}
+
+// looked is claude's account, and calls then once someone has it.
+type looked struct {
+	dirAccounts
+	then func()
+}
+
+func (l looked) Lookup(a string) (Account, error) {
+	acct, err := l.dirAccounts.Lookup(a)
+	l.then()
+	return acct, err
 }
 
 // #165: after rootd's restart, the snapshot that a waiting clear names is still there, and one whose review ended with the old
@@ -957,6 +1040,17 @@ func TestReviewEarlierClear(t *testing.T) {
 	r.review(t).hangUp()
 	if got := r.clears(t); !slices.Equal(got, []string{id + " denied"}) || r.left(t) != nothingLeft {
 		t.Errorf("once it can: clears %q, left %s", got, r.left(t))
+	}
+
+	// nor does one that can't ask auditd which of the earlier snapshots was cleared
+	base := r.baseline(t)
+	r.fb.before = func(call string) {
+		if strings.HasPrefix(call, "snapshot") {
+			r.s.cfg.AuditSocket += ".gone"
+		}
+	}
+	if got := r.refused(t, "claude"); got != refusal("audit_unavailable", "") || !slices.Equal(r.rowsOf(reviewKind), []string{base}) {
+		t.Errorf("auditd stops: %s, rows %q, want %q", got, r.rowsOf(reviewKind), base)
 	}
 }
 
@@ -1233,9 +1327,9 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/refs/heads/s-"+name(token), id+"\n")
 		r.put(t, ".git/refs/stash", id+"\n")
 		r.put(t, ".git/logs/refs/stash", zeros+" "+id+" agent <agent@box> 1798099000 +0000\tOn main: "+to(hostile+"\xff")+"\n")
-		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+to("== git ==")+"\n")
+		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+zeros+" "+id+" "+to("== git ==")+"\n")
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
-		r.put(t, repo+"/.git/logs/HEAD", "one\n")
+		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
 		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
 	}
 	type seen struct {
@@ -1268,7 +1362,7 @@ func TestReviewHostileText(t *testing.T) {
 	bad, _ := escape.String(hostile + "\xff")
 	for _, w := range []string{": !p" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
 		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
-		"    +== files ==\n", "    +delete: main.go\n", "    == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n"} {
+		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n"} {
 		if !strings.Contains(got.page, w) {
 			t.Errorf("the page lacks %q", w)
 		}

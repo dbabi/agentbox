@@ -17,8 +17,11 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-// maxFile is the largest file that is read for refs: packed-refs with 250,000 of them.
-const maxFile = 16 << 20
+const (
+	maxFile = 16 << 20 // the largest file that is read for refs: packed-refs with 250,000 of them
+	maxRef  = 8 << 10  // the largest loose ref or HEAD: a path, which another ref's name is, has at most 4 KiB
+	maxLog  = 1 << 20  // the largest log whose lines are checked: a review shows no text of a larger one, only its name and size
+)
 
 // Why a file counts as moved.
 const (
@@ -27,7 +30,7 @@ const (
 	reftable = "has its refs in a reftable, which agentbox can't read"
 )
 
-const stashLog = "logs/refs/stash"
+const stashRef, stashLog = "refs/stash", "logs/refs/stash"
 
 // Dir is what a walk of a tree finds of one git dir, each file by its path below it. The zero Dir is an empty one.
 type Dir struct {
@@ -48,6 +51,8 @@ func (d *Dir) Take(e wsfs.Entry, rest string) error {
 	b, why := "", ""
 	switch {
 	case !e.Mode.IsRegular():
+		why = notGits
+	case e.Size > maxRef && (refs || rest == "HEAD"):
 		why = notGits
 	case e.Size > maxFile:
 		why = tooLarge
@@ -114,10 +119,13 @@ func (d *Dir) Own(e wsfs.Entry, rest string) (own bool, objects int64, err error
 	case rest == "HEAD" || rest == "packed-refs" || top == "refs":
 		_, own = d.files[rest]
 		return own, 0, nil
-	case IsLog(rest):
+	case IsLog(rest) && e.Size > maxLog:
 		return true, 0, nil
+	case IsLog(rest):
+		b, err := start(e, maxLog)
+		return logged(b, strings.HasPrefix(rest, "logs/")), 0, err
 	}
-	b, err := start(e)
+	b, err := start(e, 12)
 	if err != nil {
 		return false, 0, err
 	}
@@ -152,19 +160,41 @@ var (
 	object    = regexp.MustCompile(`^objects/[0-9a-f]{2}/([0-9a-f]{38}|[0-9a-f]{62})$`)
 	packFile  = regexp.MustCompile(`^objects/pack/pack-` + oid + `\.(pack|idx|rev|bitmap|mtimes)$`)
 	graph     = regexp.MustCompile(`^objects/info/commit-graphs/graph-` + oid + `\.graph$`)
+	logFile   = regexp.MustCompile(`^logs/(refs/.+|[A-Z_-]+)$`) // of HEAD, ORIG_HEAD and the like: git calls them root refs
 
 	packMagic = map[string]string{"idx": "\xfftOc", "rev": "RIDX", "bitmap": "BITM", "mtimes": "MTME"}
 )
 
-// start is the first bytes of e, at most 12.
-func start(e wsfs.Entry) (string, error) {
+// start is the first n bytes of e, or all of it.
+func start(e wsfs.Entry, n int64) (string, error) {
 	f, err := e.Open()
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 12))
+	b, err := io.ReadAll(io.LimitReader(f, n))
 	return string(b), err
+}
+
+// logged reports whether git writes lines such as those of b in a log, which start with the ids before and after, or, if log
+// is false, in a *HEAD file, which start with one id.
+func logged(b string, log bool) bool {
+	for b != "" {
+		line, rest, lf := strings.Cut(b, "\n")
+		id, _, _ := strings.Cut(line, "\t")
+		if log {
+			ids := strings.SplitN(line, " ", 3)
+			if len(ids) < 3 || !isID(ids[1]) {
+				return false
+			}
+			id = ids[0]
+		}
+		if !lf || !isID(id) {
+			return false
+		}
+		b = rest
+	}
+	return true
 }
 
 // IsGits reports whether rest, a path below a git dir, is where git keeps its objects, refs, logs and index. No name says
@@ -174,10 +204,10 @@ func IsGits(rest string) bool {
 	return top == "objects" || top == "refs" || top == "logs" || rest == "index" || rest == "packed-refs" || rest == "HEAD" || IsLog(rest)
 }
 
-// IsLog reports whether rest, a path below a git dir, is a file whose lines git reflog and the like show: one of logs/, or a
-// *HEAD other than HEAD.
+// IsLog reports whether rest, a path below a git dir, has the name of a file whose lines git reflog and the like show: the log
+// of a ref or of HEAD, or a *HEAD other than HEAD.
 func IsLog(rest string) bool {
-	return strings.HasPrefix(rest, "logs/") || strings.HasSuffix(rest, "HEAD") && rest != "HEAD" && !strings.Contains(rest, "/")
+	return logFile.MatchString(rest) || strings.HasSuffix(rest, "HEAD") && rest != "HEAD" && !strings.Contains(rest, "/")
 }
 
 // Moves is a line for each ref, HEAD and stash entry that is new, moved or gone between two states of one git dir, and for each
@@ -201,7 +231,12 @@ func Moves(old, new *Dir) []string {
 	for _, f := range slices.Sorted(maps.Keys(bad)) {
 		out = append(out, bad[f]+", so it counts as moved: "+name(f))
 	}
-	was, is := old.refs(), new.refs()
+	was, a, told := old.refs()
+	is, b, tells := new.refs()
+	if told && tells { // the entries' own lines say it
+		delete(was, stashRef)
+		delete(is, stashRef)
+	}
 	for _, r := range slices.Sorted(maps.Keys(is)) {
 		switch v, ok := was[r]; {
 		case bad[r] != "": // it has its line
@@ -216,12 +251,10 @@ func Moves(old, new *Dir) []string {
 			gone = append(gone, "gone, was at "+shown(was[r])+": "+name(r))
 		}
 	}
-	a, _ := stash(old.files[stashLog])
-	b, _ := stash(new.files[stashLog])
 	fresh, kept := split(b, a)
 	lost, before := split(a, b)
 	out = slices.Concat(out, moved, gone)
-	entry := func(what string, e entry) { out = append(out, what+e.id+": "+marked(e.text)) }
+	entry := func(what string, e entry) { out = append(out, what+e.id+": "+escape.Name(e.text)) }
 	for _, e := range fresh {
 		entry("new stash entry at ", e)
 	}
@@ -254,19 +287,20 @@ func split(a, b []entry) (lacks, has []entry) {
 	return lacks, has
 }
 
-// refs is each ref and HEAD with what it holds, as git finds it: a loose ref goes before a packed one. refs/stash is one only
-// if its log doesn't end in it, for the log's entries show it.
-func (d *Dir) refs() map[string]string {
-	out, _ := packed(d.files["packed-refs"])
+// refs is each ref and HEAD with what it holds, as git finds it: a loose ref goes before a packed one. told is whether the
+// entries of the stash say what refs/stash holds: it is the last of them, or there is neither.
+func (d *Dir) refs() (refs map[string]string, entries []entry, told bool) {
+	refs, _ = packed(d.files["packed-refs"])
 	for f, b := range d.files {
 		if f == "HEAD" || strings.HasPrefix(f, "refs/") {
-			out[f], _ = value(b)
+			refs[f], _ = value(b)
 		}
 	}
-	if s, _ := stash(d.files[stashLog]); len(s) > 0 && s[len(s)-1].id == out["refs/stash"] {
-		delete(out, "refs/stash")
+	last := ""
+	if entries, _ = stash(d.files[stashLog]); len(entries) > 0 {
+		last = entries[len(entries)-1].id
 	}
-	return out
+	return refs, entries, refs[stashRef] == last
 }
 
 // value is what a loose ref or HEAD with b in it holds: an object's id, or "ref: " and the name of another ref. ok is false for
@@ -349,12 +383,4 @@ func shown(v string) string {
 
 // name is a ref's or a file's name as a line shows it: escaped, "!" before it if anything was, and none that holds a
 // credential.
-func name(n string) string { return marked(secrets.Clean(n)) }
-
-func marked(s string) string {
-	out, flagged := escape.String(s)
-	if flagged {
-		return "!" + out
-	}
-	return out
-}
+func name(n string) string { return escape.Name(secrets.Clean(n)) }

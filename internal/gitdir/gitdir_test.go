@@ -114,6 +114,10 @@ func TestMoves(t *testing.T) {
 		{"a new tag", func(d string) { git(t, d, "tag", "v2") }, []string{"new at " + two + ": refs/tags/v2"}},
 		{"a branch that moves, from packed to loose", func(d string) { git(t, d, "update-ref", "refs/heads/old", two) },
 			[]string{"moved from " + one + " to " + two + ": refs/heads/old"}},
+		{"a packed branch that moves", func(d string) {
+			b, _ := os.ReadFile(d + "/.git/packed-refs")
+			write(t, d, ".git/packed-refs", strings.Replace(string(b), one+" refs/heads/old\n", two+" refs/heads/old\n", 1))
+		}, []string{"moved from " + one + " to " + two + ": refs/heads/old"}},
 		{"a deleted branch and tag", func(d string) { git(t, d, "branch", "-qD", "old"); git(t, d, "tag", "-d", "v1") },
 			[]string{"gone, was at " + one + ": refs/heads/old", "gone, was at " + tag + ": refs/tags/v1"}},
 		{"HEAD on another branch", func(d string) { git(t, d, "symbolic-ref", "HEAD", "refs/heads/old") },
@@ -133,16 +137,19 @@ func TestMoves(t *testing.T) {
 			write(t, d, ".git/logs/refs/stash", entry0+entry1+"\n")
 			write(t, d, ".git/refs/stash", stash1+"\n")
 		}, []string{"moved stash entry at " + stash0 + ": On main: work on four", "moved stash entry at " + stash1 + ": On main: work on three"}},
-		{"refs/stash elsewhere than its log ends", func(d string) { write(t, d, ".git/refs/stash", one+"\n") }, []string{"new at " + one + ": refs/stash"}},
+		{"refs/stash elsewhere than its log ends", func(d string) { write(t, d, ".git/refs/stash", one+"\n") }, []string{"moved from " + stash0 + " to " + one + ": refs/stash"}},
+		{"the log of the stash without refs/stash", func(d string) { os.Remove(d + "/.git/refs/stash") }, []string{"gone, was at " + stash0 + ": refs/stash"}},
 		{"refs/stash without its log", func(d string) {
 			git(t, d, "update-ref", "--no-deref", "refs/stash", one)
 			os.Remove(d + "/.git/logs/refs/stash")
 		},
-			[]string{"new at " + one + ": refs/stash", "gone stash entry, was at " + stash1 + ": On main: work on three", "gone stash entry, was at " + stash0 + ": On main: work on four"}},
+			[]string{"moved from " + stash0 + " to " + one + ": refs/stash", "gone stash entry, was at " + stash1 + ": On main: work on three", "gone stash entry, was at " + stash0 + ": On main: work on four"}},
 		{"a ref that isn't one", func(d string) { write(t, d, ".git/refs/heads/old", one+"\nrm -rf /\n") },
 			[]string{"can't be read as git writes it, so it counts as moved: refs/heads/old"}},
 		{"a ref with a bad name", func(d string) { write(t, d, ".git/refs/heads/a\x1b[2J\u202e", one+"\n") },
 			[]string{"new at " + one + `: !refs/heads/a\u{001B}[2J\u{202E}`}},
+		{"a ref with that text for its name", func(d string) { write(t, d, `.git/refs/heads/a\u{001B}[2J\u{202E}`, one+"\n") },
+			[]string{"new at " + one + `: !refs/heads/a\u{005C}u{001B}[2J\u{005C}u{202E}`}},
 		{"packed-refs over 16 MiB", func(d string) { os.Truncate(d+"/.git/packed-refs", 8<<40) }, []string{"is over 16 MiB, so it counts as moved: packed-refs"}},
 		{"packed-refs out of order", func(d string) {
 			write(t, d, ".git/packed-refs", "# pack-refs with: peeled fully-peeled sorted \n"+one+" refs/heads/old\n"+one+" refs/heads/a\n")
@@ -156,7 +163,7 @@ func TestMoves(t *testing.T) {
 		{"HEAD as a link", func(d string) { os.Remove(d + "/.git/HEAD"); os.Symlink("refs/heads/main", d+"/.git/HEAD") },
 			[]string{"can't be read as git writes it, so it counts as moved: HEAD"}},
 		{"an empty stash log", func(d string) { write(t, d, ".git/logs/refs/stash", "no entry\n") },
-			[]string{"can't be read as git writes it, so it counts as moved: logs/refs/stash", "new at " + stash0 + ": refs/stash"}},
+			[]string{"can't be read as git writes it, so it counts as moved: logs/refs/stash"}},
 	} {
 		d := t.TempDir()
 		if err := os.CopyFS(d, os.DirFS(base)); err != nil {
@@ -205,6 +212,8 @@ func TestOwn(t *testing.T) {
 
 	h := strings.Repeat("a", 38)
 	large := h + "aa refs/heads/" + strings.Repeat("a", maxFile-len(h)-15)
+	long := "ref: refs/heads/" + strings.Repeat("a", maxRef-17)
+	line := h + "aa " + h + "bb agent <agent@box> 1798099000 +0000\tcommit: one\n"
 	for _, c := range []struct {
 		rest, b string
 		mode    fs.FileMode
@@ -232,11 +241,27 @@ func TestOwn(t *testing.T) {
 		{"objects/run.sh", "x\x01rest", 0o644, false},
 		{"index", "DIRC\x00\x00\x00\x02", 0o644, true},
 		{"index", "text", 0o644, false},
-		{"logs/HEAD", "any text", 0o644, true},
-		{"logs/HEAD", "any text", 0o755, false},
-		{"FETCH_HEAD", "any text", 0o644, true},
+		{"logs/HEAD", line + line, 0o644, true},
+		{"logs/HEAD", line, 0o755, false},
+		{"logs/HEAD", line + "any text\n", 0o644, false},
+		{"logs/HEAD", line + strings.TrimSuffix(line, "\n"), 0o644, false},
+		{"logs/HEAD", h + "aa\n", 0o644, false},
+		{"logs/HEAD", h + "aa " + h + "bb\n", 0o644, false},
+		{"logs/HEAD", "run " + line, 0o644, false},
+		{"logs/HEAD", strings.Repeat("x", maxLog), 0o644, false},
+		{"logs/HEAD", strings.Repeat("x", maxLog+1), 0o644, true}, // its name and size show, and it counts
+		{"logs/ORIG_HEAD", line, 0o644, true},
+		{"logs/refs/heads/a.sh", line, 0o644, true},
+		{"logs/refs/heads/a.sh", "any text\n", 0o644, false},
+		{"logs/notes.txt", line, 0o644, false},
+		{"FETCH_HEAD", h + "aa\t\tbranch 'main' of .\n" + h + "bb\tnot-for-merge\tbranch 'old' of .\n", 0o644, true},
+		{"FETCH_HEAD", h + "aa any text\n", 0o644, false},
+		{"MERGE_HEAD", h + "aa\n", 0o644, true},
+		{"MERGE_HEAD", "any text\n", 0o644, false},
 		{"refs/heads/a", h + "aa\n", 0o644, true},
 		{"refs/heads/a", "text\n", 0o644, false},
+		{"refs/heads/a", long + "\n", 0o644, true},
+		{"refs/heads/a", long + "a\n", 0o644, false},
 		{"HEAD", "ref: refs/heads/a\n", 0o644, true},
 		{"HEAD", "ref: refs/heads/a b\n", 0o644, false},
 		{"HEAD", "ref: refs/heads/a.lock\n", 0o644, false},
@@ -263,7 +288,8 @@ func TestOwn(t *testing.T) {
 			t.Errorf("%s with %.60q, mode %v: own %v, %d objects; others %q", c.rest, c.b, c.mode, !c.own, n, others)
 		}
 	}
-	for rest, want := range map[string][2]bool{"objects/a/b": {true, false}, "logs/HEAD": {true, true}, "ORIG_HEAD": {true, true}, "HEAD": {true, false},
+	for rest, want := range map[string][2]bool{"objects/a/b": {true, false}, "logs/HEAD": {true, true}, "logs/refs/heads/a": {true, true}, "logs/AUTO_MERGE": {true, true},
+		"logs/notes.txt": {true, false}, "logs/x/HEAD": {true, false}, "ORIG_HEAD": {true, true}, "HEAD": {true, false},
 		"config": {}, "hooks/pre-commit": {}, "worktrees/w/HEAD": {}, "indexes": {}, "COMMIT_EDITMSG": {}} {
 		if IsGits(rest) != want[0] || IsLog(rest) != want[1] {
 			t.Errorf("%s: IsGits %v, IsLog %v", rest, IsGits(rest), IsLog(rest))

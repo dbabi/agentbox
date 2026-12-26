@@ -114,7 +114,7 @@ func TestReviewPage(t *testing.T) {
 		"same.txt": "same\n", "swap/in": "x\n", "main.go": "package main\n\nfunc main() {\n\tprintln(2)\n}\n",
 		"z/CLAUDE.md": "be brief\n@../docs/now.md\n", ".vscode/tasks.json": `{"version":"2.0.0"}` + "\n",
 		"full.txt": full2, "over.txt": full2 + "!", "nul.txt": "a\x00c\n", "img/logo.png": logo + "2", "new.txt": "new\n", "empty.txt": "", "open": "no newline",
-		"became": "x\n", "img/was.png": "text\n",
+		"became": "x\n", "became2.txt": "y\n", "img/was.png": "text\n",
 	} {
 		putIn(t, snap, rel, content)
 	}
@@ -166,6 +166,9 @@ delete: became/b
 add mode 0644, 2 bytes: became
     @@ -0,0 +1,1 @@
     +x
+add mode 0644, 2 bytes: became2.txt
+    @@ -0,0 +1,1 @@
+    +y
 add mode 0644, 0 bytes: empty.txt
 add directory, mode 0755: emptydir/
 change: full.txt
@@ -225,6 +228,7 @@ change z/CLAUDE.md
 git dir, 1 ref moved, 1 new object: .git/
 delete 3 entries: became/
 add became
+add became2.txt
 add empty.txt
 add 1 entries: emptydir/
 change full.txt
@@ -245,7 +249,7 @@ delete swap
 add 2 entries: swap/`; p.diff != want {
 		t.Errorf("the approval's paths:\n%s\nwant:\n%s", p.diff, want)
 	}
-	if got := [...]int64{p.added, p.changed, p.deleted, p.notShown, p.moves, p.objects}; got != [...]int64{10, 9, 8, 3, 1, 1} {
+	if got := [...]int64{p.added, p.changed, p.deleted, p.notShown, p.moves, p.objects}; got != [...]int64{11, 9, 8, 3, 1, 1} {
 		t.Errorf("added, changed, deleted, not shown, moves, new objects: %v", got)
 	}
 	if p.digest != digest {
@@ -323,6 +327,16 @@ func TestReviewGitMoves(t *testing.T) {
 			moves = 3
 			if want := "git dir, gone: .git/\ngit dir, gone: .git/modules/lib/\ngit dir, gone: .git/worktrees/wt/\n"; strings.Join(p.git, "") != want {
 				t.Errorf("%s: %q", c.name, p.git)
+			}
+			h := sha256.New()
+			for _, c := range p.control {
+				attach.WriteState(h, c.rel, "", false)
+			}
+			digest, err := treeDigest(snap)
+			must(t, err)
+			fmt.Fprintf(h, "%q\n%q\n%q\n%s", ".git/: gone", ".git/modules/lib/: gone", ".git/worktrees/wt/: gone", digest)
+			if want := hex.EncodeToString(h.Sum(nil)); p.controlDigest != want {
+				t.Errorf("%s: the digest is %s, want %s", c.name, p.controlDigest, want)
 			}
 		}
 		if got := movedLines(p); !slices.Equal(got, c.want) || p.moves != moves || c.only != (len(p.files)+len(p.control) == 0) || p.notShown != 0 {
@@ -424,12 +438,19 @@ func TestReviewRoot(t *testing.T) {
 // can't make the others count as changed.
 func TestReviewGitLine(t *testing.T) {
 	const none = "== git: 0 refs moved, 0 new objects; their content is not shown here ==\n"
-	base, id, object := t.TempDir(), strings.Repeat("a", 40), "objects/aa/"+strings.Repeat("a", 38)
+	base, id, object, other := t.TempDir(), strings.Repeat("a", 40), "objects/aa/"+strings.Repeat("a", 38), "objects/aa/"+strings.Repeat("b", 38)
+	line := func(msg string) string {
+		return zeros + " " + id + " agent <agent@box> 1798099000 +0000\t" + msg + "\n"
+	}
+	shows := func(line string) string { return "    " + escape.Text(strings.TrimSuffix(line, "\n")) + "\n" }
+	four, fetched := line("four"), id+"\t\tbranch 'two' of x\n"
 	files := map[string]string{"HEAD": "ref: refs/heads/main\n", "refs/heads/main": id + "\n", "index": "DIRC, the old one", object: "x\x01 of an object",
-		"logs/HEAD": "one\ntwo\nthree\n", "FETCH_HEAD": "one\n"}
+		"logs/HEAD": line("one") + line("two") + line("three"), "logs/notes.txt": "one\ntwo\n", "FETCH_HEAD": id + "\t\tbranch 'one' of x\n"}
 	for rel, content := range files {
 		putIn(t, base, ".git/"+rel, content)
 	}
+	sums := func(content string) string { return fmt.Sprintf("%d bytes, sha256 %s", len(content), sumHex(content)) }
+	shrunk, added := "change log, "+sums(four)+", was "+sums(files["logs/HEAD"]), "add log, "+sums(four)
 	for _, c := range []struct {
 		name string
 		do   func(t *testing.T, ws, git string)
@@ -438,24 +459,52 @@ func TestReviewGitLine(t *testing.T) {
 		{"each one written again", func(t *testing.T, _, git string) {}, ""},
 		{"another index", func(t *testing.T, _, git string) { putIn(t, git, "index", "DIRC, the new one") }, none + "git dir, changed index: .git/\n"},
 		{"the index with another mode", func(t *testing.T, _, git string) { must(t, os.Chmod(git+"/index", 0o600)) }, none + "git dir, changed index: .git/\n"},
+		{"a directory with another mode", func(t *testing.T, _, git string) { must(t, os.Chmod(git+"/logs", 0o700)) }, none + "git dir, changed logs: .git/\n"},
 		{"an object with another mode, and no index", func(t *testing.T, _, git string) { must(t, os.Chmod(git+"/"+object, 0o444), os.Remove(git+"/index")) },
 			none + "git dir, changed index and objects: .git/\n"},
-		{"a log that only lost a line", func(t *testing.T, _, git string) { putIn(t, git, "logs/HEAD", "one\nthree\n") }, none + "git dir, changed logs: .git/\n"},
-		{"a file that git names for what it fetched", func(t *testing.T, _, git string) { putIn(t, git, "FETCH_HEAD", "two\n") },
-			none + "git dir, changed *HEAD files: .git/\n== git logs: 1 new line ==\nlog: .git/FETCH_HEAD\n    two\n"},
+		{"a new object for an old one", func(t *testing.T, _, git string) {
+			must(t, os.Remove(git+"/"+object))
+			putIn(t, git, other, "x\x01 of another one")
+		}, "== git: 0 refs moved, 1 new object; their content is not shown here ==\ngit dir, 1 new object: .git/\n"},
+		{"a new object, and an old one with another mode", func(t *testing.T, _, git string) {
+			must(t, os.Chmod(git+"/"+object, 0o444))
+			putIn(t, git, other, "x\x01 of another one")
+		}, "== git: 0 refs moved, 1 new object; their content is not shown here ==\ngit dir, 1 new object, also changed objects: .git/\n"},
+		{"a new ref", func(t *testing.T, _, git string) { putIn(t, git, "refs/heads/x", id+"\n") },
+			"== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir: .git/\n    new at " + id + ": refs/heads/x\n"},
+		{"a new ref, and an old one with another mode", func(t *testing.T, _, git string) {
+			must(t, os.Chmod(git+"/refs/heads/main", 0o600))
+			putIn(t, git, "refs/heads/x", id+"\n")
+		}, "== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir, changed refs: .git/\n    new at " + id + ": refs/heads/x\n"},
+		{"a ref that moved and has another mode", func(t *testing.T, _, git string) {
+			putIn(t, git, "refs/heads/main", strings.Repeat("b", 40)+"\n")
+			must(t, os.Chmod(git+"/refs/heads/main", 0o600))
+		}, "== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir, changed refs: .git/\n" +
+			"    moved from " + id + " to " + strings.Repeat("b", 40) + ": refs/heads/main\n"},
+		{"a log that only lost a line", func(t *testing.T, _, git string) { putIn(t, git, "logs/HEAD", line("one")+line("three")) }, none + "git dir, changed logs: .git/\n"},
+		{"files that are no logs of git's", func(t *testing.T, _, git string) {
+			putIn(t, git, "logs/HEAD", line("one")+"make evil\n") // it lost two lines, too
+			putIn(t, git, "logs/notes.txt", "one\n")
+			putIn(t, git, "logs/refs/heads/x", "#!/bin/sh\n")
+			putIn(t, git, "FETCH_HEAD", "two\n")
+		}, "== files ==\nchange: .git/FETCH_HEAD\n    @@ -1,1 +1,1 @@\n    -" + strings.TrimPrefix(shows(files["FETCH_HEAD"]), "    ") + "    +two\n" +
+			"change: .git/logs/HEAD\n    @@ -1,3 +1,2 @@\n     " + strings.TrimPrefix(shows(line("one")), "    ") + "    -" + strings.TrimPrefix(shows(line("two")), "    ") +
+			"    -" + strings.TrimPrefix(shows(line("three")), "    ") + "    +make evil\n" +
+			"change: .git/logs/notes.txt\n    @@ -1,2 +1,1 @@\n     one\n    -two\n" +
+			"add mode 0644, 10 bytes: .git/logs/refs/heads/x\n    @@ -0,0 +1,1 @@\n    +#!/bin/sh\n"},
+		{"a file that git names for what it fetched", func(t *testing.T, _, git string) { putIn(t, git, "FETCH_HEAD", fetched) },
+			none + "git dir, changed *HEAD files: .git/\n== git logs: 1 new line ==\nlog: .git/FETCH_HEAD\n" + shows(fetched)},
 		{"a new log and a new object", func(t *testing.T, _, git string) {
-			putIn(t, git, "logs/refs/heads/main", "four\n")
-			putIn(t, git, "objects/aa/"+strings.Repeat("b", 38), "x\x01 of another one")
+			putIn(t, git, "logs/refs/heads/main", four)
+			putIn(t, git, other, "x\x01 of another one")
 		}, "== git: 0 refs moved, 1 new object; their content is not shown here ==\ngit dir, 1 new object, also changed logs: .git/\n" +
-			"== git logs: 1 new line ==\nlog: .git/logs/refs/heads/main\n    four\n"},
+			"== git logs: 1 new line ==\nlog: .git/logs/refs/heads/main\n" + shows(four)},
 		{"a new log with no room for its text", func(t *testing.T, _, git string) {
 			lower(t, &reviewText, 8)
-			putIn(t, git, "logs/refs/heads/main", "four\n")
-			putIn(t, git, "logs/HEAD", "four\n")
-		}, "== content not shown: 2 high-risk items ==\nchange log, 5 bytes, sha256 " + sumHex("four\n") + ", was 14 bytes, sha256 " + sumHex(files["logs/HEAD"]) + ": .git/logs/HEAD\n" +
-			"add log, 5 bytes, sha256 " + sumHex("four\n") + ": .git/logs/refs/heads/main\n" + none + "git dir, changed logs: .git/\n" +
-			"== git logs: 0 new lines ==\nchange log, 5 bytes, sha256 " + sumHex("four\n") + ", was 14 bytes, sha256 " + sumHex(files["logs/HEAD"]) + ", content not shown: .git/logs/HEAD\n" +
-			"add log, 5 bytes, sha256 " + sumHex("four\n") + ", content not shown: .git/logs/refs/heads/main\n"},
+			putIn(t, git, "logs/refs/heads/main", four)
+			putIn(t, git, "logs/HEAD", four)
+		}, "== content not shown: 2 high-risk items ==\n" + shrunk + ": .git/logs/HEAD\n" + added + ": .git/logs/refs/heads/main\n" + none +
+			"git dir, changed logs: .git/\n== git logs: 0 new lines ==\n" + shrunk + ", content not shown: .git/logs/HEAD\n" + added + ", content not shown: .git/logs/refs/heads/main\n"},
 		{"a new git dir", func(t *testing.T, ws, _ string) {
 			for rel, content := range files {
 				putIn(t, ws, "app/.git/"+rel, content)
@@ -463,11 +512,18 @@ func TestReviewGitLine(t *testing.T) {
 		}, "== changed control paths: 1 ==\nadd directory, mode 0755: app/.git/\ndigest: \n" +
 			"== git: 2 refs moved, 1 new object; their content is not shown here ==\nnew git dir, 1 new object, also new *HEAD files, index and logs: app/.git/\n" +
 			"    new at refs/heads/main: HEAD\n    new at " + id + ": refs/heads/main\n== files ==\nadd directory, mode 0755: app/\n" +
-			"== git logs: 4 new lines ==\nlog: app/.git/FETCH_HEAD\n    one\nlog: app/.git/logs/HEAD\n    one\n    two\n    three\n"},
+			"add mode 0644, 8 bytes: app/.git/logs/notes.txt\n    @@ -0,0 +1,2 @@\n    +one\n    +two\n" +
+			"== git logs: 4 new lines ==\nlog: app/.git/FETCH_HEAD\n" + shows(files["FETCH_HEAD"]) + "log: app/.git/logs/HEAD\n" + shows(line("one")) + shows(line("two")) + shows(line("three"))},
 		{"an index too large for what may still be read", func(t *testing.T, _, git string) {
-			lower(t, &reviewFile, 100)
-			lower(t, &reviewContent, 2*int64(len(files["HEAD"])+len(files["refs/heads/main"])+len(files["logs/HEAD"])+len(files["FETCH_HEAD"])+len(files[object]))+100)
-			putIn(t, git, "index", "DIRC"+strings.Repeat("x", 200))
+			lower(t, &reviewFile, 1000)
+			others := 0
+			for rel, content := range files {
+				if rel != "index" {
+					others += len(content)
+				}
+			}
+			lower(t, &reviewContent, 2*int64(others)+1000)
+			putIn(t, git, "index", "DIRC"+strings.Repeat("x", 2000))
 		}, none + "git dir, changed index: .git/\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -577,6 +633,9 @@ func TestReviewSaid(t *testing.T) {
 			t.Errorf("%s: %q, %v, and below it\n%s\nwant %q\n%s", c.name, words, moved, more, c.words, c.more)
 		}
 	}
+	if got, want := linkTo(hostile), "    to: !"+safe+"\n"; got != want {
+		t.Errorf("a link that is as it was: %q, want %q", got, want)
+	}
 }
 
 // #165: a file is a control path by what names it, and not one of these is by its own name. A lockfile is none. It is the same
@@ -608,6 +667,7 @@ func TestReviewControlByContent(t *testing.T) {
 		{"an old file that isn't any more", "CLAUDE.md", "be brief\n", "docs/more.md", "same bytes, no longer a control path"},
 		{"an old file that is no text", "CLAUDE.md", "@docs/more.md\n@docs/bin\n", "docs/bin", "same bytes, now a control path, 2 bytes, sha256 " + sumHex("\xff\n") + ", content not shown"},
 		{"an old link", "CLAUDE.md", "@docs/more.md\n@docs/link.md\n", "docs/link.md\n    to: old.md", "link, now a control path"},
+		{"an old link that leads elsewhere now", "CLAUDE.md", "@docs/more.md\n@docs/link.md\n", "docs/link.md\n    to: more.md\n    was to: old.md", "change link, now a control path"},
 		{"an old config in what is a bare repo now", "bare/HEAD", "ref: refs/heads/main\n", "bare/config", "same bytes, now a control path"},
 		{"a lockfile", "package-lock.json", "{\"a\": 1}\n", "", ""},
 	} {
@@ -616,6 +676,9 @@ func TestReviewControlByContent(t *testing.T) {
 			putIn(t, snap, c.rel, c.content)
 			if c.rel == "bare/HEAD" {
 				must(t, os.Mkdir(filepath.Join(snap, "bare/objects"), 0o755), os.Mkdir(filepath.Join(snap, "bare/refs"), 0o755))
+			}
+			if c.name == "an old link that leads elsewhere now" {
+				must(t, os.Remove(filepath.Join(snap, "docs/link.md")), os.Symlink("more.md", filepath.Join(snap, "docs/link.md")))
 			}
 			if c.control == "" {
 				c.control, c.line = c.rel, "change"
@@ -707,6 +770,26 @@ func TestReviewContentLimits(t *testing.T) {
 				t.Errorf("%d not shown:\n%s\nwant:\n%s\n%s", p.notShown, got, strings.Join(c.hidden, "\n"), page)
 			}
 		})
+	}
+}
+
+// #165: a file over the limit for one that shows is read after the others, whichever side of it is so large, though its path
+// comes before theirs: here none of the three leaves room for a.txt, whose size is at the limit.
+func TestReviewLargeFilesLast(t *testing.T) {
+	lower(t, &reviewFile, 250)
+	lower(t, &reviewContent, 400)
+	base, snap := t.TempDir(), t.TempDir()
+	line := zeros + " " + zeros + " " + strings.Repeat("x", 17) + "\n" // 100 bytes
+	putIn(t, base, ".git/logs/HEAD", line+line+line)
+	putIn(t, snap, ".git/logs/HEAD", line)
+	putIn(t, base, ".git/logs/ORIG_HEAD", line)
+	putIn(t, snap, ".git/logs/ORIG_HEAD", line+line+line)
+	putIn(t, snap, "0.bin", strings.Repeat("x", 251))
+	putIn(t, snap, "a.txt", strings.Repeat("a", 249)+"\n")
+	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+	if want := "change log, 100 bytes, was 300 bytes: .git/logs/HEAD\nchange log, 300 bytes, was 100 bytes: .git/logs/ORIG_HEAD\nadd mode 0644, 251 bytes: 0.bin\n"; err != nil ||
+		strings.Join(p.hidden, "") != want || !strings.Contains(page, "\n    +"+strings.Repeat("a", 249)+"\n") {
+		t.Errorf("%v, not shown:\n%s\nwant:\n%s\n%s", err, strings.Join(p.hidden, ""), want, page)
 	}
 }
 

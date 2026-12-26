@@ -271,13 +271,7 @@ func diffLine(verb, rel string, n, ctl int64, tree bool) string {
 }
 
 // shownPath is a path as a line shows it: escaped, "!" before it if anything was, and no name that holds a credential.
-func shownPath(rel string) string {
-	p, flagged := escape.String(secrets.Clean(rel))
-	if flagged {
-		return "!" + p
-	}
-	return p
-}
+func shownPath(rel string) string { return escape.Name(secrets.Clean(rel)) }
 
 // diffLines are a diff's lines as the walk finds them, control paths' apart, each list kept to maxDiff bytes; n counts
 // every line, kept or not.

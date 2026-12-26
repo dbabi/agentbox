@@ -201,7 +201,7 @@ func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
 	g, log := r.part(dir), gitdir.IsLog(rest)
 	switch {
 	case b == nil || b.dir && a != nil:
-		g.changed(rest)
+		g.changed(rest, b != nil)
 	case b.dir: // a new one says nothing that what is in it doesn't
 	case a != nil && a.e.Mode.IsRegular(): // git touches an object that it would write again
 		j := job{rel: b.rel, class: gitOwn, objects: objects, in: [2]bool{true, true}, big: max(a.e.Size, b.e.Size) > reviewFile}
@@ -220,7 +220,7 @@ func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
 // new counts a file of git's own that is new or has other bytes now.
 func (g *gitPart) new(rest string, objects int64) {
 	if g.objects += objects; objects == 0 {
-		g.changed(rest)
+		g.changed(rest, false)
 	}
 }
 
@@ -334,10 +334,10 @@ func (r *reading) read(j *job) error {
 	words, more, moved := said(metas[0], metas[1], r.owner)
 	if j.class >= gitLog {
 		dir, rest := r.trees[1].Roots.InGit(j.rel)
+		if moved {
+			r.part(dir).changed(rest, true)
+		}
 		if got.same {
-			if moved {
-				r.part(dir).changed(rest)
-			}
 			return nil
 		}
 		if r.part(dir).new(rest, j.objects); j.class == gitOwn || !got.hidden && got.text == "" {

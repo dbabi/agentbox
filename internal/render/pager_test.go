@@ -229,10 +229,12 @@ func TestPagerParts(t *testing.T) {
 	}
 	// a page after the parts goes on in the same screen, and no q skips a row of it
 	paged := short
-	paged.Pages = []Doc{{Header: []string{"again:"}, Fields: []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7"}}}
+	paged.Pages = []Doc{{Header: []string{"again:"}, Fields: []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7"}, Text: []string{"text"}}}
+	again := rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + pageLine + "a2\na3\na4\na5\na6\n" + pageLine + "a7\n"
 	for in, want := range map[string]string{
-		"q\nq\nq\nq\n": rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + pageLine + "a2\na3\na4\na5\na6\n" + pageLine + "a7\n",
-		"":             rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\na1\na2\na3\na4\na5\na6\na7\n",
+		"q\nq\n\n\n":   again + "text\n", // the parts' q is none for the text of a later page
+		"q\nq\nq\nq\n": again + skippedLine + "\n",
+		"":             rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\na1\na2\na3\na4\na5\na6\na7\n" + skippedLine + "\n",
 	} {
 		var b bytes.Buffer
 		if err := pager(&b, strings.NewReader(in), paged, 6, 80, true); err != nil || b.String() != want {
@@ -246,6 +248,11 @@ func TestPagerParts(t *testing.T) {
 	// at 20 columns each more line takes 4 rows, so 5 rows are too few and the page of 6 has 2
 	if err := pager(io.Discard, noRead{t}, d, 4, 20, true); err == nil {
 		t.Error("a terminal with no row above the more line")
+	}
+	// the longest of the more lines leaves the room for rows, whichever is the next one
+	s := &screen{pause: true, more: endLine}
+	if err := s.fit(8, len(endLine)+1); err != nil || s.room != 6 {
+		t.Errorf("%v, room for %d rows", err, s.room)
 	}
 	// a row is made when it shows: a review can hold more than 100 MiB
 	big := Doc{Header: []string{"head"}, Parts: []Part{{"one", "== one ==\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 200_000)}, {"two", strings.Repeat("y", 20<<20)}}, Footer: d.Footer}

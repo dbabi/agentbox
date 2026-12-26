@@ -190,7 +190,7 @@ func said(old, new *meta, owner [2]uint32) (words, more string, moved bool) {
 		if a.size > len(a.start) {
 			size += fmt.Sprintf(", of which the first %d", len(a.start))
 		}
-		start, _ := escape.String(a.start)
+		start, _ := escape.Exact(a.start)
 		below("    %s: %s", size, start)
 	}
 	for _, name := range slices.Sorted(maps.Keys(had)) {
@@ -252,13 +252,14 @@ type gitPart struct {
 	files       map[string]bool // what else changed, in agentbox's words: a line has what a task wrote at its end alone
 }
 
-// changed notes that the file of git's own at rest changed.
-func (g *gitPart) changed(rest string) {
+// changed notes that the file of git's own at rest changed. meta is whether its mode or its owner did, which neither a moved ref
+// nor a new object tells.
+func (g *gitPart) changed(rest string, meta bool) {
 	top, _, _ := strings.Cut(rest, "/")
 	if gitdir.IsLog(rest) && top != "logs" {
 		top = "*HEAD files" // a task chose the name
 	}
-	g.files[top] = true
+	g.files[top] = g.files[top] || meta
 }
 
 // moved is how many refs, HEADs and stash entries of the git dir are new, moved or gone: a git dir that is gone is one.
@@ -287,13 +288,15 @@ func (g *gitPart) lines(dir string) string {
 	if g.fresh {
 		words, changed = "new git dir", "new "
 	}
+	told := func(files ...string) {
+		maps.DeleteFunc(g.files, func(f string, meta bool) bool { return !meta && slices.Contains(files, f) })
+	}
 	if g.objects > 0 {
 		words, changed = words+", "+many(g.objects, "new object"), "also "+changed
-		delete(g.files, "objects")
+		told("objects")
 	}
 	if len(g.moves) > 0 { // which have their lines
-		delete(g.files, "refs")
-		delete(g.files, "HEAD")
+		told("refs", "HEAD")
 	}
 	if fs := slices.Sorted(maps.Keys(g.files)); len(fs) > 0 {
 		last := len(fs) - 1

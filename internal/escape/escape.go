@@ -50,14 +50,27 @@ func String(s string) (out string, flagged bool) {
 	return b.String(), true
 }
 
-// Text is a line of a file as a review's diff shows it (#165): String, but a tab is an arrow and spaces up to the next stop
-// of 8, so code stays readable and a tab never looks like spaces. An arrow in the file itself is escaped, and so is the
-// backslash of a \u{ in it: a diff has no mark to tell that from a character that was escaped.
+// Exact is String, with the backslash of a \u{ in s escaped too (#165), so that it doesn't pass for a character that was.
+func Exact(s string) (out string, flagged bool) {
+	out, flagged = String(strings.ReplaceAll(s, `\u{`, `\u{005C}u{`))
+	return out, flagged || out != s
+}
+
+// Name is a path, or another name that an agent chose, at the end of a line: Exact, with "!" before it if anything was escaped.
+func Name(s string) string {
+	if out, flagged := Exact(s); flagged {
+		return "!" + out
+	}
+	return s
+}
+
+// Text is a line of a file as a review's diff shows it (#165): Exact, but a tab is an arrow and spaces up to the next stop
+// of 8, so code stays readable and a tab never looks like spaces. An arrow in the file itself is escaped.
 func Text(s string) string {
 	var b strings.Builder
 	for {
 		upTo, rest, tab := strings.Cut(s, "\t")
-		out, _ := String(strings.ReplaceAll(upTo, `\u{`, `\u{005C}u{`))
+		out, _ := Exact(upTo)
 		out = strings.ReplaceAll(out, "→", `\u{2192}`)
 		b.WriteString(out)
 		if !tab {
