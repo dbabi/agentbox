@@ -349,7 +349,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			data = slices.Clone(data)
 			data[len(data)-1] ^= 1
 		}
-		time.Sleep(delay)
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done(): // the client hung up
+			return
+		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
 		send(w, data, rate)
 	default:

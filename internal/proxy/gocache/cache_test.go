@@ -173,6 +173,22 @@ func (x *fixture) fills(result string) []map[string]any {
 	return r
 }
 
+// downloading starts a fill that would take a minute, and returns once upstream has its request. st gets its status.
+func (x *fixture) downloading(t *testing.T, task, agent, line string) (st chan int) {
+	t.Helper()
+	x.up.Log()
+	x.up.Slow(time.Minute, 0)
+	st = make(chan int, 1)
+	go func() { s, _ := x.do(t, task, agent, line); st <- s }()
+	for i := 0; x.moduleGets() == 0; i++ {
+		if i == 2000 {
+			t.Fatal("the fill sent upstream no request")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return st
+}
+
 func (x *fixture) moduleGets() int {
 	n := 0
 	for _, l := range x.up.Log() {
@@ -692,10 +708,7 @@ func TestPurgeRevokeSweep(t *testing.T) {
 		t.Fatal("no purge record")
 	}
 	// a slow upstream: the task is revoked mid-download
-	x.up.Slow(time.Second, 0)
-	done := make(chan int)
-	go func() { st, _ := x.do(t, "T1", "ga", zipA1); done <- st }()
-	time.Sleep(300 * time.Millisecond)
+	done := x.downloading(t, "T1", "ga", zipA1)
 	x.mu.Lock()
 	x.live["T1"] = false
 	x.mu.Unlock()
@@ -1086,10 +1099,7 @@ func TestFailedFillsAudited(t *testing.T) {
 	x.up.Alter("example.com/a", "v1.1.0", "zip", false)
 
 	// the task's revoke during the download
-	x.up.Slow(time.Second, 0)
-	done := make(chan int)
-	go func() { st, _ := x.do(t, "T2", "ga", zipA); done <- st }()
-	time.Sleep(300 * time.Millisecond)
+	done := x.downloading(t, "T2", "ga", zipA)
 	x.mu.Lock()
 	x.live["T2"] = false
 	x.mu.Unlock()
@@ -1169,14 +1179,7 @@ func TestFailedFillsAudited(t *testing.T) {
 		}
 	}
 	y.c.cfg.Free = func(string) (int64, error) { return 100 << 30, nil }
-	y.up.Slow(time.Second, 0)
-	go func() { st, _ := y.do(t, "T3", "ga", zipA1); slow <- st }()
-	for i := 0; len(s.slots) == 0; i++ {
-		if i == 200 {
-			t.Fatal("the slow fill never took the slot")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	slow = y.downloading(t, "T3", "ga", zipA1)
 	y.mu.Lock()
 	y.live["T3"] = false
 	y.mu.Unlock()

@@ -22,6 +22,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/dial"
@@ -926,38 +927,39 @@ func TestHeadCapMemory(t *testing.T) {
 		t.Logf("a %d KiB head: 431 %s, %d KiB allocated", chunks*64, d.What, n>>10)
 	}
 
-	defer func(d time.Duration) { headTimeout = d }(headTimeout)
-	headTimeout = time.Second
-	slow := pre + strings.Repeat("a", maxHead-1-len(pre)) // a byte short of the cap, with no end
-	runtime.GC()
-	runtime.ReadMemStats(&m0)
-	cs := make([]net.Conn, MaxConns)
-	for i := range cs {
-		c, s := upair(t)
-		go r.s.Serve(tid, "ga", s)
-		if _, err := io.WriteString(c, slow); err != nil {
-			t.Fatal(err)
+	// in the bubble the clock stands still until each Serve waits for more, so no head times out before the heap is read
+	synctest.Test(t, func(t *testing.T) {
+		slow := pre + strings.Repeat("a", maxHead-1-len(pre)) // a byte short of the cap, with no end
+		runtime.GC()
+		runtime.ReadMemStats(&m0)
+		cs := make([]net.Conn, MaxConns)
+		for i := range cs {
+			c, s := net.Pipe()
+			defer c.Close()
+			go r.s.Serve(tid, "ga", s)
+			if _, err := io.WriteString(c, slow); err != nil {
+				t.Fatal(err)
+			}
+			cs[i] = c
 		}
-		cs[i] = c
-	}
-	time.Sleep(200 * time.Millisecond) // each Serve holds its head so far
-	runtime.GC()
-	runtime.ReadMemStats(&m1)
-	heap := int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
-	if heap > MaxConns*2*maxHead {
-		t.Errorf("%d heads held, each a byte short of %d bytes: %d KiB of heap", MaxConns, maxHead, heap>>10)
-	}
-	t.Logf("%d heads held, each a byte short of %d bytes: %d KiB of heap", MaxConns, maxHead, heap>>10)
-	for _, c := range cs {
-		c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
-		if err != nil {
-			t.Fatal(err)
+		synctest.Wait()
+		runtime.GC()
+		runtime.ReadMemStats(&m1)
+		heap := int64(m1.HeapAlloc) - int64(m0.HeapAlloc)
+		if heap > MaxConns*2*maxHead {
+			t.Errorf("%d heads held, each a byte short of %d bytes: %d KiB of heap", MaxConns, maxHead, heap>>10)
 		}
-		if d := denied(t, resp, 408, "CAP_REACHED"); d.What != "header_timeout" {
-			t.Fatalf("a head held a byte short of the cap: %s", d.What)
+		t.Logf("%d heads held, each a byte short of %d bytes: %d KiB of heap", MaxConns, maxHead, heap>>10)
+		for _, c := range cs {
+			resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := denied(t, resp, 408, "CAP_REACHED"); d.What != "header_timeout" {
+				t.Fatalf("a head held a byte short of the cap: %s", d.What)
+			}
 		}
-	}
+	})
 }
 
 // fakeRootd serves resolve-proxy.sock: each request line gets reply. reqs returns the requests so far.
