@@ -154,8 +154,36 @@ func TestReviewTable(t *testing.T) {
 	}
 }
 
+// measured runs read, and gives its time and the most memory that the process had meanwhile, in KiB.
+func measured(t *testing.T, read func()) (took time.Duration, kib int) {
+	t.Helper()
+	os.WriteFile("/proc/sys/vm/drop_caches", []byte("3"), 0) // so it reads from the disk, where the test may do this
+	debug.FreeOSMemory()
+	must(t, os.WriteFile("/proc/self/clear_refs", []byte("5"), 0)) // the peak of the memory starts again
+	start := time.Now()
+	read()
+	took = time.Since(start)
+	status, err := os.ReadFile("/proc/self/status")
+	must(t, err)
+	_, peak, _ := strings.Cut(string(status), "\nVmHWM:")
+	kib, err = strconv.Atoi(strings.TrimSpace(peak[:strings.Index(peak, "kB")]))
+	must(t, err)
+	return took, kib
+}
+
+// realSnapshots takes a review's snapshot with btrfs, in no qgroup: the test's image has none.
+type realSnapshots struct{ Btrfs }
+
+func (realSnapshots) Snapshot(src, dst, _ string, _ bool) error {
+	_, err := quota.Run("btrfs", "subvolume", "snapshot", "-r", src, dst)
+	return err
+}
+
+func (realSnapshots) Delete(p string) error { return btrfsCmd{}.Delete(p) }
+
 // #165: a review of a million files, 100,000 of them refs, ends within its time and 512 MiB, and shows the one that changed, which
-// is the last that it comes to. A hole of 8 TiB isn't read, whatever file it is. More than 1 MiB of attributes on one file or
+// is the last that it comes to. One of an install of 950,000 files, beside 50,000 of the project's, ends in a clear that waits for
+// a signature (#955). If all are the project's, it ends for their number. A hole of 8 TiB isn't read, whatever file it is. More than 1 MiB of attributes on one file or
 // directory ends the review, which names it.
 func TestReviewBounds(t *testing.T) {
 	ws, snapshot := onBtrfs(t)
@@ -189,26 +217,20 @@ func TestReviewBounds(t *testing.T) {
 	putIn(t, ws, "zz/last.txt", "two\n")
 	snap := snapshot()
 
-	os.WriteFile("/proc/sys/vm/drop_caches", []byte("3"), 0) // so the review reads from the disk, where the test may do this
-	debug.FreeOSMemory()
-	must(t, os.WriteFile("/proc/self/clear_refs", []byte("5"), 0)) // the peak of the memory starts again
 	in := func(d time.Duration) *wsfs.Limit {
 		ctx, cancel := context.WithTimeout(t.Context(), d)
 		t.Cleanup(cancel)
 		return &wsfs.Limit{Ctx: ctx, Entries: wsfs.MaxEntries, Lines: wsfs.MaxLines}
 	}
-	start := time.Now()
-	_, page, err := reviewOf(t, in(reviewTime), base, snap)
-	took := time.Since(start)
-	status, serr := os.ReadFile("/proc/self/status")
-	must(t, serr)
-	_, peak, _ := strings.Cut(string(status), "\nVmHWM:")
-	kib, perr := strconv.Atoi(strings.TrimSpace(peak[:strings.Index(peak, "kB")]))
-	must(t, perr)
+	var page string
+	var err error
+	took, kib := measured(t, func() { _, page, err = reviewOf(t, in(reviewTime), base, snap) })
 	t.Logf("a million files: %v, and %d MiB at most", took, kib>>10)
 	if want := "== files ==\nchange: zz/last.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n"; err != nil || page != want || kib >= 512<<10 {
 		t.Errorf("a million files: %v, %d KiB\n%s", err, kib, page)
 	}
+
+	installed(t, ws)
 
 	ws, snapshot = onBtrfs(t)
 	gitIn(t, ws, "init", "-q", "-b", "main", "app")
@@ -259,5 +281,71 @@ add mode 0644, 8796093022208 bytes, content not shown: big.bin
 		if _, _, err := reviewOf(t, in(time.Minute), "", snapshot()); !errors.As(err, &te) || te.Path != rel {
 			t.Errorf("a %s with more than 1 MiB of attributes: %v", rel, err)
 		}
+	}
+}
+
+// installed makes the million files at ws those of an install and of a project, and reviews them against the empty tree.
+func installed(t *testing.T, ws string) {
+	must(t, os.Rename(ws+"/src", ws+"/node_modules"), os.Mkdir(ws+"/src", 0o755))
+	for i := range 100 { // the refs
+		to := "node_modules"
+		if i < 50 {
+			to = "src"
+		}
+		must(t, os.Rename(fmt.Sprintf("%s/app/.git/refs/heads/%03d", ws, i), fmt.Sprintf("%s/%s/%03d", ws, to, i)))
+	}
+	must(t, os.RemoveAll(ws+"/app"), os.RemoveAll(ws+"/zz"))
+
+	was := stamp
+	r := newReviewRig(t)
+	stamp = was // the rig's reads each file once more
+	snaps := ws + ".snapshots"
+	r.s.tasks.cfg.Accounts, r.s.tasks.cfg.Btrfs = dirAccounts{ws, snaps}, realSnapshots{}
+	t.Cleanup(func() {
+		left, _ := filepath.Glob(snaps + "/*")
+		for _, p := range left {
+			realSnapshots{}.Delete(p)
+		}
+	})
+	var head *ReviewHead
+	var list strings.Builder // of the packages: the page is too long to keep here
+	var last string
+	took, kib := measured(t, func() {
+		v := r.start(t, "claude")
+		m := v.next()
+		if head = m.Head; head == nil {
+			t.Fatal(m.raw)
+		}
+		part := ""
+		for m = v.next(); m.Part != "" || m.Text != ""; m = v.next() {
+			if m.Part != "" {
+				part = m.Part
+			}
+			if part == "dependency packages" {
+				list.WriteString(m.Text)
+			}
+		}
+		last = v.pend("")
+	})
+	t.Logf("an install of 950,000 files: %v, and %d MiB at most; %d files not shown", took, kib>>10, head.NotShown)
+	pendingID(t, last)
+	lines := strings.Split(list.String(), "\n")
+	files, folded := 0, 0
+	for _, l := range lines {
+		var n int
+		if fmt.Sscanf(l, "%d added", &n); strings.Contains(l, ", 1000 files and 1 directory not shown, 41000 bytes, sha256 ") {
+			folded++
+		}
+		files += n
+	}
+	if files != 950_000 || head.HighRisk != 950 || lines[0] != "== dependency packages: 950, all high-risk ==" || folded == 0 || folded == 950 || kib >= 512<<10 || took >= 10*time.Minute {
+		t.Errorf("%d files in the items, %d of which have no lines of their own; %d KiB, %v; %+v\n%.2000s", files, folded, kib, took, head, list.String())
+	}
+
+	must(t, os.Rename(ws+"/node_modules", ws+"/lib"))
+	took, kib = measured(t, func() { last = r.refused(t, "claude") })
+	t.Logf("a million files of the project's: %v, and %d MiB at most: %s", took, kib>>10, last)
+	if want := `"reason":"too_many_paths"`; !strings.Contains(last, want) {
+		t.Errorf("a million files of the project's: %s, want %s", last, want)
 	}
 }

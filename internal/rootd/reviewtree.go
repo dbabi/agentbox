@@ -525,7 +525,7 @@ func indented(diff string, added bool) string {
 		b.WriteString(escape.Text(line))
 		b.WriteByte('\n')
 	}
-	return b.String()
+	return strings.Clone(b.String()) // without the room that is left in b: a review can hold a million of these
 }
 
 // show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
@@ -545,13 +545,13 @@ func (r *reading) show(c *pathChange) error {
 		}
 		for heap.Push(&r.texts, c); r.texts.left < 0; {
 			x := heap.Pop(&r.texts).(*pathChange)
-			n := len(x.line(x.words))
+			n := x.cost()
 			if x.hide(); x != c {
-				r.charge(x, len(x.line(x.words))-n)
+				r.charge(x, x.cost()-n)
 			}
 		}
 	}
-	r.charge(c, cost(c.line(c.words)+c.more))
+	r.charge(c, c.cost())
 	return r.room()
 }
 
@@ -567,6 +567,15 @@ func (c *pathChange) hide() {
 
 // cost is what lines count.
 func cost(lines string) int { return len(lines) + lineCost*strings.Count(lines, "\n") }
+
+// cost is what the lines of a change count, its text aside.
+func (c *pathChange) cost() int {
+	n := cost(c.line(c.words) + c.more)
+	if c.of != nil {
+		n += fileCost
+	}
+	return n
+}
 
 // count takes n of what the lines of a review can count.
 func (r *reading) count(n int) error {
@@ -584,7 +593,7 @@ func (r *reading) room() error {
 			weights["/"+dir] += g.itemCost()
 		}
 		for _, c := range r.changes {
-			weights["/"+c.rel] += cost(c.line(c.words) + c.more)
+			weights["/"+c.rel] += c.cost()
 		}
 		for dir, g := range r.parts {
 			for _, m := range g.moves {

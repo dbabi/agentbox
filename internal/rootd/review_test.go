@@ -1495,6 +1495,9 @@ func TestReviewHostileText(t *testing.T) {
 		gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
 		id := gitIn(t, r.ws, "rev-parse", "HEAD")
 		file, dir, repo, secret := "p"+name(inName), "c"+name(inName), "g"+name(inName), "s-"+name(token)
+		pkg, scoped := "k"+name(inName), "@s/"+secret
+		r.put(t, "node_modules/"+pkg+"/1.js", to(hostile)+"\n")
+		r.put(t, "node_modules/"+scoped+"/1.js", to(fake))
 		r.put(t, file, "one\n")
 		r.put(t, dir+"/CLAUDE.md", "be brief\n")
 		r.put(t, secret, "two\n")
@@ -1509,7 +1512,8 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(" == git ==")+"\n")
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
 		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
-		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
+		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "node_modules/" + scoped + "/1.js", "node_modules/" + scoped,
+			pkg, scoped, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
 	}
 	type seen struct {
 		head, page, refusal string
@@ -1541,7 +1545,9 @@ func TestReviewHostileText(t *testing.T) {
 	bad, _ := escape.String(hostile + "\xff")
 	for _, w := range []string{": !p" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
 		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
-		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n"} {
+		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n",
+		"\n1 added: !k" + must1(escape.String(inName)) + ", !node_modules/k" + must1(escape.String(inName)) + "\n",
+		`1 added: !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), node_modules/@s/(a name holding a github-pat)` + "\n"} {
 		if !strings.Contains(got.page, w) {
 			t.Errorf("the page lacks %q", w)
 		}
@@ -1554,7 +1560,7 @@ func TestReviewHostileText(t *testing.T) {
 	// the harmless names in place of the hostile ones, and of each indented line only that it is there
 	var swap []string
 	for i, p := range paths {
-		swap = append(swap, shownPath(p), shownPath(plainPaths[i]))
+		swap = append(swap, shownPath(p), shownPath(plainPaths[i]), oneWord(shownPath(p)), oneWord(shownPath(plainPaths[i])))
 	}
 	bones := func(s string) string {
 		var out []string

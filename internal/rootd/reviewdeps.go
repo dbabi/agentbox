@@ -30,6 +30,7 @@ type packages struct {
 	found  bool  // the first walk left some to it
 	small  int64 // of those that aren't big, the bytes still to read: a big one gets only what they leave of reviewContent
 	lines  int   // what all lines of the review can count
+	tight  bool  // too little of that is left for a package to get lines of its own any more
 }
 
 // group is one package of a review.
@@ -44,8 +45,12 @@ type group struct {
 	sum         hash.Hash // of what those lines say, once the package's line stands for all of them; nil before
 }
 
-// itemCost is what the line of a package can count beside its two names, and its place in the report too.
-const itemCost = 512
+// What a review holds of a package beside its two names: its line, and its item in the report. And of each file with a line of its
+// own beside what the line counts, until the page is sent: its text can still have to go, and then its sizes and sums show.
+const (
+	itemCost = 1024
+	fileCost = 192
+)
 
 func (g *group) itemCost() int {
 	i := g.Item(0, 0, 0)
@@ -87,7 +92,9 @@ func (r *reading) group(p depreport.Package) *group {
 	g := r.groups[p.Dir]
 	if g == nil {
 		g = &group{Package: p}
-		r.groups[p.Dir] = g
+		if r.groups[p.Dir] = g; r.tight {
+			g.sum = sha256.New()
+		}
 		r.l.Lines -= g.itemCost()
 	}
 	return g
@@ -151,7 +158,8 @@ func (r *reading) charge(c *pathChange, n int) {
 }
 
 // share lets the lines of packages stand for their files, of those with the most to give first, until a sixteenth of all lines is
-// free. It is false if none has any to give.
+// free. If they don't have as much, no package gets lines of its own from here on: a review that looks through all that it has for
+// each small package would never end. It is false if none has any to give.
 func (r *reading) share() bool {
 	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.sum != nil || g.files == 0 })
 	slices.SortFunc(gs, func(a, b *group) int { return cmp.Or(cmp.Compare(b.cost, a.cost), strings.Compare(a.Dir, b.Dir)) })
@@ -161,7 +169,7 @@ func (r *reading) share() bool {
 			break
 		}
 	}
-	r.l.Lines += free
+	r.l.Lines, r.tight = r.l.Lines+free, free < r.lines/16
 	shares := func(c *pathChange) bool { return c.of != nil && c.of.sum != nil }
 	r.texts.changes = slices.DeleteFunc(r.texts.changes, func(c *pathChange) bool {
 		if shares(c) {

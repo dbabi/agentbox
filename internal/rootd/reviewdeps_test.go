@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"agentbox/internal/wsfs"
 )
 
 // treeOf is a tree with these files. A content that starts with "-> " is the target of a link.
@@ -331,5 +334,346 @@ add node_modules/a/logo.png
 add node_modules/b
 delete 2 entries: node_modules/old/`; p.diff != want {
 		t.Errorf("the approval's paths:\n%s\nwant:\n%s", p.diff, want)
+	}
+}
+
+// linesOf is what the lines of a page count, but for those of its packages: 64 bytes each beside their own, and 192 more in the last
+// part. A diff counts elsewhere (reviewText), and what a page says once counts nowhere.
+func linesOf(page string) (n int) {
+	part := ""
+	for l := range strings.Lines(page) {
+		switch {
+		case strings.HasPrefix(l, "== "):
+			part = l
+		case strings.HasPrefix(part, "== dependency packages") || strings.HasPrefix(l, "    @@ ") || strings.HasPrefix(l, "    +") || strings.HasPrefix(l, "    -"):
+		default:
+			if n += len(l) + 64; strings.HasPrefix(part, "== files of dependency packages") && !strings.HasPrefix(l, "    ") {
+				n += 192
+			}
+		}
+	}
+	return n
+}
+
+// #955: when the lines of a review run out, those of a package stand for its files, the largest package's first: their number, their
+// bytes in S, and one SHA-256 of what each one's line would say. It is the same whenever that happens. All else is as it was, the
+// other packages too. With no package left to give any up the review ends: the project's own lines are never cut.
+func TestReviewPackageWithoutLines(t *testing.T) {
+	base := treeOf(t, map[string]string{"node_modules/big/change.js": "one\n", "node_modules/big/gone.js": "bye\n", "node_modules/big/run.sh": "#!/bin/sh\n",
+		"node_modules/big/node_modules/in/1.js": "in\n", "node_modules/small/same.js": "same\n"})
+	snap := copied(t, base)
+	for rel, content := range map[string]string{"main.go": "package main\n", "node_modules/big/change.js": "two\n", "node_modules/big/lib/new.js": "new\n", "node_modules/big/logo.png": "\xff",
+		"node_modules/big/node_modules/in/1.js": "IN\n", "node_modules/small/1.js": "1\n"} {
+		putIn(t, snap, rel, content)
+	}
+	must(t, os.Remove(snap+"/node_modules/big/gone.js"), os.Symlink("change.js", snap+"/node_modules/big/link"), os.Chmod(snap+"/node_modules/big/run.sh", 0o755))
+
+	of := func(content string) string { return "sha256 " + sumHex(content) }
+	big := sumHex(`"node_modules/big/change.js" change 4 bytes, ` + of("two\n") + `, was 4 bytes, ` + of("one\n") + `, content not shown: node_modules/big/change.js
+"node_modules/big/gone.js" delete: node_modules/big/gone.js
+"node_modules/big/lib" add directory, mode 0755: node_modules/big/lib/
+"node_modules/big/lib/new.js" add mode 0644, 4 bytes, ` + of("new\n") + `, content not shown: node_modules/big/lib/new.js
+"node_modules/big/link" add link: node_modules/big/link
+    to: change.js
+"node_modules/big/logo.png" add mode 0644, 1 byte, ` + of("\xff") + `, content not shown: node_modules/big/logo.png
+"node_modules/big/run.sh" change mode 0755, was 0644, same bytes, 10 bytes, ` + of("#!/bin/sh\n") + `, content not shown: node_modules/big/run.sh
+`)
+	in := sumHex(`"node_modules/big/node_modules/in/1.js" change 3 bytes, ` + of("IN\n") + `, was 3 bytes, ` + of("in\n") + `, content not shown: node_modules/big/node_modules/in/1.js` + "\n")
+	small := sumHex(`"node_modules/small/1.js" add mode 0644, 2 bytes, ` + of("1\n") + `, content not shown: node_modules/small/1.js` + "\n")
+	const project = `no lockfile was read, so a planted file and an upgrade look the same here
+== files ==
+add mode 0644, 13 bytes: main.go
+    @@ -0,0 +1,1 @@
+    +package main
+`
+	const rest = `change: node_modules/big/node_modules/in/1.js
+    @@ -1,1 +1,1 @@
+    -in
+    +IN
+add mode 0644, 2 bytes: node_modules/small/1.js
+    @@ -0,0 +1,1 @@
+    +1
+`
+	const list, last = "== dependency packages: 3, all high-risk ==\nreport REPORT\n", "== files of dependency packages ==\n"
+	const bigLine, inLine, smallLine = "3 added, 2 changed, 1 deleted%s: big, node_modules/big\n", "1 changed%s: in, node_modules/big/node_modules/in\n", "1 added%s: small, node_modules/small\n"
+	noBig := list + fmt.Sprintf(bigLine, ", 6 files and 1 directory not shown, 19 bytes, sha256 "+big) + fmt.Sprintf(inLine, "") + fmt.Sprintf(smallLine, "") + project + last + rest
+	none := list + fmt.Sprintf(bigLine, ", 6 files and 1 directory not shown, 19 bytes, sha256 "+big) + fmt.Sprintf(inLine, ", 1 file not shown, 3 bytes, sha256 "+in) +
+		fmt.Sprintf(smallLine, ", 1 file not shown, 2 bytes, sha256 "+small) + project
+
+	items := 3*1024 + 2*(len("big")+len("node_modules/big")+len("in")+len("node_modules/big/node_modules/in")+len("small")+len("node_modules/small"))
+	review := func(lines int) (*reviewed, string, error) {
+		l := reviewLimit(t)
+		l.Lines = lines
+		return reviewOf(t, l, base, snap)
+	}
+	p, all, err := review(wsfs.MaxLines)
+	if err != nil || strings.Contains(all, " not shown, ") || !strings.Contains(all, fmt.Sprintf(bigLine, "")) || p.notShown != 1 {
+		t.Fatalf("%v\n%s", err, all)
+	}
+	full := linesOf(all) + items
+	atLeast := linesOf(none) + items
+	for _, c := range []struct {
+		name     string
+		lines    int
+		want     string
+		notShown int64
+	}{
+		{"all lines fit", full, all, 1},
+		{"a byte less", full - 1, noBig, 6},
+		{"as many as the page then has", linesOf(noBig) + items, noBig, 6},
+		{"no package has any", atLeast, none, 8},
+	} {
+		got, page, err := review(c.lines)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if page != c.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", c.name, page, c.want)
+		}
+		if got.notShown != c.notShown || got.highRisk != 3 || got.added != p.added || got.changed != p.changed || got.deleted != p.deleted || got.diff != p.diff || got.digest != p.digest {
+			t.Errorf("%s: %d not shown, %+v\nwant all else as in %+v", c.name, got.notShown, got, p)
+		}
+	}
+	var te *wsfs.TreeError
+	if _, page, err := review(atLeast - 1); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: snap, Path: "node_modules/big", Why: wsfs.TooLong}) {
+		t.Errorf("a byte less than the project's lines and the packages' take: %v\n%s", err, page)
+	}
+}
+
+// #955: once the packages have less than a sixteenth of all lines to give, none gets lines of its own any more, also where one more
+// would fit: else a review that looks through all its paths for each of 100,000 small packages would never end.
+func TestReviewPackagesWithoutRoom(t *testing.T) {
+	base := treeOf(t, map[string]string{"node_modules/a/same.js": "", "node_modules/z/same.js": ""})
+	snap := copied(t, base)
+	for i := range 100 {
+		putIn(t, snap, "app/"+strings.Repeat("a", 200)+fmt.Sprint(i), "")
+	}
+	for _, f := range []string{"a/1.js", "a/2.js", "a/3.js", "a/4.js", "a/5.js", "z/1.js"} {
+		putIn(t, snap, "node_modules/"+f, "1\n")
+	}
+	l := reviewLimit(t)
+	if _, _, err := reviewOf(t, l, base, snap); err != nil {
+		t.Fatal(err)
+	}
+	file := len("add mode 0644, 2 bytes: node_modules/z/1.js\n") + 64 + 192
+	z := 1024 + 2*(len("z")+len("node_modules/z"))
+	l.Lines = wsfs.MaxLines - l.Lines - z - file - 1 // a byte less than all but z needs
+	if 5*file < z+file || 5*file > l.Lines/16 {
+		t.Fatalf("the lines of a count %d, those of z %d, of %d", 5*file, z+file, l.Lines)
+	}
+	p, page, err := reviewOf(t, l, base, snap)
+	if err != nil || strings.Contains(page, "== files of dependency packages ==") || strings.Count(page, " not shown, ") != 2 || p.notShown != 6 || p.highRisk != 2 {
+		t.Errorf("%v: %+v\n%.3000s", err, p, page)
+	}
+}
+
+// #955: the packages get what the project leaves of a review's text and content, and in each the longest files go first. A package's
+// file that doesn't show has its size and its SHA-256 and counts as not shown, but it is no high-risk item of its own.
+func TestReviewPackagesGetTheRest(t *testing.T) {
+	const add, change = "    @@ -0,0 +1,1 @@\n    +", "    @@ -1,1 +1,1 @@\n    -one\n    +"
+	long, short := strings.Repeat("l", 100)+"\n", strings.Repeat("s", 50)+"\n"
+	base, snap := treeOf(t, map[string]string{"zz.txt": "one\n"}), treeOf(t, map[string]string{
+		"node_modules/a/0.bin": strings.Repeat("x", 300), "node_modules/a/1.js": short, "vendor/x/y/z/z.go": long, "zz.txt": strings.Repeat("z", 200) + "\n"})
+	lower(t, &reviewFile, 250)
+	texts, content := len(change)+201+2*len(add)+101+51, 4+201+51+101+300
+	bin := "add mode 0644, 300 bytes, sha256 " + sumHex(strings.Repeat("x", 300)) + ", content not shown: node_modules/a/0.bin\n"
+	unread := "add mode 0644, 300 bytes, content not shown: node_modules/a/0.bin\n"
+	z := "add mode 0644, 101 bytes, sha256 " + sumHex(long) + ", content not shown: vendor/x/y/z/z.go\n"
+	js := "add mode 0644, 51 bytes, sha256 " + sumHex(short) + ", content not shown: node_modules/a/1.js\n"
+	for _, c := range []struct {
+		name          string
+		text, content int
+		hidden        []string
+	}{
+		{"all fits", texts, content, []string{bin}},
+		{"a byte of text less", texts - 1, content, []string{bin, z}},
+		{"text for the project alone", len(change) + 201, content, []string{bin, js, z}},
+		{"a byte of content less", texts, content - 1, []string{unread}},
+		{"content for the small ones alone", texts, content - 300, []string{unread}},
+	} {
+		lower(t, &reviewText, c.text)
+		lower(t, &reviewContent, int64(c.content))
+		p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var got []string
+		for l := range strings.Lines(page) {
+			if strings.Contains(l, notShown) {
+				got = append(got, l)
+			}
+		}
+		if !slices.Equal(got, c.hidden) || p.notShown != int64(len(got)) || p.highRisk != 2 || !strings.Contains(page, "\nchange: zz.txt\n"+change+strings.Repeat("z", 200)+"\n") {
+			t.Errorf("%s: %+v\n%s\nwant these not shown:\n%s", c.name, p, page, strings.Join(c.hidden, ""))
+		}
+	}
+	// the project's own files come first in this too: here nothing is left for a package
+	putIn(t, snap, "zz.bin", strings.Repeat("x", 400))
+	lower(t, &reviewContent, 4+201+400)
+	want := "add mode 0644, 400 bytes, sha256 " + sumHex(strings.Repeat("x", 400)) + ": zz.bin\n"
+	if p, page, err := reviewOf(t, reviewLimit(t), base, snap); err != nil || strings.Join(p.hidden, "") != want || p.notShown != 4 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 4 {
+		t.Errorf("a large file of the project's: %v, not shown %q, want %q\n%s", err, p.hidden, want, page)
+	}
+}
+
+// #955: one pyvenv.cfg makes a venv of the whole project, which a task can plant. Its files count in the venv's item then, and
+// each still shows as the project's own does: one whose content doesn't show is an item of its own, and none loses its line.
+func TestReviewPlantedVenv(t *testing.T) {
+	files := map[string]string{"logo.png": "\xff", "src/app.py": "import os\n", "lib/site-packages/p/logo.png": "\xfe"}
+	snap := treeOf(t, files)
+	putIn(t, snap, "pyvenv.cfg", "")
+	l := reviewLimit(t)
+	p, page, err := reviewOf(t, l, "", snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := "== content not shown: 1 high-risk item ==\nadd mode 0644, 1 byte, sha256 " + sumHex("\xff") + ": logo.png\n== changed control paths: 1 ==\nadd mode 0644, 0 bytes: pyvenv.cfg\ndigest: " + p.controlDigest +
+		"\n== dependency packages: 2, all high-risk ==\nreport REPORT\n3 added: ., .\n1 added: p, lib/site-packages/p\nno lockfile"
+	if !strings.HasPrefix(page, start) || !strings.Contains(page, "\nadd mode 0644, 10 bytes: src/app.py\n    @@ -0,0 +1,1 @@\n    +import os\n== files of dependency packages ==\nadd directory, mode 0755: lib/site-packages/\n") ||
+		p.highRisk != 3 || p.notShown != 2 {
+		t.Errorf("%+v\n%s\nwant it to start\n%s", p, page, start)
+	}
+	used := wsfs.MaxLines - l.Lines
+	_, last, _ := strings.Cut(page, "lib/site-packages/p/\n") // the line of the one file of a package: only that can go
+	own := linesOf("== files of dependency packages ==\n" + last)
+	for lines, fits := range map[int]bool{used - own: true, used - own - 1: false} {
+		l := reviewLimit(t)
+		l.Lines = lines
+		p, page, err := reviewOf(t, l, "", snap)
+		if (err == nil) != fits || fits && (!strings.HasPrefix(page, strings.Split(start, "\n1 added: p")[0]) || p.highRisk != 3) {
+			t.Errorf("%d of %d lines: %v\n%s", lines, used, err, page)
+		}
+	}
+}
+
+// #955: the approval lists the project's own paths before those of the packages, so what its 1 MiB cuts are the packages'.
+func TestReviewApprovalCutsPackages(t *testing.T) {
+	deep := "node_modules/a/" + strings.Repeat(strings.Repeat("d", 200)+"/", 4) // a path of 800 bytes, so 1,400 of them are enough
+	base := treeOf(t, map[string]string{deep + "same": "", "zz.txt": "one\n"})
+	snap := copied(t, base)
+	const many = 1400
+	for i := range many {
+		must(t, os.Symlink("x", filepath.Join(snap, deep, fmt.Sprintf("%05d", i))))
+	}
+	putIn(t, snap, "zz.txt", "two\n")
+	p, _, err := reviewOf(t, reviewLimit(t), base, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(p.diff, "\n")
+	n := len(lines) - 1
+	if lines[0] != "change zz.txt" || lines[1] != "add "+deep+"00000" || lines[n] != fmt.Sprintf("and %d more lines, not shown: the diff stops at 1 MiB", many+1-n) || len(p.diff) > maxDiff || n < 1200 {
+		t.Errorf("%d bytes, %d lines: %.40q, %.40q ... %q", len(p.diff), n, lines[0], lines[1], lines[n])
+	}
+}
+
+// asks is what the approval of pending row id asks for.
+func (r *reviewRig) asks(t *testing.T, id string) string {
+	t.Helper()
+	d := r.shownFor(t, id)
+	if len(d.Prompts) != 1 {
+		t.Fatalf("the approval asks for %+v", d.Prompts)
+	}
+	return d.Prompts[0].Label + ": " + d.Prompts[0].Want
+}
+
+// #955: an install that writes the same bytes again adds no item, and the approval asks for yes. With one byte more it is one item.
+// This compares as a box does, by inode and ctime (stamp), and no file of the two snapshots shares either.
+func TestReviewSamePackages(t *testing.T) {
+	was := stamp
+	r := newReviewRig(t)
+	stamp = was // the rig's compares the content, and would hide all of it
+	files := map[string]string{"node_modules/a/index.js": "a\n", "node_modules/a/lib/b.js": "b\n", "node_modules/@s/c/index.js": "c\n", "main.js": "main\n"}
+	install := func() {
+		must(t, os.RemoveAll(filepath.Join(r.ws, "node_modules")))
+		for rel, content := range files {
+			r.put(t, rel, content)
+		}
+	}
+	install()
+	base := r.baseline(t)
+	for _, c := range []struct{ content, list, asks string }{
+		{"a\n", "", "Type yes to approve: yes"},
+		{"a\n\n", "1 changed: a, node_modules/a\n", "Type the number of high-risk items to sign: 1"},
+	} {
+		files["node_modules/a/index.js"] = c.content
+		install()
+		v := r.review(t)
+		id := pendingID(t, v.pend(""))
+		for rel := range files {
+			was, err := os.Stat(filepath.Join(r.snaps, base, rel))
+			must(t, err)
+			is, err := os.Stat(filepath.Join(r.snaps, v.head.Snapshot, rel))
+			if must(t, err); os.SameFile(was, is) {
+				t.Errorf("%s is one file in both snapshots", rel)
+			}
+		}
+		n := min(1, len(c.list))
+		heading := []string{"== dependency packages: 0 ==\n", "== dependency packages: 1, all high-risk ==\n"}[n]
+		if v.head.Base != base || v.head.HighRisk != int64(n) || v.head.Changed != int64(n) || v.head.Added+v.head.Deleted != 0 || !strings.HasPrefix(v.page, heading+"report ") ||
+			!strings.Contains(v.page, "\n"+c.list) || r.asks(t, id) != c.asks {
+			t.Errorf("with %q: %+v, the approval asks %q, want %q\n%s", c.content, v.head, r.asks(t, id), c.asks, v.page)
+		}
+	}
+}
+
+// #955: a clear binds the SHA-256 of the report, which the review prints, and as the high-risk items those of the report and the
+// project's file that doesn't show. The two reports are written by hand here. One more file of a package makes the second.
+func TestReviewBindsPackages(t *testing.T) {
+	r := newReviewRig(t)
+	r.put(t, "node_modules/old/index.js", "old\n")
+	r.put(t, "vendor/github.com/x/y/y.go", "package y\n")
+	base := r.baseline(t)
+	must(t, os.RemoveAll(filepath.Join(r.ws, "node_modules/old")))
+	r.put(t, "vendor/github.com/x/y/y.go", "package y // and more\n")
+	r.put(t, "web/node_modules/@scope/tool/a b.js", "1\n")
+	r.put(t, "node_modules/logo/logo.png", "\xff") // no item of its own: its package is one
+	r.put(t, "logo.png", "\xff")
+	item := func(eco, name, dir string, added, changed, deleted int) string {
+		return fmt.Sprintf(`{"added":%d,"changed":%d,"class":"tree","deleted":%d,"dir":"%s","eco":"%s","files":%d,"name":"%s","why":"changed since the last review; no lockfile was read"}`,
+			added, changed, deleted, dir, eco, added+changed+deleted, name)
+	}
+	seen := map[string]bool{}
+	for more := range 2 {
+		if more == 1 {
+			r.put(t, "node_modules/logo/more.js", "1\n")
+		}
+		v := r.review(t)
+		report := sumHex(`{"base":"` + base + `","by":"count","high":[` + item("npm", "logo", "node_modules/logo", 1+more, 0, 0) + "," + item("npm", "old", "node_modules/old", 0, 0, 1) + "," +
+			item("go", "github.com/x/y", "vendor/github.com/x/y", 0, 1, 0) + "," + item("npm", "@scope/tool", "web/node_modules/@scope/tool", 1, 0, 0) +
+			`],"routine":{"count":0,"direct":[]},"snapshot":"` + v.head.Snapshot + `","v":"agentbox-depreport/v1"}`)
+		list := fmt.Sprintf("== dependency packages: 4, all high-risk ==\nreport %s\n%d added: logo, node_modules/logo\n1 deleted: old, node_modules/old\n1 changed: github.com/x/y, vendor/github.com/x/y\n1 added: @scope/tool, web/node_modules/@scope/tool\n", report, 1+more)
+		id := pendingID(t, v.pend(""))
+		p := r.loaded(t, id)
+		bound := func(k string) string { return fmt.Sprint(p.P.Bound[k]) }
+		if v.head.Base != base || !strings.Contains(v.page, list) || bound("report") != report || v.head.HighRisk != 5 || bound("highRisk") != "5" || v.head.NotShown != 2 || bound("notShown") != "2" ||
+			bound("mismatch") != "0" || r.asks(t, id) != "Type the number of high-risk items to sign: 5" {
+			t.Errorf("%+v\nbound %v\n%s\nwant\n%s", v.head, p.P.Bound, v.page, list)
+		}
+		seen[bound("report")] = true
+	}
+	if len(seen) != 2 {
+		t.Errorf("one more file, and the report is the same: %v", seen)
+	}
+}
+
+// #955: changed packages refuse no clear: each kind of tree ends in one that waits, whose number is more than 0.
+func TestReviewChangedPackagesPend(t *testing.T) {
+	r := newReviewRig(t)
+	const venv = ".venv/lib/python3/site-packages/p/x.py"
+	files := []string{"node_modules/a/index.js", "vendor/x/y/z/z.go", venv}
+	r.put(t, ".venv/pyvenv.cfg", "home = /usr/bin\n")
+	for _, f := range files {
+		r.put(t, f, "one\n")
+	}
+	r.baseline(t)
+	for _, f := range files {
+		r.put(t, f, "two\n")
+		v := r.review(t)
+		id := pendingID(t, v.pend(""))
+		if want := []string{id + " pending"}; v.head.HighRisk != 1 || !slices.Equal(r.clears(t)[len(r.clears(t))-1:], want) || r.asks(t, id) != "Type the number of high-risk items to sign: 1" {
+			t.Errorf("%s: %+v, clears %q\n%s", f, v.head, r.clears(t), v.page)
+		}
+		r.put(t, f, "one\n")
 	}
 }
