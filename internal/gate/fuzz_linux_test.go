@@ -281,6 +281,7 @@ type admConn struct {
 	idle, gap       time.Duration // the longest the client sent nothing: before its first byte, and while its request was partway
 	shut, cut, gone bool          // the client half-closed: before its request was whole (cut); a write found the server gone
 	closed, got     bool          // the client hung up; it read an answer, or the server's close with none
+	left            bool          // the client hung up before it saw the server's close
 	served          bool          // the answer is the handler's: the gate's reply, or the proxy's 200 or 403
 	st              int           // the proxy's status
 	d               ops.Denial    // a CAP_REACHED answer's denial
@@ -346,7 +347,7 @@ func (c *admConn) close() {
 		c.c.Close()
 		c.closed = true
 		if c.end.IsZero() {
-			c.end = time.Now()
+			c.end, c.left = time.Now(), true
 		}
 		if c.hup.IsZero() {
 			c.hup = time.Now()
@@ -355,9 +356,14 @@ func (c *admConn) close() {
 }
 
 // free is the latest time the server can have let go of c's slot, by what c's client saw: zero while it may still
-// hold it. That is end, except after the proxy's CAP_REACHED at a head cap: capped half-closes after the reply, then
-// reads on until the client hangs up or half-closes, for at most 1 s (#168), which soon cuts to limit (#685).
+// hold it. That is end, with two exceptions. The server learns that a client hung up first only at its next read or
+// write, and a busy machine can start on the connection late: that gets limit more. After the proxy's CAP_REACHED at a
+// head cap, capped half-closes after the reply, then reads on until the client hangs up or half-closes, for at most 1 s
+// (#168), which soon cuts to limit (#685).
 func (c *admConn) free(limit time.Duration) time.Time {
+	if c.left {
+		return c.end.Add(limit)
+	}
 	if c.end.IsZero() || !c.proxy || c.d.What != "header_bytes" && c.d.What != "header_timeout" {
 		return c.end
 	}
@@ -558,5 +564,22 @@ func TestAdmConnDrain(t *testing.T) {
 	drained.hup = t0.Add(50 * time.Millisecond) // the client hung up, so the drain ended then
 	if why := c.check([]*admConn{drained, tunnel}, 2, limit); why == "" {
 		t.Error("a refusal 252 ms after the client hung up on its 431 passes")
+	}
+}
+
+// TestAdmConnLeft (#935): a client that hangs up before the server's close can't see when its slot is free. On a busy
+// machine the server started on such a connection 150 ms later, and the refusals in between were right.
+func TestAdmConnLeft(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	two := int64(2)
+	t0 := time.Now()
+	left := &admConn{proxy: true, closed: true, left: true, end: t0}
+	tunnel := &admConn{proxy: true, got: true, served: true, st: 200}
+	c := &admConn{proxy: true, got: true, st: 429, d: ops.Deny(ops.CapReached, "connections", ops.Slots{By: "proxy", Limit: &two})}
+	for after, ok := range map[time.Duration]bool{200 * time.Millisecond: true, 500 * time.Millisecond: false} {
+		c.dial = t0.Add(after)
+		if why := c.check([]*admConn{left, tunnel}, 2, limit); (why == "") != ok {
+			t.Errorf("a refusal %v after an earlier client hung up: %q, want it to pass: %v", after, why, ok)
+		}
 	}
 }
