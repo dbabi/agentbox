@@ -1,6 +1,8 @@
 package rootd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -462,6 +464,52 @@ func TestUndoP(t *testing.T) {
 	}
 	if w := u.taintOf(t, undoWS); !w.Tainted || w.Epoch != e+1 {
 		t.Errorf("after the tainted undo: %+v (was epoch %d)", w, e)
+	}
+}
+
+// #165: an earlier release put the type, the mode and the owner of a directory in a tree digest, and no more. A snapshot whose
+// row has one from it still restores, though one of its directories has another bit, and the row gets the digest of this
+// release. A row with the digest of any other tree refuses.
+func TestUndoOlderDigest(t *testing.T) {
+	u := newUndoRig(t)
+	u.put(t, "shared/a.txt", "a")
+	task := u.run(t, func() { u.put(t, "after.txt", "x") })
+	var snap string
+	must(t, u.s.db.QueryRow(`SELECT id FROM workspace_snapshots WHERE task=?`, task).Scan(&snap))
+	root := filepath.Join(u.snaps, snap)
+	must(t, os.Chmod(filepath.Join(root, "shared"), 0o755|fs.ModeSticky))
+	digest, err := treeDigest(root)
+	must(t, err)
+	h := sha256.New()
+	for n, err := range nodes(root) {
+		must(t, err)
+		if n.dir { // the code of main at 18eeefc0
+			n.meta = fmt.Sprintf("%x %d %d", uint32(n.e.Mode&(fs.ModeType|fs.ModePerm)), n.e.UID, n.e.GID)
+		}
+		feed(h, n)
+	}
+	older := hex.EncodeToString(h.Sum(nil))
+	if older == digest {
+		t.Fatal("the bit isn't in this release's digest")
+	}
+	row := func() (d string) {
+		must(t, u.s.db.QueryRow(`SELECT tree_digest FROM workspace_snapshots WHERE id=?`, snap).Scan(&d))
+		return d
+	}
+	for _, c := range []struct {
+		name, was, now string
+		ok             bool
+	}{
+		{"an earlier release's", older, digest, true},
+		{"this release's", digest, digest, true},
+		{"none yet", "", digest, true},
+		{"another tree's", sha("x"), sha("x"), false},
+	} {
+		_, err := u.s.db.Exec(`UPDATE workspace_snapshots SET tree_digest=? WHERE id=?`, c.was, snap)
+		must(t, err)
+		if rep := u.undo(task); rep["ok"] != c.ok || row() != c.now {
+			t.Errorf("a row with %s digest: %v, and then %s", c.name, rep, row())
+		}
 	}
 }
 

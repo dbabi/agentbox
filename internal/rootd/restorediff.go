@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,23 +20,25 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-// A restore's diff and its tree digests (#360): one streaming walk of the live tree and the snapshot with wsfs, which
-// compares metadata only, so it reads no file of either tree.
+// A restore's diff and its tree digests (#360), and what a review of a workspace compares (#165, review.go): one streaming
+// walk of two trees in step with wsfs, which compares metadata only, so it reads no file of either tree.
 
 // maxDiff is the most a restore's diff text holds, after escaping: its pending.get reply's JSON at most doubles each
 // byte, so the line stays under the laptop's 4 MiB.
 const maxDiff = 1 << 20
 
-// node is one entry of a walk as a restore's diff compares it and its digests take it: the path, and the metadata.
+// node is one entry of a walk as a diff compares it and the digests take it: the path, and the metadata.
 // A directory's own size and ctime move with its entries, which are compared one by one, and a swap moves the root's,
-// so a directory's metadata is its type, mode and owner. Anything else's adds its size, its inode number, which a
-// btrfs snapshot keeps and a file written anew and renamed into place doesn't, its ctime, which no session can set
-// back and a write in place moves, and a link's target. So a false difference adds a line, and only a directory's
-// xattrs and ACLs, which move its ctime alone, can change unseen.
+// so a directory's metadata is its type, mode and owner, and if it has any, its setuid, setgid and sticky bits and its
+// extended attributes, ACLs among them. Without one it is what earlier releases made of it, so a snapshot whose digest
+// one of them stored still restores (#165). Anything else's adds its size, its inode number, which a btrfs snapshot keeps
+// and a file written anew and renamed into place doesn't, its ctime, which no session can set back and every other change
+// moves, and a link's target. So a false difference adds a line, and nothing changes unseen.
 type node struct {
 	rel  string // slash-separated; "." for the root
 	dir  bool
 	meta string
+	e    wsfs.Entry // good until the walk goes on
 }
 
 // stamp is what moves whenever an entry that is not a directory changes: its inode number and its ctime. A var: tests
@@ -47,29 +50,23 @@ var stamp = func(e wsfs.Entry) (string, error) {
 // nodes walks root with wsfs: every entry, depth first in lexical order, with its metadata. A link's target is read,
 // never followed. An error's path shows each name in it that holds a credential as the credential scan shows it, so
 // none reaches a reply or the journal (#224).
-func nodes(root string) iter.Seq2[node, error] {
+func nodes(root string) iter.Seq2[node, error] { return nodesIn(nil, root, nil) }
+
+// nodesIn is nodes within the limit l, which passes each entry to see first, unless that is nil.
+func nodesIn(l *wsfs.Limit, root string, see func(wsfs.Entry) error) iter.Seq2[node, error] {
 	return func(yield func(node, error) bool) {
 		stopped := errors.New("stopped")
-		err := wsfs.Walk(root, func(e wsfs.Entry) error {
-			n := node{rel: e.Rel, dir: e.IsDir(), meta: fmt.Sprintf("%x %d %d", uint32(e.Mode), e.UID, e.GID)}
-			if !n.dir {
-				st, err := stamp(e)
-				if err != nil {
+		err := l.Walk(root, func(e wsfs.Entry) error {
+			if see != nil {
+				if err := see(e); err != nil {
 					return err
 				}
-				n.meta += fmt.Sprintf(" %d %s", e.Size, st)
 			}
-			if e.Mode&fs.ModeSymlink != 0 {
-				l, err := e.Readlink()
-				if err != nil {
-					return err
-				}
-				n.meta += "\x00" + l // a target holds no NUL
+			n, err := nodeOf(e)
+			if err == nil && !yield(n, nil) {
+				err = stopped
 			}
-			if !yield(n, nil) {
-				return stopped
-			}
-			return nil
+			return err
 		})
 		var pe *fs.PathError
 		if errors.As(err, &pe) {
@@ -79,6 +76,33 @@ func nodes(root string) iter.Seq2[node, error] {
 			yield(node{}, err)
 		}
 	}
+}
+
+// nodeOf is e with its metadata.
+func nodeOf(e wsfs.Entry) (node, error) {
+	n := node{rel: e.Rel, dir: e.IsDir(), meta: fmt.Sprintf("%x %d %d", uint32(e.Mode&^wsfs.Special), e.UID, e.GID), e: e}
+	if n.dir {
+		if bits := e.Mode & wsfs.Special; bits != 0 {
+			n.meta += fmt.Sprintf(" special %x", uint32(bits))
+		}
+		return n, e.Attrs(func(name string, v []byte) error {
+			n.meta += fmt.Sprintf(" attribute %q %x", name, sha256.Sum256(v))
+			return nil
+		})
+	}
+	st, err := stamp(e)
+	if err != nil {
+		return n, err
+	}
+	n.meta += fmt.Sprintf(" %d %s", e.Size, st)
+	if e.Mode&fs.ModeSymlink != 0 {
+		l, err := e.Readlink()
+		if err != nil {
+			return n, err
+		}
+		n.meta += "\x00" + l // a target holds no NUL
+	}
+	return n, nil
 }
 
 // feed adds n to a tree digest: its path and its metadata, each ended by a NUL. No path holds one, and the metadata's
@@ -92,11 +116,20 @@ func feed(h hash.Hash, n node) {
 
 // treeDigest is the digest of the tree at root, as diffTrees takes each side's: the execution's re-check and
 // recovery read the live tree's.
-func treeDigest(root string) (string, error) {
+func treeDigest(root string) (string, error) { return digestOf(root, false) }
+
+// olderDigest is treeDigest as it was before #165: of a directory it had the type, the mode and the owner alone. The first
+// restore of a snapshot keeps the digest in its row, so a row can have this one.
+func olderDigest(root string) (string, error) { return digestOf(root, true) }
+
+func digestOf(root string, older bool) (string, error) {
 	h := sha256.New()
 	for n, err := range nodes(root) {
 		if err != nil {
 			return "", err
+		}
+		if older && n.dir {
+			n.meta = strings.Join(strings.SplitN(n.meta, " ", 4)[:3], " ")
 		}
 		feed(h, n)
 	}
@@ -124,27 +157,21 @@ type restoreDiff struct {
 	cur, snap                            string // currentDigest and treeDigest
 }
 
-// diffTrees is one streaming walk of the live tree cur and the snapshot snap in step, comparing metadata only (node).
-// Each path that differs is one line: delete (only in cur, so the restore deletes it), add (only in snap) or change
-// (in both, its metadata differs), with control paths' lines first. A directory on one side only is one line with the
-// count of entries it stands for, itself included, and how many of them are control paths: "delete 3 entries: x/".
-// Every path goes through internal/escape, with "!" before one it escaped, and no name that holds a credential shows.
-// The text stops at maxDiff bytes, at a line, with a last line that counts the lines left out; the counts are exact.
-// controlPaths counts the changed entries that are control paths by name (controlpaths.Is).
-func diffTrees(cur, snap iter.Seq2[node, error]) (restoreDiff, error) {
-	var d restoreDiff
-	var out diffLines
+// inStep walks two trees in step, comparing metadata only (node), and gives fn each path that differs, in the order of a walk:
+// its entry in the first tree and in the second, nil where that tree has none. Where one tree has a directory and the other
+// something else, all of the first tree's comes first. It returns the digest of each tree.
+func inStep(first, second iter.Seq2[node, error], fn func(a, b *node) error) (digests [2]string, err error) {
 	type side struct {
 		next func() (node, error, bool)
 		h    hash.Hash
 		n    node
 		ok   bool
 	}
-	nc, stopC := iter.Pull2(cur)
-	defer stopC()
-	ns, stopS := iter.Pull2(snap)
-	defer stopS()
-	c, sn := &side{next: nc, h: sha256.New()}, &side{next: ns, h: sha256.New()}
+	na, stopA := iter.Pull2(first)
+	defer stopA()
+	nb, stopB := iter.Pull2(second)
+	defer stopB()
+	a, b := &side{next: na, h: sha256.New()}, &side{next: nb, h: sha256.New()}
 	pull := func(x *side) error {
 		n, err, ok := x.next()
 		if err != nil {
@@ -155,69 +182,76 @@ func diffTrees(cur, snap iter.Seq2[node, error]) (restoreDiff, error) {
 		}
 		return nil
 	}
-	// one is x's entry, on its side only: one line, which a directory's whole tree, read past, stands for
-	one := func(x *side, verb string, count *int64) error {
-		rel, n, ctl := x.n.rel, int64(0), int64(0)
-		for tree := x.n.dir; ; {
-			n++
-			if controlpaths.Is(x.n.rel) {
-				ctl++
+	oneA := func() error { return cmp.Or(fn(&a.n, nil), pull(a)) }
+	oneB := func() error { return cmp.Or(fn(nil, &b.n), pull(b)) }
+	err = cmp.Or(pull(a), pull(b))
+	for err == nil && (a.ok || b.ok) {
+		switch same := a.ok && b.ok && a.n.rel == b.n.rel; {
+		case same && a.n.dir == b.n.dir:
+			if a.n.meta != b.n.meta {
+				err = fn(&a.n, &b.n)
 			}
-			if err := pull(x); err != nil {
-				return err
+			err = cmp.Or(err, pull(a), pull(b))
+		case same: // a directory on one side, anything else on the other
+			in := a.n.rel + "/"
+			for err = oneA(); err == nil && a.ok && strings.HasPrefix(a.n.rel, in); {
+				err = oneA()
 			}
-			if !tree || !x.ok || !strings.HasPrefix(x.n.rel, rel+"/") {
-				*count, d.controlPaths = *count+n, d.controlPaths+ctl
-				out.add(ctl > 0, diffLine(verb, rel, n, ctl, tree))
-				return nil
-			}
-		}
-	}
-	err := pull(c)
-	if err == nil {
-		err = pull(sn)
-	}
-	for err == nil && (c.ok || sn.ok) {
-		switch {
-		case c.ok && sn.ok && c.n.rel == sn.n.rel && c.n.dir == sn.n.dir:
-			if c.n.meta != sn.n.meta {
-				ctl := c.n.rel != "." && controlpaths.Is(c.n.rel)
-				d.changes++
-				if ctl {
-					d.controlPaths++
-				}
-				out.add(ctl, diffLine("change", c.n.rel, 1, 0, false))
-			}
-			if err = pull(c); err == nil {
-				err = pull(sn)
-			}
-		case c.ok && sn.ok && c.n.rel == sn.n.rel: // a directory on one side, anything else on the other
-			if err = one(c, "delete", &d.deletes); err == nil {
-				err = one(sn, "add", &d.adds)
-			}
-		case !sn.ok || c.ok && before(c.n.rel, sn.n.rel):
-			err = one(c, "delete", &d.deletes)
+			err = cmp.Or(err, oneB())
+		case !b.ok || a.ok && before(a.n.rel, b.n.rel):
+			err = oneA()
 		default:
-			err = one(sn, "add", &d.adds)
+			err = oneB()
 		}
 	}
+	return [2]string{hex.EncodeToString(a.h.Sum(nil)), hex.EncodeToString(b.h.Sum(nil))}, err
+}
+
+// diffTrees is what a restore of the snapshot snap over the live tree cur changes: one walk of the two in step (inStep).
+// Each path that differs is one line: delete (only in cur, so the restore deletes it), add (only in snap) or change
+// (in both, its metadata differs), with control paths' lines first. A directory on one side only is one line with the
+// count of entries it stands for, itself included, and how many of them are control paths: "delete 3 entries: x/".
+// Every path goes through internal/escape, with "!" before one it escaped, and no name that holds a credential shows.
+// The text stops at maxDiff bytes, at a line, with a last line that counts the lines left out; the counts are exact.
+// controlPaths counts the changed entries that are control paths by name (controlpaths.Is).
+func diffTrees(cur, snap iter.Seq2[node, error]) (restoreDiff, error) {
+	var d restoreDiff
+	var out folded
+	digests, err := inStep(cur, snap, func(a, b *node) error {
+		n := cmp.Or(a, b)
+		ctl := n.rel != "." && controlpaths.Is(n.rel)
+		if ctl {
+			d.controlPaths++
+		}
+		switch {
+		case b == nil:
+			d.deletes++
+			out.one("delete", n.rel, n.dir, ctl)
+		case a == nil:
+			d.adds++
+			out.one("add", n.rel, n.dir, ctl)
+		default:
+			d.changes++
+			out.line(ctl, diffLine("change", n.rel, 1, 0, false))
+		}
+		return nil
+	})
 	if err != nil {
 		return restoreDiff{}, err
 	}
-	d.text, d.cur, d.snap = out.text(), hex.EncodeToString(c.h.Sum(nil)), hex.EncodeToString(sn.h.Sum(nil))
+	d.text, d.cur, d.snap = out.text(), digests[0], digests[1]
 	return d, nil
 }
 
 // before reports whether path a comes before b in a wsfs walk: by name, one segment at a time, so a dir's entries
-// come right after it.
+// come right after it, as if a "/" came before every other byte.
 func before(a, b string) bool {
-	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
-	for i := range min(len(as), len(bs)) {
-		if as[i] != bs[i] {
-			return as[i] < bs[i]
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			return b[i] != '/' && (a[i] == '/' || a[i] < b[i])
 		}
 	}
-	return len(as) < len(bs)
+	return len(a) < len(b)
 }
 
 // diffLine is one line of a restore's diff: the verb and the path through internal/escape, "!" before it when it
@@ -225,10 +259,7 @@ func before(a, b string) bool {
 // on one side only says how many entries it stands for, and how many of them are control paths, before its path,
 // which ends with "/".
 func diffLine(verb, rel string, n, ctl int64, tree bool) string {
-	p, flagged := escape.String(secrets.Clean(rel))
-	if flagged {
-		p = "!" + p
-	}
+	p := shownPath(rel)
 	if !tree {
 		return verb + " " + p
 	}
@@ -238,6 +269,9 @@ func diffLine(verb, rel string, n, ctl int64, tree bool) string {
 	}
 	return s + ": " + p + "/"
 }
+
+// shownPath is a path as a line shows it: escaped, "!" before it if anything was, and no name that holds a credential.
+func shownPath(rel string) string { return escape.Name(secrets.Clean(rel)) }
 
 // diffLines are a diff's lines as the walk finds them, control paths' apart, each list kept to maxDiff bytes; n counts
 // every line, kept or not.
@@ -256,6 +290,46 @@ func (l *diffLines) add(control bool, line string) {
 	if l.size[i]+len(line)+1 <= maxDiff+1 {
 		*list, l.size[i] = append(*list, line), l.size[i]+len(line)+1
 	}
+}
+
+// folded are a diff's lines in which one stands for a directory on one side only and all that is in it.
+type folded struct {
+	diffLines
+	verb, rel string // of the directory, "" for none, and how much is in it so far
+	n, ctl    int64
+}
+
+// one adds an entry on one side only, in the order of a walk.
+func (f *folded) one(verb, rel string, dir, ctl bool) {
+	if f.verb != verb || !strings.HasPrefix(rel, f.rel+"/") {
+		f.end()
+		if !dir {
+			f.add(ctl, diffLine(verb, rel, 1, 0, false))
+			return
+		}
+		f.verb, f.rel = verb, rel
+	}
+	if f.n++; ctl {
+		f.ctl++
+	}
+}
+
+// line adds any other line.
+func (f *folded) line(control bool, line string) {
+	f.end()
+	f.add(control, line)
+}
+
+func (f *folded) end() {
+	if f.verb != "" {
+		f.add(f.ctl > 0, diffLine(f.verb, f.rel, f.n, f.ctl, true))
+	}
+	f.verb, f.n, f.ctl = "", 0, 0
+}
+
+func (f *folded) text() string {
+	f.end()
+	return f.diffLines.text()
 }
 
 // text is the lines joined with LF, control paths' first. Past maxDiff bytes the text stops at a line, and its last

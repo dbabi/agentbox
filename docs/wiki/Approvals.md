@@ -16,6 +16,7 @@ Contents:
 - [Asks: budgets, quotes and batches](#asks-budgets-quotes-and-batches)
 - [Policies](#policies)
 - [Changes that you start](#changes-that-you-start)
+- [Review a tainted workspace](#review-a-tainted-workspace)
 - [Approve on your phone](#approve-on-your-phone)
 - [Not built yet](#not-built-yet)
 
@@ -44,8 +45,8 @@ Replace `<box>` with the box's SSH name, `~/.ssh/id_ed25519` with your approver 
 
 - The CLI fetches P over SSH and checks it before it shows anything. P must hash to H, be in its one canonical form, and come from a box that runs the same list of operations.
 - It shows P from a fixed template: the facts the box bound first, then the agent's own text, marked untrusted, with every control and invisible character escaped.
-- After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. There is none if decide is off or gave no answer in time. A tainted task's ask shows "tainted task: no model summary" instead. For a push by a tainted task the laptop shows one more line, because no push policy covers it: it names the tainted workspace and the command that will review it, `agentbox taint review <agent>`, which isn't built yet.
-- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install`, `os.pkg.remove`, `os.update` and `workbench.add_package`; `delta` for the policy of nightly updates; the unit's name for `os.unit.enable` and `os.unit.disable`; the generation's number for `os.rollback`; the first 8 hex digits of the image's digest for `app.rollback`; the app's name for `app.remove`; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
+- After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. There is none if decide is off or gave no answer in time. A tainted task's ask shows "tainted task: no model summary" instead. For a push by a tainted task the laptop shows one more line, because no push policy covers it: it names the tainted workspace and the command that [reviews it](#review-a-tainted-workspace), `agentbox taint review <agent>`.
+- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install`, `os.pkg.remove`, `os.update` and `workbench.add_package`; `delta` for the policy of nightly updates; the unit's name for `os.unit.enable` and `os.unit.disable`; the generation's number for `os.rollback`; the first 8 hex digits of the image's digest for `app.rollback`; the app's name for `app.remove`; the number of high-risk items for `taint.clear`, if there are any; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
 - Then `ssh-keygen -Y sign` signs H, under the namespace `agentbox-approve-v1`, or `agentbox-approve-batch-v1` for a batch. A signature under another namespace, by another key or for another operation is refused.
 - Before it sends the signature, the CLI saves the position and hash of the audit log's newest record as of the ask, which P names. `agentbox audit verify --heads ~/.agentbox/heads --box <box>` later checks that the box's log still holds it ([Architecture](Architecture.md#audit)).
 
@@ -140,10 +141,111 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox os update-policy --policy delta` | A policy for nightly updates, which then need no signature of their own ([Generations and Updates](Generations-and-Updates.md#at-night)) |
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
 | `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
+| `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)). The clear itself isn't built yet |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 
 Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `agentbox agent add`, run at once, with no signature. So does `sudo agentbox os apply`, root's own OS change, with an alert. The admin account can become root anyway.
+
+## Review a tainted workspace
+
+**Status:** Built in part (milestone 8). You can review a workspace. The clear that a review asks for isn't built yet: a signed one ends `refused`, and the workspace stays tainted. Tests have run the review on btrfs snapshots, but not on an installed box ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+
+Untrusted content, such as a package that a task fetched, taints the agent's workspace ([Architecture](Architecture.md#taint)). `agentbox taint review` shows what changed in the workspace since your last clear, so you can decide whether to trust it again.
+
+The first review compares the workspace with an empty one, so it lists every file. What git keeps for itself in a repo is shorter: one line for its objects and its index, and a line for each branch, tag and log entry. Review early, while the workspace is small.
+
+On the box, with the agent's name in place of `claude`:
+
+```sh
+agentbox taint review claude
+```
+
+1. The box takes a read-only snapshot of the workspace and compares it with the snapshot of your last clear. This can take up to 10 minutes. It changes nothing in the workspace.
+2. The command shows what differs, a page at a time. Press Enter for the next page. Type `q` and press Enter for the next part. Do that again at the next stop to go to the end.
+3. If control paths changed, the command lists them again and asks for their number. You can't skip this list. Control paths are the files an agent CLI, an IDE or git reads as instructions or config, such as `CLAUDE.md` or a repo's `.git/config` ([Architecture](Architecture.md#interactive-sessions) lists them). Any other answer makes nothing pending.
+4. The command prints a pending id, which expires after 15 minutes. An approver signs it on the laptop with `agentbox approve`. The approval lists the changed paths, but not their content.
+
+A workspace without taint prints `workspace:claude#3 is clean: nothing to clear`. While a task or session of the agent runs, or an approved restore waits to run, the command refuses and names it.
+
+To leave without asking for a clear, press Ctrl+C. The box then deletes the snapshot. It also does so if you don't answer within 2 hours. A new review of the same workspace ends an open one, and denies a clear that still waits.
+
+### How to read it
+
+A first review of a small workspace, with its ids and hashes cut short:
+
+```text
+workspace:claude#3 is tainted since 2026-12-24T08:00:00Z (source: registry.npmjs.org:443), epoch 7
+reviewed snapshot snap_01KD..., base: the empty tree
+changed: 5 added, 0 changed, 0 deleted; content not shown: 1
+== content not shown: 1 high-risk item ==
+add mode 0644, 48213 bytes, sha256 cf57...: app/logo.png
+== changed control paths: 2 ==
+add directory, mode 0755: app/.vscode/
+add mode 0644, 20 bytes: app/.vscode/tasks.json
+    @@ -0,0 +1,1 @@
+    +{"version":"2.0.0"}
+digest: 6829...
+== files ==
+add directory, mode 0755: app/
+add mode 0644, 48213 bytes, sha256 cf57..., content not shown: app/logo.png
+add mode 0644, 42 bytes: app/main.go
+    @@ -0,0 +1,5 @@
+    +package main
+    +
+    +func main() {
+    +→       println(1)
+    +}
+----------------------------------------
+workspace:claude#3, snapshot snap_01KD..., epoch 7
+changed control paths: 2; high-risk items: 1; content not shown: 1
+the changed control paths again:
+add directory, mode 0755: app/.vscode/
+add mode 0644, 20 bytes: app/.vscode/tasks.json
+Type the number of changed control paths to accept them: 2
+pending pnd_01KD..., expires 2026-12-24T10:15:00Z
+pnd_01KD... waits for an approver's signature: on the laptop, run agentbox approve pnd_01KD...
+```
+
+`workspace:claude#3` is the workspace of the agent `claude`, whose account on this box has the number 3. The epoch is a number that goes up each time the workspace becomes tainted or clean.
+
+A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. The text `\u{` itself shows as `\u{005C}u{`. A `!` before a path means that it has one of these. In the text of a file, a tab shows as `→`.
+
+The parts come in this order, and a part with nothing in it is left out:
+
+1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many there are.
+2. **Changed control paths.** Those that a task deleted too.
+3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. For the index and git's other data files, it says only that their content, mode or owner changed. The review doesn't show yet what those commits hold, or which files are staged.
+4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
+5. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
+
+The last lines name each part that you left before its end.
+
+### Limits
+
+- A file shows its content if it is text of at most 1 MiB. One review shows at most 64 MiB of text and compares at most 8 GiB of changed files. Past that the largest files show only their size and SHA-256, or only their size, and each is a high-risk item.
+- A review refuses more than 2 million files, links and folders, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
+- One review reads at a time. Another one waits for it.
+
+### In a script
+
+Without a terminal the command prints everything and asks nothing. If control paths changed, nothing becomes pending. Read the review, then pass the digest from the line `digest:` below the changed control paths:
+
+```sh
+agentbox taint review claude --ack-control-changes=<digest>
+```
+
+If anything in the workspace changed since then, the box refuses the digest. Then read the new review.
+
+### Git's example hooks
+
+An older clone in a workspace holds git's example hooks, `.git/hooks/*.sample`. Git never runs them, but each is a control path, so a first review shows all of them. agentbox no longer lets git copy them into a new clone.
+
+You can delete them before the review. This command deletes every example hook in the workspace of the agent `claude`, for good:
+
+```sh
+cd / && sudo -u ag-claude find /var/lib/agentbox/data/workspaces/claude -path '*/.git/hooks/*.sample' -delete
+```
 
 ## Approve on your phone
 
@@ -153,6 +255,6 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 
 ## Not built yet
 
-- The operations that clear taint, and that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
+- The clear of a tainted workspace or branch, and the operations that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
 - Delegation, where one agent's task hands work to another (milestone 8). The new task has no asks unless its parent gives it some of its own ask budget. Only a task in a chain that a person started can give any.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

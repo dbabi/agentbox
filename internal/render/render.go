@@ -32,6 +32,7 @@ type Doc struct {
 	Footer  []string `json:"footer"`            // the rule line, then the critical fields' lines again, byte for byte
 	Summary []string `json:"summary,omitempty"` // after the footer: decide's untrusted label, or why none (Summary)
 	Pages   []Doc    `json:"pages,omitempty"`   // a batch's members, one page each (Batch)
+	Parts   []Part   `json:"-"`                 // in place of Text, on the box's terminal alone: a review's (#165)
 	Prompts []Prompt `json:"prompts"`           // what the human types before the key signs
 }
 

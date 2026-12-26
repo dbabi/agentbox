@@ -1,0 +1,558 @@
+package rootd
+
+import (
+	"bytes"
+	"cmp"
+	"container/heap"
+	"crypto/sha256"
+	"io"
+	"io/fs"
+	"iter"
+	"maps"
+	"slices"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+
+	"agentbox/internal/controlpaths"
+	"agentbox/internal/escape"
+	"agentbox/internal/gitdir"
+	"agentbox/internal/linediff"
+	"agentbox/internal/rootd/attach"
+	"agentbox/internal/wsfs"
+)
+
+// What one review reads and shows of the content of files (vars: tests lower them).
+var (
+	reviewText    = 64 << 20       // of all diffs, as they are escaped
+	reviewContent = int64(8) << 30 // of what is compared or hashed, both sides of it
+	reviewFile    = int64(1) << 20 // a side of a file whose diff shows
+)
+
+const (
+	attrShown = 256 // bytes of an extended attribute's value
+	dirNamed  = 20  // files of one directory that the first part names one by one
+	lineCost  = 64  // what a line counts beside its bytes
+)
+
+// job is a file to read once the walk is over: a new one, or one that was touched. A reinstall touches hundreds of thousands
+// and changes none, so each takes little memory until it is known to differ.
+type job struct {
+	rel     string
+	old     *meta // what the base has in its place, if that is no regular file
+	objects int64 // of one of git's own, how many it holds
+	in      [2]bool
+	class   class
+	big     bool   // over reviewFile on a side
+	turned  turned // for a file of both trees
+}
+
+// reading is one review while it reads the two trees. Index 0 is the base, whose root is "" if there is none, and 1 is S.
+type reading struct {
+	l     *wsfs.Limit
+	roots [2]string
+	trees [2]attach.Tree
+	git   [2]map[string]*gitdir.Dir
+	owner [2]uint32 // of S
+
+	jobs    []job
+	differs map[string]bool // the control paths that the walk had
+	changes []*pathChange
+	parts   map[string]*gitPart
+	content int64 // read so far, of reviewContent
+	texts   heaviest
+	buf     []byte
+}
+
+// readReview compares S, at the path snap, with the base, or with the empty tree if base is "". trees are their control paths.
+// All that it reads is within l.
+func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, error) {
+	r := &reading{l: l, roots: [2]string{base, snap}, trees: trees, git: [2]map[string]*gitdir.Dir{{}, {}}, differs: map[string]bool{}, parts: map[string]*gitPart{}, buf: make([]byte, 64<<10)}
+	var old iter.Seq2[node, error] = func(func(node, error) bool) {}
+	if base != "" {
+		old = nodesIn(l, base, r.see(0))
+	}
+	digests, err := inStep(old, nodesIn(l, snap, r.see(1)), r.differ)
+	if err == nil {
+		err = r.turnedPaths()
+	}
+	if err == nil {
+		err = r.readJobs()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return r.finish(digests[1])
+}
+
+// see is what gets each entry of tree t from the walk: the refs of every git dir count, not only those that differ.
+func (r *reading) see(t int) func(wsfs.Entry) error {
+	roots, dirs := r.trees[t].Roots, r.git[t]
+	return func(e wsfs.Entry) error {
+		if e.Rel == "." {
+			r.owner = [2]uint32{e.UID, e.GID} // S's comes last
+		}
+		if _, root := slices.BinarySearch(roots.GitDirs, e.Rel); e.IsDir() && (root || e.Name == ".git") {
+			dirs[e.Rel] = &gitdir.Dir{}
+			if err := e.Keep(len(e.Rel) + controlpaths.EntryCost); err != nil {
+				return err
+			}
+		}
+		if dir, rest := roots.InGit(e.Rel); dirs[dir] != nil {
+			return dirs[dir].Take(e, rest)
+		}
+		return nil
+	}
+}
+
+// named is the state that the control paths of tree t have for rel, which a directory has too.
+func (r *reading) named(t int, rel string) (string, bool) {
+	v, ok := r.trees[t].Paths[rel]
+	if !ok {
+		v, ok = r.trees[t].Dirs[rel]
+	}
+	return v, ok
+}
+
+// turned is whether rel, a path of both trees, is a control path in one of them alone.
+func (r *reading) turned(rel string) turned {
+	_, was := r.trees[0].Paths[rel]
+	_, is := r.trees[1].Paths[rel]
+	switch {
+	case is && !was:
+		return nowControl
+	case was && !is:
+		return noControl
+	}
+	return asBefore
+}
+
+// differ takes a path whose metadata differs between the two trees (inStep). A regular file of S is read later.
+func (r *reading) differ(a, b *node) error {
+	n, t := b, 1
+	if b == nil {
+		n, t = a, 0
+	}
+	c := &pathChange{rel: n.rel, class: project, dir: n.dir}
+	_, was := r.named(0, n.rel)
+	_, is := r.named(1, n.rel)
+	if was || is {
+		c.class, r.differs[n.rel] = control, true
+	} else if dir, rest := r.trees[t].Roots.InGit(n.rel); gitdir.IsGits(rest) {
+		own, objects, err := r.own(t, n, dir, rest)
+		if err == nil && own && a != nil && b != nil { // else what the base had there is shown nowhere
+			if own, _, err = r.own(0, a, dir, rest); !own {
+				r.part(dir).objects += objects // it is a new one all the same
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if own {
+			return r.gitsOwn(a, b, dir, rest, objects)
+		}
+	}
+	if b == nil {
+		c.verb = "delete"
+		return r.show(c)
+	}
+	var old *meta
+	var err error
+	switch {
+	case a == nil && b.rel == ".": // the root of the empty tree is as agentbox makes a workspace (accounts.EnsureStore)
+		old = &meta{mode: fs.ModeDir | 0o700, uid: b.e.UID, gid: b.e.GID}
+	case a != nil && !(a.e.Mode.IsRegular() && b.e.Mode.IsRegular()):
+		if old, err = readMeta(a.e); err != nil {
+			return err
+		}
+	}
+	turned := asBefore
+	if a != nil {
+		turned = r.turned(b.rel)
+	}
+	if b.e.Mode.IsRegular() {
+		j := job{rel: b.rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}}
+		j.big = b.e.Size > reviewFile || j.in[0] && a.e.Size > reviewFile
+		return r.later(b, j)
+	}
+	new, err := readMeta(b.e)
+	if err != nil {
+		return err
+	}
+	words, more, moved := said(old, new, r.owner)
+	c.words, c.more, c.verb = comma(words, turned.String()), more, "change"
+	switch {
+	case old == nil:
+		c.verb = "add"
+	case !moved && turned != asBefore && new.target != "": // the link itself is as it was
+		c.verb, c.more = "", linkTo(new.target)
+	case !moved && (a == nil || new.target != ""):
+		return nil // a root as agentbox made it, or a link that was made again, to the same target
+	}
+	return r.show(c)
+}
+
+// linkTo is the line below that of a link, whose target didn't change.
+func linkTo(target string) string { return "    to: " + shownPath(target) + "\n" }
+
+// later is a file to read once the walk is over.
+func (r *reading) later(n *node, j job) error {
+	r.jobs = append(r.jobs, j)
+	return n.e.Keep(len(j.rel) + 64)
+}
+
+// own reports whether n, at rest below dir, is one of the own files of the git dir dir in tree t, and how many objects it holds
+// (gitdir.Dir.Own). A log is read for it, all of them from an eighth of reviewContent, because the control paths are read later.
+// One that isn't read is no log of git's, so it shows as any other file does.
+func (r *reading) own(t int, n *node, dir, rest string) (own bool, objects int64, err error) {
+	d := r.git[t][dir]
+	if in, _ := r.trees[t].Roots.InGit(n.rel); d == nil || in != dir { // another git dir can have been around it in the base
+		return false, 0, nil
+	}
+	if n.e.Mode.IsRegular() && gitdir.IsLog(rest) {
+		if n.e.Size > min(reviewFile, reviewContent/8-r.content) {
+			return false, 0, nil
+		}
+		r.content += n.e.Size
+	}
+	return d.Own(n.e, rest)
+}
+
+// gitsOwn takes a difference in what is git's own on each side that has it, rest below the git dir dir.
+func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
+	g, log := r.part(dir), gitdir.IsLog(rest)
+	switch {
+	case b == nil || b.dir && a != nil:
+		g.changed(rest, b != nil)
+	case b.dir: // a new one says nothing that what is in it doesn't
+	case a != nil: // git touches an object that it would write again
+		j := job{rel: b.rel, class: gitOwn, objects: objects, in: [2]bool{true, true}, big: max(a.e.Size, b.e.Size) > reviewFile}
+		if log {
+			j.class = gitLog
+		}
+		return r.later(b, j)
+	case log:
+		return r.later(b, job{rel: b.rel, class: gitLog, in: [2]bool{1: true}})
+	default:
+		g.new(rest, objects)
+	}
+	return nil
+}
+
+// new counts a file of git's own that is new or has other bytes now.
+func (g *gitPart) new(rest string, objects int64) {
+	if g.objects += objects; objects == 0 {
+		g.changed(rest, false)
+	}
+}
+
+func (r *reading) part(dir string) *gitPart {
+	g := r.parts[dir]
+	if g == nil {
+		g = &gitPart{files: map[string]bool{}}
+		r.parts[dir] = g
+	}
+	return g
+}
+
+// turnedPaths takes the paths that only one of the two manifests names, though nothing of them differs.
+func (r *reading) turnedPaths() error {
+	if r.roots[0] == "" {
+		return nil
+	}
+	for t := range 2 {
+		for _, rel := range slices.Sorted(maps.Keys(r.trees[t].Paths)) {
+			turned := r.turned(rel)
+			if turned == asBefore || r.differs[rel] {
+				continue
+			}
+			state := r.trees[t].Paths[rel]
+			c := &pathChange{rel: rel, words: comma("not a file", turned.String())}
+			if to, link := strings.CutPrefix(state, "link "); link {
+				c.words, c.more = comma("link", turned.String()), linkTo(to)
+			} else if !strings.HasPrefix(state, "special ") {
+				f, err := wsfs.Open(r.roots[1], rel)
+				if err != nil {
+					return err
+				}
+				f.Close()
+				r.jobs = append(r.jobs, job{rel: rel, in: [2]bool{true, true}, turned: turned, big: f.Size > reviewFile})
+				continue
+			}
+			if err := r.show(c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// readJobs reads the files that the walk left: the control paths first, then the rest of the project, and in each those of at
+// most reviewFile first. So neither one huge file nor a thousand of them can use up what the others need.
+func (r *reading) readJobs() error {
+	left := reviewText
+	for _, group := range [][]class{{control}, {project, gitLog}, {gitOwn}} {
+		r.texts = heaviest{left: left}
+		for _, big := range []bool{false, true} {
+			for i := range r.jobs {
+				if j := &r.jobs[i]; j.big == big && slices.Contains(group, j.class) {
+					if err := r.read(j); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		left = r.texts.left
+		for _, c := range r.texts.changes {
+			c.file = nil
+		}
+	}
+	r.jobs, r.texts = nil, heaviest{}
+	return nil
+}
+
+// blob is one side of a file: its size and its content.
+type blob struct {
+	size int64
+	io.Reader
+}
+
+// read reads one file, and shows it if it changed.
+func (r *reading) read(j *job) error {
+	metas, blobs := [2]*meta{j.old}, [2]*blob{}
+	for t, in := range j.in {
+		if !in {
+			continue
+		}
+		f, err := wsfs.Open(r.roots[t], j.rel)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		metas[t], blobs[t] = &meta{mode: fi.Mode(), uid: st.Uid, gid: st.Gid}, &blob{f.Size, f}
+		if err := f.Attrs(r.roots[t], j.rel, metas[t].attr); err != nil {
+			return err
+		}
+	}
+	show := aDiff
+	switch {
+	case j.class == gitLog:
+		show = newLines
+	case j.class == gitOwn:
+		show = nothing
+	case j.turned == nowControl:
+		show = allOfIt // nobody has read it as a control path
+	}
+	got, err := r.compare(j.rel, blobs[0], blobs[1], show)
+	if err != nil {
+		return err
+	}
+	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: got.sides}
+	words, more, moved := said(metas[0], metas[1], r.owner)
+	if j.class >= gitLog {
+		dir, rest := r.trees[1].Roots.InGit(j.rel)
+		if moved {
+			r.part(dir).changed(rest, true)
+		}
+		if got.same {
+			return nil
+		}
+		if r.part(dir).new(rest, j.objects); j.class == gitOwn || !got.hidden && got.text == "" {
+			return nil // it only lost lines
+		}
+		got.words = "log" // a task named the dirs that it is in, so its path can't start the line
+		return r.show(c)
+	}
+	c.verb, c.more = "change", more
+	switch {
+	case metas[0] == nil:
+		c.verb = "add"
+	case got.same && !moved && j.turned == asBefore:
+		return nil
+	case got.same:
+		if words = comma(words, "same bytes"); !moved {
+			c.verb = ""
+		}
+		got.size[0] = -1 // the two sides are one
+	}
+	got.words = comma(words, j.turned.String())
+	return r.show(c)
+}
+
+// showing is what compare gives of a file as text.
+type showing uint8
+
+const (
+	aDiff    showing = iota // of the old side to the new one
+	allOfIt                 // the new side whole, whatever the old one is
+	newLines                // the lines that a log gained, whatever bytes are in them
+	nothing
+)
+
+// compared is what a review found of the two sides of a file.
+type compared struct {
+	*sides
+	same   bool
+	text   string
+	hidden bool // there is no text, though it should be there
+}
+
+// compare reads the two sides of the file at rel, nil for one that isn't there. It takes no tree, so the two can be of a commit
+// too (#956). Text of at most reviewFile a side shows; of anything else there are the sizes and sums, and past reviewContent the
+// sizes alone.
+func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, error) {
+	got := &compared{sides: &sides{size: [2]int64{-1, -1}}}
+	both := [2]*blob{old, new}
+	read, short := [2]bool{show == aDiff || show == newLines, show != nothing}, true // whose text it takes
+	total := int64(0)
+	for t, b := range both {
+		if b != nil {
+			got.size[t], total, short = b.size, total+b.size, short && !(read[t] && b.size > reviewFile)
+		}
+	}
+	if total > reviewContent-r.content {
+		got.hidden = true
+		return got, nil
+	}
+	r.content += total
+	var text [2]string
+	for t, b := range both {
+		if b == nil {
+			continue
+		}
+		h := sha256.New()
+		var all bytes.Buffer
+		to := io.Writer(h)
+		if short && read[t] {
+			all.Grow(int(b.size) + bytes.MinRead)
+			to = io.MultiWriter(h, &all)
+		}
+		if _, err := io.CopyBuffer(to, stopping{b, func() error { return r.l.Err(r.roots[t], rel) }}, r.buf); err != nil {
+			return nil, err
+		}
+		got.sum[t], text[t] = string(h.Sum(nil)), all.String()
+	}
+	got.same = old != nil && new != nil && got.sum[0] == got.sum[1]
+	switch {
+	case got.same && show != allOfIt, show == nothing:
+	case !short || show != newLines && !(utf8.ValidString(text[0]) && utf8.ValidString(text[1])):
+		got.hidden = true
+	default:
+		got.text = indented(linediff.Diff(text[0], text[1]), show == newLines)
+	}
+	return got, nil
+}
+
+// stopping reads until stop gives an error.
+type stopping struct {
+	io.Reader
+	stop func() error
+}
+
+func (s stopping) Read(b []byte) (int, error) {
+	if err := s.stop(); err != nil {
+		return 0, err
+	}
+	return s.Reader.Read(b)
+}
+
+// indented is a diff as a page shows it, or the lines that it adds alone.
+func indented(diff string, added bool) string {
+	var b strings.Builder
+	for line := range strings.Lines(diff) {
+		mark, line := line[:1], strings.TrimSuffix(line[1:], "\n")
+		if added && mark != "+" {
+			continue
+		}
+		if b.WriteString("    "); !added {
+			b.WriteString(mark)
+		}
+		b.WriteString(escape.Text(line))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
+func (r *reading) show(c *pathChange) error {
+	r.changes = append(r.changes, c)
+	switch {
+	case c.file == nil:
+	case c.hidden:
+		c.hide()
+	default:
+		if c.words = c.file.words; c.verb == "add" {
+			c.words = comma(c.words, many(c.file.size[1], "byte"))
+		}
+		for heap.Push(&r.texts, c); r.texts.left < 0; {
+			x := heap.Pop(&r.texts).(*pathChange)
+			n := len(x.line(x.words))
+			if x.hide(); x != c {
+				if err := r.count(x.rel, len(x.line(x.words))-n); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return r.count(c.rel, cost(c.line(c.words)+c.more))
+}
+
+// hide makes a file one whose content doesn't show: its line has the sizes and the sums.
+func (c *pathChange) hide() {
+	if c.class == gitLog {
+		if c.verb = "change"; c.file.size[0] < 0 {
+			c.verb = "add"
+		}
+	}
+	c.words, c.text, c.hidden, c.file = comma(c.file.words, c.file.String(), notShown), "", true, nil
+}
+
+// cost is what lines count.
+func cost(lines string) int { return len(lines) + lineCost*strings.Count(lines, "\n") }
+
+// count takes n of what the lines of a review can count, for the path at rel.
+func (r *reading) count(rel string, n int) error {
+	return r.l.Line(r.roots[1], n, func() string {
+		weights := map[string]int{}
+		for _, c := range r.changes {
+			weights["/"+c.rel] += cost(c.line(c.words) + c.more)
+		}
+		for dir, g := range r.parts {
+			for _, m := range g.moves {
+				weights["/"+dir] += len(m) + lineCost
+			}
+		}
+		return cmp.Or(strings.TrimPrefix(attach.Most(weights), "/"), ".")
+	})
+}
+
+// heaviest is a heap of the changes of one group whose text shows, the longest text on top, and of two as long the later path.
+type heaviest struct {
+	left    int // of reviewText
+	changes []*pathChange
+}
+
+func (h *heaviest) Len() int      { return len(h.changes) }
+func (h *heaviest) Swap(i, j int) { h.changes[i], h.changes[j] = h.changes[j], h.changes[i] }
+func (h *heaviest) Less(i, j int) bool {
+	a, b := h.changes[i], h.changes[j]
+	return len(a.text) > len(b.text) || len(a.text) == len(b.text) && before(b.rel, a.rel)
+}
+
+func (h *heaviest) Push(x any) {
+	h.changes = append(h.changes, x.(*pathChange))
+	h.left -= len(x.(*pathChange).text)
+}
+
+func (h *heaviest) Pop() any {
+	i := len(h.changes) - 1
+	x := h.changes[i]
+	h.changes = h.changes[:i]
+	h.left += len(x.text)
+	return x
+}

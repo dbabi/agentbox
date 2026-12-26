@@ -8,13 +8,15 @@
 //     listing is refused;
 //   - every read has a size cap, or skips the file's holes (File.NextData), so a sparse file of any size costs at most
 //     the cap, or what it stores;
-//   - a walk holds at most maxHeld bytes of the tree, however many entries it has: past that it stops (TreeError).
+//   - a walk holds at most maxHeld bytes of the tree, however many entries it has: past that it stops (TreeError). A job
+//     that reads trees in several walks can have a Limit on its entries and its time too.
 //
 // A symlink is never followed: a walk reports it, with its target, as a link.
 package wsfs
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -55,10 +57,22 @@ const nameCost = 32
 // Nothing after it was read, so no caller may take the tree for checked.
 type TreeError struct{ Root, Path, Why string }
 
-// The two that a walk itself stops at.
+// The ones that a walk itself stops at, and those of a Limit.
 const (
-	TooMany = "has too many files or links (agentbox holds at most 64 MiB of a tree's names and links)"
-	TooDeep = "is more than 256 directories deep"
+	TooMany   = "has too many files or links (agentbox holds at most 64 MiB of a tree's names and links)"
+	TooDeep   = "is more than 256 directories deep"
+	manyAttrs = "has more extended attributes than Linux can list"
+
+	TooMuch = "has too many files (agentbox reads at most 2,000,000 files, links and directories of one tree)"
+	TooLong = "has too many changes (agentbox lists at most 64 MiB of them)"
+	TooSlow = "takes too long to read (agentbox stops after 10 minutes)"
+)
+
+// What TooMuch, TooLong and TooSlow say, for whoever makes a Limit.
+const (
+	MaxEntries = 2_000_000
+	MaxLines   = 64 << 20
+	MaxTime    = 10 * time.Minute
 )
 
 func (e *TreeError) Error() string { return fmt.Sprintf("%q %s", e.Path, e.Why) }
@@ -67,7 +81,7 @@ func (e *TreeError) Error() string { return fmt.Sprintf("%q %s", e.Path, e.Why) 
 type Entry struct {
 	Rel   string      // slash-separated, relative to the walk's root; "." for the root
 	Name  string      // base name
-	Mode  fs.FileMode // type, permission bits and the sticky bit
+	Mode  fs.FileMode // type, permission bits and those of Special
 	UID   uint32      // the owner
 	GID   uint32
 	Ino   uint64 // the inode number, which a btrfs snapshot keeps
@@ -76,6 +90,9 @@ type Entry struct {
 	dir   int       // the parent's fd, open only during the callback
 	walk  *walk
 }
+
+// Special is the bits of a mode beside its type and its permission bits.
+const Special = fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
 
 func (e Entry) IsDir() bool { return e.Mode.IsDir() }
 
@@ -119,19 +136,90 @@ func (e Entry) Readlink() (string, error) {
 // Keep counts n bytes that the caller of a walk keeps for e past its callback. An error, for the callback to return, is
 // the walk's *TreeError: the walk and its caller would hold more than maxHeld.
 func (e Entry) Keep(n int) error {
-	l := &e.walk.open[len(e.walk.open)-1]
-	l.kept += n
+	e.walk.open[len(e.walk.open)-1].n[held] += n
 	return e.walk.hold(n)
 }
 
 // Stop is the walk's *TreeError for a bound of its caller's own: why, of the dir to blame.
-func (e Entry) Stop(why string) error { return &TreeError{e.walk.root, e.walk.blame(), why} }
+func (e Entry) Stop(why string) error { return &TreeError{e.walk.root, e.walk.blame(held), why} }
+
+// Attrs passes each extended attribute of a file or a dir to fn, in order of name: ACLs and capabilities are ones too. A value
+// is good only until fn returns. What is neither a file nor a dir gives none: a session can put none on a link, and what
+// changes the ACL of a FIFO, a socket or a device moves its ctime.
+func (e Entry) Attrs(fn func(name string, value []byte) error) error {
+	fd, err := -1, error(nil)
+	switch {
+	case e.dir < 0:
+		fd, err = unix.Open(e.walk.root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	case e.IsDir():
+		fd, err = openDir(e.dir, e.Name)
+	case e.Mode.IsRegular():
+		f, err := e.Open()
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return f.Attrs(e.walk.root, e.Rel, fn)
+	default:
+		return nil
+	}
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: e.Rel, Err: err}
+	}
+	defer unix.Close(fd)
+	return attrsOf(fd, e.walk.root, e.Rel, fn)
+}
+
+// Attrs is Entry.Attrs of the open file f, which is at rel below root.
+func (f *File) Attrs(root, rel string, fn func(name string, value []byte) error) error {
+	return attrsOf(int(f.Fd()), root, rel, fn)
+}
+
+func attrsOf(fd int, root, rel string, fn func(string, []byte) error) error {
+	err := attrs(fd, fn)
+	if errors.Is(err, unix.E2BIG) {
+		return &TreeError{root, rel, manyAttrs}
+	}
+	return err
+}
+
+// Limit bounds one job that reads trees in one walk or many: the entries of each tree, the lines that the job makes of what
+// it finds, and its time. Past one of them the job ends with a *TreeError. nil bounds nothing.
+type Limit struct {
+	Ctx     context.Context // its deadline is the job's; once it is cancelled the job ends with the cause
+	Entries int             // the most of one walk
+	Lines   int             // the bytes left for the whole job
+}
+
+// Walk is Walk within l.
+func (l *Limit) Walk(root string, fn func(Entry) error) error { return walkTree(l, root, fn) }
+
+// Line takes n bytes of l for a line about something in root; blame is the path to name if there are not as many left.
+func (l *Limit) Line(root string, n int, blame func() string) error {
+	if l.Lines -= n; l.Lines >= 0 {
+		return nil
+	}
+	return &TreeError{root, blame(), TooLong}
+}
+
+// Err is why the job must end now, or nil. Past the deadline it is a *TreeError that names at, a path below root.
+func (l *Limit) Err(root, at string) error {
+	if l == nil || l.Ctx.Err() == nil {
+		return nil
+	}
+	if err := context.Cause(l.Ctx); !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &TreeError{root, at, TooSlow}
+}
 
 // Walk calls fn for root (Rel ".") and every entry under it, depth first, in lexical order, the way
 // filepath.WalkDir does. fn returning fs.SkipDir for a dir skips what is under it. A symlink is passed to fn and not
 // followed. root itself is trusted: it is a path rootd built, not one the agent chose. A tree deeper than MaxDepth, or one
 // that takes more memory than maxHeld, ends the walk with a *TreeError.
-func Walk(root string, fn func(Entry) error) error {
+func Walk(root string, fn func(Entry) error) error { return walkTree(nil, root, fn) }
+
+func walkTree(l *Limit, root string, fn func(Entry) error) error {
 	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return &fs.PathError{Op: "open", Path: root, Err: err}
@@ -141,7 +229,7 @@ func Walk(root string, fn func(Entry) error) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	w := &walk{root: root, fn: fn, open: []level{{rel: "."}}}
+	w := &walk{root: root, fn: fn, limit: l, open: []level{{rel: "."}}}
 	if err := fn(w.entry(".", ".", -1, &st)); err != nil {
 		if err == fs.SkipDir {
 			return nil
@@ -151,39 +239,67 @@ func Walk(root string, fn func(Entry) error) error {
 	return w.dir(fd, ".")
 }
 
-// walk is one Walk: open is the dirs from the root down to the one it is in, and held what it and its caller hold.
+// walk is one Walk: open is the dirs from the root down to the one it is in, and sum what is counted of each kind.
 type walk struct {
-	root string
-	fn   func(Entry) error
-	open []level
-	held int
-	most level // the deepest dir it left that the caller keeps more than half of held for
+	root  string
+	fn    func(Entry) error
+	limit *Limit
+	open  []level
+	sum   [kinds]int
+	most  [kinds]level // the deepest dir it left that more than half of the sum is for
 }
 
-// level is a dir that a walk is in: the bytes of its names, held until the walk leaves it, and what the caller keeps for
-// what is under it.
+// What a walk counts: the bytes that it and its caller hold, and the entries.
+const (
+	held = iota
+	entries
+	kinds
+)
+
+// level is a dir that a walk is in: the bytes of its names, held until the walk leaves it, and what else counts for what is
+// under it, of each kind.
 type level struct {
-	rel         string
-	names, kept int
+	rel   string
+	names int
+	n     [kinds]int
 }
 
 // hold counts n bytes more, up to maxHeld.
 func (w *walk) hold(n int) error {
-	if w.held += n; w.held <= maxHeld {
+	if w.sum[held] += n; w.sum[held] <= maxHeld {
 		return nil
 	}
-	return &TreeError{w.root, w.blame(), TooMany}
+	return &TreeError{w.root, w.blame(held), TooMany}
 }
 
-// blame is the deepest dir that holds more than half of what is held, for its names and all that is under it: without
-// that dir the walk goes on, and a tree of many small dirs is one to delete, not a thousand.
-func (w *walk) blame() string {
-	if 2*w.most.kept > w.held {
-		return w.most.rel
+// step counts one entry of the dir that the walk is in, within its limit.
+func (w *walk) step() error {
+	w.sum[entries]++
+	w.open[len(w.open)-1].n[entries]++
+	if w.limit == nil {
+		return nil
+	}
+	if w.sum[entries] > w.limit.Entries {
+		return &TreeError{w.root, w.blame(entries), TooMuch}
+	}
+	if w.limit.Ctx.Err() != nil {
+		return w.limit.Err(w.root, w.blame(entries))
+	}
+	return nil
+}
+
+// blame is the deepest dir that more than half of what is counted of a kind is for, for its names and all that is under it:
+// without that dir the walk goes on, and a tree of many small dirs is one to delete, not a thousand.
+func (w *walk) blame(kind int) string {
+	if 2*w.most[kind].n[kind] > w.sum[kind] {
+		return w.most[kind].rel
 	}
 	i, sum := len(w.open)-1, 0
 	for ; i > 0; i-- {
-		if sum += w.open[i].names + w.open[i].kept; 2*sum > w.held {
+		if sum += w.open[i].n[kind]; kind == held {
+			sum += w.open[i].names
+		}
+		if 2*sum > w.sum[kind] {
 			break
 		}
 	}
@@ -215,6 +331,9 @@ func (w *walk) dir(fd int, rel string) error {
 			}
 			return &fs.PathError{Op: "fstatat", Path: r, Err: err}
 		}
+		if err := w.step(); err != nil {
+			return err
+		}
 		e := w.entry(r, name, fd, &st)
 		err := w.fn(e)
 		if err == fs.SkipDir || (err == nil && !e.IsDir()) {
@@ -241,15 +360,17 @@ func (w *walk) dir(fd int, rel string) error {
 	return nil
 }
 
-// leave drops the last of w.open: its names go, and what the caller keeps for it counts for its parent.
+// leave drops the last of w.open: its names go, and what else counts for it counts for its parent.
 func (w *walk) leave() {
 	i := len(w.open) - 1
 	l := w.open[i]
 	w.open = w.open[:i]
-	w.open[i-1].kept += l.kept
-	w.held -= l.names
-	if 2*w.most.kept <= w.held && 2*l.kept > w.held {
-		w.most = l
+	w.sum[held] -= l.names
+	for k := range kinds {
+		w.open[i-1].n[k] += l.n[k]
+		if 2*w.most[k].n[k] <= w.sum[k] && 2*l.n[k] > w.sum[k] {
+			w.most[k] = l
+		}
 	}
 }
 
@@ -286,6 +407,12 @@ func (w *walk) entry(rel, name string, dir int, st *unix.Stat_t) Entry {
 
 func fileMode(st *unix.Stat_t) fs.FileMode {
 	m := fs.FileMode(st.Mode & 0o777)
+	if st.Mode&unix.S_ISUID != 0 {
+		m |= fs.ModeSetuid
+	}
+	if st.Mode&unix.S_ISGID != 0 {
+		m |= fs.ModeSetgid
+	}
 	if st.Mode&unix.S_ISVTX != 0 {
 		m |= fs.ModeSticky
 	}

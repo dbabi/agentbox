@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // noRead fails the test if the pager reads what the human types.
@@ -125,6 +128,9 @@ func TestPager(t *testing.T) {
 	if rows, cols, err := TermSize(slave); err != nil || rows != 33 || cols != 99 || !terminal(slave) {
 		t.Fatalf("TermSize: %d, %d, %v", rows, cols, err)
 	}
+	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 3, Col: 80}); err != nil {
+		t.Fatal(err)
+	}
 	w.Close() // the pipe is at its end, so a pager that wrongly reads it gets EOF at once
 	done := make(chan error, 1)
 	go func() {
@@ -165,5 +171,137 @@ func TestPager(t *testing.T) {
 	if strings.Count(got, moreLine) != 3 || strings.Count(got, skippedLine) != 1 || strings.Count(got, `    "a"`) != 1 ||
 		!strings.HasSuffix(got, skippedLine+"\n"+ruleLine+"\n"+moreLine+"f1\n") {
 		t.Errorf("on a terminal:\n%s", got)
+	}
+}
+
+// #165: a review's parts. q goes to the next part, a second q at the very next stop goes to the footer, and the footer ends
+// in the parts that didn't show whole. A part that ended at a stop isn't one of them, and a q there skips nothing.
+func TestPagerParts(t *testing.T) {
+	part := func(name string, lines int) Part {
+		text := "== " + name + " ==\n"
+		for i := 1; i < lines; i++ {
+			text += fmt.Sprintf("%s %d\n", name, i)
+		}
+		return Part{name, text}
+	}
+	// at 6 by 80 a page has 5 rows and the more line
+	d := Doc{Header: []string{"head"}, Parts: []Part{part("one", 24), part("two", 2), part("three", 20)}, Footer: []string{ruleLine, "foot"}}
+	rows := func(d Doc, from, n int) string {
+		all := strings.SplitAfter(strings.Join(d.Header, "\n")+"\n"+d.Parts[0].Text+d.Parts[1].Text+d.Parts[2].Text+strings.Join(d.Footer, "\n")+"\n", "\n")
+		return strings.Join(all[from:from+n], "")
+	}
+	foot := ruleLine + "\nfoot\n"
+	short := Doc{Header: []string{"head"}, Parts: []Part{part("one", 4), part("two", 9), part("three", 2)}, Footer: d.Footer}
+	for _, c := range []struct {
+		name string
+		d    Doc
+		in   string
+		want string
+	}{
+		{"Enter alone", d, strings.Repeat("\n", 20), rows(d, 0, 5) + partLine + rows(d, 5, 5) + partLine + rows(d, 10, 5) + partLine + rows(d, 15, 5) + partLine + rows(d, 20, 5) +
+			partLine + rows(d, 25, 5) + endLine + rows(d, 30, 5) + endLine + rows(d, 35, 5) + endLine + rows(d, 40, 5) + endLine + rows(d, 45, 4)},
+		{"q, then Enter", d, "q\n" + strings.Repeat("\n", 20), rows(d, 0, 5) + partLine + rows(d, 25, 5) + endLine + rows(d, 30, 5) + endLine + rows(d, 35, 5) + endLine +
+			rows(d, 40, 5) + endLine + rows(d, 45, 4) + leftLine + "one\n"},
+		{"q q", d, "\nq\n Q \n", rows(d, 0, 5) + partLine + rows(d, 5, 5) + partLine + rows(d, 25, 5) + endLine + foot + leftLine + "one, three\n"},
+		{"q at a part's end, then q", short, "q\nq\n", rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\n"},
+		{"q at a part's end, Enter, q", short, "q\n\nq\n", rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + rows(short, 10, 5) + endLine + foot + leftLine + "three\n"},
+		{"q in the last part", d, strings.Repeat("\n", 6) + "q\n", rows(d, 0, 5) + partLine + rows(d, 5, 5) + partLine + rows(d, 10, 5) + partLine + rows(d, 15, 5) + partLine +
+			rows(d, 20, 5) + partLine + rows(d, 25, 5) + endLine + rows(d, 30, 5) + endLine + foot + leftLine + "three\n"},
+		{"the input ends", d, "", rows(d, 0, 5) + partLine + "\n" + foot + leftLine + "one, two, three\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var b bytes.Buffer
+			if err := pager(&b, strings.NewReader(c.in), c.d, 6, 80, true); err != nil || b.String() != c.want {
+				t.Errorf("%v\n%s\nwant\n%s", err, b.String(), c.want)
+			}
+		})
+	}
+	// it stops in a long head and a long footer too, and skips no row of them; an input that ends in the head shows no part
+	long := Doc{Header: strings.Split("h1 h2 h3 h4 h5 h6 h7", " "), Parts: []Part{part("one", 3), part("two", 3)}, Footer: strings.Split("f1 f2 f3 f4 f5 f6 f7", " ")}
+	for in, want := range map[string]string{
+		"q\nq\n\n\n\n": "h1\nh2\nh3\nh4\nh5\n" + partLine + "h6\nh7\n== one ==\none 1\none 2\n" + endLine + "f1\nf2\nf3\nf4\nf5\n" + pageLine + "f6\nf7\n" + leftLine + "two\n",
+		"":             "h1\nh2\nh3\nh4\nh5\n" + partLine + "\nh6\nh7\nf1\nf2\nf3\nf4\nf5\nf6\nf7\n" + leftLine + "one, two\n",
+	} {
+		var b bytes.Buffer
+		if err := pager(&b, strings.NewReader(in), long, 6, 80, true); err != nil || b.String() != want {
+			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
+		}
+	}
+	// a page after the parts goes on in the same screen, and no q skips a row of it
+	paged := short
+	paged.Pages = []Doc{{Header: []string{"again:"}, Fields: []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7"}, Text: []string{"text"}}}
+	again := rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + pageLine + "a2\na3\na4\na5\na6\n" + pageLine + "a7\n"
+	for in, want := range map[string]string{
+		"q\nq\n\n\n":   again + "text\n", // the parts' q is none for the text of a later page
+		"q\nq\nq\nq\n": again + skippedLine + "\n",
+		"":             rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\na1\na2\na3\na4\na5\na6\na7\n" + skippedLine + "\n",
+	} {
+		var b bytes.Buffer
+		if err := pager(&b, strings.NewReader(in), paged, 6, 80, true); err != nil || b.String() != want {
+			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
+		}
+	}
+	var b bytes.Buffer
+	if err := Pager(&b, noRead{t}, d, 6, 80); err != nil || b.String() != rows(d, 0, 49) {
+		t.Errorf("not a terminal: %v\n%s", err, b.String())
+	}
+	// at 20 columns each more line takes 4 rows, so 5 rows are too few and the page of 6 has 2
+	if err := pager(io.Discard, noRead{t}, d, 4, 20, true); err == nil {
+		t.Error("a terminal with no row above the more line")
+	}
+	// the longest of the more lines leaves the room for rows, whichever is the next one
+	s := &screen{pause: true, more: endLine}
+	if err := s.fit(8, len(endLine)+1); err != nil || s.room != 6 {
+		t.Errorf("%v, room for %d rows", err, s.room)
+	}
+	// a row is made when it shows: a review can hold more than 100 MiB
+	big := Doc{Header: []string{"head"}, Parts: []Part{{"one", "== one ==\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 200_000)}, {"two", strings.Repeat("y", 20<<20)}}, Footer: d.Footer}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	b.Reset()
+	if err := pager(&b, strings.NewReader("\nq\nq\n"), big, 24, 80, true); err != nil || !strings.HasSuffix(b.String(), foot+leftLine+"one, two\n") {
+		t.Errorf("%v\n%s", err, b.String())
+	}
+	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 1<<20 {
+		t.Errorf("four pages took %d bytes", after.TotalAlloc-before.TotalAlloc)
+	}
+}
+
+// #165: a human can make the window smaller at a stop. From the next page on each row fits it, those of a line that began on the
+// page before too, so no text of a task's comes to the left edge. A window that is too small ends the pager with no row more.
+func TestPagerResized(t *testing.T) {
+	master, slave := openPTY(t, 6, 80)
+	defer master.Close()
+	defer time.AfterFunc(20*time.Second, func() { master.Close() }).Stop() // a hangup ends every read
+	x := func(cols, rows int) string {
+		return strings.Repeat(cont+strings.Repeat("x", cols-len(cont))+"\n", rows)
+	}
+	want := strings.Repeat("x", 80) + "\n" + x(80, 4) + moreLine + "\n" + x(40, 5) + strings.Join(wrap(moreLine, 40), "\n") + "\n"
+	sizes := []unix.Winsize{{Row: 8, Col: 40}, {Row: 8, Col: 19}}
+	done := make(chan error, 1)
+	go func() {
+		err := Pager(slave, slave, Doc{Fields: []string{strings.Repeat("x", 2000)}, Footer: []string{ruleLine}}, 6, 80)
+		slave.Close()
+		done <- err
+	}()
+	var got []byte
+	for b := make([]byte, 4096); ; {
+		n, err := master.Read(b)
+		if got = append(got, b[:n]...); err != nil || n == 0 {
+			break
+		}
+		if strings.HasSuffix(string(got), " -- ") && len(sizes) > 0 {
+			if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &sizes[0]); err != nil {
+				t.Fatal(err)
+			}
+			sizes = sizes[1:]
+			master.WriteString("\n")
+		}
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "19 columns wide") {
+		t.Errorf("the pager ends with %v", err)
+	}
+	if got := strings.ReplaceAll(string(got), "\r\n", "\n"); got != want {
+		t.Errorf("the terminal has\n%s\nwant\n%s", got, want)
 	}
 }

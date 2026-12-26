@@ -530,7 +530,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 - Hooks, settings and MCP configs that a task writes outside the workspace vanish with its container.
 - The agent CLI runs with project hooks and project MCP config turned off.
-  Git hooks are off too.
+  Git hooks are off too, and a clone brings none of git's example hooks.
 - Instruction files in the repo, such as `CLAUDE.md` and `AGENTS.md`, can still steer a later task.
   Taint covers that case: any task that mounts a tainted workspace is tainted too.
 - Each agent's git repos on the box outlive its tasks: a later task fetches what an earlier one pushed. Taint follows their branches ([The git broker](#the-git-broker)).
@@ -1304,7 +1304,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), and two commands that show whose workspace is tainted (milestone 8). The rest is designed (milestones 7 and 8): no command reviews or clears a taint yet.
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the [review of a tainted workspace](Approvals.md#review-a-tainted-workspace) (milestone 8). The rest is designed (milestones 7 and 8): no command clears a taint yet.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1330,8 +1330,8 @@ It decides when a task's actions need a human signature.
   If the audit service doesn't answer, both say `unknown`, never `clean`.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
   It takes an SSH key on your laptop, never your phone.
-  The review shows the diff against the last clean snapshot.
-  Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/`.
+  The review before it shows what changed since your last clear ([Approvals](Approvals.md#review-a-tainted-workspace)).
+  Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/config`.
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
   Taint only goes up, except for a clear that rootd delivers with an approver's signature.
@@ -1346,7 +1346,7 @@ taint
 ```
 
 The source is what tainted the workspace first, such as a host or a task of another agent.
-`agentbox taint review`, which the line names, is designed.
+[Approvals](Approvals.md#review-a-tainted-workspace) says how to read `agentbox taint review`, which the line names.
 
 ## The agent bus
 
@@ -1555,7 +1555,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `workbench` and `devcontainer` | Built |
+| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `workbench`, `devcontainer` and `taint` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
@@ -1571,7 +1571,8 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
 | `internal/image`, `internal/image/{build,pull}`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the offline builds of the task image and of an agent's own, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
-| `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
+| `internal/linediff` | The line diff that a file write's approval and a workspace review show | Built (milestones 7 and 8) |
+| `internal/gitdir` | The branches, `HEAD` and stash of a repo in a workspace, read without running git, for a workspace review | Built (milestone 8) |
 | `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |

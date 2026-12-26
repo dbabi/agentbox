@@ -140,3 +140,35 @@ func FuzzEscape(f *testing.F) {
 	}
 	f.Fuzz(checkEscape)
 }
+
+// #165: in the text of a file a tab is an arrow up to the next stop of 8. A real arrow is escaped, and so is the backslash of what
+// reads like an escaped character, so no two texts look alike. Everything else is String's. A name has "!" before it if any of
+// that changed it.
+func TestText(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                        "",
+		"plain → text":            `plain \u{2192} text`,
+		"\tif x {":                "→       if x {",
+		"1234567\tx":              "1234567→x",
+		"12345678\tx":             "12345678→       x",
+		"a\t\tb":                  "a→      →       b",
+		"é\tb":                    "é→      b",
+		"\x1b[31m\u202e\xff\tend": `\u{001B}[31m\u{202E}\u{00FF}→   end`,
+		`\u{202E}\u202e \u{`:      `\u{005C}u{202E}\u202e \u{005C}u{`,
+		`C:\users \\u{41}`:        `C:\users \\u{005C}u{41}`,
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"": "", "a b/c": "a b/c", "a\tb": `!a\u{0009}b`, `a\u{0009}b`: `!a\u{005C}u{0009}b`, "!a": "!a", `\u`: `\u`} {
+		if got := Name(in); got != want {
+			t.Errorf("Name(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, r := range payloads {
+		if out, _ := String("a" + string(r)); Text("a"+string(r)) != out {
+			t.Errorf("Text(%U) = %q, String has %q", r, Text("a"+string(r)), out)
+		}
+	}
+}

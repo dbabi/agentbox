@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -256,5 +258,67 @@ func TestCheckGone(t *testing.T) {
 		if m, err := controls(l, ws, home); m != nil || err != errGone || l.n != -1 {
 			t.Fatalf("gone after %d of %d looks: %v, %v, and %d looks more", i, n, m, err, -1-l.n)
 		}
+	}
+}
+
+// late is a context whose deadline is over after n looks at it.
+type late struct{ looks }
+
+func (l *late) Err() error {
+	if l.looks.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// #165: a review reads the control paths that an attach does, and each dir that their rules name, an empty one too, with its
+// mode. A check past the review's time names what took most of it, and one that nobody waits for ends with that cause.
+func TestReviewTree(t *testing.T) {
+	defer func(n int) { budget = n }(budget)
+	budget = 64 << 20 // so a file of 1 MiB is a few samples
+	ws := t.TempDir()
+	for _, d := range []string{".claude/hooks", ".claude/skills/big", "app/.git/hooks", "app/.git/objects/ab", "docs/more"} {
+		os.MkdirAll(filepath.Join(ws, d), 0o755)
+	}
+	for f, body := range map[string]string{"CLAUDE.md": "@docs/more/a.md", "docs/more/a.md": "", "docs/more/b.md": "", "app/.git/HEAD": "", "app/.git/config": ""} {
+		os.WriteFile(filepath.Join(ws, f), []byte(body), 0o644)
+	}
+	for i := range 18 {
+		os.WriteFile(filepath.Join(ws, ".claude/skills/big", fmt.Sprint(i)), make([]byte, 1<<20), 0o644)
+	}
+	if err := os.Chmod(filepath.Join(ws, "app/.git/hooks"), 0o750|fs.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	review := func(ctx context.Context) (Tree, error) {
+		return ReviewTree(&wsfs.Limit{Ctx: ctx, Entries: 100, Lines: 100}, ws)
+	}
+	all := &late{looks{t.Context(), 1 << 30}}
+	got, err := review(all)
+	want, merr := Manifest(ws)
+	if err != nil || merr != nil || len(want) != 21 || !maps.Equal(got.Paths, want) { // CLAUDE.md, what it imports, git's config and the 18
+		t.Errorf("the control paths are %d, %v, want 21 and as an attach's %d, %v", len(got.Paths), err, len(want), merr)
+	}
+	const dir = "dir drwxr-xr-x"
+	if want := map[string]string{".claude": dir, ".claude/hooks": dir, ".claude/skills": dir, ".claude/skills/big": dir, "app/.git": dir,
+		"app/.git/hooks": "dir dgrwxr-x---"}; !maps.Equal(got.Dirs, want) {
+		t.Errorf("their dirs are %v, want %v", got.Dirs, want)
+	}
+	if in, rest := got.Roots.InGit("app/.git/HEAD"); in != "app/.git" || rest != "HEAD" {
+		t.Errorf("app/.git/HEAD is %q of %q", rest, in)
+	}
+
+	n := 1<<30 - all.n
+	for _, i := range []int{0, 1, n / 2, n - 1} {
+		got, err := review(&late{looks{t.Context(), i}})
+		var te *wsfs.TreeError
+		if !errors.As(err, &te) || te.Root != ws || te.Why != wsfs.TooSlow || got.Paths != nil || i == n-1 && te.Path != ".claude/skills/big" {
+			t.Errorf("late at look %d of %d: %v, with %d control paths", i, n, err, len(got.Paths))
+		}
+	}
+	gone, stop := context.WithCancelCause(t.Context())
+	bye := errors.New("bye")
+	stop(bye)
+	if _, err := review(gone); err != bye {
+		t.Errorf("nobody waits: %v", err)
 	}
 }
