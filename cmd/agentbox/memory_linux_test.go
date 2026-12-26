@@ -148,8 +148,8 @@ func TestPurgeAfterCrash(t *testing.T) {
 			}
 		}
 		wait("a purge has deleted its fact and waits")
-		if has() == nil {
-			t.Error("the text is gone while the purge waits")
+		if err := begun(); !errors.As(err, new(memory.Incomplete)) {
+			t.Errorf("while the purge waits the fact is %v", err)
 		}
 		os.Remove(hold)
 		wait("the purges that had begun are done: " + gone.ID)
