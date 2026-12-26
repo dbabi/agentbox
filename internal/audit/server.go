@@ -41,6 +41,7 @@ const (
 	DefaultReserveBytes = 512 << 20
 	reserveSlack        = 1 << 30 // disk-full mode ends once free space is above the reserve plus 1 GiB
 	maxRecord           = 1 << 20
+	slowMs              = 2000 // the ACK of a record that the disk took this long for says so (#878)
 )
 
 // Server is agentbox-auditd: the only writer of the audit segments and taint.db.
@@ -573,7 +574,8 @@ type Reply struct {
 	View    *taintView       `json:"view,omitempty"`
 	Subject *SubjectView     `json:"subject,omitempty"` // taint.subject
 	Op      *opView          `json:"op,omitempty"`
-	Head    *approval.Head   `json:"head,omitempty"` // audit.head
+	Head    *approval.Head   `json:"head,omitempty"`   // audit.head
+	SlowMs  int64            `json:"slowMs,omitempty"` // an ACK: how long the disk took for the record, from slowMs on (#878)
 }
 
 // NACK codes.
@@ -844,6 +846,7 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		}
 		count += w.n
 	}
+	start := s.Boot()
 	seq, err := s.append(r.Type, p, uid, pid, counted(body, count))
 	if err != nil {
 		s.failed(err)
@@ -862,6 +865,9 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 	if err := tx.Commit(); err != nil { // synchronous=FULL: durable when Commit returns
 		s.failed(err)
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
+	}
+	if ms := s.Boot() - start; ms >= slowMs {
+		rep.SlowMs = ms
 	}
 	rep.OK, rep.Seq = true, seq
 	return rep

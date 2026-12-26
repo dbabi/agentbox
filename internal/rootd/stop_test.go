@@ -583,7 +583,7 @@ func TestReplyCap(t *testing.T) {
 	}()
 	calls := map[string]func() error{
 		"svcCallFor": func() error { _, err := svcCallFor("x", map[string]any{"call": "list"}, 10*time.Second); return err },
-		"auditSend":  func() error { return auditSend(sock, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}) },
+		"auditSend":  func() error { return auditSend(sock, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}, nil) },
 		"auditQuery": func() error { _, err := auditQuery(sock, map[string]any{"type": "taint.get"}); return err },
 		"auditCall":  func() error { _, err := auditCall(sock, map[string]any{"type": "op.get"}); return err },
 	}
