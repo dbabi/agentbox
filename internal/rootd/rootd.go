@@ -168,7 +168,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, kernelSchema, importSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -411,7 +411,7 @@ func Run(cfg Config) error {
 		cfg.Tasks.Btrfs = checkedBtrfs{cfg.Tasks.Btrfs, s.fenceAfter}
 	}
 	boot, _ := fw.Clock()
-	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
+	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, rebooting: s.rebooting.Load, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
 		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset, release: cfg.Version,
 		kernel: s.kernelWhy}
 	if ob != nil {
@@ -587,6 +587,10 @@ type server struct {
 	// those in flight. stopping is set once the drain begins: a new attach is refused.
 	reqs     sync.RWMutex
 	stopping atomic.Bool
+	// rebooting: a nightly update waits to reboot the box, so no new task or attach session starts; nightMu plans one
+	// night at a time (nightly.go, #744)
+	rebooting atomic.Bool
+	nightMu   sync.Mutex
 
 	live sync.Map // agent -> session id of each running attach
 	seen sync.Map // agent -> *attach.Seen: every session-home token version since rootd started, in memory only
@@ -1028,6 +1032,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.remoteList(r.Agent)
 	case "push.policy.set":
 		return s.pushPolicySet(r, p)
+	case "update.policy.set":
+		return s.updatePolicySet(r, p)
 	case "phone.setup":
 		return s.phoneSetup(r)
 	case "phone.status":
@@ -1276,6 +1282,9 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	human := u.Username
 	if r.Op == "task.undo" {
 		return s.taskUndo(r.Task, human)
+	}
+	if rep := s.rebootPending(); rep != nil {
+		return rep
 	}
 	if gate.PromptLen(r.Prompt) > gate.MaxPrompt {
 		// the CLI's and agentboxd's dispatch limit, checked here too: a rootd-admin.sock line holds twice as much (#357)

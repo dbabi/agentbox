@@ -119,6 +119,18 @@ func TestParseURIs(t *testing.T) {
 		us[2].HashType != "SHA256" || us[2].File != "libaudit1_1%3a4.1.2-1ubuntu0.1_arm64.deb" {
 		t.Fatalf("ParseURIs = %+v", us)
 	}
+	if f := DebFile(Action{Op: "Inst", Package: "libaudit1", Version: "1:4.1.2-1ubuntu0.1", Arch: "arm64"}); f != us[2].File {
+		t.Errorf("DebFile = %q, want apt's %q", f, us[2].File)
+	}
+	// apt 3.2.1 prints no hash for a .deb whose index has only its SHA-512, as Ubuntu 26.10's has (#744)
+	line := "'http://x/hello_2.12.3-1_arm64.deb' hello_2.12.3-1_arm64.deb 35388 \n"
+	us, err = ParseURIs([]byte(line + line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := (URI{URL: "http://x/hello_2.12.3-1_arm64.deb", File: "hello_2.12.3-1_arm64.deb", Size: 35388}); !slices.Equal(us, []URI{u, u}) {
+		t.Errorf("ParseURIs of lines with no hash = %+v", us)
+	}
 	for _, bad := range []string{
 		"'http://x/a.deb' ../../etc/passwd 1 MD5Sum:00",       // a path, not a file name
 		"'http://x/a.deb' a_1_all.deb 12 CRC32:deadbeef",      // unknown hash
@@ -127,9 +139,6 @@ func TestParseURIs(t *testing.T) {
 		if _, err := ParseURIs([]byte(bad)); err == nil {
 			t.Errorf("ParseURIs accepted %q", bad)
 		}
-	}
-	if f := DebFile(Action{Op: "Inst", Package: "libaudit1", Version: "1:4.1.2-1ubuntu0.1", Arch: "arm64"}); f != us[2].File {
-		t.Errorf("DebFile = %q, want apt's %q", f, us[2].File)
 	}
 }
 

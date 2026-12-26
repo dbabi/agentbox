@@ -568,7 +568,7 @@ func TestEnds(t *testing.T) {
 	s, _ := newServer(t, nil)
 	i := 1
 	for reason, want := range map[string]string{"completed": "completed ", "failed": "failed ", "canceled": "canceled ", "timeout": "failed timeout",
-		"deadline": "failed deadline", "parent_stopped": "canceled parent_stopped", "": "failed "} {
+		"deadline": "failed deadline", "reboot": "failed reboot", "parent_stopped": "canceled parent_stopped", "": "failed "} {
 		i++
 		id := fmt.Sprintf("T%d", i)
 		if i%2 == 0 { // with a socket, and with none

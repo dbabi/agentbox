@@ -127,18 +127,38 @@ func TestRecordedDrivers(t *testing.T) {
 		"kernel/drivers/watchdog/i6300esb.ko.zst:\n" +
 		"kernel/fs/btrfs/btrfs.ko.zst: kernel/lib/raid6/raid6_pq.ko.zst\n"
 	builtin := "kernel/drivers/block/virtio_blk.ko\nkernel/drivers/scsi/sd_mod.ko\n" // 7.0.0-30's own format
+	alias := "# Aliases extracted from modules themselves.\nalias pci:v*d*sv*sd*bc01sc08i02* nvme\nalias fs-btrfs btrfs\n"
 	// virtio_blk is built into this kernel: no module file, nothing to look for
-	if got := RecordedDrivers(conf, dep, builtin); !slices.Equal(got, []string{"nvme.ko", "nvme-core.ko", "i6300esb.ko"}) {
+	if got := RecordedDrivers(conf, dep, builtin, alias); !slices.Equal(got, []string{"nvme.ko", "nvme-core.ko", "i6300esb.ko"}) {
 		t.Fatalf("RecordedDrivers = %v", got)
 	}
-	if got := RecordedDrivers("hostonly_cmdline=\"no\"\n", dep, builtin); got != nil {
+	if got := RecordedDrivers("hostonly_cmdline=\"no\"\n", dep, builtin, alias); got != nil {
 		t.Fatalf("no drivers recorded: %v", got)
 	}
 	// a kernel that ships neither the recorded disk driver nor the watchdog driver: the gate must still look for both
-	if got := RecordedDrivers(`add_drivers+=" nvme ahci "`+"\n"+`force_drivers+=" softdog "`, dep, builtin); !slices.Equal(got, []string{"nvme.ko", "ahci.ko", "softdog.ko"}) {
+	if got := RecordedDrivers(`add_drivers+=" nvme ahci "`+"\n"+`force_drivers+=" softdog "`, dep, builtin, alias); !slices.Equal(got, []string{"nvme.ko", "ahci.ko", "softdog.ko"}) {
 		t.Fatalf("drivers missing from the kernel: %v", got)
 	}
-	if miss := InitrdProblems(initrdList, "", Mode{Drivers: RecordedDrivers(`add_drivers+=" ahci "`, dep, builtin)}); !slices.Equal(miss, []string{"no ahci.ko"}) {
+	if miss := InitrdProblems(initrdList, "", Mode{Drivers: RecordedDrivers(`add_drivers+=" ahci "`, dep, builtin, alias)}); !slices.Equal(miss, []string{"no ahci.ko"}) {
 		t.Fatalf("a recorded driver the kernel lacks passed the gate: %v", miss)
+	}
+	// a kernel that renamed the driver keeps its old name as an alias, as modprobe and dracut read it: the initrd needs
+	// the new module, each one the old name stands for. A name under which the kernel has nothing stays missing (#744).
+	for _, tc := range []struct {
+		alias string
+		want  []string
+	}{
+		{alias + "alias nvme_disk nvme\n", []string{"nvme.ko"}},
+		{alias + "alias nvme-disk nvme\nalias nvme_disk nvme_core\n", []string{"nvme.ko", "nvme-core.ko"}},
+		{alias + "alias nvme_disk gone\n", []string{"nvme-disk.ko"}},
+		{alias + "alias nvme_disk2 nvme\n#alias nvme_disk nvme\nalias nvme_disk\n", []string{"nvme-disk.ko"}},
+		{alias, []string{"nvme-disk.ko"}},
+	} {
+		if got := RecordedDrivers(`add_drivers+=" nvme-disk "`, dep, builtin, tc.alias); !slices.Equal(got, tc.want) {
+			t.Errorf("a renamed driver, aliases %q: %v, want %v", tc.alias, got, tc.want)
+		}
+	}
+	if got := RecordedDrivers(conf, dep, builtin, alias+"alias nvme_core btrfs\nalias virtio_blk btrfs\n"); !slices.Equal(got, []string{"nvme.ko", "nvme-core.ko", "i6300esb.ko"}) {
+		t.Errorf("a name that is a module and an alias too: %v", got) // the module counts, built in or not
 	}
 }

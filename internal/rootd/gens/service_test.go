@@ -622,7 +622,8 @@ func (b *box) buildable(pkg string) string {
 	root := filepath.Join(b.top, "@gen-2")
 	dpkgStatus = filepath.Join(root, "var/lib/dpkg/status")
 	for f, c := range map[string]string{dpkgStatus: status, filepath.Join(root, "etc/fstab"): "/bootpart/agentbox/gens/gen-2 /boot none bind\nUUID=E /boot/efi vfat defaults 0 1\n",
-		filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.dep"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.builtin"): ""} {
+		filepath.Join(root, "etc/dracut.conf.d/90-agentbox.conf"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.dep"): "", filepath.Join(root, "usr/lib/modules/7.0-1/modules.builtin"): "",
+		filepath.Join(root, "usr/lib/modules/7.0-1/modules.alias"): ""} {
 		b.write(f, c)
 	}
 	for f, c := range map[string]string{"dpkg": "", "dpkg-divert": "", "lsinitrd": "echo '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/modules/7.0-1/btrfs.ko.zst'",
