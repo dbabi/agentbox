@@ -178,8 +178,9 @@ func (s *Server) authorize(t *task, o ops.Op, args map[string]any, sn snapshot, 
 // denial} in ops' order. Each is its op's own action, per chain member, with no decide. A quote's Deny is a price, so
 // it gets no DENY record; a member's is a refusal rootd may answer the batch with, so it gets Cedar's DENY record, as
 // the request's own does, and rootd's reply keeps its id. An op that agentboxd runs has its price in a quote too, {cost,
-// reason} (fate): only agentboxd can count and find facts. rootd takes none in a batch. An error is priceItem's.
-func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) ([]map[string]any, error) {
+// reason} (fate): only agentboxd can count and find facts. rootd takes none in a batch. One whose store can't be read costs
+// what the op itself would get, and the other items keep their price.
+func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) []map[string]any {
 	ms, _ := args["ops"].([]any)
 	out := make([]map[string]any, len(ms))
 	for i, m := range ms {
@@ -189,7 +190,8 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op an agent may call
 		d, item, err := s.priceItem(t, o, a, sn)
 		if err != nil {
-			return nil, fmt.Errorf("item %d, %s: %w", i, name, err)
+			log.Printf("task %s: item %d, %s: %v", t.id, i, name, err)
+			d = policy.Failed("its item: the store can't be read")
 		}
 		c := map[string]any{"outcome": string(d.Outcome), "cause": d.Cause, "denial": nil}
 		switch {
@@ -203,12 +205,15 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 			c["denial"] = ops.Deny(d.Code, d.What, ops.Slots{Op: o.Name, By: "cedar", Rule: d.Rule})
 		}
 		if !o.Rootd && !members {
-			f := (&ownCall{t: t, o: o, args: a, item: item, view: sn.view, cedar: d}).fate(nil)
+			f := fate{cost: "deny", reason: noGate(o.Name).Code}
+			if err == nil {
+				f = (&ownCall{t: t, o: o, args: a, item: item, view: sn.view, cedar: d}).fate(nil)
+			}
 			c["price"] = map[string]any{"cost": f.cost, "reason": f.reason}
 		}
 		out[i] = c
 	}
-	return out, nil
+	return out
 }
 
 // itemResources are a quote item's resources (§5.2 Quotes): resources', but a resource arg the item's partial args

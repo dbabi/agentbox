@@ -16,7 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,6 +27,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
+	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
 )
 
@@ -59,7 +60,7 @@ func newMemRig(t testing.TB) *memRig {
 // start starts agentboxd on the rig's files, with the tasks that it had.
 func (r *memRig) start(t testing.TB) {
 	t.Helper()
-	s := &Server{Dir: r.dir, tasks: map[string]*task{}, Budgets: filepath.Join(r.dir, "budgets.toml")}
+	s := &Server{Dir: r.dir, tasks: map[string]*task{}}
 	if r.s != nil {
 		s.tasks = r.s.tasks
 	}
@@ -78,10 +79,11 @@ func (r *memRig) start(t testing.TB) {
 	r.s = s
 }
 
-// useMemory has a Server keep its facts in the memory.db of its Dir.
+// useMemory has a Server keep its facts in the memory.db of its Dir, with the limits of a budgets.toml there.
 func useMemory(t testing.TB) func(*Server) {
 	return func(s *Server) {
 		t.Helper()
+		s.Budgets = filepath.Join(s.Dir, "budgets.toml")
 		m, err := memory.Open(filepath.Join(s.Dir, "memory.db"))
 		if err != nil {
 			t.Fatal(err)
@@ -135,6 +137,37 @@ func (r *memRig) line(tk *task, op string, args map[string]any) string {
 func (r *memRig) write(t *testing.T, tk *task, scope, title, body string) rpcRep {
 	t.Helper()
 	return r.do(t, tk, "memory.write", map[string]any{"scope": scope, "title": title, "body": body})
+}
+
+// twice sends line for each of a and b at once, and gives what the two get. auditd ACKs neither INTENT before it has both, so
+// each op has looked before the other writes.
+func (r *memRig) twice(t *testing.T, line string, a, b *task) []string {
+	t.Helper()
+	both, n := make(chan struct{}), atomic.Int32{}
+	r.l.set(func(rec map[string]any, send func() error) error {
+		if err := send(); rec["type"] != "INTENT" || err != nil {
+			return err
+		}
+		if n.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(10 * time.Second):
+			t.Error("one of two ops at once sends no INTENT")
+		}
+		return nil
+	})
+	defer r.l.set(nil)
+	got := make(chan string, 2)
+	for _, tk := range []*task{a, b} {
+		go func() {
+			var rep rpcRep
+			json.Unmarshal(r.s.call(tk, []byte(line)), &rep)
+			got <- said(rep)
+		}()
+	}
+	return []string{<-got, <-got}
 }
 
 // facts are the facts of memory.db in every state, the oldest first.
@@ -444,29 +477,9 @@ func TestMemoryForget(t *testing.T) {
 	}
 
 	r.write(t, tk, "agent/claude", "two at once", "b")
-	twice := r.newest(t)
-	var both sync.WaitGroup
-	both.Add(2)
-	r.l.set(func(rec map[string]any, send func() error) error {
-		if err := send(); rec["type"] != "INTENT" || err != nil {
-			return err
-		}
-		both.Done()
-		both.Wait() // so each has found the fact before the other forgets it
-		return nil
-	})
-	got := make(chan string, 2)
-	for range 2 {
-		go func() {
-			var rep rpcRep
-			json.Unmarshal(r.s.call(tk, []byte(req("memory.forget", `{"factId":"`+twice.ID+`"}`))), &rep)
-			got <- said(rep)
-		}()
-	}
-	if all := []string{<-got, <-got}; !slices.Contains(all, "ok") || !slices.Contains(all, "NOT_FOUND_OR_NOT_OWNED gate") {
+	if all := r.twice(t, req("memory.forget", `{"factId":"`+r.newest(t).ID+`"}`), tk, tk); !slices.Contains(all, "ok") || !slices.Contains(all, "NOT_FOUND_OR_NOT_OWNED gate") {
 		t.Errorf("two forgets at once: %v", all)
 	}
-	r.l.set(nil)
 	if res := r.l.chain(t, "RESULT"); len(res) != 6 || res[4]["status"] == res[5]["status"] {
 		t.Errorf("the RESULTs of two forgets at once: %v", res)
 	}
@@ -486,6 +499,51 @@ func TestMemoryForget(t *testing.T) {
 	}
 	if rep := n.do(t, clean, "memory.forget", map[string]any{"factId": fact}); said(rep) != "ok" || n.newest(t).State != memory.Forgotten || len(n.l.tainted(t, "task:"+clean.id)) != 0 {
 		t.Errorf("a forget of a fact that only raise gives: %s, tainted after it: %v", said(rep), n.l.tainted(t, "task:"+clean.id))
+	}
+}
+
+// #34 (§5.2 Resolution): in a scope that policy lets a task read nothing of, each fact is missing to its forget, and to a quote
+// of one. A fact that is in a scope which it may read goes, and the other task then forgets its own.
+func TestMemoryForgetUnread(t *testing.T) {
+	r := newMemRig(t)
+	tk, codex := r.task(t, "claude"), r.task(t, "codex")
+	site := r.shared(t, codex, "project/site", "site", "b")
+	r.write(t, tk, "agent/claude", "mine", "b")
+	mine := r.newest(t)
+	r.write(t, codex, "agent/codex", "codex's", "b")
+	theirs := r.newest(t)
+	set, err := policy.Load([]byte(`@id("no-site") forbid(principal, action == Agentbox::Action::"memory.read", resource is Agentbox::MemoryScope)
+		when { resource.kind == "project" || resource has owner && resource.owner == Agentbox::Agent::"codex" };`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := r.s.Policy.Swap(set)
+	for _, c := range []struct {
+		tk *task
+		id string
+	}{{tk, site.ID}, {codex, site.ID}, {codex, theirs.ID}} {
+		for _, op := range []string{"memory.forget", "ask.quote"} {
+			args := func(id string) map[string]any {
+				a := map[string]any{"factId": id}
+				if op == "ask.quote" {
+					a = map[string]any{"ops": []any{map[string]any{"name": "memory.forget", "args": a}}}
+				}
+				return a
+			}
+			if got, miss := r.line(c.tk, op, args(c.id)), r.line(c.tk, op, args(fact)); got != miss || !strings.Contains(got, "NOT_FOUND_OR_NOT_OWNED") {
+				t.Errorf("%s of %s for a fact of %s gives\n%s\nand for none\n%s", op, c.tk.agent, r.fact(t, c.id).Scope, got, miss)
+			}
+		}
+		if f := r.fact(t, c.id); f.State != memory.Active {
+			t.Errorf("%s of %s is %s", f.Title, f.Scope, f.State)
+		}
+	}
+	if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": mine.ID}); said(rep) != "ok" {
+		t.Errorf("a forget in a scope that the task may read: %s", said(rep))
+	}
+	r.s.Policy.Store(all)
+	if rep := r.do(t, codex, "memory.forget", map[string]any{"factId": theirs.ID}); said(rep) != "ok" {
+		t.Errorf("the same forget, once policy lets the task read its scope: %s", said(rep))
 	}
 }
 
@@ -523,26 +581,8 @@ func TestMemoryLimits(t *testing.T) {
 	two := func(t *testing.T, r *memRig, a, b *task, body, what string) {
 		t.Helper()
 		before := len(r.facts(t))
-		var both sync.WaitGroup
-		both.Add(2)
-		r.l.set(func(rec map[string]any, send func() error) error {
-			if err := send(); rec["type"] != "INTENT" || err != nil {
-				return err
-			}
-			both.Done()
-			both.Wait() // so each was within the limit before the other wrote
-			return nil
-		})
-		defer r.l.set(nil)
-		got := make(chan string, 2)
-		for _, tk := range []*task{a, b} {
-			go func() {
-				var rep rpcRep
-				json.Unmarshal(r.s.call(tk, []byte(req("memory.write", params(map[string]any{"scope": "agent/claude", "title": "t", "body": body})))), &rep)
-				got <- said(rep)
-			}()
-		}
-		if all := []string{<-got, <-got}; !slices.Contains(all, "ok") || !slices.Contains(all, "CAP_REACHED{"+what+"} gate") || len(r.facts(t)) != before+1 {
+		all := r.twice(t, req("memory.write", params(map[string]any{"scope": "agent/claude", "title": "t", "body": body})), a, b)
+		if !slices.Contains(all, "ok") || !slices.Contains(all, "CAP_REACHED{"+what+"} gate") || len(r.facts(t)) != before+1 {
 			t.Errorf("two writes at once for the last place: %v, and %d facts more", all, len(r.facts(t))-before)
 		}
 	}
@@ -1044,12 +1084,19 @@ func TestMemoryQueries(t *testing.T) {
 			}
 		}
 	}
+	for range 20 {
+		r.write(t, r.task(t, "claude"), "agent/claude", "t", "a kestrel")
+	}
+	rep := r.do(t, tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "kestrel" + strings.Repeat(" w", 32)})
+	if res := rep.Result["result"].(map[string]any); len(titles(t, rep)) != 20 || res["more"] != true || res["queryCut"] != true {
+		t.Errorf("33 words, one of them in 21 facts: %d facts, more %v, queryCut %v", len(titles(t, rep)), res["more"], res["queryCut"])
+	}
 }
 
 // #34: while memory.db is no database, or SQLite doesn't take one of its settings, each op on memory is
-// BROKER_UNAVAILABLE{gate}, a quote of a write or a forget too, and no agent can be removed, so none can take the name. Other
-// ops go on, and so does a start of agentboxd. Once a human has moved the file away, the next op makes a new one, with no
-// restart.
+// BROKER_UNAVAILABLE{gate}, a quote says so of a write and a forget, and no agent can be removed, so none can take the name.
+// Other ops go on, also in the same quote, and so does a start of agentboxd. Once a human has moved the file away, the next op
+// makes a new one, with no restart.
 func TestMemoryNoStore(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, path := range []string{"memory.db", ":memory:"} { // SQLite keeps no WAL for the second
@@ -1066,28 +1113,31 @@ func TestMemoryNoStore(t *testing.T) {
 		useState(t, r.s)
 		r.s.UseMemory(m)
 		tk := r.task(t, "claude")
-		quote := func(op, args string) string {
-			return said(call(t, r.s, tk, req("ask.quote", `{"ops":[{"name":"`+op+`","args":`+args+`}]}`)))
-		}
-		check := func(want string) {
+		check := func(want, price string) {
 			t.Helper()
 			rep := r.write(t, tk, "agent/claude", "t", "b")
 			id := fact
 			if res, ok := rep.Result["result"].(map[string]any); ok {
 				id = res["id"].(string)
 			}
+			var q ops.QuoteReply
+			b, _ := json.Marshal(call(t, r.s, tk, req("ask.quote", `{"ops":[{"name":"memory.write","args":{}},{"name":"app.start","args":{"app":"web"}},{"name":"memory.forget","args":{"factId":"`+id+`"}}]}`)).Result)
+			json.Unmarshal(b, &q)
+			var prices []string
+			for _, i := range q.Items {
+				prices = append(prices, i.Cost+" "+i.Reason)
+			}
+			if !slices.Equal(prices, []string{price, "run ", price}) {
+				t.Errorf("%s: a write, an op of rootd's and a forget are quoted %q, want %q for the first and the last", path, prices, price)
+			}
 			for what, got := range map[string]string{"a write": said(rep), "a read": said(r.do(t, tk, "memory.read", map[string]any{"scope": "agent/claude"})),
-				"a search": said(r.do(t, tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "b"})), "a quoted write": quote("memory.write", `{}`),
-				"a quoted forget": quote("memory.forget", `{"factId":"`+id+`"}`), "a forget": said(r.do(t, tk, "memory.forget", map[string]any{"factId": id}))} {
+				"a search": said(r.do(t, tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "b"})), "a forget": said(r.do(t, tk, "memory.forget", map[string]any{"factId": id}))} {
 				if got != want {
 					t.Errorf("%s: %s: %s, want %s", path, what, got, want)
 				}
 			}
 		}
-		check("BROKER_UNAVAILABLE{gate} forwarder")
-		if got := quote("app.start", `{"app":"web"}`); got != "ok" {
-			t.Errorf("%s: a quote of another op: %s", path, got)
-		}
+		check("BROKER_UNAVAILABLE{gate} forwarder", "deny BROKER_UNAVAILABLE")
 		retire := []byte(`{"call":"agent.retire","agent":"gemini","n":3}`)
 		if rep := r.s.Control(retire); rep["ok"] != false {
 			t.Errorf("%s: agent.retire: %v", path, rep)
@@ -1102,7 +1152,7 @@ func TestMemoryNoStore(t *testing.T) {
 		if err := os.Rename(path, path+".damaged"); err != nil {
 			t.Fatal(err)
 		}
-		check("ok")
+		check("ok", "run ")
 		if rep := r.s.Control(retire); rep["ok"] != true {
 			t.Errorf("agent.retire with a new file: %v", rep)
 		}
@@ -1383,23 +1433,34 @@ func TestMemoryRestart(t *testing.T) {
 		}
 	}
 
-	cut()
-	r.write(t, tk, "agent/claude", "t", "b")
-	id := r.newest(t).Meta.OpID
-	exec(t, r.s, `UPDATE own_ops SET done = 0`)
-	r.l.set(nil)
-	r.start(t)
-	holds := r.s.FactHolds
-	r.s.FactHolds = func(string) (bool, error) { return false, errors.New("the disk is slow") }
-	if err := r.s.restartedOps(); err != nil {
-		t.Fatal(err)
-	}
-	r.s.FactHolds = holds
-	if rep := r.s.Control([]byte(`{"call":"agent.retire","agent":"claude","n":1}`)); rep["ok"] != true || len(r.facts(t)) != 0 {
-		t.Fatalf("agent.retire: %v, and %d facts are left", rep, len(r.facts(t)))
-	}
-	r.s.sendResults()
-	if got := r.l.record(t, id); got != "1 [executed]" {
-		t.Errorf("a write that a restart cut short, and whose fact went with its agent: the chain has %s", got)
+	r.sql(t, `DELETE FROM facts`)
+	for what, clean := range map[string]func(){
+		"agent.retire": func() { r.s.Control([]byte(`{"call":"agent.retire","agent":"claude","n":1}`)) },
+		"a sweep": func() {
+			r.sql(t, `UPDATE facts SET state = 'forgotten', changed_at = 1`)
+			now := time.Now()
+			r.s.sweep(now)
+			r.s.sweep(now.Add(25 * time.Hour))
+		},
+	} {
+		cut()
+		r.write(t, tk, "agent/claude", "t", "b")
+		id := r.newest(t).Meta.OpID
+		exec(t, r.s, `UPDATE own_ops SET done = 0`)
+		r.l.set(nil)
+		r.start(t)
+		holds := r.s.FactHolds
+		r.s.FactHolds = func(string) (bool, error) { return false, errors.New("the disk is slow") }
+		if err := r.s.restartedOps(); err != nil {
+			t.Fatal(err)
+		}
+		r.s.FactHolds = holds
+		if clean(); len(r.facts(t)) != 0 {
+			t.Fatalf("%s leaves %d facts", what, len(r.facts(t)))
+		}
+		r.s.sendResults()
+		if got := r.l.record(t, id); got != "1 [executed]" {
+			t.Errorf("a write that a restart cut short, and whose fact then went by %s: the chain has %s", what, got)
+		}
 	}
 }

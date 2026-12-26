@@ -42,11 +42,12 @@ func quietLog(f *testing.F) {
 // Each line finds T1's row open (#950). Only a task.result ends it: with a result that is valid JSON and at most 20
 // denials of five fields, and one task.stop of the task itself. The three bus ops that write for another task run in agentboxd
 // (#292), two with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
-// a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches a handler. The
-// row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld. The ops on memory run on a
+// a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches the handler of a
+// write. The row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld. The ops on memory run on a
 // real memory.db (#34), and the reply line says how auditd answers: c, the task is clean; t, it is tainted; n, it is clean, but
 // no record is ACKed; and anything else, there is no auditd. The one fact that a write or a forget changes is what the task
-// was told, and a read gives only active facts of its scope, and a tainted one only to a task that is tainted by then.
+// was told. A read gives only active facts of its scope, and a tainted one only to a task that is tainted by then; one without
+// a query gives all of them.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -106,7 +107,7 @@ func FuzzCall(f *testing.F) {
 	}
 	handle := func(run ownFunc) ownFunc {
 		return func(c *ownCall) (any, *ops.Denial) {
-			if ran = true; holds(c.args) {
+			if ran = true; c.o.Name != "memory.read" && holds(c.args) { // whose query goes nowhere, so nothing scans it
 				panic(fmt.Sprint("the handler of ", c.o.Name, " got the task's canary: ", c.args))
 			}
 			return run(c)
@@ -298,10 +299,24 @@ func FuzzCall(f *testing.F) {
 				}
 			}
 			json.Unmarshal(r.Result, &got)
-			var sent struct{ Scope string }
-			json.Unmarshal(q.Params, &sent)
+			o, _ := ops.Lookup("memory.read")
+			sent, _ := o.ValidateArgs(q.Params)
+			scope := sent["scope"].(string)
+			if scope == "agent/claude" {
+				scope = "agent/" + me
+			}
+			due := map[string]bool{} // what the read may give, and whether it is tainted
+			for id, v := range is {
+				if v == "active 0 "+scope || marked && v == "active 1 "+scope {
+					due[id] = v == "active 1 "+scope
+				}
+			}
+			query, _ := sent["query"].(string)
+			if match, _ := memory.Match(query); match == "" && len(got.Result.Facts) != len(due) {
+				t.Fatalf("%s with %s gives %s, want %v", line, rep, out, due)
+			}
 			for _, g := range got.Result.Facts {
-				if state, scope, _ := strings.Cut(is[g.ID], " "); state != "active" || strings.TrimSuffix(scope[2:], strings.TrimPrefix(me, "claude")) != sent.Scope || g.Tainted && !marked {
+				if tainted, ok := due[g.ID]; !ok || g.Tainted != tainted {
 					t.Fatalf("%s with %s gives %s, which is %q, with the reader tainted: %v", line, rep, g.ID, is[g.ID], marked)
 				}
 			}
@@ -445,7 +460,7 @@ func FuzzSmallGrammars(f *testing.F) {
 			t.Fatalf("%q gives the query %s, cut: %v", text, match, cut)
 		}
 		for _, query := range []string{text, "kestrel " + text} {
-			p, err := m.Read(context.Background(), "agent/claude#1", memory.Reader{Now: time.Now()}, query)
+			p, err := m.Read(context.Background(), "agent/claude#1", memory.Reader{Now: time.Now}, query)
 			if err != nil || query != text && len(p.Facts) != 1 {
 				t.Fatalf("a search for %q gives %d facts (%v)", query, len(p.Facts), err)
 			}

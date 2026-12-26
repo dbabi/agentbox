@@ -21,10 +21,10 @@ const (
 
 // Reader is who reads, and what decides beside the scope which facts that is.
 type Reader struct {
-	Agent     string // whose searches run one at a time
-	Now       time.Time
-	Workspace string // the one that the task writes in, or ""
-	Tainted   bool   // whether that is tainted, and Epoch since when
+	Agent     string           // whose searches run one at a time
+	Now       func() time.Time // asked once the search has its turn, so no fact that expired meanwhile is in it
+	Workspace string           // the one that the task writes in, or ""
+	Tainted   bool             // whether that is tainted, and Epoch since when
 	Epoch     int64
 	Clean     bool // the task gets no fact that would taint it
 }
@@ -35,15 +35,15 @@ const readable = `state = 'active' AND (expires_at IS NULL OR expires_at > :now_
 
 // args are the values of readable, and more.
 func (r Reader) args(more ...any) []any {
-	return append(more, sql.Named("now_ms", r.Now.UnixMilli()), sql.Named("ws", r.Workspace), sql.Named("ws_tainted", r.Tainted), sql.Named("ws_epoch", r.Epoch))
+	return append(more, sql.Named("now_ms", r.Now().UnixMilli()), sql.Named("ws", r.Workspace), sql.Named("ws_tainted", r.Tainted), sql.Named("ws_epoch", r.Epoch))
 }
 
-const columns = `n, id, scope, state, taint, author, first, coalesce(approved_by, ''), coalesce(expires_at, 0), title, body, meta, created_at, changed_at,
+const columns = `id, scope, state, taint, author, first, coalesce(approved_by, ''), coalesce(expires_at, 0), title, body, meta, created_at, changed_at,
 	coalesce(ws_subject, ''), coalesce(ws_epoch, 0)`
 
 func scan(row *sql.Row) (f Fact, err error) {
 	var meta string
-	if err = row.Scan(&f.n, &f.ID, &f.Scope, &f.State, &f.Tainted, &f.Author, &f.First, &f.ApprovedBy, &f.Expires, &f.Title, &f.Body, &meta, &f.Created,
+	if err = row.Scan(&f.ID, &f.Scope, &f.State, &f.Tainted, &f.Author, &f.First, &f.ApprovedBy, &f.Expires, &f.Title, &f.Body, &meta, &f.Created,
 		&f.Changed, &f.BoundTo, &f.BoundEpoch); err != nil {
 		return Fact{}, err
 	}
@@ -187,7 +187,7 @@ func (s *Store) turn(ctx context.Context, agent string) (end func(), err error) 
 }
 
 // Match is text as a query of FTS5: its first maxWords words, each as a quoted string, with OR between them. cut says that
-// it had more. Text without a letter or a digit has no word that FTS5 could find, and gives "".
+// it had more. Text without a letter or a number has no word that FTS5 could find, and gives "".
 func Match(text string) (match string, cut bool) {
 	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
 		return "", false

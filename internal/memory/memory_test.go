@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,9 @@ var free = Limits{Rows: large, Bytes: large, File: large}
 
 // t0 is the time at which most facts of these tests are written.
 var t0 = time.Date(2026, 12, 24, 19, 0, 0, 0, time.UTC)
+
+// clock is one that stands at t.
+func clock(t time.Time) func() time.Time { return func() time.Time { return t } }
 
 func open(t testing.TB) *Store {
 	t.Helper()
@@ -185,9 +189,9 @@ func TestOpenLater(t *testing.T) {
 		uses := map[string]func() error{
 			"Used":   func() error { _, err := s.Used("claude#1", "claude", "task_1"); return err },
 			"Put":    func() error { _, err := s.Put(a(), free); return err },
-			"Find":   func() error { _, err := s.Find("fact_1", own, Reader{Now: t0}); return err },
-			"Read":   func() error { _, err := s.Read(context.Background(), own, Reader{Now: t0}, ""); return err },
-			"Forget": func() error { _, err := s.Forget(Fact{}, Reader{Now: t0}, "op_1"); return err },
+			"Find":   func() error { _, err := s.Find("fact_1", own, Reader{Now: clock(t0)}); return err },
+			"Read":   func() error { _, err := s.Read(context.Background(), own, Reader{Now: clock(t0)}, ""); return err },
+			"Forget": func() error { _, err := s.Forget(Fact{}, Reader{Now: clock(t0)}, "op_1"); return err },
 			"Holds":  func() error { _, err := s.Holds("op_1"); return err },
 			"Sweep":  func() error { return s.Sweep(t0) },
 			"Retire": func() error { return s.Retire("claude", "claude#1") },
@@ -216,7 +220,7 @@ func TestOpenLater(t *testing.T) {
 		}
 	}
 	var none *Store
-	if _, err := none.Read(context.Background(), own, Reader{Now: t0}, "word"); err == nil {
+	if _, err := none.Read(context.Background(), own, Reader{Now: clock(t0)}, "word"); err == nil {
 		t.Error("a store that isn't there answers a read")
 	}
 }
@@ -308,7 +312,7 @@ func TestLimits(t *testing.T) {
 // #34: a read, a count and a search for one id each go through an index, so none takes longer for the facts of others.
 func TestPlans(t *testing.T) {
 	s := open(t)
-	r := Reader{Now: t0}
+	r := Reader{Now: clock(t0)}
 	for _, c := range []struct{ name, query, index string }{
 		{"a read", `SELECT n FROM facts WHERE scope = :scope AND ` + readable + ` ORDER BY n`, "facts_scope (scope=? AND state=?)"},
 		{"a count", `SELECT count(*) FROM facts WHERE author = :scope AND first = :scope`, "facts_author (author=? AND first=?)"},
@@ -341,10 +345,10 @@ func TestReadStates(t *testing.T) {
 	for _, scope := range []string{own, "project/site"} {
 		for _, query := range []string{"", "nginx"} {
 			f := put(t, s, a(in(scope), says("web", "restart nginx"), quarantined, func(f *Fact) { f.Expires = t0.Add(day).UnixMilli() }))
-			r := Reader{Now: t0}
+			r := Reader{Now: clock(t0)}
 			got := func(what string, now time.Time, want int) {
 				t.Helper()
-				r.Now = now
+				r.Now = clock(now)
 				found, err := s.Find(f.ID, own, r)
 				if n := len(reads(t, s, scope, r, query)); err != nil || n != want || (found != nil) != (want == 1) {
 					t.Errorf("%s, query %q: %s gives %d facts, by its id %v (%v), want %d", scope, query, what, n, found, err, want)
@@ -357,7 +361,7 @@ func TestReadStates(t *testing.T) {
 			got("a released one", t0, 1)
 			got("1 ms before it expires", t0.Add(day-time.Millisecond), 1)
 			got("an expired one", t0.Add(day), 0)
-			r.Now = t0
+			r.Now = clock(t0)
 			found, err := s.Find(f.ID, own, r)
 			if err != nil {
 				t.Fatal(err)
@@ -381,6 +385,25 @@ func TestReadStates(t *testing.T) {
 	}
 }
 
+// #34: a forget leaves the fact that came into the place of the one that was found. SQLite gives it the same number.
+func TestForgetReplaced(t *testing.T) {
+	s, r := open(t), Reader{Now: clock(t0)}
+	found, err := s.Find(put(t, s, a()).ID, own, r)
+	if err != nil || found == nil {
+		t.Fatal(found, err)
+	}
+	if err := exec(t, s, `DELETE FROM facts`); err != nil {
+		t.Fatal(err)
+	}
+	put(t, s, a(says("t", "another")))
+	if ok, err := s.Forget(*found, r, "op_2"); ok || err != nil {
+		t.Errorf("a forget of a fact that is gone: %v, %v", ok, err)
+	}
+	if got := reads(t, s, own, r, ""); !slices.Equal(got, []string{"another"}) {
+		t.Errorf("after it a read gives %q", got)
+	}
+}
+
 // #34 (§8): a fact with a binding is there only for a task of its workspace, while that is tainted at its epoch. A tainted
 // fact without one taints its reader, so a clean reader doesn't get it, and nothing says so. A caller learns of one that
 // the reader may get even if it isn't in the page.
@@ -389,7 +412,7 @@ func TestReader(t *testing.T) {
 	put(t, s, a(says("t", "word clean")))
 	put(t, s, a(says("t", "word bound"), bound(7)))
 	taints := put(t, s, a(says("t", "word tainted"), tainted, released))
-	at := func(r Reader) Reader { r.Now = t0; return r }
+	at := func(r Reader) Reader { r.Now = clock(t0); return r }
 	for _, c := range []struct {
 		name   string
 		r      Reader
@@ -427,13 +450,13 @@ func TestFindScope(t *testing.T) {
 	s := open(t)
 	for scope, want := range map[string]bool{own: true, "project/site": true, "agent/claude": false, "agent/claude#11": false, "agent/codex#2": false} {
 		f := put(t, s, a(in(scope), released, says("title", "body"), func(f *Fact) { f.Meta.Chain = []string{"human:boxadmin", "agent:claude"} }))
-		got, err := s.Find(f.ID, own, Reader{Now: t0})
+		got, err := s.Find(f.ID, own, Reader{Now: clock(t0)})
 		if err != nil || (got != nil) != want {
 			t.Errorf("%s: %+v, %v", scope, got, err)
 			continue
 		}
 		if got != nil {
-			if got.n = 0; fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", f) {
+			if fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", f) {
 				t.Errorf("%s: stored %+v, read back %+v", scope, f, *got)
 			}
 		}
@@ -443,7 +466,7 @@ func TestFindScope(t *testing.T) {
 // #34: facts with a binding and the others come by turns, at most 20 of each and 64 KiB in all, and the read says if there
 // are more. The first that doesn't fit ends it.
 func TestReadSize(t *testing.T) {
-	r := Reader{Now: t0, Workspace: ws, Tainted: true, Epoch: 1}
+	r := Reader{Now: clock(t0), Workspace: ws, Tainted: true, Epoch: 1}
 	for _, query := range []string{"", "word"} {
 		for _, c := range []struct {
 			name          string
@@ -501,17 +524,23 @@ func TestReadSize(t *testing.T) {
 // newest first. Facts with a binding don't change that order.
 func TestSearch(t *testing.T) {
 	s := open(t)
-	put(t, s, a(says("nginx", "restart nginx with systemctl reload nginx")))
-	put(t, s, a(says("tests", "the slow test needs nginx and a network, and it takes four minutes on this box")))
-	put(t, s, a(says("equal", "postgres port 5432")))
-	put(t, s, a(says("equal", "postgres port 5432")))
-	put(t, s, a(says("Größe", "das Café")))
-	r := Reader{Now: t0, Workspace: ws, Tainted: true, Epoch: 1}
+	n := int64(0)
+	store := func(title, body string, set ...func(*Fact)) {
+		t.Helper()
+		n++
+		put(t, s, a(append(set, says(title, body), func(f *Fact) { f.Created = n })...))
+	}
+	store("nginx", "restart nginx with systemctl reload nginx")
+	store("tests", "the slow test needs nginx and a network, and it takes four minutes on this box")
+	store("equal", "postgres port 5432")
+	store("equal", "postgres port 5432")
+	store("Größe", "das Café")
+	r := Reader{Now: clock(t0), Workspace: ws, Tainted: true, Epoch: 1}
 	titles := func(query string) string {
 		t.Helper()
 		var out []string
 		for _, f := range read(t, s, own, r, query).Facts {
-			out = append(out, fmt.Sprint(f.Title, f.n))
+			out = append(out, fmt.Sprint(f.Title, f.Created))
 		}
 		return strings.Join(out, " ")
 	}
@@ -522,8 +551,8 @@ func TestSearch(t *testing.T) {
 			t.Errorf("%q finds %q, want %q", query, got, want)
 		}
 	}
-	put(t, s, a(says("bound", "nginx nginx nginx"), bound(1)))
-	put(t, s, a(says("bound", "nginx is mentioned in a long note about something else that has many other words"), bound(1)))
+	store("bound", "nginx nginx nginx", bound(1))
+	store("bound", "nginx is mentioned in a long note about something else that has many other words", bound(1))
 	if got := titles("nginx"); got != "bound7 nginx1 bound6 tests2" {
 		t.Errorf("with two bound facts: %q", got)
 	}
@@ -535,7 +564,7 @@ func TestOrder(t *testing.T) {
 	s := open(t)
 	put(t, s, a(in("project/site"), released, says("deploy", "beta beta alpha")))
 	put(t, s, a(in("project/site"), released, says("deploy", "alpha alpha beta")))
-	r := Reader{Now: t0}
+	r := Reader{Now: clock(t0)}
 	const query = "alpha beta"
 	before := reads(t, s, "project/site", r, query)
 	for range 20 {
@@ -581,25 +610,25 @@ func TestOrder(t *testing.T) {
 }
 
 // #34: an agent searches one at a time, and all agents together two. A further search waits until one of them ends, or gives
-// up when its task does. A read without a word builds no index, so it doesn't wait.
+// up when its task does. A read without a word builds no index, so it doesn't wait. A fact that expires while a search waits
+// isn't in its answer.
 func TestTurns(t *testing.T) {
 	s := open(t)
 	put(t, s, a(in("project/site"), released, says("t", "nginx")))
 	search := func(agent, query string, waits bool) {
 		t.Helper()
-		ctx, cancel := t.Context(), func() {}
-		if waits {
-			ctx, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
-		}
+		ctx, cancel := context.WithTimeout(t.Context(), map[bool]time.Duration{true: 20 * time.Millisecond, false: 10 * time.Second}[waits])
 		defer cancel()
-		p, err := s.Read(ctx, "project/site", Reader{Agent: agent, Now: t0}, query)
+		p, err := s.Read(ctx, "project/site", Reader{Agent: agent, Now: clock(t0)}, query)
 		if waits != errors.Is(err, context.DeadlineExceeded) || !waits && (err != nil || len(p.Facts) != 1) {
 			t.Errorf("%s searches for %q: %d facts, %v; it should wait: %v", agent, query, len(p.Facts), err, waits)
 		}
 	}
 	turn := func(agent string) func() {
 		t.Helper()
-		end, err := s.turn(t.Context(), agent)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		end, err := s.turn(ctx, agent)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -616,13 +645,38 @@ func TestTurns(t *testing.T) {
 	search("claude#1", "nginx", false)
 	second()
 	search("codex#2", "nginx", false)
+
+	put(t, s, a(says("t", "nginx"), func(f *Fact) { f.Expires = t0.Add(day).UnixMilli() }))
+	var now atomic.Int64
+	now.Store(t0.UnixMilli())
+	r := Reader{Agent: "claude#1", Now: func() time.Time { return time.UnixMilli(now.Load()) }}
+	if p := read(t, s, own, r, "nginx"); len(p.Facts) != 1 {
+		t.Fatalf("before the fact expires: %d facts", len(p.Facts))
+	}
+	first = turn("claude#1")
+	got := make(chan int)
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		p, err := s.Read(ctx, own, r, "nginx")
+		if err != nil {
+			t.Error(err)
+		}
+		got <- len(p.Facts)
+	}()
+	time.Sleep(20 * time.Millisecond) // it waits by now
+	now.Store(t0.Add(day).UnixMilli())
+	first()
+	if n := <-got; n != 0 {
+		t.Errorf("%d facts that expired while the search waited", n)
+	}
 }
 
 // #34: no text of a query is an SQL error, and behind a stored word each of them finds that fact.
 func TestHostileQueries(t *testing.T) {
 	s := open(t)
 	put(t, s, a(says("t", "zebra")))
-	r := Reader{Now: t0}
+	r := Reader{Now: clock(t0)}
 	for _, q := range []string{`"`, `""`, `NEAR(`, `-x`, `title: x`, "\x00", "a\x00b", "\xff\xfe", "", " ", "*", "^x", "{title body}: x", "x AND", "NOT", "(((", "+", "x*", `"x`, "--",
 		strings.Repeat("w ", 30<<10), strings.Repeat("a-", 30<<10), strings.Repeat(`"`, 60<<10), strings.Repeat("ü", 30<<10), strings.Repeat("x", 60<<10)} {
 		if _, err := s.Read(context.Background(), own, r, q); err != nil {
@@ -805,7 +859,7 @@ func TestSearchTime(t *testing.T) {
 	}
 	for range runs {
 		start := time.Now()
-		if p := read(t, s, own, Reader{Now: t0}, strings.Join(words, " ")); len(p.Facts) != maxEach || !p.More {
+		if p := read(t, s, own, Reader{Now: clock(t0)}, strings.Join(words, " ")); len(p.Facts) != maxEach || !p.More {
 			t.Fatalf("%d facts, more %v", len(p.Facts), p.More)
 		}
 		best = min(best, time.Since(start))

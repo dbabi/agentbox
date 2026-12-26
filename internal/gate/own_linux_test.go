@@ -41,7 +41,11 @@ func TestTaintReaderSocket(t *testing.T) {
 		})
 		c := dial(t, tk.path)
 		fmt.Fprintln(c, line)
-		<-held
+		select {
+		case <-held:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: auditd gets no record", line)
+		}
 		c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 		if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("%s: the ACK is held, and %d bytes are there (%v)", line, n, err)

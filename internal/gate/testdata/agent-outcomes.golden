@@ -52,9 +52,11 @@ ask.quote item gh.pr.comment run
 ask.quote item gh.pr.create ask_cli signed
 ask.quote item gh.pr.create run
 ask.quote item memory.forget deny AUDIT_UNAVAILABLE
+ask.quote item memory.forget deny BROKER_UNAVAILABLE
 ask.quote item memory.forget deny DENIED_POLICY
 ask.quote item memory.forget deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item memory.forget run
+ask.quote item memory.write deny BROKER_UNAVAILABLE
 ask.quote item memory.write deny CAP_REACHED
 ask.quote item memory.write deny DENIED_POLICY
 ask.quote item memory.write quarantine shared_scope
@@ -163,6 +165,7 @@ memory.read AUDIT_UNAVAILABLE gate
 memory.read BROKER_UNAVAILABLE{gate} forwarder
 memory.read DENIED_POLICY cedar
 memory.read NOT_FOUND_OR_NOT_OWNED cedar
+memory.read ok result{facts,more,queryCut}
 memory.read ok result{facts,more}
 memory.read ok result{facts,queryCut}
 memory.read ok result{facts}

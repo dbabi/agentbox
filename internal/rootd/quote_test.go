@@ -173,6 +173,7 @@ func TestQuotePrice(t *testing.T) {
 		forget = `{"name":"memory.forget","args":{"factId":"fact_01JF0000000000000000000000"}}`
 		create = `{"name":"repo.create","args":{"name":"lib"}}`
 	)
+	failed := `{"outcome":"deny","cause":"","denial":` + string(ops.Deny(ops.PolicyError, "", ops.Slots{Op: "memory.write", By: "cedar"}).JSON())
 	rows := []struct {
 		op, item string
 		want     ops.QuoteItem
@@ -185,6 +186,8 @@ func TestQuotePrice(t *testing.T) {
 		{forget, run + `,"price":{"cost":"run","reason":""}}`, ops.QuoteItem{Cost: "run", Exact: true}},
 		{forget, ask + `,"price":{"cost":"deny","reason":"NOT_FOUND_OR_NOT_OWNED"}}`, ops.QuoteItem{Cost: "deny", Reason: "NOT_FOUND_OR_NOT_OWNED", Exact: true}},
 		{`{"name":"memory.forget","args":{}}`, ask + `,"price":{"cost":"deny","reason":"DENIED_POLICY"}}`, ops.QuoteItem{Cost: "deny", Reason: "DENIED_POLICY"}},
+		// the store can't be read, so Cedar decided nothing
+		{write, failed + `,"price":{"cost":"deny","reason":"BROKER_UNAVAILABLE"}}`, ops.QuoteItem{Cost: "deny", Reason: "BROKER_UNAVAILABLE", Exact: true}},
 	}
 	for _, tainted := range []bool{false, true} {
 		if tainted {
@@ -198,8 +201,8 @@ func TestQuotePrice(t *testing.T) {
 		}
 	}
 	n := 2 * len(rows)
-	if c := g.counters(g.task); c != [5]int{n, 6, n, 6, n} {
-		t.Errorf("counters %v after %d items, 6 of them denied", c, n)
+	if c := g.counters(g.task); c != [5]int{n, 8, n, 8, n} {
+		t.Errorf("counters %v after %d items, 8 of them denied", c, n)
 	}
 	q := g.records("QUOTE", n)[0]
 	if items := jsonOf(q["items"]); strings.Contains(items, "a secret body") || !strings.Contains(items, `"scope":"agent/claude"`) ||

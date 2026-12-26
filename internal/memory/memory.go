@@ -45,7 +45,6 @@ const (
 
 // Fact is one row of facts. An empty string or 0 is NULL.
 type Fact struct {
-	n           int64
 	ID          string
 	Scope       string // project/<p>, agent/<name>#<N>, or agent/<name> for what another agent sent there
 	State       string
@@ -204,6 +203,7 @@ func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
 }
 
 // Forget has f, which Find returned, say that op forgot it. The row stays, and its binding. false: r can't read it any more.
+// It goes by the id, because SQLite gives the n of a row that is gone to a later one.
 func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
 	db, err := s.open()
 	if err != nil {
@@ -212,7 +212,7 @@ func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
 	var n int64
 	err = db.Write(context.Background(), func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE facts SET state = 'forgotten', changed_at = :now_ms, meta = json_set(meta, '$.opId', :op)
-			WHERE n = :n AND `+readable, r.args(sql.Named("n", f.n), sql.Named("op", op))...)
+			WHERE id = :id AND `+readable, r.args(sql.Named("id", f.ID), sql.Named("op", op))...)
 		if err == nil {
 			n, err = res.RowsAffected()
 		}

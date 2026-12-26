@@ -18,8 +18,8 @@ import (
 )
 
 // Shared memory (ARCHITECTURE.md §8, #34): what memory.write, memory.read and memory.forget do of their own on the path of
-// own.go. The facts are in memory.db (internal/memory). A fact that isn't active is in quarantine until a human releases it,
-// and no read finds it there. That asks nobody and alerts nobody.
+// own.go. The facts are in memory.db (internal/memory). A new fact that isn't active waits in quarantine until a human
+// releases it, and no read finds it there. That asks nobody and alerts nobody.
 
 func init() {
 	own["memory.write"], lookups["memory.write"] = writeFact, findRoom
@@ -43,7 +43,12 @@ func (s *Server) UseMemory(m *memory.Store) {
 			}
 			return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n)))
 		},
-		sweep: m.Sweep,
+		sweep: func(now time.Time) error {
+			if err := s.settleFacts(); err != nil { // for the same reason
+				return err
+			}
+			return m.Sweep(now)
+		},
 	})
 }
 
@@ -77,7 +82,7 @@ func firstAgent(t *task) string {
 
 // factReader is what t may read beside the scope, by its taint view v.
 func factReader(t *task, v taintView) memory.Reader {
-	r := memory.Reader{Agent: executor(t.agent, t.uid), Now: time.Now()}
+	r := memory.Reader{Agent: executor(t.agent, t.uid), Now: time.Now}
 	if len(v.writers) == 1 {
 		w := v.writers[0].Workspace
 		r.Workspace, r.Tainted, r.Epoch = w, v.marked[w], v.epochs[w]
@@ -114,8 +119,8 @@ func findScope(_ *Server, t *task, args map[string]any, _ taintView) (policy.Res
 }
 
 // findFact is memory.forget's lookup: the fact, if the task could read it now, also where only raise would give it. A fact
-// that it couldn't read is missing, and so is one that isn't there. A quote may leave the id out, for a fact in the task's
-// own scope.
+// that it couldn't read, or that is in a scope that policy lets it read nothing of, is missing, as one that isn't there. A
+// quote may leave the id out, for a fact in the task's own scope.
 func findFact(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
 	scope, id := ownScope(t), args["factId"]
 	if id == nil {
@@ -123,11 +128,19 @@ func findFact(s *Server, t *task, args map[string]any, v taintView) (policy.Reso
 		return r, nil, nil, err
 	}
 	f, err := s.memory.Find(id.(string), storedScope(t, scope), factReader(t, v))
-	if f == nil {
+	if f == nil || !s.mayRead(t, unnumbered(f.Scope), v) {
 		return policy.Resource{Type: "MemoryScope", Attrs: map[string]any{"kind": "agent"}}, nil, nil, err // of no owner
 	}
 	r, err := scopeOp("memory.write", unnumbered(f.Scope), t)
 	return r, nil, f, err
+}
+
+// mayRead reports whether policy lets t read scope. It counts the spend that t has left as 0: no rule of Appendix D for a
+// read looks at it.
+func (s *Server) mayRead(t *task, scope string, v taintView) bool {
+	o, _ := ops.Lookup("memory.read")
+	r, err := scopeOp(o.Name, scope, t)
+	return err == nil && s.authorize(t, o, map[string]any{"scope": scope}, snapshot{set: s.Policy.Load(), view: v}, []policy.Resource{r}, nil, false).Outcome == policy.Run
 }
 
 // fate is how a write or a forget ends, in the words of a quote: run, quarantine and why, or deny and its code.

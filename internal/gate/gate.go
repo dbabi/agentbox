@@ -699,16 +699,11 @@ func (s *Server) answer(t *task, line []byte) (reply []byte) {
 			}
 			cedar["denial"] = den
 		}
-		var err error
 		switch o.Name {
 		case "ask.quote":
-			fwd["itemsCedar"], err = s.priceItems(t, args, sn, false)
+			fwd["itemsCedar"] = s.priceItems(t, args, sn, false)
 		case "ask.batch":
-			fwd["membersCedar"], err = s.priceItems(t, args, sn, true)
-		}
-		if err != nil {
-			log.Printf("task %s %s: %v", t.id, o.Name, err)
-			return unavailable("gate.store")
+			fwd["membersCedar"] = s.priceItems(t, args, sn, true)
 		}
 		if s.decides(o, sn, d) {
 			// resolveOnly first (#31): a miss leaves at rootd's receipt + 200 ms, and decide never sees it
