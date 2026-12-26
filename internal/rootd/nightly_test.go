@@ -88,18 +88,12 @@ func (m *nightSim) last(t *testing.T) (l struct {
 func (m *nightSim) rows(t *testing.T) int { return m.n(t, `SELECT count(*) FROM pending`) }
 
 func (m *nightSim) heldAlerts(n int) (out []map[string]any) {
-	for {
-		rs := m.records("ALERT", n)
-		for _, r := range rs {
-			if r["reason"] == "os_update_held" {
-				out = append(out, r)
-			}
+	for _, r := range m.records("ALERT", n) {
+		if r["reason"] == "os_update_held" {
+			out = append(out, r)
 		}
-		if len(out) > 0 || len(rs) < n {
-			return out
-		}
-		n = len(rs) + 1 // another ALERT came first: this one is sent on a goroutine of its own
 	}
+	return out
 }
 
 // TestDecideNight is maint's decision table (#744): what runs by itself, what waits for a human, and why.
