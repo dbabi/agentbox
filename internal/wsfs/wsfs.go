@@ -67,7 +67,7 @@ func (e *TreeError) Error() string { return fmt.Sprintf("%q %s", e.Path, e.Why) 
 type Entry struct {
 	Rel   string      // slash-separated, relative to the walk's root; "." for the root
 	Name  string      // base name
-	Mode  fs.FileMode // type and permission bits
+	Mode  fs.FileMode // type, permission bits and the sticky bit
 	UID   uint32      // the owner
 	GID   uint32
 	Ino   uint64 // the inode number, which a btrfs snapshot keeps
@@ -286,6 +286,9 @@ func (w *walk) entry(rel, name string, dir int, st *unix.Stat_t) Entry {
 
 func fileMode(st *unix.Stat_t) fs.FileMode {
 	m := fs.FileMode(st.Mode & 0o777)
+	if st.Mode&unix.S_ISVTX != 0 {
+		m |= fs.ModeSticky
+	}
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFDIR:
 		m |= fs.ModeDir

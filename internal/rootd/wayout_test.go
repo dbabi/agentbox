@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -85,7 +84,7 @@ func TestWayOut(t *testing.T) {
 	os.Link(filepath.Join(root, "f2"), filepath.Join(root, "f1", "f2")) // each name counts (#920)
 	os.WriteFile(filepath.Join(root, "g\x1b[2J"), nil, 0o644)
 	got := wayOut(&wsfs.TreeError{Root: root, Path: ".", Why: wsfs.TooMany}, "claude", "attach again")
-	if runtime.GOOS == "linux" { // macOS's du has no --inodes
+	if _, err := exec.LookPath("gnudu"); err == nil { // Ubuntu has it, as a CI runner
 		_, du, _ := strings.Cut(got, "the most KiB: sudo ")
 		du, _, _ = strings.Cut(du, "), from a shell")
 		out, err := exec.Command("bash", "-c", du).CombinedOutput()

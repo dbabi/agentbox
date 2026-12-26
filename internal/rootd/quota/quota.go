@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -177,12 +178,52 @@ func ensureSubvol(p string) error {
 // waits for it. In a full 2/0, or in the 1/N of an agent that filled its own, btrfs refuses even a chown that changes
 // nothing with EDQUOT, so without this the box would stay down until a human frees space (#741).
 func Override() (end func() error, err error) {
-	d, err := qgroupsDir()
+	p, err := overrideFile()
 	if err != nil {
 		return nil, err
 	}
-	p := filepath.Join(filepath.Dir(d), "quota_override")
 	return func() error { return os.WriteFile(p, []byte("0"), 0) }, os.WriteFile(p, []byte("1"), 0)
+}
+
+// Past runs f past every qgroup limit (Override): one step of a removal in a tree that fills its agent's 1/N (rmtree), so
+// rootd's other writes are held to the limits again within a moment. The end of another caller's override, here or in
+// another process, ends this one's too, so a step that a limit still stops runs again. No lock keeps them apart: any user
+// can read that file, and so could hold a lock on it for good.
+func Past(f func() error) error {
+	for i := 1; ; i++ {
+		end, err := Override()
+		if err != nil {
+			return err
+		}
+		err = f()
+		if eerr := end(); eerr != nil {
+			return errors.Join(err, eerr)
+		}
+		if !errors.Is(err, syscall.EDQUOT) || i == pastTries {
+			return err
+		}
+	}
+}
+
+const pastTries = 30
+
+var override struct {
+	sync.Mutex
+	path string
+}
+
+// overrideFile is the pool's quota_override, looked up once: a removal may need it a thousand times in a row.
+func overrideFile() (string, error) {
+	override.Lock()
+	defer override.Unlock()
+	if override.path == "" {
+		d, err := qgroupsDir()
+		if err != nil {
+			return "", err
+		}
+		override.path = filepath.Join(filepath.Dir(d), "quota_override")
+	}
+	return override.path, nil
 }
 
 func rootID(p string) (string, error) {

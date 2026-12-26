@@ -28,6 +28,7 @@ import (
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
+	"agentbox/internal/rootd/rmtree"
 )
 
 // An agent's workbench (ARCHITECTURE.md §3.3, §4.2, #758): the image its tasks and attach sessions run once a human signed
@@ -156,8 +157,8 @@ func (m *taskImages) pruneBench(a Account) {
 				continue
 			}
 		}
-		if err := removeTree(filepath.Join(m.benchDir(a), e.Name())); err != nil {
-			log.Printf("workbench: agent %s: %s", a.Name, trunc(escaped(err.Error()), 1024)) // a build chose the names in it
+		if err := rmtree.Remove(filepath.Join(m.benchDir(a), e.Name())); err != nil {
+			log.Printf("workbench: agent %s: %v", a.Name, err)
 		}
 	}
 }
@@ -304,7 +305,7 @@ func (s *server) putBenchLists(c *build.Context, id string, status []byte) error
 		}
 		for _, e := range es {
 			if !slices.Contains(keep, e.Name()) {
-				if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				if err := rmtree.Remove(filepath.Join(dir, e.Name())); err != nil {
 					return err
 				}
 			}
@@ -329,7 +330,7 @@ func (s *server) putBenchLists(c *build.Context, id string, status []byte) error
 		return err
 	}
 	syscall.Sync() // the dir shows under its id only once its files are on disk
-	if err := os.RemoveAll(filepath.Join(dir, id)); err != nil {
+	if err := rmtree.Remove(filepath.Join(dir, id)); err != nil {
 		return err
 	}
 	return os.Rename(snap, filepath.Join(dir, id))
@@ -575,7 +576,11 @@ func (s *server) benchMake(id string, a Account, base benchBase, b osplan.Bound,
 	}
 	m := s.tasks.images
 	work := filepath.Join(m.benchDir(a), id)
-	defer removeTree(work)
+	defer func() { // benchPublish's load takes its space in the same limit
+		if err := build.Discard(work); err != nil {
+			log.Printf("pending %s: can't delete the build's work dir: %v", id, err)
+		}
+	}()
 	log.Printf("pending %s: agent %s's workbench: %s builds closure %s on %s", id, a.Name, benchUnit(id), b.ClosureHash, base.config) // the gates count builds by this line
 	archive, cfg, err := build.MakeWorkbench(context.Background(), work, build.Unit{ID: id, Base: base.archive, Seccomp: s.seccompPath(),
 		Exe: s.osp.exe, Arch: s.osp.arch, Config: base.config, Closure: b.ClosureHash, Debs: debs}, raw, s.bench.build)
@@ -653,7 +658,7 @@ func (benchAdd) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		return wait(err)
 	}
 	if s.tasks != nil && s.tasks.images != nil {
-		if err := removeTree(filepath.Join(s.tasks.images.benches, p.Agent, row.ID)); err != nil {
+		if err := rmtree.Remove(filepath.Join(s.tasks.images.benches, p.Agent, row.ID)); err != nil {
 			log.Printf("pending %s: %v", row.ID, err)
 		}
 	}

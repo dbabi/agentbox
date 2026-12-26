@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"strconv"
 
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 )
 
@@ -39,7 +39,7 @@ func (s *server) egressReady(a accounts.App) error {
 		return fmt.Errorf("no user %s", owner)
 	}
 	if d := s.egressDir(a); !dirAs(d, uid, 0o750|fs.ModeSetgid) {
-		if err := os.RemoveAll(d); err != nil {
+		if err := rmtree.Remove(d); err != nil {
 			return err
 		}
 		if err := s.makeDir(d, owner, uint32(a.UID())); err != nil {
