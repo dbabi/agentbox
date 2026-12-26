@@ -12,10 +12,12 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
         include:
-          - {cache: none, n: strict, plan: plan-strict.txt, fast: 1}
+          - {cache: none, n: luks, plan: plan-final.txt, mode: tpm2}
+          - {cache: none, n: sata, plan: plan-final.txt, bus: sata}
+          - {cache: none, n: virtio, plan: plan-final.txt, bus: virtio}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}

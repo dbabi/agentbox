@@ -1,0 +1,44 @@
+# NAME mode SECONDS INTERVAL trace|- MB/s tuning
+base-1.hog hog 40 0.5 trace 0
+s32b-1.hog hog 40 0.5 trace 0 strict 32 1
+s16b-1.hog hog 40 0.5 trace 0 strict 16 1
+s64b-1.hog hog 40 0.5 trace 0 strict 64 1
+s32c-1.hog hog 40 0.5 trace 0 strict 32 5
+base-1.inf hog 40 0.5 trace 0 OPTS="-p MemoryMax=infinity"
+s32b-1.inf hog 40 0.5 trace 0 strict 32 1; OPTS="-p MemoryMax=infinity"
+s16b-1.inf hog 40 0.5 trace 0 strict 16 1; OPTS="-p MemoryMax=infinity"
+base.loop loop 75 0.5 trace 0
+s32b.loop loop 75 0.5 trace 0 strict 32 1
+s16b.loop loop 75 0.5 trace 0 strict 16 1
+base.200 hog 40 0.5 trace 200
+s32b.200 hog 40 0.5 trace 200 strict 32 1
+s16b.200 hog 40 0.5 trace 200 strict 16 1
+base.100 hog 40 0.5 trace 100
+s32b.100 hog 40 0.5 trace 100 strict 32 1
+s16b.100 hog 40 0.5 trace 100 strict 16 1
+base.60 hog 40 0.5 trace 60
+s32b.60 hog 40 0.5 trace 60 strict 32 1
+s16b.60 hog 40 0.5 trace 60 strict 16 1
+base.20 hog 40 0.5 trace 20
+s32b.20 hog 40 0.5 trace 20 strict 32 1
+s16b.20 hog 40 0.5 trace 20 strict 16 1
+base.m200 hog 40 0.5 trace 0 OPTS="-p MemoryMax=200M"
+s32b.m200 hog 40 0.5 trace 0 strict 32 1; OPTS="-p MemoryMax=200M"
+s16b.m200 hog 40 0.5 trace 0 strict 16 1; OPTS="-p MemoryMax=200M"
+s-base speed 0 0.5 - 0
+s-s32b speed 0 0.5 - 0 strict 32 1
+s-s16b speed 0 0.5 - 0 strict 16 1
+base-2.hog hog 40 0.5 - 0
+base-2.inf hog 40 0.5 - 0 OPTS="-p MemoryMax=infinity"
+s32b-2.hog hog 40 0.5 - 0 strict 32 1
+s32b-2.inf hog 40 0.5 - 0 strict 32 1; OPTS="-p MemoryMax=infinity"
+s16b-2.hog hog 40 0.5 - 0 strict 16 1
+s16b-2.inf hog 40 0.5 - 0 strict 16 1; OPTS="-p MemoryMax=infinity"
+base-3.hog hog 40 0.5 - 0
+base-3.inf hog 40 0.5 - 0 OPTS="-p MemoryMax=infinity"
+s32b-3.hog hog 40 0.5 - 0 strict 32 1
+s32b-3.inf hog 40 0.5 - 0 strict 32 1; OPTS="-p MemoryMax=infinity"
+s16b-3.hog hog 40 0.5 - 0 strict 16 1
+s16b-3.inf hog 40 0.5 - 0 strict 16 1; OPTS="-p MemoryMax=infinity"
+oom-base oom 0 0.5 - 20
+oom-s32b oom 0 0.5 - 20 strict 32 1

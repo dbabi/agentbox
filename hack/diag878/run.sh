@@ -20,7 +20,7 @@ hack/vm.sh boot > "$O/boot.log" 2>&1 &
 i=0; until hack/vm.sh ssh true 2>/dev/null; do i=$((i+1)); [ $i -lt 100 ] || { echo "no SSH"; exit 1; }; sleep 3; done
 sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh > "$O/clearrec.sh"
 put "$O/clearrec.sh" clearrec.sh
-for f in load.py trace.bt analyze.py tune.sh pace.py speed.sh; do put $S/$f $f; done
+for f in load.py trace.bt analyze.py tune.sh pace.py speed.sh probe.py; do put $S/$f $f; done
 # bpftrace and fio with the runner's own libraries: it runs the same Ubuntu release, and the box installs nothing
 rm -rf bt && mkdir -p bt/lib
 for b in bpftrace fio; do p=$(command -v $b); cp "$p" bt/; ldd "$p" | awk '$3 ~ /^\// {print $3}' | while read -r l; do cp -L "$l" bt/lib/; done; done
@@ -51,7 +51,7 @@ if [ $TRACE = trace ]; then
   LD_LIBRARY_PATH=/opt/bt/lib /opt/bt/bpftrace -B line -o /run/d878/$NAME.trace /tmp/trace.bt $(systemctl show -P MainPID agentbox-auditd.service) > /run/d878/bt.log 2>&1 &
   P=$!; i=0; until grep -q '^T0' /run/d878/$NAME.trace 2>/dev/null; do i=$((i+1)); [ $i -lt 60 ] || { cat /run/d878/bt.log; break; }; sleep 0.5; done
 fi
-python3 /tmp/load.py $NAME $SECS $EVERY $MODE -- $OPTS
+D878_PROBE=1 python3 /tmp/load.py $NAME $SECS $EVERY $MODE -- $OPTS
 [ -z "$P" ] || { kill -INT $P; wait $P; }
 rm -f $F; rm -rf $M/git/d878/fill.git/objects/??; reset
 chmod 0644 /run/d878/$NAME.*; ls -la /run/d878 | tail -n +2 | awk '{print $5, $9}' | tr '\n' ' '

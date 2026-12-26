@@ -145,6 +145,9 @@ elif mode != "none":
                                "-p", "IOAccounting=yes", "-p", "MemoryAccounting=yes"] + extra + ["sh", "-c", WRITER, "sh", str(until), "3" if mode == "gate" else "0"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
+probe = None
+if os.environ.get("D878_PROBE"):
+    probe = subprocess.Popen(["systemd-run", "--quiet", "--collect", "--wait", "--unit=d878-probe", "python3", "/tmp/probe.py", str(seconds - 6), OUT + "/probe.txt"])
 end = time.monotonic() + seconds
 n = nacks = 0
 while time.monotonic() < end:
@@ -162,6 +165,8 @@ while time.monotonic() < end:
     acks.append([round(t0, 4), round(d0, 4), round(t1, 4), round(d1, 4)])
     time.sleep(max(0, start + interval - time.monotonic()))
 out = writer.communicate()[0] if writer else ""
+if probe:
+    probe.wait()
 stop = True
 for t in ths:
     t.join(2)
@@ -176,3 +181,5 @@ if mode in ("hog", "direct"):
     out = "the writer: %.0f MB/s" % (int(f[0].split(";")[47]) * 1024 / 1e6) if f else out
 sec = [(s[2]) for s in samples]
 print("    %s: wrote %d MB in %.0f s; writer: %s" % (name, (sec[-1] - sec[0]) * 512 / 1e6, samples[-1][0] - samples[0][0], out.strip().replace("\n", "\n            ")), flush=True)
+if probe:
+    print("    PROBE %s: %s" % (name, open(OUT + "/probe.txt").read().strip()), flush=True)
