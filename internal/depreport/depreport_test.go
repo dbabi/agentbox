@@ -3,6 +3,9 @@ package depreport
 import (
 	"crypto/sha256"
 	"fmt"
+	"math/rand/v2"
+	"path"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,7 +13,7 @@ import (
 // #955: which package a path belongs to, by its names, by whether a link is there, and by which directories are venvs.
 func TestPackage(t *testing.T) {
 	venvs := Venvs{"env-a": true, "node_modules": true, "node_modules/@scope": true, "node_modules/x/env": true, "vendor/github.com": true,
-		"env-a/lib/python3/site-packages": true, "env-a/lib/python3/site-packages/p": true, "env-a/vendor/env": true, "app/.git": true}
+		"env-a/lib/python3/site-packages": true, "env-a/lib/python3/site-packages/p": true, "env-a/env-c": true, "env-a/vendor/env": true, "app/.git": true}
 	const loose = true
 	for _, c := range []struct {
 		path string // ends in "@" for a link
@@ -73,13 +76,16 @@ func TestPackage(t *testing.T) {
 		{"env-a/lib/python3/site-packages/pip/_vendor/idna/x.py", Package{Eco: "python", Name: "pip", Dir: "env-a/lib/python3/site-packages/pip"}},
 		{"env-a/lib/python3/site-packages/p/vendor/x/x.py", Package{Eco: "python", Name: "p", Dir: "env-a/lib/python3/site-packages/p"}},
 
-		// and a venv in another tree is that tree's, so a planted pyvenv.cfg merges no packages
+		// and a venv in another tree is that tree's, unless it is in what a venv has outside its site-packages/
 		{"node_modules/pyvenv.cfg", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
 		{"node_modules/@scope/pyvenv.cfg", Package{Eco: "npm", Name: "node_modules", Dir: "node_modules"}},
 		{"node_modules/x/env/lib/python3/site-packages/p/x.py", Package{Eco: "npm", Name: "x", Dir: "node_modules/x"}},
 		{"vendor/github.com/pyvenv.cfg", Package{Eco: "go", Name: "github.com", Dir: "vendor/github.com"}},
 		{"env-a/vendor/env/lib/python3/site-packages/p/x.py", Package{Eco: "go", Name: "env/lib/python3", Dir: "env-a/vendor/env/lib/python3"}},
 		{"env-a/lib/python3/site-packages/pyvenv.cfg", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
+		{"env-a/env-c/lib/python3/site-packages/six.py", Package{Eco: "python", Name: "env-c", Dir: "env-a/env-c"}},
+		{"env-a/env-c/lib/python3/site-packages/p/x.py", Package{Eco: "python", Name: "p", Dir: "env-a/env-c/lib/python3/site-packages/p"}},
+		{"env-a/env-c/bin/python@", Package{"python", "env-c", "env-a/env-c", loose}},
 
 		// .git/ is no tree and holds none, and it is part of what it is in
 		{".git/refs/heads/vendor/x", Package{}},
@@ -107,10 +113,54 @@ func TestPackage(t *testing.T) {
 		"vendor/gopkg.in/yaml.v3/y.go":   {Eco: "go", Name: "gopkg.in/yaml.v3", Dir: "vendor/gopkg.in/yaml.v3"},
 		"lib/python3/site-packages/p/x":  {Eco: "python", Name: "p", Dir: "lib/python3/site-packages/p"},
 		".venv/lib/site-packages/q/x.py": {Eco: "python", Name: "q", Dir: ".venv/lib/site-packages/q"},
+		".venv/lib/site-packages/six.py": {Eco: "python", Name: ".venv", Dir: ".venv"},
 	} {
 		if got, in := venvs.Package(rel, false); got != want || !in {
 			t.Errorf("in a venv, %s: %+v, %v\nwant %+v", rel, got, in, want)
 		}
+	}
+}
+
+// #955: no task turns two items into one with one more pyvenv.cfg, wherever it writes it. A directory below the site-packages/ of
+// what it made a venv is one package: only there two can become one.
+func TestPlantedVenv(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(955, 2))
+	random := func(most int) string {
+		var names []string
+		for range rnd.IntN(most) {
+			names = append(names, []string{"node_modules", "vendor", "site-packages", ".git", "@s", "a", "b", "env"}[rnd.IntN(8)])
+		}
+		return path.Join(names...)
+	}
+	two := 0
+	for range 200_000 {
+		top := random(4) // the two have much in common, or else most of them are in no tree, or in two places
+		one, other := path.Join(top, random(5), "x"), path.Join(top, random(5), "x")
+		v := Venvs{}
+		for range rnd.IntN(4) {
+			v[path.Join(top, random(3))] = true
+		}
+		dirs := func() [2]string {
+			a, _ := v.Package(one, false)
+			b, _ := v.Package(other, false)
+			return [2]string{a.Dir, b.Dir}
+		}
+		was := dirs()
+		planted := path.Dir(one)
+		for range rnd.IntN(6) {
+			planted = path.Dir(planted)
+		}
+		if v[planted] || slices.Contains(was[:], "") || was[0] == was[1] {
+			continue
+		}
+		two++
+		v[planted] = true
+		if is := dirs(); is[0] == is[1] && path.Base(path.Dir(is[0])) != "site-packages" {
+			t.Fatalf("%s and %s were in %q, and are in %s with %s/pyvenv.cfg", one, other, was, is[0], planted)
+		}
+	}
+	if t.Logf("%d times the two were in two items", two); two < 10_000 {
+		t.Error("too few")
 	}
 }
 

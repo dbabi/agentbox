@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"agentbox/internal/depreport"
 	"agentbox/internal/wsfs"
 )
 
@@ -99,8 +101,13 @@ func TestReviewPackages(t *testing.T) {
 			[]string{"python 1 added: env, env", "python 1 added: p, env/lib/python3/site-packages/p", "python 1 added: q, env/lib/python3/site-packages/q",
 				"npm 2 added: node_modules, node_modules", "npm 1 added: @s/c, node_modules/@s/c", "npm 1 added: @s/d, node_modules/@s/d", "npm 1 added: a, node_modules/a", "npm 1 added: b, node_modules/b",
 				"go 1 added: github.com, vendor/github.com", "go 1 added: github.com/x/a, vendor/github.com/x/a", "go 1 added: github.com/x/b, vendor/github.com/x/b"}},
+		{"a planted pyvenv.cfg above two venvs", files{"tools/a/.venv/pyvenv.cfg": "1", "tools/b/.venv/pyvenv.cfg": "1"}, nil,
+			files{"tools/pyvenv.cfg": "1", "tools/a/.venv/lib/site-packages/x.py": "1", "tools/b/.venv/lib/site-packages/x.py": "1", "tools/b/.venv/bin/x": "1"},
+			[]string{"python 1 added: tools, tools", "python 1 added: .venv, tools/a/.venv", "python 2 added: .venv, tools/b/.venv"}},
 		{"a branch of that name", files{".git/HEAD": "ref: refs/heads/main\n", "bare/HEAD": "ref: refs/heads/main\n", "bare/objects/x": "1"}, nil,
 			files{".git/refs/heads/vendor/x": strings.Repeat("a", 40) + "\n", "bare/refs/heads/node_modules/x": strings.Repeat("a", 40) + "\n"}, nil},
+		{"a bare repository as a package", files{"node_modules/bare/HEAD": "ref: refs/heads/main\n", "node_modules/bare/objects/x": "1"}, nil,
+			files{"node_modules/bare/refs/heads/x": strings.Repeat("a", 40) + "\n"}, []string{"npm 1 added: bare, node_modules/bare"}},
 		{"byte order, not that of a walk", nil, nil, files{"a/node_modules/x/1": "1", "a-b/node_modules/x/1": "1", "a.b/node_modules/x/1": "1"},
 			[]string{"npm 1 added: x, a-b/node_modules/x", "npm 1 added: x, a.b/node_modules/x", "npm 1 added: x, a/node_modules/x"}},
 		{"names that a terminal reads", nil, nil, files{"node_modules/" + bad + "/1.js": "1", "node_modules/" + token + "/1.js": "1", "vendor/a, vendor/b/b.go": "1"},
@@ -130,7 +137,7 @@ func TestReviewPackages(t *testing.T) {
 }
 
 // #955: a changed file is in one item if a dependency tree holds it, else in none: 1,000 pairs of trees with random paths. What a
-// tree holds is told here by a rule of its own, and the test counts how often each kind came up.
+// tree holds is told here by a rule of its own, in which item it is by depreport's, and the test counts how often each kind came up.
 func TestReviewEachFileOnce(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(955, 1))
 	pick := func(from ...string) string { return from[rnd.IntN(len(from))] }
@@ -154,16 +161,16 @@ func TestReviewEachFileOnce(t *testing.T) {
 				}
 			}
 		}
-		venv := map[string]bool{} // each directory with a pyvenv.cfg in one of the two
+		venvs := depreport.Venvs{} // each directory with a pyvenv.cfg in one of the two
 		for _, tree := range trees {
 			for p := range tree {
-				if dir, is := strings.CutSuffix("/"+p, "/pyvenv.cfg"); is {
-					venv[strings.TrimPrefix(dir, "/")] = true
+				if path.Base(p) == "pyvenv.cfg" {
+					venvs[path.Dir(p)] = true
 				}
 			}
 		}
 		holds := func(p, content string) (kind string) {
-			if venv[""] {
+			if venvs["."] {
 				kind = "a venv at the root"
 			}
 			names := strings.Split(p, "/")
@@ -174,13 +181,13 @@ func TestReviewEachFileOnce(t *testing.T) {
 				if n == "node_modules" || n == "vendor" {
 					return n
 				}
-				if kind == "" && venv[strings.Join(names[:i+1], "/")] {
+				if kind == "" && venvs[strings.Join(names[:i+1], "/")] {
 					kind = "a venv"
 				}
 			}
 			return kind
 		}
-		var want [3]int64 // added, changed and deleted, in trees
+		want := map[string][3]int64{} // of each item, by its directory: added, changed and deleted
 		for _, p := range slices.Compact(slices.Sorted(slices.Values(paths))) {
 			was, a := trees[0][p]
 			is, b := trees[1][p]
@@ -200,7 +207,10 @@ func TestReviewEachFileOnce(t *testing.T) {
 				kind = holds(p, was)
 			}
 			if seen[kind]++; kind != "" {
-				want[i]++
+				in, _ := venvs.Package(p, strings.HasPrefix(was, "-> ") || strings.HasPrefix(is, "-> "))
+				n := want[in.Dir]
+				n[i]++
+				want[in.Dir] = n
 				seen[[]string{"added", "changed", "deleted"}[i]]++
 			}
 		}
@@ -208,17 +218,15 @@ func TestReviewEachFileOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got [3]int64
-		dirs := map[string]bool{}
+		got := map[string][3]int64{}
 		for _, i := range p.items {
-			got[0], got[1], got[2] = got[0]+i.Added, got[1]+i.Changed, got[2]+i.Deleted
-			if i.Files != i.Added+i.Changed+i.Deleted || i.Files == 0 || dirs[i.Dir] {
+			if _, twice := got[i.Dir]; twice || i.Files != i.Added+i.Changed+i.Deleted {
 				t.Errorf("the item %+v", i)
 			}
-			dirs[i.Dir] = true
+			got[i.Dir] = [3]int64{i.Added, i.Changed, i.Deleted}
 		}
-		if got != want {
-			t.Fatalf("%d added, changed and deleted in items, want %d\nbase %q\nS    %q\n%s", got, want, trees[0], trees[1], page)
+		if !maps.Equal(got, want) {
+			t.Fatalf("added, changed and deleted in each item: %v, want %v\nbase %q\nS    %q\n%s", got, want, trees[0], trees[1], page)
 		}
 	}
 	for _, kind := range []string{"node_modules", "vendor", "a venv", "a venv at the root", "", "added", "changed", "deleted", "the same"} {
@@ -450,6 +458,24 @@ add mode 0644, 2 bytes: node_modules/small/1.js
 	}
 }
 
+// #955: a review with too many lines names what takes the most of them in S, for someone to delete: not what is gone already.
+func TestReviewTooLongNamesWhatIsThere(t *testing.T) {
+	gone := map[string]string{"node_modules/a/x.js": "old\n"}
+	for i := range 10 {
+		gone[fmt.Sprintf("data/%d.txt", i)] = "old\n"
+	}
+	base, snap := treeOf(t, gone), treeOf(t, map[string]string{"note.txt": "new\n"})
+	l := reviewLimit(t)
+	if _, _, err := reviewOf(t, l, base, snap); err != nil {
+		t.Fatal(err)
+	}
+	l.Lines = (wsfs.MaxLines - l.Lines) / 2 // enough for all but the package
+	var te *wsfs.TreeError
+	if _, page, err := reviewOf(t, l, base, snap); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: snap, Path: "note.txt", Why: wsfs.TooLong}) {
+		t.Errorf("%v\n%s", err, page)
+	}
+}
+
 // #955: packages give up their lines until a sixteenth of all is free, and the text that showed below them makes room for that of the
 // next ones. Once they have less than that to give, no file of theirs gets a line any more, also where one more would fit, and also in
 // a package that an earlier part of the page has already: else a review that looks through all its paths for each of 60,000 small
@@ -524,6 +550,7 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 		{"a byte of text less", texts - 1, content, []string{bin, z, last}},
 		{"text for the project alone", len(change) + 201, content, []string{bin, js, z, last}},
 		{"a byte of content less", texts, content - 1, []string{bin, lastUnread}},
+		{"content for a large one, but not beside the small ones", texts, content - 301, []string{unread, lastUnread}},
 		{"content for the small ones alone", texts, content - 600, []string{unread, lastUnread}},
 		{"content for the first of them", texts, 4 + 201 + 51, []string{unread, "add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go\n", lastUnread}},
 	} {

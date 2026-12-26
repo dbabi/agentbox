@@ -586,7 +586,8 @@ func (r *reading) count(n int) error {
 	return r.room()
 }
 
-// room is an error if the lines take more than they can count, once no package has any to give up.
+// room is an error if the lines take more than they can count, once no package has any to give up. It names what takes the most in
+// S: to delete what is gone already helps nobody.
 func (r *reading) room() error {
 	if r.l.Lines < 0 {
 		r.share()
@@ -594,12 +595,14 @@ func (r *reading) room() error {
 	return r.l.Line(r.roots[1], 0, func() string {
 		weights := map[string]int{}
 		for dir, g := range r.groups {
-			if g.changes() > 0 {
+			if g.added+g.changed > 0 {
 				weights["/"+dir] += g.itemCost()
 			}
 		}
 		for _, c := range r.changes {
-			weights["/"+c.rel] += c.cost()
+			if c.verb != "delete" {
+				weights["/"+c.rel] += c.cost()
+			}
 		}
 		for dir, g := range r.parts {
 			for _, m := range g.moves {

@@ -266,7 +266,7 @@ report 5ad1...
 no lockfile was read, so a planted file and an upgrade look the same here
 ```
 
-A line says how many files and links of the package were added, changed or deleted, then its name and its folder. A file that belongs to no single package, such as `node_modules/.package-lock.json`, counts for the folder it is in. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of these packages and their numbers. The approval on the laptop shows it too.
+A line says how many files and links of the package were added, changed or deleted, then its name and its folder. A file that belongs to no single package, such as `node_modules/.package-lock.json`, counts for `node_modules` itself. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of these packages and their numbers. The approval on the laptop shows it too.
 
 The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`.
 
@@ -279,7 +279,7 @@ The box looks for packages in three kinds of folder: `node_modules`, `vendor`, a
 ### Limits
 
 - A file shows its content if it is text of at most 1 MiB. One review shows at most 64 MiB of text and compares at most 8 GiB of files. Past that the largest files show only their size and SHA-256, or only their size, and each is a high-risk item.
-- The files of packages get what the other files leave of these limits. One that doesn't show adds no high-risk item, because its package is one.
+- The files of packages get what the other files leave of these limits. One that doesn't show adds no high-risk item, because its package is one. A control path in a package is different: it comes first, and it adds one.
 - If the packages have too many files to list, the line of a package stands for all of its files. It gives their number, their bytes and one SHA-256. `2 files not read` means that the 8 GiB had no room for two of them, so the SHA-256 has only their size. The packages with the most files lose their own lines first.
 - A review refuses more than 2 million files, links and folders, more than 1 MiB of extended attributes on one that is new, changed or a control path, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
 - One review reads at a time. Another one waits for it.

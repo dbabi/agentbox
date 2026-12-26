@@ -31,9 +31,10 @@ type Package struct {
 
 // Package is the package that holds the file at rel, if a dependency tree does. link is whether that file is a link, or was one.
 //
-// The innermost tree owns a file, with two exceptions: a vendor/ in an installed package is part of that package, and a venv in
-// another tree is part of that tree, so nobody merges packages with a pyvenv.cfg. .git/ is no tree and holds none: it is part of the
-// directory that it is in.
+// The innermost tree owns a file, with two exceptions: a vendor/ in an installed package is part of that package, and so is a venv in
+// a node_modules/, in a vendor/ or below the site-packages/ of another. So a pyvenv.cfg that a task writes turns two packages into
+// one only if both are in one directory below its site-packages/. .git/ is no tree and holds none: it is part of the directory that
+// it is in.
 func (v Venvs) Package(rel string, link bool) (Package, bool) {
 	names := strings.Split(rel, "/")
 	file := len(names) - 1 // the names before it are directories
@@ -50,15 +51,19 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 			break
 		}
 		end += 1 + len(name)
+		installed := eco != "" && (eco != "python" || site > 0)
 		switch {
 		case name == "node_modules":
 			eco, at = "npm", i+1
-		case name == "vendor" && (eco == "" || eco == "python" && site == 0):
+		case installed:
+		case name == "vendor":
 			eco, at = "go", i+1
-		case eco == "" && v[rel[:end]]:
+		case eco == "python" && name == "site-packages":
+			if i < file { // a link in its place is the venv's own
+				site = i + 1
+			}
+		case v[rel[:end]]:
 			eco, at = "python", i+1
-		case eco == "python" && site == 0 && name == "site-packages" && i < file:
-			site = i + 1
 		}
 	}
 	from, n := at, 0 // the names of the package: none for the tree itself

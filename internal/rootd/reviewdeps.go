@@ -122,7 +122,7 @@ func (r *reading) took(g *group, verb string) {
 // gitsIn counted.
 func (r *reading) inItem(c *pathChange) {
 	p, in := r.packageOf(c)
-	if !in || c.class != dependency && (c.dir || c.verb == "") {
+	if !in || c.class != dependency && c.verb == "" {
 		return
 	}
 	g := r.group(p)
