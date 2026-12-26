@@ -243,14 +243,15 @@ const raise = `,"raise":true`
 func TestBusChain(t *testing.T) {
 	b := newBusRig(t)
 	a := b.human("claude")
-	r := call(t, b.s, a, req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"first <b>\n"},{"text":"second"}]},"cli":"codex","deadline":1800000000000,"asks":2}`))
+	asked := fmt.Sprint(time.Now().Add(20 * time.Minute).UnixMilli()) // the row gets the one that rootd answers with
+	r := call(t, b.s, a, req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"first <b>\n"},{"text":"second"}]},"cli":"codex","deadline":`+asked+`,"asks":2}`))
 	res, _ := r.Result["result"].(map[string]any)
 	id, _ := res["taskId"].(string)
 	if said(r) != "ok" || !ids.Is(ids.Task, id) || res["deadline"] != float64(b.known[id].Deadline) || !ids.Is(ids.Op, r.Result["opId"].(string)) {
 		t.Fatalf("the send got %+v", r)
 	}
 	args, _ := json.Marshal(b.sent.of("task.op", a.id)[0]["args"])
-	if string(args) != `{"asks":2,"cli":"codex","deadline":1800000000000,"message":{"parts":[{"text":"first \u003cb\u003e\n"},{"text":"second"}]},"to":"codex"}` {
+	if string(args) != `{"asks":2,"cli":"codex","deadline":`+asked+`,"message":{"parts":[{"text":"first \u003cb\u003e\n"},{"text":"second"}]},"to":"codex"}` {
 		t.Errorf("rootd got %s", args)
 	}
 	eventually(t, "the start", func() bool { return row(t, b.s, id).State == bus.Working })
@@ -508,6 +509,19 @@ func TestBusSendRefused(t *testing.T) {
 	}
 }
 
+// #33: on a test VM the work goes on with the test CLI sh, which runs its prompt as a script. The fixed text is a comment
+// there, and the message is the script.
+func TestBusSendShell(t *testing.T) {
+	b := newBusRig(t)
+	b.s.CLIs = append(b.s.CLIs, "sh")
+	a := b.human("claude")
+	exec(t, b.s, `UPDATE tasks SET cli = 'sh' WHERE id = ?`, a.id)
+	got := row(t, b.s, b.child(a, "codex", "").id)
+	if text, script, _ := strings.Cut(got.Prompt, "\n"); got.CLI != "sh" || !strings.HasPrefix(text, "# You run bus task ") || script != "\ndo it" {
+		t.Errorf("the child runs %s with %q", got.CLI, got.Prompt)
+	}
+}
+
 // writes is how many writes of the pair of agent and first count, whatever the day.
 func (b *busRig) writes(agent, first string) (n int) {
 	b.Helper()
@@ -637,11 +651,12 @@ func TestBusMoves(t *testing.T) {
 }
 
 // #33: two updates of one task race to end it, and each has its INTENT before either writes. One wins, and the row has that
-// one's state and text alone.
+// one's state and text alone. The day has room for one, and what the other gets is that the task has ended.
 func TestBusFinalRace(t *testing.T) {
 	b := newBusRig(t)
 	a := b.human("claude")
-	for range 10 {
+	for i := range 10 {
+		b.budget("bus.messages_day = %d\n", i+1)
 		child := b.child(a, "codex", "")
 		var both sync.WaitGroup
 		both.Add(2)
@@ -683,6 +698,31 @@ func TestBusFinalRace(t *testing.T) {
 	}
 }
 
+// #33: an update that was in time when it came, and isn't any more once auditd has its INTENT, writes nothing.
+func TestBusLate(t *testing.T) {
+	b := newBusRig(t)
+	a := b.human("claude")
+	for name, meanwhile := range map[string]func(id string){
+		"its deadline is over": func(id string) {
+			exec(t, b.s, `UPDATE tasks SET deadline = ? WHERE id = ?`, time.Now().UnixMilli(), id)
+		},
+		"rootd has said how it ended": func(id string) { b.s.named(id, taskEnd{state: bus.Canceled}) },
+	} {
+		x := b.child(a, "codex", "")
+		b.l.set(func(rec map[string]any, send func() error) error {
+			if rec["type"] == "INTENT" {
+				meanwhile(x.id)
+			}
+			return send()
+		})
+		r := b.update(x, x.id, "COMPLETED", artifact("late"))
+		b.l.set(nil)
+		if got := row(t, b.s, x.id); said(r) != "TASK_ENDED gate" || got.State != bus.Working || got.Said.Artifacts != nil || b.writes("codex#2", "claude") != 0 || len(b.sent.stops(x.id)) != 0 {
+			t.Errorf("%s: %s, and the row is %+v", name, said(r), got)
+		}
+	}
+}
+
 // #33: who may read a bus task and who may update it. Each miss is the same bytes but for the denial's id, and is held to the
 // same 200 ms. The others in the same test show that no handler refuses everybody, and no reply names a task that the caller
 // didn't name, or an agent's number.
@@ -698,6 +738,14 @@ func TestBusWho(t *testing.T) {
 	b.uids["claude"] = 4 // the agent was removed, and there is a new one of its name
 	b.mu.Unlock()
 	fresh := b.human("claude")
+	late := b.child(a, "codex", "")
+	exec(t, b.s, `UPDATE tasks SET deadline = 1 WHERE id = ?`, late.id)
+	var whole []string // a row of A's agent, and three that rootd hasn't registered in full
+	for _, without := range []func(r *bus.Task){func(*bus.Task) {}, func(r *bus.Task) { r.Chain = nil }, func(r *bus.Task) { r.Trace = "" }, func(r *bus.Task) { r.Deadline = 0 }} {
+		id := ids.New(ids.Task)
+		insert(t, b.s, id, func(r *bus.Task) { r.Chain, r.Trace, r.Deadline = a.chain, trace, time.Now().UnixMilli() }, without)
+		whole = append(whole, id)
+	}
 	missFloor = 200 * time.Millisecond
 
 	const miss = "NOT_FOUND_OR_NOT_OWNED cedar"
@@ -716,6 +764,7 @@ func TestBusWho(t *testing.T) {
 		{"a third agent updates", gemini, "update", x.id, miss},
 		{"a task that a person started updates itself", a, "update", a.id, miss},
 		{"an update of no task", x, "update", busItem, miss},
+		{"a task whose deadline is over updates itself", late, "update", late.id, miss},
 		{"a task updates itself", x, "update", x.id, "ok"},
 		{"a task below another ancestor updates itself", y, "update", y.id, "ok"},
 		{"a third agent reads", gemini, "get", x.id, miss},
@@ -725,6 +774,10 @@ func TestBusWho(t *testing.T) {
 		{"work for another agent reads what its own agent sent", c, "get", x.id, miss},
 		{"work for another agent reads its agent's own task", c, "get", a.id, miss},
 		{"a read of no task", a, "get", busItem, miss},
+		{"its agent reads a row with no chain", a, "get", whole[1], miss},
+		{"its agent reads a row with no trace", a, "get", whole[2], miss},
+		{"its agent reads a row with no deadline", a, "get", whole[3], miss},
+		{"its agent reads a row that has all three", a, "get", whole[0], "ok"},
 		{"its sender reads", a, "get", x.id, "ok"},
 		{"a later task of its sender reads", later, "get", x.id, "ok"},
 		{"its executor reads", x, "get", x.id, "ok"},
@@ -760,7 +813,7 @@ func TestBusWho(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if misses["update"] != 5 || misses["get"] != 7 {
+	if misses["update"] != 6 || misses["get"] != 10 {
 		t.Errorf("there were the misses %v", misses)
 	}
 	for op, reps := range seen {
@@ -769,7 +822,7 @@ func TestBusWho(t *testing.T) {
 		}
 	}
 	pads, err := os.ReadFile(b.s.PadLog)
-	if n := bytes.Count(pads, []byte(" NOT_FOUND_OR_NOT_OWNED ")); err != nil || n != 12 {
+	if n := bytes.Count(pads, []byte(" NOT_FOUND_OR_NOT_OWNED ")); err != nil || n != 16 {
 		t.Errorf("%d misses were held to their floor (%v)", n, err)
 	}
 	for l := range strings.Lines(string(pads)) {
@@ -1206,12 +1259,34 @@ func TestBusWait(t *testing.T) {
 			b.Errorf("its wait took %v: %s", took, outcome)
 		}
 	})
+	run("the policy changes meanwhile", func(b *bare, a, x *task) {
+		set, err := policy.Load([]byte(`@id("no-reads") forbid(principal, action == Agentbox::Action::"bus.task.get", resource);`))
+		if err != nil {
+			b.Fatal(err)
+		}
+		go func() {
+			time.Sleep(time.Second)
+			b.s.Policy.Store(set)
+			update(b, x, "COMPLETED", artifact("42"))
+		}()
+		if took, outcome, _ := b.read(a, x.id, wait); took != time.Second || outcome != "DENIED_POLICY cedar" {
+			b.Errorf("the wait took %v and went by the policy of before it: %s", took, outcome)
+		}
+	})
+	run("an answer that didn't reach the reader", func(b *bare, a, x *task) {
+		expect(b, a, x.id, "", 0, "SUBMITTED")
+		started(b, x)
+		_, after := b.s.exchange(a, []byte(req("bus.task.get", `{"taskId":"`+x.id+`"}`)))
+		after(false)
+		expect(b, a, x.id, wait, 0, "WORKING")
+	})
 	run("a text that was hidden", func(b *bare, a, x *task) {
 		exec(b.T, b.s, `UPDATE tasks SET result_taint = 1 WHERE id = ?`, x.id)
 		update(b, x, "INPUT_REQUIRED", message("which one?"))
 		if task := expect(b, a, x.id, wait, 0, "INPUT_REQUIRED"); len(texts(task)) != 0 {
 			b.Errorf("a clean reader got %+v", task)
 		}
+		expect(b, a, x.id, wait, all, "INPUT_REQUIRED") // nothing new without raise
 		if task := expect(b, a, x.id, raise+wait, 0, "INPUT_REQUIRED"); len(texts(task)) != 1 {
 			b.Errorf("with raise it got %+v", task)
 		}
@@ -1302,6 +1377,12 @@ func TestBusMessagesDay(t *testing.T) {
 	}
 	refused := func(when string) {
 		t.Helper()
+		intents := len(b.l.chain(t, "INTENT"))
+		defer func() {
+			if n := len(b.l.chain(t, "INTENT")) - intents; n != 0 {
+				t.Errorf("%s, the refused updates have %d INTENTs", when, n)
+			}
+		}()
 		for range 3 {
 			if r := b.update(x, x.id, "COMPLETED", ""); !capped(r, "bus_messages", 3) {
 				t.Errorf("%s, an update: %s", when, said(r))
@@ -1419,10 +1500,12 @@ func TestBusArtifactBytes(t *testing.T) {
 			t.Errorf("%s that fills the limit: %s, stored %d of %d", w.name, said(r), stored("codex#2", "claude"), has+adds)
 		}
 	}
-	// at its limit the pair may still say how a task ends, and codex's work for itself has a limit of its own
+	// at its limit the pair may still say how a task ends, also if the limit is lower by now. codex's work for itself has its own
+	b.budget("bus.artifact_bytes = 2\n")
 	if r := b.update(x, x.id, "COMPLETED", ""); said(r) != "ok" {
 		t.Errorf("an end without a text at the limit: %s", said(r))
 	}
+	b.budget("bus.artifact_bytes = %d\n", stored("codex#2", "claude"))
 	own := b.child(b.human("codex"), "codex", "")
 	if r := b.update(own, own.id, "WORKING", message("hi")); said(r) != "ok" {
 		t.Errorf("codex's own work: %s", said(r))

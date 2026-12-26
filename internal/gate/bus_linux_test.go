@@ -17,6 +17,7 @@ import (
 func TestBusEndSocket(t *testing.T) {
 	b := newBusRig(t)
 	b.s.AgentIDs = func(string) (uint32, uint32, error) { return uint32(os.Getuid()), uint32(os.Getgid()), nil }
+	b.s.replyWait = time.Hour // only the reply lets the stop go
 	a := b.human("claude")
 	for range 20 {
 		x := b.child(a, "codex", "")

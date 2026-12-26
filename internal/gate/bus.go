@@ -232,26 +232,38 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 		busStrip(c, stripped)
 	}
 	go func() {
-		if r, err := s.launch(row); err != nil || r["ok"] != true {
-			log.Printf("task %s, sent by task %s, doesn't start: %v %v", row.ID, t.id, r, err)
+		r, err := s.launch(row)
+		if err == nil && r["ok"] != true {
+			err = fmt.Errorf("rootd refused it: %q", fmt.Sprint(r["reason"])) // not its error too, which can name files of the child
+		}
+		if err != nil {
+			log.Printf("task %s, sent by task %s, doesn't start: %v", row.ID, t.id, err)
 		}
 	}()
 	return map[string]any{"taskId": row.ID, "deadline": row.Deadline}, nil
 }
 
 // busLimits is CAP_REACHED if t's pair has no room for one more write of n bytes on day, and BROKER_UNAVAILABLE{gate} if
-// that can't be told. Neither names the op, which runOwn adds.
+// that can't be told. Neither names the op, which runOwn adds. The pair's bytes come last, and only for a write that has
+// some: they take a read of all its rows, which a task could else have repeated after its last write of the day.
 func (s *Server) busLimits(q bus.Row, t *task, n, day int64) *ops.Denial {
 	p := bus.PairOf(executor(t.agent, t.uid), t.chain)
 	b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))
+	bytes, writesDay := b.Get("bus.artifact_bytes"), b.Get("bus.messages_day")
 	var used, writes, stored int64
 	if err == nil {
 		used, err = s.state.InUse()
 	}
+	if err == nil && used >= stateMax {
+		return full("artifacts", stateMax, 0)
+	}
 	if err == nil {
 		writes, err = p.Writes(q, day)
 	}
-	if err == nil {
+	if err == nil && writes >= writesDay {
+		return full("bus_messages", writesDay, day+dayMs)
+	}
+	if err == nil && n > 0 {
 		stored, err = p.Bytes(q)
 	}
 	if err != nil {
@@ -259,12 +271,7 @@ func (s *Server) busLimits(q bus.Row, t *task, n, day int64) *ops.Denial {
 		d := noGate("")
 		return &d
 	}
-	switch bytes, writesDay := b.Get("bus.artifact_bytes"), b.Get("bus.messages_day"); {
-	case used >= stateMax:
-		return full("artifacts", stateMax, 0)
-	case writes >= writesDay:
-		return full("bus_messages", writesDay, day+dayMs)
-	case n > 0 && stored+n > bytes:
+	if stored+n > bytes {
 		return full("artifacts", bytes, 0)
 	}
 	return nil
@@ -297,12 +304,15 @@ func (s *Server) countWrite(tx *sql.Tx, t *task, n int64) *ops.Denial {
 	return nil
 }
 
-// said is all that t has said once it says more as well. It is refused if one task may not hold that much, or if count, which
-// gets the bytes that come on top, refuses it.
-func (s *Server) said(q bus.Row, t *task, more bus.Said, count func(n int64) *ops.Denial) (bus.Said, *ops.Denial, error) {
-	row, err := bus.Get(q, t.id)
+// said is all that the task has said once it says more as well. It is refused if the task has ended or its deadline is over
+// by now, if one task may not hold that much, or if count, which gets the bytes that come on top, refuses it.
+func (c *ownCall) said(q bus.Row, more bus.Said, count func(n int64) *ops.Denial) (bus.Said, *ops.Denial, error) {
+	row, err := bus.Get(q, c.t.id)
 	if err != nil {
 		return bus.Said{}, nil, err
+	}
+	if row.Ended != 0 || row.Deadline <= time.Now().UnixMilli() {
+		return bus.Said{}, c.deny(ops.TaskEnded), nil
 	}
 	before := row.Said.Len()
 	row.Said.Add(more)
@@ -318,12 +328,8 @@ func (s *Server) said(q bus.Row, t *task, more bus.Said, count func(n int64) *op
 // the reply is out: rootd's stop closes the socket.
 func busUpdate(c *ownCall) (any, *ops.Denial) {
 	s, t, me := c.s, c.t, executor(c.t.agent, c.t.uid)
-	row, _ := c.item.(*bus.Task)
-	if row == nil {
+	if c.item == nil {
 		return nil, c.deny(ops.NotFoundOrNotOwned)
-	}
-	if row.Ended != 0 {
-		return nil, c.deny(ops.TaskEnded)
 	}
 	args, stripped := bus.StripReserved(c.args)
 	var more bus.Said
@@ -334,7 +340,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 	state := bus.StateOf(asked)
 	final := state == bus.Completed || state == bus.Failed
 	// a write that a limit refuses leaves no INTENT, however often the task repeats it
-	_, d, err := s.said(s.state.Read(), t, more, func(n int64) *ops.Denial { return s.busLimits(s.state.Read(), t, n, utcDay(time.Now())) })
+	_, d, err := c.said(s.state.Read(), more, func(n int64) *ops.Denial { return s.busLimits(s.state.Read(), t, n, utcDay(time.Now())) })
 	if err != nil {
 		return nil, c.noStore("", err)
 	}
@@ -345,7 +351,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 		var d *ops.Denial
 		err := s.write(func(tx *sql.Tx) (err error) {
 			var said bus.Said
-			if said, d, err = s.said(tx, t, more, func(n int64) *ops.Denial { return s.countWrite(tx, t, n) }); err != nil {
+			if said, d, err = c.said(tx, more, func(n int64) *ops.Denial { return s.countWrite(tx, t, n) }); err != nil {
 				return err
 			}
 			if d != nil {
@@ -367,7 +373,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 			if err != nil {
 				return err
 			}
-			if !ok { // it ended meanwhile, or rootd has said that it does
+			if !ok { // rootd has said how it ended, and the row doesn't have that yet
 				d = c.deny(ops.TaskEnded)
 				return errRefused
 			}

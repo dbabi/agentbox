@@ -61,8 +61,8 @@ type ownCall struct {
 
 // runOwn answers op o, once the task is live and args pass the schema: the scan for the task's canary, the taint view, the
 // op's item, Cedar, the risk of a memory write, the handler, the check of its result and the floor of a miss. A Cedar Deny
-// ends it before the handler. If effect finds the view out of date, it starts once more at the view, so that the lookup,
-// Cedar and the handler see the task's new taint.
+// ends it before the handler. If effect finds the view out of date, or a read has waited, it starts once more at the policy
+// and the view, so that the lookup, Cedar and the handler see the task's new taint.
 func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line int, receipt time.Time, gd func(ops.Denial, string) []byte, after *func(bool)) []byte {
 	refuse := func(d ops.Denial) []byte {
 		if d.Op == "" { // countWrite's
@@ -82,12 +82,12 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 		s.canaryHit(t.id, o.Name)
 		return refuse(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: o.Name, By: "gate"}))
 	}
-	set := s.Policy.Load()
-	if set == nil {
-		log.Printf("task %s %s: no Cedar policy set", t.id, o.Name)
-		return gd(noGate(o.Name), "gate.no_policy")
-	}
 	for again := true; ; again = false {
+		set := s.Policy.Load() // on each pass: a read that waited goes by the policy of now
+		if set == nil {
+			log.Printf("task %s %s: no Cedar policy set", t.id, o.Name)
+			return gd(noGate(o.Name), "gate.no_policy")
+		}
 		sn := s.snapshot(t, set)
 		res, del, item, err := lookups[o.Name](s, t, args, sn.view)
 		if err != nil {
