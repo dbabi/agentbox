@@ -141,8 +141,8 @@ func FuzzEscape(f *testing.F) {
 	f.Fuzz(checkEscape)
 }
 
-// #165: in the text of a file a tab is an arrow up to the next stop of 8, and a real arrow is escaped, so the two never look
-// alike. Everything else is String's.
+// #165: in the text of a file a tab is an arrow up to the next stop of 8. A real arrow is escaped, and so is the backslash of what
+// reads like an escaped character, so no two texts look alike. Everything else is String's.
 func TestText(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                        "",
@@ -153,6 +153,8 @@ func TestText(t *testing.T) {
 		"a\t\tb":                  "a→      →       b",
 		"é\tb":                    "é→      b",
 		"\x1b[31m\u202e\xff\tend": `\u{001B}[31m\u{202E}\u{00FF}→   end`,
+		`\u{202E}\u202e \u{`:      `\u{005C}u{202E}\u202e \u{005C}u{`,
+		`C:\users \\u{41}`:        `C:\users \\u{005C}u{41}`,
 	} {
 		if got := Text(in); got != want {
 			t.Errorf("Text(%q) = %q, want %q", in, got, want)

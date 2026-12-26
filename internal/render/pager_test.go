@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // noRead fails the test if the pager reads what the human types.
@@ -23,14 +25,14 @@ func (r noRead) Read([]byte) (int, error) { r.t.Fatal("the pager read its input"
 // a footer or a stop; and a terminal under 20 columns, or too short for a row above the more line, is refused.
 func TestPager(t *testing.T) {
 	a := strings.Repeat("a", 100)
-	if got := slices.Collect(wrap(a, 40)); !slices.Equal(got, []string{a[:40], cont + a[:36], cont + a[:24]}) {
+	if got := wrap(a, 40); !slices.Equal(got, []string{a[:40], cont + a[:36], cont + a[:24]}) {
 		t.Errorf("wrap: %q", got)
 	}
 	e := strings.Repeat(string(rune(0xE9)), 30)
-	if got := slices.Collect(wrap(e, 20)); !slices.Equal(got, []string{e[:20], cont + e[:16], cont + e[:16], cont + e[:8]}) {
+	if got := wrap(e, 20); !slices.Equal(got, []string{e[:20], cont + e[:16], cont + e[:16], cont + e[:8]}) {
 		t.Errorf("wrap: %q", got)
 	}
-	if got := slices.Collect(wrap("", 20)); !slices.Equal(got, []string{""}) {
+	if got := wrap("", 20); !slices.Equal(got, []string{""}) {
 		t.Errorf("wrap of nothing: %q", got)
 	}
 
@@ -126,6 +128,9 @@ func TestPager(t *testing.T) {
 	if rows, cols, err := TermSize(slave); err != nil || rows != 33 || cols != 99 || !terminal(slave) {
 		t.Fatalf("TermSize: %d, %d, %v", rows, cols, err)
 	}
+	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 3, Col: 80}); err != nil {
+		t.Fatal(err)
+	}
 	w.Close() // the pipe is at its end, so a pager that wrongly reads it gets EOF at once
 	done := make(chan error, 1)
 	go func() {
@@ -214,7 +219,7 @@ func TestPagerParts(t *testing.T) {
 	// it stops in a long head and a long footer too, and skips no row of them; an input that ends in the head shows no part
 	long := Doc{Header: strings.Split("h1 h2 h3 h4 h5 h6 h7", " "), Parts: []Part{part("one", 3), part("two", 3)}, Footer: strings.Split("f1 f2 f3 f4 f5 f6 f7", " ")}
 	for in, want := range map[string]string{
-		"q\nq\n\n\n\n": "h1\nh2\nh3\nh4\nh5\n" + partLine + "h6\nh7\n== one ==\none 1\none 2\n" + endLine + "f1\nf2\nf3\nf4\nf5\n" + endLine + "f6\nf7\n" + leftLine + "two\n",
+		"q\nq\n\n\n\n": "h1\nh2\nh3\nh4\nh5\n" + partLine + "h6\nh7\n== one ==\none 1\none 2\n" + endLine + "f1\nf2\nf3\nf4\nf5\n" + pageLine + "f6\nf7\n" + leftLine + "two\n",
 		"":             "h1\nh2\nh3\nh4\nh5\n" + partLine + "\nh6\nh7\nf1\nf2\nf3\nf4\nf5\nf6\nf7\n" + leftLine + "one, two\n",
 	} {
 		var b bytes.Buffer
@@ -222,13 +227,12 @@ func TestPagerParts(t *testing.T) {
 			t.Errorf("typed %q: %v\n%s\nwant\n%s", in, err, b.String(), want)
 		}
 	}
-	// a page after the parts goes on in the same screen, and a q for the parts doesn't skip its text; one after them does
+	// a page after the parts goes on in the same screen, and no q skips a row of it
 	paged := short
-	paged.Pages = []Doc{{Header: []string{"again:"}, Text: []string{"a1", "a2", "a3", "a4", "a5", "a6"}}}
+	paged.Pages = []Doc{{Header: []string{"again:"}, Fields: []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7"}}}
 	for in, want := range map[string]string{
-		"q\nq\n\n\n": rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + endLine + "a2\na3\na4\na5\na6\n",
-		"q\nq\nq\n":  rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + endLine + skippedLine + "\n",
-		"":           rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\n" + skippedLine + "\n",
+		"q\nq\nq\nq\n": rows(short, 0, 5) + partLine + rows(short, 5, 5) + endLine + foot + leftLine + "two, three\nagain:\na1\n" + pageLine + "a2\na3\na4\na5\na6\n" + pageLine + "a7\n",
+		"":             rows(short, 0, 5) + partLine + "\n" + foot + leftLine + "two, three\nagain:\na1\na2\na3\na4\na5\na6\na7\n",
 	} {
 		var b bytes.Buffer
 		if err := pager(&b, strings.NewReader(in), paged, 6, 80, true); err != nil || b.String() != want {
@@ -253,5 +257,44 @@ func TestPagerParts(t *testing.T) {
 	}
 	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 1<<20 {
 		t.Errorf("four pages took %d bytes", after.TotalAlloc-before.TotalAlloc)
+	}
+}
+
+// #165: a human can make the window smaller at a stop. From the next page on each row fits it, those of a line that began on the
+// page before too, so no text of a task's comes to the left edge. A window that is too small ends the pager with no row more.
+func TestPagerResized(t *testing.T) {
+	master, slave := openPTY(t, 6, 80)
+	defer master.Close()
+	defer time.AfterFunc(20*time.Second, func() { master.Close() }).Stop() // a hangup ends every read
+	x := func(cols, rows int) string {
+		return strings.Repeat(cont+strings.Repeat("x", cols-len(cont))+"\n", rows)
+	}
+	want := strings.Repeat("x", 80) + "\n" + x(80, 4) + moreLine + "\n" + x(40, 5) + strings.Join(wrap(moreLine, 40), "\n") + "\n"
+	sizes := []unix.Winsize{{Row: 8, Col: 40}, {Row: 8, Col: 19}}
+	done := make(chan error, 1)
+	go func() {
+		err := Pager(slave, slave, Doc{Fields: []string{strings.Repeat("x", 2000)}, Footer: []string{ruleLine}}, 6, 80)
+		slave.Close()
+		done <- err
+	}()
+	var got []byte
+	for b := make([]byte, 4096); ; {
+		n, err := master.Read(b)
+		if got = append(got, b[:n]...); err != nil || n == 0 {
+			break
+		}
+		if strings.HasSuffix(string(got), " -- ") && len(sizes) > 0 {
+			if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &sizes[0]); err != nil {
+				t.Fatal(err)
+			}
+			sizes = sizes[1:]
+			master.WriteString("\n")
+		}
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "19 columns wide") {
+		t.Errorf("the pager ends with %v", err)
+	}
+	if got := strings.ReplaceAll(string(got), "\r\n", "\n"); got != want {
+		t.Errorf("the terminal has\n%s\nwant\n%s", got, want)
 	}
 }

@@ -51,12 +51,13 @@ func String(s string) (out string, flagged bool) {
 }
 
 // Text is a line of a file as a review's diff shows it (#165): String, but a tab is an arrow and spaces up to the next stop
-// of 8, so code stays readable and a tab never looks like spaces. An arrow in the file itself is escaped.
+// of 8, so code stays readable and a tab never looks like spaces. An arrow in the file itself is escaped, and so is the
+// backslash of a \u{ in it: a diff has no mark to tell that from a character that was escaped.
 func Text(s string) string {
 	var b strings.Builder
 	for {
 		upTo, rest, tab := strings.Cut(s, "\t")
-		out, _ := String(upTo)
+		out, _ := String(strings.ReplaceAll(upTo, `\u{`, `\u{005C}u{`))
 		out = strings.ReplaceAll(out, "→", `\u{2192}`)
 		b.WriteString(out)
 		if !tab {

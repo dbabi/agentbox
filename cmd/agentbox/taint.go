@@ -115,7 +115,7 @@ func taintReview(subject, ack string, in, out *os.File) error {
 	ask := h.ControlPaths > 0 && ack != h.ControlDigest && noIn == nil && noOut == nil
 	doc := reviewDoc(h, parts)
 	if ask {
-		doc.Pages = []render.Doc{{Header: []string{"the changed control paths again:"}, Text: controlLines(parts)}}
+		doc.Pages = []render.Doc{{Header: []string{"the changed control paths again:"}, Fields: controlLines(parts)}} // no q skips a field
 	}
 	if err := render.Pager(out, in, doc, rows, cols); err != nil {
 		return err

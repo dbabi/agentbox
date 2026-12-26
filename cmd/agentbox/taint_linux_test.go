@@ -108,8 +108,8 @@ func TestTaintReviewAsks(t *testing.T) {
 	}
 }
 
-// #165: q goes to the next part of a review and q q to its footer, which is always whole and names what didn't show whole. No
-// text of a task's starts a row of the terminal, not even one that wraps in the list before the question.
+// #165: q goes to the next part of a review and q q to its footer, which is always whole and names what didn't show whole, as is
+// the list before the question. No text of a task's starts a row of the terminal, not even one that wraps in that list.
 func TestTaintReviewPages(t *testing.T) {
 	stderrTo(t)
 	const cols = 80
@@ -126,7 +126,7 @@ func TestTaintReviewPages(t *testing.T) {
 	}
 	footer := "----------------------------------------\nworkspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" +
 		"changed control paths: 2; high-risk items: 1; content not shown: 1\n"
-	const next, end = "-- Enter: the next page. q, then Enter: the next part -- ", "-- Enter: the next page. q, then Enter: the end -- "
+	const next, end, page = "-- Enter: the next page. q, then Enter: the next part -- ", "-- Enter: the next page. q, then Enter: the end -- ", "-- Enter: the next page -- "
 	last := []string{"f219.txt", "the last line"}
 	for _, c := range []struct {
 		name   string
@@ -143,7 +143,8 @@ func TestTaintReviewPages(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			reviewBox(t, `{}`, parts)
 			out, err := onTerminal(t, 24, cols, func(tty *os.File) error { return taintReview("claude", "", tty, tty) }, "2\n", c.pages...)
-			if page := strings.NewReplacer(end+"\n", "", end+"q\n", "").Replace(out); err != nil || !strings.Contains(page, footer+c.left+"the changed control paths again:\n") {
+			again := footer + c.left + "the changed control paths again:\nadd directory, mode 0755: .vscode/\nadd mode 0644, 20 bytes: .vscode/FAKE"
+			if out := strings.NewReplacer(end+"\n", "", end+"q\n", "", page+"\n", "", page+"q\n", "").Replace(out); err != nil || !strings.Contains(out, again) {
 				t.Errorf("%v\n%s", err, out)
 			}
 			for _, s := range c.has {
@@ -172,5 +173,20 @@ func TestTaintReviewPages(t *testing.T) {
 				t.Errorf("asked %d times\n%s", asked, out)
 			}
 		})
+	}
+}
+
+// #165: the human accepts each changed control path with their number, so no q skips one of them in the list before the question.
+func TestTaintReviewListsAll(t *testing.T) {
+	stderrTo(t)
+	list := ""
+	for i := range 60 {
+		list += fmt.Sprintf("add mode 0644, 5 bytes: .vscode/%02d.json\n", i)
+	}
+	reviewBox(t, `{"controlPaths":60}`, []render.Part{{Name: "changed control paths", Text: "== changed control paths: 60 ==\n" + list + "digest: " + reviewDigest + "\n"}})
+	out, err := onTerminal(t, 24, 80, func(tty *os.File) error { return taintReview("claude", "", tty, tty) }, "60\n", slices.Repeat([]string{"q\n"}, 9)...)
+	_, again, _ := strings.Cut(out, "the changed control paths again:\n")
+	if got := strings.ReplaceAll(again, "-- Enter: the next page -- q\n", ""); err != nil || !strings.HasPrefix(got, list+"Type the number of changed control paths to accept them: 60\n") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
