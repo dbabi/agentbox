@@ -3,6 +3,7 @@ package rootd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"agentbox/internal/decide"
 	"agentbox/internal/ids"
 	"agentbox/internal/llm"
 )
@@ -23,7 +25,8 @@ const LLMUnit = llm.TaskUnit
 
 // The model watch (#287): rootd looks for the pinned model every modelEvery; one missing for modelMissingAfter raises
 // ALERT model_missing, again every modelAlertEvery while it stays missing. decide's watch (#31) looks for its socket
-// on the same tick, and alerts at most every decideAlertEvery.
+// on the same tick, and alerts at most every decideAlertEvery. It also asks agentboxd whether this box is too slow for
+// decide (#983), and alerts once.
 const (
 	modelEvery        = time.Minute
 	modelMissingAfter = time.Hour
@@ -45,6 +48,7 @@ type llmState struct {
 	alerted      time.Time
 	decideOff    time.Time // when decide's watch first saw its socket missing, with the model in place
 	decideAlert  time.Time // its last decide_off
+	slowAlerted  bool      // decide_slow went out
 }
 
 // llmRecycle answers keys' llm.recycle (§6.3, #287): a fresh agentbox-llm@task, at most once a minute; a call within
@@ -201,6 +205,7 @@ func (s *server) modelLoop(ctx context.Context) {
 	for {
 		s.checkModel()
 		s.checkDecide()
+		s.checkDecideSpeed()
 		select {
 		case <-ctx.Done():
 			return
@@ -227,17 +232,22 @@ func (s *server) checkModel() {
 		return
 	}
 	m.alerted = now
-	msg := fmt.Sprintf("The local LLM model (%s) has been missing for %v: agentbox-model-fetch has not installed it, so "+
-		"/local requests get 403 and decide has no instance. See journalctl -u agentbox-model-fetch.", llm.ModelName, now.Sub(m.missingSince).Round(time.Minute))
-	log.Printf("ALERT model_missing: %s", msg)
+	s.modelAlert("model_missing", "agentbox: local LLM model missing", fmt.Sprintf("The local LLM model (%s) has been missing for %v: "+
+		"agentbox-model-fetch has not installed it, so /local requests get 403 and decide has no instance. See journalctl -u agentbox-model-fetch.",
+		llm.ModelName, now.Sub(m.missingSince).Round(time.Minute)))
+}
+
+// modelAlert audits one ALERT with reason, and queues the ntfy alert title with msg.
+func (s *server) modelAlert(reason, title, msg string) {
+	log.Printf("ALERT %s: %s", reason, msg)
 	go func() {
 		if s.audit != nil {
-			if err := s.audit(map[string]any{"type": "ALERT", "reason": "model_missing"}); err != nil {
-				log.Printf("ALERT model_missing not audited: %v", err)
+			if err := s.audit(map[string]any{"type": "ALERT", "reason": reason}); err != nil {
+				log.Printf("ALERT %s not audited: %v", reason, err)
 			}
 		}
 		if s.cfg.Alert != nil {
-			if err := s.cfg.Alert("agentbox: local LLM model missing", msg); err != nil {
+			if err := s.cfg.Alert(title, msg); err != nil {
 				log.Printf("alert not queued: %v", err)
 			}
 		}
@@ -278,29 +288,63 @@ func (s *server) checkDecide() {
 		return
 	}
 	m.decideAlert = now
-	msg := fmt.Sprintf("decide's socket (%s) has been missing since %s, with the model in place: decide checks no op, so no op escalates and "+
-		"no ask has a label. See systemctl status %s.", s.decideSock(), m.decideOff.UTC().Format(time.RFC3339), llm.DecideSocket)
-	log.Printf("ALERT decide_off: %s", msg)
-	go func() {
-		if s.audit != nil {
-			if err := s.audit(map[string]any{"type": "ALERT", "reason": "decide_off"}); err != nil {
-				log.Printf("ALERT decide_off not audited: %v", err)
-			}
-		}
-		if s.cfg.Alert != nil {
-			if err := s.cfg.Alert("agentbox: decide is off", msg); err != nil {
-				log.Printf("alert not queued: %v", err)
-			}
-		}
-	}()
+	s.modelAlert("decide_off", "agentbox: decide is off", fmt.Sprintf("decide's socket (%s) has been missing since %s, with the model in place: "+
+		"decide checks no op, so no op escalates and no ask has a label. See systemctl status %s.",
+		s.decideSock(), m.decideOff.UTC().Format(time.RFC3339), llm.DecideSocket))
 }
 
-// decideStatus is agentbox status's decide section (#31): its socket, on or off, since when decide's watch saw it off
-// with the model in place, and its last decide_off.
+// decideSpeed is what agentboxd knows of this box's speed (decide.Speed), which it tells only on svc-gate.sock.
+func decideSpeed() (decide.Speed, error) {
+	line, err := svcLineFor("gate", map[string]any{"call": "decide"}, 2*time.Second)
+	if err != nil {
+		return decide.Speed{}, err
+	}
+	var r struct {
+		OK, Known, Slow bool
+		TookMs          int64
+	}
+	if err := json.Unmarshal(line, &r); err != nil || !r.OK {
+		return decide.Speed{}, fmt.Errorf("agentboxd's answer %.200q", line)
+	}
+	return decide.Speed{Known: r.Known, Slow: r.Slow, Took: time.Duration(r.TookMs) * time.Millisecond}, nil
+}
+
+// checkDecideSpeed is decide's watch for a box that is too slow (#983): agentboxd turned decide off, and one ALERT
+// decide_slow and one ntfy alert say so, once for each start of rootd, since only a faster processor changes it.
+func (s *server) checkDecideSpeed() {
+	v, err := decideSpeed()
+	m := &s.llm
+	m.watchMu.Lock()
+	defer m.watchMu.Unlock()
+	if err != nil || !v.Slow || m.slowAlerted {
+		return
+	}
+	m.slowAlerted = true
+	s.modelAlert("decide_slow", "agentbox: decide is off, this box is too slow", fmt.Sprintf("A typical question to decide's model takes %v on this box, and "+
+		"decide needs %v or less. So decide checks no op: each op runs or asks as your policies say, and no ask has a label. agentboxd measures "+
+		"again each time it starts.", v.Took, decide.Limit))
+}
+
+// decideStatus is agentbox status's decide section (#31): its socket, on or off and why, how long a typical question
+// takes (#983), since when decide's watch saw the socket missing with the model in place, and its last decide_off.
 func (s *server) decideStatus() map[string]any {
 	st := map[string]any{"socket": s.decideSock(), "state": "on"}
-	if !decideUp(s.decideSock()) {
-		st["state"] = "off"
+	v, err := decideSpeed()
+	switch {
+	case err != nil:
+		st["speed"] = "unknown: agentboxd gave no answer: " + err.Error()
+	case v.Known:
+		st["speed"] = fmt.Sprintf("a typical question takes %v, and decide needs %v or less", v.Took, decide.Limit)
+	case v.Took > 0:
+		st["speed"] = fmt.Sprintf("not known yet: a typical question took %v at best so far, and decide needs %v or less", v.Took, decide.Limit)
+	default:
+		st["speed"] = "not measured yet"
+	}
+	switch {
+	case !decideUp(s.decideSock()):
+		st["state"], st["why"] = "off", "its socket is missing"
+	case v.Slow:
+		st["state"], st["why"] = "off", "this box is too slow"
 	}
 	s.llm.watchMu.Lock()
 	defer s.llm.watchMu.Unlock()

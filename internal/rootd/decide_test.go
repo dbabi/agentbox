@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"bufio"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/decide"
+	"agentbox/internal/gate"
 	"agentbox/internal/ids"
 	"agentbox/internal/llm"
 	"agentbox/internal/ops"
@@ -345,4 +348,100 @@ func TestDecideWatch(t *testing.T) {
 	tick(time.Minute, 1)
 	tick(time.Minute, 1) // missing again, but within the hour of the last alert
 	tick(time.Hour, 2)
+}
+
+// #983 TestDecideSlow: once agentboxd has found this box too slow for decide, rootd raises one ALERT decide_slow and one
+// ntfy alert with the time measured, and none after that, not even a day on. A box that is fast enough raises none, nor
+// does an agentboxd that doesn't know yet, doesn't answer or doesn't have the call. agentbox status's decide section says
+// which it is.
+func TestDecideSlow(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ds") // short: a socket path holds 104 bytes on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	old := svcDir
+	svcDir = dir
+	defer func() { svcDir = old }()
+	var mu sync.Mutex
+	var speed decide.Speed
+	var recs []map[string]any
+	var alerts []string
+	now := time.Unix(1_900_000_000, 0)
+	s := &server{now: func() time.Time { return now }, cfg: Config{DecideSock: filepath.Join(dir, "llama.sock"),
+		Alert: func(title, msg string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			alerts = append(alerts, title+": "+msg)
+			return nil
+		}},
+		audit: func(r map[string]any) error { mu.Lock(); defer mu.Unlock(); recs = append(recs, r); return nil }}
+	up, err := net.Listen("unix", s.cfg.DecideSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	want := 0
+	check := func(name, state, says string, why any) {
+		t.Helper()
+		s.checkDecideSpeed()
+		var a, n int
+		untilEnough(func() bool { // the alert goes out on its own goroutine
+			mu.Lock()
+			defer mu.Unlock()
+			a, n = len(recs), len(alerts)
+			return min(a, n) >= want
+		})
+		if a != want || n != want {
+			t.Fatalf("%s: %d records, %d alerts, want %d", name, a, n, want)
+		}
+		if st := s.decideStatus(); st["state"] != state || st["why"] != why || st["speed"] != says {
+			t.Errorf("%s: status %v, want %s, %v, %q", name, st, state, why, says)
+		}
+	}
+	check("no agentboxd", "on", "unknown: agentboxd gave no answer: "+ErrNoSvc.Error(), nil)
+	gl, err := net.Listen("unix", filepath.Join(dir, "svc-gate.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gl.Close()
+	g := &gate.Server{}
+	go func() {
+		for {
+			c, err := gl.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadBytes('\n')
+			mu.Lock()
+			g := g
+			mu.Unlock()
+			b, _ := json.Marshal(g.Control(line))
+			c.Write(append(b, '\n'))
+			c.Close()
+		}
+	}()
+	check("an agentboxd from before #983", "on", `unknown: agentboxd gave no answer: agentboxd's answer "{\"error\":\"unknown call\",\"ok\":false}\n"`, nil)
+	mu.Lock()
+	g = &gate.Server{Speed: func() decide.Speed { mu.Lock(); defer mu.Unlock(); return speed }}
+	mu.Unlock()
+	set := func(v decide.Speed) { mu.Lock(); speed = v; mu.Unlock() }
+	const ms = time.Millisecond
+	check("not measured", "on", "not measured yet", nil)
+	set(decide.Speed{Took: 812 * ms})
+	check("slow so far", "on", "not known yet: a typical question took 812ms at best so far, and decide needs 450ms or less", nil)
+	set(decide.Speed{Known: true, Took: 240 * ms})
+	check("fast", "on", "a typical question takes 240ms, and decide needs 450ms or less", nil)
+	set(decide.Speed{Known: true, Slow: true, Took: 812 * ms})
+	want = 1
+	const says = "a typical question takes 812ms, and decide needs 450ms or less"
+	check("slow", "off", says, "this box is too slow")
+	if b, _ := json.Marshal(recs[0]); string(b) != `{"reason":"decide_slow","type":"ALERT"}` ||
+		!strings.HasPrefix(alerts[0], "agentbox: decide is off, this box is too slow: ") || !strings.Contains(alerts[0], "takes 812ms on this box, and decide needs 450ms or less") {
+		t.Errorf("record %s, alert %q", b, alerts[0])
+	}
+	now = now.Add(25 * time.Hour)
+	check("still slow a day on", "off", says, "this box is too slow")
+	up.Close()
+	check("slow, and no socket", "off", says, "its socket is missing")
 }

@@ -31,7 +31,7 @@
   {"name": "os-apply-cycles-tpm2", "run": "hack/apply-gate.sh tpm2 install setup cycles"},
   {"name": "m6-pending", "run": "hack/pending-gate.sh install checks recover"},
   {"name": "m7-app-accounts", "run": "hack/accounts-gate.sh install apps"},
-  {"name": "m7-decide", "run": "hack/agentboxd-gate.sh install decide", "fails": "#983"},
+  {"name": "m7-decide", "run": "hack/agentboxd-gate.sh install decide"},
   {"name": "os-apply-signed-none", "run": "hack/apply-gate.sh none install setup signed"},
   {"name": "m7-os-rollback-none", "run": "hack/unit-rollback-gate.sh none install setup units rollback packages"},
   {"name": "gates-tpm2-tang", "run": "hack/gate.sh tpm2+tang"},

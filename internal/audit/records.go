@@ -23,6 +23,7 @@ var alertKeys = map[string][]string{
 	"kernel_floor":       {"entry", "why"},                               // #116
 	"model_missing":      nil,                                            // #287
 	"decide_off":         nil,                                            // #31
+	"decide_slow":        nil,                                            // #983
 	"cas_full":           nil,                                            // #738
 	"grubenv_reset":      nil,                                            // #742
 	"bootchain_retired":  {"gen"},                                        // #742
