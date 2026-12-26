@@ -52,7 +52,9 @@ ask.quote item gh.pr.comment run
 ask.quote item gh.pr.create ask_cli signed
 ask.quote item gh.pr.create run
 ask.quote item memory.forget deny UNKNOWN_OP
+ask.quote item memory.forget run
 ask.quote item memory.write deny UNKNOWN_OP
+ask.quote item memory.write run
 ask.quote item net.allow_domain ask_cli signed
 ask.quote item os.pkg.install ask_cli signed
 ask.quote item os.pkg.remove ask_cli signed
@@ -77,22 +79,50 @@ ask.status row ask.batch failed REMOTE_REJECTED{other}
 ask.status row gh.pr.create pending
 bus.agents.list DENIED_POLICY cedar
 bus.agents.list ok
+bus.inbox.ack NOT_FOUND_OR_NOT_OWNED gate
 bus.inbox.ack UNKNOWN_OP gate
+bus.inbox.read TASK_ENDED gate
 bus.inbox.read UNKNOWN_OP gate
+bus.inbox.read ok
 bus.lease.acquire UNKNOWN_OP gate
 bus.lease.heartbeat UNKNOWN_OP gate
 bus.lease.release UNKNOWN_OP gate
+bus.message.send AUDIT_UNAVAILABLE gate
+bus.message.send BROKER_UNAVAILABLE{gate} forwarder
+bus.message.send EXFIL_CANARY gate
+bus.message.send TASK_ENDED gate
 bus.message.send UNKNOWN_OP gate
+bus.message.send ok
+bus.message.send ok result{messageId}
+bus.task.cancel BROKER_UNAVAILABLE{gate} forwarder
+bus.task.cancel BUS_REFUSED{not_cancelable} gate
+bus.task.cancel DENIED_POLICY cedar
+bus.task.cancel INVALID_ARGS gate
+bus.task.cancel TASK_ENDED gate
 bus.task.cancel UNKNOWN_OP gate
+bus.task.cancel ok
+bus.task.cancel ok result{state}
 bus.task.claim DENIED_POLICY cedar
 bus.task.claim FLOOR_NEVER{never_available} floor
 bus.task.claim ok
+bus.task.get AUDIT_UNAVAILABLE gate
+bus.task.get NOT_FOUND_OR_NOT_OWNED cedar
 bus.task.get UNKNOWN_OP gate
+bus.task.get ok
+bus.task.get ok result{task}
+bus.task.send BROKER_UNAVAILABLE{gate} forwarder
 bus.task.send BUS_REFUSED{hop} cedar
 bus.task.send DENIED_POLICY cedar
+bus.task.send EXFIL_CANARY gate
 bus.task.send INVALID_ARGS gate
+bus.task.send NOT_FOUND_OR_NOT_OWNED floor
 bus.task.send ok
+bus.task.send ok result{deadline,taskId}
+bus.task.update BROKER_UNAVAILABLE{gate} forwarder
+bus.task.update EXFIL_CANARY gate
+bus.task.update NOT_FOUND_OR_NOT_OWNED cedar
 bus.task.update UNKNOWN_OP gate
+bus.task.update ok result{state}
 disk.usage DENIED_POLICY cedar
 disk.usage ok
 file.write AUDIT_UNAVAILABLE floor
@@ -120,9 +150,17 @@ gh.pr.read DENIED_POLICY cedar
 gh.pr.read INVALID_ARGS gate
 gh.pr.read ok
 memory.forget UNKNOWN_OP gate
+memory.forget ok
 memory.read UNKNOWN_OP gate
+memory.write BROKER_UNAVAILABLE{gate} forwarder
 memory.write CAP_REACHED{body_bytes} gate
+memory.write DENIED_POLICY cedar
+memory.write EXFIL_CANARY gate
+memory.write MEMORY_QUARANTINED gate
+memory.write TASK_ENDED gate
 memory.write UNKNOWN_OP gate
+memory.write ok
+memory.write ok result{bound,id,state}
 net.allow_domain ok
 os.generations DENIED_POLICY cedar
 os.generations ok

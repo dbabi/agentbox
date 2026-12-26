@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -619,7 +618,7 @@ func (s *server) wait(d time.Duration) {
 // hold is the one helper that holds a task op's reply after receipt (§5.2 Resolution, §5.6): NOT_FOUND_OR_NOT_OWNED
 // leaves at receipt + 200 ms, NEEDS_SIGNATURE and every ask.quote and ask.batch reply at sigBase + 2 s. A reply that
 // leaves more than padLate after its floor is still sent, and adds a best-effort PAD_OVERRUN{op, code, ms}. A test
-// box's AGENTBOX_TEST_PAD_LOG gets a line for every padded reply (padLog).
+// box's AGENTBOX_TEST_PAD_LOG gets a line for every padded reply (gate.PadLine).
 func (s *server) hold(rep reply, op string, receipt, sigBase time.Time) reply {
 	d, _ := rep["denial"].(ops.Denial)
 	var floor time.Duration
@@ -640,7 +639,7 @@ func (s *server) hold(rep reply, op string, receipt, sigBase time.Time) reply {
 		code = "ok"
 	}
 	if s.cfg.PadLog != "" {
-		padLog(s.cfg.PadLog, op, code, sent.Sub(receipt))
+		gate.PadLine(s.cfg.PadLog, op, code, sent.Sub(receipt))
 	}
 	if late := sent.Sub(at); late > padLate {
 		rec := map[string]any{"type": "PAD_OVERRUN", "op": op, "code": code, "ms": late.Milliseconds()} // op: a registry name, as only those get a floor
@@ -651,20 +650,6 @@ func (s *server) hold(rep reply, op string, receipt, sigBase time.Time) reply {
 		}()
 	}
 	return rep
-}
-
-// padLog appends a padded reply's line to the AGENTBOX_TEST_PAD_LOG file at path: its op, its code or ok, and the ms
-// from receipt to send, so C-G7's bounds rest on every reply, not on best-effort PAD_OVERRUN records. One write each,
-// O_APPEND, so lines from concurrent replies don't mix. Test VMs only.
-func padLog(path, op, code string, d time.Duration) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err == nil {
-		_, err = fmt.Fprintf(f, "%s %s %.3f\n", op, code, float64(d)/float64(time.Millisecond))
-		f.Close()
-	}
-	if err != nil {
-		log.Printf("AGENTBOX_TEST_PAD_LOG: %v", err)
-	}
 }
 
 // recordDenial is the one helper that keeps each denial rootd returns to a live task in task_denials, before the reply,
