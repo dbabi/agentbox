@@ -180,7 +180,8 @@ type task struct {
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
 // chain, trace, skills, canary, deadline} binds the task's gate socket; revoke{task, reason} unlinks it, closes it and
 // every connection it accepted (§2.1), and then ends the task's row; app.register{app, uid, owner} and app.revoke{app} do
-// the same for an app's egress socket (Apps); agent.retire{agent, n} ends what is open of a removed agent;
+// the same for an app's egress socket (Apps); dispatch{request, human, agent, cli, prompt} and setup{request, human, agent,
+// prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
 // task.result{task} answers what the task's row keeps of its end; cache.purge{agent} goes to Purge; policy.reload, after a
 // policy.set, loads custom.cedar again and answers the new set's policyDigest, or its error with the old set kept.
 func (s *Server) Control(line []byte) map[string]any {
@@ -260,7 +261,15 @@ func (s *Server) Control(line []byte) map[string]any {
 		if s.state == nil {
 			break
 		}
+		if !slices.Contains(s.CLIs, r.CLI) {
+			r.CLI = "" // which dispatch refuses
+		}
 		return s.dispatch(r.Request, r.Human, r.Agent, r.CLI, r.Prompt)
+	case "setup": // a devcontainer's commands (#132): no agent CLI, but a shell script that rootd made of them
+		if s.state == nil {
+			break
+		}
+		return s.dispatch(r.Request, r.Human, r.Agent, "sh", r.Prompt)
 	case "policy.reload":
 		if s.LoadPolicy == nil {
 			break
@@ -293,11 +302,12 @@ func (s *Server) sockPath(id string) string {
 	return filepath.Join(s.Dir, "t", id, n+".sock")
 }
 
-// dispatch is rootd passing on a human's `agentbox task new` request (§4.2): agentboxd picks the task id, stores the
-// prompt, and asks rootd to start the task with origin admin:<request>. rootd derives everything else.
+// dispatch is rootd passing on a human's `agentbox task new` or `agentbox workbench setup` request (§4.2): agentboxd picks
+// the task id, stores the prompt, and asks rootd to start the task with origin admin:<request>. rootd derives everything
+// else.
 func (s *Server) dispatch(req, human, agent, cli, prompt string) map[string]any {
 	if !agentRe.MatchString(agent) || !taskRe.MatchString(req) || !chainRe.MatchString("human:"+human) || PromptLen(prompt) > MaxPrompt ||
-		!slices.Contains(s.CLIs, cli) {
+		cli == "" {
 		return map[string]any{"ok": false, "error": "bad dispatch: agent, request, human, prompt size or CLI"}
 	}
 	uid, _, err := s.AgentIDs(agent)

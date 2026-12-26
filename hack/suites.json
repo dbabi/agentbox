@@ -2,6 +2,7 @@
   {"name": "m7-service-state", "run": "hack/service-state-gate.sh none install fallback cuts commit phone"},
   {"name": "m7-taskimage", "run": "hack/taskimage-gate.sh install build checks fetch clis"},
   {"name": "m7-workbench", "run": "hack/workbench-gate.sh install checks rebase"},
+  {"name": "m7-devcontainer", "run": "hack/devcontainer-gate.sh install devcontainer"},
   {"name": "os-apply-breaks-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup breaks"},
   {"name": "os-apply-health-none", "run": "hack/apply-gate.sh none install setup health"},
   {"name": "os-apply-breaks-tpm2", "run": "hack/apply-gate.sh tpm2 install setup breaks"},

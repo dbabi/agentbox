@@ -381,7 +381,8 @@ func Image() string {
 var DeniedFlags = []string{"--dangerously-bypass-hook-trust", "--trust"}
 
 // CLIArgv is the agent CLI taskrun runs, with the prompt on its stdin (§4.2). "sh" runs the prompt as a POSIX sh
-// script; agentboxd hands it out only to test boxes (AGENTBOX_TEST_CLI=sh).
+// script: a devcontainer's commands (agentbox workbench setup, #132). A task new gets it only on a test box
+// (AGENTBOX_TEST_CLI=sh).
 //
 // Claude runs without --bare: bare mode skips CLAUDE.md, so INSTRUCTIONS.md would not reach the model, and limits the
 // tools to Bash, Read and Edit, which --tools can't widen. hack/cli-gate.sh checks the instructions canary and the tool

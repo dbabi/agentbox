@@ -490,6 +490,46 @@ Each service runs as its own Linux user, with only the access it needs.
 - To go one image back, run `/var/lib/agentbox/current/bin/agentbox workbench rollback --agent <name>`.
   With `--task-image`, the agent goes back to the task image. Neither needs a signature: they only bring back an image that the agent had.
 
+### Starting from a devcontainer.json
+
+- Many repos have a `devcontainer.json`, which tells an editor how to build a container for the project.
+  From it, agentbox can take Ubuntu packages for an agent's image, and the commands that set the project up.
+- The file is a repo's text, and it can also name commands for the host and folders to mount.
+  So agentbox takes only the parts below, and nothing in the file runs when you import it.
+- To import one, run this on the box, as its admin. The path is relative to the agent's workspace:
+
+  ```sh
+  /var/lib/agentbox/current/bin/agentbox workbench import <name> .devcontainer/devcontainer.json
+  ```
+
+  The file can also be `.devcontainer.json` or `.devcontainer/<folder>/devcontainer.json`, and each of these can be in a project's folder.
+
+| Key | What agentbox takes |
+|---|---|
+| `image` | An Ubuntu 26.04 image: `ubuntu:26.04`, `ubuntu:resolute`, or `mcr.microsoft.com/devcontainers/base` with a tag for 26.04. It changes nothing, since the agent's image is Ubuntu 26.04 already. |
+| `features` | The package list of an `apt-packages` or `apt-get-packages` feature. The `git`, `go`, `node`, `python` and `claude-code` features are taken without their options, and add nothing: the agent's image has these tools. |
+| `onCreateCommand`, `updateContentCommand`, `postCreateCommand` | The commands, in this order. |
+
+- The import prints what it takes, and lists each part that it doesn't.
+  Every other key is refused, such as `initializeCommand`, `mounts`, `runArgs` and `build`. So is a value with a variable, such as `${localEnv:HOME}`.
+- The whole file is refused if it is over 64 KiB, gives a key twice, or lies behind a link.
+- The packages wait for your signature, like any [packages for an agent's image](#adding-packages-to-an-agents-image).
+  Until you approve or deny them, another import for that agent is refused with `import_pending`.
+- Once the packages are in the agent's image, run the commands:
+
+  ```sh
+  /var/lib/agentbox/current/bin/agentbox workbench setup <name>
+  ```
+
+  They run as one task, in the project's folder, one after another until one fails.
+  What runs is what the import printed. A later change to the file has no effect until you import it again.
+- The setup prints the task's ID. Once the task has ended, `agentbox task result --task <id>` shows how, and the end of what the commands printed.
+- The task has the agent's own network allowlist and no root.
+  So a command such as `sudo apt-get install` fails. Name the package in an `apt-packages` feature instead.
+- The commands come from a repo, so the task is [tainted](#taint) from its start and can't ask you for anything.
+  It taints the workspace too, so the agent's later tasks start tainted.
+- After a rollback or a new task image, the packages are gone from the agent's image. Import the file again.
+
 ### Nothing carries over to the next task
 
 - Hooks, settings and MCP configs that a task writes outside the workspace vanish with its container.
@@ -1260,6 +1300,7 @@ It decides when a task's actions need a human signature.
   - fetching a tainted git ref;
   - reading a tainted message, child result or memory fact;
   - any interactive session;
+  - the setup commands of an imported [`devcontainer.json`](#starting-from-a-devcontainerjson);
   - starting with no parent task and no human request.
 - **How it spreads:** a tainted task taints its workspace, even if it writes nothing.
   Any task that mounts a tainted workspace becomes tainted, even one that is already running.
@@ -1486,7 +1527,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask` and `workbench` | Built |
+| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `workbench` and `devcontainer` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
@@ -1503,6 +1544,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
 | `internal/image`, `internal/image/{build,pull}`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the offline builds of the task image and of an agent's own, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
+| `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |

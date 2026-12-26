@@ -25,10 +25,10 @@ func TestChanged(t *testing.T) {
 	}
 	got := Changed([]string{"go.sum", "proj/.mcp.json", ".claude/skills/x/SKILL.md", "p/.git/hooks/pre-commit", "CLAUDE.md", "a/AGENTS.md", ".envrc", "x/.devcontainer/devcontainer.json",
 		"a/.agents/skills/s/SKILL.md", "sub/opencode.json", "opencode.jsonc", ".vscode/tasks.json", "p/.idea/workspace.xml", ".zed/settings.json", "sub/.git", "sub/.git/config",
-		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md", "AGENTS.override.md.bak"})
+		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md", "AGENTS.override.md.bak", ".devcontainer.json", "p/.devcontainer.json", "devcontainer.json", ".devcontainer.json/x"})
 	want := []string{"proj/.mcp.json", ".claude/skills/x/SKILL.md", "p/.git/hooks/pre-commit", "CLAUDE.md", "a/AGENTS.md", ".envrc", "x/.devcontainer/devcontainer.json",
 		"a/.agents/skills/s/SKILL.md", "sub/opencode.json", "opencode.jsonc", ".vscode/tasks.json", "p/.idea/workspace.xml", ".zed/settings.json", "sub/.git", "sub/.git/config",
-		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md"}
+		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md", ".devcontainer.json", "p/.devcontainer.json"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("%q", got)
 	}
