@@ -574,6 +574,7 @@ Each service runs as its own Linux user, with only the access it needs.
   If the workspace holds a nested subvolume, the task does not start (`NESTED_SUBVOLUME`), and rootd taints the workspace.
   A snapshot whose audit records fail is deleted, so undo never restores it.
 - rootd keeps the last 5 of these per agent and deletes older ones, but not one that an open restore names.
+  Tasks that another task started have 5 of their own, so the work that agents send each other never uses up your undo points.
   It never deletes other snapshots, such as the one an undo takes.
 - `agentbox task undo --task <id>` asks to put the workspace back as it was when that task started.
   It changes nothing yet. It prints a pending id, and an approver signs it on the laptop with `agentbox approve <id>`.
@@ -1055,11 +1056,15 @@ The proxy, the keys broker and the git service use it. For a push, the git servi
   On the box, `agentbox egress allow [--agent <name>] <host>:<port>` asks for one agent's list, or for `common.list` with no `--agent`. It prints the pending id that `agentbox approve` takes on the laptop.
   A host already on the agent's lists answers `alreadyAllowed`, with no ask.
 - `agentbox egress remove [--agent <name>] <host>:<port>` takes an entry off at once, with no signature.
+- A task that another agent's task started reaches a host only if every agent above it may reach the host too, by its own list or by `common.list`.
+  Otherwise an agent with a short list could have another agent send its data on.
+  When only an agent above lacks the host, the refusal is `EGRESS_NOT_ALLOWLISTED` with the word `chain`, and nothing that the task asks for changes it.
+  A person opens the host to such a task by adding it to the list of each agent that lacks it.
 - For each connection, the proxy checks the allowlist, gets addresses from rootd and connects.
   It records the connection with auditd before any byte flows.
   The log gets at most one record a minute for each host, with the number of connections.
 - It follows no redirects, and it does not intercept TLS.
-- An open connection lasts only while the agent's lists allow its host.
+- An open connection lasts only while the lists of the task's agent, and of every agent above it, allow its host.
   Every 5 s the proxy reads the lists again.
   It then closes an agent's connections to a host its own list dropped, even if another agent's list still names it.
 - All traffic through the proxy taints the task.
@@ -1072,7 +1077,7 @@ Built today (milestone 5): the proxy and its Go module cache.
 Milestone 7 adds the apps' sockets.
 Each task's socket takes one request per connection.
 A CONNECT to an IP address, an unlisted name or an LLM vendor host is refused before rootd is asked.
-rootd re-checks the agent's list and resolves the name.
+rootd re-checks the lists and resolves the name.
 A private, special-purpose or LAN answer refuses the whole name.
 The proxy dials only rootd's addresses, within one 10 s budget, and auditd acknowledges the task's taint before the tunnel opens.
 A plain HTTP request is refused.
@@ -1096,6 +1101,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 
 - The proxy keeps one store of Go module files for each agent whose allowlist has `proxy.golang.org:443` and `sum.golang.org:443`.
   It is `/var/lib/agentbox/data/cache/<agent>`, a btrfs subvolume with its own size limit, and tasks can't write it.
+  A task that another agent's task started is served only if both hosts are open to it.
 - Inside each task, a filter on `127.0.0.1:8083` is the first `GOPROXY` entry.
   It passes only exact `.info`, `.mod` and `.zip` requests.
   Lists, `@latest`, checksum lookups and private paths get its own `404`, so `go` asks `proxy.golang.org` through the tunnel.
@@ -1310,7 +1316,9 @@ The source is what tainted the workspace first, such as a host or a task of anot
 
 ## The agent bus
 
-**Status:** Designed (milestone 8). The table that keeps each task's prompt, state and answer is built. The claim board (issue #971) and leases (issue #972) come after the bus.
+**Status:** Designed (milestone 8), and built in part: a task can list the box's agents by name (`bus.agents.list`), and rootd's checks of a send, below, are built.
+No task can send work yet. That needs agentboxd's part (issue #33).
+The table that keeps each task's prompt, state and answer is built. The claim board (issue #971) and leases (issue #972) come after the bus.
 
 - Agents hand work to each other over an internal bus.
   Its objects follow the A2A v1 shapes: Task, Message and AgentCard.
@@ -1319,10 +1327,19 @@ The source is what tainted the workspace first, such as a host or a task of anot
 - Humans start top-level tasks through rootd's admin socket.
 - A parent task can send a task to a named agent (`to:`), or post it to a claim board (`skills:`).
   On the board, exactly one agent with the right skill claims it.
-- Limits: at most 4 hops, no cycles, at most 5 children per task, and a 2-hour default deadline.
-  Budgets apply per trace, so a fan-out is capped as a whole.
+- rootd checks the limits of a send itself, because agentboxd reads what agents write and may be compromised:
+  - A chain has at most 4 hops below its first agent.
+  - No agent sends work back to an agent above it. A task may send work to its own agent.
+  - A task has at most 5 children in its whole life. One that ended or was canceled still counts.
+    Only the removal of an agent frees the places of tasks that it hadn't started.
+  - One agent runs at most 8 tasks of the same trace at once. A trace is a first task and everything started below it.
+  - A child's deadline is the one its parent asks for, but never later than the parent's own or 2 hours from now. A send that leaves it less than 10 seconds is refused.
+- A child gets no asks for approval unless its parent gives it some of its own, and they never come back.
+  Only a task in a chain that a person started can give any.
+- Budgets apply per trace, so a fan-out is capped as a whole.
 - For operations with side effects, rights intersect across the whole chain.
   A child can never do more than any of its ancestors.
+  That holds for [the hosts it reaches](#the-proxy) too.
 - rootd records each task's origin and chain.
   agentboxd strips any `agentbox.dev/*` metadata that an agent supplies, so provenance can't be forged that way.
 - Leases give agents mutual exclusion.

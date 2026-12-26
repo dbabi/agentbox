@@ -158,7 +158,7 @@ func TestResolveApp(t *testing.T) {
 		Resolver: fakeDNS{"own.example.com": {a("93.184.215.1")}, "other.example.com": {a("93.184.215.2")}, "common.example.com": {a("93.184.215.3")},
 			"owner.example.com": {a("93.184.215.4")}, "ipv4only.arpa": wka},
 		Route: func(netip.Addr) string { return "" }, Flows: func(netip.Addr, uint16, uint32) (int, error) { return 0, nil },
-		TaskAgent: func(string) (string, bool) { return "", false }}
+		TaskAgents: func(string) []string { return nil }}
 	ask := func(m int, host string) string {
 		if _, _, err := s.ResolveApp(context.Background(), m, Entry{host, 443}); err != nil {
 			r, ok := err.(*Refused)
