@@ -558,6 +558,19 @@ func TestDeployPartFull(t *testing.T) {
 			t.Errorf("%s, full %v: live %v, row %v, want %v", c.call, c.full, g.s.appLive(a), row, first)
 		}
 	}
+
+	// a deploy that finds too little left for a call's own login session makes none: the kernel would end the app for it
+	setPart(t, g.s, a, "75497472", 65<<20)
+	steps := g.stepsNow()
+	g.context(t, "noroom", map[string]string{"run": "#!/bin/sh\necho noroom\n"})
+	_, _, rep := g.approved(t, "web", "noroom")
+	want := "not started, as the app's part of RAM is full (7 of 72 MiB left)"
+	if rep["ok"] != false || rep["reason"] != "EFFECT_FAILED:memory" || rep["error"] != want {
+		t.Errorf("no room for a call: %v, want %q", rep, want)
+	}
+	if got := g.stepsNow(); !slices.Equal(got, steps) || fmt.Sprint(g.appRow(t, "web")) != fmt.Sprint(first) || !g.s.appLive(a) {
+		t.Errorf("no room for a call: live %v, row %v, steps %v", g.s.appLive(a), g.appRow(t, "web"), got[len(steps):])
+	}
 }
 
 // #748: the re-check before the INTENT, which refuses with no INTENT, no build and no M: a context object changed in
@@ -848,6 +861,22 @@ func TestInPart(t *testing.T) {
 		if got != c.want || failWhat(err) != what || c.err != nil && !errors.Is(err, own) {
 			t.Errorf("%s: %q, what %q", c.name, got, failWhat(err))
 		}
+	}
+}
+
+// #926: podman runs as an app only while the app's part has at least 8 MiB left: the login session of the call would
+// otherwise have the kernel end the app. A new app has no slice yet, and no limit.
+func TestCallRoom(t *testing.T) {
+	s, a, ran := &server{}, accounts.App{M: 7}, 0
+	s.cfg.Tasks.Cgroup = t.TempDir()
+	s.podman = func(context.Context, accounts.App, string, io.Writer, ...string) error { ran++; return nil }
+	call := func() error { return s.podmanFn()(context.Background(), a, "", nil, "load") }
+	must(t, call())
+	setPart(t, s, a, "75497472", 64<<20)
+	must(t, call())
+	setPart(t, s, a, "75497472", 64<<20+1)
+	if err := call(); err == nil || err.Error() != "podman load as app-7: not started, as the app's part of RAM is full (7 of 72 MiB left)" || failWhat(err) != "memory" || ran != 2 {
+		t.Errorf("%v, what %q, %d calls ran", err, failWhat(err), ran)
 	}
 }
 

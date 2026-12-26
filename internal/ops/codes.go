@@ -205,10 +205,10 @@ var CodeTable = []CodeDef{
 		Slots: []string{slotWhat}, Remedy: rhuman,
 		WhatRemedy: map[string][]RemedyKind{"image_env": rfix, "image_label": rfix, "image_workdir": rfix, "image_user": rfix, "image_checkpoint": rfix,
 			"image_layers": rfix, "image_config": rfix, "memory": rfix},
-		WhatMsg: map[string]string{"memory": "The app's part of RAM is full, so the kernel ended {op}. Make the app or its build need less, or stop the app and deploy it again."},
+		WhatMsg: map[string]string{"memory": "The app's part of RAM is full, so {op} could not finish. Make the app or its build need less, or stop the app and deploy it again."},
 		Admin:   "agentbox task show",
 		Note: "no effect output; `image_*`: the app's built image failed the image check, so the app keeps its image (#748); " +
-			"`memory`: the kernel ended a process of a deploy, start, restart or rollback, as the app's part of RAM was full (#926)"},
+			"`memory`: a deploy, start, restart or rollback found the app's part of RAM full: the kernel ended a process of it, or rootd started none (#926)"},
 	{Name: "INDETERMINATE", Next: Human, By: floorOnly, HTTP: 500, Msg: "It is unknown whether {op} took effect; a human resolves it.",
 		Remedy: rhuman, Admin: "agentbox op resolve"},
 	{Name: "BATCH_ABORTED", Next: Ask, By: floorOnly, HTTP: 409, Msg: "An earlier member of the batch failed or was refused; {op} never ran.",

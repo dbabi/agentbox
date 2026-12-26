@@ -126,13 +126,17 @@ func stopBuildUnits(a accounts.App, start bool) error {
 	return runFor(2*time.Minute, "systemctl", "--user", "-M", a.User()+"@", "stop", "agentbox-build-*.service")
 }
 
-// podmanFn is how rootd runs podman as an app: each call in the app's part of RAM (inPart).
+// podmanFn is how rootd runs podman as an app: each call in the app's part of RAM (inPart), if that has room for one
+// (callRoom).
 func (s *server) podmanFn() podmanRun {
 	run := s.runPodman
 	if s.podman != nil {
 		run = s.podman
 	}
 	return func(ctx context.Context, a accounts.App, unit string, out io.Writer, args ...string) error {
+		if err := s.callRoom(a); err != nil {
+			return fmt.Errorf("podman %s as %s: %w", args[0], a.User(), err)
+		}
 		return s.inPart(a, func() error { return run(ctx, a, unit, out, args...) })
 	}
 }
@@ -159,8 +163,23 @@ func (s *server) appMem(a accounts.App) (part, left uint64) {
 	return part, part - held
 }
 
-// errPartFull is in the error of an app's step that the kernel ended for its part of RAM: EFFECT_FAILED{memory} (failWhat).
-var errPartFull = errors.New("the kernel ended it, as the app's part of RAM is full")
+// errPartFull is in the error of an app's step that the kernel ended for its part of RAM, or that rootd did not start for it
+// (callRoom): EFFECT_FAILED{memory} (failWhat).
+var errPartFull = errors.New("the app's part of RAM is full")
+
+// minCall is the least that callRoom takes for room.
+const minCall = 8 << 20
+
+// callRoom is nil if app a's part has room for a call into its user manager. For each call, systemd-run -M and systemctl -M
+// open a login session in the app's slice first: two processes that hold some 4 MiB, with the OOM score of the pod's own.
+// With no room for them the kernel would end the biggest process of the slice, the app (#926). podman needs more than minCall
+// anyway.
+func (s *server) callRoom(a accounts.App) error {
+	if part, left := s.appMem(a); part > 0 && left < minCall {
+		return fmt.Errorf("not started, as %w (%d of %d MiB left)", errPartFull, left>>20, part>>20)
+	}
+	return nil
+}
 
 // inPart runs a step of app a that needs memory of the app's part: a podman call, or the start of its pod. The caller has
 // the app's lock (appLockKey). When the step fails and the kernel ended a process of the slice meanwhile because the
@@ -186,7 +205,7 @@ func (s *server) inPart(a accounts.App, step func() error) error {
 	}
 	if now := cgroupKeys(s.appSlice(a), "memory.events"); now["oom"] > before["oom"] && now["oom_kill"] > before["oom_kill"] {
 		part, _ := s.appMem(a)
-		err = fmt.Errorf("%w: %w (%d MiB)", err, errPartFull, part>>20)
+		err = fmt.Errorf("%w: the kernel ended it, as %w (%d MiB)", err, errPartFull, part>>20)
 	}
 	return err
 }
@@ -329,7 +348,7 @@ func (s *server) taskOwner(task string) (int, error) {
 // the recording transaction (deployServe), and the start (appStart), which first removes the entry the deploy dropped. A
 // failed build or serve write keeps the app's image, and a new app whose first build fails keeps its M, failed.
 // Refusals of the image check are EFFECT_FAILED{image_*} to the agent, with the IMAGE_* code in the detail for the
-// human; a podman call that the kernel ended for the app's part of RAM is EFFECT_FAILED{memory} (inPart).
+// human; a deploy that finds the app's part of RAM full is EFFECT_FAILED{memory} (inPart, callRoom).
 func (appDeploy) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	fail := func(d ops.Denial, err error) effectOut {
 		log.Printf("pending %s: app.deploy: %v", id, err)
@@ -515,6 +534,9 @@ func (s *server) buildApp(id string, a accounts.App, p pendingP) (string, error)
 		return "", err
 	}
 	podman, dir := s.podmanFn(), s.appImages(a)
+	if err := s.callRoom(a); err != nil {
+		return "", err
+	}
 	if err := s.stopBuildsFn()(a, true); err != nil {
 		return "", fmt.Errorf("stopping %s's leftover builds: %v", a.User(), err)
 	}
