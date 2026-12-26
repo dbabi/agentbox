@@ -318,8 +318,8 @@ func TestReviewGitMoves(t *testing.T) {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		for i := range c.want {
-			if strings.Contains(c.want[i], "STASH") {
-				c.want[i] = strings.Replace(c.want[i], "STASH", gitIn(t, snap, "rev-parse", "stash"), 1)
+			if head, tail, ok := strings.Cut(c.want[i], "STASH"); ok { // no other row asks git for a stash, which it may lack
+				c.want[i] = head + gitIn(t, snap, "rev-parse", "stash") + tail
 			}
 		}
 		moves := int64(len(c.want))
