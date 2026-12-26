@@ -498,10 +498,10 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 		si.chain, si.trace, si.deadline, si.asks = []string{"human:" + human, "agent:" + agent}, ids.New(ids.Trace), dl, asks
 	case strings.HasPrefix(origin, "parent:"):
 		p := origin[7:]
-		var pchain, ptrace string
+		var pagent, pchain, ptrace string
 		var pdl int64
 		var ended sql.NullInt64
-		if err := t.db.QueryRow(`SELECT chain, trace, deadline, ended_at FROM task_registry WHERE task=?`, p).Scan(&pchain, &ptrace, &pdl, &ended); err != nil {
+		if err := t.db.QueryRow(`SELECT agent, chain, trace, deadline, ended_at FROM task_registry WHERE task=?`, p).Scan(&pagent, &pchain, &ptrace, &pdl, &ended); err != nil {
 			return si, "no_parent"
 		}
 		if ended.Valid {
@@ -522,7 +522,7 @@ func (t *tasks) provenance(id, agent, origin string, b budgets.Budgets) (startIn
 			log.Printf("task.start %s: the parent's taint: %v", id, err)
 			return si, "audit_unavailable"
 		}
-		si.source = "parent:" + p
+		si.source = "bus:" + pagent + ":" + p // the form that a read from the bus gives its reader's taint (#949)
 	default:
 		return si, "bad_origin"
 	}

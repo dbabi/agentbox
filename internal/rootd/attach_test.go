@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/audit"
@@ -82,8 +83,10 @@ func listed(t *testing.T, s *server, sock string) []liveRow {
 // is skipped, as task.start skips it. #531: so is a register that is refused, or that gets no answer in sessionSvcWait,
 // as from a broker that can't start: the session goes on without that socket, and openSession names it. #370: the hash
 // of the Claude login a session uses goes to keys alone, in the register and in task.list_live, so a keys that restarts
-// still asks for it.
-func TestSessionSockets(t *testing.T) {
+// still asks for it. The test's clock moves only while every goroutine waits, so no answer is late on a busy machine.
+func TestSessionSockets(t *testing.T) { synctest.Test(t, testSessionSockets) }
+
+func testSessionSockets(t *testing.T) {
 	r := newRig(t)
 	f := &fakeSvcs{}
 	var dirs []string
@@ -152,18 +155,17 @@ func TestSessionSockets(t *testing.T) {
 	r.t.closeSession(id)
 
 	f.reset()
-	saved := sessionSvcWait
-	defer func() { sessionSvcWait = saved }()
-	sessionSvcWait = 50 * time.Millisecond
 	f.refuse, f.hang, f.held = "", "keys", make(chan struct{})
+	answer := sync.OnceFunc(func() { close(f.held) })
+	defer answer() // a check that fails must not leave keys' calls waiting: synctest panics on them
 	id = ids.New(ids.Session)
 	t0 := time.Now()
 	missing, err := r.t.openSession(id, "claude", "")
-	if err != nil || !slices.Equal(missing, []string{"keys register: no answer in 50ms"}) || time.Since(t0) > 5*time.Second {
+	if err != nil || !slices.Equal(missing, []string{"keys register: no answer in 5s"}) || time.Since(t0) >= 2*sessionSvcWait {
 		t.Fatalf("a register that keys never answers: %q %v after %v", missing, err, time.Since(t0))
 	}
 	r.t.closeSession(id) // keys' revoke gets no answer either: the close waits for it no longer than the register did
-	close(f.held)
+	answer()
 	if want := []string{"proxy register " + id, "keys register " + id, "proxy revoke " + id, "keys revoke " + id}; !slices.Equal(f.log(), want) {
 		t.Fatalf("calls %q, want %q", f.log(), want)
 	}

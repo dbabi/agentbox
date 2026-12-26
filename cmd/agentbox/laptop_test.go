@@ -315,6 +315,55 @@ func TestLaptopSummary(t *testing.T) {
 	}
 }
 
+// #951: the page of a tainted task's push says after the footer which workspace is tainted, by the approval's own epochs, and
+// which command clears it; no other page has that line. A task that another agent's task started also has that agent's
+// workspace in its set. The line changes nothing that is signed: with it or without it, the signature is over the same H.
+func TestLaptopPushReview(t *testing.T) {
+	r := newRig(t)
+	ps, _ := replyBatch()
+	push := func(epochs map[string]int64) approval.P {
+		p := ps[0]
+		epochs["task:"+p.Task] = 1
+		p.TaintEpochs = epochs
+		return p
+	}
+	own := push(map[string]int64{"workspace:claude#3": 7})
+	pr, plain := prP()
+	pr.TaintEpochs = own.TaintEpochs
+	const review = "workspace:claude#3 is tainted, so no push policy covers this push. To clear it, on the box: agentbox taint review claude\n"
+	for _, c := range []struct {
+		name    string
+		p       approval.P
+		plain   map[string]string
+		tainted bool
+		summary string
+	}{
+		{"a tainted task's push", own, map[string]string{}, true, render.TaintedLine + "\n" + review},
+		{"a clean task's push", own, map[string]string{}, false, ""},
+		{"a tainted task's gh.pr.create", pr, plain, true, render.TaintedLine + "\n"},
+		{"a push of a task that codex started", push(map[string]int64{"workspace:claude#3": 1, "workspace:codex#4": 5, "task:task_01JF0000000000000000000001": 1}),
+			map[string]string{}, true, render.TaintedLine + "\n" + review},
+		{"  ... whose own workspace was never tainted", push(map[string]int64{"workspace:claude#3": 0, "workspace:codex#4": 5}), map[string]string{}, true,
+			render.TaintedLine + "\n"},
+	} {
+		r.set("get", getLine(t, c.p, c.plain, func(m map[string]any) { m["label"], m["tainted"] = nil, c.tainted }))
+		out, stderr, _, err := r.run("yes\n", laptopArgv...)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s\n%s", c.name, err, out, stderr)
+		}
+		doc, d := shown(t, c.p, c.plain)
+		if w := unwrap(doc) + c.summary + d.Prompts[0].Label + ": " + approved(pendingID); unwrap(out) != w {
+			t.Errorf("%s: stdout:\n%s\nwant\n%s", c.name, out, w)
+		}
+		if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, c.p)), []ssh.PublicKey{r.pub}); err != nil || i != 0 {
+			t.Errorf("%s: the signature is not over H: %d, %v", c.name, i, err)
+		}
+	}
+}
+
+// unwrap undoes the pager's wrapping of its long lines.
+func unwrap(s string) string { return strings.ReplaceAll(s, "\n  | ", "") }
+
 // #352: the checks before anything is shown. Each edit of the reply is refused with its word; none runs ssh-keygen or
 // a second ssh, shows anything or writes a heads line.
 func TestLaptopRefusals(t *testing.T) {
