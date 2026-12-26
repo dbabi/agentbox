@@ -184,6 +184,9 @@ func FuzzCall(f *testing.F) {
 		if r.Error != nil && r.Error.Message == ops.ExfilCanary.String() && fwd == nil && ran {
 			t.Fatalf("%s: the handler ran, and the task got %s", line, out)
 		}
+		if r.Result != nil && q.Method == "task.result" && len(stops) != 1 {
+			t.Fatalf("%s: rootd got %v, and the task %s", line, stops, out)
+		}
 		if kept := row(t, s, "T1"); (kept.Result != nil) != (len(stops) == 1) || (kept.Ended != 0) != (len(stops) == 1) || len(stops) > 1 {
 			t.Fatalf("%s: the row is %s with the result %s, sent %v", line, kept.State, kept.Result, stops)
 		} else if len(stops) == 1 {

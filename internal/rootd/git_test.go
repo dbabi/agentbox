@@ -1067,15 +1067,16 @@ func TestLateCanaryHit(t *testing.T) {
 			}
 		default:
 			end()
+			refused := false
 			g.s.audit = func(r map[string]any) error {
-				if r["subject"] == ws {
-					g.s.audit = audited
+				if r["subject"] == ws && !refused {
+					refused = true
 					return &audit.NACK{Code: audit.CodeDiskFull}
 				}
 				return audited(r)
 			}
-			if r := hit(); r["ok"] == true {
-				t.Errorf("the task ends %s: %v", when, r)
+			if r := hit(); r["reason"] != "unavailable" || !refused { // no_task would end agentboxd's tries
+				t.Errorf("the task ends %s: %v, refused: %v", when, r, refused)
 			}
 		}
 		if r := hit(); r["ok"] != true {

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1208,26 +1209,16 @@ func TestOwnMiss(t *testing.T) {
 	})
 	missFloor = 200 * time.Millisecond
 	tk := addTask(t, s, reader)
-	var mu sync.Mutex
-	var overruns []map[string]any
+	var overruns atomic.Int32
 	l.set(func(rec map[string]any, send func() error) error {
 		if err := send(); err != nil {
 			t.Errorf("auditd refuses %v: %v", rec, err)
 		}
-		mu.Lock()
-		defer mu.Unlock()
 		if rec["type"] == "PAD_OVERRUN" {
-			overruns = append(overruns, rec)
+			overruns.Add(1)
 		}
 		return nil
 	})
-	seen := func() []map[string]any {
-		time.Sleep(20 * time.Millisecond) // each goes out behind its reply
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(overruns)
-	}
-	late := 0
 	var slow time.Duration
 	refuse := func(c ops.Code, what string) ownFunc {
 		return func(o *ownCall) (any, *ops.Denial) {
@@ -1262,9 +1253,6 @@ func TestOwnMiss(t *testing.T) {
 			if got[i], took = ask(c.op, params); took < missFloor || took > missFloor+5*time.Second || passes != 1 || ran != c.ran {
 				t.Errorf("%s, %s: after %v and %d Cedar passes, the handler ran %d times", c.name, params, took, passes, ran)
 			}
-			if took >= missFloor+padLate { // a busy host's
-				late++
-			}
 		}
 		if got[0] != got[1] || !strings.Contains(got[0], `"NOT_FOUND_OR_NOT_OWNED"`) || !strings.Contains(got[0], `"by":"`+c.by+`"`) {
 			t.Errorf("%s: a missing item gets\n%s\nand another agent's\n%s", c.name, got[0], got[1])
@@ -1280,30 +1268,36 @@ func TestOwnMiss(t *testing.T) {
 	if held {
 		t.Error("a BUS_REFUSED is held as a miss is")
 	}
-	lines, _ := os.ReadFile(pad)
-	if n := strings.Count(string(lines), "\n"); n != 4 || strings.Contains(string(lines), "BUS_REFUSED") {
-		t.Errorf("the pad log after four misses:\n%s", lines)
-	}
 	s.hold(ops.Denial{}, "ask.quote", time.Now().Add(-time.Minute))
-	before := len(seen())
-	if before > late {
-		t.Errorf("PAD_OVERRUN %v, after %d late misses", overruns, late)
-	}
 	slow = 210 * time.Millisecond
 	if b, took := ask("bus.inbox.ack", `{"messageId":"msg_01JF0000000000000000000001"}`); took < slow || !strings.Contains(b, `"NOT_FOUND_OR_NOT_OWNED"`) {
 		t.Errorf("a miss that is late: %s after %v", b, took)
 	}
-	eventually(t, "auditd has the PAD_OVERRUN", func() bool { return len(seen()) > before })
-	recs := l.chain(t, "PAD_OVERRUN")
-	if ms, _ := recs[len(recs)-1]["ms"].(float64); len(recs) != before+1 || ms < 10 || recs[len(recs)-1]["op"] != "bus.inbox.ack" || recs[len(recs)-1]["code"] != "NOT_FOUND_OR_NOT_OWNED" {
-		t.Errorf("PAD_OVERRUN %v", recs)
+	// the pad log has the four misses, the quote and the late miss. On a busy host more of them can be late
+	lines, _ := os.ReadFile(pad)
+	want, late := []string{"bus.task.get", "bus.task.get", "bus.inbox.ack", "bus.inbox.ack", "ask.quote", "bus.inbox.ack"}, int32(0)
+	least := map[int]float64{4: 60000, 5: 210}
+	var got []string
+	for i, l := range strings.Split(strings.TrimSuffix(string(lines), "\n"), "\n") {
+		var op, code string
+		var ms float64
+		if fmt.Sscan(l, &op, &code, &ms); (code == "ok") != (op == "ask.quote") || code != "ok" && code != "NOT_FOUND_OR_NOT_OWNED" || ms < max(least[i], 200) {
+			t.Errorf("line %d of the pad log: %s", i, l)
+		}
+		if got = append(got, op); code != "ok" && ms > 205 {
+			late++
+		}
 	}
-	lines, _ = os.ReadFile(pad)
-	all := strings.Split(strings.TrimSuffix(string(lines), "\n"), "\n")
-	var op, code string
-	var ms float64
-	if fmt.Sscan(all[len(all)-1], &op, &code, &ms); len(all) != 6 || !strings.HasPrefix(all[4], "ask.quote ok 60000.") || op != "bus.inbox.ack" ||
-		code != "NOT_FOUND_OR_NOT_OWNED" || ms < 210 {
-		t.Errorf("the pad log after it:\n%s", lines)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the pad log:\n%s", lines)
+	}
+	eventually(t, "auditd has a PAD_OVERRUN of each late miss", func() bool { return overruns.Load() >= late })
+	time.Sleep(20 * time.Millisecond) // for one too many
+	recs := l.chain(t, "PAD_OVERRUN")
+	if !slices.ContainsFunc(recs, func(r map[string]any) bool {
+		ms, _ := r["ms"].(float64)
+		return ms >= 10 && r["op"] == "bus.inbox.ack" && r["code"] == "NOT_FOUND_OR_NOT_OWNED"
+	}) || len(recs) != int(late) {
+		t.Errorf("PAD_OVERRUN %v, after %d late misses", recs, late)
 	}
 }
