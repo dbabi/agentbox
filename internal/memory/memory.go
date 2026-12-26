@@ -1,0 +1,279 @@
+// Package memory is shared memory (ARCHITECTURE.md §8): facts that a task writes and that a later one finds by their words.
+// They are in memory.db, which only agentboxd opens: no task and no attach session has the file. agentboxd's gate decides
+// which facts are active. The others wait in quarantine, where no read finds them, until a human releases them.
+package memory
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"agentbox/internal/bus"
+	"agentbox/internal/ops"
+)
+
+// schema is memory.db's one table. Times are Unix ms, and a higher n is newer. n counts the facts of every agent, so it
+// never leaves this package. The first two indexes keep the time of a read or a write from showing how many facts others
+// have. There is no index of the text: each search builds its own (search.go).
+const schema = `
+CREATE TABLE IF NOT EXISTS facts(
+  n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('quarantined','active','forgotten')),
+  taint INTEGER NOT NULL CHECK(taint IN (0,1)), author TEXT NOT NULL, first TEXT NOT NULL, approved_by TEXT, expires_at INTEGER,
+  title TEXT NOT NULL, body TEXT NOT NULL, meta TEXT NOT NULL CHECK(json_valid(meta)),
+  created_at INTEGER NOT NULL, changed_at INTEGER NOT NULL, ws_subject TEXT, ws_epoch INTEGER,
+  CHECK((ws_subject IS NULL) = (ws_epoch IS NULL)),
+  CHECK(ws_epoch IS NULL OR (taint = 1 AND scope LIKE 'agent/%' AND ws_subject LIKE 'workspace:%')),
+  CHECK(state <> 'active' OR approved_by IS NOT NULL
+    OR (scope = 'agent/' || author AND (taint = 0 OR ws_epoch IS NOT NULL)))) STRICT;
+CREATE INDEX IF NOT EXISTS facts_scope ON facts(scope, state);
+CREATE INDEX IF NOT EXISTS facts_author ON facts(author, first);
+CREATE INDEX IF NOT EXISTS facts_ws ON facts(ws_subject, ws_epoch) WHERE ws_epoch IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS facts_taint BEFORE UPDATE OF taint ON facts WHEN NEW.taint <> OLD.taint
+  BEGIN SELECT RAISE(ABORT, 'taint never changes'); END;
+`
+
+// The states of a fact.
+const (
+	Active      = "active"
+	Quarantined = "quarantined"
+	Forgotten   = "forgotten"
+)
+
+// Fact is one row of facts. An empty string or 0 is NULL.
+type Fact struct {
+	n           int64
+	ID          string
+	Scope       string // project/<p>, agent/<name>#<N>, or agent/<name> for what another agent sent there
+	State       string
+	Tainted     bool   // its writer was, or may have been
+	Author      string // <name>#<N>
+	First       string // the name of the first agent in the chain of the writer's task
+	ApprovedBy  string // who released it
+	Expires     int64
+	Title, Body string
+	Meta        Meta
+	Created     int64
+	Changed     int64  // the last change of State
+	BoundTo     string // the workspace whose taint epoch BoundEpoch the fact belongs to
+	BoundEpoch  int64
+}
+
+// Bound reports whether f belongs to one taint epoch of a workspace. Such a fact is tainted, but only tasks of that
+// workspace and epoch can read it, and they are tainted by it already.
+func (f Fact) Bound() bool { return f.BoundTo != "" }
+
+// Meta says where a fact comes from. OpID is that of its last write or forget, so that agentboxd can tell after a crash
+// whether an operation took place (Holds).
+type Meta struct {
+	Task  string   `json:"task"`
+	Trace string   `json:"trace"`
+	Chain []string `json:"chain"`
+	OpID  string   `json:"opId"`
+}
+
+// Store is memory.db.
+type Store struct {
+	path string
+	mu   sync.Mutex
+	db   *bus.DB // nil until the file has opened
+}
+
+// Open is the store in the file at path. An error says why that can't be opened now. The Store is there all the same, and
+// each use of it tries once more.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path}
+	_, err := s.open()
+	return s, err
+}
+
+func (s *Store) open() (*bus.DB, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db != nil {
+		return s.db, nil
+	}
+	// what a delete frees is overwritten, and no text gets into a temporary file
+	db, err := bus.Open(s.path, "secure_delete=ON", "temp_store=MEMORY")
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(schema); return err }); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.db = db
+	return db, nil
+}
+
+// Close closes the file, if it is open.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// Used is what the limits on a write count: the facts that its task has stored, those of its author and the first agent of
+// its chain, with the bytes of their titles and bodies, and the bytes of the file in use. A fact counts in every state.
+type Used struct{ Task, Rows, Bytes, File int64 }
+
+// Limits are those that count for more than the task. Rows and Bytes hold for the pair of author and first agent, so work
+// that another agent sent uses up a count of its own.
+type Limits struct{ Rows, Bytes, File int64 }
+
+// Cap is a limit that one more fact would pass: a what of CAP_REACHED, and its number.
+type Cap struct {
+	What  string
+	Limit int64
+}
+
+// Cap is the first limit that one more fact with size bytes of title and body would pass, or nil. Without l only the
+// task's own limit counts.
+func (u Used) Cap(size int, l *Limits) *Cap {
+	switch {
+	case u.Task >= ops.MaxTaskFacts:
+		return &Cap{"memory_writes_task", ops.MaxTaskFacts}
+	case l == nil:
+	case u.Rows >= l.Rows:
+		return &Cap{"memory_rows", l.Rows}
+	case u.Bytes+int64(size) > l.Bytes:
+		return &Cap{"memory_bytes", l.Bytes}
+	case u.File >= l.File:
+		return &Cap{"memory_bytes", l.File}
+	}
+	return nil
+}
+
+// Used counts for a write by task, one of author with the first agent first in its chain.
+func (s *Store) Used(author, first, task string) (Used, error) {
+	db, err := s.open()
+	if err != nil {
+		return Used{}, err
+	}
+	return used(db, db.Read(), author, first, task)
+}
+
+func used(db *bus.DB, q bus.Row, author, first, task string) (u Used, err error) {
+	if u.File, err = db.InUse(); err != nil {
+		return u, err
+	}
+	err = q.QueryRow(`SELECT count(*), coalesce(sum(octet_length(title) + octet_length(body)), 0), coalesce(sum(json_extract(meta, '$.task') = ?), 0)
+		FROM facts WHERE author = ? AND first = ?`, task, author, first).Scan(&u.Rows, &u.Bytes, &u.Task)
+	return u, err
+}
+
+// Put stores f as the newest fact, unless it would pass a limit: then it stores nothing and returns that. It counts again,
+// because two tasks of one agent can write at once.
+func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
+	db, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	meta, err := json.Marshal(f.Meta)
+	if err != nil {
+		return nil, err
+	}
+	var full *Cap
+	err = db.Write(context.Background(), func(tx *sql.Tx) error {
+		u, err := used(db, tx, f.Author, f.First, f.Meta.Task)
+		if err != nil {
+			return err
+		}
+		if full = u.Cap(len(f.Title)+len(f.Body), &l); full != nil {
+			return nil
+		}
+		_, err = tx.Exec(`INSERT INTO facts(id, scope, state, taint, author, first, approved_by, expires_at, title, body, meta, created_at, changed_at,
+			ws_subject, ws_epoch) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,0),?,?,?,?,?,nullif(?,''),?)`,
+			f.ID, f.Scope, f.State, f.Tainted, f.Author, f.First, f.ApprovedBy, f.Expires, f.Title, f.Body, string(meta), f.Created, f.Changed,
+			f.BoundTo, sql.NullInt64{Int64: f.BoundEpoch, Valid: f.Bound()})
+		return err
+	})
+	return full, err
+}
+
+// Forget has f, which Find returned, say that op forgot it. The row stays, and its binding. false: r can't read it any more.
+func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
+	db, err := s.open()
+	if err != nil {
+		return false, err
+	}
+	var n int64
+	err = db.Write(context.Background(), func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE facts SET state = 'forgotten', changed_at = :now_ms, meta = json_set(meta, '$.opId', :op)
+			WHERE n = :n AND `+readable, r.args(sql.Named("n", f.n), sql.Named("op", op))...)
+		if err == nil {
+			n, err = res.RowsAffected()
+		}
+		return err
+	})
+	return n == 1 && err == nil, err
+}
+
+// Holds reports whether op is the last operation that wrote or forgot some fact.
+// shortcut: it reads the whole table, once for each operation that a crash cut short; an index on the id if a start with a
+// large memory.db ever takes too long.
+func (s *Store) Holds(op string) (held bool, err error) {
+	db, err := s.open()
+	if err != nil {
+		return false, err
+	}
+	err = db.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE json_extract(meta, '$.opId') = ?)`, op).Scan(&held)
+	return held, err
+}
+
+// Sweep deletes each fact that was quarantined or forgotten, or that expired, more than ops.KeepFactDays before now. It
+// leaves those with a binding. bus.DB.Sweep says when a sweep deletes nothing.
+func (s *Store) Sweep(now time.Time) error {
+	db, err := s.open()
+	if err != nil {
+		return err
+	}
+	return drop(func(f func(*sql.Tx) error) error { return db.Sweep(now, f) },
+		`ws_epoch IS NULL AND (expires_at < :old OR state <> 'active' AND changed_at < :old)`,
+		sql.Named("old", now.Add(-ops.KeepFactDays*24*time.Hour).UnixMilli()))
+}
+
+// Retire deletes the facts in the scope of a removed agent: its own, and those that others sent to its name. executor is
+// <agent>#<N>. What it wrote elsewhere stays.
+func (s *Store) Retire(agent, executor string) error {
+	db, err := s.open()
+	if err != nil {
+		return err
+	}
+	return drop(func(f func(*sql.Tx) error) error { return db.Write(context.Background(), f) },
+		`scope IN ('agent/' || :agent, 'agent/' || :executor)`, sql.Named("agent", agent), sql.Named("executor", executor))
+}
+
+// drop deletes the facts that meet cond, at most dropStep in each transaction that write runs. SQLite overwrites what it
+// frees, all of that goes through the WAL, and only a commit lets the WAL start over.
+func drop(write func(func(*sql.Tx) error) error, cond string, args ...any) error {
+	const dropStep = 256
+	last, n := int64(0), dropStep
+	for n == dropStep {
+		n = 0
+		if err := write(func(tx *sql.Tx) error {
+			rows, err := tx.Query(`DELETE FROM facts WHERE n IN (SELECT n FROM facts WHERE n > :last AND `+cond+` ORDER BY n LIMIT :step) RETURNING n`,
+				append(args, sql.Named("last", last), sql.Named("step", dropStep))...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for ; rows.Next(); n++ {
+				var x int64
+				if err := rows.Scan(&x); err != nil {
+					return err
+				}
+				last = max(last, x)
+			}
+			return rows.Err()
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

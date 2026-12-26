@@ -1,0 +1,777 @@
+package memory
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"agentbox/internal/bus"
+	"agentbox/internal/ids"
+	"agentbox/internal/ops"
+)
+
+const (
+	day   = 24 * time.Hour
+	own   = "agent/claude#1"
+	ws    = "workspace:claude#1"
+	large = 1 << 40
+)
+
+// free is limits that no test reaches by accident.
+var free = Limits{Rows: large, Bytes: large, File: large}
+
+// t0 is the time at which most facts of these tests are written.
+var t0 = time.Date(2026, 12, 24, 19, 0, 0, 0, time.UTC)
+
+func open(t testing.TB) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func exec(t testing.TB, s *Store, q string, args ...any) error {
+	t.Helper()
+	return s.db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(q, args...); return err })
+}
+
+// a is an active fact of claude#1 in its own scope, as a clean task writes it at t0, changed by set.
+func a(set ...func(*Fact)) Fact {
+	f := Fact{ID: ids.New(ids.Fact), Scope: own, State: Active, Author: "claude#1", First: "claude", Title: "t", Body: "b",
+		Meta: Meta{Task: ids.New(ids.Task), OpID: ids.New(ids.Op)}, Created: t0.UnixMilli(), Changed: t0.UnixMilli()}
+	for _, g := range set {
+		g(&f)
+	}
+	return f
+}
+
+func put(t testing.TB, s *Store, f Fact) Fact {
+	t.Helper()
+	if full, err := s.Put(f, free); err != nil || full != nil {
+		t.Fatalf("put: %v, %v", full, err)
+	}
+	return f
+}
+
+// Changes of a fact.
+func says(title, body string) func(*Fact) { return func(f *Fact) { f.Title, f.Body = title, body } }
+func in(scope string) func(*Fact)         { return func(f *Fact) { f.Scope = scope } }
+func quarantined(f *Fact)                 { f.State = Quarantined }
+func tainted(f *Fact)                     { f.Tainted = true }
+func released(f *Fact)                    { f.ApprovedBy = "boxadmin:ssh" }
+func bound(epoch int64) func(*Fact) {
+	return func(f *Fact) { f.Tainted, f.BoundTo, f.BoundEpoch = true, ws, epoch }
+}
+
+// reads is the bodies that r gets of scope.
+func reads(t testing.TB, s *Store, scope string, r Reader, query string) []string {
+	t.Helper()
+	return bodies(read(t, s, scope, r, query))
+}
+
+func read(t testing.TB, s *Store, scope string, r Reader, query string) Page {
+	t.Helper()
+	p, err := s.Read(context.Background(), scope, r, query)
+	if err != nil {
+		t.Fatalf("a read of %s for %.60q: %v", scope, query, err)
+	}
+	return p
+}
+
+func bodies(p Page) (out []string) {
+	for _, f := range p.Facts {
+		out = append(out, f.Body)
+	}
+	return out
+}
+
+// #34: the table takes a good row and refuses each that differs from it in one value. The check that each refusal names is
+// its own, so none hides behind another. A fact's taint never changes, and nothing else keeps a fact from a change.
+func TestTable(t *testing.T) {
+	s := open(t)
+	cols := []string{"id", "scope", "state", "taint", "author", "first", "approved_by", "expires_at", "title", "body", "meta", "created_at", "changed_at", "ws_subject", "ws_epoch"}
+	insert := func(set map[string]any) error {
+		row := map[string]any{"id": ids.New(ids.Fact), "scope": own, "state": Active, "taint": 0, "author": "claude#1", "first": "claude", "approved_by": nil,
+			"expires_at": nil, "title": "t", "body": "b", "meta": "{}", "created_at": 1, "changed_at": 1, "ws_subject": nil, "ws_epoch": nil}
+		for k, v := range set {
+			row[k] = v
+		}
+		vals := make([]any, len(cols))
+		for i, c := range cols {
+			vals[i] = row[c]
+		}
+		return exec(t, s, `INSERT INTO facts(`+strings.Join(cols, ",")+`) VALUES(?`+strings.Repeat(",?", len(cols)-1)+`)`, vals...)
+	}
+	shared := map[string]any{"scope": "project/site", "approved_by": "boxadmin:ssh"}
+	boundTo := map[string]any{"taint": 1, "ws_subject": ws, "ws_epoch": 7}
+	for _, c := range []struct {
+		name string
+		good map[string]any
+		bad  map[string]any // what differs
+		want string         // of the refusal
+	}{
+		{"a state that there isn't", nil, map[string]any{"state": "released"}, "CHECK constraint failed: state IN"},
+		{"a taint of 2", map[string]any{"state": Quarantined}, map[string]any{"taint": 2}, "CHECK constraint failed: taint IN"},
+		{"meta that is no JSON", nil, map[string]any{"meta": "{"}, "CHECK constraint failed: json_valid(meta)"},
+		{"no title", nil, map[string]any{"title": nil}, "NOT NULL constraint failed: facts.title"},
+		{"a time as text", nil, map[string]any{"created_at": "now"}, "cannot store TEXT value in INTEGER column facts.created_at"},
+		{"an active tainted fact that nobody released", nil, map[string]any{"taint": 1}, "state <> 'active' OR approved_by"},
+		{"an active fact in a project that nobody released", shared, map[string]any{"approved_by": nil}, "state <> 'active' OR approved_by"},
+		{"an active fact in another agent's scope", nil, map[string]any{"scope": "agent/claude#2"}, "state <> 'active' OR approved_by"},
+		{"a workspace without its epoch", boundTo, map[string]any{"ws_epoch": nil}, "(ws_subject IS NULL) = (ws_epoch IS NULL)"},
+		{"an epoch without its workspace", boundTo, map[string]any{"ws_subject": nil}, "(ws_subject IS NULL) = (ws_epoch IS NULL)"},
+		{"a binding of a clean fact", boundTo, map[string]any{"taint": 0}, "ws_epoch IS NULL OR (taint = 1"},
+		{"a binding in a project", boundTo, map[string]any{"scope": "project/site", "approved_by": "boxadmin:ssh"}, "ws_epoch IS NULL OR (taint = 1"},
+		{"a binding to a branch", boundTo, map[string]any{"ws_subject": "ref:claude/site:refs/heads/x"}, "ws_epoch IS NULL OR (taint = 1"},
+	} {
+		if err := insert(c.good); err != nil {
+			t.Errorf("%s: the good row: %v", c.name, err)
+		}
+		bad := map[string]any{}
+		for _, m := range []map[string]any{c.good, c.bad} {
+			for k, v := range m {
+				bad[k] = v
+			}
+		}
+		if err := insert(bad); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	id := ids.New(ids.Fact)
+	if err := errors.Join(insert(map[string]any{"id": id}), exec(t, s, `UPDATE facts SET taint = 0, state = 'forgotten' WHERE id = ?`, id)); err != nil {
+		t.Errorf("a change that leaves the taint: %v", err)
+	}
+	if err := insert(map[string]any{"id": id}); err == nil || !strings.Contains(err.Error(), "UNIQUE constraint failed: facts.id") {
+		t.Errorf("an id twice: %v", err)
+	}
+	if err := exec(t, s, `UPDATE facts SET taint = 1 WHERE id = ?`, id); err == nil || !strings.Contains(err.Error(), "taint never changes") {
+		t.Errorf("a change of the taint: %v", err)
+	}
+}
+
+// #34: a file that is no database, a directory that isn't there and a setting that reads back wrong each leave a store
+// that fails every use, and says why. Once the file can be opened, the same store works.
+func TestOpenLater(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("damaged.db", []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path, want string
+		mend       func() error
+	}{
+		{"damaged.db", "damaged.db is damaged", func() error { return os.Rename("damaged.db", "moved") }},
+		{"none/memory.db", "agentbox reconcile", func() error { return os.Mkdir("none", 0o700) }},
+		{":memory:", "journal_mode is memory", nil}, // SQLite has no WAL for a database in memory
+	} {
+		s, err := Open(c.path)
+		if s == nil || err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s: a store %v, %v, want %q", c.path, s != nil, err, c.want)
+		}
+		if wrong := errors.Is(err, bus.ErrSetting); wrong != (c.path == ":memory:") {
+			t.Errorf("%s: %v is about a setting: %v", c.path, err, wrong)
+		}
+		uses := map[string]func() error{
+			"Used":   func() error { _, err := s.Used("claude#1", "claude", "task_1"); return err },
+			"Put":    func() error { _, err := s.Put(a(), free); return err },
+			"Find":   func() error { _, err := s.Find("fact_1", own, Reader{Now: t0}); return err },
+			"Read":   func() error { _, err := s.Read(context.Background(), own, Reader{Now: t0}, ""); return err },
+			"Forget": func() error { _, err := s.Forget(Fact{}, Reader{Now: t0}, "op_1"); return err },
+			"Holds":  func() error { _, err := s.Holds("op_1"); return err },
+			"Sweep":  func() error { return s.Sweep(t0) },
+			"Retire": func() error { return s.Retire("claude", "claude#1") },
+		}
+		for name, use := range uses {
+			if err := use(); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s: %s: %v, want %q", c.path, name, err, c.want)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Errorf("%s: %v", c.path, err)
+		}
+		if c.mend == nil {
+			continue
+		}
+		if err := c.mend(); err != nil {
+			t.Fatal(err)
+		}
+		for name, use := range uses {
+			if err := use(); err != nil {
+				t.Errorf("%s, once it can be opened: %s: %v", c.path, name, err)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// #34: each limit counts in the transaction that stores the fact: the last fact that fits is stored, and the next one gets
+// the limit's name and number. Facts count in every state, for the pair of author and first agent, and by the bytes of
+// their UTF-8 also past a NUL. A new process counts the same.
+func TestLimits(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "memory.db")
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	task := func(id string) func(*Fact) { return func(f *Fact) { f.Meta.Task = id } }
+	sent := func(f *Fact) { f.First = "codex" }
+	other := func(f *Fact) { f.Author, f.Scope = "codex#2", "agent/codex#2" }
+	text := "\x00é" // 3 bytes, and 2 characters
+	put(t, s, a(says("t", text), task("task_1")))
+	put(t, s, a(says("t", text), task("task_1"), quarantined, tainted, in("project/site")))
+	put(t, s, a(says("t", text), task("task_2"), func(f *Fact) { f.State = Forgotten }))
+	put(t, s, a(says("t", text), task("task_3"), sent))
+	put(t, s, a(says("t", text), task("task_1"), other))
+	want := Used{Task: 2, Rows: 3, Bytes: 12}
+	for _, name := range []string{"the first process", "the next one"} {
+		u, err := s.Used("claude#1", "claude", "task_1")
+		if u.File == 0 || err != nil {
+			t.Fatalf("%s: %+v, %v", name, u, err)
+		}
+		u.File = 0
+		if u != want {
+			t.Errorf("%s counts %+v, want %+v", name, u, want)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Open(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := s.Used("claude#1", "claude", "task_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		l    Limits
+		want *Cap
+	}{
+		{"the fourth of 4 facts", Limits{4, large, large}, nil},
+		{"the fifth", Limits{4, large, large}, &Cap{"memory_rows", 4}},
+		{"the 20th of 20 bytes", Limits{large, 20, large}, nil},
+		{"the 24th", Limits{large, 23, large}, &Cap{"memory_bytes", 23}},
+		{"a file that is full", Limits{large, large, u.File}, &Cap{"memory_bytes", u.File}},
+	} {
+		full, err := s.Put(a(says("t", text), task("task_9")), c.l)
+		if err != nil || (full == nil) != (c.want == nil) || full != nil && *full != *c.want {
+			t.Errorf("%s: %v, %v, want %v", c.name, full, err, c.want)
+		}
+	}
+	for i := range ops.MaxTaskFacts - 2 {
+		if full, err := s.Put(a(task("task_1")), free); full != nil || err != nil {
+			t.Fatalf("fact %d of its task: %v, %v", i+3, full, err)
+		}
+	}
+	if full, err := s.Put(a(task("task_1")), free); err != nil || full == nil || *full != (Cap{"memory_writes_task", ops.MaxTaskFacts}) {
+		t.Errorf("one more: %v, %v", full, err)
+	}
+	if u, err := s.Used("claude#1", "claude", "task_1"); err != nil || u.Task != ops.MaxTaskFacts || u.Rows != 5+ops.MaxTaskFacts-2 {
+		t.Errorf("a refused fact counts: %+v, %v", u, err)
+	}
+	// two at once for the last place
+	var wg sync.WaitGroup
+	fulls := make([]*Cap, 2)
+	for i := range fulls {
+		wg.Go(func() {
+			var err error
+			if fulls[i], err = s.Put(a(other, task(fmt.Sprint("task_", i))), Limits{2, large, large}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if (fulls[0] == nil) == (fulls[1] == nil) {
+		t.Errorf("of two facts for one place: %v, %v", fulls[0], fulls[1])
+	}
+}
+
+// #34: a read, a count and a search for one id each go through an index, so none takes longer for the facts of others.
+func TestPlans(t *testing.T) {
+	s := open(t)
+	r := Reader{Now: t0}
+	for _, c := range []struct{ name, query, index string }{
+		{"a read", `SELECT n FROM facts WHERE scope = :scope AND ` + readable + ` ORDER BY n`, "facts_scope (scope=? AND state=?)"},
+		{"a count", `SELECT count(*) FROM facts WHERE author = :scope AND first = :scope`, "facts_author (author=? AND first=?)"},
+		{"a forget", `SELECT n FROM facts WHERE id = :scope AND ` + readable, "sqlite_autoindex_facts_1 (id=?)"},
+	} {
+		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, x int
+			var detail string
+			if err := rows.Scan(&id, &parent, &x, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		if len(plan) != 1 || !strings.HasPrefix(plan[0], "SEARCH facts USING ") || !strings.HasSuffix(plan[0], c.index) {
+			t.Errorf("%s: %q", c.name, plan)
+		}
+	}
+}
+
+// ROW13-11 in the store: a quarantined, a forgotten and an expired fact are in no read, with a query and without. The same
+// read returns the fact once it is released, before it is forgotten and 1 ms before it expires.
+func TestReadStates(t *testing.T) {
+	s := open(t)
+	for _, scope := range []string{own, "project/site"} {
+		for _, query := range []string{"", "nginx"} {
+			f := put(t, s, a(in(scope), says("web", "restart nginx"), quarantined, func(f *Fact) { f.Expires = t0.Add(day).UnixMilli() }))
+			r := Reader{Now: t0}
+			got := func(what string, now time.Time, want int) {
+				t.Helper()
+				r.Now = now
+				found, err := s.Find(f.ID, own, r)
+				if n := len(reads(t, s, scope, r, query)); err != nil || n != want || (found != nil) != (want == 1) {
+					t.Errorf("%s, query %q: %s gives %d facts, by its id %v (%v), want %d", scope, query, what, n, found, err, want)
+				}
+			}
+			got("a quarantined fact", t0, 0)
+			if err := exec(t, s, `UPDATE facts SET state = 'active', approved_by = 'boxadmin:ssh' WHERE id = ?`, f.ID); err != nil {
+				t.Fatal(err)
+			}
+			got("a released one", t0, 1)
+			got("1 ms before it expires", t0.Add(day-time.Millisecond), 1)
+			got("an expired one", t0.Add(day), 0)
+			r.Now = t0
+			found, err := s.Find(f.ID, own, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.Forget(*found, r, "op_2"); !ok || err != nil {
+				t.Fatalf("forget: %v, %v", ok, err)
+			}
+			got("a forgotten one", t0, 0)
+			if ok, err := s.Forget(*found, r, "op_3"); ok || err != nil {
+				t.Errorf("a second forget: %v, %v", ok, err)
+			}
+			if a, err := s.Holds("op_2"); !a || err != nil {
+				t.Errorf("the fact doesn't hold its forget: %v", err)
+			}
+			for _, op := range []string{f.Meta.OpID, "op_3"} {
+				if held, err := s.Holds(op); held || err != nil {
+					t.Errorf("a fact holds %s: %v", op, err)
+				}
+			}
+		}
+	}
+}
+
+// #34 (§8): a fact with a binding is there only for a task of its workspace, while that is tainted at its epoch. A tainted
+// fact without one taints its reader, so a clean reader doesn't get it, and nothing says so. A caller learns of one that
+// the reader may get even if it isn't in the page.
+func TestReader(t *testing.T) {
+	s := open(t)
+	put(t, s, a(says("t", "word clean")))
+	put(t, s, a(says("t", "word bound"), bound(7)))
+	taints := put(t, s, a(says("t", "word tainted"), tainted, released))
+	at := func(r Reader) Reader { r.Now = t0; return r }
+	for _, c := range []struct {
+		name   string
+		r      Reader
+		want   []string
+		taints bool
+	}{
+		{"no workspace", at(Reader{}), []string{"word tainted", "word clean"}, true},
+		{"its workspace at its epoch", at(Reader{Workspace: ws, Tainted: true, Epoch: 7}), []string{"word bound", "word tainted", "word clean"}, true},
+		{"a clear of the workspace", at(Reader{Workspace: ws, Epoch: 7}), []string{"word tainted", "word clean"}, true},
+		{"a later epoch", at(Reader{Workspace: ws, Tainted: true, Epoch: 8}), []string{"word tainted", "word clean"}, true},
+		{"another workspace", at(Reader{Workspace: "workspace:claude#2", Tainted: true, Epoch: 7}), []string{"word tainted", "word clean"}, true},
+		{"a clean reader", at(Reader{Workspace: ws, Clean: true}), []string{"word clean"}, false},
+		{"a clean reader of a bound fact", at(Reader{Workspace: ws, Tainted: true, Epoch: 7, Clean: true}), []string{"word bound", "word clean"}, false},
+	} {
+		for _, query := range []string{"", "word"} {
+			p := read(t, s, own, c.r, query)
+			if got := bodies(p); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(c.want))) || query == "" && !slices.Equal(got, c.want) || p.More {
+				t.Errorf("%s, query %q: %q (more %v), want %q", c.name, query, got, p.More, c.want)
+			}
+			if want := map[bool]string{true: taints.ID}[c.taints]; p.Taints != want {
+				t.Errorf("%s, query %q: the page is tainted by %q, want %q", c.name, query, p.Taints, want)
+			}
+		}
+	}
+	if p := read(t, s, own, at(Reader{}), "clean"); len(p.Facts) != 1 || p.Taints != taints.ID {
+		t.Errorf("a search that finds only the clean fact: %q, tainted by %q", bodies(p), p.Taints)
+	}
+	if f, err := s.Find(taints.ID, own, at(Reader{Clean: true})); f == nil || err != nil {
+		t.Errorf("a clean task can't find the tainted fact by its id: %v", err)
+	}
+}
+
+// #34: a fact is found by its id only in the scope of its reader or in a project.
+func TestFindScope(t *testing.T) {
+	s := open(t)
+	for scope, want := range map[string]bool{own: true, "project/site": true, "agent/claude": false, "agent/claude#11": false, "agent/codex#2": false} {
+		f := put(t, s, a(in(scope), released, says("title", "body"), func(f *Fact) { f.Meta.Chain = []string{"human:boxadmin", "agent:claude"} }))
+		got, err := s.Find(f.ID, own, Reader{Now: t0})
+		if err != nil || (got != nil) != want {
+			t.Errorf("%s: %+v, %v", scope, got, err)
+			continue
+		}
+		if got != nil {
+			if got.n = 0; fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", f) {
+				t.Errorf("%s: stored %+v, read back %+v", scope, f, *got)
+			}
+		}
+	}
+}
+
+// #34: facts with a binding and the others come by turns, at most 20 of each and 64 KiB in all, and the read says if there
+// are more. The first that doesn't fit ends it.
+func TestReadSize(t *testing.T) {
+	r := Reader{Now: t0, Workspace: ws, Tainted: true, Epoch: 1}
+	for _, query := range []string{"", "word"} {
+		for _, c := range []struct {
+			name          string
+			bound, others int
+			size          int // bytes of each title and body
+			want          string
+			more          bool
+		}{
+			{"none", 0, 0, 100, "", false},
+			{"two and one", 2, 1, 100, "b1 o0 b0", false},
+			{"one and three", 1, 3, 100, "b0 o2 o1 o0", false},
+			{"20 others", 0, 20, 100, "o19 o18 o17 o16 o15 o14 o13 o12 o11 o10 o9 o8 o7 o6 o5 o4 o3 o2 o1 o0", false},
+			{"21 others", 0, 21, 100, "o20 o19 o18 o17 o16 o15 o14 o13 o12 o11 o10 o9 o8 o7 o6 o5 o4 o3 o2 o1", true},
+			{"21 bound ones", 21, 1, 100, "b20 o0 b19 b18 b17 b16 b15 b14 b13 b12 b11 b10 b9 b8 b7 b6 b5 b4 b3 b2 b1", true},
+			{"64 KiB", 2, 2, 16 << 10, "b1 o1 b0 o0", false},
+			{"one byte more in each", 2, 2, 16<<10 + 1, "b1 o1 b0", true},
+		} {
+			s := open(t)
+			fill := func(name string, set ...func(*Fact)) {
+				body := name + " word "
+				put(t, s, a(append(set, says("title", body+strings.Repeat("x", c.size-len("title")-len(body))))...))
+			}
+			for i := range max(c.bound, c.others) {
+				if i < c.others {
+					fill(fmt.Sprint("o", i))
+				}
+				if i < c.bound {
+					fill(fmt.Sprint("b", i), bound(1))
+				}
+			}
+			p := read(t, s, own, r, query)
+			var got []string
+			for _, b := range bodies(p) {
+				name, _, _ := strings.Cut(b, " ")
+				got = append(got, name)
+			}
+			if strings.Join(got, " ") != c.want || p.More != c.more {
+				t.Errorf("%s, query %q: %q, more %v; want %q, %v", c.name, query, got, p.More, c.want, c.more)
+			}
+		}
+	}
+	// a large fact ends the page, though a smaller one behind it would fit
+	s := open(t)
+	put(t, s, a(says("t", "small")))
+	for range 4 {
+		put(t, s, a(says("t", strings.Repeat("x", 16<<10))))
+	}
+	if p := read(t, s, own, r, ""); len(p.Facts) != 3 || !p.More {
+		t.Errorf("%d facts before one that doesn't fit, more %v", len(p.Facts), p.More)
+	}
+}
+
+// #34: a search finds whole words, also in another form, in the title and in the body, the best match first and equal ones
+// newest first. Facts with a binding don't change that order.
+func TestSearch(t *testing.T) {
+	s := open(t)
+	put(t, s, a(says("nginx", "restart nginx with systemctl reload nginx")))
+	put(t, s, a(says("tests", "the slow test needs nginx and a network, and it takes four minutes on this box")))
+	put(t, s, a(says("equal", "postgres port 5432")))
+	put(t, s, a(says("equal", "postgres port 5432")))
+	put(t, s, a(says("Größe", "das Café")))
+	r := Reader{Now: t0, Workspace: ws, Tainted: true, Epoch: 1}
+	titles := func(query string) string {
+		t.Helper()
+		var out []string
+		for _, f := range read(t, s, own, r, query).Facts {
+			out = append(out, fmt.Sprint(f.Title, f.n))
+		}
+		return strings.Join(out, " ")
+	}
+	for query, want := range map[string]string{
+		"nginx": "nginx1 tests2", "restarting": "nginx1", "ngin": "", "postgres": "equal4 equal3", "GRÖSSE": "", "größe": "Größe5", "cafe": "Größe5", "minutes nothing": "tests2",
+	} {
+		if got := titles(query); got != want {
+			t.Errorf("%q finds %q, want %q", query, got, want)
+		}
+	}
+	put(t, s, a(says("bound", "nginx nginx nginx"), bound(1)))
+	put(t, s, a(says("bound", "nginx is mentioned in a long note about something else that has many other words"), bound(1)))
+	if got := titles("nginx"); got != "bound7 nginx1 bound6 tests2" {
+		t.Errorf("with two bound facts: %q", got)
+	}
+}
+
+// #34: the order of a search says nothing of facts that its reader can't see. The control ranks the same facts in one
+// index, where those others do change it.
+func TestOrder(t *testing.T) {
+	s := open(t)
+	put(t, s, a(in("project/site"), released, says("deploy", "beta beta alpha")))
+	put(t, s, a(in("project/site"), released, says("deploy", "alpha alpha beta")))
+	r := Reader{Now: t0}
+	const query = "alpha beta"
+	before := reads(t, s, "project/site", r, query)
+	for range 20 {
+		put(t, s, a(says("deploy", "alpha"), func(f *Fact) { f.Author, f.Scope = "codex#2", "agent/codex#2" }))
+	}
+	if after := reads(t, s, "project/site", r, query); len(before) != 2 || !slices.Equal(before, after) {
+		t.Errorf("before %q, after %q", before, after)
+	}
+	x, err := newIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	rows, err := s.db.Read().Query(`SELECT n, title, body FROM facts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int64
+		var title, body string
+		if err := rows.Scan(&n, &title, &body); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.add[1].Exec(n, title, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	match, _ := Match(query)
+	found, err := x.search(context.Background(), match)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared []string
+	for _, n := range found[1] {
+		if n <= 2 {
+			shared = append(shared, map[int64]string{1: "beta beta alpha", 2: "alpha alpha beta"}[n])
+		}
+	}
+	if len(shared) != 2 || slices.Equal(shared, before) {
+		t.Errorf("one index for all gives the same order, %q, so this test shows nothing", shared)
+	}
+}
+
+// #34: no text of a query is an SQL error, and behind a stored word each of them finds that fact.
+func TestHostileQueries(t *testing.T) {
+	s := open(t)
+	put(t, s, a(says("t", "zebra")))
+	r := Reader{Now: t0}
+	for _, q := range []string{`"`, `""`, `NEAR(`, `-x`, `title: x`, "\x00", "a\x00b", "\xff\xfe", "", " ", "*", "^x", "{title body}: x", "x AND", "NOT", "(((", "+", "x*", `"x`, "--",
+		strings.Repeat("w ", 30<<10), strings.Repeat("a-", 30<<10), strings.Repeat(`"`, 60<<10), strings.Repeat("ü", 30<<10), strings.Repeat("x", 60<<10)} {
+		if _, err := s.Read(context.Background(), own, r, q); err != nil {
+			t.Errorf("%.40q: %v", q, err)
+		}
+		if got := reads(t, s, own, r, "zebra "+q); !slices.Equal(got, []string{"zebra"}) {
+			t.Errorf("behind a stored word %.40q finds %q", q, got)
+		}
+	}
+	for q, want := range map[string]struct {
+		match string
+		cut   bool
+	}{
+		"":           {"", false},
+		"- * \x00":   {"", false},
+		"½":          {`"½"`, false},
+		`a "b" c-d`:  {`"a" OR """b""" OR "c-d"`, false},
+		"a\x00\n\tb": {`"a" OR "b"`, false},
+		strings.TrimSpace(strings.Repeat("w ", 32)): {strings.Repeat(`"w" OR `, 31) + `"w"`, false},
+		strings.Repeat("w ", 33):                    {strings.Repeat(`"w" OR `, 31) + `"w"`, true},
+	} {
+		if match, cut := Match(q); match != want.match || cut != want.cut {
+			t.Errorf("%.40q is %.80q, cut %v", q, match, cut)
+		}
+	}
+	if p := read(t, s, own, r, strings.Repeat("w ", 33)); !p.QueryCut || len(p.Facts) != 0 {
+		t.Errorf("33 words: %+v", p)
+	}
+}
+
+// #34: a sweep deletes a fact 30 days and 1 ms after it was forgotten, quarantined or expired, and not 1 ms before 30 days.
+// Each was made long before that. An active fact stays, and one with a binding in any state. Until sweeps have followed
+// one another for a day, nothing goes, so a start with a clock that is wrong by far deletes nothing.
+func TestSweep(t *testing.T) {
+	s := open(t)
+	old := func(f *Fact) { f.Created = t0.Add(-200 * day).UnixMilli() }
+	expires := func(f *Fact) { f.Expires = t0.UnixMilli() }
+	forgotten := func(f *Fact) { f.State = Forgotten }
+	names := map[string][]func(*Fact){"forgotten": {forgotten}, "quarantined": {quarantined}, "expired": {expires, func(f *Fact) { f.Changed = f.Created }},
+		"active": {func(f *Fact) { f.Changed = f.Created }}, "bound, forgotten": {bound(1), forgotten}, "bound, expired": {bound(1), expires}}
+	for name, set := range names {
+		put(t, s, a(append([]func(*Fact){old, says(name, "b")}, set...)...))
+	}
+	sweep := func(now time.Time) []string {
+		t.Helper()
+		if err := s.Sweep(now); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.db.Read().Query(`SELECT title FROM facts ORDER BY title`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var x string
+			if err := rows.Scan(&x); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, x)
+		}
+		return out
+	}
+	all, kept := []string{"active", "bound, expired", "bound, forgotten", "expired", "forgotten", "quarantined"}, []string{"active", "bound, expired", "bound, forgotten"}
+	due := t0.Add(30 * day)
+	for _, c := range []struct {
+		name string
+		now  time.Time
+		want []string
+	}{
+		{"a start 60 days ahead", t0.Add(60 * day), all},
+		{"the clock is right again", due.Add(-36 * time.Hour), all},
+		{"half a day later", due.Add(-24 * time.Hour), all},
+		{"1 ms before 30 days", due.Add(-time.Millisecond), all},
+		{"30 days", due, all},
+		{"1 ms after", due.Add(time.Millisecond), kept},
+	} {
+		if got := sweep(c.now); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// #34: a removed agent's facts go, in more than one step, and those that others sent to its name. Those of a later agent of
+// the same name stay, and what the removed one wrote elsewhere.
+func TestRetire(t *testing.T) {
+	s := open(t)
+	if err := exec(t, s, `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 600)
+		INSERT INTO facts(id, scope, state, taint, author, first, title, body, meta, created_at, changed_at)
+		SELECT 'fact_' || i, 'agent/claude#1', 'active', 0, 'claude#1', 'claude', 't', 'b', '{}', 1, 1 FROM c`); err != nil {
+		t.Fatal(err)
+	}
+	codex := func(f *Fact) { f.Author = "codex#2" }
+	put(t, s, a(in("agent/claude"), codex, quarantined))
+	keep := []Fact{put(t, s, a(in("agent/claude#2"), func(f *Fact) { f.Author = "claude#2" })), put(t, s, a(in("agent/claude#11"), func(f *Fact) { f.Author = "claude#11" })),
+		put(t, s, a(in("project/site"), quarantined)), put(t, s, a(in("agent/codex"), quarantined))}
+	if err := s.Retire("claude", "claude#1"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.db.Read().QueryRow(`SELECT count(*) FROM facts`).Scan(&left); err != nil || left != len(keep) {
+		t.Errorf("%d facts are left (%v), want %d", left, err, len(keep))
+	}
+	for _, f := range keep {
+		var n int
+		if err := s.db.Read().QueryRow(`SELECT count(*) FROM facts WHERE id = ?`, f.ID).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s by %s is gone (%v)", f.Scope, f.Author, err)
+		}
+	}
+}
+
+// #34: SQLite overwrites what a delete frees, so the text of a deleted fact isn't in the file any more.
+func TestSecureDelete(t *testing.T) {
+	s := open(t)
+	marker := "marker-7f3a"
+	put(t, s, a(says("t", strings.Repeat(marker, 1000))))
+	if err := s.db.Write(context.Background(), func(*sql.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	has := func() bool {
+		t.Helper()
+		if _, err := s.db.Read().Exec(`PRAGMA query_only = OFF`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Read().Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(s.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(b), marker)
+	}
+	if !has() {
+		t.Fatal("the file doesn't hold the text while the fact is there")
+	}
+	if err := s.Retire("claude", "claude#1"); err != nil {
+		t.Fatal(err)
+	}
+	if has() {
+		t.Error("the file still holds the text of the deleted fact")
+	}
+}
+
+// racing says that the race detector is on (race_test.go).
+var racing bool
+
+// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms. The race
+// detector makes it several times slower, so with it the test only logs the time.
+func TestSearchTime(t *testing.T) {
+	s := open(t)
+	if err := s.db.Write(context.Background(), func(tx *sql.Tx) error {
+		st, err := tx.Prepare(`INSERT INTO facts(id, scope, state, taint, author, first, title, body, meta, created_at, changed_at) VALUES(?, ?, 'active', 0, 'claude#1', 'claude', ?, ?, '{}', 1, 1)`)
+		if err != nil {
+			return err
+		}
+		x := uint32(1)
+		word := func(n uint32) string { x = x*1664525 + 1013904223; return fmt.Sprint("w", (x>>8)%n) }
+		for i := range 2000 {
+			var b strings.Builder
+			for b.Len() < 4<<20/2000-16 {
+				b.WriteString(word(64) + " " + word(20000) + " ")
+			}
+			if _, err := st.Exec(fmt.Sprint("fact_", i), own, word(64), b.String()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var words []string
+	for i := range 32 {
+		words = append(words, fmt.Sprint("w", i))
+	}
+	u, err := s.Used("claude#1", "claude", "")
+	if err != nil || u.Rows != 2000 || u.Bytes < 4<<20-32*2000 {
+		t.Fatalf("%+v, %v", u, err)
+	}
+	best, runs := time.Hour, 3
+	if racing {
+		runs = 1
+	}
+	for range runs {
+		start := time.Now()
+		if p := read(t, s, own, Reader{Now: t0}, strings.Join(words, " ")); len(p.Facts) != maxEach || !p.More {
+			t.Fatalf("%d facts, more %v", len(p.Facts), p.More)
+		}
+		best = min(best, time.Since(start))
+	}
+	t.Logf("%v for %d facts with %d bytes", best, u.Rows, u.Bytes)
+	if best > 500*time.Millisecond && !racing {
+		t.Errorf("a search takes %v", best)
+	}
+}
