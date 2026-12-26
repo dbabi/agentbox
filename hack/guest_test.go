@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,5 +58,33 @@ func TestGuestLogVerbatim(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no read loop over guest.out found in hack/*.sh")
+	}
+}
+
+// A gate's own shell takes the script that it runs on its VM as text, so a slip in one shows only there, once an install
+// is done. sh parses each of them here.
+func TestGuestScriptsParse(t *testing.T) {
+	files, err := filepath.Glob("*-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := regexp.MustCompile(`(?ms)<<'EOF'[^\n]*\n(.*?)^EOF$`)
+	n := 0
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range doc.FindAllSubmatchIndex(src, -1) {
+			n++
+			sh := exec.Command("sh", "-n")
+			sh.Stdin = bytes.NewReader(src[m[2]:m[3]])
+			if out, err := sh.CombinedOutput(); err != nil {
+				t.Errorf("%s: the script after line %d: %v\n%s", f, bytes.Count(src[:m[2]], []byte("\n")), err, out)
+			}
+		}
+	}
+	if n < 400 {
+		t.Errorf("only %d scripts found in hack/*-gate.sh", n)
 	}
 }

@@ -411,6 +411,7 @@ Then run the gate that covers what you changed:
 | `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
+| `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
 | `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |

@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/wsfs"
 )
 
@@ -460,6 +461,8 @@ func (w *work) controls(ws, home string) (map[string]string, error) {
 		switch {
 		case slices.Contains(GitConfigs, rel):
 			return skip // the empty git config Prepare binds over it: rootd makes the file, the session can't write it
+		case rmtree.IsAside(d.UID, d.Mode):
+			return skip // as in index: a session can give it the name of a control path
 		case linked || homePath(rel):
 			return record
 		case above && d.Mode&fs.ModeSymlink != 0:
@@ -617,6 +620,8 @@ func index(dir string, spend controlpaths.Spend) (map[string]string, []string, e
 		case e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".md"):
 			docs = append(docs, e.Rel)
 			return e.Keep(len(e.Rel) + controlpaths.DocCost)
+		case rmtree.IsAside(e.UID, e.Mode):
+			return fs.SkipDir // rootd is deleting an earlier session's CODEX_HOME, and no session can enter it
 		}
 		return nil
 	})

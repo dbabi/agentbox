@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/rmtree"
 
 	"golang.org/x/sys/unix"
 )
@@ -96,6 +97,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		return
 	}
 	p := attach.AgentPaths(root, r.Name, id)
+	attach.RemoveRun(p) // one that a crashed rootd left is no control path; Prepare says why if it can't go
 	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
 	// writes session-home
 	cur, err := s.controls(r.Name, p, func(done <-chan struct{}) bool { return hungUp(c, done) })
@@ -282,8 +284,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
-	if gone == nil {
-		attach.RemoveRun(p) // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+	if gone == nil { // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+		rmtree.Empty(p.Codex, codexWait, nil) // RemoveRun says what stays
+		if err := attach.RemoveRun(p); err != nil {
+			log.Printf("agent.attach %s %s: CODEX_HOME: %v", r.Name, id, err)
+		}
 	}
 
 	tokens, serr := seen.All()
@@ -344,6 +349,10 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 
 // drainWait bounds the wait for the session's output to drain once its processes are gone; tests shorten it.
 var drainWait = 5 * time.Second
+
+// codexWait bounds the wait for what a session left in its CODEX_HOME to be deleted: it may fill the agent's disk, and
+// podman can't start the agent's next container without room there. Past it, the rest goes in the background. Tests change it.
+var codexWait = 30 * time.Second
 
 // hungUp reports whether c's peer closed its end before done closed. poll raises POLLHUP once both directions are shut:
 // agentbox attach's exit or kill does that, its half-close when its stdin ends does not, and the session runs on then.

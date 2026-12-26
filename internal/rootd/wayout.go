@@ -23,7 +23,8 @@ func slowScan(ws string) error {
 // wayOut is err, of a reader of agent's workspace or session-home, as an admin sees it (escaped). For a *wsfs.TreeError,
 // something in the tree that agentbox doesn't take in, it also says how to get rid of it, which works while the agent's
 // tasks are blocked too, and what to do next. The command runs as the agent's user, so a link that the agent swaps in
-// can't make it delete anything that isn't the agent's.
+// can't make it delete anything that isn't the agent's. Its du and chmod are GNU's, as Ubuntu's rm and find are: the
+// uutils ones call themselves for each level, and crash in a tree of a few thousand.
 func wayOut(err error, agent, next string) string {
 	var te *wsfs.TreeError
 	if !errors.As(err, &te) {
@@ -41,12 +42,12 @@ func wayOut(err error, agent, next string) string {
 		what = "'" + te.Root + "'"
 		// cat -v: the agent wrote the names, and du prints a terminal control in one as it is
 		do = "delete what it doesn't need (to find what has the most files, or with --apparent-size in place of --inodes the most KiB: " +
-			"sudo du -ald1 --inodes " + what + " | sort -n | tail | cat -v)"
+			"sudo gnudu -ald1 --inodes " + what + " | sort -n | tail | cat -v)"
 		cmd = "cd / && " + as + " find " + what + " -mindepth 1 -maxdepth 1 -name 'PATTERN' -exec rm -rf {} +"
 	case strings.ContainsFunc(abs, func(r rune) bool { return r < ' ' || r > '~' || strings.ContainsRune(`'"\`, r) }):
 		// a reply's JSON, or a terminal that doesn't decode UTF-8, would show another name than this one
 		cmd = "echo " + base64.StdEncoding.EncodeToString([]byte(abs)) + " | base64 -d | " + as + " xargs -0 rm -rf --"
 	}
 	return fmt.Sprintf("%s%s %s: %s, from a shell on the box, also while the agent's tasks are blocked: %s "+
-		"(if it says permission denied, run it with chmod -R u+rwX in place of rm -rf first), then %s", below, what, te.Why, do, cmd, next)
+		"(if it says permission denied, run it with gnuchmod -R u+rwX in place of rm -rf first), then %s", below, what, te.Why, do, cmd, next)
 }

@@ -32,6 +32,7 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/jcs"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/rmtree"
 )
 
 // Kind is an object's kind, the first half of its key: a 64 KiB file can hold the JCS listing of a known tree, and a
@@ -459,18 +460,18 @@ func (s *Store) unput(kind Kind, digest, holder string, inserted bool, cause err
 	return errors.Join(cause, err)
 }
 
-// removeTree deletes p, a file or a tree with read-only dirs, and nothing if p is missing.
+// removeTree deletes p, a file or a tree with read-only dirs, and nothing if p is missing. A download unit can have made
+// the tree, of any depth.
 func removeTree(p string) error {
-	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if os.Geteuid() != 0 { // a test's store: only root deletes from a 0555 dir
+		filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(q, 0o700)
+			}
+			return nil
+		})
 	}
-	filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			os.Chmod(q, 0o700) // a 0555 dir keeps its entries from going unless its owner is root
-		}
-		return nil
-	})
-	return os.RemoveAll(p)
+	return rmtree.Remove(p)
 }
 
 // inStage reports whether src is strictly inside staging dir stage.

@@ -66,10 +66,16 @@
 #          (#915). One with 1,001 different imports refuses the attach in the same way. A check's work is bounded too
 #          (#920): 10,000 instruction files of 64 MiB that are all hole are listed within 20 s, and 10,000 names of one
 #          text of 64 MiB, or 20,000 links that each lead through 40 more, refuse the attach within 20 s, with the command
-#          that deletes them. A check ends once its admin gives up. With 16 MiB left under rootd's
-#          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
-#          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
-#          RESULT; no session unit is left; the chain verifies.
+#          that deletes them. A check ends once its admin gives up. A session leaves a chain of 200,000 dirs in its
+#          CODEX_HOME (#979), and the next one a chain that fills the agent's disk: each time the next attach starts,
+#          nothing of the chains is left two minutes later, and rootd never has 1,000 files open. Such a chain in big's
+#          workspace stops no task, but refuses big's attach, as one in its session-home does, until the command that
+#          the refusal gives ran. rootd starts at most 5 s later with one in each dir that it clears then, and one that
+#          an earlier rootd had moved aside, and deletes them all. agent remove takes big away with one in its
+#          workspace and one in its session-home. With 16 MiB left under rootd's LimitDATA=, a check of such symlinks
+#          ends rootd: systemd has it back within 15 s, a running task runs on, and a live session ends, its block kept
+#          until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no session unit is left; the
+#          chain verifies.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -579,7 +585,7 @@ CTL=$(printf 'c\033[2J') # a name that clears a terminal
 check "#914 8,000 files of 16 MiB that are all hole: the credential scan before big's first task doesn't end within its 45 s, and task new gives the commands that find and delete them; the one that finds them shows a name's terminal controls as text" '
   runuser -u ag-big -- sh -c "mkdir $BW/slow \"$BW/$CTL\" && cd $BW/slow && seq 8000 | xargs truncate -s 16M" && { echo true | newtask big >/tmp/gate-f0 2>&1; r=$?; cat /tmp/gate-f0; [ $r = 1 ]; } &&
   grep -q "\"reason\":\"secret_scan_failed\"" /tmp/gate-f0 && grep -qF "$BW'\'' takes the credential scan longer than 45s" /tmp/gate-f0 &&
-  du=$(sed -n "s/.* the most KiB: \(sudo du .*\)), from a shell on the box.*/\1/p" /tmp/gate-f0) && { sh -c "$du"; sh -c "$(echo "$du" | sed s/--inodes/--apparent-size/)"; } >/tmp/gate-du && cat /tmp/gate-du &&
+  du=$(sed -n "s/.* the most KiB: \(sudo gnudu .*\)), from a shell on the box.*/\1/p" /tmp/gate-f0) && { sh -c "$du"; sh -c "$(echo "$du" | sed s/--inodes/--apparent-size/)"; } >/tmp/gate-du && cat /tmp/gate-du &&
   grep -qE "^8001[[:space:]]$BW/slow$" /tmp/gate-du && grep -qE "^131[0-9]{6}[[:space:]]$BW/slow$" /tmp/gate-du && [ "$(grep -cF "$BW/c^[[2J" /tmp/gate-du)" = 2 ] &&
   sh -c "$(way /tmp/gate-f0 | sed "s/PATTERN/slow/")" && [ ! -e $BW/slow ] && runuser -u ag-big -- rmdir "$BW/$CTL"'
 peak0
@@ -656,6 +662,49 @@ check "  ... an admin who gives up after 0.3 s ends the check: it takes less tha
   c=$(cpu); timeout 0.3 $B attach status --agent big --changes; [ $? = 124 ] && sleep 5 && n=$(( $(cpu) - c )) && all=$(cat /tmp/gate-w4.cpu) && echo "$n of $all ticks of CPU time" && [ $n -gt 5 ] && [ $n -lt $((all / 2)) ]'
 check "  ... and the attach starts once that command ran" 'sh -c "$(way /tmp/gate-w4)" && [ ! -e $BW/l ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w5 2>&1; cat -v /tmp/gate-w5; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w5'
 rm -rf $BW/d $BW/h*
+# #979: rootd held one file open for each level of a dir that it deleted. gate-opens counts its open files, ten times a second
+cat > $BW/deep.py <<'PY'
+# deep.py DIR [full]: a chain of 200,000 dirs in DIR, or of as many as the quota takes, the last one made first: a path can
+# name no more than the first 2,000
+import errno, os, sys, time
+os.makedirs(sys.argv[1], exist_ok=True)
+os.chdir(sys.argv[1])
+os.mkdir("0")
+i, tries, full = 0, 0, len(sys.argv) > 2
+while tries < 3 and (full or i < 199999):
+    try:
+        os.makedirs(str(i + 1), exist_ok=True)
+        os.rename(str(i), str(i + 1) + "/d")
+        i, tries = i + 1, 0
+    except OSError as e:
+        if not full or e.errno != errno.EDQUOT:
+            raise
+        tries += 1  # btrfs reserves more than it uses: a sync gives the rest back
+        os.sync()
+        time.sleep(1)
+print("%s=%d" % ("full" if full else "deep", i + 1))
+PY
+deep() { runuser -u ag-big -- python3 $BW/deep.py "$1"; }
+printf 'python3 /workspace/deep.py "$CODEX_HOME"; exit\n' > /tmp/gate-d1-in
+printf 'python3 /workspace/deep.py "$CODEX_HOME" full; exit\n' > /tmp/gate-d6-in
+( while [ -d /proc/$RP ] && [ ! -e /tmp/gate-opens.end ]; do ls /proc/$RP/fd | wc -l; sleep 0.1; done >/tmp/gate-opens 2>/dev/null & )
+check "#979 a session leaves a chain of 200,000 dirs in its CODEX_HOME: it ends with a clean token scan, and so does the next one" '
+  typed /tmp/gate-d1-in | timeout 600 $B attach --agent big --cli bash >/tmp/gate-d1 2>&1; cat -v /tmp/gate-d1; grep -q "^deep=200000" /tmp/gate-d1 && grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d1 &&
+  typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-d2 2>&1; cat -v /tmp/gate-d2; grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d2'
+# all but some 100 MB of the disk goes to files first, so that a chain fills it in seconds
+check "  ... and so do one that fills the rest of big's disk with such a chain, and the one after it" '
+  runuser -u ag-big -- sh -c "mkdir $BW/fill && cd $BW/fill && i=100; while head -c 16M /dev/urandom >\$i; do i=\$((i+1)); done; ls | tail -7 | xargs rm"
+  typed /tmp/gate-d6-in | timeout 600 $B attach --agent big --cli bash >/tmp/gate-d6 2>&1; cat -v /tmp/gate-d6; grep -qE "^full=[0-9]{5}" /tmp/gate-d6 && grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d6 &&
+  typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-d7 2>&1; cat -v /tmp/gate-d7; grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d7'
+rm -rf $BW/fill
+check "  ... within two minutes nothing of the chains is left, and rootd never had 1,000 files open" '
+  i=0; while ls -A $BH | grep "^\.agentbox-"; do i=$((i+1)); [ $i -lt 120 ] || exit 1; sleep 1; done; touch /tmp/gate-opens.end; m=$(sort -n /tmp/gate-opens | tail -1); echo "rootd had up to $m files open"; [ "$m" -lt 1000 ]'
+check "  ... such a chain in the workspace stops no task of big's or at's, and refuses big's attach with the command that deletes it" '
+  deep "$BW/a dir" && ran big && ran at && { $B attach --agent big --cli bash </dev/null >/tmp/gate-d3 2>&1; r=$?; cat /tmp/gate-d3; [ $r = 1 ]; } && grep -qF "is more than 256 directories deep" /tmp/gate-d3 && sh -c "$(way /tmp/gate-d3)"'
+check "  ... and so does one in session-home; the attach starts once both commands ran" '
+  deep $BH/.agents/x && { $B attach --agent big --cli bash </dev/null >/tmp/gate-d4 2>&1; r=$?; cat /tmp/gate-d4; [ $r = 1 ]; } && grep -qF "is more than 256 directories deep" /tmp/gate-d4 && sh -c "$(way /tmp/gate-d4)" &&
+  typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-d5 2>&1; cat -v /tmp/gate-d5; grep -qF "token scan: clean, tasks may start; session exited 0" /tmp/gate-d5'
+rm -rf "$BW/a dir" $BH/.agents/x
 check "  ... rootd ran through all of it with less than 1 GiB mapped, half of its limit, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
   d=$(awk "/^VmData/ {print int(\$2 / 1024)}" /proc/$RP/status) && echo "rootd has $d MiB mapped" && [ "$d" -lt 1024 ] && grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
 # rootd's LimitDATA= is the second line. With 16 MiB left under it, less than a check of 20,000 such symlinks takes, Go
@@ -663,6 +712,14 @@ check "  ... rootd ran through all of it with less than 1 GiB mapped, half of it
 # What Go says then depends on what it can't get: 4 times in 100 its garbage collector uses it all the same, a SIGSEGV
 check "#914 rootd's unit has LimitDATA=2G and GOMEMLIMIT=1536MiB, and its cgroup has no memory.max" 'grep -E "^Max data size +2147483648 +2147483648 " /proc/$RP/limits &&
   tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB && [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.max)" = max ]'
+# what a download, a pull or an unpacked .deb left, and in session-home a dir that rootd was deleting as it ended
+L=/var/lib/agentbox
+left() { find $BH $L/os $L/os/fetch $L/os/lists $L/cas/.stage $L/data/images/pull -maxdepth 1 \( -name x -o -name ".agentbox-gone-*" \) 2>/dev/null; }
+t=$(date +%s); systemctl restart agentbox-rootd.service; T0=$(( $(date +%s) - t ))
+check "#979 rootd starts with such a chain in each of the four dirs that it clears then, and one that an earlier rootd had moved aside: at most 5 s later than without; a task of at's starts, within two minutes all are gone, and rootd never has 1,000 files open" '
+  deep $BH/x && chown root: $BH/x && chmod 1700 $BH/x && for d in os/fetch os/lists cas/.stage data/images/pull; do python3 $BW/deep.py $L/$d/x || exit 1; done && [ "$(left | wc -l)" = 5 ] &&
+  t=$(date +%s) && systemctl restart agentbox-rootd.service && e=$(( $(date +%s) - t )) && echo "ready after $e s, and after $T0 s without" && [ $e -le $((T0 + 5)) ] &&
+  p=$(systemctl show -P MainPID agentbox-rootd.service) && ran at && i=0 && while left | grep .; do i=$((i+1)); n=$(ls /proc/$p/fd | wc -l); echo "$n files open"; [ $i -lt 120 ] && [ "$n" -lt 1000 ] || exit 1; sleep 1; done'
 systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
 for a in at big; do for i in $(seq 50); do systemctl is-active -q user@$(id -u ag-$a).service && break; sleep 0.2; done; done
 echo 'while :; do date +%s > /workspace/.gate-beat; sleep 1; done' | newtask big >/tmp/gate-m1 2>&1; T1=$(tid /tmp/gate-m1)
@@ -684,6 +741,8 @@ check "audit: each attach is an INTENT, a tainted session writer of workspace:at
   [ "$(grep WRITER_ADD /tmp/gate-audit | grep "session:ses_" | grep -c "\"workspace\":\"workspace:at#$((U - 70000))\"")" -ge 3 ] &&
   [ "$(grep "\"type\":\"TAINT\"" /tmp/gate-audit | grep "session:ses_" | grep -c "\"source\":\"attach\"")" -ge 3 ] &&
   [ "$(grep WRITER_DEL /tmp/gate-audit | grep -c "session:ses_")" -ge 3 ]'
+check "#979 agent remove of big, with such a chain in its workspace and in its session-home, ends within a minute; a task of at's starts meanwhile" '
+  deep $BW/x && deep $BH/x || exit 1; t=$(date +%s); $B agent remove --name big & p=$!; ran at; r=$?; wait $p && e=$(( $(date +%s) - t )) && echo "removed after $e s" && [ $e -le 60 ] && [ $r = 0 ]'
 check "the audit chain verifies" '$B audit verify'
 check "no session unit or container is left and no unit failed" '[ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ] &&
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'

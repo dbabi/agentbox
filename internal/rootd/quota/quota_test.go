@@ -8,9 +8,43 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// Past's step runs with the override on, and again if another caller's end stopped it, but not for good; then it is off.
+func TestPast(t *testing.T) {
+	override.path = filepath.Join(t.TempDir(), "quota_override")
+	t.Cleanup(func() { override.path = "" })
+	if err := os.WriteFile(override.path, []byte("0"), 0o600); err != nil { // sysfs has the file
+		t.Fatal(err)
+	}
+	is := func(want string) {
+		t.Helper()
+		if b, err := os.ReadFile(override.path); err != nil || string(b) != want {
+			t.Errorf("override %q %v, want %s", b, err, want)
+		}
+	}
+	for _, c := range []struct {
+		err  error
+		n    int // the tries that end with err
+		runs int
+	}{{nil, 1, 1}, {syscall.EDQUOT, 2, 3}, {syscall.EDQUOT, pastTries, pastTries}, {syscall.EBUSY, 1, 1}} {
+		runs := 0
+		err := Past(func() error {
+			is("1")
+			if runs++; runs <= c.n {
+				return c.err
+			}
+			return nil
+		})
+		if want := c.err; runs != c.runs || c.runs > c.n && err != nil || c.runs == c.n && !errors.Is(err, want) {
+			t.Errorf("%v, %d times: ran %d times, then %v", c.err, c.n, runs, err)
+		}
+		is("0")
+	}
+}
 
 func TestLimits(t *testing.T) {
 	const G = 1 << 30
