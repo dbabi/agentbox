@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +28,7 @@ import (
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/osfloor"
 	"agentbox/internal/rootd/osplan"
+	"agentbox/internal/rootd/rmtree"
 )
 
 // osUnits stand in for the osbuild-fetch@ units, and count each mode's runs. A lists unit writes the lists of pkgs
@@ -665,7 +668,7 @@ func TestMaintRun(t *testing.T) {
 
 // TestWorkDirStays: each cleanup of a unit's work dir names in the journal what it can't delete (#903), here a file in a
 // 0500 dir, as in a read-only subvolume. The unit chose the file's name, which can't start a line of its own there, and a
-// long path is cut.
+// long name is cut.
 func TestWorkDirStays(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root deletes a file in a 0500 dir")
@@ -676,11 +679,19 @@ func TestWorkDirStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeBases(b.list, []image.Ref{b.serve(t, image.Config{})})
-	var stuck string
+	_, _, pulls := b.s.basePaths()
+	t.Cleanup(func() { // for t.TempDir's own
+		for _, d := range []string{r.s.osp.work, r.s.osp.dir, pulls} {
+			filepath.WalkDir(d, func(p string, d fs.DirEntry, _ error) error {
+				if d.IsDir() {
+					os.Chmod(p, 0o700)
+				}
+				return nil
+			})
+		}
+	})
 	leave := func(work string) error {
 		d := filepath.Join(work, "sub")
-		stuck = d
-		t.Cleanup(func() { os.Chmod(d, 0o700) })
 		return errors.Join(os.Mkdir(d, 0o700), os.WriteFile(filepath.Join(d, "a\nb"+strings.Repeat("\x01", 250)), nil, 0o600), os.Chmod(d, 0o500), errors.New("the unit failed"))
 	}
 	r.s.osp.run = func(u osplan.Unit) error { return leave(u.Work) }
@@ -689,19 +700,21 @@ func TestWorkDirStays(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	for _, tc := range []struct {
-		name  string
-		clean func()
+		name, dir string
+		clean     func()
 	}{
-		{"a plan", func() { r.ask(task, "claude", "os.pkg.install", "hello") }},
-		{"a lists refresh", func() { r.s.osp.refreshLocked() }},
-		{"the prune after it", func() { r.s.osp.prune(nil) }},
-		{"a pull", func() { b.s.pullMissing(context.Background()) }},
-		{"the next start's sweep of the pulls", b.s.sweepPulls},
+		{"a plan", r.s.osp.work, func() { r.ask(task, "claude", "os.pkg.install", "hello") }},
+		{"a lists refresh", r.s.osp.dir, func() { r.s.osp.refreshLocked() }},
+		{"the prune after it", r.s.osp.dir, func() { r.s.osp.prune(nil) }},
+		{"a pull", pulls, func() { b.s.pullMissing(context.Background()) }},
+		{"the next start's sweep of the pulls", pulls, b.s.sweepPulls},
 	} {
 		from := len(logs.String())
 		tc.clean()
-		if l := logs.String()[from:]; !strings.Contains(l, "unlinkat "+stuck+`/a\nb\x01`) || strings.Contains(l, strings.Repeat(`\x01`, 250)) || strings.Contains(l, "are gone") {
-			t.Errorf("%s left %s, and the journal says:\n%s", tc.name, stuck, l)
+		stays := regexp.MustCompile(`(?m) rmtree: "` + regexp.QuoteMeta(filepath.Join(tc.dir, rmtree.Aside)) + `\w+" stays: "a\\nb(\\x01)+": permission denied$`)
+		eventually(func() bool { return stays.MatchString(logs.String()[from:]) }) // on a busy machine it can outlast clean
+		if l := logs.String()[from:]; !stays.MatchString(l) || strings.Contains(l, strings.Repeat(`\x01`, 250)) {
+			t.Errorf("%s: want %s in the journal, which says:\n%s", tc.name, stays, l)
 		}
 	}
 }

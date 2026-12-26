@@ -342,7 +342,7 @@ func (s *Store) unstage(name string) {
 		return
 	}
 	if err := removeTree(s.stagePath(name)); err != nil {
-		log.Printf("cas: staging %s: %v; the sweep removes it", name, err)
+		log.Printf("cas: staging %.200q: %.1024q; the sweep removes it", name, err)
 	}
 	s.release(name)
 }

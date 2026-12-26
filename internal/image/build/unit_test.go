@@ -41,7 +41,7 @@ func TestUnitArgv(t *testing.T) {
 			props = append(props, a[i+1])
 		}
 	}
-	for _, p := range []string{"PrivateNetwork=yes", "ProtectHome=yes", "PrivatePIDs=yes", "NoNewPrivileges=yes", "PrivateDevices=yes", "SystemCallArchitectures=native",
+	for _, p := range []string{"PrivateNetwork=yes", "PrivateTmp=disconnected", "ProtectHome=yes", "PrivatePIDs=yes", "NoNewPrivileges=yes", "PrivateDevices=yes", "SystemCallArchitectures=native",
 		"RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6", "SystemCallFilter=~@aio:ENOSYS", // io_uring makes sockets too (#876)
 		"TemporaryFileSystem=/:ro /run /dev/shm:mode=1777", "InaccessiblePaths=-/usr/local -/dev/hugepages -/dev/mqueue -/dev/pts",
 		"Delegate=yes", "MemoryMax=3G", "RuntimeMaxSec=3600"} {

@@ -368,7 +368,7 @@ func TestMakeStoreStays(t *testing.T) {
 	}
 	_, err := r.Make(context.Background(), r.c)
 	os.Chmod(stuck, 0o700)
-	if err != r.buildErr || !strings.Contains(said, `can't delete the build's work dir: "unlinkat `+stuck+`/a\nb: `) {
+	if err != r.buildErr || !strings.Contains(said, "can't delete the build's work dir: empty "+filepath.Dir(stuck)+`: "a\nb": permission denied`+"\n") {
 		t.Errorf("%v; the log says:\n%s", err, said)
 	}
 }

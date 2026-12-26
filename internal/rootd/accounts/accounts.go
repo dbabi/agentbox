@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 
 	"agentbox/internal/budgets"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/rootd/rmtree"
 )
 
 const (
@@ -426,7 +428,7 @@ func (a Agent) snapshots() ([]string, error) {
 
 // archive moves a retired agent's subvolumes to a.Archive(), with its workspace's undo leftovers (from before the
 // swap, one can be the only copy of a snapshot pruned since), only while they are a's: the same name may belong to a
-// newer agent by now. The podman store goes there empty.
+// newer agent by now. The podman store it moved is emptied.
 func archive(a Agent) error {
 	undos, err := filepath.Glob(a.Workspace() + ".undo-*")
 	if err != nil {
@@ -452,23 +454,21 @@ func archive(a Agent) error {
 		if err := os.Rename(m[0], filepath.Join(a.Archive(), m[1])); err != nil {
 			return err
 		}
-	}
-	return emptyStore(a.Archive() + "/agent/storage")
-}
-
-// emptyStore deletes what a retired agent's podman store holds: only images that rootd loaded, since each container of an
-// agent is --rm on a read-only root. A copy of the task image is 2 GB, which would count in 2/0 for good (#757).
-func emptyStore(dir string) error {
-	es, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, e := range es {
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-			return err
+		if m[1] == "agent" {
+			if err := a.EmptyStore(30 * time.Second); err != nil {
+				log.Printf("accounts: %s: %v: rootd deletes the rest", a.User(), err)
+			}
 		}
 	}
 	return nil
+}
+
+// EmptyStore deletes what the podman store of a, a retired agent, still holds, for up to wait: only images that rootd
+// loaded, since each container of an agent is --rm on a read-only root. A copy of the task image is 2 GB, which would
+// count in 2/0 for good (#757). rootd's sweep calls it for whatever is left: neither an agent's removal nor a boot waits
+// longer than that.
+func (a Agent) EmptyStore(wait time.Duration) error {
+	return rmtree.Empty(a.Archive()+"/agent/storage", wait, nil)
 }
 
 // owns reports whether store p is retired agent a's: a's uid owns it, or root does and no other agent's 1/N holds it.
