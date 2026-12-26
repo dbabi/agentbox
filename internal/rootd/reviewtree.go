@@ -138,8 +138,11 @@ func (r *reading) differ(a, b *node) error {
 	_, is := r.named(1, n.rel)
 	if was || is {
 		c.class, r.differs[n.rel] = control, true
-	} else if dir, rest := r.trees[t].Roots.InGit(n.rel); gitdir.IsGits(rest) && r.git[t][dir] != nil {
-		own, objects, err := r.git[t][dir].Own(n.e, rest)
+	} else if dir, rest := r.trees[t].Roots.InGit(n.rel); gitdir.IsGits(rest) {
+		own, objects, err := r.own(t, n, dir, rest)
+		if err == nil && own && a != nil && b != nil { // else what the base had there is shown nowhere
+			own, _, err = r.own(0, a, dir, rest)
+		}
 		if err != nil {
 			return err
 		}
@@ -196,21 +199,38 @@ func (r *reading) later(n *node, j job) error {
 	return n.e.Keep(len(j.rel) + 64)
 }
 
-// gitsOwn takes a difference in what is git's own (gitdir.Dir.Own), rest below the git dir dir.
+// own reports whether n, at rest below dir in tree t, is one of the files of a git dir's own there, and how many objects it
+// holds (gitdir.Dir.Own). A log is read for it, all of them from an eighth of reviewContent, because the control paths are read
+// later. One that isn't read is no log of git's, so it shows as any other file does.
+func (r *reading) own(t int, n *node, dir, rest string) (own bool, objects int64, err error) {
+	d := r.git[t][dir]
+	if d == nil {
+		return false, 0, nil
+	}
+	if n.e.Mode.IsRegular() && gitdir.IsLog(rest) {
+		if n.e.Size > min(reviewFile, reviewContent/8-r.content) {
+			return false, 0, nil
+		}
+		r.content += n.e.Size
+	}
+	return d.Own(n.e, rest)
+}
+
+// gitsOwn takes a difference in what is git's own on each side that has it, rest below the git dir dir.
 func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
 	g, log := r.part(dir), gitdir.IsLog(rest)
 	switch {
 	case b == nil || b.dir && a != nil:
 		g.changed(rest, b != nil)
 	case b.dir: // a new one says nothing that what is in it doesn't
-	case a != nil && a.e.Mode.IsRegular(): // git touches an object that it would write again
+	case a != nil: // git touches an object that it would write again
 		j := job{rel: b.rel, class: gitOwn, objects: objects, in: [2]bool{true, true}, big: max(a.e.Size, b.e.Size) > reviewFile}
 		if log {
 			j.class = gitLog
 		}
 		return r.later(b, j)
 	case log:
-		return r.later(b, job{rel: b.rel, class: gitLog, in: [2]bool{1: true}, big: b.e.Size > reviewFile})
+		return r.later(b, job{rel: b.rel, class: gitLog, in: [2]bool{1: true}})
 	default:
 		g.new(rest, objects)
 	}

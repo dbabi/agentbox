@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -189,5 +190,39 @@ func TestTaintReviewListsAll(t *testing.T) {
 	_, again, _ := strings.Cut(out, "the changed control paths again:\n")
 	if got := strings.ReplaceAll(again, "-- Enter: the next page -- q\n", ""); err != nil || !strings.HasPrefix(got, list+"Type the number of changed control paths to accept them: 60\n") {
 		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// #165: with a terminal on one side alone nobody can answer: the review stops nowhere, asks nothing, and ends as in a script.
+func TestTaintReviewHalfTerminal(t *testing.T) {
+	stderrTo(t)
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	file, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for name, sides := range map[string]func(tty *os.File) (in, out *os.File){
+		"no terminal to type at": func(tty *os.File) (in, out *os.File) { return null, tty },
+		"no terminal to read at": func(tty *os.File) (in, out *os.File) { return tty, file },
+	} {
+		got := reviewBox(t, `{}`, examplePage)
+		shown, err := onTerminal(t, 10, 100, func(tty *os.File) error {
+			in, out := sides(tty)
+			return taintReview("claude", "", in, out)
+		}, hangUp)
+		if b, _ := os.ReadFile(file.Name()); shown == "" {
+			shown = string(b)
+		}
+		if exitStatus(err) != 1 || strings.Contains(shown, " -- ") || !strings.HasSuffix(shown, "content not shown: 1\nnothing is pending: "+reviewAcks+"\n") {
+			t.Errorf("%s: %v\n%s", name, err, shown)
+		}
+		if want := []string{`{"op":"taint.review","subject":"claude"}`, `{"pend":true}`}; !slices.Equal(got(), want) {
+			t.Errorf("%s: rootd got %q", name, got())
+		}
 	}
 }

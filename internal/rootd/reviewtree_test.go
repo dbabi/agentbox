@@ -476,6 +476,10 @@ func TestReviewGitLine(t *testing.T) {
 			must(t, os.Chmod(git+"/refs/heads/main", 0o600))
 			putIn(t, git, "refs/heads/x", id+"\n")
 		}, "== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir, changed refs: .git/\n    new at " + id + ": refs/heads/x\n"},
+		{"a new ref, and its directory with another mode", func(t *testing.T, _, git string) {
+			putIn(t, git, "refs/heads/x", id+"\n")
+			must(t, os.Chmod(git+"/refs/heads", 0o700))
+		}, "== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir, changed refs: .git/\n    new at " + id + ": refs/heads/x\n"},
 		{"a ref that moved and has another mode", func(t *testing.T, _, git string) {
 			putIn(t, git, "refs/heads/main", strings.Repeat("b", 40)+"\n")
 			must(t, os.Chmod(git+"/refs/heads/main", 0o600))
@@ -515,16 +519,16 @@ func TestReviewGitLine(t *testing.T) {
 			"add mode 0644, 8 bytes: app/.git/logs/notes.txt\n    @@ -0,0 +1,2 @@\n    +one\n    +two\n" +
 			"== git logs: 4 new lines ==\nlog: app/.git/FETCH_HEAD\n" + shows(files["FETCH_HEAD"]) + "log: app/.git/logs/HEAD\n" + shows(line("one")) + shows(line("two")) + shows(line("three"))},
 		{"an index too large for what may still be read", func(t *testing.T, _, git string) {
-			lower(t, &reviewFile, 1000)
-			others := 0
-			for rel, content := range files {
-				if rel != "index" {
-					others += len(content)
-				}
-			}
-			lower(t, &reviewContent, 2*int64(others)+1000)
-			putIn(t, git, "index", "DIRC"+strings.Repeat("x", 2000))
+			lower(t, &reviewContent, 10_000)
+			putIn(t, git, "index", "DIRC"+strings.Repeat("x", 10_000))
 		}, none + "git dir, changed index: .git/\n"},
+		{"a log more than may be looked at", func(t *testing.T, _, git string) { // the content of the control paths is read after it
+			lower(t, &reviewContent, int64(8*len(files["FETCH_HEAD"]+files["FETCH_HEAD"]+files["logs/HEAD"]+four))) // up to the next one's
+			must(t, os.Remove(git+"/logs/HEAD"))
+			putIn(t, git, "logs/refs/heads/main", four)
+			putIn(t, git, "logs/refs/heads/next", four)
+		}, none + "git dir, changed logs: .git/\n== files ==\nadd mode 0644, " + fmt.Sprint(len(four)) + " bytes: .git/logs/refs/heads/next\n    @@ -0,0 +1,1 @@\n    +" +
+			strings.TrimPrefix(shows(four), "    ") + "== git logs: 1 new line ==\nlog: .git/logs/refs/heads/main\n" + shows(four)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			snap := copied(t, base)
@@ -537,6 +541,41 @@ func TestReviewGitLine(t *testing.T) {
 				t.Errorf("%s\nwant:\n%s", page, c.want)
 			}
 		})
+	}
+}
+
+// #165: a file that is one of git's own now, and was none, shows what it was, as any other file does.
+func TestReviewBecameGits(t *testing.T) {
+	id := strings.Repeat("a", 40)
+	log, object := zeros+" "+id+" agent <agent@box>\n", "objects/aa/"+strings.Repeat("a", 38)
+	for _, c := range []struct{ name, rel, was, is, want string }{
+		{"a log with a line that git doesn't write", ".git/logs/HEAD", log + "a note\n", log, "change: .git/logs/HEAD\n    @@ -1,2 +1,1 @@\n     " + log + "    -a note\n"},
+		{"a script with an object's name", ".git/" + object, "#!/bin/sh\n", "x\x01\xff", "change 3 bytes, sha256 " + sumHex("x\x01\xff") + ", was 10 bytes, sha256 " +
+			sumHex("#!/bin/sh\n") + ", content not shown: .git/" + object + "\n"},
+		{"HEAD that was a link", ".git/HEAD", "-> refs/heads/main", "ref: refs/heads/main\n", "change now a file, mode 0644, was a link: .git/HEAD\n    was to: refs/heads/main\n" +
+			"    @@ -0,0 +1,1 @@\n    +ref: refs/heads/main\n"},
+		{"a log of what is a git dir only now", "bare/logs/HEAD", log + log, log, "change: bare/logs/HEAD\n    @@ -1,2 +1,1 @@\n     " + log + "    -" + log},
+	} {
+		base := t.TempDir()
+		putIn(t, base, "app/a.txt", "one\n")
+		putIn(t, base, ".git/index", "DIRC")
+		if to, link := strings.CutPrefix(c.was, "-> "); link {
+			must(t, os.Symlink(to, filepath.Join(base, c.rel)))
+		} else {
+			putIn(t, base, c.rel, c.was)
+		}
+		snap := copied(t, base)
+		must(t, os.Remove(filepath.Join(snap, c.rel)))
+		putIn(t, snap, c.rel, c.is)
+		putIn(t, snap, "app/.git", "gitdir: ../bare\n")
+		p, page, err := reviewOf(t, reviewLimit(t), base, snap)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		_, files, _ := strings.Cut(page, "== files ==\n")
+		if files != c.want || p.objects != 0 || len(p.logs) != 0 {
+			t.Errorf("%s: %d objects, files\n%s\nwant\n%s\nthe page\n%s", c.name, p.objects, files, c.want, page)
+		}
 	}
 }
 
@@ -623,6 +662,7 @@ func TestReviewSaid(t *testing.T) {
 		{name: "a new device", new: of(fs.ModeDevice|fs.ModeCharDevice|0o600, ""), words: "device, mode 0600"},
 		{name: "attributes", old: of(0o644, "", "user.gone", "1", "user.same", "2", "user.was", "3"), new: of(0o644, "", "user."+hostile, hostile, "user.same", "2", "user.was", "4"), words: "attributes",
 			more: "    attribute, new: !user." + safe + "\n        " + fmt.Sprint(len(hostile)) + " bytes: " + safe + "\n    attribute, changed: user.was\n        1 byte: 4\n    attribute, gone: user.gone\n"},
+		{name: "one that reads as if escaped", new: of(0o644, "", `user.\u{41}`, `\u{41}`), words: "mode 0644", more: "    attribute, new: !user.\\u{005C}u{41}\n        6 bytes: \\u{005C}u{41}\n"},
 		{name: "a value of 256 bytes", new: of(0o644, "", "user.a", strings.Repeat("x", 256)), words: "mode 0644", more: "    attribute, new: user.a\n        256 bytes: " + strings.Repeat("x", 256) + "\n"},
 		{name: "a longer value", new: of(0o644, "", "user.a", strings.Repeat("x", 256)+"yz"), words: "mode 0644",
 			more: "    attribute, new: user.a\n        258 bytes, of which the first 256: " + strings.Repeat("x", 256) + "\n"},
@@ -787,7 +827,7 @@ func TestReviewLargeFilesLast(t *testing.T) {
 	putIn(t, snap, "0.bin", strings.Repeat("x", 251))
 	putIn(t, snap, "a.txt", strings.Repeat("a", 249)+"\n")
 	p, page, err := reviewOf(t, reviewLimit(t), base, snap)
-	if want := "change log, 100 bytes, was 300 bytes: .git/logs/HEAD\nchange log, 300 bytes, was 100 bytes: .git/logs/ORIG_HEAD\nadd mode 0644, 251 bytes: 0.bin\n"; err != nil ||
+	if want := "change 100 bytes, was 300 bytes: .git/logs/HEAD\nchange 300 bytes, was 100 bytes: .git/logs/ORIG_HEAD\nadd mode 0644, 251 bytes: 0.bin\n"; err != nil ||
 		strings.Join(p.hidden, "") != want || !strings.Contains(page, "\n    +"+strings.Repeat("a", 249)+"\n") {
 		t.Errorf("%v, not shown:\n%s\nwant:\n%s\n%s", err, strings.Join(p.hidden, ""), want, page)
 	}

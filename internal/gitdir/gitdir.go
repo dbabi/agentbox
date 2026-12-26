@@ -20,7 +20,7 @@ import (
 const (
 	maxFile = 16 << 20 // the largest file that is read for refs: packed-refs with 250,000 of them
 	maxRef  = 8 << 10  // the largest loose ref or HEAD: a path, which another ref's name is, has at most 4 KiB
-	maxLog  = 1 << 20  // the largest log whose lines are checked: a review shows no text of a larger one, only its name and size
+	maxLog  = 1 << 20  // the largest log: of a larger file, a review shows no text anyway, so its lines aren't checked
 )
 
 // Why a file counts as moved.
@@ -119,11 +119,9 @@ func (d *Dir) Own(e wsfs.Entry, rest string) (own bool, objects int64, err error
 	case rest == "HEAD" || rest == "packed-refs" || top == "refs":
 		_, own = d.files[rest]
 		return own, 0, nil
-	case IsLog(rest) && e.Size > maxLog:
-		return true, 0, nil
 	case IsLog(rest):
-		b, err := start(e, maxLog)
-		return logged(b, strings.HasPrefix(rest, "logs/")), 0, err
+		b, err := start(e, maxLog+1)
+		return len(b) <= maxLog && logged(b, strings.HasPrefix(rest, "logs/")), 0, err
 	}
 	b, err := start(e, 12)
 	if err != nil {
@@ -160,7 +158,7 @@ var (
 	object    = regexp.MustCompile(`^objects/[0-9a-f]{2}/([0-9a-f]{38}|[0-9a-f]{62})$`)
 	packFile  = regexp.MustCompile(`^objects/pack/pack-` + oid + `\.(pack|idx|rev|bitmap|mtimes)$`)
 	graph     = regexp.MustCompile(`^objects/info/commit-graphs/graph-` + oid + `\.graph$`)
-	logFile   = regexp.MustCompile(`^logs/(refs/.+|[A-Z_-]+)$`) // of HEAD, ORIG_HEAD and the like: git calls them root refs
+	rootRef   = regexp.MustCompile(`^[A-Z_-]+$`) // HEAD, ORIG_HEAD and the like, as git calls them
 
 	packMagic = map[string]string{"idx": "\xfftOc", "rev": "RIDX", "bitmap": "BITM", "mtimes": "MTME"}
 )
@@ -207,7 +205,8 @@ func IsGits(rest string) bool {
 // IsLog reports whether rest, a path below a git dir, has the name of a file whose lines git reflog and the like show: the log
 // of a ref or of HEAD, or a *HEAD other than HEAD.
 func IsLog(rest string) bool {
-	return logFile.MatchString(rest) || strings.HasSuffix(rest, "HEAD") && rest != "HEAD" && !strings.Contains(rest, "/")
+	n, log := strings.CutPrefix(rest, "logs/")
+	return log && isRef(n) || rootRef.MatchString(n) && (log || strings.HasSuffix(n, "HEAD") && n != "HEAD")
 }
 
 // Moves is a line for each ref, HEAD and stash entry that is new, moved or gone between two states of one git dir, and for each

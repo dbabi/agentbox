@@ -5,11 +5,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -102,6 +102,7 @@ type openReview struct {
 	mu   sync.Mutex    // the end, and the deadlines of c
 	ws   string        // once it is its turn; under reviews.mu
 	done chan struct{} // closed once it left nothing behind but a pending clear
+	cut  []byte        // what the client didn't take of the message that the end came in
 }
 
 // end ends the review because of why, unless it had to end already. What waits for its client returns at once.
@@ -125,19 +126,22 @@ func (v *openReview) within(set func(time.Time) error, d time.Duration) error {
 }
 
 func (v *openReview) send(r reply) error {
-	if _, err := v.c.Write(encode(r)); err != nil {
+	b := encode(r)
+	if n, err := v.c.Write(b); err != nil {
+		v.cut = b[n:]
 		return cmp.Or(context.Cause(v.ctx), errHungUp) // a client that is too slow for reviewSend is as good as gone
 	}
 	return nil
 }
 
-// last sends the review's last message. It ends the review first, so nothing cuts the message short.
+// last sends the review's last message, after the rest of one that its end cut short. It ends the review first, so nothing cuts
+// this one.
 func (v *openReview) last(r reply) {
 	v.mu.Lock()
 	v.stop(nil)
 	v.c.SetWriteDeadline(time.Now().Add(replyTimeout))
 	v.mu.Unlock()
-	v.c.Write(encode(r))
+	v.c.Write(append(v.cut, encode(r)...))
 }
 
 // reviews are the open ones.
@@ -200,10 +204,6 @@ func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
 	rep, drop, err := s.runReview(v, p, r.Subject, rest)
 	defer drop()
 	var no *reviewRefusal
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
-		pe.Path = secrets.Clean(pe.Path)
-	}
 	switch {
 	case err == nil:
 		v.last(rep)
@@ -215,8 +215,9 @@ func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
 	case errors.Is(err, errStopping):
 		v.last(stopped(sockAdmin, r))
 	default:
-		log.Printf("taint.review: %s", escaped(err.Error()))
-		v.last(reply{"ok": false, "error": escaped(err.Error())})
+		text := escaped(masked(err.Error()))
+		log.Printf("taint.review: %s", text)
+		v.last(reply{"ok": false, "error": text})
 	}
 }
 
@@ -234,22 +235,23 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	if m[1] != "" {
 		ws = subject
 	}
-	account := func() (Account, error) { // once its workspace is known, a later agent of the name is another one
-		acct, err := s.tasks.cfg.Accounts.Lookup(agent)
-		is := accounts.WorkspaceSubject(agent, int(acct.UID))
+	same := func(uid int, err error) error { // what a lookup of agent gave: a later one of the name has another workspace
+		is := accounts.WorkspaceSubject(agent, uid)
 		if errors.Is(err, accounts.ErrNotFound) || err == nil && is != cmp.Or(ws, is) {
-			err = &reviewRefusal{word: "no_agent"}
-		} else if err == nil {
+			return &reviewRefusal{word: "no_agent"}
+		}
+		if err == nil {
 			ws = is
 		}
-		return acct, err
+		return err
 	}
 	// the name goes into P: a uid that names no user is refused, as task.new refuses it (#222)
 	human, err := user.LookupId(strconv.Itoa(int(p.uid)))
 	if err != nil {
 		return nil, drop, fmt.Errorf("uid %d names no user on this box, so the approval can't name the human: %v", p.uid, err)
 	}
-	if _, err := account(); err != nil {
+	acct, err := s.tasks.cfg.Accounts.Lookup(agent)
+	if err := same(int(acct.UID), err); err != nil {
 		return nil, drop, err
 	}
 	turn := s.reviews.turn.take("", v.ctx.Done())
@@ -261,8 +263,8 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	s.reviews.mu.Lock()
 	v.ws = ws // from here on the agent's removal ends this review
 	s.reviews.mu.Unlock()
-	acct, err := account() // again: another review can have read for minutes
-	if err != nil {
+	acct, err = s.tasks.cfg.Accounts.Lookup(agent) // again: another review can have read for minutes
+	if err := same(int(acct.UID), err); err != nil {
 		return nil, drop, err
 	}
 	snap := ids.New(ids.Snap)
@@ -287,18 +289,19 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	if err := shown.refuse(ack, agent); err != nil {
 		return nil, left, err
 	}
-	if _, err := account(); err != nil {
-		return nil, left, err
-	}
 	if err := context.Cause(v.ctx); err != nil {
 		return nil, left, err
 	}
 	o, _ := ops.Lookup("taint.clear")
 	id := ids.New(ids.Pending)
+	still := func(tx *sql.Tx) error { // agent.remove denies the agent's clears once, so none may come after that
+		a, err := accounts.Lookup(tx, agent)
+		return same(a.UID(), err)
+	}
 	st, exp, err := s.humanRow(id, "ask", "pending", runner{}, nil, o, human.Username, agent, map[string]any{"subject": ws, "contentId": snap}, shown.bound,
-		map[string]int64{ws: taint.Epoch}, 0)
+		map[string]int64{ws: taint.Epoch}, 0, still)
 	if err != nil {
-		return nil, left, fmt.Errorf("nothing waits for a signature: %v", err)
+		return nil, left, fmt.Errorf("nothing waits for a signature: %w", err)
 	}
 	log.Printf("pending %s: taint.clear of %s by human %s waits for an approver's signature, expires %s", id, ws, human.Username,
 		time.UnixMilli(exp).UTC().Format(time.RFC3339))
@@ -492,6 +495,9 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 			base, old = b, at(b.id)
 			break
 		}
+		if err := l.Err(at(b.id), "."); err != nil {
+			return nil, baseline{}, unread(err, acct, at(snap), "")
+		}
 		log.Printf("taint.review: snapshot %s is no base any more: it is gone, or its control paths can't be listed", b.id)
 	}
 	page, err := readReview(l, old, at(snap), trees)
@@ -501,19 +507,22 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 	return page, base, nil
 }
 
-// quotedPath is a path in an error, as %q writes it.
-var quotedPath = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+// inError is a path in an error, as %q writes it, or else a word up to a colon: a *fs.PathError has its path there.
+var inError = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[^\s"]+:`)
 
-// masked is the text of an error, which has paths of a task's, with no name in one that holds a credential. Each quoted path is
-// looked at as it is: once %q has escaped what follows a credential, no rule may know that any more. It is then in ASCII, as
-// wayOut has a path: %q lets through what strikes out its neighbour, or can't be seen.
+// masked is the text of an error, which has paths of a task's, with no name in one that holds a credential. Each path is looked at
+// alone: with the colon after it, or once %q has escaped what follows a credential, no rule may know that any more. A quoted
+// path is then in ASCII, as wayOut has it: %q lets through what strikes out its neighbour, or can't be seen.
 func masked(text string) string {
-	return secrets.Clean(quotedPath.ReplaceAllStringFunc(text, func(q string) string {
-		p, err := strconv.Unquote(q)
-		if err != nil {
-			return q
+	return secrets.Clean(inError.ReplaceAllStringFunc(text, func(p string) string {
+		if word, colon := strings.CutSuffix(p, ":"); colon {
+			return secrets.Clean(word) + ":"
 		}
-		return strconv.QuoteToASCII(secrets.Clean(p))
+		q, err := strconv.Unquote(p)
+		if err != nil {
+			return p
+		}
+		return strconv.QuoteToASCII(secrets.Clean(q))
 	}))
 }
 

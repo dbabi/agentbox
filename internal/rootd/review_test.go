@@ -23,12 +23,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"agentbox/internal/audit"
 	"agentbox/internal/escape"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/wsfs"
 )
@@ -369,7 +371,7 @@ func TestReviewRefusals(t *testing.T) {
 	db, tk := r.s.db, r.s.tasks
 	made := []string{"INTENT workspace.snapshot admin map[workspace:claude#1:1]", "TAINT snap:S workspace:claude#1", "RESULT executed"}
 	const snapshot, gone = "snapshot claude S ro=true", "delete S"
-	npm := "npm_" + strings.Repeat("0123456789ab", 3) // its rule wants a space, a quote or the end after it
+	npm, tooLong := "npm_"+strings.Repeat("0123456789ab", 3), strings.Repeat("a", 256) // its rule wants a space, a quote or the end after it
 	task, ses, left := ids.New(ids.Task), ids.New(ids.Session), ids.New(ids.Task)
 	restore := r.undone(t, r.run(t, nil))
 	exec := func(q string, args ...any) { _, err := db.Exec(q, args...); must(t, err) }
@@ -433,6 +435,11 @@ func TestReviewRefusals(t *testing.T) {
 			must(t, os.Symlink("/proc/self/environ", filepath.Join(r.ws, ".claude", npm+"\t")))
 			return func() { must(t, os.RemoveAll(filepath.Join(r.ws, ".claude"))) }
 		}, refusal("control_unresolved", `"/workspace/.claude/(a name holding a npm-access-token)" leads to "/workspace/.claude/(a name holding a npm-access-token)", in /proc, where the kernel resolves names for each process`), []string{snapshot, gone}, made},
+		{"an include that has one, and that no file can have for its name", func() func() {
+			r.put(t, ".git/config", "[include]\n\tpath = "+tooLong+"/"+npm+"\n")
+			return func() { must(t, os.RemoveAll(filepath.Join(r.ws, ".git"))) }
+		}, refusal("control_unresolved", `"/workspace/.git/`+tooLong+`/(a name holding a npm-access-token)" can't be read in full, so what it includes is not known: openat2 .git/`+tooLong+
+			`/(a name holding a npm-access-token): file name too long`), []string{snapshot, gone}, made},
 		{"a nested subvolume", func() func() {
 			was := tk.nested
 			tk.nested = func(string) ([]string, error) { return []string{"/w/a\x1b\u0336", "/w/" + npm + "\t/b"}, nil }
@@ -468,10 +475,12 @@ func TestReviewMasked(t *testing.T) {
 	npm := "npm_" + strings.Repeat("0123456789ab", 3)
 	const none = "(a name holding a npm-access-token)"
 	for in, want := range map[string]string{
-		`"/w/a\"b/c\\" leads to "/w/\x1b\xff", in /proc`: `"/w/a\"b/c\\" leads to "/w/\x1b\xff", in /proc`,
-		`"/w/` + npm + `\"\t/x" leads to "/w/y"`:         `"/w/` + none + `/x" leads to "/w/y"`,
-		`"/w/` + "\u0336" + `" is no file`:               `"/w/\u0336" is no file`,
-		"open /w/" + npm:                                 "open /w/" + none,
+		`"/w/a\"b/c\\" leads to "/w/\x1b\xff", in /proc`:                              `"/w/a\"b/c\\" leads to "/w/\x1b\xff", in /proc`,
+		`"/w/` + npm + `\"\t/x" leads to "/w/y"`:                                      `"/w/` + none + `/x" leads to "/w/y"`,
+		`"/w/` + "\u0336" + `" is no file`:                                            `"/w/\u0336" is no file`,
+		"open /w/" + npm:                                                              "open /w/" + none,
+		`"/w/x/` + npm + `" can't be read: openat2 x/` + npm + ": file name too long": `"/w/x/` + none + `" can't be read: openat2 x/` + none + ": file name too long",
+		"openat2 my " + npm + ": no such file":                                        "openat2 my " + none + ": no such file",
 	} {
 		if got := masked(in); got != want {
 			t.Errorf("masked(%s) = %s, want %s", in, got, want)
@@ -506,10 +515,11 @@ func TestReviewSubjects(t *testing.T) {
 		}
 		v.hangUp()
 	}
-	again := new(atomic.Bool)
-	r.s.tasks.cfg.Accounts = remade{dirAccounts{r.ws, r.snaps}, again}
 	v := r.review(t)
-	again.Store(true)
+	_, err := accounts.Retire(r.s.db, "claude", time.Now(), nil)
+	must(t, err)
+	_, err = accounts.Add(r.s.db, "claude", 0, time.Now())
+	must(t, err)
 	if got := v.pend(""); got != refusal("no_agent", "") || r.clears(t) != nil {
 		t.Errorf("an agent that was removed and added again while a human read: %s, %q", got, r.clears(t))
 	}
@@ -517,20 +527,6 @@ func TestReviewSubjects(t *testing.T) {
 	if got := r.refused(t, "claude"); got != refusal("no_agent", "") {
 		t.Errorf("a removed agent: %s", got)
 	}
-}
-
-// remade is claude's account, with the next uid once again is true.
-type remade struct {
-	dirAccounts
-	again *atomic.Bool
-}
-
-func (m remade) Lookup(a string) (Account, error) {
-	acct, err := m.dirAccounts.Lookup(a)
-	if m.again.Load() {
-		acct.UID++
-	}
-	return acct, err
 }
 
 // ledger changes auditd's taint.db itself, as no producer can: a clear needs an approver's signature.
@@ -697,6 +693,44 @@ func TestReviewTooMuch(t *testing.T) {
 	}
 }
 
+// #165: whenever the time of a review runs out, the review ends. A base that it had no time left for doesn't count as one that is
+// gone: with the empty tree in its place, nothing that a task deleted would show.
+func TestReviewTimeRunsOut(t *testing.T) {
+	acct := Account{Name: "claude", Workspace: "/w", Snaps: t.TempDir()}
+	base, snap := ids.New(ids.Snap), ids.New(ids.Snap)
+	putIn(t, filepath.Join(acct.Snaps, base), "a.txt", "one\n")
+	must(t, os.Mkdir(filepath.Join(acct.Snaps, snap), 0o700))
+	for n := 0; ; n++ {
+		l, c := reviewLimit(t), &countdown{Context: t.Context(), left: n}
+		l.Ctx = c
+		p, from, err := readSnapshots(l, acct, snap, []baseline{{base, 1}})
+		if !c.over {
+			if err != nil || from.id != base || p.deleted != 1 {
+				t.Errorf("with time enough: base %q, %+v (%v)", from.id, p, err)
+			}
+			break
+		}
+		if no := new(reviewRefusal); !errors.As(err, &no) || no.word != "too_many_paths" {
+			t.Errorf("the time runs out at look %d: base %q (%v)", n, from.id, err)
+		}
+	}
+}
+
+// countdown is a context whose deadline passes once it was looked at left times.
+type countdown struct {
+	context.Context
+	left int
+	over bool
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		c.over = true
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // holdRead makes the next review stop at the first file that it reads, until release; reading is closed once it is there.
 func holdRead(t *testing.T) (reading chan struct{}, release func()) {
 	was, free := stamp, make(chan struct{})
@@ -810,15 +844,15 @@ func TestReviewLife(t *testing.T) {
 	<-v.ended
 	ended("a client that takes nothing", "", "")
 	reviewSend = time.Minute
-	v = r.start(t, "claude") // and a stop ends its review at once: the last message comes in the middle of a line of the page
+	v = r.start(t, "claude") // and a stop ends its review at once, in the middle of a message
 	v.in.Peek(1)
 	time.Sleep(50 * time.Millisecond) // the page is longer than what the socket holds
 	stopAll()
-	all, err := io.ReadAll(v.in)
-	if <-v.ended; err != nil || !strings.HasSuffix(string(all), stop+"\n") || strings.Contains(string(all), `"end":true`) {
-		t.Errorf("a stop while the client takes nothing: %q (%v)", all[max(0, len(all)-200):], err)
+	var m message
+	for m = v.next(); m.Head != nil || m.Part != "" || m.Text != ""; m = v.next() { // each comes whole
 	}
-	ended("a stop while the client takes nothing", "", "")
+	<-v.ended
+	ended("a stop while the client takes nothing", m.raw, stop)
 	reviewSend = 200 * time.Millisecond
 	v = r.start(t, "claude") // nor may one hold up the other reviews that takes a little of the page at a time
 	for m := v.next(); m.raw != "closed"; m = v.next() {
@@ -883,8 +917,15 @@ func TestReviewAgentRemoved(t *testing.T) {
 		return r, archived
 	}
 	r, archived := removable()
+	r.fb.before = func(call string) { // the archive waits also for a slow one
+		if strings.HasPrefix(call, "delete") {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
 	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
 	must(t, os.Mkdir(r.ws+".codex", 0o700), r.s.audit(map[string]any{"type": "TAINT", "subject": "workspace:codex#2", "source": "connect:x.example:443"}))
+	_, err := accounts.Add(r.s.db, "codex", 0, time.Now())
+	must(t, err)
 	other := r.start(t, "codex")
 	if no := other.read(); no != "" {
 		t.Fatalf("a review of codex: %s", no)
@@ -918,6 +959,15 @@ func TestReviewAgentRemoved(t *testing.T) {
 	got := r.refused(t, "claude")
 	if removal.Wait(); got != refusal("no_agent", "") || r.fb.count("snapshot") != 0 {
 		t.Errorf("a review as the agent goes: %s, %d snapshots; left when the archive is made: %s", got, r.fb.count("snapshot"), *archived)
+	}
+
+	// the removal denies the agent's clears once: none comes after that
+	r, _ = removable()
+	v = r.review(t)
+	was, retire := r.s.now, sync.OnceFunc(func() { accounts.Retire(r.s.db, "claude", time.Now(), retireRows("claude")) })
+	r.s.now = func() time.Time { retire(); return was() } // asked first as the row of the clear is made
+	if got := v.pend(""); got != refusal("no_agent", "") || r.left(t) != nothingLeft || r.clears(t) != nil {
+		t.Errorf("an agent that goes as the clear is made: %s, left %s, clears %q", got, r.left(t), r.clears(t))
 	}
 }
 
@@ -1003,6 +1053,19 @@ func (c codexToo) Lookup(a string) (Account, error) {
 		acct.Name, acct.UID, acct.Workspace, acct.Snaps = a, acct.UID+1, acct.Workspace+".codex", acct.Snaps+".codex"
 	}
 	return acct, err
+}
+
+// #165: rootd cuts a line that is longer than a message between two characters, so the client gets the line whole.
+func TestReviewLongLine(t *testing.T) {
+	r := newReviewRig(t)
+	line := strings.Repeat("€", maxText) // of 3 bytes: at most one of each three cuts could be between two of them by chance
+	r.put(t, "a.txt", line+"\n")
+	v := r.review(t)
+	defer v.hangUp()
+	if !strings.Contains(v.page, "\n    +"+line+"\n") {
+		i := strings.IndexRune(v.page, utf8.RuneError)
+		t.Errorf("a page of %d bytes lacks the line; the first character that was cut is at %d", len(v.page), i)
+	}
 }
 
 // #165: rootd reads for one review at a time, also of two agents: the second makes no snapshot until the first one's page is sent.

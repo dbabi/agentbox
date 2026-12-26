@@ -215,8 +215,8 @@ The parts come in this order, and a part with nothing in it is left out:
 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many there are.
 2. **Changed control paths.** Those that a task deleted too.
-3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. The review doesn't show yet what those commits hold, or which files are staged.
-4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here.
+3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. Of git's other own files, such as the index, it says only that they changed, in content, mode or owner. The review doesn't show yet what those commits hold, or which files are staged.
+4. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
 5. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`.
 
 The last lines name each part that you left before its end.

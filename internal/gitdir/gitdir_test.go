@@ -132,6 +132,10 @@ func TestMoves(t *testing.T) {
 		{"the first one dropped", func(d string) { git(t, d, "stash", "drop", "-q", "stash@{1}") }, []string{"gone stash entry, was at " + stash1 + ": On main: work on three"}},
 		{"the stash cleared", func(d string) { git(t, d, "stash", "clear") }, []string{"gone stash entry, was at " + stash1 + ": On main: work on three",
 			"gone stash entry, was at " + stash0 + ": On main: work on four"}},
+		{"a ref below refs/stash, with its log", func(d string) {
+			git(t, d, "stash", "clear")
+			git(t, d, "update-ref", "--create-reflog", "refs/stash/x", one)
+		}, []string{"new at " + one + ": refs/stash/x", "gone stash entry, was at " + stash1 + ": On main: work on three", "gone stash entry, was at " + stash0 + ": On main: work on four"}},
 		{"a stash entry twice", func(d string) { write(t, d, ".git/logs/refs/stash", string(log)+entry0) }, []string{"new stash entry at " + stash0 + ": On main: work on four"}},
 		{"the stash in another order", func(d string) {
 			write(t, d, ".git/logs/refs/stash", entry0+entry1+"\n")
@@ -248,11 +252,15 @@ func TestOwn(t *testing.T) {
 		{"logs/HEAD", h + "aa\n", 0o644, false},
 		{"logs/HEAD", h + "aa " + h + "bb\n", 0o644, false},
 		{"logs/HEAD", "run " + line, 0o644, false},
+		{"logs/HEAD", h + "aa run " + line, 0o644, false},
 		{"logs/HEAD", strings.Repeat("x", maxLog), 0o644, false},
-		{"logs/HEAD", strings.Repeat("x", maxLog+1), 0o644, true}, // its name and size show, and it counts
+		{"logs/HEAD", line + strings.Repeat("x", maxLog-2*len(line)-1) + "\n" + line, 0o644, false},
+		{"logs/HEAD", strings.Repeat(line, 1+maxLog/len(line)), 0o644, false}, // too large to look at
 		{"logs/ORIG_HEAD", line, 0o644, true},
 		{"logs/refs/heads/a.sh", line, 0o644, true},
 		{"logs/refs/heads/a.sh", "any text\n", 0o644, false},
+		{"logs/refs/heads/a b", line, 0o644, false}, // no ref can have that name
+		{"logs/refs/heads/a.lock", line, 0o644, false},
 		{"logs/notes.txt", line, 0o644, false},
 		{"FETCH_HEAD", h + "aa\t\tbranch 'main' of .\n" + h + "bb\tnot-for-merge\tbranch 'old' of .\n", 0o644, true},
 		{"FETCH_HEAD", h + "aa any text\n", 0o644, false},
@@ -265,6 +273,7 @@ func TestOwn(t *testing.T) {
 		{"HEAD", "ref: refs/heads/a\n", 0o644, true},
 		{"HEAD", "ref: refs/heads/a b\n", 0o644, false},
 		{"HEAD", "ref: refs/heads/a.lock\n", 0o644, false},
+		{"HEAD", long + "a\n", 0o644, false},
 		{"packed-refs", h + "aa refs/heads/a\n", 0o644, true},
 		{"packed-refs", h + "aa refs/heads/a", 0o644, false},
 		{"packed-refs", h + "aa refs/heads/a\n" + h + "bb refs/heads/a\n", 0o644, false},
@@ -289,7 +298,7 @@ func TestOwn(t *testing.T) {
 		}
 	}
 	for rest, want := range map[string][2]bool{"objects/a/b": {true, false}, "logs/HEAD": {true, true}, "logs/refs/heads/a": {true, true}, "logs/AUTO_MERGE": {true, true},
-		"logs/notes.txt": {true, false}, "logs/x/HEAD": {true, false}, "ORIG_HEAD": {true, true}, "HEAD": {true, false},
+		"logs/notes.txt": {true, false}, "logs/x/HEAD": {true, false}, "logs/refs/heads/a b": {true, false}, "logs/refs": {true, false}, "x_HEAD": {}, "A HEAD": {}, "ORIG_HEAD": {true, true}, "HEAD": {true, false},
 		"config": {}, "hooks/pre-commit": {}, "worktrees/w/HEAD": {}, "indexes": {}, "COMMIT_EDITMSG": {}} {
 		if IsGits(rest) != want[0] || IsLog(rest) != want[1] {
 			t.Errorf("%s: IsGits %v, IsLog %v", rest, IsGits(rest), IsLog(rest))
