@@ -844,7 +844,7 @@ func TestKeepSweeps(t *testing.T) {
 		if n := left(t, s); n != 1 {
 			t.Fatal("the row went at the start")
 		}
-		time.Sleep(2 * time.Hour)
+		time.Sleep(2*time.Hour + time.Second) // past the round of sendResults at 25 hours, which could still use the store as it closes
 		if n := left(t, s); n != 0 {
 			t.Fatal("the row is there 25 hours after the start")
 		}

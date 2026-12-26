@@ -3,12 +3,16 @@ package gate
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"agentbox/internal/alarm"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 )
@@ -49,10 +53,18 @@ func (s *Server) snapshot(t *task, set *policy.Set) snapshot {
 	return sn
 }
 
+// holder is the subject in auditd's ledger of what has the id: an attach session (ses_), or else a task.
+func holder(id string) string {
+	if strings.HasPrefix(id, ids.Session+"_") {
+		return "session:" + id
+	}
+	return "task:" + id
+}
+
 // taintOf is task's taint.get view. Any failure, a refusal or a view that isn't the task's is tainted and binds no
 // workspace (§9 Access), so Cedar asks rather than runs.
 func (s *Server) taintOf(task string) taintView {
-	holder := "task:" + task
+	holder := holder(task)
 	var line []byte
 	var err error
 	if s.TaintGet != nil {
@@ -106,28 +118,45 @@ func (s *Server) budgetOf(task string) int64 {
 	return *rep.Cents
 }
 
-// price is Cedar's decision for op o with args by task t under sn: the one submit function, which ask.quote and
-// ask.batch call for each item (#356, #357). Each resource ResourcesFor builds gets one Authorize, and Strictest
-// combines them. An input that can't be built is POLICY_ERROR. riskEscalated is escalated, a risk of 4 or more from
-// decide (#31), ORed with the test box's AGENTBOX_TEST_RISK_OPS. A quote's item or a batch's member (item) has no
-// decide, so riskEscalated is false, and a resource a quote's partial args leave out is the caller's own at its worst
-// case (itemResources); a member's args are whole.
-func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item, escalated bool) policy.Decision {
-	resources := s.resources
-	if item {
-		resources = s.itemResources
-	}
-	rs, err := resources(t, o, args)
+// price is Cedar's decision for op o, one that rootd runs, with args by task t under sn. riskEscalated is escalated, a
+// risk of 4 or more from decide (#31), ORed with the test box's AGENTBOX_TEST_RISK_OPS.
+func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, escalated bool) policy.Decision {
+	rs, err := s.resources(t, o, args)
 	if err != nil {
 		return policy.Failed("resources: " + err.Error())
 	}
+	risk := (escalated || slices.Contains(s.RiskOps, o.Name)) && o.Name != "ask.quote" && o.Name != "ask.batch"
+	return s.authorize(t, o, args, sn, rs, nil, risk)
+}
+
+// priceItem is Cedar's decision for a quote's item or a batch's member (#356, #357). It has no decide, so riskEscalated is
+// false. An item of an op that agentboxd runs takes the op's own lookup (own.go), so a fact that is missing gets the
+// outcome of another agent's. An error says that its store can't be read. A resource that a quote's partial args leave
+// out is the caller's own at its worst case (itemResources); a member's args are whole.
+func (s *Server) priceItem(t *task, o ops.Op, args map[string]any, sn snapshot) (policy.Decision, error) {
+	if find := lookups[o.Name]; find != nil && args[o.ResourceFrom] != nil {
+		r, del, _, err := find(s, t, args, sn.view)
+		if err != nil {
+			return policy.Decision{}, err
+		}
+		return s.authorize(t, o, args, sn, []policy.Resource{r}, del, false), nil
+	}
+	rs, err := s.itemResources(t, o, args)
+	if err != nil {
+		return policy.Failed("resources: " + err.Error()), nil
+	}
+	return s.authorize(t, o, args, sn, rs, nil, false), nil
+}
+
+// authorize is the one submit function: each resource gets one Authorize, and Strictest combines them. del is the task's
+// delegation, for an op that needs one, and risk is riskEscalated. An input that can't be built is POLICY_ERROR.
+func (s *Server) authorize(t *task, o ops.Op, args map[string]any, sn snapshot, rs []policy.Resource, del *policy.Delegation, risk bool) policy.Decision {
 	hop := int64(-1)
 	for _, m := range t.chain {
 		if strings.HasPrefix(m, "agent:") {
 			hop++
 		}
 	}
-	risk := !item && (escalated || slices.Contains(s.RiskOps, o.Name)) && o.Name != "ask.quote" && o.Name != "ask.batch"
 	c, err := ops.NewCtx(false, sn.view.tainted, workspaceBound(o, args, t, sn.view), risk, hop, sn.budget, t.agent)
 	if err != nil {
 		return policy.Failed("context: " + err.Error())
@@ -138,7 +167,7 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item
 	}
 	var ds []policy.Decision
 	for _, r := range rs {
-		ds = append(ds, decide(sn.set, policy.Input{Op: o.Name, Chain: t.chain, Ctx: c, Skills: t.skills, Resource: r}))
+		ds = append(ds, decide(sn.set, policy.Input{Op: o.Name, Chain: t.chain, Ctx: c, Skills: t.skills, Resource: r, Delegation: del}))
 	}
 	return policy.Strictest(ds...)
 }
@@ -147,8 +176,8 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, item
 // Batches, #357), from the request's one snapshot sn, as task.op's itemsCedar or membersCedar: {outcome, cause,
 // denial} in ops' order. Each is its op's own action, per chain member, with no decide. A quote's Deny is a price, so
 // it gets no DENY record; a member's is a refusal rootd may answer the batch with, so it gets Cedar's DENY record, as
-// the request's own does, and rootd's reply keeps its id.
-func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) []map[string]any {
+// the request's own does, and rootd's reply keeps its id. An error is priceItem's.
+func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members bool) ([]map[string]any, error) {
 	ms, _ := args["ops"].([]any)
 	out := make([]map[string]any, len(ms))
 	for i, m := range ms {
@@ -156,7 +185,10 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 		name, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
 		o, _ := ops.Lookup(name) // ValidateArgs' member check: an op an agent may call
-		d := s.price(t, o, a, sn, true, false)
+		d, err := s.priceItem(t, o, a, sn)
+		if err != nil {
+			return nil, fmt.Errorf("item %d, %s: %w", i, name, err)
+		}
 		c := map[string]any{"outcome": string(d.Outcome), "cause": d.Cause, "denial": nil}
 		switch {
 		case d.Outcome == policy.Deny && members:
@@ -170,7 +202,7 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 		}
 		out[i] = c
 	}
-	return out
+	return out, nil
 }
 
 // itemResources are a quote item's resources (§5.2 Quotes): resources', but a resource arg the item's partial args
@@ -190,8 +222,8 @@ func (s *Server) itemResources(t *task, o ops.Op, args map[string]any) ([]policy
 			a[from] = []any{""}
 		case f.Type == "integer":
 			a[from] = json.Number("0")
-		case o.Resource[0] == "MemoryScope":
-			a[from] = "agent/" + t.agent
+		case o.Resource[0] == "MemoryScope": // memory.forget's arg names a fact, not its scope, so this is a write's
+			return policy.ResourcesFor("memory.write", map[string]any{"scope": "agent/" + t.agent}, t.agent, t.skills)
 		}
 	}
 	rs, err := s.resources(t, o, a)
@@ -251,7 +283,7 @@ func workspaceBound(o ops.Op, args map[string]any, t *task, v taintView) bool {
 		return false
 	}
 	w := v.writers[0]
-	return w.Kind == "task" && w.Holder == "task:"+t.id && v.marked[w.Workspace]
+	return w.Kind == "task" && w.Holder == holder(t.id) && v.marked[w.Workspace]
 }
 
 // cedarDenial is Cedar's Deny d of op o as task t sent it with params raw: the denial by cedar, which names its rule
@@ -275,30 +307,55 @@ func (s *Server) cedarDenial(t *task, o ops.Op, raw json.RawMessage, d policy.De
 	return den
 }
 
-// Reply floors (§5.2 Resolution, §5.6 leak rule 3), and how late a reply may leave past one before the journal says
-// so; vars, so tests shorten them. rootd holds its own replies to the same floors.
+// Reply floors (§5.2 Resolution, §5.6 leak rule 3), and how late a reply may leave past one before auditd gets a
+// PAD_OVERRUN; vars, so tests shorten them. rootd holds its own replies to the same floors.
 var (
 	sigFloor  = 2 * time.Second
 	missFloor = 200 * time.Millisecond
 	padLate   = 5 * time.Millisecond
 )
 
-// hold keeps a denial the gate answers itself until its floor: every ask.quote or ask.batch reply until receipt + 2 s,
-// a NOT_FOUND_OR_NOT_OWNED until receipt + 200 ms. One past its floor by more than padLate is logged: PAD_OVERRUN
-// records come from rootd only (§9).
-func hold(d ops.Denial, op string, receipt time.Time) {
-	var floor time.Duration
+// hold keeps a reply of the gate's own, with denial d if it is one, until its floor: every ask.quote or ask.batch reply
+// until receipt + 2 s, a NOT_FOUND_OR_NOT_OWNED until receipt + 200 ms. It waits with alarm.Sleep, as rootd's floors do. A
+// reply past its floor by more than padLate is still sent, and logged, and a miss gets a PAD_OVERRUN{op, code, ms} behind it
+// (§9): rootd times each ask.quote and ask.batch itself.
+func (s *Server) hold(d ops.Denial, op string, receipt time.Time) {
+	floor, ask := missFloor, op == "ask.quote" || op == "ask.batch"
 	switch {
-	case op == "ask.quote" || op == "ask.batch":
+	case ask:
 		floor = sigFloor
-	case d.Code == ops.NotFoundOrNotOwned.String():
-		floor = missFloor
-	default:
+	case d.Code != ops.NotFoundOrNotOwned.String():
 		return
 	}
 	at := receipt.Add(floor)
-	time.Sleep(time.Until(at))
-	if late := time.Since(at); late > padLate {
+	if w := time.Until(at); w > 0 {
+		alarm.Sleep(w)
+	}
+	sent := time.Now()
+	if s.PadLog != "" {
+		PadLine(s.PadLog, op, d.Code, sent.Sub(receipt))
+	}
+	if late := sent.Sub(at); late > padLate {
 		log.Printf("%s %s %s left %d ms past its floor", op, d.Code, d.ID, late.Milliseconds())
+		if !ask {
+			go s.note(map[string]any{"type": "PAD_OVERRUN", "op": op, "code": d.Code, "ms": late.Milliseconds()})
+		}
+	}
+}
+
+// PadLine appends a padded reply's line to the AGENTBOX_TEST_PAD_LOG file at path, the gate's or rootd's: its op, its
+// code or ok, and the ms from receipt to send, so C-G7's bounds rest on every reply, not on best-effort PAD_OVERRUN
+// records. One write each, O_APPEND, so lines from concurrent replies don't mix. Test VMs only.
+func PadLine(path, op, code string, d time.Duration) {
+	if code == "" {
+		code = "ok"
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err == nil {
+		_, err = fmt.Fprintf(f, "%s %s %.3f\n", op, code, float64(d)/float64(time.Millisecond))
+		f.Close()
+	}
+	if err != nil {
+		log.Printf("AGENTBOX_TEST_PAD_LOG: %v", err)
 	}
 }
