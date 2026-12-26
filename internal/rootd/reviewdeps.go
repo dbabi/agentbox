@@ -39,11 +39,12 @@ type group struct {
 	added, changed, deleted int64 // files and links, whichever part of the page shows them
 
 	// of what only its own part shows
-	files int64
-	bytes int64     // of the files, in S
-	cost  int       // of the lines that it has there
-	sum   hash.Hash // of what lines would say, once the package's own stands for all of its files; nil before
-	dirs  int64     // that it stands for too
+	files  int64
+	bytes  int64     // of the files, in S
+	unread int64     // of the files, those that reviewContent had no room for: no line has a sum of them
+	cost   int       // of the lines that it has there
+	sum    hash.Hash // of what lines would say, once the package's own stands for all of its files; nil before
+	dirs   int64     // that it stands for too
 }
 
 // What a review holds of a package beside its two names: its line, and its item in the report. And of each file with a line of its
@@ -124,8 +125,10 @@ func (r *reading) inItem(c *pathChange) {
 		return
 	}
 	if c.of = g; !c.dir {
-		if g.files++; c.file != nil && c.file.size[1] > 0 {
-			g.bytes += c.file.size[1]
+		if g.files++; c.file != nil {
+			if g.bytes += c.file.size[1]; c.file.sum[1] == "" {
+				g.unread++
+			}
 		}
 		if r.tight && g.sum == nil { // the directories before its first file keep their lines: no file may ever come
 			g.sum = sha256.New()
@@ -254,7 +257,11 @@ func (g *group) line(i depreport.Item) string {
 		if g.dirs > 0 {
 			files += " and " + many(g.dirs, "directory")
 		}
-		words = append(words, files+" not shown", many(g.bytes, "byte"), fmt.Sprintf("sha256 %x", g.sum.Sum(nil)))
+		words = append(words, files+" not shown", many(g.bytes, "byte"))
+		if g.unread > 0 {
+			words = append(words, many(g.unread, "file")+" not read")
+		}
+		words = append(words, fmt.Sprintf("sha256 %x", g.sum.Sum(nil)))
 	}
 	return comma(words...) + ": " + oneWord(i.Name) + ", " + i.Dir + "\n"
 }

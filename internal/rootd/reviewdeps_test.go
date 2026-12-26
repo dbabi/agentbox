@@ -518,9 +518,32 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	// the project's own files come first in this too: here nothing is left for a package
 	putIn(t, snap, "zz.bin", strings.Repeat("x", 400))
 	lower(t, &reviewContent, 4+201+400)
+	l := reviewLimit(t)
 	want := "add mode 0644, 400 bytes, sha256 " + sumHex(strings.Repeat("x", 400)) + ": zz.bin\n"
-	if p, page, err := reviewOf(t, reviewLimit(t), base, snap); err != nil || strings.Join(p.hidden, "") != want || p.notShown != 4 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 4 {
-		t.Errorf("a large file of the project's: %v, not shown %q, want %q\n%s", err, p.hidden, want, page)
+	p, page, err := reviewOf(t, l, base, snap)
+	if err != nil || strings.Join(p.hidden, "") != want || p.notShown != 4 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 4 {
+		t.Fatalf("a large file of the project's: %v, not shown %q, want %q\n%s", err, p.hidden, want, page)
+	}
+	// and the line of a package says how many of its files the sum has nothing of
+	own := "== files of dependency packages ==\n" // what the two packages can give: a directory's line can't go before a file comes
+	for line := range strings.Lines(page) {
+		if strings.Contains(line, ": node_modules/a/") || strings.Contains(line, ": vendor/x/y/z/z.go") {
+			own += line
+		}
+	}
+	less := reviewLimit(t)
+	less.Lines -= l.Lines + linesOf(own)
+	a := sumHex(`"node_modules/a" add directory, mode 0755: node_modules/a/
+"node_modules/a/0.bin" add mode 0644, 300 bytes, content not shown: node_modules/a/0.bin
+"node_modules/a/1.js" add mode 0644, 51 bytes, content not shown: node_modules/a/1.js
+"node_modules/a/empty.js" add mode 0644, 0 bytes, sha256 ` + sumHex("") + `, content not shown: node_modules/a/empty.js
+`)
+	z = sumHex(`"vendor/x/y/z" add directory, mode 0755: vendor/x/y/z/
+"vendor/x/y/z/z.go" add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go
+`)
+	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n1 added, 1 file and 1 directory not shown, 101 bytes, 1 file not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
+	if p, page, err := reviewOf(t, less, base, snap); err != nil || !strings.Contains(page, want) || p.notShown != 5 || p.highRisk != 3 {
+		t.Errorf("no lines and no content: %v, %+v\n%s\nwant\n%s", err, p, page, want)
 	}
 }
 
