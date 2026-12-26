@@ -419,9 +419,12 @@ func (s *server) dpkgHash() (string, error) {
 // keeps no stop of rootd waiting.
 var errOSLeft = errors.New("rootd stops: the row stays executing for its next start to settle")
 
-// osStep runs f, one step of row id's build, and waits for it only while rootd doesn't stop. AGENTBOX_TEST_OS_HOLD's file
-// point holds it first (test VMs only).
+// osStep runs f, one step of row id's build, and waits for it only while rootd doesn't stop: then no step starts, and one
+// that runs has a tick more to end. AGENTBOX_TEST_OS_HOLD's file point holds it first (test VMs only).
 func (s *server) osStep(id, point string, f func() error) error {
+	if s.stopping.Load() {
+		return errOSLeft
+	}
 	done := make(chan error, 1)
 	go func() {
 		if s.cfg.OSHold != "" {
@@ -435,14 +438,15 @@ func (s *server) osStep(id, point string, f func() error) error {
 	}()
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
-	for {
+	for left := false; ; {
 		select {
 		case err := <-done:
 			return err
 		case <-t.C:
-			if s.stopping.Load() {
+			if left {
 				return errOSLeft
 			}
+			left = s.stopping.Load()
 		}
 	}
 }

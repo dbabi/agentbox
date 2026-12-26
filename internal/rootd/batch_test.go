@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,6 +335,15 @@ func TestBatchCedar(t *testing.T) {
 // refused batch writes no pending row or nonce and sends no ask's ntfy alert.
 func TestBatchCharge(t *testing.T) {
 	g := newGitRig(t)
+	// in place before the first deny: the quote_enum alert is audited on a goroutine of its own, which can read it late
+	var noACK atomic.Bool
+	audit := g.s.audit
+	g.s.audit = func(r map[string]any) error {
+		if noACK.Load() && r["type"] == "QUOTE" {
+			return errors.New("no ACK")
+		}
+		return audit(r)
+	}
 	members := []any{bpush("nosuch", bref, oidA), bpr("nosuch", bref, "main", "a secret body")}
 	d := g.refusal(t, g.task, "push+pr", members)
 	qs := g.records("QUOTE", 1)
@@ -373,15 +383,9 @@ func TestBatchCharge(t *testing.T) {
 	}
 	// auditd doesn't ACK the QUOTE record: nothing stays charged
 	task = g.startTaskID(t)
-	audit := g.s.audit
-	g.s.audit = func(r map[string]any) error {
-		if r["type"] == "QUOTE" {
-			return errors.New("no ACK")
-		}
-		return audit(r)
-	}
+	noACK.Store(true)
 	d = g.refusal(t, task, "push+pr", members)
-	g.s.audit = audit
+	noACK.Store(false)
 	if pointed(d) != "AUDIT_UNAVAILABLE -" || g.counters(task) != [5]int{} {
 		t.Fatalf("an unACKed QUOTE: %s, counters %v", d.JSON(), g.counters(task))
 	}
