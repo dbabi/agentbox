@@ -53,7 +53,7 @@ Where it has run, all in QEMU:
 
 - Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
-- The agent bus and shared memory. A task can send work to another agent, but no box has run that yet. Shared memory is designed, not built.
+- The rest of the agent bus and of shared memory. A task can send work to another agent, and an agent can keep notes for its later tasks. Of both, a box has run only the storing of a note so far.
 
 ## Why
 
@@ -142,6 +142,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | Workspace snapshots | An agent can snapshot its workspace and ask to put it back to an earlier snapshot. The restore waits for your approval. |
 | Apps | An agent can deploy an app. The box builds it offline and runs it in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your Tailscale network, never at the approval page's address. That has run only against a stand-in for Tailscale. The agent reads its app's logs, and can ask you to roll it back or remove it. |
 | Work between agents | A task can send work to another agent, wait for the answer and read it. The other agent does it in a task of its own, in its own workspace. There, an operation with side effects runs only if your policy allows it to both agents. The task starts tainted if the sender is tainted. Only Go tests have run this so far, no box. See [Architecture][arch]. |
+| Shared memory | A task can store notes, and a later task of the same agent finds them by their words. A note from a tainted task goes into quarantine, where no task can read it. So does one for a project or another agent. A box has run only the storing so far, and Go tests the rest. See [Architecture][arch]. |
 | Alerts on your phone | The box's own [ntfy](https://ntfy.sh) server sends its alerts to your phone over Tailscale: a request that waits for you, a failure, or a task that ended. See [Phone][phone]. |
 
 [Architecture][arch] covers the rest, such as the operation registry, the task environment and `agentbox why`.
@@ -150,7 +151,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 
 | Feature | Plan |
 |---|---|
-| Rest of the agent bus, and memory | Messages between running tasks. Shared memory with quarantine and taint. |
+| Rest of the agent bus and of memory | Messages between running tasks. A command that shows you the notes in quarantine, and releases or deletes one. Notes of a tainted task for later tasks in the same workspace. |
 
 ## Architecture
 
@@ -188,7 +189,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Built and tested for package changes. |
 | 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores, OS package changes and packages added to an agent's image. Root on the box can change the OS's packages at once, with no signature. Each such change sends an alert. |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. Untrusted reads mark the task, and the mark follows its workspace, its pushes and their merges. |
-| 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos and its read-only Go module cache also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. |
+| 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos, its read-only Go module cache and its notes in shared memory also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. No task can read a note that a tainted task stored. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested. The seed holds the password hash, so keep it private. |
 
 Known limits of what is built today:
@@ -219,7 +220,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
 7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, nightly OS updates, an LLM that runs on the box, the task image with the agent CLIs, and packages that you add to an agent's image. Left: the final gate (#759).
-8. **Agent bus and shared memory: in progress.** Built, but not yet run on a box: a task that sends work to another agent. Left: messages between running tasks, shared memory, the clear of a tainted workspace, and the final gate (#968).
+8. **Agent bus and shared memory: in progress.** Built: a task that sends work to another agent, and notes that an agent keeps for its later tasks. Of both, a box has run only the storing of a note so far. Left: messages between running tasks, the release of notes from quarantine, the clear of a tainted workspace, and the final gate (#968).
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
 ## Contributing

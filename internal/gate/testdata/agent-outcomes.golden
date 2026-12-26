@@ -123,6 +123,7 @@ bus.task.get ok
 bus.task.get ok result{task}
 bus.task.send ASK_CAP{task_budget} floor
 bus.task.send AUDIT_UNAVAILABLE floor
+bus.task.send AUDIT_UNAVAILABLE gate
 bus.task.send BROKER_UNAVAILABLE{gate} forwarder
 bus.task.send BUSY floor
 bus.task.send BUS_REFUSED{children} floor

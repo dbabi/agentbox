@@ -1935,7 +1935,7 @@ func TestBusOutcomes(t *testing.T) {
 	for op, outcomes := range map[string][]string{
 		"bus.task.send": {"ok result{deadline,taskId}", "INVALID_ARGS gate", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar", "NOT_FOUND_OR_NOT_OWNED floor", "BUS_REFUSED{hop} floor", "BUS_REFUSED{children} floor", "BUS_REFUSED{cycle} floor",
-			"BUS_REFUSED{deadline} floor", "BUS_REFUSED{parent_ended} floor", "ASK_CAP{task_budget} floor", "BUSY floor", "AUDIT_UNAVAILABLE floor", "EFFECT_FAILED floor"},
+			"BUS_REFUSED{deadline} floor", "BUS_REFUSED{parent_ended} floor", "ASK_CAP{task_budget} floor", "BUSY floor", "AUDIT_UNAVAILABLE floor", "AUDIT_UNAVAILABLE gate", "EFFECT_FAILED floor"},
 		"bus.task.get": {"ok result{task}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "AUDIT_UNAVAILABLE gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
 		"bus.task.update": {"ok result{state}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},

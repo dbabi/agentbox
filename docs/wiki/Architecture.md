@@ -1480,7 +1480,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 - A task can store 20 facts. By default an agent can store 2,000 facts, and 4 MiB of titles and bodies.
   You can change an agent's two limits in the box's `budgets.toml`: `memory.agent_max_rows` and `memory.agent_max_bytes`.
   A fact counts until the box deletes it, also one in quarantine.
-  Once agents can send each other tasks (issue #33), the facts from the tasks of each sender count apart.
+  Facts from work that another agent sent count apart, for each agent that sends it.
 
 ### Finding a fact
 
