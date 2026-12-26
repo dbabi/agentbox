@@ -9,13 +9,16 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/bus"
 	"agentbox/internal/decide"
 	"agentbox/internal/gate"
 	"agentbox/internal/llm"
@@ -24,6 +27,7 @@ import (
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd"
 	"agentbox/internal/seccomp"
+	"agentbox/internal/taskrun"
 )
 
 const (
@@ -52,6 +56,7 @@ func cmdAgentboxd(args []string) error {
 	genDir := fs.String("gen-dir", releaseGen(), "the generated op registry files agentboxd checks at start")
 	rootdSock := fs.String("rootd-socket", rootdGateSock, "rootd.sock, where gate requests go")
 	policyFile := fs.String("policy", policy.CustomPath, "the custom Cedar forbids agentboxd loads with Appendix D (another file only for tests)")
+	stateDB := fs.String("state-db", "/var/lib/agentbox/state/state.db", "the database with each task's prompt and result (another file only for tests)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -80,8 +85,9 @@ func cmdAgentboxd(args []string) error {
 	deny := &audit.Coalescer{Send: send} // Cedar's and the gate's own DENY records (§9, #457), flushed at each task's revoke
 	go deny.Run(context.Background())
 	s := &gate.Server{Dir: gateDir, Forward: func(req map[string]any) ([]byte, error) { return lineCall(*rootdSock, req, forwardWait(req)) },
-		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) }, CLIs: []string{"claude", "codex", "opencode"},
-		Taint: send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
+		AgentIDs: func(agent string) (uint32, uint32, error) { return uidOf("ag-" + agent) },
+		CLIs:     slices.Sorted(maps.Keys(taskrun.CLIFloors)), // a task runs no agent CLI that has no floor (#122)
+		Taint:    send, LoadPolicy: load, Deny: deny.Deny, Revoked: deny.Flush,
 		// Cedar's context (§5.2): each request's taint view from auditd and spend left from rootd, 2 s per hop
 		TaintGet: func(holder string) ([]byte, error) {
 			return lineCall(auditAgentboxdSock, map[string]any{"type": "taint.get", "holder": holder}, cedarWait)
@@ -107,12 +113,31 @@ func cmdAgentboxd(args []string) error {
 		s.RiskOps = strings.Split(r, ",")
 		log.Printf("Cedar: riskEscalated for %v (AGENTBOX_TEST_RISK_OPS)", s.RiskOps)
 	}
+	// before it asks rootd for the live tasks: it brings their rows up to date with that list
+	db, err := bus.Open(*stateDB)
+	if err != nil {
+		return stateError(err)
+	}
+	defer db.Close()
+	if err := s.UseState(db); err != nil {
+		return stateError(err)
+	}
 	if err := rebindLive(*rootdSock, 10*time.Second, s.Rebind); err != nil {
 		return err
 	}
 	sdNotify("READY=1")
 	go s.Triage() // the onfailure queue's triage tasks (#755)
+	go s.Keep(context.Background())
 	return s.ServeControl(ctl)
+}
+
+// stateError is a start without state.db: no task can start then, and no result be kept. A setting that reads back wrong
+// is a refusal, since the next start would find the same.
+func stateError(err error) error {
+	if errors.Is(err, bus.ErrSetting) {
+		return fmt.Errorf("agentboxd: %w, %w", err, rootd.ErrRefused)
+	}
+	return fmt.Errorf("agentboxd does not start without its database: %w", err)
 }
 
 // missingApps reads AGENTBOX_TEST_MISSING_APPS (#746): comma-separated app names, which Cedar sees as missing on a test

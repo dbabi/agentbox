@@ -66,9 +66,27 @@ func (m mem) NextData(off int64) (int64, int64, error) { return min(off, m.Size(
 // shortcut: a longer input only runs slower
 const fuzzPack = 1 << 20
 
+// holds: b, or what b inserts if it is a delta, holds the token.
+func holds(b []byte) bool {
+	return bytes.Contains(b, []byte(access)) || bytes.Contains(new(delta).inserts(nil, b), []byte(access))
+}
+
+// nested: a zlib stream that starts anywhere in the pack p holds the token. zlib stores what it cannot make smaller as it
+// is. So an object whose data is a zlib stream can put that stream into the pack, and inPack reads it like an object's.
+func nested(p []byte) bool {
+	for i := range p {
+		if z, err := zlib.NewReader(bytes.NewReader(p[i:])); err == nil {
+			if b, _ := io.ReadAll(io.LimitReader(z, inflateCap)); holds(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // FuzzInPack: a session writes the packs that the post-attach scan reads in rootd, so inPack takes any bytes. It never
-// panics, and in a pack that git reads, a token in a blob or in what a delta inserts is found, and only then: inPack
-// reads every object as both.
+// panics, and in a pack that git reads, a token in a blob or in what a delta inserts is found, and only then, or if a zlib
+// stream inside the object's data holds one: inPack reads every object as both.
 func FuzzInPack(f *testing.F) {
 	f.Add([]byte(nil), []byte(access))
 	f.Add(packOf(20, packObj{3, []byte("x " + access)}), []byte("no token"))
@@ -92,9 +110,9 @@ func FuzzInPack(f *testing.F) {
 		m.inPack(memFile(raw), inflateCap)
 		for _, typ := range []byte{3, 6, 7} {
 			o := packObj{typ, body}
-			want := bytes.Contains(body, []byte(access)) || bytes.Contains(o.data(), []byte(access)) ||
-				bytes.Contains(new(delta).inserts(nil, o.data()), []byte(access))
-			if got, _ := m.inPack(memFile(packOf(20, packObj{3, []byte("base")}, o)), inflateCap); got != want {
+			p := packOf(20, packObj{3, []byte("base")}, o)
+			want := bytes.Contains(body, []byte(access)) || holds(o.data())
+			if got, _ := m.inPack(memFile(p), inflateCap); got != want && !(got && nested(p)) {
 				t.Fatalf("type %d object %q: found %v", typ, body, got)
 			}
 		}

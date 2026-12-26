@@ -289,12 +289,12 @@ func (s *server) buildFailed(id string, a accounts.App) {
 	}
 }
 
-// imageWhat is the EFFECT_FAILED what of an image check refusal: what the agent's Containerfile or context made; ""
-// for an archive podman wrote wrong, which no deploy can fix.
+// imageWhat is the EFFECT_FAILED what of an image check refusal: what the agent's Containerfile or context made, or
+// what its workbench's packages did (#758); "" for an archive podman wrote wrong, which no ask can fix.
 func imageWhat(code string) string {
 	return map[string]string{image.BadEnv: "image_env", image.AutoUpdate: "image_label", image.Label: "image_label",
 		image.Workdir: "image_workdir", image.User: "image_user", image.Checkpoint: "image_checkpoint",
-		image.LayerName: "image_layers", image.ConfigKey: "image_config"}[code]
+		image.LayerName: "image_layers", image.OwnPath: "image_layers", image.ConfigKey: "image_config"}[code]
 }
 
 // deployApp is the deploy's app: for a new one (§4.1), its M, allocated only now, after the INTENT's ACK, so a denied,

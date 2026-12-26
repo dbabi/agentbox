@@ -89,6 +89,7 @@ type osBox struct {
 	bootID  func() (string, error)
 	saved   func() (string, error)                       // grubenv's saved_entry
 	stale   func() (string, error)                       // gens.StaleGrub
+	loader  func() (bool, error)                         // gens.LoaderWaits
 	last    func() (int, error)                          // the highest generation number on disk
 	doomed  func(all []int) ([]int, error)               // gens.Doomed
 	target  func(gen string) (k, why string, e error)    // gens.Target, of the generations on disk
@@ -101,7 +102,7 @@ type osBox struct {
 	flockWait, rebootWait time.Duration
 }
 
-var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, lastGen, gens.Doomed, rollbackTarget,
+var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, gens.LoaderWaits, lastGen, gens.Doomed, rollbackTarget,
 	gens.Lock, poolFree, bootRoom, ReadNet, gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
@@ -418,9 +419,12 @@ func (s *server) dpkgHash() (string, error) {
 // keeps no stop of rootd waiting.
 var errOSLeft = errors.New("rootd stops: the row stays executing for its next start to settle")
 
-// osStep runs f, one step of row id's build, and waits for it only while rootd doesn't stop. AGENTBOX_TEST_OS_HOLD's file
-// point holds it first (test VMs only).
+// osStep runs f, one step of row id's build, and waits for it only while rootd doesn't stop: then no step starts, and one
+// that runs has a tick more to end. AGENTBOX_TEST_OS_HOLD's file point holds it first (test VMs only).
 func (s *server) osStep(id, point string, f func() error) error {
+	if s.stopping.Load() {
+		return errOSLeft
+	}
 	done := make(chan error, 1)
 	go func() {
 		if s.cfg.OSHold != "" {
@@ -434,14 +438,15 @@ func (s *server) osStep(id, point string, f func() error) error {
 	}()
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
-	for {
+	for left := false; ; {
 		select {
 		case err := <-done:
 			return err
 		case <-t.C:
-			if s.stopping.Load() {
+			if left {
 				return errOSLeft
 			}
+			left = s.stopping.Load()
 		}
 	}
 }
@@ -472,7 +477,7 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 		if err != nil {
 			return err
 		}
-		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Closure: b.ClosureHash, Entry: r.Entry, ServiceState: r.ServiceState},
+		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Closure: b.ClosureHash, Entry: r.Entry, ServiceState: r.ServiceState, BootMarks: r.BootMarks},
 			func() string { return s.osStale(b.BaseGen, b.BaseDpkg) })
 	})
 }
@@ -560,6 +565,7 @@ func (s *server) crashOnce(dir string) {
 // error means the box still runs the base, with the generation armed or not: startServices and osDiscard take it back.
 func (s *server) osReboot(id string, p pendingP, u gens.ApplyUnit, stale func() string) error {
 	u.Op, u.NoReboot = id, p.noReboot
+	u.Signed = p.signed && u.Mode == gens.ApplyArm // a rollback's packages are older: it writes no boot loader (#742)
 	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
 	// health then lets a trial commit without it (#741)
 	if err := s.osStep(id, "base", func() error { base := s.box().net(); u.Base = &base; return nil }); err != nil {
@@ -620,7 +626,12 @@ func debsUnit(id string) string { return "osbuild-fetch@debs-" + id }
 // osStop stops what still fetches, builds or arms row id's gen. A commit and a settle of gen have the same unit name, so
 // the caller knows that no reboot has tried gen, or holds osUnits' leave.
 func (s *server) osStop(id, gen string) error {
-	for _, u := range []string{debsUnit(id) + ".service", gens.UnitName(gen)} {
+	return s.stopUnits(id, debsUnit(id)+".service", gens.UnitName(gen))
+}
+
+// stopUnits stops each of units that still works for row id.
+func (s *server) stopUnits(id string, units ...string) error {
+	for _, u := range units {
 		st, err := s.unitRuns(u)
 		if err != nil {
 			return err

@@ -28,7 +28,8 @@ What has run, at the time of writing:
 | arm64, UEFI, Secure Boot on | Passed in an arm64 QEMU VM: `none`, `tpm2`, `tpm2+tang` |
 | arm64, UEFI, Secure Boot off | Passed in `none` mode. QEMU loaded the installer kernel directly, not from the zero-touch image. |
 | amd64, legacy BIOS, SATA disk | Passed in an amd64 QEMU VM: `none`, `tpm2`, `tpm2+tang` |
-| amd64, UEFI | No install has run. One VM probe booted the amd64 zero-touch image under UEFI (Secure Boot off) as far as the installer kernel. |
+| amd64, UEFI, Secure Boot on | Passed in an amd64 QEMU VM: `none`, `tpm2`, `tpm2+tang` |
+| amd64, UEFI, Secure Boot off | Passed in `none` mode. QEMU loaded the installer kernel directly, not from the zero-touch image. |
 | Any physical machine | Not run |
 
 These parts of the path have not run in any test:
@@ -42,8 +43,9 @@ Know these limits before the box joins your network:
 
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today agentbox is an installer, an OS layer, the first host services, the checks for agent requests, agent accounts, sealed task containers and the brokers.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed (`--ssh-from`) and Tailscale traffic: everything on `tailscale0`, and UDP port 41641 from any address. Put the box on a network you trust.
-- The host services (firewall, audit daemon, root daemon, quotas, ntfy) and the request checks have passed their gates in `none` mode only. They ran on arm64 UEFI, and on amd64 BIOS in a weekly CI job. Agent accounts have passed theirs on arm64 and amd64 UEFI. The brokers' gates passed on arm64 UEFI in `none` mode, against stand-ins for the services they reach. The keys broker's gate also passed in `tpm2` mode. The task container, agent CLI, keys broker and pinned dialing gates also passed on amd64 BIOS.
+- The host services (firewall, audit daemon, root daemon, quotas, ntfy) and the request checks have passed their gates in `none` mode only. They ran on arm64 and amd64 UEFI, and on amd64 BIOS in a weekly CI job. Agent accounts have passed theirs on arm64 and amd64 UEFI. The brokers' gates passed on arm64 and amd64 UEFI in `none` mode, against stand-ins for the services they reach. The keys broker's gate also passed in `tpm2` mode. The task container, agent CLI, keys broker and pinned dialing gates also passed on amd64 BIOS.
 - Nothing updates packages by itself. An admin asks for each change with `os plan` and signs it on the laptop. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH. See [Generations and Updates](Generations-and-Updates.md).
+- The box alerts you once its kernel is 7 days behind Ubuntu's newest. Past 14 days it starts no new task ([what to do](Generations-and-Updates.md#get-a-newer-kernel)).
 - The agentbox release on the box cannot be updated. A new release means a reinstall.
 
 Time: the project estimates about one hour of hands-on work, plus the install itself. No install has been timed on real hardware.
@@ -279,7 +281,7 @@ HASH='<paste the $y$ hash here>'
 - `--tang-url` must be `http://<private IPv4>[:port][/path]`. Hostnames, `https` and public addresses are refused: the initramfs has no DNS resolver and no CA bundle.
 - `--tang-thp` is the thumbprint of Tang's signing key. On the Tang host, `tang-show-keys` prints it. If Tang does not listen on port 80, add the port, for example `tang-show-keys 7500` for the test container.
 - agentbox has not tested a real Tang server. [Encryption and Recovery](Encryption-and-Recovery.md) has untested setup steps. The tests use a throwaway Tang container.
-- For a first test on a spare PC, `tpm2` is the shortest encrypted path. On amd64, both encrypted modes have installed in a test, but OS changes have run only in `tpm2`. Use `none` if the PC has no TPM.
+- For a first test on a spare PC, `tpm2` is the shortest encrypted path. Use `none` if the PC has no TPM.
 
 More: [Encryption and Recovery](Encryption-and-Recovery.md).
 
@@ -474,7 +476,7 @@ ssh -t boxadmin@<box-ip> 'cat /proc/cmdline; findmnt -n -o SOURCE,FSROOT /; find
 | failed units | no output |
 | last line | `SecureBoot enabled` or `SecureBoot disabled` on UEFI, `bios` on BIOS |
 
-4. Check the generations. The `agentbox` binary is not on `PATH`, so use its full path:
+4. Check the generations:
 
 ```sh
 /var/lib/agentbox/current/bin/agentbox os status
@@ -554,8 +556,8 @@ Do not post your seed, your keys or `recovery.bin`. Remove anything else you con
 - agentbox does not check this for you, and no test covers a mismatch. Check it twice.
 - Many boot menus list a USB stick twice, once with a `UEFI:` prefix. Pick the same kind of entry in step 5 and in step 10.
 - arm64 machines use UEFI only.
-- What has run: UEFI on arm64 (VM, NVMe disk) and legacy BIOS on amd64 (VM, SATA disk, all three modes). In two one-off VM probes, the amd64 zero-touch image also booted as an emulated USB stick: under legacy BIOS, and under UEFI with Secure Boot off. Neither probe ran an install.
-- An amd64 UEFI install has run only in a VM on a test branch, in all three modes, with Secure Boot on. On a UEFI PC, your install would be the first.
+- What has run: UEFI on arm64 and amd64 (VMs, NVMe disk, all three modes) and legacy BIOS on amd64 (VM, SATA disk, all three modes). In two one-off VM probes, the amd64 zero-touch image also booted as an emulated USB stick: under legacy BIOS, and under UEFI with Secure Boot off. Neither probe ran an install.
+- On a UEFI PC, your install would be the first.
 
 The disk layout (GPT):
 
@@ -569,8 +571,7 @@ Each OS generation is a btrfs subvolume (`@gen-1`, `@gen-2`, ...). `/home`, `/va
 
 ## Secure Boot
 
-- Secure Boot can be on or off. In the arm64 VM, Secure Boot on passed in all three modes, with Microsoft's keys enrolled. Secure Boot off passed in `none` mode, with no keys enrolled. In that run, QEMU loaded the installer kernel directly, not from the zero-touch image.
-- On amd64, Secure Boot on has run in all three modes, in VMs on a test branch. No amd64 UEFI install has run with it off.
+- Secure Boot can be on or off. In the arm64 and amd64 VMs, Secure Boot on passed in all three modes, with Microsoft's keys enrolled. Secure Boot off passed in `none` mode, with no keys enrolled. In that run, QEMU loaded the installer kernel directly, not from the zero-touch image.
 - The zero-touch image keeps Ubuntu's signed shim and GRUB. It changes only `grub.cfg`, which GRUB does not verify. So the stick boots with Secure Boot on.
 - In the VM test with Secure Boot on, the installed box boots through shim, and `mokutil --sb-state` prints `SecureBoot enabled`.
 - Ubuntu's shim is signed with Microsoft's third-party UEFI CA. Some PCs ship with that CA turned off. Then the stick does not boot while Secure Boot is on. Turn the CA on in the firmware settings, or turn Secure Boot off.

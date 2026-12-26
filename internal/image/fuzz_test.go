@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -169,6 +170,136 @@ func FuzzCheckRelease(f *testing.F) {
 		}
 		if line := "\n" + strings.TrimPrefix(digest(b), "sha256:") + "  " + name + "\n"; !strings.Contains("\n"+string(sums)+"\n", line) {
 			t.Fatalf("passed: SHA256SUMS %q has no line %q", sums, line)
+		}
+	})
+}
+
+// line is one entry of a fuzzed layer: its clean absolute path, its type, and its link target or its bytes.
+type line struct {
+	p    string
+	typ  byte
+	rest string
+}
+
+// fuzzLayer is the layer s describes, one entry a line: its typeflag byte, its name, then a space and its link target or
+// its bytes. It leaves out a line the tar writer refuses.
+func fuzzLayer(s string) (raw []byte, es []line) {
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, l := range strings.Split(s, "\n") {
+		if l == "" {
+			continue
+		}
+		n, rest, _ := strings.Cut(l[1:], " ")
+		h := tar.Header{Typeflag: l[0], Name: n, Mode: 0o755}
+		if h.Typeflag == 0 { // the reader gives the old regular file's type as this one
+			h.Typeflag = tar.TypeReg
+		}
+		switch h.Typeflag {
+		case tar.TypeReg:
+			h.Size = int64(len(rest))
+		case tar.TypeSymlink, tar.TypeLink:
+			h.Linkname = rest
+		default:
+			rest = ""
+		}
+		if tw.WriteHeader(&h) != nil {
+			continue
+		}
+		if h.Typeflag == tar.TypeReg {
+			io.WriteString(tw, rest)
+		}
+		es = append(es, line{path.Clean("/" + n), h.Typeflag, rest})
+	}
+	tw.Close()
+	return b.Bytes(), es
+}
+
+// FuzzReadFile: what ReadFile gives of an image of two layers (fuzzLayer) is what they leave at that path, each applied
+// to the one below.
+func FuzzReadFile(f *testing.F) {
+	const name = "var/lib/dpkg/status"
+	f.Add("5var/\n0var/lib/dpkg/status one", "0etc/x y", name)
+	f.Add("0var/lib/dpkg/status one", "0var/lib/dpkg/status two", name)
+	f.Add("0var/lib/dpkg/status one", "0var/lib/dpkg/.wh.status", name)
+	f.Add("0var/lib/dpkg/status one", "0var/.wh..wh..opq\n0var/lib/dpkg/status two", name)
+	f.Add("0var/lib/dpkg/status one", "2var/lib /etc", name)
+	f.Add("0a one", "1a b", "a")
+	tmp := f.TempDir()
+	f.Fuzz(func(t *testing.T, l0, l1, name string) {
+		at := map[string]string{} // the files the layers leave, by path; a link or a dir is no file
+		var layers [][]byte
+		for _, s := range []string{l0, l1} {
+			raw, es := fuzzLayer(s)
+			layers = append(layers, raw)
+			set := map[string]string{}
+			for _, e := range es {
+				d, base := path.Split(e.p)
+				w, wh := strings.CutPrefix(base, ".wh.")
+				switch gone := path.Join(d, w); {
+				case wh:
+					if w == ".wh..opq" {
+						gone = path.Clean(d)
+					}
+					maps.DeleteFunc(at, func(q, _ string) bool {
+						return q == gone || strings.HasPrefix(q, strings.TrimSuffix(gone, "/")+"/")
+					})
+				case e.typ == tar.TypeReg:
+					set[e.p] = e.rest
+				}
+			}
+			maps.Copy(at, set)
+		}
+		p := put(t, tmp, "a.tar", Build(layers, Config{}, "x"))
+		if _, err := check(p); refused(t, err) {
+			return
+		}
+		b, err := ReadFile(p, name, 64)
+		want, ok := at["/"+name]
+		if err == nil && (!ok || string(b) != want) || errors.Is(err, fs.ErrNotExist) && ok {
+			t.Fatalf("%q: %q %v, the layers leave %q %v", name, b, err, want, ok)
+		}
+	})
+}
+
+// FuzzCheckOn: an image that passes against its base, each of one layer (fuzzLayer), has each of agentbox's own paths as
+// the base has it.
+func FuzzCheckOn(f *testing.F) {
+	const from = "5usr/\n5usr/local/\n5usr/local/bin/\n0usr/local/bin/claude x\n2usr/local/bin/go /opt/go/bin/go\n5workspace/"
+	f.Add(from, from+"\n0usr/bin/hello y")
+	f.Add(from, from+"\n0usr/local/bin/claude y")
+	f.Add(from, from+"\n2x usr/local\n0x/bin/claude y")
+	f.Add(from, from+"\n1y usr/local/bin/claude")
+	f.Add(from, from+"\n0usr/local/bin/.wh.claude")
+	f.Add(from, from+"\n2usr/local etc")
+	f.Add(from, "5usr/\n5usr/local/")
+	tmp := f.TempDir()
+	f.Fuzz(func(t *testing.T, from, to string) {
+		// arch writes the archive, and gives what its layer's last entry at each own path is
+		arch := func(name, s string) (p string, last map[string]line, odd bool) {
+			raw, es := fuzzLayer(s)
+			last = map[string]line{}
+			for _, e := range es {
+				is, above := ownPath(e.p)
+				if is {
+					last[e.p] = e
+				}
+				odd = odd || above && e.typ != tar.TypeDir || strings.HasPrefix(path.Base(e.p), ".wh.")
+			}
+			return put(t, tmp, name, Build([][]byte{raw}, Config{}, "x")), last, odd
+		}
+		base, want, _ := arch("base.tar", from)
+		p, got, odd := arch("a.tar", to)
+		for _, a := range []string{base, p} {
+			if _, err := check(a); refused(t, err) {
+				return
+			}
+		}
+		if refused(t, CheckOn(p, base)) {
+			return
+		}
+		if odd || !maps.Equal(want, got) {
+			t.Fatalf("passed: the base has %v, the image %v, odd %v", want, got, odd)
 		}
 	})
 }

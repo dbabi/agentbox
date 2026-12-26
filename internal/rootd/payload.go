@@ -145,9 +145,10 @@ func (s *server) humanPRow(id string, t *cas.Ticket, o ops.Op, user, agent strin
 }
 
 // humanRow inserts the row of a P that human user started, with task "", and returns P as the row keeps it and its expiry:
-// kind ask in state pending, for an approver to sign, or kind run in state executing, which root runs at once (osNow).
+// kind ask in state pending, for an approver to sign, or kind run in state executing, which root runs at once (osNow). with
+// runs in the row's transaction, and its error leaves no row.
 func (s *server) humanRow(id, kind, state string, t *cas.Ticket, o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64,
-	until int64) (storedP, int64, error) {
+	until int64, with ...func(*sql.Tx) error) (storedP, int64, error) {
 	now := s.clock().UnixMilli()
 	in := pInputs{op: o, args: args, bound: bound, agent: agent, chain: []string{"human:" + user}, epochs: epochs}
 	if err := s.fill(&in, now); err != nil {
@@ -171,6 +172,11 @@ func (s *server) humanRow(id, kind, state string, t *cas.Ticket, o ops.Op, user,
 	}
 	if err := t.Bind(tx, id); err != nil {
 		return storedP{}, 0, err
+	}
+	for _, f := range with {
+		if err := f(tx); err != nil {
+			return storedP{}, 0, err
+		}
 	}
 	return st, in.expiresAt, tx.Commit()
 }
@@ -375,7 +381,8 @@ func traceQuotes(tx *sql.Tx, trace string, q *approval.Quotes) error {
 // matchKey is §5.4 step 5's key of a binding: approval.MatchKey over the op's args minus its free text, and the bound
 // inputs minus the op marker, net.allow_domain's credential count (#359), so a new count is the same question, and a
 // restore's pre-restore id, which rootd makes new at each bind (#30), so the same restore of the same tree is too. A
-// body's hash in them is taken before rootd appends the marker.
+// merge's taintsMain is for the reader alone (#949): a denied merge stays denied when its branch is tainted or cleared
+// after that. A body's hash in them is taken before rootd appends the marker.
 func matchKey(o ops.Op, b binding) (string, error) {
 	args := map[string]any{}
 	for k, v := range b.args {
@@ -388,13 +395,15 @@ func matchKey(o ops.Op, b binding) (string, error) {
 	switch o.Name {
 	case "net.allow_domain":
 		delete(bound, "secrets")
-	case "os.pkg.install", "os.pkg.remove", "os.unit.enable", "os.unit.disable", "os.rollback":
-		// the words, not the closure (#739) or the base (#743): a quote plans nothing and reads no generation, so only the
-		// words give it the submit's key, and a human's denial of the words holds in the task whatever snapshot or base a
-		// retry would bind
+	case "os.pkg.install", "os.pkg.remove", "os.unit.enable", "os.unit.disable", "os.rollback", benchOp:
+		// the words, not the closure (#739) or the base (#743, #758): a quote plans nothing and reads no generation or
+		// image, so only the words give it the submit's key, and a human's denial of the words holds in the task whatever
+		// snapshot or base a retry would bind
 		bound = nil
 	case "workspace.restore":
 		delete(bound, "preRestore")
+	case "repo.merge":
+		delete(bound, "taintsMain")
 	}
 	return approval.MatchKey(o.Name, args, bound)
 }
@@ -410,6 +419,7 @@ type pendingP struct {
 	args, bound map[string]any
 	due         time.Time // when a reply waits on its effect and any reconcile of it: a run push's (#605); zero for any other
 	noReboot    bool      // root's os.plan leaves the reboot into the trial to root (#740); pending.json keeps it across a rootd restart
+	signed      bool      // an approver signed the row, so its OS change may write the boot loader (#742)
 }
 
 // errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.

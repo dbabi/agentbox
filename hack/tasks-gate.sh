@@ -1,6 +1,6 @@
 #!/bin/sh
-# Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106 and #155) on the local QEMU
-# VM, arm64 UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
+# Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106, #155 and
+# #950) on the local QEMU VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/tasks-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so podman, the units, the seccomp
 #          profile and the PAM line arrive the real way.
@@ -19,12 +19,14 @@
 #          - a task plants Claude, Codex and opencode hooks, settings and MCP config, in HOME and in the workspace,
 #            and a SKILL.md frontmatter hook: the next task's HOME holds only the generated configs, hooks are off, and
 #            its MCP config names agentbox mcp alone (#101).
-#            The real Claude Code CLI (linux-arm64, pinned in hack/SHA256SUMS, as in attach-gate.sh) run without the
+#            The real Claude Code CLI (hack/clis.sh's pin, as in attach-gate.sh) run without the
 #            task flags on the host runs the workspace SessionStart hook and .mcp.json server (the control); run the
 #            same way in a task (the image's managed settings) or as `--cli claude`, it runs neither. A skill's frontmatter hook needs a model turn, so only the shared
 #            disableAllHooks switch is checked for it;
 #          - agent.attach is refused while a task of the agent runs;
-#          - a task tainted mid-run makes the next task start tainted;
+#          - a task tainted mid-run makes the next task start tainted; agentbox agent list and agentbox status say that gt's
+#            workspace is clean on the fresh box, tainted with that task's source and taint.db's time once it ended, unknown
+#            while auditd is stopped, when status still has its other sections, and clean after a signed clear (#951);
 #          - user-unit and container-config escapes fail;
 #          - a task that traps SIGTERM and forks `sleep infinity` leaves no process in its unit cgroup and no libpod-*
 #            cgroup under user@<uid>.service within 20 s of its timeout and of cgroup.kill, and the next task sees no
@@ -81,6 +83,15 @@
 #          - with two agents, each holding an equal part of 75% of RAM, a task unit has memory.oom.group 1; a task that
 #            fills its tmpfs HOME past its agent's part ends failed, killed whole by the kernel at its agent's slice
 #            limit, in no global OOM; its tmpfs is freed, and the other agent's task runs on and completes (#218);
+#          - agentboxd's store (#950): a task that the podman wrapper holds while agentboxd restarts still gets its prompt
+#            of gate.MaxPrompt bytes. With agentboxd and its socket unit stopped, a task prints a random word and ends, and
+#            a second task's cgroup is killed: once both units run again, `agentbox task result` prints the word (ROW13-23),
+#            and says no result (failed, agentboxd_restart) for the second (ROW13-24). It says how a canceled task, one
+#            past its deadline and an unknown id ended, and escapes each ESC byte of an answer. A task that prints 120 MB
+#            holds at most 51 MB of it. state/, memory/ and state.db have the owner, mode and attributes they need, also
+#            after a chown to root and `agentbox reconcile`; in agentboxd's mount namespace the rest of /var/lib/agentbox
+#            is read-only. On a disk so full that 2/0's limit is 1 byte, a task can't write its workspace, and agentboxd,
+#            killed then, starts again and takes the task's result;
 #          - the end alert (#136): none of the gate's tasks before it sent one, as no phone is set up; with phone setup's
 #            record in place, a task that ends sends ntfy one alert, whose title and text are the gate's own bytes: the
 #            task's id and agent, how it ended (finished, failed, stopped by a person, at its deadline), the 2 commits it
@@ -99,7 +110,6 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/tasks-gate.txt" LOG="$VM/tasks-gate.log"
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -119,13 +129,8 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
-claude_pkg() {
-  pinned "$VM/claude/$CC" && return 0
-  mkdir -p "$VM/claude" && (cd "$VM/claude" && npm pack --silent "@anthropic-ai/claude-code-linux-arm64@2.1.330") >>"$LOG" 2>&1 ||
-    die "npm pack of the Claude Code CLI failed"
-  pinned "$VM/claude/$CC" || die "$CC does not match hack/SHA256SUMS"
-}
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 
 # signer: the laptop (#360). For each request the check block leaves in /run/tg-sign, the Mac's own agentbox approve
 # fetches the op over ssh, checks and shows it, types yes and signs its H with the VM key, approver #1 boxadmin; its
@@ -151,7 +156,6 @@ install)
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
-  claude_pkg
   # the laptop: in $L, the Mac's agentbox, built from this checkout, an ssh config with the VM key, and a HOME of its own
   L=$(mktemp -d /tmp/agentbox-tasks-gate.XXXXXX)
   trap '[ -z "${WPID:-}" ] || pkill -P "$WPID" 2>/dev/null || :; kill ${WPID:-} 2>/dev/null || :; rm -rf "$L"' EXIT
@@ -160,8 +164,9 @@ checks)
   { printf 'Host tgbox\n  HostName 127.0.0.1\n  Port %s\n  User boxadmin\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$((2222 + ${AGENTBOX_VM_ID:-0}))" "$VM/id_vm"
     printf '  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ConnectTimeout 10\n'; } > "$L/ssh.conf"
   up
-  hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
+  cli_copy claude /tmp/claude.tgz
   hack/vm.sh ssh 'cat > /tmp/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the scan to the VM failed"
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   echo 'rm -rf /run/tg-sign && mkdir -m 0755 /run/tg-sign && chown boxadmin /run/tg-sign' | root || die "the laptop's request dir"
   signer >>"$LOG" 2>&1 &
   WPID=$!
@@ -178,6 +183,8 @@ H=/var/lib/agentbox/data/agents/gt/account
 RS=/run/systemd/system
 # qfenced BOOL: rootd's quota check (agentbox quota check) says "fenced":BOOL
 qfenced() { $B quota check > /tmp/tg-qc; grep -q "\"fenced\":$1" /tmp/tg-qc; }
+# qok: the quota check finds nothing wrong, and no fence is up
+qok() { $B quota check > /tmp/tg-qc && grep -q '"fenced":false' /tmp/tg-qc; }
 # unfenced: wait for the quota fence to be down, polling once a second, 180 times at most. Once a wait has failed,
 # the next ones fail at once, so a fence that never drops costs one wait, not one per check.
 unfenced() { [ ! -e /tmp/tg-fenced ] || return 1; for _f in $(seq 180); do qfenced false && return; sleep 1; done; touch /tmp/tg-fenced; return 1; }
@@ -214,6 +221,14 @@ socks_gone() { for v in gate proxy keys git; do [ ! -e /run/agentbox-$v/t/$1 ] |
 # gone_within MS ID: the container and every socket dir of ID are gone within MS of $t0 (set by the caller)
 gone_within() { while pod container exists task-$2 || ! socks_gone $2; do [ $(( ($(date +%s%N) - t0) / 1000000 )) -lt 10000 ] || return 1; sleep 0.1; done
   ms=$(( ($(date +%s%N) - t0) / 1000000 )); echo "gone after $ms ms"; [ $ms -lt $1 ]; }
+# again PID: agentboxd is ready, with another main process than PID. Its new process is read first: right after a kill the
+# unit still says active, and then has no process at all
+again() { i=0; until p2=$(systemctl show -P MainPID agentboxd) && [ $p2 != 0 ] && [ $p2 != $1 ] && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; }
+# tdb COLUMN: gt's workspace's COLUMN in taint.db. told TAINT LINE: gt's row of agent list ends with the JSON TAINT, and its
+# line in status is LINE (#951)
+tdb() { python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:/var/lib/agentbox/audit/taint.db?mode=ro",uri=True).execute("select "+sys.argv[1]+" from taint where subject=?",sys.argv[2:]).fetchone()[0])' "$1" "workspace:gt#$((U - 70000))"; }
+told() { $B agent list > /tmp/tg-al && $B status > /tmp/tg-st; _r=$?; cat /tmp/tg-al /tmp/tg-st
+  [ $_r = 0 ] && grep -qF "\"name\":\"gt\",\"active\":true,\"taint\":$1}" /tmp/tg-al && grep -qxF "  gt: $2" /tmp/tg-st; }
 journalctl --rotate >/dev/null 2>&1 || :
 rm -f /tmp/tg-fenced # a rerun on the same box starts with no failed fence wait
 
@@ -256,6 +271,7 @@ check "task new: rootd starts the task agentboxd dispatched; it runs the prompt 
 T1=$(cat /tmp/tg-t1 2>/dev/null || :)
 check "  ... rootd loaded the task image into the agent's podman before the launch" 'pod image exists $(pod images --format "{{.Repository}}:{{.Tag}}" | grep agentbox-task)'
 check "  ... on a fresh box it starts clean (untainted)" 'grep -q "\"tainted\":false" /tmp/tg-new1'
+check "  ... and agent list and status say that gt's workspace is clean (#951)" 'told "{\"state\":\"clean\",\"epoch\":0}" clean'
 check "  ... provenance from rootd: origin admin:<request>, chain [human:root, agent:gt] (the CLI ran as root)" '[ "$(field $T1 origin | cut -c1-10)" = admin:req_ ] &&
   [ "$(field $T1 chain)" = "[\"human:root\",\"agent:gt\"]" ]'
 check "  ... as the agent uid, no network, no caps, NoNewPrivs, seccomp filter" '[ "$(cat $W/t1.uid)" = $U ] && [ "$(cat $W/t1.net)" = lo ] &&
@@ -318,7 +334,7 @@ check "  ... one byte more: the CLI refuses it, naming the limit" '$B task new -
 cat > /tmp/tg-p <<'P'
 head -c 16384 /dev/zero | tr '\0' '\033'
 P
-check "a task whose output is 16 KiB of ESC bytes, 96 KiB as JSON, still posts its result and completes (#223)" 'T=$(new 2m < /tmp/tg-p) &&
+check "a task whose output is 16 KiB of ESC bytes, 96 KiB as JSON, still posts its result and completes (#223)" 'T=$(new 2m < /tmp/tg-p) && echo $T > /tmp/tg-tesc &&
   wait_end $T 60 && [ "$(field $T end_reason)" = completed ] && journalctl -b -u agentboxd -o cat | grep -q "task $T result: exit 0, 16384 output bytes, "'
 
 # --- #13: planted hooks and MCP config don't reach the next task ---
@@ -392,6 +408,9 @@ check "  ... while it runs, its witness FIFO and its gate, proxy, keys and git s
   [ -p /run/agentbox-witness/t/$T4/witness ] && for v in gate proxy keys git; do [ -S /run/agentbox-$v/t/$T4/$v.sock ] || exit 1; done && $B sockets check'
 touch $W/t4.go
 check "  ... and it ends normally" 'wait_end $T4 90 && [ "$(field $T4 end_reason)" = completed ]'
+check "  ... then agent list and status say that the workspace is tainted, by that task's source and since taint.db's time (#951)" 's=$(tdb since) &&
+  told "{\"state\":\"tainted\",\"since\":$s,\"source\":\"gate:mid-run\",\"epoch\":$(tdb epoch)}" \
+    "tainted since $(date -u -d @$((s / 1000)) +%Y-%m-%dT%H:%M:%SZ), source gate:mid-run; review: agentbox taint review gt"'
 echo 'touch /workspace/t5.up; i=0; while [ ! -e /workspace/t5.go ] && [ $i -lt 100 ]; do sleep 0.5; i=$((i+1)); done' > /tmp/tg-p
 check "  ... the next task starts tainted: rootd reports it, and auditd's view of the running task holds the tainted workspace" 'T5=$(new 2m < /tmp/tg-p) &&
   grep -q "\"tainted\":true" /tmp/tg-new && wait_file $W/t5.up 60 &&
@@ -415,10 +434,10 @@ check "  ... the user manager reads only the root-owned XDG dirs; its one CONTAI
 TRAP='trap "" TERM; sleep infinity & while :; do date +%s%N >> /workspace/leak-$L; sleep 0.2; done'
 echo "L=a; $TRAP" > /tmp/tg-p
 check "timeout: a task that traps SIGTERM and forks sleep infinity is gone from its unit cgroup within 20 s of RuntimeMaxSec" '
-  T7=$(new 12s < /tmp/tg-p) && wait_file $W/leak-a 30 && dl=$(field $T7 deadline) &&
+  T7=$(new 12s < /tmp/tg-p) && echo $T7 > /tmp/tg-t7 && wait_file $W/leak-a 30 && dl=$(field $T7 deadline) &&
   while [ $(($(date +%s%3N))) -lt $dl ]; do sleep 0.1; done && within 20 $T7 && wait_end $T7 30 && [ "$(field $T7 end_reason)" = timeout ]'
 echo "L=b; $TRAP" > /tmp/tg-p
-check "cgroup.kill (agentbox task stop): the same task is gone within 20 s" 'T8=$(new 2m < /tmp/tg-p) && wait_file $W/leak-b 30 &&
+check "cgroup.kill (agentbox task stop): the same task is gone within 20 s" 'T8=$(new 2m < /tmp/tg-p) && echo $T8 > /tmp/tg-t8 && wait_file $W/leak-b 30 &&
   $B task stop --task $T8 && within 20 $T8 && [ "$(field $T8 end_reason)" = canceled ]'
 echo 'a=$(wc -c < /workspace/leak-a); b=$(wc -c < /workspace/leak-b); sleep 2; echo "$a $b $(wc -c < /workspace/leak-a) $(wc -c < /workspace/leak-b)" > /workspace/t9.sizes' > /tmp/tg-p
 check "  ... the next task sees no workspace writes from either" 'T9=$(new 2m < /tmp/tg-p) && wait_end $T9 60 &&
@@ -431,6 +450,8 @@ check "cancel: container and sockets gone within 5 s" 'rm -f $W/t10.up; T10=$(ne
 check "cancel with auditd stopped: container and sockets gone within 5 s" 'rm -f $W/t10.up; T11=$(new 2m < /tmp/tg-p) && wait_file $W/t10.up 60 &&
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && ! systemctl is-active -q agentbox-auditd.service && [ ! -e /run/agentbox-audit/rootd.sock ] &&
   t0=$(date +%s%N) && $B task stop --task $T11 && gone_within 5000 $T11 && clean $T11'
+check "  ... agent list and status then say that the taint is unknown, and status has its other sections (#951)" '
+  told "{\"state\":\"unknown\"}" "unknown: auditd doesn'"'"'t answer" && for s in release os image clis model decide onfailure; do grep -qx $s /tmp/tg-st || exit 1; done'
 systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
 check "  ... auditd back" 'systemctl is-active -q agentbox-auditd.service'
 
@@ -570,7 +591,13 @@ check "  ... so does one mounted at the task's own path: /run/agentbox/git from 
   rm -f $W/tb-err && brk gitsib sibling_socket; r=$?; rm -f /run/tg-gitsib; cat $W/tb-err; [ $r = 0 ] &&
   grep -qxF "taskrun: TASK_ISOLATION_PROBE: sibling_socket: /run/agentbox/git is mounted from /agentbox-git/t/task_01SIBLING" $W/tb-err'
 check "  ... an abstract socket bound in the task's network namespace (a broker's name) fails it" 'brk abstract abstract_socket'
-rm -f /run/tg-break /run/tg-gitsib $W/.tg-break.sh $W/tb-err /tmp/tg-b-*; umount /usr/bin/podman; sleep 2
+# #950: the wrapper holds a task before taskrun, so only the restarted agentboxd can give out its prompt
+printf 'touch /workspace/th.up; while [ ! -e /workspace/th.go ]; do sleep 0.1; done; touch /workspace/th.past\n' > /tmp/tg-b-hold
+check "#950: a task dispatched just before an agentboxd restart still fetches its prompt after it, 64512 bytes as JSON, whole" '
+  rm -f $W/th.* $W/tbig.out && echo > /run/tg-break && cp /tmp/tg-b-hold $W/.tg-break.sh && p=$(systemctl show -P MainPID agentboxd) && T=$(new 5m < /tmp/tg-big) &&
+  wait_file $W/th.up 60 && systemctl restart agentboxd && again $p && [ ! -e $W/th.past ] && ! pgrep -u $U -x agentbox && touch $W/th.go &&
+  wait_end $T 60 && [ "$(field $T end_reason)" = completed ] && cmp /tmp/tg-big.body $W/tbig.out'
+rm -f /run/tg-break /run/tg-gitsib $W/.tg-break.sh $W/tb-err $W/th.* /tmp/tg-b-*; umount /usr/bin/podman; sleep 2
 rm -rf /usr/local/bin/tg-podman /usr/local/bin/podman-real /tmp/tg-sib /run/agentbox-git/t/task_01SIBLING
 check "  ... each one is an ALERT in auditd's chain naming its check, and an ntfy alert" 'sleep 2; cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/tg-audit &&
   [ "$(wc -l < /tmp/tg-brk)" = 5 ] && while read -r T c; do grep "\"reason\":\"TASK_ISOLATION_PROBE\"" /tmp/tg-audit | grep "\"task\":\"$T\"" | grep -q "\"check\":\"$c\"" || exit 1; done < /tmp/tg-brk &&
@@ -644,13 +671,18 @@ check "#149: user@$U restarted while rootd runs; the next 3 tasks all start and 
 
 # --- #125: a reused pause PID ---
 PP=/run/user/$U/libpod/tmp/pause.pid
-# kill the pause process, then start an agent-uid process with no user namespace at its PID (ns_last_pid = PID-1).
-# The fork at the PID runs as root until setpriv drops to the agent uid, so wait for its exec of sleep first (#169)
-check "#125: pause process killed, and an agent-uid process outside its user namespace takes the PID" 'P=$(cat $PP) && kill -9 $P &&
-  while kill -0 $P 2>/dev/null; do sleep 0.1; done && i=0 && while [ $i -lt 500 ]; do echo $((P-1)) > /proc/sys/kernel/ns_last_pid
-    setpriv --reuid=$U --regid=$U --clear-groups sleep 600 </dev/null >/dev/null 2>&1 & q=$!; [ $q = $P ] && break; kill $q; i=$((i+1)); done &&
-  i=0 && until [ "$(cat /proc/$P/comm 2>/dev/null)" = sleep ]; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.1; done &&
-  [ "$(cat $PP)" = $P ] && [ "$(stat -c %u /proc/$P)" = $U ] && echo $P > /tmp/tg-reused'
+# take: kill the pause process, then start an agent-uid process with no user namespace at its PID (ns_last_pid = PID-1).
+# The fork at the PID runs as root until setpriv drops to the agent uid, so wait for its exec of sleep first (#169).
+# Another process can get the PID first and keep it, or a podman call can write a new pause.pid: then try again, twice
+check "#125: pause process killed, and an agent-uid process outside its user namespace takes the PID" 'take() { P=$(cat $PP) && kill -9 $P || return
+    i=0; while kill -0 $P 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    i=0; while echo $((P-1)) > /proc/sys/kernel/ns_last_pid
+      setpriv --reuid=$U --regid=$U --clear-groups sleep 600 </dev/null >/dev/null 2>&1 & q=$!; [ $q != $P ]; do kill $q; i=$((i+1)); [ $i -lt 500 ] || return; done
+    i=0; until [ "$(cat /proc/$P/comm 2>/dev/null)" = sleep ]; do i=$((i+1)); [ $i -lt 50 ] || return; sleep 0.1; done
+    [ "$(cat $PP)" = $P ] && [ "$(stat -c %u /proc/$P)" = $U ]; }
+  for n in 1 2 3; do take && echo $P > /tmp/tg-reused && exit
+    echo "try $n: pause.pid had $P and has $(cat $PP); at $P is $(ps -o uid=,comm= -p $P)"
+    kill $q 2>/dev/null; [ "$(cat $PP)" != $P ] || rm $PP; upod info >/dev/null; done; exit 1'
 check "  ... control: the agent's podman then fails with cannot set user namespace (the upstream bug)" '! pod info >/tmp/tg-userns 2>&1 && cat /tmp/tg-userns &&
   grep -q "cannot set user namespace" /tmp/tg-userns'
 check "  ... the next task still starts and completes; rootd removed the stale pause.pid and audited PAUSE_PID_STALE" 'rm -f $W/tp.done; t=$(new 2m < /tmp/tg-p) &&
@@ -716,11 +748,11 @@ check "#103: a task runs rm -rf /workspace/*; its start snapshot is a read-only 
   id=$(btrfs inspect-internal rootid $SN/$S) && btrfs --format=json qgroup show -p /var/lib/agentbox |
   python3 -c "import json,sys; q={r[\"qgroupid\"]: r[\"parents\"] for r in json.load(sys.stdin)[\"qgroup-show\"]}; sys.exit(sys.argv[2] not in q[sys.argv[1]])" 0/$id 1/$((U - 70000))'
 T=$(cat /tmp/tg-undo)
-check "  ... the workspace taint is cleared after it (auditd taint.clear, as rootd), so the restore can show the snapshot's own" '
+check "  ... the workspace taint is cleared after it (a signed taint.clear, as rootd), so the restore can show the snapshot's own" '
   asend "{\"type\":\"SUBJECT_ADD\",\"task\":\"task:$T\",\"subject\":\"$WS\"}" && E=$(wsepoch $T) && echo "epoch $E" &&
-  asend "{\"type\":\"INTENT\",\"opId\":\"tg-clear\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"$WS\",\"contentId\":\"gate\"},\"taintEpochs\":{\"$WS\":$E}}" &&
-  asend "{\"type\":\"RESULT\",\"opId\":\"tg-clear\",\"status\":\"executed\"}" &&
+  . /tmp/clearrec.sh && clearrec "$WS" $E > /tmp/tg-clear && asend "$(head -n 1 /tmp/tg-clear)" && asend "$(tail -n 1 /tmp/tg-clear)" | grep "\"applied\":true" &&
   asend "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" | grep -q "\"subject\":\"$WS\",\"tainted\":false"'
+check "  ... and agent list and status say that it is clean again (#951)" 'told "{\"state\":\"clean\",\"epoch\":$(tdb epoch)}" clean'
 # the scans of gt's workspace so far: the undo leaves it unchecked, so the next task scans the restored tree (#222)
 gtscans() { journalctl -b -u agentbox-rootd -o cat | grep -c "secret scan gt: [0-9]* files"; }
 SC=$(gtscans)
@@ -857,6 +889,89 @@ check "  ... gs's task ran on through it and completes, and so does gt's next ta
   wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W/oom.after ]'
 rm -f $W/oom.after $W2/gs.go
 $B agent remove --name gs >/dev/null 2>&1 || :
+
+# --- #950: agentboxd keeps prompts and results in state.db; agentbox task result prints an answer ---
+V=/var/lib/agentbox
+# row ID NAME: NAME, a column of ID's row in state.db or a field of its result, also while agentboxd is down
+row() { runuser -u agentbox -- python3 -c 'import json, sqlite3, sys
+c = sqlite3.connect("file:/var/lib/agentbox/state/state.db?mode=ro", uri=True, timeout=10); c.row_factory = sqlite3.Row
+r = dict(c.execute("select * from tasks where id=?", sys.argv[1:2]).fetchone()); print({**json.loads(r["result"] or "{}"), **r}[sys.argv[2]])' "$1" "$2"; }
+# answer ID: agentbox task result of ID, in /tmp/tg-ans. noresult ID HOW: it says that ID ended as HOW with no result,
+# on stderr alone, and exits with 1
+answer() { $B task result --task $1 > /tmp/tg-ans && head -c 400 /tmp/tg-ans; }
+noresult() { $B task result --task $1 > /tmp/tg-no 2> /tmp/tg-no2; r=$?; cat /tmp/tg-no /tmp/tg-no2; [ $r = 1 ] && [ ! -s /tmp/tg-no ] && [ "$(cat /tmp/tg-no2)" = "$1: no result ($2)" ]; }
+cat > /tmp/tg-p <<'P'
+touch /workspace/ro.a; while [ ! -e /workspace/ro.go ]; do sleep 0.1; done
+w=$(od -An -N8 -tx8 /dev/urandom | tr -d ' '); echo $w; echo "$w $(date +%s%3N)" > /workspace/ro.note
+P
+echo 'touch /workspace/ro.b; sleep 600' > /tmp/tg-p2
+check "#950: while agentboxd.service and its socket are down, one task prints a word and ends, and another's cgroup is killed; both rows still say working right before the start" '
+  rm -f $W/ro.* && A=$(new 5m < /tmp/tg-p) && K=$(new 5m < /tmp/tg-p2) && echo "$A $K" > /tmp/tg-ro && wait_file $W/ro.a 60 && wait_file $W/ro.b 60 &&
+  systemctl stop agentboxd.service agentboxd-svc-gate.socket && ! systemctl is-active agentboxd.service agentboxd-svc-gate.socket && t0=$(date +%s%3N) &&
+  touch $W/ro.go && wait_file $W/ro.note 30 && echo 1 > $(cg)/app.slice/agentbox-task-$K.service/cgroup.kill && wait_end $K 60 && [ "$(field $K end_reason)" = failed ] &&
+  sleep 2 && [ "$(row $A state) $(row $K state)" = "working working" ] && ! systemctl is-active agentboxd.service agentboxd-svc-gate.socket && echo "$t0 $(date +%s%3N)" > /tmp/tg-rot'
+systemctl start agentboxd-svc-gate.socket agentboxd.service
+check "ROW13-23: agentboxd restarted mid-task: result still arrives. The task ends completed, agentbox task result prints the word, and task show has the row's SHA-256 and altered=no" '
+  read A K < /tmp/tg-ro && wait_end $A 90 && [ "$(field $A end_reason)" = completed ] && read w t < $W/ro.note && read t0 t1 < /tmp/tg-rot && echo "down from $t0 to $t1, printed at $t" &&
+  [ "$t0" -lt "$t" ] && [ "$t" -lt "$t1" ] && answer $A && [ "$(head -1 /tmp/tg-ans)" = "$A: completed, exit 0, the last 17 of 17 bytes" ] && [ "$(sed 1,3d /tmp/tg-ans)" = "$w" ] &&
+  $B task show --task $A > /tmp/tg-show && grep "^witness\|^result" /tmp/tg-show && h=$(row $A sha256) && grep -q "^witness .* end=$h incomplete=no" /tmp/tg-show &&
+  grep -qx "result sha256=$h len=[0-9]* altered=no" /tmp/tg-show'
+check "ROW13-24: ... and a task that ended during the outage is marked failed: no result (failed, agentboxd_restart), exit 1" '
+  read A K < /tmp/tg-ro && noresult $K "failed, agentboxd_restart"'
+check "  ... the other ends: the canceled task has no result (canceled), the one past its deadline no result (failed, timeout), and an unknown id gets no_task, each with exit 1" '
+  noresult $(cat /tmp/tg-t8) canceled && noresult $(cat /tmp/tg-t7) "failed, timeout" &&
+  { $B task result --task task_00000000000000000000000000 > /tmp/tg-no 2>&1; r=$?; cat /tmp/tg-no; [ $r = 1 ]; } && grep -q "\"reason\":\"no_task\"" /tmp/tg-no'
+check "  ... an answer of ESC bytes is printed with each one escaped, as many as its first line says" 'T=$(cat /tmp/tg-tesc) && answer $T &&
+  n=$(sed -n "1s/^$T: completed, exit 0, the last \([0-9]*\) of 16384 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 0 ] &&
+  [ "$(sed 1,3d /tmp/tg-ans | grep -oF "\\u001b" | wc -l)" = "$n" ] && [ "$(tr -cd "\033" < /tmp/tg-ans | wc -c)" = 0 ]'
+cat > /tmp/tg-p <<'P'
+head -c 120000000 /dev/zero | tr '\0' x; printf '\nthe last line\n'; sleep 1; stat -c '%s %b %B' $HOME/.agentbox/output > /workspace/tf.out
+P
+check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and its answer is the end of that, over 60000 bytes, and names the full length" '
+  rm -f $W/tf.out; T=$(new 2m < /tmp/tg-p) && wait_end $T 90 && [ "$(field $T end_reason)" = completed ] && read s b u < $W/tf.out && echo "size $s, held $((b * u))" &&
+  [ "$s" = 120000015 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T &&
+  n=$(sed -n "1s/^$T: completed, exit 0, the last \([1-9][0-9]*\) of 120000015 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] && [ "$n" -le 65536 ] &&
+  { head -c $((n - 15)) /dev/zero | tr "\0" x; printf "\nthe last line\n"; } > /tmp/tg-end && sed 1,3d /tmp/tg-ans | cmp - /tmp/tg-end'
+check "  ... state/ and memory/ are agentbox:agentbox 0700, state.db, its -wal and its -shm 0600; memory/ and a new file in it have the C of chattr +C" '
+  rm -f /tmp/tg-attr; [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ] &&
+  [ "$(stat -c "%U %a" $V/state/state.db $V/state/state.db-wal $V/state/state.db-shm | uniq -c | xargs)" = "3 agentbox 600" ] &&
+  touch $V/memory/tg && lsattr -d $V/memory $V/memory/tg | tee /tmp/tg-attr; rm -f $V/memory/tg; [ "$(grep -c "^[^ ]*C" /tmp/tg-attr)" = 2 ]'
+check "  ... both given to root by hand: agentbox reconcile gives them back" 'chown root:root $V/state $V/memory && chmod 0755 $V/state $V/memory && $B reconcile &&
+  [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ]'
+check "  ... in agentboxd's mount namespace root gets Read-only file system in /var/lib/agentbox, and writes state/ and memory/; its MemoryMax is 512 MiB" '
+  p=$(systemctl show -P MainPID agentboxd) && ! nsenter -t $p -m touch $V/tg-ns 2>/tmp/tg-ns && cat /tmp/tg-ns && grep -q "Read-only file system" /tmp/tg-ns && [ ! -e $V/tg-ns ] &&
+  nsenter -t $p -m touch $V/state/tg-ns $V/memory/tg-ns && rm $V/state/tg-ns $V/memory/tg-ns && [ "$(systemctl show -P MemoryMax agentboxd)" = 536870912 ]'
+# A full disk: a file outside 2/0 takes the free space down to what the reserve keeps, less what 2/0 holds already, so
+# rootd's check sets 2/0's limit to 1 byte. The task tries one write every 0.5 s and prints what it got, and when.
+cat > /tmp/tg-p <<'P'
+while [ -e /workspace/fd.run ]; do
+  if e=$(dd if=/dev/zero of=/workspace/fd.w bs=4k count=1 conv=fsync 2>&1); then e=written; fi
+  echo "$(date +%s%3N) $e" | head -1; sleep 0.5
+done
+echo "the end"
+P
+# with k, the time agentboxd was killed at: the writes worked, then each one failed, one of them in the 1.5 s before k
+cat > /tmp/tg-fd.awk <<'P'
+$2 == "written" { if (full) late++; else ok++ }
+/Disk quota exceeded$/ { full++; if ($1 + 0 < k + 0) last = $1 }
+END { print ok + 0 " written, then " full + 0 " refused, the last before the kill " k - last " ms before it; " late + 0 " written after a refused one"
+  exit !(ok && full && !late && k - last < 1500) }
+P
+q20() { btrfs --format=json qgroup show -r $V | python3 -c 'import json,sys; print([q for q in json.load(sys.stdin)["qgroup-show"] if q["qgroupid"]=="2/0"][0][sys.argv[1]])' $1; }
+R=$(( $(stat -f -c "%b * %S" $V) / 10 )); [ $R -ge 4294967296 ] || R=4294967296
+check "  ... a full disk stops no agentboxd: with 2/0's limit at 1 byte a task's writes fail with Disk quota exceeded; agentboxd, killed then, is ready again, the task ends, its answer is there, and the same write still fails" '
+  rm -f $W/fd.* && touch $W/fd.run && p=$(systemctl show -P MainPID agentboxd) && [ "$p" != 0 ] && T=$(new 5m < /tmp/tg-p) && echo $T > /tmp/tg-tfd && wait_file $W/fd.w 60 && sleep 2 && unfenced &&
+  n=$(( $(stat -f -c "%a * %S" $V) + $(q20 referenced) - R )) && echo "2/0 holds $(q20 referenced); fill $n of $(stat -f -c "%a * %S" $V)" && fallocate -l $n $V/tg-fill && btrfs filesystem sync $V &&
+  { i=0; until qok && [ "$(q20 max_referenced)" = 1 ] && sleep 2 && qok; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done; } &&
+  k=$(date +%s%3N) && kill -KILL $p && again $p &&
+  rm $W/fd.run && wait_end $T 120 && [ "$(field $T end_reason)" = completed ] && answer $T && [ "$(tail -1 /tmp/tg-ans)" = "the end" ] &&
+  ! runuser -u ag-gt -- dd if=/dev/zero of=$W/fd.w bs=4k count=1 conv=fsync 2>/tmp/tg-fd.err && cat /tmp/tg-fd.err && grep -q "Disk quota exceeded$" /tmp/tg-fd.err &&
+  awk -v k=$k -f /tmp/tg-fd.awk /tmp/tg-ans'
+rm -f $V/tg-fill $W/fd.*; btrfs filesystem sync $V
+check "  ... with the space free again, rootd gives 2/0 its limit back, and the next task completes" '
+  i=0; until qok && [ "$(q20 max_referenced)" -gt "$(q20 referenced)" ]; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done
+  pod ps -a; pod rm -f -i -t 0 task-$(cat /tmp/tg-tfd); echo "echo done > /workspace/tp.done" > /tmp/tg-p && healed'
+rm -f $W/ro.* $W/tf.out $W/tp.done
 
 # --- #136: one alert on the owner's phone when a task ends ---
 # The real agentbox-git, back on its socket, counts the commits. ends ID: each end alert ntfy holds for task ID, or for

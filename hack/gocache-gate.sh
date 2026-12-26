@@ -1,6 +1,6 @@
 #!/bin/sh
 # Weeks 7-8 gate for the v5.3 additions (#21; PLAN.md row 7-8; PROPOSALS-v5.3 A-G3 to A-G13, A-G14's short run is go
-# test; C-G3; C-G4's budget.set; ARCHITECTURE.md §2, §4.1, §5.6, §6.2, §6.3) on the local arm64 QEMU VM, none mode,
+# test; C-G3; C-G4's budget.set; ARCHITECTURE.md §2, §4.1, §5.6, §6.2, §6.3) on the local QEMU VM, none mode,
 # against the release's own agentbox-proxy.
 #   hack/gocache-gate.sh [install|release|checks ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentboxd, taskrun, the proxy
@@ -113,8 +113,8 @@ checks)
   mkdir -p "$K"
   TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   go build -o "$K/upstream" ./hack/gocache-gate/upstream || die "build the fake upstream"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
   "$K/upstream" -listen "127.0.0.1:$UP_PORT" -sum "127.0.0.1:$SUM_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
   UPID=$!
   trap 'kill $UPID 2>/dev/null' EXIT
@@ -439,9 +439,12 @@ for c in "agentbox-proxy:$C/$A1" agentbox-git:/var/lib/agentbox/git agentbox:/va
   check "A-G13 under the service filter, BTRFS_IOC_SUBVOL_CREATE as $pu on $pd gets EOPNOTSUPP, also with 0xdead00000000 in cmd" '
     setpriv --reuid $pu --regid $pu --clear-groups $G/standin btrfs-probe $pd > $G/probe && cat $G/probe && [ "$(grep -c ": EOPNOTSUPP$" $G/probe)" = 2 ]'
 done
-check "  ... and the kernel, with no filter, answers that uid on state/ otherwise (the EOPNOTSUPP is the filter's)" '
-  setpriv --reuid agentbox --regid agentbox --clear-groups $G/standin btrfs-probe -no-filter /var/lib/agentbox/state > $G/probe0; cat $G/probe0
-  [ "$(grep -c ": E" $G/probe0)" = 2 ] && ! grep -q EOPNOTSUPP $G/probe0 && [ -z "$(btrfs subvolume list -o /var/lib/agentbox/state)" ]'
+# with no filter the kernel lets agentbox make a subvolume in state/, which is its own (#950): a directory of root's here
+N=/var/lib/agentbox/gc-nofilter; mkdir -p $N
+check "  ... and the kernel, with no filter, answers that uid in a root-owned directory with EACCES (the EOPNOTSUPP is the filter's)" '
+  setpriv --reuid agentbox --regid agentbox --clear-groups $G/standin btrfs-probe -no-filter $N > $G/probe0; cat $G/probe0
+  [ "$(grep -c ": EACCES$" $G/probe0)" = 2 ] && [ ! -e $N/probe-sub ]'
+rmdir $N
 check "A-G13 a nested subvolume made as root in data/cache/$A1 raises the sweep's alert" 'btrfs subvolume create $C/$A1/nest &&
   for i in $(seq 40); do arec ALERT source=cache_sweep agent=$A1 | grep -q nested_subvolume && break; sleep 1; done; btrfs subvolume delete $C/$A1/nest;
   arec ALERT source=cache_sweep agent=$A1 | grep -q nested_subvolume'
@@ -509,8 +512,8 @@ check "A-G6 with auditd stopped, a proxy cache request gets 503 and 0 body bytes
   python3 -c "import sqlite3,sys; sys.exit(not sqlite3.connect(\"file:$C/$A1/index.db?mode=ro\", uri=True).execute(\"select 1 from entries where key=?\", (\"go:example.com/w/m01@v1.0.0.mod\",)).fetchone())" &&
   [ "$(grep -c "^HTTP/1.1 503" $G/ad)" = 2 ] && [ "$(grep -cx "body=0" $G/ad)" = 2 ]'
 rm -f $WS/$A1/go2 $WS/$A1/done2 $WS/$A1/ready2 $G/last
-# agentboxd keeps the prompt in memory, and taskrun fetches it before the script runs: stop agentboxd only once the
-# script has started (ready2), or the task never gets its prompt and ends with no result
+# the script must run while agentboxd is down, and taskrun gets it from agentboxd: stop agentboxd only once the script has
+# started (ready2), or taskrun waits for it until agentboxd is back
 task $A1 'touch /workspace/ready2; while [ ! -e /workspace/go2 ]; do sleep 0.1; done; cd fx && go clean -modcache; go mod download -x 2>&1 | grep -c "^# get https://proxy.golang.org/" ; go test ./...; touch /workspace/done2' > $G/ab 2>&1 &
 tp=$!; for i in $(seq 600); do [ -s $G/last ] && [ -e $WS/$A1/ready2 ] && break; sleep 0.1; done; T=$(cat $G/last)
 systemctl stop agentboxd.service; touch $WS/$A1/go2

@@ -19,11 +19,22 @@ import (
 	"agentbox/internal/policy"
 )
 
-// argsFor is a request's params for o that pass its schema where its types alone decide: each field set.
+// busValue is a value of each kind that an arg of a bus or memory op has (#949), where its type's alone doesn't pass.
+var busValue = map[ops.Kind]any{ops.KindTask: "task_01JF0000000000000000000000", ops.KindMessage: "msg_01JF0000000000000000000000",
+	ops.KindFact: "fact_01JF0000000000000000000000", ops.KindScope: "agent/claude", ops.KindCLI: "claude", ops.KindTime: 1_800_000_000_000,
+	ops.KindUpdateState: "TASK_STATE_WORKING", ops.KindParts: []any{map[string]any{"text": "hi"}},
+	ops.KindBusMessage: map[string]any{"parts": []any{map[string]any{"text": "hi"}}},
+	ops.KindArtifacts:  []any{map[string]any{"parts": []any{map[string]any{"text": "hi"}}}}}
+
+// argsFor is a request's params for o that pass its schema where its types, or a bus or memory op's kinds, decide: each
+// field set.
 func argsFor(o ops.Op) json.RawMessage {
 	m := map[string]any{}
 	for _, f := range o.Args {
 		m[f.Name] = map[string]any{"string": "a", "integer": 1, "boolean": true, "array": []any{"a"}, "object": map[string]any{}}[f.Type]
+		if v, ok := busValue[f.Kind]; ok {
+			m[f.Name] = v
+		}
 	}
 	b, _ := json.Marshal(m)
 	return b
@@ -236,6 +247,50 @@ func TestCedarContext(t *testing.T) {
 	s.BudgetLeft = func(task string) ([]byte, error) { budgets = append(budgets, task); return []byte(budget), nil }
 	if got := ctx("repo.create", `{"name":"lib"}`); got.Hop != 1 || strings.Join(st.ins[0].Skills, ",") != "review" {
 		t.Errorf("a child task: %+v, skills %v", got, st.ins[0].Skills)
+	}
+}
+
+// #951, B-G11: auditd tells agentboxd since when each subject of a task's set is tainted, and no task learns it. The replies to
+// ask.status and ask.quote, a refusal of the gate's own and one that rootd sends back hold neither the word nor the time, in
+// ms or in s, though agentboxd asked auditd for each of them and got it.
+func TestNoTaskLearnsSince(t *testing.T) {
+	const s0 = "1798099200" // in s, so in ms too
+	set, err := policy.Load([]byte(`@id("gate-no-taint") forbid(principal, action in [Agentbox::Action::"repo.create", Agentbox::Action::"app.status"], resource) when { context.tainted };`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
+		switch r["name"] {
+		case "ask.status":
+			return []byte(`{"ok":true,"result":{"asks":{"max":3,"used":0,"granted":0,"open":0,"openBatch":0,"left":3},"taint":{"tainted":true,"workspaceBound":true},"open":[]}}`), nil
+		case "ask.quote":
+			return quoteReply(1), nil
+		}
+		b, _ := json.Marshal(map[string]any{"ok": false, "denial": r["cedar"].(map[string]any)["denial"]})
+		return b, nil
+	}, func(s *Server) {
+		s.TaintGet = func(string) ([]byte, error) {
+			asked++
+			return []byte(`{"ok":true,"view":{"holder":"task:T1","subjects":[{"subject":"task:T1","tainted":true,"epoch":1,"since":` + s0 + `123},` +
+				`{"subject":"workspace:claude#1","tainted":true,"epoch":5,"since":` + s0 + `456}],"writers":[{"holder":"task:T1","kind":"task","workspace":"workspace:claude#1"}]}}`), nil
+		}
+	})
+	s.Policy.Store(set)
+	for _, c := range []struct{ method, params, holds string }{
+		{"ask.status", `{}`, `"tainted":true`},
+		{"ask.quote", `{"ops":[{"name":"repo.create","args":{"name":"lib"}}]}`, `"items":[`},
+		{"app.status", `{"app":"web"}`, `"DENIED_POLICY"`},
+		{"repo.create", `{"name":"lib"}`, `"DENIED_POLICY"`},
+	} {
+		asked = 0
+		b := string(s.call(tk, []byte(`{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)))
+		if asked != 1 || !strings.Contains(b, c.holds) {
+			t.Errorf("%s: %d taint.get, reply %s", c.method, asked, b)
+		}
+		if strings.Contains(b, "since") || strings.Contains(b, s0) {
+			t.Errorf("%s tells the task since when it is tainted: %s", c.method, b)
+		}
 	}
 }
 
@@ -483,6 +538,9 @@ func TestCedarReplyFloors(t *testing.T) {
 		{"app.start", `{"app":"a"}`, policy.Decision{Outcome: policy.Deny, Code: ops.NotFoundOrNotOwned}, 0},
 	} {
 		st.reset(c.d)
+		if c.floor == 0 {
+			missFloor, sigFloor = time.Minute, time.Minute // so a slow machine doesn't look like a held reply
+		}
 		t0 := time.Now()
 		r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)
 		took := time.Since(t0)

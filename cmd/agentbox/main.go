@@ -19,7 +19,6 @@ import (
 
 	"agentbox/internal/escape"
 	"agentbox/internal/fw"
-	"agentbox/internal/git"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/quota"
@@ -42,14 +41,15 @@ const usage = `usage:
   agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses update)
   agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN   [--no-reboot]
                 (as root: at once, with an alert and no signature)
-  agentbox os status   (admin: the generations, what holds the OS, and the update policy)
+  agentbox os status   (admin: the generations, how far behind the kernel is, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF | --archives   (an osbuild-pull@ unit's command; --props: its properties)
-  agentbox osbuild image build-task --arch A --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
+  agentbox osbuild image build-task --arch A --base sha256:HEX | build-workbench --closure HEX --base sha256:HEX   (an osbuild-image@ unit's command; --props: its properties)
+  agentbox osbuild image install-debs   (the one step of a workbench image's build, in its container)
   agentbox model fetch|install|ready   (the local LLM's units: the pinned model's fetch, its root step, an instance's readiness wait)
   agentbox version
   agentbox status [--banner]   (admin, on the box: the release and registry digest rootd runs and the triage agent, and the OS lock, then the test hooks agentbox's units run with; --banner: only an OS change under way and those hooks, as the login banner shows them)
@@ -65,6 +65,7 @@ const usage = `usage:
   agentbox rootd [--element-timeout 10m] [--refill-interval 5m]   (agentbox-rootd.service, on the box)
   agentbox sockets check [--root /]   (the live box against the §2.1 socket inventory)
   agentbox attach --agent A [--cli claude|codex|bash] [-- ARGS...] | status [--agent A --changes] | rescan --agent A   (admin, on the box)
+  agentbox attach login --agent A | logout --agent A   (admin, on the box; login reads the token of claude setup-token from stdin)
   agentbox egress allow [--agent A] HOST:PORT [--ack-secrets N]   (admin: an approver signs the grant on the laptop; no --agent: common.list)
   agentbox egress remove [--agent A] HOST:PORT | allow|remove --svc keys|git --entry HOST:PORT | list | refill   (admin, on the box)
   agentbox quota check   (admin: read qgroups/inconsistent now; fenced while a rescan repairs them)
@@ -76,12 +77,14 @@ const usage = `usage:
   agentbox task new --agent A [--cli claude|codex|opencode] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
   agentbox task stop --task T | list   (admin, on the box)
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check)
+  agentbox task result --task T   (admin, on the box: what the task answered, the end of what its CLI printed; exits 1 when it has no result)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
   agentbox taskrun   (the task container's PID 1)
-  agentbox attachrun --session S -- CLI [ARGS...]   (an attach session container's PID 1)
+  agentbox attachrun --session S [--login] -- CLI [ARGS...]   (an attach session container's PID 1)
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
   agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
+  agentbox devcontainer parse   (a devcontainer.json on stdin, in rootd's no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
   agentbox secret set --name anthropic-api-key|openai-api-key|github-token < value   (admin: secret.set; the value from stdin)
@@ -90,6 +93,8 @@ const usage = `usage:
   agentbox onfailure set --agent A [--cli claude|codex] | --off   (admin: onfailure.set, the agent whose tainted tasks triage each failed agentbox unit; --off: alerts only)
   agentbox app list | stop --agent A --app NAME | remove --agent A --app NAME   (admin: every app on the box; stop one now; the signed removal of one, an approver runs agentbox approve on the laptop)
   agentbox app base add REF | remove REF | list   (admin: the image bases an app build may start FROM, each <registry>/<repo>[:<tag>]@sha256:<hex>; add pulls and checks first)
+  agentbox workbench plan --agent A --install PKG ... | rollback --agent A [--task-image]   (admin: packages added to an agent's image, signed as its own ask; or its tasks back on the image before that, or on the task image)
+  agentbox workbench import AGENT PATH | setup AGENT [--ack-secrets N]   (admin: a devcontainer.json of the agent's workspace: shows what it maps to, and asks for its packages; setup then runs its commands, in a task that is tainted from its start)
   agentbox file revert ID   (admin: the signed write that puts back the file write ID replaced; an approver runs agentbox approve on the laptop)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)
   agentbox budget set [--file budgets.toml] | --task ID --asks N   (admin: budget.set: budgets.toml, default stdin; or a live task's ask budget)
@@ -246,6 +251,8 @@ func run(args []string) error {
 		return cmdTask(args[1:])
 	case "secretscan":
 		return cmdSecretscan(args[1:])
+	case "devcontainer":
+		return cmdDevcontainer(args[1:])
 	case "taskrun":
 		return cmdTaskrun(args[1:])
 	case "app-exec":
@@ -268,6 +275,8 @@ func run(args []string) error {
 		return cmdOnfailure(args[1:])
 	case "app":
 		return cmdApp(args[1:])
+	case "workbench":
+		return cmdWorkbench(args[1:])
 	case "file":
 		return cmdFile(args[1:])
 	case "model":
@@ -379,9 +388,9 @@ func cmdSeed(args []string) error {
 // cmdReconcile is agentbox-reconcile.service (ARCHITECTURE.md §3.2): it re-applies the persistent control store to
 // whichever generation booted, before every agentbox unit: ntfy's and Tailscale's state from before a trial (§3.3), the
 // sshd drop-in that keeps agent forwarding off (§5.4),
-// the disk reserve (§4.1), git/'s owner, the agent accounts from rootd's
-// ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the networkd
-// drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
+// the disk reserve (§4.1), the owners of git/, state/ and memory/, the agent accounts from rootd's
+// ids table (§4.1), the PAM login line that keeps task launches from running update-motd.d (Appendix C), the login
+// banner, agentbox on PATH, the networkd drop-ins that record PREF64 (Appendix B check 2) and packaged ntfy (§2).
 func cmdReconcile(args []string) (err error) {
 	if err := parse(flag.NewFlagSet("reconcile", flag.ContinueOnError), args); err != nil {
 		return err
@@ -400,8 +409,8 @@ func cmdReconcile(args []string) (err error) {
 	if err := quota.Ensure(); err != nil {
 		return err
 	}
-	if err := ownGitStore(git.Root); err != nil {
-		return fmt.Errorf("%s: %v", git.Root, err)
+	if err := ownStores(); err != nil {
+		return err
 	}
 	if err := applyAccounts(false); err != nil {
 		return err
@@ -415,6 +424,7 @@ func cmdReconcile(args []string) (err error) {
 	if err := ensureBanner("/etc/update-motd.d"); err != nil { // the login banner's test hooks (#736)
 		return fmt.Errorf("the login banner: %v", err)
 	}
+	ensurePath("/usr/local/bin/agentbox", task.Binary)
 	ch, err := resolve.WritePref64DropIns(resolve.NetworkDirs)
 	if err != nil {
 		return fmt.Errorf("networkd PREF64 drop-ins: %v", err)

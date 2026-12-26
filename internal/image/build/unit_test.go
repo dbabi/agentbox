@@ -84,6 +84,32 @@ func TestUnitArgv(t *testing.T) {
 			t.Errorf("%s: %q", name, a)
 		}
 	}
+	// a workbench's build (#758) has its closure's .debs in place of the release, and nothing else
+	w := good
+	w.Release, w.Debs, w.Closure = "", "/var/lib/agentbox/data/cas/debs/"+strings.Repeat("d", 64), strings.Repeat("c", 64)
+	b, err := w.Argv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tail := strings.Join(b[len(b)-9:], " "); tail != "/usr/bin/env /tmp/agentbox osbuild image build-workbench --closure "+w.Closure+" --base "+good.Config {
+		t.Errorf("the workbench's unit runs %q", tail)
+	}
+	swapped := slices.Replace(slices.Clone(a[:len(a)-9]), slices.Index(a, "BindReadOnlyPaths="+good.Release+":/tmp/release"),
+		slices.Index(a, "BindReadOnlyPaths="+good.Release+":/tmp/release")+1, "BindReadOnlyPaths="+w.Debs+":/tmp/debs")
+	if !slices.Equal(b[:len(b)-9], swapped) {
+		t.Errorf("the workbench's unit %q, want %q", b[:len(b)-9], swapped)
+	}
+	for name, edit := range map[string]func(*Unit){
+		"a closure that is an option": func(u *Unit) { u.Closure = "--privileged" },
+		"both kinds' inputs":          func(u *Unit) { u.Release = good.Release },
+		"no .debs":                    func(u *Unit) { u.Debs = "" },
+	} {
+		u := w
+		edit(&u)
+		if a, err := u.Argv(); err == nil {
+			t.Errorf("a workbench with %s: %q", name, a)
+		}
+	}
 	// the archives come through the image pull's own unit: its user, and its deny list of private addresses
 	a, err = ArchivesUnit{ID: testID, Release: good.Release, Work: good.Work, Exe: good.Exe, Arch: "amd64"}.Argv()
 	if err != nil {

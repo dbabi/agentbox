@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+// m8Seed sets each of milestone 8's keys (#949), and TestParseSeed shows that Parse takes it.
+const m8Seed = "bus.messages_day = 100000\nbus.artifact_bytes = 0\nbus.keep_days = 365\nmemory.agent_max_rows = 1\n" +
+	"memory.agent_max_bytes = 16777216\nmemory.bound_max_per_epoch = 0\nmemory.bound_stale_ms = 60000\nmemory.digest_interval_ms = 0"
+
+func TestParseSeed(t *testing.T) {
+	if b, err := Parse(m8Seed); err != nil || len(b) != 8 {
+		t.Errorf("%v, %v", b, err)
+	}
+}
+
 // FuzzParse: whatever budgets.toml holds, Parse refuses it or returns only known keys, each within its range, whose
 // Render parses back to the same values; and the day shares it gives, for its share agents and one more, never sum
 // above the box cap or go negative (#349, #361).
@@ -20,7 +30,9 @@ func FuzzParse(f *testing.F) {
 		"git.push_bytes_day = 0\r\ngit.gh_reads_hour = 100\r\n", "  keys.trace_cents\t=\t2000  ", "ask.unknown = 1",
 		// #736: milestone 7's keys, in and out of their ranges
 		"kernel.stale_alert_days = 7\nkernel.stale_deny_days = 14", "kernel.stale_deny_days = 91", "workspace.snapshots_task = 11",
-		"cas.max_bytes = 0\nos.plan_max_bytes = 2147483648\ndeploy.ctx_max_bytes = 536870912\nonfailure.tasks_per_day = 5"} {
+		"cas.max_bytes = 0\nos.plan_max_bytes = 2147483648\ndeploy.ctx_max_bytes = 536870912\nonfailure.tasks_per_day = 5",
+		// #949: milestone 8's keys, in their ranges and below them
+		m8Seed, "bus.keep_days = 0", "memory.bound_stale_ms = 59999", "memory.digest_interval_ms = 59999", "bus.messages_day = -1"} {
 		f.Add(s)
 	}
 	f.Add(Budgets{"keys.day_cap_cents": 900, SharePrefix + "ga": 500, "ask.agent_24h": 20}.Render())
@@ -35,7 +47,7 @@ func FuzzParse(f *testing.F) {
 			if _, known := Defaults[k]; !known && !(share && reAgent.MatchString(a)) {
 				t.Fatalf("%q: unknown key %s", s, k)
 			}
-			if v < 0 || v > most(k) {
+			if v < 0 || !inRange(k, v) {
 				t.Fatalf("%q: %s = %d, out of range", s, k, v)
 			}
 			if share {

@@ -97,7 +97,7 @@ func (b *fenceBox) systemctl(args ...string) ([]byte, error) {
 	}
 	var out strings.Builder
 	filepath.WalkDir(b.cg, func(p string, d fs.DirEntry, err error) error {
-		if d.IsDir() && strings.HasSuffix(p, ".service") {
+		if err == nil && d.IsDir() && strings.HasSuffix(p, ".service") {
 			fmt.Fprintf(&out, "Id=%s\n%s\n\n", d.Name(), cmp.Or(b.pids[d.Name()], "MainPID=42\nControlPID=0"))
 		}
 		return nil
@@ -656,12 +656,10 @@ func TestSnapshotFences(t *testing.T) {
 			t.Fatalf("%s: start %v, launches %d", c.name, rep, len(r.launch))
 		}
 		os.Remove(hold)
-		if c.readErr == nil {
-			select {
-			case <-rescanned:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("%s: no repair after the snapshot", c.name)
-			}
+		select { // for an unreadable flag too: a repair that outlives the test finds its cgroups gone
+		case <-rescanned:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: no repair after the snapshot", c.name)
 		}
 	}
 	// a consistent flag after the snapshot: the task launches
@@ -860,5 +858,13 @@ func TestFenceDenyLogs(t *testing.T) {
 	d, _ := rep["denial"].(ops.Denial)
 	if l := fenceLines(); d.Code != "BUSY" || len(l) != 1 || !strings.HasSuffix(l[0], "DENY by=floor op=task.new code=BUSY rule=floor.quota_fence id="+d.ID) {
 		t.Fatalf("task.new while fenced: %v; logged %q", rep, l)
+	}
+}
+
+// #949: a clear or a review that the fence stops is refused with the sentence that every other op gets.
+func TestFenceSentence(t *testing.T) {
+	const want = "qgroups are inconsistent: writing ops wait for the rescan"
+	if got := fenceReply("taint.clear")["error"]; got != want || ops.ReviewRefusals["quota_fence"] != want {
+		t.Errorf("rootd says %q, and ops.ReviewRefusals %q", got, ops.ReviewRefusals["quota_fence"])
 	}
 }

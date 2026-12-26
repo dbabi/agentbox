@@ -1,11 +1,11 @@
 #!/bin/sh
-# Milestone 4 session-home gate (PLAN.md row 5-6, ARCHITECTURE.md §4.2 Interactive sessions, §4.3) on the local arm64
+# Milestone 4 session-home gate (PLAN.md row 5-6, ARCHITECTURE.md §4.2 Interactive sessions, §4.3) on the local
 # QEMU VM, none mode, through the real rootd, auditd and ntfy.
 #   hack/attach-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd's agent.attach arrives the
 #          real way (make release, install.sh).
-# checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (linux-arm64, pinned in
-#          hack/SHA256SUMS, fetched with npm pack into .vm). Each session runs in the agent's rootless podman with a
+# checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (hack/clis.sh's
+#          pin, fetched with npm pack into .vm). Each session runs in the agent's rootless podman with a
 #          task's hardening: no network, no capabilities, the task seccomp profile. Planted in the workspace: a
 #          SessionStart hook in .claude/settings.json and settings.local.json, a .mcp.json server, a git pre-commit
 #          hook and a repo-local core.pager; in session-home: a SessionStart hook in ~/.claude/settings.json, a
@@ -24,9 +24,11 @@
 #          padded past 4 KiB and of one planted in .git/refs, and the attach lists both; a .git file over git's 1 MiB
 #          limit refuses the attach. A CLAUDE.md symlink, its target and the file that
 #          target imports, CLAUDE.local.md and AGENTS.override.md are each listed; once acked, an edit to the
-#          imported file alone refuses the next attach. So are a file the repo's git config includes and a file that one
-#          includes (#193); git reads an alias from the second, and once acked, an edit to it alone refuses the next
-#          attach.
+#          imported file alone refuses the next attach. So is the file behind an import in each form that rootd once
+#          missed (#921): beside a no-break space, with a #part, in bold, in italics, in a quote, in a tag, after a
+#          comment. Edits to those files alone refuse the next attach until their digest is acked. So are a file the
+#          repo's git config includes and a file that one includes (#193); git reads an alias from the second, and once
+#          acked, an edit to it alone refuses the next attach.
 #          The session can't write, remove or move session-home's settings, which stay byte-for-byte unchanged. The
 #          output filter drops OSC 52, DCS, ESC %, ENQ and report requests; SGR passes. Tasks are blocked while an attach is
 #          live, and task.start refuses. A session that copies its token into the workspace (into a file, a commit that
@@ -61,7 +63,10 @@
 #          with 4,094-byte targets as fit refuse its attach, as do 30,000 in its session-home. Each refusal gives the
 #          command that deletes them, and once that ran the task, the rescan and the attach work. at's tasks start
 #          meanwhile, and rootd's memory stays under 384 MiB, also for a CLAUDE.md of 16 MiB that repeats one import
-#          (#915). One with 1,001 different imports refuses the attach in the same way. With 16 MiB left under rootd's
+#          (#915). One with 1,001 different imports refuses the attach in the same way. A check's work is bounded too
+#          (#920): 10,000 instruction files of 64 MiB that are all hole are listed within 20 s, and 10,000 names of one
+#          text of 64 MiB, or 20,000 links that each lead through 40 more, refuse the attach within 20 s, with the command
+#          that deletes them. A check ends once its admin gives up. With 16 MiB left under rootd's
 #          LimitDATA=, a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and
 #          a live session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer,
 #          RESULT; no session unit is left; the chain verifies.
@@ -73,7 +78,6 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install checks
 OUT="$VM/attach-gate.txt" LOG="$VM/attach-gate.log"
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -93,22 +97,16 @@ guest() {
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
-claude_pkg() {
-  pinned "$VM/claude/$CC" && return 0
-  mkdir -p "$VM/claude" && (cd "$VM/claude" && npm pack --silent "@anthropic-ai/claude-code-linux-arm64@2.1.330") >>"$LOG" 2>&1 ||
-    die "npm pack of the Claude Code CLI failed"
-  pinned "$VM/claude/$CC" || die "$CC does not match hack/SHA256SUMS"
-}
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 
 for s; do case $s in
 install)
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
-  claude_pkg
   up
-  hack/vm.sh ssh 'cat > /tmp/claude.tgz' < "$VM/claude/$CC" || die "copying the CLI to the VM failed"
+  cli_copy claude /tmp/claude.tgz
   guest <<'EOF'
 fails=0
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
@@ -474,6 +472,18 @@ check "  ... once acked, an edit to the imported file alone refuses the next att
   grep -qF "[agentbox] session ended" /tmp/gate-l2 && as sh -c "echo spaces > $W/docs/style.md" && { attach --cli bash </dev/null >/tmp/gate-l3 2>&1; r=$?;
   cat /tmp/gate-l3; [ $r = 1 ]; } && grep -qF "changed since the last accepted state: \"docs/style.md\";" /tmp/gate-l3'
 as rm -rf $W/CLAUDE.md $W/docs $W/CLAUDE.local.md $W/AGENTS.override.md
+# #921: an import in each form that rootd once missed. Claude Code 2.1.330 takes them all (TestImportNames)
+as sh -c "cd $W && mkdir docs && for i in 1 2 3 4 5 6 7 8; do echo x > docs/\$i.md; done &&
+  printf 'x\302\240@docs/1.md @docs/2.md\302\240x @docs/3.md#part **@docs/4.md** *@docs/5.md*\n\n>@docs/6.md\n\n<b>@docs/7.md</b>\n\n<!-- c -->@docs/8.md\n' > CLAUDE.md"
+check "#921 a CLAUDE.md with imports beside a no-break space, with a #part, in bold, in italics, in a quote, in a tag and after a comment: the attach lists each of the eight files" '
+  attach --cli bash </dev/null >/tmp/gate-p1 2>&1; r=$?; cat /tmp/gate-p1; [ $r = 1 ] &&
+  for i in 1 2 3 4 5 6 7 8; do grep -qE "(: |, )\"docs/$i.md\"(, |;)" /tmp/gate-p1 || exit 1; done'
+check "  ... once acked, edits to those files alone refuse the next attach, naming only them, and it starts once their digest is acked" '
+  typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-p1) >/tmp/gate-p2 2>&1; cat -v /tmp/gate-p2;
+  grep -qF "[agentbox] session ended" /tmp/gate-p2 && as sh -c "for i in 1 2 3 4 5 6 7 8; do echo y > $W/docs/\$i.md; done" && { attach --cli bash </dev/null >/tmp/gate-p3 2>&1; r=$?;
+  cat /tmp/gate-p3; [ $r = 1 ]; } && grep -qF "changed since the last accepted state: \"docs/1.md\", \"docs/2.md\", \"docs/3.md\", \"docs/4.md\", \"docs/5.md\", \"docs/6.md\", \"docs/7.md\", \"docs/8.md\";" /tmp/gate-p3 &&
+  typed /tmp/gate-l-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-p3) >/tmp/gate-p4 2>&1; cat -v /tmp/gate-p4; grep -qF "[agentbox] session ended" /tmp/gate-p4'
+as rm -rf $W/CLAUDE.md $W/docs
 # #193: a file a git config includes is one too, as git opens it, and so is what that file includes
 cp -p $W/.git/config /tmp/gate-gitconfig
 as sh -c "cd $W && mkdir -p inc && printf '[includeIf \"gitdir:/\"]\n\tpath = ../inc/a.cfg\n' >> .git/config &&
@@ -604,12 +614,53 @@ peak0
 check "#915 a CLAUDE.md of 16 MiB that repeats one import: attach status --changes lists it; rootd's memory stays under 384 MiB" '
   text "@a " 5592405 && [ "$(stat -c %s $BW/CLAUDE.md)" = 16777215 ] && $B attach status --agent big --changes >/tmp/gate-f7; r=$?; cat /tmp/gate-f7; [ $r = 0 ] && grep -qF CLAUDE.md /tmp/gate-f7 && peak'
 check "  ... one with 1,001 different imports refuses the attach, with the command that deletes it; once that ran, the attach starts" '
-  text "@/usr/%d " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
+  text "@%d/../CLAUDE.md " 1001 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f8 2>&1; r=$?; cat /tmp/gate-f8; [ $r = 1 ]; } && grep -qF "control paths: \"CLAUDE.md\" has more than 1000 different imports" /tmp/gate-f8 &&
   sh -c "$(way /tmp/gate-f8)" && [ ! -e $BW/CLAUDE.md ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f9 2>&1; cat -v /tmp/gate-f9; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f9'
+# #920: what a check does is bounded too: work names|links puts what once kept one busy for too long into big's workspace
+cat > /tmp/gate-work.py <<'PY'
+# gate-work.py names|links: in the current dir, 10,000 names of one text of 64 MiB, or 20,000 links that each lead through
+# 40 more, up and down a path of 250 dirs
+import os, sys
+if sys.argv[1] == "names":
+    os.makedirs(".claude/rules")
+    with open("text", "w") as f:
+        f.write("all work and no play\n" * ((64 << 20) // 21))
+    for i in range(10000):
+        os.link("text", ".claude/rules/%d.md" % i)
+else:
+    down = "d/" * 250
+    os.makedirs(down)
+    for i in range(20):
+        os.symlink(down + "h%d" % (i + 1), "h%d" % i)
+        os.symlink("../" * 250 + "h%d" % (i + 1), down + "h%d" % (i + 1))
+    for i in range(20000):
+        os.makedirs("l/%d" % (i // 1000), exist_ok=True)
+        os.symlink("../../h0", "l/%d/%d" % (i // 1000, i))
+PY
+work() { runuser -u ag-big -- sh -c 'cd "$1" && python3 /tmp/gate-work.py "$2"' sh $BW "$1"; }
+cpu() { awk '{print $14 + $15}' /proc/$RP/stat; } # rootd's CPU time, in 1/100 s
+# spent DIR FILE: big's attach is refused within 20 s for the work that DIR takes, with the command that deletes it. FILE.cpu
+# has the CPU time that the check took
+spent() { t=$(date +%s); c=$(cpu); $B attach --agent big --cli bash </dev/null >$2 2>&1; r=$?; e=$(( $(date +%s) - t )); echo $(( $(cpu) - c )) >$2.cpu; echo "refused after $e s"; cat $2; [ $r = 1 ] && [ $e -le 20 ] &&
+  grep -qF "control paths: \"$1\" takes most of the work of one control-path check" $2 && [ "$(way $2)" = "sudo -u ag-big rm -rf -- '$BW/$1'" ]; }
+check "#920 10,000 instruction files of 64 MiB that are all hole: attach status --changes lists them within 20 s" '
+  runuser -u ag-big -- sh -c "mkdir -p $BW/.claude/rules && cd $BW/.claude/rules && seq 10000 | sed s/$/.md/ | xargs truncate -s 64M" && t=$(date +%s) && $B attach status --agent big --changes >/tmp/gate-w1; r=$?;
+  e=$(( $(date +%s) - t )); echo "listed after $e s"; head -c 300 /tmp/gate-w1; [ $r = 0 ] && [ $e -le 20 ] && [ "$(grep -o "\.claude/rules/[0-9]*\.md" /tmp/gate-w1 | sort -u | wc -l)" = 10000 ]'
+rm -rf $BW/.claude
+peak0
+check "#920 10,000 names of one text of 64 MiB: big's attach is refused within 20 s with the command that deletes them; rootd's memory stays under 384 MiB" 'work names && spent .claude/rules /tmp/gate-w2 && peak'
+check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-w2)" && [ ! -e $BW/.claude/rules ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w3 2>&1; cat -v /tmp/gate-w3; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w3'
+rm -f $BW/text
+check "#920 20,000 links that each lead through 40 more: refused within 20 s with the command that deletes them" 'work links && spent l /tmp/gate-w4'
+check "  ... an admin who gives up after 0.3 s ends the check: it takes less than half of the CPU time that the whole check took" '
+  c=$(cpu); timeout 0.3 $B attach status --agent big --changes; [ $? = 124 ] && sleep 5 && n=$(( $(cpu) - c )) && all=$(cat /tmp/gate-w4.cpu) && echo "$n of $all ticks of CPU time" && [ $n -gt 5 ] && [ $n -lt $((all / 2)) ]'
+check "  ... and the attach starts once that command ran" 'sh -c "$(way /tmp/gate-w4)" && [ ! -e $BW/l ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w5 2>&1; cat -v /tmp/gate-w5; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w5'
+rm -rf $BW/d $BW/h*
 check "  ... rootd ran through all of it with less than 1 GiB mapped, half of its limit, and nothing in its cgroup was killed" '[ "$(systemctl show -P MainPID agentbox-rootd.service)" = "$RP" ] &&
   d=$(awk "/^VmData/ {print int(\$2 / 1024)}" /proc/$RP/status) && echo "rootd has $d MiB mapped" && [ "$d" -lt 1024 ] && grep -x "oom_kill 0" /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.events'
 # rootd's LimitDATA= is the second line. With 16 MiB left under it, less than a check of 20,000 such symlinks takes, Go
-# ends rootd while big's task runs and at has a session. That rootd is a new one: an old one has free heap to use again
+# ends rootd while big's task runs and at has a session. That rootd is a new one: an old one has free heap to use again.
+# What Go says then depends on what it can't get: 4 times in 100 its garbage collector uses it all the same, a SIGSEGV
 check "#914 rootd's unit has LimitDATA=2G and GOMEMLIMIT=1536MiB, and its cgroup has no memory.max" 'grep -E "^Max data size +2147483648 +2147483648 " /proc/$RP/limits &&
   tr "\0" "\n" < /proc/$RP/environ | grep -x GOMEMLIMIT=1536MiB && [ "$(cat /sys/fs/cgroup/system.slice/agentbox-rootd.service/memory.max)" = max ]'
 systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
@@ -623,7 +674,7 @@ S4=$(ses bash)
 prlimit --pid $RP --data=$(( ($(awk '/^VmData/ {print $2}' /proc/$RP/status) + 16384) * 1024 ))
 check "#914 with 16 MiB left under its limit, a check of 20,000 such symlinks ends rootd, out of memory, and systemd has it back within 15 s" '
   [ -n "$T1" ] && [ -e $M/k1 ] && ! $B attach status --agent big --changes && t=$(date +%s) && $B attach status && e=$(( $(date +%s) - t )) && echo "back after $e s" && [ $e -le 15 ] &&
-  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b _PID=$RP -o cat | grep -E "^fatal error: runtime: (out of|cannot allocate) memory"'
+  [ "$(systemctl show -P MainPID agentbox-rootd.service)" != "$RP" ] && journalctl -b _PID=$RP -o cat | grep -E "^(fatal error: .*memory|SIGSEGV: )"'
 check "  ... big's task ran on" 'sleep 2; [ $(( $(date +%s) - $(cat $BW/.gate-beat) )) -le 3 ] && [ -z "$(ended $T1)" ] && $B task stop --task $T1'
 check "  ... at's session ended with it, and its block stays until --ack-restart" 'sesgone $S4 && for i in $(seq 50); do grep -qx "attach-exit=1" /tmp/gate-m2 && break; sleep 0.2; done; cat -v /tmp/gate-m2;
   grep -qx "attach-exit=1" /tmp/gate-m2 && $B attach status | grep -q "\"session\":\"$S4\",\"reason\":\"attach_live\"" && ! $B attach rescan --agent at && $B attach rescan --agent at --ack-restart | grep -q "\"blocked\":false"'

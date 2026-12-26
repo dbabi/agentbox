@@ -34,9 +34,9 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 Where it has run, all in QEMU:
 
 - arm64 UEFI with Secure Boot on: every part.
+- amd64 UEFI with Secure Boot on: every part. On a slow disk, one check of the audit log fails ([#878](https://github.com/dbabi/agentbox/issues/878)). On most PCs, decide's local model is too slow ([#983](https://github.com/dbabi/agentbox/issues/983)).
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
-- amd64 UEFI with Secure Boot on: the install and OS changes in every disk mode, the keys broker and apps across a reboot, on a test branch only.
 - Real hardware: not run.
 
 [Testing and gates](docs/wiki/Testing-and-Gates.md#where-each-part-has-run) says what ran where, at which commit.
@@ -135,11 +135,11 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 | OS generations and releases | Each OS version is a btrfs subvolume. A package change you sign builds offline and boots once, and the box keeps it only if healthy. First boot installs a release you built and signed. See [Generations and updates][gens] and [Release pipeline][rel]. |
 | Firewall, audit log and disk limits | Each agentbox service may reach only its allowed destinations. The audit log stores each record before it acknowledges it, in a hash chain you can verify. Agent data has a disk cap. |
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
-| Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. `agentbox task undo` restores the workspace once you sign it. |
-| Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. |
+| Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. With your signature, it adds the Ubuntu packages that an agent asks for, or that a repo's `devcontainer.json` lists, to that agent's image. `agentbox task undo` restores the workspace once you sign it. |
+| Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. Claude Code there can use your own Claude subscription. |
 | Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests, and fronts a small local model that has no network. The git service hosts each agent's git repos on the box and holds the GitHub token. See [Git and GitHub][git]. |
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
-| Phone approvals | A passkey on your phone can approve reversible requests, on a page served only on your Tailscale network. Of these, a box runs two today: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. See [Phone][phone]. |
+| Phone approvals | A passkey on your phone can approve two reversible requests, on a page served only on your Tailscale network: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. See [Phone][phone]. |
 | Workspace snapshots | An agent can snapshot its workspace and ask to put it back to an earlier snapshot. The restore waits for your approval. |
 | Apps | An agent can deploy an app. The box builds it offline and runs it in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your Tailscale network, never at the approval page's address. That has run only against a stand-in for Tailscale. The agent reads its app's logs, and can ask you to roll it back or remove it. |
 | Alerts on your phone | The box's own [ntfy](https://ntfy.sh) server sends its alerts to your phone over Tailscale: a request that waits for you, a failure, or a task that ended. See [Phone][phone]. |
@@ -187,7 +187,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 1. Tasks have no network. | Built and tested. The brokers carry a task's traffic. |
 | 2. No credential exists inside a task. | Built and tested for the LLM API keys and the GitHub token. |
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Built and tested for package changes. |
-| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores and OS package changes. Root on the box can change its packages at once, with no signature. Each such change sends an alert. |
+| 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores, OS package changes and packages added to an agent's image. Root on the box can change the OS's packages at once, with no signature. Each such change sends an alert. |
 | 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. Untrusted reads mark the task, and the mark follows its workspace, its pushes and their merges. |
 | 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos and its read-only Go module cache also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested. The seed holds the password hash, so keep it private. |
@@ -201,7 +201,7 @@ Known limits of what is built today:
 - The host firewall takes SSH only from the address ranges in the seed. By default, those are the private IPv4 ranges and IPv6 local and link-local addresses. Do not give the box a public IP address.
 - Rootful Docker is unsupported. The ports it publishes bypass the host firewall.
 - There are no automatic security updates, and a new release means a reinstall. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
-- All tasks share the host kernel. A kernel exploit escapes the container.
+- All tasks share the host kernel. A kernel exploit escapes the container. Once the kernel is more than 14 days behind Ubuntu's newest, the box starts no new task ([what to do][oldkernel]).
 - Nothing scans what a task sends through the egress proxy.
 - Your own Cedar policies can only forbid. They hold only while `agentboxd` is honest: the root daemon re-checks only its own fixed rules.
 - Once Tailscale runs, every device on your Tailscale network can reach every listener on the box, such as SSH, the approval page and ntfy. Limit that in the network's policy file ([Phone][phone]).
@@ -219,7 +219,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, and the task image with the agent CLIs. Left: nightly updates.
+7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, an LLM that runs on the box, the task image with the agent CLIs, and packages that you add to an agent's image. Left: nightly updates.
 8. **Agent bus and shared memory: planned.**
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
@@ -261,6 +261,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
 [enc]: docs/wiki/Encryption-and-Recovery.md
 [gens]: docs/wiki/Generations-and-Updates.md
+[oldkernel]: docs/wiki/Generations-and-Updates.md#get-a-newer-kernel
 [tests]: docs/wiki/Testing-and-Gates.md
 [rel]: docs/wiki/Release-Pipeline.md
 [arch]: docs/wiki/Architecture.md

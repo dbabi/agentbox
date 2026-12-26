@@ -5,7 +5,7 @@ No real tailnet, phone or hardware security key has run them yet.
 [Testing and Gates](Testing-and-Gates.md#milestone-6-gates) lists what each gate checks.
 
 This page explains how an agent's request becomes an ask, and how you approve or deny it.
-Commands on the box run as its admin, who is in the `agentbox-admin` group. The `agentbox` binary there is at `/var/lib/agentbox/current/bin/agentbox`, which is not on `PATH`.
+Commands on the box run as its admin, who is in the `agentbox-admin` group. The `agentbox` binary there is at `/var/lib/agentbox/current/bin/agentbox`, and it is on `PATH`.
 
 Contents:
 
@@ -44,8 +44,8 @@ Replace `<box>` with the box's SSH name, `~/.ssh/id_ed25519` with your approver 
 
 - The CLI fetches P over SSH and checks it before it shows anything. P must hash to H, be in its one canonical form, and come from a box that runs the same list of operations.
 - It shows P from a fixed template: the facts the box bound first, then the agent's own text, marked untrusted, with every control and invisible character escaped.
-- After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. A tainted task's ask shows "tainted task: no model summary" instead.
-- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install` and `os.pkg.remove`; the unit's name for `os.unit.enable` and `os.unit.disable`; the generation's number for `os.rollback`; the first 8 hex digits of the image's digest for `app.rollback`; the app's name for `app.remove`; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
+- After P, it may show decide's label, such as `suspicious (85%)`, under the heading "Untrusted model summary (may be attacker-influenced)". The label is a model's guess, not part of what you sign. A tainted task's ask shows "tainted task: no model summary" instead. For a push by a tainted task the laptop shows one more line, because no push policy covers it: it names the tainted workspace and the command that will review it, `agentbox taint review <agent>`, which isn't built yet.
+- For some operations you type a value from P before the key signs: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, and the number of workspace credentials that work against it if its scan found any; the last 8 characters of the new key's fingerprint for `approver.add`; the remote id for a standing push policy; the first 8 hex digits of the package set's hash for `os.pkg.install`, `os.pkg.remove` and `workbench.add_package`; the unit's name for `os.unit.enable` and `os.unit.disable`; the generation's number for `os.rollback`; the first 8 hex digits of the image's digest for `app.rollback`; the app's name for `app.remove`; and the number of operations in a batch, with the pull request number for a batch of replies. For the others you type `yes`.
 - Then `ssh-keygen -Y sign` signs H, under the namespace `agentbox-approve-v1`, or `agentbox-approve-batch-v1` for a batch. A signature under another namespace, by another key or for another operation is refused.
 - Before it sends the signature, the CLI saves the position and hash of the audit log's newest record as of the ask, which P names. `agentbox audit verify --heads ~/.agentbox/heads --box <box>` later checks that the box's log still holds it ([Architecture](Architecture.md#audit)).
 
@@ -136,6 +136,8 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox os plan --install PKG` or `--remove PKG` | A package change. The box builds it as a new OS generation, then reboots ([Generations and Updates](Generations-and-Updates.md#change-packages)) |
 | `agentbox os unit enable UNIT` or `disable UNIT` | One systemd unit enabled or disabled, in a new OS generation in the same way ([Generations and Updates](Generations-and-Updates.md#enable-or-disable-a-unit)) |
 | `agentbox os rollback GEN` | A reboot into an older OS generation, which stays if it is healthy ([Generations and Updates](Generations-and-Updates.md#roll-back-to-an-older-generation)) |
+| `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
+| `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 
@@ -143,12 +145,12 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 ## Approve on your phone
 
-A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write that replaces one of an app's files, a memory write or forget, and a restore of an untainted workspace snapshot. Everything else needs your laptop.
+A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write that replaces one of its app's files ([Architecture](Architecture.md#apps)), or a restore of an untainted workspace snapshot ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)). Everything else needs your laptop.
 
-Of those, a box runs an agent's restore of a clean snapshot ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)) and an agent's write to its app's file ([Architecture](Architecture.md#apps)) so far. Memory comes in milestone 8. [Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
+[Phone](Phone.md) covers the setup through Tailscale, passkeys and the approval page.
 
 ## Not built yet
 
-- Memory writes and forgets, the last operations a phone may approve (milestone 8).
+- The operations that clear taint, and that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
 - Delegation, where one agent's task hands work to another, with part of its ask budget (milestone 8).
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

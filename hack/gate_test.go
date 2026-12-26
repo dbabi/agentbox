@@ -1,6 +1,8 @@
 package hack
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"agentbox/internal/taskrun"
 )
 
 // TestGateBootMode expands gate.sh's first check block the way the host does, under dash with a fake vm.sh that
@@ -143,76 +147,62 @@ func TestGateUnwritten(t *testing.T) {
 	}
 }
 
-// cliPins is what is wrong with the agent CLI pins of the gate scripts in dir (TestCLIPins).
+// cliPins is what is wrong with the agent CLIs that the gate scripts in dir put on a box (TestCLIPins).
 func cliPins(dir string) []string {
-	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(dir, f)); return string(b) }
+	out, err := exec.Command("sh", "-c", `. "$0/clis.sh"; echo "$CLAUDE $CODEX $OPENCODE"
+for a in arm64 amd64; do for c in claude codex opencode; do cli_file "$(cli_spec $c $a)"; done; done`, dir).Output()
+	f := strings.Fields(string(out))
+	if err != nil || len(f) != 9 {
+		return []string{fmt.Sprintf("clis.sh gives %q (%v), want three versions and six packages", out, err)}
+	}
 	var errs []string
-	pin := regexp.MustCompile(`(?m)^CC=(anthropic-ai-claude-code-linux-arm64-([0-9.]+)\.tgz)`)
-	xpin := regexp.MustCompile(`CX=(openai-codex-([0-9.]+)-linux-arm64\.tgz)`)
-	opin := regexp.MustCompile(`OC=(opencode-cli-linux-arm64-([0-9.]+)\.tgz)`)
-	cli := read("cli-gate.sh")
-	want, cx, oc := pin.FindStringSubmatch(cli), xpin.FindStringSubmatch(cli), opin.FindStringSubmatch(cli)
-	if want == nil || !strings.Contains(cli, "@anthropic-ai/claude-code-linux-arm64@"+want[2]) {
-		return []string{"cli-gate.sh: no Claude Code pin"}
-	}
-	if cx == nil || !strings.Contains(cli, "@openai/codex@"+cx[2]+"-linux-arm64") {
-		return []string{"cli-gate.sh: no Codex pin"}
-	}
-	if oc == nil || !strings.Contains(cli, "@opencode/cli-linux-arm64@"+oc[2]) {
-		return []string{"cli-gate.sh: no opencode pin"}
-	}
-	var v [3]int
-	if _, err := fmt.Sscanf(want[2], "%d.%d.%d", &v[0], &v[1], &v[2]); err != nil || slices.Compare(v[:], []int{2, 1, 317}) < 0 {
-		errs = append(errs, "cli-gate.sh pins Claude Code "+want[2]+", older than 2.1.317")
-	}
-	for _, g := range []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh"} {
-		src := read(g)
-		if m := pin.FindStringSubmatch(src); m == nil || m[1] != want[1] || !strings.Contains(src, "@"+want[2]) {
-			errs = append(errs, g+" pins another Claude Code than cli-gate.sh ("+want[1]+")")
-		}
-		if m := xpin.FindStringSubmatch(src); m != nil && (m[1] != cx[1] || !strings.Contains(src, "@openai/codex@"+cx[2]+"-linux-arm64")) {
-			errs = append(errs, g+" pins another Codex than cli-gate.sh ("+cx[1]+")")
-		}
-		if m := opin.FindStringSubmatch(src); m != nil && (m[1] != oc[1] || !strings.Contains(src, "@opencode/cli-linux-arm64@"+oc[2])) {
-			errs = append(errs, g+" pins another opencode than cli-gate.sh ("+oc[1]+")")
+	for i, c := range []string{"claude", "codex", "opencode"} {
+		if (taskrun.CLISeen{CLI: c, Version: f[i]}).Below() {
+			errs = append(errs, fmt.Sprintf("clis.sh pins %s %s, below its floor %s", c, f[i], taskrun.CLIFloors[c]))
 		}
 	}
-	for _, f := range []string{want[1], cx[1], oc[1]} {
-		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(f) + `$`).MatchString(read("SHA256SUMS")) {
-			errs = append(errs, "SHA256SUMS has no "+f)
+	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	for _, p := range f[3:] {
+		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + regexp.QuoteMeta(p) + `$`).Match(sums) {
+			errs = append(errs, "SHA256SUMS has no "+p)
+		}
+	}
+	gates, _ := filepath.Glob(filepath.Join(dir, "*-gate.sh"))
+	for _, g := range gates {
+		if src, _ := os.ReadFile(g); bytes.Contains(src, []byte("npm pack --")) {
+			errs = append(errs, filepath.Base(g)+" fetches a package itself, not with clis.sh")
 		}
 	}
 	return errs
 }
 
-// TestCLIPins: every gate that runs a real agent CLI pins the same tarball, by name and npm spec, and SHA256SUMS holds
-// it. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code bump that
-// skips it fails here. The pin is Claude Code 2.1.317 or later, which is meant to keep the account email out of its
-// User-Agent header (#137). The checks catch a gate pinned apart and a pin below that floor.
+// TestCLIPins: every gate that runs a real agent CLI takes it from clis.sh, whose versions SHA256SUMS holds for both
+// architectures. cli-gate.sh checks the instructions canary and the tool list against that pin (#120), so a Claude Code
+// bump that skips it fails there. No pin is below its CLI's floor (taskrun.CLIFloors, #122), as no task would run it.
 func TestCLIPins(t *testing.T) {
 	for _, e := range cliPins(".") {
 		t.Error(e)
 	}
-	files := []string{"cli-gate.sh", "tasks-gate.sh", "attach-gate.sh", "keys-gate.sh", "SHA256SUMS"}
 	for _, c := range []struct {
-		name  string
-		edit  []string // files to change
-		from  string   // in them, from -> to
-		to    string
-		wants string // in cliPins' errors
+		name     string
+		files    []string // to change
+		from, to string
+		wants    string // in cliPins' errors
 	}{
-		{"keys-gate.sh pins another Claude Code", []string{"keys-gate.sh"}, "2.1.330", "2.1.331", "keys-gate.sh pins another Claude Code"},
-		{"keys-gate.sh pins another Codex", []string{"keys-gate.sh"}, "0.171.0", "0.171.1", "keys-gate.sh pins another Codex"},
-		{"keys-gate.sh pins another opencode", []string{"keys-gate.sh"}, "2.6.6", "2.6.7", "keys-gate.sh pins another opencode"},
-		{"every gate pins 2.1.316", files, "2.1.330", "2.1.316", "older than 2.1.317"},
+		{"a gate with a package of its own", []string{"attach-gate.sh"}, "cli_copy claude", "npm pack --silent", "attach-gate.sh fetches a package itself"},
+		{"a version that nobody pinned", []string{"clis.sh"}, "2.1.330", "2.1.331", "SHA256SUMS has no anthropic-ai-claude-code-linux-arm64-2.1.331.tgz"},
+		{"no amd64 Codex", []string{"SHA256SUMS"}, "0.171.0-linux-x64", "0.170.0-linux-x64", "SHA256SUMS has no openai-codex-0.171.0-linux-x64.tgz"},
+		{"Claude Code 2.1.0", []string{"clis.sh", "SHA256SUMS"}, "2.1.330", "2.1.0", "claude 2.1.0, below its floor"},
+		{"Codex 0.1.0", []string{"clis.sh", "SHA256SUMS"}, "0.171.0", "0.1.0", "codex 0.1.0, below its floor"},
+		{"opencode 2.2.6", []string{"clis.sh", "SHA256SUMS"}, "2.6.6", "2.2.6", "opencode 2.2.6, below its floor"},
 	} {
 		dir := t.TempDir()
-		for _, f := range files {
+		for _, f := range []string{"clis.sh", "attach-gate.sh", "SHA256SUMS"} {
 			b, err := os.ReadFile(f)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if slices.Contains(c.edit, f) {
+			if slices.Contains(c.files, f) {
 				b = []byte(strings.ReplaceAll(string(b), c.from, c.to))
 			}
 			os.WriteFile(filepath.Join(dir, f), b, 0o644)
@@ -220,6 +210,35 @@ func TestCLIPins(t *testing.T) {
 		if errs := cliPins(dir); !strings.Contains(strings.Join(errs, "\n"), c.wants) {
 			t.Errorf("%s: cliPins gives %q, want an error with %q", c.name, errs, c.wants)
 		}
+	}
+}
+
+// A gate hands script text to its VM with printf. sh is dash on a Linux host, and dash's echo reads backslashes: the \1 in
+// a sed program reaches the VM as the byte 1, and the gate fails on amd64 only.
+func TestGatesPrintScriptText(t *testing.T) {
+	gates, err := filepath.Glob("*-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := `"\$(\w+|@)"[^|]*\| *(root|guest)\b` // a variable's text, and what follows it, into root or guest
+	good, bad := regexp.MustCompile(`printf '%s\\n'[^|]*`+text), regexp.MustCompile(`echo `+text)
+	n := 0
+	for _, g := range gates {
+		b, err := os.ReadFile(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(string(b), "\n") {
+			if good.MatchString(l) {
+				n++
+			}
+			if bad.MatchString(l) {
+				t.Errorf("%s:%d: echo of a variable in the text for the VM, want printf '%%s\\n': %s", g, i+1, l)
+			}
+		}
+	}
+	if n < 30 {
+		t.Errorf("found %d lines that pipe a variable's text to a VM, want 30 or more: has root() or guest() another name?", n)
 	}
 }
 
@@ -314,5 +333,76 @@ echo "tangd $(cat n): GET /adv => 200"; echo "tangd $(cat n): POST /rec/x => 200
 	}
 	if !up {
 		t.Error("ci.yml's bios job does not upload .vm/gate-tpm2+tang-bios-tang.log")
+	}
+}
+
+// TestSuites holds hack/suites.json, the list of VM suites that gates.yml runs and that a milestone's last test run takes,
+// to the gate scripts: every mode and stage that a script's usage line names is in a suite, so no check is left out of
+// both. release is a stage for working on a box, uefi and bios pick the VM (gates.yml's is the default, uefi), and
+// apply-gate.sh's install stage runs gate.sh in its own mode, tpm2 among them.
+func TestSuites(t *testing.T) {
+	b, err := os.ReadFile("suites.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var suites []struct {
+		Name, Run string
+		Fails     *string // why gates.yml's weekly run leaves it out: the open issue that fails it on GitHub's runners, or time bounds that need an idle host
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&suites); err != nil {
+		t.Fatal(err)
+	}
+	names, runs := map[string]bool{}, map[string][]string{}
+	for _, s := range suites {
+		if names[s.Name] || !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(s.Name) {
+			t.Errorf("suite name %q: used twice, or not of a-z, 0-9 and -", s.Name)
+		}
+		names[s.Name] = true
+		if s.Fails != nil && !regexp.MustCompile(`^(#[0-9]+|time bounds)$`).MatchString(*s.Fails) {
+			t.Errorf("%s fails because of %q, not an issue's number or its time bounds", s.Name, *s.Fails)
+		}
+		m := regexp.MustCompile(`^(?:[A-Z_]+=[a-z0-9.:]+ )*hack/([a-z0-9-]*gate\.sh)((?: [a-z0-9+-]+)*)$`).FindStringSubmatch(s.Run)
+		if m == nil {
+			t.Errorf("%s runs %q, not one gate script with plain arguments", s.Name, s.Run)
+			continue
+		}
+		runs[m[1]] = append(runs[m[1]], append(strings.Fields(m[2]), "")...) // "": the script ran at all
+	}
+	wf, err := os.ReadFile("../.github/workflows/gates.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := regexp.MustCompile(`'pull_request' && '\^\(([a-z0-9|-]+)\)\$'`).FindSubmatch(wf)
+	if pr == nil {
+		t.Fatal("gates.yml picks no suites by name for a pull request")
+	}
+	for _, n := range strings.Split(string(pr[1]), "|") {
+		if !names[n] {
+			t.Errorf("gates.yml runs %s on a pull request, and no suite has that name", n)
+		}
+	}
+	scripts, _ := filepath.Glob("*gate.sh")
+	for _, f := range scripts {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runs[f] == nil {
+			t.Errorf("%s is in no suite", f)
+		}
+		usage := regexp.MustCompile("(?m)^#   hack/"+regexp.QuoteMeta(f)+" (.*)$").FindAllStringSubmatch(string(src), -1)
+		if usage == nil {
+			t.Errorf("%s has no usage line", f)
+		}
+		for _, u := range usage {
+			args, _, _ := strings.Cut(u[1], "   ") // then what they do, or the default
+			for _, w := range regexp.MustCompile(`[a-z][a-z0-9+-]*`).FindAllString(args, -1) {
+				if !slices.Contains([]string{"uefi", "bios", "release"}, w) && !slices.Contains(runs[f], w) && f+w != "gate.shtpm2" {
+					t.Errorf("%s %s is in no suite", f, w)
+				}
+			}
+		}
 	}
 }

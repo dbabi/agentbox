@@ -112,7 +112,9 @@ func newPropRig(t *testing.T) *propRig {
 	}
 	// the agent's and the box's caps never reach a quote (D-G3): the cases keep under them
 	g.budgets(t, "ask.agent_24h = 1000000\nask.agent_ops_24h = 1000000\n")
-	withPlanner(t, g.s, g.dir) // os.pkg.*'s binder plans with stand-in units (#739)
+	u := withPlanner(t, g.s, g.dir)             // os.pkg.*'s binder plans with stand-in units (#739)
+	withBench(t, g.s, u, "claude").open(t, g.s) // and workbench.add_package's on claude's image (#758)
+	g.s.tasks.cfg.Accounts = d
 	if err := g.s.refreshLists(); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +151,7 @@ func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
 		"name": {"lib", "lib2", "../x", ""}, "path": {"/srv/claude/x", "/srv/other/x", "/srv/claude/a/b"}, "content": {"c", ""},
 		"host": {"pypi.org", "api.anthropic.com", "API.Anthropic.com."}, "port": {443, 0}, "reason": {"r"}, "app": {"web", "other"},
 		"imageDigest": {strings.Repeat("d", 64)}, "context": {"ctx", "."}, "packages": {[]any{"curl"}, []any{"curl", "jq"}},
-		"gen": {3, 1}, "unit": {fresh["unit"]}, "id": {propSnap}, "scope": {"agent/claude", "project/x"}, "factId": {"fact_1"}, "ttlDays": {1},
+		"gen": {3, 1}, "unit": {fresh["unit"]}, "id": {propSnap}, "scope": {"agent/claude", "project/x"}, "factId": {fresh["factId"]}, "ttlDays": {1},
 	}
 	quoted, filled = map[string]any{}, map[string]any{}
 	for _, f := range o.Args {
@@ -159,7 +161,7 @@ func propArgs(rng *rand.Rand, o ops.Op, n int) (quoted, filled map[string]any) {
 			}
 			continue
 		}
-		vs := values[f.Name]
+		vs := slices.DeleteFunc(slices.Clone(values[f.Name]), func(v any) bool { return f.Kind != "" && !f.Kind.Valid(v) })
 		v := vs[rng.IntN(len(vs))]
 		quoted[f.Name], filled[f.Name] = v, v
 	}
@@ -174,7 +176,8 @@ func freshArgs(o ops.Op, n int) map[string]any {
 		"srcOid": oidA, "dstOid": oidB, "number": 10 + n, "body": fmt.Sprintf("fresh %d", n), "title": fmt.Sprintf("fresh %d", n), "p": "app",
 		"name": fmt.Sprintf("f%d", n), "path": fmt.Sprintf("/srv/claude/f%d", n), "content": fmt.Sprintf("fresh %d", n), "host": "pypi.org", "port": 443,
 		"reason": "r", "app": "web", "imageDigest": strings.Repeat("d", 64), "context": "ctx", "packages": []any{"curl"}, "package": "curl", "gen": 3,
-		"unit": "x.service", "id": propSnap, "scope": "agent/claude", "factId": "fact_1"}
+		"unit": "x.service", "id": propSnap, "scope": "agent/claude",
+		"factId": "fact_01JF0000000000000000000000"}
 	if o.Name != "app.deploy" {
 		fresh["app"] = "other" // an app the agent has: web is a deploy's new app
 	}
@@ -219,9 +222,9 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 		if o.Quotable {
 			quotable = append(quotable, o)
 		}
-		// the os ops bind too (#739, #743), and app.rollback and app.remove (#752), at the share every quotable op gets: the
-		// seeded cases of the ops before them stay
-		late := strings.HasPrefix(o.Name, "os.") || o.Name == "app.rollback" || o.Name == "app.remove"
+		// the os ops bind too (#739, #743, #758), and app.rollback and app.remove (#752), at the share every quotable op
+		// gets: the seeded cases of the ops before them stay
+		late := o.Class == ops.OS || o.Name == "app.rollback" || o.Name == "app.remove"
 		if o.Quotable && (executors[o.Name] != nil || o.Name == "file.write") && !late {
 			bound = append(bound, o)
 		}
@@ -350,7 +353,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			g.ans = map[string]any{"ok": true, "exists": true, "contains": true, "tip": tip}
 		}
 		args, _ := json.Marshal(filled)
-		if strings.HasPrefix(o.Name, "os.pkg.") || o.Name == "app.deploy" {
+		if o.CASBinder {
 			// the quote skips admission, which can only refuse: the submit it matches is one admission passes, so the
 			// earlier cases' asks, an os.pkg one's or a deploy's, hold no CAS slot of claude's or the box's
 			g.s.db.Exec(`DELETE FROM cas_reservations`)
@@ -432,7 +435,7 @@ func TestQuoteControlChars(t *testing.T) {
 				continue
 			}
 			n++
-			if f.Kind != "" {
+			if f.Kind != "" && f.Kind != ops.KindTitle { // a title takes any character (#949)
 				// #736: a rune in a field with a kind fails ValidateArgs before any price, as a submit's does: the floor's
 				// INVALID_ARGS at the field, which holds no byte of it
 				for _, p := range payloads {

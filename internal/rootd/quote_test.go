@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,6 +81,9 @@ func TestQuoteItems(t *testing.T) {
 	ref := "refs/heads/agent/claude/x"
 	push := map[string]any{"remote": "origin", "ref": ref, "oid": oidA}
 	calls := len(g.calls)
+	stop := executors["app.stop"] // every quotable op that rootd runs has one now
+	delete(executors, "app.stop")
+	t.Cleanup(func() { executors["app.stop"] = stop })
 	for _, c := range []struct {
 		name  string
 		item  any
@@ -97,7 +101,7 @@ func TestQuoteItems(t *testing.T) {
 		{"repo.create, Cedar asks", it("repo.create", map[string]any{"name": "lib"}), map[string]any{"outcome": "ask", "cause": "review", "denial": nil}, ops.QuoteItem{Cost: "ask_cli", Reason: "signed", Exact: true}},
 		{"repo.create, Cedar denies", it("repo.create", map[string]any{"name": "lib"}), cedarDeny("repo.create", ops.DeniedPolicy, "cedar.custom"), ops.QuoteItem{Cost: "deny", Reason: "DENIED_POLICY", Exact: true}},
 		{"repo.create, a bad name", it("repo.create", map[string]any{"name": "../x"}), nil, ops.QuoteItem{Cost: "deny", Reason: "INVALID_ARGS", Exact: true}},
-		{"no executor", it("workbench.add_package", map[string]any{"packages": []any{"pandoc"}}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
+		{"no executor", it("app.stop", map[string]any{"app": "web"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
 		{"a vendor host", it("net.allow_domain", map[string]any{"host": "api.anthropic.com", "port": 443, "reason": "r"}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER", Exact: true}},
 		{"a memory op", it("memory.write", map[string]any{"scope": "agent/claude", "title": "t", "body": "b"}), nil, ops.QuoteItem{Cost: "deny", Reason: "UNKNOWN_OP", Exact: true}},
 		{"a ref outside the namespace", it("repo.push", map[string]any{"remote": "origin", "ref": "refs/heads/main", "oid": oidA}), nil, ops.QuoteItem{Cost: "deny", Reason: "REF_OUTSIDE_NAMESPACE", Exact: true}},
@@ -109,7 +113,7 @@ func TestQuoteItems(t *testing.T) {
 		{"a reply with no number", it("gh.pr.comment", map[string]any{"remote": "origin", "body": "b"}), nil, ops.QuoteItem{Cost: "ask_cli", Reason: "signed", Shape: "push+reply"}},
 		{"a merge with no project", it("repo.merge", map[string]any{"srcOid": oidA, "dstOid": oidB}), nil, ops.QuoteItem{Cost: "ask_cli", Reason: "signed"}},
 		{"repo.create with no name", it("repo.create", map[string]any{}), nil, ops.QuoteItem{Cost: "run"}},
-		{"no executor, partial", it("workbench.add_package", map[string]any{}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER"}},
+		{"no executor, partial", it("app.stop", map[string]any{}), nil, ops.QuoteItem{Cost: "deny", Reason: "FLOOR_NEVER"}},
 		{"a given arg still checked", it("repo.push", map[string]any{"ref": "refs/heads/main"}), nil, ops.QuoteItem{Cost: "deny", Reason: "REF_OUTSIDE_NAMESPACE"}},
 	} {
 		var cs []map[string]any
@@ -434,14 +438,26 @@ func TestQuoteRefusals(t *testing.T) {
 }
 
 // #356, §5.2 Quotes: one quote per task is in flight, from its receipt to its reply at receipt + 2 s: another of the
-// task's meanwhile is BUSY and charges nothing, while another task's quotes on.
+// task's meanwhile is BUSY and charges nothing, while another task's quotes on. The first quote waits for its reply
+// floor until the test lets it go, so the test reads no clock.
 func TestQuoteInFlight(t *testing.T) {
 	g := newGitRig(t)
-	sigFloor = 300 * time.Millisecond
+	sigFloor = time.Hour
 	other := g.startTaskID(t)
-	done := make(chan reply)
+	var waits atomic.Int32
+	held, free, done := make(chan bool), make(chan bool), make(chan reply, 1)
+	g.s.sleep = func(time.Duration) {
+		if waits.Add(1) == 1 {
+			close(held)
+			<-free
+		}
+	}
 	go func() { done <- g.quoteIn(g.task, eight(1)) }()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-held:
+	case rep := <-done:
+		t.Fatalf("the first quote did not wait for its floor: %v", rep)
+	}
 	args := map[string]any{"ops": eight(1)}
 	if d := denialOf(t, "ask.quote", args, g.quoteIn(g.task, eight(1))); d.Code != "BUSY" {
 		t.Fatalf("a second quote in flight: %s", d.JSON())
@@ -449,6 +465,7 @@ func TestQuoteInFlight(t *testing.T) {
 	if rep := g.quoteIn(other, eight(1)); rep["ok"] != true {
 		t.Fatalf("another task's quote: %v", rep)
 	}
+	close(free)
 	if rep := <-done; rep["ok"] != true || g.counters(g.task)[0] != 1 {
 		t.Fatalf("the first: %v, counters %v", rep, g.counters(g.task))
 	}

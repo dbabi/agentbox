@@ -7,12 +7,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"agentbox/internal/fw"
@@ -56,8 +58,8 @@ func hookGuard(daemon string) error {
 
 // statusSections are the sections of rootd's status reply that agentbox status prints, in this order, before the test
 // hooks (#736). Each milestone 7 issue that fills one adds its key to the reply: os (#29), kernel (#116), image
-// (#757), clis (#122), model (#287), decide (#31) and onfailure (#755).
-var statusSections = []string{"release", "os", "kernel", "image", "clis", "model", "decide", "onfailure"}
+// (#757), clis (#122), model (#287), decide (#31) and onfailure (#755). taint has a line for each active agent (#951).
+var statusSections = []string{"release", "os", "kernel", "image", "clis", "model", "decide", "onfailure", "taint"}
 
 // cmdStatus is agentbox status (#736): rootd's status reply, a section at a time in statusSections' order, then the
 // test hooks each agentbox unit runs with. --banner, the login banner's, prints the OS lock while an OS change is under
@@ -210,4 +212,28 @@ func ensureBanner(dir string) error {
 		}
 	}
 	return gens.WriteAtomic(p, []byte(bannerScript), 0o755)
+}
+
+// ensurePath makes link, a name on PATH, a link to the release's binary target, so a person can paste each command that
+// agentbox prints (§3.2, #949); reconcile runs it at every boot, so every generation has it. It repairs a link to another
+// target. Anything else of that name is not agentbox's, and stays as it is. An error is a journal line alone: every
+// command also works with the binary's full path, so the boot goes on.
+func ensurePath(link, target string) {
+	had, err := os.Readlink(link)
+	switch {
+	case err == nil && had == target:
+		return
+	case err == nil:
+		err = os.Remove(link)
+	case errors.Is(err, os.ErrNotExist):
+		err = nil
+	case errors.Is(err, syscall.EINVAL):
+		err = fmt.Errorf("%s is not a link, so it stays as it is", link)
+	}
+	if err == nil {
+		err = os.Symlink(target, link)
+	}
+	if err != nil {
+		log.Printf("agentbox is not on PATH: %v", err)
+	}
 }

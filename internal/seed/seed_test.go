@@ -165,10 +165,11 @@ func TestRenderModes(t *testing.T) {
 		EncNone:     {"dm_crypt", "clevis", "cryptsetup", "recovery", "ip=dhcp", "agentbox-luks.key", "tpmrm0", "lsinitrd -f etc/crypttab"},
 	}
 	bootWant := map[string][]string{
-		"uefi": {"{type: partition, id: esp, device: d0, number: 1, size: 1G, flag: boot, grub_device: true}", "mount --bind /target/boot/efi /mnt/new/boot/efi"},
+		"uefi": {"{type: partition, id: esp, device: d0, number: 1, size: 1G, flag: boot, grub_device: true}", "mount --bind /target/boot/efi /mnt/new/boot/efi",
+			"{type: mount, id: mesp, device: fesp, path: /boot/efi, options: nofail}"},
 		"bios": {"wipe: superblock-recursive, preserve: false, grub_device: true}", "{type: partition, id: bg, device: d0, number: 1, size: 1M, flag: bios_grub}"},
 	}
-	bootAvoid := map[string][]string{"uefi": {"bios_grub"}, "bios": {"id: esp", "fat32", "/boot/efi"}}
+	bootAvoid := map[string][]string{"uefi": {"bios_grub", "control/boot-disk"}, "bios": {"id: esp", "fat32", "/boot/efi"}}
 	common := []string{"apt: {fallback: abort}", "kernel-crash-dumps: {enabled: false}", `S='Samsung_SSD_870_EVO_500GB_S4EVNX0N123456'`,
 		"dists/resolute/InRelease", "btrfs subvolume list -o /target", "mount --make-private /mnt/new/bootpart",
 		`mount --make-rslave "/mnt/new/$d"`, "set fallback=%s", "sort -V", "insmod gzio", "rm -f /var/log/installer/autoinstall-user-data /var/log/installer/curtin-install*.yaml",
@@ -476,6 +477,101 @@ func TestDiskGuard(t *testing.T) {
 	collide := map[string]string{"nvme-" + S: "nvme0n1", "usb-X_" + S + "-0:0": "sdb"}
 	if run(t, map[string]string{"nvme0n1": S, "sdb": "usb"}, collide) == nil {
 		t.Error("by-id substring collision accepted")
+	}
+}
+
+// lateLines is the part of the rendered late-commands from the line that starts with from to the one that ends with to, with
+// each old, new pair of paths swapped, run under dash -eu.
+func lateLines(t *testing.T, c *Config, from, to string, paths ...string) (string, error) {
+	t.Helper()
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	out, err := Render(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\n      (` + regexp.QuoteMeta(from) + `.*?` + regexp.QuoteMeta(to) + `)\n`).FindSubmatch(out)
+	if m == nil {
+		t.Fatalf("no late-commands from %q to %q", from, to)
+	}
+	b, err := exec.Command(dash, "-euc", strings.NewReplacer(paths...).Replace(string(m[1]))).CombinedOutput()
+	return string(b), err
+}
+
+// TestESPLine: the install fails unless fstab's one ESP line has nofail and an fsck pass, and the box has the fsck for it
+// (#742).
+func TestESPLine(t *testing.T) {
+	const line = "# /boot/efi was on /dev/nvme0n1p1 during curtin installation\n/dev/disk/by-uuid/B4E7-F7D1 /boot/efi vfat nofail 0 1\n" // as curtin writes it
+	for _, tc := range []struct {
+		fstab    string
+		fsck, ok bool
+	}{
+		{"UUID=a / btrfs noatime 0 1\n" + line, true, true},
+		{"UUID=E /boot/efi vfat umask=0077,nofail,x 0 2\n", true, true},
+		{line, false, false},
+		{"UUID=E /boot/efi vfat defaults 0 1\n", true, false},
+		{"UUID=E /boot/efi vfat nofailx 0 1\n", true, false},
+		{"UUID=E /boot/efi vfat nofail 0 0\n", true, false},
+		{"UUID=E /boot/efi vfat nofail\n", true, false},
+		{line + line, true, false},
+		{"#UUID=E /boot/efi vfat nofail 0 1\n", true, false},
+		{"UUID=a / btrfs nofail 0 1\n", true, false},
+	} {
+		root := t.TempDir()
+		os.WriteFile(filepath.Join(root, "fstab"), []byte(tc.fstab), 0o644)
+		if tc.fsck {
+			os.MkdirAll(filepath.Join(root, "usr/sbin"), 0o755)
+			os.WriteFile(filepath.Join(root, "usr/sbin/fsck.vfat"), nil, 0o755)
+		}
+		if out, err := lateLines(t, validConfig(t, EncNone, "uefi"), `awk '$1!~/^#/ && $2=="/boot/efi"`, "fsck.vfat ]", "/tmp/fstab", root+"/fstab", "$G", root); (err == nil) != tc.ok {
+			t.Errorf("fstab %q, fsck.vfat %v: %v, %s", tc.fstab, tc.fsck, err, out)
+		}
+	}
+}
+
+// TestBootDisk: a BIOS install records the disk that it is on, by a by-id link that leads to the whole disk, and its serial
+// (#742). A disk with no such link fails the install.
+func TestBootDisk(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir()) // readlink -f must not leave the fake root (macOS /var -> /private/var)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"bin", "dev/disk/by-id", "target/@var_lib_agentbox"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	for _, d := range []string{"sda", "sda3", "sdb"} {
+		os.WriteFile(filepath.Join(root, "dev", d), nil, 0o644)
+	}
+	os.WriteFile(filepath.Join(root, "bin/lsblk"), []byte("#!/bin/sh\ncase \"$2 $3\" in \"PKNAME "+root+"/dev/sda3\") echo sda ;; \"SERIAL "+root+"/dev/sda\") printf '%s\\n' 'S4EV 0N\\c1' ;; *) exit 1 ;; esac\n"), 0o755)
+	t.Setenv("PATH", filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+	for _, enc := range []string{EncNone, EncTPM2} {
+		run := func() (string, error) {
+			return lateLines(t, validConfig(t, enc, "bios"), "D=/dev/$(lsblk", "control/boot-disk", "/target/", root+"/target/", "/dev/", root+"/dev/",
+				`"$DEV"`, root+"/dev/sda3", `"$LUKSDEV"`, root+"/dev/sda3")
+		}
+		link := func(name, dev string) {
+			os.Symlink(filepath.Join(root, "dev", dev), filepath.Join(root, "dev/disk/by-id", name))
+		}
+		link("ata-other", "sdb")
+		link("ata-x-part3", "sda3")
+		if out, err := run(); err == nil {
+			t.Errorf("%s: no link to the disk, and the install goes on: %s", enc, out)
+		}
+		link("ata-x", "sda")
+		link("wwn-1", "sda")
+		if out, err := run(); err != nil {
+			t.Fatalf("%s: %v, %s", enc, err, out)
+		}
+		control := filepath.Join(root, "target/@var_lib_agentbox/control")
+		b, err := os.ReadFile(filepath.Join(control, "boot-disk"))
+		if want := filepath.Join(root, "dev/disk/by-id/ata-x") + " S4EV 0N\\c1\n"; string(b) != want {
+			t.Errorf("%s: %q, %v, want %q", enc, b, err, want)
+		}
+		os.RemoveAll(control)
+		os.RemoveAll(filepath.Join(root, "dev/disk/by-id"))
+		os.Mkdir(filepath.Join(root, "dev/disk/by-id"), 0o755)
 	}
 }
 

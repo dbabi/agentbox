@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/taskrun"
 )
 
 func quietLog(f *testing.F) {
@@ -22,11 +24,29 @@ func quietLog(f *testing.F) {
 // (#348): a Deny only for a Safe, live or os op, with its denial by cedar, and args that fail the registry schema or a
 // line past its cap only for those ops, with outcome run (#615), each with the line's length. Only an ask.quote carries
 // itemsCedar, one outcome for each item it prices (#356), and only an ask.batch membersCedar, one for each member (#357).
+// Each line finds T1's row open (#950). Only a task.result ends it: with a result that is valid JSON and at most 20
+// denials of five fields, and one task.stop of the task itself.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
+	var stops []map[string]any
 	var reply []byte
-	s, tk := newServer(f, func(req map[string]any) ([]byte, error) { fwd = req; return reply, nil })
+	s, tk := newServer(f, func(req map[string]any) ([]byte, error) {
+		if req["op"] == "task.stop" {
+			stops = append(stops, req)
+			return []byte(`{"ok":true}`), nil // else it goes out again
+		}
+		fwd = req
+		return reply, nil
+	})
+	exec(f, s, `UPDATE tasks SET cli = 'claude', prompt = 'do it' WHERE id = 'T1'`)
+	run := func(t testing.TB, line, rep []byte) []byte {
+		if stops != nil { // the last line ended the row
+			exec(t, s, `UPDATE tasks SET state = 'working', ended_at = NULL, result = NULL, result_taint = 0 WHERE id = 'T1'`)
+		}
+		fwd, stops, reply, tk.probed = nil, nil, rep, false
+		return s.call(tk, line)
+	}
 	d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON()
 	limit := int64(MaxRequest)
 	for _, c := range [][2]string{
@@ -62,10 +82,24 @@ func FuzzCall(f *testing.F) {
 	} {
 		f.Add([]byte(c[0]), []byte(c[1]))
 	}
+	// #950: the prompt, the CLI that starts, and results: with a denial, with more than 20 of them and one with text of its
+	// own, with a failed probe, with a CLI below its floor, and with text that needs escapes
+	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.fetch","params":{}}`), []byte(`{"ok":true}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.probed","params":{"cli":"claude","version":"2.1.90"}}`), []byte(`{"ok":true}`))
+	many := strings.TrimSuffix(strings.Repeat(string(d)+",", 25), ",")
+	own := strings.Replace(string(d), `"msg":"`, `"msg":"x `, 1)
+	for _, p := range []string{`{"exit":0,"output":"done","outputLen":4,"probeMs":3,"denials":[` + string(d) + `]}`, `{"exit":3,"output":"","outputLen":0,"denials":[` + own + `,` + many + `]}`,
+		`{"exit":1,"output":"route","outputLen":5,"probe":"route","probeMs":3}`, `{"exit":1,"output":"old","outputLen":3,"cliBelowFloor":{"cli":"claude","version":"1.0.0"}}`,
+		`{"exit":255,"output":"<\u0000\u001b\ud800>","outputLen":-9,"denials":[1]}`} {
+		line := []byte(`{"jsonrpc":"2.0","id":15,"method":"task.result","params":` + p + `}`)
+		if run(f, line, nil); row(f, s, "T1").Result == nil {
+			f.Fatalf("the seed %s stores no result", line)
+		}
+		f.Add(line, []byte(`{"ok":true}`))
+	}
 	digest := s.Policy.Load().Digest()
 	f.Fuzz(func(t *testing.T, line, rep []byte) {
-		fwd, reply = nil, rep
-		out := s.call(tk, line)
+		out := run(t, line, rep)
 		var r struct {
 			JSONRPC string          `json:"jsonrpc"`
 			ID      json.RawMessage `json:"id"`
@@ -82,7 +116,34 @@ func FuzzCall(f *testing.F) {
 		if r.Error != nil && r.Error.Code == ops.RPCDenial && !inTask(line, r.Error.Message, r.Error.Data) {
 			t.Fatalf("%s: the denial fails the in-task check: %s", line, out)
 		}
+		if kept := row(t, s, "T1"); (kept.Result != nil) != (len(stops) == 1) || (kept.Ended != 0) != (len(stops) == 1) || len(stops) > 1 {
+			t.Fatalf("%s: the row is %s with the result %s, sent %v", line, kept.State, kept.Result, stops)
+		} else if len(stops) == 1 {
+			var res struct {
+				Exit, Len     int
+				Output, Probe string
+				OutputLen     int64
+				SHA256        string
+				Denials       []struct {
+					ID, Code, What, Op string
+					Subject            *ops.Subject
+				}
+				CLIBelowFloor *taskrun.CLISeen
+			}
+			d := json.NewDecoder(bytes.NewReader(kept.Result))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&res); err != nil || !json.Valid(kept.Result) || len(res.Denials) > 20 || stops[0]["task"] != "T1" || stops[0]["reason"] != kept.State || fwd != nil {
+				t.Fatalf("%s: the result %s (%v), sent %v and %v", line, kept.Result, err, stops, fwd)
+			}
+			return
+		}
 		if fwd == nil {
+			return
+		}
+		if fwd["op"] == "task.probed" {
+			if len(fwd) != 4 || fwd["task"] != "T1" || !(taskrun.CLISeen{CLI: fwd["cli"].(string), Version: fwd["version"].(string)}).Valid() {
+				t.Fatalf("%s forwarded %v", line, fwd)
+			}
 			return
 		}
 		o, ok := ops.Lookup(fwd["name"].(string))
@@ -140,24 +201,39 @@ func FuzzCall(f *testing.F) {
 	})
 }
 
-// FuzzControl is rootd's line on svc-gate.sock: nothing but a well-formed register, revoke or list succeeds.
+// FuzzControl is rootd's line on svc-gate.sock: nothing but a well-formed register, revoke, list, agent.retire or
+// task.result succeeds.
 func FuzzControl(f *testing.F) {
 	quietLog(f)
 	s := &Server{Dir: f.TempDir(), AgentIDs: func(string) (uint32, uint32, error) { return 0, 0, os.ErrNotExist }}
+	useState(f, s)
+	insert(f, s, "T1")
 	for _, l := range []string{`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`, `{"call":"revoke","task":"T1"}`,
+		`{"call":"setup","request":"req_1","human":"boxadmin","agent":"claude","prompt":"make"}`, // #132
 		`{"call":"list"}`, `{"call":"register","task":"../x","agent":"a"}`, `{"call":"list","x":1}`,
 		// #348: the provenance Cedar takes, and chains it can't
 		`{"call":"register","task":"T1","agent":"claude","chain":["human:boxadmin","agent:claude"],"trace":"trace_01JF0000000000000000000000","skills":[]}`,
 		`{"call":"register","task":"T1","agent":"claude","chain":["agent:a","agent:b","agent:c","agent:d","agent:e","agent:f","agent:claude"]}`,
-		`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude","human:root"],"trace":"x","skills":["a",1]}`} {
+		`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude","human:root"],"trace":"x","skills":["a",1]}`,
+		// #950: an end's reason, a removed agent, and a task's result
+		`{"call":"revoke","task":"T1","reason":"parent_stopped"}`, `{"call":"revoke","task":"T9","reason":"x"}`,
+		`{"call":"agent.retire","agent":"claude","n":1}`, `{"call":"agent.retire","agent":"claude","n":-1}`,
+		`{"call":"task.result","task":"T1"}`, `{"call":"task.result","task":"T9"}`} {
 		f.Add([]byte(l))
 	}
 	f.Fuzz(func(t *testing.T, line []byte) {
 		rep := s.Control(line)
-		if rep["ok"] == true {
-			if _, ok := rep["tasks"]; !ok {
-				t.Fatalf("%q: %v", line, rep)
-			}
+		var r struct {
+			Call, Task, Agent string
+			N                 int
+		}
+		json.NewDecoder(bytes.NewReader(line)).Decode(&r)
+		_, list := rep["tasks"]
+		switch {
+		case rep["ok"] != true, r.Call == "list" && list, r.Call == "agent.retire" && agentRe.MatchString(r.Agent) && r.N >= 0,
+			r.Call == "task.result" && r.Task == "T1" && rep["state"] != "":
+		default:
+			t.Fatalf("%q: %v", line, rep)
 		}
 		if _, err := json.Marshal(rep); err != nil {
 			t.Fatal(err)

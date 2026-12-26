@@ -1,6 +1,6 @@
 #!/bin/sh
 # Milestone 5 gate for the keys broker (issues #18, #108, #115, #164; PLAN.md row 7-8; PROPOSALS-v5.3 C-G4's keys half, A-G13
-# for agentbox-keys; ARCHITECTURE.md §4.3, §6.3) on the local arm64 QEMU VM, none mode (AGENTBOX_KEYS_MODE=tpm2: tpm2).
+# for agentbox-keys; ARCHITECTURE.md §4.3, §6.3) on the local QEMU VM, none mode (AGENTBOX_KEYS_MODE=tpm2: tpm2).
 #   hack/keys-gate.sh [install|checks|apply ...]   default: install checks
 # install  hack/gate.sh none (or tpm2): the unattended install and the release pipeline.
 # checks   installs this checkout's release on the box (make release, install.sh, a reboot), so agentbox-keys, its
@@ -12,7 +12,7 @@
 #          nat table sends that address and port to 10.0.2.2, and one allow_private4 tuple lets agentbox-keys reach it
 #          (§6.1), so keys dials only rootd's answer and the gate counts its dials; keys trusts the test CA through
 #          SSL_CERT_FILE. Tasks are `agentbox task new`: sh scripts (AGENTBOX_TEST_CLI=sh) with curl and python3, and
-#          the real pinned Claude Code, Codex and opencode CLIs (hack/cli-gate.sh's pins) in /usr/bin, which the stub
+#          the real pinned Claude Code, Codex and opencode CLIs (hack/clis.sh's pins) in /usr/bin, which the stub
 #          task image mounts. Each gate item:
 #          #108  secret.set stores ciphertext only, root 0600, under control/credstore.encrypted/keys, and restarts
 #                agentbox-keys; systemd's executor decrypts it into that unit's /run/credentials, which agentbox-keys
@@ -81,6 +81,15 @@
 #                whose stored mode is auto, and the workspace's .codex asks for no approval. The stand-in's tool call
 #                writes a file (GATE-ASK): the question is on the terminal while the file isn't there, 5 s later too, and
 #                Enter, its yes, writes it. keys refuses none of their requests.
+#          #370  an attach session on its person's own Claude login, a made-up token that attach login takes on stdin. The
+#                next attach asks for no acknowledgement and says that it uses the login; Claude Code's requests, printed
+#                and interactive, reach the vendor with that login and no key, and keys audits them as a login's. On the
+#                session's socket the placeholder, no credential, another login and the login as an API key each get
+#                KEYS_REQUEST_REJECTED{login} and reach no vendor, also after keys restarts, and so does the login on the
+#                socket of a task of the same agent, in which hack/task-secret-scan.sh finds it nowhere. A 401 and a reply
+#                that echoes the login are KEYS_UPSTREAM. The login is in one file of session-home and nowhere else on the
+#                box; a copy in the workspace blocks tasks until it is gone. A saved login that is not there refuses the
+#                attach, and after attach logout a session says that it uses the box's key, and does.
 #          A-G13 agentbox-keys runs one more seccomp filter than its unit gives.
 # apply    #108's os.apply half: three applies that each re-install one package (clone, trial boot, health commit)
 #          and load the key, and the third commit's prune of the oldest generation, after which a restarted
@@ -105,7 +114,6 @@ OUT="$VM/keys-gate.txt" LOG="$VM/keys-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0}))
 MODE=${AGENTBOX_KEYS_MODE:-none}
 case $MODE in none|tpm2) ;; *) echo "AGENTBOX_KEYS_MODE is none or tpm2" >&2; exit 2 ;; esac
-CC=anthropic-ai-claude-code-linux-arm64-2.1.330.tgz CX=openai-codex-0.171.0-linux-arm64.tgz OC=opencode-cli-linux-arm64-2.6.6.tgz
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -130,24 +138,21 @@ guest() { # stdin: the check block; args: more NAME=value lines for it
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-pinned() { [ -f "$1" ] && [ "$(shasum -a 256 < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' hack/SHA256SUMS)" ]; }
+# shellcheck source=hack/clis.sh
+. hack/clis.sh
 # shellcheck source=hack/llm-gate/model.sh
 . hack/llm-gate/model.sh
 # shellcheck source=hack/preflight.sh
 . hack/preflight.sh
 case " $* " in *" apply "*) tsrepo ;; esac
-pkg() { # pkg FILE NPM-SPEC, as hack/cli-gate.sh fetches them
-  pinned "$VM/cli/$1" && return 0
-  mkdir -p "$VM/cli" && (cd "$VM/cli" && npm pack --silent "$2") >>"$LOG" 2>&1 || die "npm pack $2 failed"
-  pinned "$VM/cli/$1" || die "$1 does not match hack/SHA256SUMS"
-}
 K="$VM/keysgate" # the stand-in's files; .vm/keys holds gate.sh's test signing keys
 key() { printf '%s%s' "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
 # KFORMS defines kforms for a check block: every form a copy of a gate key could take, one per line, for grep -F -f. Any
 # 24 of a key's characters in a row, and the whole key in hex of either case and in standard and URL-safe base64 at each
 # of the 3 offsets it can have inside longer base64 text, as hack/task-secret-scan.sh looks for it (#364). The keys
-# reach python on a pipe, never on a command line.
-KFORMS='kforms() { printf "%s\n" "$KEY1" "$KEY2" "$OKEY" "$GKEY" | python3 -c "
+# reach python on a pipe, never on a command line. LOGIN is a made-up Claude login (#370); kforms KEY... gives the forms
+# of those keys alone.
+KFORMS='kforms() { [ $# -gt 0 ] || set -- "$KEY1" "$KEY2" "$OKEY" "$GKEY" "$LOGIN"; printf "%s\n" "$@" | python3 -c "
 import base64, sys
 for k in sys.stdin.read().split():
     b = k.encode()
@@ -159,12 +164,12 @@ for k in sys.stdin.read().split():
 # start_upstream: the vendors' stand-in on the host, recording every body for the replay corpus
 start_upstream() {
   mkdir -p "$K"
-  [ -s "$K/env" ] || printf 'TOKEN=%s\nUP_PORT=%s\nKEY1=%s\nKEY2=%s\nOKEY=%s\nGKEY=%s\nMODE=%s\n' "$(key '')" "$UP_PORT" "$(key sk-ant-api03-GATE)" \
-    "$(key sk-ant-api03-GATE)" "$(key sk-proj-GATE)" "$(key github_pat_GATE)" "$MODE" > "$K/env"
+  [ -s "$K/env" ] || printf 'TOKEN=%s\nUP_PORT=%s\nKEY1=%s\nKEY2=%s\nOKEY=%s\nGKEY=%s\nLOGIN=%s\nMODE=%s\n' "$(key '')" "$UP_PORT" "$(key sk-ant-api03-GATE)" \
+    "$(key sk-ant-api03-GATE)" "$(key sk-proj-GATE)" "$(key github_pat_GATE)" "$(key sk-ant-oat01-GATE)" "$MODE" > "$K/env"
   . "$K/env"
   go build -o "$K/upstream" ./hack/keys-gate/upstream || die "build the upstream"
-  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
-  "$K/upstream" -listen "127.0.0.1:$UP_PORT" -token "$TOKEN" -out "$K" -keys "anthropic=$KEY1,openai=$OKEY" -record "$K/requests.jsonl" >>"$LOG" 2>&1 &
+  GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
+  "$K/upstream" -listen "127.0.0.1:$UP_PORT" -token "$TOKEN" -out "$K" -keys "anthropic=$KEY1,openai=$OKEY,login=$LOGIN" -record "$K/requests.jsonl" >>"$LOG" 2>&1 &
   UPID=$!
   trap 'kill $UPID 2>/dev/null' EXIT
   i=0; until [ -s "$K/ca.pem" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the upstream did not start"; sleep 0.2; done
@@ -184,9 +189,6 @@ install)
   hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
   log "PASS install: hack/gate.sh $MODE (install, release pipeline, firstboot, no failed units)" ;;
 checks)
-  pkg "$CC" @anthropic-ai/claude-code-linux-arm64@2.1.330
-  pkg "$CX" @openai/codex@0.171.0-linux-arm64
-  pkg "$OC" @opencode/cli-linux-arm64@2.6.6
   rm -f "$K/env" "$K/requests.jsonl"
   start_upstream
   up
@@ -194,9 +196,9 @@ checks)
   tar -C "$K" -cf - ca.pem gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
   model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
   model_stage || die "copying the pinned model into the box's stage dir"
-  for f in "claude $CC" "codex $CX" "opencode $OC"; do hack/vm.sh ssh "cat > /tmp/kg/${f% *}.tgz" < "$VM/cli/${f#* }" || die "copying the CLIs"; done
+  for c in claude codex opencode; do cli_copy $c /tmp/kg/$c.tgz; done
   hack/vm.sh ssh 'cat > /tmp/kg/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the task secret scan"
-  guest "$KFORMS" <<'EOF'
+  guest "$KFORMS" "$(grep '^CLAUDE=' hack/clis.sh)" <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 # a failed check's output goes to the host's log too
@@ -263,11 +265,11 @@ ask() { echo "$M -d @/workspace/$1.json \"http://127.0.0.1:8081/${2:-anthropic/v
 
 # --- setup: the CLIs, the vendors' DNS, NAT and CA, the agents ---
 mkdir -p /tmp/cx && tar -xzf /tmp/kg/claude.tgz -C /tmp/cx package/claude && install -m 0755 /tmp/cx/package/claude /usr/bin/claude &&
-  tar -xzf /tmp/kg/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/aarch64-unknown-linux-musl/bin/$b /usr/bin/$b; done
+  tar -xzf /tmp/kg/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/*/bin/$b /usr/bin/$b; done
 tar --no-same-owner -xzf /tmp/kg/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
 rm -rf /tmp/cx
-check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^2.1.330 " && codex --version | grep -qx "codex-cli 0.171.0" &&
-  opencode --version | grep -qx "opencode v2.6.6"'
+check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
+  opencode --version | grep -qx "opencode v$OPENCODE"'
 check "agentbox-keys runs as agentbox-keys from its socket unit, enabled, Type=notify, and loads exactly the two vendor credentials" '
   systemctl is-active -q agentbox-keys.service agentbox-keys-svc.socket && systemctl is-enabled -q agentbox-keys.service agentbox-keys-svc.socket &&
   [ "$(stat -c %U /proc/$(systemctl show -P MainPID agentbox-keys.service))" = agentbox-keys ] && [ "$(systemctl show -P Type agentbox-keys.service)" = notify ] &&
@@ -720,9 +722,113 @@ check "  ... and with --continue, on a conversation whose stored mode is auto" '
   asks $G/at7 claude Doyouwanttoproceed -- --continue && plain $G/at7 | grep -q Leftbyasession && plain $G/at7 | grep -q manualmodeon'
 check "#465 Codex opens the workspace restricted and asks too, though the workspace's .codex asks for no approval and allows the command" '
   asks $G/at8 codex Wouldyouliketorunthefollowingcommand'
-# the bash session below counts its own denials: Claude Code asked for its changelog, and session-home keeps that refusal
-rm -rf $WS/ks/.claude $WS/ks/.codex $SH/.agentbox/denials.jsonl
+rm -rf $WS/ks/.claude $WS/ks/.codex
 for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
+
+# --- #370: a session on its person's own Claude login. LOGIN is made up; the stand-in takes it only as claude sends one ---
+FL=$(fp "$LOGIN") LF=$SH/.agentbox-claude-login.json KF=/var/tmp/kg-login-forms
+(umask 077; kforms "$LOGIN" > $KF)
+# once OUT ARGS: one attach of ks that must ask for no acknowledgement
+once() { o=$1; shift; timeout 180 $B attach --agent ks "$@" > $o 2>&1; ! grep -q ack-control-changes $o; }
+# onlogin LOG, onkey LOG: the vendor got model requests, each with the login and no key, or with the box's key and no login
+onlogin() { cat $1; grep -q "\"path\":\"/v1/messages\"" $1 && ! grep -v "\"auth\":\"login:$FL\"" $1 | grep -q . && ! grep -q "\"x-api-key\"" $1; }
+onkey() { cat $1; grep -q "\"path\":\"/v1/messages\"" $1 && ! grep -v "\"auth\":\"ok:$F1\"" $1 | grep -q . && ! grep -q "\"authorization\":true" $1; }
+uplog > /dev/null
+check "#370 with no login saved, a session says that it uses the keys of the box, and does" '
+  at $G/at9 --cli claude -- -p "say hi" </dev/null; cat $G/at9; uplog > $G/lat9
+  grep -q "^\[agentbox\] Claude Code and Codex use the box" $G/at9 && grep -q "agentbox keys gate reply" $G/at9 && onkey $G/lat9'
+check "#370 attach login takes the login on stdin into one file of session-home that ks alone reads; an API key is no login, and a login is no key for the box" '
+  printf "%s\n" "$LOGIN" | $B attach login --agent ks && [ "$(stat -c "%U:%G %a" $LF)" = "ag-ks:ag-ks 600" ] && grep -qF -f $KF $LF &&
+  $B attach status | tee /dev/stderr | grep -q "\"logins\":\[{\"agent\":\"ks\",\"saved_ms\":[0-9]*}\]" &&
+  ! printf "%s\n" "$KEY1" | $B attach login --agent ks && ! printf "%s\n" "$LOGIN" | $B secret set --name anthropic-api-key'
+check "#370 the next attach asks for no acknowledgement and says that it uses the login: its requests reach the vendor with it and no key, and keys audits them so" '
+  once $G/at10 --cli claude -- -p "say hi" </dev/null; r=$?; cat $G/at10; uplog > $G/lat10; S=$(ses)
+  [ $r = 0 ] && grep -q "^\[agentbox\] Claude Code uses the Claude login saved on 20[0-9-]* in this session, not the box" $G/at10 &&
+  grep -q "agentbox keys gate reply" $G/at10 && grep -qF "token scan: clean, tasks may start" $G/at10 && onlogin $G/lat10 && llm $S &&
+  cat $A/seg-*.jsonl | grep "\"type\":\"LLM\"" | grep "\"task\":\"$S\"" > $G/llm10 && cat $G/llm10 &&
+  ! grep -v "\"login\":true" $G/llm10 | grep -q . && ! grep -v "\"reservedNanos\":0[,}]" $G/llm10 | grep -q .'
+check "  ... so do those of an interactive session, though session-home knows of no onboarding: it asks for no sign-in, and /status names the login" '
+  python3 -c "import json, sys; d = json.load(open(sys.argv[1])); d.pop(\"hasCompletedOnboarding\", 0); json.dump(d, open(sys.argv[1], \"w\"))" $SH/.claude.json
+  o=$G/at11; : > $o
+  { shows $o modeon; sleep 1; printf "say hi"; sleep 1; printf "\r"; shows $o agentboxkeysgatereply; sleep 2; printf "/status"; sleep 1; printf "\r"; shows $o CLAUDE_CODE_OAUTH_TOKEN
+    systemctl --user -M ag-ks@ stop "agentbox-attach-$(ses).service" > /dev/null 2>&1; } | once $o --cli claude; r=$?
+  tail -c 3000 $o | cat -v; uplog > $G/lat11; [ $r = 0 ] && plain $o | grep -qF CLAUDE_CODE_OAUTH_TOKEN && onlogin $G/lat11 && llm "$(ses)"'
+for i in $(seq 100); do $B attach status | grep -q "\"reason\"" || break; sleep 0.2; done
+# a bash session on the login: every other credential on its keys socket, then keys restarts under it, then it leaves the
+# login in the workspace
+msg '"GATE-MODE:status-401"' > $AT/401.json; msg '"GATE-MODE:echo-400"' > $AT/echo.json; chown ag-ks:ag-ks $AT/401.json $AT/echo.json
+cat > $G/at-in12 <<'IN'
+cd /workspace/.at; T=$CLAUDE_CODE_OAUTH_TOKEN
+env | sed -n 's/^\(ANTHROPIC_[A-Z_]*=.*\)/\1/p; s/^\(CLAUDE_CODE_OAUTH_TOKEN\)=.*/\1/p' | sort > env12
+q() { n=$1 b=$2; shift 2; curl -s -o r12.$n -w "$n %{http_code}\n" -H "anthropic-version: 2023-06-01" -H "anthropic-beta: oauth-2025-04-20" -H "content-type: application/json" "$@" -d @$b http://127.0.0.1:8081/anthropic/v1/messages; }
+{ q login hello.json -H "Authorization: Bearer $T"; q 401 401.json -H "Authorization: Bearer $T"; q echo echo.json -H "Authorization: Bearer $T"; } > yes12
+{ q placeholder hello.json -H "Authorization: Bearer agentbox-placeholder"; q key hello.json -H "x-api-key: agentbox-placeholder"; q none hello.json; } > no12
+{ q other hello.json -H "Authorization: Bearer ${T}x"; q askey hello.json -H "x-api-key: $T"; } >> no12
+agentbox why > why12 2>&1; touch ready12; while [ ! -e go12 ]; do sleep 0.2; done
+{ q placeholder2 hello.json -H "Authorization: Bearer agentbox-placeholder"; q login2 hello.json -H "Authorization: Bearer $T"; } > after12
+printf "%s\n" "$T" > leaked12; exit
+IN
+rm -f $SH/.agentbox/denials.jsonl
+{ sleep 3; cat $G/at-in12; } | once $G/at12 --cli bash &
+AP=$!
+for i in $(seq 600); do [ -e $AT/ready12 ] && break; sleep 0.2; done
+S12=$(ses); uplog > $G/lat12
+check "#370 a bash session gets the login in place of the placeholder, so claude started there finds no other credential" '
+  echo "session $S12"; cat $AT/env12; [ "$(cat $AT/env12)" = "ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic
+CLAUDE_CODE_OAUTH_TOKEN" ]'
+check "  ... its keys socket takes that login alone: the placeholder, no credential, another login and the login as an API key get 403 {login} and reach no vendor" '
+  cat $AT/no12 $AT/why12 $G/lat12; [ "$(cat $AT/no12)" = "placeholder 403
+key 403
+none 403
+other 403
+askey 403" ] && [ "$(grep -c "^KEYS_REQUEST_REJECTED{login} next=human by=keys" $AT/why12)" = 5 ] && [ "$(wc -l < $G/lat12)" = 3 ] && onlogin $G/lat12'
+check "  ... the vendor turning the login away, and a reply that echoes it, are KEYS_UPSTREAM, and no reply holds any part of it" '
+  cat $AT/yes12 $AT/r12.*; [ "$(cat $AT/yes12)" = "login 200
+401 502
+echo 502" ] && grep -q "^KEYS_UPSTREAM{login} next=human by=keys" $AT/why12 && grep -q "^KEYS_UPSTREAM{reflect} next=human by=keys" $AT/why12 && ! cat $AT/r12.* | grep -qF -f $KF'
+check "  ... no command line and no property of its unit holds the login, a core of a process that has it keeps no memory, and attach login and logout wait for its end" '
+  systemctl --user -M ag-ks@ show "agentbox-attach-$S12.service" > $G/unit12 && grep -q "attachrun --session $S12 --login" $G/unit12 && ! grep -qF -f $KF $G/unit12 &&
+  ! cat /proc/[0-9]*/cmdline 2>/dev/null | tr "\0" "\n" | grep -qF -f $KF || exit 1
+  n=0; for e in $(grep -lsF CLAUDE_CODE_OAUTH_TOKEN= /proc/[0-9]*/environ); do
+    f=$(cat ${e%environ}coredump_filter 2>/dev/null) || continue; [ "$f" = 00000010 ] || exit 1; n=$((n+1)); done
+  echo "$n processes have the login"; [ $n -gt 0 ] || exit 1
+  ! printf "%s\n" "$LOGIN" | $B attach login --agent ks > $G/live12 2>&1 && ! $B attach logout --agent ks >> $G/live12 2>&1; cat $G/live12; [ "$(grep -c "an attach is live" $G/live12)" = 2 ]'
+K1=$(systemctl show -P MainPID agentbox-keys.service)
+systemctl restart agentbox-keys.service
+for i in $(seq 100); do systemctl is-active -q agentbox-keys && svcl keys | grep -q "$S12" && break; sleep 0.2; done
+touch $AT/go12; wait $AP
+check "  ... keys restarted under it and still takes that login alone" '
+  cat $AT/after12; [ "$(systemctl show -P MainPID agentbox-keys.service)" != "$K1" ] && [ "$(cat $AT/after12)" = "placeholder2 403
+login2 200" ] && uplog > $G/lat12b && [ "$(wc -l < $G/lat12b)" = 1 ] && onlogin $G/lat12b'
+check "#370 the session left its login in the workspace: the token scan names that file, and tasks stay blocked until it is gone" '
+  tail -c 1500 $G/at12 | cat -v; ! grep -q ack-control-changes $G/at12 && grep -qF "1 workspace file(s) hold a session-home token: tasks blocked" $G/at12 &&
+  $B attach status > $G/st12; cat $G/st12; grep -q "\.at/leaked12" $G/st12 && ! $B attach rescan --agent ks && rm $WS/ks/.at/leaked12 &&
+  $B attach rescan --agent ks | tee /dev/stderr | grep -q "\"blocked\":false"'
+check "#370 the login is in its one file of session-home and nowhere else on the box: rootd.db, control, the audit segments, /run, /tmp, the workspace, the journal" '
+  grep -rlF -D skip -f $KF $SH; [ "$(grep -rlF -D skip -f $KF $SH)" = $LF ] && ! journalctl -b -o cat | grep -qF -f $KF &&
+  ! grep -rlsF -D skip -f $KF /var/lib/agentbox/rootd.db* /var/lib/agentbox/control $A $WS/ks /run /tmp | grep .'
+# a task of ks: the login on its keys socket, then the scan for it. The needles file is how the task gets it, and goes after
+install -m 0444 /tmp/kg/task-secret-scan.sh $WS/ks/.tss.sh && printf '%s\n' "$LOGIN" > $WS/ks/.tss-needles && chmod 0444 $WS/ks/.tss-needles
+cat > $WS/ks/login.sh <<'S'
+curl -s -o /tmp/b -D /tmp/h -w "login %{http_code}\n" -H "Authorization: Bearer $(cat /workspace/.tss-needles)" -H "anthropic-version: 2023-06-01" -H "anthropic-beta: oauth-2025-04-20" \
+  -H "content-type: application/json" -d @/workspace/.at/hello.json http://127.0.0.1:8081/anthropic/v1/messages
+cat /tmp/h /tmp/b; echo
+sh /workspace/.tss.sh /workspace/.tss-needles; echo "scan $?"
+S
+check "#370 a task of the same agent: its keys socket refuses the login and sends no vendor anything, and nothing else in the task holds it" '
+  uplog > /dev/null; task ks "sh /workspace/login.sh" > $G/t12; cat $G/t12; grep -qx "login 403" $G/t12 && denyrec "$(dnid $G/t12)" login ks && [ -z "$(uplog)" ] &&
+  grep -qx "scan 0" $G/t12 && grep -q "^clean: [0-9]* mounts, each one the task.s own; 1 needle(s) in 9 forms each" $G/t12'
+rm -f $WS/ks/.tss.sh $WS/ks/.tss-needles $WS/ks/login.sh
+check "#370 a saved login that is not there refuses the attach, naming both ways on: the session never runs on the key instead" '
+  S=$(ses); mv $LF $LF.away; once $G/at13 --cli claude -- -p "say hi" </dev/null; mv $LF.away $LF; cat $G/at13
+  grep -q "agentbox attach login --agent ks, or go back to the box.*agentbox attach logout --agent ks" $G/at13 && [ "$(ses)" = "$S" ] && [ -z "$(uplog)" ]'
+check "#370 after attach logout the file is gone, and the next attach asks for no acknowledgement, says that it uses the keys of the box, and does" '
+  $B attach logout --agent ks && [ ! -e $LF ] && ! $B attach status | grep -q logins || exit 1
+  once $G/at14 --cli claude -- -p "say hi" </dev/null; r=$?; cat $G/at14; uplog > $G/lat14
+  [ $r = 0 ] && grep -q "^\[agentbox\] Claude Code and Codex use the box" $G/at14 && grep -q "agentbox keys gate reply" $G/at14 && onkey $G/lat14 && llm "$(ses)"'
+rm -f $KF
+# the bash session below counts its own denials: Claude Code asked for its changelog, and session-home keeps that refusal
+rm -f $SH/.agentbox/denials.jsonl
 
 # a bash session: what it reaches, then the brokers restart under it
 cat > $G/at-in <<'IN'

@@ -411,7 +411,12 @@ func endUser(name string, id int) error {
 // agent's snapshots and undo leftovers in its 1/N, an archive straight under 2/0, since its 1/N is gone, and a retired
 // app's archive in its owner's 1/N while the owner is active, else under 2/0 too. One rescan then counts what any
 // assign left inconsistent (#209).
+//
+// Before any of it, cron becomes root's alone (ensureCron), so no user it makes can use crontab.
 func Reconcile(db *sql.DB, live bool) error {
+	if err := ensureCron(); err != nil {
+		return err
+	}
 	all, err := List(db)
 	if err != nil {
 		return err
@@ -446,11 +451,11 @@ func Reconcile(db *sql.DB, live bool) error {
 			return err
 		}
 		reload = reload || ch
-		// rootd purged it in the proxy first (agent.remove). An active agent of the name owns data/cache/<name> now: its
-		// ensureCache replaced an old store when its 1/N said so, and after quotas are lost no store is in a 1/N yet,
-		// so RemoveCache would delete the active agent's (#487)
+		// rootd purged the cache in the proxy first (agent.remove). An active agent of the name owns its root stores now:
+		// ensureRootStores replaced an old one when its 1/N said so, and after quotas are lost no store is in a 1/N yet, so
+		// removeRootStores would delete the active agent's (#487)
 		if !active[a.Name] {
-			if err := RemoveCache(a); err != nil {
+			if err := removeRootStores(a); err != nil {
 				return err
 			}
 		}

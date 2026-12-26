@@ -19,6 +19,9 @@ import (
 // cmdAttach is the admin side of agent.attach (ARCHITECTURE.md §4.2): rootd runs the session on a PTY it owns and
 // relays the filtered output here. status and rescan show and lift the task block the token scan leaves.
 func cmdAttach(args []string) error {
+	if len(args) > 0 && (args[0] == "login" || args[0] == "logout") {
+		return cmdAttachLogin(args)
+	}
 	if len(args) > 0 && (args[0] == "status" || args[0] == "rescan") {
 		fs := flag.NewFlagSet("attach "+args[0], flag.ContinueOnError)
 		agent := fs.String("agent", "", "agent name")
@@ -73,7 +76,8 @@ func cmdAttach(args []string) error {
 	req := map[string]any{"op": "agent.attach", "name": *agent, "cli": *cli, "argv": extra, "rows": rows, "cols": cols, "term": os.Getenv("TERM"),
 		"ackControlChanges": *ack, "utf8": u8}
 	b, _ := json.Marshal(req)
-	c.SetDeadline(time.Now().Add(60 * time.Second))
+	// the control-path check can take a few minutes (#920)
+	c.SetDeadline(time.Now().Add(5 * time.Minute))
 	if _, err := c.Write(append(append(b, '\n'), typed...)); err != nil { // typed: rootd holds it for the session
 		return err
 	}

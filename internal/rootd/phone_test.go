@@ -336,9 +336,9 @@ func TestPhoneChecks(t *testing.T) {
 		x.wait()
 		x.ran.Store(0)
 	}
-	first := x.records(1, "ALERT", `"reason":"phone_assertion"`)
-	if len(first) == 0 || !strings.Contains(first[0], `"check":"origin"`) || !strings.Contains(first[0], `"count":1`) || !strings.Contains(first[0], `"id":"pnd_`) {
-		t.Errorf("the first ALERT phone_assertion: %v", first)
+	// each ALERT goes out on a goroutine of its own, so the first can land after the later ones' count
+	if len(x.records(1, "ALERT", `"check":"origin"`, `"count":1,`, `"id":"pnd_`, `"reason":"phone_assertion"`)) == 0 {
+		t.Errorf("no ALERT phone_assertion names the first refusal's row and check: %v", x.records(1, "ALERT", `"reason":"phone_assertion"`))
 	}
 }
 
@@ -871,6 +871,8 @@ var kindValue = map[ops.Kind]any{
 	ops.KindRelease: "0.7.0", ops.KindExposure: "none", ops.KindHostPorts: []any{}, ops.KindDebs: []any{},
 	ops.KindLists:   map[string]any{"ubuntu/resolute": sha("x")},
 	ops.KindEntries: []any{map[string]any{"op": "Remv", "package": "xx", "arch": "all", "old": "1", "version": "", "suite": "", "key": ""}},
+	// a clear's, a release's and a purge's (#949)
+	ops.KindContentID: "snap_01JF0000000000000000000000", ops.KindScope: "agent/claude", ops.KindFactState: "quarantined",
 }
 
 // anyRow stores a pending row whose P names op o, as no binder may make it: each required arg a value of its type,
@@ -938,10 +940,10 @@ func (x *phoneRig) anyRow(t *testing.T, o ops.Op, agent bool, bound map[string]a
 // #25 PLAN-G3, "A phone attempt at a CLI-only class → refused": every registry op as an agent's row and as a
 // human-started one, a workspace.restore of a tainted snapshot, and an ask.batch with its members, through
 // approve.sock as approvald calls it: pending.get, then pending.approve_webauthn with a valid assertion over the row's
-// H by a confirmed passkey. testdata/phone-eligible.golden pins each answer: only an agent's file.write, memory.write,
-// memory.forget and clean workspace.restore are ok; every other row is not_found and refused and keeps its state,
-// nonce, signer and sig, with an ALERT phone_ineligible count for each refusal. The rows the registry calls reversible
-// are exactly the ones that pass.
+// H by a confirmed passkey. testdata/phone-eligible.golden pins each answer: only an agent's file.write and clean
+// workspace.restore are ok; every other row is not_found and refused, a memory.write's and a memory.forget's too (#949),
+// and keeps its state, nonce, signer and sig, with an ALERT phone_ineligible count for each refusal. The rows the registry
+// calls reversible are exactly the ones that pass.
 func TestPhoneIneligible(t *testing.T) {
 	x := newPhoneRig(t)
 	k, _ := x.confirmed(t, "boxadmin", x.key, webauthn.AlgEdDSA)
@@ -1025,7 +1027,7 @@ func TestPhoneIneligible(t *testing.T) {
 			rev = append(rev, o.Name+" agent")
 		}
 	}
-	if !slices.Equal(passed, rev) || len(rev) != 4 {
+	if !slices.Equal(passed, rev) || len(rev) != 2 {
 		t.Errorf("the rows that pass: %q, want the reversible ops' agent rows %q", passed, rev)
 	}
 	x.flushed()

@@ -1,7 +1,6 @@
 package osplan
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +15,9 @@ import (
 	"time"
 
 	"agentbox/internal/fw"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/seccomp"
 )
 
 // The fetch modes of osbuild-fetch@ (§2, #739): lists runs apt-get update; plan apt-get -s and --print-uris, with no
@@ -91,13 +92,14 @@ func etcFiles(mode string) []string {
 //     and not on 32-bit x86, so io_uring, which makes sockets too (@aio), and other ABIs are refused (systemd.exec(5));
 //   - no kernel keyring: root's holds the disk's passphrase for 2.5 min after an unlock (systemd's ask-password cache);
 //   - only the capabilities apt needs to drop to _apt;
+//   - no btrfs ioctl: Run installs the services' filter with seccomp(2), which @system-service leaves out;
 //   - no network (plan), or no private address but resolved's stub (lists, debs): the firewall lets uid 0 open approvald's
 //     and each app's loopback port (Appendix B), and a mirror's redirect must not reach them.
 func Props(mode string) []string {
 	p := []string{"PrivateTmp=yes", "PrivatePIDs=yes", "ProtectHome=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
 		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallArchitectures=native",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio @keyring", "SystemCallFilter=seccomp", "SystemCallArchitectures=native",
 		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETUID",
 		// systemd would add a writable /run and the host's /sys to that root (ProtectKernelTunables= implies MountAPIVFS=),
 		// and PrivateDevices= binds four of the host's own dirs into its /dev, the terminals among them
@@ -175,22 +177,13 @@ func checkWords(mode string, words []string) error {
 	return nil
 }
 
-// RunUnit runs u and waits for it. Its error holds systemd-run's own words, never apt's, which stay in the journal.
+// RunUnit runs u and waits for it. Its error names the apt-get call that failed (Run). apt's own words stay in the journal.
 func RunUnit(u Unit) error {
 	argv, err := u.Argv()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), Timeouts[u.Mode]+30*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	var out capped
-	out.max = 4096
-	c.Stdout, c.Stderr = &out, &out
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("osbuild-fetch@%s (%s): %v: %q", u.ID, u.Mode, err, bytes.TrimSpace(out.b))
-	}
-	return nil
+	return fetchunit.Run(context.Background(), Timeouts[u.Mode], argv, u.Work)
 }
 
 // AptArgv is the apt-get calls of mode in a unit, in order, against its work dir: its own state, cache, archive dir and
@@ -220,8 +213,16 @@ func AptArgv(mode, arch string, words []string, reinstall bool) [][]string {
 
 // Run is `agentbox osbuild fetch MODE` in its unit: it makes the work dir's partial dirs _apt's, so each download runs
 // as _apt, and runs mode's apt-get calls; plan mode's stdout goes to sim.txt and uris.txt, every other output to the
-// journal.
+// journal. First it takes the services' filter (§2 Common hardening), which apt, its methods and gpgv inherit: root there
+// could make a subvolume in the work dir and set it read-only, and rootd can't delete the files of such a one (#903).
 func Run(mode, arch string, words []string, reinstall bool) error {
+	return fetchunit.End(UnitWork, "", run(mode, arch, words, reinstall))
+}
+
+func run(mode, arch string, words []string, reinstall bool) error {
+	if _, _, err := seccomp.InstallService(); err != nil {
+		return err
+	}
 	if Timeouts[mode] == 0 || !reArch.MatchString(arch) {
 		return fmt.Errorf("osbuild fetch: bad mode %q or architecture %q", mode, arch)
 	}
@@ -256,8 +257,10 @@ func Run(mode, arch string, words []string, reinstall bool) error {
 	if mode == ModePlan {
 		outs = map[int]string{0: SimFile, 1: URIsFile}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), Timeouts[mode]-fetchunit.Grace)
+	defer cancel()
 	for i, a := range AptArgv(mode, arch, words, reinstall) {
-		c := exec.Command(a[0], a[1:]...)
+		c := exec.CommandContext(ctx, a[0], a[1:]...)
 		c.Stderr = os.Stderr
 		var f *os.File
 		if name, ok := outs[i]; ok {
@@ -269,6 +272,9 @@ func Run(mode, arch string, words []string, reinstall bool) error {
 			c.Stdout = os.Stderr
 		}
 		err := c.Run()
+		if err != nil && ctx.Err() != nil { // it was killed for the time it took, and its own error doesn't say so
+			err = ctx.Err()
+		}
 		if f != nil {
 			err = errors.Join(err, f.Close())
 		}

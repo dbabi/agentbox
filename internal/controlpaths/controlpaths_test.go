@@ -15,6 +15,9 @@ import (
 	"agentbox/internal/wsfs"
 )
 
+// free is a Spend with no end.
+func free(string, int) error { return nil }
+
 // A-G2: lockfile-only changes need no --ack-control-changes; a planted .mcp.json still does.
 func TestChanged(t *testing.T) {
 	if c := Changed([]string{"go.mod", "go.sum", "web/package-lock.json", "proj/go.sum", "src/agents.md.go", "env/bin/python"}); len(c) != 0 {
@@ -22,10 +25,10 @@ func TestChanged(t *testing.T) {
 	}
 	got := Changed([]string{"go.sum", "proj/.mcp.json", ".claude/skills/x/SKILL.md", "p/.git/hooks/pre-commit", "CLAUDE.md", "a/AGENTS.md", ".envrc", "x/.devcontainer/devcontainer.json",
 		"a/.agents/skills/s/SKILL.md", "sub/opencode.json", "opencode.jsonc", ".vscode/tasks.json", "p/.idea/workspace.xml", ".zed/settings.json", "sub/.git", "sub/.git/config",
-		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md", "AGENTS.override.md.bak"})
+		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md", "AGENTS.override.md.bak", ".devcontainer.json", "p/.devcontainer.json", "devcontainer.json", ".devcontainer.json/x"})
 	want := []string{"proj/.mcp.json", ".claude/skills/x/SKILL.md", "p/.git/hooks/pre-commit", "CLAUDE.md", "a/AGENTS.md", ".envrc", "x/.devcontainer/devcontainer.json",
 		"a/.agents/skills/s/SKILL.md", "sub/opencode.json", "opencode.jsonc", ".vscode/tasks.json", "p/.idea/workspace.xml", ".zed/settings.json", "sub/.git", "sub/.git/config",
-		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md"}
+		"AGENTS.override.md", "p/AGENTS.override.md", "CLAUDE.local.md", ".devcontainer.json", "p/.devcontainer.json"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("%q", got)
 	}
@@ -36,21 +39,23 @@ func TestRoots(t *testing.T) {
 	ws := t.TempDir()
 	for f, b := range map[string]string{"env/pyvenv.cfg": "home = /usr/bin\n", "env/bin/activate": "", "env/lib/python3/site-packages/x.pth": "import os\n",
 		"env/lib/python3/site-packages/m.py": "", "notvenv/bin/x": "", "wt/.git": "gitdir: ../meta\n", "meta/config": "", "meta/objects/ab": "",
-		"abs/.git": "gitdir: /workspace/m2\n", "m2/hooks/post-checkout": "", "out/.git": "gitdir: ../../elsewhere\n", "big/.git": "gitdir: x\n"} {
+		"abs/.git": "gitdir: /workspace/m2\n", "m2/hooks/post-checkout": "", "out/.git": "gitdir: ../../elsewhere\n", "big/.git": "gitdir: x\n",
+		"env/bin/tool/pyvenv.cfg": "", "env/bin/tool/y.txt": "", "env/lib/tool/pyvenv.cfg": "", "env/lib/tool/y.txt": ""} {
 		os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755)
 		os.WriteFile(filepath.Join(ws, f), []byte(b), 0o644)
 	}
-	r, err := FindRoots(ws)
+	r, err := FindRoots(ws, free)
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(r.GitDirs)
-	if !slices.Equal(r.Venvs, []string{"env"}) || !slices.Equal(r.GitDirs, []string{"big/x", "m2", "meta"}) {
+	slices.Sort(r.Venvs)
+	if !slices.Equal(r.Venvs, []string{"env", "env/bin/tool", "env/lib/tool"}) || !slices.Equal(r.GitDirs, []string{"big/x", "m2", "meta"}) {
 		t.Fatalf("roots %+v", r)
 	}
 	for p, want := range map[string]bool{"env/pyvenv.cfg": true, "env/bin": true, "env/bin/activate": true, "env/lib/python3/site-packages/x.pth": true,
 		"env/lib/python3/site-packages/m.py": false, "notvenv/bin/x": false, "meta/config": true, "meta": false, "m2/hooks/post-checkout": true,
-		"wt/.git": true, "metadata/config": false} {
+		"wt/.git": true, "metadata/config": false, "env/bin/tool/y.txt": true, "env/lib/tool/y.txt": false} {
 		if r.Is(p) != want {
 			t.Errorf("Is(%q) = %v", p, !want)
 		}
@@ -73,7 +78,7 @@ func TestRootsByContent(t *testing.T) {
 		"main/.git/worktrees/w/commondir": "../../../../shared", "shared/hooks/x": "",
 		"bare/HEAD": "ref: refs/heads/main\n", "bare/config": "", "bare/objects/ab": "", "bare/refs/heads/main": "",
 		"nothead/HEAD": "", "nothead/objects/x": "", "stray/commondir": "../other", "other/config": ""})
-	r, err := FindRoots(ws)
+	r, err := FindRoots(ws, free)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +97,7 @@ func TestRootsByContent(t *testing.T) {
 	// the root as a git dir: everything in the workspace is under it
 	ws = t.TempDir()
 	write(ws, map[string]string{"a/.git": "gitdir: /workspace\n", "config": "", "src/x.go": ""})
-	if r, err = FindRoots(ws); err != nil || !slices.Equal(r.GitDirs, []string{"."}) || !r.Is("config") || !r.Is("src/x.go") {
+	if r, err = FindRoots(ws, free); err != nil || !slices.Equal(r.GitDirs, []string{"."}) || !r.Is("config") || !r.Is("src/x.go") {
 		t.Fatalf("root git dir: %+v %v", r, err)
 	}
 	// a git dir in session-home can change after its .git file was acked: refused, also when a relative path climbs
@@ -102,14 +107,14 @@ func TestRootsByContent(t *testing.T) {
 		{"wt/.git": "gitdir: ../m\n", "m/commondir": "../../home/agent/c"}, {"p/.git": "gitdir: ../../../../home/./agent/g\n"}} {
 		ws = t.TempDir()
 		write(ws, files)
-		if _, err := FindRoots(ws); err == nil || !strings.Contains(err.Error(), "session-home") {
+		if _, err := FindRoots(ws, free); err == nil || !strings.Contains(err.Error(), "session-home") {
 			t.Errorf("%v: %v", files, err)
 		}
 	}
 	// a relative path that climbs out and back in is in the workspace
 	ws = t.TempDir()
 	write(ws, map[string]string{"p/.git": "gitdir: ../../workspace/store\n", "store/config": ""})
-	if r, err := FindRoots(ws); err != nil || !slices.Equal(r.GitDirs, []string{"store"}) {
+	if r, err := FindRoots(ws, free); err != nil || !slices.Equal(r.GitDirs, []string{"store"}) {
 		t.Fatalf("out and back in: %+v %v", r, err)
 	}
 }
@@ -151,7 +156,7 @@ func TestRootsThroughLinks(t *testing.T) {
 		{"a linked pyvenv.cfg", mk(map[string]string{"cfg": "home = /usr/bin\n", "env/bin/python": ""}, link{"env/pyvenv.cfg", "../cfg"}), nil, []string{"env"}},
 		{"links outside the workspace", mk(nil, link{"proj/.git", "/etc"}, link{"env/pyvenv.cfg", "/usr/pyvenv.cfg"}), nil, nil},
 	} {
-		r, err := FindRoots(c.ws)
+		r, err := FindRoots(c.ws, free)
 		slices.Sort(r.GitDirs)
 		if err != nil || !slices.Equal(r.GitDirs, c.git) || !slices.Equal(r.Venvs, c.venvs) {
 			t.Errorf("%s: %+v %v", c.name, r, err)
@@ -166,7 +171,7 @@ func TestRootsThroughLinks(t *testing.T) {
 		{"a gitdir: through a link to session-home", mk(map[string]string{"p/.git": "gitdir: h/g\n"}, link{"p/h", "/home/agent"})},
 		{"a linked commondir into session-home", mk(map[string]string{"wt/.git": "gitdir: ../m\n"}, link{"m/commondir", "/home/agent/cd"})},
 	} {
-		if _, err := FindRoots(c.ws); err == nil || !strings.Contains(err.Error(), "session-home") {
+		if _, err := FindRoots(c.ws, free); err == nil || !strings.Contains(err.Error(), "session-home") {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -174,7 +179,7 @@ func TestRootsThroughLinks(t *testing.T) {
 		"a/.git": mk(nil, link{"a/.git", "../b/.git"}, link{"b/.git", "../a/.git"}),
 		"p/.git": mk(map[string]string{"p/.git": "gitdir: ../loop/g\n"}, link{"loop", "loop"}),
 	} {
-		if _, err := FindRoots(ws); !reflect.DeepEqual(err, &wsfs.TreeError{Root: ws, Path: p, Why: "leads through more than 40 symlinks"}) {
+		if _, err := FindRoots(ws, free); !reflect.DeepEqual(err, &wsfs.TreeError{Root: ws, Path: p, Why: "leads through more than 40 symlinks"}) {
 			t.Errorf("%s in a link loop: %v", p, err)
 		}
 	}
@@ -193,7 +198,7 @@ func TestResolve(t *testing.T) {
 		"/workspace/../home/agent": {1, ".", ""}, "/workspace/l/../x": {0, "x", "/workspace/l"}, "/etc/passwd": {-1, "", ""},
 		"/opaque/a/b": {2, ".", ""}, "/workspace": {0, ".", ""}, "/workspace/./a//b/": {0, "a/b", ""}, "/workspace/cwd/x": {-1, "", "/workspace/cwd"},
 	} {
-		tr, rel, via, err := Resolve(p, trees)
+		tr, rel, via, err := Resolve(p, trees, "", free)
 		if err != nil || tr != want.t || rel != want.rel || strings.Join(via, " ") != want.via {
 			t.Errorf("Resolve(%s) = %d %q %q %v, want %d %q %q", p, tr, rel, via, err, want.t, want.rel, want.via)
 		}
@@ -201,7 +206,7 @@ func TestResolve(t *testing.T) {
 	// in a session's trees, /proc and /dev are opaque: /proc/self/cwd is the workspace, /dev/fd leads into /proc
 	trees = Trees(map[string]string{"cwd": "/proc/self/cwd", "fd": "/dev/fd/3"}, nil)
 	for _, p := range []string{"/workspace/cwd/x", "/workspace/fd/x", "/proc/1/root/workspace/x"} {
-		if tr, _, _, err := Resolve(p, trees); err != nil || tr < 0 || !trees[tr].Opaque || tr == TreeWorkspace {
+		if tr, _, _, err := Resolve(p, trees, "", free); err != nil || tr < 0 || !trees[tr].Opaque || tr == TreeWorkspace {
 			t.Errorf("Resolve(%s) = %d %v, want an opaque tree", p, tr, err)
 		}
 	}
@@ -225,7 +230,7 @@ func TestResolveLong(t *testing.T) {
 		"/workspace/s": false,
 		"/workspace/" + strings.Repeat("d/", 200) + "abs": true, // it starts at / again
 	} {
-		if _, rel, _, err := Resolve(p, trees); (err == nil) != ok || len(rel) > maxResolved || err != nil && len(err.Error()) > 400 {
+		if _, rel, _, err := Resolve(p, trees, "", free); (err == nil) != ok || len(rel) > maxResolved || err != nil && len(err.Error()) > 400 {
 			t.Errorf("Resolve(%.40s...): %d bytes, %.500v, want ok %v", p, len(rel), err, ok)
 		}
 	}
@@ -265,7 +270,7 @@ func TestRootsHeld(t *testing.T) {
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		_, err := FindRoots(ws)
+		_, err := FindRoots(ws, free)
 		runtime.ReadMemStats(&after)
 		var te *wsfs.TreeError
 		if got := after.TotalAlloc - before.TotalAlloc; !errors.As(err, &te) || *te != (wsfs.TreeError{Root: ws, Path: dir, Why: wsfs.TooMany}) || got > 80<<20 {
@@ -295,7 +300,7 @@ func TestRootsHeld(t *testing.T) {
 				}
 			}
 			var te *wsfs.TreeError
-			if _, err := FindRoots(ws); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: ws, Path: dir, Why: wsfs.TooMany}) {
+			if _, err := FindRoots(ws, free); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: ws, Path: dir, Why: wsfs.TooMany}) {
 				t.Errorf("%.300v, want the dir above them named", err)
 			}
 		})
@@ -313,12 +318,12 @@ func TestRootsHeld(t *testing.T) {
 				put("../l/"+strconv.Itoa(i), filepath.Join(ws, strconv.Itoa(i), ".git"))
 			}
 			maxGitDirs = 10 * 401
-			if r, err := FindRoots(ws); err != nil || len(r.GitDirs) != 10 {
+			if r, err := FindRoots(ws, free); err != nil || len(r.GitDirs) != 10 {
 				t.Errorf("%s, within the bound: %d git dirs, %v", kind, len(r.GitDirs), err)
 			}
 			maxGitDirs--
 			var te *wsfs.TreeError
-			if _, err := FindRoots(ws); !errors.As(err, &te) || te.Root != ws || te.Path != "9/.git" {
+			if _, err := FindRoots(ws, free); !errors.As(err, &te) || te.Root != ws || te.Path != "9/.git" {
 				t.Errorf("%s, past the bound: %v", kind, err)
 			}
 		}
@@ -334,7 +339,7 @@ func TestRootsNested(t *testing.T) {
 		os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755)
 		os.WriteFile(filepath.Join(ws, f), []byte(b), 0o644)
 	}
-	r, err := FindRoots(ws)
+	r, err := FindRoots(ws, free)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,8 +350,24 @@ func TestRootsNested(t *testing.T) {
 		}
 	}
 	os.WriteFile(filepath.Join(ws, "p", ".git"), []byte("gitdir: /proc/self/cwd/../home/agent/g\n"), 0o644)
-	if _, err := FindRoots(ws); err == nil || !strings.Contains(err.Error(), "/proc") {
+	if _, err := FindRoots(ws, free); err == nil || !strings.Contains(err.Error(), "/proc") {
 		t.Errorf("a gitdir: through /proc: %v", err)
+	}
+}
+
+// #946: each check of a workspace finds the same git dirs. b is one only through a's commondir, so b/x/commondir is not
+// followed: git takes no dir without a HEAD as its git dir.
+func TestRootsSame(t *testing.T) {
+	ws := t.TempDir()
+	for f, b := range map[string]string{"a/HEAD": "ref: refs/heads/main\n", "a/commondir": "../b\n", "b/config": "",
+		"b/x/commondir": "../../c\n", "c/config": "", "c/hooks/h": ""} {
+		os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755)
+		os.WriteFile(filepath.Join(ws, f), []byte(b), 0o644)
+	}
+	for i := range 100 {
+		if r, err := FindRoots(ws, free); err != nil || !slices.Equal(r.GitDirs, []string{"a", "b"}) {
+			t.Fatalf("check %d: git dirs %q, %v", i, r.GitDirs, err)
+		}
 	}
 }
 
@@ -375,7 +396,7 @@ func TestRootsGitFiles(t *testing.T) {
 		{"a path with a space in it", map[string]string{"p/.git": "gitdir: ../my repo\n", "my repo/config": ""}, []string{"my repo"}},
 		{"a .git file that is not a gitfile", map[string]string{"p/.git": "not a gitfile\n"}, nil},
 	} {
-		r, err := FindRoots(write(c.files))
+		r, err := FindRoots(write(c.files), free)
 		slices.Sort(r.GitDirs)
 		if err != nil || !slices.Equal(r.GitDirs, c.git) {
 			t.Errorf("%s: %q %v, want %q", c.name, r.GitDirs, err, c.git)
@@ -385,7 +406,7 @@ func TestRootsGitFiles(t *testing.T) {
 	// any other file of that name
 	r, err := FindRoots(write(map[string]string{".git/config": "", ".git/modules/s/HEAD": "", ".git/modules/s/objects/ab": "", ".git/modules/s/refs/heads/main": "",
 		".git/modules/s/config": "", ".git/worktrees/w/HEAD": "", ".git/worktrees/w/commondir": "../..", ".git/worktrees/w/config.worktree": "",
-		".git/hooks/config": "x", "b/HEAD": "", "b/objects/ab": "", "b/refs/heads/config": "", "b/config": "", ".git/refs/heads/config": "", "src/config": "", "cfg/x": ""}))
+		".git/hooks/config": "x", "b/HEAD": "", "b/objects/ab": "", "b/refs/heads/config": "", "b/config": "", ".git/refs/heads/config": "", "src/config": "", "cfg/x": ""}), free)
 	slices.Sort(r.Configs)
 	if want := []string{".git/config", ".git/modules/s/config", ".git/worktrees/w/config.worktree", "b/config"}; err != nil || !slices.Equal(r.Configs, want) {
 		t.Errorf("configs %q %v, want %q", r.Configs, err, want)
@@ -400,7 +421,7 @@ func TestRootsGitFiles(t *testing.T) {
 		// no program opens it as it is, but go-git cleans a path first, and then opens g (#914)
 		"a path over PATH_MAX": {"p/.git": "gitdir: " + strings.Repeat("a/../", PathMax/5) + "g\n"},
 	} {
-		_, err := FindRoots(write(files))
+		_, err := FindRoots(write(files), free)
 		var te *wsfs.TreeError // each names what to delete (#914)
 		if !errors.As(err, &te) || files[te.Path] == "" {
 			t.Errorf("%s: %v", name, err)

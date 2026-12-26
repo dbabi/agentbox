@@ -44,7 +44,7 @@ The `test` and `lint` checks must pass, and pull requests merge by squash only. 
 ### Apple Silicon Mac
 
 The Mac is the main test platform.
-The arm64 UEFI gates use macOS's hypervisor (HVF), so they run only on a Mac.
+Its UEFI VM is arm64 and uses macOS's hypervisor (HVF).
 
 1. Install the tools:
 
@@ -87,7 +87,7 @@ The arm64 UEFI gates use macOS's hypervisor (HVF), so they run only on a Mac.
 
 ### Linux
 
-CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main` and to `release/` branches, on pull requests, weekly and on manual dispatch. The amd64 BIOS gates run under KVM on the same events, except pull requests.
+CI runs on GitHub Actions on Ubuntu 26.04. `lint` and `test` run on pushes to `main` and to `release/` branches, on pull requests, weekly and on manual dispatch. The amd64 BIOS install gates run under KVM on the same events, except pull requests.
 
 For the unit tests:
 
@@ -98,10 +98,10 @@ For the unit tests:
    sudo apt-get update && sudo apt-get install -y dash openssl minisign xorriso python3-yaml qemu-utils libslirp-dev libglib2.0-dev pkgconf gcc
    ```
 
-For the amd64 BIOS gates:
+For the VM gates, on an amd64 machine:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign make curl libslirp-dev libglib2.0-dev pkgconf gcc
+sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils swtpm xorriso minisign make curl libslirp-dev libglib2.0-dev pkgconf gcc podman netcat-openbsd unzip
 test -w /dev/kvm && echo "kvm ok"
 ```
 
@@ -110,7 +110,9 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 - Use Ubuntu 26.04. The swtpm in Ubuntu 24.04 lacks an option that `hack/vm.sh` uses.
 - Keep the checkout under your home directory. Ubuntu's AppArmor profile for swtpm blocks writes to most places outside your home directory, such as `/srv` and `/opt`.
-- The arm64 UEFI gates do not run on Linux. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
+- The gates that run an agent CLI also need `npm`.
+- The phone gate and the app exposure gate run Chrome. Its sandbox needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+- The UEFI VM is amd64 there, not arm64. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
 
 ## Repo layout
 
@@ -121,22 +123,24 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
 | `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans every package change with it, and the build unit reads the plan rootd stored through it. |
 | `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
-| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot of a new generation or of one to roll back to, how that boot is taken back, commit, the repair of GRUB's files, failed trials and retention. `enable.go` enables or disables a unit in a new generation. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
+| `internal/rootd/kernelfloor/` | How far a box's kernel is behind, and which boots may run agents. The release's oldest allowed kernel is here. |
+| `internal/rootd/gens/` | A/B generations: the offline build, the fstab rewrite, the initrd gate, the one-time boot of a new generation or of one to roll back to, how that boot is taken back, commit, the repair of GRUB's files, failed trials and retention. `enable.go` enables or disables a unit in a new generation. `bootchain.go` and `bios.go` are the commit's boot-chain step, which writes shim and GRUB. `service.go` saves the state of ntfy and Tailscale before a trial and restores it after a fallback. It also holds the command line of the `osbuild-apply@` unit that runs them for rootd. |
 | `internal/rootd/` | `agentbox-rootd`, the root daemon and the only process that runs operations. It holds `rootd.db`, its sockets, pending operations with their approvals, and the floor, its own fixed rules. It starts tasks and manages agents, apps and workspace snapshots. `resolve/` is its resolver, `quota/` its qgroups and `nl/` its netlink for route lookups and conntrack. `cas/` is its content store. It keeps the exact inputs an operation is bound to, such as an app's build context. |
 | `internal/fw/` | The nftables rulesets (`agentbox-input.nft` and `agentbox.nft`), `fw load` and `fwcheck`. |
 | `internal/audit/` | `agentbox-auditd`: segments, the hash chain, the taint database, sealing and `audit verify`. |
 | `internal/ntfy/` | ntfy's config, ACLs, unit drop-in, the phone's ntfy token and fwcheck's ntfy check. |
 | `internal/ops/`, `gen/`, `docs/ops.md`, `docs/denials.md` | The operation registry and the denial codes table. `go generate ./internal/ops` runs `opsgen/`, which writes the files made from them: `gen/`, `internal/ops/codes_gen.go`, `docs/ops.md` and `docs/denials.md`. `gen/` holds the Cedar schema, the JSON schemas and the MCP tool list. It also holds `codes.golden`, the pinned list of denial codes, which may only grow. |
 | `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
+| `internal/bus/` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
 | `internal/controlpaths/`, `internal/wsfs/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. The workspace credential scan, and the image check before every `podman load`. |
-| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. |
-| `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. |
+| `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
+| `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. It also [adds packages to an agent's image](Architecture.md#adding-packages-to-an-agents-image) there. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
-| `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
+| `internal/keys/`, `internal/broker/`, `internal/budgets/` | The keys broker: request schemas, the key or a session's own Claude login, the reply scan and spend. `broker/` is the per-task socket server that it and the git service run on. `budgets/` reads `budgets.toml`: the box's caps and the agents' daily shares. |
 | `internal/llm/` | The local LLM's pinned model: its fetch in `fetch/`, and the root step that installs it. It also waits until the two instances that load the model are ready. No release ships the model. |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | The Go module cache the proxy keeps for each agent, and its in-task filter. |
 | `internal/git/`, `internal/canary/` | The git service: local repos, the push hook, the remotes, GitHub writes and their reconcile, and taint. Each task's canary and the scan that finds it. |
@@ -147,6 +151,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/apprun/`, `internal/applog/` | `apprun/` is an app's pod: the unit files rootd writes for it, the network check that runs before any of the app's code, and the relays from the app's socket to its port and from the app to the proxy's socket. `applog/` makes what an agent reads of its app's logs. |
 | `internal/onfailure/` | What the [triage task](Architecture.md#when-things-fail) gets when an agentbox unit fails: a record built from systemd's own values, never from a log line. |
 | `internal/alarm/` | The timer that makes some replies of rootd and the git service take a fixed minimum time. It fires on time even while Go's garbage collector runs. `alarmtest/` checks that for its tests and the git service's. |
+| `internal/rootd/fetchunit/` | How rootd runs the units that download for it, and how such a unit says that its download failed, so that a mirror that is down leaves no failed unit. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests, and fails one that shows an app's account, uid, port or sub-id. |
 | `apt/` | The release's apt config for the OS planner and the build: `apt.conf`, `preferences`, a `sources.list` for each architecture, and the keyrings of the Ubuntu archive and Tailscale's repository. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
@@ -161,7 +166,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `docs/STYLE.md`, `AGENTS.md`, `.claude/skills/docs-review/` | The docs standard, the rules for AI agents in this repo, and the skill an agent follows to review a docs change. |
 | `docs/demo/` | The README's terminal recordings, and `record.py`, which makes them. |
 | `mascot/` | Snib, the mascot: its art, the scripts that draw it and its style guide. |
-| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the amd64 build of the task image, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
+| `.github/` | The workflows: `ci.yml` is CI. The others run the amd64 host gates, the amd64 build of the task image, the power-cut tests, the nightly fuzzing and the live Go module checks. They also run the CVE watch, the nightly check of the agent CLIs' versions, the release build, the install check of the latest release and the wiki copy. [CI](Testing-and-Gates.md#ci) describes the test workflows. `.github/` also holds the issue and pull request templates and Dependabot's settings. |
 | `Makefile` | `make release`. |
 | `README.md`, `LICENSE`, `go.mod`, `go.sum`, `.gitignore` | The README, the license, the Go module with its checksums, and the files git ignores. |
 | `bin/`, `dist/`, `.vm/`, `.fuzz/` | Build output, release output, the test VM, and the output of `hack/fuzz-all.sh`. Git ignores them. |
@@ -178,8 +183,9 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `sockets.go` | `sockets` |
 | `agentboxd.go` | `agentboxd` and `gate` |
 | `attach.go` | `attach` |
+| `attachlogin.go` | `attach login` and `attach logout` |
 | `attachrun.go` | `attachrun`, an attach session's PID 1 |
-| `term_linux.go`, `term_other.go` | The terminal settings that `attach` and `secret set` use, and their stand-ins off Linux |
+| `term_linux.go`, `term_other.go` | The terminal settings that `attach`, `attach login` and `secret set` use, and their stand-ins off Linux |
 | `task.go` | `task`, `taskrun` (a task container's PID 1), `secretscan` and `broker-stub` |
 | `tasks.go` | `goprivate`, `cache`, `budget` and `why` |
 | `onfailure.go` | `onfailure` |
@@ -187,6 +193,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
+| `workbench.go`, `devcontainer.go` | `workbench`, and `devcontainer`, the command of the unit that reads a `devcontainer.json` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
@@ -202,6 +209,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `gate.sh` | The install gates. |
 | `apply-gate.sh` | The `os apply` gates. |
 | `*-gate.sh`, `*-gate/` | The other VM gates, and the helpers some of them use, such as check scripts, stand-ins, probes and fake upstreams. [Testing and Gates](Testing-and-Gates.md) lists what each gate checks. |
+| `suites.json` | Every suite of VM gates: its name and its command. The `gates` workflow runs them all. A test fails if a gate, or a step of one, is missing here. |
+| `clis.sh` | The version of each agent CLI that the gates install, and how they fetch it. |
 | `vm.sh` | Runs the QEMU test VM. |
 | `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. `vm.sh` builds it. |
 | `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |
@@ -224,9 +233,10 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `ci-apt.sh` | Installs a CI job's Ubuntu packages. It leaves the runner's first package mirror when that is slow. |
 | `ciskips/` | Fails CI if a test skips that `testdata/ci-skips.txt` does not list. |
 | `cvewatch/` | The weekly CVE watch for the packages the box runs. `triage.txt` holds the decision on each open advisory. |
+| `clifloor/` | The nightly check of the agent CLIs' pins and floors against their security advisories. `leftOut` in `main.go` names the advisories that don't count, each with the reason. |
 | `SHA256SUMS` | Pins the Ubuntu ISOs, the UEFI firmware, and the Claude Code, Codex and opencode packages that some gates install. |
-| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere` and `fuzz-m7.ere` select the fuzz tests of milestone 6's and milestone 7's gates, and `fuzz-m6-rc2.txt` names those that the tag `m6-rc2` has. The rest are inputs for the tests here. |
-| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, the fuzz lists of milestones 6 and 7, and that the release ships no test hook. |
+| `testdata/` | `ci-skips.txt`, the skips CI allows, and `modules.txt`, the linked Go modules with their licenses. `fuzz-m6.ere`, `fuzz-m7.ere` and `fuzz-m8.ere` select the fuzz tests of the gates of milestones 6, 7 and 8, and `fuzz-m6-rc2.txt` names those that the tag `m6-rc2` has. The rest are inputs for the tests here. |
+| `*_test.go` | Go tests for the scripts here and the CI workflows. Others check the module list, the fuzz lists of milestones 6, 7 and 8, and that the release ships no test hook. |
 
 ## Code style
 
@@ -383,27 +393,32 @@ Then run the gate that covers what you changed:
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
 | The OS executor in `internal/rootd/`, `cmd/agentbox/osbuild.go` | `hack/osexec-gate.sh` |
 | `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
+| `internal/rootd/kernelfloor/`, `internal/rootd/kernel.go` | `hack/kernel-gate.sh` |
 | `internal/rootd/gens/service.go`, `internal/rootd/osservices.go`, `cmd/agentbox/service.go`, or the order of reconcile's steps | `hack/service-state-gate.sh none` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
 | `internal/rootd/osplan/`, `apt/`, the `os.pkg` binders in `internal/rootd/` | `hack/osplan-gate.sh`, then `hack/apply-gate.sh tpm2 install setup cycles` |
+| `internal/rootd/fetchunit/` | `hack/image-gate.sh`, then `hack/osplan-gate.sh` |
 | `internal/rootd/osfloor/`, `internal/ops/protected.go` | `hack/osfloor-gate.sh`. For `osfloor/units/`, also `hack/apply-gate.sh tpm2 install setup cycles`. |
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |
 | `internal/ops/`, `gen/` | `hack/registry-gate.sh` |
-| `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh` |
+| `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh`, and `hack/tasks-gate.sh` for `internal/gate/store.go` |
 | `internal/decide/` | `hack/agentboxd-gate.sh install decide`, then `hack/v53-gate.sh install setup decide`. Both time replies, so they need a quiet Mac: run no other VM beside them. |
 | `internal/sockets/`, `tmpfiles.d/` | `hack/sockets-gate.sh` |
 | `internal/rootd/accounts/` | `hack/accounts-gate.sh` |
-| `internal/task/`, `internal/seccomp/`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
+| `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
+| `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
 | `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |
+| `internal/rootd/workbench.go`, `internal/image/build/workbench.go`, `internal/image/own.go`, `cmd/agentbox/workbench.go` | `hack/workbench-gate.sh` |
+| `internal/devcontainer/`, `internal/rootd/devcontainer.go`, `cmd/agentbox/devcontainer.go` | `hack/devcontainer-gate.sh` |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
 | `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh`, and `hack/app-gate.sh`'s `egress` for an app's socket |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |
-| `internal/keys/`, `internal/broker/`, `cmd/agentbox/keys.go`, `secret.set` in `internal/rootd/` | `hack/keys-gate.sh`, and `AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh` if it touches the credentials |
+| `internal/keys/`, `internal/broker/`, `cmd/agentbox/keys.go`, `secret.set` and `attach.login` in `internal/rootd/` | `hack/keys-gate.sh`, and `AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh` if it touches the credentials |
 | `internal/proxy/gocache/`, `internal/taskrun/gomodfilter/` | `hack/gocache-gate.sh`, then `hack/proxy-gate.sh` |
 | `internal/git/`, `cmd/agentbox/git.go`, the git service's ops in `internal/rootd/` | `hack/git-gate.sh` |
 | `internal/canary/` | `hack/git-gate.sh` and `hack/keys-gate.sh` |
@@ -569,7 +584,7 @@ Test: <the test, and what it checks>
 
 - Open pull requests against `main`.
 - CI runs on every pull request and every push to `main` or a `release/` branch, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every such push, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios` and `hack/gate.sh tpm2+tang bios` under KVM.
-- CI does not run the arm64 UEFI gates or the `os apply` gates. If your change needs one, run it on a Mac. Put the command, the commit and the PASS and FAIL counts in the pull request.
+- CI runs no VM gate on a pull request, but for one that changes the VM scripts. If your change needs a gate, run it on a Mac or on an amd64 Linux machine with KVM. The weekly `gates` workflow runs all but three suites on `main`. Put the command, the commit and the PASS and FAIL counts in the pull request.
 - Never commit or attach `.vm/keys`, `.vm/id_vm`, a seed (`user-data`, `seed.iso` or a `.vm/gate-seed-*` directory), a `recovery.key` or a `luks.key`. The gate logs (`.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log`, `.vm/boot-*.log`) are safe to attach. CI uploads the same files. A seed holds the admin password hash. `.gitignore` covers `recovery.key`, `luks.key`, `.vm/` and a `seed/` folder at the repo root, but check `git status` before you commit.
 - Do not put the details of a security problem in a public issue. [Security Model](Security-Model.md) says how to report it privately.
 

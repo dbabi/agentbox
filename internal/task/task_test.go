@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -132,8 +133,14 @@ func TestCLIArgv(t *testing.T) {
 	if _, err := CLIArgv("bash"); err == nil {
 		t.Error("bash must be refused")
 	}
-	for _, c := range []string{"claude", "codex", "opencode", "sh"} {
-		a, _ := CLIArgv(c)
+	if takes := slices.Sorted(maps.Keys(taskrun.CLIFloors)); !slices.Equal(ops.CLIs, takes) {
+		t.Errorf("kind cli has %v, and agentboxd takes %v", ops.CLIs, takes)
+	}
+	for _, c := range append(slices.Clone(ops.CLIs), "sh") {
+		a, err := CLIArgv(c)
+		if err != nil {
+			t.Errorf("agentboxd takes %s, and taskrun can't run it: %v", c, err)
+		}
 		for _, f := range DeniedFlags {
 			if slices.Contains(a, f) || slices.Contains(a, "--bare") {
 				t.Errorf("%s argv has %s or --bare", c, f)
@@ -322,41 +329,51 @@ func TestCallRetries(t *testing.T) {
 		t.Fatalf("want a give-up error, got %v", err)
 	}
 
-	// #115: a gate at the task's connection cap answers CAP_REACHED{connections}; taskrun retries it as a refused connect
-	busy := filepath.Join(dir, "busy.sock")
-	ln, err := net.Listen("unix", busy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for i := 0; ; i++ {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			bufio.NewReader(c).ReadBytes('\n')
-			rep := `{"jsonrpc":"2.0","id":1,"result":{}}`
-			if i < 2 {
-				rep = `{"jsonrpc":"2.0","id":null,"error":{"code":-32010,"message":"CAP_REACHED","data":{"v":1,"code":"CAP_REACHED","what":"connections"}}}`
-			}
-			c.Write([]byte(rep + "\n"))
-			c.Close()
+	// #115: a gate at the task's connection cap answers CAP_REACHED{connections}, and one whose database took nothing
+	// answers BROKER_UNAVAILABLE{gate} (#950): taskrun retries each as a refused connect. Another denial is the answer.
+	for _, tc := range []struct {
+		code, what string
+		again      bool
+	}{{"CAP_REACHED", "connections", true}, {"BROKER_UNAVAILABLE", "gate", true}, {"BROKER_UNAVAILABLE", "egress", false}, {"CAP_REACHED", "gate", false}, {"UNKNOWN_OP", "", false}} {
+		busy := filepath.Join(dir, "busy.sock")
+		ln, err := net.Listen("unix", busy)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	slept = nil
-	r = &Runner{Sock: busy, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
-		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
-	if err := r.Call("task.result", map[string]any{}, nil); err != nil || len(slept) != 2 {
-		t.Fatalf("CAP_REACHED{connections}: %v after %v", err, slept)
+		go func() {
+			for i := 0; ; i++ {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				bufio.NewReader(c).ReadBytes('\n')
+				rep := `{"jsonrpc":"2.0","id":1,"result":{}}`
+				if i < 2 {
+					rep = `{"jsonrpc":"2.0","id":null,"error":{"code":-32010,"message":"` + tc.code + `","data":{"v":1,"code":"` + tc.code + `","what":"` + tc.what + `"}}}`
+				}
+				c.Write([]byte(rep + "\n"))
+				c.Close()
+			}
+		}()
+		slept = nil
+		r = &Runner{Sock: busy, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
+			Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
+		err = r.Call("task.result", map[string]any{}, nil)
+		if tc.again && (err != nil || len(slept) != 2) || !tc.again && (err == nil || !strings.Contains(err.Error(), tc.code) || len(slept) != 0) {
+			t.Errorf("%s{%s}: %v after %v", tc.code, tc.what, err, slept)
+		}
+		ln.Close()
 	}
 }
 
 // #397: a connection the gate closes before any reply byte, as each service closes one past its 64 refusals at once
-// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. The stand-in
-// closes the first connection unread, the second once it read the request, and answers the third. A reply cut off
-// after its first byte is not sent again: the gate had taken the call.
+// (§2.1), is sent again like CAP_REACHED{connections}: every call taskrun makes is safe to send twice. So is one that it
+// leaves with no reply, as while its disk stalls (#950). The stand-in closes the first connection unread, the second once it
+// read the request, leaves the third, and answers the fourth. A reply cut off after its first byte is not sent again: the
+// gate had taken the call.
 func TestCallRetriesUnanswered(t *testing.T) {
+	defer func(d time.Duration) { replyWait = d }(replyWait)
+	replyWait = 100 * time.Millisecond
 	sock := filepath.Join(t.TempDir(), "gate.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -375,6 +392,8 @@ func TestCallRetriesUnanswered(t *testing.T) {
 			switch i {
 			case 0, 1:
 			case 2:
+				io.Copy(io.Discard, c) // until taskrun gives up
+			case 3:
 				c.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopped":"completed"}}` + "\n"))
 			default:
 				c.Write([]byte(`{"jsonrpc":"2.0",`))
@@ -386,8 +405,8 @@ func TestCallRetriesUnanswered(t *testing.T) {
 	var slept []time.Duration
 	r := &Runner{Sock: sock, Deadline: now.Add(10 * time.Minute), Now: func() time.Time { return now },
 		Sleep: func(d time.Duration) { slept = append(slept, d); now = now.Add(d) }}
-	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second}) {
-		t.Fatalf("two connections closed unanswered, then a reply: %v after %v", err, slept)
+	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err != nil || !slices.Equal(slept, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
+		t.Fatalf("two connections closed unanswered, one left so, then a reply: %v after %v", err, slept)
 	}
 	slept = nil
 	if err := r.Call("task.result", map[string]any{"exit": 0}, nil); err == nil || len(slept) != 0 {
@@ -395,7 +414,7 @@ func TestCallRetriesUnanswered(t *testing.T) {
 	}
 }
 
-// #223: 16 KiB of ESC is 96 KiB as JSON. With the most denials the result can carry, the post still fits one gate
+// #223, #950: 64 KiB of ESC is 384 KiB as JSON. With the most denials the result can carry, the post still fits one gate
 // line: only the oldest output bytes go, and a logged denial over 1 KiB is left out.
 func TestResultFits(t *testing.T) {
 	d := ops.Deny(ops.BrokerUnavailable, "egress", ops.Slots{By: "forwarder"})
@@ -483,6 +502,106 @@ func TestPostWritesEND(t *testing.T) {
 	}
 	if _, err := ops.ParseWitness(strings.TrimSuffix(string(g.witness), "\n")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// #122: taskrun runs the CLI's --version before it tells the gate that the probe passed. Below the CLI's floor, or with no
+// version it can read, the task ends with cliBelowFloor{cli, version} and the CLI never runs; the gate then never heard
+// task.probed, so it takes the report. At the floor, task.probed names the CLI and its version, and only a gate that
+// recorded it lets the CLI run. sh, a test box's CLI, has no version.
+func TestTaskrunFloor(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	ran := filepath.Join(dir, "ran")
+	t.Setenv("RAN", ran)
+	for _, c := range []struct {
+		name, cli, version, probed string // version: what the fake claude prints; probed: the gate's answer to task.probed
+		calls                      []string
+		below                      *taskrun.CLISeen
+	}{
+		{"below the floor", "claude", "2.1.316 (Claude Code)", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "claude", Version: "2.1.316"}},
+		{"no version", "claude", "oops", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "claude"}},
+		{"not installed", "codex", "", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "codex"}},
+		{"at the floor", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"result":{}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`, "task.result"}, nil},
+		{"at the floor, not recorded", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"error":{"code":-32001,"message":"probe state not recorded"}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`}, nil},
+		{"sh", "sh", "", `"result":{}`, []string{`task.probed {"cli":"sh","version":""}`, "task.result"}, nil},
+	} {
+		// the fake writes down each run: --version alone, unless the task runs it
+		if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho \"$1\" >> \"$RAN\"\necho '"+c.version+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(ran)
+		sdir, err := os.MkdirTemp("/tmp", "floor") // sun_path is 104 bytes on macOS
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(sdir) })
+		sock := filepath.Join(sdir, "gate.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		var raw string
+		var res struct { // as agentboxd reads it
+			Exit, ProbeMS int
+			Output, Probe string
+			OutputLen     int
+			CLIBelowFloor *taskrun.CLISeen `json:"cliBelowFloor"`
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				line, _ := bufio.NewReader(conn).ReadBytes('\n')
+				var req struct {
+					Method string
+					Params json.RawMessage
+				}
+				json.Unmarshal(line, &req)
+				rep := `"result":{}`
+				if req.Method == "task.probed" {
+					rep = c.probed
+					req.Method += " " + string(req.Params)
+				} else {
+					raw = string(req.Params)
+					json.Unmarshal(req.Params, &res)
+				}
+				calls = append(calls, req.Method)
+				conn.Write([]byte(`{"jsonrpc":"2.0","id":1,` + rep + "}\n"))
+				conn.Close()
+			}
+		}()
+		home := t.TempDir()
+		os.Mkdir(filepath.Join(home, ".agentbox"), 0o700)
+		r := &Runner{Sock: sock, Home: home, Deadline: time.Now().Add(time.Hour), Now: time.Now, Sleep: func(time.Duration) {}}
+		rec := &taskrun.Recorder{Log: filepath.Join(home, "denials.jsonl"), Witness: filepath.Join(home, "witness")}
+		code := r.cli(rec, Job{Task: "t", CLI: c.cli, Prompt: "hi"}, 3)
+		ln.Close()
+		<-done
+		if !slices.Equal(calls, c.calls) || !reflect.DeepEqual(res.CLIBelowFloor, c.below) {
+			t.Errorf("%s: calls %q, cliBelowFloor %+v", c.name, calls, res.CLIBelowFloor)
+		}
+		if c.below != nil && (code != 1 || res.Exit != 1 || res.Probe != "" || !strings.HasPrefix(res.Output, "cli_below_floor: "+c.cli) || res.OutputLen != len(res.Output) ||
+			!strings.Contains(raw, `"cliBelowFloor":{"cli":"`+c.below.CLI+`","version":"`+c.below.Version+`"}`)) {
+			t.Errorf("%s: exit %d, result %s", c.name, code, raw)
+		}
+		if slices.Contains(calls, "task.result") && (res.Exit != code || res.ProbeMS != 3) {
+			t.Errorf("%s: exit %d, result %+v", c.name, code, res)
+		}
+		if b, _ := os.ReadFile(ran); c.below != nil && len(b) > 0 && string(b) != "--version\n" {
+			t.Errorf("%s: the CLI ran: %q", c.name, b)
+		}
+	}
+	// a task runs the same program that was asked for its version
+	for cli := range taskrun.CLIFloors {
+		if argv, err := CLIArgv(cli); err != nil || argv[0] != cli {
+			t.Errorf("%s runs as %q (%v)", cli, argv, err)
+		}
 	}
 }
 

@@ -70,7 +70,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			refuse("%v", err)
 			return
 		}
-		if rep := s.tasks.imageGate("agent.attach", a); rep != nil { // no image to run yet (#757)
+		rep := s.tasks.kernelGate() // no agent starts on this kernel (#116)
+		if rep == nil {
+			rep = s.tasks.imageGate("agent.attach", a) // no image to run yet (#757)
+		}
+		if rep != nil {
 			log.Printf("agent.attach %s: refused: %v: %v", r.Name, rep["reason"], rep["error"])
 			c.Write(encode(rep))
 			return
@@ -86,7 +90,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	p := attach.AgentPaths(root, r.Name, id)
 	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
 	// writes session-home
-	cur, err := attach.Controls(p)
+	cur, err := s.controls(r.Name, p, func(done <-chan struct{}) bool { return hungUp(c, done) })
 	var changed []string
 	if err == nil {
 		changed, err = attach.ControlChanges(s.db, r.Name, cur)
@@ -116,6 +120,14 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	if err != nil {
 		unblock()
 		refuse("control paths: %s", wayOut(err, r.Name, "attach again")) // a walk error names a workspace path
+		return
+	}
+	// a saved Claude login that can't be used refuses: the session must not go on with the box's key in silence (#370)
+	login, useLogin, err := s.sessionLogin(r.Name, r.CLI, p.SessionHome)
+	if err != nil {
+		unblock()
+		refuse("%s: save it again with agentbox attach login --agent %s, or go back to the box's API key with agentbox attach logout --agent %s",
+			escaped(err.Error()), r.Name, r.Name)
 		return
 	}
 	// the token versions before the session can rotate them; a credential file the scan can't read refuses (#224)
@@ -164,7 +176,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 	}
 	// the session's model route, keys, and its proxy socket, which only refuses (#90): once it is tainted, before it runs
-	missing, err := s.tasks.openSession(id, r.Name)
+	missing, err := s.tasks.openSession(id, r.Name, login.Hash)
 	if err != nil {
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
 		unblock()
@@ -191,6 +203,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		return
 	}
 	defer master.Close()
+	if useLogin {
+		sess.UseLogin()
+	}
 	s.watched.Store(r.Name, id)
 	stop := make(chan struct{})
 	watched := make(chan struct{})
@@ -208,6 +223,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	for _, m := range missing { // before the session's first byte: the broker it goes without (#531)
 		io.WriteString(c, "[agentbox] session sockets: "+escaped(m)+"; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n")
 	}
+	io.WriteString(c, credentialLine(login, useLogin))
 	var wg sync.WaitGroup
 	wg.Add(2)
 	out := make(chan struct{})

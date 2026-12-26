@@ -24,7 +24,8 @@ PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/run/agentbox-gate
+# its own stores: state.db, and memory/ for memory.db (§8)
+ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state /var/lib/agentbox/memory
 # its own tmpfs for /tmp and /var/tmp, in its memory: yes puts them in the host's /var/tmp, outside every qgroup (#218)
 PrivateTmp=disconnected
 NoNewPrivileges=yes
@@ -37,6 +38,8 @@ SystemCallFilter=~@aio
 SystemCallFilter=seccomp
 SystemCallArchitectures=native
 CapabilityBoundingSet=
+# what tasks send it is in its memory for a moment; it uses a small part of this
+MemoryMax=512M
 
 [Install]
 WantedBy=multi-user.target

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"agentbox/internal/image"
 	"agentbox/internal/image/pull"
@@ -69,7 +68,11 @@ func (m Maker) Make(ctx context.Context, c *Context) (Image, error) {
 	if err := os.Chmod(work, 0o700); err != nil {
 		return im, err
 	}
-	defer os.RemoveAll(filepath.Join(work, buildDir)) // a failed build's store: gigabytes that no later attempt reads
+	defer func() { // a failed build's store: gigabytes that no later attempt reads
+		if err := os.RemoveAll(filepath.Join(work, buildDir)); err != nil {
+			m.Logf("can't delete the build's work dir: %.1024q", err) // quoted and cut: the build chose the names in it
+		}
+	}()
 	for _, step := range []func() error{
 		func() error { return m.debs(c, work, base) },
 		func() error { return m.archives(ctx, c, work) },
@@ -161,48 +164,10 @@ func (m Maker) debs(c *Context, work, base string) error {
 			return err
 		}
 	}
-	if err := osplan.Etc(filepath.Join(m.Release, "apt"), etc, nil); err != nil {
-		return err
-	}
-	srcs, pins, err := c.Sources(filepath.Join(etc, "trusted.gpg.d", "ubuntu-archive.gpg"))
+	u := osplan.Unit{ID: c.ID, Work: uw, Etc: etc, Exe: m.Exe, Arch: m.Arch}
+	m.Logf("fetching the image's package lists")
+	snap, srcs, err := c.Lists(m.Fetch, u, filepath.Join(m.Release, "apt"), lists, status)
 	if err != nil {
-		return err
-	}
-	var list strings.Builder
-	for _, s := range srcs {
-		fmt.Fprintf(&list, "deb [signed-by=%s] %s %s %s\n", s.Key, s.URI, s.Dist(), strings.Join(s.Components, " "))
-	}
-	if err := writeFile(filepath.Join(etc, "sources.list"), []byte(list.String())); err != nil {
-		return err
-	}
-	if err := osplan.Mkdirs(uw, "state/lists"); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(uw, "state", "status"), status); err != nil {
-		return err
-	}
-	u := osplan.Unit{Mode: osplan.ModeLists, ID: c.ID, Work: uw, Etc: etc, Exe: m.Exe, Arch: m.Arch}
-	m.Logf("fetching the lists of %s", srcs[0].URI)
-	if err := m.Fetch(u); err != nil {
-		return err
-	}
-	if err := osplan.Dirs(uw, "state/lists"); err != nil {
-		return err
-	}
-	fetched := filepath.Join(uw, "state", "lists")
-	snap, err := osplan.Verify(fetched, srcs, m.Arch, nil)
-	if err != nil {
-		return err
-	}
-	for suite, sum := range snap.Lists() {
-		if sum != pins[suite] {
-			return fmt.Errorf("%s: the InRelease has SHA-256 %s, the release pins %s", suite, sum, pins[suite])
-		}
-	}
-	if err := osplan.Keep(fetched, snap); err != nil {
-		return err
-	}
-	if err := os.Rename(fetched, lists); err != nil {
 		return err
 	}
 	if err := osplan.Mkdirs(uw, "state/lists"); err != nil { // where the next units see the checked lists

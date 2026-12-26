@@ -99,6 +99,44 @@ const show = `{"__header": {"version": "1"}, "qgroup-show": [
  {"qgroupid": "0/272", "referenced": 16384, "max_referenced": "none", "exclusive": 16384, "max_exclusive": "none", "path": "", "parents": ["1/999", "2/0"], "children": []},
  {"qgroupid": "2/0", "referenced": 114688, "max_referenced": 33283899392, "exclusive": 114688, "max_exclusive": "none", "path": "", "parents": [], "children": ["0/269"]}]}`
 
+// #220, #950: ntfy's directory and agentboxd's two lie outside 2/0, each with its own exclusive limit. One in 2/0, one
+// with another limit or none, and one whose id can't be read each fail Verify and `agentbox quota check`, which name it.
+func TestCheckOwned(t *testing.T) {
+	ids := map[string]string{"/var/lib/ntfy": "0/259", "/var/lib/agentbox/state": "0/263", "/var/lib/agentbox/memory": "0/264"}
+	rootID := func(p string) (string, error) {
+		if ids[p] == "" {
+			return "", errors.New("no such subvolume: " + p)
+		}
+		return ids[p], nil
+	}
+	good := func() map[string]Qgroup {
+		return map[string]Qgroup{"0/259": {MaxExcl: 256 << 20}, "0/263": {MaxExcl: 1 << 30}, "0/264": {MaxExcl: 1 << 30}, "1/9": {Parents: []string{"2/0"}}, "2/0": {MaxRfer: 1}}
+	}
+	if err := checkOwned(good(), rootID); err != nil {
+		t.Fatal(err)
+	}
+	for p, id := range ids {
+		for name, q := range map[string]Qgroup{"in 2/0": {MaxExcl: good()[id].MaxExcl, Parents: []string{"2/0"}}, "in a group of 2/0": {MaxExcl: good()[id].MaxExcl, Parents: []string{"1/9"}},
+			"no limit": {}, "a lower limit": {MaxExcl: good()[id].MaxExcl - 1}} {
+			qs := good()
+			qs[id] = q
+			if err := checkOwned(qs, rootID); err == nil || !strings.Contains(err.Error(), p) {
+				t.Errorf("%s, %s: %v", p, name, err)
+			}
+		}
+		delete(ids, p)
+		if err := checkOwned(good(), rootID); err == nil || !strings.Contains(err.Error(), p) {
+			t.Errorf("%s, not there: %v", p, err)
+		}
+		ids[p] = id
+	}
+	for _, p := range Members {
+		if ids[p] != "" {
+			t.Errorf("%s is a member of 2/0 too, which Ensure puts it in at each boot", p)
+		}
+	}
+}
+
 func TestParseShow(t *testing.T) {
 	qs, err := parseShow([]byte(show))
 	if err != nil {
@@ -107,7 +145,7 @@ func TestParseShow(t *testing.T) {
 	if q := qs["2/0"]; q.Rfer != 114688 || q.MaxRfer != 33283899392 || q.MaxExcl != 0 || len(q.Parents) != 0 {
 		t.Errorf("2/0: %+v", q)
 	}
-	if q := qs["0/269"]; q.MaxExcl != 3757886668 || q.MaxRfer != 0 || !q.hasParent(Parent) {
+	if q := qs["0/269"]; q.Excl != 16384 || q.MaxExcl != 3757886668 || q.MaxRfer != 0 || !q.hasParent(Parent) {
 		t.Errorf("0/269: %+v", q)
 	}
 	if !qs["0/272"].hasParent("2/0") || !qs["0/272"].hasParent("1/999") || qs["0/5"].hasParent(Parent) {
@@ -117,6 +155,21 @@ func TestParseShow(t *testing.T) {
 		if _, err := parseShow([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+// #758: an agent's room is what its own limit leaves, or the shared stores' if that is less, and never below zero.
+func TestAgentRoom(t *testing.T) {
+	for _, c := range []struct{ excl, max, rfer, parent, want uint64 }{
+		{30, 100, 500, 1000, 70}, {30, 100, 960, 1000, 40}, {120, 100, 500, 1000, 0}, {30, 100, 1200, 1000, 0}, {30, 100, 500, 0, 70},
+	} {
+		qs := map[string]Qgroup{"1/7": {Excl: c.excl, MaxExcl: c.max}, Parent: {Rfer: c.rfer, MaxRfer: c.parent}}
+		if got, err := agentRoom(qs, 7); err != nil || got != c.want {
+			t.Errorf("%+v: %d, %v", c, got, err)
+		}
+	}
+	if _, err := agentRoom(map[string]Qgroup{"1/7": {}, Parent: {MaxRfer: 1}}, 7); err == nil {
+		t.Error("an agent with no limit has room")
 	}
 }
 

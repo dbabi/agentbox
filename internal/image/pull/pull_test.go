@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,7 @@ import (
 	"testing"
 
 	"agentbox/internal/image"
+	"agentbox/internal/rootd/fetchunit"
 )
 
 // registry is a TLS test registry: manifests and blobs by digest, an optional bearer challenge, a redirect for a blob,
@@ -380,31 +380,38 @@ func TestPullRefusals(t *testing.T) {
 	}
 }
 
-// Run writes a typed refusal's code beside the layout, for rootd, and nothing for any other error.
-func TestRunRefusal(t *testing.T) {
+// A pull leaves how it ended beside the layout, for rootd: done, a typed refusal with its code, or any other error, such
+// as a registry that is down (#919).
+func TestRunEnd(t *testing.T) {
 	r := newRegistry(t)
-	b := newBase(`{"OnBuild":["RUN id"]}`)
-	ref := r.serve(b, "gate/base")
-	dir := t.TempDir()
-	err := run(context.Background(), ref, "arm64", r.host(), dir, r.roots())
-	var got struct{ Code, Detail string }
-	f, rerr := os.ReadFile(filepath.Join(dir, Refusal))
-	if code(err) != image.ConfigKey || rerr != nil || json.Unmarshal(f, &got) != nil || got.Code != image.ConfigKey || got.Detail == "" {
-		t.Errorf("%v; %s %v", err, f, rerr)
-	}
-	dir = t.TempDir()
-	if err := run(context.Background(), ref, "arm64", "", dir, r.roots()); err == nil || code(err) != "" {
-		t.Errorf("a refused address: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, Refusal)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("an untyped error wrote %s: %v", Refusal, err)
+	good, onbuild := r.serve(newBase(`{}`), "gate/base").String(), r.serve(newBase(`{"OnBuild":["RUN id"]}`), "gate/onbuild").String()
+	down := httptest.NewServer(nil)
+	down.Close()
+	addr := down.Listener.Addr().String()
+	for name, c := range map[string]struct{ ref, test, code, want string }{
+		"a good base":        {ref: good, test: r.host()},
+		"an ONBUILD":         {ref: onbuild, test: r.host(), code: image.ConfigKey, want: "OnBuild"},
+		"a registry down":    {ref: addr + good[strings.IndexByte(good, '/'):], test: addr, want: "connection refused"},
+		"a ref out of shape": {ref: "ubuntu:26.04", want: "ubuntu:26.04"},
+	} {
+		dir := t.TempDir()
+		err := run(c.ref, "arm64", c.test, dir, r.roots())
+		var got struct {
+			OK          bool
+			Code, Error string
+		}
+		b, rerr := os.ReadFile(filepath.Join(dir, fetchunit.File))
+		if rerr != nil || json.Unmarshal(b, &got) != nil || got.OK != (c.want == "") || got.Code != c.code || !strings.Contains(got.Error, c.want) ||
+			(err == nil) != got.OK || code(err) != c.code {
+			t.Errorf("%s: %v; %s %v", name, err, b, rerr)
+		}
 	}
 }
 
 func TestProps(t *testing.T) {
 	p := strings.Join(Props(""), "\n")
 	for _, want := range []string{"User=agentbox-pull", "RestrictAddressFamilies=AF_INET AF_INET6", "IPAddressAllow=127.0.0.53",
-		"SystemCallFilter=@system-service\nSystemCallFilter=~@aio\nSystemCallArchitectures=native",
+		"SystemCallFilter=@system-service\nSystemCallFilter=~@aio\nSystemCallFilter=seccomp\nSystemCallArchitectures=native",
 		"InaccessiblePaths=/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus",
 		"CapabilityBoundingSet=", "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict", "RuntimeMaxSec=1200",
 		"IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12",

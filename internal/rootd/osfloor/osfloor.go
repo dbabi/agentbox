@@ -23,8 +23,8 @@ const (
 	Pkg       Kind = "os.pkg"    // os.pkg.install and os.pkg.remove
 	Workbench Kind = "workbench" // workbench.add_package (#758)
 	Update    Kind = "os.update" // whose caller also needs a delta rule for each protected entry (InDelta, #744)
-	// PkgTest is root's own os.pkg on a test box with AGENTBOX_TEST_OS_PROTECTED=1 (#740): it may change the packages of
-	// ops.ProtectedPackages, as the A/B pipeline's gates do. Every other rule holds.
+	// PkgTest is an os.pkg that root makes (#740) or a human plans (#742) on a test box with AGENTBOX_TEST_OS_PROTECTED=1:
+	// it may change the packages of ops.ProtectedPackages, as the A/B pipeline's gates do. Every other rule holds.
 	PkgTest Kind = "os.pkg.test"
 )
 

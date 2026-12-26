@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,6 +77,34 @@ func TestAppHooks(t *testing.T) {
 	}
 }
 
+// #116: AGENTBOX_TEST_KERNEL_FLOOR is a kernel version, and AGENTBOX_TEST_KERNEL_INDEX a file that names an index and its
+// key. Another value refuses rootd's start, so a gate's typo never passes as a box with no hook.
+func TestKernelHooks(t *testing.T) {
+	saved := testBox
+	t.Cleanup(func() { testBox = saved })
+	dir := t.TempDir()
+	testBox = filepath.Join(dir, "test-box")
+	index := filepath.Join(dir, "index.json")
+	for f, b := range map[string]string{testBox: "", index: `{"uri":"http://192.0.2.1/ubuntu","keyFile":"/k.gpg"}`} {
+		if err := os.WriteFile(f, []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for hook, vs := range map[string][]string{"AGENTBOX_TEST_KERNEL_FLOOR": {"7.0.0-99", "7.0.0-99-generic", "7.0.0", "99", "7.0.0-99 "}, "AGENTBOX_TEST_KERNEL_INDEX": {index, index + ".none", testBox}} {
+		for i, v := range vs {
+			t.Setenv(hook, v)
+			err := run([]string{"rootd", "--gen-dir", dir})
+			if i == 0 && (err == nil || !strings.HasPrefix(err.Error(), "op registry mismatch")) { // rootd's next check, of the empty gen/
+				t.Errorf("%s=%s: %v", hook, v, err)
+			}
+			if i > 0 && (!errors.Is(err, rootd.ErrRefused) || exitStatus(err) != rootd.ExitRefused || !strings.HasPrefix(err.Error(), "rootd: "+hook)) {
+				t.Errorf("%s=%s: %v", hook, v, err)
+			}
+		}
+		t.Setenv(hook, "")
+	}
+}
+
 // #736: no file the release installs from systemd/ or install/ names a test hook: only a gate's drop-in sets one.
 func TestNoHookShips(t *testing.T) {
 	n := 0
@@ -113,19 +143,21 @@ func fakeUnits(t *testing.T, units []string, show string) {
 }
 
 // #736, w4-registry: agentbox status prints rootd's status reply a section at a time, in its fixed order whatever the
-// reply's, then each unit's test hooks; --banner prints only the hooks, only when one is on or the box is a test box,
+// reply's, the agents' taint last (#951), then each unit's test hooks; --banner prints only the hooks, only when one is on or the box is a test box,
 // with no call to rootd.
 func TestStatus(t *testing.T) {
 	saved := testBox
 	t.Cleanup(func() { testBox = saved })
 	testBox = filepath.Join(t.TempDir(), "test-box")
 	digest := strings.Repeat("ab", 32)
-	got := fakeAdmin(t, `{"zzz":{"x":1},"kernel":{"lagDays":3},"ok":true,"release":{"version":"0.7.0","registryDigest":"`+digest+`"}}`)
+	got := fakeAdmin(t, `{"zzz":{"x":1},"taint":{"codex":"clean","claude":"tainted\u001b[2J"},"kernel":{"lagDays":3},"ok":true,"decide":{"state":"on"},`+
+		`"release":{"version":"0.7.0","registryDigest":"`+digest+`"}}`)
 	fakeUnits(t, []string{"agentbox-rootd.service", "agentboxd.service", "agentbox-proxy.service"},
 		"Id=agentbox-rootd.service\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 \"AGENTBOX_TEST_GATE_EFFECT=/run/a b\" LANG=C\n\n"+
 			"Environment=AGENTBOX_TEST_CLI=\nId=agentboxd.service\n\nId=agentbox-proxy.service\nEnvironment=\n")
 	out, err := stdout(t, func() error { return run([]string{"status"}) })
-	want := "release\n  registryDigest: " + digest + "\n  version: 0.7.0\nkernel\n  lagDays: 3\n" +
+	want := "release\n  registryDigest: " + digest + "\n  version: 0.7.0\nkernel\n  lagDays: 3\ndecide\n  state: on\n" +
+		"taint\n  claude: tainted\\u001b[2J\n  codex: clean\n" +
 		"test hooks\n  agentbox-rootd.service: AGENTBOX_TEST_GATE_EFFECT AGENTBOX_TEST_NO_LAUNCH\n"
 	if err != nil || string(out) != want {
 		t.Errorf("status: %v\n got %q\nwant %q", err, out, want)
@@ -177,6 +209,50 @@ func TestEnsureBanner(t *testing.T) {
 	}
 	if _, err := os.Stat(none); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a box with no update-motd.d got one: %v", err)
+	}
+}
+
+// #949: reconcile puts agentbox on PATH at every boot. No link, a link to another target and the right one all end as the
+// right one, with nothing in the journal. Anything else of that name is not agentbox's: it keeps its bytes, and the
+// journal says so. ensurePath returns nothing, so the boot goes on.
+func TestEnsurePath(t *testing.T) {
+	var journal bytes.Buffer
+	log.SetOutput(&journal)
+	defer log.SetOutput(os.Stderr)
+	dir := t.TempDir()
+	link, target := filepath.Join(dir, "agentbox"), filepath.Join(dir, "current", "bin", "agentbox")
+	right := func(from string) {
+		t.Helper()
+		ensurePath(link, target)
+		if got, err := os.Readlink(link); err != nil || got != target || journal.Len() != 0 {
+			t.Errorf("%s ends as %q, %v; the journal has %q", from, got, err, journal.String())
+		}
+	}
+	put := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	right("no link")
+	right("the right link")
+	put(os.Remove(link))
+	put(os.Symlink("/opt/old/agentbox", link))
+	right("a link to another target")
+
+	put(os.Remove(link))
+	put(os.WriteFile(link, []byte("#!/bin/sh\n"), 0o755))
+	ensurePath(link, target)
+	if b, err := os.ReadFile(link); err != nil || string(b) != "#!/bin/sh\n" || !strings.Contains(journal.String(), link) {
+		t.Errorf("a plain file now holds %q, %v; the journal has %q", b, err, journal.String())
+	}
+	if fi, err := os.Lstat(link); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("a plain file is now %v, %v", fi, err)
+	}
+	journal.Reset()
+	ensurePath(filepath.Join(dir, "none", "agentbox"), target)
+	if journal.Len() == 0 {
+		t.Error("no dir for the link, and nothing in the journal")
 	}
 }
 
@@ -260,16 +336,67 @@ func TestProxyUnitSandbox(t *testing.T) {
 	}
 }
 
-// proxySandbox checks agentbox-proxy.service's [Service] section against the pin: each sandbox line as it is, and no key
-// but those and the ones that say how it runs.
+// proxySandbox checks agentbox-proxy.service against its pin.
 func proxySandbox(unit string) error {
-	pinned := []string{"User=agentbox-proxy", "Group=agentbox-proxy", "UMask=0117", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+	return onlyPinned(unit, "User=agentbox-proxy", "Group=agentbox-proxy", "UMask=0117", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 		"InaccessiblePaths=/run/systemd/resolve /run/dbus/system_bus_socket", "ProtectSystem=strict", "ProtectHome=yes",
 		"ReadWritePaths=/run/agentbox-proxy -/var/lib/agentbox/data/cache -/run/agentbox-apps", "PrivateTmp=disconnected", "NoNewPrivileges=yes",
 		"MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=seccomp",
-		"SystemCallArchitectures=native", "CapabilityBoundingSet="}
+		"SystemCallArchitectures=native", "CapabilityBoundingSet=")
+}
+
+// #950: agentboxd's sandbox, pinned. It writes the tasks' socket dirs and the directories of its two databases, and has
+// 512 MiB of memory; every other sandbox line stays as it is, and [Service] gains no key.
+func TestAgentboxdUnitSandbox(t *testing.T) {
+	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentboxd.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentboxdSandbox(string(u)); err != nil {
+		t.Fatal(err)
+	}
+	const rw = "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state /var/lib/agentbox/memory\n"
+	for name, c := range map[string]struct {
+		old, new string
+		ok       bool
+	}{
+		"loses state/":                 {rw, "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/memory\n", false},
+		"loses memory/":                {rw, "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state\n", false},
+		"all of /var/lib/agentbox":     {rw, "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox\n", false},
+		"a second ReadWritePaths line": {rw, rw + "ReadWritePaths=/srv\n", false},
+		"the same line twice":          {rw, rw + rw, false},
+		"a new BindPaths line":         {rw, rw + "BindPaths=/srv\n", false},
+		"a new [Unit] line":            {"StartLimitIntervalSec=0\n", "StartLimitIntervalSec=0\nConditionPathExists=/var/lib/agentbox\n", true},
+		"MemoryMax 1G":                 {"MemoryMax=512M\n", "MemoryMax=1G\n", false},
+		"loses MemoryMax":              {"MemoryMax=512M\n", "", false},
+		"the host's network":           {"PrivateNetwork=yes\n", "", false},
+		"AF_INET too":                  {"RestrictAddressFamilies=AF_UNIX\n", "RestrictAddressFamilies=AF_UNIX AF_INET\n", false},
+		"ProtectSystem full":           {"ProtectSystem=strict\n", "ProtectSystem=full\n", false},
+		"a capability":                 {"CapabilityBoundingSet=\n", "CapabilityBoundingSet=CAP_CHOWN\n", false},
+	} {
+		if !strings.Contains(string(u), c.old) {
+			t.Fatalf("%s: no %q", name, c.old)
+		}
+		if err := agentboxdSandbox(strings.Replace(string(u), c.old, c.new, 1)); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// agentboxdSandbox checks agentboxd.service against its pin.
+func agentboxdSandbox(unit string) error {
+	return onlyPinned(unit, "User=agentbox", "Group=agentbox", "UMask=0117", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+		"ProtectSystem=strict", "ProtectHome=yes", "ReadWritePaths=/run/agentbox-gate /var/lib/agentbox/state /var/lib/agentbox/memory",
+		"PrivateTmp=disconnected", "NoNewPrivileges=yes", "MemoryDenyWriteExecute=yes", "SystemCallFilter=@system-service",
+		"SystemCallFilter=~@aio", "SystemCallFilter=seccomp", "SystemCallArchitectures=native", "CapabilityBoundingSet=", "MemoryMax=512M")
+}
+
+// onlyPinned checks unit's [Service] section against pinned: each of those lines as it is, and no key but those and the
+// ones that say how it runs.
+func onlyPinned(unit string, pinned ...string) error {
 	other := []string{"Type", "NotifyAccess", "ExecStart", "Sockets", "Restart", "RestartPreventExitStatus", "RestartSec"}
 	_, service, _ := strings.Cut(unit, "\n[Service]\n")
+	service, _, _ = strings.Cut(service, "\n[")
 	var got []string
 	for l := range strings.Lines(service) {
 		l = strings.TrimSpace(l)

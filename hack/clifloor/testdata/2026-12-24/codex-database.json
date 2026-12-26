@@ -1,0 +1,4 @@
+[
+  {"ghsa_id": "GHSA-xrxf-jgv3-qmrm", "severity": "critical", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "@openai/codex"}, "vulnerable_version_range": "<= 0.23.0", "first_patched_version": null}]},
+  {"ghsa_id": "GHSA-w5fx-fh39-j5rw", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "@openai/codex"}, "vulnerable_version_range": ">= 0.2.0, <= 0.38.0", "first_patched_version": "0.39.0"}]}
+]

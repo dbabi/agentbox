@@ -1,0 +1,3 @@
+[
+  {"ghsa_id": "GHSA-fake-fake-fake", "summary": "Made up for the run that must fail: there is no such advisory", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "@anthropic-ai/claude-code"}, "vulnerable_version_range": "< 999.0.0", "patched_versions": "999.0.0"}]}
+]

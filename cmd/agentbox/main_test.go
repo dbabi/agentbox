@@ -597,6 +597,51 @@ func TestAttachStatusChanges(t *testing.T) {
 	}
 }
 
+// #370: attach login sends the token it reads from standard input, joined if a paste broke it over lines, and says
+// nothing of it. attach logout sends the agent alone. Both need --agent, and neither takes the token as an argument.
+func TestAttachLogin(t *testing.T) {
+	const token = "sk-ant-oat01-MADEUP-0123456789abcdefghijklmnopqrstuvwxyz"
+	got := fakeAdmin(t, `{"ok":true}`)
+	stdin := os.Stdin
+	defer func() { os.Stdin = stdin }()
+	login := func(in string, args ...string) error {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "in")
+		os.WriteFile(p, []byte(in), 0o600)
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		os.Stdin = f
+		out, err := stdout(t, func() error { return run(append([]string{"attach"}, args...)) })
+		if strings.Contains(string(out), "MADEUP") || err != nil && strings.Contains(err.Error(), "MADEUP") {
+			t.Errorf("%q shows the token: %q %v", args, out, err)
+		}
+		return err
+	}
+	for _, in := range []string{token, token + "\n", "  " + token[:20] + "\r\n" + token[20:] + "\n\n"} {
+		if err := login(in, "login", "--agent", "foo"); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := login("", "logout", "--agent", "foo"); err != nil {
+		t.Error(err)
+	}
+	for _, args := range [][]string{{"login"}, {"logout"}} {
+		if err := login(token, args...); err == nil || err.Error() != "attach "+args[0]+": --agent is required" {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if err := login("", "login", "--agent", "foo", token[:12]); err == nil {
+		t.Error("the token as an argument passes")
+	}
+	req := `{"name":"foo","op":"attach.login","value":"` + token + `"}`
+	if want := []string{req, req, req, `{"name":"foo","op":"attach.logout"}`}; !slices.Equal(got(), want) {
+		t.Errorf("rootd got %d requests, want %d", len(got()), len(want))
+	}
+}
+
 // #213: attach exits 0 only when the stream's last line is rootd's clean end line: the session exited 0 and the token
 // scan lifted the block. rootd writes its end line after the session's last byte, so a copy the session printed
 // counts for nothing. #508: the line ends with the nonce of rootd's reply, which the session never sees, so a copy the
@@ -1130,6 +1175,40 @@ func TestFileRevertCLI(t *testing.T) {
 	fakeAdmin(t, `{"error":"write `+write+` keeps no copy","ok":false}`)
 	if out, err := stdout(t, func() error { return run([]string{"file", "revert", write}) }); err == nil || strings.Contains(string(out), "agentbox approve") {
 		t.Errorf("a refused revert: %v\n%s", err, out)
+	}
+}
+
+// #758: workbench plan sends workbench.plan{agent, packages}, the packages sorted and each once, and prints rootd's reply,
+// then for the P it made the laptop step that signs it. workbench rollback sends workbench.rollback, with taskImage only
+// for --task-image, and prints the reply. A command with an argument missing or left over sends nothing.
+func TestWorkbenchCLI(t *testing.T) {
+	const id = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`"}`)
+	step := "\n" + id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"
+	for _, args := range [][]string{{"plan", "--install", "pandoc", "--agent", "claude", "--install", "jq", "--install", "pandoc"},
+		{"rollback", "--agent", "claude"}, {"rollback", "--task-image", "--agent", "claude"}} {
+		out, err := stdout(t, func() error { return run(append([]string{"workbench"}, args...)) })
+		if err != nil || !strings.HasPrefix(string(out), `{"h":"aa`) || strings.HasSuffix(string(out), step) != (args[0] == "plan") {
+			t.Errorf("workbench %q: %q %v", args, out, err)
+		}
+	}
+	want := []string{`{"args":{"agent":"claude","packages":["jq","pandoc"]},"op":"workbench.plan"}`, `{"args":{"agent":"claude"},"op":"workbench.rollback"}`,
+		`{"args":{"agent":"claude","taskImage":true},"op":"workbench.rollback"}`}
+	if !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q, want %q", got(), want)
+	}
+	for _, bad := range [][]string{{}, {"list"}, {"plan"}, {"plan", "--agent", "claude"}, {"plan", "--install", "jq"}, {"plan", "--agent", "claude", "--install", "jq", "pandoc"},
+		{"plan", "--agent", "claude", "--install", "jq", "--task-image"}, {"rollback"}, {"rollback", "--agent", "claude", "--install", "jq"}, {"rollback", "claude"}} {
+		if _, err := stdout(t, func() error { return run(append([]string{"workbench"}, bad...)) }); err == nil {
+			t.Errorf("workbench %q: no error", bad)
+		}
+	}
+	if g := got(); len(g) != len(want) {
+		t.Errorf("a refused command reached rootd: %q", g)
+	}
+	fakeAdmin(t, `{"error":"FLOOR_NEVER: Inst sudo: a protected package","ok":false}`)
+	if out, err := stdout(t, func() error { return run([]string{"workbench", "plan", "--agent", "claude", "--install", "sudo"}) }); err == nil || strings.Contains(string(out), "agentbox approve") {
+		t.Errorf("a refused plan: %v\n%s", err, out)
 	}
 }
 

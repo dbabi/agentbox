@@ -48,6 +48,8 @@ type osSim struct {
 	onFlock   func()            // runs as the flock is taken: another OS change was faster
 	emptied   bool              // a cut left grubenv empty: no saved_entry
 	stale     string            // what gens.StaleGrub says
+	loader    bool              // a new boot loader waits for this boot's --settle
+	marks     gens.BootMarks    // what the next build's result says of the boot loader
 	services  bool              // the next build's plan has ntfy: its result says serviceState
 	ctlErr    map[string]error  // each systemctl verb's error
 	qgroups   string            // "bad" once a snapshot leaves them inconsistent, for good
@@ -101,8 +103,9 @@ func newOSSim(t *testing.T) *osSim {
 			}
 			return m.committed, nil
 		},
-		stale: func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.stale, nil },
-		last:  func() (int, error) { m.mu.Lock(); defer m.mu.Unlock(); return slices.Max(m.disk), nil },
+		stale:  func() (string, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.stale, nil },
+		loader: func() (bool, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.loader, nil },
+		last:   func() (int, error) { m.mu.Lock(); defer m.mu.Unlock(); return slices.Max(m.disk), nil },
 		doomed: func(all []int) ([]int, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -244,7 +247,7 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if m.noResult {
 			return errors.New("the unit was killed")
 		}
-		r := gens.Result{OK: m.buildErr == "", Error: m.buildErr, ServiceState: m.services}
+		r := gens.Result{OK: m.buildErr == "", Error: m.buildErr, ServiceState: m.services, BootMarks: m.marks}
 		if r.OK {
 			r.Entry = cmp.Or(m.entry, gens.Entry(u.Gen, genKernel))
 			m.disk = append(m.disk, n)
@@ -262,7 +265,7 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if err := m.applyErr[u.Mode]; err != nil && !m.armed {
 			return err
 		}
-		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: cmp.Or(u.Closure, u.Op), BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base, ServiceState: u.ServiceState}
+		m.trial = &gens.Pending{Gen: u.Gen, Kernel: genKernel, Entry: u.Entry, Plan: cmp.Or(u.Closure, u.Op), BootID: m.boot, Op: u.Op, Replaces: m.gen, NoReboot: u.NoReboot, Base: u.Base, ServiceState: u.ServiceState, BootMarks: u.BootMarks}
 	case gens.ApplyServiceSnapshots:
 		if m.active["ntfy.service"] || m.active["tailscaled.service"] {
 			return errors.New("a snapshot of a service that runs")
@@ -282,7 +285,7 @@ func (m *osSim) apply(u gens.ApplyUnit) error {
 		if t := m.trial; t != nil && t.BootID != m.boot && t.Gen != m.gen {
 			m.failed[t.Gen], m.trial = &gens.Failed{Entry: t.Entry, Op: t.Op, Booted: gens.Entry(m.gen, genKernel)}, nil
 		}
-		m.emptied = false
+		m.emptied, m.loader = false, false
 	case gens.ApplyFixGrub:
 		if err := m.applyErr[u.Mode]; err != nil {
 			return err
@@ -617,6 +620,7 @@ func TestOSRecheck(t *testing.T) {
 func TestOSExecute(t *testing.T) {
 	m := newOSSim(t)
 	m.net = gens.Net{Route: true, Tailscale: true}
+	m.marks = gens.BootMarks{BootChain: true, NewKernel: true}
 	id := m.askFor(t, "claude", "hello")
 	old := []string{filepath.Join(m.s.osb.dir, gens.ResultFile("pnd_old")), filepath.Join(m.s.osb.dir, gens.JobFile("pnd_old"))} // an ended row's
 	for _, f := range old {
@@ -645,6 +649,9 @@ func TestOSExecute(t *testing.T) {
 	}
 	if l := m.lock(t); l.op != id || l.state != "armed" || m.trial == nil || m.trial.Op != id || m.trial.Plan != l.plan || m.trial.Replaces != "gen-3" {
 		t.Errorf("the lock %+v, the trial %+v", l, m.trial)
+	}
+	if want := (gens.BootMarks{BootChain: true, NewKernel: true, Signed: true}); m.trial.BootMarks != want {
+		t.Errorf("a signed row's trial: %+v, want %+v", m.trial.BootMarks, want)
 	}
 	if b := m.trial.Base; b == nil || *b != m.net || m.netAfter != "build gen-4" {
 		t.Errorf("the trial's base %+v, want %+v; read after %q, want right after the build", b, m.net, m.netAfter)
@@ -698,6 +705,26 @@ func TestOSExecute(t *testing.T) {
 	m.approve(t, next)
 	if l := m.lock(t); l.op != next || l.gen != 5 {
 		t.Errorf("the next lock %+v", l)
+	}
+}
+
+// TestOSUnsigned: a row that runs without an approver's signature, as the nightly update's is to (#744), arms a trial that
+// is not signed either, so its commit writes no boot loader (#742).
+func TestOSUnsigned(t *testing.T) {
+	m := newOSSim(t)
+	m.marks = gens.BootMarks{BootChain: true}
+	m.during = func(step string) {
+		if step == "reboot" {
+			m.s.stopping.Store(true) // the shutdown stops rootd
+		}
+	}
+	id := m.askFor(t, "claude", "hello")
+	if _, err := m.s.db.Exec(`UPDATE pending SET state='approved', signer='boxadmin:ssh', approved_at=? WHERE id=?`, time.Now().UnixMilli(), id); err != nil {
+		t.Fatal(err)
+	}
+	m.s.execute(id)
+	if m.trial == nil || m.trial.BootMarks != m.marks {
+		t.Errorf("the trial %+v, want its marks as the build's: %+v", m.trial, m.marks)
 	}
 }
 
@@ -899,18 +926,11 @@ func TestOSReconcile(t *testing.T) {
 			if st != tc.state || l.state != tc.after || st == "failed" && (reason != "EFFECT_FAILED" || slices.Contains(m.disk, 4) || m.trial != nil) {
 				t.Errorf("%s %s, the lock %+v, disk %v; want %s with the lock %q", st, reason, l, m.disk, tc.state, tc.after)
 			}
-			if tc.detail != "" {
-				found := false
-				for i := 0; i < 200 && !found; i++ { // the DENY record goes to auditd on its own goroutine
-					m.s.denyTask.Flush(ids.Task)
-					for _, r := range m.records("DENY", 0) {
-						found = found || strings.Contains(fmt.Sprint(r["detail"]), tc.detail)
-					}
-					time.Sleep(time.Millisecond)
-				}
-				if !found {
-					t.Errorf("no DENY record says %q", tc.detail)
-				}
+			if tc.detail != "" && !eventually(func() bool { // the DENY record goes to auditd on its own goroutine
+				m.s.denyTask.Flush(ids.Task)
+				return slices.ContainsFunc(m.records("DENY", 0), func(r map[string]any) bool { return strings.Contains(fmt.Sprint(r["detail"]), tc.detail) })
+			}) {
+				t.Errorf("no DENY record says %q", tc.detail)
 			}
 		})
 	}

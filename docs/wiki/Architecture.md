@@ -95,7 +95,7 @@ These eight rules shape the whole design.
    `agentbox-rootd` stores every pending operation, bound to its exact inputs, such as commit IDs and package hashes.
    When an operation needs approval, rootd runs only the stored copy that a human signed.
    It checks the state again before it runs.
-   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores, and (milestone 7) for agents' package changes.*
+   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores, and (milestone 7) for agents' package changes, in the OS and in their own image.*
 5. **No credentialed writes outside the registry.**
    Tasks hold no credentials.
    Every write that needs one, such as a git push or a pull request, is a registry operation that a broker carries out.
@@ -118,8 +118,8 @@ These eight rules shape the whole design.
 
 **Status:** Built, except where a line says Designed.
 
-At the time of writing, it has run in QEMU VMs on arm64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
-OS changes through rootd have passed their gates on amd64 UEFI with Secure Boot on, on a test branch.
+At the time of writing, it has run in QEMU VMs on arm64 and amd64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
+OS changes through rootd have passed their gates on amd64 UEFI with Secure Boot on.
 On arm64 UEFI, the gates passed with milestone 1's `os apply`, which built the generation itself.
 Power cuts during an OS change were tested in `tpm2` mode only.
 Real hardware has not run yet.
@@ -154,7 +154,7 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   Persistent data is outside the generations, so it survives a fallback.
   The one exception is the state of ntfy and Tailscale: a failed change of either package gets it back as it was before the trial.
 - Each generation keeps its kernels and initrds in `/bootpart/agentbox/gens/gen-N/`, bind-mounted at `/boot`.
-- *Built (milestone 2):* btrfs quotas. One parent quota group, `2/0`, caps every store that agents and apps can fill. Its limit leaves max(10%, 4 GiB) of the file system free, and it moves with the space the OS, agentbox's control state and the generations use. Those stay outside `2/0`, so they always keep the reserve. The content store (`cas`) has its own cap, `cas.max_bytes` in `budgets.toml`, 10% of the pool by default. Per-agent quota groups come with agent accounts (milestone 4).
+- *Built (milestone 2):* btrfs quotas. One parent quota group, `2/0`, caps every store that agents and apps can fill. Its limit leaves max(10%, 4 GiB) of the file system free, and it moves with the space the OS, agentbox's control state and the generations use. Those stay outside `2/0`, so they always keep the reserve. agentboxd's databases stay outside it too, with a limit of 1 GiB each *(milestone 8)*, so agents that fill the disk can't stop agentboxd. The content store (`cas`) has its own cap, `cas.max_bytes` in `budgets.toml`, 10% of the pool by default. Per-agent quota groups come with agent accounts (milestone 4).
 
 ### Generations
 
@@ -197,8 +197,12 @@ More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on R
   The trial's own records and the package lists are in `/var/lib/agentbox/os/`. A change's `.deb` files are in the content store.
 - rootd starts every unit that writes to `/bootpart`, GRUB's files included: its own sandbox can't write there.
   After a fallback, or when `grubenv` was emptied, it starts one that puts the boot files right.
+- *Built (milestone 7):* shim and GRUB are on the EFI system partition, or in a BIOS disk's boot area, which all generations share.
+  A commit writes a new version of either only for a change that you signed.
+  On UEFI, the old one stays until the new one has started the box ([Generations and Updates](Generations-and-Updates.md#the-boot-loader)).
+  No change can bring a new shim or GRUB until nightly updates are built, since both are protected packages.
 
-On the box, as its admin. The binary is not on PATH:
+On the box, as its admin:
 
 ```sh
 /var/lib/agentbox/current/bin/agentbox os plan --install <package>
@@ -244,13 +248,13 @@ More: [Release Pipeline](Release-Pipeline.md).
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the signed release once. Retries every 60 s until it succeeds. |
 | `agentbox-boot-deadline.service` | the seed | Reboots an uncommitted generation after 900 s. |
-| `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the git service's ownership of its repos, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
+| `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the owners of the git service's repos and of agentboxd's databases, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
 | `agentbox-accounts.service` | the release | Writes the agent and app accounts from rootd's `ids` and `apps` tables into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
 | `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
-| `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. |
+| `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. It keeps each task's prompt and answer in `/var/lib/agentbox/state/state.db`, for 7 days after the task's end. |
 | `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task, and one per running app that may reach a host. The first task or app starts it. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
@@ -270,6 +274,7 @@ They are not on the disk, where they would sit outside every quota.
 - **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop, as an admin's `agentbox os plan` does. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
 - **Unit changes and rollbacks** (*built, milestone 7*). An agent may also request `os.unit.enable` and `os.unit.disable`, which change one systemd unit in a new generation, and `os.rollback`, which boots an older one. They need the same signature, and take the same trial ([units](Generations-and-Updates.md#enable-or-disable-a-unit), [rollbacks](Generations-and-Updates.md#roll-back-to-an-older-generation)).
 - **A protected floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. `os.unit` operations can't touch protected units, such as `nftables.service`, `ssh.service` and agentbox's own. rootd refuses such a request before a human sees it.
+- **A limit on the kernel's age** (*built, milestone 7*). All tasks share one kernel. The box alerts you once it is 7 days behind Ubuntu's newest signed one, and past 14 days it starts no new task. Each release also names the oldest kernel its agents may run on. After a boot into an older one, such as a fallback, the agents stay stopped ([An old kernel](Generations-and-Updates.md#an-old-kernel)).
 
 ### Designed parts of the OS layer
 
@@ -287,7 +292,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | Service | Runs as | Job | Status |
 |---|---|---|---|
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and memory are designed (milestone 8). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built (milestone 8). The agent bus and memory are designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
@@ -297,9 +302,9 @@ Each service runs as its own Linux user, with only the access it needs.
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
 - rootd is the only agentbox service that runs as root.
-  For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) with no network.
+  For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) and [an agent's own](#adding-packages-to-an-agents-image), with no network.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
-- `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback.
+- `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback. The commit of a signed change also writes [the boot loader](Generations-and-Updates.md#the-boot-loader).
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
@@ -329,6 +334,10 @@ Each service runs as its own Linux user, with only the access it needs.
   Adding an agent shrinks every agent's part at once, so a task already past its new part is killed.
   `agentbox os health` alerts when the box itself runs short of memory.
 - Its workspace, its podman storage and its session-home are subvolumes inside that quota.
+- Only root can use `crontab` (milestone 7). cron runs each job in its own service, outside the limits of the agent or the app whose job it is.
+  For a job of your own, run `sudo crontab -e`, or add a file to `/etc/cron.d`, where each job names the user it runs as.
+  `sudo crontab -u <user>` is refused too. A crontab that your own user already has still runs: move its jobs to one of those two places, then delete `/var/spool/cron/crontabs/<user>`.
+  agentbox writes `/etc/cron.allow` at every boot, and `/etc/at.allow` in case you install `at`. A change you make to either is lost at the next boot.
 - If btrfs marks the quota counts inconsistent, for example after a snapshot delete or a generation prune, rootd freezes every running agent and app, the proxy and the git service.
   It refuses new tasks, attaches, task writes, approvals and `agentbox remote set` with `BUSY`.
   It also refuses `agentbox cache purge`, `agentbox agent remove` and an `agentbox agent add` of a removed agent's name, since each needs the frozen proxy or git service.
@@ -348,6 +357,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Then the agent's tasks are refused, and the refusal says how to find what takes the most.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
   The agent's copy of the task image is no data of its own: it goes, and frees its 2.3 GB.
+  An image that you [added packages to](#adding-packages-to-an-agents-image) goes too.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
   The agent's remotes and open asks go, so a new agent with the same name starts with none of them.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
@@ -370,7 +380,8 @@ Each service runs as its own Linux user, with only the access it needs.
 - An admin starts a task with `agentbox task new --agent <name>`, with the prompt on stdin.
   The task records the admin's user name, so an admin with no entry in `/etc/passwd` can't start or undo a task.
 - A top-level task has a 2-hour deadline by default.
-  The design caps its output at 50 MB; today the result keeps the last 16 KiB.
+  Of what its CLI prints, the task holds the newest 50 MB in memory. Its answer is the end of that, at most 64 KiB.
+  A task with more to say writes a file in its workspace.
   A child task never outlives its parent's deadline.
 
 ### Inside the container
@@ -381,6 +392,12 @@ Each service runs as its own Linux user, with only the access it needs.
   The task must see no network device but `lo`, no default route, `ENETUNREACH` for a public IP, only `127.0.0.1` in `resolv.conf`, no other task's sockets and no abstract socket.
   A tunnel device that the kernel adds, switched off, to every network namespace doesn't count until it is switched on.
   Any failure stops the task with `TASK_ISOLATION_PROBE`, an audit record and an ntfy alert.
+- Then taskrun asks the agent CLI for its version.
+  Each release has a floor for each CLI: the lowest version it runs. The floor is part of the binary, so no file or setting lowers it.
+  A CLI below its floor doesn't run, and neither does one whose version taskrun can't read.
+  The task's result says why, starting with `cli_below_floor`. For each CLI, the first such task of a release also gets an audit record and an ntfy alert.
+  An interactive session makes the same check, and says why on your screen.
+  A CLI that you start yourself in a `bash` session isn't checked.
 - Tasks run three agent CLIs: Claude Code, Codex and opencode.
   Their configs, flags and system policy files are built.
   The policy files sit in the image's read-only `/etc`, so a CLI started by hand in a task obeys them too.
@@ -414,7 +431,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
 ### The task image
 
-- Tasks and interactive sessions run in one image.
+- Tasks and interactive sessions run in one image. An agent can have [its own, with more packages](#adding-packages-to-an-agents-image).
   It holds Claude Code, Codex, opencode, Go, Python with `uv`, Node.js, git, a C compiler, search tools such as `ripgrep`, SQLite, a headless Chromium, and tools that read documents, images and audio.
   Nothing of the host's `/usr` is in it.
 - Each box builds this image itself: at 1.4 GB, it is too large to ship in a release.
@@ -435,10 +452,83 @@ Each service runs as its own Linux user, with only the access it needs.
   To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
   After an upgrade, tasks keep the older image until the new one is built.
+  If one of its agent CLIs is below the new release's floor, tasks and sessions of that CLI end before it starts until then.
+- The image pins one version of each agent CLI. Their vendors often fix security holes in them.
+  So a nightly check on GitHub reads the advisories that the three vendors publish, and GitHub's own database of them.
+  It fails when a high or critical one about Linux is fixed in a version above the pin or above the floor.
+  It also fails when a pinned version came out less than 72 hours ago, so a bad release has time to be found. Only the lowest version with every fix doesn't have to wait.
+  `agentbox status` lists each CLI's floor, and the version that the newest task found.
 - The build needs about 12 GB of free disk, and gives all but the image's 1.4 GB back.
   Each agent's own copy takes about 2.3 GB of that agent's disk limit, and 5.1 GB while it is loaded.
   So an agent with a smaller `--disk-bytes` can't run tasks.
-- The VM test suites, but for the task image's own, skip the build and run a small stub image on the host's `/usr`.
+- The VM test suites, but for those of the task image and of an agent's own, skip the build and run a small stub image on the host's `/usr`.
+
+### Adding packages to an agent's image
+
+- When the task image lacks a tool, an agent can ask for Ubuntu packages with `workbench.add_package`, up to 64 in one request.
+  You can make the same request. On the box, as its admin, run `/var/lib/agentbox/current/bin/agentbox workbench plan --agent <name> --install <package>`.
+- rootd first works out every package that the request adds or upgrades.
+  It uses the Ubuntu package lists that the task image was built from, so the versions are those of the same fixed date.
+  Nothing is downloaded or built yet.
+  The first request can answer `busy`, while the box fetches those lists and reads the agent's image. Ask again a minute later.
+- You approve the request on your laptop. A phone can't.
+  The CLI there shows each package with its version, and each file with its hash ([Approvals](Approvals.md#approve-on-your-laptop)).
+- No request can remove a package, or change a [protected one](#os-operations-for-agents) such as `sudo` or `openssh-server`.
+  rootd refuses it before you see it.
+- Once you sign, rootd downloads the files and checks each hash.
+  Then `osbuild-image@` adds the packages to the agent's current image, offline, in the same closed unit that builds the task image.
+  rootd checks the result, and refuses it if one of agentbox's own files in the image changed.
+- Only that agent gets the new image, from its next task or session on. What runs already keeps the image it started with.
+- A build needs about 11 GB free in the agent's disk limit, and gives most of it back.
+  With less, the request that you signed ends as `busy`, and nothing is built.
+  Afterwards the agent's own image takes about 3.7 GB of the limit, and the older one that a rollback needs 1.3 GB more.
+  The default limit is a quarter of the disk. For an agent that needs packages, set at least 20 GB with `--disk-bytes` when you [add it](#accounts).
+- A request is tied to the image it was made for.
+  If the agent has another image by the time rootd runs it, the request fails as stale and nothing is built. Ask again.
+- A release can bring a new task image. Every agent then starts from that one again, without the packages you added.
+  An image built on the old one would keep its old packages, and their security bugs.
+- To go one image back, run `/var/lib/agentbox/current/bin/agentbox workbench rollback --agent <name>`.
+  With `--task-image`, the agent goes back to the task image. Neither needs a signature: they only bring back an image that the agent had.
+
+### Starting from a devcontainer.json
+
+- Many repos have a `devcontainer.json`, which tells an editor how to build a container for the project.
+  From it, agentbox can take Ubuntu packages for an agent's image, and the commands that set the project up.
+- The file is a repo's text, and it can also name commands for the host and folders to mount.
+  So agentbox takes only the parts below, and nothing in the file runs when you import it.
+- To import one, run this on the box, as its admin. The path is relative to the agent's workspace:
+
+  ```sh
+  /var/lib/agentbox/current/bin/agentbox workbench import <name> .devcontainer/devcontainer.json
+  ```
+
+  The file can also be `.devcontainer.json` or `.devcontainer/<folder>/devcontainer.json`, and each of these can be in a project's folder.
+
+| Key | What agentbox takes |
+|---|---|
+| `image` | An Ubuntu 26.04 image: `ubuntu:26.04`, `ubuntu:resolute`, or `mcr.microsoft.com/devcontainers/base` with a tag for 26.04. It changes nothing, since the agent's image is Ubuntu 26.04 already. |
+| `features` | The package list of an `apt-packages` or `apt-get-packages` feature. The `git`, `go`, `node`, `python` and `claude-code` features are taken without their options, and add nothing: the agent's image has these tools. |
+| `onCreateCommand`, `updateContentCommand`, `postCreateCommand` | The commands, in this order. |
+
+- The import prints what it takes, and lists each part that it doesn't.
+  Every other key is refused, such as `initializeCommand`, `mounts`, `runArgs` and `build`. So is a value with a variable, such as `${localEnv:HOME}`.
+- The whole file is refused if it is over 64 KiB, gives a key twice, or lies behind a link.
+- The packages wait for your signature, like any [packages for an agent's image](#adding-packages-to-an-agents-image).
+  Until you approve or deny them, another import for that agent is refused with `import_pending`.
+- Once the packages are in the agent's image, run the commands:
+
+  ```sh
+  /var/lib/agentbox/current/bin/agentbox workbench setup <name>
+  ```
+
+  They run as one task, in the project's folder, one after another until one fails.
+  What runs is what the import printed. A later change to the file has no effect until you import it again.
+- The setup prints the task's ID. Once the task has ended, `agentbox task result --task <id>` shows how, and the end of what the commands printed.
+- The task has the agent's own network allowlist and no root.
+  So a command such as `sudo apt-get install` fails. Name the package in an `apt-packages` feature instead.
+- The commands come from a repo, so the task is [tainted](#taint) from its start and can't ask you for anything.
+  It taints the workspace too, so the agent's later tasks start tainted.
+- After a rollback or a new task image, the packages are gone from the agent's image. Import the file again.
 
 ### Nothing carries over to the next task
 
@@ -449,7 +539,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Taint covers that case: any task that mounts a tainted workspace is tainted too.
 - Each agent's git repos on the box outlive its tasks: a later task fetches what an earlier one pushed. Taint follows their branches ([The git broker](#the-git-broker)).
 - Tasks share no package caches but one: each agent's read-only [Go module cache](#the-go-module-cache), which only the proxy writes.
-  Tools are baked into [the task image](#the-task-image).
+  Tools are baked into [the task image](#the-task-image), or [added to the agent's own](#adding-packages-to-an-agents-image).
 
 ### Stopping a task
 
@@ -475,6 +565,11 @@ Each service runs as its own Linux user, with only the access it needs.
   It lists the task's asks with their final states, fine reasons and results, its ask and quote counters, its denial counts, and each witness line with its verdict.
   It prints `result_altered` when the result agentboxd passed on is not the one the task posted.
   `--json` prints the same answer as JSON.
+- `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: the end of what its CLI printed.
+  The first line says how the task ended, and how many bytes of how many you see.
+  The task wrote the text, so read it as untrusted. Control characters print escaped.
+  A task with no answer prints its state instead, such as `no result (working)`, and the command exits 1.
+- The box keeps a task's prompt and answer for 7 days after its end, until the next daily sweep, also across restarts of agentboxd and reboots.
 
 ### Undoing a task
 
@@ -559,8 +654,9 @@ Each service runs as its own Linux user, with only the access it needs.
 - `agentbox attach --agent <name>` opens an interactive Claude Code, Codex or bash session.
   It runs in the agent's rootless podman with a task's hardening and no network of its own.
   Like a task, it reaches its model only through the keys broker, with the box's API key, under the agent's daily share and a trace budget of its own.
+  Claude Code can use [your own Claude login](#your-own-claude-login) there instead. A line at the start of each session says which of the two it uses.
   Its egress proxy socket refuses every host, so the session reaches nothing else.
-- The session uses a persistent `session-home`. A login the CLIs saved there is not used.
+- The session uses a persistent `session-home`. A login that a CLI saved there by itself, as Claude Code's `/login` does, is not used.
   `session-home` is never mounted into automated tasks.
 - Hooks, MCP servers and git hooks don't run in a session, and a bash session reads no shell startup file.
   Claude's Bash tool still reads `~/.bashrc`, so the startup files are control files (below).
@@ -589,7 +685,8 @@ Each service runs as its own Linux user, with only the access it needs.
   - what else Claude Code runs or obeys without a question: `~/.claude/keybindings.json`, `~/.claude/settings.local.json`, `~/.claude/session-env`, `~/.claude/dev-mods`, background jobs, workflows, and the `env` map in `~/.claude.json`;
   - what the shells and tools in a session read at startup: bash's startup files, `~/.inputrc`, vim's, nano's, less's, tmux's and screen's config, the Python user site, `~/bin`, `~/.ssh`, `~/.config/git/attributes` and `~/.config/go/env`.
 - The workspace's control files include `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md` at any depth, every git dir, bare repos and the dir a `commondir` file names among them, and every Python venv, the workspace root included.
-- What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file a `CLAUDE.md` imports with `@path`.
+- What a control file leads to is a control file too: the target of a symlink at or under one, each symlink on the way, and each file that a `CLAUDE.md`, a rule, a command or a skill imports with `@path`.
+  rootd takes every name after an `@` that leads to a file. So it can list a file that Claude Code would not import.
   So is each file that a repo's git config pulls in with `include.path` or `includeIf`, whatever its condition, and each file that one pulls in.
   The path is read as git reads it, from the including file's dir, with `~/` as `session-home`.
   A git dir in `session-home` refuses the attach, whether a `.git` file, a `.git` symlink or a relative path leads there, since a session could change it unseen.
@@ -599,6 +696,8 @@ Each service runs as its own Linux user, with only the access it needs.
   So does a `CLAUDE.md` with more than 1,000 different imports.
   So does a `~/.claude.json` that isn't a regular JSON file of at most 1 MiB, since rootd can't tell what its `env` map sets.
   So does a workspace or `session-home` with more files or links than rootd holds ([Accounts](#accounts)).
+  So does one that takes more than 8 GiB of reading, hashing and following links to check. That is enough for 3 million files.
+  The refusal names the folder or file that took the most, and prints the command that deletes it.
   Tasks and sessions run git with `safe.bareRepository=explicit`, so git finds no bare repo by itself.
 - An attach and a task of the same agent never run at once.
 - rootd relays the session output through a filter.
@@ -638,7 +737,60 @@ Each service runs as its own Linux user, with only the access it needs.
   The block stays until `agentbox attach rescan --ack-restart`.
   Each rescan that changes a block is audited: it records the ack and the number of hits, never a file name.
   If the audit service is down, the block stays.
-- A subscription login can't be used in a session yet. A Claude `setup-token` login through the keys broker is planned (issue #370).
+
+#### Your own Claude login
+
+**Status:** Built. It has run only against a stand-in for Anthropic, with a made-up token.
+
+Claude Code in a session can use your own Claude subscription instead of the box's API key.
+You sign in with Anthropic's own tool, on your own computer. agentbox takes no part in that.
+
+1. Let the keys broker reach `api.anthropic.com`, if it can't yet ([Setting the keys](#setting-the-keys) has the command). The box needs no API key for this.
+2. On your computer, run `claude setup-token` and approve it in your browser. It needs a paid Claude plan. It prints a token that lasts one year.
+3. On the box, save the token for one agent. The command asks for it without showing it, or reads it from standard input:
+
+   ```sh
+   sudo /var/lib/agentbox/current/bin/agentbox attach login --agent <name>
+   ```
+
+4. Open a session of that agent with `agentbox attach`. The line at its start says that Claude Code uses your login. In Claude Code, `/status` shows `CLAUDE_CODE_OAUTH_TOKEN`.
+   The first time, Claude Code asks whether you trust the folder. Pick "Yes, I trust this folder": the answer it offers first ends the session.
+
+To go back to the box's API key, remove the login:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox attach logout --agent <name>
+```
+
+What you give up:
+
+- agentbox can't limit what such a session spends. No budget of the box counts it. Your plan's own limits apply, and so do Anthropic's terms.
+- Any admin of the box who opens a session of that agent uses your login. So save it only for an agent that only you attach to.
+- Every program in that agent's sessions can read the token, `codex` sessions included. A session has no network of its own, and the keys broker takes the token for Anthropic only.
+  But a program can write it into the text of a model request to Anthropic or OpenAI. The broker doesn't see that.
+  A copy in the workspace blocks the agent's tasks after the session, until it is gone.
+
+How it works:
+
+- The token is in one file of the agent's `session-home`, `.agentbox-claude-login.json`. Only the agent's account and root can read it.
+  The keys broker and rootd's database hold only its SHA-256. rootd also keeps the token in memory, to find copies of it after a session.
+- `claude` and `bash` sessions use it. A `codex` session keeps the box's OpenAI key.
+  If you start opencode by hand in a bash session, it can't use Anthropic's models while the agent has a login.
+- The keys broker takes your login only on that session's socket, and takes nothing else for Anthropic there. It never adds the box's key.
+  On a task's socket it refuses your login. The audit log marks each request that used it.
+- If the file is gone, or holds another login, the next attach is refused. Save the login again, or remove it.
+  You can't do either while a session of that agent runs.
+- `agentbox attach status` lists the agents that have a login, and since when.
+- `attach logout` and `agent remove` delete the file. They don't find a copy that a session made elsewhere in `session-home`.
+  To end the login itself, revoke it with Anthropic: `claude setup-token` prints where.
+
+Tasks can't use your login. A task holds no credential, so the keys broker would have to keep your login and use it while you are away.
+[Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance) let you sign in to Claude Code with your own subscription, also on a platform that hosts it. They don't let a developer collect or store your login.
+Anthropic has not said in writing that this use would be allowed. So tasks use an API key or the box's local model.
+
+Codex can't use a ChatGPT login in a session. Codex renews that login itself, about every 8 days, at `auth.openai.com`, and a session can't reach that host.
+The keys broker can't send the renewal on: its closed list of requests has none for it, and OpenAI documents no way to point Codex at a broker for it.
+OpenAI offers no long-lasting token for a personal plan. So a `codex` session uses the box's OpenAI API key.
 
 ### Apps
 
@@ -702,7 +854,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. The rest of milestone 7, such as nightly updates, is designed, and so are the bus and memory (milestone 8). The operations of milestone 8 are in the registry too, with their argument checks and approval templates, and none of them runs yet. [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -724,7 +876,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 | Safe | `app.restart` on the agent's own app, `workspace.snapshot`, `repo.create` | Runs, even for a tainted task. |
 | Coordination | `bus.task.send`, `bus.message.send` | Checked for the caller only. Taint carries forward. |
 | Live | `file.write`, `repo.push`, `repo.merge`, `gh.pr.create`, `net.allow_domain` | Needs a signature if the task is tainted. Many need one anyway: `repo.merge`, `net.allow_domain` and `gh.*` writes always need a laptop signature. |
-| OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own OS change runs at once, with an alert. |
+| OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `workbench.add_package`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own OS change runs at once, with an alert. |
 | Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear` and `memory.review` also need a signature. |
 
 ### The request flow
@@ -733,7 +885,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
    agentboxd checks the arguments against the operation's schema.
    It takes the task and agent from the socket, never from the request.
    Every step is built: steps 1 and 6 in milestone 3, the rest in milestone 6.
-   rootd binds only the operations that are built today (see the status above). An agent that asks for one that is not, such as `workbench.add_package`, gets `FLOOR_NEVER{never_available}`.
+   rootd binds only the operations that are built today (see the status above). An agent that asks for one that is not, such as `bus.task.send`, gets `FLOOR_NEVER{never_available}`.
 2. agentboxd evaluates policy for every agent in the task's delegation chain.
    The answer is Run, Ask or Deny.
 3. rootd binds the operation to its exact inputs: commit IDs, content hashes, or package lists with `.deb` hashes.
@@ -779,11 +931,11 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
 
-**On your phone (four reversible operations only).** Of the four, a box runs `workspace.restore` and `file.write` so far. Memory comes in milestone 8.
+**On your phone (two reversible operations only).**
 
-- Phone approvals cover only four operations whose data changes can be reverted.
+- Phone approvals cover only two operations whose data changes can be reverted.
   A revert does not undo what happened before it, such as an app serving a file that a phone approval wrote.
-  They are `memory.write`, `memory.forget`, `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
+  They are `file.write` of a file it replaces, and `workspace.restore` of an untainted snapshot.
 - ntfy sends a link with fixed text: the operation name, the agent and the op ID.
 - The link opens approvald's page on your tailnet, through `tailscale serve`.
   It is never exposed with `tailscale funnel`.
@@ -991,7 +1143,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   The advisor bills its own model's tokens, which the reply leaves out of its totals.
   Anthropic bills code execution by its run time, except beside a `_20260209` or later web search or web fetch tool.
   So keys allows code execution only beside one of those.
-- It strips the client's auth and adds the real key.
+- It strips the client's auth and adds the real key. Only an interactive session on [your own Claude login](#your-own-claude-login) sends its own, and gets no key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
 - Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
   The daily cap is split among the agents, and each agent is refused only past its own share.
@@ -1032,7 +1184,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 
 #### Setting the keys
 
-Run these as root on the box. The binary is not on `PATH`, so give its full path.
+Run these as root on the box.
 First let the keys broker reach the vendors. rootd resolves these names for it, and it can reach no other address:
 
 ```sh
@@ -1055,7 +1207,7 @@ With `--encryption none`, it is a file on the same disk, so the encryption only 
 Tasks use API keys only.
 `claude setup-token` and other subscription logins don't work in tasks, and Codex tasks use an OpenAI API key.
 Interactive sessions use these keys too, through the same broker.
-No subscription login is used yet (issue #370).
+For Claude Code in a session, you can save [your own Claude login](#your-own-claude-login) instead.
 
 ### The git broker
 
@@ -1087,7 +1239,7 @@ No subscription login is used yet (issue #370).
 |---|---|---|
 | LUKS disk key | Unlocked through clevis: the TPM, plus Tang in `tpm2+tang`. The 48-digit install key opens its own key slot. It is kept only in `recovery.bin`, encrypted to your offline recovery key. | Built |
 | LLM API keys | `agentbox-keys` only, encrypted on disk with `systemd-creds` (see [Setting the keys](#setting-the-keys)) | Built |
-| Subscription logins | Not used: interactive sessions use the LLM API keys through `agentbox-keys` | Planned for Claude's `setup-token` (issue #370) |
+| Your own Claude login | One file in the agent's `session-home`, which no task has. `agentbox-keys` passes it on for that agent's interactive sessions, and keeps only its SHA-256 (see [Your own Claude login](#your-own-claude-login)) | Built |
 | GitHub token | `agentbox-git` only, scoped to registered repos, encrypted on disk with `systemd-creds` | Built |
 | Approval keys | Your laptop (SSH key) and your phone (passkey). Never on the box. | Built (milestone 6) |
 
@@ -1103,7 +1255,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), and approvals that a taint change voids (milestone 6). The rest is designed (milestones 7 and 8).
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), and two commands that show whose workspace is tainted (milestone 8). The rest is designed (milestones 7 and 8): no command reviews or clears a taint yet.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1115,6 +1267,7 @@ It decides when a task's actions need a human signature.
   - fetching a tainted git ref;
   - reading a tainted message, child result or memory fact;
   - any interactive session;
+  - the setup commands of an imported [`devcontainer.json`](#starting-from-a-devcontainerjson);
   - starting with no parent task and no human request.
 - **How it spreads:** a tainted task taints its workspace, even if it writes nothing.
   Any task that mounts a tainted workspace becomes tainted, even one that is already running.
@@ -1123,16 +1276,32 @@ It decides when a task's actions need a human signature.
 - **Why a taint change voids an approval:** each approval binds the taint state it saw.
   If that taint changed, rootd does not run the approved copy.
   It evaluates the operation again, and a tainted task then needs a new signature.
+- **How to see it:** `agentbox status`, on the box, has a line for each active agent (below).
+  `agentbox agent list` says the same as JSON, also for a removed agent.
+  If the audit service doesn't answer, both say `unknown`, never `clean`.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
+  It takes an SSH key on your laptop, never your phone.
   The review shows the diff against the last clean snapshot.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/`.
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
-  Taint only goes up, except for a clear that rootd delivers.
+  Taint only goes up, except for a clear that rootd delivers with an approver's signature.
+  If something taints the workspace again while a clear runs, the workspace stays tainted.
+
+The `taint` part of `agentbox status`, on a box where one of two agents fetched a package:
+
+```text
+taint
+  claude: tainted since 2026-12-24T08:00:00Z, source registry.npmjs.org:443; review: agentbox taint review claude
+  codex: clean
+```
+
+The source is what tainted the workspace first, such as a host or a task of another agent.
+`agentbox taint review`, which the line names, is designed.
 
 ## The agent bus
 
-**Status:** Designed (milestone 8).
+**Status:** Designed (milestone 8). The table that keeps each task's prompt, state and answer is built. The claim board (issue #971) and leases (issue #972) come after the bus.
 
 - Agents hand work to each other over an internal bus.
   Its objects follow the A2A v1 shapes: Task, Message and AgentCard.
@@ -1172,7 +1341,9 @@ It decides when a task's actions need a human signature.
 - A task's tainted write to its own scope binds to its workspace's current taint epoch instead, at most 50 per epoch and within 7 days of the taint.
   Only tasks that hold the workspace at that epoch can read a bound fact, and the next epoch move (a `taint.clear` or a signed restore) quarantines it.
   Every other tainted write goes into quarantine.
-- A human releases a quarantined fact with a signed `memory.review`.
+- No memory operation waits for a human while a task runs.
+  A write that policy would ask about goes into quarantine, and a forget that policy would ask about is refused.
+- A human releases a quarantined fact with a signed `memory.review`, on the laptop.
   Release never clears the fact's taint.
 - Policy checks every read, per scope.
   Reading a tainted fact taints the reader first.
@@ -1254,18 +1425,49 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | rootd does not run in a trial boot | Nothing commits the trial, and the box falls back after 15 minutes. | Built (milestone 7) |
 | A new version of ntfy or Tailscale changes its state, and the trial fails | The box falls back, and both get their state from before the trial back. | Built (milestone 7) |
 | ntfy can't be set up, for example with a damaged user database | Only ntfy stays down. Alerts wait in rootd's queue, and health reports the box unhealthy. | Built (milestone 7) |
-| GRUB's `grubenv` is emptied or lost | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
+| GRUB's `grubenv` is emptied, lost or damaged | The committed generation boots, and rootd restores the default entry within about a minute. | Built (milestone 7) |
+| A new boot loader does not start the box | On UEFI, the firmware starts the old one from the disk's own path. rootd has it put back, and the new one is not tried again. On BIOS, the box needs rescue media. | Built (milestone 7) |
+| The boot loader can't be written | The change stays committed, and the old boot loader starts the box. An alert goes out, and the next change that you sign tries again. | Built (milestone 7) |
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
-| agentboxd is down | Running tasks keep running. A task's result still arrives if agentboxd is back a minute before the task's deadline. | Built (milestone 4) |
+| agentboxd is down | Running tasks keep running. A task's result still arrives once agentboxd is back: the task sends it again until a minute before its deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
+| agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. | Built for rootd, agentboxd and the brokers |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
+| Packages can't be added to an agent's image, or rootd stops while it adds them | The request fails, and rootd doesn't try it again. The agent keeps the image it has. | Built (milestone 7) |
+| An agent's own image changed on disk | The agent's podman doesn't read it. An agent whose podman lost the image goes back to the one before it, at the latest the task image. | Built (milestone 7) |
+| One of the task image's agent CLIs is below the release's floor | Tasks and interactive sessions of that CLI end before it starts, and say why. The box sends one alert for the release, and `agentbox status` shows the CLI's version and floor. They work again once the box has built the release's image. | Built (milestone 7) |
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
-| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit and control state keep a reserve, so admin operations still run. | Built (milestone 7) |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. | Built (milestone 7) |
+| The kernel falls behind Ubuntu's newest signed one | The box sends one alert after 7 days. Past 14 days, `task new` and `attach` are refused. Tasks that run go on. | Built (milestone 7) |
+| The box boots a kernel older than the release allows, for example after a fallback | It comes up with its agents stopped, and sends one alert. Everything else runs, so an admin can change the OS. | Built (milestone 7) |
+| Ubuntu's package lists can't be fetched for over 7 days | The box sends one alert, since it can't tell how old its kernel is. Tasks still start. | Built (milestone 7) |
+
+### A damaged database of agentboxd
+
+`journalctl -u agentboxd` says that `/var/lib/agentbox/state/state.db is damaged`. Nothing on the box moves the file away by itself, because that loses what it holds:
+
+- the prompts and answers of the last 7 days;
+- the open tasks between agents, once agents can send tasks to each other (planned).
+
+Running tasks go on, except one that has not fetched its prompt yet: it fails.
+What rootd and the audit service know of each task stays, its taint included.
+
+Run these commands as root on the box. They keep the damaged file in a directory that only root can read:
+
+```sh
+systemctl stop agentboxd.service agentboxd-svc-gate.socket
+mkdir -m 700 /var/lib/agentbox/damaged-state
+mv /var/lib/agentbox/state/state.db* /var/lib/agentbox/damaged-state/
+systemctl start agentboxd-svc-gate.socket agentboxd.service
+```
+
+agentboxd then makes a new, empty database.
+The old file still holds prompts and answers, so delete `/var/lib/agentbox/damaged-state` once you no longer need it.
 
 ## Security model in brief
 
@@ -1279,7 +1481,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
   - "Tasks have no network": task containers, the proxy, the keys broker and the git service are built.
   - "No credential exists inside a task": built for the LLM API keys and the GitHub token.
   - "Agents never mutate the running OS": built. An agent's package change builds into a new generation.
-  - "rootd executes only the stored operation a human signed": built for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies, workspace restores and agents' package changes.
+  - "rootd executes only the stored operation a human signed": built for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies, workspace restores and agents' package changes, in the OS and in their own image.
   - "Taint is sticky": auditd's taint ledger, the spread from a task to its workspace, and the taint the proxy, the keys broker and the git service set are built. The rest of what sets taint is not.
   - "Nothing persists between tasks": built for task containers. Each agent's git repos on the box, whose branches carry taint, and its read-only Go module cache are the two narrow exceptions.
   - "The seed and logs contain no plaintext secrets": built. The seed still holds the admin password hash, so keep it private.
@@ -1292,7 +1494,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp` and `ask` | Built |
+| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `workbench` and `devcontainer` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
@@ -1303,11 +1505,13 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/ntfy` | ntfy's config, ACLs, unit drop-in and fwcheck's ntfy check | Built (milestone 2) |
 | `internal/ops`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list | Built (milestone 3) |
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
+| `internal/bus` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer | Built (milestone 8) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
-| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4 and 6) |
-| `internal/image`, `internal/image/pull`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
+| `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
+| `internal/image`, `internal/image/{build,pull}`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the offline builds of the task image and of an agent's own, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff a file write's approval shows | Built (milestone 7) |
+| `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
@@ -1319,9 +1523,9 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
-| `internal/{bus,memory,decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/{memory,decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database and `rootd.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
+Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
 
 ## Read more
 

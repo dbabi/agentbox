@@ -197,7 +197,7 @@
  },
  {
   "name": "repo.merge",
-  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\",\"taintsMain\":\"\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
   "plaintext": null,
   "related": false,
   "doc": {
@@ -214,7 +214,8 @@
     "dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "bound project: app",
     "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
-    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound taintsMain: none"
    ],
    "text": [
     "untrusted text",
@@ -224,7 +225,8 @@
     "----------------------------------------",
     "bound project: app",
     "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
-    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound taintsMain: none"
    ],
    "prompts": [
     {
@@ -236,7 +238,7 @@
  },
  {
   "name": "repo.merge with no main yet",
-  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\",\"taintsMain\":false},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
   "plaintext": null,
   "related": false,
   "doc": {
@@ -253,7 +255,8 @@
     "dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "bound project: app",
     "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
-    "bound dstOid: none"
+    "bound dstOid: none",
+    "bound taintsMain: false"
    ],
    "text": [
     "untrusted text",
@@ -263,7 +266,8 @@
     "----------------------------------------",
     "bound project: app",
     "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
-    "bound dstOid: none"
+    "bound dstOid: none",
+    "bound taintsMain: false"
    ],
    "prompts": [
     {
@@ -1333,6 +1337,294 @@
     {
      "label": "Type yes to approve",
      "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "taint.clear of a workspace",
+  "p": "{\"agent\":\"claude\",\"args\":{\"contentId\":\"snap_01JF0000000000000000000000\",\"subject\":\"workspace:claude#2\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"added\":40,\"base\":\"snap_01JF0000000000000000000001\",\"changed\":3,\"commits\":4,\"controlDigest\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"controlPaths\":1,\"deleted\":6,\"diff\":{\"len\":85,\"sha256\":\"5a8d8b781a8c2e09daee9393d33aa9de43581708643c3d917e66671ef089e24f\"},\"epoch\":7,\"gitMoves\":2,\"highRisk\":51,\"mismatch\":1,\"notShown\":1,\"report\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"treeDigest\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"taint.clear\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{\"workspace:claude#2\":7},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "diff": "change .claude/settings.json\nadd 40 entries: node_modules/left-pad/\nchange src/app.js"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "taint.clear, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin",
+    "agent claude"
+   ],
+   "fields": [
+    "subject: workspace:claude#2",
+    "contentId: snap_01JF0000000000000000000000",
+    "bound epoch: 7",
+    "bound base: snap_01JF0000000000000000000001",
+    "bound treeDigest: 7777777777777777777777777777777777777777777777777777777777777777",
+    "bound controlPaths: 1",
+    "bound controlDigest: 8888888888888888888888888888888888888888888888888888888888888888",
+    "bound added: 40",
+    "bound changed: 3",
+    "bound deleted: 6",
+    "bound notShown: 1",
+    "bound gitMoves: 2",
+    "bound commits: 4",
+    "bound report: 9999999999999999999999999999999999999999999999999999999999999999",
+    "bound highRisk: 51",
+    "SOME ITEMS DON'T MATCH: a normal install doesn't do that. Look at them first.",
+    "bound mismatch: 1"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound diff (85 bytes, 85 code points)",
+    "    \"change .claude/settings.json\"",
+    "    \"add 40 entries: node_modules/left-pad/\"",
+    "    \"change src/app.js\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "subject: workspace:claude#2",
+    "contentId: snap_01JF0000000000000000000000",
+    "bound epoch: 7",
+    "bound controlPaths: 1",
+    "bound highRisk: 51",
+    "SOME ITEMS DON'T MATCH: a normal install doesn't do that. Look at them first.",
+    "bound mismatch: 1",
+    "bound notShown: 1"
+   ],
+   "prompts": [
+    {
+     "label": "Type the number of high-risk items to sign",
+     "want": "51"
+    },
+    {
+     "label": "Type the number of items that don't match what they should be",
+     "want": "1"
+    }
+   ]
+  }
+ },
+ {
+  "name": "taint.clear of a branch",
+  "p": "{\"agent\":\"claude\",\"args\":{\"contentId\":\"0123456789abcdef0123456789abcdef01234567\",\"subject\":\"ref:claude/app:refs/heads/agent/claude/fix\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"added\":1,\"base\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"changed\":1,\"commits\":4,\"controlDigest\":\"\",\"controlPaths\":0,\"deleted\":0,\"diff\":{\"len\":34,\"sha256\":\"c8a7d9da83239782f8854f0bea1b25040e2a378bb177f333f6ba15e644fadef5\"},\"epoch\":7,\"gitMoves\":0,\"highRisk\":0,\"mismatch\":0,\"notShown\":0,\"report\":\"\",\"treeDigest\":\"\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"taint.clear\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{\"ref:claude/app:refs/heads/agent/claude/fix\":7},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "diff": "add src/parse.go\nchange src/app.go"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "taint.clear, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin",
+    "agent claude"
+   ],
+   "fields": [
+    "subject: ref:claude/app:refs/heads/agent/claude/fix",
+    "contentId: 0123456789abcdef0123456789abcdef01234567",
+    "bound epoch: 7",
+    "bound base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound treeDigest: none",
+    "bound controlPaths: 0",
+    "bound controlDigest: none",
+    "bound added: 1",
+    "bound changed: 1",
+    "bound deleted: 0",
+    "bound notShown: 0",
+    "bound gitMoves: 0",
+    "bound commits: 4",
+    "bound report: none",
+    "bound highRisk: 0",
+    "bound mismatch: 0"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound diff (34 bytes, 34 code points)",
+    "    \"add src/parse.go\"",
+    "    \"change src/app.go\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "subject: ref:claude/app:refs/heads/agent/claude/fix",
+    "contentId: 0123456789abcdef0123456789abcdef01234567",
+    "bound epoch: 7",
+    "bound controlPaths: 0",
+    "bound highRisk: 0",
+    "bound mismatch: 0",
+    "bound notShown: 0"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "memory.review of an agent's own fact",
+  "p": "{\"agent\":\"\",\"args\":{\"bodyHash\":\"79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7\",\"decision\":\"release\",\"factId\":\"fact_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"author\":\"claude\",\"body\":{\"len\":33,\"sha256\":\"79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7\"},\"scope\":\"agent/claude\",\"tainted\":true,\"title\":{\"len\":15,\"sha256\":\"3a33e9b9ad0bddbfb8257461c2b9e1473bc11cda0fc527eb955bf1f962233641\"},\"wsBound\":true},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"memory.review\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "body": "Run make test first.\nIt needs Go.",
+   "title": "Build with make"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "memory.review, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "factId: fact_01JF0000000000000000000000",
+    "decision: release",
+    "bodyHash: 79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7",
+    "after a release only claude can read it",
+    "bound scope: agent/claude",
+    "bound author: claude",
+    "bound tainted: true",
+    "bound wsBound: true"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound title (15 bytes, 15 code points)",
+    "    \"Build with make\"",
+    "  bound body (33 bytes, 33 code points)",
+    "    \"Run make test first.\"",
+    "    \"It needs Go.\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "factId: fact_01JF0000000000000000000000",
+    "decision: release",
+    "after a release only claude can read it",
+    "bound scope: agent/claude",
+    "bodyHash: 79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "memory.review of a project's fact",
+  "p": "{\"agent\":\"\",\"args\":{\"bodyHash\":\"79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7\",\"decision\":\"release\",\"factId\":\"fact_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"author\":\"claude\",\"body\":{\"len\":33,\"sha256\":\"79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7\"},\"scope\":\"project/app\",\"tainted\":false,\"title\":{\"len\":15,\"sha256\":\"3a33e9b9ad0bddbfb8257461c2b9e1473bc11cda0fc527eb955bf1f962233641\"},\"wsBound\":false},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"memory.review\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": {
+   "body": "Run make test first.\nIt needs Go.",
+   "title": "Build with make"
+  },
+  "related": false,
+  "doc": {
+   "header": [
+    "memory.review, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "factId: fact_01JF0000000000000000000000",
+    "decision: release",
+    "bodyHash: 79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7",
+    "after a release every agent on this box can read it",
+    "bound scope: project/app",
+    "bound author: claude",
+    "bound tainted: false",
+    "bound wsBound: false"
+   ],
+   "text": [
+    "untrusted text",
+    "  bound title (15 bytes, 15 code points)",
+    "    \"Build with make\"",
+    "  bound body (33 bytes, 33 code points)",
+    "    \"Run make test first.\"",
+    "    \"It needs Go.\""
+   ],
+   "footer": [
+    "----------------------------------------",
+    "factId: fact_01JF0000000000000000000000",
+    "decision: release",
+    "after a release every agent on this box can read it",
+    "bound scope: project/app",
+    "bodyHash: 79c384f24b1bb8c9839da9bb64d4d1c0c5634e88dd68fd3d7f0dbf755fef5ce7"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "memory.purge",
+  "p": "{\"agent\":\"\",\"args\":{\"factId\":\"fact_01JF0000000000000000000000\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"bodyHash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"scope\":\"project/app\",\"state\":\"forgotten\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"memory.purge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "memory.purge, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "factId: fact_01JF0000000000000000000000",
+    "bound bodyHash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound scope: project/app",
+    "bound state: forgotten"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "factId: fact_01JF0000000000000000000000",
+    "bound scope: project/app",
+    "bound bodyHash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "prompts": [
+    {
+     "label": "Type yes to approve",
+     "want": "yes"
+    }
+   ]
+  }
+ },
+ {
+  "name": "repo.merge that taints main",
+  "p": "{\"agent\":\"claude\",\"args\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"p\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"dstOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"project\":\"app\",\"srcOid\":\"0123456789abcdef0123456789abcdef01234567\",\"taintsMain\":true},\"chain\":[\"human:boxadmin\",\"agent:claude\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"repo.merge\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":1,\"taskItems\":3,\"traceDeny\":2,\"traceItems\":8},\"taintEpochs\":{\"task:task_01JF0000000000000000000000\":0},\"task\":\"task_01JF0000000000000000000000\",\"trace\":\"trace_01JF0000000000000000000000\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "repo.merge, expires 2026-11-30T01:08:20Z",
+    "agent claude",
+    "task task_01JF0000000000000000000000",
+    "chain human:boxadmin, agent:claude",
+    "quotes by this trace: 8 items, 2 deny"
+   ],
+   "fields": [
+    "p: app",
+    "srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bound project: app",
+    "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "this merge taints main; to avoid it, clear the branch first: agentbox taint review claude",
+    "bound taintsMain: true"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "bound project: app",
+    "bound srcOid: 0123456789abcdef0123456789abcdef01234567",
+    "bound dstOid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "this merge taints main; to avoid it, clear the branch first: agentbox taint review claude",
+    "bound taintsMain: true"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of the source OID",
+     "want": "01234567"
     }
    ]
   }

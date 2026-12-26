@@ -41,7 +41,7 @@ func wayOut(err error, agent, next string) string {
 		what = "'" + te.Root + "'"
 		// cat -v: the agent wrote the names, and du prints a terminal control in one as it is
 		do = "delete what it doesn't need (to find what has the most files, or with --apparent-size in place of --inodes the most KiB: " +
-			"sudo du -ad1 --inodes " + what + " | sort -n | tail | cat -v)"
+			"sudo du -ald1 --inodes " + what + " | sort -n | tail | cat -v)"
 		cmd = "cd / && " + as + " find " + what + " -mindepth 1 -maxdepth 1 -name 'PATTERN' -exec rm -rf {} +"
 	case strings.ContainsFunc(abs, func(r rune) bool { return r < ' ' || r > '~' || strings.ContainsRune(`'"\`, r) }):
 		// a reply's JSON, or a terminal that doesn't decode UTF-8, would show another name than this one

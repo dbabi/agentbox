@@ -326,6 +326,27 @@ func lastRec(t *testing.T, dir string, seg uint64) string {
 	return lines[len(lines)-1]
 }
 
+// clearRec is rootd's INTENT of a taint.clear of subject at epoch, pending op id, as its executor sends it once approver
+// boxadmin's SSH key signed its h (#951); content is what the review read.
+func clearRec(id, subject, content string, epoch int64) string {
+	return fmt.Sprintf(`{"type":"INTENT","opId":%q,"name":"taint.clear","origin":"admin","signer":"boxadmin:ssh","args":{"subject":%q,"contentId":%q},`+
+		`"h":%q,"bound":%s,"sig":{"kind":"ssh","armored":"x"},"taintEpochs":{%q:%d}}`, id, subject, content, h1, clearBound(epoch), subject, epoch)
+}
+
+// clearBound is a taint.clear's bound inputs as its template has them (#949).
+func clearBound(epoch int64) string {
+	return fmt.Sprintf(`{"epoch":%d,"base":"","treeDigest":"%s","controlPaths":0,"controlDigest":"","added":1,"changed":0,"deleted":0,"notShown":0,`+
+		`"gitMoves":0,"commits":0,"report":"","highRisk":0,"mismatch":0,"diff":{"sha256":"%s","len":5}}`, epoch, h1, h2)
+}
+
+// clearID is the pending id of a test's nth clear.
+func clearID(n int) string { return fmt.Sprintf("pnd_01JF00000000000000000C%04d", n) }
+
+// result is rootd's RESULT of op id.
+func result(id, status string) string {
+	return `{"type":"RESULT","opId":"` + id + `","status":"` + status + `"}`
+}
+
 // restoreRec is rootd's INTENT of an undo's workspace.restore of ws from snapshot snap, pending op id, as its executor
 // sends it once approver boxadmin's SSH signature over its h approved it (#360).
 func restoreRec(id, ws, snap string) string {
@@ -375,6 +396,58 @@ func TestRestoreNeedsSignature(t *testing.T) {
 	b.ok(rootdProducer, pk)
 	if r := b.taint(ws); !r.Tainted || r.Epoch != 2 {
 		t.Fatalf("a passkey's signed restore: want epoch 2, got %+v", r)
+	}
+	b.verify()
+}
+
+// #951: only an approver's SSH signature over its h clears a taint, so rootd's INTENT of a taint.clear has every part of it or
+// is BAD_RECORD. Each copy of the good record differs from it in one thing, and the refusal's text is that thing's own; its
+// RESULT finds no op, and no row moves. The good record then clears the same subject.
+func TestClearNeedsSignature(t *testing.T) {
+	b := newBox(t)
+	const ws, snap = "workspace:claude#3", "snap_01M835M8X3M3NJE9SMNZESK3EY"
+	for _, s := range []string{ws, "task:T1", "session:S1", "snap:" + snap, "fact:F1"} {
+		b.ok("proxy", `{"type":"TAINT","subject":"`+s+`","source":"proxy:h.example:443"}`)
+	}
+	good, before := clearRec(clearID(1), ws, snap, 1), b.rows()
+	but := func(old, new string) string { return strings.Replace(good, old, new, 1) }
+	const sig = `,"sig":{"kind":"ssh","armored":"x"}`
+	const unsigned, other, epoch = "signed by an approver's SSH key", "a workspace or a branch", "taintEpochs must bind the subject's epoch"
+	for _, c := range []struct{ name, rec, why string }{
+		{"no sig", but(sig, ""), unsigned},
+		{"no h, bound or sig", but(`,"h":"`+h1+`","bound":`+clearBound(1)+sig, ""), unsigned},
+		{"no signer", but(`"signer":"boxadmin:ssh",`, ""), "a sig needs h and a signer"},
+		{"an admin's login", but(`"boxadmin:ssh"`, `"rootd-admin:root"`), unsigned},
+		{"the admin peer", but(`"boxadmin:ssh"`, `"boxadmin:admin"`), unsigned},
+		{"a passkey's signer", but(`"boxadmin:ssh"`, `"boxadmin:pk:`+h2+`"`), unsigned},
+		{"a passkey's signature", but(sig, `,"sig":{"kind":"webauthn","authenticatorData":"AQ","clientDataJSON":"e30","signature":"AA"}`), unsigned},
+		{"a passkey's signature with a Kind too", but(sig, `,"sig":{"kind":"webauthn","Kind":"ssh"}`), unsigned},
+		{"an op id", but(clearID(1), "op_01JF00000000000000000C0001"), "belong to a pending op's records"},
+		{"no origin", but(`"origin":"admin",`, ""), "an admin op"},
+		{"an agent's origin", but(`"origin":"admin",`, `"origin":"gate",`), "an admin op"},
+		{"no contentId", but(`"contentId":"`+snap+`"`, `"contentId":""`), "with a contentId"},
+		{"a bound key missing", but(`"mismatch":0,`, ""), "/bound/mismatch: missing"},
+		{"a bound key more", but(`"mismatch":0,`, `"mismatch":0,"agent":"claude",`), "/bound/agent: not a bound input"},
+		{"another bound epoch", but(`"bound":{"epoch":1,`, `"bound":{"epoch":2,`), epoch},
+		{"no epoch of the subject", but(`"taintEpochs":{"`+ws+`":1}`, `"taintEpochs":{"task:T1":1}`), epoch},
+		{"a workspace field", but(`"args":`, `"workspace":"`+ws+`","args":`), "only a workspace.restore INTENT names a workspace"},
+		{"a task", clearRec(clearID(1), "task:T1", snap, 1), other},
+		{"a session", clearRec(clearID(1), "session:S1", snap, 1), other},
+		{"a snapshot", clearRec(clearID(1), "snap:"+snap, snap, 1), other},
+		{"a fact", clearRec(clearID(1), "fact:F1", snap, 1), other},
+	} {
+		if r := b.nack(rootdProducer, c.rec, CodeBadRecord); !strings.Contains(r.Detail, c.why) {
+			t.Errorf("%s: refused for %q, want %q", c.name, r.Detail, c.why)
+		}
+		b.nack(rootdProducer, result(clearID(1), "executed"), CodeUnknownOp)
+		b.nack(rootdProducer, result("op_01JF00000000000000000C0001", "executed"), CodeUnknownOp)
+		if got := b.rows(); got != before {
+			t.Fatalf("%s: the rows are\n%s\nwant\n%s", c.name, got, before)
+		}
+	}
+	b.ok(rootdProducer, good)
+	if rep := b.ok(rootdProducer, result(clearID(1), "executed")); rep.Applied == nil || !*rep.Applied || b.taint(ws).Tainted {
+		t.Fatalf("the good record: %+v, and the workspace is %+v", rep, b.taint(ws))
 	}
 	b.verify()
 }

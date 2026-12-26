@@ -1,12 +1,13 @@
 #!/bin/sh
 # agentbox-auditd gates (PLAN.md milestone row 3, ARCHITECTURE.md §9, §5.2 taint fence) on the local QEMU VM.
 #   hack/audit-gate.sh [uefi|bios] [install] [audit]   default: both, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install, then firstboot installs the release that ships auditd, its
 #          producer sockets and rootd, which seals (make release, install.sh, systemd/), from --dev release URLs.
 # audit    on that box, as root: socket owners and modes, SO_PEERCRED; auditd down (stopped, or hung with a producer
 #          waiting) means the test producer's effect never runs; the taint write rules from every producer socket; a
-#          clear only as a rootd admin taint.clear INTENT then RESULT, after which the row stays with its epoch moved;
+#          clear only as a rootd admin taint.clear INTENT that an approver signed, then RESULT, after which the row stays
+#          with its epoch moved;
 #          taint.get names task or session per writer; disk full (fallocate) refuses everything but rootd admin ops, and
 #          taint.clear and agent.remove still run; a torn tail, a backward clock step across UTC midnight, and SIGKILL
 #          at each of the four seal steps (auditd after close and after the seal, rootd's seal after +i and after
@@ -20,6 +21,10 @@
 #          line SHA-256) and writes nothing, also in disk-full mode, after the seal crashes and after the reboot.
 #          #736: an app's CONNECT record is ACKed on the proxy's socket only, with exactly its keys and no taint row, and a
 #          milestone 7 ALERT reason on rootd's only, with exactly its keys.
+#          #951: a taint.clear INTENT with no sig, with no h, bound and sig, with no signer or with an admin's login as its
+#          signer is BAD_RECORD, also as root on rootd.sock, and the signed one then clears the same subject. taint.subject
+#          on rootd.sock and agentboxd.sock says who and what tainted a workspace whose task is gone, also in disk-full
+#          mode; the proxy, keys and git may not ask.
 # Checks print PASS/FAIL to .vm/audit-gate.txt, command output goes to .vm/audit-gate.log; exit 1 on any FAIL. The VM is
 # powered off at the end. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -53,8 +58,12 @@ psend() { _u=$1 _p=$2; shift 2; runuser -u "$_u" -- $A audit send --timeout 20s 
 send() { psend root rootd "$@"; }
 # nack CODE USER PRODUCER JSON: refused with CODE
 nack() { _c=$1; shift; if out=$(psend "$@"); then echo "ACKed: $out"; return 1; fi; echo "$out"; echo "$out" | grep -q "\"code\":\"$_c\""; }
-# row HOLDER SUBJECT TAINTED EPOCH: taint.get on agentboxd.sock shows SUBJECT so
-row() { psend agentbox agentboxd "{\"type\":\"taint.get\",\"holder\":\"$1\"}" | grep -qF "{\"subject\":\"$2\",\"tainted\":$3,\"epoch\":$4}"; }
+# row HOLDER SUBJECT TAINTED EPOCH: taint.get on agentboxd.sock shows SUBJECT so; a tainted one also has since (#951)
+row() { psend agentbox agentboxd "{\"type\":\"taint.get\",\"holder\":\"$1\"}" | grep -q "{\"subject\":\"$2\",\"tainted\":$3,\"epoch\":$4[,}]"; }
+# about USER PRODUCER SUBJECT: what auditd says about SUBJECT on PRODUCER.sock (#951)
+about() { psend "$1" "$2" "{\"type\":\"taint.subject\",\"subject\":\"$3\"}"; }
+# unsigned SED WHY: rootd.sock refuses the INTENT in /run/gate-clear, changed by SED, and says WHY
+unsigned() { nack BAD_RECORD root rootd "$(sed -n "1$1p" /run/gate-clear)" && echo "$out" | grep -q "\"detail\":\"$2\""; }
 newest() { ls $D | grep "^seg-[0-9]*\.jsonl$" | tail -n 1; }
 nsegs() { ls $D | grep -c "^seg-[0-9]*\.jsonl$"; }
 verify() { $A audit verify | tee /run/audit-verify.txt | grep -q "^audit verify: OK"; }
@@ -82,6 +91,7 @@ sc_audit() {
   running || { hack/vm.sh boot >>"$LOG" 2>&1 & }
   wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
   echo 'systemctl is-system-running --wait >/dev/null; : > /run/audit-gate.log' | root >>"$LOG" 2>&1 || :
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   { printf '%s\n' "$guest_lib"; cat <<'EOF'; } | root | tee -a "$OUT"
 check "auditd active as agentbox-audit, PrivateNetwork, no capabilities" '[ "$(systemctl is-active agentbox-auditd.service)" = active ] &&
   [ "$(ps -o user= -p "$(mainpid)")" = agentbox-audit ] && [ "$(systemctl show -P PrivateNetwork agentbox-auditd.service)" = yes ] &&
@@ -146,22 +156,46 @@ check "a producer raises taint; writers register; taint.get names task and sessi
 check "re-taint from another producer keeps the epoch" 'psend agentbox-keys keys "{\"type\":\"TAINT\",\"subject\":\"workspace:a\",\"source\":\"keys\"}" && row task:g1 workspace:a true 1'
 check "an INTENT bound to a moved epoch is NACKed STALE and its effect never runs" 'send "{\"type\":\"INTENT\",\"opId\":\"st-1\",\"name\":\"app.deploy\",\"taintEpochs\":{\"workspace:a\":0}}" && touch /run/gate-eff3; [ ! -e /run/gate-eff3 ] &&
   nack STALE root rootd "{\"type\":\"INTENT\",\"opId\":\"st-1\",\"name\":\"app.deploy\",\"taintEpochs\":{\"workspace:a\":0}}"'
+# #951: the one signed clear of workspace:a. Its INTENT is a violation from the other sockets, is refused with a part of the
+# signature gone, and then clears the subject as it is
+. /tmp/clearrec.sh
+clearrec workspace:a 1 > /run/gate-clear
+I=$(head -n 1 /run/gate-clear) R=$(tail -n 1 /run/gate-clear)
 v0=$(grep -ho "\"type\":\"violation\"" $D/seg-*.jsonl | wc -l)
 for up in agentbox:agentboxd agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do u=${up%%:*} p=${up#*:}
   check "$p.sock: tainted=0 is a violation" 'nack VIOLATION $u $p "{\"type\":\"TAINT\",\"subject\":\"workspace:a\",\"source\":\"s\",\"tainted\":0}"'
   check "$p.sock: an epoch field is a violation" 'nack VIOLATION $u $p "{\"type\":\"TAINT\",\"subject\":\"workspace:a\",\"source\":\"s\",\"epoch\":5}"'
-  check "$p.sock: a taint.clear INTENT is a violation" 'nack VIOLATION $u $p "{\"type\":\"INTENT\",\"opId\":\"evil-$p\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"args\":{\"subject\":\"workspace:a\",\"contentId\":\"c\"},\"taintEpochs\":{\"workspace:a\":1}}"'
+  check "$p.sock: a taint.clear INTENT, signed, is a violation" 'nack VIOLATION $u $p "$I"'
   check "$p.sock: a taint.clear RESULT is a violation" 'nack VIOLATION $u $p "{\"type\":\"RESULT\",\"opId\":\"evil-$p\",\"name\":\"taint.clear\",\"status\":\"executed\"}"'
 done
 check "rootd: a clear that is not an admin op, or a RESULT with no INTENT, is refused" '
-  nack BAD_RECORD root rootd "{\"type\":\"INTENT\",\"opId\":\"cl-0\",\"name\":\"taint.clear\",\"args\":{\"subject\":\"workspace:a\",\"contentId\":\"c\"},\"taintEpochs\":{\"workspace:a\":1}}" &&
+  unsigned "s/\"origin\":\"admin\",//" "taint.clear: an admin op on a workspace or a branch, with a contentId" &&
   nack UNKNOWN_OP root rootd "{\"type\":\"RESULT\",\"opId\":\"cl-none\",\"status\":\"executed\"}" &&
   nack BAD_RECORD root rootd "{\"type\":\"TAINT\",\"subject\":\"workspace:a\",\"source\":\"s\",\"tainted\":0}"'
+check "#951 rootd: a clear that no approver signed is refused: no sig; no h, bound and sig; no signer; an admin's login as its signer" '
+  unsigned "s/,\"sig\":.*/}/" "taint.clear: its h must be signed by an approver.s SSH key" &&
+  unsigned "s/,\"h\":.*/}/" "taint.clear: its h must be signed by an approver.s SSH key" &&
+  unsigned "s/\"signer\":\"gate:ssh\",//" "a sig needs h and a signer" &&
+  unsigned "s/gate:ssh/boxadmin/" "taint.clear: its h must be signed by an approver.s SSH key"'
 check "after every refused clear the subject is still tainted at epoch 1, and 16 violations are logged" 'row task:g1 workspace:a true 1 &&
   [ $(( $(grep -ho "\"type\":\"violation\"" $D/seg-*.jsonl | wc -l) - v0 )) -ge 16 ]'
-check "rootd admin taint.clear: INTENT, then RESULT clears it; the row survives with its epoch moved (2)" '
-  send "{\"type\":\"INTENT\",\"opId\":\"cl-1\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"workspace:a\",\"contentId\":\"snap1\"},\"taintEpochs\":{\"workspace:a\":1}}" &&
-  send "{\"type\":\"RESULT\",\"opId\":\"cl-1\",\"status\":\"executed\"}" | grep -q "\"applied\":true" && row task:g1 workspace:a false 2'
+check "rootd admin taint.clear, signed: INTENT, then RESULT clears it; the row survives with its epoch moved (2)" '
+  send "$I" && send "$R" | grep -q "\"applied\":true" && row task:g1 workspace:a false 2'
+check "#951: auditd then names who cleared it, when, and the content id that the INTENT had" '
+  c=$(sed -n "1s/.*\"contentId\":\"\([^\"]*\)\".*/\1/p" /run/gate-clear) && about root rootd workspace:a |
+  grep "{\"subject\":\"workspace:a\",\"tainted\":false,\"epoch\":2,\"clearedBy\":\"gate:ssh\",\"clearedAt\":[0-9]*,\"contentId\":\"$c\"}"'
+# #951: a workspace that a task wrote after it reached a host, once that task is gone
+send "{\"type\":\"WRITER_ADD\",\"holder\":\"task:g4\",\"workspace\":\"workspace:h\"}" >/dev/null
+psend agentbox-proxy proxy "{\"type\":\"TAINT\",\"subject\":\"task:g4\",\"source\":\"proxy:registry.npmjs.org:443\"}" >/dev/null
+since=$(python3 -c "import sqlite3,sys; print(sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select since from taint where subject='workspace:h'\").fetchone()[0])" $D/taint.db)
+H="{\"ok\":true,\"subject\":{\"subject\":\"workspace:h\",\"tainted\":true,\"epoch\":1,\"source\":\"proxy:registry.npmjs.org:443\",\"since\":$since}}"
+check "#951: asked by rootd or agentboxd, auditd says since when a workspace is tainted and by which host, with its task gone" '
+  send "{\"type\":\"WRITER_DEL\",\"holder\":\"task:g4\"}" && echo "$H" && [ "$(about root rootd workspace:h)" = "$H" ] && [ "$(about agentbox agentboxd workspace:h)" = "$H" ]'
+check "#951: a subject with no row is clean at epoch 0" '
+  [ "$(about root rootd workspace:none)" = "{\"ok\":true,\"subject\":{\"subject\":\"workspace:none\",\"tainted\":false,\"epoch\":0}}" ]'
+for up in agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do u=${up%%:*} p=${up#*:}
+  check "#951 $p.sock: the same question is refused" 'nack NOT_ALLOWED $u $p "{\"type\":\"taint.subject\",\"subject\":\"workspace:h\"}"'
+done
 check "audit verify after the rules" verify
 # #342: a pending op is rootd's to log, and audit.head is rootd's query; rootd's records carry the signed op's keys
 for up in agentbox:agentboxd agentbox-proxy:proxy agentbox-keys:keys agentbox-git:git; do u=${up%%:*} p=${up#*:}
@@ -187,11 +221,13 @@ check "disk full: a producer TAINT is refused DISK_FULL, the reserve is deleted,
   nack DISK_FULL agentbox-proxy proxy "{\"type\":\"TAINT\",\"subject\":\"workspace:z\",\"source\":\"p\"}" && [ ! -e $D/.reserve ] &&
   grep -qF "\"type\":\"alert\"" $D/$(newest) && grep -qF "disk_full" $D/$(newest) && journalctl -u agentbox-auditd.service -b -o cat | grep -q "CRITICAL: disk-full mode"'
 check "#342 disk full: audit.head still names the newest record, the alert, and writes nothing" 'headok && tail -n 1 $D/$(newest) | grep -qF "\"type\":\"alert\""'
+check "#951 disk full: the question about workspace:h gets the same answer" '
+  [ "$(about root rootd workspace:h)" = "$H" ] && [ "$(about agentbox agentboxd workspace:h)" = "$H" ]'
 check "disk full: a non-admin rootd INTENT is refused and its effect never runs" 'send "{\"type\":\"INTENT\",\"opId\":\"df-1\",\"name\":\"app.start\"}" && touch /run/gate-eff4; [ ! -e /run/gate-eff4 ] &&
   nack DISK_FULL root rootd "{\"type\":\"INTENT\",\"opId\":\"df-1\",\"name\":\"app.start\"}"'
-check "disk full: taint.clear (rootd-admin) is ACKed and executes" '
-  send "{\"type\":\"INTENT\",\"opId\":\"cl-2\",\"name\":\"taint.clear\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"subject\":\"workspace:b\",\"contentId\":\"snap2\"},\"taintEpochs\":{\"workspace:b\":1}}" &&
-  send "{\"type\":\"RESULT\",\"opId\":\"cl-2\",\"status\":\"executed\"}" | grep -q "\"applied\":true" && row task:g3 workspace:b false 2'
+check "disk full: a signed taint.clear (rootd-admin) is ACKed and executes" '
+  clearrec workspace:b 1 > /run/gate-clear-b && send "$(head -n 1 /run/gate-clear-b)" &&
+  send "$(tail -n 1 /run/gate-clear-b)" | grep -q "\"applied\":true" && row task:g3 workspace:b false 2'
 check "disk full: agent.remove (rootd-admin) and its writer removal are ACKed, and its effect runs after the ACK" '
   send "{\"type\":\"INTENT\",\"opId\":\"rm-1\",\"name\":\"agent.remove\",\"origin\":\"admin\",\"signer\":\"gate\",\"args\":{\"name\":\"b\"}}" && touch /run/gate-eff5 &&
   send "{\"type\":\"WRITER_DEL\",\"holder\":\"task:g3\"}" "{\"type\":\"RESULT\",\"opId\":\"rm-1\",\"status\":\"executed\"}" && [ -e /run/gate-eff5 ] &&
@@ -208,15 +244,17 @@ systemctl start agentbox-auditd.service
 check "torn tail: auditd starts and ACKs" 'send "{\"type\":\"TAINT\",\"subject\":\"task:torn\",\"source\":\"s\"}" && grep -qF "\"type\":\"torn\"" $D/$(newest)'
 check "audit verify skips the declared torn bytes and passes" 'verify && grep -q "torn bytes .* skipped" /run/audit-verify.txt'
 
-# A backward wall-clock step across UTC midnight: logged, never rotates, never stops ACKs
-timedatectl set-ntp false >/dev/null 2>&1 || :
+# A backward wall-clock step across UTC midnight: logged, never rotates, never stops ACKs. The nightly maintenance's timer is off
+# meanwhile: from a run between 00:00 and 03:00 UTC, the step to the next midnight passes 03:00, and the crashes below would
+# end the maintenance that this starts
+systemctl stop agentbox-maint.timer; timedatectl set-ntp false >/dev/null 2>&1 || :
 now=$(date +%s) s0=$(newest); m=$(( (now / 86400 + 1) * 86400 ))
 date -u -s "@$((m + 30))" >/dev/null
 check "clock 00:00:30 UTC: ACK" 'send "{\"type\":\"TAINT\",\"subject\":\"task:clk1\",\"source\":\"s\"}"'
 date -u -s "@$((m - 30))" >/dev/null
 check "clock stepped back to 23:59:30 UTC: ACK, a clock_step with a negative delta, the same segment" '
   send "{\"type\":\"TAINT\",\"subject\":\"task:clk2\",\"source\":\"s\"}" && [ "$(newest)" = "$s0" ] && grep -F "\"type\":\"clock_step\"" $D/$s0 | grep -q "\"delta_ms\":-"'
-date -u -s "@$(( now + 5 ))" >/dev/null; timedatectl set-ntp true >/dev/null 2>&1 || :
+date -u -s "@$(( now + 5 ))" >/dev/null; timedatectl set-ntp true >/dev/null 2>&1 || :; systemctl start agentbox-maint.timer
 check "audit verify after the clock steps; segments are named by sequence only" 'verify && [ -z "$(ls $D | grep -v -e "^seg-[0-9]\{6,\}\.jsonl$" -e "^taint\.db" -e "^\.reserve$")" ]'
 
 # Crash mid-seal: SIGKILL at each seal step, with 4 KiB segments so records rotate them

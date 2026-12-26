@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS plan gates (#739, milestone 7; ARCHITECTURE.md §2, §3.3, §5.2, Appendix B) on the local QEMU VM, arm64 UEFI, none
+# OS plan gates (#739, milestone 7; ARCHITECTURE.md §2, §3.3, §5.2, Appendix B) on the local QEMU VM, UEFI, none
 # mode, with internet: the Ubuntu archive and Tailscale's repository.
 #   hack/osplan-gate.sh [uefi|bios] [install|lists|plan|reads|admission|maint|fill ...]
 #   default: install lists plan reads admission maint (m7-osplan); fill runs only when named (m7-osplan-fill)
@@ -17,11 +17,15 @@
 #           it sees no process but its own, so no host file through another's /proc/<pid>/root. A unit with the plan
 #           unit's properties opens no socket of any family. The root of each holds /usr and no other dir of the host, with
 #           /usr/local empty, its /etc holds the public files of its mode's list and no other, it sees no terminal, and it
-#           writes only its /tmp and /var/tmp (#877). Without those properties root does all of that.
+#           writes only its /tmp and /var/tmp (#877). Without those properties root does all of that. A debs unit downloads
+#           hello's .deb. In apt's place under agentbox osbuild fetch, a script can't make a btrfs subvolume in the work
+#           dir: Operation not supported (#903). With the unit's properties alone it makes one and sets it read-only, which
+#           rootd can't delete at its next start, as its journal says.
 # plan      a task's os.pkg.install{hello} asks: its plan unit ran, nothing downloaded, and pending get shows each entry's
-#           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. boxadmin's
-#           os plan, with no sudo, binds the same closure in a row that waits for an approver's signature (#740): nothing
-#           is downloaded or built, and no apt output reaches the terminal.
+#           suite and key and each .deb's SHA-512. A word the lists don't hold is INVALID_ARGS at its pointer. A request
+#           that apt can't meet is EFFECT_FAILED: its plan unit is no failed unit, and rootd's log says which apt-get call
+#           failed (#919). boxadmin's os plan, with no sudo, binds the same closure in a row that waits for an approver's
+#           signature (#740): nothing is downloaded or built, and no apt output reaches the terminal.
 # reads     os.generations lists the booted, committed generation; pkg.search gives hello's newest version and suite,
 #           and at most 50 rows, each in its grammar.
 # admission PLAN-6: with os.plan_max_bytes at 256 MiB, texlive-full gets closure_too_large, and a second task's ask of an
@@ -31,9 +35,10 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a taint.clear INTENT every 2 s is ACKed within 1 s. An ACK waits for the disk to flush its cache,
-#           so run this with no other load on the host's disk; the log says how much of the slowest ACK that took. Once
-#           reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes.
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. An ACK waits for the disk to flush its
+#           cache, so run this with no other load on the host's disk; the log says how much of the slowest ACK that took.
+#           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
+#           ask.status doesn't say since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -229,7 +234,27 @@ python3 $PR > $G/probe-root.out 2>&1
 check "  ... without them, root reaches approvald and those sockets, makes those calls, and reads those files" 'cat $G/probe-root.out; grep -qx "43100 connected" $G/probe-root.out && grep -qx "af_unix allowed" $G/probe-root.out &&
   [ "$(grep -c "^unix .* connected$" $G/probe-root.out)" = 3 ] && grep -qx "call io_uring status 0" $G/probe-root.out && ! grep "^call " $G/probe-root.out | grep -v " status 0$" && [ "$(grep -c "^file .* read$" $G/probe-root.out)" = 5 ] &&
   grep -qx "processes the host.s" $G/probe-root.out'
-rm -rf $PR /run/credentials/osplan-gate
+# infetch PROPS COMMAND: COMMAND, split at its spaces, in a unit with the properties in the file PROPS
+infetch() { f=$1 c=$2; set --; while IFS= read -r p; do set -- "$@" -p "$p"; done < $f; systemd-run --quiet --wait --pipe --collect "$@" $c 2>&1; }
+# the work dir and the binary, bound as rootd binds them
+W=$M/os/fetch/gate ID=$(python3 -c "import json; print(json.load(open(\"$M/os/lists/current.json\"))[\"id\"])")
+printf '%s\n' "BindPaths=$W:/tmp/w" "BindReadOnlyPaths=$R/bin/agentbox:/tmp/agentbox" > $G/binds
+mkdir -p $W/state/lists && cp /var/lib/dpkg/status $W/state/status
+{ $A osbuild fetch debs --props; cat $G/binds; printf '%s\n' "BindReadOnlyPaths=$M/os/lists/$ID/etc:/etc/apt" "BindReadOnlyPaths=$M/os/lists/$ID/lists:/tmp/w/state/lists"; } > $G/props-debs
+check "a debs unit downloads hello" 'infetch $G/props-debs "/usr/bin/env /tmp/agentbox osbuild fetch debs --arch $ARCH -- hello" && dpkg-deb -f $W/debs/hello_*.deb Package | grep -qx hello'
+rm -rf $W && mkdir $W
+# a script in apt's place: root makes a subvolume in the work dir, and sets it read-only with a file in it
+printf '#!/bin/sh\nbtrfs subvolume create /tmp/w/sub && touch /tmp/w/sub/f && btrfs property set /tmp/w/sub ro true\n' > /usr/lib/osplan-apt-get
+chmod 755 /usr/lib/osplan-apt-get
+{ cat $G/props $G/binds; echo "BindReadOnlyPaths=/usr/lib/osplan-apt-get:/usr/bin/apt-get"; } > $G/props-sub
+check "what osbuild fetch runs in apt's place can't make a btrfs subvolume in the work dir: Operation not supported" 'infetch $G/props-sub "/usr/bin/env /tmp/agentbox osbuild fetch lists --arch $ARCH" | tee $G/sub.out
+  grep -q "Operation not supported" $G/sub.out && [ -d $W/state/lists/partial ] && [ ! -e $W/sub ]'
+check "  ... with the unit's properties alone, it makes one and sets it read-only" 'infetch $G/props-sub /usr/bin/apt-get; [ "$(btrfs property get $W/sub ro)" = "ro=true" ] && [ -f $W/sub/f ]'
+S=$(date "+%Y-%m-%d %H:%M:%S")
+check "  ... rootd can't delete that one when it starts, and its journal names it" 'systemctl restart agentbox-rootd.service && journalctl --sync &&
+  journalctl -b --since "$S" -o cat --no-pager -u agentbox-rootd.service | grep "os plan: can.t delete a work dir: unlinkat $W/sub/f: read-only file system"'
+btrfs subvolume delete $W/sub && rm -rf $W
+rm -rf $PR /usr/lib/osplan-apt-get /run/credentials/osplan-gate
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
 echo "fails=$fails"
 EOF
@@ -254,10 +279,17 @@ check "  ... its CAS reservation is the .deb's size" '[ "$(sq "select bytes from
 T2=$(tnew ob)
 check "a word the lists don't hold is INVALID_ARGS at its pointer, before any unit" 'u=$(units); rpc ob $T2 os.pkg.install "{\"packages\":[\"hello\",\"no-such-package-x\"]}" > $G/p2.out; cat $G/p2.out;
   grep -q "\"code\":\"INVALID_ARGS\"" $G/p2.out && grep -q "\"pointer\":\"/packages/1\"" $G/p2.out && [ "$(units)" = "$u" ]'
+S=$(date "+%Y-%m-%d %H:%M:%S")
+check "a request that apt can't meet, for two mail servers that conflict, is EFFECT_FAILED, and its plan unit is no failed unit (#919)" '
+  rpc ob $T2 os.pkg.install "{\"packages\":[\"exim4-daemon-light\",\"postfix\"]}" > $G/p3.out; cat $G/p3.out; journalctl --sync
+  journalctl -b --since "$S" -o cat --no-pager -u "osbuild-fetch@plan-*" > $G/p3.log; cat $G/p3.log; grep -q "\"code\":\"EFFECT_FAILED\"" $G/p3.out &&
+  grep -q "^E: " $G/p3.log && ! grep -q "Failed with result" $G/p3.log'
+check "  ... and rootd's log says which apt-get call failed" 'journalctl -b --since "$S" -o cat --no-pager -u agentbox-rootd.service |
+  grep "os.pkg.install: plan: osbuild-fetch@plan-[^ ]*: plan mode, apt-get call 1: exit status 100"'
 check "boxadmin's os plan, with no sudo, runs a plan unit and leaves a row that waits for an approver's signature" 'u=$(units); runuser -u boxadmin -- $A os plan --install hello > $G/rp.out 2> $G/rp.err; cat $G/rp.out $G/rp.err
   sed -n "s/^\(pnd_[0-9A-Z]*\) waits for an approver.s signature: .*/\1/p" $G/rp.out > $G/rp.id; [ -s $G/rp.id ] && [ "$(units)" -gt "$u" ] && [ "$(sq "select state from pending where id=?" $(cat $G/rp.id))" = pending ]'
 check "  ... it binds the closure that the task's ask binds" 'q="select json_extract(bound, \"\$.closureHash\") from pending where id=?"; a=$(sq "$q" $(cat $G/p1.id)) b=$(sq "$q" $(cat $G/rp.id)); echo "$a $b"; [ -n "$a" ] && [ "$a" = "$b" ]'
-check "  ... nothing is downloaded or built, and the OS lock is free" '[ "$(casls)" = "$C0" ] && ! journalctl -b -o cat --no-pager | grep -Eq "^Started osbuild-(fetch@debs|apply@)" && runuser -u boxadmin -- $A os status | tee /dev/stderr | grep -qx "OS lock:     free"'
+check "  ... nothing is downloaded or built, and the OS lock is free" '[ "$(casls)" = "$C0" ] && ! journalctl -b -o cat --no-pager | grep -Eq "^Started osbuild-(fetch@debs|apply@)" && runuser -u boxadmin -- $A os status | tee -a /dev/stderr | grep -qx "OS lock:     free"'
 check "  ... no apt output reached the terminal" '! grep -Eq "^(Get|Hit|Ign|Err|Reading|Building|Fetched|W:|E:)" $G/rp.out $G/rp.err'
 check "the host's apt config, lists and archives did not change" '[ "$(hostapt)" = "$H0" ]'
 sed "s/^/  | /" /tmp/gate-check.log; : > /tmp/gate-check.log
@@ -339,6 +371,7 @@ EOF
   ;;
 fill)
   up
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
@@ -346,7 +379,7 @@ N=$(( $(id -u ag-of) - 70000 ))
 T=$(tnew of)
 # a tainted agent: its workspace tainted on rootd's audit socket, as a CONNECT or a read would
 cat > $G/aud.py <<'P'
-import json, socket, sys, time
+import json, socket, subprocess, sys, time
 def send(rec):
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(30)
@@ -362,24 +395,30 @@ def send(rec):
     return time.monotonic() - t, json.loads(b or b"{}")
 if sys.argv[1] == "taint":
     print(send({"type": "TAINT", "subject": sys.argv[2], "source": "gate"}))
-else: # clears SECONDS: a taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared
+else: # clears SECONDS: a signed taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared
     def flushing():  # the ms the disk has spent flushing its cache since boot: the last field of /proc/diskstats
         return max(int(l.split()[19]) for l in open("/proc/diskstats") if len(l.split()) > 19)
+    sub = "workspace:gatefill"
+    send({"type": "TAINT", "subject": sub, "source": "gate"})
+    epoch = send({"type": "taint.subject", "subject": sub})[1]["subject"]["epoch"]
     end, n, worst, nacks, disk = time.monotonic() + float(sys.argv[2]), 0, 0.0, 0, 0
     while (start := time.monotonic()) < end:
         n += 1
-        op, was = "gate-fill-%d" % n, flushing()
-        dt, r = send({"type": "INTENT", "opId": op, "name": "taint.clear", "origin": "admin", "signer": "gate",
-                      "args": {"subject": "workspace:gatefill", "contentId": "c"}, "taintEpochs": {"workspace:gatefill": 0}})
+        intent = json.loads(subprocess.run(["sh", "-c", '. /tmp/clearrec.sh; clearrec "$@"', "sh", sub, str(epoch)], stdout=subprocess.PIPE, check=True).stdout.splitlines()[0])
+        was = flushing()
+        dt, r = send(intent)
         if dt > worst:
             worst, disk = dt, flushing() - was
         nacks += not r.get("ok")
-        send({"type": "RESULT", "opId": op, "status": "failed", "errorCode": "EFFECT_FAILED"})
+        nacks += not send({"type": "RESULT", "opId": intent["opId"], "status": "failed", "errorCode": "EFFECT_FAILED"})[1].get("ok")
         time.sleep(max(0, start + 2 - time.monotonic()))
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
-check "the agent's task is tainted" 'rpc of $T ask.status "{}" | grep -q "\"tainted\":true"'
+check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
+  s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |
+    sed -n "s/.*\"tainted\":true,\"epoch\":[0-9]*,\"since\":\([0-9]*\)[0-9][0-9][0-9]}.*/\1/p"); echo "auditd: tainted since $s, in seconds"
+  [ -n "$s" ] && grep -q "\"result\":{.*\"taint\":{\"tainted\":true,\"workspaceBound\":[a-z]*}" $G/st.out && ! grep -qE "since|$s|$(date -u -d @$s +%FT%T)" $G/st.out'
 # about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
 # instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
 # 2/0 leave its bound, and so its limit, as they were. agentbox-git owns git/of and writes in it, as the service does:
@@ -416,7 +455,7 @@ echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
 wait $CP
 cat $G/clears.out
-check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{exit !(\$2 > 100 && \$4 < 1.0 && \$6 == 0)}" $G/clears.out'
+check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
 rm -rf $W && rm -f $F
 # the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
 # (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one

@@ -127,7 +127,7 @@ func newGitRig(t *testing.T) *gitRig {
 	t.Cleanup(cancel)
 	go g.s.denyHour.Run(ctx)
 	go g.s.denyTask.Run(ctx)
-	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, flushDeny: g.s.denyTask.Flush, ended: g.s.quoteEnded, query: func(r map[string]any) (*auditReply, error) {
+	g.s.tasks = &tasks{db: db, noWatch: true, cfg: TaskConfig{Now: time.Now}, audit: g.s.audit, flushDeny: g.s.denyTask.Flush, ended: g.s.quoteEnded, query: func(r map[string]any) (*auditReply, error) {
 		b, _ := json.Marshal(r)
 		rep := auditd(b)
 		var ar auditReply
@@ -459,10 +459,10 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if d := denialOf(t, "gh.pr.comment", bad, g.op("gh.pr.comment", bad)); d.Code != "EXFIL_CANARY" || d.By != "floor" {
 		t.Fatalf("canary comment: %s", d.JSON())
 	}
-	for i := 0; i < 50 && !strings.Contains(g.chain(), `"reason":"exfil_canary"`); i++ {
-		time.Sleep(20 * time.Millisecond) // the ALERT record goes out on its own goroutine
+	hits := func(n int) bool { // the ALERT records go out on a goroutine of their own
+		return eventually(func() bool { return strings.Count(g.chain(), `"reason":"exfil_canary"`) == n })
 	}
-	if !strings.Contains(g.chain(), `"subject":"task:`+g.task+`"`) || !strings.Contains(g.chain(), `"reason":"exfil_canary"`) {
+	if !hits(1) || !strings.Contains(g.chain(), `"subject":"task:`+g.task+`"`) {
 		t.Fatalf("no taint or alert: %s", g.chain())
 	}
 	// the canary counts first: an attempt through a remote the agent doesn't have is still an attempt
@@ -471,11 +471,8 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 		t.Fatalf("canary to a missing remote: %s", d.JSON())
 	}
 	// one alert for the task's two hits: the second waits out the hour (F3.13), and audit records each
-	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 2; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "canary") || strings.Count(g.chain(), `"reason":"exfil_canary"`) != 2 {
-		t.Errorf("alerts %v", g.alerts)
+	if !hits(2) || len(g.alerts) != 1 || !strings.Contains(g.alerts[0], "canary") {
+		t.Errorf("alerts %v, chain: %s", g.alerts, g.chain())
 	}
 	pr := map[string]any{"remote": "origin", "head": "refs/heads/agent/claude/x", "base": "main", "title": "t", "body": "b64 " + g.c}
 	if d := denialOf(t, "gh.pr.create", pr, g.op("gh.pr.create", pr)); d.Code != "EXFIL_CANARY" {
@@ -506,10 +503,10 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	if ap["state"] != "failed" || ap["reason"] != "REMOTE_REJECTED:not_found" {
 		t.Fatalf("refused at GitHub: %v", ap)
 	}
-	time.Sleep(100 * time.Millisecond) // the DENY record goes out on its own goroutine
 	// the DENY detail is GitHub's text alone, with no <nil> for the error a refusal doesn't set (#546)
-	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, `"detail":"POST: 404 secret-github-text"`) ||
-		strings.Contains(ch, "LGTM") {
+	const detail = `"detail":"POST: 404 secret-github-text"`
+	eventually(func() bool { return strings.Contains(g.chain(), detail) }) // the DENY record goes out the same way
+	if ch := g.chain(); !strings.Contains(ch, `"errorCode":"REMOTE_REJECTED"`) || !strings.Contains(ch, detail) || strings.Contains(ch, "LGTM") {
 		t.Fatalf("chain: %s", ch)
 	}
 	// the task asks again (F2.18): the stored REMOTE_REJECTED{not_found}, and no new ask; GitHub's text is in no byte of
@@ -1711,8 +1708,12 @@ func TestTaskAlertRecordsBounded(t *testing.T) {
 	if r := g.s.pushReport(request{Task: other, Repo: "claude/app", Refs: push.Refs}); r["ok"] != true || r["tainted"] != true || taints(ref) != 1 {
 		t.Fatalf("another tainted task's push to it: %v, %d TAINTs of it", r, taints(ref))
 	}
-	for _, r := range []map[string]any{{"type": "INTENT", "opId": "op_clear", "name": "taint.clear", "origin": "admin", "signer": "boxadmin:ssh",
-		"args": map[string]any{"subject": ref, "contentId": oidA}, "taintEpochs": map[string]any{ref: 1}}, {"type": "RESULT", "opId": "op_clear", "status": "executed"}} {
+	id, sum := ids.New(ids.Pending), strings.Repeat("0", 64)
+	for _, r := range []map[string]any{{"type": "INTENT", "opId": id, "name": "taint.clear", "origin": "admin", "signer": "boxadmin:ssh",
+		"args": map[string]any{"subject": ref, "contentId": oidA}, "taintEpochs": map[string]any{ref: 1}, "h": sum, "sig": map[string]any{"kind": "ssh", "armored": "x"},
+		"bound": map[string]any{"epoch": 1, "base": "", "treeDigest": "", "controlPaths": 0, "controlDigest": "", "added": 0, "changed": 0, "deleted": 0,
+			"notShown": 0, "gitMoves": 0, "commits": 0, "report": "", "highRisk": 0, "mismatch": 0, "diff": map[string]any{"sha256": sum, "len": 0}}},
+		{"type": "RESULT", "opId": id, "status": "executed"}} {
 		if err := g.s.audit(r); err != nil {
 			t.Fatal(err)
 		}

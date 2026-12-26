@@ -18,6 +18,7 @@ import (
 
 	"agentbox/internal/broker/brokertest"
 	"agentbox/internal/ids"
+	"agentbox/internal/keys"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
 )
@@ -66,7 +67,7 @@ func TestAttach(t *testing.T) {
 		return nil
 	}
 	// a box with no broker installed: the session's sockets are skipped, as on one without the proxy or keys
-	tk := &tasks{db: db, audit: logAudit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
+	tk := &tasks{db: db, audit: logAudit, query: auditAnswers, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())},
 		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
 	s := &server{db: db, tasks: tk, audit: logAudit, cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
 		Alert: func(_, m string) error { alerts = append(alerts, m); return nil }}}
@@ -310,7 +311,7 @@ func TestAttach(t *testing.T) {
 
 	// auditd down: no session, no block left behind, and (#210) an ack the INTENT never recorded accepts nothing
 	os.WriteFile(filepath.Join(p.Workspace, "CLAUDE.md"), []byte("planted"), 0o644)
-	cur, _ := attach.Controls(p)
+	cur, _ := attach.Controls(t.Context(), p)
 	changed, _ := attach.ControlChanges(db, "at", cur)
 	s.audit = func(map[string]any) error { return io.ErrUnexpectedEOF }
 	cli, srv = pair(t)
@@ -408,6 +409,119 @@ func TestAttachSessionSockets(t *testing.T) {
 	}
 }
 
+// #370: a claude and a bash session use the agent's saved Claude login. keys gets its hash, the session starts without the
+// gateway token, and its first line says which credential is in use, as every session's does. The token is in no
+// argument, variable, record or line. Saving a login makes no session ask for an acknowledgement. A codex session has no
+// use for it. A login that can't be used refuses the attach: it never goes on with the box's key. A copy of the login in
+// the workspace blocks tasks, also one of a login that was removed since, until it is gone.
+func TestAttachWithLogin(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	s, home, out := loginRig(t)
+	f := &fakeSvcs{}
+	fr := &fakeRunner{}
+	s.cfg.Attach, s.cfg.Tasks = fr, TaskConfig{Cgroup: filepath.Join(s.cfg.AttachRoot, "cg")}
+	s.tasks = &tasks{db: s.db, cfg: TaskConfig{Accounts: anyAccount{Name: "claude", GID: uint32(os.Getgid())}, Svc: f.call,
+		MakeDir: func(string, string, uint32) error { return nil }}}
+	ws, file := attach.AgentPaths(s.cfg.AttachRoot, "claude", "").Workspace, filepath.Join(home, task.LoginFile)
+	var sess attach.Session
+	fr.run = func(x attach.Session) error { sess = x; return nil }
+	attachWith := func(cli string) string {
+		t.Helper()
+		f.reset()
+		sess = attach.Session{}
+		c, srv := pair(t)
+		done := make(chan struct{})
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: cli}, nil)
+			srv.Close()
+			close(done)
+		}()
+		b, _ := io.ReadAll(c)
+		c.CloseWrite()
+		<-done
+		if text := fmt.Sprint(string(b), sess, f.log(), f.logins, out); strings.Contains(text, "MADEUP") {
+			t.Errorf("a %s attach shows a byte of the login", cli)
+		}
+		return string(b)
+	}
+	// check runs an attach that must use login, or the box's key if it is ""
+	check := func(cli, login string) {
+		t.Helper()
+		got := attachWith(cli)
+		line := credentialLine(attach.LoginRow{}, false)
+		var hashes []string
+		if login != "" {
+			l, _, err := attach.SavedLogin(s.db, home, "claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			line, hashes = credentialLine(l, true), []string{"keys " + keys.LoginHash(login)}
+		}
+		if _, after, _ := strings.Cut(got, "}\n"); !strings.HasPrefix(after, line) || !strings.Contains(got, "token scan: clean") {
+			t.Errorf("a %s attach: %q, want the line %q", cli, got, line)
+		}
+		if !slices.Equal(f.logins, hashes) || slices.Contains(sess.Argv, "--login") != (login != "") ||
+			slices.Contains(sess.Env, "ANTHROPIC_AUTH_TOKEN="+task.LLMKey) != (login == "") {
+			t.Errorf("a %s attach: keys got %q, argv %q, env %q", cli, f.logins, sess.Argv, sess.Env)
+		}
+	}
+	op := func(r request) {
+		t.Helper()
+		r.Name = "claude"
+		if rep := adminOp(s, r); rep["ok"] != true {
+			t.Fatalf("%s: %v", r.Op, rep)
+		}
+	}
+	check("claude", "")
+	os.WriteFile(file, []byte(`{"token":"`+loginA+`"}`), 0o600) // a file that attach login didn't write is no login
+	check("claude", "")
+	for _, tok := range []string{loginA, loginB} {
+		op(request{Op: "attach.login", Value: ptr(tok)})
+		for _, cli := range attach.LoginCLIs {
+			check(cli, tok)
+		}
+		check("codex", "")
+	}
+	for what, spoil := range map[string]func(){
+		"gone":    func() { os.Remove(file) },
+		"swapped": func() { os.WriteFile(file, []byte(`{"token":"`+loginA+`"}`), 0o600) },
+		"broken":  func() { os.WriteFile(file, []byte(loginB), 0o600) },
+	} {
+		spoil()
+		for _, cli := range attach.LoginCLIs {
+			got := attachWith(cli)
+			if !strings.HasPrefix(got, `{"error":`) || !strings.Contains(got, "agentbox attach login --agent claude") || !strings.Contains(got, "agentbox attach logout --agent claude") ||
+				len(f.log()) != 0 || sess.ID != "" {
+				t.Errorf("a %s attach with its login %s: %q, calls %q", cli, what, got, f.log())
+			}
+		}
+		if b, on, _ := attach.Blocked(s.db, "claude"); on {
+			t.Fatalf("a refused attach left a block: %+v", b)
+		}
+		op(request{Op: "attach.login", Value: ptr(loginB)})
+	}
+	check("bash", loginB)
+
+	// the session copies its login into the workspace, and the person logs out
+	leak := filepath.Join(ws, "notes.md")
+	fr.run = func(attach.Session) error { return os.WriteFile(leak, []byte("export X="+loginB+"\n"), 0o644) }
+	if got := attachWith("bash"); !strings.Contains(got, "1 workspace file(s) hold a session-home token") || !strings.Contains(got, "tasks blocked") {
+		t.Errorf("a login in the workspace: %q", got)
+	}
+	op(request{Op: "attach.logout"})
+	if rep := s.rescan("claude", false); rep["blocked"] != true {
+		t.Errorf("a rescan after the logout: %v", rep)
+	}
+	os.Remove(leak)
+	if rep := s.rescan("claude", false); rep["blocked"] != false {
+		t.Errorf("a rescan of the clean workspace: %v", rep)
+	}
+	fr.run = func(x attach.Session) error { sess = x; return nil }
+	check("claude", "")
+}
+
 // #210: systemd-run's exit is no proof that the session ended (a lost user bus, a killed client). After every Run,
 // rootd stops the session's unit and checks its cgroup. One that still has processes keeps the attach_live block with
 // no token scan, alerts, and keeps the session a writer of the workspace. Once the cgroup is gone, attach rescan drops
@@ -432,7 +546,7 @@ func TestAttachSessionNotGone(t *testing.T) {
 		f.add(strings.TrimSpace("audit " + r["type"].(string) + " " + st))
 		return nil
 	}
-	tk := &tasks{db: db, audit: logAudit, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())}, Svc: f.call,
+	tk := &tasks{db: db, audit: logAudit, query: auditAnswers, cfg: TaskConfig{Accounts: anyAccount{Name: "at", GID: uint32(os.Getgid())}, Svc: f.call,
 		MakeDir: func(string, string, uint32) error { return nil }}}
 	var alerts []string
 	cgRoot := filepath.Join(root, "cg")
@@ -656,7 +770,8 @@ func (ctxRunner) Stop(string, string) error                         { return nil
 
 // #464: a session idle at its prompt writes nothing, so no failed output write tells rootd that its admin is gone.
 // rootd ends the session once the admin's connection hangs up, and the clean token scan lifts the block. A half-close,
-// which agentbox attach makes when its stdin ends, ends input only: the session runs on.
+// which agentbox attach makes when its stdin ends, ends input only: the session runs on. An attach with no session yet ends
+// too.
 func TestAttachHangUp(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
@@ -705,6 +820,9 @@ func TestAttachHangUp(t *testing.T) {
 		if l, _ = r.ReadString('\n'); !strings.Contains(l, `"ok":true`) {
 			t.Fatalf("attach: %q", l)
 		}
+		if c, _ := r.ReadString('\n'); c != credentialLine(attach.LoginRow{}, false) {
+			t.Fatalf("before the session's first byte: %q", c)
+		}
 		b := make([]byte, 2)
 		if _, err := io.ReadFull(r, b); err != nil || string(b) != "$ " {
 			t.Fatalf("no prompt: %q %v", b, err)
@@ -741,6 +859,21 @@ func TestAttachHangUp(t *testing.T) {
 	<-done
 	if b, on, _ := attach.Blocked(db, "at"); on {
 		t.Fatalf("the block stands after the clean token scan: %+v", b)
+	}
+
+	// #920: so does the attach that waits for another control-path check of the agent to end, and no session starts
+	defer s.checks.lock("at")()
+	cli, srv := pair(t)
+	done = make(chan struct{})
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	cli.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait for a control-path check outlived its admin's connection by 10 s")
+	}
+	if b, on, _ := attach.Blocked(db, "at"); on || len(ended) > 0 {
+		t.Fatalf("after it: block %+v, %d sessions", b, len(ended))
 	}
 }
 
@@ -783,23 +916,29 @@ func TestAttachFenced(t *testing.T) {
 	}
 }
 
-// #757: an attach before the box has a task image for the agent is refused with task_image_pending, before the session
-// blocks the agent's tasks or registers a writer.
+// An attach before the box has a task image for the agent is refused with task_image_pending (#757), and one on a kernel
+// that no agent may start on with kernel_stale (#116), before the session blocks the agent's tasks or registers a writer.
 func TestAttachImagePending(t *testing.T) {
 	r := newImageRig(t, "claude")
 	quickStop(t, os.Getuid(), os.Getgid())
-	fr := &fakeRunner{run: func(attach.Session) error { t.Error("an attach ran with no image"); return nil }}
+	fr := &fakeRunner{run: func(attach.Session) error { t.Error("a refused attach ran"); return nil }}
 	s := &server{db: r.db, tasks: r.t, audit: r.t.audit, cfg: Config{AttachRoot: t.TempDir(), Attach: fr}}
-	cli, srv := pair(t)
-	go func() {
-		s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: "bash"}, nil)
-		srv.Close()
-	}()
-	out, _ := io.ReadAll(cli)
-	if !strings.Contains(string(out), `"reason":"task_image_pending"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), "agentbox status") {
-		t.Errorf("got %s", out)
-	}
-	if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 {
-		t.Errorf("a refused attach left block %+v, %v, records %v", b, err, r.recs())
+	for _, tc := range []struct{ kernel, reason, has string }{
+		{"", "task_image_pending", "agentbox status"},
+		{"no agent starts until agentbox os update", "kernel_stale", "agentbox os update"},
+	} {
+		r.t.kernel = func() string { return tc.kernel }
+		cli, srv := pair(t)
+		go func() {
+			s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: "bash"}, nil)
+			srv.Close()
+		}()
+		out, _ := io.ReadAll(cli)
+		if !strings.Contains(string(out), `"reason":"`+tc.reason+`"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), tc.has) {
+			t.Errorf("%s: got %s", tc.reason, out)
+		}
+		if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 {
+			t.Errorf("%s: a refused attach left block %+v, %v, records %v", tc.reason, b, err, r.recs())
+		}
 	}
 }

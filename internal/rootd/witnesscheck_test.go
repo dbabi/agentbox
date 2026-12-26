@@ -204,7 +204,34 @@ func recsOf(r *rig, task, typ string, want int) []map[string]any {
 func TestWitnessAlert(t *testing.T) {
 	r := newRig(t)
 	defer func(w time.Duration) { taintWait = w }(taintWait)
-	taintWait = 100 * time.Millisecond
+	taintWait = time.Minute // so a busy machine answers in time: only the slow read below runs into its bound
+	// what each taint read answers. It is in place before the first stop, whose drain goes on after it and asks too
+	q := r.t.query
+	dirty := &auditReply{OK: true}
+	dirty.View = &struct {
+		Subjects []taintSubject `json:"subjects"`
+	}{Subjects: []taintSubject{{"task:x", true, 1}}}
+	late := make(chan struct{})
+	defer close(late)
+	var qmu sync.Mutex
+	qmode := ""
+	setMode := func(m string) { qmu.Lock(); qmode = m; qmu.Unlock() }
+	r.t.query = func(m map[string]any) (*auditReply, error) { // a slow read outlives its stop, so the mode is read under qmu
+		qmu.Lock()
+		mode := qmode
+		qmu.Unlock()
+		if m["type"] == "audit.head" { // the outbox's question: the records go out in each mode
+			mode = ""
+		}
+		switch mode {
+		case "failed":
+			return nil, errors.New("auditd down")
+		case "slow":
+			<-late
+			return dirty, nil
+		}
+		return q(m)
+	}
 	forged := ids.New(ids.Denial) + " repo.push ASK_DENIED floor"
 	title := func(id string) [2]string {
 		return [2]string{"agentbox: gate mismatch, task " + id, "Run agentbox task show --task " + id + " on the box."}
@@ -249,31 +276,13 @@ func TestWitnessAlert(t *testing.T) {
 		t.Fatalf("a tainted task: alerts %v, records %v", outboxed(t, r.db), r.recs())
 	}
 	// a taint read that fails, and a tainted answer slower than taintWait, count as clean
-	q := r.t.query
-	dirty := &auditReply{OK: true}
-	dirty.View = &struct {
-		Subjects []taintSubject `json:"subjects"`
-	}{Subjects: []taintSubject{{"task:x", true, 1}}}
-	var qmu sync.Mutex
-	qmode := ""
-	setMode := func(m string) { qmu.Lock(); qmode = m; qmu.Unlock() }
-	r.t.query = func(m map[string]any) (*auditReply, error) { // a slow read outlives its stop, so the mode is read under qmu
-		qmu.Lock()
-		mode := qmode
-		qmu.Unlock()
-		switch mode {
-		case "failed":
-			return nil, errors.New("auditd down")
-		case "slow":
-			time.Sleep(400 * time.Millisecond)
-			return dirty, nil
-		}
-		return q(m)
-	}
 	for _, mode := range []string{"failed", "slow"} {
 		id, write := witnessTask(t, r)
 		write(forged)
 		setMode(mode)
+		if mode == "slow" {
+			taintWait = 100 * time.Millisecond
+		}
 		r.t.stop(id, "completed")
 		setMode("")
 		if alerts(id) != 1 {

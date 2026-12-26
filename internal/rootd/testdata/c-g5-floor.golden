@@ -23,8 +23,8 @@ ask.quote clean: run
 ask.quote tainted: run
 ask.status clean: run
 ask.status tainted: run
-bus.agents.list clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-bus.agents.list tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
+bus.agents.list clean: run; no executor in this release: FLOOR_NEVER{never_available}
+bus.agents.list tainted: run; no executor in this release: FLOOR_NEVER{never_available}
 bus.inbox.ack clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
 bus.inbox.ack tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
 bus.inbox.read clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
@@ -62,11 +62,11 @@ gh.pr.create tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cl
 gh.pr.read clean: run
 gh.pr.read tainted: run
 memory.forget clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-memory.forget tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.forget tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; agentboxd runs it, not built in this release: UNKNOWN_OP
 memory.read clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
 memory.read tainted: run; agentboxd runs it, not built in this release: UNKNOWN_OP
 memory.write clean: run; agentboxd runs it, not built in this release: UNKNOWN_OP
-memory.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}; agentboxd runs it, not built in this release: UNKNOWN_OP
+memory.write tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; agentboxd runs it, not built in this release: UNKNOWN_OP
 net.allow_domain clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
 net.allow_domain tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 os.generations clean: run
@@ -94,8 +94,8 @@ repo.push clean, it brings in a tainted push's commits: ask (tainted_commits): N
 repo.push tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 system.info clean: run
 system.info tainted: run
-workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
-workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}; no executor in this release: FLOOR_NEVER{never_available}
+workbench.add_package clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli}
+workbench.add_package tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli}
 workspace.restore clean: ask (always): NEEDS_SIGNATURE {reason signed, channel cli_or_phone}
 workspace.restore tainted: ask (tainted): NEEDS_SIGNATURE {reason tainted, channel cli_or_phone}
 workspace.snapshot clean: run

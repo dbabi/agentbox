@@ -446,7 +446,7 @@ func TestStopRecordsKept(t *testing.T) {
 	up := func(b bool) { r.mu.Lock(); r.auditUp = b; r.mu.Unlock() }
 	up(false)
 	r.reset()
-	r.t.probeFailed(id, "route") // agentboxd's task.stop{probe}
+	r.t.keepStop(request{Task: id, Probe: "route"}) // agentboxd's task.stop{probe}
 	if rep := r.t.stop(id, "failed"); rep["ok"] != true {
 		t.Fatalf("stop: %v", rep)
 	}
@@ -485,7 +485,7 @@ func TestStopRecordsKept(t *testing.T) {
 		t.Fatalf("start: %v", rep)
 	}
 	restarted.auditLater(map[string]any{"type": "BOGUS"})
-	restarted.probeFailed(id, "route")
+	restarted.keepStop(request{Task: id, Probe: "route"})
 	restarted.stop(id, "failed")
 	queued := func() (n int) { r.db.QueryRow(`SELECT count(*) FROM audit_outbox`).Scan(&n); return }
 	for i := 0; i < 100 && (len(r.recs()) < 3 || queued() > 2); i++ {
@@ -529,6 +529,20 @@ func TestRunAsBounded(t *testing.T) {
 	want := "--uid=70001 --wait --collect --quiet -p RuntimeMaxSec=4 -p TimeoutStopSec=1 -E HOME=/h podman rm task-x"
 	if got := strings.Join(strings.Fields(string(b)), " "); got != want {
 		t.Fatalf("systemd-run %s\nwant         %s", got, want)
+	}
+}
+
+// #950: a dispatch waits longer than the 60 s that agentboxd gives task.start in it (cmd/agentbox, forwardWait) and the
+// 10 s that it gives each of its two writes to state.db (internal/gate, storeWait), so agentboxd's answer comes first. So
+// does a setup, which starts a task too (#132). Any other call to a service has 60 s.
+func TestSvcWait(t *testing.T) {
+	for _, call := range []string{"dispatch", "setup"} {
+		if d := svcWait(map[string]any{"call": call}); d < 85*time.Second {
+			t.Errorf("a %s waits %v", call, d)
+		}
+	}
+	if d := svcWait(map[string]any{"call": "revoke"}); d != time.Minute {
+		t.Errorf("a revoke waits %v", d)
 	}
 }
 

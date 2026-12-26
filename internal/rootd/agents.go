@@ -90,6 +90,7 @@ func (s *server) agentOp(r request) reply {
 		}
 	} else if a, apps, err = s.retire(name); err == nil {
 		s.forget(name)
+		s.stopBenches(name) // a build holds files in the store that the OS half deletes (#758)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
 		if _, perr := s.proxyPurge(name); perr != nil {
 			log.Printf("agent.remove %s: %v; its cache is deleted anyway", name, perr)
@@ -103,8 +104,9 @@ func (s *server) agentOp(r request) reply {
 			oerr = fmt.Errorf("%v; the agent is retired, so agent remove can't retry the teardown: systemctl start %s, any later agent add or remove, or a reboot redoes it",
 				oerr, accounts.Unit)
 		}
-		err = errors.Join(lerr, oerr, s.gitRetire(a)) // the repos move once the OS half has killed the agent's tasks
-		s.keysRetire(a)                               // and so does the spend: none of them reserves after it
+		// the repos move and the tasks' rows go once the OS half has killed the agent's tasks
+		err = errors.Join(lerr, oerr, s.gitRetire(a), s.gateRetire(a))
+		s.keysRetire(a) // and so does the spend: none of them reserves after it
 	}
 	if err == nil {
 		s.refreshShares() // §6.3: the day shares are recomputed at agent.add and agent.remove
@@ -135,8 +137,14 @@ func (s *server) agentOp(r request) reply {
 }
 
 // retire is agent.remove's transaction, which retires the agent's live apps with it (#746) and queues their teardowns
-// (retireApps, #752). It returns those apps too.
+// (retireApps, #752). It returns those apps too. The agent's saved Claude login goes first (#370): the OS half keeps
+// session-home in the archive, and no login may stay there.
 func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, err error) {
+	s.loginMu.Lock() // an attach.login that waits here then finds no agent
+	defer s.loginMu.Unlock()
+	if err := attach.RemoveLogin(s.db, attach.AgentPaths(s.attachRoot(), name, "").SessionHome, name); err != nil {
+		return ag, nil, fmt.Errorf("the agent's saved Claude login was not deleted, so the agent stays: %s", escaped(err.Error()))
+	}
 	if apps, err = accounts.ListApps(s.db); err != nil {
 		return ag, nil, err
 	}
@@ -150,8 +158,8 @@ func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, er
 
 // retireRows is the part of agent.remove in the retire's transaction: the agent's remotes rows and their standing push
 // policies go, and so does its cache alert window (#471), the triage setting that names it with the triage rows no
-// task started yet (#755) and what rootd.db holds of its apps (dropApps), and its open asks end denied, as a task's do
-// when it ends other than completed (§4.2 step 6).
+// task started yet (#755), what rootd.db holds of its apps (dropApps), its workbench images (#758) and its last
+// devcontainer import (#132), and its open asks end denied, as a task's do when it ends other than completed (§4.2 step 6).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
 		if err := dropApps(tx, `owner=?1`, name); err != nil {
@@ -165,6 +173,11 @@ func retireRows(name string) func(*sql.Tx) error {
 		}
 		if _, err := tx.Exec(`DELETE FROM cache_alerts WHERE agent=?`, name); err != nil {
 			return err
+		}
+		for _, table := range []string{"workbench_images", "workbench_imports"} {
+			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE agent_n IN (SELECT n FROM ids WHERE kind='agent' AND name=?)`, name); err != nil {
+				return err
+			}
 		}
 		if err := triageRetire(tx, name); err != nil { // #755
 			return err
@@ -226,10 +239,26 @@ func (s *server) gitRetire(a accounts.Agent) error {
 	return nil
 }
 
+// gateRetire has agentboxd end removed agent a's open tasks in its own databases (agent.retire, #950), so none of them
+// waits for an agent that is gone.
+func (s *server) gateRetire(a accounts.Agent) error {
+	if s.tasks == nil || s.tasks.cfg.Svc == nil {
+		return nil
+	}
+	rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N})
+	if err == nil && rep["ok"] != true {
+		err = fmt.Errorf("%v", rep["error"])
+	}
+	if err != nil {
+		return fmt.Errorf("agentboxd did not end the tasks of %s#%d: %v; the next agent add %s asks it again, and is refused while it can't", a.Name, a.N, err, a.Name)
+	}
+	return nil
+}
+
 // leftovers is agent.add's step before a new agent takes a removed agent's name: the removed agent's list and
-// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-keys and
-// agentbox-git retire its spend and move its repos if its removal could not. An active agent of the name is a rerun
-// that repairs it, so nothing of its own goes.
+// go.private patterns that a cut removal left are deleted and logged, the egress dir synced, and agentbox-keys,
+// agentbox-git and agentboxd retire its spend, move its repos and end its tasks if its removal could not. An active
+// agent of the name is a rerun that repairs it, so nothing of its own goes.
 func (s *server) leftovers(name string) error {
 	old, err := s.removedOf(name)
 	if err != nil || old.N == 0 {
@@ -250,7 +279,7 @@ func (s *server) leftovers(name string) error {
 		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
 	}
 	s.keysRetire(old)
-	return s.gitRetire(old)
+	return errors.Join(s.gitRetire(old), s.gateRetire(old))
 }
 
 // removedOf is the newest removed agent of name, whose leftovers an add of the name clears first, or none (N 0). An

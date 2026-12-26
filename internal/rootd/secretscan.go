@@ -56,18 +56,45 @@ var errTooManyHits = fmt.Errorf("the scan stopped at %d hits", secrets.MaxHits)
 // scanTimeout bounds one scan: task.start runs it within agentboxd's 60 s wait for rootd (a var: a test lowers it).
 var scanTimeout = 45 * time.Second
 
-// scanArgv is the transient unit the scan runs in, built like agentbox-depcheck@ (§2): a dynamic uid that can read the
-// workspace (CAP_DAC_READ_SEARCH and nothing else) but not write it, no network namespace but loopback, and a root of
-// only the binary and the workspace.
+// scanArgv is the transient unit the scan runs in: a sandbox that can read the workspace (CAP_DAC_READ_SEARCH and nothing
+// else) but not write it.
 func scanArgv(root, exe, ws string) []string {
+	return sandboxArgv(root, exe, scanTimeout, []string{"CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "AmbientCapabilities=CAP_DAC_READ_SEARCH",
+		"BindReadOnlyPaths=" + ws + ":/ws", "MemoryMax=1G"}, "secretscan", "--dir", "/ws", "--stdin")
+}
+
+// sandboxArgv is a transient unit that runs exe, the agentbox binary, with args, built like agentbox-depcheck@ (§2): a
+// dynamic uid, no network namespace but loopback, a root of only the binary and what props bind, and the capabilities and
+// the memory that props name.
+func sandboxArgv(root, exe string, limit time.Duration, props []string, args ...string) []string {
 	argv := []string{"systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec"}
-	for _, p := range []string{"DynamicUser=yes", "PrivateNetwork=yes", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
-		"AmbientCapabilities=CAP_DAC_READ_SEARCH", "NoNewPrivileges=yes", "RootDirectory=" + root, "MountAPIVFS=yes",
-		"BindReadOnlyPaths=" + exe + ":/agentbox", "BindReadOnlyPaths=" + ws + ":/ws", "MemoryMax=1G",
-		"RuntimeMaxSec=" + strconv.Itoa(int(scanTimeout.Seconds()))} {
+	for _, p := range append([]string{"DynamicUser=yes", "PrivateNetwork=yes", "NoNewPrivileges=yes", "RootDirectory=" + root, "MountAPIVFS=yes",
+		"BindReadOnlyPaths=" + exe + ":/agentbox", "RuntimeMaxSec=" + strconv.Itoa(int(limit.Seconds()))}, props...) {
 		argv = append(argv, "-p", p)
 	}
-	return append(argv, "/agentbox", "secretscan", "--dir", "/ws", "--stdin")
+	return append(append(argv, "/agentbox"), args...)
+}
+
+// sandboxRoot makes root, such a unit's empty root, with what the unit mounts on: the dirs more too. It returns the binary
+// that the unit binds there.
+func sandboxRoot(root string, more ...string) (exe string, err error) {
+	// chmod after mkdir: rootd's UMask=0077 would leave them 0700, and the unit's uid could not enter its own root
+	for _, d := range append([]string{"", "var", "proc", "sys", "dev", "tmp", "var/tmp"}, more...) {
+		p, mode := filepath.Join(root, d), os.FileMode(0o755)
+		if strings.HasSuffix(d, "tmp") {
+			mode = 0o777 | os.ModeSticky
+		}
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			return "", err
+		}
+	}
+	if f, err := os.OpenFile(filepath.Join(root, "agentbox"), os.O_CREATE|os.O_RDONLY, 0o755); err == nil {
+		f.Close()
+	}
+	return os.Executable()
 }
 
 // scanInput is the scan unit's stdin (secrets.ReadInput): the box's key, then the canary hashes. On stdin, not argv:
@@ -82,23 +109,7 @@ func scanInput(key []byte, canaries []string) string {
 func runSecretScan(control string) func(Account, []byte, []string) ([]secrets.Hit, int, error) {
 	return func(acct Account, key []byte, canaries []string) ([]secrets.Hit, int, error) {
 		root := filepath.Join(control, "secretscan-root")
-		// chmod after mkdir: rootd's UMask=0077 would leave them 0700, and the scan's uid could not enter its own root
-		for _, d := range []string{"", "ws", "var", "proc", "sys", "dev", "tmp", "var/tmp"} {
-			p, mode := filepath.Join(root, d), os.FileMode(0o755)
-			if strings.HasSuffix(d, "tmp") {
-				mode = 0o777 | os.ModeSticky
-			}
-			if err := os.MkdirAll(p, 0o755); err != nil {
-				return nil, 0, err
-			}
-			if err := os.Chmod(p, mode); err != nil {
-				return nil, 0, err
-			}
-		}
-		if f, err := os.OpenFile(filepath.Join(root, "agentbox"), os.O_CREATE|os.O_RDONLY, 0o755); err == nil {
-			f.Close()
-		}
-		exe, err := os.Executable()
+		exe, err := sandboxRoot(root, "ws")
 		if err != nil {
 			return nil, 0, err
 		}

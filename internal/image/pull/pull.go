@@ -5,7 +5,6 @@
 package pull
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -20,7 +19,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -31,16 +29,16 @@ import (
 
 	"agentbox/internal/fw"
 	"agentbox/internal/image"
+	"agentbox/internal/rootd/fetchunit"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/seccomp"
 )
 
-// A unit's fixed paths, in its own /tmp (PrivateTmp): the layout it writes, the agentbox binary it runs, and the file
-// it names a typed refusal in.
+// A unit's fixed paths, in its own /tmp (PrivateTmp): the layout it writes, and the agentbox binary it runs.
 const (
 	UnitWork = "/tmp/w"
 	unitExe  = "/tmp/agentbox"
-	Refusal  = "refused.json"
 )
 
 // User is the unit's user (sysusers.d/agentbox.conf): not root, which could add an approver at once
@@ -64,8 +62,9 @@ const Timeout = 20 * time.Minute
 // Props are the unit's properties (#173): its own user and no capability; agentbox's state, rootd's sockets and
 // systemd's private socket out of view, and no AF_UNIX socket at all; IPv4 and IPv6 only, never to a private range but
 // resolved's stub, or, on a test box, the one gate registry test names (an IP literal and port). RestrictAddressFamilies=
-// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876). No pull
-// starts while the quota fence is up: it writes inside 2/0 (quota.FenceAssert).
+// filters socket(2) only (systemd.exec(5)), so io_uring, which makes sockets too (@aio), is refused (#876). The command
+// takes btrfs's ioctls away with seccomp(2), which @system-service leaves out. No pull starts while the quota fence is up:
+// it writes inside 2/0 (quota.FenceAssert).
 func Props(test string) []string {
 	allow := "127.0.0.53"
 	if ap, err := netip.ParseAddrPort(test); err == nil {
@@ -75,7 +74,7 @@ func Props(test string) []string {
 		"NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
 		"ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "ProtectProc=invisible",
 		"RestrictSUIDSGID=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes",
-		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallArchitectures=native", "UMask=0077",
+		"SystemCallFilter=@system-service", "SystemCallFilter=~@aio", "SystemCallFilter=seccomp", "SystemCallArchitectures=native", "UMask=0077",
 		"InaccessiblePaths=/var/lib/agentbox -/etc/agentbox /run/agentbox /run/agentbox-rootd /run/agentbox-rootd-approve /run/systemd/private -/run/dbus",
 		"RestrictAddressFamilies=AF_INET AF_INET6",
 		"IPAddressDeny=" + strings.Join(append(append([]string{}, fw.Private4...), fw.Private6...), " "), "IPAddressAllow=" + allow,
@@ -129,63 +128,39 @@ func (u Unit) Argv() ([]string, error) {
 	return append(a, "--", u.Ref.String()), nil
 }
 
-// RunUnit runs u and waits for it. Its error holds systemd-run's words, never the registry's, which stay in the journal.
+// RunUnit runs u and waits for it. A pull that failed is a *fetchunit.Failed with the pull's own error, and its code if
+// that is a typed refusal.
 func RunUnit(ctx context.Context, u Unit) error {
 	argv, err := u.Argv()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout+30*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	var out capped
-	c.Stdout, c.Stderr = &out, &out
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("osbuild-pull@%s: %v: %q", u.ID, err, bytes.TrimSpace(out.b))
-	}
-	return nil
+	return fetchunit.Run(ctx, Timeout, argv, u.Work)
 }
 
-type capped struct{ b []byte }
-
-func (c *capped) Write(p []byte) (int, error) {
-	if room := 4096 - len(c.b); room > 0 {
-		c.b = append(c.b, p[:min(len(p), room)]...)
-	}
-	return len(p), nil
-}
-
-// Run is `agentbox osbuild pull` in its unit: the pull into /tmp/w, with the system's roots.
+// Run is `agentbox osbuild pull` in its unit: the pull into /tmp/w, with the system's roots. First it takes the services'
+// filter (§2 Common hardening): a subvolume made in the pull dir could lie outside 2/0, and rootd can't delete the files
+// of a read-only one (#903).
 func Run(ref, arch, test string) error {
+	if _, _, err := seccomp.InstallService(); err != nil {
+		return fetchunit.End(UnitWork, "", err)
+	}
+	return run(ref, arch, test, UnitWork, nil)
+}
+
+// run pulls ref into dir, and ends the unit's command there.
+func run(ref, arch, test, dir string, roots *x509.CertPool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout-fetchunit.Grace)
+	defer cancel()
 	r, err := image.ParseRef(ref)
 	if err == nil {
 		err = TestRegistry(test)
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = newClient(arch, test, roots).pull(ctx, r, dir)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
-	defer cancel()
-	return run(ctx, r, arch, test, UnitWork, nil)
-}
-
-// run pulls r into dir, and on a typed refusal writes its code in refused.json there, for rootd's reply.
-func run(ctx context.Context, r image.Ref, arch, test, dir string, roots *x509.CertPool) error {
-	err := newClient(arch, test, roots).pull(ctx, r, dir)
-	if code, ok := image.IsRefused(err); ok {
-		b, _ := json.Marshal(map[string]string{"code": code, "detail": trunc(err.Error(), 1024)})
-		if werr := os.WriteFile(filepath.Join(dir, Refusal), b, 0o600); werr != nil {
-			return errors.Join(err, werr)
-		}
-	}
-	return err
-}
-
-func trunc(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
+	code, _ := image.IsRefused(err)
+	return fetchunit.End(dir, code, err)
 }
 
 // The media types a pull asks for: OCI only.

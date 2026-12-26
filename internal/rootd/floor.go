@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -761,6 +762,7 @@ var executors = map[string]executor{
 	"ask.batch": batchOp{}, // its members, in order, each through its own (#358)
 	// their binder plans the closure (#739); their effect builds it as a generation and reboots into its trial (#29)
 	"os.pkg.install": osPkg{"os.pkg.install"}, "os.pkg.remove": osPkg{"os.pkg.remove"},
+	"workbench.add_package": benchAdd{}, // plans on the agent's image (#758), and builds the next one of it
 	// a new generation with one unit enabled or disabled, and a kept one, each booted as a trial the same way (#743)
 	"os.unit.enable": osUnitOp{"enable"}, "os.unit.disable": osUnitOp{"disable"}, "os.rollback": osRollback{},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
@@ -789,6 +791,7 @@ type bindCtx struct {
 	receipt time.Time   // the request's, a submit's only: a deploy's bind ends by receipt + 50 s (#747)
 	// os.plan's (#740): apt's --reinstall, and AGENTBOX_TEST_OS_PROTECTED's leave to change protected packages
 	reinstall, protected bool
+	agent                string // whose workbench a human's request is for (workbench.plan, #758); row names an ask's
 }
 
 // skipped reports a check quote mode skips, and whether this is quote mode.
@@ -971,11 +974,12 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 }
 
 // boundOf is gb as op's P binds it (#347): exactly the bound keys of op's registry template, none left out, so the
-// renderer places each one (§5.4). dstOid is "" while main doesn't exist.
+// renderer places each one (§5.4). dstOid is "" while main doesn't exist. taintsMain, whether the merge taints main, is
+// for the approver alone: "" until rootd finds it out (#959), and Recheck doesn't compare it.
 func boundOf(op string, gb git.Bound) map[string]any {
 	all := map[string]any{"remote": gb.Remote, "remoteUrl": gb.URL, "ghNodeId": gb.NodeID, "visibility": gb.Visibility, "project": gb.Project,
 		"oid": gb.OID, "ref": gb.Ref, "base": gb.Base, "number": gb.Number, "marker": gb.Marker, "bodySha256": gb.BodyHash, "srcOid": gb.SrcOID,
-		"dstOid": gb.DstOID}
+		"dstOid": gb.DstOID, "taintsMain": ""}
 	o, _ := ops.Lookup(op)
 	b := map[string]any{}
 	for _, f := range o.Fields {
@@ -1153,13 +1157,13 @@ func (k *keyLocks) lockWithin(key string, d time.Duration) (unlock func()) {
 	if d <= 0 {
 		return nil
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	return k.take(key, t.C)
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return k.take(key, ctx.Done())
 }
 
-// take takes key's lock, or nothing once give fires: a nil give never does.
-func (k *keyLocks) take(key string, give <-chan time.Time) (unlock func()) {
+// take takes key's lock, or nothing once give closes: a nil give never does.
+func (k *keyLocks) take(key string, give <-chan struct{}) (unlock func()) {
 	k.mu.Lock()
 	if k.m == nil {
 		k.m = map[string]*keyLock{}

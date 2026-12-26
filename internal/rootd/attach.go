@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,11 +116,11 @@ func (s *server) rescan(agent string, ack bool) reply {
 
 // changes is attach status --changes (#210): every control path that agent's next attach would name, quoted as its
 // refusal quotes them, and the digest that attach takes in --ack-control-changes. A refusal names at most 50 of them.
-func (s *server) changes(agent string) reply {
+func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) reply {
 	if !agentRe.MatchString(agent) {
 		return reply{"ok": false, "error": "bad agent name"}
 	}
-	cur, err := attach.Controls(attach.AgentPaths(s.attachRoot(), agent, ""))
+	cur, err := s.controls(agent, attach.AgentPaths(s.attachRoot(), agent, ""), gone)
 	var changed []string
 	if err == nil {
 		changed, err = attach.ControlChanges(s.db, agent, cur)
@@ -132,6 +133,24 @@ func (s *server) changes(agent string) reply {
 		rep["digest"] = attach.Digest(changed, cur)
 	}
 	return rep
+}
+
+// controls is attach.Controls for agent, once no other check of it runs: the agent picks how much a check reads and holds
+// (#920). The wait and the check end when gone says that whoever asked for them is.
+func (s *server) controls(agent string, p attach.Paths, gone func(done <-chan struct{}) bool) (map[string]string, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if gone != nil {
+		go func() {
+			if gone(ctx.Done()) {
+				cancel()
+			}
+		}()
+	}
+	if unlock := s.checks.take(agent, ctx.Done()); unlock != nil {
+		defer unlock()
+	}
+	return attach.Controls(ctx, p) // an error at once if the wait ended
 }
 
 // quoted is each name in names quoted with strconv.QuoteToASCII: the agent picks them, and no byte of one can then
@@ -198,12 +217,13 @@ func (s *server) rescanTask(b attach.BlockRow, ack bool) reply {
 
 // openSession gives attach session id of agent the proxy's and keys' socket dirs and registers it with both (§2.1,
 // §4.2, #90), as task.start does a task: the dirs' group is the agent's account's, and keys gets a trace rootd mints, so
-// the session has its own trace cap. It is in the live set before the registers, so a broker that restarts meanwhile
-// rebinds it (task.list_live). A service that is not installed is skipped, its dir still made. So is one whose register
-// is refused or gets no answer within sessionSvcWait: the session runs without that socket, as a task does while a
-// broker is down (§10), and missing names each such register for the admin's screen (#531). A dir that can't be made
-// closes the session's sockets again, and fails.
-func (t *tasks) openSession(id, agent string) (missing []string, err error) {
+// the session has its own trace cap. keys also gets login, the hash of the Claude login the session uses, or "" (#370).
+// The session is in the live set before the registers, so a broker that restarts meanwhile rebinds it (task.list_live). A
+// service that is not installed is skipped, its dir still made. So is one whose register is refused or gets no answer
+// within sessionSvcWait: the session runs without that socket, as a task does while a broker is down (§10), and missing
+// names each such register for the admin's screen (#531). A dir that can't be made closes the session's sockets again,
+// and fails.
+func (t *tasks) openSession(id, agent, login string) (missing []string, err error) {
 	if t == nil {
 		return nil, nil // no task registry (tests): no broker either
 	}
@@ -211,7 +231,7 @@ func (t *tasks) openSession(id, agent string) (missing []string, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent %s: %v", agent, err)
 	}
-	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace)}
+	l := liveRow{Task: id, Agent: agent, Trace: ids.New(ids.Trace), Login: login}
 	t.sessions.Store(id, l)
 	for _, svc := range attach.Svcs {
 		if err := t.cfg.MakeDir(task.SockDir(svc, id), task.SvcUser[svc], acct.GID); err != nil {
@@ -221,6 +241,9 @@ func (t *tasks) openSession(id, agent string) (missing []string, err error) {
 		req := map[string]any{"call": "register", "task": id, "agent": agent}
 		if svc == "keys" {
 			req["trace"] = l.Trace
+			if login != "" {
+				req["login"] = login
+			}
 		}
 		rep, err := t.sessionSvc(svc, req)
 		if errors.Is(err, ErrNoSvc) {

@@ -21,7 +21,7 @@ The two title lines come from the demo shell's startup file, and the `#` lines a
 ### demo.gif: a sealed task and a signed egress grant
 
 1. **The first frame** says what agentbox is, and that this runs on a QEMU VM.
-2. **A sealed task.** `agentbox task new --agent demo --cli sh` starts a task of agent `demo`. It runs in a container with no network, no capabilities and no credentials. `--cli sh` runs the task's prompt, `probe.sh`, as a shell script, in place of an agent CLI. The box keeps only a hash of a task's output, so the script writes what it prints to a file in its workspace. `sudo cat -v` reads that file on the box, and `-v` shows any control character in it as text.
+2. **A sealed task.** `agentbox task new --agent demo --cli sh` starts a task of agent `demo`. It runs in a container with no network, no capabilities and no credentials. `--cli sh` runs the task's prompt, `probe.sh`, as a shell script, in place of an agent CLI. The script writes what it prints to a file in its workspace, since the recording is older than `agentbox task result`, which prints a task's answer. `sudo cat -v` reads that file on the box, and `-v` shows any control character in it as text.
    - `ip -br addr` shows only the loopback interface.
    - The model key slot, `ANTHROPIC_API_KEY`, holds the task's canary: a fake key, a decoy that works nowhere. A push or a GitHub write that carries it is refused. A real key would stay in the keys broker, outside the container. This box has none.
    - The canary has the shape of a real Anthropic key, so `cut -c1-50` cuts it short. A secret scanner would take the whole key for a leaked one.
@@ -73,7 +73,7 @@ agg rendered the GIFs, and ffmpeg made the MP4s from the GIFs. Each pause over 2
 
 Before it records, the script sets up these things. The recordings do not show them.
 
-- On the box: a `PATH` line at the top of the admin's `~/.bashrc`, so `agentbox` runs by name. A stock box keeps the binary at `/var/lib/agentbox/current/bin/agentbox`, which is not on the `PATH`. For fallback.gif, the same line in root's `~/.bashrc`.
+- On the box: a `PATH` line at the top of the admin's `~/.bashrc`, so `agentbox` runs by name. The release in the recordings put no `agentbox` on the `PATH`. A box does that itself now. For fallback.gif, the same line in root's `~/.bashrc`.
 - For demo.gif and undo.gif: `AGENTBOX_TEST_CLI=sh` in a drop-in for agentboxd, and a restart of agentboxd. Then a new agent `demo`, made with `agentbox agent add --name demo`. If the box has an agent `demo` from an earlier recording, the script removes it first. For undo.gif, the agent's three files, written as the agent's own user.
 - For fallback.gif: if demo.gif or undo.gif left the test CLI's drop-in, the script removes it and restarts agentboxd.
 - On the Mac: the `agentbox` CLI for macOS from the box's own release, checked with minisign. An ssh config that names the VM `box`. A small `ssh` first on the `PATH` reads it, as a `Host box` entry in `~/.ssh/config` would. `AGENTBOX_BOX=box`, and `AGENTBOX_KEY` set to the approver key's file, so `agentbox approve` needs no flags. A `HOME` of its own, so the heads file that `agentbox approve` writes is new. That `HOME` holds `probe.sh` and `fetch.sh`.

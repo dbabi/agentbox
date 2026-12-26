@@ -59,8 +59,8 @@ Built:
 - The socket layout as code (milestone 3). `agentbox sockets check` compares every socket and directory on the box with it.
 - Agent accounts (milestone 4). `agentbox agent add` makes one Linux account per agent, with its own uid, sub-id range, disk quota and limits.
 - Task containers (milestone 4). `agentbox task new` runs each task in a disposable rootless podman container with no network, no capabilities, a seccomp profile and a fresh home. Nothing but the workspace, the agent's git repos on the box and its read-only Go module cache reaches the next task.
-- The task image (milestone 7). Each box builds it offline, from inputs the signed release pins: Claude Code, Codex, opencode, a headless browser and common developer tools. [Architecture](Architecture.md#the-task-image) explains it.
-- Interactive sessions (milestone 4). `agentbox attach` opens a session with a separate, persistent home. Planted hooks don't run in it, and its output is filtered.
+- The task image (milestone 7). Each box builds it offline, from inputs the signed release pins: Claude Code, Codex, opencode, a headless browser and common developer tools. [Architecture](Architecture.md#the-task-image) explains it. An agent can ask for more Ubuntu packages, which you sign, and the box [adds them to that agent's image](Architecture.md#adding-packages-to-an-agents-image). You can also take the packages and setup commands from [a repo's `devcontainer.json`](Architecture.md#starting-from-a-devcontainerjson).
+- Interactive sessions (milestone 4). `agentbox attach` opens a session with a separate, persistent home. Planted hooks don't run in it, and its output is filtered. Claude Code there can use [your own Claude login](Architecture.md#your-own-claude-login).
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
 - The git service (milestone 5). It hosts each agent's git repos on the box and holds the GitHub token. Each write to GitHub waits for your signature. [Git and GitHub](Git-and-GitHub.md) explains it.
@@ -73,12 +73,10 @@ Not built yet:
 - Automatic security updates. Today a package changes only when someone asks for it. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
-Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on CI's amd64 Linux runners.
-Most gates ran on an arm64 UEFI VM with Secure Boot on.
-Some gates also ran on an amd64 legacy BIOS VM.
-The milestone 2 and 3 gates ran in `none` mode only: on arm64 UEFI, and on amd64 BIOS in a weekly CI job.
-The milestone 4, 5 and 6 gates ran in `none` mode on arm64 UEFI. The keys broker's also ran in `tpm2` mode, and the pinned dialing gate also on amd64 BIOS, in CI.
-On amd64 UEFI, the install, OS changes, the keys broker and apps across a reboot have run, on a test branch only.
+Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
+Every gate ran on an amd64 UEFI VM with Secure Boot on. Two checks fail there, because the runner is slow: one of the audit log ([#878](https://github.com/dbabi/agentbox/issues/878)) and decide's ([#983](https://github.com/dbabi/agentbox/issues/983)).
+Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
+The milestone 2 to 6 gates ran in `none` mode only, except the keys broker's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.
 
 ## Pages

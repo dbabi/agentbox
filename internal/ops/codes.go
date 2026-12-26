@@ -47,7 +47,8 @@ const (
 // CodeDef is one row of the table. Msg is one fixed sentence; its only placeholders are {op}, {id}, {channel},
 // {time}, {limit} and {afterMs}, filled from grammar-checked slots. Slots lists the slots beyond the common ones (op,
 // subject, rule) that a denial of this code may carry. Remedy and Admin are static per code; Whats may override the
-// remedy kind per what through WhatRemedy, and Msg, where it names another cause, through WhatMsg.
+// remedy kind per what through WhatRemedy, Admin through WhatAdmin, and Msg, where it names another cause, through
+// WhatMsg.
 type CodeDef struct {
 	Name       string
 	Next       Next // when the denial carries no what (or one not in Whats)
@@ -59,6 +60,7 @@ type CodeDef struct {
 	Remedy     []RemedyKind
 	WhatRemedy map[string][]RemedyKind
 	WhatMsg    map[string]string
+	WhatAdmin  map[string]string
 	Admin      string // the human command of a human remedy
 	AfterMs    int    // the fixed retry or poll delay, when the code has one
 	Note       string // the docs column
@@ -111,7 +113,8 @@ var (
 	rop       = []RemedyKind{RemOp}
 )
 
-// CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order. Milestone 7 appends whats only (#736).
+// CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order. Milestones 7 and 8 append whats only
+// (#736, #949).
 var CodeTable = []CodeDef{
 	{Name: "INVALID_ARGS", Next: Fix, By: gateFloor, HTTP: 400, Msg: "{op} has an invalid argument: fix the field named in remedy.",
 		Slots: []string{slotExpect}, Remedy: rfix, Note: "`field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:`"},
@@ -139,8 +142,10 @@ var CodeTable = []CodeDef{
 			"a local push's ref update lines (#439): `ref_updates` over 4096 of them, or a tainted task's once its pushes tainted 4096 refs (#770), " +
 			"`ref_update_bytes` over the bytes 4096 take (413); " +
 			"`snapshots_task`: a task's workspace.snapshot count, `workspace.snapshots_task` (#30)"},
-	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar"}, HTTP: 409, Msg: "{op} is refused by a bus limit.", // cedar: hop-limit (§7)
-		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone},
+	// cedar: hop-limit; floor: rootd checks the limits of a bus.task.send; gate: a cancel (§7)
+	{Name: "BUS_REFUSED", Next: Stop, By: []string{"gate", "cedar", "floor"}, HTTP: 409, Msg: "{op} is refused by a bus limit.",
+		Whats: ws(Stop, "hop", "children", "cycle", "deadline", "parent_ended", "not_cancelable"), Slots: []string{slotWhat}, Remedy: rnone,
+		WhatMsg: map[string]string{"not_cancelable": "{op}: TaskNotCancelableError: the task has ended."}},
 	{Name: "LEASE_HELD", Next: Retry, By: []string{"gate"}, HTTP: 409, Msg: "The lease is held; retry after {afterMs} ms.",
 		Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000, Note: "`afterMs` 30000; never names the holder"},
 	{Name: "NEEDS_SIGNATURE", Next: Wait, By: floorOnly, HTTP: 202,
@@ -174,7 +179,8 @@ var CodeTable = []CodeDef{
 	{Name: "FLOOR_NEVER", Next: Stop, By: floorOnly, HTTP: 403, Msg: "{op} is never allowed on this box.",
 		Whats: ws(Stop, "protected_package", "protected_unit", "exposure_443", "vendor_host", "never_available", "kernel_floor"), Slots: []string{slotWhat},
 		Remedy: rnone, WhatMsg: map[string]string{"protected_package": "{op} needs a package change that this box never allows.",
-			"protected_unit": "{op} of this unit is never allowed on this box."},
+			"protected_unit": "{op} of this unit is never allowed on this box.",
+			"kernel_floor":   "{op} to this generation is never allowed on this box: its kernel is too old."},
 		Note: "`protected_package`: an OS closure the protected floor refuses, whose entries only the DENY record names (#126); " +
 			"`protected_unit`: a unit the protected floor keeps as it is, or an alias of one (#743); " +
 			"`never_available`: an op this floor never runs (no effect in this release, or one the gate should have refused); " +
@@ -205,15 +211,17 @@ var CodeTable = []CodeDef{
 		Remedy: rop},
 	{Name: "NESTED_SUBVOLUME", Next: Human, By: floorOnly, HTTP: 409, Msg: "The workspace holds a nested subvolume, so {op} is refused.",
 		Remedy: rhuman, Admin: "agentbox workspace check", Note: "name kept from §4.1"},
-	{Name: "AUDIT_UNAVAILABLE", Next: Retry, By: []string{"floor", "proxy", "keys", "git"}, HTTP: 503,
+	{Name: "AUDIT_UNAVAILABLE", Next: Retry, By: []string{"floor", "proxy", "keys", "git", "gate"}, HTTP: 503,
 		Msg: "The audit log is unavailable; retry after {afterMs} ms.", Slots: []string{slotAfterMs}, Remedy: rretry, AfterMs: 30000,
 		Note: "auditd down or in disk-full mode"},
 	{Name: "EGRESS_NOT_ALLOWLISTED", Next: Ask, By: resolveBy, HTTP: 403, Msg: "This host:port is not on your egress list.",
-		Whats: []What{w("deputy_host", Human), w("session", Stop), w("app", Fix)}, Slots: []string{slotWhat}, Remedy: rop,
-		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone, "app": rfix}, Admin: "agentbox egress allow",
-		WhatMsg: map[string]string{"session": "An interactive session reaches only its model, and no egress list applies to it."},
+		Whats: []What{w("deputy_host", Human), w("session", Stop), w("app", Fix), w("chain", Stop)}, Slots: []string{slotWhat}, Remedy: rop,
+		WhatRemedy: map[string][]RemedyKind{"deputy_host": rhuman, "session": rnone, "app": rfix, "chain": rnone}, Admin: "agentbox egress allow",
+		WhatMsg: map[string]string{"session": "An interactive session reaches only its model, and no egress list applies to it.",
+			"chain": "An agent above this task may not reach this host:port, so this task may not either."},
 		Note: "remedy `net.allow_domain{host, port}`, CLI; for a deputy host, `human{agentbox egress allow}`; `session`: a CONNECT on an attach session's socket to any host but an LLM vendor's, with no remedy (#90); " +
-			"`app`: an app's CONNECT to a host its manifest's egress list doesn't hold, fixed by a deploy that lists it (#750)"},
+			"`app`: an app's CONNECT to a host its manifest's egress list doesn't hold, fixed by a deploy that lists it (#750); " +
+			"`chain`: a host that this task's agent may reach and an agent above it in the chain may not, with no remedy (#953)"},
 	{Name: "EGRESS_WRONG_ROUTE", Next: Fix, By: []string{"proxy"}, HTTP: 400, Msg: "Wrong route for this request.",
 		Whats: ws(Fix, "llm_vendor", "plain_http"), Slots: []string{slotWhat, slotExpect}, Remedy: rfix, Note: "`llm_vendor` (use `:8081`), `plain_http`"},
 	{Name: "EGRESS_NAME_REJECTED", Next: Stop, By: resolveBy, HTTP: 403, Msg: "This name does not resolve to a public address.",
@@ -225,17 +233,22 @@ var CodeTable = []CodeDef{
 		Whats: ws(Retry, "timeout", "refused", "blocked"), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry, AfterMs: 10000,
 		Note: "504 for `timeout`, 502 for `refused` (a reset) and `blocked` (any other failure, such as no route, an ICMP unreachable or prohibited reply, or a local refusal). A SYN that nft drops is a `timeout` after the 10 s budget, never `blocked`: TCP sends it again (#290)"},
 	{Name: "KEYS_REQUEST_REJECTED", Next: Human, By: []string{"keys"}, HTTP: 403, Msg: "The LLM request has a field this box does not allow.",
-		Note: "400 with the vendor's wording for `beta_header` (`capability_rejected: beta_header:<value>`) and a `field` outside the schema, so Claude Code retries without them (#18)",
+		Note: "400 with the vendor's wording for `beta_header` (`capability_rejected: beta_header:<value>`) and a `field` outside the schema, so Claude Code retries without them (#18); " +
+			"`login`: a Claude login on a task's socket, on another session's or to another vendor, or a request without the login on the socket of a session that has one (#370)",
 		Whats: cat(ws(Fix, "max_tokens", "server_tool", "dropped_field"),
-			ws(Human, "endpoint", "field", "block_type", "tool_type", "url_field", "source_type", "beta_header", "model")),
+			ws(Human, "endpoint", "field", "block_type", "tool_type", "url_field", "source_type", "beta_header", "model", "login")),
 		Slots: []string{slotWhat, slotLimit}, Remedy: rhuman,
+		WhatMsg:    map[string]string{"login": "A Claude login works only in an attach session of the agent it was saved for, and Anthropic requests from that session take no other credential."},
 		WhatRemedy: map[string][]RemedyKind{"max_tokens": rfix, "server_tool": rfix, "dropped_field": rfix}, Admin: "agentbox task show"},
 	{Name: "KEYS_BUDGET", Next: Human, By: []string{"keys"}, HTTP: 429, Msg: "Your LLM budget is spent.", Whats: ws(Human, "agent", "trace"),
 		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "own day share or trace only"},
 	{Name: "KEYS_UPSTREAM", Next: Retry, By: []string{"keys"}, HTTP: 502, Msg: "The LLM vendor could not be reached.",
-		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
-		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman}, Admin: "agentbox secret set", AfterMs: 10000,
-		Note: "504 for `timeout`, also when nft drops the SYN (#290); `reflect`: the vendor's reply held the injected key, raw or encoded; none of it reached the task (#18)"},
+		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect", "login")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
+		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman, "login": rhuman}, Admin: "agentbox secret set",
+		WhatAdmin: map[string]string{"login": "agentbox attach login"}, AfterMs: 10000,
+		WhatMsg: map[string]string{"login": "Anthropic refused this session's Claude login; make a new one with claude setup-token and save it with agentbox attach login."},
+		Note: "504 for `timeout`, also when nft drops the SYN (#290); `reflect`: the vendor's reply held the injected key or the session's login, raw or encoded; none of it reached the task (#18); " +
+			"`login`: the vendor's 401 or 403 for the login of an attach session, human{agentbox attach login} (#370)"},
 	{Name: "BROKER_UNAVAILABLE", Next: Retry, By: []string{"forwarder"}, HTTP: 503, Msg: "A box service is unavailable; retry after {afterMs} ms.",
 		Whats: ws(Retry, "gate", "egress", "llm", "git"), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry, AfterMs: 5000,
 		Note: "also a gate reply that fails the in-task check"},

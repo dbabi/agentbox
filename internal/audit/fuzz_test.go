@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,19 +78,68 @@ func fakeServer(tb testing.TB, dir string, segmentBytes int64) *Server {
 	return s
 }
 
+// m8Seeds are records of milestone 8, which auditd takes from agentboxd in this order (#949): the two that are only
+// logged, then an op of agentboxd with its text hashed, and its RESULT. TestHandleSeeds shows that it takes them.
+var m8Seeds = []string{
+	`{"type":"BUS_STRIP","task":"task_01JF0000000000000000000000","op":"bus.task.send","count":2}`,
+	`{"type":"PAD_OVERRUN","op":"bus.task.get","code":"NOT_FOUND_OR_NOT_OWNED","ms":7}`,
+	`{"type":"INTENT","opId":"op_01JF0000000000000000000001","name":"memory.write","agent":"a","args":{"scope":"agent/a","title":{"sha256":"` +
+		strings.Repeat("4", 64) + `","len":9},"body":{"sha256":"` + strings.Repeat("5", 64) + `","len":40}},"taintEpochs":{}}`,
+	`{"type":"RESULT","opId":"op_01JF0000000000000000000001","name":"memory.write","status":"executed","outputs":{"id":` +
+		`"fact_01JF0000000000000000000000","state":"active","bound":false}}`,
+}
+
+// clearSeed is a workspace's TAINT, its signed clear (#951), whose RESULT is line 2, and the question what it is now, all of
+// them rootd's.
+var clearSeed = []string{
+	`{"type":"TAINT","subject":"workspace:claude#3","source":"proxy:h.example:443"}`,
+	clearRec(clearID(1), "workspace:claude#3", "snap_01M835M8X3M3NJE9SMNZESK3EY", 1),
+	result(clearID(1), "executed"),
+	`{"type":"taint.subject","subject":"workspace:claude#3"}`,
+}
+
+// tainted are the subjects that s has tainted.
+func tainted(tb testing.TB, s *Server) map[string]bool {
+	m := map[string]bool{}
+	rows, err := s.db.Query("SELECT subject FROM taint WHERE tainted")
+	for err == nil && rows.Next() {
+		var sub string
+		err = rows.Scan(&sub)
+		m[sub] = true
+	}
+	if err == nil {
+		err = closeRows(rows)
+	}
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return m
+}
+
+func TestHandleSeeds(t *testing.T) {
+	s := fakeServer(t, t.TempDir(), 4096)
+	for _, l := range m8Seeds {
+		if rep := s.Handle("agentboxd", 1000, 42, []byte(l)); !rep.OK {
+			t.Errorf("%s: %+v", l, rep)
+		}
+	}
+}
+
 // FuzzHandle sends a short history of request lines (one per input line; sel[i] picks line i's producer) to a fresh
 // auditd, so a crasher holds every line that built the state it needs (writers, subjects, ops, rotation) and replays
-// the same way under go test. After every line the chain must still verify.
+// the same way under go test. After every line the chain must still verify, and no subject may be clean that was tainted
+// before it, unless it is rootd's RESULT and its reply says applied (#951).
 func FuzzHandle(f *testing.F) {
 	producers := []string{rootdProducer, "agentboxd", "proxy", "taskrun", "keys"}
 	seeds := []string{
 		`{"type":"TAINT","subject":"task:T1","source":"connect:example.com"}`,
 		`{"type":"WRITER_ADD","subject":"workspace:a","holder":"task:T1"}`,
 		`{"type":"SUBJECT_ADD","subject":"session:s1"}`,
-		`{"type":"INTENT","opId":"op1","name":"taint.clear","origin":"admin","args":{"subject":"workspace:a","contentId":"c"},"taintEpochs":{"workspace:a":0}}`,
-		`{"type":"RESULT","opId":"op1","status":"executed"}`,
+		clearSeed[1],
+		clearSeed[2],
 		`{"type":"taint.get","holder":"task:T1"}`,
-		`{"type":"op.get","opId":"op1"}`,
+		clearSeed[3],
+		`{"type":"op.get","opId":"` + clearID(1) + `"}`,
 		`{"type":"DENY","id":"dn_01JF0000000000000000000000","code":"EGRESS_NOT_ALLOWLISTED","by":"proxy","subject":{"host":"x.example","port":443},"count":1,"first":1,"last":1}`,
 		`{"type":"TAINT","subject":"task:T1","tainted":0,"epoch":3}`,
 		`{"type":"open"}`,
@@ -118,12 +168,29 @@ func FuzzHandle(f *testing.F) {
 		`{"type":"TAINT","subject":"task:task_01JF0000000000000000000000","source":"connect:example.com"}`,
 		`{"type":"LLM","task":"task_01JF0000000000000000000000","agent":"a","vendor":"local","requestTainted":true}`,
 	}
+	// #949: a record with a key more, one that counts nothing, and an INTENT whose signer only rootd may name
+	for _, l := range append(slices.Clone(m8Seeds), strings.Replace(m8Seeds[0], `"op"`, `"agent":"a","op"`, 1), strings.Replace(m8Seeds[0], `:2`, `:0`, 1),
+		strings.Replace(m8Seeds[2], `"agent"`, `"signer":"boxadmin:ssh","agent"`, 1)) {
+		for i := range producers {
+			f.Add([]byte{uint8(i)}, []byte(l))
+		}
+	}
+	f.Add([]byte{1}, []byte(strings.Join(m8Seeds, "\n")))
 	for _, l := range seeds {
 		for i := range producers {
 			f.Add([]byte{uint8(i)}, []byte(l))
 		}
 	}
 	f.Add([]byte{2, 0, 0, 1, 0}, []byte(strings.Join(seeds[:5], "\n"))) // taint, writer, subject, then an op on them
+	c := fakeServer(f, f.TempDir(), 4096)
+	for i, l := range clearSeed {
+		was := len(tainted(f, c))
+		rep := c.Handle(rootdProducer, 0, 42, []byte(l))
+		if !rep.OK || i == 2 && (rep.Applied == nil || !*rep.Applied || was != 1 || len(tainted(f, c)) != 0) {
+			f.Fatalf("no input reaches a clear, so the rule about one says nothing: %s: %+v", l, rep)
+		}
+	}
+	f.Add([]byte{0}, []byte(strings.Join(clearSeed, "\n")))
 	clean, taint := seeds[len(seeds)-3], seeds[len(seeds)-2]
 	f.Add([]byte{4, 2, 4}, []byte(clean+"\n"+taint+"\n"+clean)) // a clean LLM record, its task's TAINT, then the same record, which contradicts it
 	f.Fuzz(func(t *testing.T, sel, lines []byte) {
@@ -138,9 +205,18 @@ func FuzzHandle(f *testing.F) {
 			if p == rootdProducer {
 				uid = 0
 			}
+			was := tainted(t, s)
 			rep := s.Handle(p, uid, 42, line)
 			if rep.OK == (rep.Code != "") {
 				t.Fatalf("line %d: reply %+v", i, rep)
+			}
+			var rec struct{ Type string }
+			json.Unmarshal(line, &rec)
+			is, applied := tainted(t, s), p == rootdProducer && rec.Type == "RESULT" && rep.Applied != nil && *rep.Applied
+			for sub := range was {
+				if !applied && !is[sub] {
+					t.Fatalf("line %d %q from %s cleared %s: reply %+v", i, line, p, sub, rep)
+				}
 			}
 			if rep, err := VerifyDir(dir); err != nil {
 				t.Fatalf("after line %d %q from %s: %v (%+v)", i, line, p, err, rep)

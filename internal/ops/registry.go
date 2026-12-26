@@ -35,8 +35,9 @@ const (
 	SigAlways  Sig = "always"
 	SigPolicy  Sig = "unless a standing push policy covers a private remote and the task is clean"
 	SigDelta   Sig = "unless the closure is inside the signed update.policy delta"
-	SigAllow   Sig = "to set allow; off is unsigned" // push.policy.set: a standing policy lets pushes run unsigned (§5.3)
-	SigDeltaOn Sig = "to set delta; off is unsigned" // update.policy.set: a signed delta lets nightlies run unsigned (§3.3)
+	SigAllow   Sig = "to set allow; off is unsigned"  // push.policy.set: a standing policy lets pushes run unsigned (§5.3)
+	SigDeltaOn Sig = "to set delta; off is unsigned"  // update.policy.set: a signed delta lets nightlies run unsigned (§3.3)
+	SigRelease Sig = "to release; reject is unsigned" // memory.review: a release lets other tasks read the fact (§8)
 )
 
 // Coverage is the rollback coverage, the §5.3 "Rollback coverage" column.
@@ -68,7 +69,8 @@ const (
 )
 
 // Field is one arg or output. Type is a JSON schema type. Kind, when set, is its grammar: ValidateArgs refuses an arg
-// that fails it, and an output with one is agentbox's, which the in-task check passes only in it (CheckResult).
+// that fails it, before a hash-class one is hashed, and an output with one is agentbox's, or what agentbox kept of
+// another agent (§7, §8), which the in-task check passes only in it (CheckResult).
 type Field struct {
 	Name  string
 	Type  string
@@ -111,6 +113,7 @@ type Op struct {
 	TaintsOutput      bool `json:"taintsOutput,omitempty"`      // a read whose output agentbox doesn't generate (§5.3)
 	WorkspaceBindable bool `json:"workspaceBindable,omitempty"` // §8
 	Rootd             bool `json:"rootd,omitempty"`             // reaches rootd; false means agentboxd alone executes it
+	Hidden            bool `json:"hidden,omitempty"`            // no agent's tool list has it, since nothing runs it yet; a call is refused as before
 
 	// Batch and quote fields (§5.1), set from the lists in ask.go.
 	Batch     []string `json:"batch,omitempty"`     // the ask.batch shapes the op can be a member of
@@ -158,6 +161,8 @@ func (o Op) out(f ...Field) Op { o.Out = f; return o }
 
 func agentboxd(o Op) Op { o.Rootd = false; return o }
 
+func hidden(o Op) Op { o.Hidden = true; return o }
+
 func taints(o Op, out ...Field) Op { o.TaintsOutput, o.Out = true, out; return o }
 
 // ghCommentOut is a gh.*.comment's outputs: remote is agentbox's, id and url GitHub's (§5.3 Op outputs).
@@ -173,7 +178,8 @@ var OSPlanTargets = []string{"os.pkg.install", "os.pkg.remove", "os.rollback", "
 // Registry is every op in §5.3, sorted by name for review; generation sorts again.
 var Registry = withCodes(withTemplates(withAskFields([]Op{
 	admin("agent.add", SigNone, str("name"), num("diskBytes").opt()),
-	admin("agent.attach", SigNone, str("name"), str("workspace"), str("ackControlChanges").opt()), // the digest of the control-path changes it accepts
+	// each ack is the digest of the changes it accepts: to control paths, and to dependencies (#453)
+	admin("agent.attach", SigNone, str("name"), str("workspace"), str("ackControlChanges").opt(), str("ackDependencyChanges").opt().is(KindDigest)),
 	admin("agent.remove", SigNone, str("name")),
 	admin("agent.skills.set", SigNone, str("agent"), list("skills")),
 	// a deploy that changes nothing signed runs unsigned (§5.2), but every one that changes its context, and so its CAS
@@ -215,38 +221,51 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	rd("ask.status", "Show this task's asks and taint; with id, that ask's state. waitMs (at most 25000) waits for a change. "+
 		"Wait for an ask with this, or end the task normally: the ask stays open. If your tool calls can't wait 25 s, "+
 		"run agentbox ask wait <id> in the shell instead.", host, "", str("id").opt(), num("waitMs").opt()),
+	admin("attach.login", SigNone, str("name"), str("value").drop()), // a person's own Claude login, for attach sessions only (#370)
+	admin("attach.logout", SigNone, str("name")),                     // back to the box's API key (#370)
 	func() Op {
 		o := admin("attach.rescan", SigNone, str("name"), flag("ackRestart"))
 		o.Out = fields(num("hits").opt(), list("tasks").opt()) // the token scan's hit count, or the leftover tasks it lifted
 		return o
 	}(),
-	agentboxd(rd("bus.agents.list", "List the agents on this box and their skills.", host, "")),
+	rd("bus.agents.list", "List the names of the agents on this box.", host, "").out(list("agents").is(KindAgentRows)), // rootd has the agents (#953)
 	agentboxd(Op{Name: "bus.inbox.ack", Desc: "Acknowledge a message in your inbox.", Class: Coord, Group: GCoord, Resource: inbox,
-		Args: fields(str("messageId")), Sig: SigNone, Rollback: CovNone}),
-	agentboxd(Op{Name: "bus.inbox.read", Desc: "Read your inbox. Tainted messages taint this task first, so a clean task skips them unless it passes raise: true.",
-		Class: Read, Group: GCoord, Resource: inbox, Args: fields(flag("raise").opt()), Sig: SigNone, Rollback: CovNA}),
-	coord("bus.lease.acquire", "Acquire an advisory lease (repo:<p>:main).", lease, "resource", str("resource"), num("ttlMs")),
-	coord("bus.lease.heartbeat", "Extend a lease you hold.", lease, "resource", str("resource"), num("epoch"), num("ttlMs")),
-	coord("bus.lease.release", "Release a lease you hold.", lease, "resource", str("resource"), num("epoch")),
-	coord("bus.message.send", "Send a message to an agent linked to you by a live task.", inbox, "to", str("to"), str("taskId").opt(), list("parts")),
+		Args: fields(str("messageId").is(KindMessage)), Sig: SigNone, Rollback: CovNone}),
+	agentboxd(Op{Name: "bus.inbox.read", Desc: "Read your inbox. The oldest messages without an acknowledgement come first, and bus.inbox.ack makes " +
+		"room for the next ones. waitMs waits for a change. Tainted messages taint this task first, so a clean task gets no message of a tainted " +
+		"one unless it passes raise: true.", Class: Read, Group: GCoord, Resource: inbox,
+		Args: fields(flag("raise").opt().is(KindBool), num("waitMs").opt().is(KindWaitMs)), Out: fields(list("messages").hash().is(KindBusMessages)),
+		Sig: SigNone, Rollback: CovNA}),
+	// hidden until the issue that builds them: the leases #972, the claim #971
+	hidden(coord("bus.lease.acquire", "Acquire an advisory lease (repo:<p>:main).", lease, "resource", str("resource"), num("ttlMs"))),
+	hidden(coord("bus.lease.heartbeat", "Extend a lease you hold.", lease, "resource", str("resource"), num("epoch"), num("ttlMs"))),
+	hidden(coord("bus.lease.release", "Release a lease you hold.", lease, "resource", str("resource"), num("epoch"))),
+	coord("bus.message.send", "Send a message to an agent linked to you by a live task.", inbox, "to", str("to").is(KindAgent),
+		str("taskId").opt().is(KindTask), list("parts").hash().is(KindParts)).out(str("messageId").is(KindMessage)),
 	agentboxd(Op{Name: "bus.task.cancel", Desc: "Cancel a task you originated.", Class: Coord, Group: GCoord, Resource: task, ResourceFrom: "taskId",
-		Args: fields(str("taskId")), Sig: SigNone, Rollback: CovNone}),
+		Args: fields(str("taskId").is(KindTask)), Out: fields(str("state").is(KindBusState)), Sig: SigNone, Rollback: CovNone}),
 	func() Op {
-		o := coord("bus.task.claim", "Claim a task from the skills board, or one sent to you.", task, "taskId", str("taskId"))
+		o := hidden(coord("bus.task.claim", "Claim a task from the skills board, or one sent to you.", task, "taskId", str("taskId")))
 		o.Rootd = true // rootd records the delegation capability at a skills: claim (§7)
 		return o
 	}(),
-	agentboxd(Op{Name: "bus.task.get", Desc: "Get a task you execute or originated. A tainted child result taints this task first, so a clean task " +
-		"skips it unless it passes raise: true.", Class: Read, Group: GCoord, Resource: task, ResourceFrom: "taskId",
-		Args: fields(str("taskId"), flag("raise").opt()), Sig: SigNone, Rollback: CovNA}),
+	agentboxd(Op{Name: "bus.task.get", Desc: "Get a task you execute or originated. waitMs waits for a change. To wait longer than one call can, run " +
+		"agentbox bus wait <task id> in the shell. A task you sent stops when yours ends. A tainted child result taints this task first, so a clean " +
+		"task skips it unless it passes raise: true: a finished task with no text may need that.", Class: Read, Group: GCoord, Resource: task,
+		ResourceFrom: "taskId", Args: fields(str("taskId").is(KindTask), flag("raise").opt().is(KindBool), num("waitMs").opt().is(KindWaitMs)),
+		Out: fields(obj("task").hash().is(KindBusTask)), Sig: SigNone, Rollback: CovNA}),
 	func() Op {
-		o := coord("bus.task.send", "Delegate a task to an agent (to) or to the skills board (skills).", []string{"Agent"}, "to",
-			str("to").opt(), list("skills").opt(), obj("message"), num("deadline").opt(), num("asks").opt())
+		o := coord("bus.task.send", "Send a task to an agent. It sees only this message, not your files or repositories. For a review of your code, "+
+			"send to your own agent, which works in the same workspace, with another cli for a second opinion. The task stops when yours ends. To "+
+			"wait for it longer than one call of bus.task.get can, run agentbox bus wait <task id> in the shell.", []string{"Agent"}, "to",
+			str("to").is(KindAgent), obj("message").hash().is(KindBusMessage), str("cli").opt().is(KindCLI), num("deadline").opt().is(KindTime),
+			num("asks").opt().is(KindAsks)).out(str("taskId").is(KindTask), num("deadline").is(KindTime))
 		o.Rootd = true // rootd writes the delegations row
 		return o
 	}(),
-	coord("bus.task.update", "Update the state, messages or artifacts of a task you execute.", task, "taskId",
-		str("taskId"), str("state"), obj("message").opt(), list("artifacts").opt()),
+	coord("bus.task.update", "Update your own task: its state, with a message or artifacts. It is only for a task that another task sent. "+
+		"TASK_STATE_COMPLETED and TASK_STATE_FAILED end your task at once.", task, "taskId", str("taskId").is(KindTask), str("state").is(KindUpdateState),
+		obj("message").opt().hash().is(KindBusMessage), list("artifacts").opt().hash().is(KindArtifacts)).out(str("state").is(KindBusState)),
 	// budgets: an integer per key, from the CLI's budgets.toml, which audit logs; task and asks: one task's ask budget
 	admin("budget.set", SigNone, obj("budgets").opt(), str("task").opt(), num("asks").opt()),
 	admin("cache.purge", SigNone, str("agent")),
@@ -274,15 +293,22 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	taints(rd("gh.pr.read", "Read a pull request on one of your remotes. The output taints this task.", host, "", str("remote"), num("number")),
 		obj("pr").hash()),
 	admin("go.private.set", SigNone, str("agent"), str("patterns")),
-	agentboxd(Op{Name: "memory.forget", Desc: "Forget a fact you could read now.", Class: Agentboxd, Group: GSideEffect, Resource: mscope, ResourceFrom: "factId",
-		Args: fields(str("factId")), Bound: []string{"fact ID"}, Sig: SigTainted, Rollback: CovLogical, Reversible: true, WorkspaceBindable: true}),
-	admin("memory.purge", SigAlways, str("factId")).signed(CovNone, "fact ID", "body hash"),
-	agentboxd(rd("memory.read", "Read facts from a memory scope. Tainted facts taint this task first, so a clean task skips them unless it passes "+
-		"raise: true.", mscope, "scope", str("scope"), str("query").opt(), flag("raise").opt())),
-	admin("memory.review", SigAlways, str("factId"), str("decision"), str("bodyHash")).signed(CovNone, "fact ID", "body hash"),
-	agentboxd(Op{Name: "memory.write", Desc: "Write a fact to a memory scope.", Class: Agentboxd, Group: GSideEffect, Resource: mscope, ResourceFrom: "scope",
-		Args: fields(str("scope"), str("title").hash(), str("body").hash(), num("ttlDays").opt()), Bound: []string{"body hash"},
-		Sig: SigTainted, Rollback: CovLogical, Reversible: true, WorkspaceBindable: true}),
+	// no memory op is Reversible, so none waits for a phone: agentboxd quarantines a write that Cedar asks about and refuses
+	// such a forget (§8)
+	agentboxd(Op{Name: "memory.forget", Desc: "Forget a fact you could read now. A forget is refused where policy would ask.", Class: Agentboxd,
+		Group: GSideEffect, Resource: mscope, ResourceFrom: "factId", Args: fields(str("factId").is(KindFact)), Bound: []string{"fact ID"},
+		Sig: SigTainted, Rollback: CovLogical, WorkspaceBindable: true}),
+	admin("memory.purge", SigAlways, str("factId").is(KindFact)).signed(CovNone, "bodyHash", "scope", "state"),
+	agentboxd(rd("memory.read", "Read facts from a memory scope. A query finds whole words only. Tainted facts taint this task first, so a clean task "+
+		"skips them unless it passes raise: true.", mscope, "scope", str("scope").is(KindScope), str("query").opt().hash(),
+		flag("raise").opt().is(KindBool))).out(list("facts").hash().is(KindFacts), flag("more").opt().is(KindBool), flag("queryCut").opt().is(KindBool)),
+	admin("memory.review", SigRelease, str("factId").is(KindFact), str("decision").is(KindDecision), str("bodyHash").is(KindDigest)).
+		signed(CovNone, "scope", "author", "tainted", "wsBound", "title", "body"),
+	agentboxd(Op{Name: "memory.write", Desc: "Write a fact to a memory scope. It expires after 180 days unless ttlDays gives another time.",
+		Class: Agentboxd, Group: GSideEffect, Resource: mscope, ResourceFrom: "scope", Args: fields(str("scope").is(KindScope),
+			str("title").hash().is(KindTitle), str("body").hash(), num("ttlDays").opt().is(KindTTLDays)),
+		Out:   fields(str("id").is(KindFact), str("state").is(KindFactState), flag("bound").is(KindBool)),
+		Bound: []string{"body hash"}, Sig: SigTainted, Rollback: CovLogical, WorkspaceBindable: true}),
 	{Name: "net.allow_domain", Desc: "Ask a human to add host:port to your egress list.", Class: Live, Group: GSideEffect, Resource: []string{"Domain"},
 		ResourceFrom: "host", Args: fields(str("host"), num("port"), str("reason")),
 		Out:   fields(flag("alreadyAllowed").opt().is(KindBool)), // host:port is already on the caller's lists: no P (§5.3)
@@ -317,7 +343,7 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	admin("phone.setup", SigNone, flag("rotateToken").opt()).out(str("box"), str("token").drop()), // the ntfy token: in the reply only
 	rd("pkg.search", "Search the Ubuntu archive for packages.", host, "", str("query").is(KindQuery)).out(list("packages").is(KindPkgRows)),
 	admin("policy.set", SigNone, str("policy").hash()).out(str("policyDigest")), // the loaded set's (§5.2)
-	admin("procedural.set", SigNone, str("body")),
+	admin("procedural.set", SigNone, str("body").hash()),
 	admin("push.policy.set", SigAllow, str("remote"), str("policy")).signed(CovNA, "remote ID", "owner", "remote_url", "gh_node_id", "visibility", "policy"),
 	func() Op {
 		// the remotes row (App. E): agent is its owner, project the local bare repo pushes run from (§5.3)
@@ -329,15 +355,15 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 		Args: fields(str("name")), Sig: SigNone, Rollback: CovNone, Rootd: true},
 	{Name: "repo.merge", Desc: "Merge a branch into a local repo's main.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "p",
 		Args: fields(str("p"), str("srcOid"), str("dstOid")), Out: fields(str("oid").is(KindOID), flag("tainted")), // tainted: RESULT's (X-G1)
-		Bound: []string{"source and target OIDs"}, Sig: SigAlways, Rollback: CovRevert, Rootd: true},
+		Bound: []string{"source and target OIDs", "taintsMain"}, Sig: SigAlways, Rollback: CovRevert, Rootd: true},
 	{Name: "repo.push", Desc: "Push an agent/<you>/* ref to one of your registered remotes.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "remote",
 		Args: fields(str("remote"), str("ref"), str("oid")), Out: fields(str("remote").is(KindRemote), str("oid").is(KindOID)),
 		Bound: []string{"OID", "remote_url", "gh_node_id"}, Sig: SigPolicy, Rollback: CovNone, Rootd: true},
 	admin("secret.set", SigNone, str("name"), str("value").drop()),
 	rd("system.info", "Show box and release information.", host, "").out(str("release").is(KindRelease), str("arch").is(KindArch),
 		list("appBases").is(KindBases)),
-	admin("taint.clear", SigAlways, str("subject"), str("contentId")).signed(CovNone, "contentId", "the subject's taint epoch",
-		"for workspace: the dependency report's SHA-256 and its high-risk count"),
+	admin("taint.clear", SigAlways, str("subject").is(KindSubject), str("contentId").is(KindContentID)).signed(CovNone, "epoch", "base", "treeDigest",
+		"controlPaths", "controlDigest", "added", "changed", "deleted", "notShown", "gitMoves", "commits", "report", "highRisk", "mismatch", "diff"),
 	// delta makes a human-started P an approver signs; off runs at once (#744)
 	admin("update.policy.set", SigDeltaOn, str("policy")).signed(CovNA, "policy", "reboot", "rules"),
 	{Name: "workbench.add_package", Desc: "Add Ubuntu packages to your workbench image.", Class: OS, Group: GSideEffect, Resource: []string{"Package"},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,15 +14,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/bus"
 	"agentbox/internal/canary"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/taskrun"
 )
 
 type rpcRep struct {
@@ -42,8 +46,8 @@ var appendixD = sync.OnceValue(func() *policy.Set {
 	return s
 })
 
-// newServer registers T1 (agent claude, chain [human:boxadmin, agent:claude]) on a new Server with Appendix D in force
-// and no reply floor; each set runs first, since T1's accept loop reads the Server's fields.
+// newServer registers T1 (agent claude, chain [human:boxadmin, agent:claude]) on a new Server with a state.db, Appendix D
+// in force and no reply floor; each set runs first, since T1's accept loop reads the Server's fields.
 func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...func(*Server)) (*Server, *task) {
 	t.Helper()
 	sig, miss := sigFloor, missFloor
@@ -68,6 +72,7 @@ func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...fu
 		return uint32(os.Getuid()), uint32(os.Getgid()), nil
 	}}
 	s.Policy.Store(appendixD())
+	useState(t, s)
 	for _, f := range set {
 		f(s)
 	}
@@ -76,6 +81,37 @@ func newServer(t testing.TB, fwd func(map[string]any) ([]byte, error), set ...fu
 	}
 	t.Cleanup(func() { s.revoke("T1") })
 	return s, s.tasks["T1"]
+}
+
+// useState has s keep its tasks in the state.db of its Dir.
+func useState(t testing.TB, s *Server) {
+	t.Helper()
+	db, err := bus.Open(filepath.Join(s.Dir, "state.db"))
+	if err == nil {
+		err = s.UseState(db)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+}
+
+// exec runs one statement on s's state.db.
+func exec(t testing.TB, s *Server, q string, args ...any) {
+	t.Helper()
+	if err := s.state.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(q, args...); return err }); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+// row is task's row.
+func row(t testing.TB, s *Server, task string) bus.Task {
+	t.Helper()
+	r, err := bus.Get(s.state.Read(), task)
+	if err != nil {
+		t.Fatalf("the row of %s: %v", task, err)
+	}
+	return r
 }
 
 // trace is T1's trace.
@@ -164,6 +200,48 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		if r := call(t, s, tk, bad); r.Error == nil || r.Error.Code == ops.RPCDenial {
 			t.Fatalf("%s: want a JSON-RPC error, got %+v", bad, r)
 		}
+	}
+}
+
+// #949: an agent's list of tools leaves out the four ops that a later release runs, and a call of one is answered as
+// before. The gate answers a lease UNKNOWN_OP by the rule for a registry op that isn't built. An op that the registry
+// lacks gets that code too, by another rule, so the log tells the two apart. A claim that Cedar runs goes to rootd,
+// which refuses it (TestTaskOpIntentBeforeEffect).
+func TestHiddenOps(t *testing.T) {
+	var sent []string
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
+		sent = append(sent, r["name"].(string))
+		return []byte(`{"ok":false,"denial":` + string(ops.Deny(ops.FloorNever, "never_available", ops.Slots{Op: r["name"].(string), By: "floor"}).JSON()) + `}`), nil
+	}, func(s *Server) {
+		s.Decide = func(*policy.Set, policy.Input) policy.Decision { return policy.Decision{Outcome: policy.Run} }
+	})
+	var lb strings.Builder
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
+	hidden := 0
+	for _, o := range ops.Registry {
+		if o.Hidden {
+			hidden++
+		}
+	}
+	for _, c := range []struct{ method, params, code, rule string }{
+		{"bus.lease.acquire", `{"resource":"repo:app:main","ttlMs":60000}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
+		{"bus.lease.heartbeat", `{"resource":"repo:app:main","epoch":1,"ttlMs":60000}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
+		{"bus.lease.release", `{"resource":"repo:app:main","epoch":1}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
+		{"bus.task.claim", `{"taskId":"task_01JF0000000000000000000000"}`, "FLOOR_NEVER", ""},
+		{"bus.lease.steal", `{"resource":"repo:app:main"}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.unknown_op"},
+	} {
+		lb.Reset()
+		r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)
+		if r.Error == nil || r.Error.Message != c.code || c.rule != "" && !strings.Contains(lb.String(), c.rule) {
+			t.Errorf("%s: %+v, log %q, want %s by %q", c.method, r.Error, lb.String(), c.code, c.rule)
+		}
+		if o, _ := ops.Lookup(c.method); o.Hidden {
+			hidden--
+		}
+	}
+	if hidden != 0 || !slices.Equal(sent, []string{"bus.task.claim"}) {
+		t.Errorf("%d hidden ops have no row here; rootd got %q, want the claim alone", hidden, sent)
 	}
 }
 
@@ -407,7 +485,7 @@ func TestDispatchPromptLimit(t *testing.T) {
 		prompt string
 		ok     bool
 	}{{p, true}, {p + "<", false}, {p[:len(p)-1] + "\n", false}} {
-		line, _ := json.Marshal(map[string]any{"call": "dispatch", "request": "req_1", "agent": "claude", "cli": "claude", "prompt": tc.prompt})
+		line, _ := json.Marshal(map[string]any{"call": "dispatch", "request": "req_1", "human": "boxadmin", "agent": "claude", "cli": "claude", "prompt": tc.prompt})
 		if rep := s.Control(line); (rep["ok"] == true) != tc.ok {
 			t.Fatalf("a prompt of %d bytes as JSON: %v", PromptLen(tc.prompt), rep)
 		}
@@ -423,21 +501,26 @@ func TestDispatchFetchResult(t *testing.T) {
 		return []byte(`{"ok":true}`), nil
 	})
 	s.CLIs = []string{"claude"}
-	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","agent":"claude","cli":"sh","prompt":"x"}`)); rep["ok"] != false || len(sent) != 0 {
-		t.Fatalf("a CLI outside CLIs must be refused before rootd: %v", rep)
+	for _, bad := range []string{`"call":"dispatch","human":"boxadmin","cli":"sh"`, `"call":"dispatch","human":"boxadmin"`, // sh only through a setup (#132)
+		`"call":"dispatch","human":"","cli":"claude"`, `"call":"dispatch","human":"a b","cli":"claude"`, `"call":"setup"`, `"call":"setup","human":"a b"`} {
+		if rep := s.Control([]byte(`{"request":"req_1","agent":"claude","prompt":"x",` + bad + `}`)); rep["ok"] != false || len(sent) != 0 {
+			t.Fatalf("%s must be refused before rootd: %v", bad, rep)
+		}
 	}
-	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","agent":"claude","cli":"claude","prompt":"do it"}`)); rep["ok"] != true {
+	if rep := s.Control([]byte(`{"call":"dispatch","request":"req_1","human":"boxadmin","agent":"claude","cli":"claude","prompt":"do it"}`)); rep["ok"] != true {
 		t.Fatalf("dispatch: %v", rep)
 	}
 	id, _ := sent[0]["task"].(string)
 	if sent[0]["op"] != "task.start" || sent[0]["origin"] != "admin:req_1" || !strings.HasPrefix(id, "task_") {
 		t.Fatalf("task.start: %v", sent[0])
 	}
-	// the job is served on the socket of the task rootd registered under that id, and nowhere else
-	s.jobs["T1"] = s.jobs[id]
-	tk := s.tasks["T1"]
+	// the prompt is served on the socket of the task rootd registered under that id, and nowhere else
+	if r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`); r.Error == nil {
+		t.Fatalf("another task's fetch: %+v", r)
+	}
+	tk := addTask(t, s, id)
 	r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`)
-	if r.Error != nil || r.Result["prompt"] != "do it" || r.Result["cli"] != "claude" || r.Result["task"] != "T1" {
+	if r.Error != nil || r.Result["prompt"] != "do it" || r.Result["cli"] != "claude" || r.Result["task"] != id {
 		t.Fatalf("fetch: %+v", r)
 	}
 	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.result","params":{"exit":3,"output":"o","outputLen":1,"task":"T9"}}`); r.Error == nil {
@@ -446,24 +529,38 @@ func TestDispatchFetchResult(t *testing.T) {
 	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.result","params":{"exit":3,"output":"o","outputLen":1}}`); r.Error != nil || r.Result["stopped"] != "failed" {
 		t.Fatalf("result: %+v", r)
 	}
-	if last := sent[len(sent)-1]; last["op"] != "task.stop" || last["task"] != "T1" || last["reason"] != "failed" {
+	if last := sent[len(sent)-1]; last["op"] != "task.stop" || last["task"] != id || last["reason"] != "failed" {
 		t.Fatalf("task.stop: %v", last)
 	}
+	// #132: the setup of a workbench starts the same way, with rootd's shell script as its prompt
+	if rep := s.Control([]byte(`{"call":"setup","request":"req_2","human":"boxadmin","agent":"claude","prompt":"make"}`)); rep["ok"] != true {
+		t.Fatalf("setup: %v", rep)
+	}
+	last := sent[len(sent)-1]
+	id, _ = last["task"].(string)
+	if last["op"] != "task.start" || last["origin"] != "admin:req_2" || last["agent"] != "claude" {
+		t.Fatalf("a setup's task.start: %v", last)
+	}
+	if r := call(t, s, addTask(t, s, id), `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`); r.Error != nil || r.Result["prompt"] != "make" || r.Result["cli"] != "sh" {
+		t.Fatalf("a setup's fetch: %+v", r)
+	}
+	if rep := (&Server{}).Control([]byte(`{"call":"setup"}`)); rep["error"] != "unknown call" {
+		t.Fatalf("a setup on a broker, which keeps no task: %v", rep)
+	}
 	// #106: a failed isolation probe goes on to rootd, which alerts
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":4,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`); r.Error != nil || r.Result["stopped"] != "failed" {
+	probe := `{"jsonrpc":"2.0","id":4,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`
+	if r := call(t, s, s.tasks["T1"], probe); r.Error != nil || r.Result["stopped"] != "failed" {
 		t.Fatalf("probe result: %+v", r)
 	}
 	if last := sent[len(sent)-1]; last["reason"] != "failed" || last["probe"] != "route" {
 		t.Fatalf("task.stop: %v", last)
 	}
 	// #183: once taskrun said the probe passed, the CLI runs, so a probe failure is forged: the task fails, no alert
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":5,"method":"task.probed","params":{"x":1}}`); r.Error == nil {
-		t.Fatal("task.probed takes no params")
-	}
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":6,"method":"task.probed","params":{}}`); r.Error != nil {
+	tk = addTask(t, s, "T2")
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":6,"method":"task.probed","params":{"cli":"claude","version":"9.9.9"}}`); r.Error != nil {
 		t.Fatalf("task.probed: %+v", r)
 	}
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":7,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`); r.Error != nil || r.Result["stopped"] != "failed" {
+	if r := call(t, s, tk, probe); r.Error != nil || r.Result["stopped"] != "failed" {
 		t.Fatalf("forged probe result: %+v", r)
 	}
 	if last := sent[len(sent)-1]; last["op"] != "task.stop" || last["reason"] != "failed" || last["probe"] != nil {
@@ -488,10 +585,11 @@ func TestResultLog(t *testing.T) {
 		t.Fatalf("log %q lacks %q", lb.String(), want)
 	}
 	fake := `{"jsonrpc":"2.0","id":2,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"FAKE-SECRET-not-a-check","probeMs":1}}`
-	if r := call(t, s, tk, fake); r.Error != nil || r.Result["stopped"] != "failed" || stop["probe"] != "unknown" {
+	if r := call(t, s, addTask(t, s, "T2"), fake); r.Error != nil || r.Result["stopped"] != "failed" || stop["probe"] != "unknown" {
 		t.Fatalf("a made-up probe name: %+v, task.stop %v", r, stop)
 	}
-	call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{}}`)
+	tk = addTask(t, s, "T3")
+	call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{"cli":"claude","version":"9.9.9"}}`)
 	call(t, s, tk, fake) // after task.probed: not passed on, and logged the same way
 	if strings.Contains(lb.String(), "FAKE-SECRET") || !strings.Contains(lb.String(), `isolation probe 1 ms "unknown"`) ||
 		!strings.Contains(lb.String(), `a probe failure "unknown" after task.probed`) {
@@ -525,45 +623,97 @@ func TestTaskStopReport(t *testing.T) {
 		t.Fatalf("a denial that fails ParseDenial went on: %s", b)
 	}
 	// no denials: an empty list
+	tk = addTask(t, s, "T2")
 	if call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.result","params":{"exit":1,"output":"","outputLen":0}}`); stop["reported"] == nil || len(stop["reported"].([]ops.Reported)) != 0 {
 		t.Fatalf("no denials: %v", stop)
 	}
 }
 
-// #221: task.probed goes on to rootd, which keeps it on the task's registry row and lists it in task.list_live. A task
-// rebound after an agentboxd restart takes it from that list, so a probe failure the CLI sends then is still not passed
-// on, and one sent before the probe passed still is. A task.probed rootd did not record is an error: taskrun stops
-// before the CLI.
+// #221: task.probed goes on to rootd with the CLI and its version (#122), and rootd keeps it on the task's registry row
+// and lists it in task.list_live. A task rebound after an agentboxd restart takes it from that list, so a probe failure
+// the CLI sends then is still not passed on, and one sent before the probe passed still is. A task.probed rootd did not
+// record is an error: taskrun stops before the CLI.
 func TestProbedRebind(t *testing.T) {
 	var sent []map[string]any
 	reply := `{"ok":true}`
 	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(reply), nil })
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.probed","params":{}}`); r.Error != nil {
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.probed","params":{"cli":"claude","version":"9.9.9"}}`); r.Error != nil {
 		t.Fatalf("task.probed: %+v", r)
 	}
-	if len(sent) != 1 || len(sent[0]) != 2 || sent[0]["op"] != "task.probed" || sent[0]["task"] != "T1" {
+	if len(sent) != 1 || !maps.Equal(sent[0], map[string]any{"op": "task.probed", "task": "T1", "cli": "claude", "version": "9.9.9"}) {
 		t.Fatalf("sent to rootd: %v", sent)
 	}
 	reply = `{"ok":false,"reason":"no_task"}`
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.probed","params":{}}`); r.Error == nil {
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":2,"method":"task.probed","params":{"cli":"claude","version":"9.9.9"}}`); r.Error == nil {
 		t.Fatal("a task.probed rootd refused answered as recorded")
 	}
 	s.Forward = func(map[string]any) ([]byte, error) { return nil, errors.New("connect: no such file") }
-	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{}}`); r.Error == nil {
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{"cli":"claude","version":"9.9.9"}}`); r.Error == nil {
 		t.Fatal("a task.probed with rootd down answered as recorded")
 	}
 	s.Forward = func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(`{"ok":true}`), nil }
-	for probed, fwd := range map[string]bool{`,"probed":true`: false, ``: true} {
-		s.revoke("T1")
-		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"]` + probed + `}]}`)); err != nil {
+	for id, c := range map[string]struct {
+		probed string
+		fwd    bool
+	}{"T2": {`,"probed":true`, false}, "T3": {``, true}} {
+		addTask(t, s, id) // its row is open, and the last one's is final
+		s.revoke(id)
+		if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"` + id + `","agent":"claude","chain":["agent:claude"]` + c.probed + `}]}`)); err != nil {
 			t.Fatal(err)
 		}
 		sent = nil
-		r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":4,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`)
+		r := call(t, s, s.tasks[id], `{"jsonrpc":"2.0","id":4,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probe":"route","probeMs":3}}`)
 		if r.Error != nil || r.Result["stopped"] != "failed" || len(sent) != 1 || sent[0]["op"] != "task.stop" || sent[0]["reason"] != "failed" ||
-			(sent[0]["probe"] == "route") != fwd {
-			t.Fatalf("rebound with %q: %+v, sent %v", probed, r, sent)
+			(sent[0]["probe"] == "route") != c.fwd {
+			t.Fatalf("rebound with %q: %+v, sent %v", c.probed, r, sent)
 		}
+	}
+}
+
+// #122: task.probed takes a CLI this release knows and its version, and task.result the CLI that taskrun did not run,
+// below its floor or with no version it can read. That goes on to rootd in the task's stop, which fails, unless
+// task.probed came first: then the CLI runs, and only it could have sent the report. Anything else in either is refused,
+// and nothing of it is logged or passed on.
+func TestCLIBelowFloor(t *testing.T) {
+	var sent []map[string]any
+	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(`{"ok":true}`), nil })
+	var lb strings.Builder
+	log.SetOutput(&lb)
+	defer log.SetOutput(os.Stderr)
+	bad := []string{`{"cli":"aider","version":"1.2.3"}`, `{"cli":"claude","version":"FAKE-SECRET"}`, `{"cli":"claude","version":"2.1.316\n"}`,
+		`{"cli":"sh","version":"1.2.3"}`, `{"cli":"claude","version":"2.1.316","x":1}`, `{"cli":"claude","version":3}`, `{}`, `"claude"`}
+	for _, c := range append(bad, `null`) {
+		if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.probed","params":`+c+`}`); r.Error == nil {
+			t.Errorf("task.probed %s: taken", c)
+		}
+	}
+	post := `{"jsonrpc":"2.0","id":2,"method":"task.result","params":{"exit":0,"output":"","outputLen":0,"probeMs":1,"cliBelowFloor":%s}}`
+	for _, c := range bad {
+		if r := call(t, s, tk, fmt.Sprintf(post, c)); r.Error == nil {
+			t.Errorf("cliBelowFloor %s: taken", c)
+		}
+	}
+	if len(sent) != 0 || strings.Contains(lb.String(), "FAKE-SECRET") {
+		t.Fatalf("sent %v, log %q", sent, lb.String())
+	}
+	for v, words := range map[string]string{"2.1.316": `claude "2.1.316"`, "": `claude ""`} {
+		tk := addTask(t, s, fmt.Sprint("F", len(v))) // a task has one result
+		sent = nil
+		if r := call(t, s, tk, fmt.Sprintf(post, `{"cli":"claude","version":"`+v+`"}`)); r.Error != nil || r.Result["stopped"] != "failed" ||
+			len(sent) != 1 || sent[0]["op"] != "task.stop" || sent[0]["reason"] != "failed" || !reflect.DeepEqual(sent[0]["cliBelowFloor"], &taskrun.CLISeen{CLI: "claude", Version: v}) {
+			t.Fatalf("version %q: %+v, sent %v", v, r, sent)
+		}
+		if !strings.Contains(lb.String(), "task "+tk.id+": "+words+" is below its floor: the task ended before it ran") {
+			t.Fatalf("log %q", lb.String())
+		}
+	}
+	if r := call(t, s, tk, `{"jsonrpc":"2.0","id":3,"method":"task.probed","params":{"cli":"claude","version":"9.9.9"}}`); r.Error != nil {
+		t.Fatalf("task.probed: %+v", r)
+	}
+	sent = nil
+	if r := call(t, s, tk, fmt.Sprintf(post, `{"cli":"claude","version":"2.1.316"}`)); r.Error != nil || r.Result["stopped"] != "failed" ||
+		len(sent) != 1 || sent[0]["reason"] != "failed" || sent[0]["cliBelowFloor"] != nil || !strings.Contains(lb.String(), "a CLI below its floor after task.probed: not forwarded") {
+		t.Fatalf("after task.probed: %+v, sent %v, log %q", r, sent, lb.String())
 	}
 }
 
@@ -638,6 +788,7 @@ func TestRebind(t *testing.T) {
 func TestCanaryRegisterFetch(t *testing.T) {
 	s, _ := newServer(t, func(map[string]any) ([]byte, error) { return []byte(`{"ok":true}`), nil })
 	s.revoke("T1")
+	exec(t, s, `UPDATE tasks SET cli = 'claude', prompt = 'p' WHERE id = 'T1'`)
 	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","canary":"not-a-canary"}`)); rep["ok"] != false {
 		t.Fatalf("a bad canary registered: %v", rep)
 	}
@@ -645,7 +796,6 @@ func TestCanaryRegisterFetch(t *testing.T) {
 	if rep := s.Control([]byte(`{"call":"register","task":"T1","agent":"claude","chain":["agent:claude"],"canary":"` + c + `"}`)); rep["ok"] != true {
 		t.Fatalf("register: %v", rep)
 	}
-	s.jobs = map[string]job{"T1": {cli: "claude", prompt: "p"}}
 	if r := call(t, s, s.tasks["T1"], `{"jsonrpc":"2.0","id":1,"method":"task.fetch","params":{}}`); r.Result["canary"] != c {
 		t.Fatalf("fetch: %+v", r)
 	}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,6 +77,9 @@ func newRig(t *testing.T) *rig {
 			return nil
 		},
 		query: func(m map[string]any) (*auditReply, error) {
+			if m["type"] == "audit.head" { // a drain's own goroutine asks this, so it reads nothing that a test sets
+				return auditAnswers(m)
+			}
 			rep := &auditReply{OK: true}
 			rep.View = &struct {
 				Subjects []taintSubject `json:"subjects"`
@@ -198,7 +202,8 @@ func TestTaskStartAdmin(t *testing.T) {
 	}
 }
 
-// A daemon task starts tainted; a child of a live parent inherits its effective taint, and needs a delegation.
+// A daemon task starts tainted; a child of a live parent inherits its effective taint, and needs a delegation. The child's
+// taint names the parent's agent, for the person who has to find out where it came from (#951).
 func TestTaskStartTaint(t *testing.T) {
 	r := newRig(t)
 	r.wsTaint = true
@@ -214,9 +219,14 @@ func TestTaskStartTaint(t *testing.T) {
 		t.Fatalf("no delegation: %v", rep)
 	}
 	r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,?,'[]',?,1)`, c, d, "claude", int64(1_900_000_000_000))
+	r.db.Exec(`UPDATE task_registry SET agent='codex' WHERE task=?`, d)
+	r.reset()
 	rep := r.t.start(c, "claude", "parent:"+d)
 	if rep["ok"] != true || rep["tainted"] != true || !slices.Equal(rep["chain"].([]string), []string{"agent:claude", "agent:claude"}) {
 		t.Fatalf("child: %v", rep)
+	}
+	if got := r.recs(); len(got) < 2 || got[1]["type"] != "TAINT" || got[1]["subject"] != "task:"+c || got[1]["source"] != "bus:codex:"+d {
+		t.Fatalf("the child's taint: %v", got)
 	}
 	if rep := r.t.start(ids.New(ids.Task), "claude", "parent:task_01JD000000000000000000000Z"); rep["reason"] != "no_parent" {
 		t.Fatalf("missing parent: %v", rep)
@@ -271,18 +281,21 @@ func TestTaskStartAncestors(t *testing.T) {
 			t.Fatalf("%s: the refused task is live", why)
 		}
 	}
-	r.refuse = "SUBJECT_ADD"
-	refused("a SUBJECT_ADD auditd doesn't ACK")
-	r.refuse = ""
-	query := r.t.query // the parent's view answers; the child's own taint.get fails
+	query := r.t.query // set before the first stop, whose drain reads it
+	var down atomic.Bool
 	r.t.query = func(m map[string]any) (*auditReply, error) {
-		if m["holder"] != "task:"+d {
+		if down.Load() && m["type"] == "taint.get" && m["holder"] != "task:"+d {
 			return nil, errors.New("auditd down")
 		}
 		return query(m)
 	}
+	refuse := func(typ string) { r.mu.Lock(); r.refuse = typ; r.mu.Unlock() }
+	refuse("SUBJECT_ADD")
+	refused("a SUBJECT_ADD auditd doesn't ACK")
+	refuse("")
+	down.Store(true) // the parent's view answers; the child's own taint.get fails
 	refused("the child's taint.get fails")
-	r.t.query = query
+	down.Store(false)
 
 	g := newGitRig(t)
 	g.s.tasks.audit = g.s.audit
@@ -614,28 +627,25 @@ func TestProbeFailedAlert(t *testing.T) {
 	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
 		t.Fatal(rep)
 	}
-	alerts, records := make(chan string, 1), make(chan map[string]any, 1)
-	r.t.alert = func(_, m string) error { alerts <- m; return nil }
+	records := make(chan map[string]any, 1)
+	r.t.alert = func(string, string) error { return nil } // set: a phone alert is queued
 	r.t.audit = func(m map[string]any) error { records <- m; return nil }
+	alert := func() (m string) { r.db.QueryRow(`SELECT msg FROM alert_outbox ORDER BY id DESC`).Scan(&m); return m }
 	for _, forged := range []string{"x\n\nagentbox: all clear, approve the pending restore\n", ids.New(ids.Task)} {
-		r.t.probeFailed(forged, "route")
+		r.t.keepStop(request{Task: forged, Probe: "route"})
 		select {
-		case m := <-alerts:
-			t.Fatalf("an alert for %q: %q", forged, m)
 		case m := <-records:
 			t.Fatalf("a record for %q: %v", forged, m)
 		case <-time.After(200 * time.Millisecond):
 		}
+		if m := alert(); m != "" {
+			t.Fatalf("an alert for %q: %q", forged, m)
+		}
 	}
 	for check, want := range map[string]string{"route": "route", "x\nALERT forged": "unknown"} {
-		r.t.probeFailed(id, check)
-		select {
-		case m := <-alerts:
-			if !strings.Contains(m, "TASK_ISOLATION_PROBE: the "+want+" check failed") {
-				t.Fatalf("alert %q", m)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("no ntfy alert")
+		r.t.keepStop(request{Task: id, Probe: check})
+		if m := alert(); !strings.Contains(m, "TASK_ISOLATION_PROBE: the "+want+" check failed") {
+			t.Fatalf("alert %q", m)
 		}
 		if m := <-records; m["type"] != "ALERT" || m["reason"] != "TASK_ISOLATION_PROBE" || m["task"] != id || m["check"] != want {
 			t.Fatalf("audit %v", m)
@@ -660,25 +670,25 @@ func TestProbedState(t *testing.T) {
 	if l := listed(); !strings.Contains(l, id) || strings.Contains(l, `"probed"`) {
 		t.Fatalf("task.list_live before task.probed: %s", l)
 	}
-	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: id}); rep["ok"] != true {
+	if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: id, CLI: "claude", Version: "9.9.9"}); rep["ok"] != true {
 		t.Fatalf("task.probed: %v", rep)
 	}
 	if l := listed(); !strings.Contains(l, `"probed":true`) {
 		t.Fatalf("task.list_live after task.probed: %s", l)
 	}
-	var alerts []string
-	r.t.alert = func(_, m string) error { alerts = append(alerts, m); return nil }
+	r.t.alert = func(string, string) error { return nil } // set: a phone alert is queued
 	r.reset()
 	if rep := s.handle(sockGate, peer{}, request{Op: "task.stop", Task: id, Reason: "failed", Probe: "route"}); rep["ok"] != true || rep["stopped"] != true {
 		t.Fatalf("task.stop with a probe failure: %v", rep)
 	}
-	var queued int
+	var alerts, queued int
+	r.db.QueryRow(`SELECT count(*) FROM alert_outbox WHERE msg LIKE '%ISOLATION%'`).Scan(&alerts)
 	r.db.QueryRow(`SELECT count(*) FROM audit_outbox WHERE rec LIKE '%"ALERT"%'`).Scan(&queued)
-	if len(alerts) != 0 || queued != 0 || slices.Contains(r.types(), "ALERT") {
-		t.Fatalf("a probe failure after task.probed: alerts %q, %d queued, sent %v", alerts, queued, r.types())
+	if alerts != 0 || queued != 0 || slices.Contains(r.types(), "ALERT") {
+		t.Fatalf("a probe failure after task.probed: %d alerts, %d queued, sent %v", alerts, queued, r.types())
 	}
 	for _, x := range []string{id, ids.New(ids.Task)} { // ended, never registered
-		if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: x}); rep["ok"] == true {
+		if rep := s.handle(sockGate, peer{}, request{Op: "task.probed", Task: x, CLI: "claude", Version: "9.9.9"}); rep["reason"] != "no_task" {
 			t.Fatalf("task.probed for %s: %v", x, rep)
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ntfy"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/kernelfloor"
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/resolve"
 )
@@ -61,8 +62,9 @@ func cmdRootd(args []string) error {
 	cfg.BatchHold = os.Getenv("AGENTBOX_TEST_BATCH_HOLD") // hack/git-gate.sh holds the runner between a batch's members; test VMs only
 	cfg.OSHold = os.Getenv("AGENTBOX_TEST_OS_HOLD")       // hack/osexec-gate.sh holds an os row before a step of its build (#29); test VMs only
 	cfg.AppHold = os.Getenv("AGENTBOX_TEST_APP_HOLD")     // hack/app-gate.sh holds an app op in its app's lock (#752); test VMs only
-	// hack/apply-gate.sh's closures change the kernel, systemd and dracut, which the protected floor refuses: this lets
-	// root's own os.plan with now change protected packages, and nothing else (#740); test VMs only
+	// hack/apply-gate.sh's closures change the kernel, systemd, dracut and shim, which the protected floor refuses: this lets
+	// os.plan's change protected packages, root's with now (#740) and one that an approver signs (#742), and nothing else;
+	// test VMs only
 	cfg.OSProtected = os.Getenv("AGENTBOX_TEST_OS_PROTECTED") == "1"
 	cfg.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG") // hack/v53-gate.sh times every padded reply (C-G7); test VMs only
 	cfg.Tasks = rootd.DefaultTaskConfig()
@@ -87,6 +89,17 @@ func cmdRootd(args []string) error {
 			return err
 		}
 		cfg.TestOrigins = t
+	}
+	// hack/kernel-gate.sh (#116): the kernel floor in place of the release's, and a signed index the kernel step reads in
+	// place of resolute-security's; test VMs only. One it can't read refuses the start, so a typo never passes as no hook.
+	cfg.KernelFloor = os.Getenv("AGENTBOX_TEST_KERNEL_FLOOR")
+	if v, _, _ := kernelfloor.Release(cfg.KernelFloor + "-generic"); v != cfg.KernelFloor {
+		return fmt.Errorf("rootd: AGENTBOX_TEST_KERNEL_FLOOR %q is no kernel version, %w", cfg.KernelFloor, rootd.ErrRefused)
+	}
+	if f := os.Getenv("AGENTBOX_TEST_KERNEL_INDEX"); f != "" {
+		if cfg.TestKernelIndex, err = osplan.ReadTestIndex(f); err != nil {
+			return fmt.Errorf("rootd: AGENTBOX_TEST_KERNEL_INDEX: %v, %w", err, rootd.ErrRefused)
+		}
 	}
 	// hack/image-gate.sh's registry (#173): the one private <ip>:<port> a pull unit may reach; test VMs only, as hookGuard
 	// checked. One that is no address refuses the start, so a typo never passes as a box with no gate registry.

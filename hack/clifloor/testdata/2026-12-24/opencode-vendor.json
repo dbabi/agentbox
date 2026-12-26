@@ -1,0 +1,6 @@
+[
+  {"ghsa_id": "GHSA-6rrh-crf8-pfvx", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "@opencode/cli"}, "vulnerable_version_range": ">= 2.0.0, < 2.2.6", "patched_versions": "2.2.6"}]},
+  {"ghsa_id": "GHSA-632h-h47v-g4x4", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "opencode-ai"}, "vulnerable_version_range": ">=1.14.30", "patched_versions": "1.18.22"}]},
+  {"ghsa_id": "GHSA-c83v-7274-4vgp", "severity": "critical", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "", "name": "opencode"}, "vulnerable_version_range": "<1.1.10", "patched_versions": "1.1.10"}]},
+  {"ghsa_id": "GHSA-vxw4-wv6m-9hhh", "severity": "high", "withdrawn_at": null, "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "opencode-ai"}, "vulnerable_version_range": "< 1.0.216", "patched_versions": "1.0.216"}]}
+]

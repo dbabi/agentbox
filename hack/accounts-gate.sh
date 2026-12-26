@@ -1,5 +1,5 @@
 #!/bin/sh
-# Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, arm64 UEFI, none mode.
+# Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, UEFI, none mode.
 #   hack/accounts-gate.sh [install|checks|apps ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentbox-accounts.service and
 #          the regenerated gen/ reach the box by the real path (make release, install.sh).
@@ -11,7 +11,9 @@
 #          data or lookaside, and its check (hack/accounts-gate/sigpolicy) fails on a signedBy policy (#139). The slice
 #          holds an equal part of 75% of RAM for each active agent (MemoryMax=, no swap, no MemoryHigh=), in the unit
 #          and its cgroup; the next agent's add shrinks a running slice's part at once, its removal gives it back, and
-#          the parts never sum past 75% (#218). os health alerts once while PSI's full avg60 says 10% (a PSI file bound
+#          the parts never sum past 75% (#218). crontab refuses the agent's user, and every user but root, since a job
+#          would run in cron.service, outside that slice (#917). os health alerts once while PSI's full avg60 says 10%
+#          (a PSI file bound
 #          in its own mount namespace), and the real one, under 5%, ends the condition (#218). Workspace, storage and
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With the
@@ -39,14 +41,15 @@
 #          turns them back on and puts the stores, snapshots and undo leftovers back in 1/N with the limit the add asked
 #          for, and the archives straight under 2/0; it keeps the Go module cache of an agent that took a removed
 #          agent's name (#487); a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign /etc/subuid
-#          entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts and
-#          nothing failed.
+#          entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts,
+#          brings back a deleted /etc/cron.allow and takes away a crontab the agent's user had (#917), and nothing failed.
 # apps     #746, m7-app-accounts: rootd's AGENTBOX_TEST_APPS hook makes three apps of two agents, as a first deploy's
 #          Alloc does: rows in state stopped beside ids rows <owner>/<app>, then app-<M> with uid/gid 71000+M, nologin
 #          and a root-owned empty home, its 65536-wide sub-id block at 0x74000000+M*65536, root-owned XDG dirs with
 #          storage.conf, the user@ drop-in (an agent's, plus Wants= and After= the proxy), linger and a running user
 #          manager, /srv/app-<M> and data/images/app-<M> as subvolumes in the owner's 1/N. No app name is in /etc/passwd,
-#          /etc/group or the sub-id files. While an app is live the agents share 60% of RAM and the apps 15%. An app at
+#          /etc/group or the sub-id files. crontab refuses an app's user (#917). While an app is live the agents share
+#          60% of RAM and the apps 15%. An app at
 #          its owner's quota gets EDQUOT, and so do the owner's other stores; another owner's app writes on. The quota
 #          fence freezes the apps' user managers. After a rootd restart in the fence none of them runs, nor those of an
 #          agent and its app made meanwhile, and the thaw starts them all (#898). With fwcheck broken an app's user
@@ -84,7 +87,8 @@ guest() {
 }
 # The guest-side helpers. ag runs the admin CLI and keeps its reply in /run/ag.json; f FIELD reads the reply's agent;
 # qg ID FIELD reads one qgroup field; st/sg print a user's /etc/subuid and /etc/subgid lines; active UNIT waits up to
-# 60 s for UNIT to run; nousers: no agent's or app's user manager runs, and PID 1 says so.
+# 60 s for UNIT to run; nousers: no agent's or app's user manager runs, and PID 1 says so; nocron USER: crontab refuses
+# USER a job, and it has no crontab.
 PRELUDE='fails=0
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 M=/var/lib/agentbox D=$M/data A=$M/current/bin/agentbox
@@ -104,6 +108,7 @@ mem() { n=$(users | wc -l) P=$(getconf _PHYS_PAGES) S=$(getconf PAGESIZE); m=$((
   [ "$(systemctl show -P MemoryHigh user-$1.slice)" = infinity ] && { [ ! -e $c ] || [ "$(cat $c/memory.max $c/memory.swap.max $c/memory.high | tr "\n" " ")" = "$m 0 max " ]; }; }
 active() { for i in $(seq 60); do systemctl is-active -q "$1" && return 0; sleep 1; done; return 1; }
 nousers() { l=$(systemctl list-units --plain --no-legend --state=active,activating "user@7*.service") && echo "$l" && [ -z "$l" ]; }
+nocron() { e=$(echo "* * * * * true" | runuser -u "$1" -- crontab - 2>&1) && return 1; echo "$e"; echo "$e" | grep -q "not allowed to use this program" && [ ! -e "/var/spool/cron/crontabs/$1" ]; }
 failed() { systemctl --failed --no-legend --plain | while read -r u _; do echo "failed unit $u:"; journalctl -b -u "$u" -o short-precise --no-pager | tail -n 40; done; }
 S=$(( $(stat -f -c %b $M) * $(stat -f -c %S $M) )); R=$((S / 10)); [ $R -ge 4294967296 ] || R=4294967296
 # leaves: the 2/0 limit leaves the reserve R free: at most its bound (free space + what 2/0 references - R), and
@@ -134,7 +139,7 @@ checks)
   { echo x; cat "$VM/sigpolicy"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "mkdir -p /run/ag-gate && cat > /run/ag-gate/sigpolicy && chmod 0755 /run/ag-gate/sigpolicy"' ||
     die "copy sigpolicy to the VM"
   rm -f "$VM/sigpolicy"
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 # names unique per run, so the checks also pass on a box that ran them before
 X=$(date +%s | tail -c 6) QA=qa$X QB=qb$X QC=qc$X
 check "agent add $QA --disk-bytes 64 MiB: rootd answers ok" 'ag add --name $QA --disk-bytes $((64 << 20)) && [ "$(f name)" = $QA ]'
@@ -163,6 +168,10 @@ check "  ... slice drop-in: MemoryMax an equal part of 75% of RAM for each activ
   [ "$(systemctl show -P TasksMax user-$UA.slice)" = 4096 ]'
 check "  ... linger on, and its user manager runs" '[ "$(loginctl show-user ag-$QA -P Linger)" = yes ] && for i in $(seq 30); do systemctl is-active -q user@$UA.service && exit 0; sleep 1; done; exit 1'
 check "  ... its running slice's cgroup has those limits" '[ -e /sys/fs/cgroup/user.slice/user-$UA.slice/memory.max ] && mem $UA'
+# #917: cron runs a job in its own unit, outside its user's slice, so crontab is for root alone
+check "crontab refuses a job of ag-$QA, and one of any other user but root (#917)" 'nocron ag-$QA && nocron nobody'
+check "  ... root is the one name in /etc/cron.allow and /etc/at.allow, and its own crontab works, as with sudo" 'for p in /etc/cron.allow /etc/at.allow; do
+  [ "$(grep -v "^#" $p)" = root ] && [ "$(stat -c "%U %a" $p)" = "root 644" ] || exit 1; done; echo "* * * * * touch /run/ag-gate/cron" | crontab - && crontab -l | grep -q ag-gate/cron'
 # #218: os health alerts on memory pressure. The health timer stops meanwhile, and the runs here read a PSI file that
 # says 10%, bound over /proc/pressure/memory in their own mount namespace
 systemctl stop agentbox-health.timer; for i in $(seq 60); do systemctl is-active -q agentbox-health.service || break; sleep 1; done
@@ -435,6 +444,9 @@ echo "evil:$((0x70000000)):65536" >> /etc/subuid
 check "a foreign /etc/subuid entry inside the agentbox span: reconcile refuses" '! $A reconcile 2>/run/rec.err && grep -q "overlaps the agentbox sub-id span" /run/rec.err'
 cp /run/subuid.ok /etc/subuid
 check "  ... removed: reconcile passes and changes no sub-id line" '$A reconcile && cmp /etc/subuid /run/subuid.ok'
+check "root's cron job ran meanwhile" '[ -e /run/ag-gate/cron ] && crontab -r'
+# a crontab from before #917, and the list deleted: the boot's reconcile takes away the one and brings back the other
+echo '* * * * * echo gate-old-tab' > /run/ag-gate/tab && install -o ag-$QA -g crontab -m 600 /run/ag-gate/tab /var/spool/cron/crontabs/ag-$QA && rm /etc/cron.allow
 # what the reboot must bring back (/var/tmp survives it)
 users > /var/tmp/accounts-gate.users && cat /etc/subuid /etc/subgid > /var/tmp/accounts-gate.subids
 echo $QA > /var/tmp/accounts-gate.qa
@@ -443,11 +455,13 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 QA=$(cat /var/tmp/accounts-gate.qa) && UA=$(id -u ag-$QA)
 check "after a reboot, reconcile brings back the same agent users and uids" '[ -s /var/tmp/accounts-gate.users ] && [ "$(users)" = "$(cat /var/tmp/accounts-gate.users)" ]'
 check "  ... and the same /etc/subuid and /etc/subgid" '[ "$(cat /etc/subuid /etc/subgid)" = "$(cat /var/tmp/accounts-gate.subids)" ]'
 check "  ... and the user manager of ag-$QA runs again (linger)" 'for i in $(seq 60); do systemctl is-active -q user@$UA.service && exit 0; sleep 1; done; exit 1'
+check "  ... and /etc/cron.allow, deleted before the reboot; the crontab ag-$QA had is gone, and the journal has its text (#917)" 'nocron ag-$QA &&
+  journalctl -b -u agentbox-reconcile.service -o cat | grep -F "a crontab of uid $UA" | grep -qF gate-old-tab'
 check "  ... a rerun of reconcile changes nothing" 'a=$(users; cat /etc/subuid /etc/subgid) && $A reconcile && [ "$(users; cat /etc/subuid /etc/subgid)" = "$a" ]'
 failed
 check "  ... no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
@@ -457,7 +471,7 @@ EOF
   ;;
 apps)
   up
-  { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE" "$APPS"; cat <<'EOF'; } | guest
 # #746: the AGENTBOX_TEST_APPS hook makes apps as a deploy's Alloc does: rows, stores in the owner's 1/N, then the
 # accounts. Names are unique per run, so the checks also pass on a box that ran them before.
 X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X PD=pd$X W=web$X AP=api$X
@@ -508,6 +522,7 @@ check "$PA's app $W at its owner's 64 MiB quota gets EDQUOT" 'e=$(runuser -u app
 check "  ... and its owner shares that quota: EDQUOT in $PA's workspace too and in its other app's storage" '! runuser -u ag-$PA -- dd if=/dev/urandom of=$D/workspaces/$PA/more bs=1M count=8 conv=fsync &&
   ! runuser -u app-$M2 -- dd if=/dev/urandom of=$D/images/app-$M2/storage/more bs=1M count=8 conv=fsync'
 check "  ... while $PB's app, in another 1/N, writes on" 'runuser -u app-$M3 -- dd if=/dev/urandom of=/srv/app-$M3/fill bs=1M count=8 conv=fsync && [ $(stat -c %s /srv/app-$M3/fill) = $((8 << 20)) ]'
+check "crontab refuses a job of app-$M1 (#917)" 'nocron app-$M1'
 rm -f /srv/app-$M1/fill /srv/app-$M3/fill $D/workspaces/$PA/more $D/images/app-$M2/storage/more
 # #79, #746: inconsistent qgroups fence the 2/0 writers, the apps' user managers among them; the hold file keeps the
 # fence up. task new raises it: a stop of rootd would wait 60 s for a quota check
@@ -547,7 +562,7 @@ check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 echo "fails=$fails"
 EOF
   reboot_vm
-  { echo "$PRELUDE"; printf '%s\n' "$APPS"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE" "$APPS"; cat <<'EOF'; } | guest
 read -r PA PB PC W AP M1 M2 M3 NA NB < /var/tmp/accounts-gate.names
 check "after a reboot, reconcile brings back the same app users, uids and apps rows" '[ -s /var/tmp/accounts-gate.appusers ] && [ "$(appusers)" = "$(cat /var/tmp/accounts-gate.appusers)" ] &&
   [ "$(sq "select m, owner, owner_n, name, state from apps order by m")" = "$(cat /var/tmp/accounts-gate.apps)" ]'

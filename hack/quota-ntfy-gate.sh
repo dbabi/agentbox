@@ -1,8 +1,8 @@
 #!/bin/sh
 # Week 3 gates for the disk reserve and packaged ntfy (PLAN.md row 3, ARCHITECTURE.md §2, §2.1, §3.2, §4.1, §6.1) on
-# the local QEMU VM, arm64 UEFI, none mode.
+# the local QEMU VM, UEFI, none mode.
 #   hack/quota-ntfy-gate.sh [uefi|bios] [install|quota|ntfy|cas ...]   default: install quota ntfy, in order
-# uefi (default) is the arm64 VM, bios the amd64 one (hack/gate.sh's boot modes); only install uses it.
+# uefi (default) is the host's arch, bios amd64 (hack/gate.sh's boot modes); only install uses it.
 # install  hack/gate.sh none: the unattended install and the release pipeline; firstboot's install.sh puts in the
 #          ntfy package and agentbox-reconcile sets up quotas and ntfy.
 # quota    full-mode quotas, 2/0 over every fillable store, limited so that max(10%, 4 GiB) stays free when it is full;
@@ -10,7 +10,9 @@
 #          lowers its limit by 1 GiB at the next reconcile, and removing it gives the space back at rootd's next check
 #          (#209). An agent-data writer at its 1/N quota gets EDQUOT while system state keeps writing; so does a writer
 #          that fills 2/0 itself (its limit lowered for the test), and the next reconcile restores the limit. ntfy's
-#          own subvolume is outside 2/0 with a 256 MiB limit of its own, and _ntfy filling it gets EDQUOT (#220).
+#          own subvolume is outside 2/0 with a 256 MiB limit of its own, and _ntfy filling it gets EDQUOT (#220). state/ and
+#          memory/, agentboxd's databases, are outside it too, with 1 GiB each: put into it by hand, `agentbox quota check`
+#          fails until the next reconcile takes them out (#950).
 # ntfy     ntfy is up behind the release's agentbox-firewall.service. The gate enables the shipped agent stand-in
 #          (agentbox-agent-stub.service: Requires= the firewall and rootd, ExecStartPre=+fwcheck, as an agent's user@
 #          drop-in) and reboots: ntfy runs as _ntfy from the packaged unit with the drop-in, ss shows only its Unix
@@ -105,10 +107,10 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)" ;;
 quota)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 check "btrfs quotas on, full (qgroup) mode, not simple" 'btrfs quota status $M | grep -Eq "^ *Mode: *qgroup "'
 check "2/0 exists; its max referenced leaves max(10%, 4 GiB) = $R bytes free, whatever lives outside 2/0" 'leaves && [ "$(qg 2/0 max_referenced)" -lt $((S - R)) ]'
-for p in state memory cas git data data/images /srv; do case $p in /*) ;; *) p=$M/$p ;; esac
+for p in cas git data data/images /srv; do case $p in /*) ;; *) p=$M/$p ;; esac
   check "$p is a subvolume under 2/0" '[ "$(stat -c %i $p)" = 256 ] && qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0'
 done
 for p in $M /; do check "$p (control state / the generation) is outside 2/0" '! qg "$(qid $p)" parents | tr , "\n" | grep -qx 2/0'; done
@@ -119,6 +121,15 @@ check "#220 /var/lib/ntfy (ntfy's own subvolume) is outside 2/0, with a 256 MiB 
 check "  ... _ntfy writing 300 MiB there gets EDQUOT" 'e=$(runuser -u _ntfy -- dd if=/dev/urandom of=/var/lib/ntfy/gate-fill bs=1M count=300 conv=fsync 2>&1)
   echo "$e" | grep -aq "Disk quota exceeded" && [ $(stat -c %s /var/lib/ntfy/gate-fill) -le $((256 << 20)) ]'
 rm -f /var/lib/ntfy/gate-fill && btrfs filesystem sync $M
+# #950: agentboxd's databases stay outside 2/0 too, so agents that fill it stop no agentboxd
+shared() { qg "$(qid $M/$1)" parents | tr , "\n" | grep -qx 2/0; }
+own() { [ "$(stat -c "%i %U:%G %a" $M/$1)" = "256 agentbox:agentbox 700" ] && ! shared $1 && [ "$(qg "$(qid $M/$1)" max_exclusive)" = $((1 << 30)) ]; }
+check "#950 state/ and memory/ (agentboxd's own subvolumes) are outside 2/0, each with a 1 GiB exclusive limit" 'own state && own memory'
+check "  ... both put into 2/0 by hand, with no limit, as an older box has them: agentbox quota check fails and names agentbox reconcile" '
+  for d in state memory; do btrfs qgroup assign --no-rescan "$(qid $M/$d)" 2/0 $M && btrfs qgroup limit -e none "$(qid $M/$d)" $M || exit 1; done; btrfs quota rescan -w $M
+  for i in $(seq 60); do $A quota check > /tmp/gate-qc 2>&1; r=$?; ! grep -q "\"fenced\":false" /tmp/gate-qc || break; sleep 1; done; cat /tmp/gate-qc
+  [ $r = 1 ] && grep -q "quota: $M/state .* is under 2/0.*: agentbox reconcile sets it right" /tmp/gate-qc && shared state && shared memory'
+check "  ... the next agentbox reconcile takes both out and limits them again, and agentbox quota check passes" '$A reconcile && own state && own memory && $A quota check'
 check "reconcile is idempotent: a rerun changes no limit or parent" 'a=$(limits) && $A reconcile && [ "$(limits)" = "$a" ]'
 # #209: usage outside 2/0 comes out of 2/0's share, not out of the reserve
 mkdir -p $M/audit && L0=$(qg 2/0 max_referenced) && dd if=/dev/urandom of=$M/audit/gate-out bs=1M count=1024 conv=fsync 2>/dev/null && btrfs filesystem sync $M
@@ -152,7 +163,7 @@ EOF
   ;;
 ntfy)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 check "ntfy 2.11 from the archive; _ntfy from its sysusers entry" 'dpkg -s ntfy | grep -q "^Version: 2\.11\." && getent passwd _ntfy && grep -Eq "^u\s+_ntfy\s" /usr/lib/sysusers.d/ntfy.conf'
 check "ntfy enabled and up behind agentbox-firewall.service" '[ "$(systemctl is-enabled ntfy)" = enabled ] && systemctl is-active agentbox-firewall.service ntfy'
 check "reconcile is ordered before ntfy" 'systemctl show -P Before agentbox-reconcile.service | grep -qw ntfy.service'
@@ -181,7 +192,7 @@ EOF
   # the shipped agent stand-in starts at boot, like an agent's user manager
   echo 'ln -sf ../agentbox-agent-stub.service /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service && systemctl daemon-reload' | root >>"$LOG" 2>&1
   reboot_vm
-  { echo "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
 check "boot finishes with ntfy and the stub agent unit up" '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] && systemctl is-active ntfy agentbox-agent-stub'
 # the ntfy.sh checks below need it from the box too: without it they print ENV (ncheck), not FAIL (#529)
 net=; if preflight ntfy.sh 443 https://ntfy.sh/v1/health; then net=1; fi
@@ -347,7 +358,7 @@ EOF
   ;;
 cas)
   up
-  { echo "$PRELUDE"; cat <<'EOF'; } | guest
+  { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 sql() { python3 - "$@" <<'PY'
 import sqlite3, sys
 c = sqlite3.connect("/var/lib/agentbox/rootd.db", timeout=30)

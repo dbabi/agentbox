@@ -1,6 +1,6 @@
 #!/bin/sh
 # Git service gate (PLAN.md row 7-8; ARCHITECTURE.md §5.2, §5.3, §6.3; issues #19 and #105, and the git items of
-# PROPOSALS-v5.3 C-G4) on the local arm64 QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
+# PROPOSALS-v5.3 C-G4) on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
 # and rootless podman.
 #   hack/git-gate.sh [install|release|checks|floor|admit|batch ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so agentbox-git, its units, the hook
@@ -253,6 +253,7 @@ checks|floor|admit|batch)
   { echo x; cat "$K/gate-dns"; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/gate-dns.new && chmod 0755 /run/gg/gate-dns.new && mv /run/gg/gate-dns.new /run/gg/gate-dns"' ||
     die "copy gate-dns"
   { echo x; cat hack/task-secret-scan.sh; } | hack/vm.sh ssh 'sudo -S -p "" sh -c "cat > /run/gg/task-secret-scan.sh"' || die "copy the task secret scan"
+  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
   for k in gone lapse; do
     { echo x; cat "$L/$k.pub"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > /run/gg/$k.pub'" || die "copy the $k key"
   done
