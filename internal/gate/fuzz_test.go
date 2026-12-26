@@ -2,6 +2,8 @@ package gate
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -9,14 +11,20 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"agentbox/internal/audit"
+	"agentbox/internal/bus"
 	"agentbox/internal/canary"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/taskrun"
 )
 
@@ -32,10 +40,13 @@ func quietLog(f *testing.F) {
 // line past its cap only for those ops, with outcome run (#615), each with the line's length. Only an ask.quote carries
 // itemsCedar, one outcome for each item it prices (#356), and only an ask.batch membersCedar, one for each member (#357).
 // Each line finds T1's row open (#950). Only a task.result ends it: with a result that is valid JSON and at most 20
-// denials of five fields, and one task.stop of the task itself. The four ops that write for another task run in agentboxd
-// (#292), three with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
+// denials of five fields, and one task.stop of the task itself. The three bus ops that write for another task run in agentboxd
+// (#292), two with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
 // a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches a handler. The
-// row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld.
+// row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld. The ops on memory run on a
+// real memory.db (#34), and the reply line says how auditd answers: c, the task is clean; t, it is tainted; n, it is clean, but
+// no record is ACKed; and anything else, there is no auditd. The one fact that a write or a forget changes is what the task
+// was told, and a read gives only active facts of its scope, and a tainted one only to a task that is tainted by then.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -53,6 +64,30 @@ func FuzzCall(f *testing.F) {
 		return reply, nil
 	})
 	exec(f, s, `UPDATE tasks SET cli = 'claude', prompt = 'do it' WHERE id = 'T1'`)
+	useMemory(f)(s)
+	facts, err := bus.Open(filepath.Join(s.Dir, "memory.db"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { facts.Close() })
+	auditd := func() byte { return append(bytes.Clone(reply), 0)[0] }
+	marked := false // T1 is, by its own reads
+	s.TaintGet = func(holder string) ([]byte, error) {
+		if !strings.ContainsRune("ctn", rune(auditd())) {
+			return nil, audit.ErrNotSent
+		}
+		return fmt.Appendf(nil, `{"ok":true,"view":{"holder":%q,"subjects":[{"subject":%[1]q,"tainted":%v,"epoch":1}],"writers":[]}}`, holder, auditd() == 't'), nil
+	}
+	s.BudgetLeft = func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":1234}`), nil }
+	s.Audit = func(rec map[string]any) error {
+		if auditd() != 'c' && auditd() != 't' {
+			return audit.ErrNotSent
+		}
+		marked = marked || rec["type"] == "READ_INTENT"
+		return nil
+	}
+	const mine, site, waits = "fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002", "fact_01JF0000000000000000000003"
+	me := executor("claude", tk.uid)
 	tk.canary = canary.Prefix + strings.Repeat("a", canary.Len-len(canary.Prefix)-2) + "AA"
 	defer func(d time.Duration) { canaryWait = d }(canaryWait)
 	canaryWait = time.Minute // a host that stalls sends the reply no sooner
@@ -69,25 +104,55 @@ func FuzzCall(f *testing.F) {
 		}
 		return false
 	}
-	handle := func(run func(c *ownCall) (json.RawMessage, *ops.Denial)) ownFunc {
+	handle := func(run ownFunc) ownFunc {
 		return func(c *ownCall) (any, *ops.Denial) {
 			if ran = true; holds(c.args) {
 				panic(fmt.Sprint("the handler of ", c.o.Name, " got the task's canary: ", c.args))
 			}
-			res, d := run(c)
-			return res, d
+			return run(c)
 		}
 	}
-	echo := handle(func(*ownCall) (json.RawMessage, *ops.Denial) { return reply, nil })
+	echo := handle(func(*ownCall) (any, *ops.Denial) { return json.RawMessage(reply), nil })
 	serveOps(f, map[string]entry{"bus.message.send": {inbox, echo}, "bus.task.update": {executedBy(map[string]string{busItem: "claude", other: "codex"}), echo},
-		"memory.write": {scopeOf, echo}, "bus.task.send": {func(_ *Server, _ *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
+		"bus.task.send": {func(_ *Server, _ *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
 			return policy.Resource{Type: "Agent", ID: args["to"].(string), Attrs: map[string]any{"skills": []string{}}}, nil, nil, nil
-		}, handle(forward)}})
+		}, handle(func(c *ownCall) (any, *ops.Denial) { res, d := forward(c); return res, d })},
+		"memory.write": {lookups["memory.write"], handle(own["memory.write"])}, "memory.read": {lookups["memory.read"], handle(own["memory.read"])},
+		"memory.forget": {lookups["memory.forget"], handle(own["memory.forget"])}})
+	// stored is each fact, as id: state, taint and scope
+	stored := func(t testing.TB) map[string]string {
+		rows, err := facts.Read().Query(`SELECT id, state || ' ' || taint || ' ' || scope FROM facts`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]string{}
+		for rows.Next() {
+			var id, is string
+			if err := rows.Scan(&id, &is); err != nil {
+				t.Fatal(err)
+			}
+			out[id] = is
+		}
+		return out
+	}
+	begin := map[string]string{mine: "active 0 agent/" + me, site: "active 1 project/site", waits: "quarantined 1 agent/" + me}
 	run := func(t testing.TB, line, rep []byte) []byte {
 		if stops != nil { // the last line ended the row
 			exec(t, s, `UPDATE tasks SET state = 'working', ended_at = NULL, result = NULL, result_taint = 0 WHERE id = 'T1'`)
 		}
-		fwd, stops, reply, tk.probed, ran = nil, nil, rep, false, false
+		if !maps.Equal(stored(t), begin) { // the last line changed one
+			if err := facts.Write(context.Background(), func(tx *sql.Tx) error {
+				_, err := tx.Exec(`DELETE FROM facts; INSERT INTO facts(id, scope, state, taint, author, first, approved_by, title, body, meta, created_at, changed_at) VALUES
+					(?1, 'agent/' || ?4, 'active', 0, ?4, 'claude', NULL, 'mine', 'a kestrel', '{}', 1800000000000, 1800000000000),
+					(?2, 'project/site', 'active', 1, 'codex#2', 'codex', 'boxadmin:ssh', 'site', 'a kestrel', '{}', 1800000000000, 1800000000000),
+					(?3, 'agent/' || ?4, 'quarantined', 1, ?4, 'claude', NULL, 'waits', 'a kestrel', '{}', 1800000000000, 1800000000000)`, mine, site, waits, me)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fwd, stops, reply, tk.probed, ran, marked = nil, nil, rep, false, false, len(rep) > 0 && rep[0] == 't'
 		return s.call(tk, line)
 	}
 	d := ops.Deny(ops.AuditUnavailable, "", ops.Slots{Op: "file.write", By: "floor"}).JSON()
@@ -130,8 +195,7 @@ func FuzzCall(f *testing.F) {
 		{req("bus.task.update", `{"taskId":"`+busItem+`","state":"TASK_STATE_COMPLETED","artifacts":[{"parts":[{"text":"t"}],"name":"n","description":"d"}]}`), `{"state":"done"}`},
 		{req("bus.task.update", `{"taskId":"`+busItem+`","state":"TASK_STATE_FAILED","message":{"parts":[{"text":"t"}],"metadata":{"`+tk.canary+`":1}}}`), `{}`},
 		{req("bus.task.update", `{"taskId":"`+other+`","state":"TASK_STATE_FAILED"}`), `{}`},
-		{req("memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`), `{"id":"` + fact + `","state":"active","bound":false}`},
-		{req("memory.write", `{"scope":"agent/claude","title":"t","body":"\u0073`+tk.canary[1:]+`"}`), `null`},
+		{req("memory.write", `{"scope":"agent/claude","title":"t","body":"\u0073`+tk.canary[1:]+`"}`), `c`},
 		{req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"<b>"}],"role":"user"}}`),
 			`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + other + `","deadline":1800000000000}}`},
 		{req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"t"}]},"asks":1}`), `{"ok":true,"opId":"x","result":{"taskId":"` + other + `"}}`},
@@ -153,6 +217,29 @@ func FuzzCall(f *testing.F) {
 			f.Fatalf("the seed %s stores no result", line)
 		}
 		f.Add(line, []byte(`{"ok":true}`))
+	}
+	// #34: each op on memory, one of each that must run, and quotes of them
+	for _, c := range []struct{ op, params, rep, want string }{
+		{"memory.write", `{"scope":"agent/claude","title":"t","body":"b\u0000","ttlDays":1}`, "c", "ok"},
+		{"memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`, "n", "MEMORY_QUARANTINED gate"},
+		{"memory.write", `{"scope":"project/site","title":"t","body":""}`, "t", "MEMORY_QUARANTINED gate"},
+		{"memory.write", `{"scope":"procedural","title":"t","body":"b"}`, "c", "DENIED_POLICY cedar"},
+		{"memory.read", `{"scope":"agent/claude","query":"kestrel \"NEAR( -x"}`, "c", "ok"},
+		{"memory.read", `{"scope":"project/site","query":"kestrel","raise":true}`, "c", "ok"},
+		{"memory.read", `{"scope":"project/site"}`, "t", "ok"},
+		{"memory.read", `{"scope":"project/site","raise":true}`, "n", "AUDIT_UNAVAILABLE gate"},
+		{"memory.read", `{"scope":"agent/codex"}`, "c", "NOT_FOUND_OR_NOT_OWNED cedar"},
+		{"memory.forget", `{"factId":"` + mine + `"}`, "c", "ok"},
+		{"memory.forget", `{"factId":"` + mine + `"}`, "t", "DENIED_POLICY cedar"},
+		{"memory.forget", `{"factId":"` + waits + `"}`, "c", "NOT_FOUND_OR_NOT_OWNED gate"},
+		{"ask.quote", `{"ops":[{"name":"memory.write","args":{}},{"name":"memory.forget","args":{"factId":"` + site + `"}},{"name":"memory.forget","args":{"factId":"` + mine + `"}}]}`, "c", ""},
+	} {
+		line := []byte(req(c.op, c.params))
+		var r rpcRep
+		if err := json.Unmarshal(run(f, line, []byte(c.rep)), &r); err != nil || c.want != "" && said(r) != c.want {
+			f.Fatalf("the seed %s: %s (%v), want %s", line, said(r), err, c.want)
+		}
+		f.Add(line, []byte(c.rep))
 	}
 	digest := s.Policy.Load().Digest()
 	f.Fuzz(func(t *testing.T, line, rep []byte) {
@@ -183,6 +270,41 @@ func FuzzCall(f *testing.F) {
 		}
 		if r.Error != nil && r.Error.Message == ops.ExfilCanary.String() && fwd == nil && ran {
 			t.Fatalf("%s: the handler ran, and the task got %s", line, out)
+		}
+		is := stored(t)
+		code, changed := "", ""
+		if r.Error != nil {
+			code = r.Error.Message
+		}
+		for id, v := range is {
+			if begin[id] != v {
+				changed += begin[id] + " -> " + v + "; "
+			}
+		}
+		wrote := map[string]string{"memory.write": " -> active 0 agent/" + me + "; ", "memory.forget": "active 0 agent/" + me + " -> forgotten 0 agent/" + me + "; "}[q.Method]
+		switch {
+		case r.Result != nil && wrote != "" && changed == wrote, changed == "" && code != "MEMORY_QUARANTINED" && (r.Result == nil || wrote == ""):
+		case q.Method == "memory.write" && code == "MEMORY_QUARANTINED" && strings.HasPrefix(changed, " -> quarantined ") && strings.Count(changed, ";") == 1:
+		default:
+			t.Fatalf("%s with %s: the task got %s, and the facts changed: %s", line, rep, out, changed)
+		}
+		if r.Result != nil && q.Method == "memory.read" {
+			var got struct {
+				Result struct {
+					Facts []struct {
+						ID      string
+						Tainted bool
+					}
+				}
+			}
+			json.Unmarshal(r.Result, &got)
+			var sent struct{ Scope string }
+			json.Unmarshal(q.Params, &sent)
+			for _, g := range got.Result.Facts {
+				if state, scope, _ := strings.Cut(is[g.ID], " "); state != "active" || strings.TrimSuffix(scope[2:], strings.TrimPrefix(me, "claude")) != sent.Scope || g.Tainted && !marked {
+					t.Fatalf("%s with %s gives %s, which is %q, with the reader tainted: %v", line, rep, g.ID, is[g.ID], marked)
+				}
+			}
 		}
 		if r.Result != nil && q.Method == "task.result" && len(stops) != 1 {
 			t.Fatalf("%s: rootd got %v, and the task %s", line, stops, out)
@@ -270,7 +392,19 @@ func FuzzCall(f *testing.F) {
 			t.Fatalf("%s forwarded %d item outcomes", line, len(items))
 		}
 		for i, ic := range items {
-			if ok, _ := outcome(held.Ops[i].Name, held.Ops[i].Args, ic); !ok || len(ic) != 3 {
+			ok, deny := outcome(held.Ops[i].Name, held.Ops[i].Args, ic)
+			io, _ := ops.Lookup(held.Ops[i].Name)
+			keys := 3
+			if !io.Rootd { // agentboxd runs it, and prices it
+				keys = 4
+				p, _ := ic["price"].(map[string]any)
+				cost, _ := p["cost"].(string)
+				reason, _ := p["reason"].(string)
+				ok = ok && len(p) == 2 && (!deny || cost == "deny" && reason == ic["denial"].(ops.Denial).Code) && (cost == "run" && reason == "" ||
+					cost == "quarantine" && (reason == "tainted" || reason == "shared_scope") ||
+					cost == "deny" && slices.Contains(io.Codes, reason))
+			}
+			if !ok || len(ic) != keys {
 				t.Fatalf("%s forwarded item %d's outcome %v", line, i, ic)
 			}
 		}
@@ -281,6 +415,80 @@ func FuzzCall(f *testing.F) {
 			t.Fatalf("%s forwarded lineLen %v with %v", line, fwd["lineLen"], c)
 		}
 	})
+}
+
+// FuzzSmallGrammars is each short text that two readers must take alike (#34): what a task searches for, a memory scope, and a
+// subject whose taint a human clears. SQLite runs every query that a search text gives, and outside its quoted strings that
+// has only OR, so no word is an operator or names a column. Behind a word that a fact has, the text still finds the fact. The
+// registry takes a scope exactly if Cedar has a resource for it, and both see the same owner. auditd has an answer for each
+// subject that the registry takes.
+func FuzzSmallGrammars(f *testing.F) {
+	quietLog(f)
+	m, err := memory.Open(filepath.Join(f.TempDir(), "memory.db"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { m.Close() })
+	if full, err := m.Put(memory.Fact{ID: fact, Scope: "agent/claude#1", State: memory.Active, Author: "claude#1", First: "claude", Title: "t", Body: "a kestrel"},
+		memory.Limits{Rows: 1, Bytes: 100, File: fileMax}); full != nil || err != nil {
+		f.Fatal(full, err)
+	}
+	l, tk := newLedger(f), &task{agent: "claude", uid: accounts.UIDBase + 1}
+	read, _ := ops.Lookup("memory.read")
+	clear, _ := ops.Lookup("taint.clear")
+	quoted := regexp.MustCompile(`"([^"]|"")*"`)
+	// check reports whether text is a scope, and whether it is a subject
+	check := func(t testing.TB, text string) (scope, subject bool) {
+		match, cut := memory.Match(text)
+		words := len(quoted.FindAllString(match, -1))
+		if rest := quoted.ReplaceAllString(match, ""); words > 32 || cut && words != 32 || rest != strings.Repeat(" OR ", max(words-1, 0)) || strings.Contains(match, "\x00") {
+			t.Fatalf("%q gives the query %s, cut: %v", text, match, cut)
+		}
+		for _, query := range []string{text, "kestrel " + text} {
+			p, err := m.Read(context.Background(), "agent/claude#1", memory.Reader{Now: time.Now()}, query)
+			if err != nil || query != text && len(p.Facts) != 1 {
+				t.Fatalf("a search for %q gives %d facts (%v)", query, len(p.Facts), err)
+			}
+		}
+
+		_, bad := read.ValidateArgs([]byte(params(map[string]any{"scope": text})))
+		rs, err := policy.ResourcesFor("memory.read", map[string]any{"scope": text}, "claude", nil)
+		if scope = bad == nil; scope != (err == nil) {
+			t.Fatalf("the registry takes the scope %q: %v, and Cedar's resource: %v", text, scope, err)
+		}
+		if scope {
+			name, isAgent := strings.CutPrefix(text, "agent/")
+			owner, _ := rs[0].Attrs["owner"].(policy.Ref)
+			stored := map[bool]string{true: "agent/claude#1", false: text}[name == "claude" && isAgent]
+			if rs[0].ID != text || isAgent != (owner == policy.Ref{Type: "Agent", ID: name}) || storedScope(tk, text) != stored || unnumbered(stored) != text {
+				t.Fatalf("the scope %q is Cedar's %+v and stored as %s", text, rs[0], storedScope(tk, text))
+			}
+		}
+
+		if _, bad := clear.ValidateArgs([]byte(params(map[string]any{"subject": text, "contentId": "snap_01JF0000000000000000000000"}))); bad == nil {
+			subject = true
+			if rep := l.Handle("agentboxd", uint32(os.Getuid()), 1, []byte(params(map[string]any{"type": "taint.subject", "subject": text}))); !rep.OK {
+				t.Fatalf("the registry takes the subject %q, and auditd says %+v", text, rep)
+			}
+		}
+		return scope, subject
+	}
+	for _, c := range []struct {
+		text           string
+		scope, subject bool
+	}{
+		{"agent/claude", true, false}, {"agent/a-1", true, false}, {"project/app_1", true, false}, {"procedural", true, false},
+		{"workspace:claude#1", false, true}, {"ref:claude/app_1:refs/heads/agent/claude/x", false, true},
+		{"restart the site", false, false}, {`"NEAR(a b, 2)" title: -x * ^y AND NOT`, false, false}, {"a\x00b\xff\u2003c", false, false}, {strings.Repeat("\" ", 40) + "x", false, false},
+		{"agent/Claude", false, false}, {"project/", false, false}, {"agent/claude#1", false, false}, {"procedural ", false, false},
+		{"workspace:claude", false, false}, {"ref:claude/app:refs/heads/../x", false, false}, {"task:x", false, false},
+	} {
+		if scope, subject := check(f, c.text); scope != c.scope || subject != c.subject {
+			f.Fatalf("%q is a scope: %v, a subject: %v", c.text, scope, subject)
+		}
+		f.Add(c.text)
+	}
+	f.Fuzz(func(t *testing.T, text string) { check(t, text) })
 }
 
 // FuzzControl is rootd's line on svc-gate.sock: nothing but a well-formed register, revoke, list, agent.retire or

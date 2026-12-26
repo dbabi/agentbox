@@ -51,9 +51,14 @@ ask.quote item gh.pr.comment ask_cli signed
 ask.quote item gh.pr.comment run
 ask.quote item gh.pr.create ask_cli signed
 ask.quote item gh.pr.create run
-ask.quote item memory.forget deny UNKNOWN_OP
+ask.quote item memory.forget deny AUDIT_UNAVAILABLE
+ask.quote item memory.forget deny DENIED_POLICY
+ask.quote item memory.forget deny NOT_FOUND_OR_NOT_OWNED
 ask.quote item memory.forget run
-ask.quote item memory.write deny UNKNOWN_OP
+ask.quote item memory.write deny CAP_REACHED
+ask.quote item memory.write deny DENIED_POLICY
+ask.quote item memory.write quarantine shared_scope
+ask.quote item memory.write quarantine tainted
 ask.quote item memory.write run
 ask.quote item net.allow_domain ask_cli signed
 ask.quote item os.pkg.install ask_cli signed
@@ -149,16 +154,28 @@ gh.pr.create ok
 gh.pr.read DENIED_POLICY cedar
 gh.pr.read INVALID_ARGS gate
 gh.pr.read ok
-memory.forget UNKNOWN_OP gate
+memory.forget AUDIT_UNAVAILABLE gate
+memory.forget BROKER_UNAVAILABLE{gate} forwarder
+memory.forget DENIED_POLICY cedar
+memory.forget NOT_FOUND_OR_NOT_OWNED gate
 memory.forget ok
-memory.read UNKNOWN_OP gate
+memory.read AUDIT_UNAVAILABLE gate
+memory.read BROKER_UNAVAILABLE{gate} forwarder
+memory.read DENIED_POLICY cedar
+memory.read NOT_FOUND_OR_NOT_OWNED cedar
+memory.read ok result{facts,more}
+memory.read ok result{facts,queryCut}
+memory.read ok result{facts}
 memory.write BROKER_UNAVAILABLE{gate} forwarder
 memory.write CAP_REACHED{body_bytes} gate
+memory.write CAP_REACHED{memory_bytes} gate
+memory.write CAP_REACHED{memory_rows} gate
+memory.write CAP_REACHED{memory_writes_task} gate
 memory.write DENIED_POLICY cedar
 memory.write EXFIL_CANARY gate
+memory.write INVALID_ARGS gate
 memory.write MEMORY_QUARANTINED gate
 memory.write TASK_ENDED gate
-memory.write UNKNOWN_OP gate
 memory.write ok
 memory.write ok result{bound,id,state}
 net.allow_domain ok

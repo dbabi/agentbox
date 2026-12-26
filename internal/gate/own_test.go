@@ -456,61 +456,6 @@ func TestOwnForward(t *testing.T) {
 	}
 }
 
-// #292 (§5.2 Quotes): a quoted memory.forget takes the op's own lookup, so rootd gets one outcome for a fact that is
-// missing and for another agent's, here Appendix D's Ask, and another for the caller's own, a Run. One without its id is
-// priced on the caller's own scope. If the lookup can't read its store, the quote is refused.
-func TestOwnQuote(t *testing.T) {
-	var fwd map[string]any
-	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { fwd = r; return quoteReply(1), nil }, clean)
-	mine, theirs := "fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002"
-	var lost error
-	find := func(_ *Server, t *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
-		r := policy.Resource{Type: "MemoryScope", Attrs: map[string]any{"kind": "agent"}}
-		if owner := map[string]string{mine: "claude", theirs: "codex"}[args["factId"].(string)]; owner != "" {
-			r.ID, r.Attrs["owner"] = "agent/"+owner, policy.Ref{Type: "Agent", ID: owner}
-		}
-		return r, nil, nil, lost
-	}
-	h := func(*ownCall) (any, *ops.Denial) { t.Error("a quote ran the op"); return nil, nil }
-	looked := 0
-	serveOps(t, map[string]entry{"memory.forget": {find, h}, "memory.write": {func(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
-		looked++
-		return scopeOf(s, t, args, v)
-	}, h}})
-	op := "memory.forget"
-	quote := func(args string) (string, string) {
-		t.Helper()
-		fwd = nil
-		r := call(t, s, tk, req("ask.quote", `{"ops":[{"name":"`+op+`","args":`+args+`}]}`))
-		items, _ := fwd["itemsCedar"].([]map[string]any)
-		if len(items) != 1 {
-			return said(r), ""
-		}
-		return said(r), fmt.Sprint(items[0])
-	}
-	_, missing := quote(`{"factId":"` + fact + `"}`)
-	_, another := quote(`{"factId":"` + theirs + `"}`)
-	_, own := quote(`{"factId":"` + mine + `"}`)
-	_, unnamed := quote(`{}`)
-	if want := "map[cause:review denial:<nil> outcome:ask]"; missing != want || another != want {
-		t.Errorf("a missing fact is priced\n%s\nand another agent's\n%s", missing, another)
-	}
-	if want := "map[cause: denial:<nil> outcome:run]"; own != want || unnamed != want {
-		t.Errorf("the caller's own fact is priced %s, one that is left out %s", own, unnamed)
-	}
-	lost = errors.New("disk I/O error")
-	if got, item := quote(`{"factId":"` + mine + `"}`); got != "BROKER_UNAVAILABLE{gate} forwarder" || item != "" {
-		t.Errorf("a store that can't be read: %s, rootd got %s", got, item)
-	}
-	op = "memory.write"
-	for args, n := range map[string]int{`{"scope":"agent/claude"}`: 1, `{"title":"t"}`: 0} {
-		looked = 0
-		if _, item := quote(args); item != "map[cause: denial:<nil> outcome:run]" || looked != n {
-			t.Errorf("a quoted write %s is priced %s after %d lookups, want %d", args, item, looked, n)
-		}
-	}
-}
-
 // #292 (§9 Access): the gate asks auditd for session:<id> when the id is an attach session's, and that session is never
 // bound to a workspace. auditd answers for both, so the session isn't unbound because its view failed.
 func TestOwnHolder(t *testing.T) {

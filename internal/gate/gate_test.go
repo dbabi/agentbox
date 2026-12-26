@@ -178,7 +178,7 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":6,"method":"secret.set","params":{"name":"k","value":"sk-live-1"}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":7,"method":"os.update"}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":9,"method":"procedural.set","params":{"body":"sk-live-2"}}`, "UNKNOWN_OP", ""}, // only a human sets the standing text (#954)
-		{`{"jsonrpc":"2.0","id":8,"method":"memory.write","params":{"scope":"agent/claude","title":"t","body":"b"}}`, "UNKNOWN_OP", ""},
+		{`{"jsonrpc":"2.0","id":8,"method":"bus.inbox.read","params":{}}`, "UNKNOWN_OP", ""},
 	} {
 		r := call(t, s, tk, c.req)
 		if r.Error == nil || r.Error.Code != ops.RPCDenial || r.Error.Message != c.code {

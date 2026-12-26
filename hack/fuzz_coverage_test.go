@@ -122,6 +122,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/gate FuzzCall",
 	"agentbox/internal/gate FuzzConnAdmission",
 	"agentbox/internal/gate FuzzControl",
+	"agentbox/internal/gate FuzzSmallGrammars",
 	"agentbox/internal/mcp FuzzServe",
 	"agentbox/internal/ops FuzzBatchArgs",
 	"agentbox/internal/ops FuzzCheckArgs",

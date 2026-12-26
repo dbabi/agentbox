@@ -64,7 +64,8 @@ func (st *stub) reset(d policy.Decision) {
 
 // #348: routing over every op, with a stub evaluator. taskrun's calls, ops no agent may call and ops agentboxd doesn't
 // run yet skip Cedar; every other op is decided once per request (once per resource) and goes to rootd with Cedar's
-// object, but for a Read or Coordination Deny, which the gate answers itself as Cedar's denial: none reaches rootd. A
+// object, but for a Read or Coordination Deny, which the gate answers itself as Cedar's denial, and for an op that agentboxd
+// runs (own.go): none reaches rootd. A
 // schema failure is the gate's for a Read or Coordination op, and goes to rootd with outcome run, no Cedar pass and no
 // taint epochs for a Safe, live or os one.
 func TestCedarRouting(t *testing.T) {
@@ -74,7 +75,7 @@ func TestCedarRouting(t *testing.T) {
 		fwd = r
 		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
 	},
-		func(s *Server) { s.Decide = st.decide })
+		func(s *Server) { s.Decide = st.decide }, clean, useMemory(t))
 	deny := policy.Decision{Outcome: policy.Deny, Code: ops.DeniedPolicy, Rule: "cedar.custom", Diag: "member agent:claude approved=true: forbid gate-x"}
 	routed := 0
 	for _, o := range ops.Registry {
@@ -91,6 +92,11 @@ func TestCedarRouting(t *testing.T) {
 			}
 			c, _ := fwd["cedar"].(map[string]any)
 			switch {
+			case own[o.Name] != nil:
+				routed++
+				if (den.By == "cedar") != (d.Outcome == policy.Deny) || den.Code == "UNKNOWN_OP" || len(st.ins) != 1 || st.ins[0].Op != o.Name || fwd != nil {
+					t.Errorf("%s, Cedar %s: %+v, %d Cedar passes, forwarded %v", o.Name, d.Outcome, r, len(st.ins), fwd)
+				}
 			case !o.AgentCallable() || !o.Rootd && aerr == nil:
 				if den.Code != "UNKNOWN_OP" || len(st.ins) != 0 || fwd != nil {
 					t.Errorf("%s: %s, %d Cedar passes, forwarded %v", o.Name, r.Error.Data, len(st.ins), fwd)
