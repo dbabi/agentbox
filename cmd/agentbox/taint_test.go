@@ -203,7 +203,12 @@ func TestTaintReviewRefused(t *testing.T) {
 		"no pending op":     {page + `{"ok":true,"pending":"x"}` + "\n", "taint review: rootd's last line names no pending op", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fakeAdminTalk(t, func(_ string, _ func() string, w io.Writer) { io.WriteString(w, c.lines) })
+			fakeAdminTalk(t, func(_ string, next func() string, w io.Writer) {
+				io.WriteString(w, c.lines)
+				if name == "rootd is gone" {
+					next() // Linux resets a connection that is closed with an answer unread
+				}
+			})
 			out, err := stdout(t, func() error { return run([]string{"taint", "review", "claude"}) })
 			if err == nil || err.Error() != c.err || errors.Is(err, errUsage) || exitStatus(err) != 1 || c.shows != strings.Contains(string(out), "== git logs") {
 				t.Errorf("%v\n%s", err, out)
