@@ -1187,8 +1187,9 @@ func checkQuote(raw json.RawMessage) error {
 
 // signedKeys checks the keys a pending op's INTENT and RESULT add (§9 Records) and their pairing: h and bound come
 // together, from the row; a sig needs h and a signer; batch and batchH come together, and a member's INTENT also
-// carries its own h; a policyId, the standing push policy a run row's push ran under, is a pending id with h and a
-// signer, the policy's, and no sig (#303). They belong to a pending op's records only, which rootd alone logs.
+// carries its own h; a policyId, the standing push policy or the update policy a run row ran under, is a pending id
+// with h and a signer, the policy's, and no sig (#303, #744). They belong to a pending op's records only, which rootd
+// alone logs.
 func signedKeys(r *request, v any) error {
 	rec, _ := v.(map[string]any)
 	has := func(k string) bool { _, ok := rec[k]; return ok }

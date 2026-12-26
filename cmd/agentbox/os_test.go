@@ -25,7 +25,7 @@ func TestOSArgs(t *testing.T) {
 	got := fakeAdmin(t, `{"ok":true}`)
 	const expected = "expected --install PKG[=VERSION], --remove PKG, unit enable|disable UNIT, rollback GEN or update"
 	for _, tc := range []struct{ args, want string }{
-		{"os", "expected plan, unit, rollback, update, apply, status, health, mark-last-good or service-state"},
+		{"os", "expected plan, unit, rollback, update, update-policy, apply, status, health, mark-last-good or service-state"},
 		{"os plan", "os plan: " + expected},
 		{"os apply", "os apply: " + expected},
 		{"os apply --no-reboot", "os apply: " + expected},
@@ -40,6 +40,9 @@ func TestOSArgs(t *testing.T) {
 		{"os rollback gen-01", `"gen-01" is no generation`},
 		{"os rollback latest", `"latest" is no generation`},
 		{"os update now", "os update: " + expected},
+		{"os update-policy", "os update-policy: --policy delta or off is required"},
+		{"os update-policy delta", `unexpected argument "delta"`},
+		{"os update-policy --policy on", "os update-policy: --policy delta or off is required"},
 		{"os status x", `unexpected argument "x"`},
 		{"os service-state", "expected check ntfy|tailscale"},
 		{"os service-state check", "expected check ntfy|tailscale"},
@@ -91,6 +94,25 @@ func TestOSPlanLines(t *testing.T) {
 	out, err := stdout(t, func() error { return run([]string{"os", "plan", "--remove", "nftables"}) })
 	if err == nil || err.Error() != "os plan: refused" || !strings.Contains(string(out), "Remv nftables 1.1.6-1: a protected package") {
 		t.Errorf("a refusal: %v, printed %s", err, out)
+	}
+}
+
+// TestOSUpdatePolicyCLI: agentbox os update-policy is update.policy.set. delta names the laptop's step for the P that rootd
+// made, and off, which takes effect at once, names none (#744).
+func TestOSUpdatePolicyCLI(t *testing.T) {
+	const pnd = "pnd_01MAHF17A9SD0X0HGMBVCY9JKN"
+	for _, tc := range []struct{ policy, reply, want string }{
+		{"delta", `{"h":"ab","ok":true,"pending":"` + pnd + `"}`, "on the laptop, run agentbox approve " + pnd},
+		{"off", `{"changed":true,"ok":true,"policy":"off"}`, `"policy":"off"`},
+	} {
+		got := fakeAdmin(t, tc.reply)
+		out, err := stdout(t, func() error { return run([]string{"os", "update-policy", "--policy", tc.policy}) })
+		if err != nil || !strings.Contains(string(out), tc.want) || tc.policy == "off" && strings.Contains(string(out), "laptop") {
+			t.Errorf("%s: %v, printed %s", tc.policy, err, out)
+		}
+		if l := got(); !slices.Equal(l, []string{`{"args":{"policy":"` + tc.policy + `"},"op":"update.policy.set"}`}) {
+			t.Errorf("%s: sent %q", tc.policy, l)
+		}
 	}
 }
 
@@ -262,6 +284,19 @@ func TestOSStatusCLI(t *testing.T) {
 		if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err != nil ||
 			string(out) != "booted:      unknown\ncommitted:   unknown\nkernel:      "+kernel+"\nOS lock:     free\nupdates:     off\n" {
 			t.Errorf("nothing listed, kernelLag %s: %v, %s", lag, err, out)
+		}
+	}
+	for _, tc := range []struct{ rep, want string }{ // the policy and the last night (#744)
+		{`"updatePolicy":"off","updatePolicyWhy":"no approver has signed it","lastMaint":{"at":1798000000000,"lists":"refreshed","os":"off","detail":"no approver has signed it"}`,
+			"updates:     off: no approver has signed it\nlast maint:  " + utcMs(1798000000000) + ": off: no approver has signed it\n"},
+		{`"updatePolicy":"delta","lastMaint":{"at":1798000000000,"lists":"refreshed","os":"started","detail":"pnd_1: 3 changes","op":"pnd_1","why":"outside_delta","held":["hello","jq-"],"state":"failed","reason":"STALE:stale_base"}`,
+			"updates:     delta\nlast maint:  " + utcMs(1798000000000) + ": started: pnd_1: 3 changes (failed STALE:stale_base)\n" +
+				"held:        hello, jq- (outside_delta): agentbox os update plans them\n"},
+	} {
+		fakeAdmin(t, `{"generations":[],"kernelLag":null,"ok":true,"osLock":null,`+tc.rep+`}`)
+		if out, err := stdout(t, func() error { return run([]string{"os", "status"}) }); err != nil ||
+			string(out) != "booted:      unknown\ncommitted:   unknown\nkernel:      unknown\nOS lock:     free\n"+tc.want {
+			t.Errorf("%v, printed\n%s\nwant\n%s", err, out, tc.want)
 		}
 	}
 	fakeAdmin(t, `{"error":"no gens","ok":false}`)

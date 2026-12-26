@@ -193,6 +193,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
+| `workbench.go`, `devcontainer.go` | `workbench`, and `devcontainer`, the command of the unit that reads a `devcontainer.json` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
@@ -394,6 +395,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
 | `internal/rootd/kernelfloor/`, `internal/rootd/kernel.go` | `hack/kernel-gate.sh` |
 | `internal/rootd/gens/service.go`, `internal/rootd/osservices.go`, `cmd/agentbox/service.go`, or the order of reconcile's steps | `hack/service-state-gate.sh none` |
+| `internal/rootd/nightly.go`, `osupdate.go` or `updatepolicy.go`, or the planner's update modes | `hack/update-gate.sh`, then `hack/service-state-gate.sh none install update` |
 | `internal/fw/`, `cmd/agentbox/fw.go` | `hack/fw-gate.sh` |
 | `internal/audit/`, `cmd/agentbox/audit.go` | `hack/audit-gate.sh` |
 | `internal/rootd/osplan/`, `apt/`, the `os.pkg` binders in `internal/rootd/` | `hack/osplan-gate.sh`, then `hack/apply-gate.sh tpm2 install setup cycles` |
@@ -413,6 +415,7 @@ Then run the gate that covers what you changed:
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
 | `image/task/`, `internal/image/`, `cmd/agentbox/pull.go`, the task image in `internal/rootd/` | `hack/taskimage-gate.sh`, then `hack/image-gate.sh`. A pull request that changes the first two also runs the `task-image` workflow, on amd64. |
 | `internal/rootd/workbench.go`, `internal/image/build/workbench.go`, `internal/image/own.go`, `cmd/agentbox/workbench.go` | `hack/workbench-gate.sh` |
+| `internal/devcontainer/`, `internal/rootd/devcontainer.go`, `cmd/agentbox/devcontainer.go` | `hack/devcontainer-gate.sh` |
 | The in-task check in `internal/mcp/` and `internal/ops/`, the witness check and `task.show` in `internal/rootd/` | `hack/denials-gate.sh`, then `hack/taskenv-gate.sh` |
 | `internal/proxy/`, `cmd/agentbox/proxy.go` | `hack/proxy-gate.sh`, and `hack/app-gate.sh`'s `egress` for an app's socket |
 | `internal/dial/` | `hack/dial-gate.sh`, then `hack/proxy-gate.sh` and `hack/keys-gate.sh` |

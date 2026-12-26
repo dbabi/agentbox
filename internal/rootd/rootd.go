@@ -44,6 +44,7 @@ import (
 	"agentbox/internal/rootd/osplan"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/resolve"
+	"agentbox/internal/task"
 	"agentbox/internal/taskrun"
 
 	_ "modernc.org/sqlite"
@@ -167,7 +168,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, kernelSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -182,7 +183,8 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
 		{"task_registry", "commits", commitsCol}, {"task_registry", "boot", "TEXT"}, {"task_registry", "alerted", alertedCol}, // #136
-		{"task_denials", "n", denialsN}} { // #355
+		{"task_denials", "n", denialsN},      // #355
+		{"task_requests", "taint", "TEXT"}} { // #132
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -389,7 +391,8 @@ func Run(cfg Config) error {
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
-		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom}}
+		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
+			parse: devcontainerUnit(task.ControlDir)}}
 	s.recreateCache = s.recreateCacheStore
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
@@ -408,7 +411,7 @@ func Run(cfg Config) error {
 		cfg.Tasks.Btrfs = checkedBtrfs{cfg.Tasks.Btrfs, s.fenceAfter}
 	}
 	boot, _ := fw.Clock()
-	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
+	s.tasks = &tasks{cfg: cfg.Tasks, db: db, boot: boot, audit: s.audit, fenced: s.fencedNow, rebooting: s.rebooting.Load, alert: cfg.Alert, nested: s.nested, query: func(r map[string]any) (*auditReply, error) { return auditQuery(cfg.AuditSocket, r) },
 		budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) }, flushDeny: dt.Flush, ended: s.taskEnded, podmanReset: s.agentReset, release: cfg.Version,
 		kernel: s.kernelWhy}
 	if ob != nil {
@@ -584,6 +587,10 @@ type server struct {
 	// those in flight. stopping is set once the drain begins: a new attach is refused.
 	reqs     sync.RWMutex
 	stopping atomic.Bool
+	// rebooting: a nightly update waits to reboot the box, so no new task or attach session starts; nightMu plans one
+	// night at a time (nightly.go, #744)
+	rebooting atomic.Bool
+	nightMu   sync.Mutex
 
 	live sync.Map // agent -> session id of each running attach
 	seen sync.Map // agent -> *attach.Seen: every session-home token version since rootd started, in memory only
@@ -839,8 +846,10 @@ type request struct {
 	Budgets *string `json:"budgets,omitempty"`
 	// secret.set (#108): the value, which rootd encrypts and never logs or audits; attach.login (#370): the Claude login
 	Value *string `json:"value,omitempty"`
-	// task new --ack-secrets (#104): the credential count the admin acknowledges
+	// task new --ack-secrets (#104), and workbench setup's: the credential count the admin acknowledges
 	AckSecrets int `json:"ackSecrets,omitempty"`
+	// rootd-admin.sock workbench.import (#132): the devcontainer.json, relative to agent's workspace
+	Path string `json:"path,omitempty"`
 	// phone.setup --rotate-token (#344)
 	RotateToken bool `json:"rotateToken,omitempty"`
 	// pending.get, pending.approve, pending.deny, audit.who: the pending id; remote.list: agent
@@ -1021,6 +1030,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.remoteList(r.Agent)
 	case "push.policy.set":
 		return s.pushPolicySet(r, p)
+	case "update.policy.set":
+		return s.updatePolicySet(r, p)
 	case "phone.setup":
 		return s.phoneSetup(r)
 	case "phone.status":
@@ -1056,7 +1067,7 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
-	case "file.revert", "apps.remove", "workbench.plan":
+	case "file.revert", "apps.remove", "workbench.plan", "workbench.import", "workbench.setup":
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil { // the name goes into the op's P (#222)
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
@@ -1066,6 +1077,10 @@ func (s *server) admin(r request, p peer) reply {
 			return s.appsRemove(r, u.Username)
 		case "workbench.plan":
 			return s.benchPlan(r, u.Username)
+		case "workbench.import":
+			return s.benchImport(r, u.Username)
+		case "workbench.setup":
+			return s.benchSetup(r, u.Username)
 		}
 		return s.fileRevert(r.ID, u.Username)
 	case "workbench.rollback":
@@ -1261,6 +1276,9 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	if r.Op == "task.undo" {
 		return s.taskUndo(r.Task, human)
 	}
+	if rep := s.rebootPending(); rep != nil {
+		return rep
+	}
 	if gate.PromptLen(r.Prompt) > gate.MaxPrompt {
 		// the CLI's and agentboxd's dispatch limit, checked here too: a rootd-admin.sock line holds twice as much (#357)
 		return reply{"ok": false, "error": fmt.Sprintf("the prompt is over %d bytes as JSON, where a newline or quote counts 2 bytes and another control byte 6", gate.MaxPrompt)}
@@ -1294,7 +1312,13 @@ func (s *server) taskAdmin(r request, p peer) reply {
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "dispatch", "request": req, "human": human, "agent": r.Agent, "cli": r.CLI, "prompt": r.Prompt})
+	return s.dispatch(req, map[string]any{"call": "dispatch", "human": human, "agent": r.Agent, "cli": r.CLI, "prompt": r.Prompt})
+}
+
+// dispatch has agentboxd start the task of request req, with call: its dispatch of a prompt, or its setup (#132).
+func (s *server) dispatch(req string, call map[string]any) reply {
+	call["request"] = req
+	rep, err := s.tasks.cfg.Svc("gate", call)
 	if err == nil && rep == nil {
 		err = errors.New("no reply object")
 	}

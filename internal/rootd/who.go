@@ -67,7 +67,7 @@ type WhoRow struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	CredIDHash  string `json:"credIdHash,omitempty"`
 	NoSignature bool   `json:"noSignature,omitempty"`
-	// a run push's standing push policy, by the policy id its row records (#303)
+	// a run push's standing push policy, by the policy id its row records (#303), or a nightly os.update's update policy (#744)
 	Policy *WhoPolicy `json:"policy,omitempty"`
 	Audit  string     `json:"audit,omitempty"` // a row that ran: the RESULT status auditd holds
 }
@@ -82,7 +82,7 @@ type WhoResult struct {
 
 // WhoPolicy is the standing push policy a run push ran under: the pnd_ id of the P that set it, and whether a policy row
 // still holds that id, with its set time. off, a remote.set to another repo and agent.remove delete the row, and a new
-// policy replaces it; the run row keeps the id.
+// policy replaces it; the run row keeps the id. A nightly os.update's is the update policy, in force as updatePolicy reads it.
 type WhoPolicy struct {
 	ID      string `json:"id"`
 	InForce bool   `json:"inForce"`
@@ -133,6 +133,11 @@ func (s *server) auditWho(r request) reply {
 	ws = ws[:min(len(ws), whoMax)]
 	mismatches, unavailable := []WhoMismatch{}, false
 	for i := range ws {
+		if w := &ws[i]; w.Op == "os.update" && w.Policy != nil { // a nightly's: the update policy is a file, not a push_policies row
+			if u, err := s.updatePolicy(); err == nil && u.Pending == w.Policy.ID {
+				w.Policy.InForce, w.Policy.SetAt = true, u.SetAt
+			}
+		}
 		if w := &ws[i]; !unavailable && (w.State == "executed" || w.State == "failed" || w.State == "indeterminate") {
 			m, err := s.whoAudit(w)
 			if err != nil {

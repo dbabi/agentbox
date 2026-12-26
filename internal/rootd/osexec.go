@@ -97,13 +97,14 @@ type osBox struct {
 	free    func() (uint64, error)                       // the pool's free bytes, every write counted
 	boot    func(gen string) (dir, free uint64, e error) // the bytes of gen's boot dir, and /bootpart's free ones
 	net     func() gens.Net                              // ReadNet
+	zone    func() (*time.Location, error)               // boxZone
 	apply   func(gens.ApplyUnit) error
 	// how long a row waits for gens' flock, and an armed one for the reboot rootd asked for
 	flockWait, rebootWait time.Duration
 }
 
 var hostOS = osBox{gens.StateDir, gens.ReadPending, gens.ReadFailed, gens.BootID, savedEntry, gens.StaleGrub, gens.LoaderWaits, lastGen, gens.Doomed, rollbackTarget,
-	gens.Lock, poolFree, bootRoom, ReadNet, gens.RunApply, time.Minute, 10 * time.Minute}
+	gens.Lock, poolFree, bootRoom, ReadNet, boxZone, gens.RunApply, time.Minute, 10 * time.Minute}
 
 func (s *server) box() *osBox {
 	if s.osb != nil {
@@ -477,8 +478,15 @@ func (k osPkg) Effect(s *server, id string, p pendingP, raw json.RawMessage) eff
 		if err != nil {
 			return err
 		}
-		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Closure: b.ClosureHash, Entry: r.Entry, ServiceState: r.ServiceState, BootMarks: r.BootMarks},
-			func() string { return s.osStale(b.BaseGen, b.BaseDpkg) })
+		stale := func() error { return staleErr(s.osStale(b.BaseGen, b.BaseDpkg)) }
+		if p.night != nil {
+			defer s.rebooting.Store(false) // no reboot came
+			if err := s.nightWait(id, p, b); err != nil {
+				return err
+			}
+			stale = func() error { return s.nightStale(p, b) }
+		}
+		return s.osReboot(id, p, gens.ApplyUnit{Mode: gens.ApplyArm, Gen: gen, Closure: b.ClosureHash, Entry: r.Entry, ServiceState: r.ServiceState, BootMarks: r.BootMarks}, stale)
 	})
 }
 
@@ -503,7 +511,20 @@ func (s *server) osEffect(id string, p pendingP, run func(gen string) error) eff
 	if derr := s.osDiscard(id, gen); derr != nil {
 		return effectOut{unknown: true, err: errors.Join(err, derr)} // it may still be armed: the row can't end yet
 	}
-	return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: trunc(escaped(err.Error()), 1024), err: err}
+	out := effectOf(p.Name, nil, err)
+	if out.detail == "" {
+		out.detail = err.Error()
+	}
+	out.detail = trunc(escaped(out.detail), 1024)
+	return out
+}
+
+// staleErr is why, how the box left a row's base (osStale), as the error of its reboot step, nil for "".
+func staleErr(why string) error {
+	if why == "" {
+		return nil
+	}
+	return errors.New("stale_base: " + why)
 }
 
 // osBuild builds u's generation for row id in osbuild-apply@, from raw, what the row binds. It returns the result the unit
@@ -563,7 +584,7 @@ func (s *server) crashOnce(dir string) {
 // either (osSaveServices), checks the base once more with stale, arms the generation in osbuild-apply@ as u says, and
 // reboots; root's noReboot (#740) leaves that reboot to root, whose trial saves that state itself, and is the one nil. An
 // error means the box still runs the base, with the generation armed or not: startServices and osDiscard take it back.
-func (s *server) osReboot(id string, p pendingP, u gens.ApplyUnit, stale func() string) error {
+func (s *server) osReboot(id string, p pendingP, u gens.ApplyUnit, stale func() error) error {
 	u.Op, u.NoReboot = id, p.noReboot
 	u.Signed = p.signed && u.Mode == gens.ApplyArm // a rollback's packages are older: it writes no boot loader (#742)
 	// first, and before anything stops for the reboot: a service that is down reads as one the base never had, and
@@ -577,8 +598,8 @@ func (s *server) osReboot(id string, p pendingP, u gens.ApplyUnit, stale func() 
 		}
 	}
 	if err := s.osStep(id, "arm", func() error {
-		if why := stale(); why != "" {
-			return errors.New("stale_base: " + why)
+		if err := stale(); err != nil {
+			return err
 		}
 		return s.applyNow(u)
 	}); err != nil {
@@ -717,6 +738,11 @@ func (s *server) osReconcile(row pendingRow, p pendingP) reply {
 	case trial != nil:
 		why = gen + " was armed, and no reboot came"
 	case cg == gen:
+		if p.Name == "os.rollback" { // before the row ends, and again if rootd dies in between: no nightly undoes it (#744)
+			if err := s.endUpdatePolicy(); err != nil {
+				return wait("the update policy: " + err.Error())
+			}
+		}
 		log.Printf("pending %s: %s is committed: RESULT executed", id, gen)
 		return s.result(id, p, "executed", ops.Denial{}, map[string]any{"gen": int64(l.gen)}, "")
 	case rec != nil && rec.Op == id:
@@ -734,6 +760,11 @@ func (s *server) osReconcile(row pendingRow, p pendingP) reply {
 		return wait(held.Error())
 	}
 	log.Printf("pending %s: %s: taken back", id, why)
+	if tried {
+		if err := s.nightFell(row); err != nil {
+			return wait("the nightly's fallbacks: " + err.Error())
+		}
+	}
 	if err := s.osDiscard(id, gen); err != nil {
 		return wait(err.Error())
 	}

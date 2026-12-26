@@ -1,7 +1,9 @@
 [
   {"name": "m7-service-state", "run": "hack/service-state-gate.sh none install fallback cuts commit phone"},
+  {"name": "m7-update", "run": "hack/update-gate.sh install policy agent busy nightly floor held window"},
   {"name": "m7-taskimage", "run": "hack/taskimage-gate.sh install build checks fetch clis"},
   {"name": "m7-workbench", "run": "hack/workbench-gate.sh install checks rebase"},
+  {"name": "m7-devcontainer", "run": "hack/devcontainer-gate.sh install devcontainer"},
   {"name": "os-apply-breaks-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup breaks"},
   {"name": "os-apply-health-none", "run": "hack/apply-gate.sh none install setup health"},
   {"name": "os-apply-breaks-tpm2", "run": "hack/apply-gate.sh tpm2 install setup breaks"},
@@ -51,6 +53,7 @@
   {"name": "m7-app-egress", "run": "hack/app-gate.sh install egress boot"},
   {"name": "m7-app-lifecycle", "run": "hack/app-gate.sh install lifecycle"},
   {"name": "m7-app-runtime", "run": "hack/app-gate.sh install runtime ingress full"},
+  {"name": "m7-service-update", "run": "hack/service-state-gate.sh none install update"},
   {"name": "m7-onfailure", "run": "hack/onfailure-gate.sh install triage"},
   {"name": "os-apply-proposed-tpm2", "run": "hack/apply-gate.sh tpm2 install setup proposed"},
   {"name": "w3-quota-ntfy", "run": "hack/quota-ntfy-gate.sh install quota ntfy"},

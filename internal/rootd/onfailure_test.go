@@ -442,7 +442,7 @@ func TestOnfailureSet(t *testing.T) {
 }
 
 // #755: onfailure.wait takes waitMs 0 to 50000; with nothing queued it answers none once waitMs passed, and it takes a
-// row queued while it waits, or ends at once when rootd stops.
+// row queued while it waits, or ends at once when rootd stops. No row is taken while a nightly update waits to reboot the box.
 func TestOnfailureWait(t *testing.T) {
 	r := newOnfRig(t)
 	for _, ms := range []int64{-1, maxTriageWait + 1} {
@@ -466,6 +466,16 @@ func TestOnfailureWait(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a row queued during the wait was not taken")
+	}
+	// while a nightly update waits to reboot the box, task.start refuses, so the row waits too (#744)
+	r.s.rebooting.Store(true)
+	r.failed(0, "agentbox-keys.service", 1)
+	if rep := r.wait(0); rep["none"] != true {
+		t.Fatalf("a claim before the nightly's reboot: %v", rep)
+	}
+	r.s.rebooting.Store(false)
+	if rep := r.wait(0); rep["unit"] != "agentbox-keys.service" {
+		t.Fatalf("after it: %v", rep)
 	}
 	r.s.stopping.Store(true)
 	t0 = time.Now()

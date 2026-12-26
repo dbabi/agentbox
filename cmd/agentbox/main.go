@@ -38,13 +38,14 @@ const usage = `usage:
   agentbox recovery keygen --out DIR
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox os plan --install PKG[=VER] ... | --remove PKG ...   (admin, on the box: the change runs once an approver signs it with agentbox approve)
-  agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; this release refuses update)
-  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN   [--no-reboot]
+  agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; update installs every newer package, protected ones too)
+  agentbox os update-policy --policy delta|off   (admin: update.policy.set; delta, once an approver signs it, has the box install its updates by itself at night)
+  agentbox os apply --install PKG[=VER] ... [--reinstall] | --remove PKG ... | unit enable|disable UNIT | rollback GEN | update   [--no-reboot]
                 (as root: at once, with an alert and no signature)
   agentbox os status   (admin: the generations, how far behind the kernel is, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
-  agentbox osbuild fetch lists|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
+  agentbox osbuild fetch lists|upgrade|full|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
   agentbox maint   (agentbox-maint.service: maint.run as root, at 03:00)
   agentbox osbuild pull --arch A [--test-registry IP:PORT] -- REF | --archives   (an osbuild-pull@ unit's command; --props: its properties)
@@ -84,6 +85,7 @@ const usage = `usage:
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
   agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
+  agentbox devcontainer parse   (a devcontainer.json on stdin, in rootd's no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
   agentbox secret set --name anthropic-api-key|openai-api-key|github-token < value   (admin: secret.set; the value from stdin)
@@ -93,6 +95,7 @@ const usage = `usage:
   agentbox app list | stop --agent A --app NAME | remove --agent A --app NAME   (admin: every app on the box; stop one now; the signed removal of one, an approver runs agentbox approve on the laptop)
   agentbox app base add REF | remove REF | list   (admin: the image bases an app build may start FROM, each <registry>/<repo>[:<tag>]@sha256:<hex>; add pulls and checks first)
   agentbox workbench plan --agent A --install PKG ... | rollback --agent A [--task-image]   (admin: packages added to an agent's image, signed as its own ask; or its tasks back on the image before that, or on the task image)
+  agentbox workbench import AGENT PATH | setup AGENT [--ack-secrets N]   (admin: a devcontainer.json of the agent's workspace: shows what it maps to, and asks for its packages; setup then runs its commands, in a task that is tainted from its start)
   agentbox file revert ID   (admin: the signed write that puts back the file write ID replaced; an approver runs agentbox approve on the laptop)
   agentbox cache purge --agent A   (admin: cache.purge, empties the agent's Go module cache)
   agentbox budget set [--file budgets.toml] | --task ID --asks N   (admin: budget.set: budgets.toml, default stdin; or a live task's ask budget)
@@ -249,6 +252,8 @@ func run(args []string) error {
 		return cmdTask(args[1:])
 	case "secretscan":
 		return cmdSecretscan(args[1:])
+	case "devcontainer":
+		return cmdDevcontainer(args[1:])
 	case "taskrun":
 		return cmdTaskrun(args[1:])
 	case "app-exec":

@@ -1,5 +1,5 @@
 // Package osplan plans OS closures (ARCHITECTURE.md §3.3 step 1, #739): apt runs only in osbuild-fetch@ units (lists,
-// plan and debs modes), and rootd checks what they wrote itself. A lists snapshot passes only once gpgv finds each
+// upgrade, full, plan and debs modes), and rootd checks what they wrote itself. A lists snapshot passes only once gpgv finds each
 // InRelease signed by its origin's key (ops.Origins) and each Packages file matches its InRelease; the index of those
 // files gives each closure entry its origin, a suite and a key, and each .deb its SHA-512, else SHA-256, and size.
 package osplan

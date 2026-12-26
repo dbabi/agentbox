@@ -21,12 +21,13 @@ import (
 )
 
 // cmdOS runs `agentbox os ...` on the box (ARCHITECTURE.md §3.3). Every change of the OS is a row of rootd's: plan, unit,
-// rollback and update ask for one that an approver signs, and root's apply has rootd run one at once (#740). The rest
-// serves the box: health checks it and tells rootd, which starts each unit that writes /bootpart, mark-last-good is
-// firstboot's, from before rootd first runs, and service-state check holds a packaged service down (#573).
+// rollback and update ask for one that an approver signs, and root's apply has rootd run one at once (#740).
+// update-policy sets whether the nightly update installs without one (#744). The rest serves the box: health checks it
+// and tells rootd, which starts each unit that writes /bootpart, mark-last-good is firstboot's, from before rootd first
+// runs, and service-state check holds a packaged service down (#573).
 func cmdOS(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("os: expected plan, unit, rollback, update, apply, status, health, mark-last-good or service-state\n%s", usage)
+		return fmt.Errorf("os: expected plan, unit, rollback, update, update-policy, apply, status, health, mark-last-good or service-state\n%s", usage)
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -58,6 +59,14 @@ func cmdOS(args []string) error {
 		run = osHealth
 	case "mark-last-good":
 		run = markLastGood
+	case "update-policy":
+		policy := fs.String("policy", "", "delta: the box installs its updates by itself at night, once an approver signs this; off: from now on it doesn't")
+		run = func() error {
+			if *policy != "delta" && *policy != "off" {
+				return errors.New("os update-policy: --policy delta or off is required")
+			}
+			return pendingCall(map[string]any{"op": "update.policy.set", "args": map[string]any{"policy": *policy}}, "os update-policy")
+		}
 	default:
 		return fmt.Errorf("os: unknown subcommand %q", args[0])
 	}
@@ -241,7 +250,7 @@ var unitJournal = func(unit, cursor string) ([]byte, error) {
 var journalSync = func() { exec.Command("journalctl", "--sync").Run() }
 
 // osStatus prints os.status: which generation runs and which is the default, how far behind the kernel is, what holds the
-// OS, and the update policy.
+// OS, the update policy, and what the last night's maint did.
 func osStatus() error {
 	line, err := adminLine(map[string]any{"op": "os.status"}, "os status")
 	if err != nil {
@@ -263,7 +272,12 @@ func osStatus() error {
 			Kernel, Newest string
 			Days           int
 		}
-		UpdatePolicy string
+		UpdatePolicy, UpdatePolicyWhy string
+		LastMaint                     *struct {
+			At                             int64
+			OS, Detail, Why, State, Reason string
+			Held                           []string
+		}
 	}
 	if err := json.Unmarshal(line, &st); err != nil {
 		return err
@@ -286,7 +300,21 @@ func osStatus() error {
 			kernel = fmt.Sprintf("%s, %d days behind (the newest signed one seen is %s)", k.Kernel, k.Days, k.Newest)
 		}
 	}
-	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nkernel:      %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, kernel, lock, st.UpdatePolicy)))
+	updates := st.UpdatePolicy
+	if st.UpdatePolicyWhy != "" {
+		updates += ": " + st.UpdatePolicyWhy
+	}
+	fmt.Print(printable(fmt.Sprintf("booted:      %s\ncommitted:   %s\nkernel:      %s\nOS lock:     %s\nupdates:     %s\n", booted, committed, kernel, lock, updates)))
+	if n := st.LastMaint; n != nil {
+		ended := ""
+		if n.State != "" {
+			ended = " (" + strings.TrimSpace(n.State+" "+n.Reason) + ")"
+		}
+		fmt.Print(printable(fmt.Sprintf("last maint:  %s: %s: %s%s\n", utcMs(n.At), n.OS, n.Detail, ended)))
+		if len(n.Held) > 0 {
+			fmt.Print(printable(fmt.Sprintf("held:        %s (%s): agentbox os update plans them\n", strings.Join(n.Held, ", "), n.Why)))
+		}
+	}
 	for _, g := range st.Generations {
 		fmt.Print(printable(fmt.Sprintf("%-7s kernel=%s\n", gens.Gen(g.Gen), g.Kernel)))
 	}

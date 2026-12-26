@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -112,29 +113,40 @@ func missingKeysOnly(status []byte) bool {
 	return missing
 }
 
-// Release is what a verified InRelease says: its suite and codename, its date, and the SHA-256 and size of each index
-// file it lists.
+// Release is what a verified InRelease says: its suite and codename, its date, and the sums and size of each index file
+// it lists.
 type Release struct {
 	Suite, Codename string
 	Date            time.Time
 	Files           map[string]FileSum
 }
 
-// FileSum is one file's SHA-256 and size.
+// FileSum is one file's sums and size. An InRelease may list one sum of a file and not the other: Ubuntu's have only
+// SHA-512 from 26.10 on (#744). A snapshot keeps the SHA-256 of what Verify read.
 type FileSum struct {
 	SHA256 string `json:"sha256"`
+	SHA512 string `json:"-"`
 	Size   int64  `json:"size"`
+}
+
+// lists reports whether got, a file as it is, has the size and each sum that an InRelease lists for it as f.
+func (f FileSum) lists(got FileSum) bool {
+	return got.Size == f.Size && (f.SHA256 == "" || got.SHA256 == f.SHA256) && (f.SHA512 == "" || got.SHA512 == f.SHA512)
 }
 
 var (
 	reField = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*):(.*)$`)
-	// a SHA256 line: the archive's paths hold more than a package's grammar (dep11's icons-128x128@2.tar), and only the
-	// Packages paths rootd builds are ever looked up
-	reSumLine = regexp.MustCompile(`^ ([0-9a-f]{64}) +([0-9]{1,15}) ([!-~]{1,1000})$`)
+	// a line of a sums list: the archive's paths hold more than a package's grammar (dep11's icons-128x128@2.tar), and
+	// only the Packages paths rootd builds are ever looked up
+	reSumLine = regexp.MustCompile(`^ ([0-9a-f]+) +([0-9]{1,15}) ([!-~]{1,1000})$`)
 )
 
-// ParseRelease reads a verified InRelease text (a Debian control stanza): Suite, Codename, Date and the SHA256 list. A
-// field twice, a SHA256 line out of grammar or a file twice, and a Date that isn't RFC 2822, are refused.
+// sumLen is the length of a sum in each of the lists that ParseRelease reads. MD5Sum's and SHA1's are too weak.
+var sumLen = map[string]int{"SHA256": 64, "SHA512": 128}
+
+// ParseRelease reads a verified InRelease text (a Debian control stanza): Suite, Codename, Date and the SHA256 and SHA512
+// lists. A field twice, a line of those lists out of grammar, a file twice in one or with two sizes, and a Date that isn't
+// RFC 2822, are refused.
 func ParseRelease(text []byte) (*Release, error) {
 	if len(text) > maxRelease {
 		return nil, errors.New("InRelease: over 16 MiB")
@@ -146,16 +158,22 @@ func ParseRelease(text []byte) (*Release, error) {
 	for sc.Scan() {
 		l := sc.Text()
 		if strings.HasPrefix(l, " ") {
-			if cur == "SHA256" {
+			if sumLen[cur] > 0 {
 				m := reSumLine.FindStringSubmatch(l)
-				if m == nil || strings.HasPrefix(m[3], "/") || slices.Contains(strings.Split(m[3], "/"), "..") {
-					return nil, fmt.Errorf("InRelease: SHA256 line %q", l)
+				if m == nil || len(m[1]) != sumLen[cur] || strings.HasPrefix(m[3], "/") || slices.Contains(strings.Split(m[3], "/"), "..") {
+					return nil, fmt.Errorf("InRelease: %s line %q", cur, l)
 				}
 				n, _ := strconv.ParseInt(m[2], 10, 64)
-				if _, dup := r.Files[m[3]]; dup {
+				f, listed := r.Files[m[3]]
+				sum := &f.SHA256
+				if cur == "SHA512" {
+					sum = &f.SHA512
+				}
+				if *sum != "" || listed && f.Size != n {
 					return nil, fmt.Errorf("InRelease: %s listed twice", m[3])
 				}
-				r.Files[m[3]] = FileSum{SHA256: m[1], Size: n}
+				*sum, f.Size = m[1], n
+				r.Files[m[3]] = f
 			}
 			continue
 		}
@@ -246,7 +264,7 @@ func (s *Snapshot) Dates() map[string]time.Time {
 // Verify checks the lists dir a lists unit wrote (§3.3, #739). For each source in srcs, in order: its InRelease must
 // pass gpgv with its keyring and carry a good signature by its key, name its suite as Suite (as Codename only with no
 // Suite field), and have a Date no older than prev's for that suite; each component's Packages file for arch must be
-// in the dir, unless the InRelease lists it as empty, and match the SHA-256 and size the InRelease lists for it, and
+// in the dir, unless the InRelease lists it as empty, and match the sums and size the InRelease lists for it, and
 // the arch-independent one too when the InRelease lists it and the dir holds it. The snapshot names only what it checked.
 func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (*Snapshot, error) {
 	s := &Snapshot{}
@@ -275,17 +293,17 @@ func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (
 		if d, ok := prev[src.Suite]; ok && r.Date.Before(d) {
 			return nil, fmt.Errorf("%s: the InRelease is dated %s, older than the %s the box has already seen", src.Suite, r.Date.Format(time.RFC3339), d.Format(time.RFC3339))
 		}
-		sum, n, err := fileSum(p)
+		sum, err := fileSum(p)
 		if err != nil {
 			return nil, err
 		}
-		o := SnapOrigin{Suite: src.Suite, Key: src.Key, Test: src.Test, InRelease: sum, Date: r.Date, Files: map[string]FileSum{name: {sum, n}}}
+		o := SnapOrigin{Suite: src.Suite, Key: src.Key, Test: src.Test, InRelease: sum.SHA256, Date: r.Date, Files: map[string]FileSum{name: {SHA256: sum.SHA256, Size: sum.Size}}}
 		for _, c := range src.Components {
 			for _, a := range []string{arch, "all"} {
 				path := c + "/binary-" + a + "/Packages"
 				want, listed := r.Files[path]
 				ln := ListName(src, path)
-				got, gn, err := fileSum(filepath.Join(dir, ln))
+				got, err := fileSum(filepath.Join(dir, ln))
 				switch {
 				case a == "all" && (!listed || errors.Is(err, os.ErrNotExist)):
 					continue
@@ -295,10 +313,10 @@ func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (
 					continue
 				case err != nil:
 					return nil, fmt.Errorf("%s: %v", src.Suite, err)
-				case got != want.SHA256 || gn != want.Size:
-					return nil, fmt.Errorf("%s: %s is %d bytes, sha256 %s; the InRelease says %d, %s", src.Suite, path, gn, got, want.Size, want.SHA256)
+				case !want.lists(got):
+					return nil, fmt.Errorf("%s: %s is %+v; the InRelease says %+v", src.Suite, path, got, want)
 				}
-				o.Files[ln] = FileSum{got, gn}
+				o.Files[ln] = FileSum{SHA256: got.SHA256, Size: got.Size}
 				o.Packages = append(o.Packages, ln)
 			}
 		}
@@ -314,25 +332,25 @@ func Verify(dir string, srcs []Source, arch string, prev map[string]time.Time) (
 	return s, nil
 }
 
-// fileSum is the SHA-256 and size of regular file p, never a symlink's target: a lists unit wrote p, and root in it
-// could have made a symlink to any host file.
-func fileSum(p string) (string, int64, error) {
+// fileSum is the sums and size of regular file p, never a symlink's target: a lists unit wrote p, and root in it could
+// have made a symlink to any host file.
+func fileSum(p string) (FileSum, error) {
 	if fi, err := os.Lstat(p); err != nil {
-		return "", 0, err
+		return FileSum{}, err
 	} else if !fi.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("%s: not a regular file", filepath.Base(p))
+		return FileSum{}, fmt.Errorf("%s: not a regular file", filepath.Base(p))
 	}
 	f, err := os.Open(p)
 	if err != nil {
-		return "", 0, err
+		return FileSum{}, err
 	}
 	defer f.Close()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("%s: not a regular file (%v)", filepath.Base(p), err)
+		return FileSum{}, fmt.Errorf("%s: not a regular file (%v)", filepath.Base(p), err)
 	}
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	return hex.EncodeToString(h.Sum(nil)), n, err
+	h, h5 := sha256.New(), sha512.New()
+	n, err := io.Copy(io.MultiWriter(h, h5), f)
+	return FileSum{SHA256: hex.EncodeToString(h.Sum(nil)), SHA512: hex.EncodeToString(h5.Sum(nil)), Size: n}, err
 }
 
 // capped keeps at most max bytes written to it, and notes more; the writer never sees a short write.
