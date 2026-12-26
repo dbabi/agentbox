@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -137,25 +138,23 @@ func TestStripUpstream(t *testing.T) {
 }
 
 // The git 404 floor (C-G4): NOT_FOUND_OR_NOT_OWNED leaves at receipt + 200 ms whatever the lookup took, so a repo the
-// caller isn't served and a missing one can't be told apart by time. No try may leave early. A busy host can hold up any
-// wake-up, so a late one shows nothing, and the test goes on, for a minute at most, until one leaves by 230 ms (#864).
+// caller isn't served and a missing one can't be told apart by time. In the bubble time passes only while the test
+// sleeps, so a busy machine makes no reply late (#864).
 func TestFloor(t *testing.T) {
 	nf := Deny(NotFoundOrNotOwned, "", Slots{By: "git"})
 	if Floor(nf) != 200*time.Millisecond || Floor(Deny(TaskEnded, "", Slots{})) != 0 {
 		t.Fatal("floors")
 	}
-	end := time.Now().Add(time.Minute)
-	for d := time.Hour; d > 230*time.Millisecond; {
-		if time.Now().After(end) {
-			t.Fatalf("no try in a minute left by 230 ms: the last left after %v", d)
+	synctest.Test(t, func(t *testing.T) {
+		for _, lookup := range []time.Duration{0, 30 * time.Millisecond, 250 * time.Millisecond} {
+			receipt := time.Now()
+			time.Sleep(lookup)
+			HoldFloor(receipt, nf)
+			if d := time.Since(receipt); d != max(lookup, 200*time.Millisecond) {
+				t.Errorf("a lookup of %v: left after %v", lookup, d)
+			}
 		}
-		receipt := time.Now()
-		time.Sleep(30 * time.Millisecond) // the lookup
-		HoldFloor(receipt, nf)
-		if d = time.Since(receipt); d < 200*time.Millisecond {
-			t.Fatalf("left after %v", d)
-		}
-	}
+	})
 }
 
 // KeysError adds a detail only when it is short printable ASCII (§5.6 leak rule 1): a control character, a bidi mark

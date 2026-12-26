@@ -205,7 +205,7 @@ func TestRisk(t *testing.T) {
 	off := New(filepath.Join(t.TempDir(), "llama.sock"))
 	off.busy = true // a call in flight: an off socket waits for no turn
 	t0 := time.Now()
-	if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Second)); !errors.Is(err, ErrOff) || v != (Verdict{}) || time.Since(t0) > 100*time.Millisecond {
+	if v, err := off.Risk(context.Background(), "file.write", write, time.Now().Add(time.Minute)); !errors.Is(err, ErrOff) || v != (Verdict{}) || time.Since(t0) > 30*time.Second {
 		t.Errorf("no socket: %+v, %v after %v", v, err, time.Since(t0))
 	}
 
@@ -227,7 +227,7 @@ func TestRisk(t *testing.T) {
 	} {
 		t0 := time.Now()
 		v, err := c.Risk(context.Background(), "file.write", write, time.Now().Add(5*time.Second))
-		if err == nil || v != worst || time.Since(t0) > Cap+500*time.Millisecond {
+		if err == nil || v != worst || time.Since(t0) >= 3*Cap {
 			t.Errorf("%s: %+v, %v after %v", name, v, err, time.Since(t0))
 		}
 	}

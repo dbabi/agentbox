@@ -99,7 +99,7 @@ func (s *stamped) WriteHeader(code int) {
 // reaching the handler to its status line. Each request is held to the floor, each path's fastest to the ceiling, and
 // a missing repo's fastest and another agent's are compared. The paths take turns: those two get 18 requests each, and
 // the other four 9, one every other round. A loaded host's late wake-ups then fall on every path alike, and work that
-// only one path does still shows (#696).
+// only one path does still shows (#696). A host that stands still again and again gets more rounds, for a minute at most.
 func TestServe404Floor(t *testing.T) {
 	b := newHTTPBox(t)
 	took := make(chan time.Duration, 1)
@@ -114,10 +114,16 @@ func TestServe404Floor(t *testing.T) {
 	paths := []string{"/nosuch/info/refs?service=git-upload-pack", "/secret/info/refs?service=git-upload-pack", "/app/HEAD",
 		"/app/objects/info/packs", "/app/info/refs", "/../other/secret.git/info/refs?service=git-upload-pack"}
 	const floor = 200 * time.Millisecond // §5.6 leak rule 3, not notFoundDelay: a lower floor fails here
-	for i := range 18 {
+	apart := func() time.Duration { return (slices.Min(times[paths[0]]) - slices.Min(times[paths[1]])).Abs() }
+	late := func(p string) bool { return slices.Min(times[p]) > floor+5*time.Millisecond }
+	end := time.Now().Add(time.Minute)
+	for i := 0; i < 18 || (slices.ContainsFunc(paths, late) || apart() > 2*time.Millisecond) && time.Now().Before(end); i++ {
 		for j, p := range paths {
 			if j > 1 && i%2 == 1 { // the paths not compared are held only to the floor and the ceiling
 				continue
+			}
+			if i >= 18 { // so that no two requests in a row meet a host's stalls at the same point
+				time.Sleep(time.Duration(i*37%60) * time.Millisecond)
 			}
 			resp, err := httpGet(srv.URL + p)
 			if err != nil {
@@ -133,12 +139,12 @@ func TestServe404Floor(t *testing.T) {
 	}
 	for _, p := range paths {
 		t.Logf("%s: sent %v after receipt", p, times[p])
-		if f := slices.Min(times[p]); f > floor+5*time.Millisecond {
-			t.Errorf("%s: sent %v after receipt at the fastest, over the 205 ms ceiling", p, f)
+		if late(p) {
+			t.Errorf("%s: sent %v after receipt at the fastest, over the 205 ms ceiling", p, slices.Min(times[p]))
 		}
 	}
-	if a, o := slices.Min(times[paths[0]]), slices.Min(times[paths[1]]); (a - o).Abs() > 2*time.Millisecond {
-		t.Errorf("a missing repo's 404 came %v after receipt at the fastest, another agent's %v", a, o)
+	if apart() > 2*time.Millisecond {
+		t.Errorf("a missing repo's 404 came %v after receipt at the fastest, another agent's %v", slices.Min(times[paths[0]]), slices.Min(times[paths[1]]))
 	}
 	for _, x := range bodies[1:] {
 		if x != bodies[0] {
