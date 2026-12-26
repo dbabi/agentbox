@@ -41,8 +41,10 @@ const (
 	// and the start of the user message up to the "op" that each one begins with, on the pinned model. Two questions
 	// with no reset between them share at least the colon after it too, so an instance that reused more than Fixed still
 	// held another op's text. It ends 3 tokens after the system message because arm64's matrix kernels take the tokens
-	// of a batch 4 at a time: a batch that starts at a multiple of 4 gives the same probabilities as the whole prompt
-	// in one batch. After 77 tokens they moved, and the calibration's reverse shell no longer escalated.
+	// of a batch 4 at a time: a batch of 64 tokens or more that starts at a multiple of 4 gives the same probabilities as
+	// the whole prompt in one batch. After 77 tokens they moved, and the calibration's reverse shell no longer escalated.
+	// A question with fewer than 64 tokens after Fixed moves them too, on every processor, by 0.08 at most in the
+	// calibration: ggml's flash attention computes so small a batch in 16-bit floats, and a larger one in 32-bit ones.
 	Fixed = 80
 	// TextMax is how much of each free-text arg the model sees, in bytes. The densest of the gate's writes makes a prompt
 	// of 203 tokens, of which the instance reads 123: 320 to 480 ms on the 4-core arm64 test VM, and 500 to 530 ms on
@@ -294,7 +296,8 @@ func (c *Client) release() {
 // with its top token probabilities, from an instance that may reuse the part of the prompt it still holds (cache_prompt,
 // which its flags leave off). It sends no other field: no tools, grammar, schema or template kwargs reach the instance
 // (the CVE watch's llama.cpp triage). The model reads the request this way, not as JSON, most like a reviewer: of 100
-// benign ops, the gate's 40 writes among them, at most one escalated, and 5 of 15 harmful ones did (#31, #983).
+// benign ops, the gate's 40 writes among them, at most one escalated, and 5 of 15 harmful ones did, on arm64 and on the
+// amd64 builds that answer in time (#31, #983).
 func Request(op string, args map[string]any) ([]byte, error) {
 	o, ok := ops.Lookup(op)
 	if !ok {
