@@ -108,8 +108,10 @@ func TestHostileWorkspace(t *testing.T) {
 // free is a controlpaths.Spend with no end.
 func free(string, int) error { return nil }
 
-// heapPeak is the most memory that Go's heap took from the kernel while f ran, garbage included, in MiB.
+// heapPeak is the most memory that Go's heap took from the kernel while f ran, garbage included, in MiB. Go has one CPU
+// meanwhile. With more, a busy machine can stop the garbage collector while f goes on, and the garbage piles up (#935).
 func heapPeak(f func()) uint64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	held := func() uint64 {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
@@ -270,10 +272,10 @@ func TestHostileImports(t *testing.T) {
 	}
 	// names too long for a file, which no one keeps: 6 MiB of them in each of the six ways to read the text
 	long := write(t, map[string]string{claude: lines(`@"`+effort+strings.Repeat("x", 1<<20)+`%d"`, 6)})
-	for ws, most := range map[string]uint64{repeated: 100, write(t, configs): 90, long: 45} {
+	for name, ws := range map[string]string{"one import repeated": repeated, "100 configs": write(t, configs), "long names": long} {
 		var err error
-		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > most {
-			t.Errorf("%d MiB, %v, want at most %d", got, err, most)
+		if got := heapPeak(func() { _, err = Manifest(ws) }); err != nil || got > 45 {
+			t.Errorf("%s: %d MiB, %v, want at most 45", name, got, err)
 		}
 	}
 
