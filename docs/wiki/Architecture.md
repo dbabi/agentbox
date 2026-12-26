@@ -537,6 +537,38 @@ Each service runs as its own Linux user, with only the access it needs.
 - Tasks share no package caches but one: each agent's read-only [Go module cache](#the-go-module-cache), which only the proxy writes.
   Tools are baked into [the task image](#the-task-image), or [added to the agent's own](#adding-packages-to-an-agents-image).
 
+### Standing instructions
+
+**Status:** Built (milestone 8).
+
+One text of yours can go to every agent on the box, such as "Answer in German." or "Never edit `legacy/`."
+Every task and every interactive session starts with it.
+Only an admin of the box can change it. No agent can, and agentbox copies nothing from shared memory into it.
+
+Write the whole text into a file, such as `rules.md`. Then, on the box, as its admin:
+
+```sh
+sudo /var/lib/agentbox/current/bin/agentbox procedural set --file rules.md
+sudo /var/lib/agentbox/current/bin/agentbox procedural show
+```
+
+- `procedural set` replaces the text, and prints its length and SHA-256. The audit log gets those two, not the text.
+  `--file /dev/null` sets no text.
+- `procedural show` prints the text exactly as it is stored. So you can save the output, edit it and set it again.
+- An agent gets a new text when its next task or session starts.
+- In a task, Claude Code, Codex and opencode read it. In a session, Claude Code and Codex do, also when you type `claude` or `codex` in a `bash` session.
+  An opencode that you start there by hand reads the text of the agent's last task.
+  What runs in a session can change Codex's copy of the text. The agent's next session gets a new copy.
+- Each model request carries the whole text, so keep it short.
+  It is no place for a secret: every agent, every user of the box and your model vendors can read it.
+- A set is refused, with the line and the reason, and changes nothing, if the text has:
+  - more than 32,768 bytes;
+  - a byte that isn't UTF-8, or the character U+FFFD, which stands for such a byte;
+  - a control or hidden character. Newline and tab are fine, and so are the two joiners that Persian and many emoji need;
+  - an `@` path into or through the workspace, such as `@/workspace/notes.md`. Claude Code would load that file as a part of the text, and an agent can write it. Write the path without the `@`.
+    An `@` path below `/proc` or `/dev/fd` is refused too, because it can lead there.
+- If rootd can't read the stored text, no task and no session starts, and the error names the file.
+
 ### Stopping a task
 
 - `agentbox task stop` kills the task's whole cgroup, removes the container and revokes the task's sockets.
@@ -656,6 +688,7 @@ Each service runs as its own Linux user, with only the access it needs.
   Its egress proxy socket refuses every host, so the session reaches nothing else.
 - The session uses a persistent `session-home`. A login that a CLI saved there by itself, as Claude Code's `/login` does, is not used.
   `session-home` is never mounted into automated tasks.
+- Claude Code and Codex start with your [standing instructions](#standing-instructions), if you set any.
 - Hooks, MCP servers and git hooks don't run in a session, and a bash session reads no shell startup file.
   Claude's Bash tool still reads `~/.bashrc`, so the startup files are control files (below).
   The session can't change its own Claude settings.
@@ -664,7 +697,7 @@ Each service runs as its own Linux user, with only the access it needs.
   - Claude Code starts in manual mode. It asks before it changes a file or runs a command. It doesn't ask for its own plan and scratch files, or for a command it knows to be read-only, such as `ls`.
     Agent files don't load, neither the workspace's nor those in `~/.claude/agents`, since one can name a mode that doesn't ask. Claude Code's built-in agents still work, and you can pass one of your own with `-- --agents <json>`.
   - Codex asks before each command and each edit. It first shows the folder: pick "Open restricted".
-    It then ignores the workspace's own Codex config, and doesn't load `AGENTS.md`.
+    It then ignores the workspace's own Codex config and `AGENTS.md`.
   - `claude -p` can't ask, so it refuses what it would ask about. `codex exec` never asks.
 - You can change the mode in the session, with Shift+Tab in Claude Code or `/permissions` in Codex.
   Claude Code's question offers auto mode as its second answer.
@@ -858,7 +891,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are designed. Their operations are in the registry too, with their argument checks and approval templates, and none of them runs yet. [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are designed. Their operations are in the registry too, with their argument checks and approval templates. Only `procedural.set`, which sets your [standing instructions](#standing-instructions), runs so far. [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -1345,7 +1378,7 @@ The table that keeps each task's prompt, state and answer is built. The claim bo
 
 ## Shared memory
 
-**Status:** Designed (milestone 8).
+**Status:** Designed (milestone 8). Only procedural memory is built: your [standing instructions](#standing-instructions).
 
 | Layer | Store | Writer |
 |---|---|---|
@@ -1369,7 +1402,7 @@ The table that keeps each task's prompt, state and answer is built. The claim bo
   Reading a tainted fact taints the reader first.
 - Memory is never mounted into tasks.
   Agents reach it only through the `memory.read` operation.
-- rootd exports procedural memory read-only, as an instructions file that each agent CLI loads.
+- Procedural memory is one text, which only a human sets. Each task and each session starts with it ([Standing instructions](#standing-instructions)).
 - `memory.forget` hides a fact.
   `memory.purge` deletes it, as a signed admin operation.
 - A task may make at most 20 memory writes.
@@ -1514,7 +1547,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `workbench` and `devcontainer` | Built |
+| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `workbench` and `devcontainer` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
@@ -1537,6 +1570,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/keys`, `internal/broker`, `internal/budgets` | The keys broker (request schemas, the key, the reply scan, spend), the per-task socket server with admission caps that it runs on, and the agents' daily shares | Built (milestone 5) |
 | `internal/git`, `internal/canary` | The git service (local repos, the push hook, remotes, GitHub writes and their reconcile, taint), and each task's canary and the scan that finds it | Built (milestone 5) |
 | `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |
+| `internal/procedural` | The [standing instructions](#standing-instructions): where the text is stored, and which texts are refused | Built (milestone 8) |
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
 | `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |

@@ -15,12 +15,18 @@ var FixedLines = []string{
 	"List every blocked action in your final result as op, code and id.",
 }
 
-// Exports are the generated instruction files in control/exports/<agent>/ (§8 Exports), each ending with the fixed
-// lines. Claude's CLAUDE.md imports the procedural export; INSTRUCTIONS.md itself is memory's (weeks 13-14).
-func Exports() map[string][]byte {
+// Exports are the generated instruction files in control/exports/<agent>/ (§8 Exports). text is the standing text, "" for
+// none. Claude's CLAUDE.md imports it from INSTRUCTIONS.md, and AGENTS.md, for Codex and opencode, starts with it. Both
+// end with the fixed lines.
+func Exports(text string) map[string][]byte {
 	fixed := strings.Join(FixedLines, "\n") + "\n"
+	agents := fixed
+	if text != "" {
+		agents = strings.TrimSuffix(text, "\n") + "\n\n" + fixed
+	}
 	return map[string][]byte{
-		"CLAUDE.md": []byte("@/opt/agentbox/exports/INSTRUCTIONS.md\n\n" + fixed),
-		"AGENTS.md": []byte(fixed),
+		"INSTRUCTIONS.md": []byte(text),
+		"CLAUDE.md":       []byte("@/opt/agentbox/exports/INSTRUCTIONS.md\n\n" + fixed),
+		"AGENTS.md":       []byte(agents),
 	}
 }
