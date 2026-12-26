@@ -130,15 +130,20 @@ func newFixture(t testing.TB) *fixture {
 
 func (x *fixture) isLive(task string) bool { x.mu.Lock(); defer x.mu.Unlock(); return x.live[task] }
 
-// do sends one request line as the proxy hands it over and returns the status and body.
+// do sends one request line as the proxy hands it over, for a task that a person started, and returns the status and body.
 func (x *fixture) do(t *testing.T, task, agent, line string) (int, []byte) {
+	t.Helper()
+	return x.doChain(t, task, []string{agent}, line)
+}
+
+func (x *fixture) doChain(t *testing.T, task string, chain []string, line string) (int, []byte) {
 	t.Helper()
 	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(line + " HTTP/1.1\r\nHost: proxy\r\n\r\n")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	x.c.Serve(&out, task, agent, req)
+	x.c.Serve(&out, task, chain, req)
 	resp, err := http.ReadResponse(bufio.NewReader(&out), req)
 	if err != nil {
 		t.Fatalf("%s: reply %q: %v", line, out.String(), err)
@@ -333,6 +338,37 @@ func TestCacheGrammar(t *testing.T) {
 	}
 }
 
+// #953: a task gets a module only while each agent of its chain may reach both hosts. Under an agent that may not, a
+// module that its own agent's cache holds is the usual 404, with no taint record, as one that is not there, and once that
+// agent may, the same request is a hit in its own agent's cache.
+func TestCacheChain(t *testing.T) {
+	x := newFixture(t)
+	x.allowed = map[string]bool{"gb": true}
+	if st, _ := x.do(t, "T1", "gb", modA); st != 200 {
+		t.Fatalf("gb's own task: %d", st)
+	}
+	recs := len(x.recs)
+	x.moduleGets() // which counts from here
+	for _, chain := range [][]string{{"ga", "gb"}, {"gb", "ga", "gb"}, {"gb", "ga"}, {}, nil} {
+		for _, line := range []string{modA, zipA} {
+			if st, b := x.doChain(t, "T2", chain, line); st != 404 || len(b) != 0 {
+				t.Errorf("%q, %s: %d, %d bytes", chain, line, st, len(b))
+			}
+		}
+	}
+	if n := x.moduleGets(); n != 0 || len(x.recs) != recs {
+		t.Errorf("the 404s asked upstream %d times and wrote %v", n, x.recs[recs:])
+	}
+	x.allowed["ga"] = true
+	st, b := x.doChain(t, "T2", []string{"ga", "gb"}, modA)
+	if n := x.moduleGets(); st != 200 || !bytes.Equal(b, x.up.Mod("example.com/a", "v1.0.0")) || n != 0 {
+		t.Errorf("both agents may: %d, %d bytes, %d requests to upstream", st, len(b), n)
+	}
+	if rows, _ := x.stats(t, "ga"); rows != 0 {
+		t.Errorf("ga's cache has %d files of its child's", rows)
+	}
+}
+
 // A-G6: the taint record comes first and is ACKed before any lookup; while auditd refuses it every request gets a
 // bare 503; concurrent first requests share one record.
 func TestTaintFirst(t *testing.T) {
@@ -430,7 +466,7 @@ func TestTaintFirstOnHit(t *testing.T) {
 	}
 	req, _ := http.ReadRequest(bufio.NewReader(strings.NewReader(zipA + " HTTP/1.1\r\nHost: proxy\r\n\r\n")))
 	w := &firstWrite{ev: &ev}
-	x.c.Serve(w, "T2", "ga", req)
+	x.c.Serve(w, "T2", []string{"ga"}, req)
 	if strings.Join(ev, ",") != "taint task:T2,write" || !strings.HasPrefix(w.String(), "HTTP/1.1 200 ") {
 		t.Errorf("events %q, reply %.40q", ev, w.String())
 	}

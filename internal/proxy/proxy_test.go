@@ -146,10 +146,23 @@ func (r *rig) do(t *testing.T, agent, head string) (*http.Response, *bufio.Reade
 	return r.doAs(t, tid, agent, head)
 }
 
-// doAs is do on the socket rootd registered for id, a task or an attach session.
+// doAs is do on the socket rootd registered for id, a task a person started or an attach session, which has no chain.
 func (r *rig) doAs(t *testing.T, id, agent, head string) (*http.Response, *bufio.Reader, net.Conn) {
 	t.Helper()
-	return send(t, func(c net.Conn) { r.s.Serve(id, agent, c) }, head)
+	chain := human(agent)
+	if ids.Is(ids.Session, id) {
+		chain = nil
+	}
+	return send(t, func(c net.Conn) { r.s.Serve(id, agent, chain, c) }, head)
+}
+
+// human is the chain of a task of the last of agents: a person started the first one's, and each sent work to the next.
+func human(agents ...string) []string {
+	chain := []string{"human:boxadmin"}
+	for _, a := range agents {
+		chain = append(chain, "agent:"+a)
+	}
+	return chain
 }
 
 // send is do on a connection that serve gets.
@@ -201,7 +214,7 @@ func denied(t *testing.T, resp *http.Response, status int, code string) ops.Deni
 func (r *rig) refusal(t *testing.T, agent, head string, status int, code string) (ops.Denial, []byte) {
 	t.Helper()
 	c, s := pair(t)
-	go r.s.Serve(tid, agent, s)
+	go r.s.Serve(tid, agent, human(agent), s)
 	if _, err := io.WriteString(c, head); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +437,7 @@ func TestDenyRecords(t *testing.T) {
 	headTimeout = 200 * time.Millisecond
 	n = len(r.denies())
 	cl, s := pair(t)
-	go r.s.Serve(tid, "ga", s)
+	go r.s.Serve(tid, "ga", human("ga"), s)
 	io.WriteString(cl, "CONNECT registry.example.com:443 HTTP/1.1\r\nX: a\r\n")
 	resp, err := http.ReadResponse(bufio.NewReader(cl), &http.Request{Method: http.MethodConnect})
 	if err != nil {
@@ -545,7 +558,7 @@ func TestTunnelEndsWithTask(t *testing.T) {
 	r.dial.set(func(resolve.Entry) (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
 	c, s := pair(t)
 	done := make(chan struct{})
-	go func() { r.s.Serve(tid, "ga", s); close(done) }()
+	go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
 	io.WriteString(c, connect("registry.example.com:443"))
 	resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "CONNECT"})
 	if err != nil || resp.StatusCode != 200 {
@@ -589,7 +602,7 @@ func TestHalfClosedTunnelEnds(t *testing.T) {
 			r.dial.set(func(resolve.Entry) (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
 			c, s := pair(t)
 			done := make(chan struct{})
-			go func() { r.s.Serve(tid, "ga", s); close(done) }()
+			go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
 			io.WriteString(c, connect("registry.example.com:443"))
 			br := bufio.NewReader(c)
 			if resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"}); err != nil || resp.StatusCode != 200 {
@@ -647,14 +660,14 @@ func TestRecheckClosesLostEntries(t *testing.T) {
 		br *bufio.Reader
 		c  net.Conn
 	}
-	open := func(id, agent string) tun {
+	open := func(id string, agents ...string) tun {
 		t.Helper()
-		resp, br, c := r.doAs(t, id, agent, connect("registry.example.com:443"))
+		resp, br, c := send(t, func(c net.Conn) { r.s.Serve(id, agents[len(agents)-1], human(agents...), c) }, connect("registry.example.com:443"))
 		if resp.StatusCode != 200 {
-			t.Fatalf("%s: CONNECT: %s", agent, resp.Status)
+			t.Fatalf("%s: CONNECT: %s", agents, resp.Status)
 		}
 		if l, err := br.ReadString('\n'); err != nil || l != "hello\n" {
-			t.Fatalf("%s: upstream's first bytes: %q %v", agent, l, err)
+			t.Fatalf("%s: upstream's first bytes: %q %v", agents, l, err)
 		}
 		return tun{br, c}
 	}
@@ -664,9 +677,9 @@ func TestRecheckClosesLostEntries(t *testing.T) {
 		l, err := u.br.ReadString('\n')
 		return err == nil && l == "ping\n"
 	}
-	a, b := open(tid, "ga"), open("task_01JD000000000000000000001Z", "gb")
+	a, b, kid := open(tid, "ga"), open("task_01JD000000000000000000001Z", "gb"), open("task_01JD000000000000000000002Z", "ga", "gb")
 	r.s.Recheck()
-	if !up(a) || !up(b) {
+	if !up(a) || !up(b) || !up(kid) {
 		t.Fatal("a recheck with the lists unchanged closed a tunnel")
 	}
 	write := func(name, body string) {
@@ -681,6 +694,9 @@ func TestRecheckClosesLostEntries(t *testing.T) {
 	}
 	if up(a) {
 		t.Error("ga's tunnel outlived the entry ga's list dropped")
+	}
+	if up(kid) {
+		t.Error("the tunnel of gb's task under ga outlived the entry ga's list dropped (#953)")
 	}
 	if !up(b) {
 		t.Error("gb's tunnel closed with ga's entry, which gb's list still names")
@@ -701,6 +717,58 @@ func TestRecheckClosesLostEntries(t *testing.T) {
 			t.Fatalf("%d closed tunnels still in the table", n)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// #953: a task reaches a host only while the list of each agent of its chain, or common.list, has it. One that only an
+// agent above lacks is EGRESS_NOT_ALLOWLISTED{chain}, next stop with nothing to ask for, before rootd is asked, and also
+// for a deputy host and when rootd finds it. Any other host is refused as for a task that a person started. A task whose
+// chain is missing or of another form reaches nothing.
+func TestChain(t *testing.T) {
+	r := newRig(t, map[string]string{"common.list": "all.example.com:443\n", "ga.list": "a.example.com:443\nboth.example.com:443\n",
+		"gb.list": "b.example.com:443\nboth.example.com:443\nproxy.golang.org:443\n"})
+	up, _ := upstream(t)
+	r.dial.set(up)
+	const today, deputy, chain = "ask ", "human deputy_host", "stop chain"
+	for _, c := range []struct {
+		chain []string
+		want  map[string]string // by host: the refusal's next and what, or "" for a tunnel
+	}{
+		{human("ga", "gb"), map[string]string{"all": "", "both": "", "b": chain, "proxy.golang.org": chain, "a": today, "nobody": today, "sum.golang.org": deputy}},
+		{human("gb", "ga"), map[string]string{"both": "", "a": chain, "b": today, "proxy.golang.org": deputy}},
+		{human("ga", "gb", "gb"), map[string]string{"both": "", "b": chain}},
+		{human("gb", "ga", "gb"), map[string]string{"both": "", "b": chain}},
+		{[]string{"agent:ga", "agent:gb"}, map[string]string{"both": "", "b": chain}}, // no human started it
+		{human("gb"), map[string]string{"all": "", "both": "", "b": "", "proxy.golang.org": "", "a": today}},
+		{human("gb", "gb"), map[string]string{"b": ""}},
+		{nil, map[string]string{"all": today, "both": today}},
+		{[]string{"gb"}, map[string]string{"both": today}},
+		{[]string{"agent:gb", "human:boxadmin"}, map[string]string{"both": today}},
+		{human(), map[string]string{"both": today}},
+	} {
+		for host, want := range c.want {
+			if !strings.Contains(host, ".") {
+				host += ".example.com"
+			}
+			n := r.dial.n()
+			resp, _, _ := send(t, func(conn net.Conn) { r.s.Serve(tid, "gb", c.chain, conn) }, connect(host+":443"))
+			if want == "" {
+				if resp.StatusCode != 200 || r.dial.n() != n+1 {
+					t.Errorf("%s, %s: %s, want a tunnel", c.chain, host, resp.Status)
+				}
+				continue
+			}
+			d := denied(t, resp, 403, "EGRESS_NOT_ALLOWLISTED")
+			if got := string(d.Next) + " " + d.What; got != want || r.dial.n() != n || want == chain && (len(d.Remedy) != 1 || d.Remedy[0].Kind != ops.RemNone) {
+				t.Errorf("%s, %s: %s, want %s, and rootd asked %d times", c.chain, host, d.JSON(), want, r.dial.n()-n)
+			}
+		}
+	}
+	// rootd reads the same lists after the proxy did, and has the last word
+	r.dial.set(func(resolve.Entry) (net.Conn, error) { return nil, &resolve.Refused{Reason: resolve.NotInChain} })
+	resp, _, _ := send(t, func(conn net.Conn) { r.s.Serve(tid, "gb", human("ga", "gb"), conn) }, connect("both.example.com:443"))
+	if d := denied(t, resp, 403, "EGRESS_NOT_ALLOWLISTED"); d.What != "chain" || d.Next != ops.Stop {
+		t.Errorf("rootd's not_in_chain: %s", d.JSON())
 	}
 }
 
@@ -734,7 +802,7 @@ func TestNotConnect(t *testing.T) {
 	if r.dial.n() != 0 || len(r.taints()) != 0 {
 		t.Fatal("a request that is not a CONNECT reached rootd or tainted")
 	}
-	// with the cache: every origin-form /_cache/ request goes to it, with the task and agent; nothing else does
+	// with the cache: every origin-form /_cache/ request goes to it, with the task and the agents of its chain; nothing else does
 	fc := &fakeCache{}
 	r.s.Cache = fc
 	for _, head := range []string{"GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
@@ -745,20 +813,21 @@ func TestNotConnect(t *testing.T) {
 	}
 	resp, _, _ := r.do(t, "ga", "GET http://example.com/_cache/go/x/@v/v1.0.0.mod HTTP/1.1\r\nHost: example.com\r\n\r\n")
 	denied(t, resp, 400, "EGRESS_WRONG_ROUTE")
-	if got := fc.log(); strings.Join(got, ",") != tid+" ga GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod,"+tid+" ga POST /_cache/go/x" {
+	send(t, func(c net.Conn) { r.s.Serve(tid, "gb", human("ga", "gb"), c) }, "GET /_cache/go/y HTTP/1.1\r\nHost: proxy\r\n\r\n")
+	if got := fc.log(); strings.Join(got, ",") != tid+" ga GET /_cache/go/golang.org/x/mod/@v/v0.20.0.mod,"+tid+" ga POST /_cache/go/x,"+tid+" ga gb GET /_cache/go/y" {
 		t.Errorf("the cache got %q", got)
 	}
 }
 
-// fakeCache answers 299 to every request it gets and logs "task agent method uri".
+// fakeCache answers 299 to every request it gets and logs "task agents method uri".
 type fakeCache struct {
 	mu    sync.Mutex
 	calls []string
 }
 
-func (f *fakeCache) Serve(w io.Writer, task, agent string, req *http.Request) {
+func (f *fakeCache) Serve(w io.Writer, task string, chain []string, req *http.Request) {
 	f.mu.Lock()
-	f.calls = append(f.calls, task+" "+agent+" "+req.Method+" "+req.RequestURI)
+	f.calls = append(f.calls, task+" "+strings.Join(chain, " ")+" "+req.Method+" "+req.RequestURI)
 	f.mu.Unlock()
 	io.WriteString(w, "HTTP/1.1 299 Cached\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
@@ -842,7 +911,7 @@ func TestFailClosed(t *testing.T) {
 	} {
 		cl, s := pair(t)
 		done := make(chan struct{})
-		go func() { r.s.Serve(tid, "ga", s); close(done) }()
+		go func() { r.s.Serve(tid, "ga", human("ga"), s); close(done) }()
 		go func() {
 			io.WriteString(cl, c.head)
 			if c.closeWrite {
@@ -906,7 +975,7 @@ func TestHeadCapMemory(t *testing.T) {
 	var m0, m1 runtime.MemStats
 	for _, chunks := range []int{1, 256} { // a 64 KiB head first: what the first refusal sets up once is not counted
 		c, s := upair(t)
-		go r.s.Serve(tid, "ga", s)
+		go r.s.Serve(tid, "ga", human("ga"), s)
 		runtime.ReadMemStats(&m0)
 		io.WriteString(c, pre)
 		for range chunks { // until the proxy hangs up
@@ -936,7 +1005,7 @@ func TestHeadCapMemory(t *testing.T) {
 		for i := range cs {
 			c, s := net.Pipe()
 			defer c.Close()
-			go r.s.Serve(tid, "ga", s)
+			go r.s.Serve(tid, "ga", human("ga"), s)
 			if _, err := io.WriteString(c, slow); err != nil {
 				t.Fatal(err)
 			}

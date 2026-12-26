@@ -88,6 +88,7 @@ bus.task.claim DENIED_POLICY cedar
 bus.task.claim FLOOR_NEVER{never_available} floor
 bus.task.claim ok
 bus.task.get UNKNOWN_OP gate
+bus.task.send BUS_REFUSED{hop} cedar
 bus.task.send DENIED_POLICY cedar
 bus.task.send INVALID_ARGS gate
 bus.task.send ok

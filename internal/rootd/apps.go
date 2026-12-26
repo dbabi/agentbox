@@ -28,8 +28,8 @@ func (s *server) appStatus(row taskRow, args map[string]any, cedar cedarOutcome,
 	return reply{"ok": true, "result": f}
 }
 
-// ownRead is the Cedar check of a read rootd answers itself, app.status and system.info: Cedar's Deny refuses it, and
-// a request decided by another policy set is BUSY.
+// ownRead is the Cedar check of an op rootd answers with no executor, a read of its own such as app.status and
+// system.info, or bus.task.send (#953): Cedar's Deny refuses it, and a request decided by another policy set is BUSY.
 func (s *server) ownRead(op string, cedar cedarOutcome, digest string) reply {
 	switch set := s.policy.Load(); {
 	case cedar.v == verdictDeny:
@@ -37,8 +37,8 @@ func (s *server) ownRead(op string, cedar cedarOutcome, digest string) reply {
 	case set == nil || digest != set.Digest():
 		return deny(floor(ops.Busy, "", op), "floor.policy_digest")
 	case cedar.v == verdictAsk:
-		// Cedar never asks about a read (policy.Authorize): agentboxd's Ask is a lie, refused as the floor refuses an op
-		// it can't run
+		// Cedar never asks about a read or a coordination op (policy.Authorize): agentboxd's Ask is a lie, refused as the
+		// floor refuses an op it can't run
 		return deny(floor(ops.FloorNever, "never_available", op), "floor.cedar_read_ask")
 	}
 	return nil

@@ -107,7 +107,7 @@ func (x *live) Dial(ctx context.Context, h proxy.Holder, e resolve.Entry) (net.C
 // sock is a new connection to task's proxy socket.
 func (x *live) sock(task string) net.Conn {
 	c, s := net.Pipe()
-	go x.srv.Serve(task, "go1", s)
+	go x.srv.Serve(task, "go1", []string{"agent:go1"}, s)
 	return c
 }
 
