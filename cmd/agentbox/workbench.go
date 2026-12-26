@@ -10,7 +10,8 @@ import (
 
 // cmdWorkbench is the admin CLI of the agents' workbench images (#758), on rootd-admin.sock. plan makes the ask that the
 // agent can make itself, packages added to its image, which an approver signs on the laptop. rollback gives the agent's
-// next tasks the image before the current one, or with --task-image the task image, at once.
+// next tasks the image before the current one, or with --task-image the task image, at once. import and setup take a
+// devcontainer.json as a recipe for it (#132, devcontainer.go).
 func cmdWorkbench(args []string) error {
 	sub := ""
 	if len(args) > 0 {
@@ -21,12 +22,16 @@ func cmdWorkbench(args []string) error {
 	var pkgs multi
 	taskImage := new(bool)
 	switch sub {
+	case "import":
+		return benchImport(args[1:])
+	case "setup":
+		return benchSetup(args[1:])
 	case "plan":
 		fs.Var(&pkgs, "install", "Ubuntu package to add or upgrade (repeatable)")
 	case "rollback":
 		fs.BoolVar(taskImage, "task-image", false, "back to the task image, not one image back")
 	default:
-		return errors.New("workbench: expected plan --agent A --install PKG ... | rollback --agent A [--task-image]")
+		return errors.New("workbench: expected plan --agent A --install PKG ... | rollback --agent A [--task-image] | import AGENT PATH | setup AGENT [--ack-secrets N]")
 	}
 	if err := parse(fs, args[1:]); err != nil {
 		return err

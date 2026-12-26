@@ -43,7 +43,7 @@ var versionLines = map[string]*regexp.Regexp{
 }
 
 // CLISeen is a CLI and the version it printed: "" for one that taskrun could not read, and for a shell, which is no
-// agent CLI (sh in a test box's task, bash in an attach session).
+// agent CLI (sh in the task of a workbench setup, or in a test box's, and bash in an attach session).
 type CLISeen struct {
 	CLI     string `json:"cli"`
 	Version string `json:"version"`
