@@ -117,12 +117,6 @@ func (c *ownCall) deny(code ops.Code) *ops.Denial {
 	return &d
 }
 
-// miss is Cedar's miss, for a row that went after Cedar saw it.
-func (c *ownCall) miss() *ops.Denial {
-	d := ops.Deny(ops.NotFoundOrNotOwned, "", ops.Slots{Op: c.o.Name, By: "cedar"})
-	return &d
-}
-
 // invalid is INVALID_ARGS for the argument at field.
 func (c *ownCall) invalid(field, expect string) *ops.Denial {
 	d := (&ops.ArgError{Field: field, Expect: expect}).Denial(c.o.Name, "gate")
@@ -326,7 +320,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 	s, t, me := c.s, c.t, executor(c.t.agent, c.t.uid)
 	row, _ := c.item.(*bus.Task)
 	if row == nil {
-		return nil, c.miss()
+		return nil, c.deny(ops.NotFoundOrNotOwned)
 	}
 	if row.Ended != 0 {
 		return nil, c.deny(ops.TaskEnded)
@@ -465,7 +459,7 @@ func busGet(c *ownCall) (any, *ops.Denial) {
 	s, t := c.s, c.t
 	row, _ := c.item.(*bus.Task)
 	if row == nil {
-		return nil, c.miss()
+		return nil, c.deny(ops.NotFoundOrNotOwned)
 	}
 	if c.view.epochs == nil { // for a clean task too: else the answer would tell which ones are tainted
 		return nil, c.noACK("no read of task "+row.ID, errors.New("auditd doesn't say if the reader is tainted"))
@@ -492,7 +486,7 @@ func busGet(c *ownCall) (any, *ops.Denial) {
 	}
 	r, err := bus.Get(s.state.Read(), row.ID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, c.miss()
+		return nil, c.deny(ops.NotFoundOrNotOwned)
 	}
 	if err != nil {
 		return nil, c.noStore("", err)
