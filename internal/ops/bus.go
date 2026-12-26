@@ -52,15 +52,18 @@ func textOf(lo, hi int) kindDef {
 // unread is a text of a request that nothing reads: agentboxd sets its own.
 var unread = withSchema(textOf(0, MaxText), js{"description": "ignored: the box sets its own"})
 
-// reserved starts the metadata keys that only agentbox may set (§7 Provenance).
-const reserved = "agentbox.dev/"
+// Reserved starts the metadata keys that only agentbox may set (§7 Provenance). Provenance is the one that it sets.
+const (
+	Reserved   = "agentbox.dev/"
+	Provenance = Reserved + "provenance/v1"
+)
 
 // metadataOf is a JSON object of at most MaxMetadata bytes and MaxMetadataDepth levels. A result has no reserved key at
 // any depth. An arg may: agentboxd removes and counts it (§7 Provenance).
 func metadataOf(result bool) kindDef {
 	desc := fmt.Sprintf("at most %d bytes of JSON and %d levels", MaxMetadata, MaxMetadataDepth)
 	if result {
-		desc += ", and no key that starts with " + reserved
+		desc += ", and no key that starts with " + Reserved
 	}
 	return kindDef{func(v any) bool {
 		_, ok := v.(map[string]any)
@@ -102,7 +105,7 @@ func hasReserved(v any) bool {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, e := range x {
-			if strings.HasPrefix(k, reserved) || hasReserved(e) {
+			if strings.HasPrefix(k, Reserved) || hasReserved(e) {
 				return true
 			}
 		}
@@ -158,7 +161,7 @@ var (
 		col{"status", object(nil, col{"state", busState}, col{"timestamp", timestamp}, col{"message?", storedMessage})},
 		col{"artifacts?", listOf(0, noMax, object(nil, append([]col{{"artifactId", pattern(regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`), nil)}},
 			artifactCols(resMeta)...)...), "")},
-		col{"metadata", object(nil, col{reserved + "provenance/v1", provenance})})
+		col{"metadata", object(nil, col{Provenance, provenance})})
 )
 
 // validSubject: at most MaxSubject bytes, and a branch passes gitBranch, as one of kind ref does. Git refuses a few more

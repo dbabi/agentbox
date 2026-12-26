@@ -13,8 +13,10 @@ import (
 )
 
 // Schema is state.db's table of tasks, one row for each task that a person, the triage loop or an agent started. Times
-// are Unix ms. An index on ended_at finds the open rows and the old ones without reading past every prompt. stops has the
-// tasks whose result rootd may not have yet. own_ops and canary_hits have what auditd and rootd may not have yet (own.go).
+// are Unix ms. An index on ended_at finds the open rows and the old ones without reading past every prompt, and three more
+// find a task's children and what an agent wrote. stops has the tasks whose result rootd may not have yet. own_ops and
+// canary_hits have what auditd and rootd may not have yet (own.go). bus_days counts the writes of a Pair on a UTC day, which
+// is the Unix ms of its start.
 const Schema = `
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, trace_id TEXT, chain TEXT NOT NULL CHECK(json_valid(chain)), parent_id TEXT, hop INTEGER NOT NULL,
@@ -27,6 +29,10 @@ CREATE TABLE IF NOT EXISTS tasks(
   CHECK(executor IS NOT NULL OR skill IS NOT NULL),
   CHECK((ended_at IS NOT NULL) = (state IN ('completed','failed','canceled')))) STRICT;
 CREATE INDEX IF NOT EXISTS tasks_ended ON tasks(ended_at);
+CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_id);
+CREATE INDEX IF NOT EXISTS tasks_executor ON tasks(executor);
+CREATE INDEX IF NOT EXISTS tasks_originator ON tasks(originator_id);
+CREATE TABLE IF NOT EXISTS bus_days(agent TEXT, first TEXT, day INTEGER, n INTEGER NOT NULL, PRIMARY KEY(agent, first, day)) STRICT;
 CREATE TABLE IF NOT EXISTS stops(task TEXT PRIMARY KEY) STRICT;
 CREATE TABLE IF NOT EXISTS own_ops(op_id TEXT PRIMARY KEY, name TEXT, task TEXT, at INTEGER, done INTEGER CHECK(done IN (0,1)), intent TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS canary_hits(task TEXT, name TEXT, at INTEGER, PRIMARY KEY(task, name)) STRICT;
@@ -34,11 +40,12 @@ CREATE TABLE IF NOT EXISTS canary_hits(task TEXT, name TEXT, at INTEGER, PRIMARY
 
 // The states that agentboxd sets. The last three are final: a row in one of them never changes again.
 const (
-	Submitted = "submitted"
-	Working   = "working"
-	Completed = "completed"
-	Failed    = "failed"
-	Canceled  = "canceled"
+	Submitted     = "submitted"
+	Working       = "working"
+	InputRequired = "input_required"
+	Completed     = "completed"
+	Failed        = "failed"
+	Canceled      = "canceled"
 )
 
 // Task is one row of tasks. An empty string, 0 or nil is NULL.
@@ -48,9 +55,10 @@ type Task struct {
 	Parent                       string
 	Hop                          int
 	Executor, Skill              string // Executor is <agent>#<N>
-	OriginatorKind, OriginatorID string
+	OriginatorKind, OriginatorID string // an agent that sent a bus task is <agent>#<N> too
 	CLI, Prompt                  string
 	State, Reason                string
+	Said                         Said
 	Result                       json.RawMessage
 	ResultTaint                  bool
 	Deadline, Created, Updated   int64
@@ -96,20 +104,31 @@ func Insert(tx *sql.Tx, t Task) error {
 
 // Get reads task's row; sql.ErrNoRows if it has none.
 func Get(q Row, task string) (Task, error) {
+	return read(q, task, `coalesce(prompt,''), coalesce(a2a,''), coalesce(result,'')`)
+}
+
+// Head is Get without the texts of agents, which a task may read only once it counts as tainted: Prompt, Said and Result.
+func Head(q Row, task string) (Task, error) { return read(q, task, `'', '', ''`) }
+
+// read is task's row with texts, the columns of its prompt, a2a and result.
+func read(q Row, task, texts string) (Task, error) {
 	t := Task{ID: task}
-	var chain, result string
+	var chain, said, result string
 	err := q.QueryRow(`SELECT coalesce(trace_id,''), chain, coalesce(parent_id,''), hop, coalesce(executor,''), coalesce(skill,''), originator_kind,
-		originator_id, coalesce(cli,''), coalesce(prompt,''), state, coalesce(reason,''), coalesce(result,''), result_taint,
-		coalesce(deadline,0), created_at, updated_at, coalesce(ended_at,0) FROM tasks WHERE id = ?`, task).
-		Scan(&t.Trace, &chain, &t.Parent, &t.Hop, &t.Executor, &t.Skill, &t.OriginatorKind, &t.OriginatorID, &t.CLI, &t.Prompt, &t.State, &t.Reason,
-			&result, &t.ResultTaint, &t.Deadline, &t.Created, &t.Updated, &t.Ended)
+		originator_id, coalesce(cli,''), state, coalesce(reason,''), result_taint, coalesce(deadline,0), created_at, updated_at, coalesce(ended_at,0), `+
+		texts+` FROM tasks WHERE id = ?`, task).
+		Scan(&t.Trace, &chain, &t.Parent, &t.Hop, &t.Executor, &t.Skill, &t.OriginatorKind, &t.OriginatorID, &t.CLI, &t.State, &t.Reason,
+			&t.ResultTaint, &t.Deadline, &t.Created, &t.Updated, &t.Ended, &t.Prompt, &said, &result)
 	if err != nil {
 		return Task{}, err
 	}
 	if result != "" {
 		t.Result = json.RawMessage(result)
 	}
-	return t, json.Unmarshal([]byte(chain), &t.Chain)
+	if said != "" {
+		err = json.Unmarshal([]byte(said), &t.Said)
+	}
+	return t, errors.Join(err, json.Unmarshal([]byte(chain), &t.Chain))
 }
 
 // ErrEnded and ErrOther are Register's refusals: the row is final, or it is another agent's. Such a task gets no socket.
@@ -119,7 +138,8 @@ var (
 )
 
 // Register takes over what rootd knows of a task it registered: t's chain, trace and deadline, for an open row that has
-// none yet. A task with no row gets one as working: a release before this table started it, or a script did.
+// none yet. If the row has them, as a bus task's does, nothing changes. A task with no row gets one as working: a release
+// before this table started it, or a script did.
 func Register(tx *sql.Tx, t Task) error {
 	var executor, state string
 	switch err := tx.QueryRow(`SELECT coalesce(executor,''), state FROM tasks WHERE id = ?`, t.ID).Scan(&executor, &state); {
@@ -146,23 +166,18 @@ func Register(tx *sql.Tx, t Task) error {
 		return fmt.Errorf("%w (%s)", ErrEnded, state)
 	}
 	chain, _ := json.Marshal(t.Chain)
-	_, err := tx.Exec(`UPDATE tasks SET chain = CASE chain WHEN '[]' THEN ? ELSE chain END, trace_id = coalesce(trace_id, nullif(?,'')),
-		deadline = coalesce(deadline, nullif(?,0)), updated_at = ? WHERE id = ?`, string(chain), t.Trace, t.Deadline, time.Now().UnixMilli(), t.ID)
+	_, err := tx.Exec(`UPDATE tasks SET chain = CASE chain WHEN '[]' THEN ?1 ELSE chain END, trace_id = coalesce(trace_id, nullif(?2,'')),
+		deadline = coalesce(deadline, nullif(?3,0)), updated_at = `+later("?4")+`
+		WHERE id = ?5 AND (chain = '[]' OR trace_id IS NULL AND ?2 <> '' OR deadline IS NULL AND ?3 <> 0)`,
+		string(chain), t.Trace, t.Deadline, time.Now().UnixMilli(), t.ID)
 	return err
 }
 
-// Started moves a submitted row to working: rootd started the task.
-func Started(tx *sql.Tx, task string) error {
-	_, err := tx.Exec(`UPDATE tasks SET state = ?, updated_at = ? WHERE id = ? AND state = ?`, Working, time.Now().UnixMilli(), task, Submitted)
-	return err
-}
+// later is the new updated_at of a row that changes at now. It always rises, so a wait can tell each change from the last.
+func later(now string) string { return `max(` + now + `, updated_at + 1)` }
 
-// End ends task's row in state, one of the final ones, with reason (empty: none). The first end wins: false says that the
-// row was final already, or that there is none.
-func End(tx *sql.Tx, task, state, reason string) (bool, error) {
-	now := time.Now().UnixMilli()
-	r, err := tx.Exec(`UPDATE tasks SET state = ?, reason = nullif(?,''), updated_at = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL`,
-		state, reason, now, now, task)
+// one reports whether a statement changed one row.
+func one(r sql.Result, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
@@ -170,8 +185,36 @@ func End(tx *sql.Tx, task, state, reason string) (bool, error) {
 	return n == 1, err
 }
 
-// Answered stores the result of the task that this transaction ended, and whether the task was tainted then. The task is in
-// Stops from here on, until Stopped: rootd may end it by itself while agentboxd is down, and must get its result still.
+// Started moves a submitted row to working: rootd started the task.
+func Started(tx *sql.Tx, task string) error {
+	_, err := tx.Exec(`UPDATE tasks SET state = ?, updated_at = `+later("?")+` WHERE id = ? AND state = ?`, Working, time.Now().UnixMilli(), task, Submitted)
+	return err
+}
+
+// Move moves a task that executor runs from one open state to another, and reports whether it did: its row may have changed
+// since the caller read it.
+func Move(tx *sql.Tx, task, executor, from, to string) (bool, error) {
+	return one(tx.Exec(`UPDATE tasks SET state = ?, updated_at = `+later("?")+` WHERE id = ? AND executor = ? AND state = ?`,
+		to, time.Now().UnixMilli(), task, executor, from))
+}
+
+// Say stores said as all that a working task of executor has said, and raises its taint if tainted. It reports whether it did.
+func Say(tx *sql.Tx, task, executor string, said Said, tainted bool) (bool, error) {
+	return one(tx.Exec(`UPDATE tasks SET a2a = nullif(?,''), result_taint = max(result_taint, ?), updated_at = `+later("?")+`
+		WHERE id = ? AND executor = ? AND state = ?`, said.encode(), tainted, time.Now().UnixMilli(), task, executor, Working))
+}
+
+// End ends task's row in state, one of the final ones, with reason (empty: none). The first end wins: false says that the
+// row was final already, or that there is none.
+func End(tx *sql.Tx, task, state, reason string) (bool, error) {
+	now := time.Now().UnixMilli()
+	return one(tx.Exec(`UPDATE tasks SET state = ?, reason = nullif(?,''), updated_at = `+later("?")+`, ended_at = ? WHERE id = ? AND ended_at IS NULL`,
+		state, reason, now, now, task))
+}
+
+// Answered stores the result of the task that this transaction ended, and raises the row's taint if the task was tainted
+// then. The task is in Stops from here on, until Stopped: rootd may end it by itself while agentboxd is down, and must get
+// its result still.
 func Answered(tx *sql.Tx, task string, r Result, tainted bool) error {
 	var b strings.Builder
 	e := json.NewEncoder(&b)
@@ -179,7 +222,7 @@ func Answered(tx *sql.Tx, task string, r Result, tainted bool) error {
 	if err := e.Encode(r); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET result = ?, result_taint = ? WHERE id = ?`, strings.TrimSpace(b.String()), tainted, task); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET result = ?, result_taint = max(result_taint, ?) WHERE id = ?`, strings.TrimSpace(b.String()), tainted, task); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO stops(task) VALUES(?)`, task)
@@ -222,7 +265,19 @@ func NotStarted(tx *sql.Tx, task string) error {
 
 // Unended is each open row that has an executor: its id, state and executor.
 func Unended(tx *sql.Tx) ([]Task, error) {
-	rows, err := tx.Query(`SELECT id, state, executor FROM tasks WHERE ended_at IS NULL AND executor IS NOT NULL`)
+	return states(tx, `ended_at IS NULL AND executor IS NOT NULL`)
+}
+
+// Children is each task that task sent, the oldest first: its id, state and executor.
+func Children(db *sql.DB, task string) ([]Task, error) {
+	return states(db, `parent_id = ? ORDER BY created_at, id`, task)
+}
+
+// states is the id, state and executor of each row that where finds.
+func states(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, where string, args ...any) ([]Task, error) {
+	rows, err := q.Query(`SELECT id, state, coalesce(executor,'') FROM tasks WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -244,5 +299,36 @@ func Drop(tx *sql.Tx, before int64) error {
 	if err == nil {
 		_, err = tx.Exec(`DELETE FROM stops WHERE task NOT IN (SELECT id FROM tasks)`)
 	}
+	return err
+}
+
+// Pair is whom a limit of the bus counts for: an agent, as <agent>#<N>, in work whose chain the agent First began. So the
+// work that others send to an agent uses up no limit of its own tasks.
+type Pair struct{ Agent, First string }
+
+// Bytes is what the pair has stored: the prompts that it sent, and what its tasks said. It reads no text, only its length.
+func (p Pair) Bytes(q Row) (n int64, err error) {
+	const first = `(SELECT value FROM json_each(tasks.chain) WHERE value LIKE 'agent:%' ORDER BY key LIMIT 1) = 'agent:' || ?2`
+	err = q.QueryRow(`SELECT coalesce((SELECT sum(octet_length(a2a)) FROM tasks WHERE executor = ?1 AND `+first+`), 0) +
+		coalesce((SELECT sum(octet_length(prompt)) FROM tasks WHERE originator_kind = 'agent' AND originator_id = ?1 AND `+first+`), 0)`,
+		p.Agent, p.First).Scan(&n)
+	return n, err
+}
+
+// Writes is how often the pair has written on the UTC day that starts at day.
+func (p Pair) Writes(q Row, day int64) (n int64, err error) {
+	err = q.QueryRow(`SELECT coalesce(max(n), 0) FROM bus_days WHERE agent = ? AND first = ? AND day = ?`, p.Agent, p.First, day).Scan(&n)
+	return n, err
+}
+
+// Wrote counts one more write.
+func (p Pair) Wrote(tx *sql.Tx, day int64) error {
+	_, err := tx.Exec(`INSERT INTO bus_days(agent, first, day, n) VALUES(?,?,?,1) ON CONFLICT DO UPDATE SET n = n + 1`, p.Agent, p.First, day)
+	return err
+}
+
+// DropDays deletes the counts of the days before day.
+func DropDays(tx *sql.Tx, day int64) error {
+	_, err := tx.Exec(`DELETE FROM bus_days WHERE day < ?`, day)
 	return err
 }
