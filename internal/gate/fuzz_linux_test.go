@@ -94,7 +94,9 @@ func FuzzConnAdmission(f *testing.F) {
 	})
 	ps, _ := newServer(f, nil, func(s *Server) {
 		s.Name, s.Conns = "proxy", conns
-		s.Conn = func(task, agent string, c net.Conn) { px.Serve(task, agent, soon{c.(*fdFree), limit}) }
+		s.Conn = func(task, agent string, chain []string, c net.Conn) {
+			px.Serve(task, agent, chain, soon{c.(*fdFree), limit})
+		}
 		s.Busy = func(task string, c net.Conn, n int64) { px.Busy(task, soon{c.(*fdFree), limit}, n) }
 	})
 	pad := bytes.Repeat([]byte("a"), 1<<20)

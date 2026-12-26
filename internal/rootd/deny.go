@@ -89,6 +89,7 @@ func (s *server) liveOf(task, agent string) bool {
 // resolveCodes maps a resolver refusal reason to its §5.6 code and what (§6.2: the proxy maps them the same way).
 var resolveCodes = map[string][2]string{
 	resolve.NotAllowlisted: {"EGRESS_NOT_ALLOWLISTED", ""},
+	resolve.NotInChain:     {"EGRESS_NOT_ALLOWLISTED", "chain"},
 	resolve.NonPublic:      {"EGRESS_NAME_REJECTED", "non_public"},
 	resolve.NoSuchName:     {"EGRESS_RESOLVE_FAILED", "no_such_name"},
 	resolve.Unavailable:    {"EGRESS_RESOLVE_FAILED", "unavailable"},

@@ -40,7 +40,7 @@ func (x *fixture) serve(t *testing.T, line string) string {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	x.c.Serve(&out, "T1", "ga", req)
+	x.c.Serve(&out, "T1", []string{"ga"}, req)
 	x.up.Log()
 	x.mu.Lock()
 	x.recs, x.alerts = nil, nil

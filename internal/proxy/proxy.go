@@ -1,11 +1,12 @@
 // Package proxy is agentbox-proxy (ARCHITECTURE.md §6.2): the egress path of every task and app. It holds no secrets.
 // Each connection on a task's proxy.sock (bound through internal/gate) carries one HTTP request. A CONNECT to a
-// host:port on the agent's allowlist is resolved by rootd, dialed only at rootd's answers, recorded as taint on the
-// task with an auditd ACK before any byte flows, and then tunneled as bytes: no TLS interception, no redirects. An
-// origin-form /_cache/ request is the Go module cache's (internal/proxy/gocache). Anything else gets a §5.6 refusal in
-// the CONNECT format. An attach session's socket only refuses (#90): no allowlist applies to it, and /_cache/ gets a
-// bare 404. An app's egress.sock (#750) takes the same CONNECT, off the app's own signed list alone, and records it as
-// CONNECT, not as taint, since an app is an untrusted end to begin with; /_cache/ gets the bare 404 there too.
+// host:port on the allowlist of every agent of the task's chain is resolved by rootd, dialed only at rootd's answers,
+// recorded as taint on the task with an auditd ACK before any byte flows, and then tunneled as bytes: no TLS
+// interception, no redirects. An origin-form /_cache/ request is the Go module cache's (internal/proxy/gocache).
+// Anything else gets a §5.6 refusal in the CONNECT format. An attach session's socket only refuses (#90): no allowlist
+// applies to it, and /_cache/ gets a bare 404. An app's egress.sock (#750) takes the same CONNECT, off the app's own
+// signed list alone, and records it as CONNECT, not as taint, since an app is an untrusted end to begin with; /_cache/
+// gets the bare 404 there too.
 package proxy
 
 import (
@@ -29,10 +30,11 @@ import (
 	"agentbox/internal/rootd/resolve"
 )
 
-// Holder is whose socket a connection came in on, as rootd registered it: a task or attach session and its agent, or
-// app M (App, never 0) and its owner, <agent>#<N> (#750).
+// Holder is whose socket a connection came in on, as rootd registered it: a task, its agent and the agents of its chain,
+// its own last (#953), an attach session and its agent, or app M (App, never 0) and its owner, <agent>#<N> (#750).
 type Holder struct {
 	Task, Agent string
+	Chain       []string
 	App         int
 	Owner       string
 }
@@ -44,18 +46,24 @@ func (h Holder) String() string {
 	return "task " + h.Task
 }
 
-// allowed reports whether h's lists let it reach e: an app's own alone, common.list and its agent's for a task.
-func (h Holder) allowed(l *resolve.Lists, e resolve.Entry) bool {
-	if h.App != 0 {
-		return l.AllowedApp(h.App, e)
+// refused is why h's lists don't let it reach e, or "": an app needs e on its own list alone, and a task on common.list or
+// on the list of each agent of its chain.
+func (h Holder) refused(l *resolve.Lists, e resolve.Entry) string {
+	if h.App == 0 {
+		return l.RefusedChain(h.Chain, e)
+	} else if !l.AllowedApp(h.App, e) {
+		return resolve.NotAllowlisted
 	}
-	return l.Allowed("proxy", h.Agent, e)
+	return ""
 }
 
-// offList is EGRESS_NOT_ALLOWLISTED's what for h and e: an app's list changes only with a deploy, and a deputy host
-// gets next human, since only a human adds one (§6.2).
-func (h Holder) offList(e resolve.Entry) string {
+// offList is EGRESS_NOT_ALLOWLISTED's what for h and e, refused for why: a host that only an agent above the task's lacks
+// gets next stop, since nothing the task may ask for would open it (#953), an app's list changes only with a deploy, and
+// a deputy host gets next human, since only a human adds one (§6.2).
+func (h Holder) offList(e resolve.Entry, why string) string {
 	switch {
+	case why == resolve.NotInChain:
+		return "chain"
 	case h.App != 0:
 		return "app"
 	case slices.Contains(ops.DeputyHosts, e.Host):
@@ -74,7 +82,7 @@ func (h Holder) record(e resolve.Entry) map[string]any {
 }
 
 // Dialer is the pinned dialer (§6.3): it asks rootd for e on behalf of h and connects only to rootd's answers, as
-// IP literals. A refusal is a *resolve.Refused with one of rootd's four reasons; a dial that reached none of the answers
+// IP literals. A refusal is a *resolve.Refused with one of rootd's five reasons; a dial that reached none of the answers
 // is a *dial.Error, whose What is EGRESS_DIAL_FAILED's what.
 type Dialer interface {
 	Dial(ctx context.Context, h Holder, e resolve.Entry) (net.Conn, error)
@@ -93,7 +101,7 @@ type Server struct {
 	// Cache answers every origin-form /_cache/ request on a task's proxy.sock (gocache.Cache.Serve). nil, and on an
 	// attach session's or an app's socket: a bare 404, or 405 for another method, so go falls back to CONNECT.
 	Cache interface {
-		Serve(w io.Writer, task, agent string, req *http.Request)
+		Serve(w io.Writer, task string, chain []string, req *http.Request)
 	}
 
 	mu      sync.Mutex
@@ -127,8 +135,11 @@ var headTimeout = 10 * time.Second
 // RecheckEvery is how often agentbox-proxy runs Recheck.
 const RecheckEvery = 5 * time.Second
 
-// Serve answers one connection on task's proxy.sock: one request, then a tunnel or a refusal.
-func (s *Server) Serve(task, agent string, c net.Conn) { s.serve(Holder{Task: task, Agent: agent}, c) }
+// Serve answers one connection on task's proxy.sock: one request, then a tunnel or a refusal. chain is the task's, as
+// rootd registered it.
+func (s *Server) Serve(task, agent string, chain []string, c net.Conn) {
+	s.serve(Holder{Task: task, Agent: agent, Chain: resolve.ChainAgents(chain)}, c)
+}
 
 // ServeApp is Serve on app m's egress.sock (gate.Apps.Conn); owner is its <agent>#<N>.
 func (s *Server) ServeApp(m int, owner string, c net.Conn) { s.serve(Holder{App: m, Owner: owner}, c) }
@@ -171,8 +182,8 @@ func (s *Server) serve(h Holder, c net.Conn) {
 		switch {
 		case !errors.As(err, &rf):
 			s.refuse(c, h, ops.EgressDialFailed, dialWhat(err), sub, "", dialDetail(err))
-		case rf.Reason == resolve.NotAllowlisted: // removed from the list since step 1, or the task or app ended
-			s.refuse(c, h, ops.EgressNotAllowlisted, h.offList(e), sub, "", rf.Detail)
+		case rf.Reason == resolve.NotAllowlisted, rf.Reason == resolve.NotInChain: // removed from a list since step 1, or the task or app ended
+			s.refuse(c, h, ops.EgressNotAllowlisted, h.offList(e, rf.Reason), sub, "", rf.Detail)
 		case rf.Reason == resolve.NonPublic:
 			s.refuse(c, h, ops.EgressNameRejected, "non_public", sub, "", rf.Detail)
 		case rf.Reason == resolve.NoSuchName:
@@ -219,7 +230,7 @@ func (r *lastErr) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Recheck closes each open tunnel whose agent's lists, or whose app's own, no longer allow its entry. rootd's refill
+// Recheck closes each open tunnel whose chain's lists, or whose app's own, no longer allow its entry. rootd's refill
 // cuts an entry's flows only once no list names it (Appendix B), so without this an agent whose list drops an entry
 // that another agent's list still names keeps its tunnels to it. Lists that don't load allow nothing, as at step 1.
 func (s *Server) Recheck() {
@@ -231,8 +242,8 @@ func (s *Server) Recheck() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for c, t := range s.tunnels {
-		if !t.allowed(l, t.e) {
-			whose := "agent " + t.Agent
+		if t.refused(l, t.e) != "" {
+			whose := "agent " + strings.Join(t.Chain, ", ")
 			if t.App != 0 {
 				whose = t.String()
 			}
@@ -267,8 +278,8 @@ func (s *Server) cut(c net.Conn, t tunnelOf) {
 }
 
 // check is §6.2 step 1, before any rootd call: the CONNECT target canonicalized, the LLM vendor list, an attach
-// session's socket, the agent's allowlist or the app's. A miss is refused here and names no other entry. An app has no
-// keys broker, so a vendor host is off its list as any other host is.
+// session's socket, the allowlists of the chain's agents or the app's. A miss is refused here and names no other entry.
+// An app has no keys broker, so a vendor host is off its list as any other host is.
 func (s *Server) check(c net.Conn, h Holder, target string) (resolve.Entry, bool) {
 	host, _, _ := net.SplitHostPort(target)
 	sub := ops.Subject{Host: strings.ToLower(host)} // Deny drops a host that is no A-label, an IP literal among them
@@ -285,7 +296,7 @@ func (s *Server) check(c net.Conn, h Holder, target string) (resolve.Entry, bool
 		return resolve.Entry{}, false
 	}
 	if err != nil { // not err's text: it quotes the target, which the task chose
-		s.refuse(c, h, ops.EgressNotAllowlisted, h.offList(e), sub, "", "")
+		s.refuse(c, h, ops.EgressNotAllowlisted, h.offList(e, ""), sub, "", "")
 		return resolve.Entry{}, false
 	}
 	l, err := resolve.LoadLists(s.Egress)
@@ -294,8 +305,8 @@ func (s *Server) check(c net.Conn, h Holder, target string) (resolve.Entry, bool
 		s.refuse(c, h, ops.EgressResolveFailed, "unavailable", sub, "", "allowlists: "+err.Error())
 		return resolve.Entry{}, false
 	}
-	if !h.allowed(l, e) {
-		s.refuse(c, h, ops.EgressNotAllowlisted, h.offList(e), sub, "", "")
+	if why := h.refused(l, e); why != "" {
+		s.refuse(c, h, ops.EgressNotAllowlisted, h.offList(e, why), sub, "", "")
 		return resolve.Entry{}, false
 	}
 	return e, true
@@ -335,7 +346,7 @@ func (s *Server) notConnect(c net.Conn, h Holder, req *http.Request) {
 	}
 	log.Printf("%s %s %q", h, req.Method, req.RequestURI) // the cache logs no hit; this line is its trace
 	if s.Cache != nil && h.App == 0 && !ids.Is(ids.Session, h.Task) {
-		s.Cache.Serve(c, h.Task, h.Agent, req)
+		s.Cache.Serve(c, h.Task, h.Chain, req)
 		return
 	}
 	// a bare reply with no denial header: go falls back to the next GOPROXY entry only on a plain 404 (§6.2)
@@ -399,8 +410,8 @@ func tunnel(c net.Conn, br io.Reader, up net.Conn) (sent, got int64) {
 }
 
 // Pinned is the Dialer on rootd's resolve socket at this path: internal/dial's pinned dialing, naming the task or the
-// app, so rootd checks the entry against that task's agent or the app's own list, and refuses a task or an app that
-// ended.
+// app, so rootd checks the entry against the lists of that task's chain or the app's own, and refuses a task or an app
+// that ended.
 type Pinned string
 
 // Dial is Dialer.Dial.
