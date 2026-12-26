@@ -19,7 +19,8 @@ import (
 // schema is memory.db's one table. Times are Unix ms, and a higher n is newer. n counts the facts of every agent, so it
 // never leaves this package. The first two indexes keep the time of a read or a write from showing how many facts others
 // have. facts_op is for Holds: a start may ask for thousands of ops. Without its condition, one damaged meta would stop every
-// clean-up. There is no index of the text: each search builds its own (search.go).
+// clean-up. With it, the entry of such a fact stays, which misleads nobody: no op is asked about after a clean-up. There is no
+// index of the text: each search builds its own (search.go).
 const schema = `
 CREATE TABLE IF NOT EXISTS facts(
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
