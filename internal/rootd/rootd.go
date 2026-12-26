@@ -1001,7 +1001,7 @@ func (s *server) admin(r request, p peer) reply {
 		if err != nil {
 			return reply{"ok": false, "error": err.Error()}
 		}
-		return reply{"ok": true, "agents": all}
+		return reply{"ok": true, "agents": s.agentRows(all)}
 	case "go.private.set":
 		return s.goPrivateSet(r)
 	case "cache.purge":
@@ -1050,9 +1050,13 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), and decide's socket (#31)
-		return reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
+		// the local LLM's model and instances (#287), decide's socket (#31), and each agent's taint (#951)
+		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
+		if t := s.taintStatus(); t != nil {
+			rep["taint"] = t
+		}
+		return rep
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
