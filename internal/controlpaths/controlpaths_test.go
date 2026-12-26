@@ -121,7 +121,7 @@ func TestRootsByContent(t *testing.T) {
 
 // #199, #202: a .git that is a symlink is the git dir it resolves to; a link on a gitdir: path is followed as the
 // kernel would; either one into session-home is refused. A symlinked HEAD, objects or refs still marks a bare repo,
-// and a symlinked commondir or pyvenv.cfg counts.
+// and a symlinked commondir or pyvenv.cfg counts, a pyvenv.cfg wherever it leads.
 func TestRootsThroughLinks(t *testing.T) {
 	type link struct{ at, to string }
 	mk := func(files map[string]string, links ...link) string {
@@ -154,7 +154,7 @@ func TestRootsThroughLinks(t *testing.T) {
 		{"a linked commondir", mk(map[string]string{"wt/.git": "gitdir: ../m\n", "cd": "../c\n", "c/config": ""}, link{"m/commondir", "../cd"}),
 			[]string{"c", "m"}, nil},
 		{"a linked pyvenv.cfg", mk(map[string]string{"cfg": "home = /usr/bin\n", "env/bin/python": ""}, link{"env/pyvenv.cfg", "../cfg"}), nil, []string{"env"}},
-		{"links outside the workspace", mk(nil, link{"proj/.git", "/etc"}, link{"env/pyvenv.cfg", "/usr/pyvenv.cfg"}), nil, nil},
+		{"links outside the workspace", mk(nil, link{"proj/.git", "/etc"}, link{"env/pyvenv.cfg", "/usr/pyvenv.cfg"}), nil, []string{"env"}}, // #165
 	} {
 		r, err := FindRoots(c.ws, free)
 		slices.Sort(r.GitDirs)
@@ -486,5 +486,20 @@ func TestGitIncludes(t *testing.T) {
 	}
 	if _, err := GitIncludes([]byte("[core]\n\tx = 1\n[include\n")); err == nil || !strings.Contains(err.Error(), "line 3") {
 		t.Errorf("the error names no line: %v", err)
+	}
+}
+
+// #165: InGit is the innermost git dir of a path, a .git dir or a root, with the rest of the path; a git dir is not in itself.
+func TestInGit(t *testing.T) {
+	r := Roots{gitDirs: map[string]bool{"bare": true, ".git/objects/evil": true, ".git/worktrees/w": true}}
+	for p, want := range map[string][2]string{
+		".git": {}, "src/a.go": {}, "bare": {}, "barely/HEAD": {},
+		".git/HEAD": {".git", "HEAD"}, "sub/.git/refs/heads/a": {"sub/.git", "refs/heads/a"}, "bare/HEAD": {"bare", "HEAD"},
+		".git/objects/evil/config": {".git/objects/evil", "config"}, ".git/worktrees/w/HEAD": {".git/worktrees/w", "HEAD"},
+		"bare/x/.git/HEAD": {"bare/x/.git", "HEAD"},
+	} {
+		if d, rest := r.InGit(p); [2]string{d, rest} != want {
+			t.Errorf("InGit(%s) = %q, %q; want %q", p, d, rest, want)
+		}
 	}
 }

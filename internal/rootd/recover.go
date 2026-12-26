@@ -91,21 +91,30 @@ func (s *server) noIntent(id string) string {
 	return ops.Busy.String()
 }
 
-// pendingIDs is the ids of the rows where matches, oldest first.
+// pendingIDs is pendingRows for a caller that goes on without the rows it can't read.
 func (s *server) pendingIDs(where string, args ...any) []string {
-	rows, err := s.db.Query(`SELECT id FROM pending WHERE `+where+` ORDER BY created_at, id`, args...)
+	out, err := s.pendingRows(where, args...)
 	if err != nil {
 		log.Printf("pending rows: %v", err)
-		return nil
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		rows.Scan(&id)
-		out = append(out, id)
 	}
 	return out
+}
+
+// pendingRows is the ids of the rows where matches, oldest first.
+func (s *server) pendingRows(where string, args ...any) (out []string, err error) {
+	rows, err := s.db.Query(`SELECT id FROM pending WHERE `+where+` ORDER BY created_at, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return out, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // took moves executing row id to the state its RESULT has: an indeterminate one through toIndeterminate, with its

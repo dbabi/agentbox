@@ -189,9 +189,9 @@ func keepDisk(tx *sql.Tx, a *Agent, disk uint64) error {
 }
 
 // Lookup returns the active agent name.
-func Lookup(db *sql.DB, name string) (Agent, error) {
+func Lookup(q querier, name string) (Agent, error) {
 	a := Agent{Name: name, Active: true}
-	err := db.QueryRow(`SELECT ids.n, COALESCE(d.bytes, 0) FROM ids LEFT JOIN agent_disk d ON d.n=ids.n
+	err := q.QueryRow(`SELECT ids.n, COALESCE(d.bytes, 0) FROM ids LEFT JOIN agent_disk d ON d.n=ids.n
 		WHERE kind='agent' AND name=? AND state='active'`, name).Scan(&a.N, &a.Disk)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Agent{}, ErrNotFound

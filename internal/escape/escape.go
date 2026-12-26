@@ -26,19 +26,57 @@ func Passes(r rune) bool {
 // is not UTF-8 as \u{00XX}; flagged reports whether anything was escaped.
 func String(s string) (out string, flagged bool) {
 	var b strings.Builder
+	from := 0 // s[from:i] passes
 	for i := 0; i < len(s); {
+		if ' ' <= s[i] && s[i] <= '~' { // nearly all of a review's text, which can be gigabytes (#165)
+			i++
+			continue
+		}
 		r, n := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case r == utf8.RuneError && n == 1:
-			fmt.Fprintf(&b, `\u{%04X}`, s[i])
-			flagged = true
-		case Passes(r):
-			b.WriteString(s[i : i+n])
-		default:
+		if bad := r == utf8.RuneError && n == 1; bad || !Passes(r) {
+			if bad {
+				r = rune(s[i])
+			}
+			b.WriteString(s[from:i])
 			fmt.Fprintf(&b, `\u{%04X}`, r)
-			flagged = true
+			from, flagged = i+n, true
 		}
 		i += n
 	}
-	return b.String(), flagged
+	if !flagged {
+		return s, false
+	}
+	b.WriteString(s[from:])
+	return b.String(), true
+}
+
+// Exact is String, with the backslash of a \u{ in s escaped too (#165), so that it doesn't pass for a character that was.
+func Exact(s string) (out string, flagged bool) {
+	out, flagged = String(strings.ReplaceAll(s, `\u{`, `\u{005C}u{`))
+	return out, flagged || out != s
+}
+
+// Name is a path, or another name that an agent chose, at the end of a line: Exact, with "!" before it if anything was escaped.
+func Name(s string) string {
+	if out, flagged := Exact(s); flagged {
+		return "!" + out
+	}
+	return s
+}
+
+// Text is a line of a file as a review's diff shows it (#165): Exact, but a tab is an arrow and spaces up to the next stop
+// of 8, so code stays readable and a tab never looks like spaces. An arrow in the file itself is escaped.
+func Text(s string) string {
+	var b strings.Builder
+	for {
+		upTo, rest, tab := strings.Cut(s, "\t")
+		out, _ := Exact(upTo)
+		out = strings.ReplaceAll(out, "→", `\u{2192}`)
+		b.WriteString(out)
+		if !tab {
+			return b.String()
+		}
+		b.WriteString("→" + strings.Repeat(" ", 7-utf8.RuneCountInString(out)%8))
+		s = rest
+	}
 }
