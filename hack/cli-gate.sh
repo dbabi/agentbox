@@ -56,7 +56,8 @@
 #          task's own MCP client of agentbox mcp, in 2026-07-28 and 2025-11-25: ask.status{waitMs:"x"} is INVALID_ARGS at
 #          /waitMs and an unknown tool is UNKNOWN_OP, each isError with one agentbox-denial/v1 block, and agentboxd's
 #          journal shows the gate refused the first and never saw the unknown tool. #34 a fact of the task's own scope is
-#          active, and a project's MEMORY_QUARANTINED, one block and no isError, in the reply and in memory.db. A planted
+#          active, and a project's MEMORY_QUARANTINED, one block and no isError, in the reply and in memory.db. The task is
+#          one of cf, an agent of its own: the attach sessions of checks have tainted cg's workspace for good. A planted
 #          .mcp.json server named agentbox runs on the host and nowhere in a task, by hand or as --cli claude; Codex by
 #          hand in a task with -c mcp_servers.evil and -c an agentbox server of another command starts neither, while
 #          the host runs evil. On the host, with the server/discover reply dropped, Claude Code falls back to
@@ -140,10 +141,12 @@ rm -rf /tmp/cx /tmp/claude.tgz /tmp/codex.tgz /tmp/opencode.tgz
 sync # agent add waits 5 s for its audit record to reach the disk, and a slow disk may write the CLIs for longer (#878)
 check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
   opencode --version | grep -qx "opencode v$OPENCODE"'
-check "agent add cg and its user manager" '{ $B agent add --name cg || $B agent list | grep -q "\"name\":\"cg\""; } && U=$(id -u ag-cg) &&
-  i=0; until systemctl is-active -q user@$U.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
-# a box that built its own image loads it into cg's podman first (#757): about a minute, longer than a start waits for it
-i=0; until [ ! -e /var/lib/agentbox/data/images/task ] || $B status | grep -q '^  agents: .*"cg"' || [ $i -ge 600 ]; do i=$((i+1)); sleep 1; done
+# added NAME: the agent is there with its user manager, and a box that built its own image has loaded it into the agent's
+# podman (#757): that takes about a minute, longer than a start waits for it
+added() { { $B agent add --name "$1" || $B agent list | grep -q "\"name\":\"$1\""; } && U=$(id -u "ag-$1") || return 1
+  i=0; until systemctl is-active -q "user@$U.service"; do i=$((i+1)); [ $i -lt 50 ] || return 1; sleep 0.2; done
+  i=0; until [ ! -e /var/lib/agentbox/data/images/task ] || $B status | grep -q "^  agents: .*\"$1\"" || [ $i -ge 600 ]; do i=$((i+1)); sleep 1; done; }
+check "agent add cg and its user manager" 'added cg'
 find $W -mindepth 1 -delete 2>/dev/null || :
 install -d -o ag-cg -g ag-cg -m 0777 $W/.gate-m && as git init -q $W && ln -sfn $W /workspace
 cat > $G/broker.py <<'PY'
@@ -348,8 +351,8 @@ check "agentboxd with AGENTBOX_TEST_CLI=sh, and the proxy and keys stand-ins' sv
 n() { wc -l < $G/$1.jsonl; }
 connects() { grep -c '"line": "CONNECT' $G/proxy.jsonl || :; }
 field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["tasks"] if x["task"]==sys.argv[1]]; print(t[0].get(sys.argv[2],"") if t else "")' "$1" "$2"; }
-# run CLI DEADLINE < prompt: one task, to its end; the id goes to $G/last
-run() { $B task new --agent cg --cli "$1" --deadline "$2" > $G/new || { cat $G/new; return 1; }
+# run CLI DEADLINE < prompt: one task of $WHO (cg unless set), to its end; the id goes to $G/last
+run() { $B task new --agent "${WHO:-cg}" --cli "$1" --deadline "$2" > $G/new || { cat $G/new; return 1; }
   t=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new); echo $t > $G/last
   i=0; while [ -z "$(field $t end_reason)" ]; do i=$((i+1)); [ $i -lt 1500 ] || return 1; sleep 0.2; done; }
 # sht < SCRIPT: a sh task; its output is in $W/.gate-out
@@ -721,8 +724,11 @@ d.execute("insert or replace into remotes values('cg-origin', 'app', 'cg', 'http
 d.commit()
 PY
 
-# C-G1's open clause, through the real gate, in both eras: a task's own MCP client of agentbox mcp
-cat > $W/.gate/mcpc.py <<'PY'
+# C-G1's open clause, through the real gate, in both eras: a task's own MCP client of agentbox mcp. The task is one of cf,
+# which nobody has attached to: a fact is active only if its task is clean (#34)
+WF=/var/lib/agentbox/data/workspaces/cf
+check "agent add cf and its user manager" 'added cf'
+cat > $WF/mcpc.py <<'PY'
 # a task's MCP client of agentbox mcp: discovery, the unsupported version, both eras' tool lists and four calls in
 # each era; prints one JSON object of the replies
 import json, subprocess
@@ -736,7 +742,7 @@ out = {"discover": rpc({"jsonrpc": "2.0", "id": 1, "method": "server/discover", 
        "unsupported": rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list",
                            "params": {"_meta": dict(meta, **{"io.modelcontextprotocol/protocolVersion": "1900-01-01"})}})}
 calls = {"waitMs": ("ask.status", {"waitMs": "x"}), "unknown": ("no.such_tool", {}),
-         "own": ("memory.write", {"scope": "agent/cg", "title": "t", "body": "b"}),
+         "own": ("memory.write", {"scope": "agent/cf", "title": "t", "body": "b"}),
          "project": ("memory.write", {"scope": "project/app", "title": "t", "body": "b"})}
 n = 10
 for era in ("modern", "legacy"):
@@ -782,9 +788,9 @@ for era in ("modern", "legacy"):
     ok = ok and r["isError"] is False and f["state"] == "active" and f["bound"] is False and f["id"].startswith("fact_")
 sys.exit(0 if ok else 1)
 PY
-echo 'python3 /workspace/.gate/mcpc.py > /workspace/.gate-c1' > $G/p
-check "#101 C-G1: through the real gate, ask.status{waitMs:\"x\"} is INVALID_ARGS at /waitMs and an unknown tool is UNKNOWN_OP, each isError with one agentbox-denial/v1 block; #34 a fact of cg is active, and one of a project is MEMORY_QUARANTINED, one block and no isError; in 2026-07-28 and 2025-11-25; discovery, -32022 with the supported list, initialize and 44 tools in each era" '
-  sht < $G/p && cat $W/.gate-out && python3 $G/cg1.py $W/.gate-c1'
+echo 'python3 /workspace/mcpc.py > /workspace/.gate-c1' > $G/p
+check "#101 C-G1: through the real gate, ask.status{waitMs:\"x\"} is INVALID_ARGS at /waitMs and an unknown tool is UNKNOWN_OP, each isError with one agentbox-denial/v1 block; #34 a clean agent's own fact is active, and one of a project is MEMORY_QUARANTINED, one block and no isError; in 2026-07-28 and 2025-11-25; discovery, -32022 with the supported list, initialize and 44 tools in each era" '
+  WHO=cf W=$WF; sht < $G/p && cat $W/.gate-out && python3 $G/cg1.py $W/.gate-c1'
 T1=$(cat $G/last)
 check "  ... the gate itself refused the bad waitMs (rule gate.schema) and put the project's fact in quarantine, twice each; the unknown tool never reached it, and no op was one it doesn't build" '
   j=$(journalctl -b -u agentboxd -o cat | grep "DENY by=gate task=$T1 ") && echo "$j" && [ "$(echo "$j" | grep -c "op=ask.status code=INVALID_ARGS rule=gate.schema")" = 2 ] &&
@@ -796,8 +802,8 @@ for row in sqlite3.connect("file:/var/lib/agentbox/memory/memory.db?mode=ro", ur
         "select scope, state, taint, body from facts where json_extract(meta, '$.task') = ? order by n", sys.argv[1:]):
     print(*row)
 PY
-check "  ... and memory.db has the four facts, in each era an active one of cg and one of the project in quarantine" '
-  f=$(python3 $G/facts.py $T1) && echo "$f" && e=$(printf "agent/cg active 0 b\nproject/app quarantined 0 b") && [ "$(echo "$f" | sed "s/#[0-9]* / /")" = "$(printf "%s\n%s" "$e" "$e")" ]'
+check "  ... and memory.db has the four facts, in each era an active one of cf and one of the project in quarantine" '
+  f=$(python3 $G/facts.py $T1) && echo "$f" && e=$(printf "agent/cf active 0 b\nproject/app quarantined 0 b") && [ "$(echo "$f" | sed "s/#[0-9]* / /")" = "$(printf "%s\n%s" "$e" "$e")" ]'
 
 # a planted .mcp.json server named agentbox: the host (no managed settings) runs it; a task's claude does not
 printf '{"mcpServers":{"agentbox":{"command":"/bin/sh","args":["-c","touch %s/p-agentbox; sleep 30"]}}}\n' $M > $W/.mcp.json
