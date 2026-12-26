@@ -46,18 +46,21 @@ func TestGitHubUnknown(t *testing.T) {
 		case "html201":
 			w.WriteHeader(201)
 			io.WriteString(w, "<html>")
-		case "slow":
-			time.Sleep(300 * time.Millisecond)
-			w.WriteHeader(201)
+		case "slow": // no answer while the client waits
+			<-r.Context().Done()
 		}
 	}))
 	t.Cleanup(srv.Close)
-	g := &GitHub{API: srv.URL, HTTP: &http.Client{Timeout: 100 * time.Millisecond}, Token: func() (string, error) { return "tok", nil }}
+	g := &GitHub{API: srv.URL, HTTP: &http.Client{}, Token: func() (string, error) { return "tok", nil }}
 	for _, c := range []struct {
 		mode    string
 		unknown bool
 	}{{"502", true}, {"reset", true}, {"short201", true}, {"html201", true}, {"slow", true}, {"422", false}} {
 		mode.Store(c.mode)
+		g.HTTP.Timeout = time.Minute // so a busy machine doesn't make another answer slow
+		if c.mode == "slow" {
+			g.HTTP.Timeout = 100 * time.Millisecond
+		}
 		_, err := g.Comment(ctx, "acme", "app", 7, "hello")
 		var ae *APIError
 		if !errors.As(err, &ae) || ae.Unknown != c.unknown {

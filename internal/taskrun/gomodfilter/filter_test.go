@@ -432,8 +432,9 @@ func TestFilterFull(t *testing.T) {
 	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() < 5 {
 		t.Fatalf("a socket that stays full: %d, %d refused", st, x.p.refused.Load())
 	}
+	FullRetry = 20 * time.Second // what one more give-up would take
 	n, start := x.p.refused.Load(), time.Now()
-	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() != n+1 || time.Since(start) > 200*time.Millisecond {
+	if st, _ := x.get(t, "/example.com/m/@v/v1.0.0.mod"); st != 404 || x.p.refused.Load() != n+1 || time.Since(start) > 10*time.Second {
 		t.Fatalf("after a give-up: %d, %d more refused in %v; want one try", st, x.p.refused.Load()-n, time.Since(start))
 	}
 	x.p.full.Store(0)

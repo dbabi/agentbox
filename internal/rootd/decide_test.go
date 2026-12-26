@@ -134,18 +134,20 @@ func TestSigBase(t *testing.T) {
 	g.s.db.Exec(`UPDATE task_registry SET asks_budget=10 WHERE task=?`, g.task)
 	sigFloor, missFloor = 400*time.Millisecond, 150*time.Millisecond
 	defer func() { sigFloor, missFloor = 0, 0 }()
+	clk := g.clocked() // only a floor's wait moves it, so a busy machine adds nothing
+	g.s.sleep = func(d time.Duration) { clk.add(d.Milliseconds()) }
 	timed := func(args map[string]any, ago time.Duration) (ops.Denial, time.Duration) {
-		t0 := time.Now()
+		t0 := clk.now()
 		rep := g.decideOp("gh.pr.comment", args, false, "", t0.Add(-ago).UnixMilli())
-		return denialOf(t, "gh.pr.comment", args, rep), time.Since(t0)
+		return denialOf(t, "gh.pr.comment", args, rep), clk.now().Sub(t0)
 	}
-	if d, took := timed(map[string]any{"remote": "origin", "number": 9, "body": "b"}, 350*time.Millisecond); d.Code != "NEEDS_SIGNATURE" || took > 300*time.Millisecond {
+	if d, took := timed(map[string]any{"remote": "origin", "number": 9, "body": "b"}, 350*time.Millisecond); d.Code != "NEEDS_SIGNATURE" || took != sigFloor-350*time.Millisecond {
 		t.Errorf("an ask received 350 ms before rootd: %s after %v, want its floor from the gate's receipt", d.Code, took)
 	}
-	if d, took := timed(map[string]any{"remote": "origin", "number": 10, "body": "b"}, 5*time.Second); d.Code != "NEEDS_SIGNATURE" || took < sigFloor {
+	if d, took := timed(map[string]any{"remote": "origin", "number": 10, "body": "b"}, 5*time.Second); d.Code != "NEEDS_SIGNATURE" || took != sigFloor {
 		t.Errorf("an ask received 5 s before rootd: %s after %v, want its floor from rootd's receipt", d.Code, took)
 	}
-	if d, took := timed(map[string]any{"remote": "nosuch", "number": 11, "body": "b"}, 100*time.Millisecond); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took < missFloor {
+	if d, took := timed(map[string]any{"remote": "nosuch", "number": 11, "body": "b"}, 100*time.Millisecond); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took != missFloor {
 		t.Errorf("a miss received 100 ms before rootd: %s after %v, want its floor from rootd's receipt", d.Code, took)
 	}
 }

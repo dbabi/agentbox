@@ -630,12 +630,11 @@ func TestGateConns(t *testing.T) {
 			}
 		}()
 	}
-	time.Sleep(300 * time.Millisecond)
-	mu.Lock()
-	if open != MaxConns {
-		t.Errorf("%d connections open at once, want %d", open, MaxConns)
+	full := func() bool { mu.Lock(); defer mu.Unlock(); return open >= MaxConns }
+	for end := time.Now().Add(30 * time.Second); !full() && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
 	}
-	mu.Unlock()
+	time.Sleep(300 * time.Millisecond) // a call past MaxConns has the time to connect
 	close(release)
 	wg.Wait()
 	if most != MaxConns {

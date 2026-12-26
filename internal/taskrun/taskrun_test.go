@@ -358,7 +358,7 @@ func TestWhy(t *testing.T) {
 // again within Retry, so a CONNECT past a short burst still gets its tunnel and logs nothing; one that stays full gets
 // the proxy's 429 after Retry, logged once.
 func TestConnectFull(t *testing.T) {
-	f, sock, rec := setup(t, "egress", 300*time.Millisecond)
+	f, sock, rec := setup(t, "egress", time.Minute)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +418,7 @@ func TestConnectFull(t *testing.T) {
 	if ds := Recent(rec.Log, 10); len(ds) != 0 {
 		t.Fatalf("a refusal asked again was logged: %+v", ds)
 	}
+	f.Retry = 300 * time.Millisecond
 	full.Store(1 << 30)
 	start := time.Now()
 	c, _, line = connect()

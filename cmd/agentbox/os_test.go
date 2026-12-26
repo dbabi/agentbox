@@ -143,7 +143,7 @@ func TestOSApply(t *testing.T) {
 	t.Cleanup(func() {
 		gens.StateDir, unitJournal, journalSync, osPoll, osPatience = saved, savedJ, savedS, poll, patience
 	})
-	osPoll, osPatience = time.Millisecond, 40*time.Millisecond
+	osPoll = time.Millisecond
 	started := `{"gen":4,"ok":true,"op":"` + pnd + `"}`
 	built := []string{"os: clone gen-3 -> gen-4\nGet:1 http://ports.ubuntu.com hello\n", "Setting up hello\n fake\nos: dracut 7.0.0-43-generic\n", "",
 		"os: boot once: agentbox-gen-4-7.0.0-43-generic\nagentbox: \x1b[2Jx\n"}
@@ -187,6 +187,11 @@ func TestOSApply(t *testing.T) {
 			"os apply: FLOOR_NEVER: Inst podman: a protected package"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// short only where rootd is down for longer: a machine that stands still for a moment must not look like that
+			osPatience = time.Minute
+			if len(tc.locks) > 0 && tc.locks[0] == "down" {
+				osPatience = 40 * time.Millisecond
+			}
 			gens.StateDir = t.TempDir()
 			if tc.pending != "" {
 				b, _ := json.Marshal(gens.Pending{Gen: "gen-4", Entry: "agentbox-gen-4-7.0.0-43-generic", Op: tc.pending})
