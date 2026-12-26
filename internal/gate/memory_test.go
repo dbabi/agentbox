@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -532,8 +533,13 @@ func TestMemoryForgetUnread(t *testing.T) {
 				}
 				return a
 			}
-			if got, miss := r.line(c.tk, op, args(c.id)), r.line(c.tk, op, args(fact)); got != miss || !strings.Contains(got, "NOT_FOUND_OR_NOT_OWNED") {
+			got := r.line(c.tk, op, args(c.id))
+			item := r.quoted
+			if miss := r.line(c.tk, op, args(fact)); got != miss || !strings.Contains(got, "NOT_FOUND_OR_NOT_OWNED") {
 				t.Errorf("%s of %s for a fact of %s gives\n%s\nand for none\n%s", op, c.tk.agent, r.fact(t, c.id).Scope, got, miss)
+			}
+			if !reflect.DeepEqual(item, r.quoted) {
+				t.Errorf("a quote of %s for a fact of %s gives rootd %v, and for none %v", c.tk.agent, r.fact(t, c.id).Scope, item, r.quoted)
 			}
 		}
 		if f := r.fact(t, c.id); f.State != memory.Active {
