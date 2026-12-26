@@ -137,6 +137,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox os unit enable UNIT` or `disable UNIT` | One systemd unit enabled or disabled, in a new OS generation in the same way ([Generations and Updates](Generations-and-Updates.md#enable-or-disable-a-unit)) |
 | `agentbox os rollback GEN` | A reboot into an older OS generation, which stays if it is healthy ([Generations and Updates](Generations-and-Updates.md#roll-back-to-an-older-generation)) |
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
+| `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 

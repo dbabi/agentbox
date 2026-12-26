@@ -190,6 +190,7 @@ type benchState struct {
 	dir   string                                  // each snapshot's lists and apt config, by its time: <dir>/20261201T000000Z/{etc,lists,snapshot.json}
 	build func(context.Context, build.Unit) error // build.RunUnit
 	room  func(n int) (uint64, error)             // quota.AgentRoom
+	parse func(file []byte) ([]byte, error)       // devcontainerUnit
 
 	mu       sync.Mutex             // the fields below
 	facts    map[string]*benchFacts // by the config digest of a base
@@ -699,17 +700,23 @@ func (s *server) benchArgs(r request) (args map[string]any, a Account, rep reply
 	if aerr != nil {
 		return nil, a, reply{"ok": false, "error": r.Op + ": args " + aerr.Error()}
 	}
+	a, rep = s.benchAgent(r.Op, str(args, "agent"))
+	return args, a, rep
+}
+
+// benchAgent is the agent that admin op op names, on a box with workbenches.
+func (s *server) benchAgent(op, name string) (Account, reply) {
 	if s.tasks == nil || s.tasks.images == nil {
-		return nil, a, reply{"ok": false, "error": r.Op + ": this box's tasks run a test's image"}
+		return Account{}, reply{"ok": false, "error": op + ": this box's tasks run a test's image"}
 	}
-	a, err := s.tasks.cfg.Accounts.Lookup(str(args, "agent"))
+	a, err := s.tasks.cfg.Accounts.Lookup(name)
 	switch {
 	case errors.Is(err, accounts.ErrNotFound):
-		return nil, a, reply{"ok": false, "reason": "not_found", "error": r.Op + ": no agent " + str(args, "agent")}
+		return a, reply{"ok": false, "reason": "not_found", "error": op + ": no agent " + name}
 	case err != nil:
-		return nil, a, reply{"ok": false, "error": r.Op + ": " + err.Error()}
+		return a, reply{"ok": false, "error": op + ": " + err.Error()}
 	}
-	return args, a, nil
+	return a, nil
 }
 
 // benchRollback is workbench.rollback{agent, taskImage?} on rootd-admin.sock: the agent's tasks run the image before its
