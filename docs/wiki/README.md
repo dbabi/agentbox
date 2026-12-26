@@ -39,7 +39,7 @@ Two words mark the state of each part:
 At the time of writing (2026-12-24), milestones 1 to 4 of 9 are built, and their tests passed in VMs.
 Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run passed. The runs with a real API key, a real GitHub token and the real Go module proxy need the owner (issues #336 and #309). The proxy has fetched from the real npm and PyPI registries on a test box.
 Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
-Milestone 7, apps and OS updates by agents, is in progress: its first parts are built. An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask to change packages, to enable or disable a unit, or to roll back to an older generation. Once you sign that, the box tries it in one boot. Each box also builds the image its tasks run in, with Claude Code, Codex and opencode.
+Milestone 7, apps and OS updates by agents, is in progress: its first parts are built. An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask to change packages, to enable or disable a unit, or to roll back to an older generation. Once you sign that, the box tries it in one boot. With a policy that you signed, the box also updates its own packages at night. Each box also builds the image its tasks run in, with Claude Code, Codex and opencode.
 The real-hardware test has not run yet.
 
 Built:
@@ -70,7 +70,6 @@ Not built yet:
 
 - The agent bus and shared memory.
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
-- Automatic security updates. Today a package changes only when someone asks for it. No agentbox command updates the packages it protects yet, such as the kernel and OpenSSH.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
@@ -90,7 +89,7 @@ No real machine has run agentbox yet.
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |
 | [Release Pipeline](Release-Pipeline.md) | `make release`, the signed tarball, the SHA-256 pin in the seed, and firstboot. | Built |
-| [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus, memory and nightly updates are designed |
+| [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus and memory are designed |
 | [Approvals](Approvals.md) | How a request becomes an ask, and how you approve it on the laptop or the phone: policies, approver keys, ask budgets, quotes and batches. | Built, not yet run on a real tailnet or phone |
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
 | [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, the alert when a task ends, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
@@ -125,7 +124,7 @@ They run only on an installed box, as root.
 
 Try it in a VM first.
 
-1. Read [Status](#status) above. No task has run with a real LLM API key yet, and there are no automatic updates.
+1. Read [Status](#status) above. No task has run with a real LLM API key yet, and nightly updates are off until you sign a policy for them.
 2. [Getting Started](Getting-Started.md): install agentbox in a QEMU VM on an Apple Silicon Mac.
 3. [Encryption and Recovery](Encryption-and-Recovery.md): choose `tpm2+tang`, `tpm2` or `none`. For an encrypted mode, make the recovery key pair before you install.
 4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the zero-touch USB install. It has not run on real hardware yet.

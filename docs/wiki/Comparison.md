@@ -33,7 +33,7 @@ They change often, so check the linked docs before you choose.
 
 After an OS change, agentbox tries the new version once. If that does not boot, or fails its health check, the box goes back by itself ([Generations and Updates](Generations-and-Updates.md)).
 A fault that the check misses stays until you go back to an older version, with `agentbox os rollback`.
-You still start or approve each OS change yourself, and no agentbox command updates the kernel or OpenSSH yet. Nightly updates are planned for [milestone 7](Roadmap.md).
+You start or approve each OS change yourself, or sign a policy once that lets the box install Ubuntu's updates at night, the kernel's and OpenSSH's included.
 
 stereOS ships each version as a new virtual machine image, and you choose which one to start.
 Its docs give no steps for going back after a bad update.

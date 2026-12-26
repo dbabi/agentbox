@@ -17,12 +17,12 @@ import (
 	"agentbox/internal/rootd/quota"
 )
 
-// cmdOsbuild is `agentbox osbuild fetch lists|plan|debs`, the one command an osbuild-fetch@ unit runs (#739): apt
-// against the unit's work dir and the apt config bound at /etc/apt. rootd starts the unit and reads what it wrote; apt's
-// output stays in the unit's journal. --props prints a mode's unit properties, one per line, for the gate's probe unit.
+// cmdOsbuild is `agentbox osbuild fetch MODE`, the one command an osbuild-fetch@ unit runs (#739): apt against the unit's
+// work dir and the apt config bound at /etc/apt. rootd starts the unit and reads what it wrote; apt's output stays in the
+// unit's journal. --props prints a mode's unit properties, one per line, for the gate's probe unit.
 func cmdOsbuild(args []string) error {
 	if len(args) < 2 || args[0] != "fetch" {
-		return errors.New("osbuild: expected fetch lists|plan|debs")
+		return errors.New("osbuild: expected fetch lists|upgrade|full|plan|debs")
 	}
 	mode := args[1]
 	fs := flag.NewFlagSet("osbuild fetch "+mode, flag.ContinueOnError)
