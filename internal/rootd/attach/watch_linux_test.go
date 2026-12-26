@@ -13,14 +13,23 @@ func TestWatchSeesShortLivedToken(t *testing.T) {
 	var s Seen
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() { s.Watch(home, time.Hour, stop); close(done) }()
-	time.Sleep(100 * time.Millisecond)
+	sees := func(token string) { // its first read comes after its inotify watches
+		t.Helper()
+		for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+			all, err := s.All()
+			if slices.Contains(all, token) {
+				return
+			}
+			if err != nil || time.Now().After(end) {
+				t.Fatalf("not seen: %s: %q %v", token, all, err)
+			}
+		}
+	}
+	sees(access)
 	short := "gate-oauth-at-short-lived-FFFFFFFFFFFFFFF"
 	creds(t, home, short)
-	time.Sleep(100 * time.Millisecond)
+	sees(short)
 	creds(t, home, "gate-oauth-at-final-GGGGGGGGGGGGGGGGGGGG")
 	close(stop)
 	<-done
-	if all, err := s.All(); err != nil || !slices.Contains(all, short) {
-		t.Fatalf("seen %q %v", all, err)
-	}
 }

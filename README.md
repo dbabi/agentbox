@@ -63,7 +63,7 @@ Where it has run, all in QEMU:
 - **Updates must not break the box.** A new OS generation boots once and stays only if healthy. Otherwise the box falls back on its own.
 - **Stock parts.** agentbox uses the stock Ubuntu Server installer, archive and packages. There is no custom distro. You trust Ubuntu's packages, plus agentbox's own scripts and Go services, all in this repo.
 
-[Comparison][comp] puts agentbox next to seven other projects that limit what coding agents can do, such as OpenShell and nono. It also says what they do better.
+[Comparison][comp] puts agentbox next to eight other projects, such as OpenShell, nono and t3os. It also says what they do better.
 
 ## Quickstart
 

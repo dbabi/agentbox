@@ -46,7 +46,10 @@ done > "$2"
 const btrfsTool = `#!/bin/sh
 case "$1 $2" in
 "inspect-internal rootid") echo 777 ;;
-"subvolume delete") echo "delete ${3##*/}" >> "$BOX/calls"; [ ! -e "$BOX/fails-${3##*/}" ] && rm -r "$3" ;;
+"subvolume delete") # a subvolume under it, which has a .uuid here, needs -R
+	r=; if [ "$3" = -R ]; then r=1; shift; fi
+	echo "delete ${3##*/}" >> "$BOX/calls"
+	[ ! -e "$BOX/fails-${3##*/}" ] && { [ -n "$r" ] || [ -z "$(find "$3" -mindepth 2 -name .uuid)" ]; } && rm -r "$3" ;;
 "subvolume snapshot")
 	ro=; if [ "$3" = -r ]; then ro=" ro"; shift; fi
 	[ ! -e "$4" ] && [ ! -e "$BOX/fails-${4##*/}" ] || exit 1
