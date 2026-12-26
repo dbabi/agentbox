@@ -768,6 +768,90 @@ func TestMemoryReadTaint(t *testing.T) {
 	}
 }
 
+// #34: a reply holds only times from 2001 to 2099, so a write while the box's clock says another one stores nothing: such a
+// fact would make each read of its scope fail, for good.
+func TestMemoryClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // its clock starts in 2000
+		r := newMemRig(t)
+		tk := r.task(t, "claude")
+		write := func(days int) string {
+			t.Helper()
+			got := said(r.do(t, tk, "memory.write", map[string]any{"scope": "agent/claude", "title": "t", "body": "b", "ttlDays": days}))
+			if rep := said(r.do(t, tk, "memory.read", map[string]any{"scope": "agent/claude"})); rep != "ok" {
+				t.Errorf("%v: a read after a write for %d days: %s", time.Now(), days, rep)
+			}
+			return got
+		}
+		const wrong = "BROKER_UNAVAILABLE{gate} forwarder"
+		if got := write(ops.MaxTTLDays); got != wrong {
+			t.Errorf("in 2000: %s", got)
+		}
+		time.Sleep(time.Until(time.Date(2090, 6, 1, 0, 0, 0, 0, time.UTC)))
+		if got := write(ops.MaxTTLDays); got != wrong {
+			t.Errorf("in 2090, for ten years: %s", got)
+		}
+		if got := write(ops.DefaultTTLDays); got != "ok" {
+			t.Errorf("in 2090: %s", got)
+		}
+		if n := len(r.facts(t)); n != 1 || len(r.l.chain(t, "INTENT")) != 1 {
+			t.Errorf("%d facts and %d INTENTs", n, len(r.l.chain(t, "INTENT")))
+		}
+	})
+}
+
+// #34: a fact that is bound to one taint epoch of a workspace goes only to a task that writes there while auditd has the
+// workspace tainted at that epoch. The task is tainted by it already, so the read sends no READ_INTENT. Nothing writes such
+// a fact before #961.
+func TestMemoryBound(t *testing.T) {
+	r := newMemRig(t)
+	tk, codex := r.task(t, "claude"), r.task(t, "codex")
+	r.write(t, tk, "agent/claude", "plain", "kestrel")
+	epoch := func() int64 { return r.s.snapshot(tk, r.s.Policy.Load()).view.epochs[ws] }
+	now := time.Now().UnixMilli()
+	bind := func(title string, epoch int64) string {
+		id := ids.New(ids.Fact)
+		r.sql(t, `INSERT INTO facts(id, scope, state, taint, author, first, title, body, meta, created_at, changed_at, ws_subject, ws_epoch)
+			VALUES(?, 'agent/claude#1', 'active', 1, 'claude#1', 'claude', ?, 'kestrel', '{}', ?, ?, ?, ?)`, id, title, now, now, ws, epoch)
+		return id
+	}
+	check := func(when string, want ...string) {
+		t.Helper()
+		for _, a := range reads("agent/claude") {
+			rep := r.do(t, tk, "memory.read", a)
+			if got := titles(t, rep); !slices.Equal(got, want) {
+				t.Errorf("%s, %v gives %v, want %v", when, a, got, want)
+				continue
+			}
+			for _, f := range rep.Result["result"].(map[string]any)["facts"].([]any) {
+				f := f.(map[string]any)
+				if is := f["title"] != "plain"; f["bound"] != is || f["tainted"] != is || f["approved"] != false {
+					t.Errorf("%s, %v gives %v", when, a, f)
+				}
+			}
+		}
+	}
+	e := epoch()
+	bind("clean", e)
+	check("in a clean workspace", "plain")
+	r.taint(t, ws)
+	if epoch() != e+1 {
+		t.Fatalf("a taint moves the epoch from %d to %d", e, epoch())
+	}
+	this, later := bind("this", e+1), bind("later", e+2)
+	check("in a tainted one", "this", "plain")
+	if got := r.l.chain(t, "READ_INTENT"); len(got) != 0 {
+		t.Errorf("a read of a bound fact sends %v", got)
+	}
+	if got := titles(t, r.do(t, codex, "memory.read", map[string]any{"scope": "project/site"})); len(got) != 0 {
+		t.Errorf("another agent reads %v", got)
+	}
+	for id, want := range map[string]string{this: "DENIED_POLICY cedar", later: "NOT_FOUND_OR_NOT_OWNED gate"} {
+		if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": id}); said(rep) != want {
+			t.Errorf("a forget of %q: %s, want %s", r.fact(t, id).Title, said(rep), want)
+		}
+	}
+}
+
 // B-G12, a known limit (ARCHITECTURE.md §10): auditd learns that a task read a tainted text only from the broker that
 // gives it out. If agentboxd left out the READ_INTENT, what the task then writes would count as clean, and a clean task would
 // read it without raise. With the record sent the same steps end in quarantine.
@@ -1297,5 +1381,25 @@ func TestMemoryRestart(t *testing.T) {
 		if got := r.l.record(t, id); got != "1 [executed]" || len(opRows(t, r.s)) != 0 {
 			t.Errorf("%s after a restart: the chain has %s, and %v are left", op, got, opRows(t, r.s))
 		}
+	}
+
+	cut()
+	r.write(t, tk, "agent/claude", "t", "b")
+	id := r.newest(t).Meta.OpID
+	exec(t, r.s, `UPDATE own_ops SET done = 0`)
+	r.l.set(nil)
+	r.start(t)
+	holds := r.s.FactHolds
+	r.s.FactHolds = func(string) (bool, error) { return false, errors.New("the disk is slow") }
+	if err := r.s.restartedOps(); err != nil {
+		t.Fatal(err)
+	}
+	r.s.FactHolds = holds
+	if rep := r.s.Control([]byte(`{"call":"agent.retire","agent":"claude","n":1}`)); rep["ok"] != true || len(r.facts(t)) != 0 {
+		t.Fatalf("agent.retire: %v, and %d facts are left", rep, len(r.facts(t)))
+	}
+	r.s.sendResults()
+	if got := r.l.record(t, id); got != "1 [executed]" {
+		t.Errorf("a write that a restart cut short, and whose fact went with its agent: the chain has %s", got)
 	}
 }

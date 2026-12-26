@@ -485,11 +485,12 @@ func TestReadSize(t *testing.T) {
 			}
 		}
 	}
-	// a large fact ends the page, though a smaller one behind it would fit
+	// a fact of one byte too many ends the page, though a smaller one behind it would fit
 	s := open(t)
 	put(t, s, a(says("t", "small")))
-	for range 4 {
-		put(t, s, a(says("t", strings.Repeat("x", 16<<10))))
+	put(t, s, a(says("t", strings.Repeat("x", 16<<10))))
+	for range 3 {
+		put(t, s, a(says("t", strings.Repeat("x", 16<<10-1))))
 	}
 	if p := read(t, s, own, r, ""); len(p.Facts) != 3 || !p.More {
 		t.Errorf("%d facts before one that doesn't fit, more %v", len(p.Facts), p.More)

@@ -120,6 +120,10 @@ func TestServiceStartNeedsLiveTasks(t *testing.T) {
 			tc.want = "start: task.list_live: "
 		}
 		status, out := startChild(t, filepath.Join(dir, strconv.Itoa(i)), tc.fd, tc.args)
+		select {
+		case <-replies: // the start ended before it asked
+		default:
+		}
 		if status != tc.status || !strings.Contains(out, tc.want) {
 			t.Errorf("%s: status %d, want %d and %q; it printed:\n%s", tc.name, status, tc.status, tc.want, out)
 		}

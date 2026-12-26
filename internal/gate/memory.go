@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -194,12 +195,15 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 	if n, ok := c.args["ttlDays"].(json.Number); ok {
 		days, _ = n.Int64()
 	}
+	now := time.Now()
+	created, expires := now.UnixMilli(), now.Add(time.Duration(days)*24*time.Hour).UnixMilli()
+	if !ops.KindTime.Valid(created) || !ops.KindTime.Valid(expires) { // else each read that finds the fact would fail its check
+		return nil, c.noStore("isn't stored", fmt.Errorf("the clock says %v", now))
+	}
 	out, den := effect(c, c.args, func(opID string, acked bool) (map[string]any, *ops.Denial, error) {
-		now := time.Now()
 		fact := memory.Fact{ID: ids.New(ids.Fact), Scope: storedScope(c.t, c.args["scope"].(string)), State: memory.Quarantined, Tainted: c.view.tainted || !acked,
-			Author: executor(c.t.agent, c.t.uid), First: firstAgent(c.t), Expires: now.Add(time.Duration(days) * 24 * time.Hour).UnixMilli(),
-			Title: c.args["title"].(string), Body: c.args["body"].(string), Created: now.UnixMilli(), Changed: now.UnixMilli(),
-			Meta: memory.Meta{Task: c.t.id, Trace: c.t.trace, Chain: c.t.chain, OpID: opID}}
+			Author: executor(c.t.agent, c.t.uid), First: firstAgent(c.t), Expires: expires, Title: c.args["title"].(string), Body: c.args["body"].(string),
+			Created: created, Changed: created, Meta: memory.Meta{Task: c.t.id, Trace: c.t.trace, Chain: c.t.chain, OpID: opID}}
 		if f.cost == "run" && acked {
 			fact.State = memory.Active
 		}
