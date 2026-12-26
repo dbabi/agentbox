@@ -586,7 +586,8 @@ func (r *reading) count(n int) error {
 
 // room is an error if the lines take more than they can count, once no package has any to give up.
 func (r *reading) room() error {
-	for r.l.Lines < 0 && r.share() {
+	if r.l.Lines < 0 {
+		r.share()
 	}
 	return r.l.Line(r.roots[1], 0, func() string {
 		weights := map[string]int{}

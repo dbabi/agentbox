@@ -165,20 +165,18 @@ func (r *reading) charge(c *pathChange, n int) {
 
 // share lets the lines of packages stand for their files, of those with the most to give first, until a sixteenth of all lines is
 // free. If they don't have as much, no file of a package gets a line from here on: a review that looks through all that it has for
-// each small package would never end. It is false if none has any to give.
-func (r *reading) share() bool {
+// each small package would never end.
+func (r *reading) share() {
 	gs := slices.DeleteFunc(slices.Collect(maps.Values(r.groups)), func(g *group) bool { return g.sum != nil || g.files == 0 })
-	if len(gs) == 0 {
-		return false
-	}
 	slices.SortFunc(gs, func(a, b *group) int { return cmp.Or(cmp.Compare(b.cost, a.cost), strings.Compare(a.Dir, b.Dir)) })
-	free := 0
 	for _, g := range gs {
-		if g.sum, free = sha256.New(), free+g.cost; free >= r.lines/16 {
+		if r.l.Lines >= r.lines/16 {
 			break
 		}
+		g.sum = sha256.New()
+		r.l.Lines += g.cost
 	}
-	r.l.Lines, r.tight = r.l.Lines+free, free < r.lines/16
+	r.tight = r.l.Lines < r.lines/16
 	shares := func(c *pathChange) bool { return c.of != nil && c.of.sum != nil }
 	r.texts.changes = slices.DeleteFunc(r.texts.changes, func(c *pathChange) bool {
 		if shares(c) {
@@ -193,7 +191,6 @@ func (r *reading) share() bool {
 		}
 		return shares(c)
 	})
-	return true
 }
 
 // share adds to the sum of its package what the line of c would say without its text.

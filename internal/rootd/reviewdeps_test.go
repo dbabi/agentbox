@@ -546,7 +546,8 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	if err != nil || strings.Join(p.hidden, "") != want || p.notShown != 5 || p.highRisk != 3 || strings.Count(page, ", content not shown: ") != 5 {
 		t.Fatalf("a large file of the project's: %v, not shown %q, want %q\n%s", err, p.hidden, want, page)
 	}
-	// and the line of a package says how many of its files the sum has nothing of
+	// and the line of a package says how many of its files the sum has nothing of. The first directory of z takes a's lines, and then
+	// there is no room for a file any more
 	own := "== files of dependency packages ==\n" // what the two packages can give: a directory's line can't go before a file comes
 	for line := range strings.Lines(page) {
 		if strings.Contains(line, ": node_modules/a/") || strings.Contains(line, ": vendor/x/y/z/z") {
@@ -560,11 +561,10 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 "node_modules/a/1.js" add mode 0644, 51 bytes, content not shown: node_modules/a/1.js
 "node_modules/a/empty.js" add mode 0644, 0 bytes, sha256 ` + sumHex("") + `, content not shown: node_modules/a/empty.js
 `)
-	z = sumHex(`"vendor/x/y/z" add directory, mode 0755: vendor/x/y/z/
-"vendor/x/y/z/z.go" add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go
+	z = sumHex(`"vendor/x/y/z/z.go" add mode 0644, 101 bytes, content not shown: vendor/x/y/z/z.go
 "vendor/x/y/z/zz.bin" add mode 0644, 300 bytes, content not shown: vendor/x/y/z/zz.bin
 `)
-	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n2 added, 2 files and 1 directory not shown, 401 bytes, 2 files not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
+	want = "\n3 added, 3 files and 1 directory not shown, 351 bytes, 2 files not read, sha256 " + a + ": a, node_modules/a\n2 added, 2 files not shown, 401 bytes, 2 files not read, sha256 " + z + ": x/y/z, vendor/x/y/z\n"
 	if p, page, err := reviewOf(t, less, base, snap); err != nil || !strings.Contains(page, want) || p.notShown != 6 || p.highRisk != 3 {
 		t.Errorf("no lines and no content: %v, %+v\n%s\nwant\n%s", err, p, page, want)
 	}
