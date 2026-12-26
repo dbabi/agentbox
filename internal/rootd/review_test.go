@@ -862,9 +862,9 @@ func TestReviewClearOfMany(t *testing.T) {
 	rd := &reading{l: reviewLimit(t), roots: [2]string{1: "/snap"}, parts: map[string]*gitPart{}}
 	for i := range many {
 		verb := []string{"add", "change", "delete", "change"}[i%4]
-		rd.changes = append(rd.changes, &change{rel: fmt.Sprintf(`"\"%06d`, i), verb: verb, class: project})
+		rd.changes = append(rd.changes, &pathChange{rel: fmt.Sprintf(`"\"%06d`, i), verb: verb, class: project})
 	}
-	rd.changes = append(rd.changes, &change{rel: "z/CLAUDE.md", verb: "change", class: control})
+	rd.changes = append(rd.changes, &pathChange{rel: "z/CLAUDE.md", verb: "change", class: control})
 	p, err := rd.finish(strings.Repeat("a", 64))
 	must(t, err)
 	if p.added != many/4 || p.changed != many/2+1 || p.deleted != many/4 || len(p.diff) > 1<<20 || len(p.diff) < 1<<20-100 {
@@ -876,7 +876,7 @@ func TestReviewClearOfMany(t *testing.T) {
 	}
 	o, _ := ops.Lookup("taint.clear")
 	id := ids.New(ids.Pending)
-	st, _, err := r.s.humanRow(id, "ask", "pending", nil, o, "boxadmin", "claude", map[string]any{"subject": undoWS, "contentId": ids.New(ids.Snap)},
+	st, _, err := r.s.humanRow(id, "ask", "pending", runner{}, nil, o, "boxadmin", "claude", map[string]any{"subject": undoWS, "contentId": ids.New(ids.Snap)},
 		map[string]any{"epoch": int64(1), "base": "", "treeDigest": p.digest, "controlPaths": int64(1), "controlDigest": p.controlDigest, "added": p.added,
 			"changed": p.changed, "deleted": p.deleted, "notShown": int64(0), "gitMoves": int64(0), "commits": int64(0), "report": "", "highRisk": int64(0),
 			"mismatch": int64(0), "diff": p.diff}, map[string]int64{undoWS: 1}, 0)

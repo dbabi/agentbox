@@ -37,7 +37,7 @@ const (
 const notShown = "content not shown"
 
 // change is one path that a review shows: what became of it, and what shows of that.
-type change struct {
+type pathChange struct {
 	rel    string // in the workspace, as a task wrote it
 	verb   string // add, change or delete; "" for a log, and for a path that only became a control path or is none any more
 	class  class
@@ -49,7 +49,7 @@ type change struct {
 	file   *sides // of a file, until all of its class are read
 }
 
-func (c *change) path() string {
+func (c *pathChange) path() string {
 	if c.dir {
 		return shownPath(c.rel) + "/"
 	}
@@ -57,7 +57,7 @@ func (c *change) path() string {
 }
 
 // line is the change's own line, with words before the path.
-func (c *change) line(words string) string {
+func (c *pathChange) line(words string) string {
 	if s := strings.Trim(c.verb+" "+words, " "); s != "" {
 		return s + ": " + c.path() + "\n"
 	}
@@ -322,7 +322,7 @@ type reviewed struct {
 	controlDigest           string   // "" if no control path changed
 	diff                    string   // the paths alone, for the approval
 	hidden, git             []string // lines
-	control, files, logs    []*change
+	control, files, logs    []*pathChange
 }
 
 // finish makes the parts of the page of what the review found. digest is S's tree digest.
@@ -354,7 +354,7 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 		diff.line(false, g.line(dir))
 	}
 	// stable, because a path that is another thing now has two changes
-	slices.SortStableFunc(r.changes, func(a, b *change) int { return order(a.rel, b.rel) })
+	slices.SortStableFunc(r.changes, func(a, b *pathChange) int { return order(a.rel, b.rel) })
 	in := map[string]int64{} // how many files of a directory have no content that shows
 	for _, c := range r.changes {
 		if c.hidden {
@@ -423,7 +423,7 @@ const controlPart = "changed control paths"
 
 // page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out.
 func (p *reviewed) page(out func(part, text string) error) error {
-	list := func(cs []*change, last string) iter.Seq[string] {
+	list := func(cs []*pathChange, last string) iter.Seq[string] {
 		return func(yield func(string) bool) {
 			for _, c := range cs {
 				if !yield(c.line(c.words)+c.more) || !yield(c.text) {

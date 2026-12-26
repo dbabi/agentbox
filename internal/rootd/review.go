@@ -290,7 +290,7 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	}
 	o, _ := ops.Lookup("taint.clear")
 	id := ids.New(ids.Pending)
-	st, exp, err := s.humanRow(id, "ask", "pending", nil, o, human.Username, agent, map[string]any{"subject": ws, "contentId": snap}, shown.bound,
+	st, exp, err := s.humanRow(id, "ask", "pending", runner{}, nil, o, human.Username, agent, map[string]any{"subject": ws, "contentId": snap}, shown.bound,
 		map[string]int64{ws: taint.Epoch}, 0)
 	if err != nil {
 		return nil, left, fmt.Errorf("nothing waits for a signature: %v", err)

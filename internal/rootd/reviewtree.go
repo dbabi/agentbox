@@ -57,7 +57,7 @@ type reading struct {
 
 	jobs    []job
 	differs map[string]bool // the control paths that the walk had
-	changes []*change
+	changes []*pathChange
 	parts   map[string]*gitPart
 	content int64 // read so far, of reviewContent
 	texts   heaviest
@@ -136,7 +136,7 @@ func (r *reading) differ(a, b *node) error {
 	if a == nil && n.rel == "." {
 		return nil // the empty tree has no root
 	}
-	c := &change{rel: n.rel, class: project, dir: n.dir}
+	c := &pathChange{rel: n.rel, class: project, dir: n.dir}
 	_, was := r.named(0, n.rel)
 	_, is := r.named(1, n.rel)
 	if was || is {
@@ -239,7 +239,7 @@ func (r *reading) turnedPaths() error {
 				continue
 			}
 			state := r.trees[t].Paths[rel]
-			c := &change{rel: rel, words: comma("not a file", turned.String())}
+			c := &pathChange{rel: rel, words: comma("not a file", turned.String())}
 			if to, link := strings.CutPrefix(state, "link "); link {
 				c.words, c.more = comma("link", turned.String()), "    to: "+shownPath(to)+"\n"
 			} else if !strings.HasPrefix(state, "special ") {
@@ -324,7 +324,7 @@ func (r *reading) read(j *job) error {
 	if err != nil {
 		return err
 	}
-	c := &change{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: &got.sides}
+	c := &pathChange{rel: j.rel, class: j.class, text: got.text, hidden: got.hidden, file: &got.sides}
 	if j.class >= gitLog {
 		if got.same {
 			return nil
@@ -447,7 +447,7 @@ func indented(diff string, added bool) string {
 }
 
 // show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
-func (r *reading) show(c *change) error {
+func (r *reading) show(c *pathChange) error {
 	r.changes = append(r.changes, c)
 	switch {
 	case c.file == nil:
@@ -458,7 +458,7 @@ func (r *reading) show(c *change) error {
 			c.words = comma(c.words, many(c.file.size[1], "byte"))
 		}
 		for heap.Push(&r.texts, c); r.texts.left < 0; {
-			x := heap.Pop(&r.texts).(*change)
+			x := heap.Pop(&r.texts).(*pathChange)
 			n := len(x.line(x.words))
 			if x.hide(); x != c {
 				if err := r.count(x.rel, len(x.line(x.words))-n); err != nil {
@@ -471,7 +471,7 @@ func (r *reading) show(c *change) error {
 }
 
 // hide makes a file one whose content doesn't show: its line has the sizes and the sums.
-func (c *change) hide() {
+func (c *pathChange) hide() {
 	if c.class == gitLog {
 		if c.verb = "change"; c.file.size[0] < 0 {
 			c.verb = "add"
@@ -502,7 +502,7 @@ func (r *reading) count(rel string, n int) error {
 // heaviest is a heap of the changes of one group whose text shows, the longest text on top, and of two as long the later path.
 type heaviest struct {
 	left    int // of reviewText
-	changes []*change
+	changes []*pathChange
 }
 
 func (h *heaviest) Len() int      { return len(h.changes) }
@@ -513,8 +513,8 @@ func (h *heaviest) Less(i, j int) bool {
 }
 
 func (h *heaviest) Push(x any) {
-	h.changes = append(h.changes, x.(*change))
-	h.left -= len(x.(*change).text)
+	h.changes = append(h.changes, x.(*pathChange))
+	h.left -= len(x.(*pathChange).text)
 }
 
 func (h *heaviest) Pop() any {
