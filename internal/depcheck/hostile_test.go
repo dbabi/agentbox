@@ -1,0 +1,275 @@
+//go:build !race
+
+package depcheck
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// readers are the readers of the hostile files, by the name of a file that each one takes.
+var readers = map[string]func([]byte) ([]Pin, error){
+	"go.mod": GoMod, "go.work": GoWork, "go.sum": GoSum, "modules.txt": ModulesTxt, "x.go": GoImports, "package-lock.json": NPMLock, "package.json": PackageJSON,
+	"RECORD": recordOf("a-1.0.dist-info"), "deep RECORD": recordOf(strings.Repeat("d/", 450) + "a-1.0.dist-info"), "pyvenv.cfg": PyVenv,
+	"RECORD in a long folder": func(b []byte) ([]Pin, error) {
+		return Record("d/"+strings.Repeat("d", 988)+"/a-1.0.dist-info/RECORD", b)
+	},
+}
+
+// repeated is head, then unit as often as it fits in 16 MiB, then tail.
+func repeated(head, unit, tail string) func() string {
+	return func() string {
+		return head + strings.Repeat(unit, (MaxFile-len(head)-len(tail))/len(unit)) + tail
+	}
+}
+
+// numbered is head, then up to n units as far as they fit in 16 MiB, then tail. A unit has one %d or %x, its number.
+func numbered(head, unit, tail string, n int) func() string {
+	return func() string {
+		var b strings.Builder
+		b.WriteString(head)
+		for i := range n {
+			s := fmt.Sprintf(unit, i+1)
+			if b.Len()+len(s)+len(tail) > MaxFile {
+				break
+			}
+			b.WriteString(s)
+		}
+		return b.String() + tail
+	}
+}
+
+// filled is a file just under both limits: head, then n units that fill 16 MiB, then tail. A unit has one %0*d.
+func filled(head, unit, tail string, n int) func() string {
+	return func() string {
+		width := (MaxFile-len(head)-len(tail))/n - len(unit) + len("%0*d")
+		var b strings.Builder
+		b.WriteString(head)
+		for i := range n {
+			fmt.Fprintf(&b, unit, width, i+1)
+		}
+		return b.String() + tail
+	}
+}
+
+// nested is a lockfile of version 1 with leaves in the dependencies of depth packages, one in the other.
+func nested(depth int, name, leaf string, n int) func() string {
+	return numbered(`{"lockfileVersion":1,`+strings.Repeat(`"dependencies":{"`+name+`":{`, depth)+`"dependencies":{`, leaf, `"z":{}}`+strings.Repeat("}}", depth)+"}", n)
+}
+
+// sixfold is a lockfile with 150,000 packages, and six that ask for each of them.
+func sixfold(head, unit, asker, tail string) func() string {
+	return func() string {
+		s := numbered(head, unit, "", 150_000)()
+		for i := range 6 {
+			s = numbered(s+fmt.Sprintf(asker, i), `"%d":"1",`, `"z":""}},`, 150_000)()
+		}
+		return s + tail
+	}
+}
+
+const (
+	lock3 = `{"lockfileVersion":3,"packages":{`
+	lock1 = `{"lockfileVersion":1,"dependencies":{`
+	other = `{"lockfileVersion":3,"x":`
+	all   = MaxFile
+)
+
+// outside is the start of a lockfile whose packages lie in a folder with a long name beside the project.
+var outside = lock1 + `"l":{"version":"file:../` + strings.Repeat("n", 980) + `","dependencies":{`
+
+// hostiles are files made to take time or memory. want is what the reader gives: the number of its pins, or its error.
+var hostiles = []struct {
+	reader, what string
+	text         func() string
+	want         string
+}{
+	{"go.mod", "all its pins", filled("module m\n", "require e.co/%0*d v1.0.0\n", "", 199_999), "199999 pins"},
+	{"go.mod", "replaces", filled("module m\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
+	{"go.mod", "excludes", filled("module m\n", "exclude e.co/%0*d v1.0.0\n", "", 199_999), "0 pins"},
+	{"go.mod", "retracts", filled("module m\n", "retract [v1.0.0, v1.0.1] // %0*d\n", "", 199_999), "0 pins"},
+	{"go.mod", "retracts in a block with a long comment", numbered("module m\n"+strings.Repeat("//"+strings.Repeat("x", 1021)+"\n", 2048)+"retract (\n", "v1.0.%d\n", ")\n", 1000), "0 pins"},
+	{"go.mod", "lines", repeated("module m\n", "\n", ""), "too_many at line 200001"},
+	{"go.mod", "comments", repeated("", "//\n", ""), "too_many at line 200001"},
+	{"go.mod", "blocks opened again and again", numbered("", "require ( // %d\n", "", 200_000), "syntax at line 200001"},
+	{"go.mod", "unknown words", numbered("", "x%d\n", "", 200_000), "syntax at line 1"},
+	{"go.mod", "one line of words", repeated("require ", "x ", "\n"), "syntax at line 1"},
+	{"go.mod", "one line of brackets", repeated("retract ", "[", "\n"), "syntax at line 1"},
+	{"go.mod", "lines of brackets", repeated("module m\n", "retract "+strings.Repeat("[", 4088)+"\n", ""), "syntax at line 2"},
+	{"go.mod", "a block of brackets", repeated("module m\nretract (\n", strings.Repeat("[", 4096)+"\n", ")\n"), "syntax at line 3"},
+	{"go.mod", "lines of commas", repeated("module m\n", "x "+strings.Repeat(",", 4094)+"\n", ""), "syntax at line 2"},
+	{"go.mod", "one long word", repeated("module ", "x", "\n"), "syntax at line 1"},
+	{"go.mod", "an open quote", repeated(`module "`, "x", ""), "syntax at line 1"},
+	{"go.mod", "an open quote over many lines", repeated("module `", strings.Repeat("x", 99)+"\n", ""), "syntax at line 1"},
+	{"go.mod", "white space", repeated("module m\n", strings.Repeat(" ", 4096)+"\n", ""), "0 pins"},
+
+	{"go.work", "all its pins", filled("go 1.26\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
+	{"go.work", "uses", filled("go 1.26\n", "use ./%0*d\n", "", 199_999), "0 pins"},
+	{"go.work", "lines of commas", repeated("go 1.26\n", "x "+strings.Repeat(",", 4094)+"\n", ""), "syntax at line 2"},
+
+	{"go.sum", "all its pins", filled("", "e.co/%0*d v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n", "", 200_000), "200000 pins"},
+	{"go.sum", "more pins", numbered("", "e.co/%d v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n", "", all), "too_many at line 200001"},
+	{"go.sum", "one line again and again", repeated("", "e.co/m v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n", ""), "1 pins"},
+	{"go.sum", "lines", repeated("", "\n", ""), "0 pins"},
+	{"go.sum", "one line of words", repeated("", "x ", ""), "syntax at line 1"},
+	{"go.sum", "one long word", repeated("", "x", " v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n"), "syntax at line 1"},
+
+	{"modules.txt", "all its pins", filled("", "# e.co/%0*d v1.0.0\n", "", 200_000), "200000 pins"},
+	{"modules.txt", "more pins", numbered("", "# e.co/%d v1.0.0\n", "", all), "too_many at line 200001"},
+	{"modules.txt", "packages", numbered("# m v1.0.0\n", "m/%d\n", "", all), "1 pins"},
+	{"modules.txt", "one line of words", repeated("# ", "x ", ""), "syntax at line 1"},
+	{"modules.txt", "one long path", repeated("# ", "x", " v1.0.0"), "syntax at line 1"},
+	{"modules.txt", "one long target", repeated("# x v1.0.0 => ./", "x", ""), "syntax at line 1"},
+
+	{"x.go", "all its pins", filled("package p\nimport (\n", "\"e.co/%0*d\"\n", ")\n", 200_000), "200000 pins"},
+	{"x.go", "more pins", numbered("package p\n", "import \"e%d\"\n", "", all), "too_many at line 200002"},
+	{"x.go", "the shortest imports", repeated("package p;import(", `"e";`, ")\n"), "too_many at line 1"},
+	{"x.go", "the shortest imports with a name", repeated("package p;import(", "a\"e\"\n", ")\n"), "too_many at line 200001"},
+	{"x.go", "signs that Go doesn't have", repeated("package p\nimport ", "#", "\n"), "syntax at line 2"},
+	{"x.go", "bad bytes in a comment", repeated("package p\n/*", "\x00", "*/\n"), "syntax at line 2"},
+	{"x.go", "bad escapes in a path", repeated("package p\nimport \"", `\q`, "\"\n"), "syntax at line 2"},
+	{"x.go", "comments that name another line", repeated("package p\n", "//line x:1\n", ""), "0 pins"},
+	{"x.go", "lines", repeated("", "\n", "package p\n"), "0 pins"},
+	{"x.go", "comments", repeated("", "//\n", "package p\n"), "0 pins"},
+	{"x.go", "an open comment", repeated("package p\n/*", "\n", ""), "syntax at line 2"},
+	{"x.go", "an open quote", repeated("package p\nimport `", "a\n", ""), "syntax at line 2"},
+	{"x.go", "brackets", repeated("package p\nimport ", "(", ""), "syntax at line 2"},
+	{"x.go", "commas", repeated("package p\nimport ", ",", ""), "syntax at line 2"},
+	{"x.go", "one long path", repeated("package p\nimport \"", "a", "\"\n"), "syntax at line 2"},
+
+	{"package-lock.json", "all its pins", filled(lock3, `"node_modules/%0*d":{"version":"1.0.0","integrity":"x"},`, `"":{}}}`, 200_000), "200000 pins"},
+	{"package-lock.json", "all its pins, each with a source", numbered(lock3, `"node_modules/%d":{"version":"1.0.0","resolved":"https://e.co/x"},`, `"":{}}}`, 200_000), "200000 pins"},
+	{"package-lock.json", "all pins of version 1", filled(lock1, `"%0*d":{"version":"1.0.0","integrity":"x"},`, `"z":{}}}`, 199_999), "200000 pins"},
+	{"package-lock.json", "more pins", numbered(lock3, `"node_modules/%d":{},`, `"":{}}}`, all), "too_many"},
+	{"package-lock.json", "more pins of version 1", numbered(lock1, `"%d":{},`, `"z":{}}}`, all), "too_many"},
+	{"package-lock.json", "links", numbered(lock3, `"node_modules/%d":{"link":true,"resolved":""},`, `"":{}}}`, 200_000), "200000 pins"},
+	{"package-lock.json", "all its pins are requests", filled(lock3+`"":{"dependencies":{`, `"%0*d":"/",`, `"z":"/"}}}}`, 199_999), "200000 pins"},
+	{"package-lock.json", "all its pins are requests of a package with a path near 1,024 bytes", numbered(lock3+`"`+strings.Repeat("n", 1000)+`":{"dependencies":{`, `"%d":"/",`, `"z":"/"}}}}`, 66_000), "66001 pins"},
+	{"package-lock.json", "more requests", numbered(lock3+`"":{"dependencies":{`, `"%x":"/",`, `"z":"/"}}}}`, all), "too_many"},
+	{"package-lock.json", "requests for many ranges", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":"`+strings.Repeat("1 ", 127)+`1"}},`, `"":{}}}`, all), "1 pins"},
+	{"package-lock.json", "six requests for each package", sixfold(lock3+`"node_modules/z":{},`, `"node_modules/%d":{},`, `"%d":{"dependencies":{`, `"":{}}}`), "150001 pins"},
+	{"package-lock.json", "six requests for each package of version 1", sixfold(lock1, `"%d":{},`, `"p%d":{"requires":{`, `"z":{}}}`), "150007 pins"},
+	{"package-lock.json", "the same with most of the text that fits", sixfold(lock1+`"l":{"version":"file:`+strings.Repeat("n", 380)+`","dependencies":{`,
+		`"%d":{"requires":{"1":""}},`, `"p%d":{"requires":{`, `"z":{}}}}}`), "150008 pins"},
+	{"package-lock.json", "a request for each package from one with a path of 8 MiB", numbered(numbered(lock3+`"node_modules/z":{"dependencies":{"a":"/"}},`, `"node_modules/%d":{},`,
+		`"`+strings.Repeat("p", 8<<20)+`":{"dependencies":{`, 150_000)(), `"%d":"1",`, `"z":""}}}}`, 150_000), "syntax"},
+	{"package-lock.json", "optional peers with no entry", numbered(numbered(lock3+`"":{"peerDependenciesMeta":{`, `"%d":{"optional":true},`, `"z":{"optional":true}},"peerDependencies":{`, 399_000)(), `"%d":"1",`, `"z":""}}}}`, 399_000), "0 pins"},
+	{"package-lock.json", "one request of each entry", numbered(lock3, `"%d":{"dependencies":{"a":"/"}},`, `"":{}}}`, 199_000), "199000 pins"},
+	{"package-lock.json", "four lists of requests in each entry", numbered(lock3+`"node_modules/a":{},`, `"%d":{"dependencies":{"a":""},"devDependencies":{"a":""},"optionalDependencies":{"a":""},"peerDependencies":{"a":""}},`, `"":{}}}`, 79_000), "1 pins"},
+	{"package-lock.json", "one long request", repeated(lock3+`"":{"dependencies":{"a":"`, "1", `"}}}}`), "syntax"},
+	{"package-lock.json", "entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, 399_000), "0 pins"},
+	{"package-lock.json", "more entries that are no pins", numbered(lock3, `"%d":{},`, `"":{}}}`, all), "too_many"},
+	{"package-lock.json", "packages and dependencies", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"node_modules/%d":{"version":"1.0.0"},`, `"":{}},"dependencies":{`, 100_000)(), `"p%d":{"version":"1.0.0"},`, `"z":{}}}`, 99_999), "200000 pins"},
+	{"package-lock.json", "a long way to the target of a link with many packages below it", numbered(`{"lockfileVersion":2,"packages":{"lib":{},"node_modules/l":{"link":true,"resolved":"`+strings.Repeat("./", 4<<20)+
+		`lib"}},"dependencies":{"l":{"dependencies":{`, `"%d":{},`, `"z":{}}}}}`, 399_000), "syntax"},
+	{"package-lock.json", "links to one folder, each with the same packages", numbered(lock1, `"l%d":{"version":"file:`+strings.Repeat("n", 980)+
+		`","dependencies":{`+numbered("", `"%d":{},`, `"z":{}`, 2000)()+"}},", `"z":{}}}`, 199), "too_many"},
+	{"package-lock.json", "the same with packages that packages has too", numbered(numbered(`{"lockfileVersion":2,"packages":{`, `"`+strings.Repeat("n", 980)+`/node_modules/%d":{},`,
+		`"":{}},"dependencies":{`, 2000)(), `"l%d":{"version":"file:`+strings.Repeat("n", 980)+`","dependencies":{`+numbered("", `"%d":{},`, `"z":{}`, 2000)()+"}},", `"z":{}}}`, 198), "2200 pins"},
+	{"package-lock.json", "a folder outside the project with many packages", numbered(outside, `"%d":{"requires":{"1":""}},`, `"z":{}}}}}`, 199_000), "too_many"},
+	{"package-lock.json", "the same with most of the paths that fit", numbered(outside, `"%d":{"requires":{"1":""}},`, `"z":{}}}}}`, 66_000), "66002 pins"},
+	{"package-lock.json", "all pins below 60 packages", nested(60, "a", `"%d":{"version":"1.0.0"},`, 70_000), "70061 pins"},
+	{"package-lock.json", "all pins with a path near 1,024 bytes", nested(4, strings.Repeat("n", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 63_000), "63005 pins"},
+	{"package-lock.json", "all pins with such a path in upper case", nested(4, strings.Repeat("N", 236), `"%d":{"version":"1.0.0","resolved":"https://e.co/%[1]d"},`, 63_000), "63005 pins"},
+	{"package-lock.json", "packages nested in packages", repeated(`{"lockfileVersion":1,`, `"dependencies":{"a":{`, ""), "syntax at line 1"},
+	{"package-lock.json", "4,000 packages nested in packages", nested(4000, "a", `"%d":{},`, 1), "syntax"},
+	{"package-lock.json", "4,000 packages with long names, nested below a link that leads out", numbered(lock1+`"l":{"version":"file:../x",`+
+		strings.Repeat(`"dependencies":{"`+strings.Repeat("n", 900)+`":{`, 4000)+`"dependencies":{`, `"%d":{},`, `"z":{}}`+strings.Repeat("}}", 4000)+"}}}", 1), "syntax"},
+	{"package-lock.json", "nested lists", repeated(other, "[", ""), "syntax at line 1"},
+	{"package-lock.json", "nested objects", repeated(other, `{"a":`, ""), "syntax at line 1"},
+	{"package-lock.json", "one long string", repeated(other+`"`, "a", `"}`), "0 pins"},
+	{"package-lock.json", "one long string of escapes", repeated(other+`"`, `\u0041`, `"}`), "0 pins"},
+	{"package-lock.json", "an open quote", repeated(other+`"`, "a", ""), "syntax at line 1"},
+	{"package-lock.json", "names that nobody reads", numbered(other+"{", `"%x":0,`, `"z":0}}`, all), "0 pins"},
+	{"package-lock.json", "commas", repeated(other+"[", "0,", "0]}"), "0 pins"},
+	{"package-lock.json", "one long number", repeated(`{"lockfileVersion":`, "1", "}"), "version"},
+	{"package-lock.json", "lines", repeated(`{"lockfileVersion":3`, "\n", "}"), "0 pins"},
+	{"package-lock.json", "one long key", repeated(lock3+`"node_modules/`, "a", `":{}}}`), "syntax"},
+	{"package-lock.json", "one long key of slashes", repeated(lock3+`"`, "a/", `node_modules/a":{}}}`), "syntax"},
+	{"package-lock.json", "one long version", repeated(lock3+`"node_modules/a":{"version":"`, "1", `"}}}`), "syntax"},
+	{"package-lock.json", "one long source", repeated(lock3+`"node_modules/a":{"resolved":"https://e.co/`, "/.", `"}}}`), "syntax"},
+	{"package-lock.json", "one long integrity", numbered(lock3+`"node_modules/a":{"resolved":"https://e.co/","integrity":"`, "sha1-%027d= ", `"}}}`, all), "1 pins"},
+	{"package-lock.json", "one integrity of short words", repeated(lock3+`"node_modules/a":{"integrity":"`, "a ", `"}}}`), "1 pins"},
+
+	{"package.json", "all its pins", filled(`{"dependencies":{`, `"%0*d":"",`, `"z":""}}`, 199_999), "200000 pins"},
+	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%x":0,`, `"z":0}}`, all), "too_many"},
+	{"package.json", "one long name", repeated(`{"dependencies":{"`, "a", `":0}}`), "syntax"},
+	{"package.json", "nested lists", repeated(`{"dependencies":{"a":`, "[", ""), "syntax at line 1"},
+
+	{"RECORD", "all its pins", filled("", "%0*d,,\n", "", 200_000), "200000 pins"},
+	{"RECORD", "more pins", numbered("", "%d,,\n", "", all), "too_many at line 200001"},
+	{"RECORD", "an open quote", repeated(`"`, "a\n", ""), "syntax at line 1"},
+	{"RECORD", "quotes", repeated("", `"`, ""), "syntax at line 1"},
+	{"RECORD", "lines of quotes", repeated("", strings.Repeat(`"`, 4096)+"\n", ""), "syntax at line 1"},
+	{"RECORD", "commas", repeated("", ",", ""), "syntax at line 1"},
+	{"RECORD", "lines of commas", repeated("", strings.Repeat(",", 4096)+"\n", ""), "syntax at line 1"},
+	{"RECORD", "commas in quotes over many lines", repeated(`"`, "\n\""+strings.Repeat(",", 4000)+`"`, ""), "syntax at line 1"},
+	{"RECORD", "paths that leave", repeated("", "../../../../x,,\n", ""), "too_many at line 200001"},
+	{"RECORD", "lines", repeated("", "\n", ""), "syntax at line 1"},
+	{"deep RECORD", "all its pins", numbered("", "%d,,\n", "", 71_000), "71000 pins"},
+	{"RECORD in a long folder", "paths that leave", repeated("", "../..,,\n", ""), "too_many at line 200001"},
+	{"RECORD in a long folder", "all its pins, each with a short path", filled("", "..,%0*d,\n", "", 200_000), "200000 pins"},
+
+	{"pyvenv.cfg", "all its pins", repeated("home = /usr/bin\n", "a=b\n", ""), "1 pins"},
+	{"pyvenv.cfg", "lines", repeated("home = /usr/bin\n", "\n", ""), "1 pins"},
+	{"pyvenv.cfg", "one long value", repeated("home = ", "a", "\n"), "syntax"},
+	{"pyvenv.cfg", "one long name", repeated("", "a", " = b\n"), "syntax"},
+}
+
+// TestHostileFiles: each reader ends within 10 s of CPU time and below 1 GiB on files of up to 16 MiB that are made to
+// take more. Each file is read in a process of its own with two CPUs, which reports the memory that it took from the
+// system. The race build leaves this test out (#952).
+func TestHostileFiles(t *testing.T) {
+	if name := os.Getenv("DEPCHECK_READER"); name != "" { // this is the process that reads
+		b, err := os.ReadFile(os.Getenv("DEPCHECK_FILE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := readers[name](b)
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		got := fmt.Sprintf("%d pins", len(ps))
+		if err != nil {
+			got = err.Error()
+		}
+		fmt.Printf("%d MiB, %s\n", m.Sys>>20, got)
+		return
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	for _, h := range hostiles {
+		text := h.text()
+		if len(text) > MaxFile {
+			t.Fatalf("%s: %s: %d bytes", h.reader, h.what, len(text))
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // for a reader that never ends
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHostileFiles$")
+		cmd.Env = append(os.Environ(), "GOMAXPROCS=2", "DEPCHECK_READER="+h.reader, "DEPCHECK_FILE="+file)
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		cancel()
+		if err != nil {
+			t.Errorf("%s: %s: %v: %.500s", h.reader, h.what, err, out)
+			continue
+		}
+		cpu := cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+		line, _, _ := strings.Cut(string(out), "\n")
+		var memory int
+		size, got, _ := strings.Cut(line, " MiB, ")
+		fmt.Sscan(size, &memory)
+		// %q, because GitHub makes an error of each line that has "x.go: " in it
+		t.Logf("%q: %s: %.1f MiB, %.2f s, %s", h.reader, h.what, float64(len(text))/(1<<20), cpu.Seconds(), line)
+		if got != h.want || memory == 0 || memory >= 1024 || cpu >= 10*time.Second {
+			t.Errorf("%s: %s: %q after %v with %d MiB, want %q within 10 s and below 1 GiB", h.reader, h.what, got, cpu, memory, h.want)
+		}
+	}
+}
