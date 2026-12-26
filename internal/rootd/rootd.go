@@ -472,6 +472,7 @@ func Run(cfg Config) error {
 	go s.importLoop(ctx, approver) // approver #1 until it lands, every 60 s
 	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket: ALERT model_missing, decide_off (#287, #31)
+	go s.sweepAside()              // the trees whose removal an earlier rootd did not finish, however large
 	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -492,6 +493,7 @@ func Run(cfg Config) error {
 		case <-sw.C:
 			go s.sweepCaches()
 			go s.sweepCAS()
+			go s.sweepAside()
 		case <-ex.C:
 			s.expireAll() // every read path counts a stale ask expired already; this moves it, with its reason (§5.4 Expiry)
 			s.flushApprove()
@@ -579,6 +581,7 @@ type server struct {
 	// pushed, until rootd restarts
 	refTaints sync.Map
 
+	asideMu sync.Mutex // one sweepAside at a time
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	store   func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)

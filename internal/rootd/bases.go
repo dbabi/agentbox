@@ -311,12 +311,10 @@ func (s *server) sweepPulls() {
 		log.Printf("bases: stopping an earlier rootd's pulls: %v", err)
 	}
 	_, dir, pulls := s.basePaths()
-	n := 0
 	ents, _ := os.ReadDir(pulls)
+	n := len(ents)
 	for _, e := range ents {
-		if removeWork("bases", filepath.Join(pulls, e.Name())) {
-			n++
-		}
+		removeWork("bases", filepath.Join(pulls, e.Name()))
 	}
 	ents, _ = os.ReadDir(dir)
 	for _, e := range ents {
@@ -326,7 +324,7 @@ func (s *server) sweepPulls() {
 		}
 	}
 	if n > 0 {
-		log.Printf("bases: %d pull dirs and half-written archives an earlier rootd left are gone", n)
+		log.Printf("bases: cleared %d pull dirs and half-written archives that an earlier rootd left", n)
 	}
 }
 

@@ -704,6 +704,8 @@ func TestUnitArgv(t *testing.T) {
 			// credentials, the sockets that take uid 0, and more: none is there but what is bound in (below). An owner's
 			// programs are in /usr/local, and an admin types a password at a terminal in /dev/pts
 			"TemporaryFileSystem=/:ro /run:ro", "InaccessiblePaths=-/sys -/usr/local -/dev/hugepages -/dev/mqueue -/dev/pts -/dev/shm",
+			// a /tmp that goes with the unit: with yes, systemd deletes the host's dirs for it, with one open for each level (#979)
+			"PrivateTmp=disconnected",
 			// root there has CAP_SETUID, so the /proc/<pid>/root of any process of the host would give it every host file
 			"PrivatePIDs=yes",
 			// RestrictAddressFamilies sees no io_uring socket (@aio) and no call of the 32-bit x86 ABI; root's keyring may

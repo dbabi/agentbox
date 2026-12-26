@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/rmtree"
 )
 
 // MaxOut bounds what rootd reads of an offline unit's sim.txt and uris.txt: a 1024-entry closure is about 200 KB of each.
@@ -225,16 +227,11 @@ func Keep(dir string, s *Snapshot) error {
 			keep[f] = true
 		}
 	}
-	es, err := os.ReadDir(dir)
-	if err != nil {
+	if err := rmtree.Empty(dir, keepWait, keep); err != nil {
 		return err
-	}
-	for _, e := range es {
-		if !keep[e.Name()] {
-			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-				return err
-			}
-		}
 	}
 	return Mkdirs(dir, "partial")
 }
+
+// keepWait bounds what Keep takes to delete what a unit left: past it, the refresh or the build fails.
+const keepWait = 30 * time.Second

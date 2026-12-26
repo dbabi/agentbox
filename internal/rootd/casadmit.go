@@ -124,7 +124,7 @@ func (s *server) collectCAS() {
 	}
 	defer s.casMu.Unlock()
 	if n, err := s.cas.Collect(); err != nil {
-		log.Printf("cas collect: %v", err)
+		log.Printf("cas collect: %s", trunc(escaped(err.Error()), 1024))
 	} else if n > 0 {
 		log.Printf("cas collect: deleted %d objects no holder keeps", n)
 	}
@@ -138,6 +138,6 @@ func (s *server) sweepCAS() {
 	s.casMu.Lock()
 	defer s.casMu.Unlock()
 	if err := s.cas.Sweep(); err != nil {
-		log.Printf("cas sweep: %v", err)
+		log.Printf("cas sweep: %s", trunc(escaped(err.Error()), 1024))
 	}
 }
