@@ -26,10 +26,11 @@ import (
 // and any read are not: rootd records those as failed and reconciles only the unknown.
 func TestGitHubUnknown(t *testing.T) {
 	ctx := context.Background()
-	var mode atomic.Value // a slow reply can outlast its case
+	var mode, got atomic.Value // a slow reply can outlast its case; the last body that came
 	mode.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
+		b, _ := io.ReadAll(r.Body)
+		got.Store(string(b))
 		switch mode.Load().(string) {
 		case "502":
 			w.WriteHeader(502)
@@ -46,19 +47,30 @@ func TestGitHubUnknown(t *testing.T) {
 		case "html201":
 			w.WriteHeader(201)
 			io.WriteString(w, "<html>")
-		case "slow":
-			time.Sleep(300 * time.Millisecond)
-			w.WriteHeader(201)
+		case "slow": // no answer while the client waits
+			<-r.Context().Done()
 		}
 	}))
 	t.Cleanup(srv.Close)
-	g := &GitHub{API: srv.URL, HTTP: &http.Client{Timeout: 100 * time.Millisecond}, Token: func() (string, error) { return "tok", nil }}
+	g := &GitHub{API: srv.URL, HTTP: &http.Client{}, Token: func() (string, error) { return "tok", nil }}
 	for _, c := range []struct {
 		mode    string
 		unknown bool
 	}{{"502", true}, {"reset", true}, {"short201", true}, {"html201", true}, {"slow", true}, {"422", false}} {
 		mode.Store(c.mode)
-		_, err := g.Comment(ctx, "acme", "app", 7, "hello")
+		g.HTTP.Timeout = time.Minute // so a busy machine doesn't make another answer slow
+		if c.mode == "slow" {
+			g.HTTP.Timeout = 100 * time.Millisecond
+		}
+		var err error
+		for try := 1; ; try++ {
+			text := fmt.Sprint("hello ", try)
+			_, err = g.Comment(ctx, "acme", "app", 7, text)
+			if b, _ := got.Load().(string); c.mode != "slow" || strings.Contains(b, text) || try == 9 {
+				break
+			}
+			g.HTTP.Timeout *= 2 // this machine was too slow to send the request in time
+		}
 		var ae *APIError
 		if !errors.As(err, &ae) || ae.Unknown != c.unknown {
 			t.Errorf("POST, %s: %+v", c.mode, err)

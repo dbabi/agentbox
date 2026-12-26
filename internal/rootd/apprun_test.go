@@ -458,13 +458,10 @@ func TestAppRunRefusals(t *testing.T) {
 		}
 	}
 	deployed(t, g, "a")
-	appWait0 := appWait
-	appWait = 50 * time.Millisecond
-	t.Cleanup(func() { appWait = appWait0 })
 	unlock := g.s.appLocks.lock(appLockKey("claude", "a"))
 	var n0, n1 int
 	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&n0)
-	d = denialOf(t, "app.start", map[string]any{"app": "a"}, g.op("app.start", map[string]any{"app": "a"}))
+	d = denialOf(t, "app.start", map[string]any{"app": "a"}, shortWait(func() reply { return g.op("app.start", map[string]any{"app": "a"}) }))
 	g.s.db.QueryRow(`SELECT count(*) FROM pending`).Scan(&n1)
 	unlock()
 	if d.Code != "BUSY" || n1 != n0 || len(f.take()) != 0 {
@@ -756,6 +753,15 @@ func untilEnough(read func() bool) {
 	eventually(read)
 	time.Sleep(50 * time.Millisecond)
 	read()
+}
+
+// shortWait is what op answers when it waits only 20 ms for a lock that is held. An op that finds its lock free has
+// appWait: a machine that stands still for 20 ms makes a free lock look held.
+func shortWait(op func() reply) reply {
+	wait := appWait
+	appWait = 20 * time.Millisecond
+	defer func() { appWait = wait }()
+	return op()
 }
 
 func waitFor(t *testing.T, ok func() bool) {

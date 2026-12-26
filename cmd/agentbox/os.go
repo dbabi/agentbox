@@ -212,10 +212,11 @@ func osFollow(op, gen, cursor string) error {
 			err = json.Unmarshal(line, &st)
 		}
 		if err != nil { // rootd restarts, and settles the row
+			now := time.Now()
 			if down.IsZero() {
-				down = time.Now()
+				down = now
 			}
-			if time.Since(down) > osPatience {
+			if now.Sub(down) > osPatience {
 				return fmt.Errorf("rootd does not say how %s goes on: %v: agentbox pending get --id %s shows how it ended", op, err, op)
 			}
 			continue

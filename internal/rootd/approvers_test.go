@@ -489,7 +489,10 @@ func TestApproverImport(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { s.importLoop(ctx, false); close(done) }()
-	time.Sleep(150 * time.Millisecond) // a dozen retries fail
+	if !eventually(func() bool { mu.Lock(); defer mu.Unlock(); return len(alerts) > 0 }) {
+		t.Error("no alert at the first retry")
+	}
+	time.Sleep(150 * time.Millisecond) // a dozen retries more fail
 	mu.Lock()
 	first := fmt.Sprint(alerts)
 	mu.Unlock()
