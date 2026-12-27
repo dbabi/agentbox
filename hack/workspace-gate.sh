@@ -281,7 +281,7 @@ EOF
   ;;
 phone)
   [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
-  [ -n "${K:-}" ] || { K=$(mktemp -d /tmp/agentbox-workspace.XXXXXX); trap 'rm -rf "${K:?}"' EXIT; }
+  [ -n "${K:-}" ] || K=$(mktemp -d /tmp/agentbox-workspace.XXXXXX)
   up
   CHECKED=1
   copylib
