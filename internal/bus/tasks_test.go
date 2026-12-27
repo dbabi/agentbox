@@ -152,8 +152,8 @@ func TestMoveAndSay(t *testing.T) {
 	say(false, "a#1", text(5), false)
 }
 
-// #33: a limit counts for an agent and the first agent of the chain: the prompts that the agent sent and what its tasks
-// said there, in bytes, and its writes of a day.
+// #33: a limit counts for an agent and the first agent of the chain: the prompts that the agent sent, what its tasks said
+// there, and its messages about that work (#960), in bytes, and its writes of a day.
 func TestPair(t *testing.T) {
 	d := open(t)
 	chain := func(agents ...string) []string {
@@ -179,8 +179,14 @@ func TestPair(t *testing.T) {
 		Task{ID: "bare", Executor: "b#2", OriginatorKind: "human", OriginatorID: "me", State: Working, Said: text(11)}, // rootd has not registered it
 	)
 	exec(t, d, `UPDATE tasks SET a2a = '{}' WHERE id = 'own'`) // it ended itself without a word
-	for p, want := range map[Pair]int{{"b#2", "b"}: 3, {"b#2", "c"}: text(5).Len() + 5, {"c#3", "c"}: 7, {"c#3", "b"}: 0, {"a#1", "c"}: text(1).Len(),
-		{"b#9", "b"}: 3 + text(9).Len(), {"b", "b"}: 0} {
+	post(t, d,
+		Mail{ID: "1", Task: "sent", Sender: "b#2", Recipient: "c#3", A2A: json.RawMessage(`{"a":"é"}`)}, // 10 bytes by b in its own work
+		Mail{ID: "2", Task: "done", Sender: "b#2", Recipient: "c#3", A2A: json.RawMessage(`{"a":1}`)},   // and 7 in the work of c
+		Mail{ID: "3", Task: "done", Sender: "c#3", Recipient: "b#2", A2A: json.RawMessage(`{"ab":1}`)},  // 8 by c, in its own
+		Mail{ID: "4", Task: "old", Sender: "b#9", Recipient: "b#9", A2A: json.RawMessage(`[]`)})
+	exec(t, d, `UPDATE messages SET acked_at = 1 WHERE id = '2'`) // it is stored all the same
+	for p, want := range map[Pair]int{{"b#2", "b"}: 3 + 10, {"b#2", "c"}: text(5).Len() + 5 + 7, {"c#3", "c"}: 7 + 8, {"c#3", "b"}: 0, {"a#1", "c"}: text(1).Len(),
+		{"b#9", "b"}: 3 + text(9).Len() + 2, {"b", "b"}: 0} {
 		if got, err := p.Bytes(d.Read()); err != nil || got != int64(want) {
 			t.Errorf("%v has %d bytes (%v), want %d", p, got, err, want)
 		}

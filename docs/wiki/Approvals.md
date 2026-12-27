@@ -136,6 +136,7 @@ forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send"
 ```
 
 A tainted task can then send work to its own agent only. Any other send gets `DENIED_POLICY`.
+The answers and [messages](Architecture.md#messages-between-agents) of a tainted task aren't stopped. An untainted task doesn't see them until it asks with `raise: true`, and that taints it.
 Work that a clean task sent starts clean, even if the sender becomes tainted before that work starts. What it asks for then needs your signature, but the other agent's workspace stays untainted.
 
 ### Keep other agents out of a private workspace

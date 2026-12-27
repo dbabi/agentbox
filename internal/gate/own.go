@@ -49,6 +49,7 @@ type ownCall struct {
 	view    taintView       // the one view of this run; taintReader updates it
 	cedar   policy.Decision // Run, or Ask for memory.write and memory.forget
 	opID    string          // of the INTENT: effect's, or rootd's after forward
+	n       int             // rootdReply.N, after forward
 	receipt time.Time
 	after   func(sent bool) // what the handler leaves for when its reply has left, or couldn't
 
@@ -57,6 +58,7 @@ type ownCall struct {
 	line  int  // the length of the request's line, for forward
 	again bool // the path may run once more
 	stale bool // the handler asks for that: the task's taint has moved since the view (effect), or it has waited (wait)
+	gone  bool // the item has gone since the lookup, so the answer is Cedar's to a missing one
 }
 
 // runOwn answers op o, once the task is live and args pass the schema: the scan for the task's canary, the taint view, the
@@ -77,6 +79,11 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 			s.hold(d, o.Name, receipt)
 		}
 		return denied(r.ID, d)
+	}
+	byCedar := func(d policy.Decision) []byte {
+		den := s.cedarDenial(t, o, r.Params, d)
+		s.hold(den, o.Name, receipt)
+		return denied(r.ID, den)
 	}
 	if planted(o, args, t.canary) {
 		s.canaryHit(t, o.Name)
@@ -105,9 +112,7 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 			d = policy.Strictest(d, price(true))
 		}
 		if d.Outcome == policy.Deny {
-			den := s.cedarDenial(t, o, r.Params, d)
-			s.hold(den, o.Name, receipt)
-			return denied(r.ID, den)
+			return byCedar(d)
 		}
 		c := &ownCall{ctx: t.ctx, t: t, o: o, args: args, item: item, view: sn.view, cedar: d, receipt: receipt, s: s, set: set, line: line, again: again}
 		result, den := own[o.Name](c)
@@ -115,9 +120,11 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 		switch {
 		case c.stale:
 			continue
+		case c.gone:
+			return byCedar(policy.Decision{Code: ops.NotFoundOrNotOwned})
 		case den != nil && den.By == "cedar" && !o.Rootd: // the handler refuses what Cedar asks about, and the record says why Cedar asks
 			d.Code, d.Rule = ops.DeniedPolicy, den.Rule
-			return denied(r.ID, s.cedarDenial(t, o, r.Params, d))
+			return byCedar(d)
 		case den != nil:
 			return refuse(*den)
 		}
@@ -216,7 +223,7 @@ func forward(c *ownCall) (json.RawMessage, *ops.Denial) {
 		log.Printf("task %s %s: rootd: %v", c.t.id, c.o.Name, err)
 		return nil, &d
 	}
-	c.opID = rr.OpID
+	c.opID, c.n = rr.OpID, rr.N
 	return rr.Result, nil
 }
 
