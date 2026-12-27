@@ -369,6 +369,16 @@ func TestRefBase(t *testing.T) {
 	gone(t2)
 	want("every row on the side line is gone", "app", ns+"merged", m)
 
+	// a commit whose date is before its parent's: by the dates alone, git prints it before that one
+	testRepo(t, b.s.Root, "claude", "dates")
+	dates := fastImport(t, Repo(b.s.Root, "claude", "dates"), "commit "+ns+"d\nmark :1\ncommitter a <a@b> 2000 +0000\ndata 0\n\n"+
+		"commit "+ns+"d\nmark :2\ncommitter a <a@b> 1000 +0000\ndata 0\n\n"+
+		"commit "+ns+"e\nmark :3\ncommitter a <a@b> 3000 +0000\ndata 0\n\nfrom :1\n"+
+		"commit "+ns+"d\nmark :4\ncommitter a <a@b> 4000 +0000\ndata 0\n\nfrom :2\nmerge :3\n")
+	taint(t, b.s, "claude/dates", nil, []string{dates[":1"]})
+	want("dates that run backwards", "dates", ns+"d", "", dates[":1"], dates[":2"], dates[":3"], dates[":4"])
+
+	taint(t, b.s, "claude/gone", []string{ns + "x"}, nil) // its repo isn't there
 	rows, _ := refAll(t, call, map[string]any{"call": "ref.list", "agent": "claude"}, func(r refReply) []refRow { return r.Refs })
 	if got, want := rows, []refRow{{"app", "refs/heads/main", main}, {"app", ns + "moved", next}, {"app", ns + "t", t2},
 		{"cloned", ns + "all", next}, {"lib", "refs/heads/main", libMain}, {"lib", ns + "side", side}}; !slices.Equal(got, sortRows(want)) {
@@ -542,9 +552,8 @@ func TestRefLogTexts(t *testing.T) {
 			t.Errorf("%s: %+v", c.label, r)
 			continue
 		}
-		if got, want := fmt.Sprintf("%.2000q", fmt.Sprintf("%+v", l[len(l)-1])), fmt.Sprintf("%.2000q", fmt.Sprintf("%+v", c.want)); got != want || len(l[len(l)-1].Message) != len(c.want.Message) ||
-			l[len(l)-1].Headers != c.want.Headers {
-			t.Errorf("%s:\n%s\nwant\n%s", c.label, got, want)
+		if got, want := fmt.Sprintf("%+v", l[len(l)-1]), fmt.Sprintf("%+v", c.want); got != want {
+			t.Errorf("%s:\n%.2000q\nwant\n%.2000q", c.label, got, want)
 		}
 	}
 }
@@ -861,6 +870,15 @@ func TestRefRefused(t *testing.T) {
 		refWalk = n
 		if r := call(map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/next"}); r.OK != want.OK || r.OID != want.OID || r.Error != want.Error {
 			t.Errorf("a history of 3 ids, of at most %d: %+v", n, r)
+		}
+	}
+
+	// a store that can't be read: a commit without a row would pass for a clean one
+	s.store.Close()
+	for _, m := range []map[string]any{{"call": "ref.open", "ref": "refs/heads/agent/claude/x/y"}, {"call": "ref.log", "oid": tip}, {"call": "ref.list"}} {
+		m["agent"], m["project"] = "claude", "app"
+		if r := call(m); r.OK || !strings.Contains(r.Error, "database is closed") {
+			t.Errorf("%v without a store: %+v", m, r)
 		}
 	}
 

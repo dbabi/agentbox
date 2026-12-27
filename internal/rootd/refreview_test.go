@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,8 +335,8 @@ patch against its parent <main>: as in the files above
 	v.hangUp()
 }
 
-// relay puts a go-between before the unix socket at, and gives its address. change gets what each line asks and the answer to it, and
-// gives what the asker gets: nil closes the connection.
+// relay puts a go-between before the unix socket at, and gives its address. change gets what each line asks, with nth for which one of
+// its connection that is, and the answer to it. It gives what the asker gets: nil closes the connection.
 func relay(t *testing.T, at string, change func(asked map[string]any, answer []byte) []byte) string {
 	t.Helper()
 	own := filepath.Join(sockDir(t), filepath.Base(at))
@@ -350,13 +351,14 @@ func relay(t *testing.T, at string, change func(asked map[string]any, answer []b
 		}
 		defer to.Close()
 		asks, answers := bufio.NewReader(c), bufio.NewReader(to)
-		for {
+		for nth := 1; ; nth++ {
 			line, err := asks.ReadBytes('\n')
 			if err != nil {
 				return
 			}
 			var asked map[string]any
 			json.Unmarshal(line, &asked)
+			asked["nth"] = nth
 			to.Write(line)
 			if line, err = answers.ReadBytes('\n'); err != nil {
 				return
@@ -594,28 +596,35 @@ func TestRefReviewDoesntFit(t *testing.T) {
 	}
 }
 
-// #956: the control paths come first and are counted, also those that only a file which didn't change makes one. These sort last.
+// #956: the control paths come first and are counted, also those that only a file which didn't change makes one, or the start of a path
+// that is too long to show. These sort last.
 func TestRefReviewControlPaths(t *testing.T) {
 	r := newReviewRig(t)
+	long := strings.Repeat(strings.Repeat("d", 250)+"/", 17) + "x"
 	ids := commitsIn(t, r.repo(t, "app"),
 		made{name: "main", files: map[string]string{"100644 y/pyvenv.cfg": "", "100644 y/gone/pyvenv.cfg": "", "100644 y/gone/bin/activate": "x\n"}},
 		made{name: "adds", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n", "100644 z/CLAUDE.md": "b\n",
 			"100644 z/venv/pyvenv.cfg": "c\n", "100644 z/venv/bin/activate": "d\n", "100644 z/bin/activate": "e\n",
 			"100644 z/bare/HEAD": "f\n", "100644 z/bare/config": "g\n", "100644 z/bare/objects/x": "h\n", "100644 z/bare/refs/x": "i\n",
-			"100644 y/bin/activate": "j\n", "D y/gone/pyvenv.cfg": "", "100644 y/gone/bin/activate": "k\n"}})
+			"100644 y/bin/activate": "j\n", "D y/gone/pyvenv.cfg": "", "100644 y/gone/bin/activate": "k\n",
+			"100644 z/long/HEAD": "l\n", "100644 z/long/config": "m\n", "100644 z/long/refs/x": "n\n", "100644 z/long/objects/" + long: "o\n"}})
 	v := r.reviewOfRef(t, r.push(t, "app", claudeRef+"x", ids["adds"], ids["adds"]), ids)
 	var paths [2][]string // of the control part and of the other files
-	at := -1
+	at := 2
 	for l := range strings.Lines(v.page) {
-		if strings.HasPrefix(l, "== ") {
-			at++
+		if title, is := strings.CutPrefix(l, "== "); is {
+			if at = 2; strings.HasPrefix(title, "changed control paths") {
+				at = 0
+			} else if strings.HasPrefix(title, "files") {
+				at = 1
+			}
 		} else if _, p, is := strings.Cut(l, ": "); is && at < 2 && !strings.HasPrefix(l, " ") {
-			paths[at] = append(paths[at], strings.TrimSpace(p))
+			paths[at] = append(paths[at], strings.ReplaceAll(strings.TrimSpace(p), long[:4<<10-len("z/long/objects/")], "LONG"))
 		}
 	}
 	want := [2][]string{{"y/bin/activate", "y/gone/bin/activate", "y/gone/pyvenv.cfg", "z/CLAUDE.md", "z/bare/HEAD", "z/bare/config", "z/bare/objects/x", "z/bare/refs/x",
-		"z/venv/bin/activate", "z/venv/pyvenv.cfg"}, {"a.txt", "z/bin/activate"}}
-	if !reflect.DeepEqual(paths, want) || v.head.ControlPaths != int64(len(want[0])) || !strings.HasPrefix(v.page, fmt.Sprintf("== changed control paths: %d ==\n", len(want[0]))) {
+		"z/long/HEAD", "z/long/config", "z/long/objects/LONG", "z/long/refs/x", "z/venv/bin/activate", "z/venv/pyvenv.cfg"}, {"a.txt", "z/bin/activate"}}
+	if !reflect.DeepEqual(paths, want) || v.head.ControlPaths != int64(len(want[0])) || !strings.Contains(v.page, fmt.Sprintf("\n== changed control paths: %d ==\n", len(want[0]))) {
 		t.Errorf("%+v\n%q\nwant\n%q\n%s", v.head, paths, want, v.page)
 	}
 	id := pendingID(t, v.pend("")) // no digest to accept them with
@@ -642,14 +651,16 @@ func TestRefReviewShapes(t *testing.T) {
 		base      string
 		commits   int64
 		page      string
+		diff      string
 	}{
-		{"moved", ids["main"], nil, ids["main"], 0, "== commits: 0 ==\nno new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n"},
+		{"moved", ids["main"], nil, ids["main"], 0, "== commits: 0 ==\nno new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n", ""},
 		{"all", ids["main"], []string{"main"}, "", 1, "== files ==\nadd mode 0644, 4 bytes: a.txt\n    @@ -0,0 +1,1 @@\n    +one\n== commits: 1 ==\ncommit <main>, which a tainted push brought in\n" + by +
-			"main\npatch against the empty tree: as in the files above\n"},
+			"main\npatch against the empty tree: as in the files above\n", "add a.txt"},
 		{"long", ids["b"], []string{"a", "b"}, ids["main"], 2, "== content not shown: 4 high-risk items ==\nadd " + start + ": PATH\nadd " + start + ": PATH\ncommit <a>, not shown in full: 1 file\ncommit <b>, not shown in full: 1 file\n" +
 			"== files ==\nadd " + start + ", content not shown: PATH\nadd " + start + ", content not shown: PATH\n== commits: 2 ==\n" +
 			"commit <a>, which a tainted push brought in\n" + by + "a\npatch against its parent <main>:\nadd " + start + ", content not shown: PATH\n" +
-			"commit <b>, which a tainted push brought in\n" + by + "b\npatch against its parent <a>:\nadd " + start + ", content not shown: PATH\n"},
+			"commit <b>, which a tainted push brought in\n" + by + "b\npatch against its parent <a>:\nadd " + start + ", content not shown: PATH\n",
+			"add, " + start + ": PATH\nadd, " + start + ": PATH"},
 	} {
 		project := r.repo(t, c.name)
 		gitIn(t, project, "fetch", "-q", repo, c.tip+":refs/heads/scratch")
@@ -662,7 +673,10 @@ func TestRefReviewShapes(t *testing.T) {
 		if page != c.page || v.head.Base != c.base || *v.head.Commits != c.commits {
 			t.Errorf("%s: %+v\n%s\nwant\n%s", c.name, v.head, page, c.page)
 		}
-		pendingID(t, v.pend(""))
+		diff := r.loaded(t, pendingID(t, v.pend(zeros))).plain["diff"] // a branch has no digest to accept, so any will do
+		if got, want := strings.ReplaceAll(diff, long("")[:4<<10], "PATH"), c.diff; got != want {
+			t.Errorf("%s: the paths of the approval:\n%s\nwant\n%s", c.name, got, want)
+		}
 	}
 }
 
@@ -736,6 +750,14 @@ func TestReviewTaintedBranches(t *testing.T) {
 				return answer
 			})
 		}, main + at + main + "\n" + first + missing},
+		{"a project with one", func(t *testing.T) {
+			gitVia(t, func(asked map[string]any, answer []byte) []byte {
+				if str(asked, "call") == "ref.list" {
+					return []byte(strings.Replace(string(answer), `"app"`, `"app;reboot"`, 1))
+				}
+				return answer
+			})
+		}, main + at + main + "\n" + first + missing},
 		{"a page of the list is empty, and not the last", func(t *testing.T) {
 			gitVia(t, func(asked map[string]any, answer []byte) []byte {
 				if str(asked, "call") == "ref.list" {
@@ -773,7 +795,8 @@ func TestReviewTaintedBranches(t *testing.T) {
 	}
 }
 
-// #956: 4,096 tainted branches with the longest names that a push can give them all show.
+// #956: 4,096 tainted branches with the longest names that a push can give them all show. auditd gets 1,000 questions at a time, as one
+// lot has 3 seconds. Past the most branches, or the time for all of them, the page says that it doesn't have each.
 func TestReviewManyBranches(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "a.txt", "one\n")
@@ -792,14 +815,41 @@ func TestReviewManyBranches(t *testing.T) {
 	_, err := r.marks.Exec(`INSERT INTO tainted_refs SELECT ?, value, 1 FROM json_each(?)`, git.RepoName("claude", project), string(list))
 	must(t, err)
 	r.ledger(t, `INSERT INTO taint(subject, tainted, epoch, source, since, cleared_at) SELECT ? || value, 1, 1, 'x', 1, 0 FROM json_each(?)`, git.RefSubject("claude", project, ""), string(list))
-	v := r.review(t)
-	want := fmt.Sprintf("== tainted branches: %d ==\n", branches)
-	for _, ref := range refs {
+	lines := make([]string, branches)
+	for i, ref := range refs {
 		sub := git.RefSubject("claude", project, ref)
-		want += sub + " at " + id + ": agentbox taint review " + sub + "\n"
+		lines[i] = sub + " at " + id + ": agentbox taint review " + sub + "\n"
 	}
-	if !strings.Contains(v.page, want+"review these first") || len(v.head.Branches) != branches {
-		t.Errorf("%d branches; the page has %d bytes, want %d of them in\n%.900s", len(v.head.Branches), len(v.page), len(want), v.page)
+	var asked atomic.Int64
+	lower(t, &r.s.cfg.AuditSocket, relay(t, r.s.cfg.AuditSocket, func(q map[string]any, answer []byte) []byte {
+		if strings.HasPrefix(str(q, "subject"), "ref:") {
+			if n := asked.Add(1); n == 1 && refsWait < time.Minute/2 {
+				time.Sleep(refsWait)
+			}
+			if q["nth"].(int) > 1000 {
+				return nil
+			}
+		}
+		return answer
+	}))
+	look := func(title string, named int) {
+		t.Helper()
+		v := r.review(t)
+		defer v.hangUp()
+		_, got, _ := strings.Cut(v.page, "== tainted branches: ")
+		if want := title + " ==\n" + strings.Join(lines[:named], "") + "review these first"; !strings.HasPrefix(got, want) || title != "unknown" && len(v.head.Branches) != named {
+			t.Errorf("%d branches in the head, want %s; the page has %d bytes of them, want %d\n%.900s", len(v.head.Branches), title, len(got), len(want), got)
+		}
+	}
+	look("4096", branches)
+	lower(t, &maxBranches, branches-1)
+	look("unknown", branches-1)
+	maxBranches = branches
+	asked.Store(0)
+	short(t, &refsWait, 2*time.Second)
+	v := r.review(t)
+	if n := asked.Load(); n > 1000 || v.head.Branches != nil || !strings.Contains(v.page, "== tainted branches: unknown ==\n") {
+		t.Errorf("past the time: %d questions, %d branches in the head", n, len(v.head.Branches))
 	}
 	v.hangUp()
 }
@@ -838,6 +888,13 @@ func TestRefReviewRefusals(t *testing.T) {
 		lower(t, &svcDir, sockDir(t))
 		refused(t.Name(), sub, refusal("git_unavailable", "dial: connect: no such file or directory"))
 	})
+	deep := map[string]string{} // each directory of these could be a bare repo
+	for i := range 20 {
+		deep[fmt.Sprintf("100644 %d/%sx", i, strings.Repeat("objects/", 500))] = "x\n"
+	}
+	dirs := commitsIn(t, repo, made{name: "dirs", parents: []string{commits["main"]}, files: deep})["dirs"]
+	refused("too many directories", r.push(t, "app", claudeRef+"dirs", dirs, dirs),
+		refusal("too_many_paths", "the branch has too many directories that could be a venv or a git dir (agentbox holds at most 16 MiB of their paths)"+smaller))
 	for _, c := range []struct {
 		name  string
 		lower func(t *testing.T, below int)

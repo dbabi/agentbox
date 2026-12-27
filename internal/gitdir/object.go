@@ -153,7 +153,7 @@ func (o *Objects) header() (string, int64, error) {
 }
 
 func (o *Objects) commit(c *Commit) error {
-	line, size, err := o.header()
+	line, _, err := o.header()
 	if err != nil {
 		return err
 	}
@@ -161,6 +161,7 @@ func (o *Objects) commit(c *Commit) error {
 	if !ok || !isID(id) {
 		return errors.New("it doesn't start with its tree")
 	}
+	var size int64
 	for c.Tree = id; ; c.AllParents++ {
 		if line, size, err = o.header(); err != nil {
 			return err

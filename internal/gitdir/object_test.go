@@ -283,16 +283,16 @@ func TestObjectsRefused(t *testing.T) {
 		}
 	}
 
-	// what is no answer to the question ends the reading for good: nobody knows whose bytes come next
+	// what is no answer to the question ends the reading for good, even if the right one comes next: it could be any object's
 	for name, answer := range map[string]string{
 		"nothing":            "",
 		"no LF":              tree + " tree 0",
-		"another object":     dir + " tree 0\n\n" + tree + " tree 0\n\n",
-		"no size":            tree + " tree\n\n" + tree + " tree 0\n\n",
-		"a negative size":    tree + " tree -1\n\n" + tree + " tree 0\n\n",
-		"a size past an int": tree + " tree 9223372036854775807\n\n" + tree + " tree 0\n\n",
+		"another object":     dir + " tree 0\n" + tree + " tree 0\n\n",
+		"no size":            tree + " tree\n" + tree + " tree 0\n\n",
+		"a negative size":    tree + " tree -1\n" + tree + " tree 0\n\n",
+		"a size past an int": tree + " tree 9223372036854775807\n" + tree + " tree 0\n\n",
 		"a cut object":       tree + " tree 28\n100644 f",
-		"a line too long":    strings.Repeat("x", 70<<10) + "\n" + tree + " tree 0\n\n",
+		"a line too long":    strings.Repeat("x", 64<<10) + tree + " tree 0\n\n",
 	} {
 		o := NewObjects(io.Discard, strings.NewReader(answer))
 		for try := range 2 {
@@ -312,6 +312,15 @@ func TestObjectsRefused(t *testing.T) {
 		if got, err := listed(o, "", tree); err == nil {
 			t.Errorf("after %s: %q", name, got)
 		}
+	}
+	// git ends between two entries of a tree, and in a blob
+	if got, err := listed(NewObjects(io.Discard, strings.NewReader(fmt.Sprintf("%s tree %d\n%s", tree, 2*len(f), f))), "", tree); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("half a tree: %q %v", got, err)
+	}
+	if _, r, err := NewObjects(io.Discard, strings.NewReader(blob+" blob 3\nhi")).Blob(blob); err != nil {
+		t.Error(err)
+	} else if got, err := io.ReadAll(r); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("a cut blob: %q %v", got, err)
 	}
 	if _, err := listed(NewObjects(broken{}, strings.NewReader(tree+" tree 0\n\n")), "", tree); !errors.Is(err, io.ErrClosedPipe) {
 		t.Errorf("a git that has ended: %v", err)

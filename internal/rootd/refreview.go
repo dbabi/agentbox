@@ -36,13 +36,15 @@ import (
 // answer needs no digest of the control paths: the approval names a commit, and its files steer no task before they are in a
 // workspace, whose review asks for one.
 
-// refsWait is for the tainted branches of an agent, in the review of its workspace. A var: tests shorten it.
-var refsWait = 30 * time.Second
+// The tainted branches of an agent, in the review of its workspace. Vars: tests lower them.
+var (
+	refsWait    = 30 * time.Second // for all of them
+	maxBranches = 1 << 14          // that it asks auditd about
+)
 
 const (
-	maxBranches = 1 << 14 // that the review of a workspace asks auditd about
-	maxTarget   = 4095    // bytes of a link's target that shows: the kernel makes no longer one
-	maxSummed   = 1 << 30 // bytes of a blob whose SHA-256 shows: agentbox-git has 2 minutes for one
+	maxTarget = 4095    // bytes of a link's target that shows: the kernel makes no longer one
+	maxSummed = 1 << 30 // bytes of a blob whose SHA-256 shows: agentbox-git has 2 minutes for one
 )
 
 // branch is a branch of an agent's local repo.
@@ -486,8 +488,8 @@ func (r *refReading) open() error {
 		return err
 	}
 	r.oid, _ = m["oid"].(string)
-	r.base, _ = m["base"].(string)
-	if !git.ValidOID(r.oid) || m["base"] != nil && !git.ValidOID(r.base) {
+	base, sent := m["base"].(string)
+	if r.base = base; !sent || !git.ValidOID(r.oid) || base != "" && !git.ValidOID(base) {
 		return notRight("commit")
 	}
 	r.commits, err = number(m, "commits")
@@ -548,13 +550,14 @@ func (r *refReading) take(n int) error {
 }
 
 // sort finds the control paths among the files. In a venv or a bare repo it depends on what else is there, so this reads the names of
-// all the files that the branch has, beside those that it deleted.
+// all the files that the branch has, beside those that it deleted. The start of a long path has the same directories as all of it, so
+// it counts too, and a last name that is only the start of one can but make more of them control paths.
 func (r *refReading) sort() error {
 	enough := errors.New("enough")
 	var failed error
 	roots, err := controlpaths.RootsOf(func(yield func(string) bool) {
 		see := func(p *refChange) error {
-			if !p.path.cut() && !yield(p.path.text) {
+			if !yield(p.path.text) {
 				return enough
 			}
 			return nil
@@ -575,7 +578,7 @@ func (r *refReading) sort() error {
 		return tooMuch(err.Error())
 	}
 	for _, c := range r.files {
-		if c.ref.path.cut() || !roots.Is(c.rel) {
+		if !roots.Is(c.rel) {
 			r.others = append(r.others, c)
 		} else {
 			c.class = control

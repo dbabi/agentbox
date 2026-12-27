@@ -157,7 +157,8 @@ func TestRefReviewNewer(t *testing.T) {
 }
 
 // #956: a clean branch has nothing to clear, so its review says only how many commits of it a tainted push brought in: a push of
-// those still needs a signature. It asks nothing and leaves nothing.
+// those still needs a signature. It asks nothing and leaves nothing. A tainted push right after agentbox-git named the commit doesn't
+// get that commit's page: the clear would be for what the push brought.
 func TestRefReviewClean(t *testing.T) {
 	r := newReviewRig(t)
 	repo := r.repo(t, "app")
@@ -171,6 +172,17 @@ func TestRefReviewClean(t *testing.T) {
 		if want := fmt.Sprintf(`{"clean":true,"commits":%d,"ok":true,"subject":"%s"}`, commits, subject); got != want || calls != nil || records != nil || r.clears(t) != nil || r.left(t) != nothingLeft {
 			t.Errorf("%s\nwant %s\nbtrfs %q, records %q, clears %q", got, want, calls, records, r.clears(t))
 		}
+	}
+	pushed := sync.OnceFunc(func() { r.push(t, "app", "refs/heads/main", ids["two"], ids["two"]) })
+	gitVia(t, func(asked map[string]any, answer []byte) []byte {
+		if str(asked, "call") == "ref.open" {
+			pushed()
+		}
+		return answer
+	})
+	sub := git.RefSubject("claude", "app", "refs/heads/main")
+	if got, want := r.refused(t, sub), fmt.Sprintf(`{"clean":true,"commits":0,"ok":true,"subject":"%s"}`, sub); got != want || !strings.Contains(r.taints(t), sub+" 1 ") {
+		t.Errorf("a push meanwhile: %s\nwant %s; the ledger\n%s", got, want, r.taints(t))
 	}
 }
 
@@ -207,7 +219,7 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 		want string
 	}
 	for call, cs := range map[string][]wrong{
-		"ref.open": {{"no commit", drop("oid"), "commit"}, {"a name for one", set("oid", "HEAD"), "commit"}, {"an empty base", set("base", ""), "commit"},
+		"ref.open": {{"no commit", drop("oid"), "commit"}, {"a name for one", set("oid", "HEAD"), "commit"}, {"no base", drop("base"), "commit"}, {"a name for that", set("base", "HEAD"), "commit"},
 			{"no number", drop("commits"), "commits"}, {"half a commit", set("commits", 1.5), "commits"}, {"fewer than none", set("commits", -1), "commits"},
 			{"one less than there are", set("commits", 1), "list of commits"}, {"one more", set("commits", 3), "list of commits"}},
 		"ref.files": {{"no list", drop("files"), "files"}, {"an empty page that isn't the last", both(set("files", []any{}), set("more", true)), "files"},
@@ -224,11 +236,15 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 			{"no time", first("commits", drop("authorTime")), "authorTime"}, {"a word for it", first("commits", set("authorTime", "now")), "authorTime"},
 			{"no author", first("commits", drop("author")), "author"}, {"a committer that is none", first("commits", set("committer", 1)), "committer"},
 			{"headers that are none", first("commits", set("headersB64", "?")), "headers"}, {"no message", first("commits", drop("message")), "message"},
-			{"the same commit twice", func(m map[string]any) { l := m["commits"].([]any); m["commits"] = []any{l[0], l[0]} }, "list of commits"},
+			{"the last commit twice", func(m map[string]any) { l := m["commits"].([]any); m["commits"] = []any{l[1], l[1]} }, "list of commits"},
 			{"the branch's commit first", func(m map[string]any) { slices.Reverse(m["commits"].([]any)) }, "list of commits"},
 			{"only the last of two", func(m map[string]any) { m["commits"] = m["commits"].([]any)[1:] }, "list of commits"},
 			{"only the first", func(m map[string]any) { m["commits"] = m["commits"].([]any)[:1] }, "list of commits"}},
-		"ref.blob": {{"no size", drop("size"), "size"}, {"another size", set("size", 5), "data"}, {"no data", drop("data"), "data"}, {"none in base64", set("data", "?"), "data"},
+		"ref.blob": {{"no size", drop("size"), "size"}, {"another size", func(m map[string]any) {
+			if m["data"] != nil {
+				m["size"] = 5
+			}
+		}, "data"}, {"no data", drop("data"), "data"}, {"none in base64", set("data", "?"), "data"},
 			{"no sum", drop("sha256"), "sha256"}, {"a short one", set("sha256", "00"), "sha256"}, {"one that isn't hex", set("sha256", strings.Repeat("x", 64)), "sha256"}},
 	} {
 		for _, c := range cs {
@@ -275,7 +291,8 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 	}
 }
 
-// #956: wherever a review of a branch waits for agentbox-git, the end of its time and a client that hangs up end it at once.
+// #956: wherever a review of a branch waits for agentbox-git, the end of its time, a client that hangs up and a newer review end it at
+// once, and it says which.
 func TestRefReviewEndsEarly(t *testing.T) {
 	r := newReviewRig(t)
 	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n"}})
@@ -294,6 +311,12 @@ func TestRefReviewEndsEarly(t *testing.T) {
 			v := r.start(t, sub)
 			<-waits
 			v.hangUp()
+			v = r.start(t, sub)
+			<-waits
+			r.s.reviews.end(errReviewEnded, func(*openReview) bool { return true })
+			if got := v.last(); got != refusal("review_ended", "") {
+				t.Errorf("a newer review: %s", got)
+			}
 			short(t, &reviewTime, 20*time.Millisecond)
 			if got, want := r.refused(t, sub), refusal("too_many_paths", "the branch "+wsfs.TooSlow+smaller); got != want || r.clears(t) != nil || r.left(t) != nothingLeft {
 				t.Errorf("%s\nwant %s; clears %q, left %s", got, want, r.clears(t), r.left(t))
@@ -335,9 +358,9 @@ func TestRefReviewTypes(t *testing.T) {
 	was, is := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	mode, link, dir, sub := "100644", "120000", "40000", "160000"
 	main := gitIn(t, repo, "commit-tree", "-m", "main", treeIn(t, repo, [3]string{mode, "d", one}, [3]string{dir, "e", treeIn(t, repo, [3]string{mode, "x", one})},
-		[3]string{mode, "file", one}, [3]string{link, "link", a}, [3]string{sub, "sub", was}, [3]string{link, "tofile", a}, [3]string{mode, "tolink", one}))
+		[3]string{mode, "file", one}, [3]string{link, "link", a}, [3]string{link, "mode", a}, [3]string{sub, "sub", was}, [3]string{link, "tofile", a}, [3]string{mode, "tolink", one}))
 	tip := gitIn(t, repo, "commit-tree", "-m", "tip", "-p", main, treeIn(t, repo, [3]string{dir, "d", treeIn(t, repo, [3]string{mode, "f", one})}, [3]string{mode, "e", one},
-		[3]string{link, "empty", blob("")}, [3]string{"100600", "file", one}, [3]string{link, "link", b}, [3]string{link, "long", blob(most + "m")}, [3]string{link, "most", blob(most)},
+		[3]string{link, "empty", blob("")}, [3]string{"100600", "file", one}, [3]string{link, "link", b}, [3]string{link, "long", blob(most + "m")}, [3]string{"120001", "mode", a}, [3]string{link, "most", blob(most)},
 		[3]string{dir, "none", treeIn(t, repo)}, [3]string{sub, "sub", is}, [3]string{"104755", "suid", one}, [3]string{mode, "tofile", one}, [3]string{link, "tolink", b}))
 	v := r.reviewOfRef(t, r.push(t, "app", claudeRef+"x", tip, tip), nil)
 	defer v.hangUp()
@@ -358,6 +381,8 @@ change link: link
     to: b
     was to: a
 add link, 4096 bytes, sha256 ` + sumHex(most+"m") + `, content not shown: long
+change link: mode
+    to: a
 add link: most
     to: MOST
 add directory, mode 0000: none/
@@ -370,7 +395,7 @@ add mode 4755, 4 bytes: suid
 ` + text + `change now a link, was a file: tolink
     to: b
 `
-	if page != want || v.head.Added != 7 || v.head.Changed != 5 || v.head.Deleted != 2 || v.head.HighRisk != 3 {
+	if page != want || v.head.Added != 7 || v.head.Changed != 6 || v.head.Deleted != 2 || v.head.HighRisk != 3 {
 		t.Errorf("%+v\n%s\nwant\n%s", v.head, page, want)
 	}
 	odd := treeIn(t, repo, [3]string{"140000", "odd", one})
@@ -451,5 +476,83 @@ func TestRefCommit(t *testing.T) {
 			got.own.text != "author, with no time as git writes it: none\nmessage, the first 4 of 7 bytes:\n    long\n" {
 			t.Errorf("%d parents: %v, %+v, first %q; want %s", len(c.parents), err, got, first, c.want)
 		}
+	}
+}
+
+// #956: what a page can count. Each line of a file, of a commit or of what doesn't show takes its bytes and 64 more of reviewLines, and
+// so does what a commit says of itself, once. The texts have reviewText: if they don't fit, those of control paths stay, and of the
+// others the longest goes, a commit's own too. Two changes of a path are the same one only if both of their sides are.
+func TestRefReviewRoom(t *testing.T) {
+	r := newReviewRig(t)
+	text := func(c string, n int) string { return strings.Repeat(c, n-1) + "\n" }
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"},
+		made{name: "one", parents: []string{"main"}, files: map[string]string{"100644 CLAUDE.md": text("c", 3000), "100644 a.txt": text("a", 2000), "100644 b.txt": text("b", 1000)}},
+		made{name: "two", parents: []string{"one"}, files: map[string]string{"100644 b.txt": text("B", 900)}, message: text("m", 4000)})
+	const own = "its author, headers and message"
+	who := "author, at 2026-12-24T07:56:40Z, time zone +0000:\nmessage:\n"
+	a := "add mode 0644, 2000 bytes, sha256 " + sumHex(text("a", 2000))
+	by := func(name string) string { return "commit <" + name + ">, which a tainted push brought in\n" }
+	for _, c := range []struct {
+		tip   string
+		texts int
+		page  string // without what is indented
+	}{
+		{"one", 1 << 20, "== changed control paths: 1 ==\nadd mode 0644, 3000 bytes: CLAUDE.md\n== files ==\nadd mode 0644, 2000 bytes: a.txt\nadd mode 0644, 1000 bytes: b.txt\n" +
+			"== commits: 1 ==\n" + by("one") + who + "patch against its parent <main>: as in the files above\n"},
+		{"one", 5600, "== content not shown: 1 high-risk item ==\n" + a + ": a.txt\n== changed control paths: 1 ==\nadd mode 0644, 3000 bytes: CLAUDE.md\n" +
+			"== files ==\n" + a + ", content not shown: a.txt\nadd mode 0644, 1000 bytes: b.txt\n" +
+			"== commits: 1 ==\n" + by("one") + who + "patch against its parent <main>: as in the files above\n"},
+		{"two", 5600, "== content not shown: 2 high-risk items ==\n" + a + ": a.txt\ncommit <two>, not shown in full: 1 file and " + own + ", 4917 bytes\n" +
+			"== changed control paths: 1 ==\nadd mode 0644, 3000 bytes: CLAUDE.md\n== files ==\n" + a + ", content not shown: a.txt\nadd mode 0644, 900 bytes: b.txt\n" +
+			"== commits: 2 ==\n" + by("one") + who + "patch against its parent <main>:\nadd, as in the files above: CLAUDE.md\nadd, as in the files above: a.txt\nadd mode 0644, 1000 bytes: b.txt\n" +
+			by("two") + own + ", 4017 bytes, content not shown\npatch against its parent <one>:\n" +
+			"change 900 bytes, sha256 " + sumHex(text("B", 900)) + ", was 1000 bytes, sha256 " + sumHex(text("b", 1000)) + ", content not shown: b.txt\n"},
+	} {
+		t.Run(fmt.Sprint(c.tip, " ", c.texts), func(t *testing.T) {
+			lower(t, &reviewText, c.texts)
+			sub := r.push(t, "app", claudeRef+c.tip, ids[c.tip], ids["one"], ids[c.tip])
+			v := r.reviewOfRef(t, sub, ids)
+			v.hangUp()
+			var page strings.Builder
+			for l := range strings.Lines(v.page) {
+				if !strings.HasPrefix(l, "    ") {
+					page.WriteString(l)
+				}
+			}
+			if page.String() != c.page {
+				t.Errorf("%s\nwant\n%s", page.String(), c.page)
+			}
+			lines := 0
+			for l := range strings.Lines(strings.NewReplacer("<one>", zeros, "<two>", zeros, "<main>", zeros, who, own+"\n").Replace(c.page)) {
+				if !strings.HasPrefix(l, "== ") {
+					lines += len(l) + 64
+				}
+				if strings.HasPrefix(l, own) {
+					lines += len(": ")
+				}
+			}
+			if got := r.lines(t, sub); got != lines {
+				t.Errorf("its lines count %d, want %d", got, lines)
+			}
+		})
+	}
+}
+
+// #956: a branch with one new commit says that this is as in the files above only if those are compared with its parent.
+func TestRefReviewOtherBase(t *testing.T) {
+	r := newReviewRig(t)
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "side", parents: []string{"main"}, files: map[string]string{"100644 side.txt": "side\n"}},
+		made{name: "new", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n"}})
+	sub := r.push(t, "app", claudeRef+"x", ids["new"], ids["new"])
+	gitVia(t, func(asked map[string]any, answer []byte) []byte {
+		if str(asked, "call") == "ref.open" {
+			return []byte(strings.Replace(string(answer), ids["main"], ids["side"], 1))
+		}
+		return answer
+	})
+	v := r.reviewOfRef(t, sub, ids)
+	defer v.hangUp()
+	if want := "patch against its parent <main>:\nadd, as in the files above: a.txt\n"; !strings.Contains(v.page, "\ndelete: side.txt\n") || !strings.HasSuffix(v.page, want) {
+		t.Errorf("%s\nwant at its end\n%s", v.page, want)
 	}
 }

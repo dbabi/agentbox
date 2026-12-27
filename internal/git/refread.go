@@ -215,11 +215,7 @@ func (s *Server) refOpen(repo, name, ref string) map[string]any {
 	if err := revs(repo, func(string, bool) error { n++; return nil }, since(base, oid)...); err != nil {
 		return bad(err)
 	}
-	out := ok("oid", oid, "commits", n)
-	if base != "" {
-		out["base"] = base
-	}
-	return out
+	return ok("oid", oid, "base", base, "commits", n)
 }
 
 // since names to rev-list the commits that oid reaches and base doesn't.
