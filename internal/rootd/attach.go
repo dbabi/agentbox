@@ -73,12 +73,19 @@ func (s *server) rescan(agent string, ack bool) reply {
 	if err != nil || !ok {
 		return reply{"ok": err == nil, "blocked": false}
 	}
-	if h := s.undoing(agent); h != "" && h == b.Session { // read after the block: the mark outlives the hold
-		what := "a task undo"
-		if s.isClear(strings.TrimPrefix(h, "undo:")) {
-			what = "a taint clear"
+	if id, held := strings.CutPrefix(b.Session, "undo:"); held {
+		// the mark, read after the block, outlives the hold; after a restart only the row says that its op isn't over (#910)
+		open, err := s.pendingRows(`id=? AND state='executing'`, id)
+		if err != nil {
+			return reply{"ok": false, "blocked": true, "error": "the pending table: " + err.Error()}
 		}
-		return reply{"ok": false, "blocked": true, "error": what + " of this agent is running: rescan after it ends"}
+		if len(open) > 0 || s.undoing(agent) == b.Session {
+			what := "a task undo"
+			if isClear, _ := s.isClear(id); isClear {
+				what = "a taint clear"
+			}
+			return reply{"ok": false, "blocked": true, "error": what + " of this agent is running: rescan after it ends"}
+		}
 	}
 	if b.Reason == attach.TaskNotEmpty {
 		return s.rescanTask(b, ack)

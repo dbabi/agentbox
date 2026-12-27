@@ -57,18 +57,21 @@ func (s *server) reconcileStart() {
 	s.expireAll()
 	for _, id := range s.pendingIDs(`state='executing' AND coalesce(json_extract(op, '$.name'), '') != 'ask.batch'`) {
 		intent, status, err := s.opState(id)
+		isClear, rerr := s.isClear(id)
 		switch {
 		case err != nil:
 			log.Printf("pending %s: op.get: %v: left executing for the sweep", id, err)
+		case rerr != nil:
+			log.Printf("pending %s: the pending table: %v: left executing for the sweep", id, rerr)
 		case !intent:
 			s.finish(id, "refused", s.noIntent(id), nil) // rootd stopped between the claim and the INTENT: nothing ran
 			log.Printf("pending %s: no INTENT: refused", id)
-		case status != "" && s.isClear(id):
+		case status != "" && isClear:
 			log.Printf("pending %s: a clear with a RESULT %s: %v", id, status, s.clearEnded(id, status)) // what auditd did with it counts (#910)
 		case status != "":
 			s.took(id, status)
 			log.Printf("pending %s: RESULT %s found", id, status)
-		case s.isClear(id):
+		case isClear:
 			log.Printf("pending %s: a clear with an INTENT alone: %v", id, s.reconcileRow(id)) // failed, whichever tree is there (#910)
 		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='workspace.restore'`, id)) == 1:
 			log.Printf("pending %s: a restore with an INTENT alone: %v", id, s.reconcileRow(id)) // its task block keeps the tree as it was
@@ -252,10 +255,12 @@ func (s *server) inspect(id string, due time.Time) reply {
 		s.undoSettled(id)
 		return reply{"ok": false, "id": id, "state": "refused"}
 	}
-	if status != "" && s.isClear(id) {
-		return s.clearEnded(id, status)
-	}
 	if status != "" {
+		if isClear, err := s.isClear(id); err != nil {
+			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "the pending table: " + err.Error()}
+		} else if isClear {
+			return s.clearEnded(id, status)
+		}
 		s.took(id, status)
 		s.undoSettled(id)
 		return reply{"ok": status == "executed", "id": id, "state": status}

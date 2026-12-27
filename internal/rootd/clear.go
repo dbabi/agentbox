@@ -1,10 +1,12 @@
 package rootd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -109,6 +111,9 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), "snapshot "+c.snap+" is gone, or is not the one that the review read")
 	}
 	live, err := treeDigest(acct.Workspace)
+	if err == nil && live != c.tree {
+		live, err = s.onDisk(acct, c.snap)
+	}
 	if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "the live tree: "+wayOut(err, c.agent, again))
 	}
@@ -123,8 +128,22 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	return nil
 }
 
-// purgeWait bounds each of the two waits of a clear's purge, for the lock of the account steps and for a proxy that runs: an
-// account step can hold that lock for minutes, and the clear blocks the agent's tasks meanwhile. A var: tests shorten it.
+// onDisk is the digest of acct's workspace as btrfs has it on the disk: that of one more snapshot of it, at the path of the clear's
+// copy, which goes again at once. The live tree may never have S's digest: a write that a full quota or disk refused changes the
+// file's ctime in memory alone, and no snapshot gets it. What did change the file reaches the disk before the snapshot is made.
+func (s *server) onDisk(acct Account, snap string) (string, error) {
+	b, p := s.tasks.cfg.Btrfs, undoCopy(acct, snap)
+	if err := s.overQuota(func() error {
+		return b.Snapshot(acct.Workspace, p, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
+	}); err != nil {
+		return "", err // cleanSnapshots deletes what there is of it
+	}
+	d, err := treeDigest(p)
+	return d, cmp.Or(err, s.overQuota(func() error { return b.Delete(p) }))
+}
+
+// purgeWait bounds a clear's waits for the lock of the account steps, and that of its purge for a proxy that runs: an account step
+// can hold that lock for minutes, and the clear blocks the agent's tasks meanwhile. A var: tests shorten it.
 var purgeWait = 30 * time.Second
 
 // lockAgents takes the lock of the account steps, unless one of them still holds it once wait is over.
@@ -165,7 +184,8 @@ func undoCopy(acct Account, snap string) string { return acct.Workspace + ".undo
 // the tree that it replaced, which the re-check found equal. The mark of the credential scan stays, since the tree is the one that
 // was there: a scan of a very large workspace never ends in time (§6.3), and would lock the agent out after each clear. btrfs
 // commits the exchange with the delete; without that a sync has to, or a power cut could bring the old names back under a
-// workspace that auditd calls clean.
+// workspace that auditd calls clean. No account step runs meanwhile: after an agent.remove and an agent.add the exchange would find
+// a new agent's workspace there.
 func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	c, _ := clearOf(p)
 	t := s.tasks
@@ -173,6 +193,10 @@ func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		log.Printf("pending %s: %s: %v", id, step, err)
 		return effectOut{d: floor(ops.EffectFailed, "", clearOp), detail: step + ": " + err.Error(), err: err}
 	}
+	if !s.lockAgents(purgeWait) {
+		return failed("the agent "+c.agent, errors.New("an account step still runs after "+purgeWait.String()))
+	}
+	defer s.agentMu.Unlock()
 	acct, err := t.cfg.Accounts.Lookup(c.agent)
 	if err == nil && accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != c.ws {
 		err = errors.New("the agent was replaced")
@@ -196,6 +220,7 @@ func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		return failed("the exchange of the copy and the workspace", err)
 	}
 	log.Printf("pending %s: %s is the copy of %s now", id, acct.Workspace, c.snap)
+	s.crash("taint.clear.swapped") // the replaced tree is still there, beside the workspace: a clean-up deletes it
 	if err := s.overQuota(func() error { return t.cfg.Btrfs.Delete(next) }); err != nil {
 		log.Printf("pending %s: the replaced workspace %s is not deleted: %v; syncing the file system instead", id, next, err)
 		if err := s.overQuota(func() error { return t.cfg.Btrfs.Sync(acct.Workspace) }); err != nil {
@@ -289,9 +314,11 @@ func (clearExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	return rep
 }
 
-// isClear reports whether row id is a taint.clear.
-func (s *server) isClear(id string) bool {
-	return len(s.pendingIDs(`id=? AND json_extract(op, '$.name') = ?`, id, clearOp)) == 1
+// isClear reports whether row id is a taint.clear. A row that can't be read is an error: only a clear's end asks auditd what became of
+// the workspace.
+func (s *server) isClear(id string) (bool, error) {
+	rows, err := s.pendingRows(`id=? AND json_extract(op, '$.name') = ?`, id, clearOp)
+	return len(rows) == 1, err
 }
 
 // clearOver runs once a clear of agent's let go of its lock and its task block, however it ended.
@@ -316,9 +343,9 @@ const staleClears = `WITH clears AS (SELECT rowid AS n, state, created_at, json_
 	ORDER BY s.rowid`
 
 // cleanSnapshots deletes what clears of agent's workspace left and nothing needs any more: the baselines that are over
-// (staleClears), but never the one that auditd names, whatever rootd's rows say, and each writable copy that no running clear or
-// restore uses. It works in the workspace's lock, and leaves a busy workspace to the next sweep. Without an answer from auditd it
-// deletes nothing.
+// (staleClears), but never the one that auditd names, whatever rootd's rows say, and each copy beside the workspace that no running
+// clear or restore uses, unless it is of an older agent of the name: that one's archive gets it. It works in the workspace's lock, and
+// leaves a busy workspace to the next sweep. Without an answer from auditd it deletes nothing.
 func (s *server) cleanSnapshots(agent string) {
 	if !s.snapshots() {
 		return
@@ -360,6 +387,9 @@ func (s *server) cleanSnapshots(agent string) {
 		if err != nil || len(used) > 0 || !ids.Is(ids.Snap, snap) {
 			continue
 		}
+		if uid, err := ownerOf(p); err != nil || uid != acct.UID {
+			continue
+		}
 		if err := s.overQuota(func() error { return t.cfg.Btrfs.Delete(p) }); err != nil {
 			log.Printf("snapshot clean-up %s: %s, which nothing uses: %v", ws, p, err)
 			continue
@@ -368,11 +398,24 @@ func (s *server) cleanSnapshots(agent string) {
 	}
 }
 
+// ownerOf is the uid that owns p. A var: the tests own all that theirs make.
+var ownerOf = func(p string) (uint32, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return 0, err
+	}
+	return fi.Sys().(*syscall.Stat_t).Uid, nil
+}
+
 // cleanWait is how long a clean-up waits for a workspace's lock: the next sweep comes within a minute.
 const cleanWait = 100 * time.Millisecond
 
-// cleanAll is cleanSnapshots for each active agent, and remakeCaches.
+// cleanAll is cleanSnapshots for each active agent, and remakeCaches. First each task block goes that a clear, a restore or an undo kept
+// though it is over: its release failed, as it does on a full disk.
 func (s *server) cleanAll() {
+	for _, id := range s.pendingIDs(`id IN (SELECT substr(session, 6) FROM task_block WHERE session LIKE 'undo:%')`) {
+		s.undoSettled(id) // not that of one that still executes
+	}
 	all, err := accounts.List(s.db)
 	if err != nil {
 		log.Printf("snapshot clean-up: agents: %v", err)

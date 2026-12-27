@@ -3,6 +3,7 @@ package rootd
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,7 @@ func newClearRig(t *testing.T) *clearRig {
 		r.asked.Add(1)
 		return r.proxy()
 	}
+	lower(t, &ownerOf, func(p string) (uint32, error) { _, err := os.Lstat(p); return 70001, err }) // claude's
 	must(t, os.MkdirAll(r.home(), 0o700))
 	r.put(t, "a.txt", "one\n")
 	r.fill(t)
@@ -128,6 +130,8 @@ func (r *clearRig) steps(t *testing.T, id, snap string, do func()) []string {
 			add(fmt.Sprint("record: INTENT ", m["name"]))
 		} else if m["type"] == "RESULT" {
 			add(fmt.Sprint("record: RESULT ", m["status"]))
+		} else if m["type"] == "DENY" { // no task asked for a clear, and an auditd with a full disk takes none
+			add(fmt.Sprint("record: DENY ", m["code"]))
 		}
 	}
 	r.s.audit = func(m map[string]any) error { record(m); return ack(m) }
@@ -213,7 +217,8 @@ func TestClearOrder(t *testing.T) {
 }
 
 // #910: while a clear has the agent nothing of it starts: a task.start is refused attach_blocked, and so are an attach and an undo, and
-// attach rescan, which keeps the block, says that a clear runs. After the RESULT a task starts, and so does an attach.
+// attach rescan, which keeps the block, says that a clear runs. No account step runs either, so the agent can't be removed and added
+// again under the exchange, and no credential scan, which would find two trees. After the RESULT a task starts, and so does an attach.
 func TestClearBlock(t *testing.T) {
 	r := newClearRig(t)
 	task := r.run(t, func() { r.put(t, "b.txt", "two\n") })
@@ -227,14 +232,22 @@ func TestClearBlock(t *testing.T) {
 		_, rep := r.startTaskOf(t)
 		err := attach.Begin(r.s.db, "claude", ids.New(ids.Session), time.Now())
 		res := r.s.rescan("claude", true)
-		during = append(during, fmt.Sprint(rep["reason"]), fmt.Sprint(err), fmt.Sprint(res["blocked"], " ", res["error"]), fmt.Sprint(r.undo(task)["error"]), r.block())
+		can := func(mu *sync.Mutex) bool {
+			if !mu.TryLock() {
+				return false
+			}
+			mu.Unlock()
+			return true
+		}
+		during = append(during, fmt.Sprint(rep["reason"]), fmt.Sprint(err), fmt.Sprint(res["blocked"], " ", res["error"]), fmt.Sprint(r.undo(task)["error"]), r.block(),
+			fmt.Sprint("an account step: ", can(&r.s.agentMu)), fmt.Sprint("a scan: ", can(r.s.tasks.scanLock(undoWS))))
 	}
 	if rep := r.approve(t, id); rep["state"] != "executed" {
 		t.Fatalf("the clear: %v", rep)
 	}
 	r.fb.before = nil
 	if want := []string{"attach_blocked", attach.ErrLive.Error(), "true a taint clear of this agent is running: rescan after it ends", "undo: " + undoBusy("claude").Error(),
-		"undo:" + id}; !slices.Equal(during, want) {
+		"undo:" + id, "an account step: false", "a scan: false"}; !slices.Equal(during, want) {
 		t.Errorf("in the middle of it:\n%q\nwant\n%q", during, want)
 	}
 	live, rep := r.startTaskOf(t)
@@ -247,8 +260,143 @@ func TestClearBlock(t *testing.T) {
 	}
 }
 
+// #910: a task's approved restore of the same workspace waits for a clear that runs as the task ends, and goes on as soon as the clear is
+// over, not at the next sweep.
+func TestClearThenRestore(t *testing.T) {
+	r := newClearRig(t)
+	maker := r.live(t)
+	_, snap := r.snapOf(maker)
+	r.end(t, maker)
+	r.put(t, "b.txt", "two\n")
+	id, _ := r.waits(t)
+	task := r.live(t)
+	_, restore := r.restoreAsk(t, task, snap)
+	if rep := r.approve(t, restore); rep["state"] != "approved" {
+		t.Fatalf("the restore, while its task runs: %v", rep)
+	}
+	r.end(t, task)
+	r.fb.fail = func(call string) error {
+		if !strings.HasPrefix(call, "exchange") || r.fb.count("exchange") > 1 {
+			return nil
+		}
+		if rep := r.nextRun(t, restore, func() { r.s.taskEnded(task) }); rep["state"] != "approved" {
+			t.Errorf("the restore, during the clear: %v", rep)
+		}
+		return errors.New("btrfs: no exchange") // so the clear ends without effect, and the taint is the one that the restore bound
+	}
+	if rep := r.approve(t, id); rep["state"] != "failed" {
+		t.Errorf("the clear: %v", rep)
+	}
+	r.wait()
+	if got := r.rowKind(restore); got != "ask executed  -" || exists(filepath.Join(r.ws, "b.txt")) {
+		t.Errorf("the restore, after the clear: %q", got)
+	}
+}
+
+// #910: an account step that starts between the purge and the swap, such as agent.remove. The clear waits for it, but not for ever, and
+// looks again: once the agent is gone, or is a new one, nothing is swapped.
+func TestClearAccountStep(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		ends        bool
+		after       func(Accounts) Accounts
+		row, stands string
+		swaps       int
+	}{
+		{"one that goes on", false, nil, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`, 0},
+		{"one that ends", true, func(a Accounts) Accounts { return a }, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`, 1},
+		{"agent.remove", true, func(Accounts) Accounts { return noAccounts{} }, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`, 0},
+		{"agent.remove and agent.add", true, func(a Accounts) Accounts { return newUID{a} }, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newClearRig(t)
+			id, _ := r.waits(t)
+			if !c.ends {
+				lower(t, &purgeWait, 20*time.Millisecond)
+			}
+			r.s.cfg.SealCrash = func(point string) {
+				if point != "pending.intent" {
+					return
+				}
+				r.s.agentMu.Lock()
+				if c.ends {
+					time.AfterFunc(50*time.Millisecond, func() {
+						r.s.tasks.cfg.Accounts = c.after(r.s.tasks.cfg.Accounts)
+						r.s.agentMu.Unlock()
+					})
+				}
+			}
+			rep := r.approve(t, id)
+			if !c.ends {
+				r.s.agentMu.Unlock()
+			}
+			if got := r.stands(t); r.rowKind(id) != c.row || got != c.stands || r.swaps() != c.swaps || r.fb.count("snapshot snap_") != c.swaps {
+				t.Errorf("%v, the row %q, want %q; %s, want %s; btrfs %q", rep, r.rowKind(id), c.row, got, c.stands, r.fb.calls)
+			}
+		})
+	}
+}
+
+// #910: a write that a full quota or disk refused changes the file's ctime in memory, where it stays, and no snapshot gets it: neither the S
+// of the review, which came after that write, nor any later one. So a clear whose live tree differs from S compares one more
+// snapshot, and then runs if no file changed. That snapshot goes again at once. One that can't be made, or can't be deleted, ends the clear
+// before its INTENT, and the clean-up deletes what is left.
+func TestClearRefusedWrite(t *testing.T) {
+	const shot, gone = "snapshot claude claude.undo-", "delete claude.undo-"
+	for _, c := range []struct {
+		name        string
+		then        func(t *testing.T, r *clearRig)
+		fails       string // the first of these calls
+		row, stands string
+	}{
+		{"nothing else changed", nil, "", "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`},
+		{"another file changed", func(t *testing.T, r *clearRig) { r.put(t, "b.txt", "2\n") }, "", "ask refused STALE:cas_changed -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"that file changed too", func(t *testing.T, r *clearRig) { r.put(t, "a.txt", "two\n") }, "", "ask refused STALE:cas_changed -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"the snapshot can't be made", nil, shot, "ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"the snapshot can't be deleted", nil, gone, "ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+	} {
+		r := newClearRig(t)
+		r.put(t, "b.txt", "one\n")
+		fi, err := os.Stat(filepath.Join(r.ws, "a.txt"))
+		must(t, err)
+		ino, was := fi.Sys().(*syscall.Stat_t).Ino, stamp
+		lower(t, &stamp, func(e wsfs.Entry) (string, error) { // only the live file has the time of the refused write
+			s, err := was(e)
+			if e.Ino == ino {
+				s = "later " + s
+			}
+			return s, err
+		})
+		id, snap := r.waits(t)
+		if live, err := treeDigest(r.ws); err != nil || live == str(r.loaded(t, id).bound, "treeDigest") {
+			t.Fatalf("the live tree has the digest of S: %v", err)
+		}
+		if c.then != nil {
+			c.then(t, r)
+		}
+		r.fb.fail = func(call string) error {
+			if c.fails != "" && strings.HasPrefix(call, c.fails) && r.fb.count(c.fails) == 1 {
+				return errors.New("btrfs: " + call)
+			}
+			return nil
+		}
+		got := r.steps(t, id, snap, func() { r.approve(t, id) })
+		want := []string{"journal: holds the task block of claude and the lock of workspace:claude#1", "btrfs: snapshot claude claude.undo-S ro=true (held)"}
+		if c.fails != shot {
+			want = append(want, "btrfs: delete claude.undo-S (held)")
+		}
+		if at := slices.Index(got, want[0]); at < 0 || len(got) < at+len(want) || !slices.Equal(got[at:at+len(want)], want) {
+			t.Errorf("%s: the steps:\n%s\nwant\n%s", c.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if s := r.stands(t); r.rowKind(id) != c.row || s != c.stands || r.intents(id) != map[bool]int{true: 1}[c.row == "ask executed  -"] {
+			t.Errorf("%s: the row %q, want %q; %s, want %s; %d INTENTs", c.name, r.rowKind(id), c.row, s, c.stands, r.intents(id))
+		}
+	}
+}
+
 // #910: auditd has the last word. It refuses the INTENT of a clear whose epoch moved after rootd looked, and it doesn't apply one when
-// a download comes after its INTENT. Neither clear is made again, as an agent's op would be.
+// a download comes after its INTENT. A clear whose RESULT it refuses gets another one, failed. None of them is made again, as an agent's
+// op would be.
 func TestClearAuditdRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name, at    string
@@ -260,6 +408,15 @@ func TestClearAuditdRefuses(t *testing.T) {
 			"ask refused STALE:taint_moved -", `tainted at epoch 2, block "", 0 copies, 0 modules`, 0},
 		{"a download during the swap", "exchange", func(r *clearRig) { r.taint(t) },
 			"ask failed EFFECT_FAILED -", `tainted at epoch 2, block "", 0 copies, 0 modules`, 1},
+		{"a RESULT that it doesn't take", "exchange", func(r *clearRig) {
+			q := r.s.auditQ
+			r.s.auditQ = func(m map[string]any) (map[string]any, error) {
+				if m["type"] == "RESULT" && m["status"] == "executed" {
+					return map[string]any{"ok": false, "code": "BAD_RECORD"}, nil
+				}
+				return q(m)
+			}
+		}, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`, 1},
 	} {
 		r := newClearRig(t)
 		id, snap := r.waits(t)
@@ -275,6 +432,9 @@ func TestClearAuditdRefuses(t *testing.T) {
 		}
 		if got := r.clears(t); len(got) != 1 || !slices.Equal(r.rowsOf(reviewKind), []string{snap}) {
 			t.Errorf("%s: the clears %q, the snapshots %q", c.name, got, r.rowsOf(reviewKind))
+		}
+		if intent, status, err := r.s.opState(id); err != nil || intent != (c.swaps == 1) || intent && status == "" {
+			t.Errorf("%s: auditd has an INTENT: %v, with the RESULT %q, %v", c.name, intent, status, err)
 		}
 	}
 }
@@ -443,6 +603,10 @@ func TestClearRechecks(t *testing.T) {
 		}},
 		{"a store that can't be made", "CACHE_PURGE_FAILED", 10, func(t *testing.T, r *clearRig, _ string) {
 			r.s.store = func(accounts.Agent, uint64) error { return errors.New("btrfs: no space left") }
+		}},
+		{"a store that can't be looked at", "CACHE_PURGE_FAILED", 10, func(t *testing.T, r *clearRig, _ string) {
+			lower(t, &cacheOf, func(accounts.Agent) string { return filepath.Join(r.ws, "a.txt", "store") }) // not a directory
+			r.s.store = func(accounts.Agent, uint64) error { return nil }
 		}},
 	}
 	for i, f := range facts {
@@ -627,7 +791,7 @@ func TestClearRecovery(t *testing.T) {
 		{"after the purge", at("taint.clear.purged"), "refused BUSY", "tainted at epoch 1", 0, false, false},
 		{"after the INTENT", at("pending.intent"), "failed EFFECT_FAILED", "tainted at epoch 1", 1, false, false},
 		{"before the exchange", before("exchange"), "failed EFFECT_FAILED", "tainted at epoch 1", 1, false, false},
-		{"before the delete of the old tree", before("delete claude.undo-"), "failed EFFECT_FAILED", "tainted at epoch 1", 1, true, false},
+		{"between the exchange and the delete of the old tree", at("taint.clear.swapped"), "failed EFFECT_FAILED", "tainted at epoch 1", 1, true, false},
 		{"after the swap", at("pending.effect"), "failed EFFECT_FAILED", "tainted at epoch 1", 1, true, false},
 		{"after auditd cleared the workspace", result, "executed ", "clean at epoch 2", 1, true, false},
 		{"after auditd took the RESULT and cleared nothing", func(r *clearRig, killed *atomic.Bool, id string) {
@@ -706,23 +870,31 @@ func TestClearRecovery(t *testing.T) {
 
 // #910: auditd's answer to the RESULT is lost, on a socket between it and rootd. rootd can't know whether auditd took it, so it says
 // neither: the row stays executing, with its task block and its snapshot, until the next sweep asks. Then it is executed if auditd
-// cleared the workspace, and failed if the RESULT never got there. An agent's op would have ended by its own word here.
+// cleared the workspace, and failed if the RESULT never got there, or if auditd took it and cleared nothing. A sweep that auditd
+// doesn't tell which it is leaves the row to the next one. An agent's op would have ended by its own word here. The control paths
+// that become accepted are those of the snapshot, whatever the workspace has by then.
 func TestClearLostAnswer(t *testing.T) {
 	for _, c := range []struct {
-		name        string
-		took        bool
-		row, stands string
+		name          string
+		took, tainted bool // auditd gets the RESULT, and a download's TAINT before it
+		row, stands   string
+		asks          string // the control paths that the next attach asks about
 	}{
-		{"auditd took it", true, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`},
-		{"auditd never got it", false, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`},
+		{"auditd took it", true, false, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`, `[]string{"\"AGENTS.md\""}`},
+		{"auditd took it and cleared nothing", true, true, "ask failed EFFECT_FAILED -", `tainted at epoch 2, block "", 0 copies, 0 modules`,
+			`[]string{"\"AGENTS.md\"", "\"CLAUDE.md\""}`},
+		{"auditd never got it", false, false, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`,
+			`[]string{"\"AGENTS.md\"", "\"CLAUDE.md\""}`},
 	} {
 		r := newClearRig(t)
+		r.put(t, "CLAUDE.md", "be brief\n")
 		id, snap := r.waits(t)
 		auditd, sock := r.s.cfg.AuditSocket, auditSock(t)
 		l, err := net.Listen("unix", sock)
 		must(t, err)
 		t.Cleanup(func() { l.Close() })
 		var lost atomic.Int32
+		var deaf atomic.Bool // to what the workspace was cleared with
 		go func() {
 			for {
 				c1, err := l.Accept()
@@ -736,7 +908,7 @@ func TestClearLostAnswer(t *testing.T) {
 						return
 					}
 					result := strings.Contains(string(line), `"type":"RESULT"`) && strings.Contains(string(line), id)
-					if result && lost.Add(1) == 1 && !c.took {
+					if result && lost.Add(1) == 1 && !c.took || deaf.Load() && strings.Contains(string(line), "taint.subject") {
 						return
 					}
 					c2, err := net.Dial("unix", auditd)
@@ -752,24 +924,62 @@ func TestClearLostAnswer(t *testing.T) {
 				}()
 			}
 		}()
+		if c.tainted {
+			r.fb.before = func(call string) {
+				if strings.HasPrefix(call, "exchange") {
+					r.taint(t)
+				}
+			}
+		}
 		r.s.auditQ, r.s.cfg.AuditSocket = nil, sock
 		if rep := r.approve(t, id); rep["ok"] != false || rep["state"] != "executing" || lost.Load() != 1 {
 			t.Errorf("%s: %v, %d answers are lost", c.name, rep, lost.Load())
 		}
-		if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || !exists(filepath.Join(r.snaps, snap)) {
-			t.Errorf("%s: before the sweep the row is %s, the block %q", c.name, state, r.block())
+		open := func(when string) {
+			if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || !exists(filepath.Join(r.snaps, snap)) {
+				t.Errorf("%s: %s the row is %s, the block %q", c.name, when, state, r.block())
+			}
 		}
+		open("before the sweep")
 		if _, rep := r.startTaskOf(t); rep["ok"] == true {
 			t.Errorf("%s: a task starts before rootd knows: %v", c.name, rep)
+		}
+		r.put(t, "AGENTS.md", "be loud\n")
+		if c.took {
+			deaf.Store(true)
+			r.s.sweep()
+			r.wait()
+			open("after a sweep that auditd doesn't answer")
+			deaf.Store(false)
 		}
 		r.s.sweep()
 		r.wait()
 		if got := r.stands(t); r.rowKind(id) != c.row || got != c.stands || r.swaps() != 1 || !slices.Equal(r.rowsOf(reviewKind), []string{snap}) {
 			t.Errorf("%s: after the sweep the row is %q, want %q; %s, want %s; %d swaps", c.name, r.rowKind(id), c.row, got, c.stands, r.swaps())
 		}
+		if rep := r.s.changes("claude", nil); fmt.Sprintf("%#v", rep["changes"]) != c.asks {
+			t.Errorf("%s: the next attach asks about %v, want %s", c.name, rep, c.asks)
+		}
 		if _, rep := r.startTaskOf(t); rep["ok"] != true {
 			t.Errorf("%s: no task starts after it: %v", c.name, rep)
 		}
+	}
+}
+
+// #910: a RESULT failed ends a clear as failed, also if auditd names its snapshot as what the workspace was cleared with.
+func TestClearEndedFailed(t *testing.T) {
+	r := newClearRig(t)
+	id, snap := r.waits(t)
+	for _, state := range []string{"approved", "executing"} {
+		_, err := r.s.db.Exec(`UPDATE pending SET state=? WHERE id=?`, state, id)
+		must(t, err)
+	}
+	r.ledger(t, `UPDATE taint SET content_id=? WHERE subject=?`, snap, undoWS)
+	if v := r.s.taintOf([]string{undoWS})[undoWS]; v == nil || v.ContentID != snap {
+		t.Fatalf("auditd names %+v", v)
+	}
+	if rep := r.s.clearEnded(id, "failed"); rep["ok"] != false || r.rowKind(id) != "ask failed EFFECT_FAILED -" {
+		t.Errorf("%v, the row %q", rep, r.rowKind(id))
 	}
 }
 
@@ -853,6 +1063,9 @@ func TestClearSweepsWithoutGit(t *testing.T) {
 	if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || asked.Load() != 1 {
 		t.Fatalf("after the start the row is %s, the block %q", state, r.block())
 	}
+	if rep := r.s.rescan("claude", true); rep["error"] != "a taint clear of this agent is running: rescan after it ends" || r.block() != "undo:"+id {
+		t.Fatalf("a rescan while nobody knows how the clear ended: %v, the block %q", rep, r.block())
+	}
 	sweeps := func() (stop func()) {
 		ctx, cancel := context.WithCancel(context.Background())
 		looped := make(chan struct{})
@@ -888,6 +1101,120 @@ func TestClearSweepsWithoutGit(t *testing.T) {
 	stop()
 	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || r.rowKind(comment) != "ask approved  plain" {
 		t.Errorf("after the approved one: %s, and the row that needs git is %q", got, r.rowKind(comment))
+	}
+}
+
+// #910: only the end of a clear asks auditd whether it cleared anything. A row that can't be read while auditd has a RESULT executed of it waits
+// for the next sweep: taken for another op's it would end executed, though auditd cleared nothing.
+func TestClearRowUnread(t *testing.T) {
+	r := newClearRig(t)
+	id, _ := r.waits(t)
+	var killed atomic.Bool
+	q := r.s.auditQ
+	r.s.auditQ = func(m map[string]any) (map[string]any, error) {
+		rep, err := q(m)
+		if m["type"] == "RESULT" && m["opId"] == id {
+			dies(&killed)
+		}
+		return rep, err
+	}
+	r.fb.before = func(call string) {
+		if strings.HasPrefix(call, "exchange") {
+			r.taint(t) // so auditd takes the RESULT, and clears nothing
+		}
+	}
+	r.approveOnly(t, r.key, id)
+	if r.wait(); !killed.Load() {
+		t.Fatal("it never died")
+	}
+	r.fb.before = nil
+	r.s.tasks.undos.Clear()
+	var op string
+	_, err := r.s.db.Exec(`PRAGMA ignore_check_constraints=1`)
+	must(t, err, r.s.db.QueryRow(`SELECT op FROM pending WHERE id=?`, id).Scan(&op))
+	put := func(op string) {
+		_, err := r.s.db.Exec(`UPDATE pending SET op=? WHERE id=?`, op, id)
+		must(t, err)
+	}
+	broken := true
+	r.s.auditQ = func(m map[string]any) (map[string]any, error) {
+		rep, err := q(m)
+		if broken && m["type"] == "op.get" && m["opId"] == id {
+			put("{") // from here on no query reads its name
+		}
+		return rep, err
+	}
+	for name, pass := range map[string]func(){"rootd's start": r.s.reconcileStart, "a sweep": func() {
+		if rep := r.s.inspect(id, time.Time{}); rep["retry"] != true {
+			t.Errorf("the sweep says %v", rep)
+		}
+	}} {
+		pass()
+		if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id {
+			t.Fatalf("after %s that can't read the row it is %s, the block %q", name, state, r.block())
+		}
+		put(op)
+	}
+	broken = false
+	r.s.sweep()
+	r.wait()
+	if got := r.stands(t); r.rowKind(id) != "ask failed EFFECT_FAILED -" || got != `tainted at epoch 2, block "", 0 copies, 0 modules` {
+		t.Errorf("after the next sweep the row is %q; %s", r.rowKind(id), got)
+	}
+}
+
+// #910: the release of the task block fails once, as it does on a full disk, after the clear ended. The next sweep that can lifts it: without
+// that no task of the agent would start until rootd's next start.
+func TestClearBlockStays(t *testing.T) {
+	r := newClearRig(t)
+	id, _ := r.waits(t)
+	_, err := r.s.db.Exec(`CREATE TRIGGER full BEFORE DELETE ON task_block BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END`)
+	must(t, err)
+	if rep := r.approve(t, id); rep["state"] != "executed" || r.block() != "undo:"+id {
+		t.Fatalf("the clear: %v, the block %q", rep, r.block())
+	}
+	if r.s.sweep(); r.block() != "undo:"+id {
+		t.Fatalf("the block %q", r.block())
+	}
+	_, err = r.s.db.Exec(`DROP TRIGGER full`)
+	must(t, err)
+	r.s.sweep()
+	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || r.s.undoing("claude") != "" {
+		t.Errorf("after the sweep: %s, the mark %q", got, r.s.undoing("claude"))
+	}
+	if _, rep := r.startTaskOf(t); rep["ok"] != true {
+		t.Errorf("the next task: %v", rep)
+	}
+}
+
+// #910: rootd makes a Go store again for each active agent that has none, or one that is still root's, which a rootd that ended in the
+// middle left: the proxy can write in neither. Another one, one of an agent that is gone, and one that can't be looked at, it leaves alone.
+func TestRemakeCaches(t *testing.T) {
+	r := newClearRig(t)
+	for _, name := range []string{"codex", "gemini", "goose", "old"} {
+		_, err := accounts.Add(r.s.db, name, 0, time.Now())
+		must(t, err)
+	}
+	_, err := accounts.Retire(r.s.db, "old", time.Now(), func(*sql.Tx) error { return nil })
+	must(t, err, os.MkdirAll(storeOf("gemini"), 0o700))
+	lower(t, &ownerOf, func(p string) (uint32, error) {
+		if _, err := os.Lstat(p); err != nil {
+			return 0, err
+		}
+		switch p {
+		case storeOf("gemini"):
+			return 0, nil
+		case storeOf("goose"):
+			return 0, errors.New("input/output error")
+		}
+		return 997, nil
+	})
+	must(t, os.MkdirAll(storeOf("goose"), 0o700))
+	var made []string
+	r.s.store = func(a accounts.Agent, _ uint64) error { made = append(made, a.Name); return nil }
+	r.s.cleanAll()
+	if slices.Sort(made); !slices.Equal(made, []string{"codex", "gemini"}) {
+		t.Errorf("rootd made the stores of %q again", made)
 	}
 }
 
@@ -935,6 +1262,9 @@ func TestClearFullQuota(t *testing.T) {
 		defer mu.Unlock()
 		if on == to {
 			t.Error("a step runs while another one has the override")
+		}
+		if steps == 0 && exists(r.snaps) {
+			t.Error("the directory of the snapshots was made outside the override")
 		}
 		on = to
 		steps++
@@ -1164,10 +1494,20 @@ func TestCleanSnapshotsLater(t *testing.T) {
 		for _, id := range []string{snaps[0], ids.New(ids.Snap), snaps[1], ids.New(ids.Snap)} {
 			copies = append(copies, r.ws+".undo-"+id)
 		}
-		copies = append(copies, r.ws+".undo-mine")
+		copies = append(copies, r.ws+".undo-mine", r.ws+".undo-"+ids.New(ids.Snap), r.ws+".undo-"+ids.New(ids.Snap))
 		for _, p := range copies {
 			must(t, os.MkdirAll(filepath.Join(p, "sub"), 0o700))
 		}
+		owner := ownerOf
+		lower(t, &ownerOf, func(p string) (uint32, error) {
+			switch p {
+			case copies[5]: // an older claude's, which agent.remove couldn't archive
+				return 70009, nil
+			case copies[6]:
+				return 0, errors.New("input/output error")
+			}
+			return owner(p)
+		})
 		now := r.s.clock()
 		r.row(t, clearOp, map[string]any{"subject": undoWS, "contentId": snaps[1]}, "executing", now)
 		r.row(t, "workspace.restore", map[string]any{"id": strings.TrimPrefix(copies[3], r.ws+".undo-")}, "executing", now)
@@ -1178,7 +1518,7 @@ func TestCleanSnapshotsLater(t *testing.T) {
 		}
 		heals := c(t, r)
 		r.s.cleanAll()
-		if got := state(); got != "4 4 5" {
+		if got := state(); got != "4 4 7" {
 			t.Errorf("%s: %s are left", name, got)
 		}
 		heals()
@@ -1195,7 +1535,7 @@ func TestCleanSnapshotsLater(t *testing.T) {
 		r.s.sweepLoop(ctx) // one pass: rootd's first
 		left, _ := filepath.Glob(r.ws + ".undo-*")
 		if rows, dirs := r.kept(t); !slices.Equal(rows, []string{snaps[1]}) || !slices.Equal(dirs, rows) ||
-			!slices.Equal(left, slices.Sorted(slices.Values([]string{copies[2], copies[3], copies[4]}))) {
+			!slices.Equal(left, slices.Sorted(slices.Values(copies[2:]))) {
 			t.Errorf("%s, then the next start: the snapshots %q and %q of %q, the copies %q of %q", name, rows, dirs, snaps, left, copies)
 		}
 	}
@@ -1213,6 +1553,13 @@ func TestReviewReadBefore(t *testing.T) {
 	touch := func(t *testing.T, r *clearRig, _ string) { // as a reinstall does
 		was := stamp
 		lower(t, &stamp, func(e wsfs.Entry) (string, error) { s, err := was(e); return "later " + s, err })
+	}
+	says := func(old, new string) func(*testing.T, *clearRig, string) { // the clear before, with its hash
+		return func(t *testing.T, r *clearRig, _ string) {
+			var id string
+			must(t, r.s.db.QueryRow(`SELECT id FROM pending`).Scan(&id))
+			r.edit(t, id, old, new)
+		}
 	}
 	const two = "change: a.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n"
 	for _, c := range []struct {
@@ -1234,18 +1581,9 @@ func TestReviewReadBefore(t *testing.T) {
 		{"the same files after a day", "refused", day, nothing, whole, ""},
 		{"the same files once the clock went back", "refused", -1, nothing, whole, ""},
 		{"the same files for another person", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { r.forget(t) }, whole, ""},
-		{"the same files against another base", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
-			_, err := r.s.db.Exec(`UPDATE pending SET op=json_set(op, '$.bound.base', ?) WHERE state='refused'`, ids.New(ids.Snap))
-			must(t, err)
-		}, whole, ""},
-		{"the same files with a number that differs", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
-			_, err := r.s.db.Exec(`UPDATE pending SET op=json_set(op, '$.bound.highRisk', 7) WHERE state='refused'`)
-			must(t, err)
-		}, whole, ""},
-		{"the same files whose clear is another workspace's", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
-			_, err := r.s.db.Exec(`UPDATE pending SET op=json_set(op, '$.args.subject', 'workspace:claude#7') WHERE state='refused'`)
-			must(t, err)
-		}, whole, ""},
+		{"the same files against another base", "refused", 1000, says(`"base":""`, `"base":"`+ids.New(ids.Snap)+`"`), whole, ""},
+		{"the same files with a number that differs", "refused", 1000, says(`"highRisk":0`, `"highRisk":7`), whole, ""},
+		{"the same files whose clear is another workspace's", "refused", 1000, says(undoWS, "workspace:claude#7"), whole, ""},
 		{"a file that changed", "refused", 1000, change, changed, two},
 		{"a file that changed just before a day is over", "refused", day - 1, change, changed, two},
 		{"a file that changed after a day", "refused", day, change, whole, ""},
@@ -1297,6 +1635,17 @@ func TestReviewReadBefore(t *testing.T) {
 				t.Errorf("the approval binds %v, another person's %v", binds, theirs)
 			}
 		})
+	}
+}
+
+// #910: a review that has its clear deletes the snapshot of the one before, which had no effect, and not only at the next sweep.
+func TestReviewCleansUp(t *testing.T) {
+	r := newClearRig(t)
+	id, _ := r.waits(t)
+	moveTo(t, r.s.db, id, "refused")
+	_, snap := r.waits(t)
+	if rows, dirs := r.kept(t); !slices.Equal(rows, []string{snap}) || !slices.Equal(dirs, rows) {
+		t.Errorf("the snapshots %q and %q stay, want %s", rows, dirs, snap)
 	}
 }
 
@@ -1387,15 +1736,16 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 	}
 }
 
-// #910: a human who approved a clear accepted the control paths of its snapshot, so the next attach asks about none of them. It still
-// asks about those of the session home, which no review shows, and about one that changes after the clear. A clear leaves the mark of
-// the credential scan as it was, scanned or not: the tree is the one that was there.
+// #910: a human who approved a clear accepted the control paths of its snapshot, so the next attach asks about none of them. Those of
+// the session home, which no review shows, stay as they were: it asks about one that no attach accepted, and not about one that an
+// attach did. It asks about one that changes after the clear. A clear leaves the mark of the credential scan as it was, scanned or
+// not: the tree is the one that was there.
 func TestClearAttach(t *testing.T) {
 	for _, checked := range []int{0, 1} {
 		r := newClearRig(t)
 		const memory = ".claude/CLAUDE.md"
 		inHome := filepath.Join(r.home(), memory)
-		must(t, os.MkdirAll(filepath.Dir(inHome), 0o700), os.WriteFile(inHome, []byte("{}\n"), 0o600))
+		must(t, os.MkdirAll(filepath.Dir(inHome), 0o700), os.WriteFile(inHome, []byte("{}\n"), 0o600), os.WriteFile(filepath.Join(r.home(), ".npmrc"), nil, 0o600))
 		r.put(t, "CLAUDE.md", "be brief\n")
 		r.put(t, ".vscode/tasks.json", "{}\n")
 		_, err := r.s.db.Exec(`INSERT INTO secret_scan(workspace, agent, scanned_at, hits, acked, checked) VALUES(?,'claude',5,'[]','[]',?)`, undoWS, checked)
@@ -1421,7 +1771,14 @@ func TestClearAttach(t *testing.T) {
 				t.Errorf("checked %d, %s: an attach asks about %q, want %q", checked, when, got, want)
 			}
 		}
-		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y"})) // what the last attach accepted
+		cur, err := r.s.controls("claude", attach.AgentPaths(r.s.attachRoot(), "claude", ""), nil)
+		must(t, err)
+		const npmrc = "/home/agent/.npmrc"
+		if cur[npmrc] == "" {
+			t.Fatalf("%s is no control path: %v", npmrc, cur)
+		}
+		// what the last attach accepted
+		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y", npmrc: cur[npmrc]}))
 		asks("before the clear", ".vscode/tasks.json", "CLAUDE.md", "gone/CLAUDE.md", "home")
 		id, _ := r.waits(t)
 		if rep := r.approve(t, id); rep["state"] != "executed" {

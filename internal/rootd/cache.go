@@ -138,23 +138,24 @@ func (s *server) recreateCacheStore(a accounts.Agent) error {
 // cacheOf is an agent's Go store. A var: tests have theirs elsewhere.
 var cacheOf = accounts.Agent.Cache
 
-// remakeCaches makes the Go store of each active agent that has none, at rootd's start and in the sweep (#910): a rootd that ended
-// in recreateCacheStore left that, and the agent's module requests fail without it. An account step that runs right now makes its
-// agent's itself.
+// remakeCaches makes the Go store of each active agent that has none, or one that root still owns, at rootd's start and in the sweep
+// (#910): a rootd that ended in recreateCacheStore left that, and the agent's module requests fail until the proxy has a store. An
+// account step that runs right now makes its agent's itself.
 func (s *server) remakeCaches(all []accounts.Agent) {
 	if s.store == nil || !s.agentMu.TryLock() {
 		return
 	}
 	defer s.agentMu.Unlock()
 	for _, a := range all {
-		if _, err := os.Lstat(cacheOf(a)); !a.Active || !errors.Is(err, fs.ErrNotExist) {
+		uid, err := ownerOf(cacheOf(a))
+		if made := err == nil && uid != 0; made || !a.Active || err != nil && !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err := s.overQuota(func() error { return s.store(a, 0) }); err != nil {
-			log.Printf("the Go cache of %s is gone, and can't be made again: %v", a.Name, err)
+			log.Printf("the Go cache of %s is gone or half made, and can't be made again: %v", a.Name, err)
 			continue
 		}
-		log.Printf("the Go cache of %s was gone, and is made again, empty", a.Name)
+		log.Printf("the Go cache of %s was gone or half made, and is made again, empty", a.Name)
 	}
 }
 

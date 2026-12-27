@@ -192,17 +192,18 @@ var errNoACK = errors.New("audit")
 func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool, err error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	HoldWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
-	if err = os.MkdirAll(acct.Snaps, 0o700); err == nil {
-		snap := func() error {
-			return t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
+	snap := func() error {
+		if err := os.MkdirAll(acct.Snaps, 0o700); err != nil {
+			return err
 		}
-		if kind == reviewKind { // a human must be able to review a workspace that fills its agent's quota (#910)
-			err = t.overQuota(snap)
-		} else {
-			err = snap()
-		}
-		snapped = err == nil
+		return t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
 	}
+	if kind == reviewKind { // a human must be able to review a workspace that fills its agent's quota (#910)
+		err = t.overQuota(snap)
+	} else {
+		err = snap()
+	}
+	snapped = err == nil
 	var after taintSubject
 	if err == nil {
 		after, err = t.wsTaint(holder, ws)
