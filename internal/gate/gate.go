@@ -628,6 +628,7 @@ type rootdReply struct {
 	OpID   string          `json:"opId"`
 	Result json.RawMessage `json:"result"`
 	Denial json.RawMessage `json:"denial"`
+	N      int             `json:"n"` // of the agent that a bus.task.send went to; no task gets to see it
 }
 
 // taskOp is the task.op that rootd gets for task t's op o with args, decided under set: the caller puts Cedar's outcome in

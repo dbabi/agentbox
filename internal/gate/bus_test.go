@@ -112,7 +112,7 @@ func (b *busRig) rootd(r map[string]any) ([]byte, error) {
 			deadline = min(deadline, n)
 		}
 		b.known[child] = reg{Task: child, Agent: to, Chain: append(slices.Clone(parent.Chain), "agent:"+to), Trace: parent.Trace, Deadline: deadline}
-		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d,"n":%d}}`, ids.New(ids.Op), child, deadline, int(uid)-accounts.UIDBase), nil)
+		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d},"n":%d}`, ids.New(ids.Op), child, deadline, int(uid)-accounts.UIDBase), nil)
 	case "task.start":
 		agent := r["agent"].(string)
 		parent, isChild := strings.CutPrefix(r["origin"].(string), "parent:")
@@ -530,7 +530,7 @@ func TestBusSendRefused(t *testing.T) {
 	}
 	const unavailable = "BROKER_UNAVAILABLE{gate} forwarder"
 	for name, rep := range map[string]string{"no JSON": "bye", "no denial": `{"ok":false}`, "no task": `{"ok":true,"opId":"","result":{}}`,
-		"no deadline": `{"ok":true,"opId":"","result":{"taskId":"` + busItem + `","n":2}}`, "another kind of id": `{"ok":true,"opId":"","result":{"taskId":"` + fact + `","deadline":1800000000000,"n":2}}`,
+		"no deadline": `{"ok":true,"opId":"","result":{"taskId":"` + busItem + `"},"n":2}`, "another kind of id": `{"ok":true,"opId":"","result":{"taskId":"` + fact + `","deadline":1800000000000},"n":2}`,
 		"no number of its agent": `{"ok":true,"opId":"","result":{"taskId":"` + busItem + `","deadline":1800000000000}}`} {
 		answer = []byte(rep)
 		check(name, line(""), unavailable, true)

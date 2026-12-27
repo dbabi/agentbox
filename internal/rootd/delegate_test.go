@@ -229,11 +229,11 @@ func (b *busRig) send(t *testing.T, task string, args map[string]any) (string, i
 	out, _ := rep["result"].(map[string]any)
 	id, _ := out["taskId"].(string)
 	dl, _ := out["deadline"].(float64)
-	if op, _ := rep["opId"].(string); rep["ok"] != true || len(rep) != 3 || len(out) != 3 || !ids.Is(ids.Op, op) || !ids.Is(ids.Task, id) || dl == 0 {
+	if op, _ := rep["opId"].(string); rep["ok"] != true || len(rep) != 4 || len(out) != 2 || !ids.Is(ids.Op, op) || !ids.Is(ids.Task, id) || dl == 0 {
 		t.Fatalf("send to %v: %v", args["to"], rep)
 	}
-	if a, err := accounts.Lookup(b.s.db, args["to"].(string)); err != nil || out["n"] != float64(a.N) {
-		t.Fatalf("send to %v: its number is %v, want %d (%v)", args["to"], out["n"], a.N, err)
+	if a, err := accounts.Lookup(b.s.db, args["to"].(string)); err != nil || rep["n"] != float64(a.N) {
+		t.Fatalf("send to %v: its number is %v, want %d (%v)", args["to"], rep["n"], a.N, err)
 	}
 	return id, int64(dl)
 }

@@ -49,6 +49,7 @@ type ownCall struct {
 	view    taintView       // the one view of this run; taintReader updates it
 	cedar   policy.Decision // Run, or Ask for memory.write and memory.forget
 	opID    string          // of the INTENT: effect's, or rootd's after forward
+	n       int             // rootdReply.N, after forward
 	receipt time.Time
 	after   func(sent bool) // what the handler leaves for when its reply has left, or couldn't
 
@@ -222,7 +223,7 @@ func forward(c *ownCall) (json.RawMessage, *ops.Denial) {
 		log.Printf("task %s %s: rootd: %v", c.t.id, c.o.Name, err)
 		return nil, &d
 	}
-	c.opID = rr.OpID
+	c.opID, c.n = rr.OpID, rr.N
 	return rr.Result, nil
 }
 

@@ -409,25 +409,36 @@ func TestInboxRetireInSend(t *testing.T) {
 }
 
 // #960: the row of a child names the agent that rootd let the send go to. The account that has the name can still be the one of a
-// removed agent, whose teardown failed and which agentboxd has forgotten in a restart. That one is linked to nobody again.
+// removed agent, whose teardown failed and which agentboxd has forgotten in a restart. That one is linked to nobody again, also
+// while the start is on its way, which finds no account of the new agent and fails.
 func TestInboxSendNumber(t *testing.T) {
-	id := ids.New(ids.Task)
+	id, sent := ids.New(ids.Task), make(chan struct{})
 	b := newBusRig(t, func(b *busRig) {
 		b.onSend = func(r map[string]any) []byte {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			up := b.known[r["task"].(string)]
 			b.known[id] = reg{Task: id, Agent: "codex", Chain: append(slices.Clone(up.Chain), "agent:codex"), Trace: up.Trace, Deadline: up.Deadline}
-			return fmt.Appendf(nil, `{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d,"n":4}}`, ids.New(ids.Op), id, up.Deadline)
+			return fmt.Appendf(nil, `{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d},"n":4}`, ids.New(ids.Op), id, up.Deadline)
+		}
+		b.onStart = func(b *busRig, id string) string {
+			<-sent
+			if rep := b.register(id); rep["ok"] != true {
+				return `{"ok":false,"reason":"gate"}`
+			}
+			return okReply
 		}
 	})
 	a := b.human("claude")
 	b.send(a, "codex", "")
-	if got := row(t, b.s, id).Executor; got != "codex#4" {
-		t.Errorf("the task that rootd gives to codex#4 is one of %s", got)
+	r, _ := b.say(a, "codex", "hi", "")
+	close(sent)
+	if got := row(t, b.s, id).Executor; got != "codex#4" || said(r) != "NOT_FOUND_OR_NOT_OWNED cedar" {
+		t.Errorf("the task that rootd gives to codex#4 is one of %s, and a message to codex#2 gets %s", got, said(r))
 	}
-	if r, _ := b.say(a, "codex", "hi", ""); said(r) != "NOT_FOUND_OR_NOT_OWNED cedar" {
-		t.Errorf("a message while the account is still the one of codex#2: %s", said(r))
+	eventually(t, "the end", func() bool { return row(t, b.s, id).Ended != 0 })
+	if got := end(row(t, b.s, id)); got != "failed start_refused" || b.s.Live(id) {
+		t.Errorf("the task ends as %q, and its socket is there: %v", got, b.s.Live(id))
 	}
 }
 

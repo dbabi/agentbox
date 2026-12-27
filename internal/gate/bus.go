@@ -211,14 +211,14 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	var child struct {
 		TaskID   string
 		Deadline int64
-		N        int // the agent's: the account that has its name now can be another one's
 	}
-	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 || child.N == 0 {
-		return nil, c.noStore(c.opID, fmt.Errorf("rootd's answer is no task: %.200s", raw))
+	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 || c.n == 0 {
+		return nil, c.noStore(c.opID, fmt.Errorf("rootd's answer is no task of agent #%d: %.200s", c.n, raw))
 	}
+	// the number of the agent is rootd's: the account that has the name can still be a removed agent's
 	row := bus.Task{ID: child.TaskID, Trace: me.Trace, Chain: append(slices.Clone(me.Chain), "agent:"+send.To), Parent: t.id, Hop: me.Hop + 1,
-		Executor: executor(send.To, uint32(accounts.UIDBase+child.N)), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI, Prompt: prompt(child.TaskID),
-		State: bus.Submitted, Deadline: child.Deadline, Origin: "parent:" + t.id}
+		Executor: executor(send.To, uint32(accounts.UIDBase+c.n)), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI,
+		Prompt: prompt(child.TaskID), State: bus.Submitted, Deadline: child.Deadline, Origin: "parent:" + t.id}
 	err = s.write(func(tx *sql.Tx) error {
 		now, err := bus.Head(tx, t.id) // the end of a task ends the rows below it, so none may come after it
 		if err != nil {

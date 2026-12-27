@@ -76,20 +76,21 @@ func (s *server) busSend(row taskRow, args map[string]any, cedar cedarOutcome, d
 	if rep != nil {
 		return rep
 	}
-	out, rep := s.delegate(o, row, c, tainted, op)
+	sent, rep := s.delegate(o, row, c, tainted, op)
 	if rep != nil {
 		d, _ := rep["denial"].(ops.Denial)
 		s.tasks.auditLater(map[string]any{"type": "RESULT", "opId": op, "status": "failed", "errorCode": d.Code})
 		return rep
 	}
 	go s.tasks.drainAudit()
-	return reply{"ok": true, "opId": op, "result": out}
+	return sent
 }
 
 // delegate is op's transaction: the rules once more, the delegation of a new task id with the parent's taint, the asks it
-// takes from the parent for good, and the RESULT. A refusal or a failure leaves none of them.
-func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op string) (map[string]any, reply) {
-	fail := func(code ops.Code, rule string, err error) (map[string]any, reply) {
+// takes from the parent for good, and the RESULT. A refusal or a failure leaves none of them. The answer to the send has the
+// number of the child's agent beside the result, for agentboxd alone: its row of the child names the agent as <name>#<N>.
+func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op string) (sent, refused reply) {
+	fail := func(code ops.Code, rule string, err error) (reply, reply) {
 		log.Printf("%s %s task %s: no delegation: %v", op, o.Name, row.task, err)
 		return nil, deny(floor(code, "", o.Name), rule)
 	}
@@ -120,8 +121,7 @@ func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op st
 	if err := tx.Commit(); err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
 	}
-	out["n"] = to.N // for agentboxd alone, whose row of the child names its agent as <name>#<N>
-	return out, nil
+	return reply{"ok": true, "opId": op, "result": out, "n": to.N}, nil
 }
 
 // mayStart is the rules of a child (§7 Limits), read through q: the first one that fails is the answer, its numbers in
