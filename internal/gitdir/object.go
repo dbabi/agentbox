@@ -327,7 +327,7 @@ func (o *Objects) Changes(old, new string, visit func(Change) error) error {
 
 // changes compares one directory. dir is its path with a "/" after it, and depth is how many it is in. All that are open share one
 // array for their paths: 2048 names of 4 KiB in each other would take 8 GiB if each had its own.
-func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth, room int, visit func(Change) error) error {
+func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, visit func(Change) error) error {
 	old, new := dirs[0], dirs[1]
 	if depth > maxDepth {
 		return TooMuch(fmt.Sprintf("has directories that are more than %d deep in each other", maxDepth))
@@ -342,10 +342,10 @@ func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth, room int, visit 
 			if err != nil {
 				return err
 			}
-			if size > int64(room) {
+			if size > room {
 				return TooMuch(fmt.Sprintf("has directories whose lists take over %d MiB", maxTrees>>20))
 			}
-			room -= int(size)
+			room -= size
 			trees[i] = tree{b: make([]byte, size), n: len(d.id) / 2}
 			if _, err := io.ReadFull(body{o}, trees[i].b); err != nil {
 				return fmt.Errorf("tree %s: %w", d.id, err)

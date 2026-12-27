@@ -117,7 +117,6 @@ func (s *Server) Open() error {
 	if s.MaxPush <= 0 {
 		s.MaxPush = MaxPushBytes
 	}
-	s.ctlIdle = cmp.Or(s.ctlIdle, 10*time.Minute)
 	db, err := OpenStore(s.Root)
 	if err != nil {
 		return err
@@ -467,6 +466,7 @@ func (s *Server) live(t *task) bool {
 // ServeControl serves svc-git.sock: one JSON line per call, uid 0 only (§2.1). An accept short of a descriptor or
 // kernel memory is retried; any other failure returns, and ends agentbox-git.
 func (s *Server) ServeControl(l net.Listener) error {
+	idle := cmp.Or(s.ctlIdle, 10*time.Minute)
 	for {
 		c, err := broker.AcceptRetry(l, "svc-git.sock")
 		if err != nil {
@@ -480,7 +480,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 			}
 			var o objects
 			defer o.close()
-			c.SetReadDeadline(time.Now().Add(s.ctlIdle))
+			c.SetReadDeadline(time.Now().Add(idle))
 			ctx, lines, hangUp := ctlLines(c)
 			defer hangUp()
 			for line := range lines {
@@ -490,7 +490,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 				if _, err := c.Write(b); err != nil {
 					return
 				}
-				c.SetReadDeadline(time.Now().Add(s.ctlIdle))
+				c.SetReadDeadline(time.Now().Add(idle))
 			}
 		}()
 	}
