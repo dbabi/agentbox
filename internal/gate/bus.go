@@ -422,36 +422,35 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 // what runs below it: a child that hasn't started has only its row, and what a task says after its cancel no longer counts. A
 // cancel only takes rights away, so it waits for nobody. rootd gets the stop until it has it (stopTask). The INTENT is
 // written with the rows and goes out until auditd has it (sendResults), with no taint epochs: they would be old by then. A
-// caller that has ended cancels nothing, though it may run until rootd has stopped it: its row is final, or a revoke has named
-// its end, or its agent is being removed, which ends its context first (retire).
+// caller that has ended cancels nothing (over). A refusal needs no write, however often a task asks for it.
 func busCancel(c *ownCall) (any, *ops.Denial) {
 	s, t := c.s, c.t
 	row, _ := c.item.(*bus.Task)
 	if row == nil {
 		return nil, c.deny(ops.NotFoundOrNotOwned)
 	}
-	if row.Ended != 0 { // for good, so this needs no write, however often the task asks
+	if row.Ended != 0 || s.isNamed(row.ID) {
 		return nil, c.busRefused("not_cancelable")
 	}
 	op := bus.OwnOp{ID: ids.New(ids.Op), Name: c.o.Name, Task: t.id, Done: true}
 	op.Intent, _ = json.Marshal(c.intent(op.ID, c.args, map[string]int64{}))
 	var ended int
-	err := s.write(func(tx *sql.Tx) error {
-		me, err := bus.Head(tx, t.id)
-		if err != nil {
-			return err
-		}
-		if me.Ended != 0 || s.isNamed(t.id) || c.ctx.Err() != nil {
-			return bus.ErrEnded
-		}
-		if ended, err = s.end(tx, row.ID, bus.Canceled, ""); err != nil {
-			return err
-		}
-		if ended == 0 {
-			return errRefused
-		}
-		return bus.PutOp(tx, op)
-	})
+	err := c.over(s.state.Read())
+	if err == nil {
+		err = s.write(func(tx *sql.Tx) error {
+			err := c.over(tx) // it may have ended since
+			if err != nil {
+				return err
+			}
+			if ended, err = s.end(tx, row.ID, bus.Canceled, ""); err != nil {
+				return err
+			}
+			if ended == 0 {
+				return errRefused
+			}
+			return bus.PutOp(tx, op)
+		})
+	}
 	switch {
 	case errors.Is(err, bus.ErrEnded):
 		return nil, c.deny(ops.TaskEnded)
@@ -469,6 +468,16 @@ func busCancel(c *ownCall) (any, *ops.Denial) {
 		}
 	}()
 	return map[string]any{"state": "TASK_STATE_CANCELED"}, nil
+}
+
+// over is bus.ErrEnded if the call's task has ended, though it may run until rootd has stopped it: its row is final, or a
+// revoke has named its end, or its agent is being removed, which ends its context first (retire).
+func (c *ownCall) over(q bus.Row) error {
+	me, err := bus.Head(q, c.t.id)
+	if err == nil && (me.Ended != 0 || c.s.isNamed(c.t.id) || c.ctx.Err() != nil) {
+		return bus.ErrEnded
+	}
+	return err
 }
 
 // ignore is err, but nil for one that is not an error to its caller.
