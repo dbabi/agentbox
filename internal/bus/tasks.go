@@ -208,9 +208,10 @@ func Say(tx *sql.Tx, task, executor string, said Said, tainted bool) (bool, erro
 // Ending is how a task ended: a final state of its row, and why (empty: no reason).
 type Ending struct{ State, Reason string }
 
-// openTree is ?1 and each task below it, those whose row is open, ?1 first. It goes on below a row that is final: a release
-// that ended rows one at a time may have left an open one there.
-const openTree = `WITH RECURSIVE tree(id) AS (VALUES(?1) UNION SELECT tasks.id FROM tree JOIN tasks ON parent_id = tree.id)
+// openTree is ?1 and each task below it whose row is open, ?1 first, and nothing if ?1's own row isn't. It goes on below a row
+// that is final: a release that ended rows one at a time may have left an open one there.
+const openTree = `WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id = ?1 AND ended_at IS NULL
+		UNION SELECT tasks.id FROM tree JOIN tasks ON parent_id = tree.id)
 	SELECT id FROM tree JOIN tasks USING(id) WHERE ended_at IS NULL ORDER BY id <> ?1`
 
 // End ends task's row, and in the same transaction every open row below it, at any depth: what ends a task ends the work that
@@ -219,7 +220,7 @@ const openTree = `WITH RECURSIVE tree(id) AS (VALUES(?1) UNION SELECT tasks.id F
 // is none.
 func End(tx *sql.Tx, task string, ends map[string]Ending) ([]string, error) {
 	open, err := column(tx, openTree, task)
-	if err != nil || len(open) == 0 || open[0] != task {
+	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UnixMilli()

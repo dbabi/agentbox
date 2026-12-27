@@ -212,13 +212,14 @@ func TestPair(t *testing.T) {
 func TestEndTree(t *testing.T) {
 	d := open(t)
 	for _, r := range [][3]string{{"root", "", Working}, {"a", "root", Working}, {"a1", "a", InputRequired}, {"a2", "a", Submitted}, {"a3", "a", Working}, {"done", "a", Working},
-		{"a11", "a1", Working}, {"a111", "a11", Submitted}, {"below done", "done", Working}, {"b", "root", Working}, {"b1", "b", Working}, {"c", "", Working}, {"c1", "c", Working}} {
+		{"a11", "a1", Working}, {"a111", "a11", Submitted}, {"below done", "done", Working}, {"b", "root", Working}, {"b1", "b", Working}, {"c", "", Working}, {"c1", "c", Working},
+		{"old", "", Working}, {"below old", "old", Working}} {
 		put(t, d, Task{ID: r[0], Parent: r[1], Executor: "x#1", OriginatorKind: "agent", OriginatorID: "x#1", State: r[2], Said: text(1)})
 	}
 	const ahead = int64(1) << 42 // the clock has gone back since
 	exec(t, d, `UPDATE tasks SET updated_at = ?`, ahead)
 	exec(t, d, `UPDATE tasks SET executor = NULL, skill = 'go' WHERE id = 'a2'`) // on the board
-	exec(t, d, `UPDATE tasks SET state = 'failed', reason = 'timeout', ended_at = 5 WHERE id = 'done'`)
+	exec(t, d, `UPDATE tasks SET state = 'failed', reason = 'timeout', ended_at = 5 WHERE id IN ('done', 'old')`)
 	all := func() map[string]Task {
 		t.Helper()
 		ids, err := column(d.Read(), `SELECT id FROM tasks`)
@@ -255,7 +256,7 @@ func TestEndTree(t *testing.T) {
 			t.Errorf("%s is %+v, want %+v", id, after[id], r)
 		}
 	}
-	for _, id := range []string{"a", "a1", "done", "none"} {
+	for _, id := range []string{"a", "a1", "done", "old", "none"} {
 		if ended := end(id); len(ended) != 0 {
 			t.Errorf("the end of %q, which has no open row, ended %v", id, ended)
 		}

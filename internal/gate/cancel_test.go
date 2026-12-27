@@ -49,7 +49,9 @@ func TestCancelEnded(t *testing.T) {
 	}
 	b.update(done, done.id, "COMPLETED", artifact("42"))
 	call(t, b.s, failed, post(`{"exit":1,"output":"no","outputLen":2}`))
-	eventually(t, "each of the three is stopped", func() bool { return !b.s.Live(open.id) && !b.s.Live(done.id) && !b.s.Live(failed.id) })
+	eventually(t, "each of the three is stopped, and auditd has the records of the cancel and the update", func() bool {
+		return !b.s.Live(open.id) && !b.s.Live(done.id) && !b.s.Live(failed.id) && len(opRows(t, b.s)) == 0
+	})
 	for id, want := range map[string]string{open.id: "canceled ", done.id: "completed ", failed.id: "failed "} {
 		for _, deadline := range []int64{time.Now().Add(time.Hour).UnixMilli(), 1} {
 			exec(t, b.s, `UPDATE tasks SET deadline = ? WHERE id = ?`, deadline, id)
@@ -343,12 +345,16 @@ func TestCancelBesideSend(t *testing.T) {
 			if said(r) != "ok" || id == "" {
 				t.Fatalf("the send: %s", said(r))
 			}
-			b.Cleanup(func() {
-				if got := end(row(t, b.s, id)); got != "canceled parent_stopped" {
-					t.Errorf("after its start was refused the child is %q", got)
+			eventually(t, "the refused start of the child", func() bool {
+				if row(t, b.s, id).Ended == 0 { // its end comes while rootd has the start
+					return false
 				}
+				_, starting := b.s.starts.Load(id)
+				return !starting
 			})
-			eventually(t, "the end of the child", func() bool { return row(t, b.s, id).Ended != 0 })
+			if got := end(row(t, b.s, id)); got != "canceled parent_stopped" {
+				t.Errorf("after its start was refused the child is %q", got)
+			}
 		})
 	}
 }
