@@ -448,6 +448,9 @@ func busCancel(c *ownCall) (any, *ops.Denial) {
 			if ended == 0 {
 				return errRefused
 			}
+			if s.isNamed(t.id) { // a revoke came since over: its end is first
+				return bus.ErrEnded
+			}
 			return bus.PutOp(tx, op)
 		})
 	}

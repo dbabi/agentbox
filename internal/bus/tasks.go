@@ -209,7 +209,7 @@ func Say(tx *sql.Tx, task, executor string, said Said, tainted bool) (bool, erro
 type Ending struct{ State, Reason string }
 
 // openTree is ?1 and each task below it whose row is open, ?1 first, and nothing if ?1's own row isn't. It goes on below a row
-// that is final: a release that ended rows one at a time may have left an open one there.
+// that is final: an agentboxd from before #957 ended the rows one at a time, and may have left an open one there.
 const openTree = `WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id = ?1 AND ended_at IS NULL
 		UNION SELECT tasks.id FROM tree JOIN tasks ON parent_id = tree.id)
 	SELECT id FROM tree JOIN tasks USING(id) WHERE ended_at IS NULL ORDER BY id <> ?1`

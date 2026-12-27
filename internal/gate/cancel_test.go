@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -31,12 +32,32 @@ func (l *rootdLog) count() int {
 // end is a row's state and reason.
 func end(t bus.Task) string { return t.State + " " + t.Reason }
 
-// hold keeps every other write of state.db waiting until free.
-func (b *busRig) hold() (free func()) {
-	held, done := make(chan struct{}), make(chan struct{})
-	go b.s.state.Write(b.Context(), func(*sql.Tx) error { close(held); <-done; return nil })
-	<-held
-	return func() { close(done) }
+// hold keeps every other write of state.db waiting until free, which first runs last, if there is one, and returns once that
+// write is done.
+func hold(t *testing.T, s *Server, last func(*sql.Tx) error) (free func()) {
+	t.Helper()
+	held, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		held <- s.state.Write(t.Context(), func(tx *sql.Tx) error {
+			held <- nil
+			<-done
+			if last == nil {
+				return nil
+			}
+			return last(tx)
+		})
+	}()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	free = sync.OnceFunc(func() {
+		close(done)
+		if err := <-held; err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(free) // for a test that fails before
+	return free
 }
 
 // #957 (ROW13-21): a task that has ended can't be canceled, whatever ended it, and also after its deadline. The refusal has
@@ -75,7 +96,7 @@ func TestCancelEnded(t *testing.T) {
 			}
 		}
 	}
-	free := b.hold()
+	free := hold(t, b.s, nil)
 	if r := b.cancel(a, open.id); said(r) != "BUS_REFUSED{not_cancelable} gate" {
 		t.Errorf("the cancel of one that has ended, while another write runs: %s", said(r))
 	}
@@ -300,7 +321,7 @@ func TestCancelNamed(t *testing.T) {
 	p := b.child(a, "codex", "")
 	c := b.child(p, "gemini", "")
 	b.s.named(c.id, bus.Ending{State: bus.Failed, Reason: "deadline"})
-	before, sent, free := row(t, b.s, c.id), b.sent.count(), b.hold()
+	before, sent, free := row(t, b.s, c.id), b.sent.count(), hold(t, b.s, nil)
 	if r := b.cancel(p, c.id); said(r) != "BUS_REFUSED{not_cancelable} gate" || !reflect.DeepEqual(row(t, b.s, c.id), before) || b.sent.count() != sent {
 		t.Errorf("a cancel after rootd named the end, while another write runs: %s, the row is %+v, and rootd got %d requests", said(r), row(t, b.s, c.id), b.sent.count()-sent)
 	}
@@ -333,7 +354,7 @@ func TestCancelByEnded(t *testing.T) {
 		return view(holder)
 	}
 	before := row(t, b.s, c.id)
-	free := b.hold()
+	free := hold(t, b.s, nil)
 	for name, by := range map[string]*task{"a completed one": done, "one with a named end": named, "one without a socket": closed} {
 		if r := b.cancel(by, c.id); said(r) != "TASK_ENDED gate" {
 			t.Errorf("the cancel by %s, while another write runs: %s", name, said(r))
@@ -366,10 +387,7 @@ func TestCancelBesideEnd(t *testing.T) {
 					by := b.task(reader, "claude", "", bus.Working, "human:boxadmin")
 					b.task(busItem, "codex", above.id, bus.Working, above.chain...)
 					want := map[string]string{above.id: "working ", reader: "working ", busItem: "working "}
-					held, free, got := make(chan struct{}), make(chan struct{}), make(chan string, 1)
-					go b.s.state.Write(t.Context(), func(tx *sql.Tx) (err error) {
-						close(held)
-						<-free
+					free := hold(t, b.s, func(tx *sql.Tx) (err error) {
 						if final {
 							_, err = b.s.end(tx, c.task, bus.Completed, "")
 						} else {
@@ -377,13 +395,13 @@ func TestCancelBesideEnd(t *testing.T) {
 						}
 						return err
 					})
-					<-held
+					got := make(chan string, 1)
 					go func() { got <- said((&busRig{T: t, s: b.s}).cancel(by, busItem)) }()
 					synctest.Wait()
 					if len(got) != 0 {
-						t.Fatalf("the cancel didn't wait for its turn: %s", <-got)
+						t.Error("the cancel didn't wait for its turn")
 					}
-					close(free)
+					free()
 					if r := <-got; r != c.want {
 						t.Errorf("the cancel: %s, want %s", r, c.want)
 					}
@@ -403,6 +421,34 @@ func TestCancelBesideEnd(t *testing.T) {
 			})
 		}
 	}
+}
+
+// #957: a revoke of the task that asked comes first too if it comes while the cancel writes its rows. That task is below the one
+// that it cancels here: else its own row would have the end that the revoke names, and the row above it a cancel that it asked
+// for after that end.
+func TestCancelRevokedMeanwhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBare(t)
+		a := b.task(ids.New(ids.Task), "claude", "", bus.Working, "human:boxadmin")
+		x := b.task(busItem, "codex", a.id, bus.Working, a.chain...)
+		by := b.task(reader, "claude", x.id, bus.Working, x.chain...)
+		b.s.parts = append(b.s.parts, storePart{ended: func(*sql.Tx, string) error {
+			b.s.named(by.id, bus.Ending{State: bus.Failed, Reason: "deadline"})
+			return nil
+		}})
+		if r := said((&busRig{T: t, s: b.s}).cancel(by, x.id)); r != "TASK_ENDED gate" {
+			t.Errorf("the cancel: %s", r)
+		}
+		synctest.Wait()
+		for _, id := range []string{a.id, x.id, by.id} {
+			if r := end(row(t, b.s, id)); r != "working " {
+				t.Errorf("the row of %s is %q", id, r)
+			}
+		}
+		if b.sent.count() != 0 || len(opRows(t, b.s)) != 0 {
+			t.Errorf("rootd got %v, and the records of %v wait", b.sent.reqs, opRows(t, b.s))
+		}
+	})
 }
 
 // #957: a send beside the cancel of its sender, and rootd says yes both times. If the cancel comes first, there is no child. If
@@ -624,6 +670,7 @@ func TestCancelOwnRecords(t *testing.T) {
 	if err := b.s.write(func(tx *sql.Tx) error { return bus.PutOp(tx, late) }); err != nil {
 		t.Fatal(err)
 	}
+	exec(t, b.s, `UPDATE own_ops SET at = 1`) // the cancel's row can be of the same millisecond
 	var tries atomic.Int32
 	b.l.set(func(rec map[string]any, send func() error) error {
 		if rec["opId"] == late.ID {
