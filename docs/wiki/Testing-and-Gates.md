@@ -41,7 +41,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Image gate (milestones 4 and 7) | `hack/image-gate.sh [install\|checks\|bases\|hub ...]` | Apple Silicon Mac, with internet for the release's own base | not timed separately |
 | Pinned dialing gate (milestone 5) | `hack/dial-gate.sh [install] [release] [checks]` | Apple Silicon Mac | about 11 min, with the `none` install |
 | Proxy gate (milestone 5) | `hack/proxy-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for its test image's build | about 13 min, with the `none` install |
-| Go module cache gate (milestones 5 and 8) | `hack/gocache-gate.sh [install\|release\|checks\|clear ...]` | Apple Silicon Mac, with internet for its test image's build | about 14 min, with the `none` install; `clear` (milestone 8) about @GOCLEAR@ min more |
+| Go module cache gate (milestones 5 and 8) | `hack/gocache-gate.sh [install\|release\|checks\|clear ...]` | Apple Silicon Mac, with internet for its test image's build | about 14 min, with the `none` install; `clear` (milestone 8) about 3 min more |
 | Keys broker gate (milestone 5) | `hack/keys-gate.sh [install\|checks\|apply ...]` | Apple Silicon Mac, with `npm` and internet for the Claude Code, Codex and opencode CLIs, and the first time for the pinned local model | about 8 min for `checks` after the `none` install, and 6 min for `apply` |
 | Git service gate (milestones 5 and 6) | `hack/git-gate.sh [install\|release\|checks\|floor ...]` | Apple Silicon Mac | about 5 min for `checks` after the `none` install |
 | Sign gate (milestone 6) | `hack/sign-gate.sh [install\|release\|checks\|sshsig\|laptop\|heads ...]` | Apple Silicon Mac | not timed separately |
@@ -50,7 +50,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Failure triage gate (milestone 7) | `hack/onfailure-gate.sh [install\|release\|triage ...]` | Apple Silicon Mac | not timed separately |
 | Pending ops gate (milestone 6) | `hack/pending-gate.sh [install\|release\|checks\|recover ...]` | Apple Silicon Mac | not timed separately |
 | Workspace gate (milestone 7) | `hack/workspace-gate.sh [install\|release\|hold\|restore\|phone ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
-| Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|npm\|big\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about @CLEAR@ min, with the `none` install |
+| Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|npm\|big\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 25 min, with the `none` install |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB | about 14 min, with the `none` install |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
 | Witness gate (milestone 6) | `hack/denials-gate.sh [install\|release\|honest\|fake\|records ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
@@ -1345,7 +1345,11 @@ caffeinate -i hack/gocache-gate.sh install clear
 
 `m7-workspace` also has a part after a clear ([Milestone 7 gates](#what-the-milestone-7-gates-prove)).
 
-@RESULTS@
+These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner. Their parts for a clear haven't run on arm64 yet. The 65 checks of the install step are not in these counts:
+
+- `m8-clear`: 122 PASS, 0 FAIL (`gates` run 52070802082 at `709e596`).
+- `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL (run 52075301881 at `ace9fda`).
+- `m7-workspace`: 50 PASS, 0 FAIL (run 52064201708 at `0211d6d`).
 
 Five gates of older milestones check other parts on a box:
 

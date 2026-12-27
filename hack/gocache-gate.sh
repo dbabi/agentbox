@@ -1000,7 +1000,7 @@ n=\$(subvol kq) && echo "before: $I, $U; now: \$n, \$(proxied)" && logged 'cache
   [ -n "$I" ] && [ "\${n%% *}" != "${I%% *}" ] && [ "\${n#* }" = "${I#* }" ] && [ "\$(store kq)" = "0 0 0" ]
 EOF
   box 'btrfs subvolume delete "$AG/kq/gate-snap" >&2' || :
-  stop ka kq
+  stop kq ka
   echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentbox-proxy -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/gocache-gate-clear.txt" 2>&1 || : ;;
 *) die "unknown step $s (install, release, checks or clear)" ;;
 esac; done
