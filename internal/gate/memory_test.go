@@ -1385,6 +1385,20 @@ func TestMemoryQuotes(t *testing.T) {
 		r.s.TaintGet = get
 		os.Remove(r.s.Budgets)
 	}
+	// with no spend left Cedar asks about a bound note, which would then wait without its binding: an owner can forbid that
+	spend := r.s.BudgetLeft
+	r.s.BudgetLeft = func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":0}`), nil }
+	for owner, want := range map[string]string{"": "quarantine tainted", noBare: "deny DENIED_POLICY"} {
+		r.owner(t, owner)
+		args := write("agent/codex", "b")
+		price, _ := quote(codex, "memory.write", args)
+		paid := ops.SubmitCost("memory.write", []byte(params(args)), r.s.call(codex, []byte(req("memory.write", params(args)))))
+		if price != paid || price.Cost+" "+price.Reason != want {
+			t.Errorf("with no spend left, and the owner's policy %q, a note is quoted %v and costs %v, want %s", owner, price, paid, want)
+		}
+	}
+	r.s.BudgetLeft = spend
+	r.owner(t, "")
 	for _, c := range []struct {
 		tk   *task
 		op   string

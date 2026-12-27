@@ -52,7 +52,7 @@ const other = "workspace:claude#2"
 
 // #961 (B-G10.1): the facts of one epoch of a workspace have a number of places. An active one takes a place, also once it has
 // expired, and so does a forgotten one, whoever wrote it. The last place is given in the transaction that stores the fact:
-// without one, it goes into quarantine and has no binding.
+// without one, nothing is stored.
 func TestBoundPlaces(t *testing.T) {
 	s := open(t)
 	for _, set := range [][]func(*Fact){
@@ -72,40 +72,29 @@ func TestBoundPlaces(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		limit int64
-		want  row
-	}{
-		{"the fourth of 4", 4, row{Active, ws, 7, t0.UnixMilli()}},
-		{"the fifth", 4, row{Quarantined, "", 0, t0.UnixMilli()}},
-		{"a limit of 0", 0, row{Quarantined, "", 0, t0.UnixMilli()}},
-	} {
+		want  error
+	}{{"the fourth of 4", 4, nil}, {"the fifth", 4, ErrNoPlace}, {"a limit of 0", 0, ErrNoPlace}} {
 		l.Bound = c.limit
-		f, full, err := s.Put(a(named(c.name), bound(7)), l)
-		if err != nil || full != nil {
-			t.Fatalf("%s: %v, %v", c.name, full, err)
-		}
-		if got := (row{f.State, f.BoundTo, f.BoundEpoch, f.Changed}); got != c.want || rows(t, s)[c.name] != c.want {
-			t.Errorf("%s: Put says %+v, and the row is %+v, want %+v", c.name, got, rows(t, s)[c.name], c.want)
+		full, err := s.Put(a(named(c.name), bound(7)), l)
+		got, stored := rows(t, s)[c.name]
+		if full != nil || err != c.want || stored != (err == nil) || stored && got != (row{Active, ws, 7, t0.UnixMilli()}) {
+			t.Errorf("%s: %v, %v, want %v, and its row is %+v", c.name, full, err, c.want, got)
 		}
 	}
 	count(4)
-	if f, _, err := s.Put(a(named("no binding")), l); err != nil || f.State != Active {
-		t.Errorf("a clean fact beside a limit of 0: %+v, %v", f, err)
+	if full, err := s.Put(a(named("no binding")), l); full != nil || err != nil {
+		t.Errorf("a clean fact beside a limit of 0: %v, %v", full, err)
 	}
 	// two at once for the last place
 	l.Bound = 5
 	var wg sync.WaitGroup
-	states := make([]string, 2)
-	for i := range states {
-		wg.Go(func() {
-			f, _, err := s.Put(a(bound(7), named(fmt.Sprint("racer ", i))), l)
-			if states[i] = f.State; err != nil {
-				t.Error(err)
-			}
-		})
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = s.Put(a(bound(7), named(fmt.Sprint("racer ", i))), l) })
 	}
 	wg.Wait()
-	if slices.Sort(states); !slices.Equal(states, []string{Active, Quarantined}) {
-		t.Errorf("two facts for one place are %q", states)
+	if errs[0] == errs[1] || errs[0] != nil && errs[0] != ErrNoPlace || errs[1] != nil && errs[1] != ErrNoPlace {
+		t.Errorf("two facts for one place: %v", errs)
 	}
 	count(5)
 }

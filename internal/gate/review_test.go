@@ -30,7 +30,7 @@ func (r *memRig) put(t testing.TB, set ...func(*memory.Fact)) memory.Fact {
 	for _, s := range set {
 		s(&f)
 	}
-	if _, full, err := r.s.memory.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30, Bound: 1 << 20}); full != nil || err != nil {
+	if full, err := r.s.memory.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30, Bound: 1 << 20}); full != nil || err != nil {
 		t.Fatal(full, err)
 	}
 	return f

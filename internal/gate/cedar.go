@@ -153,7 +153,8 @@ func (s *Server) priceItem(t *task, o ops.Op, args map[string]any, sn snapshot) 
 
 // authorize is the one submit function: each resource gets one Authorize, and Strictest combines them. del is the task's
 // delegation, for an op that needs one, bound is workspaceBound, and risk is riskEscalated. An input that can't be built is
-// POLICY_ERROR.
+// POLICY_ERROR. A memory.write that Cedar asks about waits, and a fact that waits has no binding, so Cedar decides on it without
+// one too.
 func (s *Server) authorize(t *task, o ops.Op, sn snapshot, rs []policy.Resource, del *policy.Delegation, bound, risk bool) policy.Decision {
 	hop := int64(-1)
 	for _, m := range t.chain {
@@ -173,7 +174,11 @@ func (s *Server) authorize(t *task, o ops.Op, sn snapshot, rs []policy.Resource,
 	for _, r := range rs {
 		ds = append(ds, decide(sn.set, policy.Input{Op: o.Name, Chain: t.chain, Ctx: c, Skills: t.skills, Resource: r, Delegation: del}))
 	}
-	return policy.Strictest(ds...)
+	d := policy.Strictest(ds...)
+	if bound && o.Name == "memory.write" && d.Outcome == policy.Ask {
+		d = policy.Strictest(d, s.authorize(t, o, sn, rs, del, false, risk))
+	}
+	return d
 }
 
 // priceItems is Cedar's outcome for each op an ask.quote prices (§5.2 Quotes) or an ask.batch holds (members, §5.2

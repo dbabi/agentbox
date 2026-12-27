@@ -221,18 +221,20 @@ func used(q bus.Row, author, first, task, workspace string, epoch int64) (u Used
 	return u, err
 }
 
+// ErrNoPlace is Put's answer for a fact whose binding l.Bound others have already.
+var ErrNoPlace = errors.New("the epoch has no place for one more bound fact")
+
 // Put stores f as the newest fact, unless it would pass a limit: then it stores nothing and returns that. It counts again,
-// because two tasks of one agent can write at once. If f has a binding and l.Bound facts have the same, it goes into quarantine
-// without one. The fact that Put returns is the one that it stored.
-func (s *Store) Put(f Fact, l Limits) (Fact, *Cap, error) {
+// because two tasks of one agent can write at once.
+func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
 	db, done, err := s.use()
 	if err != nil {
-		return f, nil, err
+		return nil, err
 	}
 	defer done()
 	meta, err := json.Marshal(f.Meta)
 	if err != nil {
-		return f, nil, err
+		return nil, err
 	}
 	var full *Cap
 	err = db.Write(context.Background(), func(tx *sql.Tx) error {
@@ -244,7 +246,7 @@ func (s *Store) Put(f Fact, l Limits) (Fact, *Cap, error) {
 			return nil
 		}
 		if f.Bound() && u.Bound >= l.Bound {
-			f.State, f.BoundTo, f.BoundEpoch = Quarantined, "", 0
+			return ErrNoPlace
 		}
 		_, err = tx.Exec(`INSERT INTO facts(id, scope, state, taint, author, first, approved_by, expires_at, title, body, meta, created_at, changed_at,
 			ws_subject, ws_epoch) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,0),?,?,?,?,?,nullif(?,''),?)`,
@@ -252,7 +254,7 @@ func (s *Store) Put(f Fact, l Limits) (Fact, *Cap, error) {
 			f.BoundTo, sql.NullInt64{Int64: f.BoundEpoch, Valid: f.Bound()})
 		return err
 	})
-	return f, full, err
+	return full, err
 }
 
 // Forget has f, which Find returned, say that op forgot it. The row stays, and its binding. false: r can't read it any more.

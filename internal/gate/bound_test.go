@@ -25,6 +25,19 @@ import (
 // quarantinedReply is said's word for a write that waits for a person.
 const quarantinedReply = "MEMORY_QUARANTINED gate"
 
+// noBare is an owner's policy by which a tainted task leaves no note that a person would have to review.
+const noBare = `@id("no-bare-notes") forbid(principal, action == Agentbox::Action::"memory.write", resource) when { context.tainted && !context.workspaceBound };`
+
+// owner has agentboxd go by the default policies and by text, which is the owner's.
+func (r *memRig) owner(t *testing.T, text string) {
+	t.Helper()
+	set, err := policy.Load([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.Policy.Store(set)
+}
+
 // subject is what auditd knows now of a subject.
 func (l *ledger) subject(t testing.TB, subject string) audit.SubjectView {
 	t.Helper()
@@ -372,28 +385,35 @@ func TestBoundStep(t *testing.T) {
 	}
 }
 
-// #961: a request that took its view before a clear, and reaches the facts after it, leaves the facts of the next epoch alone.
+// #961: a request goes by the view that it took at its start. If the epoch ends after that, the request gets what it would have got
+// just before, no fact of the next epoch, and it ends no fact of that. The next request has the new view. No task of a box gets that
+// far: a clear waits until none of the agent runs, and a task that ends loses its socket.
 func TestBoundOldView(t *testing.T) {
 	r := newMemRig(t)
 	tk, slow := r.task(t, "claude"), r.task(t, "claude")
 	r.taint(t, "task:"+tk.id)
 	old := r.notes(t, tk, "old")[0]
+	var next memory.Fact
 	get := r.s.TaintGet
 	r.s.TaintGet = func(holder string) ([]byte, error) {
 		b, err := get(holder)
 		if r.s.TaintGet = get; err == nil {
 			r.l.signed(t, "taint.clear")
-			next := r.task(t, "claude")
-			r.taint(t, "task:"+next.id)
-			r.notes(t, next, "new")
+			r.taint(t, ws)
+			next = r.put(t, claudes, tainted, says("new", "kestrel"), func(f *memory.Fact) { // no write by a task, whose own step would end the old one
+				f.State, f.BoundTo, f.BoundEpoch = memory.Active, ws, r.l.subject(t, ws).Epoch
+			})
 		}
 		return b, err
 	}
-	if got := titles(t, r.do(t, slow, "memory.read", map[string]any{"scope": "agent/claude"})); len(got) != 0 {
-		t.Errorf("a read with the view from before the clear gives %q", got) // the old note ended while it waited
-	}
-	if f, o := r.newest(t), r.fact(t, old.ID); f.Title != "new" || f.State != memory.Active || o.State != memory.Quarantined {
-		t.Errorf("the new note is %+v, and the old one %s", f, o.State)
+	for i, want := range []string{"old", "new"} {
+		if got := titles(t, r.do(t, slow, "memory.read", map[string]any{"scope": "agent/claude"})); !slices.Equal(got, []string{want}) {
+			t.Errorf("read %d gives %q, want %q", i, got, want)
+		}
+		state := []string{memory.Active, memory.Quarantined}[i]
+		if o, n := r.fact(t, old.ID), r.fact(t, next.ID); o.State != state || n.State != memory.Active || n.BoundEpoch == o.BoundEpoch {
+			t.Errorf("after read %d the old note is %+v, want it %s, and the new one %+v", i, o, state, n)
+		}
 	}
 }
 
@@ -653,15 +673,26 @@ func TestBoundCap(t *testing.T) {
 // #961: what a tainted task writes and what isn't bound waits for a person, without a binding, and the task learns that it
 // waits. Each case differs in one thing from a write that binds: that one runs before it and after it. The INTENT that auditd has of
 // a write that waits names the task too, not the workspace alone, unless the write was to be bound and auditd's answer was lost. The
-// gate holds a tainted write that isn't bound also where Cedar would let it run.
+// gate holds a tainted write that isn't bound also where Cedar would let it run, and a bound one that Cedar asks about also where
+// it would let the write run without the binding.
+//
+// Under an owner's policy that forbids such notes each case is refused and stores nothing, also where Cedar first let the write run
+// as a bound one.
 func TestBoundNot(t *testing.T) {
 	write, _ := ops.Lookup("memory.write")
-	c := ownCall{t: &task{agent: "claude"}, o: write, args: map[string]any{"scope": "agent/claude"}, view: taintView{tainted: true}, cedar: policy.Decision{Outcome: policy.Run}}
+	c := ownCall{t: &task{agent: "claude", chain: []string{"agent:claude"}}, o: write, args: map[string]any{"scope": "agent/claude"}, view: taintView{tainted: true}, cedar: policy.Decision{Outcome: policy.Run}}
 	if f := c.fate(nil); f.cost != "quarantine" || f.reason != "tainted" {
 		t.Errorf("a tainted write that isn't bound and that Cedar lets run: %+v", f)
 	}
-	custom := `@id("no-bound-notes") forbid(principal, action == Agentbox::Action::"memory.write", resource)
-		when { context.workspaceBound && !context.approved };`
+	s := &Server{Decide: func(_ *policy.Set, in policy.Input) policy.Decision {
+		if in.Ctx.WorkspaceBound {
+			return policy.Decision{Outcome: policy.Ask}
+		}
+		return policy.Decision{Outcome: policy.Run}
+	}}
+	if d := s.authorize(c.t, write, snapshot{view: c.view}, make([]policy.Resource, 1), nil, true, false); d.Outcome != policy.Ask {
+		t.Errorf("a bound write that Cedar asks about, and would let run without the binding: %+v", d)
+	}
 	intent := func(err error, sent bool) func(*testing.T, *memRig, *task) func() {
 		return func(t *testing.T, r *memRig, _ *task) func() {
 			r.l.set(func(rec map[string]any, send func() error) error {
@@ -749,17 +780,11 @@ func TestBoundNot(t *testing.T) {
 			r.s.BudgetLeft = func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":0}`), nil }
 			return func() { r.s.BudgetLeft = budget }
 		}},
-		{"the owner's policy turns bound notes off", "", func(t *testing.T, r *memRig, _ *task) func() {
-			set, err := policy.Load([]byte(custom))
-			if err != nil {
-				t.Fatal(err)
-			}
-			old := r.s.Policy.Swap(set)
-			return func() { r.s.Policy.Store(old) }
-		}},
+		{"the owner's policy asks about bound notes", "", nil},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		test := func(t *testing.T, owner, want string) {
 			r := newMemRig(t)
+			r.owner(t, owner)
 			tk := r.task(t, "claude")
 			r.l.rootd(t, `{"type":"SUBJECT_ADD","task":"task:`+tk.id+`","subject":"task:`+other+`"}`)
 			r.taint(t, ws)
@@ -770,24 +795,83 @@ func TestBoundNot(t *testing.T) {
 			}
 			if c.set != nil {
 				undo = c.set(t, r, tk)
+			} else if c.scope == "" {
+				r.owner(t, owner+`@id("no-bound-notes") forbid(principal, action == Agentbox::Action::"memory.write", resource) when { context.workspaceBound && !context.approved };`)
+				undo = func() { r.owner(t, owner) }
 			}
-			before := len(r.facts(t))
+			var denies []ops.DenyRecord
+			r.s.Deny = func(d ops.DenyRecord) string { denies = append(denies, d); return d.ID }
+			before, intents := len(r.facts(t)), len(r.l.chain(t, "INTENT"))
 			rep := r.write(t, tk, scope, "waits", "kestrel")
 			undo()
-			if said(rep) != quarantinedReply || len(r.facts(t)) != before+1 {
-				t.Fatalf("the write: %s, and %d facts more", said(rep), len(r.facts(t))-before)
+			added, result := 1, "1 [executed]"
+			if want != quarantinedReply {
+				added, result = 0, "1 [failed]"
 			}
-			if f := r.newest(t); f.Title != "waits" || f.State != memory.Quarantined || f.Bound() || !f.Tainted {
-				t.Errorf("the fact is %+v", f)
+			if said(rep) != want || len(r.facts(t)) != before+added {
+				t.Fatalf("the write: %s, want %s, and %d facts more", said(rep), want, len(r.facts(t))-before)
 			}
-			for _, in := range r.l.chain(t, "INTENT") {
+			r.s.sendResults()
+			for _, in := range r.l.chain(t, "INTENT")[intents:] {
 				epochs, _ := in["taintEpochs"].(map[string]any)
-				if in["opId"] == r.newest(t).Meta.OpID && (len(epochs) == 1) != (c.name == "auditd's answer is lost") {
-					t.Errorf("its INTENT names %v", epochs)
+				if in["name"] == "memory.write" && ((len(epochs) == 1) != (c.name == "auditd's answer is lost") || r.l.record(t, in["opId"].(string)) != result) {
+					t.Errorf("its INTENT names %v, and the chain has %s, want %s", epochs, r.l.record(t, in["opId"].(string)), result)
 				}
 			}
+			if f := r.newest(t); added == 1 && (f.Title != "waits" || f.State != memory.Quarantined || f.Bound() || !f.Tainted) {
+				t.Errorf("the fact is %+v", f)
+			}
+			if added == 0 && (len(denies) != 1 || denies[0].By != "cedar" || denies[0].Op != "memory.write" || !strings.Contains(denies[0].Detail, "no-bare-notes")) {
+				t.Errorf("the records of the denial are %+v", denies)
+			}
 			r.notes(t, tk, "after")
-		})
+		}
+		t.Run(c.name, func(t *testing.T) { test(t, "", quarantinedReply) })
+		t.Run(c.name+", and none may wait", func(t *testing.T) { test(t, noBare, "DENIED_POLICY cedar") })
+	}
+}
+
+// #961: under an owner's policy that forbids a tainted task's notes without a binding, the last place of the epoch and an ACK that
+// doesn't come change nothing about that. Of two writes for one place, the one that finds none stores nothing, and its RESULT says
+// why. A clean task's write without an ACK counts as a tainted one's, as always.
+func TestBoundPolicy(t *testing.T) {
+	r := newMemRig(t)
+	r.owner(t, noBare)
+	r.taint(t, ws)
+	a, b := r.task(t, "claude"), r.task(t, "claude")
+	if err := os.WriteFile(r.s.Budgets, []byte("memory.bound_max_per_epoch = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.notes(t, a, "one")
+	all := r.twice(t, req("memory.write", params(map[string]any{"scope": "agent/claude", "title": "race", "body": "b"})), a, b)
+	slices.Sort(all)
+	fs := r.facts(t)
+	if !slices.Equal(all, []string{"DENIED_POLICY cedar", "ok"}) || len(fs) != 2 || fs[1].Title != "race" || !fs[1].Bound() || fs[1].State != memory.Active {
+		t.Errorf("two writes at once for the last place: %q, and the facts %+v", all, fs)
+	}
+	var ends []string
+	for _, res := range r.l.chain(t, "RESULT") {
+		ends = append(ends, fmt.Sprint(res["status"], " ", res["errorCode"]))
+	}
+	slices.Sort(ends)
+	if want := []string{"executed <nil>", "executed <nil>", "failed DENIED_POLICY"}; !slices.Equal(ends, want) || len(opRows(t, r.s)) != 0 {
+		t.Errorf("the RESULTs are %q, want %q, and %v wait", ends, want, opRows(t, r.s))
+	}
+
+	r.l.signed(t, "taint.clear")
+	clean := r.task(t, "claude")
+	r.l.set(func(rec map[string]any, send func() error) error {
+		if rec["type"] == "INTENT" {
+			return audit.ErrNotSent
+		}
+		return send()
+	})
+	if rep := r.write(t, clean, "agent/claude", "clean", "b"); said(rep) != "DENIED_POLICY cedar" || len(r.facts(t)) != 2 {
+		t.Errorf("a clean task's write without an ACK: %s, and the facts %+v", said(rep), r.facts(t))
+	}
+	r.l.set(nil)
+	if rep := r.write(t, clean, "agent/claude", "clean", "b"); said(rep) != "ok" || r.newest(t).Tainted {
+		t.Errorf("a clean task's write: %s, and the fact %+v", said(rep), r.newest(t))
 	}
 }
 
