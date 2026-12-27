@@ -688,8 +688,8 @@ check "A-G12 cache.purge{$A2} on the running proxy empties $A2's store, audited,
   arec INTENT name=cache.purge | grep -q $A2 && arec CACHE event=purge agent=$A2 producer=proxy | grep -q . &&
   task $A1 "curl -sf -o /dev/null http://127.0.0.1:8083/example.com/w/m03/@v/v1.0.0.zip" && T=$(cat $G/last) && [ -z "$(arec CACHE event=fill task=$T)" ]'
 # a fill makes room before its first byte, so its temp file exists from the reply's headers to its end: the replies end
-# slowly (the pseudo zip's few hundred bytes at 100 B/s, m41's 97 KiB at 16 KiB/s), and the kill and the stop land
-# while it exists
+# slowly (the pseudo zip's few hundred bytes at 100 B/s, m41's 97 KiB at 4 KiB/s), and the kill and the stop land
+# while it exists. A box whose disk stalls needs seconds to start a task, to stop one and to take an audit record
 ctl "slow?ms=0&rate=100"
 rm -f $G/last
 task $A1 'curl -s -o /dev/null -m 30 http://127.0.0.1:8083/example.com/pseudo/@v/v0.0.0-20260101000000-abcdefabcdef.zip; true' >/dev/null &
@@ -698,13 +698,14 @@ pp=$(systemctl show -P MainPID agentbox-proxy.service); ls -A $C/$A1/tmp > $G/tm
 for i in $(seq 100); do q=$(systemctl show -P MainPID agentbox-proxy.service); [ "$q" != 0 ] && [ "$q" != "$pp" ] && systemctl is-active -q agentbox-proxy.service && break; sleep 0.1; done; wait $tp
 check "A-G12 the proxy killed mid-fill, its temp file in tmp/ at the SIGKILL: after its restart no temp file, no orphan blob and no row without a blob" '
   cat $G/tmp-at-kill; [ -s $G/tmp-at-kill ] && sleep 1 && consistent $A1'
-ctl "slow?ms=0&rate=16384"
+ctl "slow?ms=0&rate=4096"
 rm -f $WS/$A2/started $G/last
-task $A2 'touch /workspace/started; curl -s -o /dev/null -m 30 http://127.0.0.1:8083/example.com/w/m41/@v/v1.0.0.zip; true' >/dev/null &
-tp=$!; for i in $(seq 100); do ls $C/$A2/tmp 2>/dev/null | grep -q . && break; sleep 0.1; done; T=$(cat $G/last)
+task $A2 'touch /workspace/started; curl -s -o /dev/null -m 60 http://127.0.0.1:8083/example.com/w/m41/@v/v1.0.0.zip; true' >/dev/null &
+tp=$!; for i in $(seq 600); do ls $C/$A2/tmp 2>/dev/null | grep -q . && break; sleep 0.1; done; T=$(cat $G/last)
 ls -A $C/$A2/tmp > $G/tmp-at-revoke 2>/dev/null; $B task stop --task $T >/dev/null; wait $tp
 check "A-G12 a fill whose task is revoked mid-download, its temp file in tmp/ at the stop, inserts no row, and its fill record says failed, gone" '
-  cat $G/tmp-at-revoke; [ -s $G/tmp-at-revoke ] && sleep 5 && arec CACHE event=fill result=failed reason=gone task=$T | grep -q "\"key\": \"go:example.com/w/m41@v1.0.0.zip\"" &&
+  cat $G/tmp-at-revoke; gone() { arec CACHE event=fill result=failed reason=gone task=$T | grep -q "\"key\": \"go:example.com/w/m41@v1.0.0.zip\""; }
+  [ -s $G/tmp-at-revoke ] && for i in $(seq 60); do gone && break; sleep 0.5; done && gone &&
   ! python3 -c "import sqlite3,sys; sys.exit(not sqlite3.connect(\"file:$C/$A2/index.db?mode=ro\", uri=True).execute(\"select 1 from entries where key like \x27%m41%\x27\").fetchone())" && consistent $A2'
 ctl "slow?ms=0&rate=0"
 

@@ -1347,9 +1347,9 @@ caffeinate -i hack/gocache-gate.sh install clear
 
 These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner. Their parts for a clear haven't run on arm64 yet. The 65 checks of the install step are not in these counts:
 
-- `m8-clear`: 122 PASS, 0 FAIL (`gates` run 52070802082 at `709e596`).
+- `m8-clear`: 122 PASS, 0 FAIL (`gates` run 52082107352 at `931f587`).
 - `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL (run 52075301881 at `ace9fda`).
-- `m7-workspace`: 50 PASS, 0 FAIL (run 52064201708 at `0211d6d`).
+- `m7-workspace`: 50 PASS, 0 FAIL (run 52082107352 at `931f587`).
 
 Five gates of older milestones check other parts on a box:
 

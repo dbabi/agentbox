@@ -813,8 +813,11 @@ func TestClearPurge(t *testing.T) {
 		for _, by := range []string{"a clear", "agentbox cache purge"} {
 			r := newClearRig(t)
 			r.proxy = c.proxy
-			was, err := os.Stat(storeOf("claude"))
+			held, err := os.Open(storeOf("claude")) // while it is open, no new store can get its inode number, as it would on ext4
 			must(t, err, os.WriteFile(filepath.Join(storeOf("claude"), "module"), []byte("bytes"), 0o600))
+			defer held.Close()
+			was, err := held.Stat()
+			must(t, err)
 			var stops func()
 			if c.locked {
 				r.s.agentMu.Lock()
