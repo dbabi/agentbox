@@ -1,14 +1,17 @@
 package rootd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"agentbox/internal/budgets"
@@ -42,6 +45,140 @@ func TestAgentRetireSpend(t *testing.T) {
 		!slices.Equal(calls, []string{retire, "os"}) {
 		t.Fatalf("add claude again: %v, calls %q", rep, calls)
 	}
+}
+
+// #1014: rootd asks agentbox-git and agentboxd to clean up after a removed agent until each one has: at its start, with the
+// agent's old number, and never again after that. agentbox status says so meanwhile. An agent.add of the name asks too. No
+// agent.add runs during a call, and while the quota fence is up rootd asks nothing.
+func TestAgentCleanup(t *testing.T) {
+	g, _ := agentRig(t)
+	s := g.s
+	var asked []string
+	down := map[string]error{}
+	ask := func(svc string, req map[string]any) (map[string]any, error) {
+		asked = append(asked, fmt.Sprint(svc, " ", req["agent"], "#", req["n"]))
+		if s.agentOpMu.TryLock() {
+			s.agentOpMu.Unlock()
+			t.Errorf("%s is asked while an agent.add could take the name", svc)
+		}
+		return map[string]any{"ok": down[svc] == nil}, down[svc]
+	}
+	s.tasks.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
+		if svc == "gate" && req["call"] == "agent.retire" {
+			return ask(svc, req)
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "agent.retire" {
+			return ask("git", m)
+		}
+		return g.fakeGit(m)
+	}
+	start := func(want ...string) { // rootd's, as far as its first round
+		t.Helper()
+		asked = nil
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.cleanupLoop(ctx)
+		if !slices.Equal(asked, want) {
+			t.Errorf("rootd's start asks %q, want %q", asked, want)
+		}
+	}
+	status := func(want string) {
+		t.Helper()
+		st := s.cleanupStatus()
+		if got := regexp.MustCompile(`removed 20[0-9-]{8}T[0-9:]{8}Z`).ReplaceAllString(fmt.Sprint(st), "removed @"); got != want {
+			t.Errorf("agentbox status: %s\nwant %s", got, want)
+		}
+	}
+	status("map[]")
+	start()
+
+	down["gate"], down["git"] = errors.New("memory.db is damaged"), errors.New("connect: connection refused")
+	s.removed = make(chan struct{}, 1)
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != false || !slices.Equal(asked, []string{"git claude#1", "gate claude#1"}) || len(s.removed) != 1 {
+		t.Fatalf("remove: %v, asked %q, %d word to the loop", rep, asked, len(s.removed))
+	}
+	const both = "removed @, but the git service has not moved its repos away, and agentboxd has not deleted its facts; rootd tries again within a day"
+	status("map[claude#1:" + both + "]")
+	start("git claude#1", "gate claude#1")
+	s.fenced.Store(true)
+	start()
+	s.fenced.Store(false)
+	delete(down, "git")
+	start("git claude#1", "gate claude#1")
+	status("map[claude#1:removed @, but agentboxd has not deleted its facts; rootd tries again within a day]")
+	start("gate claude#1")
+	delete(down, "gate")
+	start("gate claude#1")
+	status("map[]")
+	start()
+
+	// a second agent of the name, whose removal fails in the git service alone. The add of a third does what is left
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 2 {
+		t.Fatalf("add claude again: %v", rep)
+	}
+	start()
+	down["git"] = errors.New("no room")
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != false { // the loop hasn't read its first word yet
+		t.Fatalf("remove with no git service: %v", rep)
+	}
+	status("map[claude#2:removed @, but the git service has not moved its repos away; rootd tries again within a day]")
+	start("git claude#2")
+	delete(down, "git")
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 3 {
+		t.Fatalf("add claude a third time: %v", rep)
+	}
+	status("map[]")
+	start()
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != true {
+		t.Fatalf("remove: %v", rep)
+	}
+	status("map[]")
+	start()
+	if _, err := s.db.Exec(`DROP TABLE agent_cleanup`); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.cleanupStatus(); len(st) != 1 || st["error"] == "" {
+		t.Errorf("a list that can't be read: %v", st)
+	}
+}
+
+// #1014: how often rootd asks: at its start, after a minute, then each time after twice as long, up to a day. A removal
+// starts that from the minute again.
+func TestCleanupLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(`INSERT INTO agent_cleanup VALUES(7, 'claude', 'gate', 0)`); err != nil {
+			t.Fatal(err)
+		}
+		var at []int // minutes
+		t0 := time.Now()
+		s := &server{db: db, removed: make(chan struct{}, 1), tasks: &tasks{cfg: TaskConfig{Svc: func(string, map[string]any) (map[string]any, error) {
+			at = append(at, int(time.Since(t0)/time.Minute))
+			return nil, ErrNoSvc
+		}}}}
+		ctx, cancel := context.WithCancel(t.Context())
+		go s.cleanupLoop(ctx)
+		time.Sleep(4 * day)
+		synctest.Wait()
+		if want := []int{0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 2047 + 1440, 2047 + 2*1440}; !slices.Equal(at, want) {
+			t.Errorf("asked after %v minutes, want %v", at, want)
+		}
+		at, t0 = nil, time.Now()
+		s.removed <- struct{}{}
+		time.Sleep(8 * time.Minute)
+		cancel()
+		synctest.Wait()
+		if want := []int{1, 3, 7}; !slices.Equal(at, want) {
+			t.Errorf("asked %v minutes after a removal, want %v", at, want)
+		}
+	})
 }
 
 // #1013: what a removed agent sent to other agents ends with it, before agentbox-keys books its spend: it would go on with

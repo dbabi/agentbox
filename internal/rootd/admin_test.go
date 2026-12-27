@@ -482,7 +482,8 @@ func TestAuditExport(t *testing.T) {
 // triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
 // adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
 // adds the kernel's. #951 adds each agent's taint, once the box has an agent.
-// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed.
+// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed. #1014 adds the removed agents that
+// aren't cleaned up after yet, if there are any.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -508,7 +509,13 @@ func TestStatusReply(t *testing.T) {
 	if _, err := accounts.Add(db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"]) != "map[claude:unknown: auditd doesn't answer]" || rep["decide"] == nil {
+	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"]) != "map[claude:unknown: auditd doesn't answer]" || rep["decide"] == nil || rep["cleanup"] != nil {
 		t.Errorf("status with an agent and no auditd: %v", rep)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_cleanup VALUES(1, 'claude', 'git', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if rep := s.admin(request{Op: "status"}, peer{}); !strings.Contains(fmt.Sprint(rep["cleanup"]), "claude#1:removed 1970-01-01T00:00:00Z, but the git service") {
+		t.Errorf("status with a clean-up that isn't done: %v", rep)
 	}
 }

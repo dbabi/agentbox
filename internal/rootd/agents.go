@@ -108,8 +108,12 @@ func (s *server) agentOp(r request) reply {
 			oerr = fmt.Errorf("%v; the agent is retired, so agent remove can't retry the teardown: systemctl start %s, any later agent add or remove, or a reboot redoes it",
 				oerr, accounts.Unit)
 		}
-		// the repos move and the tasks' rows go once the OS half has killed the agent's tasks
-		err = errors.Join(lerr, oerr, s.gitRetire(a), s.gateRetire(a))
+		// the repos move and the tasks' rows go once the OS half has killed the agent's tasks. cleanupLoop does what fails here
+		err = errors.Join(lerr, oerr, s.cleanup(a, "git"), s.cleanup(a, "gate"))
+		select {
+		case s.removed <- struct{}{}:
+		default:
+		}
 		// and the spend moves once what they sent to other agents has ended too, so none of it reserves after it
 		if serr := s.stopRemoved(a); serr != nil {
 			err = errors.Join(err, serr)
@@ -169,7 +173,8 @@ func (s *server) retire(name string) (ag accounts.Agent, apps []accounts.App, er
 // policies go, and so does its cache alert window (#471), the triage setting that names it with the triage rows no
 // task started yet (#755), the delegations to it that no task has started (#953), what rootd.db holds of its apps
 // (dropApps), its workbench images (#758) and its last devcontainer import (#132), and its open asks end denied, as a
-// task's do when it ends other than completed (§4.2 step 6).
+// task's do when it ends other than completed (§4.2 step 6). Its rows in agent_cleanup stay until both services have cleaned
+// up after it (#1014).
 func retireRows(name string) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
 		if err := dropApps(tx, `owner=?1`, name); err != nil {
@@ -193,6 +198,10 @@ func retireRows(name string) func(*sql.Tx) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM delegations WHERE executor=? AND NOT EXISTS(SELECT 1 FROM task_registry t WHERE t.task=delegations.task)`, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO agent_cleanup(n, name, svc, since) SELECT n, name, column1, retired_at FROM (VALUES('git'),('gate')),
+			(SELECT n, name, retired_at FROM ids WHERE kind='agent' AND name=? ORDER BY n DESC LIMIT 1)`, name); err != nil {
 			return err
 		}
 		return settle(tx, final{state: "denied", reason: ops.TaskEnded.String()}, `agent=:agent AND state IN ('pending','approved')`, sql.Named("agent", name))
@@ -244,7 +253,7 @@ func (s *server) gitRetire(a accounts.Agent) error {
 	to := "git/" + git.RetiredName(a.Name, a.N)
 	rep, err := s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
 	if err != nil {
-		return fmt.Errorf("git/%s was not moved to %s: %v; the next agent add %s moves it first, and is refused while it can't", a.Name, to, err, a.Name)
+		return fmt.Errorf("git/%s was not moved to %s: %v; rootd tries again within a day, and so does the next agent add %s, which is refused while it can't", a.Name, to, err, a.Name)
 	}
 	if rep["moved"] == true {
 		log.Printf("agent %s (n %d): agentbox-git moved git/%s to %s", a.Name, a.N, a.Name, to)
@@ -253,7 +262,7 @@ func (s *server) gitRetire(a accounts.Agent) error {
 }
 
 // gateRetire has agentboxd end removed agent a's open tasks in its own databases (agent.retire, #950), so none of them
-// waits for an agent that is gone.
+// waits for an agent that is gone, and delete its facts (#34).
 func (s *server) gateRetire(a accounts.Agent) error {
 	if s.tasks == nil || s.tasks.cfg.Svc == nil {
 		return nil
@@ -263,7 +272,7 @@ func (s *server) gateRetire(a accounts.Agent) error {
 		err = fmt.Errorf("%v", rep["error"])
 	}
 	if err != nil {
-		return fmt.Errorf("agentboxd did not end the tasks of %s#%d: %v; the next agent add %s asks it again, and is refused while it can't", a.Name, a.N, err, a.Name)
+		return fmt.Errorf("agentboxd did not end the tasks of %s#%d and delete its facts: %v; rootd asks again within a day, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
 	}
 	return nil
 }
@@ -295,7 +304,7 @@ func (s *server) leftovers(name string) error {
 		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
 	}
 	s.keysRetire(old)
-	return errors.Join(s.gitRetire(old), s.gateRetire(old))
+	return errors.Join(s.cleanup(old, "git"), s.cleanup(old, "gate"))
 }
 
 // stopRemoved ends what still runs of removed agent a: its own tasks, whose units the OS half has ended, each with its
