@@ -33,8 +33,8 @@ const (
 // cmdKeys is agentbox-keys.service (§2, §6.3, #108): the LLM broker. svc-keys.sock comes from its .socket unit; on
 // rootd's register it binds the task's keys.sock in the dir rootd made, and at start it rebinds rootd's live tasks, so
 // a running task survives a keys restart (§2.1), the restart a secret.set makes. rootd's budget.left there reads the
-// spend a task's agent and trace have left, Cedar's budgetLeftCents (#348), and its agent.retire books a removed
-// agent's spend to <name>#<N>, so a new agent of the name starts its day with none (#480).
+// spend a trace and the agent that pays for it have left, Cedar's budgetLeftCents (#348), and its agent.retire books a
+// removed agent's spend to <name>#<N>, so a new agent of the name starts its day with none (#480).
 func cmdKeys(args []string) error {
 	if err := hookGuard("keys"); err != nil {
 		return err

@@ -1197,8 +1197,10 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   So keys allows code execution only beside one of those.
 - It strips the client's auth and adds the real key. Only an interactive session on [your own Claude login](#your-own-claude-login) sends its own, and gets no key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
-- Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
-  The daily cap is split among the agents, and each agent is refused only past its own share.
+- Before it forwards a request, it reserves the worst-case cost against a daily share and the task's trace budget.
+  The daily cap is split among the agents, so each agent has a share of its own.
+  A task uses the share of the first agent in its chain.
+  So an agent that sends work to another pays for it, and can't use up the other's share.
   Adding or removing an agent, or changing the day cap or a share, splits the cap again.
   A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.
@@ -1438,6 +1440,7 @@ agentboxd limits what agents write. You can change these three in the box's `bud
 | `bus.keep_days` | 7 | The days that the prompt and the answer of any task stay after its end |
 
 The first two count separately for each agent at the start of a chain.
+[What the models cost](#the-keys-broker) counts for that first agent alone.
 So what others send to an agent uses up nothing of its own.
 
 ### What you see of it

@@ -2,6 +2,7 @@ package keys
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -70,9 +71,19 @@ func dayOf(t time.Time) int64 { return t.UTC().UnixMilli() / 86_400_000 }
 // NextDay is when the agent's day share resets: the next 00:00 UTC.
 func NextDay(t time.Time) time.Time { return time.UnixMilli((dayOf(t) + 1) * 86_400_000).UTC() }
 
-// Reserve books nanos for id against the agent's day, the trace and the box day, all in one transaction, or refuses
-// with *Over and books nothing. Only the caller's own share and trace decide its refusal (§6.3), unless the box
-// backstop trips.
+// Payer is the agent that pays for the work of trace (#1013): first, the first agent in the chain of its tasks. Once that
+// agent is removed it is <first>#<n> (Retire), so what still runs of its work costs no new agent of the name.
+func (l *Ledger) Payer(first, trace string) (string, error) {
+	err := l.db.QueryRow(`SELECT agent FROM spend WHERE trace = ? LIMIT 1`, trace).Scan(&first)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return first, err
+}
+
+// Reserve books nanos for id against the day of agent, the one that pays, the trace and the box day, all in one
+// transaction, or refuses with *Over and books nothing. Only the payer's share and the trace decide its refusal (§6.3),
+// unless the box backstop trips.
 func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim Limits, now time.Time) error {
 	tx, err := l.db.Begin()
 	if err != nil {

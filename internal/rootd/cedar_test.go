@@ -534,9 +534,10 @@ func TestCedarAskSameP(t *testing.T) {
 
 var reTime = regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z`)
 
-// #348: rootd.sock budget.left{task} asks agentbox-keys, on svc-keys.sock, for the live task's agent and trace, and
-// answers its whole cents exactly, MaxInt64 included. A task with no live row, and a keys that refuses, can't be
-// reached or doesn't answer within budgetWait, each get a refusal, which agentboxd counts as 0.
+// #348: rootd.sock budget.left{task} asks agentbox-keys, on svc-keys.sock, for the live task's trace and the first agent of
+// its chain, which pays (#1013), and answers its whole cents exactly, MaxInt64 included. A task with no live row or a chain
+// that names no agent, and a keys that refuses, can't be reached or doesn't answer within budgetWait, each get a refusal,
+// which agentboxd counts as 0.
 func TestCedarBudgetLeft(t *testing.T) {
 	g := newGitRig(t)
 	dir, err := os.MkdirTemp("/tmp", "rd") // short: a socket path holds 104 bytes on macOS
@@ -595,6 +596,27 @@ func TestCedarBudgetLeft(t *testing.T) {
 	}
 	if got := left(ids.New(ids.Task)); got != `false "task_ended"` {
 		t.Errorf("no live row: %s", got)
+	}
+	asked = nil
+	for _, c := range []struct{ chain, want, asks string }{
+		{`["human:ann","agent:claude","agent:codex","agent:helper"]`, "true 1992", "[claude " + trace + "]"},
+		{`["agent:codex","agent:claude"]`, "true 1992", "[codex " + trace + "]"},
+		{`["human:ann"]`, `false "unavailable"`, "[]"},
+		{`["agent:claude","x"]`, `false "unavailable"`, "[]"},
+	} {
+		child := ids.New(ids.Task)
+		if _, err := g.s.db.Exec(`INSERT INTO task_registry(task, parent, agent, uid, chain, origin, trace, deadline, asks_budget)
+			SELECT ?, task, 'helper', uid, ?, 'parent:' || task, trace, deadline, 0 FROM task_registry WHERE task=?`, child, c.chain, g.task); err != nil {
+			t.Fatal(err)
+		}
+		set(keys.Limits{Trace: keys.Cents(2000)}, false)
+		if got := left(child); got != c.want || fmt.Sprint(asked) != c.asks {
+			t.Errorf("chain %s: %s, asked %v; want %s, %s", c.chain, got, asked, c.want, c.asks)
+		}
+		set(keys.Limits{}, false)
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
 	}
 	// #26 (C-G7): agentboxd asks before it forwards a task op, so a write that holds rootd.db's one writer, another
 	// request's commit, doesn't hold the answer back: the row comes from the read pool

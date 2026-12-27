@@ -1,6 +1,6 @@
 // Package keys is agentbox-keys (ARCHITECTURE.md §6.3, §4.3): the LLM broker. Each task reaches it on its own
 // keys.sock (internal/broker) with a placeholder key, its canary (#105). keys checks each request against a closed
-// schema, reserves its worst-case price against the agent's day share and the task's trace, audits it, swaps in the
+// schema, reserves its worst-case price against an agent's day share and the task's trace, audits it, swaps in the
 // real key and sends it to the vendor over pinned dialing. On the way back it strips what only the box may say, turns
 // an auth failure into its own denial, and refuses any reply that carries the key back (#18). An attach session may
 // bring its person's own Claude login instead (#370, login.go): it goes to Anthropic in place of the key, unmetered.
@@ -441,13 +441,26 @@ func (s *Server) allowed(f string) bool {
 	return s.ServerTools != nil && slices.Contains(s.ServerTools(), f)
 }
 
-// reserve books the request against its caps (§6.3), or refuses it with KEYS_BUDGET: agent (the agent's own day
-// share, which resets at 00:00 UTC) or trace. A box backstop hit has no what, and alerts.
+// payer is the agent whose day share pays for the work of trace, and the caps of a request of it now (§6.3). first is the
+// first agent in the chain of the trace's tasks: the one that a person or rootd started, so no agent uses up another's
+// share with the work that it sends (#1013).
+func (s *Server) payer(first, trace string) (agent string, lim Limits, err error) {
+	if agent, err = s.Ledger.Payer(first, trace); err == nil {
+		lim, err = s.Limits(agent)
+	}
+	return agent, lim, err
+}
+
+// reserve books the request against its caps (§6.3), or refuses it with KEYS_BUDGET: agent (the payer's day share,
+// which resets at 00:00 UTC) or trace. A box backstop hit has no what, and alerts.
 func (s *Server) reserve(w http.ResponseWriter, t *broker.Task, id, model string, nanos int64) bool {
-	now := s.now()
-	lim, err := s.Limits(t.Agent)
+	now, first := s.now(), t.Agent
+	if as := resolve.ChainAgents(t.Chain); len(as) > 0 {
+		first = as[0]
+	}
+	payer, lim, err := s.payer(first, t.Trace)
 	if err == nil {
-		err = s.Ledger.Reserve(id, t.Agent, t.Trace, t.ID, model, nanos, lim, now)
+		err = s.Ledger.Reserve(id, payer, t.Trace, t.ID, model, nanos, lim, now)
 	}
 	var over *Over
 	switch {
@@ -459,7 +472,7 @@ func (s *Server) reserve(w http.ResponseWriter, t *broker.Task, id, model string
 		}
 		if what == "box" {
 			what = ""
-			log.Printf("ALERT keys: the box day cap stopped task %s of agent %s, below its own share", t.ID, t.Agent)
+			log.Printf("ALERT keys: the box day cap stopped task %s of agent %s, below the day share of %s", t.ID, t.Agent, payer)
 			go s.Audit(map[string]any{"type": "ALERT", "source": "keys", "reason": "box_backstop", "task": t.ID, "agent": t.Agent})
 		}
 		d := ops.Deny(ops.KeysBudget, what, sl)
@@ -473,14 +486,14 @@ func (s *Server) reserve(w http.ResponseWriter, t *broker.Task, id, model string
 	return true
 }
 
-// BudgetLeft answers rootd's budget.left{agent, trace} on svc-keys.sock (§6.3): what the agent's day share and the trace
-// have left, in whole cents (Ledger.Left), against the caps a request of the agent's would meet now.
+// BudgetLeft answers rootd's budget.left{agent, trace} on svc-keys.sock (§6.3): what the day share of agent, the first in
+// the trace's chain, and the trace have left, in whole cents (Ledger.Left), against the caps a request would meet now.
 func (s *Server) BudgetLeft(agent, trace string) (int64, error) {
-	lim, err := s.Limits(agent)
+	payer, lim, err := s.payer(agent, trace)
 	if err != nil {
 		return 0, err
 	}
-	return s.Ledger.Left(agent, trace, lim, s.now())
+	return s.Ledger.Left(payer, trace, lim, s.now())
 }
 
 // forwardHeaders are the client headers keys passes on, besides its own auth: the API version, the checked betas, and
