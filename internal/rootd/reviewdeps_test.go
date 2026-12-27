@@ -647,6 +647,26 @@ func TestReviewPackagesGetTheRest(t *testing.T) {
 	}
 }
 
+// #955: once a package has given up its lines, and its text with them, the longest text that is left is still the first to go.
+func TestReviewLongestTextGoesFirst(t *testing.T) {
+	base := treeOf(t, map[string]string{"node_modules/a/same.js": "", "node_modules/b/same.js": "", "node_modules/c/same.js": ""})
+	snap := copied(t, base)
+	for rel, n := range map[string]int{"a/0.js": 100, "b/1.js": 1, "b/2.js": 50, "c/1.js": 40, "c/2.js": 40, "c/3.js": 40} {
+		putIn(t, snap, "node_modules/"+rel, strings.Repeat("x", n)+"\n")
+	}
+	must(t, os.Symlink(strings.Repeat("x", 1000), snap+"/node_modules/a/link")) // so the lines of a are enough for the rest
+	l := reviewLimit(t)
+	if _, _, err := reviewOf(t, l, base, snap); err != nil {
+		t.Fatal(err)
+	}
+	l.Lines = wsfs.MaxLines - l.Lines - 2*(len("add mode 0644, 41 bytes: node_modules/c/2.js\n")+64+192) - 1 // they run out at c/1.js
+	lower(t, &reviewText, 5*len("    @@ -0,0 +1,1 @@\n    +\n")+1+50+3*40-1)                                 // at c/3.js, for b and c alone
+	_, page, err := reviewOf(t, l, base, snap)
+	if err != nil || strings.Count(page, ", content not shown: ") != 1 || !strings.Contains(page, ", content not shown: node_modules/b/2.js\n") || !strings.Contains(page, "\n2 added, 2 files not shown, ") {
+		t.Errorf("%v\n%s", err, page)
+	}
+}
+
 // #955: a hole takes no room on the disk, so a task can make files whose sizes add up to more than an int64 holds. Two sides of one
 // are too large to read, and the bytes of a package are then the most that fits.
 func TestReviewHolesAddUp(t *testing.T) {
@@ -860,23 +880,24 @@ func TestReviewPlantedVenv(t *testing.T) {
 	}
 }
 
-// #955: the approval lists the project's own paths before those of the packages, so what its 1 MiB cuts are the packages'.
+// #955: the approval lists the project's own paths before those of the packages, so what its 1 MiB cuts are the packages'. A new
+// directory of the project's is one line, which waits for all that is in it: it comes before them too.
 func TestReviewApprovalCutsPackages(t *testing.T) {
 	deep := "node_modules/a/" + strings.Repeat(strings.Repeat("d", 200)+"/", 4) // a path of 800 bytes, so 1,400 of them are enough
-	base := treeOf(t, map[string]string{deep + "same": "", "zz.txt": "one\n"})
+	base := treeOf(t, map[string]string{deep + "same": ""})
 	snap := copied(t, base)
 	const many = 1400
 	for i := range many {
 		must(t, os.Symlink("x", filepath.Join(snap, deep, fmt.Sprintf("%05d", i))))
 	}
-	putIn(t, snap, "zz.txt", "two\n")
+	putIn(t, snap, "zz/new.txt", "new\n")
 	p, _, err := reviewOf(t, reviewLimit(t), base, snap)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(p.diff, "\n")
 	n := len(lines) - 1
-	if lines[0] != "change zz.txt" || lines[1] != "add "+deep+"00000" || lines[n] != fmt.Sprintf("and %d more lines, not shown: the diff stops at 1 MiB", many+1-n) || len(p.diff) > maxDiff || n < 1200 {
+	if lines[0] != "add 2 entries: zz/" || lines[1] != "add "+deep+"00000" || lines[n] != fmt.Sprintf("and %d more lines, not shown: the diff stops at 1 MiB", many+1-n) || len(p.diff) > maxDiff || n < 1200 {
 		t.Errorf("%d bytes, %d lines: %.40q, %.40q ... %q", len(p.diff), n, lines[0], lines[1], lines[n])
 	}
 }
