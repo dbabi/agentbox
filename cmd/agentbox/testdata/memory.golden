@@ -326,3 +326,8 @@ pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "failed", reason "EFFECT_FAILED", next ""
 nothing changed; agentboxd's journal says why
 ...
 
+$ agentbox pending get --id pnd_01M90Q8680Y1Y2C05BDH67YDBZ
+pnd_01M90Q8680Y1Y2C05BDH67YDBZ: state "failed", reason "EFFECT_FAILED", next ""
+nothing was deleted: \u{001B}[2J\u{000A}state executed
+...
+

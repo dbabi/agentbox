@@ -522,20 +522,17 @@ func (s *server) dropReviews(purge, fact string) *reviewRefusal {
 	reviews := func(states string) ([]string, error) {
 		return s.pendingRows(`state IN (`+states+`) AND json_extract(op, '$.name') = 'memory.review' AND json_extract(op, '$.args.factId') = ?`, fact)
 	}
-	runs, err := reviews(`'executing'`)
-	if err == nil && len(runs) == 0 {
-		var open []string
-		open, err = reviews(`'pending','approved'`)
-		for _, id := range open {
-			if rep := s.pendingDeny(request{ID: id}, "the purge "+purge+" of its fact"); rep["ok"] != true {
-				log.Printf("pending %s: %v", id, rep["error"])
-			}
+	open, err := reviews(`'pending','approved'`)
+	for _, id := range open {
+		if rep := s.pendingDeny(request{ID: id}, "the purge "+purge+" of its fact"); rep["ok"] != true {
+			log.Printf("pending %s: %v", id, rep["error"])
 		}
 	}
+	var left []string
 	if err == nil {
-		runs, err = reviews(`'pending','approved','executing'`)
+		left, err = reviews(`'pending','approved','executing'`)
 	}
-	if err == nil && len(runs) == 0 {
+	if err == nil && len(left) == 0 {
 		err = bus.Truncate("rootd.db", s.db)
 	}
 	switch {
@@ -543,8 +540,8 @@ func (s *server) dropReviews(purge, fact string) *reviewRefusal {
 		return &reviewRefusal{ops.Busy.String(), "nothing was deleted: another process uses rootd.db; try again"}
 	case err != nil:
 		return &reviewRefusal{ops.EffectFailed.String(), "nothing was deleted: " + err.Error()}
-	case len(runs) > 0:
-		return &reviewRefusal{ops.Busy.String(), "nothing was deleted: the review " + runs[0] + " of this fact isn't over; try again in a minute"}
+	case len(left) > 0:
+		return &reviewRefusal{ops.Busy.String(), "nothing was deleted: the review " + left[0] + " of this fact isn't over; try again in a minute"}
 	}
 	return nil
 }

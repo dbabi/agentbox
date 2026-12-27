@@ -448,7 +448,8 @@ func TestFactRecords(t *testing.T) {
 }
 
 // #958: a decision that the fact doesn't allow changes nothing, and a word with its sentence says why: at once, or, when the fact
-// changes between the approval and its signature, in the row and in pending.get.
+// changes between the approval and its signature, in the row and in pending.get. The removal of an agent ends the approval of a note
+// for it, and no other. With no ACK of a tainted fact's TAINT nothing is released.
 func TestFactRefusals(t *testing.T) {
 	x := newFactRig(t)
 	other := func(r request, set func(*request)) request { set(&r); return r }
@@ -543,6 +544,28 @@ func TestFactRefusals(t *testing.T) {
 			t.Errorf("%s: the fact is %s", c.what, got)
 		}
 	}
+
+	note, site := x.pend(t, release(x.put(t, factIn("agent/codex"), func(f *memory.Fact) { f.Author = "claude#1" }))), x.pend(t, release(x.put(t)))
+	if _, err := accounts.Retire(x.s.db, "codex", time.Now(), retireRows("codex")); err != nil {
+		t.Fatal(err)
+	}
+	if got, other := x.end(note), x.end(site); got != "denied TASK_ENDED: <nil>" || !strings.HasPrefix(other, "pending") {
+		t.Errorf("codex is removed: the approval of a note for it is %s, and that of a project's fact %s", got, other)
+	}
+
+	x.s.audit = func(r map[string]any) error {
+		if r["type"] == "TAINT" {
+			return errors.New("connection refused")
+		}
+		return ack(r)
+	}
+	id := x.pend(t, release(f))
+	x.approve(t, id)
+	x.s.audit = ack
+	if got := x.end(id); got != "failed AUDIT_UNAVAILABLE: nothing was released: auditd didn't ACK that the fact is tainted: connection refused" ||
+		x.records(id, f.ID) != "INTENT RESULT:failed" || x.calls() != "" || x.row(f.ID) != "project/site quarantined 1 - -" {
+		t.Errorf("a release with no ACK of its TAINT: %s, the records %s, the fact %s", got, x.records(id, f.ID), x.row(f.ID))
+	}
 }
 
 // sql changes memory.db as an accident or a later release would.
@@ -592,6 +615,19 @@ func TestFactSignature(t *testing.T) {
 		if rep := x.op(op, args); rep["ok"] == true || x.calls() != "" || x.rows() != 4 {
 			t.Errorf("a task that sends %s gets %v", op, rep)
 		}
+	}
+
+	// if a passkey's approval ever got as far as a release's effect, that would still refuse it
+	f, free := x.put(t), x.hold(t)
+	id := x.pend(t, release(f))
+	x.approveOnly(t, x.key, id)
+	if _, err := x.s.db.Exec(`UPDATE pending SET signer = ? WHERE id = ?`, "boxadmin:pk:"+sha(string(key.CredID)), id); err != nil {
+		t.Fatal(err)
+	}
+	free()
+	x.wait()
+	if got := x.end(id); got != "failed EFFECT_FAILED: nothing changed: only a signature on the laptop releases a fact" || x.calls() != "" || x.row(f.ID) != "project/site quarantined 1 - -" {
+		t.Errorf("a row with a passkey for its signer: %s, and the fact is %s", got, x.row(f.ID))
 	}
 }
 
@@ -677,22 +713,25 @@ func TestFactRaces(t *testing.T) {
 		}
 	}
 
-	// the daily sweep takes the fact just before agentboxd gets the purge
+	// the daily sweep takes the fact just before rootd looks at it for the last time, or just before agentboxd gets the purge
 	old := time.Now().Add(-40 * 24 * time.Hour).UnixMilli()
-	f = x.put(t, text, func(f *memory.Fact) { f.Created, f.Changed = old, old })
-	id = x.pend(t, purge(f))
-	x.sql(t, `INSERT INTO swept(id, since, at) VALUES(1, ?, ?)`, time.Now().Add(-72*time.Hour).UnixMilli(), time.Now().Add(-time.Hour).UnixMilli())
-	swept := ""
-	x.setHand(func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error) {
-		if req["call"] == "memory.purge" {
-			swept = fmt.Sprint(x.store.Sweep(time.Now()), " ", x.row(f.ID))
+	for _, call := range []string{"memory.get", "memory.purge"} {
+		x.setHand(nil)
+		f := x.put(t, text, func(f *memory.Fact) { f.Created, f.Changed = old, old })
+		id := x.pend(t, purge(f))
+		x.sql(t, `INSERT OR REPLACE INTO swept(id, since, at) VALUES(1, ?, ?)`, time.Now().Add(-72*time.Hour).UnixMilli(), time.Now().Add(-time.Hour).UnixMilli())
+		swept := ""
+		x.setHand(func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error) {
+			if req["call"] == call {
+				swept = fmt.Sprint(x.store.Sweep(time.Now()), " ", x.row(f.ID))
+			}
+			return send()
+		})
+		if rep := x.approve(t, id); rep["state"] != "executed" || swept != "<nil> gone" {
+			t.Errorf("a purge behind the sweep at %s: %v; the sweep: %s", call, rep, swept)
 		}
-		return send()
-	})
-	if rep := x.approve(t, id); rep["state"] != "executed" || swept != "<nil> gone" {
-		t.Errorf("a purge behind the sweep: %v; the sweep: %s", rep, swept)
+		clean("a purge behind the sweep at "+call, f)
 	}
-	clean("a purge behind the sweep", f)
 }
 
 // #958: rootd that stops in the middle of a decision, or gets no answer to it, finds out from agentboxd how it ended, and never does
@@ -773,7 +812,7 @@ func TestFactUnknown(t *testing.T) {
 }
 
 // #958: a purge that agentboxd can't finish has deleted the fact, and says so. The same command then ends it at once, with records
-// of its own and no signature, or the next sweep of agentboxd does. rootd finds the same when it lost the answer.
+// of its own and no signature, or the next sweep of agentboxd does, also just before that. rootd finds the same when it lost the answer.
 func TestFactPurgeIncomplete(t *testing.T) {
 	x := newFactRig(t)
 	t.Cleanup(func(n int64) func() { return func() { memory.VacuumMax = n } }(memory.VacuumMax))
@@ -815,6 +854,21 @@ func TestFactPurgeIncomplete(t *testing.T) {
 		if got := factSaid(x.human(purge(f))); got != "no_fact: no such fact" {
 			t.Errorf("a third purge: %s", got)
 		}
+	}
+
+	memory.VacuumMax = 0
+	f := x.put(t)
+	x.approve(t, x.pend(t, purge(f)))
+	memory.VacuumMax = 128 << 20
+	var ended []string
+	x.setHand(func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error) {
+		if req["call"] == "memory.purge" {
+			ended, _ = x.store.EndPurges(context.Background())
+		}
+		return send()
+	})
+	if rep := x.human(purge(f)); jsonOf(rep) != `{"id":"`+f.ID+`","ok":true,"state":"purged"}` || !slices.Equal(ended, []string{f.ID}) || x.records(x.opOf(f.ID), "") != "INTENT RESULT" {
+		t.Errorf("a second purge, just after agentboxd ended %v by itself: %v, the records %s", ended, rep, x.records(x.opOf(f.ID), ""))
 	}
 }
 

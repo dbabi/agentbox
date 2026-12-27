@@ -196,6 +196,7 @@ func TestMemoryCommands(t *testing.T) {
 		{release, "failed", "AUDIT_UNAVAILABLE", "nothing was released: auditd didn't ACK that the fact is tainted: no answer"},
 		{purge, "failed", "purge_incomplete", sentence("purge_incomplete") + ": memory.db has over 128 MiB in use"},
 		{purge, "failed", "EFFECT_FAILED", "nothing changed; agentboxd's journal says why"},
+		{purge, "failed", "EFFECT_FAILED", "nothing was deleted: \x1b[2J\nstate executed"},
 	} {
 		row := func(text string) string {
 			fakeAdmin(t, strings.TrimSuffix(getLine(t, c.p, map[string]string{}, func(m map[string]any) {
@@ -224,8 +225,8 @@ func TestMemoryCommands(t *testing.T) {
 	}
 }
 
-// #958: a decision names the body that the box has now, and a release and a purge say what comes next on the laptop. Any other mix
-// of flags is wrong usage, exits 2 and sends nothing.
+// #958: a decision names the body that the box has now, and a release and a purge say what comes next on the laptop, but never when
+// rootd refuses. Any other mix of flags is wrong usage, exits 2 and sends nothing.
 func TestMemoryRequests(t *testing.T) {
 	f := noteOf(1)
 	got := factBox(t, func(req map[string]any) map[string]any { return map[string]any{"ok": true} }, f)
@@ -265,6 +266,11 @@ func TestMemoryRequests(t *testing.T) {
 	}
 	if g := got()[n:]; len(g) > 0 {
 		t.Errorf("wrong usage reached rootd: %q", g)
+	}
+
+	fakeAdmin(t, `{"ok":false,"pending":"`+pendingID+`"}`)
+	if out, err := stdout(t, func() error { return pendingCall(map[string]any{"op": "x"}, "x") }); err == nil || strings.Contains(string(out), "waits for an approver") {
+		t.Errorf("a refusal: %v, and it printed %q", err, out)
 	}
 }
 
