@@ -1406,7 +1406,7 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 
 An agent can end a task that it sent, with `bus.task.cancel` and the task's ID.
 
-- **Only the sender's agent can.** The agent that does the work gets the answer for a task that doesn't exist, and so does any other. You can stop any task with [`agentbox task stop`](#stopping-a-task).
+- **Only the sender's agent can.** Any other agent gets the answer for a task that doesn't exist, also the one that does the work. You can stop any task with [`agentbox task stop`](#stopping-a-task).
 - **Everything below ends with it.** However a task ends, the tasks that it sent end at the same moment, and theirs too. They read as `canceled`, with the reason `parent_stopped`. One that hasn't started yet never will.
 - **The answer comes at once.** rootd then removes the containers, one after the other. While rootd is down they run on, and agentboxd asks again every second.
 - **What a canceled task still says or prints doesn't count.** Its open asks for approval are denied.
