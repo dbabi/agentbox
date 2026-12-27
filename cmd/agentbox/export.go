@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bufio"
+	"cmp"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"agentbox/internal/export"
+	"agentbox/internal/recovery"
+)
+
+// cmdExport is agentbox export (§3.2, #117): the agents' work and the audit log, which a reinstall would lose, in one file on standard
+// output that only the owner of a recovery key can open. rootd writes it once an approver signed that; what the human has to know goes
+// to standard error.
+func cmdExport(args []string) error {
+	if len(args) > 0 && args[0] == "verify" {
+		return exportVerify(args[1:])
+	}
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	to := fs.String("to", "", "recovery.pub, whose recovery.key alone can open the file; - reads it from standard input")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *to == "" {
+		return errors.New("export: --to is required, as in: ssh BOX agentbox export --to - < recovery.pub > box.export")
+	}
+	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		return errors.New("export: the file goes to standard output, and that is a terminal here: add > box.export")
+	}
+	in := os.Stdin
+	if *to != "-" {
+		f, err := os.Open(*to)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	key, err := io.ReadAll(io.LimitReader(in, 64<<10))
+	if err != nil {
+		return err
+	}
+	pub, err := recovery.ParsePublic(key)
+	if err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	sum, err := recovery.SHA256(pub)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "encrypting to the recovery.pub with SHA-256 %s\n", sum)
+	return exportTo(os.Stdout, string(key))
+}
+
+// exportTo asks rootd for an export to key, and writes the file to out (internal/rootd/export.go has the protocol).
+func exportTo(out *os.File, key string) error {
+	c, err := net.Dial("unix", AdminSocket)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	// ssh doesn't tell this command that its user has ended it, and until this export ends no other one can begin. So it looks whether
+	// anybody still reads what it writes: a poll for no event finds only that nobody does.
+	over, fd := make(chan struct{}), int32(out.Fd())
+	defer close(over)
+	go func() {
+		for look := time.Tick(500 * time.Millisecond); ; {
+			select {
+			case <-over:
+				return
+			case <-look:
+				if n, _ := unix.Poll([]unix.PollFd{{Fd: fd}}, 0); n > 0 {
+					c.Close()
+					return
+				}
+			}
+		}
+	}()
+	if _, err := c.Write(encodeLine(map[string]any{"op": export.Op, "key": key})); err != nil {
+		return err
+	}
+	in := bufio.NewReaderSize(c, 1<<20)
+	var m struct {
+		OK, Stream                              bool
+		Reason, Error, Part, Pending, Manifest  string
+		Copied, Tasks, Agents, Bytes, ExpiresAt int64
+	}
+	var manifest string
+	next := func() error {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return fmt.Errorf("export: rootd has ended the call: %w", err)
+		}
+		m.OK, m.Stream, m.Reason, m.Error, m.Part, m.Pending, m.Copied = false, false, "", "", "", "", 0
+		if json.Unmarshal(line, &m); !m.OK {
+			return fmt.Errorf("export: %s", cmp.Or(m.Error, m.Reason, "rootd answers with a line that this agentbox doesn't know"))
+		}
+		return nil
+	}
+	say := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+	for !m.Stream {
+		if err := next(); err != nil {
+			return err
+		}
+		switch {
+		case m.Copied > 0:
+			say("the file holds the box as it is now, %s. %d tasks go on running, and what they change from now on isn't in it", utcMs(m.Copied), m.Tasks)
+		case m.Part != "":
+			say("read %s: %s", m.Part, megabytes(m.Bytes))
+		case m.Pending != "":
+			manifest = m.Manifest
+			say("%d agents, %s. An approver has until %s to sign: on the laptop, run\n  agentbox approve %s", m.Agents, megabytes(m.Bytes), utcMs(m.ExpiresAt), m.Pending)
+		case m.Stream:
+			say("signed. Writing the file")
+		}
+	}
+	for {
+		var n [4]byte
+		if _, err := io.ReadFull(in, n[:]); err != nil {
+			return fmt.Errorf("export: the file is cut short, so delete it: %w", err)
+		}
+		k := int64(binary.BigEndian.Uint32(n[:]))
+		if k == 0 {
+			break
+		}
+		if _, err := io.CopyN(out, in, k); err != nil {
+			return fmt.Errorf("export: the file is cut short, so delete it: %w", err)
+		}
+	}
+	if err := next(); err != nil {
+		return fmt.Errorf("%w. The file is cut short, so delete it", err)
+	}
+	say("the file is whole. The SHA-256 of its manifest is %s\nBefore you reinstall the box, check the file on the laptop:\n  agentbox export verify --key recovery.key --in box.export", manifest)
+	return nil
+}
+
+func megabytes(n int64) string { return fmt.Sprintf("%.1f MB", float64(n)/1e6) }
+
+// exportVerify is agentbox export verify: it reads a whole export with the recovery key, as an import would, and says what it holds. It
+// writes nothing to the disk.
+func exportVerify(args []string) error {
+	fs := flag.NewFlagSet("export verify", flag.ContinueOnError)
+	key := fs.String("key", "", "recovery.key, whose recovery.pub the export was made for")
+	file := fs.String("in", "", "the file that agentbox export wrote")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *key == "" || *file == "" {
+		return errors.New("export verify: --key and --in are required")
+	}
+	priv, err := os.ReadFile(*key)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(*file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	in, err := export.Open(bufio.NewReaderSize(f, 1<<20), priv)
+	clear(priv)
+	if err != nil {
+		return fmt.Errorf("export verify: FAILED: %w", err)
+	}
+	h, _, m, err := export.Read(in)
+	if err != nil {
+		return fmt.Errorf("export verify: FAILED: %w", err)
+	}
+	for _, p := range m.Parts {
+		if err := p.Copy(io.Discard, in); err != nil {
+			return fmt.Errorf("export verify: FAILED: %w", err)
+		}
+	}
+	if n, err := in.Read(make([]byte, 1)); n > 0 || err != io.EOF {
+		return fmt.Errorf("export verify: FAILED: it doesn't end after its last part: %v", err)
+	}
+	var names []string
+	for _, a := range m.Active() {
+		names = append(names, a.Name)
+	}
+	fmt.Printf("export verify: OK: %d parts, %s\nthe box as it was at %s, with agentbox %s\nagents: %s\naudit log: %d records, the last with SHA-256 %s\nmanifest: SHA-256 %s\n",
+		len(m.Parts), megabytes(m.Bytes()), time.UnixMilli(m.At).UTC().Format(time.RFC3339), m.Release, cmp.Or(strings.Join(names, ", "), "none"), m.Audit[0].Seq, m.Audit[0].Hash, h.Digest())
+	return nil
+}
