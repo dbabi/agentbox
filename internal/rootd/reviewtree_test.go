@@ -48,7 +48,7 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 
 // pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
 func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
-	p, err := readReview(l, base, snap, trees)
+	p, err := readReview(l, base, snap, trees, nil)
 	if err != nil {
 		return nil, "", err
 	}

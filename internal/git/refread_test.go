@@ -1041,7 +1041,7 @@ func TestRefHungUp(t *testing.T) {
 			}
 			gone, hangUp := context.WithCancel(context.Background())
 			hangUp()
-			if rep := s.control(gone, b, new(objects)); rep["ok"] != false || len(pids()) != len(gits) {
+			if rep := s.control(gone, b, new(ctlConn)); rep["ok"] != false || len(pids()) != len(gits) {
 				t.Errorf("a call whose client is gone: %v, and it started %d gits", rep, len(pids())-len(gits))
 			}
 		})
