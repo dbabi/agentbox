@@ -49,14 +49,15 @@ func cmdTaint(args []string) error {
 	if *ack != "" && isBranch(subjects[0]) {
 		return usageError("taint review: --ack-control-changes is for a workspace: the clear of a branch names its commit")
 	}
+	more := 0
 	if agent := subjects[0]; accounts.ValidName(agent) {
-		branches, err := taintedBranches(agent)
+		branches, n, err := taintedBranches(agent)
 		if err != nil {
 			return err
 		}
-		subjects = append(branches, agent)
+		subjects, more = append(branches, agent), n
 	}
-	return taintReview(subjects, *ack, os.Stdin, os.Stdout)
+	return taintReview(subjects, more, *ack, os.Stdin, os.Stdout)
 }
 
 // isBranch is whether subject names a branch of an agent's local repo, and not an agent or its workspace.
@@ -79,25 +80,26 @@ type reviewMessage struct {
 }
 
 // taintedBranches are the branches that the review of agent shows before its workspace: the next fetch of one that is still tainted
-// would taint the workspace again (#959).
-func taintedBranches(agent string) ([]string, error) {
+// would taint the workspace again (#959). more is how many there are beside those: rootd names 50 at most.
+func taintedBranches(agent string) (branches []string, more int, err error) {
 	line, err := adminLine(map[string]any{"op": "taint.left", "agent": agent}, "taint review")
 	var rep struct {
 		Left        []string `json:"left"`
+		LeftMore    int      `json:"leftMore"`
 		LeftUnknown bool     `json:"leftUnknown"`
 		Reason      string   `json:"reason"`
 		Error       string   `json:"error"`
 	}
 	if bad := json.Unmarshal(line, &rep); err != nil && bad == nil {
-		return nil, &reviewRefused{rep.Reason, rep.Error}
+		return nil, 0, &reviewRefused{rep.Reason, rep.Error}
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if rep.LeftUnknown {
 		fmt.Fprintf(os.Stderr, "agentbox: agentbox-git or auditd didn't answer for all branches of %s, so the review of one can be missing\n", agent)
 	}
-	return slices.DeleteFunc(rep.Left, func(s string) bool { return !isBranch(s) }), nil
+	return slices.DeleteFunc(rep.Left, func(s string) bool { return !isBranch(s) }), rep.LeftMore, nil
 }
 
 // review is rootd's review of one subject, on a connection of its own.
@@ -212,10 +214,10 @@ func (r *review) pend() error {
 }
 
 // taintReview shows rootd's review of each of subjects on out, one after the other, and then asks rootd for all the clears, so that no
-// approval gets old while the person reads (#959). Of several, the workspace is the last, and ack is for it. rootd wants that digest if
-// control paths changed. What rootd refuses of one among several goes to standard error, and the others go on. No time limit ends it
+// approval gets old while the person reads (#959). Of several, the workspace is the last, and ack is for it. more is how many other branches
+// of the agent are tainted, for its last line. rootd wants that digest if control paths changed. What rootd refuses of one among several goes to standard error, and the others go on. No time limit ends it
 // here: rootd reads for up to 10 minutes, and waits 2 hours for a human.
-func taintReview(subjects []string, ack string, in, out *os.File) error {
+func taintReview(subjects []string, more int, ack string, in, out *os.File) error {
 	var refused error
 	goOn := func(r *review, err error) bool { // after err, about r alone
 		var no *reviewRefused
@@ -289,6 +291,9 @@ func taintReview(subjects []string, ack string, in, out *os.File) error {
 		who = "each"
 	}
 	fmt.Fprintf(&text, "%s waits for an approver's signature: on the laptop, run agentbox approve %s\n", who, strings.Join(waits, " "))
+	if more > 0 {
+		fmt.Fprintf(&text, "more tainted branches: %d. Once these clears ran, run agentbox taint review %s again\n", more, subjects[len(subjects)-1])
+	}
 	_, werr := io.WriteString(out, text.String())
 	return cmp.Or(err, refused, werr)
 }

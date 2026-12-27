@@ -79,7 +79,7 @@ func (s *server) readCommits(v *openReview, agent string) (map[string]readCommit
 	pages := s.reviews.read(v)
 	for _, subject := range slices.Sorted(maps.Keys(pages)) {
 		if p := pages[subject]; p.out != nil {
-			put(subject, p.oid, "which you just reviewed", p.out)
+			put(subject, p.oid, "whose changes you just reviewed", p.out)
 		}
 	}
 	for rows.Next() {

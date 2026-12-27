@@ -335,6 +335,9 @@ func TestTaintReviewAll(t *testing.T) {
 		{"one can be missing", map[string]string{"taint.left": `{"left":[],"leftUnknown":true,"ok":true}` + "\n"}, nil, digest, []string{ws},
 			"pending " + id["claude"] + ", expires 2026-12-24T10:15:00Z\n" + id["claude"] + " waits for an approver's signature: on the laptop, run agentbox approve " + id["claude"] + "\n",
 			"agentbox: agentbox-git or auditd didn't answer for all branches of claude, so the review of one can be missing\nagentbox: " + reads + "workspace" + minutes, "", []string{accepted}},
+		{"there are more than rootd names", map[string]string{"taint.left": `{"left":["` + x + `","workspace:claude#3"],"leftMore":270,"ok":true}` + "\n"}, nil, digest, []string{x, ws},
+			pending(x, "claude") + "more tainted branches: 270. Once these clears ran, run agentbox taint review claude again\n",
+			"agentbox: 1 of 2: " + reads + "branch" + minutes + "agentbox: 2 of 2: " + reads + "workspace" + minutes, "", []string{accepted, pend}},
 		{"rootd stops", map[string]string{"taint.left": `{"ok":false,"error":"rootd is stopping"}` + "\n"}, nil, digest, nil, "", "", "taint review: rootd is stopping", nil},
 		{"rootd refuses", map[string]string{"taint.left": `{"ok":false,"reason":"bad_request","error":"no tasks here"}` + "\n"}, nil, digest, nil, "", "", "taint review: refused: bad_request: no tasks here", nil},
 	} {

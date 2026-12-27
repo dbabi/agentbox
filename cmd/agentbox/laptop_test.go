@@ -727,11 +727,11 @@ func TestLaptopApproveAll(t *testing.T) {
 		{"one had no effect", "yes\nyes\nyes\n", map[string]string{b: says(b, "refused", "STALE:ref_moved", nil), c: ran(c, y)},
 			doneX + "refused: STALE:ref_moved: the branch moved after the review, or it is gone: review again\n" + doneWS + left(y) + claude, "exit status 1", "aAabBbcCc"},
 		{"none had", "yes\nyes\nyes\n", map[string]string{a: says(a, "refused", "BUSY", nil), b: says(b, "failed", "AUDIT_UNAVAILABLE", nil), c: says(c, "refused", "BUSY", nil)},
-			"refused: BUSY: a push to the branch's repo or a merge into it took over a minute: wait for it, then review again\n" +
+			"refused: BUSY: a push to the branch's repo or a merge into it took over a minute, or rootd started again: wait, then review again\n" +
 				"failed: AUDIT_UNAVAILABLE: auditd didn't answer: check agentbox-auditd, then review again\n" +
 				"refused: BUSY: a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again\n", "exit status 1", "aAabBbcCc"},
-		{"many are left, and more can be", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": many, "leftUnknown": true})},
-			doneX + doneY + doneWS + strings.Replace(left(many[:5]...), "\x1b", `\u{001B}`, 1) + "  and 2 more\n" + unknown + claude + codex + pi, "", "aAabBbcCc"},
+		{"many are left, and more can be", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": many, "leftMore": 300, "leftUnknown": true})},
+			doneX + doneY + doneWS + strings.Replace(left(many[:5]...), "\x1b", `\u{001B}`, 1) + "  and 302 more\n" + unknown + claude + codex + pi, "", "aAabBbcCc"},
 		{"nothing is known", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": []string{}, "leftUnknown": true})},
 			doneX + doneY + doneWS + unknown, "", "aAabBbcCc"},
 		{"the second is gone", "yes\nyes\nyes\n", map[string]string{"before " + b: `{"ok":false,"reason":"not_found"}` + "\n"}, doneX + left(y, ws, theirs) + claude + codex, b + ": not_found", "aAab"},

@@ -16,7 +16,7 @@ import (
 // The clear of a branch (#959; ARCHITECTURE.md §7 Ref clears). Its review (refreview.go) made one pending taint.clear that names the
 // branch's commit. Once an approver's SSH key signed that row, agentbox-git holds the branch, so no push or merge of its repo runs
 // until the row is final. auditd clears the taint at the RESULT, and then agentbox-git counts the commits as reviewed. The agent's tasks
-// go on meanwhile, and only their pushes to that repo wait.
+// go on meanwhile. Only their pushes to that repo wait and, while git.AgentSpools of these do, the agent's other pushes too.
 
 // holdTime is how long rootd waits for each answer of agentbox-git to a clear: a push that runs when rootd asks for the hold ends first.
 // The hold is good for a RESULT as long after its answer, and agentbox-git ends it after twice that. A var: tests shorten it.

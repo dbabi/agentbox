@@ -17,8 +17,8 @@ import (
 // while a person clears the branch could leave a commit on it that nobody reviewed (#770). rootd therefore holds the branch while it
 // clears it, and no push or merge of its repo runs then.
 
-// repoLock is what a repo's pushes and merges share, and what the clear of a branch has alone.
-type repoLock struct {
+// sharedLock is held by many callers at once, or by one alone. Who waits for it gives up when its ctx ends. The zero value is free.
+type sharedLock struct {
 	mu      sync.Mutex
 	changed sync.Cond
 	shared  int
@@ -27,9 +27,12 @@ type repoLock struct {
 }
 
 // take waits for the lock until ctx ends.
-func (l *repoLock) take(ctx context.Context, alone bool) (release func(), err error) {
+func (l *sharedLock) take(ctx context.Context, alone bool) (release func(), err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.changed.L == nil {
+		l.changed.L = &l.mu
+	}
 	defer context.AfterFunc(ctx, func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -67,9 +70,9 @@ func (l *repoLock) take(ctx context.Context, alone bool) (release func(), err er
 
 // repoLocks are what the pushes and merges of one repo wait for.
 type repoLocks struct {
-	repoLock
-	merge sync.Mutex // its repo.merge, from the check of main to the swap
-	stale sync.Once  // clearLocks, before its first push or merge since Open
+	sharedLock            // the pushes and the merges share it, and the clear of a branch has it alone
+	merge      sync.Mutex // its repo.merge, from the check of main to the swap
+	stale      sync.Once  // clearLocks, before its first push or merge since Open
 }
 
 // locks are repo's. There is one set per repo, kept: repos are few.
@@ -79,7 +82,6 @@ func (s *Server) locks(repo string) *repoLocks {
 	l := s.repos[repo]
 	if l == nil {
 		l = &repoLocks{}
-		l.changed.L = &l.mu
 		s.repos[repo] = l
 	}
 	return l
@@ -128,9 +130,9 @@ func (s *Server) hold(ctx context.Context, r ctlReq, k *ctlConn) map[string]any 
 
 // cleared counts r.OID and each commit that it reaches as reviewed: auditd has applied the clear of a branch at that commit, and the
 // review named each of them. So they leave tainted_commits, which the push policy, a merge, a fetch and the next review read. held says
-// that the caller holds r.Ref, whose own row then goes too. Without that a tainted push may have moved the branch again. It asks no ctx: a
-// rootd that is gone meanwhile would only have to ask again.
-func (s *Server) cleared(r ctlReq, held bool) map[string]any {
+// that the caller holds r.Ref, whose own row then goes too. Without that a tainted push may have moved the branch again. ctx then ends with
+// the hold, so that the agent's pushes wait no longer: rootd asks again.
+func (s *Server) cleared(ctx context.Context, r ctlReq, held bool) map[string]any {
 	if !reAgent.MatchString(r.Agent) || !ValidProject(r.Project) || !ValidOID(r.OID) {
 		return bad(errors.New("bad ref.cleared"))
 	}
@@ -139,9 +141,12 @@ func (s *Server) cleared(r ctlReq, held bool) map[string]any {
 	} else if !is {
 		return ok("commits", 0)
 	}
-	s.refMu.Lock()
-	defer s.refMu.Unlock()
-	ctx, repo, name := context.Background(), Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project)
+	release, err := s.refTurn.take(ctx, true)
+	if err != nil {
+		return bad(err)
+	}
+	defer release()
+	repo, name := Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project)
 	there, _, err := peel(ctx, repo, []string{r.OID}) // git may have dropped it since, once no branch had it
 	var batch, reviewed []string
 	look := func() error {

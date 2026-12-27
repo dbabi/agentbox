@@ -270,7 +270,7 @@ var clearReasons = map[string]string{
 }
 
 var branchReasons = map[string]string{
-	"BUSY":                   "a push to the branch's repo or a merge into it took over a minute: wait for it, then review again",
+	"BUSY":                   "a push to the branch's repo or a merge into it took over a minute, or rootd started again: wait, then review again",
 	"STALE:ref_moved":        "the branch moved after the review, or it is gone: review again",
 	"STALE:taint_moved":      "the branch was tainted again after the review: review again",
 	"BROKER_UNAVAILABLE:git": "agentbox-git didn't answer: check it, then review again",
@@ -322,7 +322,7 @@ func (l *laptop) stillTainted() error {
 		s, _ = escape.String(s)
 		text.WriteString("  " + s + "\n")
 	}
-	if n := len(left) - most; n > 0 {
+	if n := len(left) + l.ran.LeftMore - most; n > 0 {
 		fmt.Fprintf(&text, "  and %d more\n", n)
 	}
 	if l.ran.LeftUnknown {
@@ -370,6 +370,7 @@ type getReply struct {
 	Tainted        bool              `json:"tainted"`
 	Error          string            `json:"error"`
 	Left           []string          `json:"left"` // of a clear that ran: what is still tainted (#959)
+	LeftMore       int               `json:"leftMore"`
 	LeftUnknown    bool              `json:"leftUnknown"`
 }
 

@@ -73,8 +73,8 @@ type Server struct {
 	running map[string]bool       // the effect ops exec runs now
 	repos   map[string]*repoLocks // by the repo's path
 
-	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB
-	refMu sync.Mutex
+	// refTurn has one call of a review read at a time: a git that lists two million commits takes 1 GiB
+	refTurn sharedLock
 
 	ctlIdle  time.Duration // how long a connection of svc-git.sock may wait for its next call; 0 is 10 min
 	holdTime time.Duration // how long it has a branch at most, once it got it: a rootd that hangs keeps an agent's pushes out for no longer; 0 is 2 min
@@ -225,7 +225,7 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 		if r.Call != "" || !r.Cleared {
 			return bad(errors.New("this connection holds a branch"))
 		}
-		return s.cleared(k.held, true)
+		return s.cleared(ctx, k.held, true)
 	}
 	switch r.Call {
 	case "register":
@@ -282,7 +282,7 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 	case "ref.hold":
 		return s.hold(ctx, r, k)
 	case "ref.cleared":
-		return s.cleared(r, false)
+		return s.cleared(context.Background(), r, false) // it holds nothing, so it goes on if rootd hangs up
 	}
 	return bad(errors.New("unknown call"))
 }
@@ -1105,8 +1105,14 @@ func ended(err error) error {
 // moved. A clean push can point a ref at any commit the repo holds, a tainted push's too (#450), so a clean ref's tip
 // counts as clean only if it reaches none of those commits (cleanReach). A person may have cleared each of those refs
 // and not have seen such a commit: a force push took it off the branch before, or the branch moved to it later. Then the
-// commit itself taints the task (#959). It returns the body to pass on.
+// commit itself taints the task (#959). It reads the lists of both once the body has come, or a push meanwhile could bring what the body
+// wants. It returns the body to pass on.
 func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
+	buf, err := io.ReadAll(io.LimitReader(r.Body, maxWantBody+1))
+	if err != nil {
+		return nil, err
+	}
+	body := io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
 	name := RepoName(t.agent, project)
 	tainted, err := taintedRefs(s.store, name)
 	if err != nil {
@@ -1116,11 +1122,6 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 	if err != nil {
 		return nil, err
 	}
-	buf, err := io.ReadAll(io.LimitReader(r.Body, maxWantBody+1))
-	if err != nil {
-		return nil, err
-	}
-	body := io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
 	if len(tainted) == 0 && some == "" {
 		return body, nil
 	}

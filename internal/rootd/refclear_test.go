@@ -638,6 +638,29 @@ func TestMergeTaintsMain(t *testing.T) {
 	}
 }
 
+// #959: rootd trusts a hold for half the time that agentbox-git keeps it, so a RESULT that is slow on its way still finds the branch held.
+func TestRefHoldAge(t *testing.T) {
+	l, err := net.Listen("unix", sockDir(t)+"/s")
+	must(t, err)
+	defer l.Close()
+	c, err := net.Dial("unix", l.Addr().String())
+	must(t, err)
+	defer c.Close()
+	theirs, err := l.Accept()
+	must(t, err)
+	h := &refHold{gitReader: &gitReader{c: c}}
+	for age, open := range map[time.Duration]bool{0: true, holdTime - 10*time.Second: true, holdTime + time.Second: false, 2*holdTime - time.Second: false} {
+		if h.at = time.Now().Add(-age); h.open() != open {
+			t.Errorf("%v after agentbox-git's answer the hold counts: %v", age, !open)
+		}
+	}
+	theirs.Close()
+	h.at = time.Now()
+	if !eventually(func() bool { return !h.open() }) {
+		t.Error("a hold that agentbox-git ended counts")
+	}
+}
+
 // #959: what can still taint the next task of an agent once a clear of it ran: its branches, its own workspace, and those of the other
 // active agents, in this order. pending.get says it of a clear that ran, as of now, and of no other row; taint.left at any time. If
 // agentbox-git or auditd doesn't answer for one, it says so, and lists the others.
@@ -666,7 +689,11 @@ func TestTaintLeft(t *testing.T) {
 		if !has {
 			return "nothing said"
 		}
-		return strings.TrimSpace(fmt.Sprint(left) + map[bool]string{true: " and one can be missing"}[m["leftUnknown"] == true])
+		text := fmt.Sprint(left)
+		if n, has := m["leftMore"]; has {
+			text += fmt.Sprintf(" and %v more", n)
+		}
+		return strings.TrimSpace(text + map[bool]string{true: " and one can be missing"}[m["leftUnknown"] == true])
 	}
 	ask := func() string { return says(r.s.admin(request{Op: "taint.left", Agent: "claude"}, peer{})) }
 	list := func(subjects ...string) string { return "[" + strings.Join(subjects, " ") + "]" }
@@ -691,6 +718,22 @@ func TestTaintLeft(t *testing.T) {
 	want("the workspace too", says(r.s.pendingGet(ws)), list(y, others["codex"]))
 	want("the first clear, asked again", says(r.s.pendingGet(id)), list(y, others["codex"]))
 	want("another agent's", says(r.s.admin(request{Op: "taint.left", Agent: "codex"}, peer{})), list(others["codex"]))
+
+	// a tainted task can push thousands of branches, and an answer names 50 of them
+	var many []string
+	for i := range 51 {
+		many = append(many, r.push(t, "app", fmt.Sprintf("%sy%02d", claudeRef, i), r.oids["x3"], r.oids["x3"]))
+	}
+	want("52 branches", ask(), list(append(append([]string{y}, many[:49]...), others["codex"])...)+" and 2 more")
+	for i, b := range many {
+		if i > 48 {
+			r.ledger(t, `UPDATE taint SET tainted=0, epoch=epoch+1, cleared_at=9 WHERE subject=?`, b)
+		}
+	}
+	want("50 branches", ask(), list(append(append([]string{y}, many[:49]...), others["codex"])...))
+	for _, b := range many {
+		r.ledger(t, `UPDATE taint SET tainted=0, epoch=epoch+1, cleared_at=9 WHERE subject=?`, b)
+	}
 
 	socket := r.s.cfg.AuditSocket
 	t.Run("agentbox-git is down", func(t *testing.T) {

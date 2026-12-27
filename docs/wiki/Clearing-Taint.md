@@ -26,7 +26,7 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    agentbox taint review claude
    ```
 
-   It shows each tainted branch of the agent, and the workspace last.
+   It shows each tainted branch of the agent, and the workspace last. It takes 50 branches in one go, and says at the end if there are more.
    [Approvals](Approvals.md#how-to-read-it) says how to read a page, and how to leave one.
 
    If control paths changed in the workspace, the command asks for their number at the end.
@@ -41,7 +41,7 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    each waits for an approver's signature: on the laptop, run agentbox approve pnd_01KD... pnd_01KE...
    ```
 
-   The 15 minutes start only now, however long you read.
+   The 15 minutes start only now, not while you read. But read everything within 2 hours: the box keeps no page open for longer.
 
 3. On your laptop, run that command with your box and your key:
 
@@ -52,7 +52,7 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    It shows the approvals one after the other, and you sign each one.
    It stops at the first one that you don't sign. Those before it have run by then.
 
-At the end, the command names what is still tainted, on any agent:
+At the end, the command names what is still tainted: branches of this agent, its workspace, and the workspaces of other agents.
 
 ```text
 done: ref:claude/website:refs/heads/agent/claude/fix is clean
@@ -65,13 +65,14 @@ on the box: agentbox taint review codex
 If nothing is left, it ends with the `done:` lines.
 
 **You read each file once.** The files that a task pushed are mostly in its workspace too.
-The page of the workspace only counts those that you have just read on the page of a branch, or that a branch had when you cleared it:
+So the page of the workspace only counts the files that are the same as in a branch that you just reviewed, or cleared before:
 
 ```text
-412 files, the same as at commit 7e14... of ref:claude/website:refs/heads/agent/claude/fix, which you just reviewed: website/
+412 files, the same as at commit 7e14... of ref:claude/website:refs/heads/agent/claude/fix, whose changes you just reviewed: website/
 ```
 
-A file with other bytes or another mode shows in full. So does each control path, such as `CLAUDE.md`, and each file that the page of the branch didn't show.
+- **What it counts.** All files of that commit, also those that the branch had before its changes. The page of the branch doesn't show these: a clean push brought them, or you cleared them earlier.
+- **What still shows in full.** A file with other bytes or another mode, and each control path, such as `CLAUDE.md`. A file whose content the page of the branch left out shows until you clear the branch.
 
 ## Clear one branch or one workspace
 

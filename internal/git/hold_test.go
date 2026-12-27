@@ -151,6 +151,112 @@ func TestHoldAfterPush(t *testing.T) {
 	}
 }
 
+// #959: a merge that is on its way ends before the clear of a branch of its repo gets the branch.
+func TestHoldAfterMerge(t *testing.T) {
+	h := newHoldBox(t)
+	h.taintedPush = true
+	next := commit(t, h.w, "b.txt", "b\n")
+	if err := within(t, h.push(t, "app", "x"), "a push"); err != nil {
+		t.Fatal(err)
+	}
+	in, letGo := make(chan struct{}, 1), make(chan struct{})
+	h.audit.set(func(m map[string]any) map[string]any {
+		if s, _ := m["source"].(string); strings.HasPrefix(s, "merge:") {
+			in <- struct{}{}
+			<-letGo
+		}
+		return map[string]any{"ok": true}
+	}, 0)
+	merged := h.merge(next)
+	within(t, in, "the merge at auditd")
+	_, held := h.hold(t, next)
+	notYet(t, held, "the clear of a branch whose repo a merge changes")
+	close(letGo)
+	if err := within(t, merged, "the merge"); err != nil {
+		t.Fatal(err)
+	}
+	if r := within(t, held, "ref.hold"); !r.OK {
+		t.Error(r.Error)
+	}
+}
+
+// #959: a clear waits until the branch that a push moved is on the disk. A power cut could else bring back the commit from before.
+func TestHoldAfterSync(t *testing.T) {
+	h := newHoldBox(t)
+	next := commit(t, h.w, "b.txt", "b\n")
+	in, letGo := make(chan struct{}, 1), make(chan struct{})
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	syncDir = func(dir string) error {
+		select {
+		case in <- struct{}{}:
+		default:
+		}
+		<-letGo
+		return orig(dir)
+	}
+	pushed := h.push(t, "app", "x")
+	within(t, in, "the push at its sync")
+	_, held := h.hold(t, next)
+	notYet(t, held, "the clear of a branch that isn't on the disk")
+	close(letGo)
+	if err := within(t, pushed, "the push"); err != nil {
+		t.Fatal(err)
+	}
+	if r := within(t, held, "ref.hold"); !r.OK {
+		t.Error(r.Error)
+	}
+}
+
+// #959: a hold ends in time also in the middle of its clear, while another review reads and while its own git runs, so the agent's pushes
+// go on. Then nothing counts as reviewed yet, and rootd's next question, without a hold, does it.
+func TestHoldEndsClear(t *testing.T) {
+	for _, during := range []string{"another review reads", "its git runs"} {
+		t.Run(during, func(t *testing.T) {
+			h := newHoldBox(t)
+			h.s.holdTime = 300 * time.Millisecond
+			next := commit(t, h.w, "b.txt", "b\n")
+			h.taintedPush = true
+			if err := within(t, h.push(t, "app", "x"), "a push"); err != nil {
+				t.Fatal(err)
+			}
+			h.taintedPush = false
+			commit(t, h.w, "c.txt", "c\n")
+			again := func() map[string]any {
+				return h.s.Control(replyLine(map[string]any{"call": "ref.cleared", "agent": "claude", "project": "app", "oid": next}))
+			}
+			t.Run("the clear", func(t *testing.T) { // the slow git ends with this
+				if during == "its git runs" {
+					slowGitAt(t, `*cat-file*objecttype*) exec sleep 60 ;;`)
+				} else {
+					end, err := h.s.refTurn.take(t.Context(), true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer end()
+				}
+				c, held := h.hold(t, next)
+				if r := within(t, held, "ref.hold"); !r.OK {
+					t.Fatal(r.Error)
+				}
+				answer := h.ask(c, map[string]any{"cleared": true})
+				if err := within(t, h.push(t, "app", "later"), "a push after the time of the hold"); err != nil {
+					t.Error(err)
+				}
+				if r := within(t, answer, "the answer to the clear"); r.OK {
+					t.Errorf("a clear that didn't end: %+v", r)
+				}
+			})
+			if l, err := taintedRefs(h.s.store, RepoName("claude", "app")); err != nil || !slices.Equal(l, []string{claudeX}) {
+				t.Errorf("the tainted branches are %v, %v", l, err)
+			}
+			if r := again(); r["ok"] != true || r["commits"] != 1 {
+				t.Errorf("rootd's next question: %v", r)
+			}
+		})
+	}
+}
+
 // #959: while a branch is held, a push and a merge of its repo wait, and one of another repo doesn't. They go on once the connection
 // closes, and once its time is over if rootd hangs. No call of rootd lengthens that time.
 func TestHoldKeepsOut(t *testing.T) {
@@ -436,6 +542,37 @@ func TestCleared(t *testing.T) {
 	h.s.store.Close()
 	if r := h.s.Control(replyLine(again)); r["ok"] != false {
 		t.Errorf("without a store: %v", r)
+	}
+}
+
+// #959: a fetch counts what a tainted push brings in while the body of the fetch is still on its way.
+func TestFetchSentSlowly(t *testing.T) {
+	h := newHoldBox(t)
+	next := commit(t, h.w, "b.txt", "b\n")
+	body := pkt("command=fetch\n") + "0001" + pkt("want "+next+"\n") + pkt("done\n") + "0000"
+	in, out := io.Pipe()
+	req := httptest.NewRequest(http.MethodPost, "/app/git-upload-pack", in)
+	req.ContentLength = int64(len(body))
+	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+	req.Header.Set("Git-Protocol", "version=2")
+	w, done := httptest.NewRecorder(), make(chan struct{})
+	go func() {
+		h.s.handler(h.t).ServeHTTP(w, req)
+		close(done)
+	}()
+	io.WriteString(out, body[:10]) // it returns once the service has read them
+	h.taintedPush = true
+	if err := within(t, h.push(t, "app", "x"), "a push"); err != nil {
+		t.Fatal(err)
+	}
+	if l := h.audit.seen("type", "READ_INTENT"); l != nil {
+		t.Fatalf("the push is a read too, so this shows nothing: %v", l)
+	}
+	io.WriteString(out, body[10:])
+	out.Close()
+	within(t, done, "the fetch")
+	if pack, l := strings.Contains(w.Body.String(), "PACK"), h.audit.seen("type", "READ_INTENT"); !pack || len(l) != 1 {
+		t.Errorf("%d, objects %v, auditd got the reads %v", w.Code, pack, l)
 	}
 }
 

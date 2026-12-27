@@ -437,7 +437,7 @@ EOF
   review cp
   D1=$(box digest) || :
   vcheck "npm-push: the review shows x and then the workspace, whose page has the seven files of x as one line, and names x as just reviewed" <<EOF
-o=\$(tip cp/app agent/cp/x) && [ "\$(shown)" = "$X $W " ] && grep -qx "7 files, the same as at commit \$o of $X, which you just reviewed: site/" \$RV &&
+o=\$(tip cp/app agent/cp/x) && [ "\$(shown)" = "$X $W " ] && grep -qx "7 files, the same as at commit \$o of $X, whose changes you just reviewed: site/" \$RV &&
   [ "\$(grep -c '^add .*: src/[123]\.js\$' \$RV) \$(grep -c '^add .*: site/src/[123]\.js\$' \$RV)" = "3 0" ] && grep -qx "$X at \$o: you just reviewed it" \$RV
 EOF
   vcheck "  ... and makes no clear, not of x either: the new clone in the workspace changed control paths" <<EOF

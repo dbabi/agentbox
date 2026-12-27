@@ -39,11 +39,11 @@ var (
 
 // refRead answers one of them. ctx ends with its connection.
 func (s *Server) refRead(ctx context.Context, r ctlReq, o *objects) map[string]any {
-	s.refMu.Lock()
-	defer s.refMu.Unlock()
-	if err := ctx.Err(); err != nil { // nobody waits for the answer any more, and other reviews wait for their turn
+	release, err := s.refTurn.take(ctx, true)
+	if err != nil { // nobody waits for the answer any more, and other reviews wait for their turn
 		return bad(err)
 	}
+	defer release()
 	if r.After < 0 {
 		return bad(errors.New("bad after"))
 	}

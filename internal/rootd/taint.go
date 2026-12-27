@@ -118,12 +118,19 @@ func (s *server) taintStatus() map[string]string {
 	return st
 }
 
+// leftMost is how many of an agent's tainted branches one answer names, and so how many agentbox taint review AGENT shows in one go. A
+// tainted task can push thousands of them, and rootd keeps up to 6.4 MiB of each whose review is open.
+const leftMost = 50
+
 // leftIn adds to rep what can still taint the next task of agent (#959), as left: its tainted branches, its own workspace, and the
-// workspaces of the other active agents, whose messages reach it. leftUnknown: agentbox-git or auditd didn't answer for all of
+// workspaces of the other active agents, whose messages reach it. leftMore is the number of its branches that left doesn't name. leftUnknown: agentbox-git or auditd didn't answer for all of
 // them, so one can be missing.
 func (s *server) leftIn(rep reply, agent string) reply {
 	left, others := []string{}, []string(nil)
 	branches, unknown := s.taintedBranches(context.Background(), agent)
+	if more := len(branches) - leftMost; more > 0 {
+		rep["leftMore"], branches = more, branches[:leftMost]
+	}
 	for _, b := range branches {
 		left = append(left, b.Subject)
 	}

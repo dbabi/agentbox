@@ -126,7 +126,7 @@ func TestReviewSameFiles(t *testing.T) {
 	r.pid = 7
 	whole := review("nothing is read", "", nil)
 	vy := r.reviewOfRef(t, r.y, nil)
-	same("y is read", whole, review("y is read", r.as("38 files", "which you just reviewed", "website/"), left), 2)
+	same("y is read", whole, review("y is read", r.as("38 files", "whose changes you just reviewed", "website/"), left), 2)
 	r.pid = 8
 	review("another command read y", "", nil)
 	r.pid = 7
