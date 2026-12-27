@@ -305,8 +305,9 @@ func TestAgentRemoveEndsSentWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	stuck := "work of claude#1 still runs: task " + g.task + ": registry"
+	tried := []string{"revoke " + g.task, "revoke " + child, "revoke " + grandchild} // also what runs below it
 	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), stuck) ||
-		!slices.Equal(calls, []string{"os", "revoke " + g.task}) {
+		!slices.Equal(calls, append([]string{"os"}, tried...)) {
 		t.Fatalf("a removal whose stop fails: %v, calls %q", rep, calls)
 	}
 	if left, err := s.cleanups(); err != nil || len(left) != 2 {
@@ -317,7 +318,7 @@ func TestAgentRemoveEndsSentWork(t *testing.T) {
 	}
 	calls = nil
 	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), stuck) ||
-		!slices.Equal(calls, []string{"revoke " + g.task}) {
+		!slices.Equal(calls, tried) {
 		t.Fatalf("an add whose stop fails: %v, calls %q", rep, calls)
 	}
 	if _, err := accounts.Lookup(s.db, "claude"); !errors.Is(err, accounts.ErrNotFound) {
