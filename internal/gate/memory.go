@@ -57,7 +57,7 @@ func (s *Server) UseMemory(m *memory.Store) {
 			return whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
 		},
 		sweep: func(now time.Time) error {
-			epochs, err := s.endBindings(false, now) // without auditd's answer for a workspace no fact that is bound to it goes
+			epochs, err := s.endBindings(false, "", now) // without auditd's answer for a workspace no fact that is bound to it goes
 			return errors.Join(err, whenSettled(func() error { return m.Sweep(now, epochs) }), s.endPurges())
 		},
 	})
@@ -116,17 +116,18 @@ func (s *Server) endBinding(t *task, v taintView) {
 	}
 }
 
-// endBindings does the same for each workspace that an active fact is bound to, or with active false any fact. It asks auditd for
-// the epoch of each, which it returns. The first answer that fails ends it, and so the wait for an auditd that is down. For a person
-// (active) it also ends once it has taken factWait: rootd waits a minute, and what it gives up then must not happen later.
-func (s *Server) endBindings(active bool, now time.Time) (epochs map[string]int64, err error) {
-	workspaces, err := s.memory.Workspaces(active)
+// endBindings does the same for each workspace that a fact is bound to. For a person (active) that is an active fact, or with an id
+// that fact alone. It asks auditd for the epoch of each workspace, which it returns. The first answer that fails ends it, and so the
+// wait for an auditd that is down. For a person it also ends once it has taken factWait: rootd waits a minute for the list.
+func (s *Server) endBindings(active bool, id string, now time.Time) (epochs map[string]int64, err error) {
+	workspaces, err := s.memory.Workspaces(active, id)
 	if err != nil {
 		return nil, err
 	}
 	epochs = map[string]int64{}
+	start := time.Now()
 	for _, w := range workspaces {
-		if active && time.Since(now) > factWait {
+		if active && time.Since(start) > factWait {
 			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: auditd took over %v for those before", w, factWait)
 		}
 		var line []byte

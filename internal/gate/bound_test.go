@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -319,37 +320,38 @@ func TestBoundEnd(t *testing.T) {
 	}
 }
 
-// #961: an epoch that has ended takes its active facts into quarantine at the next operation of a task on memory, at each call of
-// a person that shows or changes facts, and at the sweep, each by itself. They keep their binding, and the time of the change is
-// new. A forgotten fact stays forgotten. A quote, a count and an operation that isn't on memory change nothing.
+// #961: an epoch that has ended takes its active facts into quarantine at the next operation of a task on memory, at a person's
+// list, and at the sweep, and one of them at a person's look at it, each by itself. They keep their binding, and the time of the
+// change is new. A forgotten fact stays forgotten. A quote, a count, a call about another fact and an operation that isn't on
+// memory change nothing.
 func TestBoundStep(t *testing.T) {
 	read, write := map[string]any{"scope": "project/site"}, map[string]any{"scope": "project/site", "title": "t", "body": "b"}
 	task := func(op string, args map[string]any) func(*testing.T, *memRig, memory.Fact) {
 		return func(t *testing.T, r *memRig, _ memory.Fact) { r.do(t, r.task(t, "claude"), op, args) }
 	}
-	person := func(call string) func(*testing.T, *memRig, memory.Fact) {
-		return func(t *testing.T, r *memRig, f memory.Fact) {
-			args := decision(f)
-			if call == "memory.list" || call == "memory.counts" {
-				args = nil
-			}
-			if rep := r.human(t, call, args); strings.HasPrefix(refused(rep), "gate_unavailable") {
+	person := func(call string, args func(*memRig, memory.Fact) map[string]any) func(*testing.T, *memRig, memory.Fact) {
+		return func(t *testing.T, r *memRig, note memory.Fact) {
+			if rep := r.human(t, call, args(r, note)); rep["ok"] != true {
 				t.Errorf("%s: %v", call, rep)
 			}
 		}
 	}
+	none := func(*memRig, memory.Fact) map[string]any { return nil }
+	this := func(_ *memRig, note memory.Fact) map[string]any { return decision(note) }
+	another := func(r *memRig, _ memory.Fact) map[string]any { return decision(r.put(t)) }
 	item := map[string]any{"ops": []any{map[string]any{"name": "memory.write", "args": write}}}
 	for name, c := range map[string]struct {
 		do   func(*testing.T, *memRig, memory.Fact)
 		ends bool
 	}{
 		"a read": {task("memory.read", read), true}, "a write": {task("memory.write", write), true}, "a forget": {task("memory.forget", map[string]any{"factId": fact}), true},
-		"a person's list": {person("memory.list"), true}, "a person's look": {person("memory.get"), true}, "a release": {person("memory.release"), true},
-		"a rejection": {person("memory.reject"), true}, "a purge": {person("memory.purge"), true},
-		"the sweep":               {func(_ *testing.T, r *memRig, _ memory.Fact) { r.s.sweep(time.Now()) }, true},
-		"a quote":                 {task("ask.quote", item), false},
-		"the counts":              {person("memory.counts"), false},
-		"an operation on the bus": {task("bus.task.get", map[string]any{"taskId": busItem}), false},
+		"a person's list": {person("memory.list", none), true}, "a person's look at it": {person("memory.get", this), true},
+		"the sweep":                 {func(_ *testing.T, r *memRig, _ memory.Fact) { r.s.sweep(time.Now()) }, true},
+		"a quote":                   {task("ask.quote", item), false},
+		"the counts":                {person("memory.counts", none), false},
+		"a look at another fact":    {person("memory.get", another), false},
+		"a release of another fact": {person("memory.release", another), false},
+		"an operation on the bus":   {task("bus.task.get", map[string]any{"taskId": busItem}), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newMemRig(t)
@@ -359,18 +361,16 @@ func TestBoundStep(t *testing.T) {
 			if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": notes[1].ID}); said(rep) != "ok" {
 				t.Fatal(said(rep))
 			}
-			site := r.put(t) // what the person decides about
 			r.sql(t, `UPDATE facts SET changed_at = changed_at - 1000`)
 			before := r.facts(t)
 			r.l.setGone(true)
-			if c.do(t, r, site); !reflect.DeepEqual(r.facts(t)[:2], before[:2]) {
-				t.Errorf("while auditd is down the facts %+v become %+v", before[:2], r.facts(t)[:2])
+			if c.do(t, r, notes[0]); !reflect.DeepEqual(r.facts(t)[:2], before) {
+				t.Errorf("while auditd is down the facts %+v become %+v", before, r.facts(t)[:2])
 			}
 			r.l.setGone(false)
 			r.l.signed(t, "taint.clear")
-			site = r.put(t)
-			c.do(t, r, site)
-			want := slices.Clone(before[:2])
+			c.do(t, r, notes[0])
+			want := slices.Clone(before)
 			got := r.facts(t)[:2]
 			if c.ends {
 				want[0].State = memory.Quarantined
@@ -417,8 +417,9 @@ func TestBoundOldView(t *testing.T) {
 	}
 }
 
-// #961: before a person's call and at the sweep, agentboxd asks auditd for the epoch of each workspace that has active bound facts,
-// the sweep also for those of others. The first question that fails ends the run. What the answers before it say counts.
+// #961: before a person's list and at the sweep, agentboxd asks auditd for the epoch of each workspace that has active bound facts,
+// the sweep also for those of others, and before a person's call about one fact for the workspace of that one. The first question
+// that fails ends the run. What the answers before it say counts.
 func TestBoundAsks(t *testing.T) {
 	r := newMemRig(t)
 	subjects := []string{"workspace:codex#2", "workspace:gemini#3", ws}
@@ -468,13 +469,19 @@ func TestBoundAsks(t *testing.T) {
 			}
 			return b, err
 		}
-		for call, args := range map[string]map[string]any{"memory.list": nil, "memory.get": {"factId": facts[ws].ID}} {
-			if rep := r.human(t, call, args); rep["ok"] != true {
-				t.Errorf("%s, %s: %v", name, call, rep)
-			}
-			asked(subjects[:2]...)
-			r.sql(t, `UPDATE facts SET state = 'active'`)
+		if rep := r.human(t, "memory.list", nil); rep["ok"] != true {
+			t.Errorf("%s, a list: %v", name, rep)
 		}
+		asked(subjects[:2]...)
+		r.sql(t, `UPDATE facts SET state = 'active'`)
+		for i, want := range []string{memory.Quarantined, memory.Active} {
+			rep := r.human(t, "memory.get", decision(facts[subjects[i]]))
+			if page, _ := rep["fact"].(map[string]any); page["state"] != want {
+				t.Errorf("%s for %s, a look at the fact of %s: %v, want it %s", name, subjects[1], subjects[i], rep, want)
+			}
+			asked(subjects[i])
+		}
+		r.sql(t, `UPDATE facts SET state = 'active'`)
 		r.s.sweep(time.Now())
 		asked(subjects[:2]...)
 		for i, s := range subjects {
@@ -495,36 +502,101 @@ func TestBoundAsks(t *testing.T) {
 	if rep := r.human(t, "memory.list", nil); rep["ok"] != true || r.fact(t, facts[ws].ID).State != memory.Active {
 		t.Errorf("without a way to ask, a person's list gives %v, and the fact is %s", rep, r.fact(t, facts[ws].ID).State)
 	}
+	r.s.TaintSubject = answer
+	for i, call := range []string{"memory.release", "memory.reject", "memory.purge"} { // each finds by itself that the epoch has ended
+		if rep := r.human(t, call, decision(facts[subjects[i]])); rep["ok"] != true {
+			t.Errorf("%s of an active fact whose epoch has ended: %v", call, rep)
+		}
+		asked(subjects[i])
+	}
+	r.human(t, "memory.get", decision(r.put(t)))
+	r.human(t, "memory.get", decision(r.put(t, bound)))
+	asked() // no epoch counts for a fact without a binding, nor for one that waits already
 }
 
-// #961: rootd waits a minute for a person's call, and then says how the call ended. So an auditd that needs nearly 2 s for each
-// answer doesn't hold the call up for longer than that, however many workspaces have notes: a release would else take place after
-// rootd has said that it didn't. Nobody waits for the sweep, so it asks about each of them.
+// #961: a person doesn't wait long for an auditd that needs nearly 2 s for each answer, however many workspaces have notes. A list
+// asks for 10 s and then shows the facts as they are, since rootd waits only a minute. A call about one fact asks about the
+// workspace of that fact alone. So the notes of others neither hold it up nor hide that the epoch of this one has ended. Nobody
+// waits for the sweep, and it asks about each workspace.
 func TestBoundSlow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newMemRig(t)
 		const agents = 40
+		var last memory.Fact
 		for i := range agents {
-			r.put(t, bound, released, func(f *memory.Fact) { f.BoundTo = fmt.Sprintf("workspace:a%d#%d", i, i+1) })
+			last = r.put(t, bound, func(f *memory.Fact) { f.State, f.BoundTo = memory.Active, fmt.Sprintf("workspace:a%02d#%d", i, i+1) })
 		}
-		waits := r.put(t)
 		asked := 0
 		r.s.TaintSubject = func(subject string) ([]byte, error) {
 			asked++
 			time.Sleep(1900 * time.Millisecond)
-			return []byte(`{"ok":true,"subject":{"subject":"` + subject + `","tainted":true,"epoch":7}}`), nil
+			epoch := last.BoundEpoch
+			if subject == last.BoundTo {
+				epoch++
+			}
+			return fmt.Appendf(nil, `{"ok":true,"subject":{"subject":%q,"tainted":true,"epoch":%d}}`, subject, epoch), nil
 		}
-		for call, args := range map[string]map[string]any{"memory.list": nil, "memory.get": {"factId": waits.ID}, "memory.release": decision(waits)} {
+		for _, c := range []struct {
+			call string
+			args map[string]any
+			most int // questions
+		}{{"memory.list", nil, 6}, {"memory.get", decision(last), 1}, {"memory.release", decision(last), 1}} {
+			r.sql(t, `UPDATE facts SET state = 'active'`)
+			asked = 0
 			start := time.Now()
-			if rep := r.human(t, call, args); rep["ok"] != true || time.Since(start) > 30*time.Second {
-				t.Errorf("%s takes %v and gives %v", call, time.Since(start), rep)
+			rep := r.human(t, c.call, c.args)
+			if took := time.Since(start); rep["ok"] != true || asked != c.most || took > 12*time.Second {
+				t.Errorf("%s asks auditd %d times, takes %v and gives %v", c.call, asked, took, rep)
+			}
+			if page, one := rep["fact"].(map[string]any); one && page["state"] != memory.Quarantined {
+				t.Errorf("the note whose epoch has ended is %v", page)
 			}
 		}
 		asked = 0
-		if r.s.sweep(time.Now()); asked != agents {
-			t.Errorf("the sweep asks about %d workspaces, want %d", asked, agents)
+		if r.s.sweep(time.Now()); asked != agents-1 {
+			t.Errorf("the sweep asks about %d workspaces, want %d", asked, agents-1)
 		}
 	})
+}
+
+// #958, #961: when rootd gets no answer to a decision, because agentboxd takes over a minute or rootd itself has started anew, it
+// asks memory.get and records what that says. So memory.get never overtakes the decision, also not while that waits for auditd's
+// epoch: it says what the decision did, or that agentboxd has no answer yet, and then rootd asks again later.
+func TestBoundLate(t *testing.T) {
+	for call, state := range map[string]any{"memory.release": memory.Active, "memory.reject": memory.Forgotten, "memory.purge": nil} {
+		for _, stall := range []time.Duration{1900 * time.Millisecond, 90 * time.Second} { // auditd takes 2 s at most, and the disk may take longer
+			t.Run(fmt.Sprint(call, " ", stall), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newMemRig(t)
+					note := r.put(t, bound, func(f *memory.Fact) { f.State = memory.Active })
+					var asked atomic.Int32
+					r.s.TaintSubject = func(subject string) ([]byte, error) {
+						if asked.Add(1) == 1 {
+							time.Sleep(stall)
+						}
+						return fmt.Appendf(nil, `{"ok":true,"subject":{"subject":%q,"tainted":false,"epoch":%d}}`, subject, note.BoundEpoch+1), nil
+					}
+					ended := make(chan string, 1)
+					go func() { ended <- refused(r.human(t, call, decision(note))) }()
+					time.Sleep(time.Second)
+					says := r.human(t, "memory.get", decision(note))
+					for says["reason"] == "gate_unavailable" {
+						says = r.human(t, "memory.get", decision(note))
+					}
+					after, want := r.facts(t), state
+					got := <-ended
+					if done := stall < factWait; done != (got == "ok") {
+						t.Errorf("the decision: %s", got)
+					} else if !done {
+						want = memory.Quarantined
+					}
+					if page, _ := says["fact"].(map[string]any); page["state"] != want || (page["approvedBy"] != nil) != (want == memory.Active) || !reflect.DeepEqual(r.facts(t), after) {
+						t.Errorf("memory.get says %v, want the state %v, and after that the facts %+v become %+v", says, want, after, r.facts(t))
+					}
+				})
+			})
+		}
+	}
 }
 
 // #961 (§8): how long bound facts stay. While the epoch lasts, the sweep deletes none: not one that was forgotten more than 30
@@ -651,10 +723,10 @@ func TestBoundCap(t *testing.T) {
 		}
 		ends, want := map[string]any{}, map[string]any{}
 		for _, res := range r.l.chain(t, "RESULT") {
-			ends[res["opId"].(string)] = res["outputs"]
+			ends[res["opId"].(string)] = []any{res["status"], res["outputs"]}
 		}
 		for _, f := range r.facts(t) {
-			want[f.Meta.OpID] = map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}
+			want[f.Meta.OpID] = []any{"executed", map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}}
 		}
 		if len(want) != 4 || !reflect.DeepEqual(ends, want) {
 			t.Errorf("auditd has the RESULTs %v, want %v", ends, want)
@@ -838,6 +910,15 @@ func TestBoundNot(t *testing.T) {
 			}
 			var denies []ops.DenyRecord
 			r.s.Deny = func(d ops.DenyRecord) string { denies = append(denies, d); return d.ID }
+			epochs, kinds := map[string]any{}, strings.Fields(c.intent) // the INTENT's, as auditd has them before the write
+			for _, s := range r.l.view(t, holder(tk.id)).View.Subjects {
+				if kind, _, _ := strings.Cut(s.Subject, ":"); slices.Contains(kinds, kind) {
+					epochs[s.Subject] = s.Epoch
+				}
+			}
+			if len(epochs) != len(kinds) && c.intent != "none" {
+				t.Fatalf("the writer's view has %v, want %s", epochs, c.intent)
+			}
 			before, intents := len(r.facts(t)), len(r.l.chain(t, "INTENT"))
 			rep := r.write(t, tk, scope, "waits", "kestrel")
 			undo()
@@ -858,12 +939,7 @@ func TestBoundNot(t *testing.T) {
 				if in["name"] != "memory.write" {
 					continue
 				}
-				var says []string
-				for s := range in["taintEpochs"].(map[string]any) {
-					kind, _, _ := strings.Cut(s, ":")
-					says = append(says, kind)
-				}
-				slices.Sort(says)
+				says := []string{params(in["taintEpochs"].(map[string]any))}
 				for _, res := range r.l.chain(t, "RESULT") {
 					if res["opId"] == in["opId"] {
 						says = append(says, fmt.Sprint(res["status"], " ", res["errorCode"], " ", res["outputs"]))
@@ -873,9 +949,9 @@ func TestBoundNot(t *testing.T) {
 			}
 			switch {
 			case c.intent == "workspace": // the RESULT goes out later, and says only whether the write took place
-				should = []string{"workspace " + map[int]string{0: "failed", 1: "executed"}[added] + " <nil> <nil>"}
+				should = []string{params(epochs) + map[int]string{0: " failed", 1: " executed"}[added] + " <nil> <nil>"}
 			case c.intent != "none" && added == 1:
-				should = []string{strings.TrimSpace(fmt.Sprint(c.intent, " executed <nil> ", map[string]any{"id": f.ID, "state": memory.Quarantined, "bound": false}))}
+				should = []string{fmt.Sprint(params(epochs), " executed <nil> ", map[string]any{"id": f.ID, "state": memory.Quarantined, "bound": false})}
 			}
 			if !slices.Equal(has, should) {
 				t.Errorf("auditd has of the write %q, want %q", has, should)
@@ -908,12 +984,17 @@ func TestBoundPolicy(t *testing.T) {
 	if !slices.Equal(all, []string{"DENIED_POLICY cedar", "ok"}) || len(fs) != 2 || fs[1].Title != "race" || !fs[1].Bound() || fs[1].State != memory.Active {
 		t.Errorf("two writes at once for the last place: %q, and the facts %+v", all, fs)
 	}
-	var ends []string
+	ends, want := map[any]string{}, map[any]string{}
 	for _, res := range r.l.chain(t, "RESULT") {
-		ends = append(ends, fmt.Sprint(res["status"], " ", res["errorCode"]))
+		ends[res["opId"]] = fmt.Sprint(res["status"], " ", res["errorCode"])
 	}
-	slices.Sort(ends)
-	if want := []string{"executed <nil>", "executed <nil>", "failed DENIED_POLICY"}; !slices.Equal(ends, want) || len(opRows(t, r.s)) != 0 {
+	for _, in := range r.l.chain(t, "INTENT") {
+		want[in["opId"]] = "failed DENIED_POLICY"
+	}
+	for _, f := range fs {
+		want[f.Meta.OpID] = "executed <nil>"
+	}
+	if len(want) != 3 || !maps.Equal(ends, want) || len(opRows(t, r.s)) != 0 {
 		t.Errorf("the RESULTs are %q, want %q, and %v wait", ends, want, opRows(t, r.s))
 	}
 

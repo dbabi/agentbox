@@ -245,14 +245,20 @@ func (l *ledger) chain(t testing.TB, typ string) (out []map[string]any) {
 	return out
 }
 
-// tainted is the tainted subjects of holder's view.
-func (l *ledger) tainted(t testing.TB, holder string) (out []string) {
+// view is auditd's answer to holder's taint.get.
+func (l *ledger) view(t testing.TB, holder string) audit.Reply {
 	t.Helper()
 	rep := l.Handle("agentboxd", uint32(os.Getuid()), 1, []byte(`{"type":"taint.get","holder":"`+holder+`"}`))
 	if !rep.OK {
 		t.Fatalf("taint.get %s: %+v", holder, rep)
 	}
-	for _, r := range rep.View.Subjects {
+	return rep
+}
+
+// tainted is the tainted subjects of holder's view.
+func (l *ledger) tainted(t testing.TB, holder string) (out []string) {
+	t.Helper()
+	for _, r := range l.view(t, holder).View.Subjects {
 		if r.Tainted {
 			out = append(out, r.Subject)
 		}

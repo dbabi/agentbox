@@ -107,13 +107,13 @@ func TestBoundPlaces(t *testing.T) {
 // #961 (§8): an epoch that has ended takes the active facts of the epochs before the present one into quarantine, at the time of
 // the step, and they keep their binding. Every other fact stays as it is, also one of a later epoch: then the caller's is old.
 func TestEnd(t *testing.T) {
-	s := open(t)
+	s, id := open(t), map[string]string{}
 	for name, set := range map[string][]func(*Fact){
 		"first": {bound(1)}, "older": {bound(6)}, "expired": {bound(6), until(t0)}, "present": {bound(7)}, "later": {bound(8)},
 		"forgotten": {bound(6), forgotten}, "waits": {bound(6), quarantined}, "elsewhere": {bound(6), elsewhereBound},
 		"clean": {}, "tainted": {tainted, released},
 	} {
-		put(t, s, a(append(set, named(name))...))
+		id[name] = put(t, s, a(append(set, named(name))...)).ID
 	}
 	want, now := rows(t, s), t0.Add(time.Hour)
 	// With no fact to change it writes nothing. So it doesn't wait for a writer either: this one ends after it.
@@ -145,9 +145,15 @@ func TestEnd(t *testing.T) {
 	if err := s.End(ws, 9, now); err != nil {
 		t.Fatal(err)
 	}
-	for active, want := range map[bool][]string{true: {other}, false: {ws, other}} {
-		if got, err := s.Workspaces(active); err != nil || !slices.Equal(got, want) {
-			t.Errorf("Workspaces(%v) is %q, %v, want %q", active, got, err, want)
+	for _, c := range []struct {
+		active bool
+		fact   string
+		want   []string
+	}{
+		{true, "", []string{other}}, {false, "", []string{ws, other}}, {true, "elsewhere", []string{other}}, {true, "waits", nil}, {false, "waits", []string{ws}}, {true, "clean", nil},
+	} {
+		if got, err := s.Workspaces(c.active, id[c.fact]); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("Workspaces(%v, %q) is %q, %v, want %q", c.active, c.fact, got, err, c.want)
 		}
 	}
 }

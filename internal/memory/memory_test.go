@@ -196,7 +196,7 @@ func TestOpenLater(t *testing.T) {
 			"Holds":      func() error { _, err := s.Holds("op_1"); return err },
 			"Sweep":      func() error { return s.Sweep(t0, nil) },
 			"End":        func() error { return s.End(ws, 1, t0) },
-			"Workspaces": func() error { _, err := s.Workspaces(true); return err },
+			"Workspaces": func() error { _, err := s.Workspaces(true, ""); return err },
 			"Retire":     func() error { return s.Retire("claude", "claude#1") },
 			"List": func() error {
 				_, _, err := s.List("", true, "", t0, func(Fact, int64) bool { return true })

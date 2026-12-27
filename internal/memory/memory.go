@@ -291,14 +291,15 @@ func (s *Store) Holds(op string) (held bool, err error) {
 	return held, err
 }
 
-// Workspaces are those that a fact is bound to, or with active those that an active fact is.
-func (s *Store) Workspaces(active bool) (all []string, err error) {
+// Workspaces are those that a fact is bound to, or with active those that an active fact is. With an id only that fact counts.
+func (s *Store) Workspaces(active bool, id string) (all []string, err error) {
 	db, done, err := s.use()
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	rows, err := db.Read().Query(`SELECT DISTINCT ws_subject FROM facts WHERE ws_epoch IS NOT NULL AND (state = 'active' OR NOT ?) ORDER BY ws_subject`, active)
+	rows, err := db.Read().Query(`SELECT DISTINCT ws_subject FROM facts WHERE ws_epoch IS NOT NULL AND (state = 'active' OR NOT :active)
+		AND :id IN ('', id) ORDER BY ws_subject`, sql.Named("active", active), sql.Named("id", id))
 	if err != nil {
 		return nil, err
 	}
