@@ -189,7 +189,7 @@ rsetup() {
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-app-runtime.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf &&
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service &&
   budget ask.agent_24h=100 ask.agent_ops_24h=200 && for a in ra rb; do [ "$(sq "select count(*) from ids where kind='agent' and name=? and state='active'" $a)" = 1 ] ||
     $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe || exit 1
 i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase && touch $G/rsetup
@@ -271,7 +271,7 @@ deploy)
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=da/s0,da/s1,da/s2,da/s3,da/s4,da/s5,da/s6\n' > $RS/agentbox-rootd.service.d/50-app-gate.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf &&
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service &&
   for a in da db dc dd fa fb fc; do $B agent add --name $a >/dev/null || exit 1; done && $B agent add --name dz --disk-bytes 8589934592 >/dev/null &&
   plant && grep -qxF "$BASE" $BL && [ "$(sq "select count(*) from apps where owner='da' and state='stopped'")" = 7 ]
 EOF
@@ -306,7 +306,7 @@ for name, (cc, ff, bb, port, exp, eg) in {"s0": (c, f, b, 8000, "none", "[]"), "
               (cc, ff, bb, port, exp, eg, img, name))
 d.commit()
 PY
-r=$?; systemctl start agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service && exit $r
+r=$?; systemctl start agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service && exit $r
 EOF
   vcheck "  ... claimed Run, s1 to s6 each ask, and s0, which changes no signed field, runs unsigned and builds nothing (#748): its run row executed with the image its row records, with its INTENT and RESULT" <<'EOF'
 for s in s1 s2 s3 s4 s5 s6; do deploy da $s web > /dev/null && id=$(pnd $G/rep) && [ -n "$id" ] || { echo "$s did not ask"; exit 1; }; deny $id; done
@@ -395,7 +395,7 @@ build)
 mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_CLAIM_HOLD=%s\n' $G/hold > $RS/agentbox-rootd.service.d/50-app-build.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-app-gate.conf && rm -f $G/hold &&
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service &&
   budget ask.agent_24h=100 ask.agent_ops_24h=200 && rm -f $G/*.id && for a in ba bb; do $B agent add --name $a >/dev/null || exit 1; done && install -m 0755 /tmp/app-probe $G/probe &&
   i=0; until r=$(rbase) && [ -n "$r" ]; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; echo "$r" > $G/rbase; echo "base $r ready after $i s"
 EOF
@@ -992,7 +992,7 @@ exposure)
   xcheck "setup: the stand-in tailscale runs with no tag, and the stand-in front serves what it reports; rootd runs the test file.write effect; phone setup makes the phone path ready" <<'EOF'
 no_health_timer; E=$M/gate-effect; install -d -m 0700 $E && rm -f "${E:?}"/* && rm -rf $G/xk && install -d -o agentbox-approve -g agentbox-approve -m 0700 $G/xk &&
   install -m 0755 /tmp/authn $G/authn && printf '[Service]\nEnvironment=AGENTBOX_TEST_GATE_EFFECT=%s\n' $E > $RS/agentbox-rootd.service.d/60-app-exposure.conf &&
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service &&
   date +%s > $G/x0 && front_up && [ "$(state)" = "off " ] && psetup && [ "$(state)" = "ready " ] && front https://$BOX/ | grep -q '<title>agentbox approval</title>'
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
@@ -1208,7 +1208,7 @@ lifecycle)
   guestbin front
   xcheck "setup: the stand-in tailscale, with no tag, and the stand-in front serves what it reports; an app op waits with its app's lock while \$G/apphold exists" <<'EOF'
 printf '[Service]\nEnvironment=AGENTBOX_TEST_APP_HOLD=%s\n' $G/apphold > $RS/agentbox-rootd.service.d/60-app-lifecycle.conf && rm -f $G/apphold && systemctl daemon-reload &&
-  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service && alerts app_failed > $G/af && front_up
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service && alerts app_failed > $G/af && front_up
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
   # ldeploy NAME MARKER WHAT: ra's deploy of shop from context NAME, which prints MARKER: it asks, a human approves it,

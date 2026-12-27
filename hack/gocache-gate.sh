@@ -287,7 +287,7 @@ printf '[Service]\nEnvironment=SSL_CERT_FILE=%s/ca.pem "AGENTBOX_TEST_SUMDB=%s"\
 systemctl daemon-reload
 check "agentboxd with AGENTBOX_TEST_CLI=sh, rootd with the gate's image and a 10 s cache sweep, the proxy with the test CA and checksum key" '
   systemctl restart agentbox-rootd.service agentboxd.service && systemctl try-restart agentbox-proxy.service &&
-  systemctl is-active -q agentbox-rootd agentboxd && systemctl show -P ExecStart agentbox-rootd.service | grep -q "sweep-interval 10s" &&
+  systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd && systemctl show -P ExecStart agentbox-rootd.service | grep -q "sweep-interval 10s" &&
   systemctl show -P Environment agentbox-proxy.service | grep -q AGENTBOX_TEST_SUMDB='
 uplog > /dev/null
 cp -r $K/fixture $WS/$A1/fx && cp $K/vkey $WS/$A1/.vkey && chown -R ag-$A1:ag-$A1 $WS/$A1
