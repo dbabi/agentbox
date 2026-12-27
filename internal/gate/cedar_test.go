@@ -17,8 +17,10 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 )
 
 // busValue is a value of each kind that an arg of a bus or memory op has (#949), where its type's alone doesn't pass.
@@ -423,34 +425,63 @@ func TestCedarResources(t *testing.T) {
 	}
 }
 
-// #348: workspaceBound is true only for memory.write to agent/<executor>, by a task that is the one writer, a task, of
-// a tainted workspace; memory.forget stays false until milestone 8, and so does every other op, scope and view.
+// #348, #961: workspaceBound comes from auditd's answer for the task and from what the lookup found. It is true for a memory.write
+// to agent/<executor>, and for a memory.forget of a fact that is bound to the same epoch of the same workspace. The task must be
+// the one writer of its own agent's workspace, which is tainted. Another agent's task may have sent it: that one's workspace
+// never counts. It is false for every other op, scope, fact and view.
 func TestCedarWorkspaceBound(t *testing.T) {
-	tk := &task{id: "T1", agent: "claude"}
-	view := func(ws bool, w ...writer) taintView {
-		return taintView{tainted: ws, writers: w, marked: map[string]bool{"task:T1": false, "workspace:claude#1": ws}}
+	s, tk := &Server{}, &task{id: "T1", agent: "claude", uid: accounts.UIDBase + 1, chain: []string{"agent:codex", "T0", "agent:claude"}}
+	const codex = "workspace:codex#2"
+	view := func(claude, parent bool, writers ...ops.Writer) taintView {
+		t.Helper()
+		v := map[string]any{"holder": "task:T1", "writers": writers, "subjects": []ops.TaintRow{{Subject: "task:T0", Tainted: parent}, {Subject: codex, Tainted: parent, Epoch: 5, Since: 1},
+			{Subject: "task:T1"}, {Subject: ws, Tainted: claude, Epoch: 5, Since: 1}, {Subject: "workspace:claude#2", Tainted: true, Epoch: 5, Since: 1}}}
+		s.TaintGet = func(string) ([]byte, error) { return json.Marshal(map[string]any{"ok": true, "view": v}) }
+		return s.taintOf(tk)
 	}
-	mine := writer{"task:T1", "task", "workspace:claude#1"}
-	write, _ := ops.Lookup("memory.write")
-	forget, _ := ops.Lookup("memory.forget")
-	file, _ := ops.Lookup("file.write")
+	mine := ops.Writer{Holder: "task:T1", Workspace: ws}
+	good := view(true, false, mine)
 	own := map[string]any{"scope": "agent/claude"}
-	if !workspaceBound(write, own, tk, view(true, mine)) {
-		t.Fatal("an own-scope write by the one task writer of a tainted workspace")
-	}
+	fact := func(ws string, epoch int64) *memory.Fact { return &memory.Fact{BoundTo: ws, BoundEpoch: epoch} }
 	for i, c := range []struct {
-		o    ops.Op
+		op   string
 		args map[string]any
+		item any
 		v    taintView
+		want bool
 	}{
-		{forget, map[string]any{"factId": "fact_1"}, view(true, mine)}, {file, own, view(true, mine)},
-		{write, map[string]any{"scope": "agent/other"}, view(true, mine)}, {write, map[string]any{"scope": "project/app"}, view(true, mine)},
-		{write, own, view(false, mine)}, {write, own, view(true)}, {write, own, view(true, mine, writer{"task:T2", "task", "workspace:claude#1"})},
-		{write, own, view(true, writer{"session:S1", "session", "workspace:claude#1"})}, {write, own, view(true, writer{"task:T2", "task", "workspace:claude#1"})},
-		{write, own, view(true, writer{"task:T1", "task", "workspace:other#2"})}, {write, own, taintView{tainted: true}},
+		{"memory.write", own, memory.Used{}, good, true},
+		{"memory.write", map[string]any{}, memory.Used{}, good, true}, // only in a quote: its own scope
+		{"memory.write", map[string]any{"scope": "agent/other"}, nil, good, false},
+		{"memory.write", map[string]any{"scope": "agent/codex"}, nil, view(true, true, mine), false},
+		{"memory.write", map[string]any{"scope": "project/app"}, nil, good, false},
+		{"memory.write", own, nil, view(false, false, mine), false},
+		{"memory.write", own, nil, view(false, true, mine), false}, // only the parent and its workspace
+		{"memory.write", own, nil, view(true, true, mine), true},
+		{"memory.write", own, nil, view(true, true, ops.Writer{Holder: "task:T0", Workspace: codex}), false},
+		{"memory.write", own, nil, view(true, true, ops.Writer{Holder: "task:T1", Workspace: codex}), false},
+		{"memory.write", own, nil, view(true, false), false},
+		{"memory.write", own, nil, view(true, false, mine, ops.Writer{Holder: "task:T2", Workspace: ws}), false},
+		{"memory.write", own, nil, view(true, false, ops.Writer{Holder: "session:T1", Workspace: ws}), false},
+		{"memory.write", own, nil, view(true, false, ops.Writer{Holder: "task:T2", Workspace: ws}), false},
+		{"memory.write", own, nil, view(true, false, ops.Writer{Holder: "task:T1", Workspace: "workspace:claude#2"}), false}, // an earlier agent of the name
+		{"memory.write", own, nil, taintView{tainted: true}, false},
+		{"memory.forget", nil, fact(ws, 5), good, true},
+		{"memory.forget", nil, fact(ws, 4), good, false},
+		{"memory.forget", nil, fact(codex, 5), view(true, true, mine), false},
+		{"memory.forget", nil, &memory.Fact{}, good, false},
+		{"memory.forget", nil, &memory.Fact{}, view(false, false, mine), false},
+		{"memory.forget", nil, fact(ws, 5), view(false, false, mine), false},
+		{"memory.forget", nil, nil, good, false},
+		{"memory.read", own, nil, good, false},
+		{"file.write", own, nil, good, false},
 	} {
-		if workspaceBound(c.o, c.args, tk, c.v) {
-			t.Errorf("case %d: %s %v %+v is bound", i, c.o.Name, c.args, c.v)
+		o, ok := ops.Lookup(c.op)
+		if !ok {
+			t.Fatal(c.op)
+		}
+		if got := workspaceBound(o, c.args, c.item, tk, c.v); got != c.want {
+			t.Errorf("case %d: %s %v of %+v with %+v is bound: %v", i, c.op, c.args, c.item, c.v, got)
 		}
 	}
 }

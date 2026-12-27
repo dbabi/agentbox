@@ -13,8 +13,10 @@ import (
 
 	"agentbox/internal/alarm"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 )
 
 // Cedar's pass at the gate (ARCHITECTURE.md §5.2, Appendix D): every request an agent op makes, past the registry and
@@ -36,12 +38,11 @@ type snapshot struct {
 // which subjects of its set are tainted, and each one's epoch, which task.op's cedar object carries (#639).
 type taintView struct {
 	tainted bool
-	writers []writer
+	writers []ops.Writer
 	marked  map[string]bool  // subject -> tainted
 	epochs  map[string]int64 // subject -> epoch; nil for a failed read
+	bound   ops.TaintRow     // the workspace that the task's facts are bound to (ops.BoundTo); none has no Subject
 }
-
-type writer struct{ Holder, Kind, Workspace string }
 
 // snapshot reads the request's view once: taint.get and budget.left side by side, so the request waits on the slower.
 func (s *Server) snapshot(t *task, set *policy.Set) snapshot {
@@ -74,13 +75,9 @@ func (s *Server) taintOf(t *task) taintView {
 	var rep struct {
 		OK   bool `json:"ok"`
 		View *struct {
-			Holder   string `json:"holder"`
-			Subjects []struct {
-				Subject string `json:"subject"`
-				Tainted bool   `json:"tainted"`
-				Epoch   int64  `json:"epoch"`
-			} `json:"subjects"`
-			Writers []writer `json:"writers"`
+			Holder   string         `json:"holder"`
+			Subjects []ops.TaintRow `json:"subjects"`
+			Writers  []ops.Writer   `json:"writers"`
 		} `json:"view"`
 	}
 	if s.TaintGet == nil || err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK || rep.View == nil || rep.View.Holder != holder {
@@ -97,8 +94,12 @@ func (s *Server) taintOf(t *task) taintView {
 		log.Printf("task %s: taint.get: a view without the task's own subject: tainted, and no workspace bound", t.id)
 		return taintView{tainted: true}
 	}
+	v.bound, _ = ops.BoundTo(t.id, workspaceOf(t), rep.View.Subjects, rep.View.Writers)
 	return v
 }
+
+// workspaceOf is auditd's subject of the workspace of t's agent.
+func workspaceOf(t *task) string { return accounts.WorkspaceSubject(t.agent, int(t.uid)) }
 
 // budgetOf is task's spend left in whole cents, rootd's budget.left; any failure is 0, so every side effect asks
 // (Appendix D budget-ask).
@@ -127,7 +128,7 @@ func (s *Server) price(t *task, o ops.Op, args map[string]any, sn snapshot, esca
 		return policy.Failed("resources: " + err.Error())
 	}
 	risk := (escalated || slices.Contains(s.RiskOps, o.Name)) && o.Name != "ask.quote" && o.Name != "ask.batch"
-	return s.authorize(t, o, args, sn, rs, nil, risk)
+	return s.authorize(t, o, sn, rs, nil, false, risk)
 }
 
 // priceItem is Cedar's decision for a quote's item or a batch's member (#356, #357), and what the lookup of its op found. It
@@ -141,25 +142,26 @@ func (s *Server) priceItem(t *task, o ops.Op, args map[string]any, sn snapshot) 
 		if err != nil {
 			return policy.Decision{}, nil, err
 		}
-		return s.authorize(t, o, args, sn, []policy.Resource{r}, del, false), item, nil
+		return s.authorize(t, o, sn, []policy.Resource{r}, del, workspaceBound(o, args, item, t, sn.view), false), item, nil
 	}
 	rs, err := s.itemResources(t, o, args)
 	if err != nil {
 		return policy.Failed("resources: " + err.Error()), nil, nil
 	}
-	return s.authorize(t, o, args, sn, rs, nil, false), nil, nil
+	return s.authorize(t, o, sn, rs, nil, false, false), nil, nil
 }
 
 // authorize is the one submit function: each resource gets one Authorize, and Strictest combines them. del is the task's
-// delegation, for an op that needs one, and risk is riskEscalated. An input that can't be built is POLICY_ERROR.
-func (s *Server) authorize(t *task, o ops.Op, args map[string]any, sn snapshot, rs []policy.Resource, del *policy.Delegation, risk bool) policy.Decision {
+// delegation, for an op that needs one, bound is workspaceBound, and risk is riskEscalated. An input that can't be built is
+// POLICY_ERROR.
+func (s *Server) authorize(t *task, o ops.Op, sn snapshot, rs []policy.Resource, del *policy.Delegation, bound, risk bool) policy.Decision {
 	hop := int64(-1)
 	for _, m := range t.chain {
 		if strings.HasPrefix(m, "agent:") {
 			hop++
 		}
 	}
-	c, err := ops.NewCtx(false, sn.view.tainted, workspaceBound(o, args, t, sn.view), risk, hop, sn.budget, t.agent)
+	c, err := ops.NewCtx(false, sn.view.tainted, bound, risk, hop, sn.budget, t.agent)
 	if err != nil {
 		return policy.Failed("context: " + err.Error())
 	}
@@ -208,7 +210,7 @@ func (s *Server) priceItems(t *task, args map[string]any, sn snapshot, members b
 		if !o.Rootd && !members {
 			f := fate{cost: "deny", reason: noGate(o.Name).Code}
 			if err == nil {
-				f = (&ownCall{t: t, o: o, args: a, item: item, view: sn.view, cedar: d}).fate(nil)
+				f = (&ownCall{t: t, o: o, args: a, item: item, view: sn.view, bound: workspaceBound(o, a, item, t, sn.view), cedar: d}).fate(nil)
 			}
 			c["price"] = map[string]any{"cost": f.cost, "reason": f.reason}
 		}
@@ -283,16 +285,20 @@ func (s *Server) missing(a policy.Resource) policy.Resource {
 	return a
 }
 
-// workspaceBound is Cedar's workspaceBound (§8, Appendix D): a workspace-bindable write to the executor's own scope,
-// agent/<executor>, by a task whose holder is the one writer, a task, of a workspace that is tainted. Never for an
-// attach session, and never from the caller.
-// shortcut: a memory.forget is never bound, so a tainted task can't forget: until a fact can have a binding (#961).
-func workspaceBound(o ops.Op, args map[string]any, t *task, v taintView) bool {
-	if !o.WorkspaceBindable || o.Name != "memory.write" || args["scope"] != "agent/"+t.agent || len(v.writers) != 1 {
+// workspaceBound is Cedar's workspaceBound (§8, Appendix D) by the task's view and by what the lookup of o found, never from the
+// caller: a memory.write to the executor's own scope while the task's facts are bound to its workspace, and a memory.forget of a
+// fact with that binding. A write needs room and a young taint too (mayBind). A quote leaves both out, and may leave out the
+// scope, which is the task's own then.
+func workspaceBound(o ops.Op, args map[string]any, item any, t *task, v taintView) bool {
+	if !o.WorkspaceBindable || !v.bound.Tainted {
 		return false
 	}
-	w := v.writers[0]
-	return w.Kind == "task" && w.Holder == holder(t.id) && v.marked[w.Workspace]
+	if o.Name == "memory.write" {
+		scope, named := args["scope"]
+		return !named || scope == ownScope(t)
+	}
+	f, _ := item.(*memory.Fact)
+	return f != nil && f.BoundTo == v.bound.Subject && f.BoundEpoch == v.bound.Epoch
 }
 
 // cedarDenial is Cedar's Deny d of op o as task t sent it with params raw: the denial by cedar, which names its rule

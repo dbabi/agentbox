@@ -28,7 +28,7 @@ func TestTaintReaderSocket(t *testing.T) {
 		l := newLedger(t)
 		s, _ := newServer(t, nil, l.serve, useMemory(t))
 		l.rootd(t, `{"type":"TAINT","subject":"fact:`+fact+`","source":"x"}`)
-		if full, err := s.memory.Put(memory.Fact{ID: fact, Scope: "project/site", State: memory.Active, Tainted: true, Author: "codex#2", First: "codex", ApprovedBy: "boxadmin:ssh",
+		if _, full, err := s.memory.Put(memory.Fact{ID: fact, Scope: "project/site", State: memory.Active, Tainted: true, Author: "codex#2", First: "codex", ApprovedBy: "boxadmin:ssh",
 			Title: "t", Body: text, Created: time.Now().UnixMilli(), Changed: time.Now().UnixMilli()}, memory.Limits{Rows: 1, Bytes: 100, File: fileMax}); full != nil || err != nil {
 			t.Fatal(full, err)
 		}

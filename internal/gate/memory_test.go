@@ -191,7 +191,7 @@ func (r *memRig) twice(t *testing.T, line string, a, b *task) []string {
 func (r *memRig) facts(t testing.TB) (out []memory.Fact) {
 	t.Helper()
 	rows, err := r.db.Read().Query(`SELECT id, scope, state, taint, author, first, coalesce(approved_by,''), coalesce(expires_at,0), title, body, meta,
-		created_at, changed_at FROM facts ORDER BY n`)
+		created_at, changed_at, coalesce(ws_subject,''), coalesce(ws_epoch,0) FROM facts ORDER BY n`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func (r *memRig) facts(t testing.TB) (out []memory.Fact) {
 		var f memory.Fact
 		var meta []byte
 		if err := errors.Join(rows.Scan(&f.ID, &f.Scope, &f.State, &f.Tainted, &f.Author, &f.First, &f.ApprovedBy, &f.Expires, &f.Title, &f.Body, &meta, &f.Created,
-			&f.Changed), json.Unmarshal(meta, &f.Meta)); err != nil {
+			&f.Changed, &f.BoundTo, &f.BoundEpoch), json.Unmarshal(meta, &f.Meta)); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, f)
@@ -298,10 +298,11 @@ func sum(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// #34: a write is active only if its task is clean, the scope is the writer's own, Cedar says Run after the risk step, and
-// auditd took the INTENT at the epochs of the view. All else that is stored waits in quarantine. That costs no ask, and the
-// reply is the same bytes for every reason: also for an agent that doesn't exist. ROW13-5 and C-G8.1: the one new row has the
-// scope and the body that the task sent.
+// #34: a write is active only if the scope is the writer's own, Cedar says Run after the risk step, and auditd took the INTENT at
+// the epochs of the view. If the task is tainted, its own workspace must be too, and the fact is bound to that (#961, TestBoundNot
+// has more of what isn't). All else that is stored waits in quarantine. That costs no ask, and the reply is the same bytes for
+// every reason: also for an agent that doesn't exist. ROW13-5 and C-G8.1: the one new row has the scope and the body that the task
+// sent.
 func TestMemoryWrite(t *testing.T) {
 	const title, body, waits = "kestrel", "restart the site with make up", "MEMORY_QUARANTINED gate"
 	replies := map[string][]string{}
@@ -317,8 +318,8 @@ func TestMemoryWrite(t *testing.T) {
 		taint   bool   // the new fact's
 	}{
 		{"a clean task", "", "agent/claude", 3, 1, "", "ok", memory.Active, false},
-		{"a tainted task", "task", "agent/claude", 1, 1, "", waits, memory.Quarantined, true},
-		{"a tainted workspace alone, which Cedar lets through", "workspace", "agent/claude", 1, 1, "", waits, memory.Quarantined, true},
+		{"a tainted task", "task", "agent/claude", 1, 1, "", "ok", memory.Active, true},
+		{"a tainted workspace alone", "workspace", "agent/claude", 1, 1, "", "ok", memory.Active, true},
 		{"a tainted parent alone", "parent", "agent/claude", 1, 1, "", waits, memory.Quarantined, true},
 		{"a high risk", "", "agent/claude", 4, 1, "", waits, memory.Quarantined, false},
 		{"no spend left", "", "agent/claude", 1, 0, "", waits, memory.Quarantined, false},
@@ -379,7 +380,8 @@ func TestMemoryWrite(t *testing.T) {
 			}
 			f := fs[0]
 			scope := map[bool]string{true: "agent/claude#1", false: c.scope}[c.scope == "agent/claude"]
-			if f.State != c.state || f.Scope != scope || f.Tainted != c.taint || f.Author != "claude#1" || f.First != "claude" || f.ApprovedBy != "" || f.Title != title || sum(f.Body) != sum(body) {
+			if f.State != c.state || f.Scope != scope || f.Tainted != c.taint || f.Author != "claude#1" || f.First != "claude" || f.ApprovedBy != "" || f.Title != title || sum(f.Body) != sum(body) ||
+				f.Bound() != (c.taint && c.state == memory.Active) {
 				t.Errorf("the fact %+v", f)
 			}
 			if f.Created < t0 || f.Created > time.Now().UnixMilli() || f.Changed != f.Created || f.Expires != f.Created+180*24*3600*1000 {
@@ -391,7 +393,7 @@ func TestMemoryWrite(t *testing.T) {
 			if held, err := r.s.FactHolds(f.Meta.OpID); err != nil || !held {
 				t.Errorf("after a crash agentboxd would not see that the fact was written: %v", err)
 			}
-			if c.state == memory.Active && (rep.Result["opId"] != f.Meta.OpID || fmt.Sprint(rep.Result["result"]) != fmt.Sprintf("map[bound:false id:%s state:active]", f.ID)) {
+			if c.state == memory.Active && (rep.Result["opId"] != f.Meta.OpID || fmt.Sprint(rep.Result["result"]) != fmt.Sprintf("map[bound:%v id:%s state:active]", c.taint, f.ID)) {
 				t.Errorf("the task got %v", rep.Result)
 			}
 			r.s.sendResults() // of an op whose ACK got lost, the RESULT goes out only here
@@ -410,7 +412,7 @@ func TestMemoryWrite(t *testing.T) {
 			}
 		})
 	}
-	if q := slices.Compact(replies[waits]); len(q) != 1 || len(replies[waits]) != 14 || len(replies["ok"]) != 1 {
+	if q := slices.Compact(replies[waits]); len(q) != 1 || len(replies[waits]) != 12 || len(replies["ok"]) != 3 {
 		t.Errorf("the replies to %d writes that wait differ: %s", len(replies[waits]), q)
 	}
 }
@@ -468,8 +470,9 @@ func TestMemoryOfAnother(t *testing.T) {
 }
 
 // #34: a clean task forgets a fact of its own scope, also one that a read gives only with raise, and the row stays. A tainted
-// task doesn't, and nobody forgets a fact in a project: policy asks about both, and no op on memory waits for a human. The
-// refusal says so, the record says which rule asks, and the fact stays as it is.
+// task doesn't, unless the fact is bound to its workspace (#961, TestBoundForget), and nobody forgets a fact in a project: policy
+// asks about both, and no op on memory waits for a human. The refusal says so, the record says which rule asks, and the fact stays
+// as it is.
 func TestMemoryForget(t *testing.T) {
 	r := newMemRig(t)
 	var denies []ops.DenyRecord
@@ -514,7 +517,8 @@ func TestMemoryForget(t *testing.T) {
 		t.Errorf("the RESULTs of two forgets at once: %v", res)
 	}
 
-	r.taint(t, "task:"+tk.id)
+	r.l.rootd(t, `{"type":"SUBJECT_ADD","task":"task:`+tk.id+`","subject":"task:`+other+`"}`)
+	r.taint(t, "task:"+other)
 	r.write(t, tk, "agent/claude", "tainted", "b")
 	r.release(t, r.newest(t))
 	if rep := forget(tk, r.newest(t).ID); said(rep) != "DENIED_POLICY cedar" || r.newest(t).State != memory.Active {
@@ -886,8 +890,8 @@ func TestMemoryClock(t *testing.T) {
 }
 
 // #34: a fact that is bound to one taint epoch of a workspace goes only to a task that writes there while auditd has the
-// workspace tainted at that epoch. The task is tainted by it already, so the read sends no READ_INTENT. Nothing writes such
-// a fact before #961.
+// workspace tainted at that epoch. The task is tainted by it already, so the read sends no READ_INTENT. It can forget such a
+// fact, and none of another epoch.
 func TestMemoryBound(t *testing.T) {
 	r := newMemRig(t)
 	tk, codex := r.task(t, "claude"), r.task(t, "codex")
@@ -931,7 +935,7 @@ func TestMemoryBound(t *testing.T) {
 	if got := titles(t, r.do(t, codex, "memory.read", map[string]any{"scope": "project/site"})); len(got) != 0 {
 		t.Errorf("another agent reads %v", got)
 	}
-	for id, want := range map[string]string{this: "DENIED_POLICY cedar", later: "NOT_FOUND_OR_NOT_OWNED gate"} {
+	for id, want := range map[string]string{this: "ok", later: "NOT_FOUND_OR_NOT_OWNED gate"} {
 		if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": id}); said(rep) != want {
 			t.Errorf("a forget of %q: %s, want %s", r.fact(t, id).Title, said(rep), want)
 		}
@@ -940,7 +944,7 @@ func TestMemoryBound(t *testing.T) {
 
 // B-G12, a known limit (ARCHITECTURE.md §10): auditd learns that a task read a tainted text only from the broker that
 // gives it out. If agentboxd left out the READ_INTENT, what the task then writes would count as clean, and a clean task would
-// read it without raise. With the record sent the same steps end in quarantine.
+// read it without raise. With the record sent the same steps taint the workspace, and what the task writes ends with that taint.
 func TestMemoryKnownLimitReadIntentDropped(t *testing.T) {
 	for _, dropped := range []bool{true, false} {
 		r := newMemRig(t)
@@ -956,13 +960,19 @@ func TestMemoryKnownLimitReadIntentDropped(t *testing.T) {
 		if got := titles(t, r.do(t, tk, "memory.read", map[string]any{"scope": "project/site", "raise": true})); !slices.Equal(got, []string{"poison"}) {
 			t.Fatalf("a read with raise gives %v", got)
 		}
-		wrote, reader := r.write(t, tk, "agent/claude", "copy", "kestrel"), r.task(t, "claude")
-		f, got := r.newest(t), titles(t, r.do(t, reader, "memory.read", map[string]any{"scope": "agent/claude"}))
-		if dropped && (said(wrote) != "ok" || f.Tainted || f.State != memory.Active || !slices.Equal(got, []string{"copy"})) {
-			t.Errorf("with no READ_INTENT the write is %s, tainted %v and %s, and a later task reads %v", said(wrote), f.Tainted, f.State, got)
+		wrote, f := r.write(t, tk, "agent/claude", "copy", "kestrel"), r.newest(t)
+		if said(wrote) != "ok" || f.State != memory.Active || f.Tainted == dropped || f.Bound() == dropped {
+			t.Errorf("a READ_INTENT that is dropped: %v, and then the write is %s, and the fact %+v", dropped, said(wrote), f)
 		}
-		if !dropped && (said(wrote) != "MEMORY_QUARANTINED gate" || !f.Tainted || f.State != memory.Quarantined || len(got) != 0) {
-			t.Errorf("the write is %s, tainted %v and %s, and a later task reads %v", said(wrote), f.Tainted, f.State, got)
+		if !dropped {
+			r.l.signed(t, "taint.clear")
+		}
+		got, want := titles(t, r.do(t, r.task(t, "claude"), "memory.read", map[string]any{"scope": "agent/claude"})), []string{}
+		if dropped {
+			want = []string{"copy"}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("a READ_INTENT that is dropped: %v, and then a clean task reads %q, want %q", dropped, got, want)
 		}
 	}
 }
@@ -1303,10 +1313,15 @@ func TestMemoryQuotes(t *testing.T) {
 	r.write(t, codex, "agent/codex", "codex's", "b")
 	theirs := r.newest(t)
 	shared := r.shared(t, codex, "project/site", "site", "b")
-	r.taint(t, "task:"+gemini.id)
+	r.l.rootd(t, `{"type":"SUBJECT_ADD","task":"task:`+gemini.id+`","subject":"task:`+other+`"}`)
+	r.taint(t, "task:"+other)
 	r.write(t, gemini, "agent/gemini", "gemini's", "b")
 	r.release(t, r.newest(t))
 	of := r.newest(t)
+	r.write(t, codex, "agent/codex", "codex's other", "b")
+	plain := r.newest(t)
+	r.taint(t, "task:"+codex.id)
+	note := r.notes(t, codex, "note")[0]
 	write := func(scope, body string) map[string]any {
 		return map[string]any{"scope": scope, "title": "t", "body": body}
 	}
@@ -1327,6 +1342,12 @@ func TestMemoryQuotes(t *testing.T) {
 		{gemini, "memory.write", write("project/site", "b"), "quarantine shared_scope"},
 		{gemini, "memory.forget", map[string]any{"factId": of.ID}, "deny DENIED_POLICY"},
 		{gemini, "memory.forget", map[string]any{"factId": fact}, "deny NOT_FOUND_OR_NOT_OWNED"},
+		{codex, "memory.write", write("agent/codex", "b"), "run "}, // bound to its workspace (#961)
+		{codex, "memory.write", write("project/site", "b"), "quarantine shared_scope"},
+		{codex, "memory.write", write("agent/gemini", "b"), "quarantine tainted"},
+		{codex, "memory.forget", map[string]any{"factId": note.ID}, "run "},
+		{codex, "memory.forget", map[string]any{"factId": note.ID}, "deny NOT_FOUND_OR_NOT_OWNED"},
+		{codex, "memory.forget", map[string]any{"factId": plain.ID}, "deny DENIED_POLICY"},
 		{tk, "memory.forget", map[string]any{"factId": shared.ID}, "deny DENIED_POLICY"},
 		{tk, "memory.forget", map[string]any{"factId": theirs.ID}, "deny NOT_FOUND_OR_NOT_OWNED"},
 		{tk, "memory.forget", map[string]any{"factId": fact}, "deny NOT_FOUND_OR_NOT_OWNED"},
@@ -1343,6 +1364,27 @@ func TestMemoryQuotes(t *testing.T) {
 	if len(costs) != 3 {
 		t.Errorf("the table has the costs %v", costs)
 	}
+	// a quote doesn't show the number of bound facts or the age of the taint (#961): the write then waits
+	for what, budget := range map[string]string{"no place": "memory.bound_max_per_epoch = 0\n", "too old": "memory.bound_stale_ms = 60000\n"} {
+		_, before := quote(codex, "memory.write", write("agent/codex", "b"))
+		if err := os.WriteFile(r.s.Budgets, []byte(budget), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		get := r.s.TaintGet
+		r.s.TaintGet = func(holder string) ([]byte, error) { // an hour ago
+			b, err := get(holder)
+			since := r.l.subject(t, "workspace:codex#2").Since
+			return []byte(strings.ReplaceAll(string(b), fmt.Sprintf(`"since":%d`, since), fmt.Sprintf(`"since":%d`, since-3_600_000))), err
+		}
+		if _, after := quote(codex, "memory.write", write("agent/codex", "b")); after != before || !strings.Contains(before, `"cost":"run"`) {
+			t.Errorf("%s: the quote is\n%s\nand was\n%s", what, after, before)
+		}
+		if rep := r.write(t, codex, "agent/codex", "t", "b"); said(rep) != "MEMORY_QUARANTINED gate" {
+			t.Errorf("%s: the write is %s", what, said(rep))
+		}
+		r.s.TaintGet = get
+		os.Remove(r.s.Budgets)
+	}
 	for _, c := range []struct {
 		tk   *task
 		op   string
@@ -1352,6 +1394,7 @@ func TestMemoryQuotes(t *testing.T) {
 		{tk, "memory.write", map[string]any{}, "run "}, {tk, "memory.write", map[string]any{"title": "t"}, "run "}, {tk, "memory.write", map[string]any{"scope": "project/site"}, "quarantine shared_scope"},
 		{tk, "memory.write", map[string]any{"scope": "procedural"}, "deny DENIED_POLICY"}, {tk, "memory.forget", map[string]any{}, "run "},
 		{gemini, "memory.write", map[string]any{}, "quarantine tainted"}, {gemini, "memory.forget", map[string]any{}, "deny DENIED_POLICY"},
+		{codex, "memory.write", map[string]any{}, "run "}, {codex, "memory.forget", map[string]any{}, "deny DENIED_POLICY"},
 	} {
 		if price, _ := quote(c.tk, c.op, c.args); price.Cost+" "+price.Reason != c.want {
 			t.Errorf("%s of %s with %v is quoted %v, want %s", c.op, c.tk.agent, c.args, price, c.want)

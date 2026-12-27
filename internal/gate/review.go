@@ -74,6 +74,7 @@ func (s *Server) factCall(call, agent string, r factReq) map[string]any {
 		if agent != "" && !agentRe.MatchString(agent) || r.After != "" && !ids.Is(ids.Fact, r.After) {
 			return badCall
 		}
+		s.endForPerson(now)
 		rep, err := s.listFacts(agent, r, now)
 		if err != nil {
 			return factRefusal(call, r.After, err)
@@ -87,6 +88,14 @@ func (s *Server) factCall(call, agent string, r factReq) map[string]any {
 		return map[string]any{"ok": true, "authors": authors}
 	default:
 		return s.oneFact(call, r, now)
+	}
+}
+
+// endForPerson runs endBindings before a person sees or changes facts, so a fact whose epoch has ended is one that waits. Without
+// auditd the call goes on with the facts as they are.
+func (s *Server) endForPerson(now time.Time) {
+	if _, err := s.endBindings(true, now); err != nil {
+		log.Print(err)
 	}
 }
 
@@ -144,6 +153,7 @@ func (s *Server) oneFact(call string, r factReq, now time.Time) map[string]any {
 	if do == nil {
 		return badCall
 	}
+	s.endForPerson(now) // before the lock: it may wait for auditd
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	unlock, err := s.lockFacts(ctx)

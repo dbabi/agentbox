@@ -30,7 +30,7 @@ func (r *memRig) put(t testing.TB, set ...func(*memory.Fact)) memory.Fact {
 	for _, s := range set {
 		s(&f)
 	}
-	if full, err := r.s.memory.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30}); full != nil || err != nil {
+	if _, full, err := r.s.memory.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30, Bound: 1 << 20}); full != nil || err != nil {
 		t.Fatal(full, err)
 	}
 	return f
@@ -46,7 +46,7 @@ func claudes(f *memory.Fact) {
 	f.Scope, f.Author, f.First, f.Meta.Chain = "agent/claude#1", "claude#1", "claude", []string{"agent:claude"}
 }
 
-// bound is a fact of claude's own that belongs to one taint epoch of its workspace, as #961 will write them.
+// bound is a fact of claude's own that belongs to one taint epoch of its workspace (#961).
 func bound(f *memory.Fact) { claudes(f); tainted(f); f.BoundTo, f.BoundEpoch = ws, 7 }
 
 func scoped(scope string) func(*memory.Fact) { return func(f *memory.Fact) { f.Scope = scope } }
@@ -402,7 +402,7 @@ func TestMemoryCounts(t *testing.T) {
 		if got, want := fmt.Sprint(c), fmt.Sprint(map[string]any{"waiting": waiting, "rows": rows, "bytes": size}); got != want || waiting < 2 {
 			t.Errorf("%s has %v, and its list and its facts %v", author, got, want)
 		}
-		u, err := r.s.memory.Used(author, name, other)
+		u, err := r.s.memory.Used(author, name, other, "", 0)
 		if err != nil || fmt.Sprint(u.Rows, u.Bytes) != fmt.Sprint(rows, size) {
 			t.Errorf("the limits of %s count %+v (%v)", author, u, err)
 		}

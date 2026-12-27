@@ -116,6 +116,9 @@ type Server struct {
 	// TaintGet sends taint.get{holder} on agentboxd's auditd socket and returns its reply line (§9 Access): Cedar's one
 	// source of tainted and workspaceBound (§5.2, §8). nil, an error or a refusal: tainted, and no workspace bound.
 	TaintGet func(holder string) ([]byte, error)
+	// TaintSubject sends taint.subject{subject} there and returns its reply line: the epoch of a workspace that no task asks for,
+	// which ends the facts bound to an older one (§8, #961). nil, an error or a refusal: they stay as they are.
+	TaintSubject func(subject string) ([]byte, error)
 	// BudgetLeft sends budget.left{task} on rootd.sock and returns its reply line (§6.3): the task's spend left in whole
 	// cents, Cedar's budgetLeftCents. nil, an error or a refusal: 0.
 	BudgetLeft func(task string) ([]byte, error)

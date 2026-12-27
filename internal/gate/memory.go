@@ -1,11 +1,13 @@
 package gate
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -55,7 +57,8 @@ func (s *Server) UseMemory(m *memory.Store) {
 			return whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
 		},
 		sweep: func(now time.Time) error {
-			return errors.Join(whenSettled(func() error { return m.Sweep(now) }), s.endPurges())
+			epochs, err := s.endBindings(false, now) // without auditd's answer for a workspace no fact that is bound to it goes
+			return errors.Join(err, whenSettled(func() error { return m.Sweep(now, epochs) }), s.endPurges())
 		},
 	})
 }
@@ -90,12 +93,55 @@ func firstAgent(t *task) string {
 
 // factReader is what t may read beside the scope, by its taint view v.
 func factReader(t *task, v taintView) memory.Reader {
-	r := memory.Reader{Agent: executor(t.agent, t.uid), Now: time.Now}
-	if len(v.writers) == 1 {
-		w := v.writers[0].Workspace
-		r.Workspace, r.Tainted, r.Epoch = w, v.marked[w], v.epochs[w]
+	return memory.Reader{Agent: executor(t.agent, t.uid), Now: time.Now, Workspace: v.bound.Subject, Tainted: v.bound.Tainted, Epoch: v.bound.Epoch}
+}
+
+// mayBind reports whether one more fact may be bound to w, by the number that is now (§8): used counts those of this epoch, and
+// auditd's time since when w is tainted counts, not the time of the first fact. A budgets.toml that can't be read says no, and then
+// writeFact refuses the write.
+func (s *Server) mayBind(used memory.Used, w ops.TaintRow) bool {
+	b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))
+	return err == nil && used.Bound < b.Get("memory.bound_max_per_epoch") && w.Since > 0 && time.Now().UnixMilli()-w.Since <= b.Get("memory.bound_stale_ms")
+}
+
+// endBinding puts the facts that are bound to an epoch of the workspace of t's agent into quarantine once the epoch has ended,
+// by view v. A read leaves them out anyway, so an error is only logged, and the next operation tries again.
+func (s *Server) endBinding(t *task, v taintView) {
+	epoch, ok := v.epochs[workspaceOf(t)]
+	if !ok {
+		return
 	}
-	return r
+	if err := s.memory.End(workspaceOf(t), epoch, time.Now()); err != nil {
+		log.Printf("task %s: the facts of older epochs of its workspace stay active until the next operation: %v", t.id, err)
+	}
+}
+
+// endBindings does the same for each workspace that an active fact is bound to, or with active false any fact. It asks auditd for
+// the epoch of each, which it returns. The first answer that fails ends it, and so the wait for an auditd that is down.
+func (s *Server) endBindings(active bool, now time.Time) (epochs map[string]int64, err error) {
+	workspaces, err := s.memory.Workspaces(active)
+	if err != nil {
+		return nil, err
+	}
+	epochs = map[string]int64{}
+	for _, w := range workspaces {
+		var line []byte
+		if err = errors.New("no way to ask"); s.TaintSubject != nil {
+			line, err = s.TaintSubject(w)
+		}
+		var rep struct {
+			OK      bool          `json:"ok"`
+			Subject *ops.TaintRow `json:"subject"`
+		}
+		if err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK || rep.Subject == nil || rep.Subject.Subject != w {
+			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: taint.subject: %v %.200s", w, err, bytes.TrimSpace(line))
+		}
+		if err := s.memory.End(w, rep.Subject.Epoch, now); err != nil {
+			return epochs, err
+		}
+		epochs[w] = rep.Subject.Epoch
+	}
+	return epochs, nil
 }
 
 // scopeOp is the op on memory whose resource is the scope that its args name.
@@ -109,12 +155,12 @@ func scopeOp(op, scope string, t *task) (policy.Resource, error) {
 
 // findRoom is memory.write's lookup: its scope, and what the limits count so far. A quote may leave the scope out, which is
 // the task's own then.
-func findRoom(s *Server, t *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
+func findRoom(s *Server, t *task, args map[string]any, v taintView) (policy.Resource, *policy.Delegation, any, error) {
 	scope, ok := args["scope"].(string)
 	if !ok {
 		scope = ownScope(t)
 	}
-	used, err := s.memory.Used(executor(t.agent, t.uid), firstAgent(t), t.id)
+	used, err := s.memory.Used(executor(t.agent, t.uid), firstAgent(t), t.id, v.bound.Subject, v.bound.Epoch)
 	r, rerr := scopeOp("memory.write", scope, t)
 	return r, nil, used, errors.Join(err, rerr)
 }
@@ -155,7 +201,7 @@ func (s *Server) find(t *task, o ops.Op, args map[string]any, sn snapshot) (poli
 	r, del, item, err := lookups[o.Name](s, t, args, sn.view)
 	if _, ok := item.(*memory.Fact); ok { // r is its scope
 		read, _ := ops.Lookup("memory.read")
-		if s.authorize(t, read, map[string]any{"scope": r.ID}, sn, []policy.Resource{r}, nil, slices.Contains(s.RiskOps, read.Name)).Outcome != policy.Run {
+		if s.authorize(t, read, sn, []policy.Resource{r}, nil, false, slices.Contains(s.RiskOps, read.Name)).Outcome != policy.Run {
 			return noFact, nil, nil, err
 		}
 	}
@@ -205,7 +251,7 @@ func (c *ownCall) fate(l *memory.Limits) fate {
 	switch {
 	case named && !strings.HasPrefix(scope, "agent/"):
 		return fate{cost: "quarantine", reason: "shared_scope"}
-	case named && scope != ownScope(c.t) || c.view.tainted || c.cedar.Outcome != policy.Run:
+	case named && scope != ownScope(c.t) || c.view.tainted && !c.bound || c.cedar.Outcome != policy.Run:
 		return fate{cost: "quarantine", reason: "tainted"} // each in the words of ops.SubmitCost
 	}
 	return fate{cost: "run"}
@@ -213,12 +259,14 @@ func (c *ownCall) fate(l *memory.Limits) fate {
 
 // writeFact is memory.write. The fact is active only if its fate is run and auditd took the INTENT at the epochs of the
 // view. It counts as clean only if the view is and auditd took the INTENT: with no answer, a taint may have come between.
+// An active fact of a tainted task is bound to its workspace (§8). The INTENT of such a one names that workspace alone, and
+// auditd checks it once more. If another task has taken the last place for one since the lookup, the fact waits too.
 func writeFact(c *ownCall) (any, *ops.Denial) {
 	b, err := budgets.Read(cmp.Or(c.s.Budgets, budgets.Path))
 	if err != nil {
 		return nil, c.noStore("isn't stored", err)
 	}
-	limits := memory.Limits{Rows: b.Get("memory.agent_max_rows"), Bytes: b.Get("memory.agent_max_bytes"), File: fileMax}
+	limits := memory.Limits{Rows: b.Get("memory.agent_max_rows"), Bytes: b.Get("memory.agent_max_bytes"), File: fileMax, Bound: b.Get("memory.bound_max_per_epoch")}
 	f := c.fate(&limits)
 	if f.cost == "deny" { // before an INTENT
 		return nil, &f.denial
@@ -232,14 +280,17 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 	if !ops.KindTime.Valid(created) || !ops.KindTime.Valid(expires) { // else each read that finds the fact would fail its check
 		return nil, c.noStore("isn't stored", fmt.Errorf("the clock says %v", now))
 	}
+	c.nameBinding(f)
 	out, den := effect(c, c.args, func(opID string, acked bool) (map[string]any, *ops.Denial, error) {
 		fact := memory.Fact{ID: ids.New(ids.Fact), Scope: storedScope(c.t, c.args["scope"].(string)), State: memory.Quarantined, Tainted: c.view.tainted || !acked,
 			Author: executor(c.t.agent, c.t.uid), First: firstAgent(c.t), Expires: expires, Title: c.args["title"].(string), Body: c.args["body"].(string),
 			Created: created, Changed: created, Meta: memory.Meta{Task: c.t.id, Trace: c.t.trace, Chain: c.t.chain, OpID: opID}}
 		if f.cost == "run" && acked {
-			fact.State = memory.Active
+			if fact.State = memory.Active; c.bound {
+				fact.BoundTo, fact.BoundEpoch = c.view.bound.Subject, c.view.bound.Epoch
+			}
 		}
-		full, err := c.s.memory.Put(fact, limits)
+		fact, full, err := c.s.memory.Put(fact, limits)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -247,7 +298,7 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 			d := ops.Deny(ops.CapReached, full.What, ops.Slots{Op: c.o.Name, By: "gate", Limit: &full.Limit})
 			return nil, &d, nil
 		}
-		out := map[string]any{"id": fact.ID, "state": fact.State, "bound": false}
+		out := map[string]any{"id": fact.ID, "state": fact.State, "bound": fact.Bound()}
 		if fact.State == memory.Active {
 			return out, nil, nil
 		}
@@ -255,6 +306,14 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 		return out, &d, nil
 	})
 	return out, den
+}
+
+// nameBinding has the INTENT of a call that runs, on a fact that is bound to a workspace, name this workspace and its epoch alone.
+// auditd takes that as a call on a bound fact.
+func (c *ownCall) nameBinding(f fate) {
+	if f.cost == "run" && c.bound {
+		c.view.epochs = map[string]int64{c.view.bound.Subject: c.view.bound.Epoch}
+	}
 }
 
 // readFacts is memory.read. A task that is clean gets no fact that would taint it unless it passes raise, and nothing says
@@ -299,9 +358,11 @@ func readFacts(c *ownCall) (any, *ops.Denial) {
 
 // forgetFact is memory.forget. The fact stays in memory.db, where only a human still sees it.
 func forgetFact(c *ownCall) (any, *ops.Denial) {
-	if f := c.fate(nil); f.cost == "deny" {
+	f := c.fate(nil)
+	if f.cost == "deny" {
 		return nil, &f.denial
 	}
+	c.nameBinding(f)
 	_, den := effect(c, c.args, func(opID string, _ bool) (map[string]any, *ops.Denial, error) {
 		ok, err := c.s.memory.Forget(*c.item.(*memory.Fact), factReader(c.t, c.view), opID)
 		if ok {
