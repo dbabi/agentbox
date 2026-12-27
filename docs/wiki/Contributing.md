@@ -406,11 +406,11 @@ Then run the gate that covers what you changed:
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |
 | `internal/ops/`, `gen/` | `hack/registry-gate.sh` |
-| `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh`, and `hack/tasks-gate.sh` for `internal/gate/store.go` |
+| `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh`, `hack/tasks-gate.sh` for `internal/gate/store.go`, and `hack/bus-gate.sh` for `bus.go` and `inbox.go` there |
 | `internal/decide/` | `hack/agentboxd-gate.sh install decide`, then `hack/v53-gate.sh install setup decide`. Both time replies, so they need a quiet Mac: run no other VM beside them. |
 | `internal/sockets/`, `tmpfiles.d/` | `hack/sockets-gate.sh` |
 | `internal/rootd/accounts/` | `hack/accounts-gate.sh` |
-| `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
+| `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh`, and `hack/bus-gate.sh` for `internal/bus/` and `internal/rootd/delegate.go` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `clear.go`, `cache.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/depreport/`, `cmd/agentbox/taint.go` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |

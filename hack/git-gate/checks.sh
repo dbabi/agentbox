@@ -1038,12 +1038,12 @@ check "auditd stopped: the task's repo.create is AUDIT_UNAVAILABLE, with no repo
   rpc gg $TA repo.create "{\"name\":\"floordown\"}" > $G/down; r=$?; cat $G/down
   systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; [ $r = 0 ] &&
   grep -qF "\"message\":\"AUDIT_UNAVAILABLE\"" $G/down && [ ! -e $GIT/gg/floordown.git ] && [ "$(sq $DB "select count(*) from pending where task=?" $TA)" = "$n" ]'
-# a child of TA's, for agent gt: the delegation a bus.task.send would write (that op has no executor in this release)
-TC=$(tid)
-python3 -c "import sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, 'gt', '[]', ?, 1, 3)\", (sys.argv[2], sys.argv[3], int(time.time() * 1000) + 3600000)); c.commit()" $DB $TC $TA
-check "a child of the admin task (agent gt) starts clean through task.start, chain [human:root, agent:gg, agent:gt]" '
-  fake "{\"op\":\"task.start\",\"task\":\"$TC\",\"agent\":\"gt\",\"origin\":\"parent:$TA\"}" > $G/child && cat $G/child &&
-  grep -qF "\"ok\":true" $G/child && grep -qF "\"tainted\":false" $G/child && grep -qF "\"chain\":[\"human:root\",\"agent:gg\",\"agent:gt\"]" $G/child'
+# TA sends work to agent gt, with an ask for each of the child's two comments. The child starts after the send's answer
+rpc gg $TA bus.task.send "{\"to\":\"gt\",\"message\":{\"parts\":[{\"text\":\"a gate task\"}]},\"asks\":2}" > $G/child
+TC=$(sed -n 's/.*"taskId":"\(task_[0-9A-Z]*\)".*/\1/p' $G/child)
+i=0; until [ -S "/run/agentbox-gate/t/$TC/gate.sock" ]; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.1; done
+check "a child that the admin task sends to agent gt starts clean, chain [human:root, agent:gg, agent:gt]" 'cat $G/child && [ -n "$TC" ] &&
+  [ "$(sq $DB "select chain || origin from task_registry where task=?" $TC)" = "[\"human:root\",\"agent:gg\",\"agent:gt\"]parent:$TA" ] && [ "$(taint task:$TC)" != 1 ]'
 check "  ... auditd lists its parent's task: and workspace: subjects in its set" '
   [ "$(sq $TDB "select group_concat(subject) from (select subject from task_subjects where task=? order by subject)" task:$TC)" = "task:$TA,workspace:gg#$NG" ]'
 check "  ... clean, its gh.pr.comment asks signed" 'rpc gt $TC gh.pr.comment "{\"remote\":\"gt-origin\",\"number\":1,\"body\":\"one\"}" > $G/c1 && cat $G/c1 &&
