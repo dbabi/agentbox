@@ -376,7 +376,7 @@ You decide about each of them:
 
 If you do nothing, the box deletes a fact 30 days after it went into quarantine.
 
-The [notes of a tainted task](Architecture.md#notes-of-a-tainted-task) for its own agent don't wait for you, and you can't release one while tasks can read it. They go into quarantine once you clear or restore the workspace. Nothing needs them then, so the list only counts them.
+The [notes of a tainted task](Architecture.md#notes-of-a-tainted-task) for its own agent don't wait for you, and you can't release one while tasks can read it. They go into quarantine once you clear or restore the workspace. They need nothing from you then, so the list only counts them. You can still release such a note until it expires or the box deletes it.
 
 ### Look at a fact
 
@@ -447,6 +447,7 @@ agentbox memory review --id fact_<id> --reject
 
 It also works on a fact that agents can read now. So it is the quick way to stop a note that misleads your agents.
 A task that has read the fact already keeps what it read. The box deletes the text about 30 days later.
+It keeps a [note of a tainted task](Architecture.md#notes-of-a-tainted-task) at least until you have cleared or restored the workspace. A [purge](#purge-a-fact) deletes it before that.
 
 ### Purge a fact
 

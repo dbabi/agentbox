@@ -1538,7 +1538,7 @@ Almost everything that a tainted task asks for needs your signature. A note for 
   Any further note goes into quarantine, as every other one does. You can change the two limits in the box's `budgets.toml`: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
 - A task whose own workspace is clean can't leave such a note, also if another agent's tainted task sent it.
 
-`ask.status` shows a task `workspaceBound: true` while its notes are bound. A planted note could mislead the agent's next tasks until you clear the workspace. If you want to see each note first, [one line in your policy](Approvals.md#look-at-each-note-of-a-tainted-task-first) does that.
+`ask.status` shows a task `workspaceBound: true` while its own workspace is tainted, also when a limit is reached. A planted note could mislead the agent's next tasks until you clear the workspace. If you want to see each note first, [one line in your policy](Approvals.md#look-at-each-note-of-a-tainted-task-first) does that.
 
 ### Finding a fact
 
