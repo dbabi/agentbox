@@ -570,8 +570,6 @@ func (releaseExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		return s.result(row.ID, p, "executed", ops.Denial{}, nil, "")
 	case no == nil:
 		no = &reviewRefusal{ops.EffectFailed.String(), "nothing was released: the release never took place"}
-	case no.word == "purge_incomplete":
-		no = &reviewRefusal{word: "no_fact"}
 	}
 	return s.factSettled(row.ID, p, no)
 }

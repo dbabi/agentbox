@@ -345,6 +345,9 @@ func TestFactList(t *testing.T) {
 	if f["body"] != "kestrel" || f["author"] != "codex#7" || f["bodyHash"] != old.BodyHash() || f["trace"] != old.Meta.Trace {
 		t.Errorf("one fact: %v", f)
 	}
+	if f, _ := x.human(request{Op: "memory.get", FactID: want[0]})["fact"].(map[string]any); f["author"] != "codex" {
+		t.Errorf("the writer is active, and the page says %v", f["author"])
+	}
 	if _, err := accounts.Retire(x.s.db, "codex", time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -511,6 +514,15 @@ func TestFactRefusals(t *testing.T) {
 	}
 	x.s.audit = ack
 	x.calls()
+	if _, err := x.s.db.Exec(`CREATE TRIGGER no_room BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if got := factSaid(x.human(release(f))); !strings.HasPrefix(got, "EFFECT_FAILED: memory.review: nothing waits for a signature: ") || !strings.Contains(got, "the disk is full") {
+		t.Errorf("an approval that can't be stored: %s", got)
+	}
+	if _, err := x.s.db.Exec(`DROP TRIGGER no_room`); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, c := range []struct {
 		what   string
@@ -525,6 +537,14 @@ func TestFactRefusals(t *testing.T) {
 		{"gone meanwhile", x.put(t), release, func(f memory.Fact) { x.sql(t, `DELETE FROM facts WHERE id = ?`, f.ID) }, "refused no_fact: no such fact", ""},
 		{"not the title that the approver saw", x.put(t), release, func(f memory.Fact) { x.sql(t, `UPDATE facts SET title = 'other' WHERE id = ?`, f.ID) }, "refused no_fact: no such fact", ""},
 		{"another scope than the approver saw", x.put(t), release, func(f memory.Fact) { x.sql(t, `UPDATE facts SET scope = 'project/all' WHERE id = ?`, f.ID) }, "refused no_fact: no such fact", ""},
+		{"another writer than the approver saw", x.put(t), release, func(f memory.Fact) { x.sql(t, `UPDATE facts SET author = 'claude#1' WHERE id = ?`, f.ID) }, "refused no_fact: no such fact", ""},
+		{"a binding that the approver didn't see", x.put(t, factIn("agent/claude")), release, func(f memory.Fact) {
+			x.sql(t, `UPDATE facts SET ws_subject = 'workspace:codex#2', ws_epoch = 1 WHERE id = ?`, f.ID)
+		}, "refused no_fact: no such fact", ""},
+		{"a taint that the approver didn't see", x.put(t, cleanFact), release, func(f memory.Fact) {
+			x.sql(t, `DELETE FROM facts WHERE id = ?`, f.ID)
+			x.put(t, func(n *memory.Fact) { *n = f; n.Tainted = true })
+		}, "refused no_fact: no such fact", ""},
 		{"another text to purge", x.put(t), purge, func(f memory.Fact) { x.sql(t, `UPDATE facts SET body = 'other' WHERE id = ?`, f.ID) }, "refused no_fact: no such fact", ""},
 		{"a writer that policy stops", x.put(t, factIn("procedural")), release, func(memory.Fact) {},
 			"failed DENIED_POLICY: policy doesn't let the fact's writer write there; agentboxd's journal names the rule", "memory.release"},
@@ -582,12 +602,15 @@ func TestFactSignature(t *testing.T) {
 	p := newPhoneRig(t)
 	x := factsOf(t, p.gitRig)
 	key, _ := p.confirmed(t, "boxadmin", x.key, webauthn.AlgES256)
-	gone := x.approver(t, "second")
+	third, gone := x.approver(t, "third"), x.approver(t, "second")
 	if rep := x.remove("second"); rep["ok"] != true {
 		t.Fatal(rep)
 	}
-	for _, do := range []func(memory.Fact) request{release, purge} {
-		f := x.put(t)
+	for _, c := range []struct {
+		do   func(memory.Fact) request
+		want string
+	}{{release, "project/site active 1 third:ssh -"}, {purge, "gone"}} {
+		f, do := x.put(t), c.do
 		id := str(x.s.admin(do(f), peer{uid: 0}), "pending")
 		other := x.pend(t, do(x.put(t)))
 		before := x.row(f.ID)
@@ -607,8 +630,8 @@ func TestFactSignature(t *testing.T) {
 		if sent := x.calls(); sent != "" || x.row(f.ID) != before || !strings.HasPrefix(x.end(id), "pending") {
 			t.Errorf("%s: with no good signature agentboxd got %q, and the row is %s", id, sent, x.end(id))
 		}
-		if rep, sent := x.approve(t, id), x.calls(); rep["state"] != "executed" || strings.Count(sent, "memory.") != 1 || !strings.HasSuffix(sent, f.ID) {
-			t.Errorf("%s: signed, it ends %v, and agentboxd got %q", id, rep, sent)
+		if rep, sent := x.approveWith(t, third, id), x.calls(); rep["state"] != "executed" || strings.Count(sent, "memory.") != 1 || !strings.HasSuffix(sent, f.ID) || x.row(f.ID) != c.want {
+			t.Errorf("%s: signed, it ends %v, agentboxd got %q, and the fact is %s", id, rep, sent, x.row(f.ID))
 		}
 	}
 	for op, args := range map[string]map[string]any{"memory.review": {"factId": ids.New(ids.Fact), "decision": "release", "bodyHash": sha("x")}, "memory.purge": {"factId": ids.New(ids.Fact)}} {
@@ -990,6 +1013,17 @@ func TestFactBadAnswers(t *testing.T) {
 			t.Errorf("a reject whose answer has %s: %v", what, rep)
 		}
 	}
+	for word, want := range map[string]string{"POLICY_ERROR": "policy can't decide about the fact's writer; agentboxd's journal says why", "EFFECT_FAILED": "nothing changed; agentboxd's journal says why"} {
+		answer("memory.reject", func(rep map[string]any) error {
+			clear(rep)
+			maps.Copy(rep, map[string]any{"ok": false, "reason": word, "error": forged})
+			return nil
+		})
+		twin := x.put(t)
+		if got := factSaid(x.human(reject(twin))); got != word+": "+want || x.records(x.opOf(twin.ID), "") != "INTENT RESULT:failed" {
+			t.Errorf("a reject that agentboxd refuses with %s: %s", word, got)
+		}
+	}
 	x.calls()
 
 	answer("memory.get", func(map[string]any) error { return nil })
@@ -1057,7 +1091,11 @@ func TestFactPurgeLeavesNothing(t *testing.T) {
 	title, body := mark(), mark()
 	f := x.put(t, func(f *memory.Fact) { f.Title, f.Body = "about "+title+" it", "text "+body+" end" })
 	old := x.put(t, func(f *memory.Fact) { f.Title, f.Body = "about "+title+" it", f.Body+" "+body }) // reviewed, rejected, purged
-	review, twice := x.pend(t, release(f)), x.pend(t, release(old))
+	review, signed, twice := x.pend(t, release(f)), x.pend(t, release(f)), x.pend(t, release(old))
+	// rootd stopped between the signature and the claim of its row
+	if _, err := x.s.db.Exec(`UPDATE pending SET state = 'approved', signer = 'boxadmin:ssh', approved_at = ? WHERE id = ?`, x.s.clock().UnixMilli(), signed); err != nil {
+		t.Fatal(err)
+	}
 	x.human(reject(old))
 	x.approve(t, twice)
 	id := x.pend(t, purge(f))
@@ -1089,8 +1127,8 @@ func TestFactPurgeLeavesNothing(t *testing.T) {
 	if !strings.Contains(x.chain(), f.BodyHash()) || !bytes.Contains(tar.Bytes(), []byte(f.BodyHash())) || !strings.Contains(journal.String(), f.ID) {
 		t.Error("the search saw no record of the fact, or no line of it")
 	}
-	if got := factSaid(x.human(request{Op: "memory.get", FactID: f.ID})); got != "no_fact: no such fact" || !strings.HasPrefix(x.end(review), "denied") {
-		t.Errorf("the fact: %s, its review: %s", got, x.end(review))
+	if got := factSaid(x.human(request{Op: "memory.get", FactID: f.ID})); got != "no_fact: no such fact" || !strings.HasPrefix(x.end(review), "denied") || !strings.HasPrefix(x.end(signed), "denied") {
+		t.Errorf("the fact: %s, its reviews: %s, %s", got, x.end(review), x.end(signed))
 	}
 }
 
