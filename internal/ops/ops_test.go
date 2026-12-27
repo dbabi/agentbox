@@ -54,11 +54,11 @@ func TestGoldenSets(t *testing.T) {
 		// #736: milestone 7's seven admin ops, whose handlers are their issues'; #370: attach.login and attach.logout
 		{"not Cedar-gated", func(o Op) bool { return o.Group == "" },
 			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove apps.base.add apps.base.remove apps.stop " +
-				"attach.login attach.logout attach.rescan budget.set cache.purge egress.allow egress.remove go.private.set memory.purge memory.review onfailure.set op.resolve " +
+				"attach.login attach.logout attach.rescan box.export budget.set cache.purge egress.allow egress.remove go.private.set memory.purge memory.review onfailure.set op.resolve " +
 				"os.plan passkey.confirm passkey.register passkey.revoke pending.deny phone.setup policy.set procedural.set push.policy.set " +
 				"remote.set secret.set taint.clear update.policy.set workbench.plan workbench.rollback"},
 		{"signed admin ops (§5.3 admin trust)", func(o Op) bool { return o.Class == Admin && o.Sig != SigNone && len(o.Bound) > 0 },
-			"approver.add memory.purge memory.review passkey.confirm push.policy.set taint.clear update.policy.set"},
+			"approver.add box.export memory.purge memory.review passkey.confirm push.policy.set taint.clear update.policy.set"},
 		{"signed only to set allow", func(o Op) bool { return o.Sig == SigAllow }, "push.policy.set"},
 		// #744: a signed delta lets nightlies run unsigned, so only an approver turns it on; off runs at once
 		{"signed only to set delta", func(o Op) bool { return o.Sig == SigDeltaOn }, "update.policy.set"},
@@ -71,7 +71,7 @@ func TestGoldenSets(t *testing.T) {
 		// every op with an effect, repo.create's included (a Cedar Ask on it is signable), milestone 7's (#737) and the clear's,
 		// the release's and the purge's (#949) before their binders; the memory writes are agentboxd's and never ask (§8)
 		{"approval templates", func(o Op) bool { return len(o.Fields) > 0 },
-			"app.deploy app.remove app.restart app.rollback app.start app.stop approver.add file.write gh.issue.comment gh.pr.comment " +
+			"app.deploy app.remove app.restart app.rollback app.start app.stop approver.add box.export file.write gh.issue.comment gh.pr.comment " +
 				"gh.pr.create memory.purge memory.review net.allow_domain os.pkg.install os.pkg.remove os.rollback os.unit.disable os.unit.enable " +
 				"os.update passkey.confirm push.policy.set repo.create repo.merge repo.push taint.clear update.policy.set workbench.add_package " +
 				"workspace.restore workspace.snapshot"},

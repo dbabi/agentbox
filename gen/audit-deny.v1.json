@@ -1140,6 +1140,7 @@
           "attach.login",
           "attach.logout",
           "attach.rescan",
+          "box.export",
           "budget.set",
           "bus.agents.list",
           "bus.inbox.ack",

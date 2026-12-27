@@ -179,6 +179,9 @@ var templates = map[string]template{
 			bv("author", KindAgent), bv("tainted", KindBool), bv("wsBound", KindBool), bv("title", KindText), bv("body", KindText)},
 		critical: []string{"factId", "decision", "scope", "bodyHash"}, target: []string{"factId"},
 	},
+	// an export of the whole box (#117): the human checks the key, which is all that keeps others from reading the file
+	"box.export": {fields: []RenderField{av("recoveryPub", KindDigest), bv("recoveryPub", KindDigest), bv("manifest", KindDigest), bv("agents", KindCount),
+		bv("bytes", KindCount)}, critical: []string{"recoveryPub", "agents", "bytes"}},
 	// a purge deletes the fact's text, so its approval holds none (§8)
 	"memory.purge": {fields: []RenderField{av("factId", KindFact), bv("bodyHash", KindDigest), bv("scope", KindScope), bv("state", KindFactState)},
 		critical: []string{"factId", "scope", "bodyHash"}},

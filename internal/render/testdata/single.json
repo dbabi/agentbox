@@ -1628,5 +1628,42 @@
     }
    ]
   }
+ },
+ {
+  "name": "box.export",
+  "p": "{\"agent\":\"\",\"args\":{\"recoveryPub\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"auditHead\":{\"hash\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"segment\":2,\"seq\":41},\"bound\":{\"agents\":2,\"bytes\":5368709120,\"manifest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"recoveryPub\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"chain\":[\"human:boxadmin\"],\"expiresAt\":1796000900000,\"floorVersion\":\"0.6.0\",\"name\":\"box.export\",\"nonce\":\"00112233445566778899aabbccddeeff\",\"policyDigest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"quotes\":{\"taskDeny\":0,\"taskItems\":0,\"traceDeny\":0,\"traceItems\":0},\"taintEpochs\":{},\"task\":\"\",\"trace\":\"\",\"updatePolicyDigest\":\"5555555555555555555555555555555555555555555555555555555555555555\"}",
+  "plaintext": null,
+  "related": false,
+  "doc": {
+   "header": [
+    "box.export, expires 2026-11-30T01:08:20Z",
+    "requested by human:boxadmin"
+   ],
+   "fields": [
+    "EXPORT: whoever has the private key of this recovery.pub can read every agent's files, repositories, memory and tasks.",
+    "recoveryPub: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bound recoveryPub: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bound manifest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "bound agents: 2",
+    "bound bytes: 5368709120"
+   ],
+   "text": [
+    "untrusted text",
+    "  none"
+   ],
+   "footer": [
+    "----------------------------------------",
+    "EXPORT: whoever has the private key of this recovery.pub can read every agent's files, repositories, memory and tasks.",
+    "bound recoveryPub: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bound agents: 2",
+    "bound bytes: 5368709120"
+   ],
+   "prompts": [
+    {
+     "label": "Type the first 8 hex digits of recovery.pub's SHA-256, as recovery keygen printed it",
+     "want": "bbbbbbbb"
+    }
+   ]
+  }
  }
 ]
