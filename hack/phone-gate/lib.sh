@@ -10,6 +10,8 @@ G=/run/phone-gate
 FRONT=http://127.0.0.1:43200
 mkdir -p $G
 export BOX TS
+# while the disk is busy, journald can be a second behind: this first waits until it has all that was logged (#878)
+journalctl() { command journalctl --sync; command journalctl "$@"; }
 # tsed FILE CODE: python CODE edits the stand-in's FILE as m; B is the box's tailnet name
 tsed() { python3 -c 'import json,os,sys; f=sys.argv[1]; m=json.load(open(f)); B=os.environ["BOX"]; exec(sys.argv[2]); json.dump(m, open(f, "w"), indent=2)' "$TS/$1" "$2"; }
 # front_up: the stand-in front (/tmp/front), as root as tailscaled runs, serves what the stand-in tailscale reports on
