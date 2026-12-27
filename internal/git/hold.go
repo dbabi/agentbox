@@ -72,7 +72,7 @@ func (l *sharedLock) take(ctx context.Context, alone bool) (release func(), err 
 type repoLocks struct {
 	sharedLock            // the pushes and the merges share it, and the clear of a branch has it alone
 	merge      sync.Mutex // its repo.merge, from the check of main to the swap
-	stale      sync.Once  // clearLocks, before its first push or merge since Open
+	stale      sync.Once  // clearStale, before its first push or merge since Open
 }
 
 // locks are repo's. There is one set per repo, kept: repos are few.

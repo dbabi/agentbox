@@ -65,15 +65,12 @@ pnd() { jx error.data.id < "$1"; }
 new() { a=$1; shift; echo "an asks gate task" | $B task new --agent "$a" --cli sh "$@" | sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p'; }
 # start AGENT ORIGIN: a task.start from the fake agentboxd; prints the new task's id once rootd started it
 start() { t=$(tid); fake "{\"op\":\"task.start\",\"task\":\"$t\",\"agent\":\"$1\",\"origin\":\"$2\"}" | grep -q '"ok":true' && echo "$t"; }
-# delegate PARENT AGENT [ASKS]: the delegation a bus.task.send would write for a child of PARENT's, granting ASKS asks
-# (default 1); prints its id
-delegate() { c=$(tid); python3 - $DB "$c" "$1" "$2" "${3:-1}" <<'PY' && echo "$c"
-import sqlite3, sys, time
-d = sqlite3.connect(sys.argv[1])
-d.execute("insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, ?, '[]', ?, 1, ?)",
-          (sys.argv[2], sys.argv[3], sys.argv[4], int(time.time() * 1000) + 3600000, int(sys.argv[5])))
-d.commit()
-PY
+# child AGENT PARENT ASKS: AGENT's task PARENT sends its own agent work, with ASKS of its asks. Prints the new task's id once its
+# gate socket is there. It names a CLI, which never runs: a task that start made has none to pass on
+child() {
+  c=$(rpc "$1" "$2" bus.task.send "{\"to\":\"$1\",\"message\":{\"parts\":[{\"text\":\"an asks gate task\"}]},\"asks\":$3,\"cli\":\"claude\"}" |
+    tee -a $G/check.log | jx result.result.taskId)
+  i=0; until [ -S "/run/agentbox-gate/t/$c/gate.sock" ]; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.1; done; echo "$c"
 }
 # outbox TASK: the alerts waiting in rootd.db's outbox that name TASK (ntfy is stopped, so none leaves)
 outbox() { sq "select count(*) from alert_outbox where msg like ?" "%$1%"; }
@@ -222,11 +219,11 @@ check "D-G9: the 6th daemon ask is BUSY, with no row, no alert and a DENY record
   denyrec "$(pnd $G/d6)" > $G/d6-rec && cat $G/d6-rec && grep -q "\"detail\":\"daemon_pool: 5 asks of daemon-origin tasks in 24 h" $G/d6-rec'
 TA=$(new ad)
 comment ad "$TA" 10 > $G/da
-CA=$(delegate "$TA" ad)
-fake "{\"op\":\"task.start\",\"task\":\"$CA\",\"agent\":\"ad\",\"origin\":\"parent:$TA\"}" > /dev/null
+CA=$(child ad "$TA" 1)
 comment ad "$CA" 11 > $G/dc
-CD=$(delegate "$D1" ad)
-fake "{\"op\":\"task.start\",\"task\":\"$CD\",\"agent\":\"ad\",\"origin\":\"parent:$D1\"}" > /dev/null
+# with no human in its chain a task has no ask to give (#953), so a human gives the child one
+CD=$(child ad "$D1" 0)
+$B budget set --task "$CD" --asks 1 > /dev/null
 comment ad "$CD" 12 > $G/dd
 check "  ... an admin task, its child and a parent-origin child of a daemon task still ask" '
   [ "$(code $G/da)" = NEEDS_SIGNATURE ] && [ "$(code $G/dc)" = NEEDS_SIGNATURE ] && [ "$(code $G/dd)" = NEEDS_SIGNATURE ] &&
@@ -298,8 +295,7 @@ print(json.dumps([json.loads(sys.argv[3])] * r + [json.loads(sys.argv[4])] * d, 
 qn() { sq "select quote_items || ' ' || quote_deny from task_registry where task=?" "$1"; } # a task's quote counters
 trace() { sq "select trace from task_registry where task=?" "$1"; }
 tq() { sq "select quote_items || ' ' || quote_deny from trace_quota where trace=?" "$1"; } # a trace's
-# kids PARENT AGENT: 5 budget-0 children of PARENT's, started from the fake agentboxd; prints their ids
-kids() { for i in 1 2 3 4 5; do c=$(delegate "$1" "$2" 0); fake "{\"op\":\"task.start\",\"task\":\"$c\",\"agent\":\"$2\",\"origin\":\"parent:$1\"}" >/dev/null; echo "$c"; done; }
+kids() { for i in 1 2 3 4 5; do child "$2" "$1" 0; done; } # PARENT AGENT: 5 budget-0 children of PARENT's; prints their ids
 # alerts REASON SCOPE ID [N]: the ALERT records of REASON and SCOPE that name ID (a task, a trace or an agent), once
 # there are N (default 1; best-effort: up to 15 s); N=0 counts at once
 alerts() { python3 - $A "$@" <<'PY'

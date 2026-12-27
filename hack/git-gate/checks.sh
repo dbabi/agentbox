@@ -297,7 +297,7 @@ rm -rf $G/sign && mkdir -m 0755 $G/sign && chown boxadmin $G/sign
 check "#24, #303: approver #1 is boxadmin with the VM key, which the Mac's laptop CLI signs every approval with" '
   $B approver list | grep -q "\"name\":\"boxadmin\",\"sshPub\":\"$(cut -d " " -f 1,2 /etc/agentbox/approver-1.pub)\",[^}]*\"createdAt\":[0-9]*}" &&
   [ "$(stat -c %U $G/sign)" = boxadmin ]'
-check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a || exit 1; done'
+check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
   $B remote set --id gg-lib --agent gg --project lib --url https://github.com/acme/other &&
@@ -596,20 +596,22 @@ script t7 <<'S'
 i=0; while [ ! -e /workspace/go7 ] && [ $i -lt 300 ]; do i=$((i+1)); sleep 0.2; done
 c=$GITHUB_TOKEN; repo; echo "$c" > k.txt && git add k.txt && git commit -qm k && push refs/heads/agent/gt/after after
 S
-# #829: the lock that a git killed in the repo's maintenance leaves. git then says nothing and never repacks the repo. T7's
-# push is the repo's first after the restart. The box's git repacks once a repo has over 50 packs, here once it has 2
-RGT=$GIT/gt/app.git ML=$GIT/gt/app.git/objects/maintenance.lock
+# #829: the lock that a git killed in the repo's maintenance leaves, and its unfinished pack. With the lock there, git says
+# nothing and never repacks the repo. T7's push is the repo's first after the restart. The box's git repacks once a repo has
+# over 50 packs, here once it has 2
+RGT=$GIT/gt/app.git ML=$GIT/gt/app.git/objects/maintenance.lock TP=$GIT/gt/app.git/objects/pack/tmp_pack_gate
 packs() { find $RGT/objects/pack -name '*.pack' | wc -l; }
 runuser -u agentbox-git -- env HOME=/nonexistent git -C $RGT config gc.autoPackLimit 1
-runuser -u agentbox-git -- touch $ML
+runuser -u agentbox-git -- touch $ML $TP
 n0=$(packs)
 rm -f $WT/go7; T7=$(new gt < $G/t7)
 sleep 3; systemctl restart agentbox-git.service; sleep 2; touch $WT/go7
 check "after a git service restart mid-task, the task's push reaches it on the same socket, and its canary is still refused" 'wait_end $T7 90 &&
   grep -q "^remote: agentbox EXFIL_CANARY: " $WT/after.out'
-check "#829: that push, the first since the restart, removes the maintenance lock a killed git left, and the maintenance after it repacks the repo" '
+check "#829: that push, the first since the restart, removes the maintenance lock and the unfinished pack a killed git left, and the maintenance after it repacks the repo" '
   i=0; until [ ! -e $ML ] && [ "$(packs)" -lt "$n0" ]; do i=$((i+1)); [ $i -lt 150 ] || break; sleep 0.2; done; echo "$n0 packs, then $(packs)"
-  [ "$n0" -ge 2 ] && [ ! -e $ML ] && [ "$(packs)" -lt "$n0" ] && journalctl -b -u agentbox-git -o cat | grep -qF "removed $ML: the git that held it was killed"'
+  [ "$n0" -ge 2 ] && [ ! -e $ML ] && [ ! -e $TP ] && [ "$(packs)" -lt "$n0" ] && journalctl -b -u agentbox-git -o cat > $G/stale &&
+  grep -qF "removed $ML: the git that wrote it was killed" $G/stale && grep -qF "removed $TP: the git that wrote it was killed" $G/stale'
 
 # --- §6.3 read taint: a clean task lists the repo whose branch names a tainted task wrote ---
 # every task of an agent mounts the agent's one workspace, which T4 tainted, so gt's next task would start tainted:
@@ -1038,12 +1040,12 @@ check "auditd stopped: the task's repo.create is AUDIT_UNAVAILABLE, with no repo
   rpc gg $TA repo.create "{\"name\":\"floordown\"}" > $G/down; r=$?; cat $G/down
   systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; [ $r = 0 ] &&
   grep -qF "\"message\":\"AUDIT_UNAVAILABLE\"" $G/down && [ ! -e $GIT/gg/floordown.git ] && [ "$(sq $DB "select count(*) from pending where task=?" $TA)" = "$n" ]'
-# a child of TA's, for agent gt: the delegation a bus.task.send would write (that op has no executor in this release)
-TC=$(tid)
-python3 -c "import sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert into delegations(task, parent, executor, allowed_transitions, expires_at, version, asks) values(?, ?, 'gt', '[]', ?, 1, 3)\", (sys.argv[2], sys.argv[3], int(time.time() * 1000) + 3600000)); c.commit()" $DB $TC $TA
-check "a child of the admin task (agent gt) starts clean through task.start, chain [human:root, agent:gg, agent:gt]" '
-  fake "{\"op\":\"task.start\",\"task\":\"$TC\",\"agent\":\"gt\",\"origin\":\"parent:$TA\"}" > $G/child && cat $G/child &&
-  grep -qF "\"ok\":true" $G/child && grep -qF "\"tainted\":false" $G/child && grep -qF "\"chain\":[\"human:root\",\"agent:gg\",\"agent:gt\"]" $G/child'
+# TA sends work to agent gt, with an ask for each of the child's two comments. The child starts after the send's answer
+rpc gg $TA bus.task.send "{\"to\":\"gt\",\"message\":{\"parts\":[{\"text\":\"a gate task\"}]},\"asks\":2}" > $G/child
+TC=$(sed -n 's/.*"taskId":"\(task_[0-9A-Z]*\)".*/\1/p' $G/child)
+i=0; until [ -S "/run/agentbox-gate/t/$TC/gate.sock" ]; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.1; done
+check "a child that the admin task sends to agent gt starts clean, chain [human:root, agent:gg, agent:gt]" 'cat $G/child && [ -n "$TC" ] &&
+  [ "$(sq $DB "select chain || origin from task_registry where task=?" $TC)" = "[\"human:root\",\"agent:gg\",\"agent:gt\"]parent:$TA" ] && [ "$(taint task:$TC)" != 1 ]'
 check "  ... auditd lists its parent's task: and workspace: subjects in its set" '
   [ "$(sq $TDB "select group_concat(subject) from (select subject from task_subjects where task=? order by subject)" task:$TC)" = "task:$TA,workspace:gg#$NG" ]'
 check "  ... clean, its gh.pr.comment asks signed" 'rpc gt $TC gh.pr.comment "{\"remote\":\"gt-origin\",\"number\":1,\"body\":\"one\"}" > $G/c1 && cat $G/c1 &&

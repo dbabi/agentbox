@@ -41,7 +41,8 @@
 #          stores nothing, taints the task,
 #          writes audit and alerts; a gh.pr.create body with it is refused; a clean push still succeeds; a gitleaks
 #          credential pattern in a push alerts; a git service restart mid-task keeps the task's socket and canary, and the
-#          repo's first push after it removes a maintenance lock that a killed git left, so git repacks the repo (#829).
+#          repo's first push after it removes a maintenance lock and an unfinished pack that a killed git left, so git
+#          repacks the repo (#829).
 #          #289: a task's env, its canary twice in it, stays in the workspace: the next egress grant's credential scan
 #          names no credential and counts the canary apart, a real-shaped key beside it still refuses the grant, and
 #          with that key gone the agent's next task starts.
@@ -91,8 +92,8 @@
 # floor    the same stub and box setup as checks, then the floor's own items (#23), with tasks that rootd starts with no
 #          launch (AGENTBOX_TEST_NO_LAUNCH): a clean admin task's repo.create INTENT has the registry's chain and the
 #          taint epochs of its own set; another agent's remote and a missing one give one NOT_FOUND_OR_NOT_OWNED 200 ms
-#          or more after the request; with auditd stopped its repo.create is AUDIT_UNAVAILABLE; a child that a delegation
-#          and task.start make lists its parent's task: and workspace: subjects, and asks tainted once the parent
+#          or more after the request; with auditd stopped its repo.create is AUDIT_UNAVAILABLE; a child that it sends to
+#          another agent (bus.task.send) lists its parent's task: and workspace: subjects, and asks tainted once the parent
 #          tainted itself. PLAN-G15: a fake agentboxd, a line client on rootd.sock as uid agentbox, gets bad_request for
 #          a start with a chain, a refusal for a made-up parent or request, then one daemon start, tainted, chain
 #          [agent:gg]; that task's repo.push, which claims Cedar's Run under rootd's own policy set (#348), is

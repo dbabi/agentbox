@@ -132,6 +132,15 @@ func taintedRefs(db *sql.DB, repo string) ([]string, error) {
 	return column(db, `SELECT ref FROM tainted_refs WHERE repo=? ORDER BY ref`, repo)
 }
 
+// taintedIn gives those of refs that are tainted.
+func taintedIn(db *sql.DB, repo string, refs []string) ([]string, error) {
+	b, err := json.Marshal(refs)
+	if err != nil {
+		return nil, err
+	}
+	return column(db, `SELECT ref FROM tainted_refs WHERE repo=? AND ref IN (SELECT value FROM json_each(?)) ORDER BY ref`, repo, string(b))
+}
+
 // column is the texts that a query for one column gives.
 func column(db *sql.DB, query string, args ...any) ([]string, error) {
 	rows, err := db.Query(query, args...)
