@@ -1279,7 +1279,7 @@ func TestClearSweepsWithoutGit(t *testing.T) {
 		go func() { r.s.sweepLoop(ctx); close(looped) }()
 		return sync.OnceFunc(func() { cancel(); <-looped; r.wait() })
 	}
-	lower(t, &sweepEvery, 5*time.Millisecond)
+	lower(t, &sweepEvery, 2*cleanWait) // each sweep holds the lock of the account steps for cleanWait while a clear runs, which needs it too
 	lower(t, &gitPoll, time.Millisecond)
 	lower(t, &gitWait, time.Hour)
 	stop := sweeps()
