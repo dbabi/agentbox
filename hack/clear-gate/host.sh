@@ -17,19 +17,29 @@ failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 sign() { printf %s "$(box "h $1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$L/$1.sig"; }
 submit() { hack/vm.sh ssh "$A pending approve --id $1" < "$L/$1.sig" 2>>"$LOG" || :; }
 approved() { echo "$1"; [ "$1" = '{"ok":true,"state":"approved"}' ]; }
-# laptop ID TYPED: the laptop's own agentbox approve of row ID, with TYPED at its prompt. Its exit code, and its output in
-# $L/out too
+# laptop "ID..." TYPED: the laptop's own agentbox approve of these rows, with the lines TYPED at its prompts, one for each. Its exit
+# code, and its output in $L/out too
 laptop() {
-  printf '%s\n' "$2" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box clearbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" "$1" > "$L/out" 2>&1
+  # shellcheck disable=SC2086 # an argument per id
+  printf '%s\n' "$2" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box clearbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" $1 > "$L/out" 2>&1
   r=$?; cat "$L/out"; return $r
 }
-# cleans SUBJECT: the laptop signs the clear P, and its last line says that SUBJECT is clean. refuses WHY: it signs P, exits 1, and
-# its last line starts with WHY. wrong TYPED: for TYPED it exits 1 and signs nothing
-cleans() { laptop "$P" "$N" && [ "$(tail -n 1 "$L/out")" = "done: $1 is clean" ]; }
+# cleans SUBJECT...: the laptop signs the clears P, and says of each SUBJECT that it is clean. left [SUBJECT...]: what it named after
+# that as still tainted, in this order. refuses WHY: it signs P, exits 1, and its last line starts with WHY. wrong TYPED: for TYPED it
+# exits 1 and signs nothing
+cleans() { laptop "$P" "$N" || return 1; for subject; do grep -qxF "done: $subject is clean" "$L/out" || return 1; done; }
+left() { ! grep -F "couldn't tell for everything" "$L/out" && [ "$(sed -n '/^still tainted:$/,$s/^  //p' "$L/out")" = "$(printf '%s\n' "$@")" ]; }
 refuses() { ! laptop "$P" "$N" && case $(tail -n 1 "$L/out") in "$1"*) ;; *) return 1 ;; esac; }
 wrong() { ! laptop "$P" "$1" && grep 'typed_mismatch: ' "$L/out" | grep -q 'nothing was signed$'; }
-# review AGENT [OPTION]: taint review on the box. P is the pending clear that it made, "" for none, and N what the laptop asks for
-review() { r=$(box "review $*") || :; P=${r%% *} N=${r#* }; }
+# review AGENT|SUBJECT [OPTION]: taint review on the box. P is the pending clears that it made, in the order of their pages, "" for
+# none, and N what the laptop asks for, a line for each. pick N...: P and N are the Nth of them alone
+review() { r=$(box "review $*") || :; P=$(printf '%s\n' "$r" | cut -d ' ' -f 1 | tr '\n' ' ') N=$(printf '%s\n' "$r" | cut -s -d ' ' -f 2); P=${P% }; }
+pick() {
+  p='' typed=''
+  for i; do p="$p $(echo "$P" | cut -d ' ' -f "$i")" typed="$typed$(echo "$N" | sed -n "${i}p")
+"; done
+  P=${p# } N=${typed%?}
+}
 # policy AGENT: the remote AGENT-origin of AGENT's repo app, the stand-in's private acme/pp, with a push policy that the laptop signed
 policy() {
   P=$(box "\$B remote set --id $1-origin --agent $1 --project app --url https://github.com/acme/pp >&2 && \$B remote push-policy --id $1-origin --policy allow |

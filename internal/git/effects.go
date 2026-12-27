@@ -8,7 +8,6 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"agentbox/internal/ids"
@@ -124,7 +123,7 @@ func (s *Server) effect(r ctlReq, b Bound, a opArgs) map[string]any {
 		}
 		return ok("outputs", map[string]any{"remote": b.Remote, "id": it.ID, "url": it.URL})
 	case "repo.merge":
-		oid, tainted, err := s.merge(r.Task, r.Agent, b, r.ID)
+		oid, tainted, err := s.merge(ctx, r.Task, r.Agent, b, r.ID)
 		if errors.Is(err, errStale) {
 			return map[string]any{"ok": false, "stale": "ref_moved"}
 		}
@@ -180,19 +179,19 @@ func (s *Server) srcTainted(agent string, b Bound) (bool, error) {
 // merge is repo.merge's effect (§5.3, §6.3): compare-and-swap of main from dstOid to the merge of srcOid. Merge taint
 // comes first: taint(main) |= taint(src at srcOid), ACKed by auditd before main moves, so no fetch sees the merged
 // main untainted. A merge signature doesn't clear taint. Only merge moves main, and a repo's merges run one at a time
-// from the check of main to the swap (F3.17), so a merge that finds main moved taints nothing. A swap git refuses
-// because main is elsewhere is STALE{ref_moved}; any other refusal fails the merge, git's text in the detail.
-func (s *Server) merge(task, agent string, b Bound, id string) (string, bool, error) {
+// from the check of main to the swap (F3.17), so a merge that finds main moved taints nothing. None runs while somebody
+// clears the taint of a branch of the repo (#959). A swap git refuses because main is elsewhere is STALE{ref_moved}; any
+// other refusal fails the merge, git's text in the detail.
+func (s *Server) merge(ctx context.Context, task, agent string, b Bound, id string) (string, bool, error) {
 	repo := Repo(s.Root, agent, b.Project)
-	s.opMu.Lock()
-	l := s.merges[repo]
-	if l == nil {
-		l = &sync.Mutex{}
-		s.merges[repo] = l // one per repo, kept: repos are few
+	l := s.locks(repo)
+	l.merge.Lock()
+	defer l.merge.Unlock()
+	release, err := l.take(ctx, false)
+	if err != nil {
+		return "", false, err
 	}
-	s.opMu.Unlock()
-	l.Lock()
-	defer l.Unlock()
+	defer release()
 	s.clearLocks(repo)
 	main, err := Tip(repo, "refs/heads/main")
 	if err != nil {

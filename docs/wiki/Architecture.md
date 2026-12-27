@@ -27,7 +27,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
-| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, you decide about the ones in quarantine, and you review and clear a tainted workspace; the rest is designed | 8 |
+| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, you decide about the ones in quarantine, and you review and clear what is tainted; the rest is designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
 ## The big picture
@@ -1288,6 +1288,7 @@ For Claude Code in a session, you can save [your own Claude login](#your-own-cla
   Each agent spools at most 2 pushes at once, and the service runs under a memory and process limit.
 - Taint follows commits.
   A tainted push taints the refs it updates and records its commits, a fetch that may deliver a tainted ref taints the fetcher, and a merge carries taint into the target branch.
+  The clear of a branch takes its commits off that record. No push or merge of its repo runs meanwhile.
 - Each task carries a canary, a fake credential. A push or a GitHub write that holds it is refused, the task is tainted, and you get an alert.
 - It never resolves a name. rootd resolves GitHub for it, and the firewall lets it reach only those addresses.
 - Like the other services, it installs its own seccomp filter at start, so neither it nor git can make btrfs subvolumes.
@@ -1314,7 +1315,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the [review and the clear of a tainted workspace](Approvals.md#review-a-tainted-workspace) (milestone 8). The rest is designed (milestones 7 and 8), such as the clear of a tainted branch.
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the review and the [clear](Clearing-Taint.md) of a tainted workspace or branch (milestone 8). The rest is designed (milestones 7 and 8), such as the taint of messages between running tasks.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1343,7 +1344,8 @@ It decides when a task's actions need a human signature.
   The review before it shows what changed since your last clear ([Approvals](Approvals.md#review-a-tainted-workspace)).
   The clear puts exactly the reviewed snapshot in the place of the workspace, and empties the agent's Go module cache.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/config`.
-  A branch in an agent's repo on the box has a taint of its own, and a review of its own ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)).
+  A branch in an agent's repo on the box has a taint of its own, with a review and a clear of its own ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)).
+  [Clearing taint](Clearing-Taint.md) says when a clear is worth it, and in which order.
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
   Taint only goes up, except for a clear that rootd delivers with an approver's signature.
@@ -1358,6 +1360,7 @@ taint
 ```
 
 The source is what tainted the workspace first, such as a host or a task of another agent.
+After seven days of taint, a second line below the agent asks for the weekly clear.
 [Approvals](Approvals.md#review-a-tainted-workspace) says how to read `agentbox taint review`, which the line names.
 
 ## The agent bus

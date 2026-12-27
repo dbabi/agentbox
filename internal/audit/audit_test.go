@@ -451,12 +451,19 @@ func (b *box) clear(op, subject string) {
 
 // #843: git sends a READ_INTENT for each tainted ref that a listing names, at every listing. auditd writes one record for
 // a reader and a source while the source's taint does not move, and ACKs a repeat with no record and no seq, after its
-// restart too. A repeat that taints a workspace a human cleared since keeps its record.
+// restart too. A repeat that taints a workspace a human cleared since keeps its record. Each ACK says whether the source is
+// tainted, since git's own list may still have a branch that a human cleared (#959).
 func TestReadIntentRepeats(t *testing.T) {
 	b := newBox(t)
 	const ws, ref = "workspace:claude#1", "ref:claude/app:refs/heads/agent/claude/t"
+	tainted := true // ref
 	read := func(task string) uint64 {
-		return b.ok("git", `{"type":"READ_INTENT","reader":"task:`+task+`","source":"`+ref+`"}`).Seq
+		t.Helper()
+		rep := b.ok("git", `{"type":"READ_INTENT","reader":"task:`+task+`","source":"`+ref+`"}`)
+		if rep.Tainted != tainted {
+			t.Errorf("an ACK says tainted %v, want %v: %+v", rep.Tainted, tainted, rep)
+		}
+		return rep.Seq
 	}
 	recs := 0
 	listings := func(n int, when string) {
@@ -485,8 +492,10 @@ func TestReadIntentRepeats(t *testing.T) {
 		t.Fatalf("a repeat after the workspace's clear: %+v, want it tainted again", r)
 	}
 	b.clear(clearID(2), ref) // git's own list still has the ref, so a listing still sends its READ_INTENT
+	tainted = false
 	listings(10, "the ref cleared since")
 	b.ok(rootdProducer, taint)
+	tainted = true
 	listings(10, "the ref tainted again")
 	b.start()
 	if seq := read("T1"); seq != 0 {

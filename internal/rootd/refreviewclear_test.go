@@ -111,12 +111,9 @@ delete old4.txt`; diff != want {
 		t.Errorf("the approval asks for %+v", d.Prompts)
 	}
 
-	var rep map[string]any
-	calls, records := r.did(func() { rep = r.approve(t, id) })
-	var state, reason string
-	must(t, r.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&state, &reason))
-	if rep["ok"] == true || state != "refused" || reason != "FLOOR_NEVER:never_available" || calls != nil || records != nil || r.block() != "" || r.taints(t) != before {
-		t.Errorf("a signed clear: %v\nended %s, %s; btrfs %q, records %q, block %q; the ledger\n%s\nwas\n%s", rep, state, reason, calls, records, r.block(), r.taints(t), before)
+	r.approve(t, id) // for c5, and the push that came while the review read is at c6
+	if r.rowKind(id) != "ask refused STALE:ref_moved -" || r.taints(t) != before {
+		t.Errorf("the signed clear ended %q; the ledger\n%s\nwas\n%s", r.rowKind(id), r.taints(t), before)
 	}
 }
 

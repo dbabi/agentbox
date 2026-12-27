@@ -120,7 +120,7 @@ agentbox does not count on a model to spot a bad action. Its limits hold even wh
 | | Auto mode's defaults, read on 2026-12-23 | agentbox |
 |---|---|---|
 | Who checks an action | Your own permission rules, if you set any. Then a model | Fixed rules and your own policies. A small local model can add a question for you, but never remove one |
-| Pushing code | Allowed to most branches of the repo it works in, the default branch included | A push to GitHub waits for your signature. You can sign a [push policy](Git-and-GitHub.md#standing-push-policy) for a private repo. The agent can then push its own branches there without asking, until it has read an issue or downloaded anything, even a package. Once you have [reviewed and cleared its workspace](Approvals.md#review-a-tainted-workspace), it can again |
+| Pushing code | Allowed to most branches of the repo it works in, the default branch included | A push to GitHub waits for your signature. You can sign a [push policy](Git-and-GitHub.md#standing-push-policy) for a private repo. The agent can then push its own branches there without asking, until it has read an issue or downloaded anything, even a package. Once you have [reviewed and cleared](Clearing-Taint.md) what it has, it can again |
 | Keys | It may read `.env` and send a key to the API that the key belongs to | The box's API keys and GitHub token stay outside the task. Before an agent's first task, a scan looks for known kinds of keys in the workspace. A hit blocks the agent until you remove or accept it |
 | Web requests | Read-only requests are allowed | A task has no network. A proxy reaches only the hosts you allow |
 
