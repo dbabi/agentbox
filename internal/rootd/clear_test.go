@@ -459,48 +459,65 @@ func TestClearRefusedWrite(t *testing.T) {
 		{"agent.remove and agent.add", func(t *testing.T, r *clearRig) { r.replaced(t, func(a Accounts) Accounts { return newUID{a} }) }, "",
 			"ask refused NOT_FOUND_OR_NOT_OWNED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 	} {
-		r := newClearRig(t)
-		r.put(t, "b.txt", "one\n")
-		r.refusedWrite(t)
-		id, snap := r.waits(t)
-		if live, err := treeDigest(r.ws); err != nil || live == str(r.loaded(t, id).bound, "treeDigest") {
-			t.Fatalf("the live tree has the digest of S: %v", err)
-		}
-		if c.then != nil {
-			c.then(t, r)
-		}
-		r.fb.fail = func(call string) error {
-			if (strings.HasPrefix(call, shot) || strings.HasPrefix(call, gone) && r.fb.count(gone) == 1) && r.s.agentMu.TryLock() {
-				r.s.agentMu.Unlock()
-				t.Errorf("%s: %s outside the lock of the account steps", c.name, call)
+		t.Run(c.name, func(t *testing.T) {
+			r := newClearRig(t)
+			r.put(t, "b.txt", "one\n")
+			r.refusedWrite(t)
+			id, snap := r.waits(t)
+			if live, err := treeDigest(r.ws); err != nil || live == str(r.loaded(t, id).bound, "treeDigest") {
+				t.Fatalf("the live tree has the digest of S: %v", err)
 			}
-			if c.fails != "" && strings.HasPrefix(call, c.fails) && r.fb.count(c.fails) == 1 {
-				return errors.New("btrfs: " + call + "/" + hostileName)
+			if c.then != nil {
+				c.then(t, r)
 			}
-			return nil
-		}
-		var rep reply
-		got := r.steps(t, id, snap, func() { rep = r.approve(t, id) })
-		if e := fmt.Sprint(rep["error"]); strings.Contains(e, "\x1b") || strings.Contains(e, "ghp_") {
-			t.Errorf("%s: the answer %q", c.name, e)
-		}
-		want := []string{"journal: holds the task block of claude and the lock of workspace:claude#1"}
-		made := r.fb.count(shot) > 0
-		if made == (strings.HasPrefix(c.row, "ask refused BUSY") || strings.HasPrefix(c.row, "ask refused NOT_FOUND")) {
-			t.Errorf("%s: a second snapshot: %v", c.name, made)
-		}
-		if made {
-			want = append(want, "btrfs: snapshot claude claude.undo-S ro=true (held)")
-		}
-		if made && c.fails != shot {
-			want = append(want, "btrfs: delete claude.undo-S (held)")
-		}
-		if at := slices.Index(got, want[0]); at < 0 || len(got) < at+len(want) || !slices.Equal(got[at:at+len(want)], want) {
-			t.Errorf("%s: the steps:\n%s\nwant\n%s", c.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-		if s := r.stands(t); r.rowKind(id) != c.row || s != c.stands || r.intents(id) != map[bool]int{true: 1}[c.row == "ask executed  -"] {
-			t.Errorf("%s: the row %q, want %q; %s, want %s; %d INTENTs", c.name, r.rowKind(id), c.row, s, c.stands, r.intents(id))
-		}
+			locked := func(what string) {
+				if r.s.agentMu.TryLock() {
+					r.s.agentMu.Unlock()
+					t.Errorf("%s outside the lock of the account steps", what)
+				}
+			}
+			looks, was := 0, stamp
+			lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+				if copies, _ := filepath.Glob(r.ws + ".undo-*"); len(copies) > 0 {
+					looks++
+					locked("a look at the second snapshot")
+				}
+				return was(e)
+			})
+			r.fb.fail = func(call string) error {
+				if strings.HasPrefix(call, shot) || strings.HasPrefix(call, gone) && r.fb.count(gone) == 1 {
+					locked(call)
+				}
+				if c.fails != "" && strings.HasPrefix(call, c.fails) && r.fb.count(c.fails) == 1 {
+					return errors.New("btrfs: " + call + "/" + hostileName)
+				}
+				return nil
+			}
+			var rep reply
+			got := r.steps(t, id, snap, func() { rep = r.approve(t, id) })
+			if e := fmt.Sprint(rep["error"]); strings.Contains(e, "\x1b") || strings.Contains(e, "ghp_") {
+				t.Errorf("the answer %q", e)
+			}
+			want := []string{"journal: holds the task block of claude and the lock of workspace:claude#1"}
+			made := r.fb.count(shot) > 0
+			if made == (strings.HasPrefix(c.row, "ask refused BUSY") || strings.HasPrefix(c.row, "ask refused NOT_FOUND")) {
+				t.Errorf("a second snapshot: %v", made)
+			}
+			if made {
+				want = append(want, "btrfs: snapshot claude claude.undo-S ro=true (held)")
+			}
+			if read := made && c.fails != shot; read != (looks > 0) {
+				t.Errorf("%d looks at the second snapshot", looks)
+			} else if read {
+				want = append(want, "btrfs: delete claude.undo-S (held)")
+			}
+			if at := slices.Index(got, want[0]); at < 0 || len(got) < at+len(want) || !slices.Equal(got[at:at+len(want)], want) {
+				t.Errorf("the steps:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if s := r.stands(t); r.rowKind(id) != c.row || s != c.stands || r.intents(id) != map[bool]int{true: 1}[c.row == "ask executed  -"] {
+				t.Errorf("the row %q, want %q; %s, want %s; %d INTENTs", r.rowKind(id), c.row, s, c.stands, r.intents(id))
+			}
+		})
 	}
 }
 
@@ -1554,6 +1571,12 @@ func TestClearFullQuota(t *testing.T) {
 	must(t, r.s.tasks.snapshotAt(acct, "", "", "agent", ids.New(ids.Snap), "admin", r.s.taintOf([]string{undoWS})[undoWS].Epoch))
 	r.fb.fail = full
 
+	left := filepath.Join(r.snaps, ids.New(ids.Snap)) // of a review whose rootd stopped before the row
+	must(t, os.Mkdir(left, 0o700))
+	if r.s.tasks.sweepSnapshots(); exists(left) || !limits() {
+		t.Errorf("a start leaves a snapshot without a row: %v; the limits hold after it: %v", exists(left), limits())
+	}
+
 	mu.Lock()
 	was := steps
 	mu.Unlock()
@@ -1747,9 +1770,10 @@ func TestCleanSnapshotsLater(t *testing.T) {
 	}
 }
 
-// #910: each question to an auditd that doesn't answer takes seconds, and rootd says READY only after its first clean-up. So the clean-up of
-// all agents asks no further once there was no answer, and leaves all copies. The next one deletes those of each agent.
-func TestCleanAllDeafAuditd(t *testing.T) {
+// #910: each question to an auditd that hangs takes 3 s, and rootd says READY only after its first clean-up. So the clean-up of all agents asks
+// no further once a question took all its time. An auditd that is away, or that can't answer for one agent, costs no time, so it is asked
+// about each agent: an answer that never comes for the first one must not keep what the others left.
+func TestCleanAllHungAuditd(t *testing.T) {
 	r := newClearRig(t)
 	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
 	_, err := accounts.Add(r.s.db, "codex", 0, time.Now())
@@ -1766,17 +1790,37 @@ func TestCleanAllDeafAuditd(t *testing.T) {
 	was := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(was) })
-	for _, c := range []struct {
-		socket     string
-		deaf, left int
-	}{{r.s.cfg.AuditSocket + ".gone", 1, 2}, {r.s.cfg.AuditSocket, 0, 0}} {
-		logs.Reset()
-		r.s.cfg.AuditSocket = c.socket
-		r.s.cleanAll()
-		left := slices.DeleteFunc(slices.Clone(copies), func(p string) bool { return !exists(p) })
-		if n := strings.Count(logs.String(), "taint.subject: "); n != c.deaf || len(left) != c.left {
-			t.Errorf("%d questions without an answer, want %d; %q are left of %q, want %d; the journal:\n%s", n, c.deaf, left, copies, c.left, logs.String())
+	answers := r.s.cfg.AuditSocket
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	hangs, _ := fakeAuditd(t, func(string) string { <-stop; return "" })
+	oneFails, _ := fakeAuditd(t, func(sub string) string {
+		if sub == undoWS {
+			return `{"ok":false,"code":"AUDIT_UNAVAILABLE"}`
 		}
+		return `{"ok":true,"subject":{"subject":"` + sub + `","tainted":false,"epoch":4}}`
+	})
+	for _, c := range []struct {
+		name, socket string
+		unknown      int // questions without an answer
+		left         []string
+	}{
+		{"hangs", hangs, 1, copies},
+		{"is away", answers + ".gone", 2, copies},
+		{"fails for claude", oneFails, 1, copies[:1]},
+		{"answers", answers, 0, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if logs.Reset(); c.socket == hangs {
+				lower(t, &subjectsWait, 100*time.Millisecond)
+			}
+			r.s.cfg.AuditSocket = c.socket
+			r.s.cleanAll()
+			left := slices.DeleteFunc(slices.Clone(copies), func(p string) bool { return !exists(p) })
+			if n := strings.Count(logs.String(), "auditd doesn't say which"); n != c.unknown || !slices.Equal(left, c.left) {
+				t.Errorf("%d questions without an answer, want %d; %q are left, want %q; the journal:\n%s", n, c.unknown, left, c.left, logs.String())
+			}
+		})
 	}
 }
 

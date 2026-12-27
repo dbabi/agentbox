@@ -373,8 +373,8 @@ const staleClears = `WITH clears AS (SELECT rowid AS n, state, created_at, json_
 // (staleClears), but never the one that auditd names, whatever rootd's rows say, and each copy beside the workspace that no running
 // clear or restore uses, unless it is of an older agent of the name: that one's archive gets it. It works in the workspace's lock and
 // beside no account step, since agent.remove moves all of this away, and leaves a busy workspace to the next sweep. Without an answer
-// from auditd it deletes nothing, and says so with deaf.
-func (s *server) cleanSnapshots(agent string) (deaf bool) {
+// from auditd it deletes nothing, and hung says that auditd let the whole time of the question pass.
+func (s *server) cleanSnapshots(agent string) (hung bool) {
 	if !s.snapshots() || !s.agentMu.TryLock() {
 		return false
 	}
@@ -399,10 +399,11 @@ func (s *server) cleanSnapshots(agent string) (deaf bool) {
 	if len(over)+len(copies) == 0 {
 		return false
 	}
+	asked := time.Now()
 	v := s.taintOf([]string{ws})[ws]
 	if v == nil {
 		log.Printf("snapshot clean-up %s: auditd doesn't say which snapshot is the base, so all of them stay", ws)
-		return true
+		return time.Since(asked) >= subjectsWait
 	}
 	for _, snap := range over {
 		if snap != v.ContentID {
@@ -442,7 +443,8 @@ const cleanWait = 100 * time.Millisecond
 
 // cleanAll is cleanSnapshots for each active agent, and remakeCaches. First each task block goes that a clear, a restore or an undo kept
 // though its row is over: its release failed, as it does on a full disk. A row that is approved has its block too, just before its claim.
-// An auditd that gives no answer for one agent isn't asked about the next: each question takes seconds then, and rootd's start waits.
+// An auditd that hangs isn't asked about the next agent: each question takes seconds then, and rootd's start waits. One that can't answer
+// for one agent keeps no other agent's leftovers.
 func (s *server) cleanAll() {
 	for _, id := range s.pendingIDs(`state NOT IN ('pending', 'approved', 'executing') AND id IN (SELECT substr(session, 6) FROM task_block WHERE session LIKE 'undo:%')`) {
 		s.undoSettled(id)

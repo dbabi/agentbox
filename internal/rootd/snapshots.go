@@ -324,7 +324,7 @@ func (t *tasks) sweepSnapshots() {
 				}
 				continue
 			}
-			if err := t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)); err != nil {
+			if err := t.overQuota(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) }); err != nil {
 				log.Printf("snapshot sweep %s: %s, which no row names: %v", a.Name, id, err)
 				continue
 			}
