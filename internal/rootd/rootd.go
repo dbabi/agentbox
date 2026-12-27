@@ -238,8 +238,8 @@ func (s *server) reader() *sql.DB {
 }
 
 // walFull is App. E's mode for rootd.db: WAL with synchronous=FULL, and secure_delete, which overwrites the text of a row
-// that ends: a purge of a fact counts on it (#958). A store in another mode is set up wrong, so a restart would refuse again:
-// ErrRefused.
+// that ends: a purge of a fact counts on it (#958), and TestFactRowLeavesNoRest says why it is enough. A store in another
+// mode is set up wrong, so a restart would refuse again: ErrRefused.
 func walFull(db *sql.DB) error {
 	var mode string
 	var syncv, secure int

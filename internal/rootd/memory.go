@@ -142,6 +142,9 @@ func badMember(f map[string]any, want []factMember) string {
 func (s *server) fact(id string) (map[string]any, *reviewRefusal) {
 	rep, no, _ := s.askFacts("memory.get", map[string]any{"factId": id})
 	if no != nil {
+		if no.word == "purge_incomplete" {
+			no.detail = "agentbox memory purge --id " + id // the person may have run another command
+		}
 		return nil, no
 	}
 	f, _ := rep["fact"].(map[string]any)

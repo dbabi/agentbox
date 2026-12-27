@@ -253,7 +253,7 @@ agentbox: memory review: refused: gate_unavailable: agentboxd doesn't answer; tr
 (exit 1)
 
 $ agentbox memory review --id fact_01JF0000000000000000000001
-agentbox: memory review: refused: purge_incomplete: old bytes may remain, run it again
+agentbox: memory review: refused: purge_incomplete: old bytes may remain, run it again: agentbox memory purge --id fact_01JF0000000000000000000001
 (exit 1)
 
 $ agentbox memory review --id fact_01JF0000000000000000000001 --release

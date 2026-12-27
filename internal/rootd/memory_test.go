@@ -831,16 +831,19 @@ func TestFactPurgeIncomplete(t *testing.T) {
 		}
 		x.approve(t, id)
 		x.setHand(nil)
-		want := "failed purge_incomplete: old bytes may remain, run it again"
+		again := "purge_incomplete: old bytes may remain, run it again: agentbox memory purge --id " + f.ID
+		want := "failed " + again
 		if !lost {
-			want += ": memory.db has over 128 MiB in use"
+			want = "failed purge_incomplete: old bytes may remain, run it again: memory.db has over 128 MiB in use"
 		}
 		res := x.body("RESULT", id)
 		if got := x.end(id); got != want || x.row(f.ID) != "gone" || res["status"] != "failed" || res["errorCode"] != "EFFECT_FAILED" {
 			t.Errorf("a purge that can't finish: %s, the fact %s, RESULT %v", got, x.row(f.ID), res)
 		}
-		if got := factSaid(x.human(release(f))); got != "purge_incomplete: old bytes may remain, run it again" {
-			t.Errorf("a release then: %s", got)
+		for _, r := range []request{{Op: "memory.get", FactID: f.ID}, release(f), reject(f)} {
+			if got := factSaid(x.human(r)); got != again {
+				t.Errorf("%s %s then: %s", r.Op, r.Decision, got)
+			}
 		}
 		n := x.rows()
 		if got, op := factSaid(x.human(purge(f))), x.opOf(f.ID); got != "purge_incomplete: old bytes may remain, run it again: memory.db has over 128 MiB in use" || x.records(op, "") != "INTENT RESULT:failed" {
@@ -1088,5 +1091,21 @@ func TestFactPurgeLeavesNothing(t *testing.T) {
 	}
 	if got := factSaid(x.human(request{Op: "memory.get", FactID: f.ID})); got != "no_fact: no such fact" || !strings.HasPrefix(x.end(review), "denied") {
 		t.Errorf("the fact: %s, its review: %s", got, x.end(review))
+	}
+}
+
+// #958: why a purge writes memory.db anew, and not rootd.db. secure_delete overwrites a row where it lies. When SQLite moves a row
+// within its page, a rest of the row can stay behind, and nothing overwrites that. In rootd.db a text comes late in its row. With
+// 1,250 bytes or more before it, a page of 4 KiB has no room for a rest that reaches it. The smallest release has about 1,320.
+func TestFactRowLeavesNoRest(t *testing.T) {
+	x := newFactRig(t)
+	id := x.pend(t, release(x.put(t, factIn("project/a"), func(f *memory.Fact) { f.Author, f.First, f.Title, f.Body = "a#1", "a", "t", "" })))
+	var before, page int
+	err := x.s.db.QueryRow(`SELECT octet_length(id) + octet_length(op) + octet_length(bound) + octet_length(h) + octet_length(nonce) FROM pending WHERE id = ?`, id).Scan(&before)
+	if err == nil {
+		err = x.s.db.QueryRow(`PRAGMA page_size`).Scan(&page)
+	}
+	if err != nil || before < 1250 || page != 4096 {
+		t.Errorf("%d bytes before the text, in pages of %d (%v): a purge may have to write rootd.db anew too", before, page, err)
 	}
 }

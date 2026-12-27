@@ -160,7 +160,7 @@ func TestMemoryCommands(t *testing.T) {
 		line, word, text string // text is what rootd says
 	}{
 		{"review", "gate_unavailable", sentence("gate_unavailable")},
-		{"review " + id, "purge_incomplete", sentence("purge_incomplete")},
+		{"review " + id, "purge_incomplete", sentence("purge_incomplete") + ": agentbox memory purge " + id},
 		{"review " + id + " --release", "no_agent", sentence("no_agent")},
 		{"review " + id + " --release", "BUSY", "another decision about this fact, or a purge, isn't done; try again in a minute"},
 		{"review " + id + " --release", "quota_fence", sentence("quota_fence")},
