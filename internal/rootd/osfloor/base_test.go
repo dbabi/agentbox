@@ -66,6 +66,16 @@ func TestParseStatus(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	marked := whole + "Essential: yes\nProtected: yes\nImportant: yes\n"
+	if _, err := ParseStatus([]byte(marked)); err != nil {
+		t.Error(err)
+	}
+	for _, n := range oneLine { // gens.Installed reads the field's own line only
+		below := strings.Replace(marked, n+": ", n+":\n ", 1)
+		if _, err := ParseStatus([]byte(below)); below == marked || err == nil {
+			t.Errorf("%s with its value in the next line: %v", n, err)
+		}
+	}
 }
 
 // TestInstance: an entry's architecture names the installed package dpkg keeps in its slot: its own, or all's for the
@@ -96,6 +106,7 @@ var statusSeeds = []string{
 	"Package: a\nPackage: b\n", " x", "x", ":", "a:\n b\n\nc:", "Depends: ,,|, (, |<\nStatus: install ok installed\nPackage: p\nVersion: v\nArchitecture: a\n",
 	"Package: a\r\nStatus: install ok installed\r\nVersion: 1\r\nArchitecture: arm64\r\n",
 	"Package: :\nStatus: install ok installed\nArchitecture: a\nVersion: 1\n",
+	"Package: 0\nStatus: 0 0 installed\nArchitecture: 0\nVersion:  \n 0",
 	"",
 }
 
