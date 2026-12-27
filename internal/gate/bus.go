@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 )
 
 // The bus between agents (ARCHITECTURE.md §7, #33): bus.task.send gives work to another agent, which does it in a task of
@@ -86,8 +87,7 @@ func (s *Server) busTask(t *task, id string) (r policy.Resource, row *bus.Task, 
 	if err != nil {
 		return missing, nil, err
 	}
-	sent := slices.ContainsFunc(t.chain, func(m string) bool { return m != "agent:"+t.agent && !strings.HasPrefix(m, "human:") })
-	if sent && b.Trace != t.trace || len(b.Chain) == 0 || b.Trace == "" || b.Deadline == 0 {
+	if t.sent() && b.Trace != t.trace || len(b.Chain) == 0 || b.Trace == "" || b.Deadline == 0 {
 		return missing, nil, nil
 	}
 	// Cedar gets an agent's name. One of the caller's name with another number is an agent that was removed, or came later:
@@ -110,6 +110,11 @@ func (s *Server) busTask(t *task, id string) (r policy.Resource, row *bus.Task, 
 		r.Attrs["originatorHuman"] = policy.Ref{Type: "Human", ID: b.OriginatorID}
 	}
 	return r, &b, nil
+}
+
+// sent reports whether the task does work that another agent sent: its chain holds one.
+func (t *task) sent() bool {
+	return slices.ContainsFunc(t.chain, func(m string) bool { return m != "agent:"+t.agent && !strings.HasPrefix(m, "human:") })
 }
 
 // deny is one of the gate's own refusals of the call.
@@ -193,7 +198,7 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	if PromptLen(long) > MaxPrompt {
 		return nil, c.invalid("/message", "valid")
 	}
-	if d := s.busLimits(s.state.Read(), t, int64(len(long)), utcDay(time.Now())); d != nil {
+	if d := s.busLimits(s.state.Read(), t, t.chain, int64(len(long)), utcDay(time.Now())); d != nil {
 		return nil, d
 	}
 	if t.struck.Load() && !c.view.marked[holder(t.id)] { // rootd gives the child the taint that auditd has of t
@@ -207,25 +212,25 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 		TaskID   string
 		Deadline int64
 	}
-	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 {
-		return nil, c.noStore(c.opID, fmt.Errorf("rootd's answer is no task: %.200s", raw))
+	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 || c.n == 0 {
+		return nil, c.noStore(c.opID, fmt.Errorf("rootd's answer is no task of agent #%d: %.200s", c.n, raw))
 	}
-	uid, _, err := s.AgentIDs(send.To)
-	if err != nil {
-		return nil, c.noStore(c.opID, fmt.Errorf("agent %s: %w", send.To, err))
-	}
+	// the number of the agent is rootd's: the account that has the name can still be a removed agent's
 	row := bus.Task{ID: child.TaskID, Trace: me.Trace, Chain: append(slices.Clone(me.Chain), "agent:"+send.To), Parent: t.id, Hop: me.Hop + 1,
-		Executor: executor(send.To, uid), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI, Prompt: prompt(child.TaskID),
-		State: bus.Submitted, Deadline: child.Deadline, Origin: "parent:" + t.id}
+		Executor: executor(send.To, uint32(accounts.UIDBase+c.n)), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI,
+		Prompt: prompt(child.TaskID), State: bus.Submitted, Deadline: child.Deadline, Origin: "parent:" + t.id}
 	err = s.write(func(tx *sql.Tx) error {
 		now, err := bus.Head(tx, t.id) // the end of a task ends the rows below it, so none may come after it
 		if err != nil {
 			return err
 		}
+		if _, gone := s.retired.Load(row.Executor); gone { // and so does the removal of the agent that would run it
+			return fmt.Errorf("agent %s is removed", row.Executor)
+		}
 		if now.Ended != 0 {
 			d = c.busRefused("parent_ended")
 		} else {
-			d = s.countWrite(tx, t, int64(len(row.Prompt)))
+			d = s.countWrite(tx, t, t.chain, int64(len(row.Prompt)))
 		}
 		if d != nil {
 			return errRefused
@@ -257,16 +262,17 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	return map[string]any{"taskId": row.ID, "deadline": row.Deadline}, nil
 }
 
-// busLimits is CAP_REACHED if t's pair has no room for one more write of n bytes on day, and BROKER_UNAVAILABLE{gate} if
-// that can't be told. Neither names the op, which runOwn adds. The pair's bytes come last, and only for a write that has
-// some: they take a read of all its rows, which a task could else have repeated after its last write of the day.
-func (s *Server) busLimits(q bus.Row, t *task, n, day int64) *ops.Denial {
-	p := bus.PairOf(executor(t.agent, t.uid), t.chain)
+// busLimits is CAP_REACHED if t's pair in work with chain has no room for one more write of n bytes on day, and
+// BROKER_UNAVAILABLE{gate} if that can't be told. Neither names the op, which runOwn adds. The pair's bytes come last, and only
+// for a write that has some: they take a read of all its rows, which a task could else have repeated after its last write of
+// the day.
+func (s *Server) busLimits(q bus.Row, t *task, chain []string, n, day int64) *ops.Denial {
+	p := bus.PairOf(executor(t.agent, t.uid), chain)
 	b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))
 	bytes, writesDay := b.Get("bus.artifact_bytes"), b.Get("bus.messages_day")
 	var used, writes, stored int64
 	if err == nil {
-		used, err = s.state.InUse()
+		used, err = bus.InUse(q) // not the pool's: a write would wait for the reads that have it
 	}
 	if err == nil && used >= stateMax {
 		return full("artifacts", stateMax, 0)
@@ -305,12 +311,12 @@ func full(what string, limit, resetsAt int64) *ops.Denial {
 }
 
 // countWrite adds one write of n bytes to the pair's limits, in the write's own transaction, or returns its CAP_REACHED.
-func (s *Server) countWrite(tx *sql.Tx, t *task, n int64) *ops.Denial {
+func (s *Server) countWrite(tx *sql.Tx, t *task, chain []string, n int64) *ops.Denial {
 	day := utcDay(time.Now())
-	if d := s.busLimits(tx, t, n, day); d != nil {
+	if d := s.busLimits(tx, t, chain, n, day); d != nil {
 		return d
 	}
-	if err := bus.PairOf(executor(t.agent, t.uid), t.chain).Wrote(tx, day); err != nil {
+	if err := bus.PairOf(executor(t.agent, t.uid), chain).Wrote(tx, day); err != nil {
 		log.Printf("task %s: the limits of the bus: %v", t.id, err)
 		d := noGate("")
 		return &d
@@ -354,7 +360,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 	state := bus.StateOf(asked)
 	final := state == bus.Completed || state == bus.Failed
 	// a write that a limit refuses leaves no INTENT, however often the task repeats it
-	_, d, err := c.said(s.state.Read(), more, func(n int64) *ops.Denial { return s.busLimits(s.state.Read(), t, n, utcDay(time.Now())) })
+	_, d, err := c.said(s.state.Read(), more, func(n int64) *ops.Denial { return s.busLimits(s.state.Read(), t, t.chain, n, utcDay(time.Now())) })
 	if err != nil {
 		return nil, c.noStore("", err)
 	}
@@ -366,7 +372,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 		var d *ops.Denial
 		err := s.write(func(tx *sql.Tx) (err error) {
 			var said bus.Said
-			if said, d, err = c.said(tx, more, func(n int64) *ops.Denial { return s.countWrite(tx, t, n) }); err != nil {
+			if said, d, err = c.said(tx, more, func(n int64) *ops.Denial { return s.countWrite(tx, t, t.chain, n) }); err != nil {
 				return err
 			}
 			if d != nil {
