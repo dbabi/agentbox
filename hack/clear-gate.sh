@@ -402,7 +402,7 @@ EOF
   vcheck "deps, first: its review has five high-risk items: the two modules, the Python package and its venv, all new, and uv.lock, which has no reader yet" <<EOF
 packages; [ "$N" = 5 ] && grep -qx '== dependency packages: 5 high-risk; 0 routine ==' \$RV && for l in 'new, direct, 1 added (new code, same as the cached zip): example.com/m v1.0.0, z/vendor/example.com/m' \
   'new, direct, 1 added (new code, same as the cached zip): example.com/two v1.0.0, z/vendor/example.com/two' 'changed (no reader for it yet): uv.lock, py/uv.lock'; do grep -qxF "\$l" \$RV || { echo "no: \$l"; exit 1; }; done &&
-  [ "\$(grep -cE '^new, [0-9]+ added \(new code\): (gatepkg 1\.0\.0|\.venv .*), py/\.venv\$' \$RV)" = 4 ]
+  [ "\$(grep -cE '^new, [0-9]+ added \(new code\): gatepkg 1\.0\.0, py/\.venv\$' \$RV)" = 2 ] && [ "\$(grep -cE '^new, [0-9]+ added \(new code\): \.venv .*, py/\.venv\$' \$RV)" = 1 ] # its files are among the project's own
 EOF
   hcheck "deps, first: for 5 the laptop signs, and $W is clean" cleans "$W"
 
@@ -481,8 +481,8 @@ own && env -u PYTHONPYCACHEPREFIX /workspace/py/.venv/bin/python -c 'import gate
 S
 EOF
   review dp
-  vcheck "  ... then the package is drift, and so is the venv, whose own _virtualenv.py has a .pyc too" <<EOF
-packages; [ "$N" = 2,2 ] && grep -qx 'drift, 1 added (files changed, same version): gatepkg 1.0.0, py/.venv' \$RV && grep -E '^drift, 1 added \(files changed, same version\): \.venv .*, py/\.venv\$' \$RV && grep '^add .*_virtualenv\..*\.pyc\$' \$RV
+  vcheck "  ... then that package is the one item, drift, with the .pyc that Python wrote" <<EOF
+packages; [ "$N" = 1,1 ] && grep -qx 'drift, 1 added (files changed, same version): gatepkg 1.0.0, py/.venv' \$RV && grep '^add .*: py/\.venv/lib/python[^/]*/site-packages/gatepkg/__pycache__/__init__\.[^/]*\.pyc\$' \$RV
 EOF
   hcheck "  ... and $W is cleared" cleans "$W"
 
@@ -501,16 +501,18 @@ EOF
   vcheck "deps, the sandbox: a SIGSTOP stops the depcheck of a review of them" <<'EOF'
 catches dp && depunit > $G/deps.unit
 EOF
+  # systemd makes the empty directories of a root. In each new /proc it also mounts the kernel's list of interpreters, which root alone can write
   vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own, and each mount but /proc is closed or read-only" <<'EOF'
 probe "$(cat $G/deps.pid)" > $G/unit; cat $G/unit; cmp - $G/unit <<'T'
 CapEff 4
 NoNewPrivs 1 Seccomp 2
 interfaces lo
 processes 1
-root agentbox base cache dev proc run snapshot sys tmp var
+root agentbox base cache dev proc snapshot var
+empty etc root run sys tmp usr
 disks / /agentbox /base /cache /snapshot
 closed /dev/hugepages /dev/mqueue /dev/pts /dev/shm /run /sys /tmp /var/tmp
-writable /proc
+writable /proc /proc/sys/fs/binfmt_misc
 T
 EOF
   vcheck "  ... of the disk it has the binary, the snapshot of this review, the one of the clear before, and dp's Go cache" <<EOF

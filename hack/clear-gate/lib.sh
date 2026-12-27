@@ -240,7 +240,9 @@ print("CapEff %x" % int(st["CapEff"], 16))
 print("NoNewPrivs", st["NoNewPrivs"].strip(), "Seccomp", st["Seccomp"].strip())
 print("interfaces", *sorted(l.split(":")[0].strip() for l in open(p + "/net/dev").readlines()[2:]))
 print("processes", *sorted(filter(str.isdigit, os.listdir(root + "/proc")), key=int))
-print("root", *sorted(os.listdir(root)))
+empty = {n for n in os.listdir(root) if os.path.isdir(root + "/" + n) and not os.listdir(root + "/" + n)}
+print("root", *sorted(set(os.listdir(root)) - empty))
+print("empty", *sorted(empty))
 mounts = {"disks": set(), "closed": set(), "writable": set()}
 for l in open(p + "/mountinfo"):
     f = l.split()
