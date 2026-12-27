@@ -32,7 +32,7 @@ import (
 
 const clearOp = "taint.clear"
 
-// clearExec is taint.clear's executor. It runs in rootd.
+// clearExec is taint.clear's executor, of a workspace here and of a branch in refclear.go. It runs in rootd.
 type clearExec struct{}
 
 // Bind refuses: no agent can ask for a clear. A review makes the row (runReview).
@@ -46,27 +46,31 @@ type clearP struct {
 	epoch                 int64
 }
 
-// clearOf reads p as what a review of a workspace makes: started by a human, and the taint of that one workspace bound twice.
-func clearOf(p pendingP) (clearP, bool) {
-	c := clearP{agent: p.Agent, ws: str(p.args, "subject"), snap: str(p.args, "contentId"), tree: str(p.bound, "treeDigest"), epoch: num(p.bound, "epoch")}
-	epoch, bound := p.TaintEpochs[c.ws]
-	return c, p.Name == clearOp && p.Task == "" && strings.HasPrefix(c.ws, "workspace:"+c.agent+"#") && ids.Is(ids.Snap, c.snap) &&
-		c.tree != "" && bound && epoch == c.epoch && len(p.TaintEpochs) == 1
+// reviewedOf reads p as what any review makes: started by a human, and the taint of its one subject bound twice.
+func reviewedOf(p pendingP) (subject, content string, epoch int64, ok bool) {
+	subject, content, epoch = str(p.args, "subject"), str(p.args, "contentId"), num(p.bound, "epoch")
+	e, bound := p.TaintEpochs[subject]
+	return subject, content, epoch, p.Name == clearOp && p.Task == "" && bound && e == epoch && len(p.TaintEpochs) == 1
 }
 
-// clearable refuses row id, a claimed taint.clear, for what it is, before anything looks at the workspace: one that no
-// approver's SSH key signed, and one of anything but a workspace. nil: it may go on.
+// clearOf reads p as what a review of a workspace makes.
+func clearOf(p pendingP) (clearP, bool) {
+	ws, snap, epoch, ok := reviewedOf(p)
+	c := clearP{agent: p.Agent, ws: ws, snap: snap, tree: str(p.bound, "treeDigest"), epoch: epoch}
+	return c, ok && strings.HasPrefix(ws, "workspace:"+c.agent+"#") && ids.Is(ids.Snap, snap) && c.tree != ""
+}
+
+// clearable refuses row id, a claimed taint.clear, for what it is, before anything looks at its subject: one that no
+// approver's SSH key signed, and one that no review makes. nil: it may go on.
 func (s *server) clearable(id string, row pendingRow, p pendingP) reply {
-	subject := str(p.args, "subject")
-	_, ok := clearOf(p)
+	_, isWS := clearOf(p)
+	_, isRef := refClearOf(p)
 	switch {
 	case !p.signed || !strings.HasSuffix(row.Signer, ":ssh"):
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "no approver's SSH key signed this clear")
-	case strings.HasPrefix(subject, "ref:"):
-		return s.refusal(id, floor(ops.FloorNever, "never_available", clearOp), "this release clears workspaces only")
-	case !ok:
-		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "the stored P is not a review's clear of a workspace")
-	case !s.snapshots():
+	case !isWS && !isRef:
+		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "the stored P is not a review's clear of a workspace or a branch")
+	case isWS && !s.snapshots():
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "this rootd takes no snapshots, so it clears no workspace")
 	}
 	return nil
@@ -114,11 +118,29 @@ func (s *server) notHeld(id string, c clearP, step string, err error) reply {
 	return s.refusal(id, floor(ops.EffectFailed, "", clearOp), step+": "+escaped(masked(err.Error())))
 }
 
-// Recheck runs with the agent's task block and the workspace's lock held, so nothing writes the workspace any more. The first of
+// stillTainted refuses row id unless its subject has the taint that the human saw, at epoch. auditd's INTENT check is the backstop:
+// executeRow compares the epochs only of a row that a task asked for.
+func (s *server) stillTainted(id, subject string, epoch int64, again string) reply {
+	taint := s.taintOf([]string{subject})[subject]
+	switch {
+	case taint == nil:
+		return s.refusal(id, floor(ops.AuditUnavailable, "", clearOp), "taint.subject: no answer for "+subject)
+	case taint.Epoch != epoch || !taint.Tainted:
+		return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: clearOp, By: "floor"}),
+			fmt.Sprintf("the taint moved from epoch %d to %d after the review: %s", epoch, taint.Epoch, again))
+	}
+	return nil
+}
+
+// Recheck of a branch, which agentbox-git holds by now, looks at the epoch alone. That of a workspace runs with the agent's task block
+// and the workspace's lock held, so nothing writes the workspace any more. The first of
 // its checks that fails ends the row: the workspace holds no nested subvolume, the quota fence is down, the epoch is the
 // signed one, S is there with the signed digest, and the live tree has that digest too. Last it empties the agent's Go cache, with
 // records of its own: an empty cache is always safe, also when the clear then stops.
 func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
+	if r, isRef := refClearOf(p); isRef {
+		return s.stillTainted(id, r.subject, r.epoch, "run agentbox taint review "+r.subject+" again")
+	}
 	c, _ := clearOf(p)
 	t := s.tasks
 	log.Printf("pending %s: holds the task block of %s and the lock of %s", id, c.agent, c.ws)
@@ -135,14 +157,8 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	if t.fenced != nil && t.fenced() {
 		return s.refusal(id, floor(ops.Busy, "", clearOp), ops.ReviewRefusals["quota_fence"])
 	}
-	// auditd's INTENT check is the backstop: executeRow compares the epochs only of a row that a task asked for
-	taint := s.taintOf([]string{c.ws})[c.ws]
-	switch {
-	case taint == nil:
-		return s.refusal(id, floor(ops.AuditUnavailable, "", clearOp), "taint.subject: no answer for "+c.ws)
-	case taint.Epoch != c.epoch || !taint.Tainted:
-		return s.refusal(id, ops.Deny(ops.Stale, "taint_moved", ops.Slots{Op: clearOp, By: "floor"}),
-			fmt.Sprintf("the taint moved from epoch %d to %d after the review: %s", c.epoch, taint.Epoch, again))
+	if rep := s.stillTainted(id, c.ws, c.epoch, again); rep != nil {
+		return rep
 	}
 	var n int
 	if err := s.db.QueryRow(`SELECT count(*) FROM workspace_snapshots WHERE id=? AND workspace=? AND agent=? AND kind=? AND tree_digest=?`,
@@ -225,6 +241,9 @@ func undoCopy(acct Account, snap string) string { return acct.Workspace + ".undo
 // workspace that auditd calls clean. No account step runs meanwhile: after an agent.remove and an agent.add the exchange would find
 // a new agent's workspace there.
 func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
+	if r, isRef := refClearOf(p); isRef {
+		return r.effect(id, p.hold)
+	}
 	c, _ := clearOf(p)
 	t := s.tasks
 	failed := func(step string, err error) effectOut {
@@ -264,13 +283,17 @@ func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 	return effectOut{}
 }
 
-// cleared sends rec, the RESULT executed of clear id, and ends the row by auditd's answer: only that says whether the workspace is
-// clean. With none the row stays executing, with its task block: auditd may have taken the RESULT, and a row that said failed
-// would lose the snapshot that auditd names as clean. The next sweep asks (clearEnded).
+// cleared sends rec, the RESULT executed of clear id, and ends the row by auditd's answer: only that says whether the subject is
+// clean. With none the row stays executing, with its task block or its hold: auditd may have taken the RESULT, and a row that said
+// failed would lose the snapshot that auditd names as clean. The next sweep asks (clearEnded).
 func (s *server) cleared(id string, p pendingP, rec map[string]any) reply {
+	r, isRef := refClearOf(p)
 	c, _ := clearOf(p)
 	rep, err := s.query(rec)
 	if err != nil {
+		if isRef {
+			p.hold.keep()
+		}
 		log.Printf("pending %s: auditd gave no answer to the RESULT: %v; the sweep asks what became of %s", id, err, c.ws)
 		return reply{"ok": false, "id": id, "state": "executing", "error": "auditd gave no answer to the RESULT: " + err.Error()}
 	}
@@ -281,6 +304,10 @@ func (s *server) cleared(id string, p pendingP, rec map[string]any) reply {
 	}
 	if rep["applied"] != true {
 		return s.clearSettled(id, c, false, fmt.Sprintf("auditd didn't clear %s: %v", c.ws, rep["detail"]))
+	}
+	if isRef {
+		s.crash("taint.clear.applied") // the branch is clean, and agentbox-git doesn't know: the sweep tells it
+		return s.refSettled(id, r, p.hold)
 	}
 	return s.clearSettled(id, c, true, "")
 }
@@ -312,36 +339,32 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 	return reply{"ok": true, "id": id, "state": "executed"}
 }
 
-// clearEnded settles row id, an executing taint.clear whose RESULT status auditd holds, after a crash or a lost answer. That
-// status says what rootd found, not whether auditd applied it, so the row is executed only if auditd names S as what the
-// workspace was cleared with. Then its task block goes. An auditd that doesn't answer leaves both for the sweep, and so does a row
-// that can't be read.
+// clearEnded settles row id, an executing taint.clear whose RESULT status auditd holds, after a crash or a lost answer. That status is
+// executed only if auditd applied the clear (#959). Then its task block goes. A row that can't be read stays for the sweep, and so does
+// one of a branch while agentbox-git doesn't answer.
 func (s *server) clearEnded(id, status string) reply {
 	row, p, err := s.loadRow(id)
 	if row.ID == "" {
 		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "the pending table: " + err.Error()}
 	}
-	c, ok := clearOf(p)
-	clean, why := false, "auditd's RESULT says "+status
+	r, isRef := refClearOf(p)
+	c, isWS := clearOf(p)
+	clean, why := status == "executed", "auditd's RESULT says "+status
 	switch {
-	case err != nil || !ok:
-		why = "the stored P is not a review's clear of a workspace"
-	case status == "executed":
-		v := s.taintOf([]string{c.ws})[c.ws]
-		if v == nil {
-			return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "taint.subject: no answer for " + c.ws}
-		}
-		clean, why = v.ContentID == c.snap, "auditd took the RESULT, but didn't clear "+c.ws
+	case err != nil || !isRef && !isWS:
+		clean, why = false, "the stored P is not a review's clear of a workspace or a branch"
+	case clean && isRef:
+		return s.refSettled(id, r, nil)
 	}
 	rep := s.clearSettled(id, c, clean, why)
 	s.undoSettled(id)
 	return rep
 }
 
-// Reconcile settles a clear whose INTENT has no RESULT: failed, whichever of the two equal trees is in place. The swap never runs a
-// second time.
+// Reconcile settles a clear whose INTENT has no RESULT: failed, whichever of the two equal trees is in place of a workspace. The swap
+// never runs a second time, and a branch may have moved since.
 func (clearExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	rep := s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", clearOp), nil, "rootd stopped before the RESULT, so the workspace stays tainted")
+	rep := s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", clearOp), nil, "rootd stopped before the RESULT, so "+str(p.args, "subject")+" stays tainted")
 	s.releaseUndo(p.Agent, row.ID)
 	return rep
 }

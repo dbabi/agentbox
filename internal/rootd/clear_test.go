@@ -108,7 +108,8 @@ func (r *clearRig) stands(t *testing.T) string {
 func (r *clearRig) swaps() int { return r.fb.count("exchange") }
 
 // steps is all that do does, in order: the calls of btrfs, each with whether the task block and the workspace's lock are held, the
-// records, and what the journal says of row id. It has P for the row, S for the snapshot, W for the workspace and D for its digest.
+// records, what the journal says of row id, and what a clear asks agentbox-git (refRig). It has P for the row, S for the snapshot, W for
+// the workspace and D for its digest.
 func (r *clearRig) steps(t *testing.T, id, snap string, do func()) []string {
 	t.Helper()
 	var mu sync.Mutex
@@ -142,6 +143,8 @@ func (r *clearRig) steps(t *testing.T, id, snap string, do func()) []string {
 	log.SetOutput(writes(func(line string) {
 		if _, says, ok := strings.Cut(line, "pending "+id+": "); ok {
 			add("journal: " + strings.TrimSpace(says))
+		} else if _, says, ok := strings.Cut(line, "agentbox-git gets "); ok {
+			add("git: " + strings.TrimSpace(says))
 		}
 	}))
 	defer func() { r.fb.before, r.s.audit, r.s.auditQ = nil, ack, q; log.SetOutput(was) }()
@@ -593,6 +596,15 @@ func (r *clearRig) edit(t *testing.T, id, old, new string) {
 	must(t, err)
 }
 
+// runAs runs row id as if signer had approved it with sig.
+func (r *clearRig) runAs(t *testing.T, id string, signer, sig any) reply {
+	t.Helper()
+	moveTo(t, r.s.db, id, "approved")
+	_, err := r.s.db.Exec(`UPDATE pending SET signer=?, sig=? WHERE id=?`, signer, sig, id)
+	must(t, err)
+	return r.s.execute(id)
+}
+
 // #910: a clear runs for the workspace of a review alone, and only with the signature of an approver's SSH key. Each row differs in
 // one thing from the last one, which runs. None of the others gets as far as the proxy or btrfs.
 func TestClearWho(t *testing.T) {
@@ -604,12 +616,7 @@ func TestClearWho(t *testing.T) {
 		return func(id string) reply { r.edit(t, id, undoWS, s); return r.approve(t, id) }
 	}
 	unsigned := func(signer, sig any) func(string) reply {
-		return func(id string) reply {
-			moveTo(t, r.s.db, id, "approved")
-			_, err := r.s.db.Exec(`UPDATE pending SET signer=?, sig=? WHERE id=?`, signer, sig, id)
-			must(t, err)
-			return r.s.execute(id)
-		}
+		return func(id string) reply { return r.runAs(t, id, signer, sig) }
 	}
 	const sig = `{"kind":"ssh","armored":"x"}`
 	phone, _ := r.stored(t, "boxadmin", tsBox, "confirmed", webauthn.AlgEdDSA, 0)
@@ -618,7 +625,7 @@ func TestClearWho(t *testing.T) {
 		run  func(id string) reply
 		row  string
 	}{
-		{"a branch", subject("ref:claude/app:refs/heads/main"), "ask refused FLOOR_NEVER:never_available -"},
+		{"a branch, with a snapshot's id", subject("ref:claude/app:refs/heads/main"), "ask refused EFFECT_FAILED -"},
 		{"a task", subject("task:" + ids.New(ids.Task)), "ask refused EFFECT_FAILED -"},
 		{"a session", subject("session:" + ids.New(ids.Session)), "ask refused EFFECT_FAILED -"},
 		{"a snapshot", subject("snap:" + ids.New(ids.Snap)), "ask refused EFFECT_FAILED -"},
@@ -1051,7 +1058,7 @@ func TestClearRecovery(t *testing.T) {
 // #910: auditd's answer to the RESULT is lost, on a socket between it and rootd. rootd can't know whether auditd took it, so it says
 // neither: the row stays executing, with its task block and its snapshot, until the next sweep asks. Then it is executed if auditd
 // cleared the workspace, and failed if the RESULT never got there, or if auditd took it and cleared nothing. A sweep that auditd
-// doesn't tell which it is leaves the row to the next one. An agent's op would have ended by its own word here. The control paths
+// doesn't answer leaves the row to the next one. An agent's op would have ended by its own word here. The control paths
 // that become accepted are those of the snapshot, whatever the workspace has by then.
 func TestClearLostAnswer(t *testing.T) {
 	for _, c := range []struct {
@@ -1077,7 +1084,7 @@ func TestClearLostAnswer(t *testing.T) {
 		must(t, err)
 		t.Cleanup(func() { l.Close() })
 		var lost atomic.Int32
-		var deaf atomic.Bool // to what the workspace was cleared with
+		var deaf atomic.Bool // to what became of the clear
 		go func() {
 			for {
 				c1, err := l.Accept()
@@ -1091,7 +1098,7 @@ func TestClearLostAnswer(t *testing.T) {
 						return
 					}
 					result := strings.Contains(string(line), `"type":"RESULT"`) && strings.Contains(string(line), id)
-					if result && lost.Add(1) == 1 && !c.took || deaf.Load() && strings.Contains(string(line), "taint.subject") {
+					if result && lost.Add(1) == 1 && !c.took || deaf.Load() && strings.Contains(string(line), "op.get") {
 						return
 					}
 					c2, err := net.Dial("unix", auditd)
@@ -1131,13 +1138,11 @@ func TestClearLostAnswer(t *testing.T) {
 		if c.again {
 			r.taint(t)
 		}
-		if c.took {
-			deaf.Store(true)
-			r.s.sweep()
-			r.wait()
-			open("after a sweep that auditd doesn't answer")
-			deaf.Store(false)
-		}
+		deaf.Store(true)
+		r.s.sweep()
+		r.wait()
+		open("after a sweep that auditd doesn't answer")
+		deaf.Store(false)
 		r.s.sweep()
 		r.wait()
 		if got := r.stands(t); r.rowKind(id) != c.row || got != c.stands || r.swaps() != 1 || !slices.Equal(r.rowsOf(reviewKind), []string{snap}) {
@@ -1478,11 +1483,16 @@ func TestRemakeCaches(t *testing.T) {
 }
 
 // #910: lateRows has each op whose executor asks agentbox-git, or agentboxd about a fact, and a batch and its members, and no other op.
+// A taint.clear is one if it is a branch's (#959).
 func TestLateRows(t *testing.T) {
 	r := newClearRig(t)
-	is := func(name, batch any) (yes bool) {
-		must(t, r.s.db.QueryRow(`SELECT `+lateRows+` FROM (SELECT ? AS batch, json_object('name', ?) AS op)`, batch, name).Scan(&yes))
+	of := func(name, batch any, args string) (yes bool) {
+		must(t, r.s.db.QueryRow(`SELECT `+lateRows+` FROM (SELECT ? AS batch, json_object('name', ?, 'args', json(?)) AS op)`, batch, name, args).Scan(&yes))
 		return yes
+	}
+	is := func(name, batch any) bool { return of(name, batch, "{}") }
+	if of(clearOp, nil, `{"subject":"workspace:claude#1"}`) || !of(clearOp, nil, `{"subject":"ref:claude/app:refs/heads/main"}`) {
+		t.Error("the clear of a workspace waits for agentbox-git, or that of a branch doesn't")
 	}
 	for name, ex := range executors {
 		var late bool
@@ -2033,11 +2043,12 @@ func TestReviewReadBeforeBranches(t *testing.T) {
 	short := "== no file changed since the review that you read at " + time.UnixMilli(clock.at()).UTC().Format(time.RFC3339) + " ==\n" +
 		"to see the whole page again, with all that you skipped: sudo agentbox taint review claude\n"
 	moveTo(t, r.s.db, id, "refused")
-	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}})
-	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
-	if rep := r.approve(t, pendingID(t, r.reviewOfRef(t, sub, ids).pend(""))); rep["ok"] == true {
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}}, made{name: "worse", parents: []string{"main"}})
+	cleared := r.push(t, "app", claudeRef+"w", ids["worse"], ids["worse"])
+	if rep := r.approve(t, pendingID(t, r.reviewOfRef(t, cleared, ids).pend(""))); rep["ok"] != true {
 		t.Fatalf("the branch's clear: %v", rep)
 	}
+	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
 	for _, want := range []string{
 		"1 ==\n" + sub + " at " + ids["bad"] + ": agentbox taint review " + sub + "\nreview these first: the next fetch of one taints the workspace again\n",
 		"unknown ==\nagentbox-git or auditd didn't answer for all of them, so one can be missing here\n",

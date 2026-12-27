@@ -368,14 +368,32 @@ func TestMergeSrcTaint(t *testing.T) {
 		if err := markTainted(b.s.store, "claude/app", b.t.id, refs, commits, 1); err != nil {
 			t.Fatal(err)
 		}
+		want := c.ancestor || c.tip
+		check := map[string]any{"call": "repo.check", "agent": "claude", "project": "app", "oid": src, "ref": "refs/heads/main", "merge": true}
+		if r := execLine(b.s, check); r["taintsMain"] != want { // #959: what the person who signs the merge reads
+			t.Errorf("%s: before the merge: %v", c.label, r)
+		}
 		r := execLine(b.s, map[string]any{"call": "exec", "id": ids.New(ids.Pending), "name": "repo.merge", "agent": "claude", "task": b.t.id,
 			"bound": Bound{Project: "app", SrcOID: src, DstOID: base}})
-		want, taints := c.ancestor || c.tip, len(b.audit.seen("type", "TAINT"))
+		taints := len(b.audit.seen("type", "TAINT"))
 		out, _ := r["outputs"].(map[string]any)
 		mainRefs, _ := taintedRefs(b.s.store, "claude/app")
 		if r["ok"] != true || out["oid"] != src || out["tainted"] != want || (taints == 1) != want || taints > 1 ||
 			slices.Contains(mainRefs, "refs/heads/main") != want {
 			t.Errorf("%s: %v; %d TAINTs, tainted refs %v", c.label, r, taints, mainRefs)
+		}
+		check["oid"] = strings.Repeat("e", 40)
+		if r := execLine(b.s, check); r["ok"] != true || r["contains"] != false || r["taintsMain"] != nil {
+			t.Errorf("%s: a commit that the repo lacks: %v", c.label, r)
+		}
+		check["oid"], check["merge"] = src, false
+		if r := execLine(b.s, check); r["ok"] != true || r["taintsMain"] != nil {
+			t.Errorf("%s: nobody asked: %v", c.label, r)
+		}
+		check["merge"] = true
+		b.s.store.Exec(`ALTER TABLE tainted_refs RENAME TO gone`)
+		if r := execLine(b.s, check); r["ok"] != false {
+			t.Errorf("%s: a store that can't be read: %v", c.label, r)
 		}
 	}
 }

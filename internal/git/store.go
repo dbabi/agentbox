@@ -14,10 +14,11 @@ import (
 
 // storeSchema is the service's own state, git/.state.db (owned by agentbox-git). push_days is each agent's pushed bytes
 // per UTC day (the daily cap). tainted_refs and tainted_commits are what tainted pushes and merges brought in (§6.3): a
-// fetch that may deliver them gets read taint first, and repo.merge carries them to main. A row is never deleted, so a
-// cleared or deleted ref only costs a READ_INTENT that auditd finds clean. ops is every effect op id the service
-// started, so rootd's one-shot capability runs once, and op_outcomes is the reply each one ended with, for rootd's
-// reconcile when it lost that reply (a table of its own, so a store from before it needs no migration).
+// fetch that may deliver them gets read taint first, and repo.merge carries them to main. Only the clear of a branch
+// deletes rows: of the branch, and of the commits that a person has reviewed with it (#959). A ref that a task deletes
+// keeps its row. ops is every effect op id the service started, so rootd's one-shot capability runs once, and op_outcomes
+// is the reply each one ended with, for rootd's reconcile when it lost that reply (a table of its own, so a store from
+// before it needs no migration).
 const storeSchema = `
 CREATE TABLE IF NOT EXISTS push_days(day_start INTEGER NOT NULL, agent TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(day_start, agent)) STRICT;
 CREATE TABLE IF NOT EXISTS tainted_refs(repo TEXT NOT NULL, ref TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY(repo, ref)) STRICT;
@@ -106,6 +107,26 @@ func markTainted(db *sql.DB, repo, task string, refs, commits []string, now int6
 	return tx.Commit()
 }
 
+// dropTainted deletes the rows of commits and of ref, in one transaction. "" is no ref.
+func dropTainted(db *sql.DB, repo, ref string, commits []string) error {
+	b, err := json.Marshal(commits)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM tainted_commits WHERE repo=? AND oid IN (SELECT value FROM json_each(?))`, repo, string(b)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM tainted_refs WHERE repo=? AND ref=?`, repo, ref); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // taintedRefs lists repo's refs that a tainted push or merge updated.
 func taintedRefs(db *sql.DB, repo string) ([]string, error) {
 	return column(db, `SELECT ref FROM tainted_refs WHERE repo=? ORDER BY ref`, repo)
@@ -138,6 +159,12 @@ func anyTaintedCommit(db *sql.DB, repo string, oids []string) (bool, error) {
 	var t bool
 	err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tainted_commits WHERE repo=? AND oid IN (SELECT value FROM json_each(?)))`, repo, string(b)).Scan(&t)
 	return t, err
+}
+
+// unreviewedCommit is one of the commits that a tainted push brought into repo and that nobody has reviewed since, "" for none.
+func unreviewedCommit(db *sql.DB, repo string) (oid string, err error) {
+	err = db.QueryRow(`SELECT coalesce(min(oid), '') FROM tainted_commits WHERE repo=?`, repo).Scan(&oid)
+	return oid, err
 }
 
 // taintedOf is which of oids are commits that a tainted push brought into repo.

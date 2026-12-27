@@ -425,6 +425,7 @@ type pendingP struct {
 	noReboot    bool      // root's os.plan leaves the reboot into the trial to root (#740); pending.json keeps it across a rootd restart
 	signed      bool      // an approver signed the row, so its OS change may write the boot loader (#742)
 	night       *nightRun // a nightly os.update's policy and hours (#744), nil for any other row
+	hold        *refHold  // the branch that agentbox-git holds for its clear (#959), nil for any other row
 }
 
 // errNotP is a stored row that holds no P this release reads, or a text that isn't the one P hashes.
@@ -509,7 +510,8 @@ func legacyP(op []byte) (pendingP, bool) {
 // registryDigest, related, reason, next, label, tainted}. p is P's own bytes as a JSON string, which every decoder and
 // encoder on the way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open,
 // and is {} once it is final, or past its window (effState); registryDigest is the registry the laptop must share;
-// error is why a decision about a fact did nothing, or why a purge isn't done;
+// error is why a decision about a fact did nothing, or why a purge isn't done; left, leftMore and leftUnknown, of a clear that
+// ran, are what is still tainted now (leftIn, #959);
 // related is whether a human denied a related ask of the task (#349); label and tainted are what the renderers show
 // after the footer (summaryOf, #31). A batch row adds members[{idx, id, h, p, plaintext, related}]. A malformed id, a
 // missing row and a row that isn't a valid P are one not_found.
@@ -539,6 +541,9 @@ func (s *server) pendingGet(id string) reply {
 			if json.Unmarshal([]byte(result.String), &why) == nil && why.Error != "" {
 				rep["error"] = why.Error
 			}
+		}
+		if p.Name == clearOp && shown == "executed" {
+			s.leftIn(rep, p.Agent)
 		}
 		return rep
 	}

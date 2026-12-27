@@ -1628,7 +1628,7 @@ func TestServeDeltaPush(t *testing.T) {
 		plant()
 		restart()
 		src := gitIn(t, w, "rev-parse", "HEAD")
-		if _, _, err := b.s.merge(b.t.id, "claude", Bound{Project: "app", SrcOID: src}, "pnd_x"); err != nil || !gone() {
+		if _, _, err := b.s.merge(t.Context(), b.t.id, "claude", Bound{Project: "app", SrcOID: src}, "pnd_x"); err != nil || !gone() {
 			t.Fatalf("the first merge after a restart: %v, locks gone %v", err, gone())
 		}
 	})

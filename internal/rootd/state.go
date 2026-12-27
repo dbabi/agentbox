@@ -527,18 +527,29 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 	if moved {
 		return s.refusal(id, policyChanged(p.Name), "the policy set, the update policy or the release changed since the op was bound")
 	}
-	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
-	defer s.appHold(p)()                  // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
-	defer s.benchHold(p)()                // a workbench build: its agent's, the same way (#758)
-	defer s.factHold(p)()                 // a decision about a fact: the one lock of all of them, the same way (#958)
+	defer s.headLock(p.Name, row.Bound)()  // gh.pr.create: from its Recheck through its effect (§5.3)
+	defer s.appHold(p)()                   // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
+	defer s.benchHold(p)()                 // a workbench build: its agent's, the same way (#758)
+	defer s.factHold(p)()                  // a decision about a fact: the one lock of all of them, the same way (#958)
+	swaps := p.Name == "workspace.restore" // it puts another tree in the place of the workspace
 	if p.Name == clearOp {
 		if rep := s.clearable(id, row, p); rep != nil {
 			return rep
 		}
-		defer s.clearOver(p.Agent) // once the two below let go
+		if r, isRef := refClearOf(p); isRef { // a branch: agentbox-git's hold, the same way (#959)
+			hold, rep := s.holdRef(id, r)
+			if rep != nil {
+				return rep
+			}
+			defer hold.end()
+			p.hold = hold
+		} else {
+			swaps = true
+			defer s.clearOver(p.Agent) // once the two below let go
+		}
 	}
-	// a restore and a clear: the agent's task block, from before the re-checks through RESULT (#360, #910)
-	if p.Name == "workspace.restore" || p.Name == clearOp {
+	// the agent's task block, from before the re-checks through RESULT (#360, #910)
+	if swaps {
 		release, rep := s.restoreHold(id, p)
 		if rep != nil {
 			return rep
@@ -546,7 +557,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		defer release()
 	}
 	// then a workspace op's lock, from before the re-checks through RESULT (#30)
-	if p.Name == "workspace.restore" || p.Name == "workspace.snapshot" || p.Name == clearOp {
+	if swaps || p.Name == "workspace.snapshot" {
 		unlock, rep := s.wsHold(id, p)
 		if rep != nil {
 			return rep

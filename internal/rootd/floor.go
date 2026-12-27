@@ -891,6 +891,7 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 	name, agent, task := g.name, c.row.agent, c.row.task
 	b := binding{args: maps.Clone(args)}
 	var gb git.Bound
+	taintsMain := any("")
 	if rem := c.res.remote; name != "repo.merge" {
 		gb = git.Bound{Remote: rem.ID, URL: rem.URL, NodeID: rem.NodeID, Visibility: rem.Visibility, Project: rem.Project}
 	}
@@ -899,7 +900,11 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		if c.skipped("refuse") {
 			return nil, nil
 		}
-		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": agent, "project": project, "oid": oid, "ref": ref}, time.Minute)
+		req := map[string]any{"call": "repo.check", "agent": agent, "project": project, "oid": oid, "ref": ref}
+		if name == "repo.merge" {
+			req["merge"] = true
+		}
+		rep, err := s.gitOK(req, time.Minute)
 		if err != nil {
 			log.Printf("%s task %s: repo.check: %v", name, task, err)
 			return nil, deny(ops.Deny(ops.BrokerUnavailable, "git", ops.Slots{Op: name, By: "forwarder"}), "floor.git_unavailable")
@@ -970,6 +975,9 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 			return b, deny(ops.Deny(ops.Stale, "ref_moved", ops.Slots{Op: name, By: "floor", Subject: ops.Subject{OID: src}}), "floor.git")
 		}
 		gb = git.Bound{Project: p, SrcOID: src, DstOID: dst}
+		if t, ok := rep["taintsMain"].(bool); ok {
+			taintsMain = t
+		}
 	}
 	if strings.HasPrefix(name, "gh.") {
 		body := str(args, "body")
@@ -977,17 +985,18 @@ func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply)
 		gb.Marker, gb.BodyHash = c.id, sha(body)
 		b.args["body"] = body + git.Marker(c.id)
 	}
-	b.bound = boundOf(name, gb)
+	b.bound = boundOf(name, gb, taintsMain)
 	return b, nil
 }
 
 // boundOf is gb as op's P binds it (#347): exactly the bound keys of op's registry template, none left out, so the
 // renderer places each one (§5.4). dstOid is "" while main doesn't exist. taintsMain, whether the merge taints main, is
-// for the approver alone: "" until rootd finds it out (#959), and Recheck doesn't compare it.
-func boundOf(op string, gb git.Bound) map[string]any {
+// for the approver alone: agentbox-git's answer, or "" without one (a quote). Recheck doesn't compare it, and the merge
+// decides again when it runs (#959).
+func boundOf(op string, gb git.Bound, taintsMain any) map[string]any {
 	all := map[string]any{"remote": gb.Remote, "remoteUrl": gb.URL, "ghNodeId": gb.NodeID, "visibility": gb.Visibility, "project": gb.Project,
 		"oid": gb.OID, "ref": gb.Ref, "base": gb.Base, "number": gb.Number, "marker": gb.Marker, "bodySha256": gb.BodyHash, "srcOid": gb.SrcOID,
-		"dstOid": gb.DstOID, "taintsMain": ""}
+		"dstOid": gb.DstOID, "taintsMain": taintsMain}
 	o, _ := ops.Lookup(op)
 	b := map[string]any{}
 	for _, f := range o.Fields {

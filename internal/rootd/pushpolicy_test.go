@@ -1018,7 +1018,8 @@ func gitRequests(t *testing.T) []byte {
 // approval, are pinned (go test ./internal/rootd -run '^TestGitRequestsGolden$' -update rewrites them). Signed
 // approvals and the push policy change none: each exec, the request agentbox-git's effect acts on, is milestone 5's
 // byte for byte, and so is every request of the other four ops. repo.merge has two reads more than milestone 5, the
-// resolver's look for its project (#23) and the re-check of main before its INTENT (#350).
+// resolver's look for its project (#23) and the re-check of main before its INTENT (#350), and its binder's read asks
+// whether the merge taints main too (#959).
 func TestGitRequestsGolden(t *testing.T) {
 	got := gitRequests(t)
 	path := filepath.Join("testdata", "git-requests.golden")

@@ -22,26 +22,32 @@ var ErrNotSent = errors.New("audit: not sent")
 // Send is a producer's one record: it writes rec on its producer socket and returns nil only on the ACK, so an effect
 // that waits on it runs only after the record is durable (§9).
 func Send(sock string, rec map[string]any) error {
+	_, err := Ask(sock, rec)
+	return err
+}
+
+// Ask is Send, with what the ACK says.
+func Ask(sock string, rec map[string]any) (Reply, error) {
+	var rep Reply
 	c, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotSent, err)
+		return rep, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotSent, err)
+		return rep, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	if _, err := c.Write(append(b, '\n')); err != nil {
-		return fmt.Errorf("%w: %w", ErrNotSent, err) // auditd takes only a line that ends
+		return rep, fmt.Errorf("%w: %w", ErrNotSent, err) // auditd takes only a line that ends
 	}
 	line, err := bufio.NewReader(c).ReadBytes('\n')
-	var rep Reply
 	if err != nil || json.Unmarshal(line, &rep) != nil {
-		return fmt.Errorf("audit: no reply: %v", err)
+		return rep, fmt.Errorf("audit: no reply: %v", err)
 	}
 	if !rep.OK {
-		return &NACK{rep.Code}
+		return rep, &NACK{rep.Code}
 	}
-	return nil
+	return rep, nil
 }

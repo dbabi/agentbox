@@ -1,15 +1,16 @@
 #!/bin/sh
-# The clear of a workspace (PLAN.md rows 3, 11-12 and 13-14; ARCHITECTURE.md §7 Clearing taint, §11 Disk full; issue #910) on
-# the local QEMU VM, none mode, through the real rootd, auditd, agentboxd, agentbox-git and proxy: a human reviews what
-# changed in a tainted workspace (#165), signs its clear with the laptop's own agentbox approve, and the next task is clean.
-#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|npm|big|ids ...]   default: all but release
+# The clear of a workspace and of a branch (PLAN.md rows 3, 11-12 and 13-14; ARCHITECTURE.md §7 Clearing taint, §11 Disk full; issues
+# #910 and #959) on the local QEMU VM, none mode, through the real rootd, auditd, agentboxd, agentbox-git and proxy: a human reviews
+# what changed in a tainted workspace (#165) or what a tainted branch holds (#956), signs its clear with the laptop's own agentbox
+# approve, and the next task is clean.
+#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|npm|npm-push|branches|big|ids ...]   default: all but release
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # The other stages share one boot that forwards two stand-ins on the host's loopback: the git gate's GitHub (hack/git-gate/stub,
 # port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID). One gate-dns answers for the names of
-# both. Each stage has an agent of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
-# but for those of npm, which run in containers.
+# both. Each stage has agents of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
+# but for those of npm, npm-push and branches, which run in containers.
 # review     A task taints a workspace and a review with no clear before it lists all of it, against the empty tree. Signed, the
 #            next task is clean, and its own taint.clear is UNKNOWN_OP. It taints itself, plants a file and takes a snapshot of
 #            its own. The next review names the first one's snapshot as its base, lists the planted file and not one that
@@ -36,26 +37,33 @@
 # disk-full  The disk is full: auditd refuses the proxy's TAINT DISK_FULL, and btrfs lets the data of all agents hold 1 byte. A
 #            review and its clear run, the limit is still 1 byte then, and no quota override is on.
 # npm        Under a push policy a push runs with no signature. A task installs gate-app and its 24 dependencies, and its push
-#            asks. The review of the workspace names the branch of that push, with the command that reviews it. That review shows
-#            the push's commit, and its signed clear is refused (#959 builds it). A later task deletes the branch. The review of
-#            the workspace lists as many packages as node_modules has names, 26, npm's own file among them; the laptop signs
-#            nothing for 25, and 26 clears. The next task loads gate-app, stays clean and pushes a new branch with no signature,
-#            and nothing was fetched again. Then gate-script, whose install script calls the task's gate, taints the workspace
-#            again.
+#            asks. The review of the workspace alone names the branch of that push, with the command that reviews it. That review
+#            shows the push's commit, and the branch is cleared. The next review of the workspace names no branch, and lists as many
+#            packages as node_modules has names, 26, npm's own file among them; the laptop signs nothing for 25, and 26 clears. The
+#            next task loads gate-app, stays clean and pushes a new branch with no signature, and nothing was fetched again. Then
+#            gate-script, whose install script calls the task's gate, taints the workspace again.
+# npm-push   All of it at once: a task clones its repo into the workspace, installs gate-app there and pushes its work as branch x.
+#            One review of the agent shows x and then the workspace, which counts the files of x in one line, and one agentbox
+#            approve signs both clears. The next task fetches x, and pushes it and a new branch to GitHub under the push policy.
+# branches   The clear of a branch, each check in a repo of its own. x moved after its review: STALE:ref_moved, with no INTENT. A push
+#            to x while root holds it as a clear does: it waits, and taints x again. rootd killed after the INTENT: x stays tainted,
+#            and a push to it lands. Two tainted branches, and only one cleared with the workspace: the next task can push that one's
+#            commit to GitHub, asks for the other's, and is tainted once it lists the repo. A tainted branch that was merged: main is
+#            tainted, and a clone taints until main is cleared too.
 # big        300,000 files in 300 packages. After a review and a clear the next task starts: the clear keeps the mark that the
 #            workspace was scanned for credentials. With that mark gone, task new ends secret_scan_failed. The stage prints how
 #            long the review and the clear's own digest took.
 # ids        A task's call is denied. Then each task, pending, snapshot and denial id of this and the stages before it has its
 #            form (C-G1).
 # Not covered: a clear from the phone, which can't make one; the clear's purge of the Go module cache (hack/gocache-gate.sh
-# clear); a phone approval of a restore after a clear (hack/workspace-gate.sh phone); the clear of a git branch (#959).
+# clear); a phone approval of a restore after a clear (hack/workspace-gate.sh phone).
 # PASS/FAIL lines go to .vm/clear-gate.txt, command output to .vm/clear-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full npm big ids
+[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full npm npm-push branches big ids
 STAGES=" $* "
 OUT="$VM/clear-gate.txt" LOG="$VM/clear-gate.log"
 RP=$((7950 + ${AGENTBOX_VM_ID:-0}))
@@ -102,7 +110,7 @@ ready() {
   up "$GH_PORT" "$RP"
   CHECKED=1
   halves "RP=$RP RT=$RT" pending:pg workspace:wg clear:cg
-  case $STAGES in *" npm "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  case $STAGES in *" npm "*|*" npm-push "*|*" branches "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
   github
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   ! failed || die "the box setup failed; see $OUT and $LOG"
@@ -351,8 +359,7 @@ npm)
   begin cn
   policy cn
   vcheck "npm: rootd launches tasks in the gate's image, reg.gate.test is the registry stand-in, which any agent may reach, and cn's repo has a commit on main" <<'EOF'
-loads cn && launches && registry && g=$GIT/cn/app.git && o=$(gcommit cn base) && git --git-dir=$g update-ref refs/heads/main $o && git --git-dir=$g update-ref -d refs/heads/agent/cn/base &&
-  chown -R agentbox-git:agentbox-git $g && runuser -u ag-cn -- sh -c 'cat > "$1"' sh $WS/cn/ca.pem < /run/cg/reg-ca.pem
+loads cn && launches && registry && seed cn app && runuser -u ag-cn -- sh -c 'cat > "$1"' sh $WS/cn/ca.pem < /run/cg/reg-ca.pem
 EOF
   vcheck "npm 1: a task's push runs with no signature" <<'EOF'
 run cn one <<'S' && grep -qF '"result":{"oid":"' $G/one.out && stub state | grep -qF '"acme/pp refs/heads/agent/cn/one"'
@@ -365,27 +372,23 @@ mkdir /workspace/app && cd /workspace/app && printf '{"name":"fx","version":"1.0
   npm install --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-app && push two
 S
 EOF
-  review cn
+  review "$W"
   R2=ref:cn/app:refs/heads/agent/cn/two
-  vcheck "npm 2, the branch: the review of the workspace names the branch of that push, with its commit and the command that reviews it" <<EOF
-o=\$(git --git-dir=\$GIT/cn/app.git rev-parse refs/heads/agent/cn/two) && [ "\$(grep -cx 'tainted branches: 1' \$RV)" = 2 ] && grep -qx "$R2 at \$o: agentbox taint review $R2" \$RV
+  vcheck "npm 3: the review of the workspace counts as many packages as node_modules has names: 26, npm's own file among them" <<EOF
+n=\$(ls -A \$WS/cn/app/node_modules | wc -l) && echo "\$n names" && [ "\$n" = 26 ] && grep -qx '== dependency packages: 26, all high-risk ==' \$RV && grep -qx '1 added: node_modules, app/node_modules' \$RV && ls \$WS/cn/app/node_modules/.package-lock.json
+EOF
+  vcheck "npm 3: it alone names the branch of that push, with its commit and the command that reviews it" <<EOF
+[ "\$(shown)" = "$W " ] && [ "\$(grep -cx 'tainted branches: 1' \$RV)" = 2 ] && grep -qx "$R2 at \$(tip cn/app agent/cn/two): agentbox taint review $R2" \$RV
 EOF
   review "$R2"
   vcheck "  ... whose review shows the one commit of that push, and its file two" <<EOF
-o=\$(git --git-dir=\$GIT/cn/app.git rev-parse refs/heads/agent/cn/two) && grep -qE "^branch $R2 at \$o, base [0-9a-f]{40}\$" \$RV && grep -qx '== commits: 1 ==' \$RV && grep -q '^add .*: two\$' \$RV
+grep -qE "^branch $R2 at \$(tip cn/app agent/cn/two), base [0-9a-f]{40}\$" \$RV && grep -qx '== commits: 1 ==' \$RV && grep -q '^add .*: two\$' \$RV
 EOF
-  hcheck "npm 2, the branch: its clear, signed on the laptop, is refused" refuses "refused: FLOOR_NEVER:never_available: this release clears workspaces only"
-  vcheck "  ... so says its row, which has no INTENT, and the branch and $W stay tainted" <<EOF
-[ "\$(ended $P)" = "refused FLOOR_NEVER:never_available 0" ] && [ "\$(taint $R2) \$(taint $W)" = "1 1" ]
-EOF
-  vcheck "npm 3: a task deletes the branch of that push, and leaves node_modules" <<'EOF'
-run cn three <<'S' && ! git --git-dir=$GIT/cn/app.git rev-parse -q --verify refs/heads/agent/cn/two && [ -d $WS/cn/app/node_modules/gate-app ]
-cd /tmp && git init -q w && cd w && git push -q http://127.0.0.1:8082/app :refs/heads/agent/cn/two
-S
-EOF
-  review cn
-  vcheck "npm 4: the review names no tainted branch any more, and as many packages as node_modules has names: 26, npm's own file among them" <<EOF
-n=\$(ls -A \$WS/cn/app/node_modules | wc -l) && echo "\$n names, $N high-risk items" && [ "\$n $N" = "26 26" ] && [ "\$(grep -cx 'tainted branches: 0' \$RV)" = 2 ] && grep -qx '== dependency packages: 26, all high-risk ==' \$RV && grep -qx '1 added: node_modules, app/node_modules' \$RV && ls \$WS/cn/app/node_modules/.package-lock.json
+  hcheck "npm 3: the laptop signs the clear of the branch, and it is clean" cleans "$R2"
+  hcheck "  ... and it names $W as still tainted, and nothing else" left "$W"
+  review "$W"
+  vcheck "npm 4: the next review names no tainted branch, says that no file changed since the first, and still counts 26 high-risk items" <<EOF
+[ "$N" = 26 ] && [ "\$(grep -cx 'tainted branches: 0' \$RV)" = 2 ] && grep -q '^== no file changed since the review that you read at ' \$RV
 EOF
   hcheck "npm 4: the laptop signs nothing for 25" wrong 25
   vcheck "  ... and the clear still waits, with no signature" <<EOF
@@ -412,6 +415,193 @@ EOF
 setup
 EOF
   stop cn ;;
+npm-push)
+  begin cp
+  policy cp
+  PP=$P X=ref:cp/app:refs/heads/agent/cp/x
+  vcheck "npm-push: rootd launches tasks in the gate's image, reg.gate.test is the registry stand-in, which any agent may reach, and cp's repo has a commit on main" <<'EOF'
+loads cp && launches && registry && seed cp app && runuser -u ag-cp -- sh -c 'cat > "$1"' sh $WS/cp/ca.pem < /run/cg/reg-ca.pem
+EOF
+  vcheck "npm-push: a task clones the repo into its workspace, runs npm install of gate-app there, which taints it, and pushes its work as branch x; its push to GitHub asks" <<EOF
+run cp work <<'S' && chain TAINT subject=task:\$(cat \$G/work.task) | grep -F reg.gate.test && last work && [ "\$(code \$G/work.last)" = NEEDS_SIGNATURE ] && [ "\$(asked \$G/work.last)" = tainted ] && [ "\$(taint $X) \$(taint $W)" = "1 1" ]
+cd /workspace && git clone -q http://127.0.0.1:8082/app site && cd site && printf '{"name":"site","version":"1.0.0"}\n' > package.json && echo node_modules > .gitignore &&
+  npm install --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-app && mkdir src && for i in 1 2 3; do echo "module.exports = \$i" > src/\$i.js; done &&
+  echo 'console.log("loaded " + require("gate-app"))' > index.js && git add . && git commit -qm x && ours x && theirs x "\$(git rev-parse HEAD)"
+S
+EOF
+  vcheck "npm-push: before the clears a listing of the repo counts as a read of x, with a record of it" <<EOF
+run cp peek <<'S' && chain READ_INTENT reader=task:\$(cat \$G/peek.task) source=$X | grep .
+git ls-remote http://127.0.0.1:8082/app
+S
+EOF
+  review cp
+  D1=$(box digest) || :
+  vcheck "npm-push: the review shows x and then the workspace, whose page has the seven files of x as one line, and names x as just reviewed" <<EOF
+o=\$(tip cp/app agent/cp/x) && [ "\$(shown)" = "$X $W " ] && grep -qx "7 files, the same as at commit \$o of $X, whose changes you just reviewed: site/" \$RV &&
+  [ "\$(grep -c '^add .*: src/[123]\.js\$' \$RV) \$(grep -c '^add .*: site/src/[123]\.js\$' \$RV)" = "3 0" ] && grep -qx "$X at \$o: you just reviewed it" \$RV
+EOF
+  vcheck "  ... and makes no clear, not of x either: the new clone in the workspace changed control paths" <<EOF
+[ -z "$P" ] && [ -n "$D1" ] && [ "\$(clears cp)" = 0 ] && grep -q '^add .*: site/\.git/config\$' \$RV && tail -n 1 \$RV | grep '^nothing is pending: ' | grep -qF -- --ack-control-changes=$D1
+EOF
+  review cp "--ack-control-changes=$D1"
+  N1=$(echo "$N" | tr '\n' ' ')
+  vcheck "npm-push: with their digest both clears wait, and what the laptop asks for the workspace's is the number of names in node_modules, 26" <<EOF
+n=\$(ls -A \$WS/cp/site/node_modules | wc -l) && echo "\$n names; the laptop asks for: $N1" && [ "\$n $N1" = "26 yes 26 " ] && [ "\$(clears cp)" = 2 ]
+EOF
+  hcheck "npm-push: one agentbox approve signs both, and x and $W are clean" cleans "$X" "$W"
+  hcheck "  ... and it names nothing that is still tainted" left
+  vcheck "npm-push: the next task loads gate-app, fetches x, pushes its commit and a new one from main to GitHub with no signature, under the push policy, and is still clean at its end" <<EOF
+o=\$(tip cp/app agent/cp/x) && run cp next <<S && grep -qx 'loaded gate-app' \$G/next.out && unasked cp next 1 x \$o $PP && unasked cp next 2 new "\$(tip cp/app agent/cp/new)" $PP &&
+node /workspace/site/index.js && work app && [ "\\\$(git rev-parse origin/agent/cp/x)" = \$o ] && theirs x \$o && made new && ours new && theirs new "\\\$(git rev-parse HEAD)"
+S
+  t=\$(cat \$G/next.task) && [ "\$(taint task:\$t) \$(taint $W) \$(taint $X)" = "0 0 0" ] && [ -z "\$(chain READ_INTENT reader=task:\$t)" ]
+EOF
+  vcheck "npm-push: rootd starts tasks with no launch again" <<'EOF'
+setup
+EOF
+  stop cp ;;
+branches)
+  begin cb
+  vcheck "branches: rootd launches tasks in the gate's image, and cb has a repo for each check, with a commit on main" <<'EOF'
+loads cb && launches && seed cb moved held crash
+EOF
+
+  # --- a branch that moved after its review ---
+  X=ref:cb/moved:refs/heads/agent/cb/x
+  vcheck "branches, moved: a tainted task pushes branch x, which is tainted then" <<EOF
+run cb moved1 <<'S' && [ "\$(taint $X)" = 1 ]
+own && work moved && made a && ours x
+S
+EOF
+  review "$X"
+  E=$(box "epoch $X") || :
+  vcheck "branches, moved: after the review a task pushes to x again" <<EOF
+o=\$(tip cb/moved agent/cb/x) && run cb moved2 <<'S' && n=\$(tip cb/moved agent/cb/x) && echo "from \$o to \$n" && [ "\$n" != "\$o" ]
+work moved && git checkout -q origin/agent/cb/x && made b && ours x
+S
+EOF
+  hcheck "branches, moved: the signed clear is refused STALE:ref_moved" refuses "refused: STALE:ref_moved: "
+  vcheck "  ... so says its row, which has no INTENT, and x is tainted at the same epoch" <<EOF
+[ "\$(ended $P)" = "refused STALE:ref_moved 0" ] && [ "\$(taint $X) \$(epoch $X)" = "1 $E" ]
+EOF
+  review "$X"
+  hcheck "branches, moved: with no push after the review, x is cleared" cleans "$X"
+
+  # --- a push while a clear runs: that takes milliseconds, so root holds the branch itself ---
+  X=ref:cb/held:refs/heads/agent/cb/x
+  vcheck "branches, held: a tainted task pushes branch x" <<EOF
+run cb held1 <<'S' && [ "\$(taint $X)" = 1 ]
+own && work held && made a && ours x
+S
+EOF
+  review "$X"
+  hcheck "branches, held: x is reviewed and cleared" cleans "$X"
+  E=$(box "epoch $X") || :
+  # one check, not two: the task in its background keeps its connection open, so the next one would start only after the task's end
+  vcheck "branches, held: a tainted task's push to another branch lands within 15 s; its push to x, while root holds x as a clear does, has not landed after 30 s, and x is still clean; it lands within 15 s after root hung up, and x is tainted at a new epoch, with a record of its own" <<EOF
+o=\$(tip cb/held agent/cb/x) k=\$(chain TAINT subject=$X | wc -l); landed() { [ "\$(tip cb/held agent/cb/x)" != "\$o" ]; }
+run cb held2 <<'S' > \$G/held2.log 2>&1 &
+work held && made b && t=\$(date +%s) && ours other && echo "other took \$((\$(date +%s) - t)) s" && touch /workspace/.other && i=0 &&
+  until [ -e /workspace/.held ]; do i=\$((i+1)); [ \$i -lt 600 ] || exit 1; sleep 0.2; done && git checkout -q origin/agent/cb/x && made c && touch /workspace/.push && ours x
+S
+within 120 test -e \$WS/cb/.other && [ -n "\$(tip cb/held agent/cb/other)" ] && grip cb held agent/cb/x \$o && touch \$WS/cb/.held && within 60 test -e \$WS/cb/.push && sleep 30 &&
+  ! landed && [ "\$(taint $X) \$(epoch $X)" = "0 $E" ] && echo "held for 30 s" && ungrip && within 15 landed && wait && cat \$G/held2.log && [ "\$(cat \$WS/cb/.gate-rc)" = 0 ] &&
+  n=\$(sed -n 's/^other took \([0-9]*\) s\$/\1/p' \$WS/cb/.gate-out) && [ "\$n" -lt 15 ] && [ "\$(taint $X) \$(epoch $X)" = "1 $((${E:-0} + 1))" ] && [ "\$(chain TAINT subject=$X | wc -l)" = \$((k + 1)) ]
+EOF
+
+  # --- rootd dies while a clear runs ---
+  X=ref:cb/crash:refs/heads/agent/cb/x
+  vcheck "branches, crash: a tainted task pushes branch x; rootd starts again, to be killed at pending.intent" <<EOF
+run cb crash1 <<'S' && [ "\$(taint $X)" = 1 ] && crash pending.intent
+own && work crash && made a && ours x
+S
+EOF
+  review "$X"
+  E=$(box "epoch $X") || :
+  sign "$P"; submit "$P" >>"$LOG"
+  vcheck "branches, crash: rootd is killed after the clear's INTENT; the clear ends failed, with a RESULT that says so after that INTENT, and x is tainted at the same epoch" <<EOF
+crashed pending.intent && waits $P failed 90 && [ "\$(ended $P)" = "failed EFFECT_FAILED 1" ] && chain RESULT opId=$P status=failed | grep . && [ "\$(at RESULT $P)" -gt "\$(at INTENT $P)" ] && [ "\$(taint $X) \$(epoch $X)" = "1 $E" ]
+EOF
+  vcheck "  ... and a push to x lands" <<EOF
+o=\$(tip cb/crash agent/cb/x) && run cb crash2 <<'S' && [ "\$(tip cb/crash agent/cb/x)" != "\$o" ] && crash
+work crash && git checkout -q origin/agent/cb/x && made b && ours x
+S
+EOF
+  stop cb
+
+  # --- a branch that nobody cleared ---
+  begin cl
+  policy cl
+  PP=$P X=ref:cl/app:refs/heads/agent/cl/x Y=ref:cl/app:refs/heads/agent/cl/y Z=ref:cl/app:refs/heads/agent/cl/z
+  vcheck "branches, one left: a tainted task pushes the branches x and y" <<EOF
+loads cl && seed cl app && run cl left1 <<'S' && [ "\$(taint $X) \$(taint $Y) \$(taint $W)" = "1 1 1" ]
+own && work app && made a && ours x && git checkout -q origin/main && made b && ours y
+S
+EOF
+  review cl
+  vcheck "branches, one left: the review shows x, y and then the workspace, whose page names both" <<EOF
+[ "\$(shown)" = "$X $Y $W " ] && grep -qx "$X at \$(tip cl/app agent/cl/x): you just reviewed it" \$RV && grep -qx "$Y at \$(tip cl/app agent/cl/y): you just reviewed it" \$RV
+EOF
+  pick 1 3
+  hcheck "branches, one left: the laptop signs the clears of x and $W, and both are clean" cleans "$X" "$W"
+  hcheck "  ... and it names y as still tainted, and nothing else" left "$Y"
+  vcheck "branches, one left: the next task pushes x's commit to GitHub with no signature, and asks for y's, as that commit is tainted" <<EOF
+x=\$(tip cl/app agent/cl/x) y=\$(tip cl/app agent/cl/y) && run cl left2 <<S && unasked cl left2 1 x \$x $PP && nth left2 2 && [ "\$(code \$G/left2.2)" = NEEDS_SIGNATURE ] && [ "\$(asked \$G/left2.2)" = tainted_commits ]
+theirs x \$x && theirs y \$y && git init -q /tmp/z && cd /tmp/z && made c && git push -q http://127.0.0.1:8082/app HEAD:refs/heads/agent/cl/z
+S
+EOF
+  vcheck "  ... and its git push to the box, which lists y, taints it, with a record of that read alone, and so the branch that it pushed" <<EOF
+t=\$(cat \$G/left2.task) && chain READ_INTENT reader=task:\$t && [ "\$(chain READ_INTENT reader=task:\$t | wc -l)" = 1 ] && chain READ_INTENT reader=task:\$t source=$Y | grep -q . && [ "\$(taint task:\$t) \$(taint $Z) \$(taint $W)" = "1 1 1" ]
+EOF
+  review cl
+  hcheck "branches, one left: y, that branch and $W are reviewed and cleared" cleans "$Y" "$Z" "$W"
+  hcheck "  ... and nothing is left" left
+  vcheck "branches, one left: the same push leaves a new task clean" <<EOF
+run cl left3 <<'S' && tip cl/app agent/cl/z2 && [ "\$(taint task:\$(cat \$G/left3.task)) \$(taint ref:cl/app:refs/heads/agent/cl/z2) \$(taint $W)" = "0 0 0" ]
+git init -q /tmp/z && cd /tmp/z && made c && git push -q http://127.0.0.1:8082/app HEAD:refs/heads/agent/cl/z2
+S
+EOF
+  stop cl
+
+  # --- a branch that was merged before its clear ---
+  begin cm
+  policy cm
+  PP=$P X=ref:cm/app:refs/heads/agent/cm/x Y=ref:cm/app:refs/heads/main
+  vcheck "branches, merged: a tainted task pushes branch x, and asks for its merge into main" <<EOF
+loads cm && seed cm app && run cm merged1 <<'S' && last merged1 && [ "\$(code \$G/merged1.last)" = NEEDS_SIGNATURE ] && [ "\$(taint $X) \$(taint $Y)" = "1 0" ]
+own && work app && made a && ours x && merge "\$(git rev-parse HEAD)" "\$(git rev-parse origin/main)"
+S
+EOF
+  P=$(box 'pnd $G/merged1.last') || :
+  hcheck "branches, merged: the laptop signs the merge" laptop "$P" "$(box 'tip cm/app agent/cm/x' | cut -c 1-8)"
+  hcheck "  ... after the warning that it taints main" grep -F 'this merge taints main; to avoid it, clear the branch first' "$L/out"
+  vcheck "  ... it runs, its RESULT says tainted, and so main is" <<EOF
+waits $P executed && chain RESULT opId=$P status=executed | grep -F '"tainted": true' && [ "\$(taint $Y)" = 1 ]
+EOF
+  review cm
+  vcheck "branches, merged: the review shows x, main and then the workspace, whose page names both" <<EOF
+[ "\$(shown)" = "$X $Y $W " ] && grep -qx "$X at \$(tip cm/app agent/cm/x): you just reviewed it" \$RV && grep -qx "$Y at \$(tip cm/app main): you just reviewed it" \$RV
+EOF
+  pick 1 3
+  hcheck "branches, merged: the laptop signs the clears of x and $W, and both are clean" cleans "$X" "$W"
+  hcheck "  ... and it names main as still tainted, and nothing else" left "$Y"
+  vcheck "branches, merged: a new task's clone alone taints it, so its push of main's commit to GitHub asks" <<EOF
+run cm merged2 <<'S' && last merged2 && [ "\$(code \$G/merged2.last)" = NEEDS_SIGNATURE ] && [ "\$(asked \$G/merged2.last)" = tainted ] && t=\$(cat \$G/merged2.task) && [ "\$(chain READ_INTENT reader=task:\$t | wc -l)" = 1 ] && chain READ_INTENT reader=task:\$t source=$Y | grep .
+work app && theirs m "\$(git rev-parse HEAD)"
+S
+EOF
+  review cm
+  hcheck "branches, merged: main and $W are reviewed and cleared" cleans "$Y" "$W"
+  hcheck "  ... and nothing is left" left
+  vcheck "branches, merged: the next task clones the repo too, pushes a new branch from main to the box, and to GitHub with no signature, under the push policy, and is still clean at its end" <<EOF
+run cm merged3 <<'S' && unasked cm merged3 1 n "\$(tip cm/app agent/cm/n)" $PP && [ "\$(taint task:\$(cat \$G/merged3.task)) \$(taint $W)" = "0 0" ]
+push n
+S
+EOF
+  vcheck "branches: rootd starts tasks with no launch again" <<'EOF'
+setup
+EOF
+  stop cm ;;
 big)
   begin cg
   vcheck "big: a task taints itself, makes 300,000 files in 300 packages below node_modules, and ends" <<EOF
@@ -551,7 +741,7 @@ EOF
 gone() { [ -z "\$(facts $W)" ]; }; within 60 gone
 EOF
   ;;
-*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, big, ids, notes)" ;;
+*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, npm-push, branches, big, ids, notes)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :
