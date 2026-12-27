@@ -484,18 +484,19 @@ func checkStatusUID(status, uid string) error {
 
 // Alert publishes one box alert (§4.2's token-scan hit, and later alerts) on the topic in topicPath (TopicPath), with
 // click as its Click URL if ClickOK takes it ("" for none).
-func Alert(sock, tokenPath, topicPath, title, msg, click string) error {
+func Alert(sock, tokenPath, topicPath, title, msg, click string, keep bool) error {
 	topic, err := ReadTopic(topicPath)
 	if err != nil {
 		return err
 	}
-	return Publish(sock, tokenPath, topic, title, msg, click)
+	return Publish(sock, tokenPath, topic, title, msg, click, keep)
 }
 
 // Publish posts one message to topic on ntfy's Unix socket with NotifyUser's token. The caller must reach the socket
 // (root, or the agentbox-notify group). A click goes out as ntfy's Click header only for the box's own page under its
-// current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now.
-func Publish(sock, tokenPath, topic, title, msg, click string) error {
+// current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now. A message that ntfy isn't to
+// keep reaches only the phones that listen now.
+func Publish(sock, tokenPath, topic, title, msg, click string, keep bool) error {
 	tok, err := os.ReadFile(tokenPath)
 	if err != nil {
 		return err
@@ -513,6 +514,9 @@ func Publish(sock, tokenPath, topic, title, msg, click string) error {
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	req.Header.Set("Title", title)
 	req.Header.Set("Priority", "high")
+	if !keep {
+		req.Header.Set("Cache", "no")
+	}
 	if p, err := ReadPhone(PhonePath); click != "" && err == nil && ClickOK(p.Box, click) {
 		req.Header.Set("Click", click)
 	}

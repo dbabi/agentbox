@@ -203,6 +203,10 @@ var alertDir = "/run/agentbox-alerts"
 // topic, and alertDB the rootd.db whose outbox takes an alert ntfy doesn't; tests point them at a stand-in.
 var alertSock, alertToken, alertTopic, alertDB = ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, fw.RootdDB
 
+// readOnly is whether the disk takes no write (checkReadOnly). ntfy sends a message on before it stores it, and answers an
+// error when it can't. So there an alert asks it to store nothing, or each run would send it again.
+var readOnly bool
+
 // alert sends an ALERT on to the human through ntfy, as rootd does, with fixed text: the caller printed the details
 // for the journal. A keyed alert names a condition the 50 s health timer sees at each run: it goes out once, and again
 // only after alertClear(key). An alert ntfy doesn't take goes in rootd.db's outbox, which rootd sends until ntfy takes
@@ -214,7 +218,7 @@ func alert(key, title, msg string) {
 			return
 		}
 	}
-	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg, ""); err == nil {
+	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg, "", !readOnly); err == nil {
 		fmt.Fprintln(os.Stderr, "agentbox: alert sent:", msg)
 	} else if qerr := queueAlert(title, msg); qerr == nil {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; queued for rootd to send: %s\n", err, msg)

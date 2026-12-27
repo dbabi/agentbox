@@ -108,7 +108,7 @@ func cmdRootd(args []string) error {
 		return fmt.Errorf("rootd: %v, %w", err, rootd.ErrRefused)
 	}
 	cfg.Publish = func(title, msg, click string) error {
-		return ntfy.Alert(ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, title, msg, click)
+		return ntfy.Alert(ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, title, msg, click, true)
 	}
 	return rootd.Run(cfg)
 }

@@ -276,7 +276,7 @@ func TestPublish(t *testing.T) {
 	got := make(chan string, 1)
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		got <- fmt.Sprint(r.Method, " ", r.URL.Path, " ", r.Header.Get("Authorization"), " ", r.Header.Get("Title"), " ", string(b), " close=", r.Close)
+		got <- fmt.Sprint(r.Method, " ", r.URL.Path, " ", r.Header.Get("Authorization"), " ", r.Header.Get("Title"), " ", string(b), " cache=", r.Header.Get("Cache"), " close=", r.Close)
 		if r.URL.Path == "/denied" {
 			w.WriteHeader(http.StatusForbidden)
 		}
@@ -284,23 +284,23 @@ func TestPublish(t *testing.T) {
 	defer ln.Close()
 	// #220: an alert goes to the box's own topic, read from its file; with none, nothing is sent
 	topic := filepath.Join(dir, "alerts.topic")
-	if err := Alert(sock, tok, topic, "t", "m", ""); err == nil {
+	if err := Alert(sock, tok, topic, "t", "m", "", true); err == nil {
 		t.Fatal("an alert with no topic file went out")
 	}
 	const a = "agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	os.WriteFile(topic, []byte(a+"\n"), 0o600)
-	if err := Alert(sock, tok, topic, "t", "m", ""); err != nil {
+	if err := Alert(sock, tok, topic, "t", "m", "", true); err != nil {
 		t.Fatal(err)
 	}
 	// close=true: no keep-alive, so no idle connection outlives the call (#220: rootd's outbox retries every 10 s)
-	if g := <-got; g != "POST /"+a+" Bearer tk_test t m close=true" {
+	if g := <-got; g != "POST /"+a+" Bearer tk_test t m cache= close=true" {
 		t.Fatalf("request: %q", g)
 	}
-	if err := Publish(sock, tok, "denied", "t", "m", ""); err == nil {
+	if err := Publish(sock, tok, "denied", "t", "m", "", false); err == nil {
 		t.Fatal("a 403 must fail")
 	}
-	if g := <-got; !strings.HasSuffix(g, " close=true") {
-		t.Fatalf("a refused request kept its connection: %q", g)
+	if g := <-got; !strings.HasSuffix(g, " cache=no close=true") {
+		t.Fatalf("a refused request that ntfy isn't to keep: %q", g)
 	}
 }
 
@@ -318,7 +318,7 @@ func TestPublishErrorHidesTopic(t *testing.T) {
 		t.Fatal(err)
 	}
 	sock := filepath.Join(dir, "no.sock")
-	err = Alert(sock, tok, topic, "t", "m", "")
+	err = Alert(sock, tok, topic, "t", "m", "", true)
 	if err == nil || strings.Contains(err.Error(), a) || strings.Contains(err.Error(), a[len(alertPrefix):]) || !strings.Contains(err.Error(), sock) {
 		t.Fatalf("an alert to a missing socket: %v; want an error that names %s and not the topic", err, sock)
 	}
@@ -421,7 +421,7 @@ func TestClick(t *testing.T) {
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got <- r.Header.Values("Click") }))
 	send := func(click string) []string {
 		t.Helper()
-		if err := Publish(sock, tok, "agentbox-t", "t", "m", click); err != nil {
+		if err := Publish(sock, tok, "agentbox-t", "t", "m", click, true); err != nil {
 			t.Fatal(err)
 		}
 		return <-got

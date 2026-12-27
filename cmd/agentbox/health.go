@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -271,6 +272,7 @@ func checkReadOnly() bool {
 		fmt.Fprintf(os.Stderr, "agentbox: not checked if the disk is read-only: %v\n", err)
 		return false
 	}
+	readOnly = ro
 	mark, _ := os.ReadFile(roMark)
 	last, said, _ := strings.Cut(string(mark), "\n")
 	restarted := last != "" && last != boot // else this boot's own restart is still to come
@@ -298,6 +300,9 @@ func checkReadOnly() bool {
 	return false
 }
 
+// ended is the kernel's line of a process that it ended for its memory, up to the process's name, and its user's ID.
+var ended = regexp.MustCompile(`^(.* Killed process \d+) \(.*( UID:\d+) `)
+
 // lastWords is what the kernel last said of btrfs, of failed disk requests and of processes that it ended for their memory,
 // 40 lines at most. /bootpart is never encrypted, so no line names a process or a file.
 func lastWords() string {
@@ -307,8 +312,8 @@ func lastWords() string {
 	}
 	var said []string
 	for l := range strings.Lines(string(b)) {
-		if killed, _, ok := strings.Cut(l, " ("); ok && strings.Contains(killed, "Killed process") {
-			said = append(said, killed+"\n")
+		if m := ended.FindStringSubmatch(l); m != nil {
+			said = append(said, m[1]+m[2]+"\n")
 		} else if strings.Contains(l, "BTRFS") && !strings.Contains(l, "(path: ") || strings.Contains(l, "I/O error") {
 			said = append(said, l)
 		}

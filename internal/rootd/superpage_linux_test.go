@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A mapped and locked page stays cached when the kernel is asked to drop it, and the page beside it goes. A direct write
+// A mapped and locked page stays cached when the kernel is asked to drop it, and the file's other pages go. A direct write
 // drops it all the same, as a thaw of the disk does, and another mlock holds it again (#936).
 func TestMapPage(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "disk")
@@ -27,8 +27,9 @@ func TestMapPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Munmap(all)
-	// the pages of the file that are cached once the kernel was asked to drop all of them
-	kept := func() (n int) {
+	// how many pages of the file are cached once the kernel was asked to drop all of them, and whether the one at superOff is.
+	// XFS caches in groups of up to 512 pages, and one locked page keeps its group.
+	kept := func() (n int, held bool) {
 		t.Helper()
 		if err := unix.Fsync(fd); err != nil {
 			t.Fatal(err)
@@ -43,9 +44,9 @@ func TestMapPage(t *testing.T) {
 		for _, b := range in {
 			n += int(b & 1)
 		}
-		return n
+		return n, in[superOff/pageLen]&1 != 0
 	}
-	if n := kept(); n != 0 {
+	if n, _ := kept(); n != 0 {
 		t.Skipf("%s keeps %d pages that nothing holds", file, n)
 	}
 	m, err := mapPage(file, superOff)
@@ -58,8 +59,8 @@ func TestMapPage(t *testing.T) {
 		if err := unix.Mlock(m); err != nil {
 			t.Fatal(err)
 		}
-		if n := kept(); n != 1 {
-			t.Fatalf("%d pages stay cached, want the locked one", n)
+		if n, held := kept(); !held || n > len(all)/pageLen/2 {
+			t.Fatalf("%d pages stay cached, the locked one: %v", n, held)
 		}
 	}
 	lock()
@@ -77,8 +78,8 @@ func TestMapPage(t *testing.T) {
 	if _, err := d.WriteAt(page, superOff); err != nil {
 		t.Fatal(err)
 	}
-	if n := kept(); n != 0 {
-		t.Fatalf("%d pages stay cached after a direct write, want 0", n)
+	if n, held := kept(); held {
+		t.Fatalf("%d pages stay cached after a direct write, also the one it wrote", n)
 	}
 	lock()
 	if string(m[:3]) != "new" {

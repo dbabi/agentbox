@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -405,9 +407,9 @@ func TestOSHealthReadOnly(t *testing.T) {
 	reboots := 0
 	healthBox.fallBack = func() error { reboots++; return nil }
 	kernel := "[1.0] usb 1-1: new device\n" + strings.Repeat("[2.0] BTRFS warning: old\n", 40) + "[3.0] oom-kill:task=hog\n" +
-		"[3.0] Memory cgroup out of memory: Killed process 7 (hog) UID:70001\n[3.1] BTRFS warning: checksum error (path: secret)\n" +
+		"[3.0] Memory cgroup out of memory: Killed process 7 (hog, UID:0 ) total-vm:9kB, UID:70001 pgtables:9kB\n[3.1] BTRFS warning: checksum error (path: secret)\n" +
 		"[3.2] I/O error, dev vda, sector 9\n[3.3] BTRFS info (device vda2 state EA): forced readonly\n[3.4] audit: noise\n"
-	const words = "[3.0] Memory cgroup out of memory: Killed process 7\n[3.2] I/O error, dev vda, sector 9\n[3.3] BTRFS info (device vda2 state EA): forced readonly\n"
+	const words = "[3.0] Memory cgroup out of memory: Killed process 7 UID:70001\n[3.2] I/O error, dev vda, sector 9\n[3.3] BTRFS info (device vda2 state EA): forced readonly\n"
 	healthReads.kernelLog = func() ([]byte, error) { return []byte(kernel), nil }
 	bootpart := filepath.Join(dir, "bootpart")
 	os.Mkdir(bootpart, 0o755)
@@ -464,6 +466,56 @@ func TestOSHealthReadOnly(t *testing.T) {
 		if err != nil || reboots != s.boots || alerts != s.alerts || audits != s.audits {
 			t.Errorf("run %d: %d restarts, %d alerts, %d records (%v); want %d, %d, %d", i, reboots, alerts, audits, err, s.boots, s.alerts, s.audits)
 		}
+	}
+}
+
+// #936: ntfy sends a message on to the phones before it stores it, so on a disk that takes no write it has sent the one that it
+// then answers with an error. The alert that such a box stays up asks it to store nothing, and goes out once.
+func TestAlertReadOnly(t *testing.T) {
+	healthStandIn(t)
+	marks, sock, tok, topic, db, mark := alertDir, alertSock, alertToken, alertTopic, alertDB, roMark
+	defer func() {
+		alertDir, alertSock, alertToken, alertTopic, alertDB, roMark, readOnly = marks, sock, tok, topic, db, mark, false
+	}()
+	dir, err := os.MkdirTemp("/tmp", "ab") // short: a socket path holds 104 bytes on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	alertDir, alertSock, alertToken = filepath.Join(dir, "alerts"), filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token")
+	alertTopic, alertDB, roMark = filepath.Join(dir, "topic"), filepath.Join(dir, "none", "rootd.db"), filepath.Join(dir, "readonly-boot")
+	for f, s := range map[string]string{alertToken: "tk_test", alertTopic: "agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ\n", roMark: "A\n"} {
+		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := net.Listen("unix", alertSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro := true
+	sent := make(chan string, 9)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cache := r.Header.Get("Cache")
+		sent <- cache
+		if ro && cache != "no" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+	healthReads.root = func() (bool, string, time.Duration, error) { return ro, "B", time.Minute, nil }
+	for range 3 {
+		if checkReadOnly() {
+			t.Fatal("it restarts again within the hour")
+		}
+	}
+	if len(sent) != 1 || <-sent != "no" {
+		t.Errorf("read-only: %d more messages, or one that ntfy was to store", len(sent))
+	}
+	ro = false
+	if checkReadOnly() || len(sent) != 1 || <-sent != "" {
+		t.Errorf("writable again: %d more messages, or one that ntfy wasn't to store", len(sent))
 	}
 }
 

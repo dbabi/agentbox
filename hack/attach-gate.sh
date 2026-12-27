@@ -814,12 +814,15 @@ EOF
 systemctl start agentbox-health.service; systemctl start agentbox-health.service
 check "#936 the disk takes writes again, and one alert, one audit record and the kernel's words in health's journal say why" '
   $H; rw && [ "$($H | grep -c "^agentbox: alert sent: the box.s disk turned read-only, and the box was restarted")" = 1 ] &&
-  $H | grep -q "^agentbox: ALERT: the disk turned read-only in boot $B" && $H | grep "BTRFS.*forced readonly" && ! $H | grep "Killed process.*(" &&
+  $H | grep -q "^agentbox: ALERT: the disk turned read-only in boot $B" && $H | grep "BTRFS.*forced readonly" && $H | grep "Killed process [0-9]* UID:0$" && ! $H | grep "Killed process.*(" &&
   for i in $(seq 30); do [ "$(cat /var/lib/agentbox/audit/seg-*.jsonl | grep -c "\"reason\":\"disk_readonly\"")" = 1 ] && break; sleep 1; done && [ $i -lt 30 ] &&
   /var/lib/agentbox/current/bin/agentbox audit verify'
-systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
-check "#936 read-only once more within the hour, the box stays up" '
-  hogs 40; ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && /var/lib/agentbox/current/bin/agentbox os health; sleep 20; [ "$(systemctl is-system-running)" != stopping ]'
+# u is the kernel's own turn of each file system, as after a failed btrfs transaction. rootd stays up, and ntfy with it
+echo u >/proc/sysrq-trigger
+check "#936 read-only once more within the hour, the box stays up and sends one alert in two runs, though ntfy can store nothing" '
+  for i in $(seq 30); do rw || break; sleep 1; done; ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && systemctl is-active ntfy.service &&
+  for i in 1 2; do /var/lib/agentbox/current/bin/agentbox os health; done >/run/gate-health; cat /run/gate-health; findmnt -n -o VFS-OPTIONS,FS-OPTIONS /
+  [ "$(grep -c "^agentbox: alert sent: the box.s disk turned read-only again" /run/gate-health)" = 1 ] && sleep 20 && [ "$(systemctl is-system-running)" != stopping ]'
 echo "fails=$fails"
 EOF
   } >"$VM/readonly-2.sh"
