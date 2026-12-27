@@ -29,12 +29,11 @@ func fault(base []pin, y pin, files bool) (why string, x *pin) {
 		}
 	}
 	if x != nil {
-		v, s := depcheck.Split(x.version)
-		switch {
-		case x.name == y.name && v == version && x.hash != "" && y.hash != "":
-			return depreport.OtherHash, x
+		switch v, s := depcheck.Split(x.version); {
 		case x.name != y.name || s != source:
 			return depreport.OtherSource, x
+		case v == version && x.hash != "" && y.hash != "":
+			return depreport.OtherHash, x
 		}
 	}
 	if y.hash == "" && !y.unsure && (files || !y.noZip) && depcheck.NeedsHash(depcheck.Pin{Eco: y.eco, Version: y.version}) {
@@ -85,12 +84,16 @@ func (d *diff) pack(g *pkg) error {
 			}
 		}
 	}
+	moved := !same && len(base)+len(now) > 0
 	switch {
 	case same:
 	case len(now) > 0:
 		y = &now[0]
 	case len(base) > 0: // S has no pin of it, so it is still the one that the base has
 		x, y, same = &base[0], &base[0], true
+	}
+	if g.eco == "go" && (moved || same && x.hash != y.hash) {
+		d.moved[g.dir] = true
 	}
 	had, less := false, true // the base has code of it, and nothing of it is new
 	for i := range g.dirs {
@@ -171,9 +174,6 @@ func (d *diff) pack(g *pkg) error {
 	}
 	d.item(class, why, g.id, x, y, files)
 	d.said[g.id] = true
-	if g.eco == "go" && (!same || why == depreport.NewHash) {
-		d.moved[g.dir] = true
-	}
 	return nil
 }
 

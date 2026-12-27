@@ -152,30 +152,27 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 			}
 		}
 		if t == 1 && (!in || p.Loose) && e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".go") {
-			return d.imports(e)
+			d.imports(e)
 		}
 		return nil
 	}
 }
 
-// imports marks the modules that the Go file e of the project imports. Past the limit, or for a file that no reader takes, a module
-// only stands further down in the report.
-func (d *diff) imports(e wsfs.Entry) error {
+// imports marks the modules that the Go file e of the project imports. Past the limit, or for a file that can't be read, a module only
+// stands further down in the report.
+func (d *diff) imports(e wsfs.Entry) {
 	if d.source < min(e.Size, maxImports) {
-		return nil
+		return
 	}
 	f, err := e.Open()
 	if err != nil {
-		return err
+		return
 	}
 	defer f.Close()
 	b := make([]byte, min(e.Size, maxImports))
-	n, err := f.ReadAt(b, 0)
-	if n < len(b) {
-		return err
-	}
+	n, _ := f.ReadAt(b, 0)
 	d.source -= int64(n)
-	pins, _ := depcheck.GoImports(b)
+	pins, _ := depcheck.GoImports(b[:n])
 	for _, p := range pins {
 		for dir := range parents(e.Rel) {
 			for m := p.Name; d.modules[dir] != nil && m != "."; m = path.Dir(m) {
@@ -186,7 +183,6 @@ func (d *diff) imports(e wsfs.Entry) error {
 			}
 		}
 	}
-	return nil
 }
 
 // owner is the package that has the file at rel in tree t, by the lists of t, and by its directory if they don't name it, which is dir.
