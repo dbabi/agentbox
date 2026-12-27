@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -270,10 +272,13 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 		answer func(b []byte) []byte
 		want   string
 	}{
-		"no JSON":      {func([]byte) []byte { return []byte("no\n") }, "invalid character 'o' in literal null (expecting 'u')"},
-		"over 1 MiB":   {func(b []byte) []byte { return append(slices.Repeat([]byte(" "), 1<<20), b...) }, "reply over 1 MiB"},
-		"none":         {func([]byte) []byte { return nil }, "EOF"},
-		"a hostile no": {func([]byte) []byte { return encode(reply{"ok": false, "error": "\x1b[2J \u202e\n== files =="}) }, `\x1b[2J \u202e\n== files ==`},
+		"no JSON":      {func([]byte) []byte { return []byte("no\n") }, refusal("git_unavailable", "invalid character 'o' in literal null (expecting 'u')")},
+		"over 1 MiB":   {func(b []byte) []byte { return append(slices.Repeat([]byte(" "), 1<<20), b...) }, refusal("git_unavailable", "reply over 1 MiB")},
+		"none":         {func([]byte) []byte { return nil }, refusal("git_unavailable", "EOF")},
+		"a hostile no": {func([]byte) []byte { return encode(reply{"ok": false, "error": "\x1b[2J \u202e\n== files =="}) }, refusal("git_unavailable", `\x1b[2J \u202e\n== files ==`)},
+		"one for too much": {func([]byte) []byte {
+			return encode(reply{"ok": false, "error": "e", "tooMuch": "\x1b[2J \u202e\n== files =="})
+		}, refusal("too_many_paths", `the branch \x1b[2J \u202e\n== files ==`+smaller)},
 	} {
 		for _, call := range []string{"ref.open", "ref.files", "ref.log"} {
 			t.Run(name+", for "+call, func(t *testing.T) {
@@ -283,8 +288,8 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 					}
 					return answer
 				})
-				if got, want := r.refused(t, sub), refusal("git_unavailable", c.want); got != want || r.clears(t) != nil {
-					t.Errorf("%.900s\nwant %s", got, want)
+				if got := r.refused(t, sub); got != c.want || r.clears(t) != nil {
+					t.Errorf("%.900s\nwant %s", got, c.want)
 				}
 			})
 		}
@@ -348,7 +353,7 @@ func treeIn(t *testing.T, repo string, entries ...[3]string) string {
 }
 
 // #956: what a path of a branch can be, and turn into, also an empty directory, which git's own commands don't make. A type that git
-// doesn't know ends the review, in any of the commits.
+// doesn't know is a submodule to it, and so it is here.
 func TestRefReviewTypes(t *testing.T) {
 	r := newReviewRig(t)
 	repo := r.repo(t, "app")
@@ -398,11 +403,219 @@ add mode 4755, 4 bytes: suid
 	if page != want || v.head.Added != 7 || v.head.Changed != 6 || v.head.Deleted != 2 || v.head.HighRisk != 3 {
 		t.Errorf("%+v\n%s\nwant\n%s", v.head, page, want)
 	}
-	odd := treeIn(t, repo, [3]string{"140000", "odd", one})
-	bad := gitIn(t, repo, "commit-tree", "-m", "bad", "-p", main, odd)
-	mended := gitIn(t, repo, "commit-tree", "-m", "mended", "-p", bad, main+"^{tree}")
-	if got, want := r.refused(t, r.push(t, "app", claudeRef+"odd", mended, bad)), refusal("git_unavailable", `git cat-file: tree `+odd+`: its entry after "" has the mode 140000, which git doesn't write`); got != want {
-		t.Errorf("%s\nwant %s", got, want)
+}
+
+// #956: a push gets in modes that git itself never writes, and commits whose ids are in capitals. git reads them, so a review does
+// too: else one odd commit would leave main without a review for good. What is odd is a high-risk item. In a commit that the next one
+// mends, the commit is.
+func TestRefReviewOddModes(t *testing.T) {
+	r := newReviewRig(t)
+	repo := r.repo(t, "app")
+	one, two := hashObject(t, repo, "blob", "one\n"), hashObject(t, repo, "blob", "two")
+	plain := treeIn(t, repo, [3]string{"100644", "same", one}, [3]string{"200100644", "was", one})
+	main := gitIn(t, repo, "commit-tree", "-m", "main", plain)
+	odd := gitIn(t, repo, "commit-tree", "-m", "odd", "-p", main, treeIn(t, repo, [3]string{"200040000", "dir", treeIn(t, repo, [3]string{"100644", "f", one})},
+		[3]string{"300755", "file", one}, [3]string{"200120000", "link", two}, [3]string{"200100644", "same", one}, [3]string{"644", "short", two}, [3]string{"140000", "socket", two}, [3]string{"100644", "was", one}))
+	who := agentAt + "\ncommitter " + agentAt + "\n\n"
+	mended := hashObject(t, repo, "commit", "tree "+strings.ToUpper(gitIn(t, repo, "rev-parse", main+"^{tree}"))+"\nparent "+strings.ToUpper(odd)+"\nauthor "+who+"mended\n")
+	ids := map[string]string{"main": main, "odd": odd, "mended": mended}
+	const entries = `add directory, mode 0000, in a form git never writes: dir/
+add mode 0644, 4 bytes: dir/f
+    @@ -0,0 +1,1 @@
+    +one
+add mode 0755, in a form git never writes, 4 bytes: file
+    @@ -0,0 +1,1 @@
+    +one
+add link, in a form git never writes: link
+    to: two
+change same bytes, in a form git never writes: same
+add submodule, content not shown: short
+    to: TWO
+add submodule, content not shown: socket
+    to: TWO
+change same bytes: was
+`
+	by := func(name, is string) string {
+		return "commit <" + name + ">, which a tainted push brought in\nauthor, at 2026-12-24T07:56:40Z, time zone +0000:\n    agent <agent@box>\nmessage:\n    " + name + "\n" + is
+	}
+	for _, c := range []struct{ tip, page string }{
+		{"odd", `== content not shown: 6 high-risk items ==
+add directory, mode 0000, in a form git never writes: dir/
+add mode 0755, in a form git never writes, 4 bytes: file
+add link, in a form git never writes: link
+change same bytes, in a form git never writes: same
+add submodule: short
+add submodule: socket
+== files ==
+` + entries + "== commits: 1 ==\n" + by("odd", "patch against its parent <main>: as in the files above\n")},
+		{"mended", "== content not shown: 2 high-risk items ==\ncommit <odd>, not shown in full: 6 files, 4 bytes\ncommit <mended>, not shown in full: 1 file\n== commits: 2 ==\n" +
+			by("odd", "patch against its parent <main>:\n"+entries) + by("mended", `patch against its parent <odd>:
+delete: dir/
+delete: dir/f
+delete: file
+delete: link
+change same bytes: same
+delete: short
+delete: socket
+change same bytes, in a form git never writes: was
+`)},
+	} {
+		v := r.reviewOfRef(t, r.push(t, "app", claudeRef+c.tip, ids[c.tip], odd, mended), ids)
+		if page := strings.ReplaceAll(v.page, two, "TWO"); page != c.page {
+			t.Errorf("%s: %+v\n%s\nwant\n%s", c.tip, v.head, page, c.page)
+		}
+		v.hangUp()
+	}
+}
+
+// #956: git log reads a commit in the encoding that its header names, so it can show another text than the page. The page says so, and
+// that commit is a high-risk item: its id is the only way to know what it holds.
+func TestRefReviewEncoding(t *testing.T) {
+	r := newReviewRig(t)
+	repo := r.repo(t, "app")
+	ids := commitsIn(t, repo, made{name: "main"}, made{name: "latin", parents: []string{"main"}, message: "é\n"}, made{name: "utf8", parents: []string{"main"}})
+	ids["hides"] = withHeaders(t, repo, ids["latin"], "encoding ISO-8859-1\n")
+	ids["plain"] = withHeaders(t, repo, ids["utf8"], "encoding utf-8\n")
+	if got := gitIn(t, repo, "log", "-1", "--format=%s", ids["hides"]); got != "Ã©" {
+		t.Fatalf("git log shows %q for it, so it hides nothing here", got)
+	}
+	for _, c := range []struct{ tip, page string }{
+		{"hides", `== content not shown: 1 high-risk item ==
+commit <hides>, not shown in full: what git log makes of its texts
+== commits: 1 ==
+commit <hides>, which a tainted push brought in
+author, at 2026-12-24T07:56:40Z, time zone +0000:
+    agent <agent@box>
+other header lines:
+    encoding ISO-8859-1
+git log reads the whole commit in the encoding above, so it can show other texts than this page
+message:
+    é
+patch against its parent <main>: no file changed
+`},
+		{"plain", `== commits: 1 ==
+commit <plain>, which a tainted push brought in
+author, at 2026-12-24T07:56:40Z, time zone +0000:
+    agent <agent@box>
+other header lines:
+    encoding utf-8
+message:
+    utf8
+patch against its parent <main>: no file changed
+`},
+	} {
+		v := r.reviewOfRef(t, r.push(t, "app", claudeRef+c.tip, ids[c.tip], ids[c.tip]), ids)
+		if v.page != c.page {
+			t.Errorf("%s: %+v\n%s\nwant\n%s", c.tip, v.head, v.page, c.page)
+		}
+		v.hangUp()
+	}
+	for headers, want := range map[string]bool{"": false, "gpgsig x\n encoding UTF-7\n": false, "encoding UTF-8\n": false, "encoding utf8\n": false, "encoding UTF-8": false,
+		"encoding UTF-7": true, "encoding \n": true, "encoding UTF-8 \n": true, "x y\nencoding latin1\nencoding UTF-8\n": true, "encoding UTF-8\nencoding UTF-7\n": false, "encodings a\n": false} {
+		if got := recoded(headers); got != want {
+			t.Errorf("recoded(%q) = %v", headers, got)
+		}
+	}
+}
+
+// #956: a .gitattributes can have a checkout write a file in another encoding, so a text that means nothing on the page can be plain
+// English in a workspace. One that a commit changes is a high-risk item, and so is one that was there before, with the word for it.
+func TestRefReviewAttributes(t *testing.T) {
+	r := newReviewRig(t)
+	repo := r.repo(t, "app")
+	const word, large = "*.txt working-tree-encoding=UTF-16LE\n", 1<<20 + 1
+	recodes, long, size := "a.txt text\n"+word, strings.Repeat("#", large-len(word)), many(int64(len(word)), "byte")
+	ids := commitsIn(t, repo,
+		made{name: "main", files: map[string]string{"100644 .gitattributes": "* text\n", "100644 same/.gitattributes": recodes, "100644 copy/.GitAttributes": recodes, "100644 large/.gitattributes": long + word, "100644 large/again/.gitattributes": long + word,
+			"100644 plain/.gitattributes": "* text\n", "120000 link/.gitattributes": word, "100644 same/gitattributes": word, "160000 sub/.gitattributes": strings.Repeat("5", 40)}},
+		made{name: "adds", parents: []string{"main"}, files: map[string]string{"100644 .gitattributes": recodes, "120000 b/.gitattributes": word, "100644 c/.GITATTRIBUTES": word, "100644 d/x.gitattributes": word,
+			"100644 e/.gitattributes": "* text\n", "100644 a.txt": "楨"}},
+		made{name: "removes", parents: []string{"adds"}, files: map[string]string{"100644 .gitattributes": "* text\n", "D b/.gitattributes": "", "D c/.GITATTRIBUTES": "", "D d/x.gitattributes": "", "D e/.gitattributes": ""}})
+	at := t.TempDir()
+	gitIn(t, repo, "--work-tree="+at, "checkout", "-q", ids["adds"], "--", ".gitattributes", "a.txt")
+	if b, err := os.ReadFile(filepath.Join(at, "a.txt")); err != nil || string(b) != "hi" {
+		t.Fatalf("a checkout of it has %q, %v, so it hides nothing here", b, err)
+	}
+	reads := map[string]int{} // how often it asks for each blob
+	var mu sync.Mutex
+	gitVia(t, func(asked map[string]any, answer []byte) []byte {
+		mu.Lock()
+		defer mu.Unlock()
+		if str(asked, "call") == "ref.blob" {
+			if reads[str(asked, "oid")]++; asked["sum"] == true {
+				t.Errorf("it asks for the sum of %s, which the page doesn't show", asked["oid"])
+			}
+		}
+		return answer
+	})
+	const before = `unchanged, can recode files at checkout: copy/.GitAttributes
+unchanged, can recode files at checkout: large/.gitattributes
+unchanged, can recode files at checkout: large/again/.gitattributes
+unchanged, can recode files at checkout: link/.gitattributes
+unchanged, can recode files at checkout: same/.gitattributes
+`
+	for _, c := range []struct{ tip, page string }{
+		{"adds", `== content not shown: 8 high-risk items ==
+change can recode files at checkout: .gitattributes
+add link, can recode files at checkout: b/.gitattributes
+add mode 0644, can recode files at checkout, ` + size + `: c/.GITATTRIBUTES
+` + before + `== files ==
+change can recode files at checkout: .gitattributes
+`},
+		{"removes", "== content not shown: 6 high-risk items ==\n" + before + "commit <adds>, not shown in full: 3 files, " + many(int64(len(recodes+word)), "byte") + "\n== files ==\nadd mode 0644, 3 bytes: a.txt\n"},
+	} {
+		clear(reads)
+		v := r.reviewOfRef(t, r.push(t, "app", claudeRef+c.tip, ids[c.tip], ids["adds"], ids["removes"]), ids)
+		v.hangUp()
+		if !strings.HasPrefix(v.page, c.page) || strings.Contains(v.page, "checkout: d/") || strings.Contains(v.page, "checkout: e/") || strings.Contains(v.page, "checkout: plain/") {
+			t.Errorf("%s: %+v\n%s\nwant at its start\n%s", c.tip, v.head, v.page, c.page)
+		}
+		mu.Lock()
+		if id := gitIn(t, repo, "rev-parse", ids["main"]+":large/.gitattributes"); reads[id] != 1 {
+			t.Errorf("%s: it reads the large text, which two of them have, %d times", c.tip, reads[id])
+		}
+		mu.Unlock()
+	}
+	// a text that has to go takes its words along
+	lower(t, &reviewText, 10)
+	v := r.reviewOfRef(t, r.push(t, "app", claudeRef+"adds", ids["adds"], ids["adds"]), ids)
+	v.hangUp()
+	if want := "\nadd mode 0644, can recode files at checkout, " + size + ", sha256 " + sumHex(word) + ", content not shown: c/.GITATTRIBUTES\n"; !strings.Contains(v.page, want) {
+		t.Errorf("%s\nwant in it%s", v.page, want)
+	}
+	reviewText = 1 << 20
+
+	// each that didn't change costs a line, even if it has no such word: else a branch could have two million of them
+	more := map[string]string{"100644 p/.gitattributes": "* text\n"}
+	ids = commitsIn(t, r.repo(t, "few"), made{name: "none"}, made{name: "one", files: more}, made{name: "without", parents: []string{"none"}, files: map[string]string{"100644 a": "a\n"}},
+		made{name: "with", parents: []string{"one"}, files: map[string]string{"100644 a": "a\n"}})
+	n := r.lines(t, r.push(t, "few", claudeRef+"without", ids["without"], ids["without"])) + len("p/.gitattributes") + 64
+	with := r.push(t, "few", claudeRef+"with", ids["with"], ids["with"])
+	lower(t, &reviewLines, n)
+	r.reviewOfRef(t, with, ids).hangUp()
+	reviewLines = n - 1
+	if got, want := r.refused(t, with), refusal("too_many_paths", "the branch "+wsfs.TooLong+smaller); got != want {
+		t.Errorf("one line too many: %s\nwant %s", got, want)
+	}
+}
+
+// #956: a file where the branch had an empty directory is two entries with one name. Each of the commit's is one of the files, so the
+// page has its text once.
+func TestRefReviewOneName(t *testing.T) {
+	r := newReviewRig(t)
+	repo := r.repo(t, "app")
+	bin, one := hashObject(t, repo, "blob", "a\xff\n"), hashObject(t, repo, "blob", "one\n")
+	main := gitIn(t, repo, "commit-tree", "-m", "main", treeIn(t, repo, [3]string{"100644", "a.txt", one}, [3]string{"40000", "a", treeIn(t, repo)}, [3]string{"100644", "b", one}))
+	first := gitIn(t, repo, "commit-tree", "-m", "first", "-p", main, treeIn(t, repo, [3]string{"100644", "a", one}, [3]string{"100644", "a.txt", bin}, [3]string{"40000", "b", treeIn(t, repo)}))
+	tip := gitIn(t, repo, "commit-tree", "-m", "tip", "-p", first, first+"^{tree}")
+	v := r.reviewOfRef(t, r.push(t, "app", claudeRef+"x", tip, first, tip), map[string]string{"main": main, "first": first, "tip": tip})
+	defer v.hangUp()
+	sums := "3 bytes, sha256 " + sumHex("a\xff\n") + ", was 4 bytes, sha256 " + sumHex("one\n")
+	want := "== content not shown: 1 high-risk item ==\nchange " + sums + ": a.txt\n== files ==\nadd mode 0644, 4 bytes: a\n    @@ -0,0 +1,1 @@\n    +one\ndelete: a/\nchange " +
+		sums + ", content not shown: a.txt\ndelete: b\nadd directory, mode 0000: b/\n== commits: 2 ==\n"
+	const patch = "\npatch against its parent <main>:\nadd, as in the files above: a\nchange, as in the files above: a.txt\ndelete: a/\ndelete: b\nadd directory, mode 0000: b/\ncommit <tip>"
+	if !strings.HasPrefix(v.page, want) || !strings.Contains(v.page, patch) {
+		t.Errorf("%+v\n%s\nwant at its start\n%s\nand later%s", v.head, v.page, want, patch)
 	}
 }
 
@@ -433,7 +646,7 @@ func TestRefBlobSums(t *testing.T) {
 	}{{0, maxReply + 1, string(sum)}, {0, maxReply, ""}, {1 << 30, 1 << 40, string(sum)}, {1<<30 + 1, 1 << 40, ""}} {
 		size, sums = c.size, 0
 		rd := &refReading{branch: branch{agent: "claude", project: "app"}, g: g, content: c.content}
-		b, err := rd.blob(id)
+		b, err := rd.blob(id, true)
 		is, left := max(c.size, maxReply+1), c.content
 		if c.sum != "" {
 			left -= is

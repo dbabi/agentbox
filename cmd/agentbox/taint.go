@@ -190,7 +190,8 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 	var head, foot []string // the last lines of both ends
 	if h.OID != "" {
 		of, reviewed = "commit "+h.OID, "branch "+h.Subject+" at "+h.OID
-		head = []string{"if your own clone has this commit on a branch that you trust, this branch holds nothing else: git branch -a --contains " + h.OID}
+		head = []string{"if your own clone has this commit on a branch that you trust, this branch holds nothing else:",
+			"git branch -a --contains " + h.OID} // on a line of its own it fits in 80 columns, so no pager breaks it
 	} else {
 		of, reviewed = "snapshot "+h.Snapshot, "reviewed snapshot "+h.Snapshot
 		if h.Base != "" {

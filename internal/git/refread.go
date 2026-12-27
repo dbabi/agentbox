@@ -28,7 +28,6 @@ import (
 const (
 	refPage    = 1<<20 - 1<<10 // a list in one reply line, of which rootd reads 1 MiB
 	refCommits = 1000          // the most commits in one ref.log
-	refName    = 4 << 10       // the most of a path
 	refBlob    = 1 << 20       // the largest blob that ref.blob sends
 )
 
@@ -40,13 +39,17 @@ var (
 
 // refRead answers one of them.
 func (s *Server) refRead(r ctlReq, o *objects) map[string]any {
+	s.refMu.Lock()
+	defer s.refMu.Unlock()
 	if r.After < 0 {
 		return bad(errors.New("bad after"))
 	}
 	if r.Call == "ref.list" {
-		return s.refList(r.Agent, r.After)
+		return s.refList(r.Agent, r.Project, r.Ref)
 	}
-	if !Exists(s.Root, r.Agent, r.Project) {
+	if is, err := exists(s.Root, r.Agent, r.Project); err != nil {
+		return bad(err)
+	} else if !is {
 		return bad(errNoRef)
 	}
 	repo, name := Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project)
@@ -79,7 +82,7 @@ var errEnough = errors.New("enough")
 func refGit(ctx context.Context, repo string, args ...string) (c *exec.Cmd, out io.Reader, stderr *bytes.Buffer, err error) {
 	c, stderr = exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...), &bytes.Buffer{}
 	// a replace ref would show another object than a fetch gives
-	c.Env, c.Stderr = Env(append(configEnv(fsyncConfig), "GIT_NO_REPLACE_OBJECTS=1")...), stderr
+	c.Env, c.Stderr = Env(append(configEnv(gitConfig), "GIT_NO_REPLACE_OBJECTS=1")...), stderr
 	out, err = c.StdoutPipe()
 	return c, out, stderr, err
 }
@@ -254,14 +257,19 @@ func (s *Server) refBase(repo, name, oid string) (string, error) {
 		return nil
 	}
 	var line []string
+	seen := map[string]bool{}
 	n := 0
 	err := revs(repo, func(id string, last bool) error {
 		if n++; n > refWalk {
-			return errors.New("the branch's history is too long")
+			return gitdir.TooMuch(fmt.Sprintf("has a history of over %d commits and parents", refWalk))
+		}
+		if len(line) > 0 && !seen[id] { // in another order a commit would count as clean before its tainted parent comes
+			return fmt.Errorf("git listed the commit %s before its parent %s", line[0], id)
 		}
 		if line = append(line, id); !last {
 			return nil
 		}
+		seen[line[0]] = true
 		batch, line = append(batch, line), nil
 		if len(batch) < 512 {
 			return nil
@@ -379,7 +387,7 @@ func refFile(c gitdir.Change) map[string]any {
 	} else {
 		m["newMode"], m["newOid"] = strconv.FormatUint(uint64(c.NewMode), 8), c.NewID
 	}
-	putText(m, "path", c.Path[:min(len(c.Path), refName)], int64(len(c.Path)))
+	putText(m, "path", c.Path.Text, c.Path.Size)
 	return m
 }
 
@@ -410,9 +418,9 @@ func refBlobOf(o *objects, repo, oid string, sum bool) map[string]any {
 	return out
 }
 
-// refList answers ref.list: agent's branches that a tainted push or merge updated and that are still there, without the first after
-// ones.
-func (s *Server) refList(agent string, after int) map[string]any {
+// refList answers ref.list: agent's branches that a tainted push or merge updated and that are still there, by project and name. A
+// page starts after ref of project, so a branch that is deleted meanwhile moves no other out of the list.
+func (s *Server) refList(agent, project, ref string) map[string]any {
 	if !reAgent.MatchString(agent) {
 		return bad(errors.New("bad agent"))
 	}
@@ -421,25 +429,29 @@ func (s *Server) refList(agent string, after int) map[string]any {
 		return bad(err)
 	}
 	var p entries
-	n := 0
-	for _, project := range repos {
-		if !Exists(s.Root, agent, project) {
+	for _, in := range repos {
+		if in < project {
 			continue
 		}
-		refs, err := taintedRefs(s.store, RepoName(agent, project))
+		if is, err := exists(s.Root, agent, in); err != nil {
+			return bad(err)
+		} else if !is {
+			continue
+		}
+		refs, err := taintedRefs(s.store, RepoName(agent, in))
 		if err != nil {
 			return bad(err)
 		}
-		tips, err := Tips(Repo(s.Root, agent, project))
+		tips, err := Tips(Repo(s.Root, agent, in))
 		if err != nil {
 			return bad(err)
 		}
-		for _, ref := range refs {
-			oid := tips[ref]
-			if oid == "" {
+		for _, r := range refs {
+			oid := tips[r]
+			if oid == "" || in == project && r <= ref {
 				continue
 			}
-			if n++; n > after && !p.add(map[string]any{"project": project, "ref": ref, "oid": oid}) {
+			if !p.add(map[string]any{"project": in, "ref": r, "oid": oid}) {
 				return p.reply("refs", true, nil)
 			}
 		}

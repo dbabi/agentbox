@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +67,11 @@ func listed(o *Objects, old, new string) (out []string, err error) {
 			}
 			return fmt.Sprintf("%o %.7s", mode, id)
 		}
-		out = append(out, fmt.Sprintf("%q: %s, %s", c.Path, short(c.OldMode, c.OldID), short(c.NewMode, c.NewID)))
+		path := fmt.Sprintf("%q", c.Path.Text)
+		if c.Path.Cut() {
+			path += fmt.Sprintf(" of %d", c.Path.Size)
+		}
+		out = append(out, fmt.Sprintf("%s: %s, %s", path, short(c.OldMode, c.OldID), short(c.NewMode, c.NewID)))
 		return nil
 	})
 	return out, err
@@ -167,6 +172,8 @@ func TestCommitTexts(t *testing.T) {
 			Commit{Tree: tree, Parents: []string{parent}, AllParents: 1, Author: Text{who, 24}, Committer: Text{"B" + who, 25}, Message: Text{"hello\n", 6}}},
 		{"other headers, and a message that ends in no LF", "tree " + tree + "\nauthor " + who + "\ncommitter " + who + "\ngpgsig a\n b\n \nauthor again\n\n\n\nm",
 			Commit{Tree: tree, Author: Text{who, 24}, Committer: Text{who, 24}, Headers: Text{"gpgsig a\n b\n \nauthor again\n", 27}, Message: Text{"\n\nm", 3}}},
+		{"ids in capitals", "tree " + strings.ToUpper(tree) + "\nparent " + strings.ToUpper(parent) + "\nparent aB" + parent[2:] + "\nauthor " + who + "\ncommitter " + who + "\n",
+			Commit{Tree: tree, Parents: []string{parent, parent}, AllParents: 2, Author: Text{who, 24}, Committer: Text{who, 24}}},
 		{"no message, with and without the blank line", "tree " + tree + "\nauthor \ncommitter " + who + "\n", Commit{Tree: tree, Committer: Text{who, 24}}},
 		{"", "tree " + tree + "\nauthor \ncommitter " + who + "\n\n", Commit{Tree: tree, Committer: Text{who, 24}}},
 		{"texts as long as fits", "tree " + tree + "\nauthor " + author + "\ncommitter " + who + "\n" + header + "\n" + long(MaxMessage),
@@ -220,13 +227,11 @@ func TestObjectsRefused(t *testing.T) {
 	const who = "A <a@b> 1700000000 +0000"
 	f := rawEntry("100644", "f", blob)
 	for _, c := range []struct{ name, text, want string }{
-		{"a mode with a zero before it", rawEntry("040000", "d", tree), "no mode"},
-		{"a short mode", rawEntry("4000", "d", tree), "no mode"},
-		{"a long mode", rawEntry("1000100644", "f", blob), "no mode"},
+		{"no mode", rawEntry("", "f", blob), "no mode"},
 		{"a mode that is no number", rawEntry("10064x", "f", blob), "no mode"},
+		{"a digit that isn't octal", rawEntry("100648", "f", blob), "no mode"},
 		{"a signed mode", rawEntry("+40000", "d", tree), "no mode"},
-		{"a mode of no type that git knows", rawEntry("140000", "s", blob), "the mode 140000"},
-		{"a mode alone", "100644", "no mode"},
+		{"a mode alone", "100644", "is cut"},
 		{"no name", rawEntry("100644", "", blob), `the name ""`},
 		{"a dot", rawEntry("100644", ".", blob), `the name "."`},
 		{"two dots", rawEntry("40000", "..", tree), `the name ".."`},
@@ -327,6 +332,29 @@ func TestObjectsRefused(t *testing.T) {
 	}
 }
 
+// #956: git takes a mode of any type and any length, and a push gets it in. So one odd entry in main's history must not be an error:
+// main could never be reviewed again. It is read as git reads it, by the last 16 bits, and marked if it has more.
+func TestObjectsOddModes(t *testing.T) {
+	var b box
+	blob := b.put("blob", "hi")
+	full := b.put("tree", rawEntry("100644", "f", blob))
+	const odd = "3" // the mark, before the five digits of a file's or a directory's 16 bits
+	for mode, want := range map[string]string{
+		"100600": "100600", "107777": "107777", "120001": "120001", "140000": "140000", "160001": "160001", "170000": "170000", "644": "644", "1": "1", "0": "0",
+		"300644": odd + "00644", "200100644": odd + "00644", "1000100644": odd + "00644", strings.Repeat("7", 57) + "100644": odd + "00644", "200000": "200000",
+		"0100644": "100644", "40755": "40755", "200040000": "240000", "1000040755": "240755",
+	} {
+		id, below := blob, 0
+		if strings.HasSuffix(want, "40000") && want != "140000" || strings.HasSuffix(want, "40755") {
+			id, below = full, 1
+		}
+		got, err := listed(b.read(), "", b.put("tree", rawEntry(mode, "x", id)))
+		if err != nil || len(got) != 1+below || got[0] != fmt.Sprintf(`"x": none, %s %.7s`, want, id) {
+			t.Errorf("%s: %q %v, want %s", mode, got, err, want)
+		}
+	}
+}
+
 type broken struct{}
 
 func (broken) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
@@ -367,17 +395,34 @@ func TestChangesDirs(t *testing.T) {
 	for range maxDepth {
 		deep = in(rawEntry("40000", "d", deep))
 	}
-	if got, err := listed(b.read(), "", deep); err != nil || len(got) != 1 || !strings.HasPrefix(got[0], `"`+strings.Repeat("d/", maxDepth)+"f") {
-		t.Errorf("%d deep: %d paths, %v", maxDepth, len(got), err)
+	if got, err := listed(b.read(), "", deep); err != nil || !slices.Equal(got, []string{fmt.Sprintf(`"%s" of %d: none, 100644 32f95c0`, strings.Repeat("d/", maxDepth), 2*maxDepth+1)}) {
+		t.Errorf("%d deep: %.100q, %v", maxDepth, got, err)
 	}
-	if _, err := listed(b.read(), "", in(rawEntry("40000", "d", deep))); err == nil || !strings.Contains(err.Error(), "more than 2048 deep") {
+	if _, err := listed(b.read(), "", in(rawEntry("40000", "d", deep))); err != TooMuch("has directories that are more than 2048 deep in each other") {
 		t.Errorf("%d deep: %v", maxDepth+1, err)
 	}
-	for size, want := range map[int]string{maxTrees: "unexpected EOF", maxTrees + 1: "over 64 MiB"} {
+	const large64 = TooMuch("has directories whose lists take over 64 MiB")
+	for size, want := range map[int]error{maxTrees: io.ErrUnexpectedEOF, maxTrees + 1: large64} {
 		o := NewObjects(io.Discard, strings.NewReader(fmt.Sprintf("%s tree %d\nx", full, size)))
-		if _, err := listed(o, "", full); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := listed(o, "", full); !errors.Is(err, want) {
 			t.Errorf("a tree of %d bytes: %v", size, err)
 		}
+	}
+	// the longest names that a push lets in: 512 directories have 1 MiB of them, and each path in there starts with all the ones above
+	long := full
+	for range 512 {
+		long = in(rawEntry("40000", strings.Repeat("n", MaxPath), long))
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := listed(b.read(), "", long)
+	runtime.ReadMemStats(&after)
+	path := strings.Repeat("n", MaxPath)
+	if want := fmt.Sprintf(`"%s" of %d: none, 100644 32f95c0`, path, 512*(MaxPath+1)+1); err != nil || !slices.Equal(got, []string{want}) {
+		t.Errorf("names of 4 KiB: %.100q, %v", got, err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
+		t.Errorf("names of 4 KiB, 512 deep, took %d MiB of memory", n>>20)
 	}
 	// the bound is on what is held at once: a tree counts until all that is in it is read, and not after that
 	name := strings.Repeat("n", 24<<20)
@@ -386,7 +431,7 @@ func TestChangesDirs(t *testing.T) {
 	if got, err := listed(b.read(), "", side); err != nil || len(got) != 3 {
 		t.Errorf("three trees of 24 MiB beside each other: %d paths, %v", len(got), err)
 	}
-	if _, err := listed(b.read(), "", in(rawEntry("40000", name, in(rawEntry("40000", name, large))))); err == nil || !strings.Contains(err.Error(), "over 64 MiB") {
+	if _, err := listed(b.read(), "", in(rawEntry("40000", name, in(rawEntry("40000", name, large))))); err != large64 {
 		t.Errorf("three trees of 24 MiB in each other: %v", err)
 	}
 	stop := errors.New("stop")
@@ -452,15 +497,15 @@ func TestChangesRandom(t *testing.T) {
 		}
 		var got []string
 		err := b.read().Changes(build(old, ""), build(new, ""), func(c Change) error {
-			got = append(got, c.Path)
+			got = append(got, c.Path.Text)
 			side := func(mode uint32, id string) file {
 				if id == "" {
 					return file{}
 				}
 				return file{fmt.Sprintf("%o", mode), id}
 			}
-			if is := [2]file{side(c.OldMode, c.OldID), side(c.NewMode, c.NewID)}; is != [2]file{old[c.Path], new[c.Path]} {
-				return fmt.Errorf("%q: %v", c.Path, is)
+			if is := [2]file{side(c.OldMode, c.OldID), side(c.NewMode, c.NewID)}; is != [2]file{old[c.Path.Text], new[c.Path.Text]} || c.Path.Cut() {
+				return fmt.Errorf("%q: %v", c.Path.Text, is)
 			}
 			return nil
 		})

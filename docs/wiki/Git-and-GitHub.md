@@ -343,7 +343,7 @@ agentbox taint review ref:claude/app:refs/heads/agent/claude/fix
 ```
 
 **First look at your own clone.** For a project that you already have, this is quicker than reading, and it proves more.
-The fourth line of the review has a command with the branch's commit. On your own machine, update your clone of the project, then run it there:
+The head of the review has a command with the branch's commit, on a line of its own. On your own machine, update your clone of the project, then run it there:
 
 ```sh
 git branch -a --contains <commit>
@@ -369,7 +369,8 @@ Here that text is in `notes.md`. The ids are cut short:
 ref:claude/app:refs/heads/agent/claude/fix is tainted since 2026-12-24T08:00:00Z (source: registry.npmjs.org:443), epoch 1
 branch ref:claude/app:refs/heads/agent/claude/fix at 5205..., base 60b9...
 changed: 0 added, 1 changed, 0 deleted; content not shown: 0
-if your own clone has this commit on a branch that you trust, this branch holds nothing else: git branch -a --contains 5205...
+if your own clone has this commit on a branch that you trust, this branch holds nothing else:
+git branch -a --contains 5205...
 == files ==
 change: main.go
     @@ -1,4 +1,5 @@
@@ -406,6 +407,8 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 - `as in the files above` means that the page already has that change.
 - A running task doesn't stop the review. A push meanwhile doesn't change it, because your approval names one commit.
 - A file shows if it is text of at most 1 MiB. One review shows at most 64 MiB of text. Past that the largest texts go first.
+- Some things show here but can read otherwise elsewhere, so they are high-risk items too. One is a `.gitattributes` that recodes files at checkout (`working-tree-encoding`). Another is a commit whose text is in an encoding other than UTF-8.
+- Some branches are too large for a review, and the refusal says so. A new commit makes no branch smaller, so delete the branch if nobody needs it. No task can delete `main`: have one push what you need of it to a new repo.
 - A branch without taint prints that it is clean. If it holds commits of a tainted push all the same, a second line says that a push of it still asks for a signature.
 - A review can't show a commit that a push dropped from the branch. The box's repo can still hold it, but no branch names it any more.
 

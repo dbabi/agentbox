@@ -194,7 +194,8 @@ func TestTaintReviewBranch(t *testing.T) {
 	const changed, counts = "changed: 3 added, 2 changed, 1 deleted; content not shown: 1", "changed control paths: 2; high-risk items: 1; content not shown: 1"
 	const snap = "reviewed snapshot snap_01KFMRX0000000000000000000, base snap_01KF4DS0000000000000000000 (cleared 2026-12-17T09:12:44Z)\n"
 	of, at := "branch "+subject+" at "+oid, subject+", commit "+oid+", epoch 7\n"+counts+"\n"
-	clone := "if your own clone has this commit on a branch that you trust, this branch holds nothing else: git branch -a --contains " + oid + "\n"
+	command := "\ngit branch -a --contains " + oid + "\n" // whole: no terminal of 80 columns breaks it
+	clone := "if your own clone has this commit on a branch that you trust, this branch holds nothing else:" + command
 	for fields, want := range map[string]struct{ head, foot string }{
 		branch: {of + ", base " + base + "\n" + changed + "\n" + clone, at},
 		strings.Replace(branch, `"base":"`+base+`"`, `"base":null`, 1): {of + ", base: the empty tree\n" + changed + "\n" + clone, at},
@@ -210,7 +211,7 @@ func TestTaintReviewBranch(t *testing.T) {
 		}
 		out, err := stdout(t, func() error { return run(args) })
 		head, foot, _ := strings.Cut(strings.ReplaceAll(string(out), "\n  | ", ""), parts[0].Text)
-		if err != nil || !strings.HasSuffix(head, "epoch 7\n"+want.head) || !strings.HasPrefix(foot, strings.Repeat("-", 40)+"\n"+want.foot+"pending "+reviewPending) {
+		if err != nil || strings.Contains(string(out), command) != (want.foot == at) || !strings.HasSuffix(head, "epoch 7\n"+want.head) || !strings.HasPrefix(foot, strings.Repeat("-", 40)+"\n"+want.foot+"pending "+reviewPending) {
 			t.Errorf("%s: %v\n%s\nwant\n%s...\n%s", fields, err, out, want.head, want.foot)
 		}
 		if sent := got(); len(sent) != 2 || sent[0] != `{"op":"taint.review","subject":"`+args[2]+`"}` {

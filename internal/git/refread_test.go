@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -28,6 +29,7 @@ import (
 type refReply struct {
 	OK      bool            `json:"ok"`
 	Error   string          `json:"error"`
+	TooMuch string          `json:"tooMuch"`
 	OID     string          `json:"oid"`
 	Base    string          `json:"base"`
 	Commits json.RawMessage `json:"commits"`
@@ -138,6 +140,9 @@ func refAll[T any](t *testing.T, call func(map[string]any) refReply, m map[strin
 		all = append(all, l...)
 		if pages++; !r.More {
 			return all, pages
+		}
+		if n := len(r.Refs); n > 0 { // whose next page starts after a name
+			m["project"], m["ref"] = r.Refs[n-1].Project, r.Refs[n-1].Ref
 		}
 	}
 }
@@ -378,11 +383,32 @@ func TestRefBase(t *testing.T) {
 	taint(t, b.s, "claude/dates", nil, []string{dates[":1"]})
 	want("dates that run backwards", "dates", ns+"d", "", dates[":1"], dates[":2"], dates[":3"], dates[":4"])
 
+	// a side branch whose second commit has a date after 2106, which git's commit-graph cuts to 32 bits. It then lists the last merge
+	// before that branch's next commit, so the newest merge without one of its own tainted parents would pass for clean
+	testRepo(t, b.s.Root, "claude", "late")
+	late := fastImport(t, Repo(b.s.Root, "claude", "late"), "commit "+ns+"m\nmark :1\ncommitter a <a@b> 1000 +0000\ndata 0\n\n"+
+		"commit "+ns+"m\nmark :2\ncommitter a <a@b> 2000 +0000\ndata 0\n\n"+
+		"commit "+ns+"s\nmark :3\ncommitter a <a@b> 2500 +0000\ndata 0\n\nfrom :1\n"+
+		"commit "+ns+"s\nmark :4\ncommitter a <a@b> 4294967301 +0000\ndata 0\n\n"+
+		"commit "+ns+"m\nmark :5\ncommitter a <a@b> 3000 +0000\ndata 0\n\nmerge :4\n"+
+		"commit "+ns+"c\nmark :6\ncommitter a <a@b> 2100 +0000\ndata 0\n\nfrom :2\n"+
+		"commit "+ns+"m\nmark :7\ncommitter a <a@b> 3100 +0000\ndata 0\n\nmerge :6\n"+
+		"commit "+ns+"s\nmark :8\ncommitter a <a@b> 9000 +0000\ndata 0\n\n"+
+		"commit "+ns+"m\nmark :9\ncommitter a <a@b> 3200 +0000\ndata 0\n\nmerge :8\n")
+	taint(t, b.s, "claude/late", nil, []string{late[":3"], late[":4"], late[":8"]})
+	for _, how := range []string{"no commit-graph", "a commit-graph"} {
+		want("a date after 2106, "+how, "late", ns+"m", late[":2"], late[":3"], late[":4"], late[":5"], late[":6"], late[":7"], late[":8"], late[":9"])
+		gitIn(t, Repo(b.s.Root, "claude", "late"), "commit-graph", "write", "--reachable")
+	}
+
 	taint(t, b.s, "claude/gone", []string{ns + "x"}, nil) // its repo isn't there
 	rows, _ := refAll(t, call, map[string]any{"call": "ref.list", "agent": "claude"}, func(r refReply) []refRow { return r.Refs })
 	if got, want := rows, []refRow{{"app", "refs/heads/main", main}, {"app", ns + "moved", next}, {"app", ns + "t", t2},
 		{"cloned", ns + "all", next}, {"lib", "refs/heads/main", libMain}, {"lib", ns + "side", side}}; !slices.Equal(got, sortRows(want)) {
 		t.Errorf("ref.list has %v, want %v", got, want)
+	}
+	if r := call(map[string]any{"call": "ref.list", "agent": "claude", "project": "cloned", "ref": ns + "all"}); !slices.Equal(r.Refs, rows[len(rows)-2:]) {
+		t.Errorf("ref.list after the branch of cloned: %+v, want lib's of %v", r, rows)
 	}
 	gitIn(t, Repo(b.s.Root, "claude", "app"), "update-ref", "-d", ns+"moved")
 	for _, r := range call(map[string]any{"call": "ref.list", "agent": "claude"}).Refs {
@@ -417,8 +443,12 @@ func TestRefBaseRandom(t *testing.T) {
 		h := &all[n]
 		size := 1 + rnd.IntN(14)
 		for i := range size {
+			date := 1700000000 + rnd.IntN(100)
+			if n%2 == 1 { // any that a push takes; a commit-graph cuts one to 32 bits, or to 34
+				date = []int{1, 1700000000, 1<<32 - 1, 1 << 32, 1<<32 + 5, 1 << 34, 1<<34 + 1, 1<<63 - 1}[rnd.IntN(8)]
+			}
 			fmt.Fprintf(&stream, "reset %s%d\ncommit %s%d\nmark :%d\ncommitter a <a@b> %d +0000\ndata <<E\n%d of %d\nE\n",
-				branch, n, branch, n, n*20+i+1, 1700000000+rnd.IntN(100), i, n)
+				branch, n, branch, n, n*20+i+1, date, i, n)
 			var parents []int
 			for range min(i, []int{0, 1, 1, 1, 1, 1, 2, 2, 2, 3}[rnd.IntN(10)]) {
 				p := max(i-1-rnd.IntN(4), 0)
@@ -682,6 +712,15 @@ func TestRefPages(t *testing.T) {
 	if len(rows) != 4096 || pages < 2 {
 		t.Errorf("ref.list has %d branches on %d pages", len(rows), pages)
 	}
+	// branches that are deleted between two pages move no other out of the list, not even the one that a page ended with
+	first := call(map[string]any{"call": "ref.list", "agent": "claude"}).Refs
+	n := len(first)
+	if err := os.WriteFile(filepath.Join(repo, "packed-refs"), []byte(strings.Join(strings.SplitAfter(packed.String(), "\n")[n:], "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := call(map[string]any{"call": "ref.list", "agent": "claude", "after": n, "project": project, "ref": first[n-1].Ref}); len(r.Refs) == 0 || r.Refs[0] != rows[n] {
+		t.Errorf("the page after %d branches that are gone: ok %v %s, %d branches, the first is not %v", n, r.OK, r.Error, len(r.Refs), rows[n])
+	}
 }
 
 func TestRefBlob(t *testing.T) {
@@ -866,11 +905,37 @@ func TestRefRefused(t *testing.T) {
 	// a history with one id too many: each commit counts, and each parent
 	next := fastImport(t, repo, "commit refs/heads/next\nmark :1\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\nfrom "+tip+"\n")[":1"]
 	defer func(n int) { refWalk = n }(refWalk)
-	for n, want := range map[int]refReply{2: {Error: "git rev-list: the branch's history is too long"}, 3: {OK: true, OID: next}} {
+	const long = "has a history of over 2 commits and parents" // rootd tells the person who asks for the review
+	for n, want := range map[int]refReply{2: {Error: "git rev-list: " + long, TooMuch: long}, 3: {OK: true, OID: next}} {
 		refWalk = n
-		if r := call(map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/next"}); r.OK != want.OK || r.OID != want.OID || r.Error != want.Error {
+		if r := call(map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/next"}); r.OK != want.OK || r.OID != want.OID || r.Error != want.Error || r.TooMuch != want.TooMuch {
 			t.Errorf("a history of 3 ids, of at most %d: %+v", n, r)
 		}
+	}
+	deep := fastImport(t, repo, "commit refs/heads/deep\nmark :1\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\nM 100644 "+blob+" "+strings.Repeat("d/", 2049)+"f\n")[":1"]
+	const levels = "has directories that are more than 2048 deep in each other"
+	if r := call(map[string]any{"call": "ref.files", "agent": "claude", "project": "app", "to": deep}); r.OK || r.Error != "git cat-file: "+levels || r.TooMuch != levels {
+		t.Errorf("a tree that is too deep: %+v", r)
+	}
+
+	// a repo that the disk doesn't say anything about is no missing one
+	testRepo(t, s.Root, "claude", "odd")
+	head := filepath.Join(Repo(s.Root, "claude", "odd"), "HEAD")
+	if err := errors.Join(os.Remove(head), os.Symlink(head, head)); err != nil {
+		t.Fatal(err)
+	}
+	taint(t, s, "claude/odd", []string{"refs/heads/main"}, nil)
+	for _, m := range []map[string]any{{"call": "ref.open", "project": "odd", "ref": "refs/heads/main"}, {"call": "ref.list"}} {
+		m["agent"] = "claude"
+		if r := call(m); r.OK || !strings.Contains(r.Error, "too many levels of symbolic links") {
+			t.Errorf("%v with a disk that fails: %+v", m, r)
+		}
+	}
+	if err := os.Remove(head); err != nil {
+		t.Fatal(err)
+	}
+	if r := call(map[string]any{"call": "ref.list", "agent": "claude"}); !r.OK {
+		t.Errorf("ref.list with a repo that is gone: %+v", r)
 	}
 
 	// a store that can't be read: a commit without a row would pass for a clean one
@@ -889,16 +954,134 @@ func TestRefRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\ncase \"$*\" in *rev-list*|*cat-file*) exec sleep 60;; esac\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
+	as := func(sh string) { // what a git with one of these words does
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\ncase \"$*\" in "+sh+" esac\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	as("*rev-list*|*cat-file*) exec sleep 60;;")
 	refTime = 100 * time.Millisecond
 	os.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	for _, m := range []map[string]any{{"call": "ref.open", "ref": "refs/heads/agent/claude/x/y"}, {"call": "ref.log", "oid": tip}, {"call": "ref.files", "to": tip}, {"call": "ref.blob", "oid": blob}} {
+	open := map[string]any{"call": "ref.open", "ref": "refs/heads/agent/claude/x/y"}
+	for _, m := range []map[string]any{open, {"call": "ref.log", "oid": tip}, {"call": "ref.files", "to": tip}, {"call": "ref.blob", "oid": blob}} {
 		m["agent"], m["project"] = "claude", "app"
 		if r := call(m); r.OK || !strings.Contains(r.Error, " took over 100ms") {
 			t.Errorf("%v with a git that hangs: %+v", m, r)
 		}
+	}
+	as("*for-each-ref*) exec sleep 60;;")
+	if r := call(open); r.OK || r.Error != "git for-each-ref took over 100ms" {
+		t.Errorf("%v with a git that hangs: %+v", open, r)
+	}
+	// a git that lists a commit before its parent: that one would count too late
+	refTime = time.Minute
+	as("*--parents*) echo " + next + " " + tip + "; echo " + tip + "; exit;;")
+	if r := call(open); r.OK || r.Error != "git rev-list: git listed the commit "+next+" before its parent "+tip {
+		t.Errorf("a list in the wrong order: %+v", r)
+	}
+}
+
+// Two calls never have a git at a time, on whatever connections: one can take 1 GiB of memory, and it goes on after its review.
+func TestRefOneAtATime(t *testing.T) {
+	s := &Server{Root: t.TempDir()}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.store.Close() })
+	testRepo(t, s.Root, "claude", "app")
+	call := refDial(t, s)
+	tip := fastImport(t, Repo(s.Root, "claude", "app"), "commit refs/heads/main\nmark :1\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\n")[":1"]
+	bin := t.TempDir()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(bin, "log")
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho start >>'"+log+"'\nsleep 0.05\n'"+real+"' \"$@\"\ns=$?\necho end >>'"+log+"'\nexit $s\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if r := call(map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/main"}); !r.OK || r.OID != tip {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+	wg.Wait()
+	b, err := os.ReadFile(log)
+	if got, want := string(b), strings.Repeat("start\nend\n", 4*3); err != nil || got != want { // for-each-ref and two rev-lists
+		t.Errorf("%v\n%s", err, got)
+	}
+}
+
+// treeEntry is an entry of a tree object.
+func treeEntry(mode, name, id string) string {
+	raw, err := hex.DecodeString(id)
+	if err != nil {
+		panic(err)
+	}
+	return mode + " " + name + "\x00" + string(raw)
+}
+
+// putObject writes an object that git's own commands don't make.
+func putObject(t *testing.T, repo, kind, text string) string {
+	t.Helper()
+	c := exec.Command("git", "-C", repo, "hash-object", "-w", "-t", kind, "--literally", "--stdin")
+	c.Env, c.Stdin = Env(), strings.NewReader(text)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hash-object: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// #956: whatever a push takes, a review reads. The push is real, with every kind of object in it that git takes although it never
+// writes one: one that a review couldn't read would leave main without one for good, once it is merged.
+func TestRefReadsWhatAPushTakes(t *testing.T) {
+	b := newHTTPBox(t)
+	call := refDial(t, b.s)
+	w := t.TempDir()
+	gitIn(t, w, "init", "-q", "-b", "main")
+	first := commit(t, w, "root.txt", "root\n")
+	push := func(oid, branch string, tainted bool) {
+		t.Helper()
+		b.taintedPush = tainted
+		if out, err := gitTry(w, []string{"GIT_TERMINAL_PROMPT=0"}, "push", b.url+"/app", oid+":refs/heads/agent/claude/"+branch); err != nil {
+			t.Fatalf("push %s: %v\n%s", branch, err, out)
+		}
+	}
+	push(first, "clean", false)
+	blob := putObject(t, w, "blob", "hi\n")
+	dir := putObject(t, w, "tree", treeEntry("100644", "f", blob))
+	other := strings.Repeat("ab", 20)
+	odd := putObject(t, w, "tree", strings.Join([]string{treeEntry("100600", "a", blob), treeEntry("107777", "b", blob), treeEntry("120001", "c", blob), treeEntry("140000", "d", other),
+		treeEntry("1000100644", "e", blob), treeEntry("40755", "f", dir), treeEntry("200040000", "g", dir), treeEntry("1", "h", other), treeEntry(strings.Repeat("7", 60), "i", other)}, ""))
+	const who = "A <a@b> 9223372036854775807 +0000"
+	second := putObject(t, w, "commit", "tree "+strings.ToUpper(odd)+"\nparent "+strings.ToUpper(first)+"\nauthor "+who+"\ncommitter "+who+"\ncommitter "+who+"\nparent "+first+
+		"\nencoding UTF-7\n x\n\n+AEk-\r\n")
+	third := putObject(t, w, "commit", "tree "+dir+"\nparent "+second+"\nparent "+second+"\nauthor "+who+"\ncommitter "+who+"\n")
+	push(third, "odd", true)
+
+	r := call(map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/agent/claude/odd"})
+	if !r.OK || r.OID != third || r.Base != first || string(r.Commits) != "2" {
+		t.Fatalf("ref.open: %+v", r)
+	}
+	log := refCommitsOf(t)(call(map[string]any{"call": "ref.log", "agent": "claude", "project": "app", "oid": third, "base": first, "limit": 9}))
+	const at = "9223372036854775807 +0000"
+	if want := []refLogged{{OID: second, Parents: []string{first}, Author: "A <a@b>", AuthorTime: at, Headers: "committer " + who + "\nparent " + first + "\nencoding UTF-7\n x\n", Message: "+AEk-\r\n", Tainted: true},
+		{OID: third, Parents: []string{second, second}, Author: "A <a@b>", AuthorTime: at, Tainted: true}}; fmt.Sprintf("%+v", log) != fmt.Sprintf("%+v", want) {
+		t.Errorf("ref.log:\n%+v\nwant\n%+v", log, want)
+	}
+	var got []string
+	for _, f := range call(map[string]any{"call": "ref.files", "agent": "claude", "project": "app", "from": first, "to": second}).Files {
+		got = append(got, strings.Join([]string{f.Path, f.Status, f.NewMode}, " "))
+	}
+	if want := []string{"a added 100600", "b added 107777", "c added 120001", "d added 140000", "e added 300644", "f added 40755", "f/f added 100644", "g added 240000", "g/f added 100644",
+		"h added 1", "i added 377777", "root.txt deleted "}; !slices.Equal(got, want) {
+		t.Errorf("ref.files:\n%q\nwant\n%q", got, want)
 	}
 }
 

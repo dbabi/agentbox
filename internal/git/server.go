@@ -31,6 +31,7 @@ import (
 	"agentbox/internal/broker"
 	"agentbox/internal/budgets"
 	"agentbox/internal/canary"
+	"agentbox/internal/gitdir"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -72,6 +73,10 @@ type Server struct {
 	running map[string]bool        // the effect ops exec runs now
 	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
 	cleared map[string]*sync.Once  // each repo's clearLocks, before its first push or merge since Open
+
+	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB, and it goes on when its
+	// review has ended
+	refMu sync.Mutex
 }
 
 // AgentSpools is how many chunked request bodies one agent's tasks spool into git/ at once; another waits. With the
@@ -163,7 +168,7 @@ type ctlReq struct {
 	Base    string          `json:"base"`   // ref.log: without what this commit reaches
 	From    string          `json:"from"`   // ref.files: the older commit, or none
 	To      string          `json:"to"`     // ref.files: the newer one
-	After   int             `json:"after"`  // ref.*: how many entries of a list rootd has
+	After   int             `json:"after"`  // ref.log, ref.files: how many entries of the list rootd has
 	Limit   int             `json:"limit"`  // ref.log: how many commits it wants
 	Sum     bool            `json:"sum"`    // ref.blob: the SHA-256 too, of one that is too large to send
 }
@@ -176,7 +181,13 @@ func ok(kv ...any) map[string]any {
 	return m
 }
 
-func bad(err error) map[string]any { return map[string]any{"ok": false, "error": err.Error()} }
+func bad(err error) map[string]any {
+	m := map[string]any{"ok": false, "error": err.Error()}
+	if much := gitdir.TooMuch(""); errors.As(err, &much) {
+		m["tooMuch"] = string(much) // rootd says so to whoever wants to review the branch
+	}
+	return m
+}
 
 // refused is an effect GitHub or git refused: what for the task's REMOTE_REJECTED, detail for humans only. unknown is
 // a write that may have taken effect (APIError.Unknown): rootd reconciles it instead of recording a failure.
@@ -651,7 +662,7 @@ func (s *Server) handler(t *task) http.Handler {
 			{"uploadpack.allowTipSHA1InWant", "false"},
 			{"uploadpack.allowRefInWant", "false"},
 		}
-		env = append(env, configEnv(append(kv, fsyncConfig...))...)
+		env = append(env, configEnv(append(kv, gitConfig...))...)
 		// http-backend speaks the protocol the read taint below is judged by: net/http/cgi maps a Git_Protocol header to
 		// HTTP_GIT_PROTOCOL as well, and the last value set wins
 		proto := strings.Join(r.Header.Values("Git-Protocol"), ", ")
@@ -1142,7 +1153,7 @@ func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bo
 	}
 	var stderr strings.Builder
 	c := exec.Command("git", "-C", repo, "rev-list", "--stdin")
-	c.Env, c.Stdin, c.Stderr = Env(configEnv(fsyncConfig)...), strings.NewReader(in.String()), &stderr
+	c.Env, c.Stdin, c.Stderr = Env(configEnv(gitConfig)...), strings.NewReader(in.String()), &stderr
 	out, err := c.StdoutPipe()
 	if err != nil {
 		return false, err

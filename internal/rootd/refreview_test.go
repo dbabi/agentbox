@@ -796,7 +796,8 @@ func TestReviewTaintedBranches(t *testing.T) {
 }
 
 // #956: 4,096 tainted branches with the longest names that a push can give them all show. auditd gets 1,000 questions at a time, as one
-// lot has 3 seconds. Past the most branches, or the time for all of them, the page says that it doesn't have each.
+// lot has 3 seconds. Past the most branches, or the time for all of them, the page says that it doesn't have each. The list has two
+// pages, and one of its branches that is deleted between them takes no other one along.
 func TestReviewManyBranches(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "a.txt", "one\n")
@@ -845,6 +846,18 @@ func TestReviewManyBranches(t *testing.T) {
 	lower(t, &maxBranches, branches-1)
 	look("unknown", branches-1)
 	maxBranches = branches
+	var once sync.Once
+	gitVia(t, func(asked map[string]any, answer []byte) []byte {
+		if str(asked, "call") == "ref.list" {
+			once.Do(func() {
+				if out, err := exec.Command("git", "-C", repo, "update-ref", "-d", refs[0]).CombinedOutput(); err != nil || !strings.Contains(string(answer), `"more":true`) {
+					t.Errorf("%v %s; the first page: %.200s", err, out, answer)
+				}
+			})
+		}
+		return answer
+	})
+	look("4096", branches)
 	asked.Store(0)
 	short(t, &refsWait, 2*time.Second)
 	v := r.review(t)
@@ -892,9 +905,15 @@ func TestRefReviewRefusals(t *testing.T) {
 	for i := range 20 {
 		deep[fmt.Sprintf("100644 %d/%sx", i, strings.Repeat("objects/", 500))] = "x\n"
 	}
+	const manyDirs = "the branch has too many directories that could be a venv or a git dir (agentbox holds at most 16 MiB of their paths)"
 	dirs := commitsIn(t, repo, made{name: "dirs", parents: []string{commits["main"]}, files: deep})["dirs"]
-	refused("too many directories", r.push(t, "app", claudeRef+"dirs", dirs, dirs),
-		refusal("too_many_paths", "the branch has too many directories that could be a venv or a git dir (agentbox holds at most 16 MiB of their paths)"+smaller))
+	refused("too many directories", r.push(t, "app", claudeRef+"dirs", dirs, dirs), refusal("too_many_paths", manyDirs+smaller))
+	dirs = commitsIn(t, r.repo(t, "large"), made{name: "dirs", files: deep})["dirs"]
+	refused("too many in main", r.push(t, "large", "refs/heads/main", dirs, dirs),
+		refusal("too_many_paths", manyDirs+". Another commit doesn't make it smaller: no task can delete main, so have one push what you need of it to a new repo"))
+	nested := commitsIn(t, repo, made{name: "nested", parents: []string{commits["main"]}, files: map[string]string{"100644 " + strings.Repeat("d/", 2049) + "f": "x\n"}})["nested"]
+	refused("too many in each other, which agentbox-git says", r.push(t, "app", claudeRef+"nested", nested, nested),
+		refusal("too_many_paths", "the branch has directories that are more than 2048 deep in each other"+smaller))
 	for _, c := range []struct {
 		name  string
 		lower func(t *testing.T, below int)

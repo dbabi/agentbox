@@ -12,6 +12,7 @@ import (
 	"iter"
 	"log"
 	"net"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -169,12 +170,16 @@ func (g *gitReader) ask(req map[string]any, most int) (map[string]any, error) {
 		return nil, err
 	}
 	if rep["ok"] != true {
+		if much, is := rep["tooMuch"].(string); is {
+			return nil, gitdir.TooMuch(much)
+		}
 		return nil, fmt.Errorf("%v", rep["error"])
 	}
 	return rep, nil
 }
 
-// list asks for a list page by page, and gives each its entries. It is name in the answers.
+// list asks for a list page by page, and gives each its entries. It is name in the answers. The next page starts after as many entries
+// as came, or after the last branch: one that is deleted meanwhile moves the others.
 func (g *gitReader) list(req map[string]any, name string, each func(m map[string]any) error) error {
 	for n := 0; ; {
 		req["after"] = n
@@ -194,6 +199,9 @@ func (g *gitReader) list(req map[string]any, name string, each func(m map[string
 		}
 		if n += len(page); rep["more"] != true {
 			return nil
+		}
+		if last, _ := page[len(page)-1].(map[string]any); name == "refs" {
+			req["project"], req["ref"] = last["project"], last["ref"]
 		}
 	}
 }
@@ -249,8 +257,20 @@ func (p *refPath) listCost() int { return len(p.path.text) + lineCost }
 // refChange is a refPath on the page.
 type refChange struct {
 	refPath
-	bytes int64 // of its new side, once that is read
-	again bool  // a commit's: the files have it too
+	bytes int64  // of its new side, once that is read
+	again bool   // a commit's: the files have it too
+	item  string // why it is a high-risk item, even if its text shows
+}
+
+const (
+	recodes = "can recode files at checkout"
+	oddMode = "in a form git never writes"
+)
+
+// isAttributes is whether a checkout of p's new side can take it for a .gitattributes: a link too, and on some disks one in capitals.
+func isAttributes(p *refChange) bool {
+	kind := p.mode[1] & gitdir.ModeType
+	return (kind == gitdir.ModeFile || kind == gitdir.ModeLink) && strings.EqualFold(path.Base(p.path.text), ".gitattributes")
 }
 
 // pathIn is an entry of ref.files.
@@ -303,6 +323,7 @@ type refCommit struct {
 	own       *pathChange // what it says of itself: a text that can have to go, as the diff of a file
 	ownBytes  int64
 	cut       bool // agentbox-git sent only the start of some of that
+	coded     bool // git log shows other texts than that
 	above     string
 	patch     []*pathChange
 }
@@ -390,9 +411,24 @@ func (c *refCommit) says(m map[string]any) error {
 		for line := range strings.Lines(text.text) {
 			b.WriteString("    " + escape.Text(strings.TrimSuffix(line, "\n")) + "\n")
 		}
+		if t.name == "headers" && recoded(text.text) {
+			c.coded = true
+			b.WriteString("git log reads the whole commit in the encoding above, so it can show other texts than this page\n")
+		}
 	}
 	c.own = &pathChange{text: b.String(), file: &sides{words: ownText, size: [2]int64{-1, c.ownBytes}}}
 	return nil
+}
+
+// recoded is whether a commit with these header lines names an encoding that isn't UTF-8. git goes by the first such line.
+func recoded(headers string) bool {
+	for line := range strings.Lines(headers) {
+		if name, is := strings.CutPrefix(line, "encoding "); is {
+			name = strings.TrimSuffix(name, "\n")
+			return !strings.EqualFold(name, "UTF-8") && !strings.EqualFold(name, "UTF8")
+		}
+	}
+	return false
 }
 
 // refReading is the review of a branch while it reads.
@@ -407,6 +443,7 @@ type refReading struct {
 	texts          heaviest
 
 	files, control, others  []*pathChange // of the branch against the base: all of them, and the two kinds
+	attributes              []*refChange  // each .gitattributes that the branch has and didn't change
 	log                     []*refCommit
 	hidden                  []string // lines
 	items                   int64    // that don't show in full
@@ -423,13 +460,16 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 	defer cancel()
 	why := func(err error) error { // what the review ends with because of err
 		var no *reviewRefusal
+		var much gitdir.TooMuch
 		switch {
 		case err == nil || errors.As(err, &no):
 			return err
 		case v.ctx.Err() != nil:
 			return context.Cause(v.ctx)
 		case ctx.Err() != nil:
-			return tooMuch(wsfs.TooSlow)
+			return b.tooMuch(wsfs.TooSlow)
+		case errors.As(err, &much):
+			return b.tooMuch(escaped(masked(string(much))))
 		}
 		return &reviewRefusal{"git_unavailable", escaped(masked(err.Error()))}
 	}
@@ -465,8 +505,12 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 }
 
 // tooMuch is the refusal of a branch that is too large to review.
-func tooMuch(why string) error {
-	return &reviewRefusal{"too_many_paths", "the branch " + why + ". Another commit doesn't make it smaller: if nobody needs the branch, have a task delete it"}
+func (b branch) tooMuch(why string) error {
+	way := "if nobody needs the branch, have a task delete it"
+	if b.ref == "refs/heads/main" {
+		way = "no task can delete main, so have one push what you need of it to a new repo"
+	}
+	return &reviewRefusal{"too_many_paths", "the branch " + why + ". Another commit doesn't make it smaller: " + way}
 }
 
 // call is a call about the branch's repo.
@@ -502,6 +546,8 @@ func (r *refReading) read() (err error) {
 	if r.files, err = r.between(r.base, r.oid); err != nil {
 		return err
 	}
+	// git has an empty directory where its files would be, so a comes after a.txt
+	slices.SortStableFunc(r.files, func(a, b *pathChange) int { return strings.Compare(a.rel, b.rel) })
 	if err := r.sort(); err != nil {
 		return err
 	}
@@ -522,7 +568,7 @@ func (r *refReading) read() (err error) {
 func (r *refReading) paths(from, to string, each func(p *refChange) error) error {
 	return r.g.list(r.call("ref.files", "from", from, "to", to), "files", func(m map[string]any) error {
 		if r.entries--; r.entries < 0 {
-			return tooMuch("has too many files (agentbox reads at most 2,000,000 names in all its commits)")
+			return r.tooMuch("has too many files (agentbox reads at most 2,000,000 names in all its commits)")
 		}
 		p, err := pathIn(m)
 		if err != nil {
@@ -544,7 +590,7 @@ func (r *refReading) between(from, to string) (cs []*pathChange, err error) {
 // take takes n of what the lines can count.
 func (r *refReading) take(n int) error {
 	if r.lines -= n; r.lines < 0 {
-		return tooMuch(wsfs.TooLong)
+		return r.tooMuch(wsfs.TooLong)
 	}
 	return nil
 }
@@ -554,6 +600,7 @@ func (r *refReading) take(n int) error {
 // it counts too, and a last name that is only the start of one can but make more of them control paths.
 func (r *refReading) sort() error {
 	enough := errors.New("enough")
+	changed := map[string]bool{}
 	var failed error
 	roots, err := controlpaths.RootsOf(func(yield func(string) bool) {
 		see := func(p *refChange) error {
@@ -563,19 +610,30 @@ func (r *refReading) sort() error {
 			return nil
 		}
 		for _, c := range r.files {
+			if isAttributes(c.ref) {
+				changed[c.rel] = true
+			}
 			if failed = see(c.ref); failed != nil {
 				return
 			}
 		}
 		if r.base != "" { // else these are all
-			failed = r.paths("", r.oid, see)
+			failed = r.paths("", r.oid, func(p *refChange) error {
+				if isAttributes(p) && !changed[p.path.text] {
+					r.attributes = append(r.attributes, p)
+					if err := r.take(p.listCost()); err != nil {
+						return err
+					}
+				}
+				return see(p)
+			})
 		}
 	})
 	switch {
 	case failed != nil && failed != enough:
 		return failed
 	case err != nil:
-		return tooMuch(err.Error())
+		return r.tooMuch(err.Error())
 	}
 	for _, c := range r.files {
 		if !roots.Is(c.rel) {
@@ -594,7 +652,11 @@ func (r *refReading) show(cs []*pathChange) error {
 		if err := r.look(c); err != nil {
 			return err
 		}
+		if c.words = comma(c.words, c.ref.item); c.file != nil { // whose words stay if its text has to go
+			c.file.words = comma(c.file.words, c.ref.item)
+		}
 		r.texts.take(c, func(_ *pathChange, n int) { r.lines -= n })
+		c.hidden = c.hidden || c.ref.item != ""
 		if err := r.take(c.cost() - c.ref.listCost()); err != nil {
 			return err
 		}
@@ -603,7 +665,7 @@ func (r *refReading) show(cs []*pathChange) error {
 }
 
 // inFiles is whether c, a change that a commit made, is one of the files of the branch too, both sides of it. Then the page has it
-// already, and says so. Those are in the order of their bytes.
+// already, and says so. An empty directory that took a file's name, or gave it one, comes after that file and shows again.
 func (r *refReading) inFiles(c *pathChange) bool {
 	i, found := slices.BinarySearchFunc(r.files, c.rel, func(f *pathChange, rel string) int { return strings.Compare(f.rel, rel) })
 	return found && r.files[i].ref.refPath == c.ref.refPath
@@ -637,15 +699,26 @@ func (r *refReading) look(c *pathChange) error {
 		c.verb, c.words = c.verb+",", asAbove
 		return nil
 	}
+	if p.mode[1]&gitdir.ModeOdd != 0 {
+		p.item = oddMode
+	}
+	reads := func(new gitBlob) {
+		if isAttributes(p) && new.recodes() {
+			p.item = comma(p.item, recodes)
+		}
+	}
 	for t, m := range ms {
 		switch {
 		case m == nil:
 		case m.mode.Type() == fs.ModeIrregular:
 			m.target = p.id[t]
 		case m.mode.Type() == fs.ModeSymlink:
-			b, err := r.blob(p.id[t])
+			b, err := r.blob(p.id[t], true)
 			if err != nil {
 				return err
+			}
+			if t == 1 {
+				reads(b)
 			}
 			if b.size > 0 && b.size <= maxTarget {
 				m.target = b.text
@@ -678,9 +751,12 @@ func (r *refReading) look(c *pathChange) error {
 		if m == nil || !m.mode.IsRegular() {
 			continue
 		}
-		b, err := r.blob(p.id[t])
+		b, err := r.blob(p.id[t], true)
 		if err != nil {
 			return err
+		}
+		if t == 1 {
+			reads(b)
 		}
 		c.file.size[t], c.file.sum[t], text[t] = b.size, b.sum, b.text
 		c.hidden = c.hidden || b.size > reviewFile || !utf8.ValidString(b.text)
@@ -697,7 +773,14 @@ type gitBlob struct {
 	sum, text string
 }
 
-func (r *refReading) blob(id string) (b gitBlob, err error) {
+// recodes is whether b, as a .gitattributes, can name an encoding in which a checkout writes a file: a text that means nothing on the
+// page can be plain English there. One that is too large to read can.
+func (b gitBlob) recodes() bool {
+	return b.size > reviewFile || strings.Contains(b.text, "working-tree-encoding")
+}
+
+// blob reads the blob id. Without sum there is none for one of over 1 MiB.
+func (r *refReading) blob(id string, sum bool) (b gitBlob, err error) {
 	m, err := r.g.ask(r.call("ref.blob", "oid", id), 2*maxReply)
 	if err != nil {
 		return b, err
@@ -714,7 +797,7 @@ func (r *refReading) blob(id string) (b gitBlob, err error) {
 		b.sum, b.text = string(sum[:]), string(data)
 		return b, nil
 	}
-	if b.size > min(maxSummed, r.content) {
+	if !sum || b.size > min(maxSummed, r.content) {
 		return b, nil
 	}
 	r.content -= b.size
@@ -722,11 +805,11 @@ func (r *refReading) blob(id string) (b gitBlob, err error) {
 		return b, err
 	}
 	digits, _ := m["sha256"].(string)
-	sum, err := hex.DecodeString(digits)
-	if err != nil || len(sum) != sha256.Size {
+	raw, err := hex.DecodeString(digits)
+	if err != nil || len(raw) != sha256.Size {
 		return b, notRight("sha256")
 	}
-	b.sum = string(sum)
+	b.sum = string(raw)
 	return b, nil
 }
 
@@ -746,7 +829,7 @@ func (r *refReading) readLog() error {
 		seen[last] = true
 		r.log = append(r.log, c)
 		r.texts.take(c.own, func(_ *pathChange, n int) { r.lines -= n })
-		if r.commits == 1 && parent == r.base { // it is all that the branch changed
+		if r.commits == 1 && parent == r.base && len(r.files) > 0 { // it is all that the branch changed
 			c.above += ": " + asAbove + "\n"
 			return r.take(cost(c.line+c.above) + c.own.cost())
 		}
@@ -789,6 +872,22 @@ func (r *refReading) finish() error {
 		r.diff.add(c.class == control, verb+" "+c.path())
 	}
 	r.hidden, r.items = hiddenLines(slices.Values(r.files))
+	recode := map[string]bool{} // by the id of a blob
+	for _, p := range r.attributes {
+		does, read := recode[p.id[1]]
+		if !read {
+			b, err := r.blob(p.id[1], false)
+			if err != nil {
+				return err
+			}
+			does = b.recodes()
+			recode[p.id[1]] = does
+		}
+		if does {
+			r.hidden = append(r.hidden, (&pathChange{rel: p.path.text}).line("unchanged, "+recodes))
+			r.items++
+		}
+	}
 	for _, c := range r.log {
 		var lacks []string
 		var files, bytes int64
@@ -802,6 +901,9 @@ func (r *refReading) finish() error {
 		}
 		if c.cut || c.own.hidden {
 			lacks, bytes = append(lacks, ownText), bytes+c.ownBytes
+		}
+		if c.coded {
+			lacks = append(lacks, "what git log makes of its texts")
 		}
 		if len(lacks) == 0 {
 			continue

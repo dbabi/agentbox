@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +54,7 @@ func FuzzGitDir(f *testing.F) {
 		{object("tree", file)[:60], object("commit", head+"\nhi")[:120]},                                               // cut answers
 		{object("tree", rawEntry("140000", "f", one)), object("commit", head+"x y")},                                   // an odd mode; a header with no end
 		{object("tree", rawEntry("040000", "d", one)), object("commit", strings.Replace(head, "author", "x", 1)+"\n")}, // another one
+		{object("tree", rawEntry("1000100644", "f", one)), object("commit", strings.ToUpper(head[:45])+head[45:])},     // a long one; an id in capitals
 		{strings.Repeat("ab", 32) + object("tree", long)[40:], object("commit", strings.Repeat(head, 2))},              // ids of 64 digits
 		{two + " missing\n", two + " missing\n"},
 	} {
@@ -101,7 +102,7 @@ func readObjects(t *testing.T, treeAnswer, commitAnswer string) {
 	id, _, _ := strings.Cut(treeAnswer, " ")
 	n := 0
 	err := NewObjects(io.Discard, strings.NewReader(treeAnswer)).Changes("", id, func(c Change) error {
-		if c.Path == "" || c.OldMode != 0 || c.OldID != "" || !isID(c.NewID) {
+		if c.Path.Text == "" || c.OldMode != 0 || c.OldID != "" || !isID(c.NewID) {
 			t.Fatalf("%q as new: %+v", treeAnswer, c)
 		}
 		n++
@@ -113,11 +114,16 @@ func readObjects(t *testing.T, treeAnswer, commitAnswer string) {
 		if _, e = io.ReadFull(body{o}, b); e == nil {
 			again, entries := "", 0
 			for tr := (tree{b: b, n: len(id) / 2}); ; entries++ {
+				digits, _, _ := strings.Cut(string(tr.b), " ")
 				var x treeEntry
 				if x, e = tr.next(); e != nil || x.name == "" {
 					break
 				}
-				again += rawEntry(strconv.FormatUint(uint64(x.mode), 8), x.name, x.id)
+				mode, _ := new(big.Int).SetString(digits, 8)
+				if last := new(big.Int).And(mode, big.NewInt(ModeOdd-1)); last.Uint64() != uint64(x.mode%ModeOdd) || (x.mode >= ModeOdd) != (mode.BitLen() > 16) {
+					t.Fatalf("the mode %s reads as %o", digits, x.mode)
+				}
+				again += rawEntry(digits, x.name, x.id)
 			}
 			switch {
 			case e == nil && again != string(b):
@@ -137,13 +143,13 @@ func readObjects(t *testing.T, treeAnswer, commitAnswer string) {
 		return
 	}
 	_, answer, _ := strings.Cut(commitAnswer, "\n")
-	again := "tree " + c.Tree + "\n"
+	ids := "tree " + c.Tree + "\n"
 	for _, p := range c.Parents {
-		again += "parent " + p + "\n"
+		ids += "parent " + p + "\n"
 	}
-	again += "author " + c.Author.Text + "\ncommitter " + c.Committer.Text + "\n" + c.Headers.Text
+	texts := "author " + c.Author.Text + "\ncommitter " + c.Committer.Text + "\n" + c.Headers.Text + "\n" + c.Message.Text
 	whole := !c.Author.Cut() && !c.Committer.Cut() && !c.Headers.Cut() && !c.Message.Cut() && len(c.Parents) == c.AllParents
-	if whole && !strings.HasPrefix(answer, again+"\n"+c.Message.Text) {
+	if whole && (len(answer) < len(ids) || strings.ToLower(answer[:len(ids)]) != ids || !strings.HasPrefix(answer[len(ids):], texts)) {
 		t.Fatalf("the commit %q reads as %+v", answer, c)
 	}
 }

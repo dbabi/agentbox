@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,9 +23,11 @@ func Env(extra ...string) []string {
 	return append(env, extra...)
 }
 
-// fsyncConfig is set for every git the service runs: objects and refs are on disk before git reports them written
-// (git's default syncs packs only), so a power cut can't leave a ref or object file that git wrote empty.
-var fsyncConfig = [][2]string{{"core.fsync", "committed,reference"}, {"core.fsyncMethod", "fsync"}}
+// gitConfig is set for every git the service runs. Objects and refs are on disk before git reports them written
+// (git's default syncs packs only), so a power cut can't leave a ref or object file that git wrote empty. None uses a
+// commit-graph, which git's maintenance writes after some pushes: a commit that a task dates past 2106 gives the next
+// one a wrong number there, and git then goes through a history in a wrong order (#956).
+var gitConfig = [][2]string{{"core.fsync", "committed,reference"}, {"core.fsyncMethod", "fsync"}, {"core.commitGraph", "false"}}
 
 // configEnv is kv as GIT_CONFIG_* variables, which git takes with the command line's precedence.
 func configEnv(kv [][2]string) []string {
@@ -39,7 +42,7 @@ func configEnv(kv [][2]string) []string {
 // service's own log only.
 func run(ctx context.Context, repo string, env []string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
-	env = append(configEnv(fsyncConfig), env...)
+	env = append(configEnv(gitConfig), env...)
 	c := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
 	c.Env, c.Stderr = Env(env...), &stderr
 	out, err := c.Output()
@@ -83,11 +86,20 @@ func CreateRepo(root, agent, project string) error {
 
 // Exists reports whether agent's repo project is a bare repo under root.
 func Exists(root, agent, project string) bool {
+	is, err := exists(root, agent, project)
+	return is && err == nil
+}
+
+// exists is Exists, with an error if the disk doesn't say.
+func exists(root, agent, project string) (bool, error) {
 	if !reAgent.MatchString(agent) || !ValidProject(project) {
-		return false
+		return false, nil
 	}
 	fi, err := os.Stat(filepath.Join(Repo(root, agent, project), "HEAD"))
-	return err == nil && fi.Mode().IsRegular()
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && fi.Mode().IsRegular(), err
 }
 
 // Contains reports whether some branch of repo contains oid (`git for-each-ref --contains`, §5.3): the commit came
@@ -117,7 +129,12 @@ func Tip(repo, ref string) (string, error) {
 func Tips(repo string) (map[string]string, error) { return tips(repo, "refs/") }
 
 func tips(repo, pattern string) (map[string]string, error) {
-	out, err := git(repo, "for-each-ref", "--format=%(objectname) %(refname)", pattern)
+	ctx, cancel := context.WithTimeout(context.Background(), refTime)
+	defer cancel()
+	out, err := run(ctx, repo, nil, "for-each-ref", "--format=%(objectname) %(refname)", pattern)
+	if ctx.Err() != nil {
+		err = fmt.Errorf("git for-each-ref took over %v", refTime)
+	}
 	if err != nil {
 		return nil, err
 	}

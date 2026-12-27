@@ -3,6 +3,7 @@ package gitdir
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -107,7 +108,8 @@ type Text struct {
 func (t Text) Cut() bool { return t.Size > int64(len(t.Text)) }
 
 // Commit is what a commit object holds. Author and Committer are the whole lines after these words, with the time. Headers is
-// every other line above the message, each with its LF: git log shows none of them.
+// every other line above the message, each with its LF. git log shows none of them, but it reads the whole commit in the encoding
+// that one can name.
 type Commit struct {
 	Tree              string
 	Parents           []string // MaxParents of them at most
@@ -158,18 +160,18 @@ func (o *Objects) commit(c *Commit) error {
 		return err
 	}
 	id, ok := strings.CutPrefix(line, "tree ")
-	if !ok || !isID(id) {
+	if c.Tree = strings.ToLower(id); !ok || !isID(c.Tree) { // git takes capitals too, and so does a push
 		return errors.New("it doesn't start with its tree")
 	}
 	var size int64
-	for c.Tree = id; ; c.AllParents++ {
+	for ; ; c.AllParents++ {
 		if line, size, err = o.header(); err != nil {
 			return err
 		}
 		if id, ok = strings.CutPrefix(line, "parent "); !ok {
 			break
 		}
-		if !isID(id) {
+		if id = strings.ToLower(id); !isID(id) {
 			return errors.New("a parent of it has no id")
 		}
 		if c.AllParents < MaxParents {
@@ -223,7 +225,7 @@ func Ident(line string) (who, when string) {
 	return line, ""
 }
 
-// The types of a tree's entries.
+// The types of a tree's entries. git takes any other one for a submodule, and a push gets that in.
 const (
 	ModeType = 0o170000
 	ModeDir  = 0o040000
@@ -231,6 +233,10 @@ const (
 	ModeLink = 0o120000
 	ModeRepo = 0o160000 // a submodule: the id is a commit's in another repo
 )
+
+// ModeOdd marks a mode that the tree has with more digits than git writes. git reads the last 16 bits of one of any length, which are
+// the rest of it here.
+const ModeOdd = 1 << 16
 
 // treeEntry is an entry of a tree. The zero one stands for none.
 type treeEntry struct {
@@ -263,18 +269,21 @@ func (t *tree) next() (e treeEntry, err error) {
 	bad := func(why string) (treeEntry, error) {
 		return treeEntry{}, fmt.Errorf("its entry after %q %s", t.last, why)
 	}
-	sp := bytes.IndexByte(t.b[:min(len(t.b), 7)], ' ')
-	mode, err := strconv.ParseUint(string(t.b[:max(sp, 0)]), 8, 32)
-	if err != nil || sp < 5 || t.b[0] == '0' {
-		return bad("has no mode that git writes")
+	mode, rest, _ := bytes.Cut(t.b, []byte{' '})
+	if len(mode) == 0 {
+		return bad("has no mode")
 	}
-	e.mode = uint32(mode)
-	switch e.mode & ModeType {
-	case ModeDir, ModeFile, ModeLink, ModeRepo:
-	default:
-		return bad(fmt.Sprintf("has the mode %o, which git doesn't write", e.mode))
+	var odd uint32
+	for _, c := range mode {
+		if c < '0' || c > '7' {
+			return bad("has no mode")
+		}
+		if e.mode = e.mode<<3 | uint32(c-'0'); e.mode >= ModeOdd {
+			e.mode, odd = e.mode%ModeOdd, ModeOdd
+		}
 	}
-	name, rest, nul := bytes.Cut(t.b[sp+1:], []byte{0})
+	e.mode |= odd
+	name, rest, nul := bytes.Cut(rest, []byte{0})
 	if !nul || len(rest) < t.n {
 		return bad("is cut")
 	}
@@ -293,28 +302,35 @@ func (t *tree) next() (e treeEntry, err error) {
 // Change is a path that two trees don't have alike: a file, a link or a submodule, or a directory whose name no other path
 // shows. A tree that lacks it has the mode 0 and no id.
 type Change struct {
-	Path             string
+	Path             Text // MaxPath of it at most
 	OldMode, NewMode uint32
 	OldID, NewID     string
 }
 
 const (
+	MaxPath  = 4 << 10
 	maxTrees = 64 << 20 // what a comparison holds of trees at once
 	maxDepth = 2048     // git's own bound on directories in each other (core.maxTreeDepth)
 )
+
+// TooMuch is the error of what has more than a review reads: what a branch has, in words that follow its name.
+type TooMuch string
+
+func (e TooMuch) Error() string { return string(e) }
 
 // Changes gives visit each path that the trees old and new don't have alike, sorted by path. An empty id is no tree, so all of
 // the other one's paths are new or gone. It reads a directory only if it differs, and a renamed file is one gone and one new.
 // An error of visit's ends it.
 func (o *Objects) Changes(old, new string, visit func(Change) error) error {
-	return o.changes("", [2]treeEntry{{mode: ModeDir, id: old}, {mode: ModeDir, id: new}}, 0, maxTrees, visit)
+	return o.changes(nil, [2]treeEntry{{mode: ModeDir, id: old}, {mode: ModeDir, id: new}}, 0, maxTrees, visit)
 }
 
-// changes compares one directory. dir is its path with a "/" after it, and depth is how many it is in.
-func (o *Objects) changes(dir string, dirs [2]treeEntry, depth, room int, visit func(Change) error) error {
+// changes compares one directory. dir is its path with a "/" after it, and depth is how many it is in. All that are open share one
+// array for their paths: 2048 names of 4 KiB in each other would take 8 GiB if each had its own.
+func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth, room int, visit func(Change) error) error {
 	old, new := dirs[0], dirs[1]
 	if depth > maxDepth {
-		return fmt.Errorf("directories are more than %d deep in each other", maxDepth)
+		return TooMuch(fmt.Sprintf("has directories that are more than %d deep in each other", maxDepth))
 	}
 	var trees [2]tree
 	if old.id != new.id {
@@ -327,7 +343,7 @@ func (o *Objects) changes(dir string, dirs [2]treeEntry, depth, room int, visit 
 				return err
 			}
 			if size > int64(room) {
-				return fmt.Errorf("the trees of its directories take over %d MiB", maxTrees>>20)
+				return TooMuch(fmt.Sprintf("has directories whose lists take over %d MiB", maxTrees>>20))
 			}
 			room -= int(size)
 			trees[i] = tree{b: make([]byte, size), n: len(d.id) / 2}
@@ -340,8 +356,11 @@ func (o *Objects) changes(dir string, dirs [2]treeEntry, depth, room int, visit 
 	if one := old.id == "" || new.id == ""; one { // the paths in it have its name, if there are any
 		own = old.mode|new.mode != ModeDir || len(trees[0].b)+len(trees[1].b) == 0
 	}
+	tell := func(path []byte, old, new treeEntry) error {
+		return visit(Change{Text{string(path[:min(len(path), MaxPath)]), int64(len(path))}, old.mode, new.mode, old.id, new.id})
+	}
 	if own && depth > 0 {
-		if err := visit(Change{strings.TrimSuffix(dir, "/"), old.mode, new.mode, old.id, new.id}); err != nil {
+		if err := tell(dir[:len(dir)-1], old, new); err != nil {
 			return err
 		}
 	}
@@ -373,15 +392,12 @@ func (o *Objects) changes(dir string, dirs [2]treeEntry, depth, room int, visit 
 		if pair[0] == pair[1] {
 			continue
 		}
-		p := dir + pair[0].name
-		if pair[0].name == "" {
-			p = dir + pair[1].name
-		}
+		p := append(dir, cmp.Or(pair[0].name, pair[1].name)...)
 		var err error
 		if pair[0].isDir() || pair[1].isDir() {
-			err = o.changes(p+"/", pair, depth+1, room, visit)
+			err = o.changes(append(p, '/'), pair, depth+1, room, visit)
 		} else {
-			err = visit(Change{p, pair[0].mode, pair[1].mode, pair[0].id, pair[1].id})
+			err = tell(p, pair[0], pair[1])
 		}
 		if err != nil {
 			return err
