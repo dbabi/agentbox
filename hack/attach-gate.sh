@@ -826,11 +826,12 @@ P=$(openssl rand -hex 12) S="curl -sN --unix-socket /run/ntfy/ntfy.sock http://n
 NTFY_PASSWORD=$P runuser -u _ntfy -- ntfy user --config=/etc/ntfy/server.yml add --role=admin gate </dev/null
 $S -u "gate:$P" </dev/null >/run/gate-phone & l=$!
 got() { grep -c "\"message\":\"$1" /run/gate-phone; }
-# rootd has an alert to send at that moment, and stands still until then. u is the kernel's own turn of each file system, as
-# after a failed btrfs transaction. rootd stays up, and ntfy with it
+# rootd has an alert to send at that moment, and stands still until then: it stays up, and ntfy with it. A thaw of the disk
+# drops the page that rootd holds
 R=$(systemctl show -P MainPID agentbox-rootd.service); kill -STOP "$R"
 python3 -c 'import sqlite3; c = sqlite3.connect("/var/lib/agentbox/rootd.db"); c.execute("insert into alert_outbox(title, msg, queued_at) values(\"agentbox: gate\", \"gate: queued before\", 1)"); c.commit()'
-echo u >/proc/sysrq-trigger; for i in $(seq 30); do rw || break; sleep 1; done; kill -CONT "$R"
+python3 -c 'import fcntl, os; f = os.open("/", os.O_RDONLY); [fcntl.ioctl(f, n, 0) for n in (0xC0045877, 0xC0045878)]'  # FIFREEZE, FITHAW
+hogs 40; kill -CONT "$R"
 check "#936 read-only once more within the hour, neither the box nor its firewall restarts. ntfy can store nothing: a phone that listens gets this alert and one that waited, each twice at most" '
   ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && for i in 1 2; do $A fwcheck --repair; $A os health; done >/run/gate-health; sleep 45
   cat /run/gate-health /run/gate-phone; findmnt -n -o VFS-OPTIONS,FS-OPTIONS /; again=$(got "the box.s disk turned read-only again") before=$(got "gate: queued before")
@@ -841,8 +842,8 @@ echo "fails=$fails"
 EOF
   } >"$VM/readonly-2.sh"
   guest <"$VM/readonly-2.sh"
-  # in a time namespace whose uptime is an hour longer. u made /bootpart read-only too
-  B=$(bootid); echo 'mount -o remount,rw /bootpart && unshare -T --boottime 3600 /var/lib/agentbox/current/bin/agentbox fwcheck --repair' | root >>"$LOG" 2>&1 || :
+  # in a time namespace whose uptime is an hour longer
+  B=$(bootid); echo 'unshare -T --boottime 3600 /var/lib/agentbox/current/bin/agentbox fwcheck --repair' | root >>"$LOG" 2>&1 || :
   if wait_boot "$B" 150 && echo "touch /var/tmp/gate-rw && sync -f /var/tmp/gate-rw && rm -f /var/tmp/gate-* && [ \"\$(head -1 /bootpart/agentbox/readonly-boot)\" = $B ]" | root >>"$LOG" 2>&1
   then log "PASS #936 once the hour is over, health restarts the box, and its disk takes writes again"
   else log "FAIL #936 once the hour is over, health restarts the box, and its disk takes writes again"; fi ;;
