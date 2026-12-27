@@ -240,6 +240,12 @@ func (s *Server) note(rec map[string]any) {
 	}
 }
 
+// intent is the INTENT record of the call as op opID, with args and the taint epochs that it goes by.
+func (c *ownCall) intent(opID string, args map[string]any, epochs map[string]int64) map[string]any {
+	return map[string]any{"type": "INTENT", "opId": opID, "name": c.o.Name, "agent": c.t.agent, "task": c.t.id, "chain": c.t.chain,
+		"args": ops.Classify(c.o.Args, args), "taintEpochs": epochs, "ts": time.Now().UnixMilli()}
+}
+
 // effect is the write of an op, fn, between its two audit records (§9): the INTENT, with args and the view's epochs, whose
 // ACK comes first, and the RESULT. A row of own_ops is there from before the INTENT until auditd has the RESULT, so after a
 // restart between any two steps an INTENT gets its one RESULT, which sendResults sends. fn never runs again.
@@ -261,8 +267,7 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 	if epochs == nil {
 		epochs = map[string]int64{} // no view, so the task counts as tainted already
 	}
-	err := s.audit(map[string]any{"type": "INTENT", "opId": op.ID, "name": op.Name, "agent": c.t.agent, "task": op.Task, "chain": c.t.chain,
-		"args": ops.Classify(c.o.Args, args), "taintEpochs": epochs, "ts": time.Now().UnixMilli()})
+	err := s.audit(c.intent(op.ID, args, epochs))
 	acked := err == nil
 	if acked {
 		c.opID = op.ID

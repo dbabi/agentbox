@@ -145,7 +145,7 @@ type Server struct {
 
 	mu    sync.Mutex // every request takes it, so no query of state runs while it is held
 	tasks map[string]*task
-	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
+	ends  map[string]bus.Ending // the end that a revoke or a failed start named, until the task's row has it
 
 	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
 
@@ -928,10 +928,11 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 	}
 	var first bool
 	if err := s.state.Write(context.Background(), func(tx *sql.Tx) (err error) {
-		if first, err = s.end(tx, t.id, state, ""); err != nil {
+		n, err := s.end(tx, t.id, state, "")
+		if err != nil {
 			return err
 		}
-		if first {
+		if first = n > 0; first {
 			return bus.Answered(tx, t.id, result, tainted)
 		}
 		row, err := bus.Get(tx, t.id)

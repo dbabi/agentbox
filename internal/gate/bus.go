@@ -29,6 +29,7 @@ func init() {
 	own["bus.task.send"], lookups["bus.task.send"] = busSend, findAgent
 	own["bus.task.get"], lookups["bus.task.get"] = busGet, findTask
 	own["bus.task.update"], lookups["bus.task.update"] = busUpdate, findSelf
+	own["bus.task.cancel"], lookups["bus.task.cancel"] = busCancel, findTask
 }
 
 const dayMs = 24 * 60 * 60 * 1000
@@ -45,7 +46,7 @@ func findAgent(_ *Server, t *task, args map[string]any, _ taintView) (policy.Res
 	return rs[0], nil, rs[0], nil
 }
 
-// findTask is the task that a read names.
+// findTask is the task that a read or a cancel names.
 func findTask(s *Server, t *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
 	id, _ := args["taskId"].(string)
 	r, row, err := s.busTask(t, id)
@@ -117,6 +118,12 @@ func (c *ownCall) deny(code ops.Code) *ops.Denial {
 	return &d
 }
 
+// busRefused is BUS_REFUSED of what.
+func (c *ownCall) busRefused(what string) *ops.Denial {
+	d := ops.Deny(ops.BusRefused, what, ops.Slots{Op: c.o.Name, By: "gate"})
+	return &d
+}
+
 // invalid is INVALID_ARGS for the argument at field.
 func (c *ownCall) invalid(field, expect string) *ops.Denial {
 	d := (&ops.ArgError{Field: field, Expect: expect}).Denial(c.o.Name, "gate")
@@ -164,7 +171,7 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 		return nil, c.noStore("", err)
 	}
 	if me.Ended != 0 {
-		return nil, c.deny(ops.TaskEnded)
+		return nil, c.busRefused("parent_ended")
 	}
 	args, stripped := bus.StripReserved(c.args)
 	c.args = args.(map[string]any)
@@ -211,12 +218,12 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 		Executor: executor(send.To, uid), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI, Prompt: prompt(child.TaskID),
 		State: bus.Submitted, Deadline: child.Deadline, Origin: "parent:" + t.id}
 	err = s.write(func(tx *sql.Tx) error {
-		now, err := bus.Head(tx, t.id) // the end of a task ends its children, so none may come after it
+		now, err := bus.Head(tx, t.id) // the end of a task ends the rows below it, so none may come after it
 		if err != nil {
 			return err
 		}
 		if now.Ended != 0 {
-			d = c.deny(ops.TaskEnded)
+			d = c.busRefused("parent_ended")
 		} else {
 			d = s.countWrite(tx, t, int64(len(row.Prompt)))
 		}
@@ -374,7 +381,9 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 			switch {
 			case err != nil || !ok || state == bus.Working:
 			case final:
-				ok, err = s.end(tx, t.id, state, "")
+				var n int
+				n, err = s.end(tx, t.id, state, "")
+				ok = n > 0
 			default:
 				ok, err = bus.Move(tx, t.id, me, bus.Working, state)
 			}
@@ -407,6 +416,41 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 		c.after = func(bool) { go stop() }
 	}
 	return out, nil
+}
+
+// busCancel is bus.task.cancel. The task's row ends, and each open one below it, and only then does rootd stop the task and
+// what runs below it: a child that hasn't started has only its row, and what a task says after its cancel no longer counts. A
+// cancel only takes rights away, so it waits for nobody. rootd gets the stop until it has it (stopTask). The INTENT is
+// written with the rows and goes out until auditd has it (sendResults), with no taint epochs: they would be old by then.
+func busCancel(c *ownCall) (any, *ops.Denial) {
+	s, t := c.s, c.t
+	row, ok := c.item.(*bus.Task)
+	if !ok {
+		return nil, c.deny(ops.NotFoundOrNotOwned)
+	}
+	op := bus.OwnOp{ID: ids.New(ids.Op), Name: c.o.Name, Task: t.id, Done: true}
+	op.Intent, _ = json.Marshal(c.intent(op.ID, c.args, map[string]int64{}))
+	var ended int
+	err := s.write(func(tx *sql.Tx) (err error) {
+		if ended, err = s.end(tx, row.ID, bus.Canceled, ""); err != nil {
+			return err
+		}
+		if ended == 0 {
+			return errRefused
+		}
+		return bus.PutOp(tx, op)
+	})
+	if errors.Is(err, errRefused) {
+		return nil, c.busRefused("not_cancelable")
+	}
+	if err != nil {
+		return nil, c.noStore(op.ID, err)
+	}
+	c.opID = op.ID
+	log.Printf("task %s canceled by task %s (agent %s), and %d below it: %s", row.ID, t.id, t.agent, ended-1, op.ID)
+	go s.stopTask(row.ID, bus.Canceled)
+	go s.sendResults()
+	return map[string]any{"state": "TASK_STATE_CANCELED"}, nil
 }
 
 // ignore is err, but nil for one that is not an error to its caller.

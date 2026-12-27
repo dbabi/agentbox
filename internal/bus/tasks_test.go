@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -77,7 +78,10 @@ func TestUpdatedRises(t *testing.T) {
 		{"Started", true, func(tx *sql.Tx) error { return Started(tx, "t") }},
 		{"Say", true, func(tx *sql.Tx) error { _, err := Say(tx, "t", "a#1", text(1), false); return err }},
 		{"Move", true, func(tx *sql.Tx) error { _, err := Move(tx, "t", "a#1", Working, InputRequired); return err }},
-		{"End", true, func(tx *sql.Tx) error { _, err := End(tx, "t", Failed, "deadline"); return err }},
+		{"End", true, func(tx *sql.Tx) error {
+			_, err := End(tx, "t", map[string]Ending{"t": {Failed, "deadline"}})
+			return err
+		}},
 		{"Say after the end", false, func(tx *sql.Tx) error { _, err := Say(tx, "t", "a#1", text(2), false); return err }},
 	} {
 		if err := d.Write(context.Background(), c.f); err != nil {
@@ -139,8 +143,8 @@ func TestMoveAndSay(t *testing.T) {
 	}
 	// the result of a clean task doesn't lower the taint either
 	try(true, func(tx *sql.Tx) (bool, error) {
-		ok, err := End(tx, "t", Completed, "")
-		return ok, errors.Join(err, Answered(tx, "t", Result{}, false))
+		ended, err := End(tx, "t", map[string]Ending{"t": {State: Completed}})
+		return len(ended) == 1, errors.Join(err, Answered(tx, "t", Result{}, false))
 	})
 	if got := get(t, d, "t"); !got.ResultTaint {
 		t.Error("a result lowered the taint")
@@ -201,6 +205,81 @@ func TestPair(t *testing.T) {
 	}
 	writes(mine, 100, 0)
 	writes(mine, 200, 1)
+}
+
+// #957: the end of a task ends each open task below it in the same write, as canceled with reason parent_stopped, or as the
+// caller names it. No other row changes, and the first end wins. The rows are found without reading past every prompt.
+func TestEndTree(t *testing.T) {
+	d := open(t)
+	for _, r := range [][3]string{{"root", "", Working}, {"a", "root", Working}, {"a1", "a", InputRequired}, {"a2", "a", Submitted}, {"a3", "a", Working}, {"done", "a", Working},
+		{"a11", "a1", Working}, {"a111", "a11", Submitted}, {"below done", "done", Working}, {"b", "root", Working}, {"b1", "b", Working}, {"c", "", Working}, {"c1", "c", Working}} {
+		put(t, d, Task{ID: r[0], Parent: r[1], Executor: "x#1", OriginatorKind: "agent", OriginatorID: "x#1", State: r[2], Said: text(1)})
+	}
+	const ahead = int64(1) << 42 // the clock has gone back since
+	exec(t, d, `UPDATE tasks SET updated_at = ?`, ahead)
+	exec(t, d, `UPDATE tasks SET executor = NULL, skill = 'go' WHERE id = 'a2'`) // on the board
+	exec(t, d, `UPDATE tasks SET state = 'failed', reason = 'timeout', ended_at = 5 WHERE id = 'done'`)
+	all := func() map[string]Task {
+		t.Helper()
+		ids, err := column(d.Read(), `SELECT id FROM tasks`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]Task{}
+		for _, id := range ids {
+			out[id] = get(t, d, id)
+		}
+		return out
+	}
+	end := func(task string) (ended []string) {
+		t.Helper()
+		if err := d.Write(context.Background(), func(tx *sql.Tx) (err error) {
+			ended, err = End(tx, task, map[string]Ending{task: {State: Completed}, "a3": {Failed, "deadline"}, "b1": {Failed, "deadline"}})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ended
+	}
+	stopped := Ending{Canceled, "parent_stopped"}
+	want := map[string]Ending{"a": {State: Completed}, "a1": stopped, "a2": stopped, "a3": {Failed, "deadline"}, "a11": stopped, "a111": stopped, "below done": stopped}
+	before, ended, after := all(), end("a"), all()
+	if !slices.Equal(slices.Sorted(slices.Values(ended)), slices.Sorted(maps.Keys(want))) || ended[0] != "a" {
+		t.Errorf("End says that it ended %v, want a first and the open ones below it", ended)
+	}
+	for id, r := range before {
+		if e, ok := want[id]; ok {
+			r.State, r.Reason, r.Updated, r.Ended = e.State, e.Reason, ahead+1, max(after[id].Ended, 1)
+		}
+		if !reflect.DeepEqual(after[id], r) {
+			t.Errorf("%s is %+v, want %+v", id, after[id], r)
+		}
+	}
+	for _, id := range []string{"a", "a1", "done", "none"} {
+		if ended := end(id); len(ended) != 0 {
+			t.Errorf("the end of %q, which has no open row, ended %v", id, ended)
+		}
+	}
+	if again := all(); !reflect.DeepEqual(again, after) {
+		t.Errorf("a second end changed the rows from %+v to %+v", after, again)
+	}
+	var plan strings.Builder
+	steps, err := d.Read().Query(`EXPLAIN QUERY PLAN `+openTree, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer steps.Close()
+	for steps.Next() {
+		var id, parent, unused int
+		var step string
+		if err := steps.Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(step + "\n")
+	}
+	if p := plan.String(); !strings.Contains(p, "tasks_parent (parent_id=?)") || strings.Contains(p, "SCAN tasks") {
+		t.Errorf("the rows below a task are found by\n%s", p)
+	}
 }
 
 // #33: a parent's children are the tasks that it sent, the oldest first.
