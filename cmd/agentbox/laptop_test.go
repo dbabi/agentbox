@@ -444,6 +444,7 @@ func TestLaptopPrompts(t *testing.T) {
 			"fingerprint": "SHA256:tAXFyTXI8xtDaujAEcwJslAYc9/6FKcUkd2Lw0xDhPo"})
 	pr, plain := prP()
 	normal, diff := clearP("0", "0")
+	counted, _ := clearP("3", "0")
 	risky, _ := clearP("51", "1")
 	for _, c := range []struct {
 		name  string
@@ -480,6 +481,13 @@ func TestLaptopPrompts(t *testing.T) {
 		// #949: a clear asks for the high-risk items, then for those that don't match, and for yes when there are none
 		{"taint.clear with no high-risk item: yes", normal, diff, "yes\n", true},
 		{"  ... 0", normal, diff, "0\n", false},
+		// #955: so it takes no yes once an installed package changed
+		{"taint.clear with 3 high-risk items: 3", counted, diff, "3\n", true},
+		{"  ... 2", counted, diff, "2\n", false},
+		{"  ... 03", counted, diff, "03\n", false},
+		{"  ... yes", counted, diff, "yes\n", false},
+		{"  ... an empty line", counted, diff, "\n", false},
+		{"  ... nothing", counted, diff, "", false},
 		{"taint.clear with 51 high-risk items, 1 of which doesn't match: 51, then 1", risky, diff, "51\n1\n", true},
 		{"  ... 51, then 2", risky, diff, "51\n2\n", false},
 		{"  ... only 51", risky, diff, "51\n", false},
@@ -508,6 +516,13 @@ func TestLaptopPrompts(t *testing.T) {
 		for _, pr := range d.Prompts {
 			if !strings.Contains(out, pr.Label+": ") {
 				t.Errorf("%s: no prompt %q in\n%s", c.name, pr.Label, out)
+			}
+		}
+		if c.p.Name == "taint.clear" { // #955: the report and its number are on the page
+			for _, k := range []string{"report", "highRisk"} {
+				if line := fmt.Sprintf("\nbound %s: %v\n", k, c.p.Bound[k]); !strings.Contains(out, line) {
+					t.Errorf("%s: no line %q in\n%s", c.name, line, out)
+				}
 			}
 		}
 		// no typed value is sent: pending approve's fixed words, and on its stdin only the signature over H

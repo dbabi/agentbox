@@ -219,14 +219,20 @@ func cmdEgress(args []string) error {
 // reply line, then for the P it made the laptop step, an approver's agentbox approve of its id.
 func pendingCall(req map[string]any, what string) error {
 	line, err := adminLine(req, what)
+	printReply(line)
+	return err
+}
+
+// printReply prints rootd's reply line, and the laptop step for the P that it made, if it made one.
+func printReply(line []byte) {
 	fmt.Print(printable(string(line)))
 	var rep struct {
+		OK      bool   `json:"ok"`
 		Pending string `json:"pending"`
 	}
-	if err == nil && json.Unmarshal(line, &rep) == nil && ids.Is(ids.Pending, rep.Pending) {
+	if json.Unmarshal(line, &rep) == nil && rep.OK && ids.Is(ids.Pending, rep.Pending) {
 		fmt.Printf("%s waits for an approver's signature: on the laptop, run agentbox approve %s\n", rep.Pending, rep.Pending)
 	}
-	return err
 }
 
 // adminCall sends one request on rootd-admin.sock, prints the reply line, and fails unless it says ok.

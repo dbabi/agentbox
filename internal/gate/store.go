@@ -27,16 +27,13 @@ type storePart struct {
 	sweep  func(now time.Time) error           // at the start and once a day
 }
 
-// taskEnd is how a task ended: a final state of its row, and why.
-type taskEnd struct{ state, reason string }
-
 // UseState has s keep its tasks in db, which is state.db.
 func (s *Server) UseState(db *bus.DB) error {
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(bus.Schema); return err }); err != nil {
 		return err
 	}
-	s.state, s.ends, s.stopEvery, s.endEvery, s.oweEvery, s.storeWait = db, map[string]taskEnd{}, time.Second, 30*time.Second, 10*time.Second, 10*time.Second
-	s.replyWait = 5 * time.Second
+	s.state, s.ends, s.stopEvery, s.endEvery, s.oweEvery, s.storeWait = db, map[string]bus.Ending{}, time.Second, 30*time.Second, 10*time.Second, 10*time.Second
+	s.replyWait, s.facts = 5*time.Second, make(chan struct{}, 1)
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
 			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
@@ -88,7 +85,13 @@ func (s *Server) start(t bus.Task) (map[string]any, error) {
 // open while it waits, because rootd registers the task in that time, and revokes it if the start fails. A task that rootd
 // refuses ends as start_refused. So does one with no answer, which rootd may still start: agentboxd stops it. The end that a
 // revoke names meanwhile goes into the row only after this, so no reader gets a refused start without its reason.
+//
+// A bus task that was canceled before this, or whose parent has ended, gets no task.start. This only saves rootd the work, so
+// a row that can't be read is no reason to stop here: register refuses the start of a task that has ended, however late.
 func (s *Server) launch(t bus.Task) (map[string]any, error) {
+	if row, err := bus.Head(s.state.Read(), t.ID); err == nil && row.Ended != 0 {
+		return nil, bus.ErrEnded
+	}
 	answered := make(chan struct{})
 	s.starts.Store(t.ID, answered)
 	defer func() { s.starts.Delete(t.ID); close(answered) }()
@@ -106,7 +109,7 @@ func (s *Server) launch(t bus.Task) (map[string]any, error) {
 		log.Printf("task %s (agent %s, %s) started, tainted %v, origin %s", t.ID, agent, t.CLI, r["tainted"], t.Origin)
 		return r, nil
 	}
-	s.named(t.ID, taskEnd{bus.Failed, "start_refused"})
+	s.named(t.ID, bus.Ending{State: bus.Failed, Reason: "start_refused"})
 	s.settle(t.ID, func(tx *sql.Tx) error {
 		if _, err := s.end(tx, t.ID, bus.Failed, "start_refused"); err != nil {
 			return err
@@ -130,7 +133,7 @@ func (s *Server) startTask(t bus.Task) error {
 }
 
 // named has task count as ended from now on, though its row says so only later. The first end wins.
-func (s *Server) named(task string, e taskEnd) {
+func (s *Server) named(task string, e bus.Ending) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.ends[task]; !ok {
@@ -138,22 +141,40 @@ func (s *Server) named(task string, e taskEnd) {
 	}
 }
 
-// end ends task's row in tx, and with it each store's part of the task. The first end wins. It reports false for a row
-// that was final already, and where an end was named that isn't in the row yet: that one goes in instead.
-func (s *Server) end(tx *sql.Tx, task, state, reason string) (bool, error) {
+// isNamed reports whether task counts as ended though its row doesn't say so yet.
+func (s *Server) isNamed(task string) bool {
 	s.mu.Lock()
-	first, named := s.ends[task]
-	s.mu.Unlock()
-	if named {
-		state, reason = first.state, first.reason
-	}
-	ended, err := bus.End(tx, task, state, reason)
-	for _, p := range s.parts {
-		if err == nil && ended && p.ended != nil {
-			err = p.ended(tx, task)
+	defer s.mu.Unlock()
+	_, ok := s.ends[task]
+	return ok
+}
+
+// end ends task's row in tx, each open row below it (bus.End), and each store's part of those tasks. Every end of a task goes
+// through here. The first end wins, so one that was named and isn't in its row yet goes in instead. Only a task below whose
+// start rootd hasn't answered ends with task all the same: whether that start failed isn't known yet, and a final row never
+// changes. It returns how many tasks ended, and 0 if task had ended already, by its row or by such a name.
+func (s *Server) end(tx *sql.Tx, task, state, reason string) (int, error) {
+	ends := map[string]bus.Ending{task: {State: state, Reason: reason}}
+	s.mu.Lock()
+	_, named := s.ends[task]
+	for id, e := range s.ends {
+		if _, starting := s.starts.Load(id); id == task || !starting {
+			ends[id] = e
 		}
 	}
-	return ended && !named, err
+	s.mu.Unlock()
+	ended, err := bus.End(tx, task, ends)
+	for _, id := range ended {
+		for _, p := range s.parts {
+			if err == nil && p.ended != nil {
+				err = p.ended(tx, id)
+			}
+		}
+	}
+	if named {
+		return 0, err
+	}
+	return len(ended), err
 }
 
 // eachOpen runs f on each open row that has an executor, in one transaction.
@@ -198,16 +219,16 @@ func (s *Server) settle(task string, f func(*sql.Tx) error) {
 // end counts from before the socket closes, so a post that comes to the row after that changes nothing. It is written in
 // the background: rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
 func (s *Server) revokeFor(task, reason string) bool {
-	e := taskEnd{state: bus.Failed} // failed, or no reason
+	e := bus.Ending{State: bus.Failed} // failed, or no reason
 	switch reason {
 	case "completed":
-		e.state = bus.Completed
+		e.State = bus.Completed
 	case "canceled":
-		e.state = bus.Canceled
+		e.State = bus.Canceled
 	case "parent_stopped":
-		e = taskEnd{bus.Canceled, reason}
+		e = bus.Ending{State: bus.Canceled, Reason: reason}
 	case "timeout", "deadline", "reboot":
-		e.reason = reason
+		e.Reason = reason
 	}
 	s.named(task, e)
 	had := s.revoke(task)
@@ -216,7 +237,7 @@ func (s *Server) revokeFor(task, reason string) bool {
 		if starting {
 			<-start.(chan struct{})
 		}
-		s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.state, e.reason); return err })
+		s.settle(task, func(tx *sql.Tx) error { _, err := s.end(tx, task, e.State, e.Reason); return err })
 	}()
 	return had
 }
@@ -325,8 +346,12 @@ func (s *Server) sweep(now time.Time) {
 }
 
 // retire is rootd's agent.retire{agent, n}, sent when it removes the agent: each store lets go of what it holds for it. The
-// sockets of its tasks close before, so an op that waits for auditd stores nothing afterwards (effect).
+// sockets of its tasks close before, so an op that waits for auditd stores nothing afterwards (effect). A call that waits for a
+// store runs before a later one is answered: rootd sends that one once it gave up on the first, and then a new agent may take
+// the name (#1014).
 func (s *Server) retire(agent string, n int) error {
+	s.retireMu.Lock()
+	defer s.retireMu.Unlock()
 	var open []string
 	s.mu.Lock()
 	for id, t := range s.tasks {

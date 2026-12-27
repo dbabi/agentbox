@@ -240,6 +240,12 @@ func (s *Server) note(rec map[string]any) {
 	}
 }
 
+// intent is the INTENT record of the call as op opID, with args and the taint epochs that it goes by.
+func (c *ownCall) intent(opID string, args map[string]any, epochs map[string]int64) map[string]any {
+	return map[string]any{"type": "INTENT", "opId": opID, "name": c.o.Name, "agent": c.t.agent, "task": c.t.id, "chain": c.t.chain,
+		"args": ops.Classify(c.o.Args, args), "taintEpochs": epochs, "ts": time.Now().UnixMilli()}
+}
+
 // effect is the write of an op, fn, between its two audit records (§9): the INTENT, with args and the view's epochs, whose
 // ACK comes first, and the RESULT. A row of own_ops is there from before the INTENT until auditd has the RESULT, so after a
 // restart between any two steps an INTENT gets its one RESULT, which sendResults sends. fn never runs again.
@@ -261,8 +267,7 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 	if epochs == nil {
 		epochs = map[string]int64{} // no view, so the task counts as tainted already
 	}
-	err := s.audit(map[string]any{"type": "INTENT", "opId": op.ID, "name": op.Name, "agent": c.t.agent, "task": op.Task, "chain": c.t.chain,
-		"args": ops.Classify(c.o.Args, args), "taintEpochs": epochs, "ts": time.Now().UnixMilli()})
+	err := s.audit(c.intent(op.ID, args, epochs))
 	acked := err == nil
 	if acked {
 		c.opID = op.ID
@@ -304,9 +309,14 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 func (c *ownCall) write(op *bus.OwnOp, acked bool, fn func(string, bool) (map[string]any, *ops.Denial, error)) (map[string]any, *ops.Denial, error) {
 	s, memory := c.s, isMemory(op.Name)
 	if memory {
-		s.factMu.Lock()
-		defer s.factMu.Unlock()
-		if err := s.settleFacts(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), factWait)
+		defer cancel()
+		unlock, err := s.lockFacts(ctx)
+		if err == nil {
+			defer unlock()
+			err = s.settleFacts()
+		}
+		if err != nil {
 			return nil, c.noStore(op.ID, err), nil
 		}
 	}
@@ -415,8 +425,9 @@ func (s *Server) settleFacts() error {
 }
 
 // sendResults sends the RESULT of each op that no longer runs and still has its row, the oldest first, and before it the
-// INTENT if the row holds one. Keep calls it at the start and every 10 s. A handler that leaves an INTENT in its row
-// (bus.task.cancel, #957) starts it once more when it has committed.
+// INTENT if the row holds one. Keep calls it at the start and every 10 s, and nothing else does: sendResult counts on that
+// time between two rounds. A handler that leaves an INTENT in its row (bus.task.cancel, #957) sends that row alone when it has
+// committed.
 func (s *Server) sendResults() {
 	s.resultsMu.Lock() // two rounds at a time would only send each record twice
 	defer s.resultsMu.Unlock()

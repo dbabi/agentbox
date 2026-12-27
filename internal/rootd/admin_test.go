@@ -385,7 +385,7 @@ func TestDrainAnswers(t *testing.T) {
 }
 
 // #273: a box set up wrong is a refusal, which systemd never restarts: rootd.db in another mode than WAL with
-// synchronous=FULL, and no agentbox-audit user or group, or an id of theirs past an int32.
+// synchronous=FULL and secure_delete, and no agentbox-audit user or group, or an id of theirs past an int32.
 func TestStartRefusals(t *testing.T) {
 	mem, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -394,6 +394,15 @@ func TestStartRefusals(t *testing.T) {
 	defer mem.Close()
 	if err := walFull(mem); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "journal_mode=memory") {
 		t.Fatalf("an in-memory store: %v", err)
+	}
+	// #958: one that doesn't overwrite what it deletes keeps the text of a purged fact
+	keeps, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "rootd.db")+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=secure_delete(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeps.Close()
+	if err := walFull(keeps); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "secure_delete=0") {
+		t.Fatalf("a store without secure_delete: %v", err)
 	}
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -482,7 +491,8 @@ func TestAuditExport(t *testing.T) {
 // triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
 // adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
 // adds the kernel's. #951 adds each agent's taint, once the box has an agent.
-// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed.
+// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed. #1014 adds the removed agents that
+// aren't cleaned up after yet, if there are any.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
 	if err != nil {
@@ -508,7 +518,13 @@ func TestStatusReply(t *testing.T) {
 	if _, err := accounts.Add(db, "claude", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"]) != "map[claude:unknown: auditd doesn't answer]" || rep["decide"] == nil {
+	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"]) != "map[claude:unknown: auditd doesn't answer]" || rep["decide"] == nil || rep["cleanup"] != nil {
 		t.Errorf("status with an agent and no auditd: %v", rep)
+	}
+	if _, err := accounts.Retire(db, "claude", time.UnixMilli(0), func(tx *sql.Tx) error { _, err := tx.Exec(queueCleanup, "claude"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if rep := s.admin(request{Op: "status"}, peer{}); !strings.Contains(fmt.Sprint(rep["cleanup"]), "claude#1:removed 1970-01-01T00:00:00Z, but the git service") {
+		t.Errorf("status with a clean-up that isn't done: %v", rep)
 	}
 }

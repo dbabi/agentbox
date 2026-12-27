@@ -145,7 +145,7 @@ type Server struct {
 
 	mu    sync.Mutex // every request takes it, so no query of state runs while it is held
 	tasks map[string]*task
-	ends  map[string]taskEnd // the end that a revoke or a failed start named, until the task's row has it
+	ends  map[string]bus.Ending // the end that a revoke or a failed start named, until the task's row has it
 
 	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
 
@@ -161,8 +161,9 @@ type Server struct {
 
 	ownMu     sync.Mutex
 	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)
-	factMu    sync.Mutex     // the write of one op on memory, until its row says whether it wrote
+	facts     chan struct{}  // room for one: who changes facts now (lockFacts)
 	resultsMu sync.Mutex     // one round of sendResults
+	retireMu  sync.Mutex     // one agent.retire (store.go)
 	hitsMu    sync.Mutex
 	hits      map[bus.Hit]chan struct{} // the canary reports that rootd doesn't have yet (canary.go)
 	owedHits  []bus.Hit                 // those from before a restart
@@ -220,7 +221,8 @@ type task struct {
 // prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
 // task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
 // cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
-// policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed).
+// policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed); memory.list,
+// memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts (review.go).
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -237,6 +239,7 @@ func (s *Server) Control(line []byte) map[string]any {
 		Reason       string // the gate's: why rootd ended the task
 		App, UID, N  int
 		Owner        string
+		factReq
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -325,6 +328,11 @@ func (s *Server) Control(line []byte) map[string]any {
 		}
 		v := s.Speed()
 		return map[string]any{"ok": true, "known": v.Known, "slow": v.Slow, "tookMs": v.Took.Milliseconds()}
+	case "memory.list", "memory.get", "memory.counts", "memory.release", "memory.reject", "memory.purge":
+		if s.memory == nil {
+			break
+		}
+		return s.factCall(r.Call, r.Agent, r.factReq)
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -410,10 +418,7 @@ func (s *Server) register(r reg, probed bool) error {
 	if s.state != nil {
 		row := bus.Task{ID: id, Executor: executor(agent, uid), Chain: chain, Trace: r.Trace, Deadline: r.Deadline}
 		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error {
-			s.mu.Lock()
-			_, ended := s.ends[id]
-			s.mu.Unlock()
-			if ended { // rootd may come to a start only after agentboxd gave it up
+			if s.isNamed(id) { // rootd may come to a start only after agentboxd gave it up
 				return bus.ErrEnded
 			}
 			return bus.Register(tx, row)
@@ -920,10 +925,11 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 	}
 	var first bool
 	if err := s.state.Write(context.Background(), func(tx *sql.Tx) (err error) {
-		if first, err = s.end(tx, t.id, state, ""); err != nil {
+		n, err := s.end(tx, t.id, state, "")
+		if err != nil {
 			return err
 		}
-		if first {
+		if first = n > 0; first {
 			return bus.Answered(tx, t.id, result, tainted)
 		}
 		row, err := bus.Get(tx, t.id)

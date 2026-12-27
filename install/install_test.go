@@ -100,6 +100,13 @@ func TestSyncBeforeRename(t *testing.T) {
 	if !slices.IsSorted(at) {
 		t.Errorf("want sysusers, tmpfiles --create and fw load -c before daemon-reload and enable; got:\n%s", b)
 	}
+	if !slices.Contains(got, "systemctl restart systemd-journald.service") { // it reads its cap when it starts
+		t.Errorf("want journald restarted; got:\n%s", b)
+	}
+	if c, err := os.ReadFile(filepath.Join(box, "usr/lib/systemd/journald.conf.d/agentbox.conf")); err != nil ||
+		!strings.HasSuffix(string(c), "\n[Journal]\nSystemMaxUse=2G\n") {
+		t.Errorf("journald's drop-in: %q %v", c, err)
+	}
 	if !slices.Contains(got, "creds setup") { // #108: the host key rootd encrypts the brokers' credentials with in none mode
 		t.Errorf("want systemd-creds setup; got:\n%s", b)
 	}

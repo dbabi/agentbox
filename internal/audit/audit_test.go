@@ -928,6 +928,20 @@ func (b *box) recovers() {
 	b.verify()
 }
 
+// #878: once the disk took 2 s or more for a record, each ACK says how long the slowest took, so rootd can tell the person.
+func TestSlowAck(t *testing.T) {
+	b := newBox(t)
+	var took int64
+	fault(t, nil, func(*os.File) (error, bool) { b.wall, b.boot = b.wall+took, b.boot+took; return nil, false })
+	for i, x := range []struct{ took, s int64 }{{0, 0}, {1900, 0}, {3000, 3}, {0, 3}, {4000, 4}} {
+		took = x.took
+		if r := b.ok("proxy", fmt.Sprintf(`{"type":"TAINT","subject":"task:T%d","source":"s"}`, i)); r.SlowMs/1000 != x.s {
+			t.Errorf("record %d, which took %d ms: the ACK says %d", i+1, x.took, r.SlowMs)
+		}
+	}
+	b.ok("rootd", `{"ms":3000,"reason":"slow_disk","type":"ALERT"}`) // as rootd's slowDisk sends it
+}
+
 // The audit dir is agentbox-audit's: a symlink or hard link planted at a segment name must not make rootd chown,
 // chmod or chattr the file it points at.
 func TestSegmentLinkRefused(t *testing.T) {

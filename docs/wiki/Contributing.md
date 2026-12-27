@@ -1,7 +1,7 @@
 agentbox is early alpha. It is not for production use.
 Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
 No real hardware has run it yet.
-The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another are built, but no box has run one yet. Of shared memory, an agent can keep notes for its later tasks, but a box has run only the storing so far.
+The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another are built, but no box has run one yet. Of shared memory, an agent can keep notes for its later tasks, and a person decides about the ones in quarantine, but the box tests cover only the storing so far.
 
 This page covers how to set up, change, test and submit code.
 
@@ -132,12 +132,12 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/ops/`, `gen/`, `docs/ops.md`, `docs/denials.md` | The operation registry and the denial codes table. `go generate ./internal/ops` runs `opsgen/`, which writes the files made from them: `gen/`, `internal/ops/codes_gen.go`, `docs/ops.md` and `docs/denials.md`. `gen/` holds the Cedar schema, the JSON schemas and the MCP tool list. It also holds `codes.golden`, the pinned list of denial codes, which may only grow. |
 | `internal/policy/` | The Cedar policies: `default/app-d.cedar` (the default set, built into the binary), the loader with its checks, and the policy digest. |
 | `internal/bus/` | agentboxd's databases: how they open, and the table with each task's prompt, state and answer. It also has the A2A objects of a task between agents. |
-| `internal/memory/` | The facts of shared memory: their table, the limits, what a reader may get, and the search. |
+| `internal/memory/` | The facts of shared memory: their table, the limits, what a reader may get, the search, and a person's release, reject and purge. |
 | `internal/gate/`, `internal/ids/`, `internal/sockets/` | agentboxd's task gate, the `<kind>_<ULID>` ids, and the socket inventory with its generated tmpfiles.d and `.socket` units. |
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. It also measures whether the box is fast enough for the model. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
-| `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. The workspace credential scan, and the image check before every `podman load`. |
+| `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/depreport/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. `depreport/` says which installed package a changed file belongs to, and makes the report of them for a workspace review. The workspace credential scan, and the image check before every `podman load`. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
 | `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. It also [adds packages to an agent's image](Architecture.md#adding-packages-to-an-agents-image) there. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
@@ -155,7 +155,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/rootd/fetchunit/` | How rootd runs the units that download for it, and how such a unit says that its download failed, so that a mirror that is down leaves no failed unit. |
 | `internal/broker/brokertest/`, `internal/ops/opstest/`, `internal/proxy/gocache/goproxytest/`, `internal/sshsig/sshsigtest/`, `internal/webauthn/webauthntest/` | Test helpers for the unit tests and some gates. No release ships them. They hold request bodies for the brokers, a fake `proxy.golang.org` and `sum.golang.org`, an SSH signer and a software passkey. `opstest/` checks every reply an agent gets in rootd's and the gate's tests, and fails one that shows an app's account, uid, port or sub-id. |
 | `apt/` | The release's apt config for the OS planner and the build: `apt.conf`, `preferences`, a `sources.list` for each architecture, and the keyrings of the Ubuntu archive and Tailscale's repository. |
-| `sysusers.d/`, `tmpfiles.d/` | The service users and runtime directories the release installs under `/usr/lib`. |
+| `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories. The release installs them under `/usr/lib`. |
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
 | `systemd/` | The units in the release: health and reconcile, accounts, the firewall, and auditd, rootd and agentboxd with their sockets. The proxy, the keys broker and the git service, with their sockets. The phone's approval page, and the relay for the phone's ntfy requests. The local LLM's two instances with their proxies, and the model fetch. The nightly maintenance timer. The agent stand-in the gates use. |
 | `git-hooks/` | The pre-receive hook of the box's local git repos. It runs `agentbox git-hook pre-receive`. |
@@ -203,6 +203,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `laptop.go` | `approve`, and the laptop's side of `passkey confirm` and `audit verify --heads` |
 | `phone.go` | `phone` and `ntfy` |
 | `approvald.go` | `approvald` |
+| `memory.go` | `memory` |
 | `mcp.go` | `mcp` and `ask` |
 
 | Path in `hack/` | What it does |

@@ -1260,8 +1260,11 @@ func svcCall(svc string, req map[string]any) (map[string]any, error) {
 // of its two writes of the task's row, before and after that. Its answer has to come first: else a person reads that a task
 // was refused, and it runs (#950).
 func svcWait(req map[string]any) time.Duration {
-	if req["call"] == "dispatch" || req["call"] == "setup" {
+	switch req["call"] {
+	case "dispatch", "setup":
 		return 90 * time.Second
+	case "memory.purge": // agentboxd waits a minute for its turn, and writes up to 128 MiB of facts anew (#958)
+		return 4 * time.Minute
 	}
 	return 60 * time.Second
 }
@@ -1273,13 +1276,14 @@ var svcDir = "/run/agentbox-rootd"
 // rootd's memory (#222).
 const maxReply = 1 << 20
 
-var errReplyOver = errors.New("reply over 1 MiB")
-
 // readReply reads one reply line from c, at most maxReply bytes of it.
-func readReply(c net.Conn) ([]byte, error) {
-	line, err := bufio.NewReader(io.LimitReader(c, maxReply)).ReadBytes('\n')
-	if err == io.EOF && len(line) == maxReply {
-		return nil, errReplyOver
+func readReply(c net.Conn) ([]byte, error) { return readReplyIn(c, maxReply) }
+
+// readReplyIn is readReply for a reply of at most most bytes.
+func readReplyIn(c net.Conn, most int) ([]byte, error) {
+	line, err := bufio.NewReader(io.LimitReader(c, int64(most))).ReadBytes('\n')
+	if err == io.EOF && len(line) == most {
+		return nil, fmt.Errorf("reply over %d MiB", most>>20)
 	}
 	return line, err
 }

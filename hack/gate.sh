@@ -397,6 +397,12 @@ e() { nft list set inet agentbox "$1" | tr -s ' \t\n' ' ' | grep -o 'elements = 
   [ "$(e ssh_from6)" = "elements = { fc00::/7, fe80::/10 }" ]
 EOF
 fi
+# #878: install.sh sets it in firstboot's boot, before the next check runs it again. journald says its cap when it starts
+logcap() { vm_check "$1: the system log takes at most 2 GiB" <<'EOF'
+journalctl --sync; journalctl -b -o cat -t systemd-journald | grep '^System Journal' | tail -n 1 | tee /run/logcap && grep -q 'max 2G,' /run/logcap
+EOF
+}
+logcap "firstboot's boot"
 if [ -z "$RTAG" ]; then
 vm_check "install.sh switches current/previous by rename, reruns cleanly, refuses changed content" <<EOF
 systemctl stop agentbox-firstboot.service # its retries would run install.sh at the same time
@@ -473,8 +479,19 @@ for i in $(seq 120); do [ "$(systemctl show -P ExecMainStartTimestampMonotonic a
   ! journalctl -b -u agentbox-health.service -o cat | grep -e "^agentbox: health:" -e "^agentbox: ALERT:"
 EOF
 reboot_vm
+logcap "next boot"
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
 [ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl is-active agentbox-reconcile.service)" = active ]
+EOF
+# #936: a process at its memory limit whose fsync needs a new page for the super block can leave the disk read-only
+vm_check "next boot: rootd keeps the page of the disk's super block in memory, however often root drops it" <<'EOF'
+python3 - "$(findmnt -n -v -o SOURCE /)" <<'PY'
+import ctypes, os, struct, sys
+f, r, s = os.open(sys.argv[1], os.O_RDONLY), struct.pack("2Q", 65536, 4096), ctypes.create_string_buffer(40)
+for i in range(100):
+  os.posix_fadvise(f, 65536, 4096, os.POSIX_FADV_DONTNEED)
+  if ctypes.CDLL(None).syscall(451, f, r, s, 0) or not struct.unpack("5Q", s.raw)[0]: sys.exit("dropped")  # cachestat(2)
+PY
 EOF
 vm_check "next boot: no ordering cycle, and the firewall was up before network-pre.target (#218)" <<'EOF'
 f=$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) n=$(systemctl show -P ActiveEnterTimestampMonotonic network-pre.target)

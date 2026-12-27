@@ -190,7 +190,7 @@ func TestPostAfterEnd(t *testing.T) {
 	// the same while the end that a revoke named isn't in the row yet: that end came first
 	tk := addTask(t, s, "T5")
 	s.mu.Lock()
-	s.ends["T5"] = taskEnd{bus.Failed, "deadline"}
+	s.ends["T5"] = bus.Ending{State: bus.Failed, Reason: "deadline"}
 	s.mu.Unlock()
 	if r := call(t, s, tk, post(`{"exit":0,"output":"late","outputLen":4}`)); r.Error != nil || r.Result["stopped"] != "failed" {
 		t.Errorf("a revoke first: %+v", r)
@@ -718,7 +718,13 @@ func TestRetire(t *testing.T) {
 			t.Errorf("%s: %v", bad, rep)
 		}
 	}
-	s.parts = append(s.parts, storePart{}, storePart{retire: func(string, int) error { return errors.New("no room") }})
+	s.parts = append(s.parts, storePart{}, storePart{retire: func(string, int) error {
+		if s.retireMu.TryLock() { // #1014
+			s.retireMu.Unlock()
+			t.Error("a later agent.retire can run before one that waits for a store")
+		}
+		return errors.New("no room")
+	}})
 	if rep := s.Control([]byte(`{"call":"agent.retire","agent":"gt","n":2}`)); rep["ok"] != false || rep["error"] != "no room" {
 		t.Errorf("a store that fails: %v", rep)
 	}
@@ -727,17 +733,18 @@ func TestRetire(t *testing.T) {
 	}
 }
 
-// Each store's part of a task's end runs in the transaction that ends the row, once.
+// Each store's part of a task's end runs in the transaction that ends the row, once, and for each task that ends with it (#957).
 func TestEndedParts(t *testing.T) {
 	s, _ := newServer(t, nil)
 	insert(t, s, "a")
+	insert(t, s, "b", func(r *bus.Task) { r.Parent = "a" })
 	var got []string
 	fail := true
 	s.parts = append(s.parts, storePart{ended: func(tx *sql.Tx, task string) error {
-		if r, err := bus.Get(tx, task); err != nil || r.State != bus.Failed {
+		if r, err := bus.Get(tx, task); err != nil || r.Ended == 0 {
 			t.Errorf("in ended: %+v %v", r, err)
 		}
-		if fail {
+		if fail && task == "b" {
 			return errors.New("no room")
 		}
 		got = append(got, task)
@@ -746,12 +753,12 @@ func TestEndedParts(t *testing.T) {
 	end := func() error {
 		return s.state.Write(context.Background(), func(tx *sql.Tx) error { _, err := s.end(tx, "a", bus.Failed, ""); return err })
 	}
-	if err := end(); err == nil || row(t, s, "a").State != bus.Working {
-		t.Fatalf("a part that fails: %v, and the row is %s", err, row(t, s, "a").State)
+	if err := end(); err == nil || row(t, s, "a").State != bus.Working || row(t, s, "b").State != bus.Working {
+		t.Fatalf("a part that fails: %v, and the rows are %s and %s", err, row(t, s, "a").State, row(t, s, "b").State)
 	}
-	fail = false
-	if err := errors.Join(end(), end()); err != nil || !reflect.DeepEqual(got, []string{"a"}) {
-		t.Fatalf("ended for %v (%v), want a once", got, err)
+	fail, got = false, nil
+	if err := errors.Join(end(), end()); err != nil || !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("ended for %v (%v), want a and b once", got, err)
 	}
 }
 

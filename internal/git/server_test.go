@@ -545,6 +545,113 @@ func TestAgentRetire(t *testing.T) {
 	}
 }
 
+// #1014: rootd sends agent.retire again when a call failed or gave no answer. The next call syncs what the one before it
+// moved. One that waits for the store holds off a later one, or it could run after that one's answer, when a new agent may
+// have the name.
+func TestAgentRetireAgain(t *testing.T) {
+	b := newHTTPBox(t)
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var synced []string
+	fail := errors.New("too many open files")
+	syncDir = func(dir string) error { synced = append(synced, dir); return fail }
+	_, err := b.s.retire("claude", 1)
+	if _, serr := os.Stat(filepath.Join(b.s.Root, ".retired", "claude#1", "app.git", "HEAD")); !errors.Is(err, fail) || serr != nil {
+		t.Fatalf("a move that isn't synced: %v, %v", err, serr)
+	}
+	synced, fail = nil, nil
+	if moved, err := b.s.retire("claude", 1); err != nil || moved || !slices.Equal(synced, []string{b.s.Root, filepath.Join(b.s.Root, ".retired")}) {
+		t.Errorf("the call after it: moved %v, %v, synced %q", moved, err, synced)
+	}
+
+	tx, err := b.s.store.Begin() // on the store's one connection
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits, done := b.s.store.Stats().WaitCount, make(chan error)
+	go func() { _, err := b.s.retire("claude", 1); done <- err }()
+	for b.s.store.Stats().WaitCount == waits {
+		time.Sleep(time.Millisecond)
+	}
+	if b.s.retireMu.TryLock() {
+		b.s.retireMu.Unlock()
+		t.Error("a later call can run before one that waits for the store")
+	}
+	if err := errors.Join(tx.Rollback(), <-done); err != nil {
+		t.Error(err)
+	}
+}
+
+// #1023: a push of the removed agent can still run while agent.retire moves its repos, and bring the same day, branch and commit
+// under the old name again. The next call takes them too, and leaves what the first one moved as it is.
+func TestAgentRetireLatePush(t *testing.T) {
+	b := newHTTPBox(t)
+	b.taintedPush = true
+	w := work(t, "a.txt", "a\n")
+	retire := func(moved bool) {
+		t.Helper()
+		if got, err := b.s.retire("claude", 1); err != nil || got != moved {
+			t.Fatalf("agent.retire: moved %v, %v; want %v", got, err, moved)
+		}
+	}
+	rows := func(name string) (l []string) {
+		t.Helper()
+		q, err := b.s.store.Query(`SELECT 'pushed '||bytes FROM push_days WHERE agent=?1 UNION ALL SELECT repo||' '||ref||' '||since FROM tainted_refs WHERE repo=?1||'/app'
+			UNION ALL SELECT repo||' '||oid||' '||task||' '||since FROM tainted_commits WHERE repo=?1||'/app'`, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.Close()
+		for q.Next() {
+			l = append(l, "")
+			if err := q.Scan(&l[len(l)-1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := q.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	var first []string
+	for i := range 3 {
+		if i > 0 {
+			testRepo(t, b.s.Root, "claude", "app")
+		}
+		if out, err := gitTry(w, nil, "push", b.url+"/app", "HEAD:refs/heads/agent/claude/x"); err != nil {
+			t.Fatalf("push: %v\n%s", err, out)
+		}
+		if i == 0 {
+			first = rows("claude")
+		}
+		if _, err := b.s.store.Exec(`UPDATE push_days SET bytes=? WHERE agent='claude'`, 1<<i); err != nil {
+			t.Fatal(err)
+		}
+		retire(true)
+		retire(false)
+	}
+	if len(first) != 3 {
+		t.Fatalf("a tainted push has the rows %q", first)
+	}
+	want := []string{"pushed 7", ".retired/claude#1/" + strings.TrimPrefix(first[1], "claude/"), ".retired/claude#1/" + strings.TrimPrefix(first[2], "claude/")}
+	if got, left := rows(".retired/claude#1"), rows("claude"); !slices.Equal(got, want) || left != nil {
+		t.Errorf("the rows: %q, want %q; under the old name %q", got, want, left)
+	}
+	for _, name := range []string{"claude#1", "claude#1.2", "claude#1.3"} {
+		if out, err := gitTry(filepath.Join(b.s.Root, ".retired", name, "app.git"), nil, "rev-parse", "--verify", "refs/heads/agent/claude/x"); err != nil {
+			t.Errorf("the repo in %s: %v\n%s", name, err, out)
+		}
+	}
+
+	testRepo(t, b.s.Root, "claude", "app") // rows that can't move keep the repos
+	if _, err := b.s.store.Exec(`DROP TABLE tainted_commits`); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := b.s.retire("claude", 1); err == nil || moved || !Exists(b.s.Root, "claude", "app") {
+		t.Errorf("agent.retire with no tainted_commits: moved %v, %v", moved, err)
+	}
+}
+
 // A ref listing carries ref names and tips, and a tainted task wrote those names (§6.3, §5.3's read rule): a clean task
 // of the same agent whose listing names a live tainted ref gets read taint for it before the first byte, as a fetch of
 // its objects does. Listings are a v0 info/refs, a v2 ls-refs under a prefix that covers the ref, and a push's

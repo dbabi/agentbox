@@ -158,7 +158,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(10000)&_txlock=immediate")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=secure_delete(ON)&_pragma=busy_timeout(10000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -169,13 +169,13 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema, cleanupSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
+	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, {"alert_outbox", "unstored", "INTEGER NOT NULL DEFAULT 0"}, // #344, #936
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
 		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
 		{"pending", "notified", pendingNotified},                                                                                           // #349
@@ -237,19 +237,23 @@ func (s *server) reader() *sql.DB {
 	return s.db
 }
 
-// walFull is App. E's mode for rootd.db: WAL with synchronous=FULL. A store in another mode is set up wrong, so a
-// restart would refuse again: ErrRefused.
+// walFull is App. E's mode for rootd.db: WAL with synchronous=FULL, and secure_delete, which overwrites the text of a row
+// that ends: a purge of a fact counts on it (#958), and TestFactRowLeavesNoRest says why it is enough. A store in another
+// mode is set up wrong, so a restart would refuse again: ErrRefused.
 func walFull(db *sql.DB) error {
 	var mode string
-	var syncv int
+	var syncv, secure int
 	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
 		return err
 	}
 	if err := db.QueryRow(`PRAGMA synchronous`).Scan(&syncv); err != nil {
 		return err
 	}
-	if mode != "wal" || syncv != 2 {
-		return fmt.Errorf("rootd.db: journal_mode=%s synchronous=%d, need wal and FULL (2): %w", mode, syncv, ErrRefused)
+	if err := db.QueryRow(`PRAGMA secure_delete`).Scan(&secure); err != nil {
+		return err
+	}
+	if mode != "wal" || syncv != 2 || secure != 1 {
+		return fmt.Errorf("rootd.db: journal_mode=%s synchronous=%d secure_delete=%d, need wal, FULL (2) and ON (1): %w", mode, syncv, secure, ErrRefused)
 	}
 	return nil
 }
@@ -351,10 +355,10 @@ func Run(cfg Config) error {
 		go ob.run(ctx, alertRetry)
 		cfg.Alert, cfg.AlertClick = ob.queue, ob.queueClick
 	}
-	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) })
+	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, nil) })
 	go da.Run(ctx)
 	// the floor's DENY records of live tasks (§9, #349): one group per task, with no period, which task.stop flushes
-	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) }}
+	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, nil) }}
 	go dt.Run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
@@ -386,8 +390,7 @@ func Run(cfg Config) error {
 	}
 	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
 		rdb:      rdb,
-		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
-		denyHour: da, denyTask: dt,
+		denyHour: da, denyTask: dt, removed: make(chan struct{}, 1),
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
@@ -395,6 +398,7 @@ func Run(cfg Config) error {
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
+	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
 	s.recreateCache = s.recreateCacheStore
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
@@ -460,6 +464,7 @@ func Run(cfg Config) error {
 		go s.accept(name, ln)
 	}
 	s.ensureCreds() // before READY=1: the broker units order after rootd and load these at start
+	s.holdSuper()   // before READY=1, which each agent's and app's user manager waits for
 	if err := notify("READY=1\nSTATUS=sets match rootd.db"); err != nil {
 		return err
 	}
@@ -474,6 +479,7 @@ func Run(cfg Config) error {
 	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket and speed: ALERT model_missing, decide_off, decide_slow (#287, #31, #983)
 	go s.sweepAside()              // the trees whose removal an earlier rootd did not finish, however large
+	go s.cleanupLoop(ctx)          // what agentbox-git and agentboxd still have of a removed agent (#1014)
 	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -512,6 +518,7 @@ func Run(cfg Config) error {
 				log.Printf("timer refill: %+v", res)
 			}
 			s.refresh(ctx)
+			s.holdSuper()
 			go s.check(true)
 		}
 	}
@@ -562,8 +569,10 @@ type server struct {
 	rdb      *sql.DB // OpenReader's pool, for a task op's reads before its first write; nil: db (tests)
 	svc      *resolve.Service
 	seal     audit.Sealer
+	super    []byte // the page that holdSuper keeps in memory
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
-	audit func(map[string]any) error
+	audit    func(map[string]any) error
+	slowTold atomic.Bool // slowDisk's alert is queued, or on its way there
 	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups
 	// hourly; denyTask holds one group per live task until task.stop flushes it (#349). nil: no records (tests).
 	denyHour, denyTask *audit.Coalescer
@@ -583,6 +592,7 @@ type server struct {
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	// agentOpMu is taken before agentMu: one agent.add or agent.remove at a time also while stopRemoved lets go of agentMu
 	agentOpMu sync.Mutex
+	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
 
 	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
@@ -684,6 +694,7 @@ type server struct {
 	// app builds (build.go, #748): one lock per app, a deploy's from its Recheck through its RESULT and a reconcile's;
 	// podman runs podman as an app and stopBuilds stops an app's build units (nil: systemd-run and systemctl; tests fake them)
 	appLocks   keyLocks
+	facts      keyLocks // one lock for all decisions about facts (memory.go, #958)
 	podman     podmanRun
 	stopBuilds func(a accounts.App, start bool) error
 	// the app runtime (apprun.go): each app's start and stop count (appGen), the agentbox-admin members' uids and the
@@ -756,8 +767,10 @@ func auditQuery(sock string, rec map[string]any) (*auditReply, error) {
 	return &rep, json.Unmarshal(line, &rep)
 }
 
-// auditSend writes one record on auditd's rootd producer socket and waits for the reply: nil only on an ACK.
-func auditSend(sock string, rec map[string]any) error {
+// auditSend writes one record on auditd's rootd producer socket and waits for the reply: nil only on an ACK. slow, unless
+// it is nil, gets the time the disk took for the record if auditd says that was long: on a goroutine of its own, since
+// the alert it raises is a record too.
+func auditSend(sock string, rec map[string]any, slow func(ms int64)) error {
 	c, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
 		return err
@@ -775,6 +788,9 @@ func auditSend(sock string, rec map[string]any) error {
 	}
 	if !rep.OK {
 		return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
+	}
+	if rep.SlowMs > 0 && slow != nil {
+		go slow(rep.SlowMs)
 	}
 	return nil
 }
@@ -879,6 +895,12 @@ type request struct {
 	Policy *string `json:"policy,omitempty"`
 	// procedural.set (§8): the whole standing text
 	Body *string `json:"body,omitempty"`
+	// rootd-admin.sock memory.* (§8, #958): the fact, what to do with it and the SHA-256 of the body that the person read; after is
+	// the last fact of memory.list's page before, which takes agent and all too
+	FactID   string `json:"factId,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	BodyHash string `json:"bodyHash,omitempty"`
+	After    string `json:"after,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
 	// matched its files, the matches shaped like a canary, by SHA-256 (#420), and how many new commits it has (#136)
 	Repo    string       `json:"repo,omitempty"`
@@ -1072,18 +1094,26 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), decide's socket (#31), and each agent's taint (#951)
+		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951), and the removed agents
+		// that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 		if t := s.taintStatus(); t != nil {
 			rep["taint"] = t
+		}
+		if c := s.cleanupStatus(); c != nil {
+			rep["cleanup"] = c
 		}
 		return rep
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
-	case "file.revert", "apps.remove", "workbench.plan", "workbench.import", "workbench.setup":
+	case "memory.list":
+		return s.factList(r)
+	case "memory.get":
+		return s.factGet(r)
+	case "file.revert", "apps.remove", "workbench.plan", "workbench.import", "workbench.setup", "memory.review", "memory.purge":
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil { // the name goes into the op's P (#222)
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
@@ -1097,6 +1127,10 @@ func (s *server) admin(r request, p peer) reply {
 			return s.benchImport(r, u.Username)
 		case "workbench.setup":
 			return s.benchSetup(r, u.Username)
+		case "memory.review":
+			return s.factReview(r, u.Username)
+		case "memory.purge":
+			return s.factPurge(r, u.Username)
 		}
 		return s.fileRevert(r.ID, u.Username)
 	case "workbench.rollback":

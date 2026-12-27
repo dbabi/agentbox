@@ -31,6 +31,7 @@ import (
 	"agentbox/internal/broker"
 	"agentbox/internal/budgets"
 	"agentbox/internal/canary"
+	"agentbox/internal/gitdir"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -59,16 +60,24 @@ type Server struct {
 	Deny    func(r ops.DenyRecord) string
 	Revoked func(task string)
 
-	store  *sql.DB
-	adm    *broker.Server // the task sockets' admission (#115): peer uid, connections, head caps
-	mu     sync.Mutex
-	tasks  map[string]*task
-	spools map[string]chan struct{} // AgentSpools per agent
+	store *sql.DB
+	adm   *broker.Server // the task sockets' admission (#115): peer uid, connections, head caps
+	mu    sync.Mutex
+	tasks map[string]*task
+	// retireMu has a call of agent.retire that waits for the store run before a later one is answered. rootd sends that one
+	// once it gave up on the first, and then a new agent may take the name (#1014)
+	retireMu sync.Mutex
+	spools   map[string]chan struct{} // AgentSpools per agent
 
 	opMu    sync.Mutex
 	running map[string]bool        // the effect ops exec runs now
 	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
 	cleared map[string]*sync.Once  // each repo's clearLocks, before its first push or merge since Open
+
+	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB
+	refMu sync.Mutex
+
+	ctlIdle time.Duration // how long a connection of svc-git.sock may wait for its next call; 0 is 10 min
 }
 
 // AgentSpools is how many chunked request bodies one agent's tasks spool into git/ at once; another waits. With the
@@ -157,6 +166,12 @@ type ctlReq struct {
 	NodeID  string          `json:"nodeId"` // gh.read: the remotes row's node id
 	N       int             `json:"n"`      // agent.retire: the removed agent's N
 	Reach   bool            `json:"reach"`  // repo.check: also reachesTainted for oid (§5.3)
+	Base    string          `json:"base"`   // ref.log: without what this commit reaches
+	From    string          `json:"from"`   // ref.files: the older commit, or none
+	To      string          `json:"to"`     // ref.files: the newer one
+	After   int             `json:"after"`  // ref.log, ref.files: how many entries of the list rootd has
+	Limit   int             `json:"limit"`  // ref.log: how many commits it wants
+	Sum     bool            `json:"sum"`    // ref.blob: the SHA-256 too, of one that is too large to send
 }
 
 func ok(kv ...any) map[string]any {
@@ -167,7 +182,13 @@ func ok(kv ...any) map[string]any {
 	return m
 }
 
-func bad(err error) map[string]any { return map[string]any{"ok": false, "error": err.Error()} }
+func bad(err error) map[string]any {
+	m := map[string]any{"ok": false, "error": err.Error()}
+	if much := gitdir.TooMuch(""); errors.As(err, &much) {
+		m["tooMuch"] = string(much) // rootd says so to whoever wants to review the branch
+	}
+	return m
+}
 
 // refused is an effect GitHub or git refused: what for the task's REMOTE_REJECTED, detail for humans only. unknown is
 // a write that may have taken effect (APIError.Unknown): rootd reconciles it instead of recording a failure.
@@ -185,6 +206,13 @@ func refused(err error) map[string]any {
 
 // Control answers one line from rootd.
 func (s *Server) Control(line []byte) map[string]any {
+	var o objects
+	defer o.close()
+	return s.control(context.Background(), line, &o)
+}
+
+// control is Control for one of the lines of a connection, which share o. ctx ends with the connection.
+func (s *Server) control(ctx context.Context, line []byte, o *objects) map[string]any {
 	var r ctlReq
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -241,6 +269,8 @@ func (s *Server) Control(line []byte) map[string]any {
 		return s.reconcile(r)
 	case "gh.read":
 		return s.read(r)
+	case "ref.list", "ref.open", "ref.log", "ref.files", "ref.blob":
+		return s.refRead(ctx, r, o)
 	}
 	return bad(errors.New("unknown call"))
 }
@@ -305,39 +335,51 @@ func RetiredName(agent string, n int) string { return ".retired/" + agent + "#" 
 // retire answers agent.retire{agent, n} from rootd's agent.remove (§4.1 Removal): git/<agent> moves to RetiredName with
 // its push_days, tainted_refs and tainted_commits rows, so a new agent of the same name starts with none of them. The
 // move is synced before the rows commit: after a crash the rows still name the repos or follow them, so no repo is left
-// without its taint rows, and a second call finishes the move. moved says whether git/<agent> was there.
+// without its taint rows, and a second call finishes the move, its sync too. What a push that still ran brought under the
+// name since then goes there as well: its rows join those that are there, and its repos get a name of their own beside the
+// others, #<n>.2 (#1023). moved says whether git/<agent> was there.
 func (s *Server) retire(agent string, n int) (moved bool, err error) {
 	if !reAgent.MatchString(agent) || n < 1 || n > 999 {
 		return false, errors.New("bad agent or n")
 	}
+	s.retireMu.Lock()
+	defer s.retireMu.Unlock()
 	to := RetiredName(agent, n)
 	tx, err := s.store.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE push_days SET agent=? WHERE agent=?`, to, agent); err != nil {
+	run := func(query string, args ...any) {
+		if err == nil {
+			_, err = tx.Exec(query, args...)
+		}
+	}
+	run(`INSERT INTO push_days SELECT day_start, ?, bytes FROM push_days WHERE agent=? ON CONFLICT DO UPDATE SET bytes=bytes+excluded.bytes`, to, agent)
+	run(`DELETE FROM push_days WHERE agent=?`, agent)
+	for _, t := range []string{"tainted_refs", "tainted_commits"} { // repo is RepoName: <agent>/<project>
+		run(`UPDATE OR IGNORE `+t+` SET repo=?||substr(repo, ?) WHERE substr(repo, 1, ?)=?`, to, len(agent)+1, len(agent)+1, agent+"/")
+		run(`DELETE FROM `+t+` WHERE substr(repo, 1, ?)=?`, len(agent)+1, agent+"/")
+	}
+	if err != nil {
 		return false, err
 	}
-	for _, t := range []string{"tainted_refs", "tainted_commits"} { // repo is RepoName: <agent>/<project>
-		if _, err := tx.Exec(`UPDATE `+t+` SET repo=?||substr(repo, ?) WHERE substr(repo, 1, ?)=?`, to, len(agent)+1, len(agent)+1, agent+"/"); err != nil {
-			return false, err
-		}
-	}
 	src, dst := filepath.Join(s.Root, agent), filepath.Join(s.Root, to)
-	if _, err := os.Lstat(src); err == nil {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return false, err
-		}
-		if err := os.Rename(src, dst); err != nil {
-			return false, err
-		}
-		if err := errors.Join(syncDir(s.Root), syncDir(filepath.Dir(dst))); err != nil {
-			return false, err
-		}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return false, err
+	}
+	err = os.Rename(src, dst)
+	for i := 2; errors.Is(err, fs.ErrExist); i++ {
+		dst = filepath.Join(s.Root, to+"."+strconv.Itoa(i))
+		err = os.Rename(src, dst)
+	}
+	if err == nil {
 		moved = true
-		log.Printf("agent %s (n %d) retired: git/%s moved to git/%s", agent, n, agent, to)
+		log.Printf("agent %s (n %d) retired: git/%s moved to git/.retired/%s", agent, n, agent, filepath.Base(dst))
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err := errors.Join(syncDir(s.Root), syncDir(filepath.Dir(dst))); err != nil {
 		return false, err
 	}
 	return moved, tx.Commit()
@@ -437,6 +479,7 @@ func (s *Server) live(t *task) bool {
 // ServeControl serves svc-git.sock: one JSON line per call, uid 0 only (§2.1). An accept short of a descriptor or
 // kernel memory is retried; any other failure returns, and ends agentbox-git.
 func (s *Server) ServeControl(l net.Listener) error {
+	idle := cmp.Or(s.ctlIdle, 10*time.Minute)
 	for {
 		c, err := broker.AcceptRetry(l, "svc-git.sock")
 		if err != nil {
@@ -448,26 +491,50 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-git.sock: refused a peer that is not root")
 				return
 			}
-			br := bufio.NewReaderSize(c, 64<<10)
-			for {
-				c.SetReadDeadline(time.Now().Add(10 * time.Minute))
-				line, err := br.ReadBytes('\n')
-				if len(line) > 1<<20 {
+			var o objects
+			defer o.close()
+			c.SetReadDeadline(time.Now().Add(idle))
+			ctx, lines, hangUp := ctlLines(c)
+			defer hangUp()
+			for line := range lines {
+				c.SetReadDeadline(time.Time{}) // a call may take longer
+				b := replyLine(s.control(ctx, line, &o))
+				c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if _, err := c.Write(b); err != nil {
 					return
 				}
-				if len(bytes.TrimSpace(line)) > 0 {
-					b := replyLine(s.Control(line))
-					c.SetWriteDeadline(time.Now().Add(30 * time.Second))
-					if _, werr := c.Write(b); werr != nil {
-						return
-					}
-				}
-				if err != nil {
-					return
-				}
+				c.SetReadDeadline(time.Now().Add(idle))
 			}
 		}()
 	}
+}
+
+// ctlLines gives the lines that come on c. It reads ahead, so ctx ends as soon as the client hangs up, in the middle of a call too.
+func ctlLines(c net.Conn) (ctx context.Context, lines <-chan []byte, hangUp func()) {
+	ctx, hangUp = context.WithCancel(context.Background())
+	in := make(chan []byte)
+	go func() {
+		defer close(in)
+		defer hangUp()
+		br := bufio.NewReaderSize(c, 64<<10)
+		for {
+			line, err := br.ReadBytes('\n')
+			if len(line) > 1<<20 {
+				return
+			}
+			if len(bytes.TrimSpace(line)) > 0 {
+				select {
+				case in <- line:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ctx, in, hangUp
 }
 
 // replyLine is v as one svc-git.sock reply line: JSON with no HTML escaping. json.Marshal writes each <, > and & as
@@ -632,7 +699,7 @@ func (s *Server) handler(t *task) http.Handler {
 			{"uploadpack.allowTipSHA1InWant", "false"},
 			{"uploadpack.allowRefInWant", "false"},
 		}
-		env = append(env, configEnv(append(kv, fsyncConfig...))...)
+		env = append(env, configEnv(append(kv, gitConfig...))...)
 		// http-backend speaks the protocol the read taint below is judged by: net/http/cgi maps a Git_Protocol header to
 		// HTTP_GIT_PROTOCOL as well, and the last value set wins
 		proto := strings.Join(r.Header.Values("Git-Protocol"), ", ")
@@ -1123,7 +1190,7 @@ func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bo
 	}
 	var stderr strings.Builder
 	c := exec.Command("git", "-C", repo, "rev-list", "--stdin")
-	c.Env, c.Stdin, c.Stderr = Env(configEnv(fsyncConfig)...), strings.NewReader(in.String()), &stderr
+	c.Env, c.Stdin, c.Stderr = Env(configEnv(gitConfig)...), strings.NewReader(in.String()), &stderr
 	out, err := c.StdoutPipe()
 	if err != nil {
 		return false, err

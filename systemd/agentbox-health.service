@@ -3,7 +3,8 @@
 # checks, so a failed unit can't stop the check. Installed by the release, like the binary it runs.
 # fwcheck runs first (§6.1): on a mismatch, or a failed agentbox-firewall.service, it alerts, restarts the firewall and
 # starts the units that need it. "-": a firewall it can't repair must not keep os health from running, which then checks
-# the firewall itself, and passes no trial in a boot that needed the repair (#741).
+# the firewall itself, and passes no trial in a boot that needed the repair (#741). Both first restart a box whose disk
+# turned read-only (#936).
 [Unit]
 Description=agentbox health check
 

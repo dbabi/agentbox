@@ -24,8 +24,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/gate"
@@ -742,7 +744,9 @@ func TestPrintable(t *testing.T) {
 
 // #213: fwcheck --repair, os health and os apply send their ALERTs to ntfy's alert topic with fixed text. A keyed
 // condition goes out once, and again after alertClear. #220: one ntfy doesn't take goes in rootd.db's outbox for
-// rootd to send, which counts as sent; one that can't be queued either leaves it to the next run.
+// rootd to send, which counts as sent; one that can't be queued either leaves it to the next run. #936: ntfy sends an alert
+// that it can't store to the connected phones. It is queued too, as one that went out, and counts as sent also where it
+// can't be queued.
 func TestAlert(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "alert") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
@@ -772,24 +776,29 @@ func TestAlert(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(alertDir, "firewall")); err != nil {
 		t.Fatalf("a queued alert left the condition unmarked: %v", err)
 	}
-	d, err := rootd.OpenDB(alertDB)
-	if err != nil {
-		t.Fatal(err)
+	outbox := func(want ...string) {
+		t.Helper()
+		d, err := rootd.OpenDB(filepath.Join(dir, "rootd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		var q []string
+		rows, err := d.Query(`SELECT iif(unstored = 0, '', 'went out: ') || title || ': ' || msg FROM alert_outbox ORDER BY id`)
+		for err == nil && rows.Next() {
+			var a string
+			err = rows.Scan(&a)
+			q = append(q, a)
+		}
+		if err != nil || !slices.Equal(q, want) {
+			t.Fatalf("outbox %q, %v; want %q", q, err, want)
+		}
 	}
-	var q []string
-	rows, err := d.Query(`SELECT title || ': ' || msg FROM alert_outbox ORDER BY id`)
-	for err == nil && rows.Next() {
-		var a string
-		err = rows.Scan(&a)
-		q = append(q, a)
-	}
-	d.Close()
-	if err != nil || !slices.Equal(q, []string{"agentbox: firewall: down"}) {
-		t.Fatalf("outbox %q, %v; want the one alert", q, err)
-	}
+	outbox("agentbox: firewall: down")
 	alertClear("firewall")
 	var mu sync.Mutex
 	var got []string
+	var full atomic.Bool // ntfy can store nothing
 	l, err := net.Listen("unix", alertSock)
 	if err != nil {
 		t.Fatal(err)
@@ -798,6 +807,9 @@ func TestAlert(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		got = append(got, r.URL.Path+" "+r.Header.Get("Authorization")+" "+r.Header.Get("Title")+": "+string(b))
+		if full.Load() && r.Header.Get("Cache") != "no" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
 		mu.Unlock()
 	})}
 	go srv.Serve(l)
@@ -808,11 +820,26 @@ func TestAlert(t *testing.T) {
 	alert("", "agentbox: os apply", "discarded")
 	alertClear("firewall")
 	alert("firewall", "agentbox: firewall", "altered")
-	mu.Lock()
-	defer mu.Unlock()
+	sent := func() (g []string) { // the tries since the last call
+		mu.Lock()
+		defer mu.Unlock()
+		g, got = got, nil
+		return g
+	}
 	f, o := "/"+box+" Bearer tk_x agentbox: firewall: altered", "/"+box+" Bearer tk_x agentbox: os apply: discarded"
-	if want := []string{f, o, o, f}; !slices.Equal(got, want) {
-		t.Fatalf("sent %q, want %q", got, want)
+	if s, want := sent(), []string{f, o, o, f}; !slices.Equal(s, want) {
+		t.Fatalf("sent %q, want %q", s, want)
+	}
+	full.Store(true)
+	alertClear("firewall")
+	alert("firewall", "agentbox: firewall", "altered")
+	outbox("agentbox: firewall: down", "went out: agentbox: firewall: altered")
+	alertDB = filepath.Join(alertToken, "rootd.db")
+	alertClear("firewall")
+	alert("firewall", "agentbox: firewall", "altered")
+	alert("firewall", "agentbox: firewall", "altered") // the next health run
+	if s, want := sent(), []string{f, f, f, f}; !slices.Equal(s, want) {
+		t.Fatalf("with a full disk, sent %q, want %q", s, want)
 	}
 }
 
@@ -824,6 +851,7 @@ func TestAlert(t *testing.T) {
 // the firewall: no alert and no restart for a first boot whose reconcile fails or runs long. #741: a repair, and nothing
 // else, leaves its mark before it restarts anything.
 func TestFWCheckRepair(t *testing.T) {
+	healthStandIn(t)
 	dir := t.TempDir()
 	check, ctl, marks, sock, tok, db, done, mark := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired
 	defer func() {
@@ -919,9 +947,71 @@ func TestFWCheckRepair(t *testing.T) {
 	}
 }
 
+// #936: on a disk that turned read-only, fwcheck --repair restarts the box and neither checks nor repairs the firewall. While
+// the box stays up it repairs an altered firewall, but none that it only couldn't check, as it does on a sound disk: a repair
+// stops rootd and ntfy, which can't start again there. As a unit's ExecStartPre=, without --repair, it only checks.
+func TestFWCheckReadOnly(t *testing.T) {
+	healthStandIn(t)
+	check, ctl, mark, hooks, marks, db, repaired := fwCheck, systemctl, roMark, resolveHookDir, alertDir, alertDB, fwRepaired
+	defer func() {
+		fwCheck, systemctl, roMark, resolveHookDir, alertDir, alertDB, fwRepaired = check, ctl, mark, hooks, marks, db, repaired
+	}()
+	dir := t.TempDir()
+	roMark, resolveHookDir, alertDir = filepath.Join(dir, "readonly-boot"), filepath.Join(dir, "hooks"), filepath.Join(dir, "alerts")
+	alertDB, fwRepaired = filepath.Join(dir, "rootd.db"), filepath.Join(dir, "repaired")
+	healthReads.root = func() (bool, string, time.Duration, error) { return true, "B", time.Minute, nil }
+	healthReads.kernelLog = func() ([]byte, error) { return nil, nil }
+	checks, calls := 0, []string(nil)
+	fwCheck = func(bool) ([]string, error) { checks++; return nil, nil }
+	systemctl = func(args ...string) ([]byte, error) { calls = append(calls, args...); return nil, nil }
+	if err := cmdFWCheck(nil); err != nil || checks != 1 || calls != nil {
+		t.Errorf("without --repair: %v, %d checks, systemctl %q", err, checks, calls)
+	}
+	if err := cmdFWCheck([]string{"--repair"}); err != nil || checks != 1 || !slices.Equal(calls, []string{"reboot", "--force"}) {
+		t.Errorf("--repair: %v, %d checks, systemctl %q; want only a restart", err, checks-1, calls)
+	}
+	if err := os.WriteFile(roMark, []byte("A\n"), 0o600); err != nil { // the box restarted itself within the hour
+		t.Fatal(err)
+	}
+	systemctl = func(args ...string) ([]byte, error) {
+		if args[0] == "is-failed" {
+			return nil, errors.New("exit status 1")
+		}
+		calls = append(calls, args...)
+		return nil, nil
+	}
+	for _, c := range []struct {
+		name   string
+		ro     bool
+		bad    []string
+		err    error
+		repair bool
+	}{
+		{"as it should be", true, nil, nil, false},
+		{"not checked", true, nil, errors.New("attempt to write a readonly database"), false},
+		{"not checked on a sound disk", false, nil, errors.New("no such table: agents"), true},
+		{"altered", true, []string{"a rule is gone"}, nil, true},
+		{"altered, the rest not checked", true, []string{"a rule is gone"}, errors.New("attempt to write a readonly database"), true},
+	} {
+		calls, checks = nil, 0
+		healthReads.root = func() (bool, string, time.Duration, error) { return c.ro, "B", time.Minute, nil }
+		fwCheck = func(bool) ([]string, error) {
+			if checks++; checks > 1 { // after the repair
+				return nil, nil
+			}
+			return c.bad, c.err
+		}
+		err := cmdFWCheck([]string{"--repair"})
+		if got := slices.Contains(calls, "restart"); got != c.repair || slices.Contains(calls, "reboot") || (err != nil) != (c.err != nil && !c.repair) {
+			t.Errorf("%s: %v, systemctl %q; want a repair: %v", c.name, err, calls, c.repair)
+		}
+	}
+}
+
 // #297: fwcheck --repair alerts on a resolve hook that is not systemd's own: once while it stays, none once it is gone,
 // and again for a new one. A hook never fails fwcheck or restarts the firewall, and fwcheck without --repair skips them.
 func TestFWCheckResolveHooks(t *testing.T) {
+	healthStandIn(t)
 	dir, err := os.MkdirTemp("/tmp", "hooks") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)

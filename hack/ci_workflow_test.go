@@ -72,6 +72,27 @@ func TestCISkipGate(t *testing.T) {
 	}
 }
 
+// TestAllPackagesTimeout: go test stops a package after 10 minutes, and internal/rootd comes near that on a slow runner
+// (#1025). So each line of ci.yml and release.yml that tests every package gives it more.
+func TestAllPackagesTimeout(t *testing.T) {
+	for name, want := range map[string]int{"ci.yml": 2, "release.yml": 1} {
+		y, err := os.ReadFile("../.github/workflows/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, cmd := range regexp.MustCompile(`(?m)^ *(?:- )?run: .*\bgo test .* \./\.\.\..*$`).FindAllString(string(y), -1) {
+			n++
+			if !strings.Contains(cmd[strings.LastIndex(cmd, "go test "):], " -timeout 20m ") {
+				t.Errorf("%s tests every package with go test's own limit of 10 minutes:\n%s", name, cmd)
+			}
+		}
+		if n != want {
+			t.Errorf("%s has %d lines that test every package, want %d", name, n, want)
+		}
+	}
+}
+
 // TestRaceLeavesOutSQLite: the race run compiles modernc.org/sqlite/lib without the race detector (#937). That is sound
 // only while the package shares no code with others. A package that uses sync.Map compiles a copy of its functions, and
 // the linker keeps one copy for the whole program. If that is one without the detector, the detector no longer sees the
@@ -411,7 +432,7 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 	for _, want := range []string{
 		"          sudo mount -o loop \"$RUNNER_TEMP/review.img\" /mnt/review\n",
-		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
+		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -timeout 30m -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
 		"          for t in TestReviewTable TestReviewBounds; do\n            grep -q -- \"--- PASS: $t \" review-root.log || {",
 	} {
 		if !strings.Contains(string(ci), want) {

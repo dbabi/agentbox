@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,25 +20,38 @@ import (
 
 // alertSchema is the alert outbox (ARCHITECTURE.md §11, #220): every rootd alert, and each one fwcheck or agentbox os
 // could not send, waits here until ntfy takes it. Rows persist, so neither an ntfy restart nor a rootd one loses an alert.
-// click is the alert's Click URL for the phone, or empty (#344): ntfy.Publish sends it only for the box's own page.
+// click is the alert's Click URL for the phone, or empty (#344): ntfy.Publish sends it only for the box's own page. unstored
+// is when the alert last went out, in unix ms, if ntfy couldn't store it for a phone that wasn't connected (#936), or 0.
 const alertSchema = `CREATE TABLE IF NOT EXISTS alert_outbox(id INTEGER PRIMARY KEY, title TEXT NOT NULL, msg TEXT NOT NULL,
-  queued_at INTEGER NOT NULL, click TEXT NOT NULL DEFAULT '') STRICT;`
+  queued_at INTEGER NOT NULL, click TEXT NOT NULL DEFAULT '', unstored INTEGER NOT NULL DEFAULT 0) STRICT;`
 
 // alertMax bounds the outbox: rootd.db is control state outside 2/0, so alerts piling up while ntfy is down must not
 // eat the disk reserve. Its last alertReserve rows take only canary and firewall alerts (reserved), so a pile of other
 // alerts can't keep those out (F3.13).
 const alertMax, alertReserve = 256, 64
 
-// alertRetry is how often rootd sends the queued alerts again.
-const alertRetry = 10 * time.Second
+// alertRetry is how often rootd sends the queued alerts again, and alertStore how long after the last one that ntfy couldn't
+// store: each time a connected phone gets one of them once more (#936).
+const alertRetry, alertStore = 10 * time.Second, time.Hour
 
 // reserved reports whether an alert may take the outbox's reserve: rootd's canary hits and fwcheck's firewall alert.
 func reserved(title string) bool {
 	return strings.HasPrefix(title, "agentbox: canary, task ") || title == "agentbox: firewall"
 }
 
+// reservedRow is reserved for a row of alert_outbox, and endRow says that a row is an end alert (endAlert).
+const (
+	reservedRow = `(title LIKE 'agentbox: canary, task %' OR title = 'agentbox: firewall')`
+	endRow      = `msg LIKE '%. Commits pushed: %'`
+)
+
 // QueueAlert puts one alert in rootd.db's outbox. rootd sends it and deletes it once ntfy took it.
 func QueueAlert(db *sql.DB, title, msg string) error { return queueClick(db, title, msg, "") }
+
+// QueueUnstored is QueueAlert for an alert that has just gone out, and that ntfy couldn't store (#936).
+func QueueUnstored(db *sql.DB, title, msg string) error {
+	return queueRow(db, title, msg, "", time.Now().UnixMilli())
+}
 
 // errAlertsFull is an alert that the outbox has no room for.
 var errAlertsFull = errors.New("the alert outbox is full")
@@ -53,12 +68,26 @@ func queuePhone(tx *sql.Tx, title, msg string) error {
 
 // queueClick is QueueAlert with a Click URL for the alert, in db or the caller's transaction.
 func queueClick(db querier, title, msg, click string) error {
+	return queueRow(db, title, msg, click, 0)
+}
+
+// queueRow adds a row to the outbox. In a full one it takes the place of the alert that went out longest ago (#936), but never
+// of a canary or firewall alert.
+func queueRow(db querier, title, msg, click string, unstored int64) error {
 	limit := alertMax - alertReserve
 	if reserved(title) {
 		limit = alertMax
 	}
-	r, err := db.Exec(`INSERT INTO alert_outbox(title, msg, queued_at, click) SELECT ?, ?, ?, ? WHERE (SELECT count(*) FROM alert_outbox) < ?`,
-		title, msg, time.Now().UnixMilli(), click, limit)
+	r, err := db.Exec(`DELETE FROM alert_outbox WHERE id = (SELECT id FROM alert_outbox WHERE unstored > 0 AND NOT `+reservedRow+` ORDER BY unstored, id LIMIT 1)
+		AND (SELECT count(*) FROM alert_outbox) >= ?`, limit)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n > 0 {
+		limit = alertMax
+	}
+	r, err = db.Exec(`INSERT INTO alert_outbox(title, msg, queued_at, click, unstored) SELECT ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM alert_outbox) < ?`,
+		title, msg, time.Now().UnixMilli(), click, unstored, limit)
 	if err != nil {
 		return err
 	}
@@ -71,39 +100,50 @@ func queueClick(db querier, title, msg, click string) error {
 
 // alertWhile sends rec, an ALERT, once for as long as on holds for key (alertOnce): once it no longer does, the row that
 // says so goes, and the next time alerts again.
-func (t *tasks) alertWhile(on bool, key, title, msg string, rec map[string]any) {
+func (t *tasks) alertWhile(on bool, key, title, msg string, rec map[string]any) error {
 	if _, err := t.db.Exec(`DELETE FROM task_alerts WHERE reason=? AND NOT (? AND task=?)`, rec["reason"], on, key); err != nil {
 		log.Printf("ALERT %v: %v", rec["reason"], err)
 	}
-	if on {
-		t.alertOnce(key, title, msg, rec)
+	if !on {
+		return nil
 	}
+	return t.alertOnce(key, title, msg, rec)
 }
 
 // alertOnce sends rec, an ALERT, to auditd's outbox and an ntfy alert to its own, unless key's was sent before: its
 // task_alerts row, written with them in one transaction, says so whatever restarts meanwhile. An error leaves none of
 // them, so the next call tries again.
-func (t *tasks) alertOnce(key, title, msg string, rec map[string]any) {
+func (t *tasks) alertOnce(key, title, msg string, rec map[string]any) error {
 	first, err := t.queueOnce(key, title, msg, rec)
 	if err != nil {
 		log.Printf("ALERT %v not queued: %v", rec["reason"], err)
 	}
 	if err != nil || !first {
-		return
+		return err
 	}
 	if t.wake != nil {
 		t.wake()
 	}
 	t.drainAudit()
+	return nil
 }
 
 func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first bool, err error) {
-	tx, err := t.db.Begin()
+	return queueOnce(t.db, key, title, msg, rec, t.now(), t.alert != nil)
+}
+
+// QueueOnce is alertOnce for a command outside rootd (#936): it queues both, and rootd sends them.
+func QueueOnce(db *sql.DB, key, title, msg string, rec map[string]any) (first bool, err error) {
+	return queueOnce(db, key, title, msg, rec, time.Now().UnixMilli(), true)
+}
+
+func queueOnce(db *sql.DB, key, title, msg string, rec map[string]any, now int64, phone bool) (first bool, err error) {
+	tx, err := db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, key, rec["reason"], t.now())
+	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, key, rec["reason"], now)
 	if err != nil {
 		return false, err
 	}
@@ -114,7 +154,7 @@ func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first boo
 	if err := queueAudit(tx, rec); err != nil {
 		return false, err
 	}
-	if t.alert != nil {
+	if phone {
 		if err := queuePhone(tx, title, msg); err != nil {
 			return false, err
 		}
@@ -325,16 +365,17 @@ func (t *tasks) endHow(id, reason string) (how string, limit int64) {
 // endAlert queues the alert that task id ended (#136), in tx, the transaction that ends its row: one end is one alert,
 // whenever rootd stops. Its words are fixed, and what fills them is rootd's own: the id, the agent's name, how (endHow),
 // the new commits agentbox-git counted in the task's pushes, and its asks still open. The ends of one hour send at most
-// limit, and at most limit wait for ntfy, so none pile up while it is down. The one that reaches limit says so, and the next
-// one after it counts the ends that sent none, also in the same millisecond: a rootd restart ends every task at once. A
-// failure is only logged: no alert keeps a task from ending.
+// limit, and the outbox holds at most limit of them, so none pile up while ntfy is down. One that went out, and that ntfy
+// couldn't store (#936), keeps no new one out: it gives its place. The one that reaches limit says so, and the next one after
+// it counts the ends that sent none, also in the same millisecond: a rootd restart ends every task at once. A failure is only
+// logged: no alert keeps a task from ending.
 func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
 	var commits, sent, silent int64
 	a, _, err := asksOf(tx, id, now)
 	if err == nil {
 		err = tx.QueryRow(`SELECT commits,
 			max((SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=1 AND ended_at > ? AND ended_at <= ?),
-				(SELECT count(*) FROM alert_outbox WHERE msg LIKE '%. Commits pushed: %')),
+				(SELECT count(*) FROM alert_outbox WHERE unstored = 0 AND `+endRow+`)),
 			(SELECT count(*) FROM task_registry WHERE parent IS NULL AND alerted=0 AND task != ? AND ended_at >=
 				(SELECT max(ended_at) FROM task_registry WHERE parent IS NULL AND alerted=1))
 			FROM task_registry WHERE task=?`, now-time.Hour.Milliseconds(), now, id, id).Scan(&commits, &sent, &silent)
@@ -353,7 +394,12 @@ func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
 	if sent+1 == limit {
 		msg += fmt.Sprintf(" No more of these alerts for now: at most %d go out in an hour, and agentbox task list shows every task.", limit)
 	}
-	if err := queueClick(tx, "agentbox: task "+how, msg, ""); err != nil {
+	_, err = tx.Exec(`DELETE FROM alert_outbox WHERE unstored > 0 AND `+endRow+` AND id NOT IN
+		(SELECT id FROM alert_outbox WHERE `+endRow+` ORDER BY unstored > 0, unstored DESC LIMIT ?)`, limit-1)
+	if err == nil {
+		err = queueClick(tx, "agentbox: task "+how, msg, "")
+	}
+	if err != nil {
 		log.Printf("task %s: end alert not queued: %v", id, err)
 		return
 	}
@@ -367,7 +413,15 @@ type outbox struct {
 	db   *sql.DB
 	send func(title, msg, click string) error
 	kick chan struct{} // cap 1: a queued alert asks run for a drain now
+	// sent holds the rows, by id and queued_at, that went out and don't say so yet, because rootd.db takes no write, as on a
+	// read-only disk (#936): the row's new unstored, or alertStored
+	sent map[[2]int64]int64
+	// stored is when ntfy last stored an alert, or 0 if it couldn't store one since
+	stored int64
 }
+
+// alertStored stands in outbox.sent for an alert that ntfy has stored: its row can go.
+const alertStored = -1
 
 // queue is Config.Alert once Run started the outbox: the alert goes in rootd.db, and run sends it right away.
 func (o *outbox) queue(title, msg string) error { return o.queueClick(title, msg, "") }
@@ -390,20 +444,23 @@ func (o *outbox) wake() {
 }
 
 // drain sends each queued alert, oldest first, and deletes it once ntfy took it. One that fails stays for the next
-// drain and doesn't hold back the others. It returns the first error.
+// drain and doesn't hold back the others. One that went out isn't sent again while its row can't be deleted. One that ntfy
+// couldn't store stays for a phone that wasn't connected. All of these go out again once ntfy has stored an alert. Until then,
+// each time that none went out for alertStore, the one that went out longest ago does. It returns the first error.
 func (o *outbox) drain() error {
 	type alert struct {
-		id                int64
+		row               [2]int64 // its id, which a new row can get once this one is gone, and queued_at
+		unstored          int64
 		title, msg, click string
 	}
-	rows, err := o.db.Query(`SELECT id, title, msg, click FROM alert_outbox ORDER BY id`)
+	rows, err := o.db.Query(`SELECT id, queued_at, unstored, title, msg, click FROM alert_outbox ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	var q []alert
 	for rows.Next() {
 		var a alert
-		if err := rows.Scan(&a.id, &a.title, &a.msg, &a.click); err != nil {
+		if err := rows.Scan(&a.row[0], &a.row[1], &a.unstored, &a.title, &a.msg, &a.click); err != nil {
 			rows.Close()
 			return err
 		}
@@ -411,11 +468,39 @@ func (o *outbox) drain() error {
 	}
 	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
 	first := rows.Err()
+	if o.sent == nil {
+		o.sent = map[[2]int64]int64{}
+	}
+	var last int64 // when an alert last went out that ntfy couldn't store
+	for i, a := range q {
+		if at, ok := o.sent[a.row]; ok {
+			q[i].unstored = at
+		}
+		last = max(last, q[i].unstored)
+	}
+	// the new ones first, then the one that went out longest ago
+	slices.SortStableFunc(q, func(a, b alert) int { return cmp.Compare(a.unstored, b.unstored) })
 	for _, a := range q {
-		err := o.send(a.title, a.msg, a.click)
-		if err == nil {
-			log.Printf("alert sent: %s", a.msg)
-			_, err = o.db.Exec(`DELETE FROM alert_outbox WHERE id=?`, a.id)
+		var err error
+		if now := time.Now().UnixMilli(); a.unstored == 0 || a.unstored > 0 && (a.unstored <= o.stored || now-last >= alertStore.Milliseconds()) {
+			switch err = o.send(a.title, a.msg, a.click); {
+			case err == nil:
+				log.Printf("alert sent: %s", a.msg)
+				o.sent[a.row], o.stored = alertStored, now
+			case errors.Is(err, ntfy.ErrNotStored):
+				log.Printf("alert sent, and it stays queued: %v: %s", err, a.msg)
+				o.sent[a.row], last, o.stored = now, now, 0
+			}
+		}
+		if at, ok := o.sent[a.row]; ok {
+			if at == alertStored {
+				_, err = o.db.Exec(`DELETE FROM alert_outbox WHERE id=? AND queued_at=?`, a.row[0], a.row[1])
+			} else {
+				_, err = o.db.Exec(`UPDATE alert_outbox SET unstored=? WHERE id=? AND queued_at=?`, at, a.row[0], a.row[1])
+			}
+			if err == nil {
+				delete(o.sent, a.row)
+			}
 		}
 		if first == nil {
 			first = err

@@ -74,7 +74,7 @@ func newBusRig(t *testing.T, set ...func(*busRig)) *busRig {
 
 // serve is what the rig sets on each Server on its files.
 func (b *busRig) serve(s *Server) {
-	s.CLIs, s.stopEvery, s.endEvery = []string{"claude", "codex"}, 5*time.Millisecond, 5*time.Millisecond
+	s.CLIs, s.stopEvery = []string{"claude", "codex"}, 5*time.Millisecond
 	s.AgentIDs = func(agent string) (uint32, uint32, error) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -207,6 +207,12 @@ func (b *busRig) child(tk *task, agent, more string) *task {
 func (b *busRig) update(tk *task, id, state, more string) rpcRep {
 	b.Helper()
 	return call(b.T, b.s, tk, req("bus.task.update", `{"taskId":"`+id+`","state":"TASK_STATE_`+state+`"`+more+`}`))
+}
+
+// cancel has tk cancel task id.
+func (b *busRig) cancel(tk *task, id string) rpcRep {
+	b.Helper()
+	return call(b.T, b.s, tk, req("bus.task.cancel", `{"taskId":"`+id+`"}`))
 }
 
 // get has tk read task id, with more members of the request.
@@ -343,7 +349,8 @@ func (l *rootdLog) of(op, task string) (out []map[string]any) {
 	return out
 }
 
-// journal is what agentboxd logs while a test runs.
+// journal is what agentboxd logs while a test runs. It needs the lock: a server of an earlier test can still log, since it tries a
+// write that failed again later.
 type journal struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -355,11 +362,13 @@ func (j *journal) Write(p []byte) (int, error) {
 	return j.b.Write(p)
 }
 
-func (j *journal) has(words string) bool {
+func (j *journal) String() string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return bytes.Contains(j.b.Bytes(), []byte(words))
+	return j.b.String()
 }
+
+func (j *journal) has(words string) bool { return strings.Contains(j.String(), words) }
 
 // #33: what a start leaves in the child's row. The sender has its answer before rootd has started the child, and the fake
 // rootd calls agentboxd back from inside the start, so a lock or a transaction that is held meanwhile would hang here. Why
@@ -542,11 +551,11 @@ func TestBusSendRefused(t *testing.T) {
 	}
 	exec(t, b.s, `DELETE FROM tasks WHERE id = ?`, id)
 
-	// the end of a task ends its children, so none comes after it
+	// the end of a task ends its children, so none comes after it (#957)
 	meanwhile = func() { exec(t, b.s, `UPDATE tasks SET state = 'canceled', ended_at = 1 WHERE id = ?`, a.id) }
-	check("a sender that ends meanwhile", line(""), "TASK_ENDED gate", true)
+	check("a sender that ends meanwhile", line(""), "BUS_REFUSED{parent_ended} gate", true)
 	meanwhile = nil
-	check("a sender that has ended", line(""), "TASK_ENDED gate", false)
+	check("a sender that has ended", line(""), "BUS_REFUSED{parent_ended} gate", false)
 	if n := len(b.sent.of("task.start", "")); n != 2 {
 		t.Errorf("rootd started %d tasks, not the sender and one child", n)
 	}
@@ -755,7 +764,7 @@ func TestBusLate(t *testing.T) {
 		"its deadline is over": func(id string) {
 			exec(t, b.s, `UPDATE tasks SET deadline = ? WHERE id = ?`, time.Now().UnixMilli(), id)
 		},
-		"rootd has said how it ended": func(id string) { b.s.named(id, taskEnd{state: bus.Canceled}) },
+		"rootd has said how it ended": func(id string) { b.s.named(id, bus.Ending{State: bus.Canceled}) },
 	} {
 		x := b.child(a, "codex", "")
 		b.l.set(func(rec map[string]any, send func() error) error {
@@ -789,7 +798,7 @@ func TestBusLateTurn(t *testing.T) {
 		got := make(chan string)
 		go func() { got <- said((&busRig{T: t, s: b.s}).update(x, x.id, "WORKING", message("late"))) }()
 		synctest.Wait()
-		b.s.named(x.id, taskEnd{state: bus.Canceled}) // what a revoke does first
+		b.s.named(x.id, bus.Ending{State: bus.Canceled}) // what a revoke does first
 		x.cancel()
 		close(turn)
 		if r := <-got; r != "TASK_ENDED gate" || row(t, b.s, x.id).Said.Message != nil {
@@ -828,9 +837,9 @@ func TestBusUpdateDone(t *testing.T) {
 	reader.Wait()
 }
 
-// #33: who may read a bus task and who may update it. Each miss is the same bytes but for the denial's id, and is held to the
-// same 200 ms. The others in the same test show that no handler refuses everybody, and no reply names a task that the caller
-// didn't name, or an agent's number.
+// #33: who may read a bus task and who may update it, and #957: who may cancel it. Each miss is the same bytes but for the
+// denial's id, and is held to the same 200 ms. The others in the same test show that no handler refuses everybody, and no
+// reply names a task that the caller didn't name, or an agent's number.
 func TestBusWho(t *testing.T) {
 	b := newBusRig(t)
 	b.s.PadLog = filepath.Join(t.TempDir(), "pad.log")
@@ -839,6 +848,10 @@ func TestBusWho(t *testing.T) {
 	c := b.child(gemini, "claude", "") // what gemini asked A's agent to do
 	y := b.child(c, "codex", "")       // and what that asked codex to do: gemini is an ancestor with no right to it
 	later := b.human("claude")         // a later task of A's agent
+	k1, k2, k3 := b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", "")
+	k4, k5 := b.child(c, "codex", ""), b.child(c, "codex", "")
+	self := b.child(a, "claude", "")
+	exec(t, b.s, `UPDATE tasks SET state = 'submitted' WHERE id = ?`, k2.id)
 	b.mu.Lock()
 	b.uids["claude"] = 4 // the agent was removed, and there is a new one of its name
 	b.mu.Unlock()
@@ -889,6 +902,21 @@ func TestBusWho(t *testing.T) {
 		{"another task of its executor reads", codex, "get", x.id, "ok"},
 		{"work for another agent reads what it sent", c, "get", y.id, "ok"},
 		{"a person's task reads itself", a, "get", a.id, "ok"},
+		{"its executor cancels", x, "cancel", x.id, miss},
+		{"another task of its executor cancels", codex, "cancel", x.id, miss},
+		{"a third agent cancels", gemini, "cancel", x.id, miss},
+		{"an ancestor that didn't send it cancels", gemini, "cancel", y.id, miss},
+		{"a new agent of the sender's name cancels", fresh, "cancel", x.id, miss},
+		{"work for another agent cancels what its own agent sent", c, "cancel", x.id, miss},
+		{"a task that a person started cancels itself", a, "cancel", a.id, miss},
+		{"another agent cancels a task that a person started", codex, "cancel", a.id, miss},
+		{"a cancel of no task", a, "cancel", busItem, miss},
+		{"its sender cancels a running one", a, "cancel", k1.id, "ok"},
+		{"its sender cancels one that hasn't started", a, "cancel", k2.id, "ok"},
+		{"a later task of its sender cancels", later, "cancel", k3.id, "ok"},
+		{"work for another agent cancels what it sent", c, "cancel", k4.id, "ok"},
+		{"its agent's own task cancels what the agent sent for another", later, "cancel", k5.id, "ok"},
+		{"a task that its own agent sent cancels itself", self, "cancel", self.id, "ok"},
 	} {
 		wg.Go(func() {
 			args := `{"taskId":"` + c.id + `"}`
@@ -918,7 +946,7 @@ func TestBusWho(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if misses["update"] != 6 || misses["get"] != 10 {
+	if misses["update"] != 6 || misses["get"] != 10 || misses["cancel"] != 9 {
 		t.Errorf("there were the misses %v", misses)
 	}
 	for op, reps := range seen {
@@ -927,7 +955,7 @@ func TestBusWho(t *testing.T) {
 		}
 	}
 	pads, err := os.ReadFile(b.s.PadLog)
-	if n := bytes.Count(pads, []byte(" NOT_FOUND_OR_NOT_OWNED ")); err != nil || n != 16 {
+	if n := bytes.Count(pads, []byte(" NOT_FOUND_OR_NOT_OWNED ")); err != nil || n != 25 {
 		t.Errorf("%d misses were held to their floor (%v)", n, err)
 	}
 	for l := range strings.Lines(string(pads)) {
@@ -1908,7 +1936,7 @@ func TestBusTaskResult(t *testing.T) {
 	b.update(x, x.id, "FAILED", message("no")+artifact("why"))
 	r := ask(x.id)
 	if r.State != bus.Failed || r.Result != nil || r.Bus == nil || r.Bus.ID != x.id || !slices.Equal(texts(*r.Bus), []string{"no", "why"}) || !of(*r.Bus).Tainted ||
-		!reflect.DeepEqual(r.Children, []map[string]string{{"task": z.id, "agent": "gemini", "state": "working"}}) {
+		!reflect.DeepEqual(r.Children, []map[string]string{{"task": z.id, "agent": "gemini", "state": "canceled"}}) { // it ended with x
 		t.Errorf("a child that said why: %+v %+v", r, r.Bus)
 	}
 	b.update(y, y.id, "WORKING", artifact("so far"))
@@ -1922,8 +1950,8 @@ func TestBusTaskResult(t *testing.T) {
 	}
 }
 
-// #33: the outcomes that the tests must see for the bus's three ops. agent-outcomes.golden lists what they did see, each of
-// which passed the in-task check, so one that no test makes any more would go from it without a word.
+// #33, #957: the outcomes that the tests must see for the bus's four ops. agent-outcomes.golden lists what they did see, each
+// of which passed the in-task check, so one that no test makes any more would go from it without a word.
 func TestBusOutcomes(t *testing.T) {
 	if *update {
 		t.Skip("the golden is written after the tests")
@@ -1933,12 +1961,13 @@ func TestBusOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for op, outcomes := range map[string][]string{
-		"bus.task.send": {"ok result{deadline,taskId}", "INVALID_ARGS gate", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
+		"bus.task.send": {"ok result{deadline,taskId}", "INVALID_ARGS gate", "BUS_REFUSED{parent_ended} gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar", "NOT_FOUND_OR_NOT_OWNED floor", "BUS_REFUSED{hop} floor", "BUS_REFUSED{children} floor", "BUS_REFUSED{cycle} floor",
 			"BUS_REFUSED{deadline} floor", "BUS_REFUSED{parent_ended} floor", "ASK_CAP{task_budget} floor", "BUSY floor", "AUDIT_UNAVAILABLE floor", "AUDIT_UNAVAILABLE gate", "EFFECT_FAILED floor"},
 		"bus.task.get": {"ok result{task}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "AUDIT_UNAVAILABLE gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
 		"bus.task.update": {"ok result{state}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
+		"bus.task.cancel": {"ok result{state}", "NOT_FOUND_OR_NOT_OWNED cedar", "BUS_REFUSED{not_cancelable} gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder"},
 	} {
 		for _, o := range outcomes {
 			if !bytes.Contains(golden, []byte("\n"+op+" "+o+"\n")) {

@@ -534,12 +534,16 @@ func TestRunAsBounded(t *testing.T) {
 
 // #950: a dispatch waits longer than the 60 s that agentboxd gives task.start in it (cmd/agentbox, forwardWait) and the
 // 10 s that it gives each of its two writes to state.db (internal/gate, storeWait), so agentboxd's answer comes first. So
-// does a setup, which starts a task too (#132). Any other call to a service has 60 s.
+// does a setup, which starts a task too (#132). A purge of a fact waits up to a minute for its turn there (internal/gate, purgeWait)
+// and then writes up to 128 MiB anew (#958). Any other call to a service has 60 s.
 func TestSvcWait(t *testing.T) {
 	for _, call := range []string{"dispatch", "setup"} {
 		if d := svcWait(map[string]any{"call": call}); d < 85*time.Second {
 			t.Errorf("a %s waits %v", call, d)
 		}
+	}
+	if d := svcWait(map[string]any{"call": "memory.purge"}); d < 3*time.Minute {
+		t.Errorf("a purge waits %v", d)
 	}
 	if d := svcWait(map[string]any{"call": "revoke"}); d != time.Minute {
 		t.Errorf("a revoke waits %v", d)
@@ -583,7 +587,7 @@ func TestReplyCap(t *testing.T) {
 	}()
 	calls := map[string]func() error{
 		"svcCallFor": func() error { _, err := svcCallFor("x", map[string]any{"call": "list"}, 10*time.Second); return err },
-		"auditSend":  func() error { return auditSend(sock, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}) },
+		"auditSend":  func() error { return auditSend(sock, map[string]any{"type": "WRITER_DEL", "holder": "task:x"}, nil) },
 		"auditQuery": func() error { _, err := auditQuery(sock, map[string]any{"type": "taint.get"}); return err },
 		"auditCall":  func() error { _, err := auditCall(sock, map[string]any{"type": "op.get"}); return err },
 	}

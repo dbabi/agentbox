@@ -267,9 +267,10 @@ It works in this order:
 2. It runs that binary as `agentbox version`. The output names the release. This also proves that the binary runs on the box.
 3. It stages the release in `/var/lib/agentbox/releases/.<ver>.new` and syncs it to disk. Then it renames the directory to `/var/lib/agentbox/releases/<ver>`. So a release directory only ever appears complete.
 4. It points the `current` link at the new release. If `current` pointed at another release, the `previous` link now points there. Both links switch by rename.
-5. It copies the units to `/etc/systemd/system/`. systemd reads units before `/var/lib/agentbox` is mounted, so the copies must be on the root file system.
-6. It runs `systemctl daemon-reload`. Then it enables every shipped unit that has an `[Install]` section: the services, their sockets and the health timer. Firstboot starts them.
-7. It syncs again. A power cut then cannot leave firstboot marked done with empty unit files.
+5. It gives the system log at most 2 GiB, and restarts journald.
+6. It copies the units to `/etc/systemd/system/`. systemd reads units before `/var/lib/agentbox` is mounted, so the copies must be on the root file system.
+7. It runs `systemctl daemon-reload`. Then it enables every shipped unit that has an `[Install]` section: the services, their sockets and the health timer. Firstboot starts them.
+8. It syncs again. A power cut then cannot leave firstboot marked done with empty unit files.
 
 `install.sh` is safe to re-run. The same version with the same content changes nothing. Its package step holds service starts back with its own `/usr/sbin/policy-rc.d`, which it syncs to disk before the step starts. A run that a power cut or a kill stops there leaves that whole file, so the next run removes it and lets `dpkg --configure -a` finish the cut-off package step first. Any other `policy-rc.d` stops the package step. `install.sh` refuses the same version with different content:
 

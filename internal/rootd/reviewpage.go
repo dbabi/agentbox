@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"agentbox/internal/depreport"
 	"agentbox/internal/escape"
 	"agentbox/internal/gitdir"
 	"agentbox/internal/rootd/attach"
@@ -29,10 +30,11 @@ import (
 type class uint8
 
 const (
-	control class = iota // a control path
-	project              // any other file
-	gitLog               // a log of git's: its new lines
-	gitOwn               // any other file of git's own: only that it changed
+	control    class = iota // a control path
+	project                 // any other file
+	gitLog                  // a log of git's: its new lines
+	gitOwn                  // any other file of git's own: only that it changed
+	dependency              // a file of an installed package that is none of these (reviewdeps.go)
 )
 
 const (
@@ -46,11 +48,14 @@ type pathChange struct {
 	verb   string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
 	class  class
 	dir    bool
-	hidden bool   // the content doesn't show
-	words  string // what its line says before the path
-	more   string // lines below that: a link's target, attributes
-	text   string // and then the diff of its content
-	file   *sides // of a file, until all of its class are read
+	link   bool       // in one of the two trees
+	hidden bool       // the content doesn't show
+	words  string     // what its line says before the path
+	more   string     // lines below that: a link's target, attributes
+	text   string     // and then the diff of its content
+	file   *sides     // of a file, until all of its class are read
+	of     *group     // the package that shows it, for a dependency
+	ref    *refChange // what git has of it, in the review of a branch
 }
 
 func (c *pathChange) path() string {
@@ -95,6 +100,9 @@ func many(n int64, thing string) string {
 	if n == 1 {
 		return "1 " + thing
 	}
+	if s, y := strings.CutSuffix(thing, "y"); y {
+		thing = s + "ie"
+	}
 	return fmt.Sprintf("%d %ss", n, thing)
 }
 
@@ -103,7 +111,7 @@ type meta struct {
 	mode     fs.FileMode // with the type and the setuid, setgid and sticky bits
 	uid, gid uint32
 	links    uint64 // how many names a control path's file has, 0 for anything else
-	target   string // of a link
+	target   string // of a link, or the commit of a submodule
 	attrs    []attribute
 	held     int // bytes of attrs
 }
@@ -147,7 +155,7 @@ func said(old, new *meta, owner [2]uint32) (words, more string, moved bool) {
 	}
 	moved = old == nil || other
 	switch {
-	case kind == "link": // the mode of a link means nothing
+	case kind == "link", kind == "submodule": // whose mode means nothing
 	case moved:
 		say("mode %s", octal(new.mode))
 	case old.mode != new.mode:
@@ -224,6 +232,8 @@ func kindOf(m fs.FileMode) string {
 		return "FIFO"
 	case fs.ModeSocket:
 		return "socket"
+	case fs.ModeIrregular: // of a branch (refMode): a file system has none
+		return "submodule"
 	}
 	return "device"
 }
@@ -326,18 +336,24 @@ func (g *gitPart) lines(dir string) string {
 type reviewed struct {
 	digest                  string // S's tree digest
 	added, changed, deleted int64
-	notShown                int64
+	notShown                int64 // files whose content doesn't show
+	highRisk                int64 // the packages, and of notShown those that are in no package's part
 	moves, objects          int64
-	controlDigest           string   // "" if no control path changed
-	diff                    string   // the paths alone, for the approval
-	hidden, git             []string // lines
+	controlDigest           string           // "" if no control path changed
+	diff                    string           // the paths alone, for the approval
+	report                  string           // the SHA-256 of the dependency report
+	items                   []depreport.Item // of it
+	hidden, git, packages   []string         // lines
 	control, files, logs    []*pathChange
+	inPackages              []*pathChange
+	branches                []TaintedBranch
+	unknown                 bool // one of them can be missing
 }
 
-// finish makes the parts of the page of what the review found. digest is S's tree digest.
-func (r *reading) finish(digest string) (*reviewed, error) {
-	p := &reviewed{digest: digest}
-	var diff folded
+// finish makes the parts of the page of what the first walk found: all but the packages. digest is S's tree digest.
+func (r *reading) finish(digest string) error {
+	p, diff := &r.page, &r.paths[0]
+	p.digest = digest
 	dirs := map[string]bool{}
 	for t := range r.git {
 		for dir := range r.git[t] {
@@ -356,8 +372,8 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 			continue
 		}
 		lines := g.lines(dir)
-		if err := cmp.Or(r.l.Err(r.roots[1], dir), r.count(dir, cost(lines))); err != nil {
-			return nil, err
+		if err := cmp.Or(r.l.Err(r.roots[1], dir), r.count(cost(lines))); err != nil {
+			return err
 		}
 		p.git, p.moves, p.objects = append(p.git, lines), p.moves+g.moved(), p.objects+g.objects
 		diff.line(false, g.line(dir))
@@ -374,26 +390,14 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 		}
 		r.changes[i] = c
 	}
-	in := map[string]int64{} // how many files of a directory have no content that shows
-	for _, c := range r.changes {
-		if c.hidden {
-			in[path.Dir(c.rel)]++
-			p.notShown++
+	p.hidden, p.notShown = hiddenLines(slices.Values(r.changes))
+	for _, line := range p.hidden {
+		if err := r.count(cost(line)); err != nil {
+			return err
 		}
 	}
 	h := sha256.New()
 	for _, c := range r.changes {
-		if dir := path.Dir(c.rel); c.hidden && in[dir] > 0 {
-			line := c.line(strings.TrimSuffix(c.words, ", "+notShown))
-			if in[dir] > dirNamed {
-				line = many(in[dir], "file") + " of one directory: " + shownPath(dir) + "/\n"
-				in[dir] = 0
-			}
-			if err := r.count(c.rel, cost(line)); err != nil {
-				return nil, err
-			}
-			p.hidden = append(p.hidden, line)
-		}
 		ctl := c.class == control
 		switch {
 		case c.class == gitLog:
@@ -406,21 +410,8 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 		default:
 			p.files = append(p.files, c)
 		}
-		switch c.verb {
-		case "add":
-			p.added++
-			diff.one(c.verb, c.rel, c.dir, ctl)
-		case "delete":
-			p.deleted++
-			diff.one(c.verb, c.rel, c.dir, ctl)
-		case "change":
-			p.changed++
-			diff.line(ctl, diffLine(c.verb, c.rel, 1, 0, false))
-		default:
-			diff.line(ctl, diffLine(cmp.Or(r.turned(c.rel).String(), notCompared)+":", c.rel, 1, 0, false))
-		}
+		r.entry(diff, c)
 	}
-	p.diff = diff.text()
 	if len(p.control) > 0 {
 		for _, dir := range gits {
 			g := r.part(dir)
@@ -434,7 +425,63 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 		io.WriteString(h, digest)
 		p.controlDigest = hex.EncodeToString(h.Sum(nil))
 	}
-	return p, nil
+	return nil
+}
+
+// hiddenLines are the lines of those of cs whose content doesn't show, and how many these are. One line stands for all of a directory
+// with more than dirNamed of them for one reason.
+func hiddenLines(cs iter.Seq[*pathChange]) (lines []string, n int64) {
+	type group struct {
+		dir, item string
+		start     *pathChange // the start of a long path is alone: its directory isn't known
+	}
+	of := func(c *pathChange) group {
+		g := group{dir: path.Dir(c.rel)}
+		if c.ref != nil {
+			if g.item = c.ref.item; c.ref.path.cut() {
+				g.start = c
+			}
+		}
+		return g
+	}
+	in := map[group]int64{} // how many of them each has
+	for c := range cs {
+		if c.hidden {
+			in[of(c)]++
+			n++
+		}
+	}
+	for c := range cs {
+		g := of(c)
+		if !c.hidden || in[g] == 0 {
+			continue
+		}
+		line := c.line(strings.TrimSuffix(c.words, ", "+notShown))
+		if in[g] > dirNamed {
+			line = comma(many(in[g], "file")+" of one directory", g.item) + ": " + shownPath(g.dir) + "/\n"
+			in[g] = 0
+		}
+		lines = append(lines, line)
+	}
+	return lines, n
+}
+
+// entry counts c, and adds its path to diff, of the approval.
+func (r *reading) entry(diff *folded, c *pathChange) {
+	ctl := c.class == control
+	switch c.verb {
+	case "add":
+		r.page.added++
+		diff.one(c.verb, c.rel, c.dir, ctl)
+	case "delete":
+		r.page.deleted++
+		diff.one(c.verb, c.rel, c.dir, ctl)
+	case "change":
+		r.page.changed++
+		diff.line(ctl, diffLine(c.verb, c.rel, 1, 0, false))
+	default:
+		diff.line(ctl, diffLine(cmp.Or(r.turned(c.rel).String(), notCompared)+":", c.rel, 1, 0, false))
+	}
 }
 
 // The CLI lists the changed control paths again before it asks: the part that has them, and the start of its last line, which
@@ -444,43 +491,66 @@ const (
 	ControlsLast = "digest: " // with the 64 digits it fits in 80 columns, so no pager breaks it for a script
 )
 
-// page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out.
-func (p *reviewed) page(out func(part, text string) error) error {
-	list := func(cs []*pathChange, last string) iter.Seq[string] {
-		return func(yield func(string) bool) {
-			for _, c := range cs {
-				if !yield(c.line(c.words)+c.more) || !yield(c.text) {
-					return
-				}
-			}
-			if len(cs) > 0 {
-				yield(last)
-			}
-		}
-	}
-	n := 0 // lines of logs
-	for _, c := range p.logs {
-		n += strings.Count(c.text, "\n")
-	}
-	for _, part := range []struct {
-		name, count string
-		lines       iter.Seq[string]
-	}{
-		{notShown, ": " + many(p.notShown, "high-risk item"), slices.Values(p.hidden)},
-		{ControlPart, fmt.Sprintf(": %d", len(p.control)), list(p.control, ControlsLast+p.controlDigest+"\n")},
-		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
-		{"files", "", list(p.files, "")},
-		{"git logs", ": " + many(int64(n), "new line"), list(p.logs, "")},
-	} {
-		heading := "== " + part.name + part.count + " ==\n"
-		for s := range part.lines {
-			if err := out(part.name, heading+s); err != nil {
+// paged gives the text of each part of a page to out, whole lines at a time.
+type paged func(out func(part, text string) error) error
+
+// part is a part of a page: its name, what its heading says after that, and its lines.
+type part struct {
+	name, count string
+	lines       iter.Seq[string]
+}
+
+// inParts gives the parts to out. One with nothing in it is left out.
+func inParts(out func(part, text string) error, parts ...part) error {
+	for _, p := range parts {
+		heading := "== " + p.name + p.count + " ==\n"
+		for s := range p.lines {
+			if err := out(p.name, heading+s); err != nil {
 				return err
 			}
 			heading = ""
 		}
 	}
 	return nil
+}
+
+// changeLines are the lines of cs with their texts, and last after them if there are any.
+func changeLines(cs []*pathChange, last string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, c := range cs {
+			if !yield(c.line(c.words)+c.more) || !yield(c.text) {
+				return
+			}
+		}
+		if len(cs) > 0 {
+			yield(last)
+		}
+	}
+}
+
+func (p *reviewed) page(out func(part, text string) error) error {
+	n := 0 // lines of logs
+	for _, c := range p.logs {
+		n += strings.Count(c.text, "\n")
+	}
+	found, packages := ": 0", []string{"report " + p.report + "\n"}
+	if len(p.packages) > 0 {
+		found = fmt.Sprintf(": %d, all high-risk", len(p.packages))
+		packages = slices.Concat(packages, p.packages, []string{"no lockfile was read, so a planted file and an upgrade look the same here\n"})
+	}
+	branches := part{name: "tainted branches", count: fmt.Sprintf(": %d", len(p.branches)), lines: branchLines(p.branches, p.unknown)}
+	if p.unknown {
+		branches.count = ": unknown"
+	}
+	return inParts(out,
+		part{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
+		part{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
+		part{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
+		branches,
+		part{"dependency packages", found, slices.Values(packages)},
+		part{"files", "", changeLines(p.files, "")},
+		part{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
+		part{"files of dependency packages", "", changeLines(p.inPackages, "")})
 }
 
 // order is before as a comparison.
