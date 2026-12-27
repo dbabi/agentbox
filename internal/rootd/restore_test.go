@@ -31,20 +31,27 @@ type copyBtrfs struct {
 	mu     sync.Mutex
 	calls  []string
 	before func(call string)
+	fail   func(call string) error // what btrfs says instead of doing it
 }
 
-func (c *copyBtrfs) log(call string) {
+func (c *copyBtrfs) log(call string) error {
 	c.mu.Lock()
 	c.calls = append(c.calls, call)
-	hook := c.before
+	hook, fail := c.before, c.fail
 	c.mu.Unlock()
 	if hook != nil {
 		hook(call)
 	}
+	if fail != nil {
+		return fail(call)
+	}
+	return nil
 }
 
 func (c *copyBtrfs) Snapshot(src, dst, q string, ro bool) error {
-	c.log(fmt.Sprintf("snapshot %s %s ro=%v", filepath.Base(src), filepath.Base(dst), ro))
+	if err := c.log(fmt.Sprintf("snapshot %s %s ro=%v", filepath.Base(src), filepath.Base(dst), ro)); err != nil {
+		return err
+	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -79,7 +86,9 @@ func (c *copyBtrfs) Snapshot(src, dst, q string, ro bool) error {
 }
 
 func (c *copyBtrfs) Delete(p string) error {
-	c.log("delete " + filepath.Base(p))
+	if err := c.log("delete " + filepath.Base(p)); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(p); err != nil {
 		return err
 	}
@@ -87,7 +96,9 @@ func (c *copyBtrfs) Delete(p string) error {
 }
 
 func (c *copyBtrfs) Exchange(a, b string) error {
-	c.log("exchange " + filepath.Base(a) + " " + filepath.Base(b))
+	if err := c.log("exchange " + filepath.Base(a) + " " + filepath.Base(b)); err != nil {
+		return err
+	}
 	tmp := a + ".x"
 	if err := os.Rename(a, tmp); err != nil {
 		return err
@@ -99,8 +110,7 @@ func (c *copyBtrfs) Exchange(a, b string) error {
 }
 
 func (c *copyBtrfs) Sync(p string) error {
-	c.log("sync " + filepath.Base(p))
-	return nil
+	return c.log("sync " + filepath.Base(p))
 }
 
 // count is how many calls start with prefix.

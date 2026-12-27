@@ -1,10 +1,14 @@
 package rootd
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -655,5 +660,502 @@ func TestClearRecovery(t *testing.T) {
 				t.Errorf("the next clear: %v", rep)
 			}
 		})
+	}
+}
+
+// #910: auditd's answer to the RESULT is lost, on a socket between it and rootd. rootd can't know whether auditd took it, so it says
+// neither: the row stays executing, with its task block and its snapshot, until the next sweep asks. Then it is executed if auditd
+// cleared the workspace, and failed if the RESULT never got there. An agent's op would have ended by its own word here.
+func TestClearLostAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		took        bool
+		row, stands string
+	}{
+		{"auditd took it", true, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`},
+		{"auditd never got it", false, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`},
+	} {
+		r := newClearRig(t)
+		id, snap := r.waits(t)
+		auditd, sock := r.s.cfg.AuditSocket, auditSock(t)
+		l, err := net.Listen("unix", sock)
+		must(t, err)
+		t.Cleanup(func() { l.Close() })
+		var lost atomic.Int32
+		go func() {
+			for {
+				c1, err := l.Accept()
+				if err != nil {
+					return
+				}
+				func() {
+					defer c1.Close()
+					line, err := bufio.NewReader(c1).ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					result := strings.Contains(string(line), `"type":"RESULT"`) && strings.Contains(string(line), id)
+					if result && lost.Add(1) == 1 && !c.took {
+						return
+					}
+					c2, err := net.Dial("unix", auditd)
+					if err != nil {
+						return
+					}
+					defer c2.Close()
+					c2.Write(line)
+					answer, _ := bufio.NewReader(c2).ReadBytes('\n')
+					if !result || lost.Load() > 1 {
+						c1.Write(answer)
+					}
+				}()
+			}
+		}()
+		r.s.auditQ, r.s.cfg.AuditSocket = nil, sock
+		if rep := r.approve(t, id); rep["ok"] != false || rep["state"] != "executing" || lost.Load() != 1 {
+			t.Errorf("%s: %v, %d answers are lost", c.name, rep, lost.Load())
+		}
+		if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || !exists(filepath.Join(r.snaps, snap)) {
+			t.Errorf("%s: before the sweep the row is %s, the block %q", c.name, state, r.block())
+		}
+		if _, rep := r.startTaskOf(t); rep["ok"] == true {
+			t.Errorf("%s: a task starts before rootd knows: %v", c.name, rep)
+		}
+		r.s.sweep()
+		r.wait()
+		if got := r.stands(t); r.rowKind(id) != c.row || got != c.stands || r.swaps() != 1 || !slices.Equal(r.rowsOf(reviewKind), []string{snap}) {
+			t.Errorf("%s: after the sweep the row is %q, want %q; %s, want %s; %d swaps", c.name, r.rowKind(id), c.row, got, c.stands, r.swaps())
+		}
+		if _, rep := r.startTaskOf(t); rep["ok"] != true {
+			t.Errorf("%s: no task starts after it: %v", c.name, rep)
+		}
+	}
+}
+
+// #910: btrfs commits the exchange with the delete of the replaced tree. If that fails, a sync does it before the RESULT, or a power
+// cut could bring the old tree back under a workspace that auditd calls clean. If the sync fails too, the clear didn't happen. The
+// next clean-up deletes the tree. A clear whose delete works needs no sync (TestClearOrder).
+func TestClearDeleteFails(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		syncs       bool
+		row, stands string
+		after       []string
+	}{
+		{"the sync works", true, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`, []string{
+			"btrfs: delete claude.undo-S (held)",
+			"journal: the replaced workspace W.undo-S is not deleted: btrfs: delete; syncing the file system instead",
+			"btrfs: sync claude (held)",
+			"record: RESULT executed",
+			"journal: accepted the 0 control paths of S",
+			"journal: executed: workspace:claude#1 is clean, and S is the base of its next review",
+		}},
+		{"the sync fails", false, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`, []string{
+			"btrfs: delete claude.undo-S (held)",
+			"journal: the replaced workspace W.undo-S is not deleted: btrfs: delete; syncing the file system instead",
+			"btrfs: sync claude (held)",
+			"journal: the exchange may not last a power cut: the sync: btrfs: sync",
+			"record: RESULT failed",
+		}},
+	} {
+		r := newClearRig(t)
+		id, snap := r.waits(t)
+		r.fb.fail = func(call string) error {
+			if strings.HasPrefix(call, "delete claude.undo-") && r.fb.count("delete claude.undo-") == 1 {
+				return errors.New("btrfs: delete")
+			}
+			if strings.HasPrefix(call, "sync") && !c.syncs {
+				return errors.New("btrfs: sync")
+			}
+			return nil
+		}
+		got := r.steps(t, id, snap, func() { r.approve(t, id) })
+		at := slices.Index(got, c.after[0])
+		if at < 0 || len(got) < at+len(c.after) || !slices.Equal(got[at:at+len(c.after)], c.after) {
+			t.Errorf("%s: the steps:\n%s\nwant at the end\n%s", c.name, strings.Join(got, "\n"), strings.Join(c.after, "\n"))
+		}
+		if s := r.stands(t); r.rowKind(id) != c.row || s != c.stands || !slices.Equal(r.rowsOf(reviewKind), []string{snap}) {
+			t.Errorf("%s: the row %q, want %q; %s, want %s", c.name, r.rowKind(id), c.row, s, c.stands)
+		}
+	}
+}
+
+// #910: agentbox-git doesn't start while 2/0 is full, and rootd's sweep waited for it. A clear asks git nothing, so the sweeps settle
+// one whose record rootd couldn't read when it started, and run one that was approved, with no agentbox-git at all. A row that needs
+// git still waits for it.
+func TestClearSweepsWithoutGit(t *testing.T) {
+	r := newClearRig(t)
+	r.gitFn = func(map[string]any) (map[string]any, error) { return nil, errors.New("svc-git.sock: no such file") }
+	comment := r.comment(t, r.taskOf(t, "admin:x", 3), 7).ID
+	_, err := r.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='completed' WHERE ended_at IS NULL`)
+	must(t, err)
+	moveTo(t, r.s.db, comment, "approved")
+
+	id, _ := r.waits(t)
+	fired := r.crashAt("pending.intent")
+	r.approveOnly(t, r.key, id)
+	if r.wait(); !fired() {
+		t.Fatal("it never died")
+	}
+	q := r.s.auditQ
+	var asked atomic.Int32
+	const fails = 3 // once at the start, and in two sweeps
+	r.s.auditQ = func(m map[string]any) (map[string]any, error) {
+		if m["type"] == "op.get" && m["opId"] == id && asked.Add(1) <= fails {
+			return nil, errors.New("auditd is busy")
+		}
+		return q(m)
+	}
+	r.s.cfg.SealCrash = nil
+	r.s.tasks.undos.Clear()
+	r.s.reconcileStart()
+	if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || asked.Load() != 1 {
+		t.Fatalf("after the start the row is %s, the block %q", state, r.block())
+	}
+	sweeps := func() (stop func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		looped := make(chan struct{})
+		go func() { r.s.sweepLoop(ctx); close(looped) }()
+		return sync.OnceFunc(func() { cancel(); <-looped; r.wait() })
+	}
+	lower(t, &sweepEvery, 5*time.Millisecond)
+	lower(t, &gitPoll, time.Millisecond)
+	lower(t, &gitWait, time.Hour)
+	stop := sweeps()
+	t.Cleanup(stop)
+	waitFor(t, func() bool { return r.rowKind(id) == "ask failed EFFECT_FAILED -" && r.block() == "" })
+	stop()
+	if asked.Load() < fails+1 || r.rowKind(comment) != "ask approved  plain" {
+		t.Errorf("after %d looks the row that needs git is %q", asked.Load(), r.rowKind(comment))
+	}
+	if task, rep := r.startTaskOf(t); rep["ok"] != true {
+		t.Errorf("the next task: %v", rep)
+	} else {
+		r.end(t, task)
+	}
+
+	id, _ = r.waits(t)
+	r.s.stopping.Store(true) // rootd ends after the approval, before anything claims the row
+	r.approveOnly(t, r.key, id)
+	if r.wait(); r.rowKind(id) != "ask approved  plain" {
+		t.Fatalf("the approved clear is %q", r.rowKind(id))
+	}
+	r.s.stopping.Store(false)
+	stop = sweeps()
+	t.Cleanup(stop)
+	waitFor(t, func() bool { return r.rowKind(id) == "ask executed  -" })
+	stop()
+	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || r.rowKind(comment) != "ask approved  plain" {
+		t.Errorf("after the approved one: %s, and the row that needs git is %q", got, r.rowKind(comment))
+	}
+}
+
+// #910: gitRows has each op whose executor asks agentbox-git, and a batch and its members, and no other op.
+func TestGitRows(t *testing.T) {
+	r := newClearRig(t)
+	is := func(name, batch any) (yes bool) {
+		must(t, r.s.db.QueryRow(`SELECT `+gitRows+` FROM (SELECT ? AS batch, json_object('name', ?) AS op)`, batch, name).Scan(&yes))
+		return yes
+	}
+	for name, ex := range executors {
+		var git bool
+		switch ex.(type) {
+		case gitOp, repoCreate, pushPolicyExec, batchOp:
+			git = true
+		}
+		if is(name, nil) != git || !is(name, "pnd_batch") {
+			t.Errorf("%s: a row of git: %v, in a batch: %v", name, is(name, nil), is(name, "pnd_batch"))
+		}
+	}
+	if !is(nil, nil) {
+		t.Error("a row with no name, an earlier release's, isn't one")
+	}
+}
+
+// #910: agents can fill 2/0, and each its own 1/N in it, and then btrfs refuses rootd's own changes in data/ too. A review, a clear and
+// the clean-up after it still work: each of their steps runs past the limits. The limits hold again between two steps, after a
+// clear that ends early, and once a rootd that died in a step starts again. Two clears at once never share a step, or the end of
+// one would stop the other. A step that is stopped all the same, by another process's end of the override, runs again.
+func TestClearFullQuota(t *testing.T) {
+	const codexWS = "workspace:codex#2"
+	r := newClearRig(t)
+	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
+	codex, _ := r.s.tasks.cfg.Accounts.Lookup("codex")
+	must(t, os.MkdirAll(codex.Workspace, 0o700), os.WriteFile(filepath.Join(codex.Workspace, "b.txt"), []byte("two\n"), 0o600), os.MkdirAll(storeOf("codex"), 0o700),
+		r.s.audit(map[string]any{"type": "TAINT", "subject": codexWS, "source": "web"}))
+	_, err := accounts.Add(r.s.db, "codex", 0, time.Now())
+	must(t, err)
+	var mu sync.Mutex
+	var on bool
+	var steps, again int
+	tried := map[string]bool{}
+	set := func(to bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if on == to {
+			t.Error("a step runs while another one has the override")
+		}
+		on = to
+		steps++
+	}
+	limits := func() bool { mu.Lock(); defer mu.Unlock(); return !on }
+	r.s.past = func(f func() error) error { // as quota.Past
+		for {
+			set(true)
+			err := f()
+			if set(false); !errors.Is(err, syscall.EDQUOT) {
+				return err
+			}
+			mu.Lock()
+			again++
+			mu.Unlock()
+		}
+	}
+	r.s.tasks.over = r.s.overQuota
+	full := func(call string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !on {
+			t.Errorf("%s: outside the override", call)
+			return fmt.Errorf("%s: %w", call, syscall.EDQUOT)
+		}
+		if !tried[call] { // the btrfs command has words, and no errno
+			tried[call] = true
+			return errors.New(call + ": exit status 1: ERROR: Disk quota exceeded")
+		}
+		return nil
+	}
+	r.fb.fail = full
+	made := r.s.store
+	r.s.store = func(a accounts.Agent, n uint64) error {
+		if err := full("create " + filepath.Base(cacheOf(a))); err != nil {
+			return err
+		}
+		return made(a, n)
+	}
+
+	id, snap := r.waits(t)
+	if rep := r.approve(t, id); rep["state"] != "executed" || !limits() {
+		t.Errorf("a clear: %v; the limits hold after it: %v", rep, limits())
+	}
+	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || again != 6 { // S, the old store, the new one, the copy, the exchange, the old tree
+		t.Errorf("after it: %s, %d steps ran again: %v", got, again, slices.Sorted(maps.Keys(tried)))
+	}
+
+	r.taint(t) // one that ends after its purge, and the clean-up of an older S and of a copy that nothing uses
+	id, _ = r.waits(t)
+	must(t, os.Mkdir(r.ws+".undo-"+snap, 0o700))
+	r.fb.before = func(call string) {
+		if call == "delete store-claude" {
+			r.ledger(t, `UPDATE taint SET epoch=epoch+1 WHERE subject=?`, undoWS)
+		}
+	}
+	if rep := r.approve(t, id); rep["reason"] != "STALE:taint_moved" || !limits() {
+		t.Errorf("a clear that ends early: %v; the limits hold after it: %v", rep, limits())
+	}
+	r.fb.before = nil
+	if got := r.stands(t); !strings.HasSuffix(got, `block "", 0 copies, 0 modules`) {
+		t.Errorf("after it: %s", got)
+	}
+
+	r.taint(t)
+	mine, _ := r.waits(t)
+	v := r.start(t, "codex")
+	if no := v.read(); no != "" {
+		t.Fatal(no)
+	}
+	theirs := pendingID(t, v.pend(v.head.ControlDigest))
+	var both sync.WaitGroup
+	for _, id := range []string{mine, theirs} {
+		both.Go(func() {
+			if rep := r.approve(t, id); rep["state"] != "executed" {
+				t.Errorf("one of two at once: %v", rep)
+			}
+		})
+	}
+	both.Wait()
+	if r.wait(); !limits() || r.s.taintOf([]string{codexWS})[codexWS].Tainted {
+		t.Errorf("after two at once: the limits hold: %v", limits())
+	}
+
+	mu.Lock()
+	was := steps
+	mu.Unlock()
+	r.s.endOverride() // what a start does first
+	if !limits() || steps != was+2 {
+		t.Errorf("a start takes %d steps of the override", steps-was)
+	}
+}
+
+// #910: quota.Override ends for every caller once one of them ends it, so rootd has one way to it: overQuota, which has a lock.
+func TestOneOverride(t *testing.T) {
+	files, _ := filepath.Glob("*.go")
+	var past, override int
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		for l := range strings.Lines(string(mustRead(t, f))) {
+			code, _, _ := strings.Cut(l, "//")
+			past += strings.Count(code, "quota.Past")
+			override += strings.Count(code, "quota.Override")
+		}
+	}
+	if len(files) < 50 || past != 1 || override != 0 {
+		t.Errorf("%d files: quota.Past %d times, quota.Override %d times", len(files), past, override)
+	}
+}
+
+// keeps makes the snapshots of claude's workspace that what says, oldest first by their rows, with what is left of each one's
+// clear: "refused 25h" is one whose clear ended refused, and was made 25 h ago, "open" one of a review that nobody answered yet, and
+// a kind or a workspace makes it another one's.
+func (r *clearRig) keeps(t *testing.T, what ...string) (snaps []string) {
+	t.Helper()
+	for _, w := range what {
+		id, f := ids.New(ids.Snap), strings.Fields(w)
+		kind, ws := reviewKind, undoWS
+		switch f[0] {
+		case "agent", "task-start", "pre-restore":
+			kind = f[0]
+		case "elsewhere":
+			ws = "workspace:claude#7"
+		}
+		_, err := r.s.db.Exec(`INSERT INTO workspace_snapshots(id, workspace, agent, task, kind, created_at) VALUES(?,?,'claude',NULL,?,1)`, id, ws, kind)
+		must(t, err, os.MkdirAll(filepath.Join(r.snaps, id), 0o700))
+		snaps = append(snaps, id)
+		if len(f) == 2 {
+			age, err := time.ParseDuration(f[1])
+			must(t, err)
+			r.row(t, clearOp, map[string]any{"subject": ws, "contentId": id}, f[0], r.s.clock().Add(-age))
+		}
+	}
+	return snaps
+}
+
+// row writes a row of op name with args, made at at and now in state.
+func (r *clearRig) row(t *testing.T, name string, args map[string]any, state string, at time.Time) string {
+	t.Helper()
+	id := ids.New(ids.Pending)
+	_, err := r.s.db.Exec(`INSERT INTO pending(id, task, agent, op, bound, h, nonce, state, match_key, expires_at, created_at) VALUES(?,'','claude',?,'{}',?,?,'pending',?,?,?)`,
+		id, jsonOf(map[string]any{"name": name, "args": args}), id, id, id, at.UnixMilli()+1e9, at.UnixMilli())
+	must(t, err)
+	moveTo(t, r.s.db, id, state)
+	return id
+}
+
+// kept is the snapshots that are left: their rows, oldest first, and their subvolumes.
+func (r *clearRig) kept(t *testing.T) (rows, dirs []string) {
+	t.Helper()
+	rows, err := r.s.column(`SELECT id FROM workspace_snapshots ORDER BY rowid`)
+	es, _ := os.ReadDir(r.snaps)
+	must(t, err)
+	for _, e := range es {
+		dirs = append(dirs, e.Name())
+	}
+	return rows, dirs
+}
+
+// #910: which snapshots of reviews are over. The base of the next review stays, and so does what a person can still approve, and for
+// 24 h what a review can still compare with. Rows count in the order in which they went in: the clock can step back. What auditd
+// names as clean stays, whatever rootd's rows say.
+func TestCleanSnapshots(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		rows  []string
+		named int // auditd's content id of the workspace: that of this one, -1 for none
+		stay  []int
+	}{
+		{"clears that are open, however old", []string{"pending 48h", "approved 48h", "executing 48h"}, -1, []int{0, 1, 2}},
+		{"the last clear that ended without effect", []string{"refused 23h59m"}, -1, []int{0}},
+		{"one that did so a day ago", []string{"refused 24h"}, -1, nil},
+		{"each state that has no effect", []string{"denied 25h", "expired 25h", "refused 25h", "failed 25h", "indeterminate 25h"}, -1, nil},
+		{"one before a newer review", []string{"refused 1h", "failed 1h", "pending 0h"}, -1, []int{2}},
+		{"one before a newer review, once the clock went back", []string{"refused 1h", "pending 2h"}, -1, []int{1}},
+		{"one before a review that nobody answered yet", []string{"refused 1h", "open"}, -1, []int{0, 1}},
+		{"the base", []string{"executed 1000h"}, 0, []int{0}},
+		{"two clears", []string{"executed 100h", "executed 90h"}, 1, []int{1}},
+		{"two clears, once the clock went back", []string{"executed 1h", "executed 2h"}, 1, []int{1}},
+		{"a base that rootd's rows don't know", []string{"executed 100h", "executed 90h"}, 0, []int{0, 1}},
+		{"a base whose clear ended failed here", []string{"failed 100h", "failed 90h"}, 0, []int{0}},
+		{"an old one that no clear names", []string{"open", "executed 1h"}, 1, []int{1}},
+		{"a clear that is open while a newer one ran", []string{"approved 2h", "executed 1h"}, 1, []int{0, 1}},
+		{"the base, and what came after it", []string{"executed 9h", "refused 8h", "refused 7h"}, 0, []int{0, 2}},
+		{"snapshots of other kinds and of an older agent", []string{"agent", "task-start", "pre-restore", "elsewhere", "executed 1h"}, 4, []int{0, 1, 2, 3, 4}},
+	} {
+		for by, clean := range map[string]func(*server){"a clear": func(s *server) { s.clearOver("claude") }, "a sweep": (*server).cleanAll} {
+			r := newClearRig(t)
+			r.clocked() // the ages are exact
+			snaps := r.keeps(t, c.rows...)
+			if c.named >= 0 {
+				r.ledger(t, `UPDATE taint SET tainted=0, content_id=? WHERE subject=?`, snaps[c.named], undoWS)
+			}
+			var want []string
+			for _, i := range c.stay {
+				want = append(want, snaps[i])
+			}
+			clean(r.s)
+			if rows, dirs := r.kept(t); !slices.Equal(rows, want) || !slices.Equal(slices.Sorted(slices.Values(dirs)), slices.Sorted(slices.Values(want))) {
+				t.Errorf("%s, after %s: the rows %q and the subvolumes %q of %q stay, want %v", c.name, by, rows, dirs, snaps, c.stay)
+			}
+		}
+	}
+}
+
+// #910: the clean-up of a workspace that is busy, or whose base auditd can't tell, deletes nothing, and one whose delete fails tries
+// again. The next one does all of it, also at a start with no agentbox-git yet. It deletes the writable copies too, but not one that a
+// clear or a restore still uses, nor what isn't a copy of a snapshot.
+func TestCleanSnapshotsLater(t *testing.T) {
+	for name, c := range map[string]func(t *testing.T, r *clearRig) (heals func()){
+		"a busy workspace": func(t *testing.T, r *clearRig) func() { return r.s.tasks.wsLock(undoWS, time.Minute) },
+		"no answer from auditd": func(t *testing.T, r *clearRig) func() {
+			sock := r.s.cfg.AuditSocket
+			r.s.cfg.AuditSocket += ".gone"
+			return func() { r.s.cfg.AuditSocket = sock }
+		},
+		"a delete that fails": func(t *testing.T, r *clearRig) func() {
+			r.fb.fail = func(call string) error { return errors.New("btrfs: " + call) }
+			return func() { r.fb.fail = nil }
+		},
+	} {
+		r := newClearRig(t)
+		snaps := r.keeps(t, "executed 9h", "executed 8h", "refused 7h", "refused 6h")
+		var copies []string
+		for _, id := range []string{snaps[0], ids.New(ids.Snap), snaps[1], ids.New(ids.Snap)} {
+			copies = append(copies, r.ws+".undo-"+id)
+		}
+		copies = append(copies, r.ws+".undo-mine")
+		for _, p := range copies {
+			must(t, os.MkdirAll(filepath.Join(p, "sub"), 0o700))
+		}
+		now := r.s.clock()
+		r.row(t, clearOp, map[string]any{"subject": undoWS, "contentId": snaps[1]}, "executing", now)
+		r.row(t, "workspace.restore", map[string]any{"id": strings.TrimPrefix(copies[3], r.ws+".undo-")}, "executing", now)
+		state := func() string {
+			rows, dirs := r.kept(t)
+			left, _ := filepath.Glob(r.ws + ".undo-*")
+			return fmt.Sprint(len(rows), len(dirs), len(left))
+		}
+		heals := c(t, r)
+		r.s.cleanAll()
+		if got := state(); got != "4 4 5" {
+			t.Errorf("%s: %s are left", name, got)
+		}
+		heals()
+		r.gitFn = func(map[string]any) (map[string]any, error) { return nil, errors.New("svc-git.sock: no such file") }
+		q := r.s.auditQ
+		r.s.auditQ = func(m map[string]any) (map[string]any, error) { // so both rows stay executing
+			if m["type"] == "op.get" {
+				return nil, errors.New("auditd is busy")
+			}
+			return q(m)
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		stop()
+		r.s.sweepLoop(ctx) // one pass: rootd's first
+		left, _ := filepath.Glob(r.ws + ".undo-*")
+		if rows, dirs := r.kept(t); !slices.Equal(rows, []string{snaps[1]}) || !slices.Equal(dirs, rows) ||
+			!slices.Equal(left, slices.Sorted(slices.Values([]string{copies[2], copies[3], copies[4]}))) {
+			t.Errorf("%s, then the next start: the snapshots %q and %q of %q, the copies %q of %q", name, rows, dirs, snaps, left, copies)
+		}
 	}
 }
