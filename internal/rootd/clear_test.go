@@ -348,13 +348,7 @@ func TestClearPurgeOfAnother(t *testing.T) {
 	} {
 		r := newClearRig(t)
 		id, snap := r.waits(t)
-		was := stamp
-		lower(t, &stamp, func(e wsfs.Entry) (string, error) {
-			if r.block() != "" { // so the clear has looked, and reads the live tree
-				r.s.tasks.cfg.Accounts = after(dirAccounts{r.ws, r.snaps})
-			}
-			return was(e)
-		})
+		r.replaced(t, after)
 		got := r.steps(t, id, snap, func() { r.approve(t, id) })
 		if s := r.stands(t); r.rowKind(id) != "ask refused NOT_FOUND_OR_NOT_OWNED -" || s != `tainted at epoch 1, block "", 0 copies, 1 module` || slices.Contains(got, "record: INTENT cache.purge") {
 			t.Errorf("%s: the row %q, %s, the steps:\n%s", name, r.rowKind(id), s, strings.Join(got, "\n"))
@@ -407,6 +401,21 @@ func TestClearAcceptsForNoOther(t *testing.T) {
 	}
 }
 
+// replaced has the account steps in after run once the clear looked the agent up, while it reads the live tree.
+func (r *clearRig) replaced(t *testing.T, after func(Accounts) Accounts) {
+	t.Helper()
+	was := stamp
+	lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+		if r.block() != "" { // so the clear has looked
+			r.s.tasks.cfg.Accounts = after(dirAccounts{r.ws, r.snaps})
+		}
+		return was(e)
+	})
+}
+
+// hostileName is what a task can put into a name that an error of btrfs or of a walk shows: a terminal control and a credential.
+const hostileName = "\x1b[2J ghp_0123456789abcdefghijABCDEFGHIJ012345"
+
 // refusedWrite gives the live a.txt, and no copy of it, the time of a write that a full quota or disk refused.
 func (r *clearRig) refusedWrite(t *testing.T) {
 	t.Helper()
@@ -425,7 +434,8 @@ func (r *clearRig) refusedWrite(t *testing.T) {
 // #910: a write that a full quota or disk refused changes the file's ctime in memory, where it stays, and no snapshot gets it: neither the S
 // of the review, which came after that write, nor any later one. So a clear whose live tree differs from S compares one more
 // snapshot, and then runs if no file changed. That snapshot goes again at once. One that can't be made, or can't be deleted, ends the clear
-// before its INTENT, and the clean-up deletes what is left.
+// before its INTENT, and the clean-up deletes what is left. No account step runs from its start to its end, since agent.remove would archive
+// it: the clear waits for one that runs, and makes no snapshot if that goes on, or if the agent is gone or another one after it.
 func TestClearRefusedWrite(t *testing.T) {
 	const shot, gone = "snapshot claude claude.undo-", "delete claude.undo-"
 	for _, c := range []struct {
@@ -439,6 +449,15 @@ func TestClearRefusedWrite(t *testing.T) {
 		{"that file changed too", func(t *testing.T, r *clearRig) { r.put(t, "a.txt", "two\n") }, "", "ask refused STALE:cas_changed -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 		{"the snapshot can't be made", nil, shot, "ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 		{"the snapshot can't be deleted", nil, gone, "ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"an account step goes on", func(t *testing.T, r *clearRig) {
+			lower(t, &purgeWait, 20*time.Millisecond)
+			r.s.agentMu.Lock()
+			t.Cleanup(r.s.agentMu.Unlock)
+		}, "", "ask refused BUSY -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"agent.remove", func(t *testing.T, r *clearRig) { r.replaced(t, func(Accounts) Accounts { return noAccounts{} }) }, "",
+			"ask refused NOT_FOUND_OR_NOT_OWNED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"agent.remove and agent.add", func(t *testing.T, r *clearRig) { r.replaced(t, func(a Accounts) Accounts { return newUID{a} }) }, "",
+			"ask refused NOT_FOUND_OR_NOT_OWNED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 	} {
 		r := newClearRig(t)
 		r.put(t, "b.txt", "one\n")
@@ -451,14 +470,29 @@ func TestClearRefusedWrite(t *testing.T) {
 			c.then(t, r)
 		}
 		r.fb.fail = func(call string) error {
+			if (strings.HasPrefix(call, shot) || strings.HasPrefix(call, gone) && r.fb.count(gone) == 1) && r.s.agentMu.TryLock() {
+				r.s.agentMu.Unlock()
+				t.Errorf("%s: %s outside the lock of the account steps", c.name, call)
+			}
 			if c.fails != "" && strings.HasPrefix(call, c.fails) && r.fb.count(c.fails) == 1 {
-				return errors.New("btrfs: " + call)
+				return errors.New("btrfs: " + call + "/" + hostileName)
 			}
 			return nil
 		}
-		got := r.steps(t, id, snap, func() { r.approve(t, id) })
-		want := []string{"journal: holds the task block of claude and the lock of workspace:claude#1", "btrfs: snapshot claude claude.undo-S ro=true (held)"}
-		if c.fails != shot {
+		var rep reply
+		got := r.steps(t, id, snap, func() { rep = r.approve(t, id) })
+		if e := fmt.Sprint(rep["error"]); strings.Contains(e, "\x1b") || strings.Contains(e, "ghp_") {
+			t.Errorf("%s: the answer %q", c.name, e)
+		}
+		want := []string{"journal: holds the task block of claude and the lock of workspace:claude#1"}
+		made := r.fb.count(shot) > 0
+		if made == (strings.HasPrefix(c.row, "ask refused BUSY") || strings.HasPrefix(c.row, "ask refused NOT_FOUND")) {
+			t.Errorf("%s: a second snapshot: %v", c.name, made)
+		}
+		if made {
+			want = append(want, "btrfs: snapshot claude claude.undo-S ro=true (held)")
+		}
+		if made && c.fails != shot {
 			want = append(want, "btrfs: delete claude.undo-S (held)")
 		}
 		if at := slices.Index(got, want[0]); at < 0 || len(got) < at+len(want) || !slices.Equal(got[at:at+len(want)], want) {
@@ -633,10 +667,10 @@ func TestClearRechecks(t *testing.T) {
 		{"an agent that is gone", "NOT_FOUND_OR_NOT_OWNED", 2, func(t *testing.T, r *clearRig, _ string) { r.s.tasks.cfg.Accounts = noAccounts{} }},
 		{"a new agent of the name", "NOT_FOUND_OR_NOT_OWNED", 2, func(t *testing.T, r *clearRig, _ string) { r.s.tasks.cfg.Accounts = newUID{r.s.tasks.cfg.Accounts} }},
 		{"a nested subvolume", "NESTED_SUBVOLUME", 3, func(t *testing.T, r *clearRig, _ string) {
-			r.s.tasks.nested = func(string) ([]string, error) { return []string{"/w/sub"}, nil }
+			r.s.tasks.nested = func(string) ([]string, error) { return []string{"/w/" + hostileName}, nil }
 		}},
 		{"a list of subvolumes that fails", "EFFECT_FAILED", 3, func(t *testing.T, r *clearRig, _ string) {
-			r.s.tasks.nested = func(string) ([]string, error) { return nil, errors.New("btrfs") }
+			r.s.tasks.nested = func(string) ([]string, error) { return nil, errors.New("btrfs: /w/" + hostileName) }
 		}},
 		{"the quota fence", "BUSY", 4, func(t *testing.T, r *clearRig, _ string) { r.s.tasks.fenced = func() bool { return true } }},
 		{"an epoch that moved", "STALE:taint_moved", 5, func(t *testing.T, r *clearRig, _ string) {
@@ -696,7 +730,7 @@ func TestClearRechecks(t *testing.T) {
 				f.wrong(t, r, snap)
 				last := f.rank
 				for _, l := range facts[i+1:] {
-					if all && l.rank > last {
+					if all && l.rank > last && (f.rank != 7 || l.rank != 8) { // the second look at a file that changed waits for an account step too
 						l.wrong(t, r, snap)
 						last = l.rank
 					}
@@ -705,7 +739,9 @@ func TestClearRechecks(t *testing.T) {
 				had := exists(filepath.Join(r.snaps, snap))
 				rep := r.approve(t, id)
 				now, _ := treeDigest(r.ws)
-				if rep["ok"] != false || rep["state"] != "refused" || rep["reason"] != f.reason || r.rowKind(id) != "ask refused "+f.reason+" -" || fmt.Sprint(rep["error"]) == "" {
+				says := fmt.Sprint(rep["error"])
+				if rep["ok"] != false || rep["state"] != "refused" || rep["reason"] != f.reason || r.rowKind(id) != "ask refused "+f.reason+" -" ||
+					says == "" || strings.Contains(says, "\x1b") || strings.Contains(says, "ghp_") {
 					t.Errorf("%v, the row %q; want refused %s", rep, r.rowKind(id), f.reason)
 				}
 				if r.intents(id) != 0 || r.swaps() != 0 || digestErr == nil && now != digest || exists(filepath.Join(r.snaps, snap)) != had || r.fb.count("snapshot "+snap) != 0 {
@@ -800,13 +836,13 @@ func TestClearPurgeWaits(t *testing.T) {
 			}
 			synctest.Wait()
 
-			s = &server{}
+			s = &server{tasks: &tasks{cfg: TaskConfig{Accounts: dirAccounts{}}}}
 			s.agentMu.Lock()
 			time.AfterFunc(took, s.agentMu.Unlock)
 			start = time.Now()
-			locked := s.lockAgents(purgeWait)
-			if locked == late || time.Since(start) > purgeWait+moment/2 || !late && time.Since(start) < took {
-				t.Errorf("an account step that ends after %v: %v, after %v", took, locked, time.Since(start))
+			_, _, err = s.holdAgent(clearP{agent: "claude", ws: undoWS})
+			if (err != nil) != late || errors.Is(err, errAccounts) != late || time.Since(start) > purgeWait+moment/2 || !late && time.Since(start) < took {
+				t.Errorf("an account step that ends after %v: %v, after %v", took, err, time.Since(start))
 			}
 			time.Sleep(2 * moment)
 		})
@@ -1045,20 +1081,33 @@ func TestClearLostAnswer(t *testing.T) {
 	}
 }
 
-// #910: a RESULT failed ends a clear as failed, also if auditd names its snapshot as what the workspace was cleared with.
+// #910: a RESULT failed ends a clear as failed, also if auditd names its snapshot as what the workspace was cleared with. An INTENT alone does
+// too. In both cases the task block goes with the row, and doesn't wait for the next clean-up.
 func TestClearEndedFailed(t *testing.T) {
 	r := newClearRig(t)
 	id, snap := r.waits(t)
-	for _, state := range []string{"approved", "executing"} {
-		_, err := r.s.db.Exec(`UPDATE pending SET state=? WHERE id=?`, state, id)
-		must(t, err)
-	}
+	moveTo(t, r.s.db, id, "approved")
+	_, err := r.s.takeBlock(id, "claude")
+	must(t, err)
+	_, err = r.s.db.Exec(`UPDATE pending SET state='executing' WHERE id=?`, id)
+	must(t, err)
 	r.ledger(t, `UPDATE taint SET content_id=? WHERE subject=?`, snap, undoWS)
-	if v := r.s.taintOf([]string{undoWS})[undoWS]; v == nil || v.ContentID != snap {
-		t.Fatalf("auditd names %+v", v)
+	if v := r.s.taintOf([]string{undoWS})[undoWS]; v == nil || v.ContentID != snap || r.block() != "undo:"+id {
+		t.Fatalf("auditd names %+v, the block %q", v, r.block())
 	}
-	if rep := r.s.clearEnded(id, "failed"); rep["ok"] != false || r.rowKind(id) != "ask failed EFFECT_FAILED -" {
-		t.Errorf("%v, the row %q", rep, r.rowKind(id))
+	if rep := r.s.clearEnded(id, "failed"); rep["ok"] != false || r.rowKind(id) != "ask failed EFFECT_FAILED -" || r.block() != "" || r.s.undoing("claude") != "" {
+		t.Errorf("a RESULT failed: %v, the row %q, the block %q, the mark %q", rep, r.rowKind(id), r.block(), r.s.undoing("claude"))
+	}
+
+	id, _ = r.waits(t)
+	fired := r.crashAt("pending.intent")
+	r.approveOnly(t, r.key, id)
+	if r.wait(); !fired() || r.block() != "undo:"+id {
+		t.Fatalf("it never died, the block %q", r.block())
+	}
+	r.s.cfg.SealCrash = nil
+	if rep := r.s.reconcileRow(id); rep["ok"] != false || r.rowKind(id) != "ask failed EFFECT_FAILED -" || r.block() != "" || r.s.undoing("claude") != "" {
+		t.Errorf("an INTENT alone: %v, the row %q, the block %q, the mark %q", rep, r.rowKind(id), r.block(), r.s.undoing("claude"))
 	}
 }
 
@@ -1698,6 +1747,39 @@ func TestCleanSnapshotsLater(t *testing.T) {
 	}
 }
 
+// #910: each question to an auditd that doesn't answer takes seconds, and rootd says READY only after its first clean-up. So the clean-up of
+// all agents asks no further once there was no answer, and leaves all copies. The next one deletes those of each agent.
+func TestCleanAllDeafAuditd(t *testing.T) {
+	r := newClearRig(t)
+	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
+	_, err := accounts.Add(r.s.db, "codex", 0, time.Now())
+	must(t, err)
+	var copies []string
+	for _, a := range []string{"claude", "codex"} {
+		acct, err := r.s.tasks.cfg.Accounts.Lookup(a)
+		must(t, err)
+		copies = append(copies, undoCopy(acct, ids.New(ids.Snap)))
+		must(t, os.MkdirAll(copies[len(copies)-1], 0o700))
+	}
+	lower(t, &ownerOf, func(p string) (uint32, error) { return 70001 + uint32(slices.Index(copies, p)), nil })
+	var logs strings.Builder
+	was := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(was) })
+	for _, c := range []struct {
+		socket     string
+		deaf, left int
+	}{{r.s.cfg.AuditSocket + ".gone", 1, 2}, {r.s.cfg.AuditSocket, 0, 0}} {
+		logs.Reset()
+		r.s.cfg.AuditSocket = c.socket
+		r.s.cleanAll()
+		left := slices.DeleteFunc(slices.Clone(copies), func(p string) bool { return !exists(p) })
+		if n := strings.Count(logs.String(), "taint.subject: "); n != c.deaf || len(left) != c.left {
+			t.Errorf("%d questions without an answer, want %d; %q are left of %q, want %d; the journal:\n%s", n, c.deaf, left, copies, c.left, logs.String())
+		}
+	}
+}
+
 // #910: a person who read a review and answered it, but whose clear ended without effect, gets a short page for the same files, or
 // first of all what changed since then. That is so for one day, for this person and with the snapshot that they read. Whatever isn't
 // so gives the whole page alone, as another person has it. The numbers, what the next approval binds and what it has to accept are
@@ -1719,6 +1801,7 @@ func TestReviewReadBefore(t *testing.T) {
 		}
 	}
 	const two = "change: a.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n"
+	const unlisted = "nothing that a review lists: a file has another time or inode, say, or git made an empty folder\n"
 	for _, c := range []struct {
 		name  string
 		state string // how the clear ended
@@ -1756,13 +1839,18 @@ func TestReviewReadBefore(t *testing.T) {
 			must(t, os.RemoveAll(filepath.Join(r.snaps, snap)))
 		}, whole, ""},
 		{"a file that is gone", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { must(t, os.Remove(filepath.Join(r.ws, "a.txt"))) }, changed, "delete: a.txt\n"},
-		{"a file that came back as it was", "refused", 1000, touch, changed, "only the time or the inode of a file or a link: no name, content, mode or owner\n"},
+		{"a file that came back as it was", "refused", 1000, touch, changed, unlisted},
+		{"an empty folder of git's own", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
+			must(t, os.Mkdir(filepath.Join(r.ws, ".git/objects/ab"), 0o700))
+		}, changed, unlisted},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newClearRig(t)
 			clock := r.clocked()
 			r.put(t, "CLAUDE.md", "be brief\n")
 			r.put(t, "b.txt", "stays\n")
+			r.put(t, ".git/HEAD", "ref: refs/heads/main\n")
+			must(t, os.MkdirAll(filepath.Join(r.ws, ".git/objects"), 0o700), os.MkdirAll(filepath.Join(r.ws, ".git/refs"), 0o700))
 			first := r.review(t)
 			id := pendingID(t, first.pend(first.head.ControlDigest))
 			at := clock.at()
@@ -1791,7 +1879,7 @@ func TestReviewReadBefore(t *testing.T) {
 				t.Errorf("another person's page is not whole:\n%s", other.page)
 			}
 			head := other.head
-			if head.Snapshot = v.head.Snapshot; !reflect.DeepEqual(head, v.head) || v.head.ControlPaths != 1 {
+			if head.Snapshot = v.head.Snapshot; !reflect.DeepEqual(head, v.head) || v.head.ControlPaths != 2 {
 				t.Errorf("the head: %+v, another person's: %+v", v.head, head)
 			}
 			if theirs := bound(other); !reflect.DeepEqual(binds, theirs) || len(binds) < 14 {
@@ -1862,11 +1950,18 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 	for l := range strings.Lines(page) {
 		onPage[l]++
 	}
+	packages := 0
 	for l := range strings.Lines(since + "\n") {
-		l = strings.TrimPrefix(l, "package, ")
+		l, ok := strings.CutPrefix(l, "package, ")
+		if ok {
+			packages++
+		}
 		if inPart[l]++; inPart[l] > onPage[l] || strings.HasPrefix(l, "== ") || strings.HasPrefix(l, ControlsLast) {
 			t.Errorf("a line that the page doesn't have: %q", l)
 		}
+	}
+	if packages != 1 {
+		t.Errorf("%d lines of the part say that they are a package's:\n%s", packages, since)
 	}
 	var only []string // what the page has besides: its headings and what it counts, and the file that the last review had too
 	for l := range strings.Lines(page) {

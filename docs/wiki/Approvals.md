@@ -215,7 +215,7 @@ Right after your signature, the box checks that nothing changed since the review
 - Another clear or a restore of the workspace ran in between.
 - The egress proxy runs, but doesn't confirm that the Go module cache is empty. Check `systemctl status agentbox-proxy` on the box.
 
-Then run the review again. If you do so within 24 hours, the new page starts with what changed since the one that you read. If nothing changed, it says only that.
+Then run the review again. If you read the last one less than 24 hours ago, the new page starts with what changed since then. If nothing changed, it says only that.
 
 **How long it lasts.** Until the workspace gets untrusted content again. A task that downloads a package or reads an issue taints it, and so does each session that you open with `agentbox attach`. The next review then shows only what changed since this clear.
 

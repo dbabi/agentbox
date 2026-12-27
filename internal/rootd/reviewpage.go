@@ -502,7 +502,7 @@ func (p *reviewed) differences() iter.Seq[string] {
 			}
 		}
 		if !some {
-			yield("only the time or the inode of a file or a link: no name, content, mode or owner\n")
+			yield("nothing that a review lists: a file has another time or inode, say, or git made an empty folder\n")
 		}
 	}
 }

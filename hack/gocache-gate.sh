@@ -932,10 +932,12 @@ EOF
   vcheck "  ... and the next task gets them with none fetched again" <<'EOF'
 t=$(tnew ka) && [ "$(gets ka $t)" = 0 ] && tdone ka $t
 EOF
+  I=$(box 'subvol ka') || :
   review ka
   hcheck "A-G16.1 purge: a review and a clear run" cleans "$W"
-  vcheck "  ... then the store has no row, no blob and no checksum state, and in the audit chain the purge's RESULT comes before the clear's INTENT" <<EOF
-[ "\$(store ka)" = "0 0 0" ] && set -- \$(purges ka) && i=\$(at INTENT $P) && echo "the purge: \$*; the clear's INTENT: \$i" && [ "\$3" = executed ] && [ "\$1" -gt 0 ] && [ "\$2" -gt "\$1" ] && [ "\$i" -gt "\$2" ]
+  vcheck "  ... then the store has no row, no blob and no checksum state; the proxy emptied it, since it is the subvolume that it was; and in the audit chain the purge's RESULT comes before the clear's INTENT" <<EOF
+[ "\$(store ka)" = "0 0 0" ] && n=\$(subvol ka) && set -- \$(purges ka) && i=\$(at INTENT $P) && echo "the store: before $I, now \$n; the purge: \$*; the clear's INTENT: \$i" &&
+  [ -n "$I" ] && [ "\$n" = "$I" ] && [ "\$3" = executed ] && [ "\$1" -gt 0 ] && [ "\$2" -gt "\$1" ] && [ "\$i" -gt "\$2" ]
 EOF
   vcheck "A-G16.1 purge: the next task starts clean, and each of its requests is a miss: all 30 modules are fetched again" <<'EOF'
 fills ka

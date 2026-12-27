@@ -71,13 +71,45 @@ func (s *server) clearable(id string, row pendingRow, p pendingP) reply {
 }
 
 // agentOf is the account whose workspace c names: accounts.ErrNotFound once that agent is gone, also if a later one has its name. Only
-// while the caller holds agentMu does it stay so.
+// for a caller that holds agentMu does it stay so (holdAgent).
 func (s *server) agentOf(c clearP) (Account, error) {
 	acct, err := s.tasks.cfg.Accounts.Lookup(c.agent)
 	if err == nil && accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != c.ws {
 		err = accounts.ErrNotFound
 	}
 	return acct, err
+}
+
+// purgeWait bounds a clear's waits for the lock of the account steps, and that of its purge for a proxy that runs: an account step
+// can hold that lock for minutes, and the clear blocks the agent's tasks meanwhile. A var: tests shorten it.
+var purgeWait = 30 * time.Second
+
+// errAccounts is an account step that still holds the lock of them all once purgeWait is over.
+var errAccounts = errors.New("an account step, such as agent.add or budget.set, still runs")
+
+// holdAgent is agentOf in the lock of the account steps, so no agent.remove and agent.add put another agent there until unlock.
+func (s *server) holdAgent(c clearP) (acct Account, unlock func(), err error) {
+	for end := time.Now().Add(purgeWait); !s.agentMu.TryLock(); time.Sleep(purgeWait / 1000) {
+		if time.Now().After(end) {
+			return acct, nil, fmt.Errorf("%w after %v", errAccounts, purgeWait)
+		}
+	}
+	if acct, err = s.agentOf(c); err != nil {
+		s.agentMu.Unlock()
+		return acct, nil, err
+	}
+	return acct, s.agentMu.Unlock, nil
+}
+
+// notHeld refuses row id, which is c, for the err that agentOf, holdAgent or a step in the lock gave.
+func (s *server) notHeld(id string, c clearP, step string, err error) reply {
+	switch {
+	case errors.Is(err, errAccounts):
+		return s.refusal(id, floor(ops.Busy, "", clearOp), err.Error())
+	case errors.Is(err, accounts.ErrNotFound):
+		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), "agent "+c.agent+" is gone or was replaced")
+	}
+	return s.refusal(id, floor(ops.EffectFailed, "", clearOp), step+": "+escaped(masked(err.Error())))
 }
 
 // Recheck runs with the agent's task block and the workspace's lock held, so nothing writes the workspace any more. The first of
@@ -90,10 +122,8 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	log.Printf("pending %s: holds the task block of %s and the lock of %s", id, c.agent, c.ws)
 	again := "run agentbox taint review " + c.agent + " again"
 	acct, err := s.agentOf(c)
-	if errors.Is(err, accounts.ErrNotFound) {
-		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), "agent "+c.agent+" is gone or was replaced")
-	} else if err != nil {
-		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "agent "+c.agent+": "+err.Error())
+	if err != nil {
+		return s.notHeld(id, c, "agent "+c.agent, err)
 	}
 	if err := t.noNested(acct); errors.Is(err, errNested) {
 		return s.refusal(id, floor(ops.NestedSubvolume, "", clearOp), escaped(masked(err.Error())))
@@ -121,11 +151,13 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), "snapshot "+c.snap+" is gone, or is not the one that the review read")
 	}
 	live, err := treeDigest(acct.Workspace)
-	if err == nil && live != c.tree {
-		live, err = s.onDisk(acct, c.snap)
-	}
 	if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "the live tree: "+wayOut(err, c.agent, again))
+	}
+	if live != c.tree {
+		if live, err = s.onDisk(c); err != nil {
+			return s.notHeld(id, c, "a snapshot of the live tree", err)
+		}
 	}
 	if live != c.tree {
 		return s.refusal(id, ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: clearOp, By: "floor"}), "a file changed after the review: "+again)
@@ -138,11 +170,17 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	return nil
 }
 
-// onDisk is the digest of acct's workspace as btrfs has it on the disk: that of one more snapshot of it, at the path of the clear's
+// onDisk is the digest of the workspace of c as btrfs has it on the disk: that of one more snapshot of it, at the path of the clear's
 // copy, which goes again at once. The live tree may never have S's digest: a write that a full quota or disk refused changes the
-// file's ctime in memory alone, and no snapshot gets it. What did change the file reaches the disk before the snapshot is made.
-func (s *server) onDisk(acct Account, snap string) (string, error) {
-	b, p := s.tasks.cfg.Btrfs, undoCopy(acct, snap)
+// file's ctime in memory alone, and no snapshot gets it. What did change the file reaches the disk before the snapshot is made. No
+// account step runs meanwhile: agent.remove would take the snapshot with it, into the archive.
+func (s *server) onDisk(c clearP) (string, error) {
+	acct, unlock, err := s.holdAgent(c)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	b, p := s.tasks.cfg.Btrfs, undoCopy(acct, c.snap)
 	if err := s.overQuota(func() error {
 		return b.Snapshot(acct.Workspace, p, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
 	}); err != nil {
@@ -152,33 +190,14 @@ func (s *server) onDisk(acct Account, snap string) (string, error) {
 	return d, cmp.Or(err, s.overQuota(func() error { return b.Delete(p) }))
 }
 
-// purgeWait bounds a clear's waits for the lock of the account steps, and that of its purge for a proxy that runs: an account step
-// can hold that lock for minutes, and the clear blocks the agent's tasks meanwhile. A var: tests shorten it.
-var purgeWait = 30 * time.Second
-
-// lockAgents takes the lock of the account steps, unless one of them still holds it once wait is over.
-func (s *server) lockAgents(wait time.Duration) bool {
-	for end := time.Now().Add(wait); !s.agentMu.TryLock(); time.Sleep(wait / 1000) {
-		if time.Now().After(end) {
-			return false
-		}
-	}
-	return true
-}
-
 // clearPurge is the cache.purge of clear id, which is c (purge).
 func (s *server) clearPurge(id string, c clearP) reply {
-	if !s.lockAgents(purgeWait) {
-		return s.refusal(id, floor(ops.Busy, "", clearOp), "an account step, such as agent.add or budget.set, still runs after "+purgeWait.String())
+	_, unlock, err := s.holdAgent(c)
+	if err != nil {
+		return s.notHeld(id, c, "agent "+c.agent, err)
 	}
-	defer s.agentMu.Unlock()
-	_, err := s.agentOf(c)
-	if err == nil {
-		err = s.purge(c.agent, purgeWait)
-	}
-	switch {
-	case errors.Is(err, accounts.ErrNotFound):
-		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), err.Error())
+	defer unlock()
+	switch err := s.purge(c.agent, purgeWait); {
 	case errors.Is(err, errNoACK):
 		return s.refusal(id, floor(ops.AuditUnavailable, "", clearOp), err.Error())
 	case err != nil: // a word for humans that is no code (ops.PendingReason), so no denial carries it
@@ -207,14 +226,11 @@ func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		log.Printf("pending %s: %s: %v", id, step, err)
 		return effectOut{d: floor(ops.EffectFailed, "", clearOp), detail: step + ": " + err.Error(), err: err}
 	}
-	if !s.lockAgents(purgeWait) {
-		return failed("the agent "+c.agent, errors.New("an account step still runs after "+purgeWait.String()))
-	}
-	defer s.agentMu.Unlock()
-	acct, err := s.agentOf(c)
+	acct, unlock, err := s.holdAgent(c)
 	if err != nil {
 		return failed("agent "+c.agent, err)
 	}
+	defer unlock()
 	next := undoCopy(acct, c.snap)
 	if err := s.overQuota(func() error {
 		return t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, c.snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false)
@@ -273,15 +289,11 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 		log.Printf("pending %s: failed %s: %s", id, reason, why)
 		return reply{"ok": false, "id": id, "state": "failed", "reason": reason, "error": why}
 	}
-	err := errors.New("an account step still runs after " + purgeWait.String())
 	var paths map[string]string
-	if s.lockAgents(purgeWait) {
-		defer s.agentMu.Unlock()
-		var acct Account
-		if acct, err = s.agentOf(c); err == nil {
-			paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap))
-		}
-		if err == nil {
+	acct, unlock, err := s.holdAgent(c)
+	if err == nil {
+		defer unlock()
+		if paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap)); err == nil {
 			err = attach.SaveWorkspace(s.db, c.agent, paths)
 		}
 	}
@@ -361,36 +373,36 @@ const staleClears = `WITH clears AS (SELECT rowid AS n, state, created_at, json_
 // (staleClears), but never the one that auditd names, whatever rootd's rows say, and each copy beside the workspace that no running
 // clear or restore uses, unless it is of an older agent of the name: that one's archive gets it. It works in the workspace's lock and
 // beside no account step, since agent.remove moves all of this away, and leaves a busy workspace to the next sweep. Without an answer
-// from auditd it deletes nothing.
-func (s *server) cleanSnapshots(agent string) {
+// from auditd it deletes nothing, and says so with deaf.
+func (s *server) cleanSnapshots(agent string) (deaf bool) {
 	if !s.snapshots() || !s.agentMu.TryLock() {
-		return
+		return false
 	}
 	defer s.agentMu.Unlock()
 	t := s.tasks
 	acct, err := t.cfg.Accounts.Lookup(agent)
 	if err != nil {
-		return // agent.remove archived them
+		return false // agent.remove archived them
 	}
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	unlock := t.wsLock(ws, cleanWait)
 	if unlock == nil {
-		return
+		return false
 	}
 	defer unlock()
 	over, err := s.column(staleClears, ws, s.clock().UnixMilli()-readTime.Milliseconds())
 	if err != nil {
 		log.Printf("snapshot clean-up %s: %v", ws, err)
-		return
+		return false
 	}
 	copies, _ := filepath.Glob(undoCopy(acct, "*")) // a name has no '.' and no pattern's sign, so these are this workspace's
 	if len(over)+len(copies) == 0 {
-		return
+		return false
 	}
 	v := s.taintOf([]string{ws})[ws]
 	if v == nil {
 		log.Printf("snapshot clean-up %s: auditd doesn't say which snapshot is the base, so all of them stay", ws)
-		return
+		return true
 	}
 	for _, snap := range over {
 		if snap != v.ContentID {
@@ -413,6 +425,7 @@ func (s *server) cleanSnapshots(agent string) {
 		}
 		log.Printf("snapshot clean-up %s: deleted %s, which nothing used", ws, p)
 	}
+	return false
 }
 
 // ownerOf is the uid that owns p. A var: the tests own all that theirs make.
@@ -429,6 +442,7 @@ const cleanWait = 100 * time.Millisecond
 
 // cleanAll is cleanSnapshots for each active agent, and remakeCaches. First each task block goes that a clear, a restore or an undo kept
 // though its row is over: its release failed, as it does on a full disk. A row that is approved has its block too, just before its claim.
+// An auditd that gives no answer for one agent isn't asked about the next: each question takes seconds then, and rootd's start waits.
 func (s *server) cleanAll() {
 	for _, id := range s.pendingIDs(`state NOT IN ('pending', 'approved', 'executing') AND id IN (SELECT substr(session, 6) FROM task_block WHERE session LIKE 'undo:%')`) {
 		s.undoSettled(id)
@@ -440,8 +454,8 @@ func (s *server) cleanAll() {
 		return
 	}
 	for _, a := range all {
-		if a.Active {
-			s.cleanSnapshots(a.Name)
+		if a.Active && s.cleanSnapshots(a.Name) {
+			return
 		}
 	}
 }
