@@ -58,6 +58,7 @@ func cmdTask(args []string) error {
 			return err
 		}
 		req["task"] = *id
+		return taskStop(req)
 	case "list":
 		if err := parse(fs, args[1:]); err != nil {
 			return err
@@ -86,6 +87,17 @@ func cmdTask(args []string) error {
 		return fmt.Errorf("task: unknown subcommand %q", args[0])
 	}
 	return adminCall(req, "task "+args[0])
+}
+
+// taskStop is `agentbox task stop --task T`. rootd says ok only once each task below T has stopped too (#1031).
+func taskStop(req map[string]any) error {
+	line, err := adminLine(req, "task stop")
+	fmt.Print(printable(string(line)))
+	var rep struct{ Below []string }
+	if err != nil && json.Unmarshal(line, &rep) == nil && len(rep.Below) > 0 {
+		return errors.New("task stop: a task below it may still run. Run the command again")
+	}
+	return err
 }
 
 // taskShow is `agentbox task show --task T [--json]` (#355): rootd-admin.sock's task.show, which answers from rootd.db

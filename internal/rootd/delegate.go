@@ -127,7 +127,7 @@ func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op st
 // mayStart is the rules of a child (§7 Limits), read through q: the first one that fails is the answer, its numbers in
 // the detail of its DENY record. It returns the child's deadline: the earliest of the one asked for, its parent's, and
 // two hours from now. Every delegation of the parent counts as a child, whatever became of it, so a loop of send and
-// cancel gets around no limit; one that no task has started counts at its agent until it expires.
+// cancel gets around no limit; one that no task has started counts at its agent until it expires or is stopped (stopOne).
 func (s *server) mayStart(q rowQuerier, row taskRow, c childReq) (deadline int64, rep reply) {
 	const op = "bus.task.send"
 	refuse := func(what, detail string, n ...any) (int64, reply) {
