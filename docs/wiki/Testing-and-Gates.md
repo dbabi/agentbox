@@ -1377,7 +1377,15 @@ A person's [decisions about facts](Approvals.md#review-the-facts-in-shared-memor
 - After each purge, no file under `/var/lib/agentbox` or `/var/log` and no journal had the text.
 - With 117 MiB of facts, a purge took under 3 seconds, and agentboxd stayed under its memory limit.
 
-The suite `m8-memory` will do that, and it comes with #965.
+The [notes of a tainted task](Architecture.md#notes-of-a-tainted-task) (#961) ran by hand on such a VM too. All 44 checks passed:
+
+- Three notes of a tainted task worked at once, and nobody was asked. The audit log has the workspace of each, and none of the texts.
+- The next task of that agent found all three. A task of another agent found none.
+- After a signed restore no task found them, and they waited for a review. The same happened to a later note after a signed clear, with agentboxd stopped before it.
+- A person released one of them with a signature. A clean task's read then gave the same bytes as before, and a task that asked for tainted facts got it.
+- Over the limit on number or age, under a policy against such notes, and while auditd was stopped, a note waited for a review instead.
+
+The suite `m8-memory` will do both, and it comes with #965.
 
 ### What they do not prove
 
