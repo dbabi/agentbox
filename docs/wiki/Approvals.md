@@ -372,7 +372,8 @@ agentbox memory purge --id fact_<id>
 An approver signs it on the laptop. That approval doesn't show the text, so look at the fact first.
 The purge then deletes the fact and writes the database file anew. Agents can't use shared memory until that is done.
 
-If it ends with `purge_incomplete`, the fact is gone, but parts of its text can still be in the file. Run the same command again. It needs no new signature. The box also tries again once a day.
+If it ends with `purge_incomplete`, the fact is gone, but parts of its text can still be in the file. Run the same command again. It needs no new signature.
+The box also tries again by itself, after each start of its gate and once a day. Once that has worked, the command says `no_fact`.
 
 A purge doesn't reach:
 
