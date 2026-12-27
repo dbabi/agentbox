@@ -222,15 +222,18 @@ func to(agent string, more ...any) map[string]any {
 	return m
 }
 
-// send is a bus.task.send of task that rootd runs: the child's id and its deadline.
+// send is a bus.task.send of task that rootd runs: the child's id and its deadline. The answer has the number of its agent too.
 func (b *busRig) send(t *testing.T, task string, args map[string]any) (string, int64) {
 	t.Helper()
 	rep := b.as(t, task, "bus.task.send", args)
 	out, _ := rep["result"].(map[string]any)
 	id, _ := out["taskId"].(string)
 	dl, _ := out["deadline"].(float64)
-	if op, _ := rep["opId"].(string); rep["ok"] != true || len(rep) != 3 || len(out) != 2 || !ids.Is(ids.Op, op) || !ids.Is(ids.Task, id) || dl == 0 {
+	if op, _ := rep["opId"].(string); rep["ok"] != true || len(rep) != 3 || len(out) != 3 || !ids.Is(ids.Op, op) || !ids.Is(ids.Task, id) || dl == 0 {
 		t.Fatalf("send to %v: %v", args["to"], rep)
+	}
+	if a, err := accounts.Lookup(b.s.db, args["to"].(string)); err != nil || out["n"] != float64(a.N) {
+		t.Fatalf("send to %v: its number is %v, want %d (%v)", args["to"], out["n"], a.N, err)
 	}
 	return id, int64(dl)
 }
@@ -1257,6 +1260,7 @@ func TestAgentsListAndRemoval(t *testing.T) {
 	if why := b.start(t, others, "zed", "parent:"+p); why != "" {
 		t.Errorf("zed's: %s", why)
 	}
+	b.child(t, p, to("codex")) // the answer has the new one's number
 }
 
 // #33: agentbox task show names each task that a task sent, the oldest first, with rootd's own state of it: one that no

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/gate"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/task"
 )
 
@@ -182,8 +184,8 @@ func (x *cancelRig) forward(req map[string]any) ([]byte, error) {
 		call = "stop " + id + " " + str(req, "reason")
 		x.note(call)
 		x.at("stop", id)
-	default:
-		return x.gate(line), nil
+	default: // AgentIDs gives each agent the uid of this process, so the number in the answer to a send has to fit that
+		return regexp.MustCompile(`"n":\d+`).ReplaceAll(x.gate(line), fmt.Appendf(nil, `"n":%d`, os.Getuid()-accounts.UIDBase)), nil
 	}
 	out := x.gate(line)
 	var rep map[string]any

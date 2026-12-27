@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 )
 
 // The bus between agents (ARCHITECTURE.md §7, #33): bus.task.send gives work to another agent, which does it in a task of
@@ -203,7 +204,6 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	if t.struck.Load() && !c.view.marked[holder(t.id)] { // rootd gives the child the taint that auditd has of t
 		return nil, c.noACK("no send", errors.New("auditd doesn't have the taint of its canary yet"))
 	}
-	uid, _, uerr := s.AgentIDs(send.To) // before rootd looks: a new agent may have the name by the time that it answers
 	raw, d := forward(c)
 	if d != nil {
 		return nil, d
@@ -211,15 +211,13 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	var child struct {
 		TaskID   string
 		Deadline int64
+		N        int // the agent's: the account that has its name now can be another one's
 	}
-	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 {
+	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 || child.N == 0 {
 		return nil, c.noStore(c.opID, fmt.Errorf("rootd's answer is no task: %.200s", raw))
 	}
-	if uerr != nil {
-		return nil, c.noStore(c.opID, fmt.Errorf("agent %s: %w", send.To, uerr))
-	}
 	row := bus.Task{ID: child.TaskID, Trace: me.Trace, Chain: append(slices.Clone(me.Chain), "agent:"+send.To), Parent: t.id, Hop: me.Hop + 1,
-		Executor: executor(send.To, uid), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI, Prompt: prompt(child.TaskID),
+		Executor: executor(send.To, uint32(accounts.UIDBase+child.N)), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI, Prompt: prompt(child.TaskID),
 		State: bus.Submitted, Deadline: child.Deadline, Origin: "parent:" + t.id}
 	err = s.write(func(tx *sql.Tx) error {
 		now, err := bus.Head(tx, t.id) // the end of a task ends the rows below it, so none may come after it

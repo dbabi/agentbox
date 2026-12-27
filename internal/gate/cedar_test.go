@@ -276,7 +276,7 @@ func TestCedarHopLimit(t *testing.T) {
 			return []byte(`{"ok":false}`), nil
 		}
 		forwarded++
-		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + ids.New(ids.Task) + `","deadline":1798142400000}}`), nil
+		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + ids.New(ids.Task) + `","deadline":1798142400000,"n":2}}`), nil
 	})
 	for agents, want := range map[int]string{4: "", 5: "BUS_REFUSED{hop} cedar cedar.hop-limit"} {
 		s.revoke("T1")

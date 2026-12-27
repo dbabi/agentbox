@@ -11,6 +11,7 @@ import (
 	"agentbox/internal/approval"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/resolve"
 )
 
@@ -106,6 +107,10 @@ func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op st
 		out["taskId"], row.task, c.to, childStates, dl, c.asks, tainted); err == nil {
 		_, err = tx.Exec(`UPDATE task_registry SET asks_granted=asks_granted+? WHERE task=?`, c.asks, row.task)
 	}
+	var to accounts.Agent
+	if err == nil {
+		to, err = accounts.Lookup(tx, c.to)
+	}
 	if err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
 	}
@@ -115,6 +120,7 @@ func (s *server) delegate(o ops.Op, row taskRow, c childReq, tainted bool, op st
 	if err := tx.Commit(); err != nil {
 		return fail(ops.EffectFailed, "floor.db", err)
 	}
+	out["n"] = to.N // for agentboxd alone, whose row of the child names its agent as <name>#<N>
 	return out, nil
 }
 

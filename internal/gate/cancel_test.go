@@ -230,7 +230,6 @@ func TestCancelTree(t *testing.T) {
 // restart it still lists the child: agentboxd then has it stopped too.
 func TestEveryEnd(t *testing.T) {
 	b := newBusRig(t)
-	control := func(line string) func(a, p *task) { return func(_, _ *task) { b.s.Control([]byte(line)) } }
 	revoke := func(reason string) func(a, p *task) { return func(_, p *task) { b.revoke(p.id, reason) } }
 	update := func(state string) func(a, p *task) { return func(_, p *task) { b.update(p, p.id, state, "") } }
 	posts := func(exit int) func(a, p *task) {
@@ -276,7 +275,12 @@ func TestEveryEnd(t *testing.T) {
 		"timeout":                    {revoke("timeout"), "failed timeout"},
 		"deadline":                   {revoke("deadline"), "failed deadline"},
 		"reboot":                     {revoke("reboot"), "failed reboot"},
-		"its agent is removed":       {control(`{"call":"agent.retire","agent":"codex","n":2}`), "failed "},
+		"its agent is removed": {func(_, _ *task) {
+			b.s.Control([]byte(`{"call":"agent.retire","agent":"codex","n":2}`))
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.uids["codex"] = 4 // no later agent gets the old number
+		}, "failed "},
 	} {
 		tree()
 		e.end(a, p)

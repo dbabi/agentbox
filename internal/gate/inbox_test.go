@@ -343,11 +343,12 @@ func TestInboxReused(t *testing.T) {
 	if rep := b.s.Control(retire); rep["ok"] != true {
 		t.Errorf("a repeat of the retire: %v", rep)
 	}
-	b.has(fresh, raise, "to the new codex")
+	b.say(a, "codex", "and more", "")
+	b.has(fresh, raise, "to the new codex", "and more")
 
 	// without the deletion the number alone has to keep the two apart
 	exec(t, b.s, `INSERT INTO messages(id, task_id, sender, recipient, a2a, taint, created_at) VALUES(?, ?, 'claude#1', 'codex#2', '{}', 0, 1)`, old, x.id)
-	b.has(fresh, raise, "to the new codex")
+	b.has(fresh, raise, "to the new codex", "and more")
 	if r := b.ack(fresh, old); said(r) != "NOT_FOUND_OR_NOT_OWNED gate" {
 		t.Errorf("the new agent acknowledges a message to the old one: %s", said(r))
 	}
@@ -404,6 +405,29 @@ func TestInboxRetireInSend(t *testing.T) {
 		if r, _ := b.say(a, "codex", "hi", ""); said(r) != "NOT_FOUND_OR_NOT_OWNED cedar" {
 			t.Errorf("codex has the number %d by then: a message to it gets %s", n, said(r))
 		}
+	}
+}
+
+// #960: the row of a child names the agent that rootd let the send go to. The account that has the name can still be the one of a
+// removed agent, whose teardown failed and which agentboxd has forgotten in a restart. That one is linked to nobody again.
+func TestInboxSendNumber(t *testing.T) {
+	id := ids.New(ids.Task)
+	b := newBusRig(t, func(b *busRig) {
+		b.onSend = func(r map[string]any) []byte {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			up := b.known[r["task"].(string)]
+			b.known[id] = reg{Task: id, Agent: "codex", Chain: append(slices.Clone(up.Chain), "agent:codex"), Trace: up.Trace, Deadline: up.Deadline}
+			return fmt.Appendf(nil, `{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d,"n":4}}`, ids.New(ids.Op), id, up.Deadline)
+		}
+	})
+	a := b.human("claude")
+	b.send(a, "codex", "")
+	if got := row(t, b.s, id).Executor; got != "codex#4" {
+		t.Errorf("the task that rootd gives to codex#4 is one of %s", got)
+	}
+	if r, _ := b.say(a, "codex", "hi", ""); said(r) != "NOT_FOUND_OR_NOT_OWNED cedar" {
+		t.Errorf("a message while the account is still the one of codex#2: %s", said(r))
 	}
 }
 
@@ -986,14 +1010,25 @@ func TestInboxLinkEnds(t *testing.T) {
 		}
 	}
 
-	// a task that has ended says nothing more, though its agent has a link
+	// a task that has ended says nothing more, though its agent has a link. No limit is read for it: that can take a look at all its rows
 	b := newBusRig(t)
 	a := b.human("claude")
 	x := b.child(a, "codex", "")
 	b.child(a, "codex", "")
 	named(b, x.id)
-	if r, _ := b.say(x, "claude", "hi", ""); said(r) != "TASK_ENDED gate" || len(b.l.chain(t, "INTENT")) != 0 {
-		t.Errorf("a task that has ended: %s", said(r))
+	limits, w, err := os.Pipe() // who reads them takes them
+	if err == nil {
+		_, err = w.WriteString(noRoom)
+		err = errors.Join(err, w.Close())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer limits.Close()
+	b.s.Budgets = fmt.Sprint("/dev/fd/", limits.Fd())
+	r, _ := b.say(x, "claude", "hi", "")
+	if left, err := io.ReadAll(limits); said(r) != "TASK_ENDED gate" || string(left) != noRoom || err != nil || len(b.l.chain(t, "INTENT")) != 0 {
+		t.Errorf("a task that has ended: %s, and of the limits %q is unread (%v)", said(r), left, err)
 	}
 	// nor does it take a message out of its inbox, also if it ends while that waits for its turn to write
 	synctest.Test(t, func(t *testing.T) {
