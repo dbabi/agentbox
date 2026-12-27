@@ -150,7 +150,7 @@ var sweepEvery, gitWait, gitPoll, reconcileGap = time.Minute, 10 * time.Minute, 
 
 // sweepLoop is recovery's second pass (§5.2), from READY=1 until ctx ends: a sweep at once and every sweepEvery. agentbox-git
 // starts after rootd, and can't while 2/0 is full, so until it answers, or gitWait is over, each sweep leaves the rows that need
-// it (gitRows), and only those: a clear must not wait for a service that it doesn't use (#910).
+// it or agentboxd (lateRows), and only those: a clear must not wait for a service that it doesn't use (#910).
 func (s *server) sweepLoop(ctx context.Context) {
 	wait := func(d time.Duration) bool {
 		select {
@@ -163,7 +163,7 @@ func (s *server) sweepLoop(ctx context.Context) {
 	var next time.Time
 	for end := time.Now().Add(gitWait); time.Now().Before(end); {
 		if !time.Now().Before(next) {
-			s.sweepRows(`NOT (` + gitRows + `)`)
+			s.sweepRows(`NOT (` + lateRows + `)`)
 			next = time.Now().Add(sweepEvery)
 		}
 		if _, err := s.git(map[string]any{"call": "list"}, gitPoll); err == nil {
@@ -181,9 +181,10 @@ func (s *server) sweepLoop(ctx context.Context) {
 	}
 }
 
-// gitRows are the rows whose re-check, effect or reconcile asks agentbox-git, and a batch with its members, which can be such rows.
-const gitRows = `batch IS NOT NULL OR coalesce(json_extract(op, '$.name'), '') IN ('', 'ask.batch', 'repo.create', 'repo.push', 'repo.merge',
-	'gh.pr.create', 'gh.pr.comment', 'gh.issue.comment', 'push.policy.set')`
+// lateRows are the rows whose re-check, effect or reconcile asks a service that starts after rootd: agentbox-git, or agentboxd
+// about a fact, whose approval would end without its answer (#958). A batch and its members can be such rows.
+const lateRows = `batch IS NOT NULL OR coalesce(json_extract(op, '$.name'), '') IN ('', 'ask.batch', 'repo.create', 'repo.push', 'repo.merge',
+	'gh.pr.create', 'gh.pr.comment', 'gh.issue.comment', 'push.policy.set', 'memory.review', 'memory.purge')`
 
 // sweep is one pass over all the rows.
 func (s *server) sweep() { s.sweepRows(`1`) }

@@ -17,6 +17,7 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/dial"
+	"agentbox/internal/escape"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -305,6 +306,9 @@ func pendingShow(id string, w io.Writer) error {
 	}
 	q := strconv.QuoteToASCII
 	fmt.Fprintf(w, "%s: state %s, reason %s, next %s\n", id, q(rep.State), q(rep.Reason), q(rep.Next))
+	if e, _ := escape.String(rep.Error); e != "" { // how the release or the purge of a fact ended (#958)
+		fmt.Fprintln(w, e)
+	}
 	var d render.Doc
 	if bp != nil {
 		d, err = render.Batch(bp, ms) // an ask.batch: one page per member (#358)

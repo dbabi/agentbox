@@ -888,21 +888,21 @@ func TestClearSweepsWithoutGit(t *testing.T) {
 	}
 }
 
-// #910: gitRows has each op whose executor asks agentbox-git, and a batch and its members, and no other op.
-func TestGitRows(t *testing.T) {
+// #910: lateRows has each op whose executor asks agentbox-git, or agentboxd about a fact, and a batch and its members, and no other op.
+func TestLateRows(t *testing.T) {
 	r := newClearRig(t)
 	is := func(name, batch any) (yes bool) {
-		must(t, r.s.db.QueryRow(`SELECT `+gitRows+` FROM (SELECT ? AS batch, json_object('name', ?) AS op)`, batch, name).Scan(&yes))
+		must(t, r.s.db.QueryRow(`SELECT `+lateRows+` FROM (SELECT ? AS batch, json_object('name', ?) AS op)`, batch, name).Scan(&yes))
 		return yes
 	}
 	for name, ex := range executors {
-		var git bool
+		var late bool
 		switch ex.(type) {
-		case gitOp, repoCreate, pushPolicyExec, batchOp:
-			git = true
+		case gitOp, repoCreate, pushPolicyExec, batchOp, releaseExec, purgeExec:
+			late = true
 		}
-		if is(name, nil) != git || !is(name, "pnd_batch") {
-			t.Errorf("%s: a row of git: %v, in a batch: %v", name, is(name, nil), is(name, "pnd_batch"))
+		if is(name, nil) != late || !is(name, "pnd_batch") {
+			t.Errorf("%s: a row that waits: %v, in a batch: %v", name, is(name, nil), is(name, "pnd_batch"))
 		}
 	}
 	if !is(nil, nil) {

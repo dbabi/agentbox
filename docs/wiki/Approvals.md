@@ -17,6 +17,7 @@ Contents:
 - [Policies](#policies)
 - [Changes that you start](#changes-that-you-start)
 - [Review a tainted workspace](#review-a-tainted-workspace)
+- [Review the facts in shared memory](#review-the-facts-in-shared-memory)
 - [Approve on your phone](#approve-on-your-phone)
 - [Not built yet](#not-built-yet)
 
@@ -167,6 +168,8 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
 | `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 | `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)) |
+| `agentbox memory review --id FACT --release` | The release of a fact in shared memory from quarantine, so that agents can read it ([below](#review-the-facts-in-shared-memory)) |
+| `agentbox memory purge --id FACT` | The deletion of a fact's text from the box's databases, for good ([below](#purge-a-fact)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 
@@ -334,6 +337,116 @@ You can delete them before the review. This command deletes every example hook i
 cd / && sudo -u ag-claude find /var/lib/agentbox/data/workspaces/claude -path '*/.git/hooks/*.sample' -delete
 ```
 
+## Review the facts in shared memory
+
+**Status:** Built (milestone 8). Go tests cover it, and it ran once by hand on a box. No box test covers it yet ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+
+Agents keep notes for later tasks in [shared memory](Architecture.md#shared-memory). Each note is called a fact.
+A fact that could mislead other tasks waits in quarantine, where no task can read it. Examples are one from a tainted task, one for a project and one for another agent ([Architecture](Architecture.md#storing-a-fact) has the rules).
+You decide about each of them:
+
+| Decision | Command on the box | What it does |
+|---|---|---|
+| Release | `agentbox memory review --id FACT --release` | Agents can read the fact, once an approver has signed that on the laptop. |
+| Reject | `agentbox memory review --id FACT --reject` | No agent can read the fact any more. This runs at once, without a signature, and is final. |
+| Purge | `agentbox memory purge --id FACT` | Deletes the fact's text from the box's databases, once an approver has signed that. This is final. |
+
+If you do nothing, the box deletes a fact 30 days after it went into quarantine.
+
+### Look at a fact
+
+On the box, list the facts that wait for you, the oldest first:
+
+```sh
+agentbox memory review
+```
+
+```text
+fact_01KD... project/site quarantined tainted by codex in task_01KD... 2026-12-24T09:30:00Z 40 bytes Port of the test server
+1 fact waits: agentbox memory review --id FACT
+```
+
+`--agent codex` lists only what the agent `codex` wrote. `--all` lists every fact, also those that agents can read now.
+
+Then look at one. Replace `fact_<id>` with an id from the list:
+
+```sh
+agentbox memory review --id fact_<id>
+```
+
+It prints this, here with the ids and the hash cut short:
+
+```text
+fact_01KD... quarantined
+scope    project/site: after a release every agent on this box can read it
+writer   codex in task_01KD..., human:boxadmin > agent:codex, trace_01KD...
+taint    tainted, also after a release: clean tasks skip it, and a task that asks for it gets tainted
+bound    no
+dates    written 2026-12-24T09:30:00Z, expires 2027-06-22T09:30:00Z
+sha256   6016...
+== written by an agent: untrusted text ==
+  title (23 bytes, 23 code points)
+    "Port of the test server"
+  body (40 bytes, 40 code points)
+    "8080 is taken, so the server is on 8181."
+== end of the agent's text ==
+to release: agentbox memory review --id fact_01KD... --release
+to reject:  agentbox memory review --id fact_01KD... --reject
+to purge:   agentbox memory purge --id fact_01KD...
+```
+
+What the agent wrote stands between the two `==` lines, indented and in quotes. Every line at the left edge is the box's own.
+A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. In the list, a `!` stands before a title that has one.
+
+Read the text as you would read a message from a stranger. After a release, agents find it whenever a search matches its words.
+
+### Release a fact
+
+1. On the box, run the command with `--release`. It prints a pending id, which expires after 15 minutes.
+2. On the laptop, run `agentbox approve` with that id ([above](#approve-on-your-laptop)). It shows the fact's text again, and who can read it after the release. Type `yes` to sign.
+3. On the box, run `agentbox pending get --id pnd_<id>`. `executed` means that agents can read the fact now. Any other end comes with its reason.
+
+- A release never makes a tainted fact clean. An untainted task doesn't get it, unless it asks for such facts too. Then that task and its workspace are tainted first.
+- An agent's fact goes to that agent only. A project's fact goes to every agent on the box.
+- Your [policies](#policies) must allow the fact's writer to write there. If they forbid it, the release ends with `DENIED_POLICY`.
+- If the fact is no longer the one you saw, nothing is released.
+- A fact for an agent that isn't on the box can't be released. The command says `no_agent`.
+
+### Reject a fact
+
+This is final: no command brings the fact back.
+
+```sh
+agentbox memory review --id fact_<id> --reject
+```
+
+It also works on a fact that agents can read now. So it is the quick way to stop a note that misleads your agents.
+A task that has read the fact already keeps what it read. The box deletes the text about 30 days later.
+
+### Purge a fact
+
+A purge is for a text that must not stay on the box, such as a password that an agent wrote down. It is final: no command brings the fact back.
+
+```sh
+agentbox memory purge --id fact_<id>
+```
+
+An approver signs it on the laptop. That approval doesn't show the text, so look at the fact first.
+The purge then deletes the fact and writes the database file anew. Agents can't use shared memory until that is done.
+
+If it ends with `purge_incomplete`, the fact is gone, but parts of its text can still be in the file. Run the same command again. It needs no new signature.
+The box also tries again by itself, after each start of its gate and once a day. Once that has worked, the command says `no_fact`.
+
+A purge doesn't reach:
+
+- what a task has read already, or wrote elsewhere: its answer, a message, and files in the workspace and its snapshots;
+- another fact with the same text;
+- a fact that is deleted already, by the daily cleanup or with its agent. Such a deletion overwrites nearly all of a text, and the next purge of any fact removes the rest;
+- your backups, and old blocks of the disk. Disk encryption covers those blocks. In `none` mode, someone who holds the disk can read them;
+- the audit log. It never holds the text, but it keeps the SHA-256 and the length of the title and the body. Someone who has the log can test whether a guess is right.
+
+So if the text was a password or a key, change that too.
+
 ## Approve on your phone
 
 A phone passkey can approve only an agent's ask for an operation whose data change can be reverted: a write that replaces one of its app's files ([Architecture](Architecture.md#apps)), or a restore of an untainted workspace snapshot ([Architecture](Architecture.md#a-tasks-own-snapshots-and-restores)). Everything else needs your laptop.
@@ -342,5 +455,5 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 
 ## Not built yet
 
-- The clear of a tainted branch, and the operations that release or delete a fact in shared memory (milestone 8). Each will need a signature from your laptop.
+- The clear of a tainted branch (milestone 8, issue #959). It will need a signature from your laptop.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

@@ -1,0 +1,333 @@
+package memory
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"agentbox/internal/bus"
+)
+
+// What a person does with a fact (ARCHITECTURE.md §8, #958): look at it, release or reject it, and purge it.
+
+// ErrNoFact: no fact has the id, or its body isn't the one that the person saw.
+var ErrNoFact = errors.New("no such fact")
+
+// Expired is the state that a person sees of an active or quarantined fact whose time is over. Its row keeps its own.
+const Expired = "expired"
+
+// StateError is the state of a fact (Shown) that doesn't allow what a person asked for.
+type StateError string
+
+func (e StateError) Error() string { return "the fact is " + string(e) }
+
+// Incomplete says that a purge has deleted the fact, and that the file may still hold bytes of it. Why is one of Whys, or
+// empty where nobody has just tried to end the purge.
+type Incomplete struct {
+	Why string
+	err error
+}
+
+func (e Incomplete) Error() string { return fmt.Sprintf("a purge has begun and isn't done: %v", e.err) }
+
+// Whys are the reasons why a purge can't end now.
+var Whys = []string{"another process reads memory.db", "memory.db has over 128 MiB in use", "SQLite failed"}
+
+// VacuumMax is the most bytes in use for which a purge writes the file anew. That takes about twice as much memory, and
+// agentboxd, the gate of every task, may use 512 MiB. A var: tests lower it.
+var VacuumMax int64 = 128 << 20
+
+// Shown is f's state as a person sees it at now.
+func (f Fact) Shown(now time.Time) string {
+	if f.State != Forgotten && f.Expires != 0 && f.Expires <= now.UnixMilli() {
+		return Expired
+	}
+	return f.State
+}
+
+// BodyHash is the SHA-256 of f's body, by which a person's decision names what they saw.
+func (f Fact) BodyHash() string {
+	h := sha256.Sum256([]byte(f.Body))
+	return hex.EncodeToString(h[:])
+}
+
+// ended is the condition of a note whose epoch is over (Bound): it needs no decision, and goes by itself.
+const ended = `state = 'quarantined' AND ws_epoch IS NOT NULL`
+
+// List gives show the facts that wait for a person at now, or with all every fact, until it returns false: more says that.
+// The oldest comes first. agent, if it isn't empty, is the name of the agent that wrote them, and after the last fact of the
+// page before. show gets a fact without its body, and the length of that. notes counts those that ended names.
+func (s *Store) List(agent string, all bool, after string, now time.Time, show func(f Fact, size int64) bool) (more bool, notes int, err error) {
+	db, done, err := s.use()
+	if err != nil {
+		return false, 0, err
+	}
+	defer done()
+	var last int64
+	if after != "" {
+		if err := db.Read().QueryRow(`SELECT n FROM facts WHERE id = ?`, after).Scan(&last); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				err = ErrNoFact
+			}
+			return false, 0, err
+		}
+	}
+	// $ is the character after #, so this is every author with that name, whatever its number
+	const wrote = `(:agent = '' OR author > :agent || '#' AND author < :agent || '$')`
+	if err := db.Read().QueryRow(`SELECT count(*) FROM facts WHERE `+ended+` AND `+wrote, sql.Named("agent", agent)).Scan(&notes); err != nil {
+		return false, 0, err
+	}
+	rows, err := db.Read().Query(`SELECT id, scope, state, taint, author, coalesce(expires_at, 0), title, octet_length(body), meta, created_at
+		FROM facts WHERE n > :last AND `+wrote+` AND (:all OR `+waits+`) ORDER BY n`,
+		sql.Named("last", last), sql.Named("agent", agent), sql.Named("all", all), sql.Named("now_ms", now.UnixMilli()))
+	if err != nil {
+		return false, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f Fact
+		var size int64
+		var meta string
+		if err := rows.Scan(&f.ID, &f.Scope, &f.State, &f.Tainted, &f.Author, &f.Expires, &f.Title, &size, &meta, &f.Created); err != nil {
+			return false, 0, err
+		}
+		if err := json.Unmarshal([]byte(meta), &f.Meta); err != nil {
+			return false, 0, fmt.Errorf("%s: its meta: %w", f.ID, err)
+		}
+		if !show(f, size) {
+			return true, notes, nil
+		}
+	}
+	return false, notes, rows.Err()
+}
+
+// waits is the condition of a fact that waits for a person.
+const waits = `(state = 'quarantined' AND ws_epoch IS NULL AND (expires_at IS NULL OR expires_at > :now_ms))`
+
+// Get is the fact id in any state. An Incomplete says that a purge has deleted it and has to be ended.
+func (s *Store) Get(id string) (Fact, error) {
+	db, done, err := s.use()
+	if err != nil {
+		return Fact{}, err
+	}
+	defer done()
+	return get(db.Read(), id)
+}
+
+func get(q bus.Row, id string) (Fact, error) {
+	f, err := scan(q.QueryRow(`SELECT `+columns+` FROM facts WHERE id = ?`, id))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return f, err
+	}
+	var begun bool
+	if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM purges WHERE id = ?)`, id).Scan(&begun); err != nil {
+		return Fact{}, err
+	}
+	if begun {
+		return Fact{}, Incomplete{err: errors.New("it has to be ended")}
+	}
+	return Fact{}, ErrNoFact
+}
+
+// Count is what one author, <name>#<N>, has in the file. Rows and Bytes are what its limits count, so those of its own tasks
+// (Limits).
+type Count struct {
+	Waiting int64 `json:"waiting"`
+	Rows    int64 `json:"rows"`
+	Bytes   int64 `json:"bytes"`
+}
+
+// Counts is the Count of each author that has a fact, of a removed agent too.
+func (s *Store) Counts(now time.Time) (map[string]Count, error) {
+	db, done, err := s.use()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	const own = `(author = first || substr(author, instr(author, '#')))` // no other agent's task sent the work
+	rows, err := db.Read().Query(`SELECT author, sum(`+waits+`), sum(`+own+`), sum(`+own+` * (octet_length(title) + octet_length(body)))
+		FROM facts GROUP BY author`, sql.Named("now_ms", now.UnixMilli()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := map[string]Count{}
+	for rows.Next() {
+		var author string
+		var c Count
+		if err := rows.Scan(&author, &c.Waiting, &c.Rows, &c.Bytes); err != nil {
+			return nil, err
+		}
+		all[author] = c
+	}
+	return all, rows.Err()
+}
+
+// Release makes the quarantined fact id active, with approver as who released it, and ends its binding. Its taint stays. may
+// says no with an error, or gives the scope that the fact then has: it sees the fact as this transaction does.
+func (s *Store) Release(ctx context.Context, id, hash, approver string, now time.Time, may func(Fact) (scope string, err error)) error {
+	return s.decide(ctx, id, hash, now, []string{Quarantined}, func(tx *sql.Tx, f Fact) error {
+		scope, err := may(f)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE facts SET state = 'active', approved_by = :by, scope = :scope, changed_at = :now_ms, ws_subject = NULL, ws_epoch = NULL WHERE id = :id`,
+			sql.Named("by", approver), sql.Named("scope", scope), sql.Named("now_ms", now.UnixMilli()), sql.Named("id", id))
+		return err
+	})
+}
+
+// Reject takes the fact id from every reader, for good. A binding stays, so the fact still counts for its epoch.
+func (s *Store) Reject(ctx context.Context, id, hash string, now time.Time) error {
+	return s.decide(ctx, id, hash, now, []string{Quarantined, Active}, func(tx *sql.Tx, _ Fact) error {
+		_, err := tx.Exec(`UPDATE facts SET state = 'forgotten', changed_at = ? WHERE id = ?`, now.UnixMilli(), id)
+		return err
+	})
+}
+
+// decide runs f on the fact id in one transaction, if its body has hash and its state is one of from.
+func (s *Store) decide(ctx context.Context, id, hash string, now time.Time, from []string, f func(*sql.Tx, Fact) error) error {
+	db, done, err := s.use()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		fact, err := get(tx, id)
+		if err != nil {
+			return err
+		}
+		if fact.BodyHash() != hash {
+			return ErrNoFact
+		}
+		if st := fact.Shown(now); !slices.Contains(from, st) {
+			return StateError(st)
+		}
+		return f(tx, fact)
+	})
+}
+
+// Purge deletes the fact id, if its body has hash, and then every byte of it that the file still holds. An Incomplete says that
+// the second step isn't done. The file remembers that, and Purge or EndPurges does it later. With no hash Purge does only
+// the second step, of a purge that has begun. If ctx ends before the first step, that isn't done either.
+//
+// A fact that is missing gets both steps: the daily sweep may have deleted it since the person signed, and that leaves bytes too.
+func (s *Store) Purge(ctx context.Context, id, hash string, now time.Time) error {
+	db, done, err := s.alone(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := db.Write(ctx, func(tx *sql.Tx) error { return begin(tx, id, hash, now) }); err != nil {
+		return err
+	}
+	return s.clean(db)
+}
+
+// alone is use for a purge: it waits for the uses that run and lets no new one start.
+func (s *Store) alone(ctx context.Context) (db *bus.DB, done func(), err error) {
+	if s == nil {
+		return nil, nil, errNone
+	}
+	select {
+	case s.door <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoUse, ctx.Err())
+	}
+	s.file.Lock()
+	done = func() { s.file.Unlock(); <-s.door }
+	if err = ctx.Err(); err == nil {
+		db, err = s.open()
+	}
+	if err != nil {
+		done()
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoUse, err)
+	}
+	return db, done, nil
+}
+
+// begin is a purge's first step.
+func begin(tx *sql.Tx, id, hash string, now time.Time) error {
+	f, err := get(tx, id)
+	switch {
+	case errors.As(err, new(Incomplete)):
+		return nil
+	case err != nil && !errors.Is(err, ErrNoFact):
+		return err
+	case hash == "", err == nil && f.BodyHash() != hash:
+		return ErrNoFact
+	}
+	if _, err := tx.Exec(`DELETE FROM facts WHERE id = ?`, id); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO purges(id, at) VALUES(?, ?)`, id, now.UnixMilli())
+	return err
+}
+
+// clean is the second step of every purge that has begun. A delete overwrites the row, but SQLite has moved rows between
+// pages before, and some of their bytes stay behind. So the file is written anew, and the log is emptied.
+func (s *Store) clean(db *bus.DB) error {
+	if s.Hold != nil {
+		s.Hold()
+	}
+	n, err := db.InUse()
+	if err == nil && n > VacuumMax {
+		return Incomplete{Whys[1], fmt.Errorf("%d bytes are in use, over %d", n, VacuumMax)}
+	}
+	if err == nil {
+		err = db.Vacuum()
+	}
+	if err == nil {
+		err = db.Truncate()
+	}
+	if err == nil {
+		err = db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(`DELETE FROM purges`); return err })
+	}
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, bus.ErrBusy):
+		return Incomplete{Whys[0], err}
+	}
+	return Incomplete{Whys[2], err}
+}
+
+// EndPurges ends the purges that have begun, and says whose if it can't.
+func (s *Store) EndPurges(ctx context.Context) (ids []string, err error) {
+	db, done, err := s.use()
+	if err != nil {
+		return nil, err
+	}
+	ids, err = begun(db)
+	done()
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	if db, done, err = s.alone(ctx); err != nil {
+		return ids, err
+	}
+	defer done()
+	return ids, s.clean(db)
+}
+
+func begun(db *bus.DB) (ids []string, err error) {
+	rows, err := db.Read().Query(`SELECT id FROM purges ORDER BY at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

@@ -131,6 +131,8 @@ func cmdAgentboxd(args []string) error {
 		log.Printf("no operation on shared memory works, and each tries to open it again: %v", err)
 	}
 	defer facts.Close()
+	hold := os.Getenv("AGENTBOX_TEST_PURGE_HOLD") // test boxes only: while this file exists, a purge waits between its two steps
+	facts.Hold = func() { rootd.HoldWhile(hold, "a purge has deleted its fact and waits (AGENTBOX_TEST_PURGE_HOLD)") }
 	s.UseMemory(facts)
 	if err := rebindLive(*rootdSock, 10*time.Second, s.Rebind); err != nil {
 		return err

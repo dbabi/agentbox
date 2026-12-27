@@ -530,6 +530,7 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 	defer s.headLock(p.Name, row.Bound)() // gh.pr.create: from its Recheck through its effect (§5.3)
 	defer s.appHold(p)()                  // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
 	defer s.benchHold(p)()                // a workbench build: its agent's, the same way (#758)
+	defer s.factHold(p)()                 // a decision about a fact: the one lock of all of them, the same way (#958)
 	if p.Name == clearOp {
 		if rep := s.clearable(id, row, p); rep != nil {
 			return rep
@@ -658,7 +659,7 @@ func (s *server) ended(id string, p pendingP, out effectOut) reply {
 		if p.Name != clearOp { // no task asked for it, and in disk-full mode auditd takes no DENY (#910)
 			s.denyRecord(out.d, p.Task, p.Agent, out.detail)
 		}
-		return s.result(id, p, "failed", out.d, nil, out.detail)
+		return s.result(id, p, "failed", out.d, nil, out.detail, out.word)
 	}
 	return s.result(id, p, "executed", ops.Denial{}, out.out, "")
 }
@@ -692,8 +693,9 @@ func whatOf(rep map[string]any, def string) string {
 
 // result writes RESULT and the row's final state, an indeterminate one with its re-offer (toIndeterminate). A RESULT
 // auditd didn't ACK leaves the row executing: the sweep's reconcile writes it. A run row whose effect nothing found ends failed EFFECT_FAILED: no human approved
-// it, so no human resolves it, and the task may send the op again (#351).
-func (s *server) result(id string, p pendingP, status string, d ops.Denial, out map[string]any, detail string) reply {
+// it, so no human resolves it, and the task may send the op again (#351). word is effectOut's: with one the row keeps detail too, for
+// pending.get.
+func (s *server) result(id string, p pendingP, status string, d ops.Denial, out map[string]any, detail string, word ...string) reply {
 	var kind string
 	if s.db.QueryRow(`SELECT kind FROM pending WHERE id=?`, id).Scan(&kind); status == "indeterminate" && kind == "run" {
 		status, d = "failed", floor(ops.EffectFailed, "", p.Name)
@@ -713,6 +715,9 @@ func (s *server) result(id string, p pendingP, status string, d ops.Denial, out 
 	}
 	if out != nil {
 		rec["outputs"] = ops.Classify(o.Out, out)
+	}
+	if len(word) > 0 && word[0] != "" {
+		reason, out = word[0], map[string]any{"error": detail}
 	}
 	s.keep(id, reason, out)
 	if p.Name == clearOp && status == "executed" {

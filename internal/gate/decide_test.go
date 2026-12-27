@@ -132,7 +132,7 @@ func TestDecideSlow(t *testing.T) {
 	v := decide.Speed{Known: true, Slow: true, Took: 812 * time.Millisecond}
 	r := newDecideRig(t, func(s *Server) { s.Speed = func() decide.Speed { return v } })
 	r.verdict, r.err = decide.Verdict{}, fmt.Errorf("%w: this box is too slow", decide.ErrOff)
-	var lb strings.Builder
+	var lb journal
 	log.SetOutput(&lb)
 	defer log.SetOutput(os.Stderr)
 	_, fwd, _ := r.send(t, "file.write", cleanWrite)

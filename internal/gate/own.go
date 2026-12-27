@@ -304,9 +304,14 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 func (c *ownCall) write(op *bus.OwnOp, acked bool, fn func(string, bool) (map[string]any, *ops.Denial, error)) (map[string]any, *ops.Denial, error) {
 	s, memory := c.s, isMemory(op.Name)
 	if memory {
-		s.factMu.Lock()
-		defer s.factMu.Unlock()
-		if err := s.settleFacts(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), factWait)
+		defer cancel()
+		unlock, err := s.lockFacts(ctx)
+		if err == nil {
+			defer unlock()
+			err = s.settleFacts()
+		}
+		if err != nil {
 			return nil, c.noStore(op.ID, err), nil
 		}
 	}

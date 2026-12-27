@@ -1262,8 +1262,11 @@ func svcCall(svc string, req map[string]any) (map[string]any, error) {
 // of its two writes of the task's row, before and after that. Its answer has to come first: else a person reads that a task
 // was refused, and it runs (#950).
 func svcWait(req map[string]any) time.Duration {
-	if req["call"] == "dispatch" || req["call"] == "setup" {
+	switch req["call"] {
+	case "dispatch", "setup":
 		return 90 * time.Second
+	case "memory.purge": // agentboxd waits a minute for its turn, and writes up to 128 MiB of facts anew (#958)
+		return 4 * time.Minute
 	}
 	return 60 * time.Second
 }

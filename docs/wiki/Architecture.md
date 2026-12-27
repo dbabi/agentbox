@@ -27,7 +27,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
-| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, an agent keeps notes of its own, and a human reviews and clears a tainted workspace; the rest is designed | 8 |
+| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, an agent keeps notes, you decide about the ones in quarantine, and you review and clear a tainted workspace; the rest is designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
 ## The big picture
@@ -72,7 +72,7 @@ the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
 the proxy, the keys broker and the git service, built in milestone 5;
 and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
-Of the [agent bus](#the-agent-bus), one agent can send work to another, and of [shared memory](#shared-memory), an agent can keep notes of its own (milestone 8). Messages between running tasks don't exist yet. Of decide, only its risk check is built (milestone 7).
+Of the [agent bus](#the-agent-bus), one agent can send work to another, and of [shared memory](#shared-memory), an agent can keep notes, and you decide which of them other tasks may read (milestone 8). Messages between running tasks don't exist yet. Of decide, only its risk check is built (milestone 7).
 
 ## Principles
 
@@ -288,7 +288,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | Service | Runs as | Job | Status |
 |---|---|---|---|
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built, the tasks that one agent sends to another, and the store of an agent's own notes (milestone 8). The rest of the agent bus and of memory is designed (milestone 8). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built, the tasks that one agent sends to another, and the store of the agents' notes with your decisions about them (milestone 8). The rest of the agent bus and of memory is designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
@@ -898,7 +898,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are built in part. All their operations are in the registry, with their argument checks and approval templates. Of these, the ones that [send work to another agent](#the-agent-bus) run so far, `memory.write`, `memory.read` and `memory.forget`, and `procedural.set`, which sets your [standing instructions](#standing-instructions). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are built in part. All their operations are in the registry, with their argument checks and approval templates. Of these, the ones that [send work to another agent](#the-agent-bus) run so far, `memory.write`, `memory.read` and `memory.forget`. So do `memory.review` and `memory.purge`, with which you [release or delete a fact](Approvals.md#review-the-facts-in-shared-memory), and `procedural.set`, which sets your [standing instructions](#standing-instructions). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -921,7 +921,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 | Coordination | `bus.task.send`, `bus.message.send` | Checked for the caller only. Taint carries forward. |
 | Live | `file.write`, `repo.push`, `repo.merge`, `gh.pr.create`, `net.allow_domain` | Needs a signature if the task is tainted. Many need one anyway: `repo.merge`, `net.allow_domain` and `gh.*` writes always need a laptop signature. |
 | OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `workbench.add_package`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own OS change runs at once, with an alert. |
-| Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear` and `memory.review` also need a signature. |
+| Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear`, `memory.purge` and a release with `memory.review` also need a laptop signature. |
 
 ### The request flow
 
@@ -1467,7 +1467,7 @@ So what others send to an agent uses up nothing of its own.
 ## Shared memory
 
 **Status:** Built in part (milestone 8). An agent can store notes, find them and hide them. Each note is called a fact.
-There is no command yet that shows a human the facts in quarantine, or releases one (issue #958). So for now an agent finds only what it wrote to its own scope.
+You look at the facts in quarantine, and release, reject or delete each one ([Approvals](Approvals.md#review-the-facts-in-shared-memory)).
 
 | Layer | Store | Writer | Status |
 |---|---|---|---|
@@ -1483,7 +1483,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 - A fact has a title, a body of at most 16 KiB, and a scope: `agent/<name>` or `project/<p>`.
 - A fact is active when an untainted task writes it to its own agent's scope, policy allows the write, and the audit service has recorded it.
 - Every other write that is stored goes into quarantine, where no task can read it: one by a tainted task, one to a project or to another agent, and one that policy would ask a human about.
-  The task gets `MEMORY_QUARANTINED`, and no human gets a question.
+  The task gets `MEMORY_QUARANTINED`, and no human gets a question. You [look at them](Approvals.md#look-at-a-fact) when you want to.
 - A write over a limit stores nothing, and neither does one that your policy forbids.
 - A fact expires after 180 days, unless the task gives another time, up to 10 years.
 - A task can store 20 facts. By default an agent can store 2,000 facts, and 4 MiB of titles and bodies.
@@ -1498,11 +1498,13 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   It finds no part of a word, and no other word that means the same, because there are no embeddings (planned for v2).
 - The best match comes first. With no search words, the newest facts come first.
 - A reply holds at most 20 facts and 64 KiB of text. It says when there are more.
+- A tainted fact stays tainted after you release it. An untainted task gets it only if it asks for such facts. The task and its workspace are then tainted before the text arrives.
 
 ### Hiding and deleting a fact
 
 - `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope that it can read.
   A forget that policy forbids, or would ask a human about, is refused.
+- You can hide any fact with a [reject](Approvals.md#reject-a-fact), and delete its text at once with a [purge](Approvals.md#purge-a-fact).
 - Once a day, the box deletes the facts that were hidden, expired or went into quarantine more than 30 days ago.
   It deletes nothing in its first day. It also waits a day if its clock went back, or if more than two days passed since the last cleanup.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
@@ -1514,12 +1516,10 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 - `/var/lib/agentbox/memory/memory.db` is never mounted into a task or a session. Agents reach it only through `memory.write`, `memory.read` and `memory.forget`.
 - `memory.db` has no encryption of its own. In the modes `tpm2` and `tpm2+tang` it lies on the encrypted disk. In the mode `none`, anyone who holds the disk can read it.
 - The audit log has only the length and the hash of a title and a body.
-- With the audit service down, no fact is read or hidden, and each new one goes into quarantine.
+- With the audit service down, no task reads or hides a fact, and each new one goes into quarantine. You can still look at the facts, but every decision about one fails.
 
 ### Planned
 
-- A human reviews each fact in quarantine on the laptop, and releases it with a signature or deletes it (issue #958).
-  A release never clears the fact's taint. Reading a tainted fact taints the reader first, so an untainted task gets it only if it asks for such facts.
 - A tainted task can store notes for later tasks in the same tainted workspace (issue #961): at most 50, within 7 days of the taint.
   Tasks can read them until the workspace's taint is cleared or the workspace is restored. Then they go into quarantine.
 - An interactive session can store notes too, always into quarantine (issue #961).
@@ -1721,7 +1721,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/ops`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list | Built (milestone 3) |
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
 | `internal/bus` | agentboxd's databases: how they open, the table with each task's prompt, state and answer, and the A2A objects of a task between agents | Built (milestone 8) |
-| `internal/memory` | The facts of shared memory: their table, the limits, what a reader may get, and the search | Built (milestone 8) |
+| `internal/memory` | The facts of shared memory: their table, the limits, what a reader may get, the search, and a person's release, reject and purge | Built (milestone 8) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |
 | `internal/taskenv`, `internal/taskrun`, `internal/rootd/witness` | The task environment, the in-task forwarders and `agentbox why`, the agent CLIs' version floors, and the witness pipe rootd reads and checks at each task's stop | Built (milestones 4, 6 and 7) |
