@@ -105,8 +105,9 @@ bus.task.cancel BROKER_UNAVAILABLE{gate} forwarder
 bus.task.cancel BUS_REFUSED{not_cancelable} gate
 bus.task.cancel DENIED_POLICY cedar
 bus.task.cancel INVALID_ARGS gate
+bus.task.cancel NOT_FOUND_OR_NOT_OWNED cedar
+bus.task.cancel NOT_FOUND_OR_NOT_OWNED gate
 bus.task.cancel TASK_ENDED gate
-bus.task.cancel UNKNOWN_OP gate
 bus.task.cancel ok
 bus.task.cancel ok result{state}
 bus.task.claim DENIED_POLICY cedar
@@ -132,6 +133,7 @@ bus.task.send BUS_REFUSED{deadline} floor
 bus.task.send BUS_REFUSED{hop} cedar
 bus.task.send BUS_REFUSED{hop} floor
 bus.task.send BUS_REFUSED{parent_ended} floor
+bus.task.send BUS_REFUSED{parent_ended} gate
 bus.task.send CAP_REACHED{artifacts} gate
 bus.task.send CAP_REACHED{bus_messages} gate
 bus.task.send DENIED_POLICY cedar
@@ -139,7 +141,6 @@ bus.task.send EFFECT_FAILED floor
 bus.task.send EXFIL_CANARY gate
 bus.task.send INVALID_ARGS gate
 bus.task.send NOT_FOUND_OR_NOT_OWNED floor
-bus.task.send TASK_ENDED gate
 bus.task.send ok result{deadline,taskId}
 bus.task.update AUDIT_UNAVAILABLE gate
 bus.task.update BROKER_UNAVAILABLE{gate} forwarder
