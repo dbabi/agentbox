@@ -2043,11 +2043,12 @@ func TestReviewReadBeforeBranches(t *testing.T) {
 	short := "== no file changed since the review that you read at " + time.UnixMilli(clock.at()).UTC().Format(time.RFC3339) + " ==\n" +
 		"to see the whole page again, with all that you skipped: sudo agentbox taint review claude\n"
 	moveTo(t, r.s.db, id, "refused")
-	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}})
-	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
-	if rep := r.approve(t, pendingID(t, r.reviewOfRef(t, sub, ids).pend(""))); rep["ok"] == true {
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}}, made{name: "worse", parents: []string{"main"}})
+	cleared := r.push(t, "app", claudeRef+"w", ids["worse"], ids["worse"])
+	if rep := r.approve(t, pendingID(t, r.reviewOfRef(t, cleared, ids).pend(""))); rep["ok"] != true {
 		t.Fatalf("the branch's clear: %v", rep)
 	}
+	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
 	for _, want := range []string{
 		"1 ==\n" + sub + " at " + ids["bad"] + ": agentbox taint review " + sub + "\nreview these first: the next fetch of one taints the workspace again\n",
 		"unknown ==\nagentbox-git or auditd didn't answer for all of them, so one can be missing here\n",
