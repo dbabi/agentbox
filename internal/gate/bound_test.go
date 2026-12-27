@@ -619,11 +619,15 @@ func TestBoundCap(t *testing.T) {
 			(fs[3].State == memory.Active) != fs[3].Bound() {
 			t.Errorf("two writes at once for the last place: %q, and the facts %+v", all, fs)
 		}
+		ends, want := map[string]any{}, map[string]any{}
 		for _, res := range r.l.chain(t, "RESULT") {
-			out := res["outputs"].(map[string]any)
-			if f := r.fact(t, out["id"].(string)); !reflect.DeepEqual(out, map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}) {
-				t.Errorf("auditd has the RESULT %v of %+v", out, f)
-			}
+			ends[res["opId"].(string)] = res["outputs"]
+		}
+		for _, f := range r.facts(t) {
+			want[f.Meta.OpID] = map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}
+		}
+		if len(want) != 4 || !reflect.DeepEqual(ends, want) {
+			t.Errorf("auditd has the RESULTs %v, want %v", ends, want)
 		}
 		budget("memory.bound_max_per_epoch = 4\n")
 		r.notes(t, a, "four")
@@ -671,27 +675,29 @@ func TestBoundCap(t *testing.T) {
 }
 
 // #961: what a tainted task writes and what isn't bound waits for a person, without a binding, and the task learns that it
-// waits. Each case differs in one thing from a write that binds: that one runs before it and after it. The INTENT that auditd has of
-// a write that waits names the task too, not the workspace alone, unless the write was to be bound and auditd's answer was lost. The
-// gate holds a tainted write that isn't bound also where Cedar would let it run, and a bound one that Cedar asks about also where
-// it would let the write run without the binding.
+// waits. Each case differs in one thing from a write that binds: that one runs before it and after it. If auditd has an INTENT of
+// such a write, that one names the task too, not the workspace alone, unless the write was to be bound and auditd's answer was lost.
+// It has one RESULT, which says what became of the write. The gate holds a tainted write that isn't bound also where Cedar would let
+// it run, and a bound one that Cedar asks about also where it would let the write run without the binding.
 //
 // Under an owner's policy that forbids such notes each case is refused and stores nothing, also where Cedar first let the write run
-// as a bound one.
+// as a bound one. Only of the latter auditd can have an INTENT, whose RESULT says that it failed.
 func TestBoundNot(t *testing.T) {
 	write, _ := ops.Lookup("memory.write")
 	c := ownCall{t: &task{agent: "claude", chain: []string{"agent:claude"}}, o: write, args: map[string]any{"scope": "agent/claude"}, view: taintView{tainted: true}, cedar: policy.Decision{Outcome: policy.Run}}
 	if f := c.fate(nil); f.cost != "quarantine" || f.reason != "tainted" {
 		t.Errorf("a tainted write that isn't bound and that Cedar lets run: %+v", f)
 	}
+	var asked []string
 	s := &Server{Decide: func(_ *policy.Set, in policy.Input) policy.Decision {
+		asked = append(asked, fmt.Sprint(in.Ctx.Tainted, in.Ctx.WorkspaceBound))
 		if in.Ctx.WorkspaceBound {
 			return policy.Decision{Outcome: policy.Ask}
 		}
 		return policy.Decision{Outcome: policy.Run}
 	}}
-	if d := s.authorize(c.t, write, snapshot{view: c.view}, make([]policy.Resource, 1), nil, true, false); d.Outcome != policy.Ask {
-		t.Errorf("a bound write that Cedar asks about, and would let run without the binding: %+v", d)
+	if d := s.authorize(c.t, write, snapshot{view: c.view}, make([]policy.Resource, 1), nil, true, false); d.Outcome != policy.Ask || !slices.Equal(asked, []string{"true true", "true false"}) {
+		t.Errorf("a bound write that Cedar asks about, and would let run without the binding: %+v, after the inputs %q", d, asked)
 	}
 	intent := func(err error, sent bool) func(*testing.T, *memRig, *task) func() {
 		return func(t *testing.T, r *memRig, _ *task) func() {
@@ -716,25 +722,26 @@ func TestBoundNot(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
-		name  string
-		scope string
-		set   func(*testing.T, *memRig, *task) (undo func())
+		name   string
+		intent string // the kinds of subject that the INTENT in auditd's chain names (one task is a parent), or "none" if there is no INTENT
+		scope  string
+		set    func(*testing.T, *memRig, *task) (undo func())
 	}{
-		{"a project", "project/site", nil},
-		{"another agent's scope", "agent/codex", nil},
-		{"a session", "", func(_ *testing.T, r *memRig, tk *task) func() {
+		{"a project", "task task workspace", "project/site", nil},
+		{"another agent's scope", "task task workspace", "agent/codex", nil},
+		{"a session", "session workspace", "", func(_ *testing.T, r *memRig, tk *task) func() {
 			id, session := tk.id, ids.New(ids.Session)
 			r.l.rootd(t, `{"type":"WRITER_ADD","holder":"session:`+session+`","workspace":"`+ws+`"}`)
 			tk.id, r.s.tasks[session] = session, tk
 			return func() { tk.id = id }
 		}},
-		{"only a parent is tainted", "", func(t *testing.T, r *memRig, tk *task) func() {
+		{"only a parent is tainted", "task task workspace", "", func(t *testing.T, r *memRig, tk *task) func() {
 			r.l.signed(t, "taint.clear")
 			r.taint(t, "task:"+other)
 			return func() { r.taint(t, ws) }
 		}},
-		{"no room", "", budget("memory.bound_max_per_epoch = 1\n")},
-		{"too old", "", func(t *testing.T, r *memRig, _ *task) func() {
+		{"no room", "task task workspace", "", budget("memory.bound_max_per_epoch = 1\n")},
+		{"too old", "task task workspace", "", func(t *testing.T, r *memRig, _ *task) func() {
 			get, since := r.s.TaintGet, r.l.subject(t, ws).Since
 			r.s.TaintGet = func(holder string) ([]byte, error) {
 				b, err := get(holder)
@@ -746,11 +753,11 @@ func TestBoundNot(t *testing.T) {
 			}
 			return func() { r.s.TaintGet = get }
 		}},
-		{"auditd refuses the INTENT", "", intent(&audit.NACK{Code: audit.CodeBadRecord}, false)},
-		{"auditd's disk is full", "", intent(&audit.NACK{Code: audit.CodeDiskFull}, false)},
-		{"auditd doesn't get it", "", intent(audit.ErrNotSent, false)},
-		{"auditd's answer is lost", "", intent(errors.New("i/o timeout"), true)},
-		{"the epoch ends after the view", "", func(t *testing.T, r *memRig, _ *task) func() {
+		{"auditd refuses the INTENT", "none", "", intent(&audit.NACK{Code: audit.CodeBadRecord}, false)},
+		{"auditd's disk is full", "none", "", intent(&audit.NACK{Code: audit.CodeDiskFull}, false)},
+		{"auditd doesn't get it", "none", "", intent(audit.ErrNotSent, false)},
+		{"auditd's answer is lost", "workspace", "", intent(errors.New("i/o timeout"), true)},
+		{"the epoch ends after the view", "none", "", func(t *testing.T, r *memRig, _ *task) func() {
 			r.l.set(func(rec map[string]any, send func() error) error {
 				if rec["type"] == "INTENT" {
 					r.l.set(nil)
@@ -760,7 +767,7 @@ func TestBoundNot(t *testing.T) {
 			})
 			return func() {}
 		}},
-		{"the task ends for auditd after the view", "", func(t *testing.T, r *memRig, tk *task) func() {
+		{"the task ends for auditd after the view", "none", "", func(t *testing.T, r *memRig, tk *task) func() {
 			r.l.set(func(rec map[string]any, send func() error) error {
 				if rec["type"] == "INTENT" {
 					r.l.set(nil)
@@ -770,17 +777,17 @@ func TestBoundNot(t *testing.T) {
 			})
 			return func() { r.l.rootd(t, `{"type":"WRITER_ADD","holder":"task:`+tk.id+`","workspace":"`+ws+`"}`) }
 		}},
-		{"auditd gives no view, and takes the INTENT", "", func(_ *testing.T, r *memRig, _ *task) func() {
+		{"auditd gives no view, and takes the INTENT", "", "", func(_ *testing.T, r *memRig, _ *task) func() {
 			get := r.s.TaintGet
 			r.s.TaintGet = func(string) ([]byte, error) { return nil, errors.New("i/o timeout") }
 			return func() { r.s.TaintGet = get }
 		}},
-		{"no spend is left", "", func(_ *testing.T, r *memRig, _ *task) func() {
+		{"no spend is left", "task task workspace", "", func(_ *testing.T, r *memRig, _ *task) func() {
 			budget := r.s.BudgetLeft
 			r.s.BudgetLeft = func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":0}`), nil }
 			return func() { r.s.BudgetLeft = budget }
 		}},
-		{"the owner's policy asks about bound notes", "", nil},
+		{"the owner's policy asks about bound notes", "task task workspace", "", nil},
 	} {
 		test := func(t *testing.T, owner, want string) {
 			r := newMemRig(t)
@@ -804,22 +811,44 @@ func TestBoundNot(t *testing.T) {
 			before, intents := len(r.facts(t)), len(r.l.chain(t, "INTENT"))
 			rep := r.write(t, tk, scope, "waits", "kestrel")
 			undo()
-			added, result := 1, "1 [executed]"
+			added := 1
 			if want != quarantinedReply {
-				added, result = 0, "1 [failed]"
+				added = 0
 			}
+			f := r.newest(t)
 			if said(rep) != want || len(r.facts(t)) != before+added {
 				t.Fatalf("the write: %s, want %s, and %d facts more", said(rep), want, len(r.facts(t))-before)
 			}
-			r.s.sendResults()
-			for _, in := range r.l.chain(t, "INTENT")[intents:] {
-				epochs, _ := in["taintEpochs"].(map[string]any)
-				if in["name"] == "memory.write" && ((len(epochs) == 1) != (c.name == "auditd's answer is lost") || r.l.record(t, in["opId"].(string)) != result) {
-					t.Errorf("its INTENT names %v, and the chain has %s, want %s", epochs, r.l.record(t, in["opId"].(string)), result)
-				}
-			}
-			if f := r.newest(t); added == 1 && (f.Title != "waits" || f.State != memory.Quarantined || f.Bound() || !f.Tainted) {
+			if added == 1 && (f.Title != "waits" || f.State != memory.Quarantined || f.Bound() || !f.Tainted) {
 				t.Errorf("the fact is %+v", f)
+			}
+			r.s.sendResults()
+			var has, should []string
+			for _, in := range r.l.chain(t, "INTENT")[intents:] {
+				if in["name"] != "memory.write" {
+					continue
+				}
+				var says []string
+				for s := range in["taintEpochs"].(map[string]any) {
+					kind, _, _ := strings.Cut(s, ":")
+					says = append(says, kind)
+				}
+				slices.Sort(says)
+				for _, res := range r.l.chain(t, "RESULT") {
+					if res["opId"] == in["opId"] {
+						says = append(says, fmt.Sprint(res["status"], " ", res["errorCode"], " ", res["outputs"]))
+					}
+				}
+				has = append(has, strings.Join(says, " "))
+			}
+			switch {
+			case c.intent == "workspace": // the RESULT goes out later, and says only whether the write took place
+				should = []string{"workspace " + map[int]string{0: "failed", 1: "executed"}[added] + " <nil> <nil>"}
+			case c.intent != "none" && added == 1:
+				should = []string{strings.TrimSpace(fmt.Sprint(c.intent, " executed <nil> ", map[string]any{"id": f.ID, "state": memory.Quarantined, "bound": false}))}
+			}
+			if !slices.Equal(has, should) {
+				t.Errorf("auditd has of the write %q, want %q", has, should)
 			}
 			if added == 0 && (len(denies) != 1 || denies[0].By != "cedar" || denies[0].Op != "memory.write" || !strings.Contains(denies[0].Detail, "no-bare-notes")) {
 				t.Errorf("the records of the denial are %+v", denies)

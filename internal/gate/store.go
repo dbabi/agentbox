@@ -36,13 +36,19 @@ func (s *Server) UseState(db *bus.DB) error {
 	s.replyWait, s.facts = 5*time.Second, make(chan struct{}, 1)
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
-			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
-				if t.Executor != executor(agent, uint32(accounts.UIDBase+n)) {
+			gone := executor(agent, uint32(accounts.UIDBase+n))
+			err := s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
+				if t.Executor != gone {
 					return nil
 				}
 				_, err := s.end(tx, t.ID, bus.Failed, "")
 				return err
 			})
+			if err != nil {
+				return err
+			}
+			// only now: with its tasks ended, nobody can send it one more message, nor it anybody
+			return s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.DropMail(tx, gone) })
 		},
 		sweep: func(now time.Time) error { // bus.keep_days is how long a row stays after its end, with the prompt and the answer
 			b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))
@@ -352,10 +358,12 @@ func (s *Server) sweep(now time.Time) {
 func (s *Server) retire(agent string, n int) error {
 	s.retireMu.Lock()
 	defer s.retireMu.Unlock()
+	gone := executor(agent, uint32(accounts.UIDBase+n))
+	s.retired.Store(gone, true) // before a store looks for its rows (busSend)
 	var open []string
 	s.mu.Lock()
 	for id, t := range s.tasks {
-		if executor(t.agent, t.uid) == executor(agent, uint32(accounts.UIDBase+n)) {
+		if executor(t.agent, t.uid) == gone {
 			open = append(open, id)
 		}
 	}

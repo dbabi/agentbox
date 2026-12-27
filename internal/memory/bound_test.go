@@ -82,8 +82,8 @@ func TestBoundPlaces(t *testing.T) {
 		}
 	}
 	count(4)
-	if full, err := s.Put(a(named("no binding")), l); full != nil || err != nil {
-		t.Errorf("a clean fact beside a limit of 0: %v, %v", full, err)
+	if full, err := s.Put(a(named("no binding")), l); full != nil || err != nil || rows(t, s)["no binding"] != (row{State: Active, Changed: t0.UnixMilli()}) {
+		t.Errorf("a clean fact beside a limit of 0: %v, %v, and its row is %+v", full, err, rows(t, s)["no binding"])
 	}
 	// two at once for the last place
 	l.Bound = 5
@@ -95,6 +95,11 @@ func TestBoundPlaces(t *testing.T) {
 	wg.Wait()
 	if errs[0] == errs[1] || errs[0] != nil && errs[0] != ErrNoPlace || errs[1] != nil && errs[1] != ErrNoPlace {
 		t.Errorf("two facts for one place: %v", errs)
+	}
+	for i, err := range errs {
+		if got, stored := rows(t, s)[fmt.Sprint("racer ", i)]; stored != (err == nil) || stored && got != (row{Active, ws, 7, t0.UnixMilli()}) {
+			t.Errorf("the racer that gets %v has the row %+v", err, got)
+		}
 	}
 	count(5)
 }

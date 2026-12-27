@@ -11,7 +11,7 @@ In the design, each task runs in a disposable container with no network and no c
 Anything that touches the host, secrets, the network, other agents or shared memory goes through typed operations.
 Policy checks each operation, and an audit log records it.
 Risky operations wait for a human to sign them.
-Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine, but the box tests cover only the storing so far.
+Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent and the two can send each other messages about it, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine, but the box tests cover only the storing so far.
 
 Today agentbox is an installer, an OS layer, those host services, sealed task containers, three brokers, and policy with signed approvals.
 A task reaches the internet only through the egress proxy, a model only through the LLM keys broker, and GitHub only through the git service.
@@ -71,7 +71,7 @@ Built:
 
 Not built yet:
 
-- Messages between running tasks. A task can send work to another agent, but only Go tests have run that.
+- A board for work that any agent with a certain skill may take. A task can send work to one agent and exchange messages with it, but only Go tests have run that.
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
@@ -164,7 +164,7 @@ Most VM gates need an Apple Silicon Mac.
 4. [Release Pipeline](Release-Pipeline.md): how the box checks a release before it installs it.
 5. [Generations and Updates](Generations-and-Updates.md) and [Testing and Gates](Testing-and-Gates.md): how OS changes are built, and what the gates cover and do not cover.
 
-Part of the threat model covers parts that are not built yet, such as messages between running tasks. The full design is in [`docs/design/`](../design/ARCHITECTURE.md).
+Part of the threat model covers parts that are not built yet, such as the clear of a tainted branch. The full design is in [`docs/design/`](../design/ARCHITECTURE.md).
 Report vulnerabilities privately. [Security Model](Security-Model.md) says how.
 
 ## Words used in this wiki

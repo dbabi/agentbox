@@ -160,7 +160,7 @@ func (r *memRig) write(t *testing.T, tk *task, scope, title, body string) rpcRep
 // each op has looked before the other writes.
 func (r *memRig) twice(t *testing.T, line string, a, b *task) []string {
 	t.Helper()
-	both, n := make(chan struct{}), atomic.Int32{}
+	both, early, n := make(chan struct{}), make(chan struct{}), atomic.Int32{}
 	r.l.set(func(rec map[string]any, send func() error) error {
 		if err := send(); rec["type"] != "INTENT" || err != nil {
 			return err
@@ -170,8 +170,10 @@ func (r *memRig) twice(t *testing.T, line string, a, b *task) []string {
 		}
 		select {
 		case <-both:
-		case <-time.After(10 * time.Second):
-			t.Error("one of two ops at once sends no INTENT")
+		case <-early:
+			if n.Load() < 2 {
+				t.Error("one of two ops at once sends no INTENT")
+			}
 		}
 		return nil
 	})
@@ -184,7 +186,9 @@ func (r *memRig) twice(t *testing.T, line string, a, b *task) []string {
 			got <- said(rep)
 		}()
 	}
-	return []string{<-got, <-got}
+	one := <-got
+	close(early)
+	return []string{one, <-got}
 }
 
 // facts are the facts of memory.db in every state, the oldest first.
@@ -1386,18 +1390,28 @@ func TestMemoryQuotes(t *testing.T) {
 		os.Remove(r.s.Budgets)
 	}
 	// with no spend left Cedar asks about a bound note, which would then wait without its binding: an owner can forbid that
-	spend := r.s.BudgetLeft
+	spend, asked := r.s.BudgetLeft, []bool{}
 	r.s.BudgetLeft = func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":0}`), nil }
+	r.s.Decide = func(set *policy.Set, in policy.Input) policy.Decision {
+		if in.Op == "memory.write" {
+			asked = append(asked, in.Ctx.WorkspaceBound)
+		}
+		return set.Authorize(in)
+	}
 	for owner, want := range map[string]string{"": "quarantine tainted", noBare: "deny DENIED_POLICY"} {
 		r.owner(t, owner)
 		args := write("agent/codex", "b")
+		asked = nil
 		price, _ := quote(codex, "memory.write", args)
 		paid := ops.SubmitCost("memory.write", []byte(params(args)), r.s.call(codex, []byte(req("memory.write", params(args)))))
 		if price != paid || price.Cost+" "+price.Reason != want {
 			t.Errorf("with no spend left, and the owner's policy %q, a note is quoted %v and costs %v, want %s", owner, price, paid, want)
 		}
+		if !slices.Equal(asked, []bool{true, false, true, false}) { // the quote's two, and the write's
+			t.Errorf("with no spend left, and the owner's policy %q, Cedar decides on a note that is bound: %v", owner, asked)
+		}
 	}
-	r.s.BudgetLeft = spend
+	r.s.BudgetLeft, r.s.Decide = spend, nil
 	r.owner(t, "")
 	for _, c := range []struct {
 		tk   *task

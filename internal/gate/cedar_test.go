@@ -26,7 +26,7 @@ import (
 // busValue is a value of each kind that an arg of a bus or memory op has (#949), where its type's alone doesn't pass.
 var busValue = map[ops.Kind]any{ops.KindTask: "task_01JF0000000000000000000000", ops.KindMessage: "msg_01JF0000000000000000000000",
 	ops.KindFact: "fact_01JF0000000000000000000000", ops.KindScope: "agent/claude", ops.KindCLI: "claude", ops.KindTime: 1_800_000_000_000,
-	ops.KindUpdateState: "TASK_STATE_WORKING", ops.KindParts: []any{map[string]any{"text": "hi"}},
+	ops.KindUpdateState: "TASK_STATE_WORKING", ops.KindWaitMs: 0, ops.KindParts: []any{map[string]any{"text": "hi"}},
 	ops.KindBusMessage: map[string]any{"parts": []any{map[string]any{"text": "hi"}}},
 	ops.KindArtifacts:  []any{map[string]any{"parts": []any{map[string]any{"text": "hi"}}}}}
 
@@ -77,7 +77,7 @@ func TestCedarRouting(t *testing.T) {
 		fwd = r
 		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS"}`), nil
 	},
-		func(s *Server) { s.Decide = st.decide }, clean, useMemory(t))
+		func(s *Server) { s.Decide, s.Audit = st.decide, func(map[string]any) error { return nil } }, clean, useMemory(t)) // without an ACK a memory.write is decided on twice (#961)
 	deny := policy.Decision{Outcome: policy.Deny, Code: ops.DeniedPolicy, Rule: "cedar.custom", Diag: "member agent:claude approved=true: forbid gate-x"}
 	routed := 0
 	for _, o := range ops.Registry {
@@ -278,7 +278,7 @@ func TestCedarHopLimit(t *testing.T) {
 			return []byte(`{"ok":false}`), nil
 		}
 		forwarded++
-		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + ids.New(ids.Task) + `","deadline":1798142400000}}`), nil
+		return []byte(`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + ids.New(ids.Task) + `","deadline":1798142400000},"n":2}`), nil
 	})
 	for agents, want := range map[int]string{4: "", 5: "BUS_REFUSED{hop} cedar cedar.hop-limit"} {
 		s.revoke("T1")
