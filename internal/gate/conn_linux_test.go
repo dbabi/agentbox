@@ -269,7 +269,9 @@ func TestFactHungUp(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); defer conn.Close(); r.s.fromRootd(conn.(*net.UnixConn)) }()
 		if c.want == memory.Active {
-			bufio.NewReader(rootd).ReadBytes('\n')
+			if rep, err := bufio.NewReader(rootd).ReadString('\n'); rep != `{"ok":true,"state":"active"}`+"\n" {
+				t.Errorf("rootd asks for a release and %s: the answer %q, %v", c.name, rep, err)
+			}
 			rootd.Close()
 		}
 		<-done

@@ -74,7 +74,9 @@ func (s *Server) factCall(call, agent string, r factReq, gone func() bool) map[s
 		if agent != "" && !agentRe.MatchString(agent) || r.After != "" && !ids.Is(ids.Fact, r.After) {
 			return badCall
 		}
-		s.endForPerson("", now)
+		if err := s.endForPerson("", now); err != nil {
+			return factRefusal(call, r.After, err)
+		}
 		rep, err := s.listFacts(agent, r, now)
 		if err != nil {
 			return factRefusal(call, r.After, err)
@@ -92,11 +94,17 @@ func (s *Server) factCall(call, agent string, r factReq, gone func() bool) map[s
 }
 
 // endForPerson runs endBindings before a person sees facts, or with an id sees or decides about that one, so a fact whose epoch has
-// ended is one that waits. Without auditd the call goes on with the facts as they are.
-func (s *Server) endForPerson(id string, now time.Time) {
-	if _, err := s.endBindings(true, id, now); err != nil {
+// ended is one that waits. Without auditd the call goes on with the facts as they are. An error says that a purge has the store, or
+// that it doesn't open.
+func (s *Server) endForPerson(id string, now time.Time) error {
+	_, err := s.endBindings(true, id, now)
+	if errors.Is(err, memory.ErrNoUse) {
+		return err
+	}
+	if err != nil {
 		log.Print(err)
 	}
+	return nil
 }
 
 // listFacts is memory.list: as many facts as fit in maxList, the oldest first, and whether there are more.
@@ -154,7 +162,10 @@ func (s *Server) oneFact(call string, r factReq, now time.Time, gone func() bool
 	if do == nil {
 		return badCall
 	}
-	s.endForPerson(r.FactID, now) // before the lock: it may wait for auditd
+	// before the lock: it may wait for auditd. A purge waits longer for the store, and deletes the fact in any state.
+	if err := s.endForPerson(r.FactID, now); err != nil && call != "memory.purge" {
+		return factRefusal(call, r.FactID, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	unlock, err := s.lockFacts(ctx)

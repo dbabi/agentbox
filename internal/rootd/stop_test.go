@@ -771,7 +771,8 @@ func TestReplyCap(t *testing.T) {
 				}
 				head, tail := `{"ok":true,"pad":"`, `"}`
 				c.Write([]byte(head + strings.Repeat("a", int(size.Load())-len(head)-len(tail)) + tail + "\n"))
-				io.Copy(io.Discard, c) // the connection stays open: only the cap ends the read
+				c.SetReadDeadline(time.Now().Add(time.Minute)) // for a caller that never hangs up
+				io.Copy(io.Discard, c)                         // the connection stays open: only the cap ends the read
 				_, err := c.Write([]byte("late\n"))
 				hungUp <- err != nil
 			}()
@@ -785,13 +786,16 @@ func TestReplyCap(t *testing.T) {
 	}
 	for name, call := range calls {
 		size.Store(1<<20 - 1)
-		if err := call(); err != nil || !<-hungUp {
-			t.Errorf("%s: a reply line of 1 MiB - 1: %v", name, err)
+		err := call()
+		if hung := <-hungUp; err != nil || !hung {
+			t.Errorf("%s: a reply line of 1 MiB - 1: %v, hung up: %v", name, err, hung)
 		}
 		size.Store(1<<20 + 1)
 		t0 := time.Now()
-		if err := call(); err == nil || !strings.Contains(err.Error(), "reply over 1 MiB") || time.Since(t0) > 2*time.Second || !<-hungUp {
-			t.Errorf("%s: a reply line of 1 MiB + 1: %v after %v", name, err, time.Since(t0))
+		err = call()
+		took := time.Since(t0)
+		if hung := <-hungUp; err == nil || !strings.Contains(err.Error(), "reply over 1 MiB") || took > 2*time.Second || !hung {
+			t.Errorf("%s: a reply line of 1 MiB + 1: %v after %v, hung up: %v", name, err, took, hung)
 		}
 	}
 }
