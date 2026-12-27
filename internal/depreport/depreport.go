@@ -9,10 +9,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
+	"agentbox/internal/controlpaths"
 	"agentbox/internal/escape"
+	"agentbox/internal/gitdir"
 	"agentbox/internal/jcs"
 	"agentbox/internal/secrets"
 )
@@ -38,6 +41,25 @@ type Package struct {
 // one only if both are in one directory below its site-packages/. .git/ is no tree and holds none: it is part of the directory that
 // it is in.
 func (v Venvs) Package(rel string, link bool) (Package, bool) {
+	p, _, in := v.find(rel, link)
+	return p, in
+}
+
+// Of is the package of the entry at rel in a tree of files, and the directory of the dependency tree that it is in. roots are the git
+// dirs of the tree of files, whichever of the two that is. A directory is where a file right below it would be. What git keeps in a git
+// dir is where that dir is: no branch is a package, whatever its name is. rootd and depcheck both go by this alone, so what is a changed
+// file of a dependency tree for one is one for the other (#35).
+func (v Venvs) Of(roots controlpaths.Roots, rel string, dir, link bool) (p Package, tree string, in bool) {
+	if at, rest := roots.InGit(rel); gitdir.IsGits(rest) {
+		return v.find(path.Join(at, "HEAD"), false)
+	}
+	if dir {
+		return v.find(rel+"/x", false)
+	}
+	return v.find(rel, link)
+}
+
+func (v Venvs) find(rel string, link bool) (p Package, tree string, in bool) {
 	names := strings.Split(rel, "/")
 	file := len(names) - 1 // the names before it are directories
 	if git := slices.Index(names[:file], ".git"); git >= 0 {
@@ -71,7 +93,7 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 	from, n := at, 0 // the names of the package: none for the tree itself
 	switch dirs := file - at; eco {
 	case "":
-		return Package{}, false
+		return Package{}, "", false
 	case "npm":
 		if n = 1; dirs > 0 && strings.HasPrefix(names[at], "@") {
 			n = 2
@@ -89,13 +111,15 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 			n = 1
 		}
 	}
-	p := Package{Eco: eco, Name: ".", Dir: ".", Loose: eco == "python" && site == 0}
+	p, tree = Package{Eco: eco, Name: ".", Dir: ".", Loose: eco == "python" && site == 0}, "."
+	if at > 0 {
+		tree = strings.Join(names[:at], "/")
+		p.Name, p.Dir = names[at-1], tree
+	}
 	if n > 0 {
 		p.Name, p.Dir = strings.Join(names[from:from+n], "/"), strings.Join(names[:from+n], "/")
-	} else if at > 0 {
-		p.Name, p.Dir = names[at-1], strings.Join(names[:at], "/")
 	}
-	return p, true
+	return p, tree, true
 }
 
 // Report is the dependency report of one review. A field that only depcheck fills in is left out if it is empty, so the count of #955

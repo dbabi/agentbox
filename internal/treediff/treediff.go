@@ -4,6 +4,7 @@
 package treediff
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -93,6 +94,74 @@ func NodeOf(e wsfs.Entry) (Node, error) {
 		n.Meta += "\x00" + l // a target holds no NUL
 	}
 	return n, nil
+}
+
+// Target is what the link n leads to.
+func (n *Node) Target() (to string, link bool) {
+	_, to, link = strings.Cut(n.Meta, "\x00")
+	return to, link
+}
+
+// Changed says whether b is another file than a, the entry of the first tree at the same path, neither a directory, and how it knows:
+// by the type, the mode, the owner, the size, an extended attribute or a link's target. If all of these are the same, unknown is true,
+// and only Same can tell. A FIFO, a socket or a device counts as changed, since nothing says what it was.
+func Changed(a, b *Node) (changed, unknown bool, err error) {
+	x, y := a.E, b.E
+	was, link := a.Target()
+	is, _ := b.Target()
+	switch {
+	case x.Mode.Type() != y.Mode.Type() || x.UID != y.UID || x.GID != y.GID:
+		return true, false, nil
+	case link: // whose mode means nothing
+		return was != is, false, nil
+	case !y.Mode.IsRegular() || x.Mode != y.Mode || x.Size != y.Size:
+		return true, false, nil
+	}
+	var sums [2][sha256.Size]byte
+	for i, e := range []wsfs.Entry{x, y} {
+		h := sha256.New()
+		if err := e.Attrs(func(name string, v []byte) error {
+			fmt.Fprintf(h, "%q %x\n", name, sha256.Sum256(v))
+			return nil
+		}); err != nil {
+			return false, false, err
+		}
+		h.Sum(sums[i][:0])
+	}
+	return sums[0] != sums[1], sums[0] == sums[1], nil
+}
+
+// Same is whether the regular files a and b, of one path in two trees, have the same bytes. It ends with l's error once that must end.
+func Same(l *wsfs.Limit, root string, a, b *Node) (bool, error) {
+	x, err := a.E.Open()
+	if err != nil {
+		return false, err
+	}
+	defer x.Close()
+	y, err := b.E.Open()
+	if err != nil {
+		return false, err
+	}
+	defer y.Close()
+	var bufs [2][64 << 10]byte
+	for {
+		if err := l.Err(root, b.Rel); err != nil {
+			return false, err
+		}
+		n, errX := io.ReadFull(x, bufs[0][:])
+		m, errY := io.ReadFull(y, bufs[1][:])
+		for _, err := range []error{errX, errY} {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return false, err
+			}
+		}
+		if n != m || !bytes.Equal(bufs[0][:n], bufs[1][:m]) {
+			return false, nil
+		}
+		if errX != nil || errY != nil {
+			return errX != nil && errY != nil, nil
+		}
+	}
 }
 
 // feed adds n to a tree digest: its path and its metadata, each ended by a NUL. No path holds one, and the metadata's
