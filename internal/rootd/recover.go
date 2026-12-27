@@ -66,6 +66,8 @@ func (s *server) reconcileStart() {
 		case !intent:
 			s.finish(id, "refused", s.noIntent(id), nil) // rootd stopped between the claim and the INTENT: nothing ran
 			log.Printf("pending %s: no INTENT: refused", id)
+		case status == "executed" && len(s.pendingIDs(`id=? AND `+branchClear, id)) == 1:
+			log.Printf("pending %s: auditd cleared the branch: the sweep tells agentbox-git, which starts after rootd", id) // (#959)
 		case status != "" && isClear:
 			log.Printf("pending %s: a clear with a RESULT %s: %v", id, status, s.clearEnded(id, status)) // what auditd did with it counts (#910)
 		case status != "":
@@ -187,7 +189,10 @@ func (s *server) sweepLoop(ctx context.Context) {
 // lateRows are the rows whose re-check, effect or reconcile asks a service that starts after rootd: agentbox-git, or agentboxd
 // about a fact, whose approval would end without its answer (#958). A batch and its members can be such rows.
 const lateRows = `batch IS NOT NULL OR coalesce(json_extract(op, '$.name'), '') IN ('', 'ask.batch', 'repo.create', 'repo.push', 'repo.merge',
-	'gh.pr.create', 'gh.pr.comment', 'gh.issue.comment', 'push.policy.set', 'memory.review', 'memory.purge')`
+	'gh.pr.create', 'gh.pr.comment', 'gh.issue.comment', 'push.policy.set', 'memory.review', 'memory.purge') OR ` + branchClear
+
+// branchClear are the taint.clear rows of branches, which agentbox-git holds (#959). No other op has a subject.
+const branchClear = `coalesce(json_extract(op, '$.args.subject'), '') LIKE 'ref:%'`
 
 // sweep is one pass over all the rows.
 func (s *server) sweep() { s.sweepRows(`1`) }

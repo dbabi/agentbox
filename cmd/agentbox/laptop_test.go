@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,9 +39,9 @@ var laptopArgv = []string{"approve", "--box", "box", "--ssh-config", "test.conf"
 // rig is the laptop CLI against a fake box. PATH holds only bin: ssh, a stand-in that logs its argv to box/log,
 // answers from box/get, box/approve, box/confirm and box/export, writes box/stderr to its standard error, exits with
 // box/rc and keeps pending approve's standard input in box/sig. After the approval pending get answers from box/after1,
-// box/after2 and so on, if there are any (after); ssh-keygen, which logs its argv and runs the real one;
-// and git, less, more and vi, which log their names and fail. HOME and the working dir are dir, which holds the
-// approver key. A clear is asked for at once.
+// box/after2 and so on, if there are any (after), and an op may have get, sig and after of its own, in box/ID (row);
+// ssh-keygen, which logs its argv and runs the real one; and git, less, more and vi, which log their names and fail.
+// HOME and the working dir are dir, which holds the approver key. A clear is asked for at once.
 type rig struct {
 	t        *testing.T
 	dir, box string
@@ -77,20 +78,21 @@ func newRig(t *testing.T) *rig {
 	scripts := map[string]string{
 		"ssh": `F=` + r.box + `
 printf 'ssh %s\n' "$*" >> "$F/log"
+for id; do :; done; D=$F; [ ! -d "$F/$id" ] || D=$F/$id
 rc=0; [ ! -f "$F/rc" ] || read -r rc < "$F/rc"
 [ ! -f "$F/stderr" ] || /bin/cat "$F/stderr" >&2
 case "$*" in
 *" pending get --json --id "*)
-	if [ ! -f "$F/sig" ] || [ ! -f "$F/after1" ]; then
-		[ ! -f "$F/get" ] || /bin/cat "$F/get"
+	if [ ! -f "$D/sig" ] || [ ! -f "$D/after1" ]; then
+		[ ! -f "$D/get" ] || /bin/cat "$D/get"
 	else
-		n=0; [ ! -f "$F/n" ] || read -r n < "$F/n"
-		[ ! -f "$F/after$((n+1))" ] || n=$((n+1))
-		echo "$n" > "$F/n"
-		[ -s "$F/after$n" ] || exit 255
-		/bin/cat "$F/after$n"
+		n=0; [ ! -f "$D/n" ] || read -r n < "$D/n"
+		[ ! -f "$D/after$((n+1))" ] || n=$((n+1))
+		echo "$n" > "$D/n"
+		[ -s "$D/after$n" ] || exit 255
+		/bin/cat "$D/after$n"
 	fi ;;
-*" pending approve --id "*) /bin/cat > "$F/sig"; [ ! -f "$F/approve" ] || /bin/cat "$F/approve" ;;
+*" pending approve --id "*) /bin/cat > "$D/sig"; [ ! -f "$F/approve" ] || /bin/cat "$F/approve" ;;
 *" passkey confirm --json --reg-id "*) [ ! -f "$F/confirm" ] || /bin/cat "$F/confirm" ;;
 *" audit export") [ ! -f "$F/export" ] || /bin/cat "$F/export" ;;
 esac
@@ -131,6 +133,19 @@ func (r *rig) after(answers ...string) {
 	}
 	for i, a := range answers {
 		r.set(fmt.Sprint("after", i+1), a)
+	}
+}
+
+// row makes id a pending op of its own: what pending get says of it, and what once the box took its approval.
+func (r *rig) row(id, get string, after ...string) {
+	r.t.Helper()
+	os.RemoveAll(filepath.Join(r.box, id))
+	if err := os.Mkdir(filepath.Join(r.box, id), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	r.set(id+"/get", get)
+	for i, a := range after {
+		r.set(fmt.Sprint(id, "/after", i+1), a)
 	}
 }
 
@@ -656,14 +671,105 @@ func TestLaptopClearedWaits(t *testing.T) {
 			t.Errorf("%v, asked after %v, want %v; %v in all", over, at, want, time.Since(start))
 		}
 	})
-	reasons := []string{"AUDIT_UNAVAILABLE", "BUSY", "CACHE_PURGE_FAILED", "EFFECT_FAILED", "FLOOR_NEVER:never_available", "NESTED_SUBVOLUME", "NOT_FOUND_OR_NOT_OWNED", "STALE:cas_changed", "STALE:taint_moved"}
+	reasons := []string{"AUDIT_UNAVAILABLE", "BUSY", "CACHE_PURGE_FAILED", "EFFECT_FAILED", "NESTED_SUBVOLUME", "NOT_FOUND_OR_NOT_OWNED", "STALE:cas_changed", "STALE:taint_moved"}
 	if got := slices.Sorted(maps.Keys(clearReasons)); !slices.Equal(got, reasons) {
 		t.Errorf("the reasons %q, want %q", got, reasons)
+	}
+	reasons = []string{"BROKER_UNAVAILABLE:git", "BUSY", "EFFECT_FAILED", "STALE:ref_moved", "STALE:taint_moved"} // and of the above, those that hold for a branch too
+	if got := slices.Sorted(maps.Keys(branchReasons)); !slices.Equal(got, reasons) {
+		t.Errorf("the reasons for a branch %q, want %q", got, reasons)
+	}
+}
+
+// #959: agentbox approve takes several ids and has each op shown and signed on its own, in their order. It stops at the first that the
+// human doesn't sign or the box doesn't have, and names it. A clear that had no effect stops nothing, but the exit status is 1. At its end
+// it says what is still tainted, as the box had it after the last clear that ran, and which commands go on with that.
+func TestLaptopApproveAll(t *testing.T) {
+	r := newRig(t)
+	const a, b, c = "pnd_01M90Q8680Y1Y2C05BDH67YDCA", "pnd_01M90Q8680Y1Y2C05BDH67YDCB", "pnd_01M90Q8680Y1Y2C05BDH67YDCC"
+	const x, y, ws, theirs = "ref:claude/app:refs/heads/agent/claude/x", "ref:claude/app:refs/heads/agent/claude/y", "workspace:claude#2", "workspace:codex#4"
+	of := map[string]string{a: x, b: y, c: ws}
+	says := func(id, state, reason string, more map[string]any) string { // what the box has of id
+		p, plain := clearP("0", "0")
+		p.Args["subject"] = of[id]
+		if isBranch(of[id]) {
+			p.Args["contentId"] = strings.Repeat("a", 40)
+		}
+		if state != "pending" {
+			clear(plain)
+		}
+		return getLine(t, p, plain, func(m map[string]any) {
+			m["id"], m["state"], m["reason"] = id, state, reason
+			maps.Copy(m, more)
+		})
+	}
+	ran := func(id string, left ...string) string {
+		return says(id, "executed", "", map[string]any{"left": append([]string{}, left...)})
+	}
+	const doneX, doneY, doneWS = "done: " + x + " is clean\n", "done: " + y + " is clean\n", "done: " + ws + " is clean\n"
+	const claude, codex, pi = "on the box: agentbox taint review claude\n", "on the box: agentbox taint review codex\n", "on the box: agentbox taint review pi\n"
+	const unknown = "the box couldn't tell for everything, so more can be tainted: see agentbox status there\n"
+	const not = ": typed_mismatch: that is not what the op holds: nothing was signed"
+	left := func(subjects ...string) string { return "still tainted:\n  " + strings.Join(subjects, "\n  ") + "\n" }
+	many := []string{y, "workspace:\x1b[2J", "ref:claude/a:refs/heads/main", "ref:claude/b:refs/heads/main", ws, theirs, "workspace:pi#6"}
+	for _, k := range []struct {
+		name, typed string
+		box         map[string]string // what it says once a clear ended, or before that ("before "+id): else each ran, and codex's workspace is left
+		out         string            // without the pages
+		err         string            // "": none
+		calls       string            // a: pending get of a, A: pending approve
+	}{
+		{"all of them", "yes\nyes\nyes\n", nil, doneX + doneY + doneWS + left(theirs) + codex, "", "aAabBbcCc"},
+		{"no at the third", "yes\nyes\nno\n", nil, doneX + doneY + left(ws, theirs) + claude + codex, c + not, "aAabBbc"},
+		{"no at the first", "no\nyes\nyes\n", nil, "", a + not, "a"},
+		{"the input ends", "yes\n", nil, doneX + left(y, ws, theirs) + claude + codex, b + not, "aAab"},
+		{"nothing is left", "yes\nyes\nyes\n", map[string]string{c: ran(c)}, doneX + doneY + doneWS, "", "aAabBbcCc"},
+		{"one had no effect", "yes\nyes\nyes\n", map[string]string{b: says(b, "refused", "STALE:ref_moved", nil), c: ran(c, y)},
+			doneX + "refused: STALE:ref_moved: the branch moved after the review, or it is gone: review again\n" + doneWS + left(y) + claude, "exit status 1", "aAabBbcCc"},
+		{"none had", "yes\nyes\nyes\n", map[string]string{a: says(a, "refused", "BUSY", nil), b: says(b, "failed", "AUDIT_UNAVAILABLE", nil), c: says(c, "refused", "BUSY", nil)},
+			"refused: BUSY: a push to the branch's repo or a merge into it took over a minute: wait for it, then review again\n" +
+				"failed: AUDIT_UNAVAILABLE: auditd didn't answer: check agentbox-auditd, then review again\n" +
+				"refused: BUSY: a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again\n", "exit status 1", "aAabBbcCc"},
+		{"many are left, and more can be", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": many, "leftUnknown": true})},
+			doneX + doneY + doneWS + strings.Replace(left(many[:5]...), "\x1b", `\u{001B}`, 1) + "  and 2 more\n" + unknown + claude + codex + pi, "", "aAabBbcCc"},
+		{"nothing is known", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": []string{}, "leftUnknown": true})},
+			doneX + doneY + doneWS + unknown, "", "aAabBbcCc"},
+		{"the second is gone", "yes\nyes\nyes\n", map[string]string{"before " + b: `{"ok":false,"reason":"not_found"}` + "\n"}, doneX + left(y, ws, theirs) + claude + codex, b + ": not_found", "aAab"},
+	} {
+		box := map[string]string{a: ran(a, y, ws, theirs), b: ran(b, ws, theirs), c: ran(c, theirs)}
+		maps.Copy(box, k.box)
+		for id := range of {
+			r.row(id, cmp.Or(box["before "+id], says(id, "pending", "", nil)), box[id])
+		}
+		out, _, log, err := r.run(k.typed, "approve", "--box", "box", "--ssh-config", "test.conf", "--key", "approver", a, b, c)
+		if k.err == "" && err != nil || k.err != "" && (!strings.HasPrefix(fmt.Sprint(err), k.err) || exitStatusOf(err) != 1) {
+			t.Errorf("%s: %v, want %q", k.name, err, k.err)
+		}
+		says, calls := "", ""
+		for l := range strings.Lines(out) {
+			l = strings.TrimPrefix(l, "Type yes to approve: ")
+			if slices.ContainsFunc([]string{"done: ", "refused: ", "failed: ", "still ", "  ref:", "  workspace:", "  and ", "the box ", "on the box: "}, func(p string) bool { return strings.HasPrefix(l, p) }) {
+				says += l
+			}
+		}
+		for _, l := range log {
+			if id := l[len(l)-1:]; strings.Contains(l, " pending get ") {
+				calls += strings.ToLower(id)
+			} else if strings.Contains(l, " pending approve ") {
+				calls += id
+			}
+		}
+		if says != k.out || calls != k.calls {
+			t.Errorf("%s: the calls %s, want %s; it says\n%s\nwant\n%s", k.name, calls, k.calls, says, k.out)
+		}
+		if k.err == "" && !strings.HasSuffix(out, k.out[strings.LastIndex(k.out, "done: "):]) {
+			t.Errorf("%s: what is left is not the end of\n%s", k.name, out)
+		}
 	}
 }
 
 // #352: the CLI's arguments. DEST comes from --box or AGENTBOX_BOX and must be a host name or user@host; the key comes
-// from --key or AGENTBOX_KEY; one id of the command's kind, after the flags; no --yes. A usage error exits 2 and runs
+// from --key or AGENTBOX_KEY; ids of the command's kind after the flags, each once, and one for passkey; no --yes. A usage error exits 2 and runs
 // nothing; a refusal exits 1.
 func TestLaptopArgs(t *testing.T) {
 	r := newRig(t)
@@ -672,6 +778,8 @@ func TestLaptopArgs(t *testing.T) {
 		{"approve"},
 		{"approve", "--box", "box", "--key", "approver"},
 		{"approve", "--box", "box", "--key", "approver", pendingID, pendingID},
+		{"approve", "--box", "box", "--key", "approver", pendingID, regID},
+		{"approve", "--box", "box", "--key", "approver", pendingID, "pnd_01M90Q8680Y1Y2C05BDH67YDC9", pendingID},
 		{"approve", "--box", "box", "--key", "approver", pendingID, "--ssh-config", "x"},
 		{"approve", "--box", "box", "--key", "approver", "--yes", pendingID},
 		{"approve", "--box", "box", "--key", "approver", "pnd_01M90Q8680Y1Y2C05BDH67YDBz"},
@@ -689,6 +797,7 @@ func TestLaptopArgs(t *testing.T) {
 		{"passkey"},
 		{"passkey", "confirm", "--box", "box", "--key", "approver", pendingID},
 		{"passkey", "confirm", "--box", "box", "--key", "approver"},
+		{"passkey", "confirm", "--box", "box", "--key", "approver", regID, "reg_01M90Q8680Y1Y2C05BDH67YDC9"},
 	} {
 		if _, _, calls, err := r.run("", args...); !errors.Is(err, errUsage) || len(calls) != 0 {
 			t.Errorf("%q: %v, calls %q", args, err, calls)

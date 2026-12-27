@@ -66,15 +66,18 @@ type reading struct {
 
 	page  reviewed
 	paths [2]folded // for the approval: the packages' come last
+	readBefore
 }
 
-// readReview compares S, at the path snap, with the base, or with the empty tree if base is "". trees are their control paths.
-// All that it reads is within l.
-func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, error) {
+// readReview compares S, at the path snap, with the base, or with the empty tree if base is "". trees are their control paths, and
+// commits what a human has read of the agent's branches. All that it reads is within l.
+func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, commits map[string]readCommit) (*reviewed, error) {
 	r := &reading{l: l, roots: [2]string{base, snap}, trees: trees, git: [2]map[string]*gitdir.Dir{{}, {}}, differs: map[string]bool{}, parts: map[string]*gitPart{}, buf: make([]byte, 64<<10)}
 	r.packages = packages{venvs: venvsOf(trees), groups: map[string]*group{}, lines: l.Lines}
+	r.readBefore = readBefore{commits: commits, done: func() {}}
+	defer func() { r.done() }()
 	digest, err := r.walk(r.see)
-	for _, next := range []func() error{r.turnedPaths, r.readJobs, func() error { return r.finish(digest) }, r.readPackages} {
+	for _, next := range []func() error{r.inCommits, r.turnedPaths, r.readJobs, func() error { return r.finish(digest) }, r.readPackages} {
 		if err == nil {
 			err = next()
 		}
@@ -426,6 +429,9 @@ func (r *reading) read(j *job) error {
 		got.size[0] = -1
 	}
 	got.words = comma(words, j.turned.String())
+	if c.same = r.asRead(j, metas[1], got.sum[1]); c.same != nil {
+		c.text, c.hidden = "", false
+	}
 	return r.show(c)
 }
 

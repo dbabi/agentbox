@@ -64,7 +64,7 @@ Built:
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
 - The git service (milestone 5). It hosts each agent's git repos on the box and holds the GitHub token. Each write to GitHub waits for your signature. [Git and GitHub](Git-and-GitHub.md) explains it.
-- Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also [review a tainted workspace](Approvals.md#review-a-tainted-workspace) and clear it with a signature (milestone 8). [Approvals](Approvals.md) explains it.
+- Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also review what untrusted content has tainted, and [clear it with a signature](Clearing-Taint.md) (milestone 8). [Approvals](Approvals.md) explains it.
 
 Not built yet:
 
@@ -92,6 +92,7 @@ No real machine has run agentbox yet.
 | [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus and memory are built in part |
 | [Approvals](Approvals.md) | How a request becomes an ask, and how you approve it on the laptop or the phone: policies, approver keys, ask budgets, quotes and batches. | Built, not yet run on a real tailnet or phone |
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
+| [Clearing Taint](Clearing-Taint.md) | When to clear an agent's taint, in which order, and how long a clear lasts. | Built |
 | [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, the alert when a task ends, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
 | [Security Model](Security-Model.md) | The threat model: what agentbox defends against, trust boundaries, accepted risks, and how to report a vulnerability. | Mostly built |
 | [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1 to 4 built; milestones 5, 6 and 7 in progress |

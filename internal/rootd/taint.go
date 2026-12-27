@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -86,6 +87,9 @@ func (s *server) agentRows(agents []accounts.Agent) []agentRow {
 	return rows
 }
 
+// clearEvery is how long an agent stays tainted before agentbox status asks for a clear (#959).
+const clearEvery = 7 * 24 * time.Hour
+
 // taintStatus is agentbox status's taint section (#951): a line for each active agent, or nil on a box with none.
 func (s *server) taintStatus() map[string]string {
 	all, err := accounts.List(s.db)
@@ -102,6 +106,9 @@ func (s *server) taintStatus() map[string]string {
 		case "tainted":
 			st[r.Name] = fmt.Sprintf("tainted since %s, source %s; review: agentbox taint review %s",
 				time.UnixMilli(t.Since).UTC().Format(time.RFC3339), taintSource(t.Source), r.Name)
+			if s.clock().UnixMilli()-t.Since > clearEvery.Milliseconds() {
+				st[r.Name] += fmt.Sprintf("\n    clear once a week: agentbox taint review %s; the next Go task then starts with an empty cache", r.Name)
+			}
 		case "clean":
 			st[r.Name] = "clean"
 		default:
@@ -109,6 +116,34 @@ func (s *server) taintStatus() map[string]string {
 		}
 	}
 	return st
+}
+
+// leftIn adds to rep what can still taint the next task of agent (#959), as left: its tainted branches, its own workspace, and the
+// workspaces of the other active agents, whose messages reach it. leftUnknown: agentbox-git or auditd didn't answer for all of
+// them, so one can be missing.
+func (s *server) leftIn(rep reply, agent string) reply {
+	left, others := []string{}, []string(nil)
+	branches, unknown := s.taintedBranches(context.Background(), agent)
+	for _, b := range branches {
+		left = append(left, b.Subject)
+	}
+	all, err := accounts.List(s.db)
+	unknown = unknown || err != nil
+	for _, r := range s.agentRows(slices.DeleteFunc(all, func(a accounts.Agent) bool { return !a.Active })) {
+		switch ws := accounts.WorkspaceSubject(r.Name, r.UID()); {
+		case r.Taint.State == "unknown":
+			unknown = true
+		case r.Taint.State == "tainted" && r.Name == agent:
+			left = append(left, ws)
+		case r.Taint.State == "tainted":
+			others = append(others, ws)
+		}
+	}
+	rep["left"] = append(left, others...)
+	if unknown {
+		rep["leftUnknown"] = true
+	}
+	return rep
 }
 
 // taintSource is a taint's source as a person reads it: the host that the proxy let through, or the agent whose bus task or

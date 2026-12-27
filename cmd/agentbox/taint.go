@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,11 +18,13 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
 	"agentbox/internal/rootd"
+	"agentbox/internal/rootd/accounts"
 )
 
 // cmdTaint is agentbox taint review AGENT|SUBJECT [--ack-control-changes=DIGEST] (§7, #165, #956): what changed in a workspace
-// since its last clear, or what a branch holds, and then one pending clear for an approver to sign. The option may also come last,
-// as in the command that a refusal prints.
+// since its last clear, or what a branch holds, and then one pending clear for an approver to sign. For an agent, that is all of it:
+// its tainted branches and then its workspace, with one clear each (#959). The option may also come last, as in the command that a
+// refusal prints.
 func cmdTaint(args []string) error {
 	if len(args) == 0 || args[0] != "review" {
 		return usageError("taint: expected review")
@@ -45,7 +49,14 @@ func cmdTaint(args []string) error {
 	if *ack != "" && isBranch(subjects[0]) {
 		return usageError("taint review: --ack-control-changes is for a workspace: the clear of a branch names its commit")
 	}
-	return taintReview(subjects[0], *ack, os.Stdin, os.Stdout)
+	if agent := subjects[0]; accounts.ValidName(agent) {
+		branches, err := taintedBranches(agent)
+		if err != nil {
+			return err
+		}
+		subjects = append(branches, agent)
+	}
+	return taintReview(subjects, *ack, os.Stdin, os.Stdout)
 }
 
 // isBranch is whether subject names a branch of an agent's local repo, and not an agent or its workspace.
@@ -67,34 +78,60 @@ type reviewMessage struct {
 	ExpiresAt int64             `json:"expiresAt"`
 }
 
-// taintReview reads rootd's whole review of subject, shows it on out, and then asks rootd for the clear. With changed control
-// paths, rootd wants the digest of their list: ack, or what a right answer on the terminal stands for. No time limit ends it
-// here: rootd reads for up to 10 minutes, and waits 2 hours for a human.
-func taintReview(subject, ack string, in, out *os.File) error {
-	c, err := net.Dial("unix", AdminSocket)
+// taintedBranches are the branches that the review of agent shows before its workspace: the next fetch of one that is still tainted
+// would taint the workspace again (#959).
+func taintedBranches(agent string) ([]string, error) {
+	line, err := adminLine(map[string]any{"op": "taint.left", "agent": agent}, "taint review")
+	var rep struct {
+		Left        []string `json:"left"`
+		LeftUnknown bool     `json:"leftUnknown"`
+		Reason      string   `json:"reason"`
+		Error       string   `json:"error"`
+	}
+	if bad := json.Unmarshal(line, &rep); err != nil && bad == nil {
+		return nil, &reviewRefused{rep.Reason, rep.Error}
+	}
 	if err != nil {
+		return nil, err
+	}
+	if rep.LeftUnknown {
+		fmt.Fprintf(os.Stderr, "agentbox: agentbox-git or auditd didn't answer for all branches of %s, so the review of one can be missing\n", agent)
+	}
+	return slices.DeleteFunc(rep.Left, func(s string) bool { return !isBranch(s) }), nil
+}
+
+// review is rootd's review of one subject, on a connection of its own.
+type review struct {
+	subject string
+	c       net.Conn
+	d       *json.Decoder
+	head    *rootd.ReviewHead
+	parts   []render.Part
+	ack     string // the digest of the changed control paths that the person accepts
+	pending string // the clear, once rootd made it
+	expires int64
+}
+
+func (r *review) next() (m reviewMessage, err error) {
+	if err := r.d.Decode(&m); err != nil {
+		return m, fmt.Errorf("taint review: rootd closed the connection: %v", err)
+	}
+	if m.OK != nil && !*m.OK {
+		return m, &reviewRefused{m.Reason, m.Error}
+	}
+	return m, nil
+}
+
+// read takes rootd's whole review. If there is nothing to clear, it says so on out, and r has no head.
+func (r *review) read(out io.Writer) (err error) {
+	if r.c, err = net.Dial("unix", AdminSocket); err != nil {
 		return err
 	}
-	defer c.Close()
-	what := "workspace"
-	if isBranch(subject) {
-		what = "branch"
-	}
-	fmt.Fprintf(os.Stderr, "agentbox: rootd is reading the %s, which can take minutes\n", what)
-	if _, err := c.Write(encodeLine(map[string]any{"op": "taint.review", "subject": subject})); err != nil {
+	r.d = json.NewDecoder(r.c)
+	if _, err := r.c.Write(encodeLine(map[string]any{"op": "taint.review", "subject": r.subject})); err != nil {
 		return err
 	}
-	d := json.NewDecoder(c)
-	next := func() (m reviewMessage, err error) {
-		if err := d.Decode(&m); err != nil {
-			return m, fmt.Errorf("taint review: rootd closed the connection: %v", err)
-		}
-		if m.OK != nil && !*m.OK {
-			return m, &reviewRefused{m.Reason, m.Error}
-		}
-		return m, nil
-	}
-	m, err := next()
+	m, err := r.next()
 	if err != nil {
 		return err
 	}
@@ -106,31 +143,38 @@ func taintReview(subject, ack string, in, out *os.File) error {
 		_, err := io.WriteString(out, text)
 		return err
 	}
-	h := m.Head
-	if h == nil {
+	head := m.Head
+	if head == nil {
 		return errors.New("taint review: rootd's first line is not a review's")
 	}
-	var parts []render.Part
 	var text strings.Builder
 	for !m.End {
-		if m, err = next(); err != nil {
+		if m, err = r.next(); err != nil {
 			return err
 		}
-		if (m.Part != "" || m.End) && len(parts) > 0 {
-			parts[len(parts)-1].Text = text.String()
+		if (m.Part != "" || m.End) && len(r.parts) > 0 {
+			r.parts[len(r.parts)-1].Text = text.String()
 			text.Reset()
 		}
 		if m.Part != "" {
-			parts = append(parts, render.Part{Name: m.Part})
+			r.parts = append(r.parts, render.Part{Name: m.Part})
 		}
 		text.WriteString(m.Text)
 	}
+	r.head, r.subject = head, head.Subject
+	return nil
+}
 
+// show has the person read r, and accept the changed control paths of a workspace: with ack, or with their number on a terminal.
+func (r *review) show(ack string, in, out *os.File) error {
 	_, _, noIn := render.TermSize(in)
 	rows, cols, noOut := render.TermSize(out)
-	ask := h.ControlPaths > 0 && ack != h.ControlDigest && noIn == nil && noOut == nil
-	doc := reviewDoc(h, parts)
-	if again := controlLines(parts); ask && len(again) > 0 { // none on the page of a tree that the human has read already (#910)
+	if r.head.OID == "" {
+		r.ack = ack
+	}
+	ask := r.head.ControlPaths > 0 && r.ack != r.head.ControlDigest && noIn == nil && noOut == nil
+	doc := reviewDoc(r.head, r.parts)
+	if again := controlLines(r.parts); ask && len(again) > 0 { // none on the page of a tree that the human has read already (#910)
 		doc.Pages = []render.Doc{{Header: []string{"the changed control paths again:"}, Fields: again}} // no q skips a field
 	}
 	if err := render.Pager(out, in, doc, rows, cols); err == io.EOF {
@@ -140,32 +184,113 @@ func taintReview(subject, ack string, in, out *os.File) error {
 		return err
 	}
 	if ask {
-		if typed(out, in, []render.Prompt{{Label: "Type the number of changed control paths to accept them", Want: strconv.FormatInt(h.ControlPaths, 10)}}) != nil {
+		if typed(out, in, []render.Prompt{{Label: "Type the number of changed control paths to accept them", Want: strconv.FormatInt(r.head.ControlPaths, 10)}}) != nil {
 			fmt.Fprintln(out, "nothing is pending: that is not their number")
 			return exitCode(1)
 		}
-		ack = h.ControlDigest
+		r.ack = r.head.ControlDigest
 	}
+	return nil
+}
 
+// pend asks rootd for the clear.
+func (r *review) pend() error {
 	pend := map[string]any{"pend": true}
-	if ack != "" {
-		pend["ackControlChanges"] = ack
+	if r.ack != "" {
+		pend["ackControlChanges"] = r.ack
 	}
-	c.Write(encodeLine(pend)) // a review that ended meanwhile takes no answer, and its last line says why
-	m, err = next()
-	var no *reviewRefused
-	if errors.As(err, &no) && no.word == "control_paths" {
-		fmt.Fprintf(out, "nothing is pending: %s\n", printable(strings.TrimPrefix(no.text, ops.ReviewRefusals[no.word]+": ")))
-		return exitCode(1)
-	}
+	r.c.Write(encodeLine(pend)) // a review that ended meanwhile takes no answer, and its last line says why
+	m, err := r.next()
 	if err != nil {
 		return err
 	}
 	if !ids.Is(ids.Pending, m.Pending) {
 		return errors.New("taint review: rootd's last line names no pending op")
 	}
-	_, err = fmt.Fprintf(out, "pending %s, expires %s\n%[1]s waits for an approver's signature: on the laptop, run agentbox approve %[1]s\n", m.Pending, utc(m.ExpiresAt))
-	return err
+	r.pending, r.expires = m.Pending, m.ExpiresAt
+	return nil
+}
+
+// taintReview shows rootd's review of each of subjects on out, one after the other, and then asks rootd for all the clears, so that no
+// approval gets old while the person reads (#959). Of several, the workspace is the last, and ack is for it. rootd wants that digest if
+// control paths changed. What rootd refuses of one among several goes to standard error, and the others go on. No time limit ends it
+// here: rootd reads for up to 10 minutes, and waits 2 hours for a human.
+func taintReview(subjects []string, ack string, in, out *os.File) error {
+	var refused error
+	goOn := func(r *review, err error) bool { // after err, about r alone
+		var no *reviewRefused
+		if len(subjects) == 1 || !errors.As(err, &no) {
+			return false
+		}
+		fmt.Fprintf(os.Stderr, "agentbox: %s: %s\n", printable(r.subject), printable(err.Error()))
+		refused = exitCode(1)
+		return true
+	}
+	var open []*review
+	for i, subject := range subjects {
+		nth, what := "", "workspace"
+		if len(subjects) > 1 {
+			nth = fmt.Sprintf("%d of %d: ", i+1, len(subjects))
+		}
+		if isBranch(subject) {
+			what = "branch"
+		}
+		fmt.Fprintf(os.Stderr, "agentbox: %srootd is reading the %s, which can take minutes\n", nth, what)
+		r := &review{subject: subject}
+		err := r.read(out)
+		if r.c != nil {
+			defer r.c.Close()
+		}
+		if err != nil {
+			if goOn(r, err) {
+				continue
+			}
+			return err
+		}
+		if r.head == nil {
+			continue
+		}
+		if err := r.show(ack, in, out); err != nil {
+			return err
+		}
+		r.parts = nil // up to 64 MiB of text, and there can be many branches
+		open = append(open, r)
+	}
+
+	var err error
+	for _, r := range slices.Backward(open) { // the workspace first: if rootd doesn't take ack, nothing is pending yet
+		err = r.pend()
+		var no *reviewRefused
+		if errors.As(err, &no) && no.word == "control_paths" {
+			fmt.Fprintf(out, "nothing is pending: %s\n", printable(strings.TrimPrefix(no.text, ops.ReviewRefusals[no.word]+": ")))
+			return exitCode(1)
+		}
+		if err != nil && !goOn(r, err) {
+			break
+		}
+		err = nil
+	}
+	open = slices.DeleteFunc(open, func(r *review) bool { return r.pending == "" })
+	if len(open) == 0 {
+		return cmp.Or(err, refused)
+	}
+	var text strings.Builder
+	waits := make([]string, len(open))
+	for i, r := range open {
+		waits[i] = r.pending
+		fmt.Fprintf(&text, "pending %s, expires %s", r.pending, utc(r.expires))
+		if len(open) > 1 {
+			text.WriteString(": " + printable(r.subject))
+		}
+		text.WriteString("\n")
+	}
+	who := waits[0]
+	if len(open) > 1 {
+		who = "each"
+	}
+	fmt.Fprintf(&text, "%s waits for an approver's signature: on the laptop, run agentbox approve %s\n", who, strings.Join(waits, " "))
+	_, werr := io.WriteString(out, text.String())
+	return cmp.Or(err, refused, werr)
 }
 
 // reviewRefused is rootd's end of a review: a word of ops.ReviewRefusals, or none when the box failed, and its text.
@@ -200,6 +325,18 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 		branches := "tainted branches: unknown"
 		if h.Branches != nil {
 			branches = fmt.Sprintf("tainted branches: %d", len(h.Branches))
+			read := 0
+			for _, b := range h.Branches {
+				if b.Read {
+					read++
+				}
+			}
+			switch {
+			case read > 0 && read == len(h.Branches):
+				branches += ", which you just reviewed"
+			case read > 0:
+				branches += fmt.Sprintf(", %d of which you just reviewed", read)
+			}
 		}
 		head, foot = []string{branches}, []string{branches}
 	}

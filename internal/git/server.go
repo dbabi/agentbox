@@ -70,14 +70,14 @@ type Server struct {
 	spools   map[string]chan struct{} // AgentSpools per agent
 
 	opMu    sync.Mutex
-	running map[string]bool        // the effect ops exec runs now
-	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
-	cleared map[string]*sync.Once  // each repo's clearLocks, before its first push or merge since Open
+	running map[string]bool       // the effect ops exec runs now
+	repos   map[string]*repoLocks // by the repo's path
 
 	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB
 	refMu sync.Mutex
 
-	ctlIdle time.Duration // how long a connection of svc-git.sock may wait for its next call; 0 is 10 min
+	ctlIdle  time.Duration // how long a connection of svc-git.sock may wait for its next call; 0 is 10 min
+	holdTime time.Duration // how long it has a branch at most, once it got it: a rootd that hangs keeps an agent's pushes out for no longer; 0 is 2 min
 }
 
 // AgentSpools is how many chunked request bodies one agent's tasks spool into git/ at once; another waits. With the
@@ -125,7 +125,7 @@ func (s *Server) Open() error {
 	s.store = db
 	s.tasks = map[string]*task{}
 	s.spools = map[string]chan struct{}{}
-	s.running, s.merges, s.cleared = map[string]bool{}, map[string]*sync.Mutex{}, map[string]*sync.Once{}
+	s.running, s.repos = map[string]bool{}, map[string]*repoLocks{}
 	s.adm = &broker.Server{By: "git", Peer: s.Peer, Deny: s.Deny, Format: func(h http.Header, d ops.Denial, _ int) []byte {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		return ops.GitBody(d)
@@ -162,16 +162,18 @@ type ctlReq struct {
 	Args    json.RawMessage `json:"args"`
 	Bound   json.RawMessage `json:"bound"`
 	Since   int64           `json:"since"`
-	Number  int64           `json:"number"` // gh.read: the issue or pull request
-	NodeID  string          `json:"nodeId"` // gh.read: the remotes row's node id
-	N       int             `json:"n"`      // agent.retire: the removed agent's N
-	Reach   bool            `json:"reach"`  // repo.check: also reachesTainted for oid (§5.3)
-	Base    string          `json:"base"`   // ref.log: without what this commit reaches
-	From    string          `json:"from"`   // ref.files: the older commit, or none
-	To      string          `json:"to"`     // ref.files: the newer one
-	After   int             `json:"after"`  // ref.log, ref.files: how many entries of the list rootd has
-	Limit   int             `json:"limit"`  // ref.log: how many commits it wants
-	Sum     bool            `json:"sum"`    // ref.blob: the SHA-256 too, of one that is too large to send
+	Number  int64           `json:"number"`  // gh.read: the issue or pull request
+	NodeID  string          `json:"nodeId"`  // gh.read: the remotes row's node id
+	N       int             `json:"n"`       // agent.retire: the removed agent's N
+	Reach   bool            `json:"reach"`   // repo.check: also reachesTainted for oid (§5.3)
+	Merge   bool            `json:"merge"`   // repo.check: also taintsMain, for a merge of oid into ref, which is main
+	Base    string          `json:"base"`    // ref.log: without what this commit reaches
+	From    string          `json:"from"`    // ref.files: the older commit, or none
+	To      string          `json:"to"`      // ref.files: the newer one
+	After   int             `json:"after"`   // ref.log, ref.files: how many entries of the list rootd has
+	Limit   int             `json:"limit"`   // ref.log: how many commits it wants
+	Sum     bool            `json:"sum"`     // ref.blob: the SHA-256 too, of one that is too large to send
+	Cleared bool            `json:"cleared"` // no call, but what follows a ref.hold: auditd has applied the clear
 }
 
 func ok(kv ...any) map[string]any {
@@ -206,18 +208,24 @@ func refused(err error) map[string]any {
 
 // Control answers one line from rootd.
 func (s *Server) Control(line []byte) map[string]any {
-	var o objects
-	defer o.close()
-	return s.control(context.Background(), line, &o)
+	var k ctlConn
+	defer k.close()
+	return s.control(context.Background(), line, &k)
 }
 
-// control is Control for one of the lines of a connection, which share o. ctx ends with the connection.
-func (s *Server) control(ctx context.Context, line []byte, o *objects) map[string]any {
+// control is Control for one of the lines of the connection k. ctx ends with the connection.
+func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[string]any {
 	var r ctlReq
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
 	if d.Decode(&r) != nil {
 		return bad(errors.New("bad request"))
+	}
+	if k.release != nil {
+		if r.Call != "" || !r.Cleared {
+			return bad(errors.New("this connection holds a branch"))
+		}
+		return s.cleared(k.held, true)
 	}
 	switch r.Call {
 	case "register":
@@ -270,13 +278,18 @@ func (s *Server) control(ctx context.Context, line []byte, o *objects) map[strin
 	case "gh.read":
 		return s.read(r)
 	case "ref.list", "ref.open", "ref.log", "ref.files", "ref.blob":
-		return s.refRead(ctx, r, o)
+		return s.refRead(ctx, r, &k.objects)
+	case "ref.hold":
+		return s.hold(ctx, r, k)
+	case "ref.cleared":
+		return s.cleared(r, false)
 	}
 	return bad(errors.New("unknown call"))
 }
 
 // check answers repo.check: whether agent's repo exists, whether a branch contains oid, and ref's tip. With reach, it
-// also answers reachesTainted for oid.
+// also answers reachesTainted for oid. With merge it answers taintsMain, as merge itself decides it when it runs, for the
+// person who is asked to sign the merge.
 func (s *Server) check(r ctlReq) map[string]any {
 	if !Exists(s.Root, r.Agent, r.Project) {
 		return ok("exists", false)
@@ -299,6 +312,13 @@ func (s *Server) check(r ctlReq) map[string]any {
 			return bad(err)
 		}
 		out["tip"] = tip
+		if r.Merge && out["contains"] == true {
+			t, err := s.srcTainted(r.Agent, Bound{Project: r.Project, SrcOID: r.OID, DstOID: tip})
+			if err != nil {
+				return bad(err)
+			}
+			out["taintsMain"] = t
+		}
 	}
 	return out
 }
@@ -479,7 +499,7 @@ func (s *Server) live(t *task) bool {
 // ServeControl serves svc-git.sock: one JSON line per call, uid 0 only (§2.1). An accept short of a descriptor or
 // kernel memory is retried; any other failure returns, and ends agentbox-git.
 func (s *Server) ServeControl(l net.Listener) error {
-	idle := cmp.Or(s.ctlIdle, 10*time.Minute)
+	idle, holdTime := cmp.Or(s.ctlIdle, 10*time.Minute), cmp.Or(s.holdTime, 2*time.Minute)
 	for {
 		c, err := broker.AcceptRetry(l, "svc-git.sock")
 		if err != nil {
@@ -491,19 +511,28 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-git.sock: refused a peer that is not root")
 				return
 			}
-			var o objects
-			defer o.close()
+			var k ctlConn
+			defer k.close()
 			c.SetReadDeadline(time.Now().Add(idle))
 			ctx, lines, hangUp := ctlLines(c)
 			defer hangUp()
 			for line := range lines {
-				c.SetReadDeadline(time.Time{}) // a call may take longer
-				b := replyLine(s.control(ctx, line, &o))
+				held := k.release != nil
+				if !held {
+					c.SetReadDeadline(time.Time{}) // a call may take longer
+				}
+				b := replyLine(s.control(ctx, line, &k))
 				c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 				if _, err := c.Write(b); err != nil {
 					return
 				}
-				c.SetReadDeadline(time.Now().Add(idle))
+				switch {
+				case held: // holdTime goes on
+				case k.release != nil:
+					c.SetReadDeadline(time.Now().Add(holdTime))
+				default:
+					c.SetReadDeadline(time.Now().Add(idle))
+				}
 			}
 		}()
 	}
@@ -764,8 +793,15 @@ func (s *Server) handler(t *task) http.Handler {
 		auditDown := func(err error) { // no read taint, so none of the reply goes out
 			writeDenial(w, s.deny(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"}), t, "read taint: "+err.Error()))
 		}
+		release := func() {}
 		switch {
 		case m[2] == "git-receive-pack":
+			// after its body has come, so the clear of a branch never waits for a task that sends slowly
+			var err error
+			if release, err = s.locks(Repo(s.Root, t.agent, project)).take(r.Context(), false); err != nil {
+				return // the task hung up
+			}
+			defer release()
 			s.clearLocks(Repo(s.Root, t.agent, project))
 			dir, err := os.MkdirTemp("", "agentbox-push-")
 			if err != nil {
@@ -836,6 +872,7 @@ func (s *Server) handler(t *task) http.Handler {
 			http.Error(w, "agentbox-git: the push did not reach the disk", http.StatusInternalServerError)
 			return
 		}
+		release() // the task may take its time to read the reply
 		maps.Copy(w.Header(), h.header)
 		w.Header().Set("Content-Length", strconv.Itoa(h.body.Len()))
 		w.WriteHeader(cmp.Or(h.code, http.StatusOK))
@@ -854,14 +891,7 @@ func (s *Server) handler(t *task) http.Handler {
 // shortcut: a git that is killed alone, while the service runs on, leaves its lock until the next start. The OOM killer
 // leaves none: systemd stops the service whose process it took, and starts it again.
 func (s *Server) clearLocks(repo string) {
-	s.opMu.Lock()
-	o := s.cleared[repo]
-	if o == nil {
-		o = &sync.Once{}
-		s.cleared[repo] = o // one per repo, kept: repos are few
-	}
-	s.opMu.Unlock()
-	o.Do(func() {
+	s.locks(repo).stale.Do(func() {
 		filepath.WalkDir(repo, func(p string, e fs.DirEntry, err error) error {
 			// git gives no other file the suffix .lock, and takes no ref with it in its name
 			if err == nil && e.Type().IsRegular() && (strings.HasSuffix(p, ".lock") || p == filepath.Join(repo, "packed-refs.new")) {
@@ -1063,9 +1093,16 @@ func ended(err error) error {
 // needs none, and one whose wants are all tips of live refs needs one for each live tainted ref (F3.14). Protocol v2
 // serves any object the repo holds, a deleted ref's too, so any other fetch needs one for each ref a tainted push ever
 // moved. A clean push can point a ref at any commit the repo holds, a tainted push's too (#450), so a clean ref's tip
-// counts as clean only if it reaches none of those commits (cleanReach). It returns the body to pass on.
+// counts as clean only if it reaches none of those commits (cleanReach). A person may have cleared each of those refs
+// and not have seen such a commit: a force push took it off the branch before, or the branch moved to it later. Then the
+// commit itself taints the task (#959). It returns the body to pass on.
 func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
-	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
+	name := RepoName(t.agent, project)
+	tainted, err := taintedRefs(s.store, name)
+	if err != nil {
+		return nil, err
+	}
+	some, err := unreviewedCommit(s.store, name)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,9 +1111,10 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 		return nil, err
 	}
 	body := io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
-	if len(tainted) == 0 {
+	if len(tainted) == 0 && some == "" {
 		return body, nil
 	}
+	refs, wants, main := tainted, []string(nil), "" // no wants: it may be anything that the repo holds
 	q, ok := parseUpload(buf, r.Header.Get("Content-Encoding"))
 	if ok && len(buf) <= maxWantBody {
 		if q.lsRefs {
@@ -1091,6 +1129,7 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 		if err != nil {
 			return nil, err
 		}
+		wants, main = q.wants, tips["refs/heads/main"]
 		live, clean := map[string]bool{}, map[string]bool{}
 		for ref, oid := range tips {
 			live[oid] = true
@@ -1116,25 +1155,50 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 			case allClean && reach == reachNone:
 				return body, nil
 			case allClean && reach == reachMain:
-				return body, s.readIntent(t, project, "refs/heads/main")
+				_, err := s.readIntent(t, project, "refs/heads/main")
+				return body, err
 			case reach != reachUncovered:
-				for _, ref := range tainted {
-					if _, ok := tips[ref]; ok {
-						if err := s.readIntent(t, project, ref); err != nil {
-							return nil, err
-						}
-					}
-				}
-				return body, nil
+				refs = slices.DeleteFunc(slices.Clone(tainted), func(ref string) bool { return tips[ref] == "" })
 			}
 		}
 	}
-	for _, ref := range tainted {
-		if err := s.readIntent(t, project, ref); err != nil {
+	told := false
+	for _, ref := range refs {
+		is, err := s.readIntent(t, project, ref)
+		if err != nil {
 			return nil, err
 		}
+		told = told || is
 	}
-	return body, nil
+	if told {
+		return body, nil
+	}
+	oid, err := s.unreviewed(r.Context(), t.agent, project, wants, main, some)
+	if err != nil || oid == "" {
+		return body, err
+	}
+	return body, s.Audit.Send(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": "git:" + name + ":" + oid})
+}
+
+// unreviewed is a commit that wants reach, and that main doesn't, of those that a tainted push brought and that nobody has
+// reviewed: "" for none. main's own taint covers what main reaches. A tree or a blob may be of any of them, so it gives some.
+func (s *Server) unreviewed(ctx context.Context, agent, project string, wants []string, main, some string) (string, error) {
+	if some == "" || wants == nil {
+		return some, nil
+	}
+	repo := Repo(s.Root, agent, project)
+	from, other, err := peel(ctx, repo, wants)
+	if err != nil || other {
+		return some, err
+	}
+	var not []string
+	if main != "" {
+		not = []string{main}
+	}
+	if len(from) == 0 {
+		return "", nil
+	}
+	return s.reachesTaintedCommit(repo, RepoName(agent, project), from, not)
 }
 
 // What a fetch's clean wants reach of the commits tainted pushes brought in (cleanReach).
@@ -1163,24 +1227,24 @@ func (s *Server) cleanReach(agent, project string, wants []string, tips map[stri
 			covered = append(covered, oid)
 		}
 	}
-	if hit, err := s.reachesTaintedCommit(repo, name, wants, not); err != nil || !hit {
+	if hit, err := s.reachesTaintedCommit(repo, name, wants, not); err != nil || hit == "" {
 		if err != nil || !slices.Contains(tainted, "refs/heads/main") {
 			return reachNone, err // a main no tainted merge moved holds none of those commits
 		}
-		if hit, err := s.reachesTaintedCommit(repo, name, wants, nil); err != nil || !hit {
+		if hit, err := s.reachesTaintedCommit(repo, name, wants, nil); err != nil || hit == "" {
 			return reachNone, err
 		}
 		return reachMain, nil
 	}
-	if hit, err := s.reachesTaintedCommit(repo, name, wants, append(not, covered...)); err != nil || hit {
+	if hit, err := s.reachesTaintedCommit(repo, name, wants, append(not, covered...)); err != nil || hit != "" {
 		return reachUncovered, err
 	}
 	return reachLive, nil
 }
 
-// reachesTaintedCommit reports whether a commit reachable from from, and from none of not, is one a tainted push
-// brought into the repo name: git rev-list's walk, checked a batch at a time as it goes, and stopped at the first.
-func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bool, error) {
+// reachesTaintedCommit gives a commit reachable from from, and from none of not, that a tainted push brought into the repo
+// name, "" for none: git rev-list's walk, checked a batch at a time as it goes, and stopped at the first.
+func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (string, error) {
 	var in strings.Builder
 	for _, o := range from {
 		in.WriteString(o + "\n")
@@ -1193,15 +1257,15 @@ func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bo
 	c.Env, c.Stdin, c.Stderr = Env(configEnv(gitConfig)...), strings.NewReader(in.String()), &stderr
 	out, err := c.StdoutPipe()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if err := c.Start(); err != nil {
-		return false, err
+		return "", err
 	}
 	sc := bufio.NewScanner(out)
 	var batch []string
-	hit := false
-	for err == nil && !hit {
+	hit := ""
+	for err == nil && hit == "" {
 		more := sc.Scan()
 		if more {
 			if batch = append(batch, sc.Text()); len(batch) < 512 {
@@ -1209,29 +1273,35 @@ func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (bo
 			}
 		}
 		if len(batch) > 0 {
-			hit, err = anyTaintedCommit(s.store, name, batch)
+			var tainted map[string]bool
+			tainted, err = taintedOf(s.store, name, batch)
+			for _, o := range batch {
+				if hit == "" && tainted[o] {
+					hit = o
+				}
+			}
 			batch = batch[:0]
 		}
 		if !more {
 			break
 		}
 	}
-	if hit || err != nil {
+	if hit != "" || err != nil {
 		c.Process.Kill() // the rest of the walk is not needed
 	}
 	io.Copy(io.Discard, out)
 	werr := c.Wait()
 	switch {
 	case err != nil:
-		return false, err
-	case hit:
-		return true, nil
+		return "", err
+	case hit != "":
+		return hit, nil
 	case sc.Err() != nil:
-		return false, sc.Err()
+		return "", sc.Err()
 	case werr != nil:
-		return false, fmt.Errorf("rev-list: %v: %s", werr, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("rev-list: %v: %s", werr, strings.TrimSpace(stderr.String()))
 	}
-	return false, nil
+	return "", nil
 }
 
 // readRefs applies read taint before a ref listing (§6.3): its ref names and tips are the output of whoever pushed
@@ -1256,7 +1326,7 @@ func (s *Server) readRefs(t *task, project string, prefixes []string) error {
 	}
 	for _, ref := range tainted {
 		if _, live := tips[ref]; live && listed(ref) {
-			if err := s.readIntent(t, project, ref); err != nil {
+			if _, err := s.readIntent(t, project, ref); err != nil {
 				return err
 			}
 		}
@@ -1264,9 +1334,11 @@ func (s *Server) readRefs(t *task, project string, prefixes []string) error {
 	return nil
 }
 
-// readIntent has auditd raise the task by ref's taint (READ_INTENT), and returns once it ACKs.
-func (s *Server) readIntent(t *task, project, ref string) error {
-	return s.Audit.Send(map[string]any{"type": "READ_INTENT", "reader": "task:" + t.id, "source": RefSubject(t.agent, project, ref)})
+// readIntent has auditd raise the task by ref's taint (READ_INTENT), and returns once it ACKs. tainted says that ref is tainted, so
+// the task is too now.
+func (s *Server) readIntent(t *task, project, ref string) (tainted bool, err error) {
+	rep, err := s.Audit.Ask(map[string]any{"type": "READ_INTENT", "reader": "task:" + t.id, "source": RefSubject(t.agent, project, ref)})
+	return rep.Tainted, err
 }
 
 // maxPrefixes is how many ls-refs prefixes the service matches: past it, it takes the request to list every ref, as

@@ -327,3 +327,43 @@ func TestOwn(t *testing.T) {
 		}
 	}
 }
+
+// #959: the commit that HEAD stands at is the one that git finds, and none where git finds none.
+func TestCommit(t *testing.T) {
+	d := repo(t)
+	head := func(s string) { write(t, d, ".git/HEAD", s+"\n") }
+	for _, c := range []struct {
+		name string
+		do   func()
+		none bool
+	}{
+		{"on a branch", func() {}, false},
+		{"on a packed branch", func() { git(t, d, "checkout", "-qf", "old"); git(t, d, "pack-refs", "--all") }, false},
+		{"on a packed branch that moved", func() { git(t, d, "commit", "-qm", "third", "--allow-empty") }, false},
+		{"on no branch", func() { git(t, d, "checkout", "-qf", "--detach", "main") }, false},
+		{"on another name of a branch", func() { git(t, d, "symbolic-ref", "refs/heads/alias", "refs/heads/old"); head("ref: refs/heads/alias") }, false},
+		{"on a branch without a commit", func() { head("ref: refs/heads/none") }, true},
+		{"on a circle of names", func() {
+			write(t, d, ".git/refs/heads/one", "ref: refs/heads/two\n")
+			write(t, d, ".git/refs/heads/two", "ref: refs/heads/one\n")
+			head("ref: refs/heads/one")
+		}, true},
+		{"at half an id", func() { head(git(t, d, "rev-parse", "main")[:20]) }, true},
+		{"gone", func() {
+			if err := os.Remove(filepath.Join(d, ".git/HEAD")); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+	} {
+		c.do()
+		var want string
+		if !c.none {
+			want = git(t, d, "rev-parse", "HEAD")
+		} else if out, err := exec.Command("git", "--git-dir", filepath.Join(d, ".git"), "rev-parse", "--verify", "-q", "HEAD").Output(); err == nil {
+			t.Fatalf("%s: git says HEAD is at %s", c.name, out)
+		}
+		if r, _, _ := read(t, d); r.Commit() != want {
+			t.Errorf("%s: HEAD is at %q, want %q", c.name, r.Commit(), want)
+		}
+	}
+}

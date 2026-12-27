@@ -87,25 +87,42 @@ type laptop struct {
 	box, config, key string
 	in               io.Reader // what the human types: the pager's Enter, then the prompts
 	out, errw        io.Writer
+	ran              getReply // the last clear that ran: what is still tainted
 }
 
-// cmdApprove is agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] <pnd id>, on the laptop.
+// cmdApprove is agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] <pnd id>..., on the laptop: one after the other, up to
+// the first that the human doesn't sign or the box doesn't take. A clear that was signed and had no effect stops nothing (#959).
 func cmdApprove(args []string) error {
-	l, id, err := laptopArgs("approve", ids.Pending, args)
+	l, all, err := laptopArgs("approve", ids.Pending, args)
 	if err != nil {
 		return err
 	}
-	return l.approve(id, nil)
+	var end error
+	for _, id := range all {
+		err := l.approve(id, nil)
+		if err == nil {
+			continue
+		}
+		end = err
+		if _, said := err.(exitCode); !said {
+			if len(all) > 1 {
+				end = fmt.Errorf("%s: %w", id, err)
+			}
+			break
+		}
+	}
+	return cmp.Or(end, l.stillTainted())
 }
 
 // laptopPasskeyConfirm is agentbox passkey confirm [--box DEST] [--ssh-config FILE] [--key FILE] <reg id>, on the
 // laptop: the box's passkey confirm --json makes the human-started passkey.confirm P of the registration (§5.4 Passkey
 // registration step 4), and approve's flow checks, shows and signs it.
 func laptopPasskeyConfirm(args []string) error {
-	l, reg, err := laptopArgs("passkey confirm", ids.Reg, args)
+	l, regs, err := laptopArgs("passkey confirm", ids.Reg, args)
 	if err != nil {
 		return err
 	}
+	reg := regs[0]
 	out, err := l.call(nil, "passkey", "confirm", "--json", "--reg-id", reg)
 	if err != nil {
 		return err
@@ -134,12 +151,12 @@ func laptopPasskeyConfirm(args []string) error {
 	})
 }
 
-// laptopArgs reads the laptop CLI's flags and its one id, of kind. DEST comes from --box or AGENTBOX_BOX, the key from
-// --key or AGENTBOX_KEY: nothing is guessed, and nothing signs without the prompts. Where rootd's runtime dir exists it
-// refuses, unless AGENTBOX_TEST_APPROVE_ON_BOX=1 on a test box (#736): the box holds no approver key.
-func laptopArgs(name, kind string, args []string) (laptop, string, error) {
+// laptopArgs reads the laptop CLI's flags and its ids, of kind: one, or of a pending op several. DEST comes from --box or
+// AGENTBOX_BOX, the key from --key or AGENTBOX_KEY: nothing is guessed, and nothing signs without the prompts. Where rootd's
+// runtime dir exists it refuses, unless AGENTBOX_TEST_APPROVE_ON_BOX=1 on a test box (#736): the box holds no approver key.
+func laptopArgs(name, kind string, args []string) (*laptop, []string, error) {
 	if _, err := os.Stat(boxDir); err == nil && (os.Getenv("AGENTBOX_TEST_APPROVE_ON_BOX") != "1" || !onTestBox()) {
-		return laptop{}, "", fmt.Errorf("%s: this is a box (%s exists): run it on the machine that holds your approver key", name, boxDir)
+		return nil, nil, fmt.Errorf("%s: this is a box (%s exists): run it on the machine that holds your approver key", name, boxDir)
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	box := fs.String("box", os.Getenv("AGENTBOX_BOX"), "the box to ssh to: a host, or user@host, that your ssh config may name (default $AGENTBOX_BOX)")
@@ -147,28 +164,37 @@ func laptopArgs(name, kind string, args []string) (laptop, string, error) {
 	key := fs.String("key", os.Getenv("AGENTBOX_KEY"), "your approver key's file, for ssh-keygen -f (default $AGENTBOX_KEY)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return laptop{}, "", err
+			return nil, nil, err
 		}
-		return laptop{}, "", errUsage
+		return nil, nil, errUsage
+	}
+	several := kind == ids.Pending
+	for i, id := range fs.Args() {
+		switch {
+		case !ids.Is(kind, id):
+			return nil, nil, usageError(fmt.Sprintf("%s: an id must be %s_ and a ULID, and comes after the flags", name, kind))
+		case slices.Contains(fs.Args()[:i], id):
+			return nil, nil, usageError(name + ": an id is there twice")
+		}
 	}
 	switch {
-	case fs.NArg() != 1:
-		return laptop{}, "", usageError(fmt.Sprintf("%s: give exactly one %s_ id, after the flags", name, kind))
-	case !ids.Is(kind, fs.Arg(0)):
-		return laptop{}, "", usageError(fmt.Sprintf("%s: the id must be %s_ and a ULID", name, kind))
+	case several && fs.NArg() == 0:
+		return nil, nil, usageError(fmt.Sprintf("%s: give one or more %s_ ids, after the flags", name, kind))
+	case !several && fs.NArg() != 1:
+		return nil, nil, usageError(fmt.Sprintf("%s: give exactly one %s_ id, after the flags", name, kind))
 	case !reDest.MatchString(*box):
-		return laptop{}, "", usageError(name + ": --box or AGENTBOX_BOX must name the box: a letter or digit, then up to 253 letters, digits, '.', '@', '_' or '-'")
+		return nil, nil, usageError(name + ": --box or AGENTBOX_BOX must name the box: a letter or digit, then up to 253 letters, digits, '.', '@', '_' or '-'")
 	case *key == "":
-		return laptop{}, "", usageError(name + ": --key or AGENTBOX_KEY must name your approver key's file")
+		return nil, nil, usageError(name + ": --key or AGENTBOX_KEY must name your approver key's file")
 	}
-	return laptop{box: *box, config: *cfg, key: *key, in: os.Stdin, out: os.Stdout, errw: os.Stderr}, fs.Arg(0), nil
+	return &laptop{box: *box, config: *cfg, key: *key, in: os.Stdin, out: os.Stdout, errw: os.Stderr}, fs.Args(), nil
 }
 
 // approve approves pending row id (§5.4 CLI): it fetches the row, checks it, shows P and asks its prompts, signs H,
 // appends the heads line and sends the signature; for an ask.batch, its BatchP and each member, one page each, and
 // H under agentbox-approve-batch-v1 (#358). mine, for passkey confirm, checks that P (nil for a batch) is the one asked
 // for.
-func (l laptop) approve(id string, mine func(p *approval.P, h string) error) error {
+func (l *laptop) approve(id string, mine func(p *approval.P, h string) error) error {
 	out, err := l.call(nil, "pending", "get", "--json", "--id", id)
 	if err != nil {
 		return err
@@ -231,22 +257,29 @@ func (l laptop) approve(id string, mine func(p *approval.P, h string) error) err
 // is how long agentbox approve asks (#910). Vars: tests shorten them.
 var clearPolls, clearWait = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}, 3 * time.Minute
 
-// clearReasons say why a clear ended with no effect, and what the human does then.
+// clearReasons say why a clear ended with no effect, and what the human does then. branchReasons go before them for a branch (#959).
 var clearReasons = map[string]string{
-	"BUSY":                        "a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again",
-	"STALE:taint_moved":           "the workspace was tainted again after the review: review again",
-	"STALE:cas_changed":           "a file changed after the review: review again",
-	"NESTED_SUBVOLUME":            "the workspace holds a btrfs subvolume: delete it, then review again",
-	"CACHE_PURGE_FAILED":          "the agent's Go cache wasn't emptied: check agentbox-proxy, then review again",
-	"NOT_FOUND_OR_NOT_OWNED":      "the agent or the reviewed snapshot is gone: review again",
-	"AUDIT_UNAVAILABLE":           "auditd didn't answer: check agentbox-auditd, then review again",
-	"EFFECT_FAILED":               "the workspace is still tainted: read rootd's journal, then review again",
-	"FLOOR_NEVER:never_available": "this release clears workspaces only",
+	"BUSY":                   "a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again",
+	"STALE:taint_moved":      "the workspace was tainted again after the review: review again",
+	"STALE:cas_changed":      "a file changed after the review: review again",
+	"NESTED_SUBVOLUME":       "the workspace holds a btrfs subvolume: delete it, then review again",
+	"CACHE_PURGE_FAILED":     "the agent's Go cache wasn't emptied: check agentbox-proxy, then review again",
+	"NOT_FOUND_OR_NOT_OWNED": "the agent or the reviewed snapshot is gone: review again",
+	"AUDIT_UNAVAILABLE":      "auditd didn't answer: check agentbox-auditd, then review again",
+	"EFFECT_FAILED":          "the workspace is still tainted: read rootd's journal, then review again",
+}
+
+var branchReasons = map[string]string{
+	"BUSY":                   "a push to the branch's repo or a merge into it took over a minute: wait for it, then review again",
+	"STALE:ref_moved":        "the branch moved after the review, or it is gone: review again",
+	"STALE:taint_moved":      "the branch was tainted again after the review: review again",
+	"BROKER_UNAVAILABLE:git": "agentbox-git didn't answer: check it, then review again",
+	"EFFECT_FAILED":          "the branch is still tainted: read rootd's journal, then review again",
 }
 
 // cleared waits for the end of clear id, which the box has just approved, and says it in one line: the agent's next task is a clean
 // one only if the clear ran. A box that doesn't answer is asked again.
-func (l laptop) cleared(id string, c checked) error {
+func (l *laptop) cleared(id string, c checked) error {
 	subject, _ := escape.String(fmt.Sprint(c.p.Args["subject"]))
 	fmt.Fprintf(l.errw, "agentbox: approved; the box is clearing %s\n", subject)
 	var rep getReply
@@ -260,12 +293,50 @@ func (l laptop) cleared(id string, c checked) error {
 		return exitCode(1)
 	}
 	if rep.State == "executed" {
+		l.ran = rep
 		_, err := fmt.Fprintf(l.out, "done: %s is clean\n", subject)
 		return err
 	}
+	why := ""
+	if isBranch(subject) {
+		why = branchReasons[rep.Reason]
+	}
 	how, _ := escape.String(strings.TrimSuffix(rep.State+": "+rep.Reason, ": "))
-	fmt.Fprintf(l.out, "%s: %s\n", how, cmp.Or(clearReasons[rep.Reason], "review again"))
+	fmt.Fprintf(l.out, "%s: %s\n", how, cmp.Or(why, clearReasons[rep.Reason], "review again"))
 	return exitCode(1)
+}
+
+// taintedAgent is the agent that a tainted subject belongs to.
+var taintedAgent = regexp.MustCompile(`^(?:ref|workspace):([a-z][a-z0-9-]{0,31})[/#]`)
+
+// stillTainted says what can taint the agent's next task although the clears ran, as the box had it at the end of the last (#959). With
+// nothing left it says nothing.
+func (l *laptop) stillTainted() error {
+	var text strings.Builder
+	left := l.ran.Left
+	if len(left) > 0 {
+		text.WriteString("still tainted:\n")
+	}
+	const most = 5
+	for _, s := range left[:min(most, len(left))] {
+		s, _ = escape.String(s)
+		text.WriteString("  " + s + "\n")
+	}
+	if n := len(left) - most; n > 0 {
+		fmt.Fprintf(&text, "  and %d more\n", n)
+	}
+	if l.ran.LeftUnknown {
+		text.WriteString("the box couldn't tell for everything, so more can be tainted: see agentbox status there\n")
+	}
+	var agents []string
+	for _, s := range left {
+		if m := taintedAgent.FindStringSubmatch(s); m != nil && !slices.Contains(agents, m[1]) {
+			agents = append(agents, m[1])
+			text.WriteString("on the box: agentbox taint review " + m[1] + "\n")
+		}
+	}
+	_, err := io.WriteString(l.out, text.String())
+	return err
 }
 
 // clearPoll calls ended, which gets how long it may take, after each of clearPolls until it is true, or false once clearWait is over.
@@ -298,6 +369,8 @@ type getReply struct {
 	Label          jsontext.Value    `json:"label"`   // decide's, or null (#31)
 	Tainted        bool              `json:"tainted"`
 	Error          string            `json:"error"`
+	Left           []string          `json:"left"` // of a clear that ran: what is still tainted (#959)
+	LeftUnknown    bool              `json:"leftUnknown"`
 }
 
 // summary is the lines after a single's footer (render.Summary, #31): the reply's label, taken only as ops.ParseLabel
@@ -492,9 +565,10 @@ func decodeLine(out []byte, v any, strict bool) error {
 }
 
 // typed asks each prompt (§5.4 step 4). What the human types, without spaces, tabs and the line end around it, must be
-// the value P holds, or nothing is signed. It only confirms P: no typed value is sent.
+// the value P holds, or nothing is signed. It only confirms P: no typed value is sent. It takes nothing after its last line, which a
+// script has for the next op.
 func typed(w io.Writer, in io.Reader, ps []render.Prompt) error {
-	br := bufio.NewReaderSize(in, 4096)
+	br := bufio.NewReaderSize(oneByte{in}, 4096)
 	for _, p := range ps {
 		if _, err := io.WriteString(w, p.Label+": "); err != nil {
 			return err
@@ -507,15 +581,20 @@ func typed(w io.Writer, in io.Reader, ps []render.Prompt) error {
 	return nil
 }
 
+// oneByte reads a byte at a time, so a reader of lines takes no more than it gives.
+type oneByte struct{ io.Reader }
+
+func (r oneByte) Read(p []byte) (int, error) { return r.Reader.Read(p[:min(1, len(p))]) }
+
 // call is callWithin deadline.
-func (l laptop) call(in []byte, words ...string) ([]byte, error) {
+func (l *laptop) call(in []byte, words ...string) ([]byte, error) {
 	return l.callWithin(deadline, in, words...)
 }
 
 // callWithin is one box call: ssh with the pinned options, [-F config], DEST and the box CLI's fixed words, with in on its
 // standard input (nil: none), for at most d. It returns ssh's standard output, of which it keeps maxReply+1
 // bytes; ssh's standard error prints through escape.String.
-func (l laptop) callWithin(d time.Duration, in []byte, words ...string) ([]byte, error) {
+func (l *laptop) callWithin(d time.Duration, in []byte, words ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	cmd := l.ssh(ctx, words...)
@@ -536,7 +615,7 @@ func (l laptop) callWithin(d time.Duration, in []byte, words ...string) ([]byte,
 }
 
 // ssh is a box call's ssh: the pinned options, [-F config], DEST and the box CLI's fixed words.
-func (l laptop) ssh(ctx context.Context, words ...string) *exec.Cmd {
+func (l *laptop) ssh(ctx context.Context, words ...string) *exec.Cmd {
 	args := slices.Clone(sshPinned)
 	if l.config != "" {
 		args = append(args, "-F", l.config)
@@ -548,7 +627,7 @@ func (l laptop) ssh(ctx context.Context, words ...string) *exec.Cmd {
 
 // fetch is call for a stream too big to hold, audit export's tar (#133): read gets ssh's standard output as it comes,
 // for at most fetchDeadline, and ssh's standard input is empty. It fails unless read took the stream and ssh exited 0.
-func (l laptop) fetch(read func(io.Reader) error, words ...string) error {
+func (l *laptop) fetch(read func(io.Reader) error, words ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), fetchDeadline)
 	defer cancel()
 	cmd := l.ssh(ctx, words...)
@@ -580,7 +659,7 @@ func (l laptop) fetch(read func(io.Reader) error, words ...string) error {
 
 // sign is ssh-keygen's SSHSIG over msg under namespace by the approver key (§5.4 step 2): at most 1 KiB, as rootd
 // takes it.
-func (l laptop) sign(msg []byte, namespace string) ([]byte, error) {
+func (l *laptop) sign(msg []byte, namespace string) ([]byte, error) {
 	out, errw := &capped{max: sshsig.MaxArmored + 1}, &escLines{w: l.errw}
 	cmd := exec.Command("ssh-keygen", "-Y", "sign", "-n", namespace, "-f", l.key)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(msg), out, errw

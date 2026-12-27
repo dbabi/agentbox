@@ -124,6 +124,8 @@ type openReview struct {
 	mu   sync.Mutex    // the end, and the deadlines of c
 	of   string        // the subject, once it is its turn; under reviews.mu
 	ws   string        // and the workspace of its agent, which is the subject itself unless that is a branch
+	pid  int32         // the client's process
+	page readPage      // of a branch, once the client has got it whole; under reviews.mu
 	done chan struct{} // closed once it left nothing behind but a pending clear
 	cut  []byte        // what the client didn't take once the end came: the rest of a message, and any after it
 }
@@ -174,6 +176,20 @@ type reviews struct {
 	turn keyLocks // one key, "": rootd reads for one review at a time, and holds what it read until it is sent
 }
 
+// read are the branches whose pages v's client has got in other reviews that are still open. agentbox taint review
+// AGENT keeps them open until the person has read the workspace too (#959).
+func (r *reviews) read(v *openReview) map[string]readPage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pages := map[string]readPage{}
+	for o := range r.open {
+		if o.page.oid != "" && o.pid == v.pid && o.pid != 0 {
+			pages[o.of] = o.page
+		}
+	}
+	return pages
+}
+
 // end ends the reviews that which names, all of them at once, and waits until each has cleaned up.
 func (r *reviews) end(why error, which func(*openReview) bool) {
 	r.mu.Lock()
@@ -195,7 +211,7 @@ func (r *reviews) end(why error, which func(*openReview) bool) {
 // review is taint.review{subject} on c, from p: the head, the page and end, then the client's one answer {pend, ackControlChanges?}
 // and the pending clear that it made. rest is what the client sent after its request.
 func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
-	v := &openReview{c: c, done: make(chan struct{})}
+	v := &openReview{c: c, pid: p.pid, done: make(chan struct{})}
 	v.ctx, v.stop = context.WithCancelCause(context.Background())
 	defer v.stop(nil)
 	s.reviews.mu.Lock()
@@ -491,7 +507,11 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
 	defer cancel()
 	l := &wsfs.Limit{Ctx: ctx, Entries: reviewEntries, Lines: reviewLines}
-	page, base, err := readSnapshots(l, acct, snap, bases)
+	commits, err := s.readCommits(v, acct.Name)
+	if err != nil {
+		return nil, err
+	}
+	page, base, err := readSnapshots(l, acct, snap, bases, commits)
 	if err := cmp.Or(context.Cause(v.ctx), err); err != nil {
 		return nil, err
 	}
@@ -499,6 +519,10 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		return nil, err
 	}
 	page.branches, page.unknown = s.taintedBranches(v.ctx, acct.Name)
+	read := s.reviews.read(v)
+	for i, b := range page.branches {
+		page.branches[i].Read = read[b.Subject].oid == b.OID
+	}
 	head := ReviewHead{Subject: ws, Snapshot: snap, Base: base.id, BaseClearedAt: base.cleared, Epoch: taint.Epoch, Since: taint.Since,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
 		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: &page.moves, NewObjects: &page.objects,
@@ -507,7 +531,7 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		head.Branches = append([]TaintedBranch{}, page.branches...)
 	}
 	a := &answered{head: head, bound: head.bound(page.digest, page.report, page.diff)}
-	if err := s.sinceRead(l, acct, ws, snap, human, page, a.bound); err != nil && v.ctx.Err() == nil {
+	if err := s.sinceRead(l, acct, ws, snap, human, page, a.bound, commits); err != nil && v.ctx.Err() == nil {
 		log.Printf("taint.review: the page of %s doesn't say what changed since %s read the last one: %s", snap, human, escaped(masked(err.Error())))
 	}
 	for _, c := range page.control[:min(pathsNamed, len(page.control))] {
@@ -535,7 +559,7 @@ func (v *openReview) show(head ReviewHead, page paged) error {
 // that clear bound the same tree and the same numbers, its page was this one, so the part is all of it but for the tainted branches. Else
 // it is what changed from that S to snap, and the page follows whole, as it also does alone with an error. root is whoever used sudo, so
 // what root read counts for nobody.
-func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, page *reviewed, bound map[string]any) error {
+func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, page *reviewed, bound map[string]any, commits map[string]readCommit) error {
 	if human == "root" {
 		return nil
 	}
@@ -578,7 +602,7 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 			return err
 		}
 	}
-	d, err := readReview(l, old, new, trees)
+	d, err := readReview(l, old, new, trees, commits)
 	if err != nil {
 		return err
 	}
@@ -588,7 +612,7 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 
 // readSnapshots reads what changed in snap since the newest of bases that can be read, which it returns. One whose subvolume is
 // gone, or whose control paths can't be listed any more, is none, and without one all is new.
-func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (*reviewed, baseline, error) {
+func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline, commits map[string]readCommit) (*reviewed, baseline, error) {
 	at := func(id string) string { return filepath.Join(acct.Snaps, id) }
 	var trees [2]attach.Tree
 	var err error
@@ -607,7 +631,7 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 		}
 		log.Printf("taint.review: snapshot %s is no base any more: it is gone, or its control paths can't be listed", b.id)
 	}
-	page, err := readReview(l, old, at(snap), trees)
+	page, err := readReview(l, old, at(snap), trees, commits)
 	if err != nil {
 		return nil, baseline{}, unread(err, acct, at(snap), "")
 	}

@@ -51,6 +51,8 @@ Replace `<box>` with the box's SSH name, `~/.ssh/id_ed25519` with your approver 
 - Then `ssh-keygen -Y sign` signs H, under the namespace `agentbox-approve-v1`, or `agentbox-approve-batch-v1` for a batch. A signature under another namespace, by another key or for another operation is refused.
 - Before it sends the signature, the CLI saves the position and hash of the audit log's newest record as of the ask, which P names. `agentbox audit verify --heads ~/.agentbox/heads --box <box>` later checks that the box's log still holds it ([Architecture](Architecture.md#audit)).
 
+To sign several, name all their ids in one command. The CLI shows them one after the other, and you sign each one. It stops at the first that you don't sign, or that the box refuses. Those before it have run by then. One exception is a clear that ends with no effect: the CLI says so and goes on.
+
 To deny an ask instead, run on the box `agentbox pending deny --id pnd_<id>`. `agentbox pending list` shows what is waiting, and `agentbox pending get --id pnd_<id>` shows one ask as the laptop would.
 
 [Git and GitHub](Git-and-GitHub.md#approve-or-deny) has the full flow, with batches, the exit codes and the refusals.
@@ -178,7 +180,7 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 ## Review a tainted workspace
 
-**Status:** Built (milestone 8) for workspaces ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). A tainted branch can't be cleared yet (issue #959).
+**Status:** Built (milestone 8) ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). [Clearing taint](Clearing-Taint.md) says when a clear is worth it, and in which order. A branch has [a review of its own](Git-and-GitHub.md#review-a-tainted-branch).
 
 Untrusted content, such as a package that a task fetched, taints the agent's workspace ([Architecture](Architecture.md#taint)). After that, almost everything that the agent's tasks ask for needs your signature. Two commands end that:
 
@@ -195,11 +197,13 @@ On the box, with the agent's name in place of `claude`:
 agentbox taint review claude
 ```
 
+If the agent has tainted branches, the command shows each of them first. For the workspace alone, name it: `agentbox taint review workspace:claude#3`.
+
 1. The box takes a read-only snapshot of the workspace and compares it with the snapshot of your last clear. This can take up to 10 minutes. It changes nothing in the workspace.
 2. The command shows what differs, a page at a time. Press Enter for the next page. Type `q` and press Enter for the next part. Do that again at the next stop to go to the end.
 3. If control paths changed, the command lists them again and asks for their number. You can't skip this list. Control paths are the files an agent CLI, an IDE or git reads as instructions or config, such as `CLAUDE.md` or a repo's `.git/config` ([Architecture](Architecture.md#interactive-sessions) lists them). Any other answer makes nothing pending.
-4. The command prints a pending id, which expires after 15 minutes. An approver signs it on the laptop with `agentbox approve`. The approval lists the changed paths, but not their content.
-5. The box clears the workspace ([below](#what-the-clear-does)). `agentbox approve` waits for it, 3 minutes at most, and prints `done: workspace:claude#3 is clean`, or why it isn't and what to do.
+4. The command prints a pending id for the workspace, and one for each branch. They expire after 15 minutes. An approver signs them on the laptop with one `agentbox approve`. The approval lists the changed paths, but not their content.
+5. The box clears the workspace ([below](#what-the-clear-does)). `agentbox approve` waits for it, 3 minutes at most, and prints `done: workspace:claude#3 is clean`, or why it isn't and what to do. At the end it names what is still tainted.
 
 A workspace without taint prints `workspace:claude#3 is clean: nothing to clear`. While a task or session of the agent runs, or an approved restore waits to run, the command refuses and names it.
 
@@ -225,7 +229,7 @@ Then run the review again. If you read the last one less than 24 hours ago, the 
 **Three limits:**
 
 - A task can run between your review and your signature, and read untrusted content. If it changes no file, the clear runs and ends that taint too. None of that content is left then: the workspace is the one that you reviewed, and the Go module cache is empty.
-- A branch stays tainted, and the review names each one. A task that pushes to a repo with a branch of a tainted task gets tainted again, and its workspace with it. So have a task delete such a branch before the review. The name stays marked too: push the next work under a new one (issue #959).
+- A tainted branch that you don't clear stays tainted. The next task that fetches it, or pushes to its repo, gets tainted again, and its workspace with it. So clear the agent's branches first.
 - The review says that a repo's list of staged files changed, but not what is on it. So have the first task after a clear run `git reset` before it commits (issue #964).
 
 ### How to read it
@@ -280,12 +284,12 @@ The other parts come in this order. One with nothing in it is left out, but the 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many high-risk items there are.
 2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same. A file that is `too large to compare` is listed in each review.
 3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. For the index and git's other data files, it says only that their content, mode or owner changed. The review doesn't show yet what those commits hold, or which files are staged.
-4. **Tainted branches.** Each tainted branch in the agent's repos on the box, with the command that reviews it ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). Review those first: the next fetch of one taints the workspace again. If the box can't tell for each branch, their number is `unknown`.
+4. **Tainted branches.** Each tainted branch in the agent's repos on the box, with the command that reviews it ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)), or `you just reviewed it`. Review those first, and sign their clears too: the next fetch of one taints the workspace again. If the box can't tell for each branch, their number is `unknown`.
 5. **Dependency packages.** One line for each installed package that changed ([below](#installed-packages)). Each one is a high-risk item too.
 
 Then come the files themselves:
 
-1. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
+1. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. Files that you have read in a branch are [one line with their number](Clearing-Taint.md#clear-everything-of-one-agent). A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
 2. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
 3. **Files of dependency packages.** What changed in the packages of the list, in the same order.
 
@@ -460,5 +464,4 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 
 ## Not built yet
 
-- The clear of a tainted branch (milestone 8, issue #959). It will need a signature from your laptop.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).

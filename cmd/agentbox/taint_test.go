@@ -1,9 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,11 +15,13 @@ import (
 
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd"
 )
 
 const (
 	reviewDigest  = "5f1e000000000000000000000000000000000000000000000000000000000c0d"
 	reviewPending = "pnd_01KFMRZ0000000000000000000"
+	askLeft       = `{"agent":"claude","op":"taint.left"}` // which branches come before claude's workspace (#959)
 	reviewAcks    = "2 control paths changed: .vscode/, .vscode/tasks.json. If you accept them: agentbox taint review claude --ack-control-changes=" + reviewDigest
 )
 
@@ -93,7 +98,11 @@ func reviewBox(t *testing.T, fields string, parts []render.Part) (got func() []s
 	if err := json.Unmarshal([]byte(page[:strings.IndexByte(page, '\n')]), &h); err != nil {
 		t.Fatal(err)
 	}
-	return fakeAdminTalk(t, func(_ string, next func() string, w io.Writer) {
+	return fakeAdminTalk(t, func(asked string, next func() string, w io.Writer) {
+		if asked == askLeft {
+			io.WriteString(w, `{"left":["workspace:claude#3"],"ok":true}`+"\n")
+			return
+		}
 		io.WriteString(w, page)
 		line := next()
 		var a struct {
@@ -166,7 +175,7 @@ tainted branches: 0
 		if string(out) != page+c.last || err != c.err {
 			t.Errorf("%q: %v\n%s\nwant\n%s", c.args, err, out, page+c.last)
 		}
-		if sent := got()[before:]; !slices.Equal(sent, []string{asked, c.sent}) {
+		if sent := got()[before:]; !slices.Equal(sent, []string{askLeft, asked, c.sent}) {
 			t.Errorf("%q: rootd got %q", c.args, sent)
 		}
 	}
@@ -214,7 +223,7 @@ func TestTaintReviewBranch(t *testing.T) {
 		if err != nil || strings.Contains(string(out), command) != (want.foot == at) || !strings.HasSuffix(head, "epoch 7\n"+want.head) || !strings.HasPrefix(foot, strings.Repeat("-", 40)+"\n"+want.foot+"pending "+reviewPending) {
 			t.Errorf("%s: %v\n%s\nwant\n%s...\n%s", fields, err, out, want.head, want.foot)
 		}
-		if sent := got(); len(sent) != 2 || sent[0] != `{"op":"taint.review","subject":"`+args[2]+`"}` {
+		if sent := got(); len(sent) < 2 || sent[len(sent)-2] != `{"op":"taint.review","subject":"`+args[2]+`"}` || slices.Contains(sent, askLeft) != (args[2] == "claude") {
 			t.Errorf("%s: rootd got %q", fields, sent)
 		}
 	}
@@ -232,6 +241,158 @@ func TestTaintReviewBranch(t *testing.T) {
 	got := fakeAdmin(t, `{"ok":true}`)
 	if err := run([]string{"taint", "review", subject, "--ack-control-changes=" + reviewDigest}); !errors.Is(err, errUsage) || len(got()) != 0 {
 		t.Errorf("a digest for a branch: %v, rootd got %q", err, got())
+	}
+}
+
+// allBox is rootd for the reviews of several subjects at once: claude's workspace, and branches, which have no digest. starts are the
+// lines in place of a subject's page, and ends those in place of the answer to its pend: "" hangs up.
+func allBox(t *testing.T, starts, ends map[string]string) (got func() []string) {
+	t.Helper()
+	return fakeAdminTalk(t, func(asked string, next func() string, w io.Writer) {
+		var q struct{ Op, Subject string }
+		if err := json.Unmarshal([]byte(asked), &q); err != nil {
+			t.Error(err)
+		}
+		if q.Op == "taint.left" {
+			q.Subject = q.Op
+		}
+		if s, has := starts[q.Subject]; has {
+			io.WriteString(w, s)
+			return
+		}
+		fields := `{}`
+		if isBranch(q.Subject) {
+			fields = `{"subject":"` + q.Subject + `","snapshot":null,"oid":"` + strings.Repeat("a", 40) + `","controlDigest":null}`
+		}
+		io.WriteString(w, reviewHead(t, fields)+reviewParts(examplePage...))
+		line := next()
+		s, has := ends[q.Subject]
+		switch {
+		case line == "":
+		case has:
+			io.WriteString(w, s)
+		case !isBranch(q.Subject) && !strings.Contains(line, reviewDigest):
+			w.Write(encodeLine(map[string]any{"ok": false, "reason": "control_paths", "error": ops.ReviewRefusals["control_paths"] + ": " + reviewAcks}))
+		default:
+			io.WriteString(w, `{"ok":true,"pending":"`+reviewPending+`","h":"00","expiresAt":1798107300000}`+"\n")
+		}
+	})
+}
+
+// #959: agentbox taint review AGENT shows the page of each tainted branch and then the workspace's, and asks for the clears once all are
+// read, the workspace's first, whose digest is not a branch's. What rootd refuses about one of them doesn't stop the others.
+func TestTaintReviewAll(t *testing.T) {
+	const x, y, ws = "ref:claude/app:refs/heads/agent/claude/x", "ref:claude/app:refs/heads/agent/claude/y", "workspace:claude#3"
+	const pend, accepted = `{"pend":true}`, `{"ackControlChanges":"` + reviewDigest + `","pend":true}`
+	id := map[string]string{x: "pnd_01KFMRZ000000000000000000A", y: "pnd_01KFMRZ000000000000000000B", "claude": "pnd_01KFMRZ000000000000000000C"}
+	names := map[string]string{x: x, y: y, "claude": ws}
+	of := func(subject string) string { return `{"op":"taint.review","subject":"` + subject + `"}` }
+	made := func(subject string) string {
+		return `{"ok":true,"pending":"` + id[subject] + `","h":"00","expiresAt":1798107300000}` + "\n"
+	}
+	refused := func(word, more string) string {
+		return string(encodeLine(map[string]any{"ok": false, "reason": word, "error": ops.ReviewRefusals[word] + more}))
+	}
+	pending := func(subjects ...string) string {
+		text, all := "", ""
+		for _, s := range subjects {
+			text, all = text+"pending "+id[s]+", expires 2026-12-24T10:15:00Z: "+names[s]+"\n", all+" "+id[s]
+		}
+		return text + "each waits for an approver's signature: on the laptop, run agentbox approve" + all + "\n"
+	}
+	const left = `{"left":["` + x + `","` + y + `","workspace:claude#3","workspace:codex#4"],"ok":true}` + "\n"
+	const reads = "rootd is reading the "
+	const minutes = ", which can take minutes\n"
+	progress := "agentbox: 1 of 3: " + reads + "branch" + minutes + "agentbox: 2 of 3: " + reads + "branch" + minutes + "agentbox: 3 of 3: " + reads + "workspace" + minutes
+	digest := []string{"--ack-control-changes=" + reviewDigest}
+	for _, c := range []struct {
+		name         string
+		starts, ends map[string]string
+		args         []string
+		shown        []string // whose pages
+		end          string   // of the output
+		says         string   // on standard error
+		err          string   // "": none
+		sent         []string // after the three requests
+	}{
+		{"all of it", nil, nil, digest, []string{x, y, ws}, pending(x, y, "claude"), progress, "", []string{accepted, pend, pend}},
+		{"no digest", nil, nil, nil, []string{x, y, ws}, "nothing is pending: " + reviewAcks + "\n", progress, "exit status 1", []string{pend}},
+		{"a branch was cleared meanwhile", map[string]string{y: `{"ok":true,"clean":true,"commits":0,"subject":"` + y + `"}` + "\n"}, nil, digest, []string{x, ws},
+			pending(x, "claude"), progress, "", []string{accepted, pend}},
+		{"all but the workspace", map[string]string{x: `{"ok":true,"clean":true,"commits":0,"subject":"` + x + `"}` + "\n", y: `{"ok":true,"clean":true,"commits":0,"subject":"` + y + `"}` + "\n"}, nil, digest,
+			[]string{ws}, "pending " + id["claude"] + ", expires 2026-12-24T10:15:00Z\n" + id["claude"] + " waits for an approver's signature: on the laptop, run agentbox approve " + id["claude"] + "\n", progress, "", []string{accepted}},
+		{"a branch that is too large", map[string]string{x: refused("too_many_paths", ": \x1b[2J")}, nil, digest, []string{y, ws}, pending(y, "claude"),
+			strings.Replace(progress, "agentbox: 2", "agentbox: "+x+": taint review: refused: too_many_paths: "+ops.ReviewRefusals["too_many_paths"]+": \\u001b[2J\nagentbox: 2", 1), "exit status 1", []string{accepted, pend}},
+		{"the workspace is in use", map[string]string{"claude": refused("holder", ": task_1")}, nil, digest, []string{x, y}, pending(x, y),
+			progress + "agentbox: claude: taint review: refused: holder: " + ops.ReviewRefusals["holder"] + ": task_1\n", "exit status 1", []string{pend, pend}},
+		{"a review ended before the last was read", nil, map[string]string{x: refused("review_ended", "")}, digest, []string{x, y, ws}, pending(y, "claude"),
+			progress + "agentbox: " + x + ": taint review: refused: review_ended: " + ops.ReviewRefusals["review_ended"] + "\n", "exit status 1", []string{accepted, pend, pend}},
+		{"rootd dies after the first clear", nil, map[string]string{y: ""}, digest, []string{x, y, ws},
+			"pending " + id["claude"] + ", expires 2026-12-24T10:15:00Z\n" + id["claude"] + " waits for an approver's signature: on the laptop, run agentbox approve " + id["claude"] + "\n",
+			progress, "taint review: rootd closed the connection: EOF", []string{accepted, pend}},
+		{"rootd dies before", map[string]string{y: ""}, nil, digest, []string{x}, "", strings.SplitAfter(progress, minutes)[0] + strings.SplitAfter(progress, minutes)[1],
+			"taint review: rootd closed the connection: EOF", nil},
+		{"one can be missing", map[string]string{"taint.left": `{"left":[],"leftUnknown":true,"ok":true}` + "\n"}, nil, digest, []string{ws},
+			"pending " + id["claude"] + ", expires 2026-12-24T10:15:00Z\n" + id["claude"] + " waits for an approver's signature: on the laptop, run agentbox approve " + id["claude"] + "\n",
+			"agentbox: agentbox-git or auditd didn't answer for all branches of claude, so the review of one can be missing\nagentbox: " + reads + "workspace" + minutes, "", []string{accepted}},
+		{"rootd stops", map[string]string{"taint.left": `{"ok":false,"error":"rootd is stopping"}` + "\n"}, nil, digest, nil, "", "", "taint review: rootd is stopping", nil},
+		{"rootd refuses", map[string]string{"taint.left": `{"ok":false,"reason":"bad_request","error":"no tasks here"}` + "\n"}, nil, digest, nil, "", "", "taint review: refused: bad_request: no tasks here", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			errs := stderrTo(t)
+			starts := map[string]string{"taint.left": left}
+			maps.Copy(starts, c.starts)
+			ends := map[string]string{}
+			for s := range id {
+				if s != "claude" || c.args != nil {
+					ends[s] = made(s)
+				}
+			}
+			maps.Copy(ends, c.ends)
+			got := allBox(t, starts, ends)
+			out, err := stdout(t, func() error { return run(append([]string{"taint", "review", "claude"}, c.args...)) })
+			var shown []string
+			for l := range strings.Lines(string(out)) {
+				if s, _, is := strings.Cut(l, " is tainted since "); is {
+					shown = append(shown, s)
+				}
+			}
+			if fmt.Sprint(err) != cmp.Or(c.err, "<nil>") || !slices.Equal(shown, c.shown) || !strings.HasSuffix(string(out), "\n"+c.end) && string(out) != c.end || strings.Count(string(out), "pending pnd_") != strings.Count(c.end, "pending pnd_") {
+				t.Errorf("%v; the pages of %q\n%s\nwant the end\n%s", err, shown, out, c.end)
+			}
+			if b, _ := os.ReadFile(errs); string(b) != c.says {
+				t.Errorf("standard error:\n%s\nwant\n%s", b, c.says)
+			}
+			asked := slices.DeleteFunc(got(), func(l string) bool { return strings.Contains(l, `"op"`) })
+			if !slices.Equal(asked, c.sent) {
+				t.Errorf("rootd got %q\nwant %q", got(), c.sent)
+			}
+			if c.shown != nil && len(c.starts) == 0 && !slices.Equal(got()[:4], []string{askLeft, of(x), of(y), of("claude")}) {
+				t.Errorf("rootd was asked %q", got())
+			}
+		})
+	}
+	// one subject by its own name: nothing else is shown or asked for
+	stderrTo(t)
+	for _, subject := range []string{ws, x} {
+		got := allBox(t, nil, nil)
+		if out, err := stdout(t, func() error { return run([]string{"taint", "review", subject}) }); strings.Count(string(out), " is tainted since ") != 1 || (err == nil) != (subject == x) || !slices.Equal(got(), []string{of(subject), pend}) {
+			t.Errorf("%s: %v, rootd got %q\n%s", subject, err, got(), out)
+		}
+	}
+}
+
+// #959: at both ends, the page of a workspace says how many of the tainted branches the same command has just shown.
+func TestTaintReviewBranchesRead(t *testing.T) {
+	for read, want := range map[int]string{0: "3", 1: "3, 1 of which you just reviewed", 3: "3, which you just reviewed"} {
+		h := &rootd.ReviewHead{Subject: "workspace:claude#3", Branches: make([]rootd.TaintedBranch, 3)}
+		for i := range read {
+			h.Branches[i].Read = true
+		}
+		d := reviewDoc(h, nil)
+		if line := "tainted branches: " + want; d.Header[len(d.Header)-1] != line || d.Footer[len(d.Footer)-1] != line {
+			t.Errorf("%q\n%q\nwant at both ends %q", d.Header, d.Footer, line)
+		}
 	}
 }
 
@@ -257,7 +418,11 @@ func TestTaintReviewRefused(t *testing.T) {
 		"no pending op":     {page + `{"ok":true,"pending":"x"}` + "\n", "taint review: rootd's last line names no pending op", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fakeAdminTalk(t, func(_ string, next func() string, w io.Writer) {
+			fakeAdminTalk(t, func(asked string, next func() string, w io.Writer) {
+				if asked == askLeft {
+					io.WriteString(w, `{"left":[],"ok":true}`+"\n")
+					return
+				}
 				io.WriteString(w, c.lines)
 				if name == "rootd is gone" {
 					next() // Linux resets a connection that is closed with an answer unread

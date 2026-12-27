@@ -114,6 +114,10 @@ func TestTaintDuringClear(t *testing.T) {
 		if rep.Applied == nil {
 			b.t.Fatalf("the RESULT of a clear: %+v", rep)
 		}
+		// op.get says the same, for a rootd that never got this reply (#959)
+		if op := b.ok(rootdProducer, `{"type":"op.get","opId":"`+clearID(n)+`"}`).Op; op == nil || op.Status != map[bool]string{true: "executed", false: "failed"}[*rep.Applied] {
+			b.t.Errorf("applied: %v, and op.get says %+v", *rep.Applied, op)
+		}
 		return *rep.Applied
 	}
 	const ws, ref = "workspace:claude#3", "ref:claude/app:refs/heads/agent/claude/x"
