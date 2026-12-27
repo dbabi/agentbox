@@ -305,7 +305,7 @@ func TestPublish(t *testing.T) {
 }
 
 // #936: ntfy sends a message on before it stores it, and answers 500 when it can't store it. Publish then asks it to store
-// nothing, so the message counts as sent. ntfy down for good stays an error, and so does any other refusal, after one try.
+// nothing, and says that only a connected phone got it. Any other error is ntfy's own, and so is any refusal, after one try.
 func TestPublishNotStored(t *testing.T) {
 	dir := t.TempDir()
 	sock, tok := filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token")
@@ -329,7 +329,7 @@ func TestPublishNotStored(t *testing.T) {
 	}))
 	for _, c := range []struct {
 		topic string
-		ok    bool
+		lost  bool
 		want  []string
 	}{
 		{"full", true, []string{"t m []", `t m ["no"]`}},
@@ -341,8 +341,8 @@ func TestPublishNotStored(t *testing.T) {
 		for len(got) > 0 {
 			sent = append(sent, <-got)
 		}
-		if (err == nil) != c.ok || !slices.Equal(sent, c.want) {
-			t.Errorf("%s: %v, sent %q; want %q, taken: %v", c.topic, err, sent, c.want, c.ok)
+		if err == nil || errors.Is(err, ErrNotStored) != c.lost || !slices.Equal(sent, c.want) {
+			t.Errorf("%s: %v, sent %q; want %q, ErrNotStored: %v", c.topic, err, sent, c.want, c.lost)
 		}
 	}
 }

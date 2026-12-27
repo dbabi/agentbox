@@ -312,8 +312,11 @@ var ended = regexp.MustCompile(`^(.* Killed process \d+) \(.*( UID:\d+) `)
 // can choose its name, which starts other lines, but none this long.
 var diskSaid = regexp.MustCompile(`^(\[ *[\d.]+\] )?(BTRFS:? \w+ \(device |[\w/ ]+ error, dev \S+, sector |Buffer I/O error on dev )`)
 
+// named is what stands before a file's name in the kernel's words on btrfs (Linux 7.0), and once before a program's.
+var named = regexp.MustCompile(`\bname\b|\(path: | reference to | zeroed by `)
+
 // lastWords is what the kernel last said of btrfs, of failed disk requests and of processes that it ended for their memory,
-// 40 lines at most. /bootpart is never encrypted, so no line names a process or a file.
+// 40 lines at most. /bootpart is never encrypted, so a line that names a file or a program stays out.
 func lastWords() string {
 	b, err := healthReads.kernelLog()
 	if err != nil {
@@ -323,7 +326,7 @@ func lastWords() string {
 	for l := range strings.Lines(string(b)) {
 		if m := ended.FindStringSubmatch(l); m != nil {
 			said = append(said, m[1]+m[2]+"\n")
-		} else if diskSaid.MatchString(l) && !strings.Contains(l, "(path: ") {
+		} else if diskSaid.MatchString(l) && !named.MatchString(l) {
 			said = append(said, l)
 		}
 	}

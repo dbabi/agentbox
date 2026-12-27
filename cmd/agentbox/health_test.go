@@ -409,6 +409,10 @@ func TestOSHealthReadOnly(t *testing.T) {
 		"[    3.0] BTRFS error (dev invoked oom-killer: order=0\n[    3.0] Tasks state: I/O error, dev\n[    3.0] BTRFS: device fsid 9 scanned by mount (423)\n" +
 		"[    3.0] Memory cgroup out of memory: Killed process 7 (hog, UID:0 ) total-vm:9kB, UID:70001 pgtables:9kB\n" +
 		"[    3.1] BTRFS warning (device vda2): checksum error at logical 9 on dev /dev/vda2 (path: secret)\n" +
+		"[    3.1] BTRFS critical (device vda2): failed to delete reference to secret, root 5 inode 9 parent 9\n" +
+		"[    3.1] BTRFS warning (device vda2): btrfs_lookup_dentry gets something invalid in DIR_ITEM (name secret, directory ino 9\n" +
+		"[    3.1] BTRFS error (device vda2): error adding delayed dir index item, name: secret, index: 9, root: 5\n" +
+		"[    3.1] BTRFS info (device vda2): device stats zeroed by secret (9)\n" +
 		"[    3.2] I/O error, dev vda, sector 9 op 0x1:(WRITE)\n[    3.2] critical medium error, dev vda, sector 9\n[    3.2] Buffer I/O error on dev vda2, logical block 9\n" +
 		"[    3.3] BTRFS: error (device vda2 state A) in btrfs_sync_log:9: errno=-5 IO failure\n[12345.3] BTRFS info (device vda2 state EA): forced readonly\n[    3.4] hog[7]: BTRFS info (device vda2): fake\n"
 	const words = "[    3.0] Memory cgroup out of memory: Killed process 7 UID:70001\n" +

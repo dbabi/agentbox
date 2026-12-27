@@ -228,6 +228,8 @@ func alert(key, title, msg string) {
 		fmt.Fprintln(os.Stderr, "agentbox: alert sent:", msg)
 	} else if qerr := queueAlert(title, msg); qerr == nil {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; queued for rootd to send: %s\n", err, msg)
+	} else if errors.Is(err, ntfy.ErrNotStored) { // on a read-only disk, say: the next run could do no more (#936)
+		fmt.Fprintf(os.Stderr, "agentbox: alert sent: %s; %v; not queued: %v\n", msg, err, qerr)
 	} else {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; not queued: %v\n", err, qerr)
 		return

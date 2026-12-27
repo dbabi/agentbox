@@ -27,8 +27,9 @@ const alertSchema = `CREATE TABLE IF NOT EXISTS alert_outbox(id INTEGER PRIMARY 
 // alerts can't keep those out (F3.13).
 const alertMax, alertReserve = 256, 64
 
-// alertRetry is how often rootd sends the queued alerts again.
-const alertRetry = 10 * time.Second
+// alertRetry is how often rootd sends the queued alerts again, and alertStore how often it tries whether ntfy can store one
+// again: each time a connected phone gets that alert once more (#936).
+const alertRetry, alertStore = 10 * time.Second, time.Hour
 
 // reserved reports whether an alert may take the outbox's reserve: rootd's canary hits and fwcheck's firewall alert.
 func reserved(title string) bool {
@@ -375,8 +376,11 @@ func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
 type outbox struct {
 	db   *sql.DB
 	send func(title, msg, click string) error
-	kick chan struct{}  // cap 1: a queued alert asks run for a drain now
-	sent map[int64]bool // rows that went out but stay, since rootd.db takes no write, as on a read-only disk (#936)
+	kick chan struct{} // cap 1: a queued alert asks run for a drain now
+	// sent holds the rows that went out and are still there (#936): true once ntfy has stored it and rootd.db takes no write,
+	// as on a read-only disk, false when ntfy couldn't store it, at unstored for the last time
+	sent     map[int64]bool
+	unstored time.Time
 }
 
 // queue is Config.Alert once Run started the outbox: the alert goes in rootd.db, and run sends it right away.
@@ -400,7 +404,9 @@ func (o *outbox) wake() {
 }
 
 // drain sends each queued alert, oldest first, and deletes it once ntfy took it. One that fails stays for the next
-// drain and doesn't hold back the others. One that went out is not sent again if its row stays. It returns the first error.
+// drain and doesn't hold back the others. One that went out isn't sent again while its row can't be deleted. One that ntfy
+// couldn't store waits for a phone that wasn't connected: one of these goes out again each alertStore, and all of them once
+// ntfy has stored an alert again. It returns the first error.
 func (o *outbox) drain() error {
 	type alert struct {
 		id                int64
@@ -421,18 +427,22 @@ func (o *outbox) drain() error {
 	}
 	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
 	first := rows.Err()
+	if o.sent == nil {
+		o.sent = map[int64]bool{}
+	}
 	for _, a := range q {
 		var err error
-		if !o.sent[a.id] {
-			if err = o.send(a.title, a.msg, a.click); err == nil {
+		if stored, went := o.sent[a.id]; !went || !stored && time.Since(o.unstored) >= alertStore {
+			switch err = o.send(a.title, a.msg, a.click); {
+			case err == nil:
 				log.Printf("alert sent: %s", a.msg)
-				if o.sent == nil {
-					o.sent = map[int64]bool{}
-				}
-				o.sent[a.id] = true
+				o.sent[a.id], o.unstored = true, time.Time{}
+			case errors.Is(err, ntfy.ErrNotStored):
+				log.Printf("alert sent, and it stays queued: %v: %s", err, a.msg)
+				o.sent[a.id], o.unstored, err = false, time.Now(), nil
 			}
 		}
-		if err == nil {
+		if o.sent[a.id] {
 			if _, err = o.db.Exec(`DELETE FROM alert_outbox WHERE id=?`, a.id); err == nil {
 				delete(o.sent, a.id)
 			}

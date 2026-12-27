@@ -9,7 +9,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"agentbox/internal/ntfy"
 )
 
 func queued(t *testing.T, db *sql.DB) []string {
@@ -113,6 +116,63 @@ func TestAlertOutboxKept(t *testing.T) {
 	if err := errors.Join(QueueAlert(db, "agentbox: t", "b"), o.drain()); err != nil || !slices.Equal(sent, []string{"a", "b"}) || len(queued(t, db)) != 0 {
 		t.Errorf("the next alert: %v, sent %q, queued %q", err, sent, queued(t, db))
 	}
+}
+
+// #936: an alert that ntfy can't store stays queued, for a phone that wasn't connected. A connected phone gets each once, and
+// then one of them an hour. Once ntfy stores one, all go out again and their rows go.
+func TestAlertOutboxUnstored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var sent []string
+		full := true
+		o := &outbox{db: db, send: func(_, msg, _ string) error {
+			sent = append(sent, msg)
+			if full {
+				return ntfy.ErrNotStored
+			}
+			return nil
+		}}
+		step := func(what string, wait time.Duration, left int, want ...string) {
+			t.Helper()
+			time.Sleep(wait)
+			sent = nil
+			for range 3 {
+				if err := o.drain(); err != nil {
+					t.Fatalf("%s: drain: %v", what, err)
+				}
+			}
+			if !slices.Equal(sent, want) || len(queued(t, db)) != left {
+				t.Errorf("%s: sent %q, want %q; queued %q, want %d", what, sent, want, queued(t, db), left)
+			}
+		}
+		queue := func(msg string) {
+			t.Helper()
+			if err := QueueAlert(db, "agentbox: t", msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		queue("a")
+		queue("b")
+		step("two alerts", 0, 2, "a", "b")
+		step("within the hour", time.Hour-time.Second, 2)
+		step("after an hour", time.Second, 2, "a")
+		queue("c")
+		step("a new alert", time.Minute, 3, "c")
+		step("an hour later", time.Hour, 3, "a")
+		full = false
+		step("ntfy can store again, and nothing tells rootd", time.Minute, 3)
+		step("an hour after the last try", time.Hour, 0, "a", "b", "c")
+		full = true
+		queue("d")
+		step("full again", 0, 1, "d")
+		full = false
+		queue("e")
+		step("ntfy stores a new alert", 0, 0, "e", "d")
+	})
 }
 
 // #220: run sends a queued alert at once, and one ntfy refused at the next retry.

@@ -785,6 +785,9 @@ while mem("current") + (1 << 20) < top: a[i] = 1; i += 4096
 while True: a[i] = 1; i += 4096; m[0] = i >> 12 & 255; os.fsync(f)
 PY
 kills() { dmesg | grep -c "Memory cgroup out of memory: Killed process .* (python3)"; }
+# a freeze and thaw of the disk (FIFREEZE, FITHAW) drops the page that rootd holds
+thaw() { python3 -c 'import fcntl, os; f = os.open("/", os.O_RDONLY); [fcntl.ioctl(f, n, 0) for n in (0xC0045877, 0xC0045878)]'; }
+held() { timeout --preserve-status 1 python3 /run/gate-drop.py "$(findmnt -n -v -o SOURCE /)"; }
 rw() { touch /var/tmp/gate-rw && sync -f /var/tmp/gate-rw; } 2>/dev/null
 # hogs N: up to N processes in turn, until the disk is read-only; r is 0 if the page stayed
 hogs() {
@@ -797,6 +800,8 @@ A=/var/lib/agentbox/current/bin/agentbox H="journalctl -b -o cat -u agentbox-hea
 systemctl stop agentbox-health.timer agentbox-health.service
 EOF
   { cat "$VM/readonly.sh"; cat <<'EOF'
+check "#936 a thaw of the disk drops the super block's page, and rootd holds it again within 5 minutes" '
+  held && for i in 1 2 3; do thaw; held || break; done; ! held && for i in $(seq 62); do sleep 5; held && break; done; held'
 check "#936 ten processes in turn sync a file at their memory limit while the super block's page is dropped all the time: the kernel kills each, and the page stays" '
   hogs 10; [ $n -gt 0 ] && [ $k = $n ] && [ $r = 0 ] && ! dmesg | grep "get super block page"'
 systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
@@ -826,17 +831,15 @@ P=$(openssl rand -hex 12) S="curl -sN --unix-socket /run/ntfy/ntfy.sock http://n
 NTFY_PASSWORD=$P runuser -u _ntfy -- ntfy user --config=/etc/ntfy/server.yml add --role=admin gate </dev/null
 $S -u "gate:$P" </dev/null >/run/gate-phone & l=$!
 got() { grep -c "\"message\":\"$1" /run/gate-phone; }
-# rootd has an alert to send at that moment, and stands still until then: it stays up, and ntfy with it. A thaw of the disk
-# drops the page that rootd holds
+# rootd has an alert to send at that moment, and stands still until then: it stays up, and ntfy with it
 R=$(systemctl show -P MainPID agentbox-rootd.service); kill -STOP "$R"
 python3 -c 'import sqlite3; c = sqlite3.connect("/var/lib/agentbox/rootd.db"); c.execute("insert into alert_outbox(title, msg, queued_at) values(\"agentbox: gate\", \"gate: queued before\", 1)"); c.commit()'
-python3 -c 'import fcntl, os; f = os.open("/", os.O_RDONLY); [fcntl.ioctl(f, n, 0) for n in (0xC0045877, 0xC0045878)]'  # FIFREEZE, FITHAW
-hogs 40; kill -CONT "$R"
+thaw; hogs 40; kill -CONT "$R"
 check "#936 read-only once more within the hour, neither the box nor its firewall restarts. ntfy can store nothing: a phone that listens gets this alert and one that waited, each twice at most" '
-  ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && for i in 1 2; do $A fwcheck --repair; $A os health; done >/run/gate-health; sleep 45
+  ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && for i in 1 2; do $A fwcheck --repair; $A os health; done >/run/gate-health 2>&1; sleep 45
   cat /run/gate-health /run/gate-phone; findmnt -n -o VFS-OPTIONS,FS-OPTIONS /; again=$(got "the box.s disk turned read-only again") before=$(got "gate: queued before")
   [ "$(grep -c "^agentbox: alert sent: the box.s disk turned read-only again" /run/gate-health)" = 1 ] && ! grep "firewall altered" /run/gate-health &&
-  [ $again -ge 1 ] && [ $again -le 2 ] && [ $before -ge 1 ] && [ $before -le 2 ] && systemctl is-active ntfy.service agentbox-rootd.service && [ "$(systemctl is-system-running)" != stopping ]'
+  [ $again -ge 1 ] && [ $again -le 2 ] && [ $before -ge 1 ] && [ $before -le 2 ] && systemctl is-active ntfy.service && systemctl is-active agentbox-rootd.service && [ "$(systemctl is-system-running)" != stopping ]'
 kill $l
 echo "fails=$fails"
 EOF

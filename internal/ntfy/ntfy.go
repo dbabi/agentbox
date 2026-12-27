@@ -492,17 +492,22 @@ func Alert(sock, tokenPath, topicPath, title, msg, click string) error {
 	return Publish(sock, tokenPath, topic, title, msg, click)
 }
 
+// ErrNotStored is Publish's error for a message that ntfy sent on and can't store.
+var ErrNotStored = errors.New("only a phone that was connected got it, since ntfy can't store it")
+
 // Publish posts one message to topic on ntfy's Unix socket with NotifyUser's token. The caller must reach the socket
 // (root, or the agentbox-notify group). A click goes out as ntfy's Click header only for the box's own page under its
 // current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now.
 //
 // ntfy sends a message on to the phones before it stores it, and answers 500 when it can't store it, as on a disk that is
-// full or takes no write. A caller that tried again until ntfy took it would reach the phones each time. So Publish then
-// sends it once more, for the phones that listen now alone (Cache: no), which ntfy does take (#936).
+// full or takes no write. Publish then sends it once more, for the phones that are connected alone (Cache: no). If ntfy takes
+// that, the error is ErrNotStored: a caller that tried again at once would reach the same phones once more (#936).
 func Publish(sock, tokenPath, topic, title, msg, click string) error {
 	code, err := publish(sock, tokenPath, topic, title, msg, click, "")
 	if code == http.StatusInternalServerError {
-		_, err = publish(sock, tokenPath, topic, title, msg, click, "no")
+		if _, err = publish(sock, tokenPath, topic, title, msg, click, "no"); err == nil {
+			err = ErrNotStored
+		}
 	}
 	return err
 }

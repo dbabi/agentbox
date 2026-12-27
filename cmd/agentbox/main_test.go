@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -743,7 +744,8 @@ func TestPrintable(t *testing.T) {
 
 // #213: fwcheck --repair, os health and os apply send their ALERTs to ntfy's alert topic with fixed text. A keyed
 // condition goes out once, and again after alertClear. #220: one ntfy doesn't take goes in rootd.db's outbox for
-// rootd to send, which counts as sent; one that can't be queued either leaves it to the next run.
+// rootd to send, which counts as sent; one that can't be queued either leaves it to the next run. #936: ntfy sends an alert
+// that it can't store to the connected phones. It is queued too, and counts as sent also where it can't be queued.
 func TestAlert(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "alert") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
@@ -773,24 +775,29 @@ func TestAlert(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(alertDir, "firewall")); err != nil {
 		t.Fatalf("a queued alert left the condition unmarked: %v", err)
 	}
-	d, err := rootd.OpenDB(alertDB)
-	if err != nil {
-		t.Fatal(err)
+	outbox := func(want ...string) {
+		t.Helper()
+		d, err := rootd.OpenDB(filepath.Join(dir, "rootd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		var q []string
+		rows, err := d.Query(`SELECT title || ': ' || msg FROM alert_outbox ORDER BY id`)
+		for err == nil && rows.Next() {
+			var a string
+			err = rows.Scan(&a)
+			q = append(q, a)
+		}
+		if err != nil || !slices.Equal(q, want) {
+			t.Fatalf("outbox %q, %v; want %q", q, err, want)
+		}
 	}
-	var q []string
-	rows, err := d.Query(`SELECT title || ': ' || msg FROM alert_outbox ORDER BY id`)
-	for err == nil && rows.Next() {
-		var a string
-		err = rows.Scan(&a)
-		q = append(q, a)
-	}
-	d.Close()
-	if err != nil || !slices.Equal(q, []string{"agentbox: firewall: down"}) {
-		t.Fatalf("outbox %q, %v; want the one alert", q, err)
-	}
+	outbox("agentbox: firewall: down")
 	alertClear("firewall")
 	var mu sync.Mutex
 	var got []string
+	var full atomic.Bool // ntfy can store nothing
 	l, err := net.Listen("unix", alertSock)
 	if err != nil {
 		t.Fatal(err)
@@ -799,6 +806,9 @@ func TestAlert(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		got = append(got, r.URL.Path+" "+r.Header.Get("Authorization")+" "+r.Header.Get("Title")+": "+string(b))
+		if full.Load() && r.Header.Get("Cache") != "no" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
 		mu.Unlock()
 	})}
 	go srv.Serve(l)
@@ -809,11 +819,26 @@ func TestAlert(t *testing.T) {
 	alert("", "agentbox: os apply", "discarded")
 	alertClear("firewall")
 	alert("firewall", "agentbox: firewall", "altered")
-	mu.Lock()
-	defer mu.Unlock()
+	sent := func() (g []string) { // the tries since the last call
+		mu.Lock()
+		defer mu.Unlock()
+		g, got = got, nil
+		return g
+	}
 	f, o := "/"+box+" Bearer tk_x agentbox: firewall: altered", "/"+box+" Bearer tk_x agentbox: os apply: discarded"
-	if want := []string{f, o, o, f}; !slices.Equal(got, want) {
-		t.Fatalf("sent %q, want %q", got, want)
+	if s, want := sent(), []string{f, o, o, f}; !slices.Equal(s, want) {
+		t.Fatalf("sent %q, want %q", s, want)
+	}
+	full.Store(true)
+	alertClear("firewall")
+	alert("firewall", "agentbox: firewall", "altered")
+	outbox("agentbox: firewall: down", "agentbox: firewall: altered")
+	alertDB = filepath.Join(alertToken, "rootd.db")
+	alertClear("firewall")
+	alert("firewall", "agentbox: firewall", "altered")
+	alert("firewall", "agentbox: firewall", "altered") // the next health run
+	if s, want := sent(), []string{f, f, f, f}; !slices.Equal(s, want) {
+		t.Fatalf("with a full disk, sent %q, want %q", s, want)
 	}
 }
 
