@@ -51,7 +51,7 @@ Where it has run, all in QEMU:
 
 **Not yet:**
 
-- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone or an app, and a hardware security key (issues #336, #661 and #@@OWNER@@). The tests use stand-ins for them.
+- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone or an app, and a hardware security key (issues #336, #661 and #1039). The tests use stand-ins for them.
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
 - The rest of the agent bus and of shared memory. A task can send work to another agent, an agent can keep notes for its later tasks, and you decide about the notes in quarantine. Of all that, the box tests cover only the storing of a note so far.
 
@@ -219,7 +219,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: an app on a real Tailscale network, and a new boot loader on a real PC (#@@OWNER@@).
+7. **Apps and OS updates by agents: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: an app on a real Tailscale network, and a new boot loader on a real PC (#1039).
 8. **Agent bus and shared memory: in progress.** Built: a task that sends work to another agent, notes that an agent keeps for its later tasks, and your decisions about the notes in quarantine. Of all that, the box tests cover only the storing of a note so far. Left: messages between running tasks, the clear of a tainted workspace, and the final gate (#968).
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 
