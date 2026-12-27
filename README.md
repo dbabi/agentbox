@@ -33,7 +33,7 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 
 Where it has run, all in QEMU:
 
-- arm64 UEFI with Secure Boot on: every part.
+- arm64 UEFI with Secure Boot on: every part but the package changes and updates that you sign. Those ran on amd64 only.
 - amd64 UEFI with Secure Boot on: every part. On a slow disk, one check of the audit log fails ([#878](https://github.com/dbabi/agentbox/issues/878)). Many of these machines were too slow for decide's local model, so decide was off there.
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
 - Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
@@ -44,14 +44,14 @@ Where it has run, all in QEMU:
 **Works today:**
 
 - An unattended install of Ubuntu Server 26.04.1 from one seed (the autoinstall config), with disk encryption and a recovery key.
-- OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy. You can roll back to an older generation.
-- Agent accounts and sealed tasks. The box builds the image tasks run in, with Claude Code, Codex and opencode. Each task's HTTPS goes only through the egress proxy, to the hosts its agent may reach.
+- OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy. You can roll back to an older generation. With a policy you sign once, the box also updates itself at night.
+- Agent accounts, sealed tasks and apps. The box builds the image tasks run in, with Claude Code, Codex and opencode. An agent can deploy a web app once you sign. The HTTPS of tasks and apps goes only through the egress proxy, to the hosts each one may reach.
 - Brokers that keep secrets out of tasks. The keys broker adds the API key to model requests. The git service holds the GitHub token.
 - Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature.
 
 **Not yet:**
 
-- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone, and a hardware security key (issues #336 and #661). The tests use stand-ins for them.
+- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone or an app, and a hardware security key (issues #336, #661 and #@@OWNER@@). The tests use stand-ins for them.
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
 - The rest of the agent bus and of shared memory. A task can send work to another agent, and an agent can keep notes for its later tasks. Of both, a box has run only the storing of a note so far.
 
@@ -219,7 +219,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 4. **Isolated tasks: done in VMs.**
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
-7. **Apps and OS updates by agents: in progress.** Built: workspace snapshots, apps that reach only the hosts you approve, apps on the Tailscale network, file writes and OS changes by agents, nightly OS updates, an LLM that runs on the box, the task image with the agent CLIs, and packages that you add to an agent's image. Left: the final gate (#759).
+7. **Apps and OS updates by agents: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: an app on a real Tailscale network, and a new boot loader on a real PC (#@@OWNER@@).
 8. **Agent bus and shared memory: in progress.** Built: a task that sends work to another agent, and notes that an agent keeps for its later tasks. Of both, a box has run only the storing of a note so far. Left: messages between running tasks, the release of notes from quarantine, the clear of a tainted workspace, and the final gate (#968).
 9. **Benchmark and first supported release: planned.** It adds an external security review.
 

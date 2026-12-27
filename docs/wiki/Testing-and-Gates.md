@@ -1,7 +1,7 @@
 How agentbox is tested, what each test proves, and what it does not. For an overview, start at [Home](README.md).
 
 agentbox is early alpha. Every gate on this page runs in a QEMU virtual machine. No real hardware has run agentbox yet.
-The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and so far milestone 7's content store, app accounts, failure triage and an agent's own workspace snapshots and restores. Of milestone 8's agent bus they cover the tasks that one agent sends to another. Shared memory is not built, so no test covers it yet.
+The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and milestone 7's apps, OS changes and updates, task images, local models and workspace snapshots. Of milestone 8 they cover the tasks that one agent sends to another, and the notes that an agent keeps in shared memory.
 
 ## Two kinds of tests
 
@@ -9,7 +9,7 @@ The tests cover the installer, the OS layer, the milestone 2 host services (the 
 - **Fuzz tests** are Go fuzz tests. Each one feeds random inputs to one parser for as long as you let it run. They need no VM.
 - **Gates** are shell scripts in `hack/`. A gate installs Ubuntu into a QEMU VM, boots it, and checks the result. Each check prints one `PASS` or `FAIL` line. A gate passes only if every check passes.
 
-The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-6, and for the parts of milestone 7 built so far.
+The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-7. Milestone 8 has no script of its own yet.
 
 ## At a glance
 
@@ -68,7 +68,7 @@ The times come from one Apple Silicon Mac. The milestone 2 and 3 times come from
 
 No real machine has run agentbox yet.
 
-- **Architectures.** Every part ran on amd64 UEFI with Secure Boot on, in QEMU on GitHub's runners. Each suite of VM gates passed there, except the two that the weekly `gates` run leaves out: `m7-osplan-fill` and `m7-v53-times`. The `gates` workflow runs the others there each week. The parts also ran on arm64 UEFI with Secure Boot on, but not each in its newest form: package changes through rootd have run there only in an earlier version of `m7-os-exec`, and `m7-service-state`, `m7-service-update`, `m7-update` and `m7-devcontainer` have not run there. The install, OS changes, the host services, the request checks, the brokers' shared connection code, and an app's build, egress and reboots also ran on amd64 legacy BIOS. So did the task, agent CLI, keys broker and task image gates, on a test branch with the amd64 CLIs.
+- **Architectures.** Every part ran on amd64 UEFI with Secure Boot on, in QEMU on GitHub's runners. Each suite of VM gates passed there, except the two that the weekly `gates` run leaves out: `m7-osplan-fill` and `m7-v53-times`. The `gates` workflow runs the others there each week. The parts also ran on arm64 UEFI with Secure Boot on, but not each in its newest form: package changes through rootd have run there only in an earlier version of `m7-os-exec`, and `m7-service-state`, `m7-service-update` and `m7-update` have not run there. The install, OS changes, the host services, the request checks, the brokers' shared connection code, and an app's build, egress and reboots also ran on amd64 legacy BIOS. So did the task, agent CLI, keys broker and task image gates, on a test branch with the amd64 CLIs.
 - **Encryption.** The install and OS changes ran in all three modes. Of the parts built after them, only the keys broker and rollbacks also ran on an encrypted (`tpm2`) install. Everything else ran on unencrypted installs.
 - **Stand-ins.** The keys broker ran only against a stand-in for the model vendors, and the git service only against a stand-in for GitHub. Approvals ran with a stand-in for Tailscale, software SSH keys and a software passkey in headless Chrome.
 - **Real services.** The egress proxy fetched packages from the real npm and PyPI registries on a test box. A test box fetched the pinned local model from Hugging Face, and the keys broker's local path ran against it. The Go module cache ran against the real Go module proxy only from a CI runner, not on a box.
