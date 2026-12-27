@@ -802,17 +802,29 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 }
 
 // taken is what the lines of p count.
-func taken(p *reviewed) (n int) {
-	for _, i := range p.deps.High {
-		n += 1024 + 2*(len(i.Name)+len(i.Dir))
-	}
+func taken(p *reviewed) int {
+	n := takenBy(p.deps, p.routine)
 	for _, cs := range [][]*pathChange{p.control, p.files, p.logs, p.inPackages} {
 		for _, c := range cs {
 			n += c.cost()
 		}
 	}
-	for _, line := range slices.Concat(p.hidden, p.git) {
+	hidden, _ := hiddenLines(slices.Values(slices.Concat(p.control, p.files, p.logs))) // what they have of a package counts with its file
+	for _, line := range slices.Concat(hidden, p.git) {
 		n += cost(line)
+	}
+	return n
+}
+
+// takenBy is what the items of a report and the lines of its routine entries count.
+func takenBy(r *depreport.Report, routine []string) (n int) {
+	for _, i := range r.High {
+		n += 1024 + 2*(len(i.Name)+len(i.Dir)+len(i.From)+len(i.Version))
+	}
+	for i, line := range routine {
+		if n += cost(line); i < len(r.Routine.Direct) { // which is on the page twice
+			n += cost(line)
+		}
 	}
 	return n
 }
@@ -830,24 +842,27 @@ func notShownOf(line string) (files, dirs int64) {
 	return files, dirs
 }
 
-// entriesOf is how many files and directories of each package p tells of, by a line of their own or by the package's.
-func entriesOf(p *reviewed) map[string][2]int64 {
-	in := map[string][2]int64{}
+// entriesOf is how many files and directories of each item p tells of, by a line of their own or by the item's. What is in none is at -1.
+func entriesOf(p *reviewed) map[int][2]int64 {
+	in := map[int][2]int64{}
+	add := func(item int, files, dirs int64) {
+		if n := in[item]; files+dirs > 0 {
+			in[item] = [2]int64{n[0] + files, n[1] + dirs}
+		}
+	}
 	for _, c := range p.inPackages {
-		n := in[shownPath(c.of.Dir)]
 		if c.dir {
-			n[1]++
+			add(c.of.item, 0, 1)
 		} else {
-			n[0]++
-		}
-		in[shownPath(c.of.Dir)] = n
-	}
-	for i, item := range p.deps.High {
-		files, dirs := notShownOf(p.packages[i])
-		if n := in[item.Dir]; files+dirs > 0 {
-			in[item.Dir] = [2]int64{n[0] + files, n[1] + dirs}
+			add(c.of.item, 1, 0)
 		}
 	}
+	for i, line := range p.packages {
+		files, dirs := notShownOf(line)
+		add(i, files, dirs)
+	}
+	files, dirs := notShownOf(p.others)
+	add(-1, files, dirs)
 	return in
 }
 

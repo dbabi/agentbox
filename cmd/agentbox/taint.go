@@ -345,6 +345,13 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 		}
 		head, foot = []string{branches}, []string{branches}
 	}
+	odd := "" // which the approval asks for as well
+	switch {
+	case h.Mismatch == 1:
+		odd = ", 1 of them doesn't match what it should be"
+	case h.Mismatch > 1:
+		odd = fmt.Sprintf(", %d of them don't match what they should be", h.Mismatch)
+	}
 	return render.Doc{
 		Header: append([]string{
 			fmt.Sprintf("%s is tainted since %s (source: %s), epoch %d", h.Subject, utc(h.Since), h.Source, h.Epoch),
@@ -355,7 +362,7 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 		Footer: append([]string{
 			strings.Repeat("-", 40),
 			fmt.Sprintf("%s, %s, epoch %d", h.Subject, of, h.Epoch),
-			fmt.Sprintf("changed control paths: %d; high-risk items: %d; content not shown: %d", h.ControlPaths, h.HighRisk, h.NotShown),
+			fmt.Sprintf("changed control paths: %d; high-risk items: %d%s; content not shown: %d", h.ControlPaths, h.HighRisk, odd, h.NotShown),
 		}, foot...),
 	}
 }

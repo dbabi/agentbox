@@ -1,0 +1,289 @@
+package rootd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"agentbox/internal/depreport"
+	"agentbox/internal/rootd/accounts"
+
+	"golang.org/x/sys/unix"
+)
+
+// depRig is a rootd whose depcheck unit is a script in place of systemd-run, with what it asked systemctl for.
+type depRig struct {
+	*server
+	dir, control string
+	mu           sync.Mutex
+	asked        []string
+	stopped      func(unit string) // what a stop does to the script
+}
+
+func newDepRig(t *testing.T, sh string) *depRig {
+	t.Helper()
+	r := &depRig{dir: t.TempDir(), control: t.TempDir(), stopped: func(string) {}}
+	r.server = &server{cfg: Config{Systemctl: func(args ...string) ([]byte, error) {
+		r.stopped(args[len(args)-1])
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.asked = append(r.asked, strings.Join(args, " "))
+		return nil, nil
+	}}}
+	r.depcheck = r.depcheckUnit(r.control)
+	r.runs(t, sh)
+	t.Setenv("PATH", r.dir+":"+os.Getenv("PATH"))
+	t.Setenv("DIR", r.dir)
+	return r
+}
+
+// runs makes sh the script. It has the name of its unit in $1, after --unit=.
+func (r *depRig) runs(t *testing.T, sh string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(r.dir, "systemd-run"), []byte("#!/bin/sh\n"+sh+"\n"), 0o755))
+}
+
+// #35: the unit has the binary, the two trees and the agent's Go modules, read-only. It has no network, no process of anyone else's, no
+// place to write, one capability, and not the call that would open any file of the disk with it.
+func TestDepcheckArgv(t *testing.T) {
+	want := []string{"systemd-run", "--unit=agentbox-depcheck@snap_2.service", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec",
+		"-p", "DynamicUser=yes", "-p", "PrivateNetwork=yes", "-p", "NoNewPrivileges=yes", "-p", "RootDirectory=/r", "-p", "MountAPIVFS=yes",
+		"-p", "BindReadOnlyPaths=/bin/agentbox:/agentbox", "-p", "RuntimeMaxSec=300", "-p", "PrivateDevices=yes", "-p", "PrivatePIDs=yes",
+		"-p", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "-p", "AmbientCapabilities=CAP_DAC_READ_SEARCH",
+		"-p", "SystemCallFilter=~open_by_handle_at", "-p", "SystemCallArchitectures=native",
+		"-p", "InaccessiblePaths=-+/tmp -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts", "-p", "MemoryMax=2G", "-p", "TasksMax=256",
+		"-p", "BindReadOnlyPaths=/s/snap_2:/snapshot", "-p", "BindReadOnlyPaths=-/c/claude:/cache", "-p", "BindReadOnlyPaths=/s/snap_1:/base",
+		"/agentbox", "depcheck", "--base", "/base", "--snapshot", "/snapshot", "--cache", "/cache"}
+	if got := depcheckArgv("/r", "/bin/agentbox", "snap_2", "/s/snap_1", "/s/snap_2", "/c/claude"); !slices.Equal(got, want) {
+		t.Errorf("argv\n got %q\nwant %q", got, want)
+	}
+	// with no base there is an empty directory in its place
+	at := slices.Index(want, "BindReadOnlyPaths=/s/snap_1:/base")
+	if got := depcheckArgv("/r", "/bin/agentbox", "snap_2", "", "/s/snap_2", "/c/claude"); !slices.Equal(got, slices.Delete(want, at-1, at+1)) {
+		t.Errorf("without a base: %q", got)
+	}
+}
+
+// #35: what the unit writes comes back as it is, up to 16 MiB. Else one word says why there is no report, and the journal what the unit
+// said, with nothing in it that a terminal acts on. A unit that is still there once its time is up is stopped by its name.
+func TestDepcheckUnit(t *testing.T) {
+	var says bytes.Buffer
+	log.SetOutput(&says)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	r := newDepRig(t, "")
+	stop := "stop agentbox-depcheck@snap_2.service"
+	for _, c := range []struct {
+		name, sh    string
+		limit, more time.Duration
+		size        int // of what comes back, all of it
+		failed, log string
+		asked       []string
+	}{
+		{"a report", `printf '{}'`, time.Hour, time.Hour, 2, "", "", nil},
+		{"one of 16 MiB", "head -c 16777216 /dev/zero", time.Hour, time.Hour, 16 << 20, "", "", nil},
+		{"a byte more", "head -c 16777217 /dev/zero", time.Hour, time.Hour, 0, "size", "", nil},
+		{"an error", `printf 'no \033[2J\n' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "no \x1b[2J\n"`, nil},
+		{"one with a credential", `printf 'ghp_0123456789abcdefghijABCDEFGHIJ012345' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "(a name holding a github-pat)"`, nil},
+		{"a report, and then an error", `printf '{}'; exit 1`, time.Hour, time.Hour, 0, "exit", "depcheck of snap_2: exit status 1", nil},
+		{"a unit that its limit ended", "exit 1", 0, time.Hour, 0, "timeout", "", nil},
+		{"one that nothing ends", "exec sleep 1000", 0, time.Millisecond, 0, "timeout", "", []string{stop, stop}},
+	} {
+		lower(t, &depTime, c.limit)
+		lower(t, &depMore, c.more)
+		r.runs(t, c.sh)
+		says.Reset()
+		r.asked = nil
+		out, failed := r.depcheck(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", "/s/snap_1", "/s/snap_2")
+		if len(out) != c.size || failed != c.failed || !strings.Contains(says.String(), c.log) || strings.Contains(says.String(), "\x1b") {
+			t.Errorf("%s: %d bytes, %q, and the journal has %q", c.name, len(out), failed, says.String())
+		}
+		if !slices.Equal(r.asked, c.asked) && !(len(c.asked) == 2 && slices.Equal(r.asked, c.asked[:1])) { // the second one is for a unit that starts late, or not at all
+			t.Errorf("%s: systemctl got %q, want %q", c.name, r.asked, c.asked)
+		}
+	}
+	// the root it runs in has what a unit mounts on, which its uid can enter, and the places of what it reads
+	for name, mode := range map[string]os.FileMode{"proc": 0o755, "sys": 0o755, "dev": 0o755, "var": 0o755, "tmp": 0o777, "var/tmp": 0o777, "base": 0o755, "snapshot": 0o755, "cache": 0o755} {
+		if fi, err := os.Stat(filepath.Join(r.control, "depcheck-root", name)); err != nil || fi.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v", name, fi, err)
+		}
+	}
+	if es, err := os.ReadDir(filepath.Join(r.control, "depcheck-root")); err != nil || len(es) != 9 {
+		t.Errorf("the unit's root: %v %v", es, err)
+	}
+}
+
+// depFiles is rootd's own list of three changed files of two packages, and depGood depcheck's report of them.
+var (
+	npmA, goZ = depreport.Package{Eco: "npm", Name: "a", Dir: "node_modules/a"}, depreport.Package{Eco: "go", Name: "x.example/z", Dir: "vendor/x.example/z"}
+	depFiles  = []depreport.File{{Path: "node_modules/a/1.js", Verb: "change", Of: &npmA}, {Path: "node_modules/a/2.js", Verb: "add", Of: &npmA}, {Path: "vendor/x.example/z/z.go", Verb: "add", Of: &goZ}}
+)
+
+func depGood() *depreport.Report {
+	return &depreport.Report{V: "agentbox-depreport/v1", By: "depcheck",
+		High: []depreport.Item{
+			{Class: "drift", Eco: "npm", Name: "a", Version: "1.0.0", Dir: "node_modules/a", Files: 1, Changed: 1, Why: "files changed, same version", Paths: []string{"node_modules/a/1.js"}},
+			{Class: "new", Eco: "npm", Name: "b", Dir: "node_modules/a", Files: 1, Added: 1, Why: "new code", Paths: []string{"node_modules/a/2.js"}}},
+		Routine: depreport.Routine{Direct: []depreport.Item{}, Rest: []depreport.Item{{Eco: "go", Name: "x.example/z", Dir: "vendor/x.example/z", Files: 1, Added: 1, Why: "same as the cached zip"}}, Count: 1}}
+}
+
+// #35: rootd fills in the two snapshots of a report that fits its own list. Anything else is no report: each package with a changed file is
+// a high-risk item then, by rootd's list alone, after one for the check itself. Each of the reports that are refused differs from the good
+// one in one place.
+func TestDepReport(t *testing.T) {
+	const dir = "/data/snapshots/claude/"
+	count := func(base, why string) depreport.Report {
+		const read = "changed since the last review; no lockfile was read"
+		return depreport.Report{V: "agentbox-depreport/v1", Base: base, Snapshot: "snap_2", By: "count", Failed: why, High: []depreport.Item{
+			{Class: "anomaly", Name: "depcheck", Why: "check failed"},
+			{Class: "tree", Eco: "npm", Name: "a", Dir: "node_modules/a", Files: 2, Added: 1, Changed: 1, Why: read},
+			{Class: "tree", Eco: "go", Name: "x.example/z", Dir: "vendor/x.example/z", Files: 1, Added: 1, Why: read}}, Routine: depreport.Routine{Direct: []depreport.Item{}}}
+	}
+	good := *depGood()
+	good.Base, good.Snapshot = "snap_1", "snap_2"
+	of := func(change func(*depreport.Report)) string {
+		r := depGood()
+		change(r)
+		b, err := json.Marshal(r)
+		must(t, err)
+		return string(b)
+	}
+	for _, c := range []struct {
+		name, base, out, failed string
+		want                    depreport.Report
+	}{
+		{"good", dir + "snap_1", of(func(*depreport.Report) {}), "", good},
+		{"a path dropped", dir + "snap_1", of(func(r *depreport.Report) { r.High = r.High[:1] }), "", count("snap_1", "schema")},
+		{"a path in two items", dir + "snap_1", of(func(r *depreport.Report) { r.High[1].Paths[0] = "node_modules/a/1.js" }), "", count("snap_1", "schema")},
+		{"a routine entry with a file less", dir + "snap_1", of(func(r *depreport.Report) { r.Routine.Rest[0].Files, r.Routine.Rest[0].Added = 0, 0 }), "", count("snap_1", "schema")},
+		{"a path that didn't change", dir + "snap_1", of(func(r *depreport.Report) { r.High[1].Paths[0] = "node_modules/a/3.js" }), "", count("snap_1", "schema")},
+		{"its own names of the snapshots", dir + "snap_1", of(func(r *depreport.Report) { r.Base = "snap_1" }), "", count("snap_1", "schema")},
+		{"two reports", dir + "snap_1", of(func(*depreport.Report) {}) + of(func(*depreport.Report) {}), "", count("snap_1", "schema")},
+		{"nothing", dir + "snap_1", "", "", count("snap_1", "schema")},
+		{"no base", "", of(func(*depreport.Report) {}), "timeout", count("", "timeout")},
+		{"a failed unit", dir + "snap_1", "", "exit", count("snap_1", "exit")},
+		{"too much", dir + "snap_1", "", "size", count("snap_1", "size")},
+	} {
+		s := &server{depcheck: func(_ context.Context, a accounts.Agent, id, base, snapshot string) ([]byte, string) {
+			if a.Name != "claude" || id != "snap_2" || base != c.base || snapshot != dir+"snap_2" {
+				t.Errorf("%s: the unit is for %s, %s, %q and %q", c.name, a.Name, id, base, snapshot)
+			}
+			return []byte(c.out), c.failed
+		}}
+		got, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", c.base, dir+"snap_2", depFiles)
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v\n got %+v\nwant %+v", c.name, err, got, c.want)
+		}
+		if m := got.Mismatch(); m != 1 {
+			t.Errorf("%s: %d signs of an attack", c.name, m)
+		}
+	}
+}
+
+// #35: one depcheck runs at a time on the box, and the next one waits for its end. If the caller of the one that runs goes away, its unit is
+// stopped by its name, because without systemd-run it would go on. The script here is a unit that ends once the test says so. It starts by
+// writing its name into a FIFO, which waits for the test to read it.
+func TestDepcheckOneAtATime(t *testing.T) {
+	r := newDepRig(t, `unit=${1#--unit=}
+mkdir "$DIR/runs" || echo "$unit starts while another one runs" >> "$DIR/two"
+echo "$unit" > "$DIR/started"
+read end < "$DIR/end"
+rmdir "$DIR/runs"
+printf '{}'`)
+	must(t, unix.Mkfifo(filepath.Join(r.dir, "started"), 0o600), unix.Mkfifo(filepath.Join(r.dir, "end"), 0o600))
+	r.stopped = func(string) { os.Remove(filepath.Join(r.dir, "runs")) }
+	started := func(want string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(r.dir, "started"))
+		if unit := strings.TrimSpace(string(b)); err != nil || unit != "agentbox-depcheck@"+want+".service" {
+			t.Fatalf("%q starts, want %s (%v)", unit, want, err)
+		}
+	}
+	type ended struct {
+		rep depreport.Report
+		err error
+	}
+	run := func(ctx context.Context, id string) chan ended {
+		end := make(chan ended, 1)
+		go func() {
+			rep, err := r.depReport(ctx, accounts.Agent{Name: "claude"}, id, "", "/s/"+id, nil)
+			end <- ended{rep, err}
+		}()
+		return end
+	}
+	waits := func(n int) { // until so many calls run or wait
+		t.Helper()
+		for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+			r.deps.mu.Lock()
+			l := r.deps.m[""]
+			ok := l != nil && l.n == n
+			r.deps.mu.Unlock()
+			if ok {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("no %d calls wait for one another", n)
+			}
+		}
+	}
+
+	gone := errors.New("the client is gone")
+	ctx, hangUp := context.WithCancelCause(t.Context())
+	first := run(ctx, "one")
+	started("one")
+	second := run(t.Context(), "two")
+	waits(2)
+	third, giveUp := context.WithCancelCause(t.Context())
+	idle := run(third, "three")
+	waits(3)
+	giveUp(gone) // one that never got its turn runs nothing
+	if e := <-idle; e.err != gone {
+		t.Errorf("a caller that goes away while it waits: %+v", e)
+	}
+	hangUp(gone)
+	if e := <-first; e.err != gone || !reflect.DeepEqual(e.rep, depreport.Report{}) {
+		t.Errorf("a caller that goes away: %+v", e)
+	}
+	started("two")
+	r.mu.Lock()
+	asked := slices.Compact(slices.Clone(r.asked))
+	r.mu.Unlock()
+	if want := []string{"stop agentbox-depcheck@one.service"}; !slices.Equal(asked, want) {
+		t.Errorf("systemctl got %q, want %q", asked, want)
+	}
+	must(t, os.WriteFile(filepath.Join(r.dir, "end"), []byte("now\n"), 0o600))
+	if e := <-second; e.err != nil || e.rep.Snapshot != "two" || e.rep.Failed != "schema" { // {} is no report
+		t.Errorf("the second one: %+v", e)
+	}
+	if b, err := os.ReadFile(filepath.Join(r.dir, "two")); err == nil {
+		t.Errorf("%s", b)
+	}
+
+	// a rootd that starts stops what an earlier one left, whatever its name is
+	r.asked = nil
+	r.sweepDepchecks()
+	if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) {
+		t.Errorf("systemctl got %q at the start, want %q", r.asked, want)
+	}
+}
+
+// #35: if rootd can't make the unit's root, there is no report either.
+func TestDepcheckNoRoot(t *testing.T) {
+	r := newDepRig(t, "touch $DIR/ran")
+	must(t, os.WriteFile(filepath.Join(r.control, "depcheck-root"), nil, 0o600))
+	if out, failed := r.depcheck(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", "", "/s/snap_2"); out != nil || failed != "exit" {
+		t.Errorf("%q, %q", out, failed)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "ran")); err == nil {
+		t.Error("it ran all the same")
+	}
+}

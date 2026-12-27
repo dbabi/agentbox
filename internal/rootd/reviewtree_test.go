@@ -31,8 +31,15 @@ func reviewLimit(t *testing.T) *wsfs.Limit {
 	return &wsfs.Limit{Ctx: t.Context(), Entries: wsfs.MaxEntries, Lines: wsfs.MaxLines}
 }
 
-// reviewOf reads the review of the tree at snap against the one at base, "" for the empty one, within l, and gives its page too.
+// reviewOf reads the review of the tree at snap against the one at base, "" for the empty one, within l, and gives its page too. It asks
+// no depcheck.
 func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string, error) {
+	t.Helper()
+	return reviewBy(t, l, base, snap, counted)
+}
+
+// reviewBy is reviewOf with the report of check.
+func reviewBy(t *testing.T, l *wsfs.Limit, base, snap string, check depCheck) (*reviewed, string, error) {
 	t.Helper()
 	var trees [2]attach.Tree
 	for i, root := range []string{base, snap} {
@@ -44,12 +51,12 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 			return nil, "", err
 		}
 	}
-	return pageOf(l, base, snap, trees)
+	return pageOf(l, base, snap, trees, check)
 }
 
-// pageOf asks no depcheck. It leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
-func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
-	p, err := readReview(l, base, snap, trees, nil, counted)
+// pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
+func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, check depCheck) (*reviewed, string, error) {
+	p, err := readReview(l, base, snap, trees, nil, check)
 	if err != nil {
 		return nil, "", err
 	}
@@ -755,7 +762,7 @@ func TestReviewControlInFull(t *testing.T) {
 		must(t, change(filepath.Join(snap, "CLAUDE.md")))
 		tree, err := attach.ReviewTree(reviewLimit(t), snap)
 		must(t, err)
-		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree})
+		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree}, counted)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

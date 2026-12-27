@@ -2119,8 +2119,9 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 	}
 	packages := 0
 	for l := range strings.Lines(since + "\n") {
-		l, ok := strings.CutPrefix(l, "package, ")
-		if ok {
+		l, ok := strings.CutPrefix(l, "package, 1 added: ")
+		if ok { // the part has the count of what changed in it, and the page its line in the report
+			l = "new, 1 added (new code): " + l
 			packages++
 		}
 		if inPart[l]++; inPart[l] > onPage[l] || strings.HasPrefix(l, "== ") || strings.HasPrefix(l, ControlsLast) {
@@ -2136,8 +2137,9 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 			only = append(only, l)
 		}
 	}
-	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1, all high-risk ==\n", "report ", "no lockfile was read, ", "== files ==\n",
-		"add mode 0644, 4 bytes: a.txt\n", "    @@ -0,0 +1,1 @@\n", "    +one\n", "== git logs: 1 new line ==\n", "== files of dependency packages ==\n"}; !slices.EqualFunc(only, want, strings.HasPrefix) {
+	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1 high-risk; 0 routine ==\n", "report ", "== files ==\n",
+		"add mode 0644, 4 bytes: a.txt\n", "    @@ -0,0 +1,1 @@\n", "    +one\n", "== git logs: 1 new line ==\n", "== files of new and changed packages ==\n", "new, 1 added (new code): !k==",
+		"== the rest of the dependency trees ==\n"}; !slices.EqualFunc(only, want, strings.HasPrefix) {
 		t.Errorf("the page has besides the part %q", only)
 	}
 

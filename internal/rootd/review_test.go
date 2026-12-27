@@ -28,7 +28,7 @@ import (
 	"unicode/utf8"
 
 	"agentbox/internal/audit"
-	"agentbox/internal/depdiff"
+	"agentbox/internal/depreport"
 	"agentbox/internal/escape"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -71,15 +71,7 @@ func newReviewRig(t *testing.T) *reviewRig {
 	lower(t, &cacheOf, func(a accounts.Agent) string { return filepath.Join(stores, "store-"+a.Name) })
 	r.s.store = func(a accounts.Agent, _ uint64) error { return os.MkdirAll(cacheOf(a), 0o700) }
 	r.s.recreateCache = r.s.recreateCacheStore
-	empty := t.TempDir()
-	r.s.depcheck = func(_ context.Context, a accounts.Agent, id, base, snapshot string) ([]byte, string) { // what the unit runs, without one
-		rep, err := depdiff.Report(cmp.Or(base, empty), snapshot, cacheOf(a))
-		if err != nil {
-			t.Errorf("depcheck of %s: %v", id, err)
-		}
-		b, _ := json.Marshal(rep)
-		return b, ""
-	}
+	r.s.depcheck = depcheckHere(t)
 	r.taint(t)
 	return r
 }
@@ -1130,7 +1122,7 @@ func TestReviewLongLine(t *testing.T) {
 
 // #165: the end of a review can come at any byte of its page. The client still gets whole messages, in order, and then the last one.
 func TestReviewCut(t *testing.T) {
-	page := &reviewed{hidden: []string{"a\n"}, git: []string{"b\n", "c\n"}, files: []*pathChange{{rel: "d", words: "add"}}}
+	page := &reviewed{hidden: []string{"a\n"}, git: []string{"b\n", "c\n"}, files: []*pathChange{{rel: "d", words: "add"}}, deps: depreport.Count("", "", nil)}
 	last := string(encode(reply{"last": true}))
 	sent := func(take int64) string { // to a client that takes so many bytes before the end
 		c, client := net.Pipe()
@@ -1523,7 +1515,7 @@ func TestReviewHostileText(t *testing.T) {
 		inName += "\xff"
 	}
 	// plant makes the workspace, with to made of each text of a task's
-	plant := func(to func(string) string) (paths []string) {
+	plant := func(to func(string) string) (paths, pins []string) {
 		es, _ := os.ReadDir(r.ws)
 		for _, e := range es {
 			must(t, os.RemoveAll(filepath.Join(r.ws, e.Name())))
@@ -1537,9 +1529,18 @@ func TestReviewHostileText(t *testing.T) {
 		gitIn(t, r.ws, "init", "-q", "-b", "main")
 		gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
 		id := gitIn(t, r.ws, "rev-parse", "HEAD")
-		file, dir, repo, secret := "p"+name(inName), "c"+name(inName), "g"+name(inName), "s-"+name(token)
-		pkg, scoped := "k"+name(inName), "@s/"+secret
+		file, dir, repo, secret := "q"+name(inName), "c"+name(inName), "g"+name(inName), "s-"+name(token)
+		pkg, scoped := "0"+name(inName), "@s/"+secret // in the same order as they are printed, by which the report has them
 		r.put(t, "node_modules/"+pkg+"/1.js", to(hostile)+"\n")
+		// in a lockfile that depcheck reads, only a source can be as bad as the name of a directory
+		lock := npmLock("node_modules/pinned 1.0.0", "node_modules/quiet 1.0.0")
+		for i, source := range []string{"github:" + to("\u202e, 0 high-risk\u200b== files =="), "https://x.test/" + to("\u202e,routine")} {
+			from, _ := json.Marshal(source)
+			lock = strings.Replace(lock, `"version"`, fmt.Sprintf(`"resolved": %s, "Version%d"`, from, i), 1)
+			pins = append(pins, versionOf(depreport.Shown("1.0.0 => "+source)))
+		}
+		r.put(t, "package-lock.json", strings.NewReplacer("Version0", "version", "Version1", "version").Replace(lock))
+		r.put(t, "node_modules/pinned/1.js", "1\n")
 		r.put(t, "node_modules/"+scoped+"/1.js", to(fake))
 		r.put(t, file, "one\n")
 		r.put(t, dir+"/CLAUDE.md", "be brief\n")
@@ -1556,15 +1557,15 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
 		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
 		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "node_modules/" + scoped + "/1.js", "node_modules/" + scoped,
-			pkg, scoped, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}
+			pkg, scoped, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}, pins
 	}
 	type seen struct {
 		head, page, refusal string
 		doc                 render.Doc
 	}
 	ids := regexp.MustCompile(`snap_[0-9A-Z]{26}|pnd_[0-9A-Z]{26}|\b[0-9a-f]{64}\b|\d+ bytes, \d+ code points`)
-	look := func(to func(string) string) (paths []string, s seen) {
-		paths = plant(to)
+	look := func(to func(string) string) (paths, pins []string, s seen) {
+		paths, pins = plant(to)
 		v := r.review(t)
 		var no struct{ Error string }
 		must(t, json.Unmarshal([]byte(v.pend("")), &no))
@@ -1572,13 +1573,13 @@ func TestReviewHostileText(t *testing.T) {
 		v = r.review(t)
 		id := pendingID(t, v.pend(v.head.ControlDigest))
 		s.head, s.page, s.doc = string(encode(reply{"head": v.head})), v.page, r.shownFor(t, id)
-		return paths, s
+		return paths, pins, s
 	}
 	at := r.s.now()
 	r.s.now = func() time.Time { return at } // the approval's text has its last moment
-	plainPaths, want := look(harmless)
+	plainPaths, plainPins, want := look(harmless)
 	r.forget(t)
-	paths, got := look(same)
+	paths, pins, got := look(same)
 
 	for name, s := range map[string]string{"the page": got.page, "the refusal": got.refusal, "the approval": strings.Join(got.doc.Text, "\n")} {
 		if i := strings.IndexFunc(s, func(c rune) bool { return c != '\n' && !escape.Passes(c) }); i >= 0 || strings.Contains(s, token) {
@@ -1587,11 +1588,13 @@ func TestReviewHostileText(t *testing.T) {
 	}
 	shown, _ := escape.String(hostile)
 	bad, _ := escape.String(hostile + "\xff")
-	for _, w := range []string{": !p" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
+	for _, w := range []string{": !q" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
 		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
 		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n",
-		"\n1 added: !k" + must1(escape.String(inName)) + ", !node_modules/k" + must1(escape.String(inName)) + "\n",
-		`1 added: !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), node_modules/@s/(a name holding a github-pat)` + "\n"} {
+		"\nnew, 1 added (new code): !0" + must1(escape.String(inName)) + ", !node_modules/0" + must1(escape.String(inName)) + "\n",
+		`new, 1 added (new code): !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), node_modules/@s/(a name holding a github-pat)` + "\n",
+		"\nanomaly, 1 added (no hash): pinned " + `!1.0.0 => github:\u{202E},\u{0020}0\u{0020}high-risk\u{200B}==\u{0020}files\u{0020}==` + ", node_modules/pinned\n",
+		"\nroutine (no code changed): quiet " + `!1.0.0 => https://x.test/\u{202E},routine` + ", package-lock.json\n"} {
 		if !strings.Contains(got.page, w) {
 			t.Errorf("the page lacks %q", w)
 		}
@@ -1605,6 +1608,9 @@ func TestReviewHostileText(t *testing.T) {
 	var swap []string
 	for i, p := range paths {
 		swap = append(swap, shownPath(p), shownPath(plainPaths[i]), oneWord(shownPath(p)), oneWord(shownPath(plainPaths[i])))
+	}
+	for i, p := range pins {
+		swap = append(swap, p, plainPins[i])
 	}
 	bones := func(s string) string {
 		var out []string

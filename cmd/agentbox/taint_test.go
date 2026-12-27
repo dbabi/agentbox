@@ -399,6 +399,16 @@ func TestTaintReviewBranchesRead(t *testing.T) {
 	}
 }
 
+// #35: the end of the page has both numbers that the approval asks for. The second one is only there if it is above 0.
+func TestTaintReviewMismatch(t *testing.T) {
+	for n, want := range map[int64]string{0: "3", 1: "3, 1 of them doesn't match what it should be", 2: "3, 2 of them don't match what they should be"} {
+		d := reviewDoc(&rootd.ReviewHead{Subject: "workspace:claude#3", ControlPaths: 1, HighRisk: 3, Mismatch: n, NotShown: 4}, nil)
+		if line := "changed control paths: 1; high-risk items: " + want + "; content not shown: 4"; d.Footer[2] != line {
+			t.Errorf("%q, want %q", d.Footer[2], line)
+		}
+	}
+}
+
 // Every end that isn't a pending clear: its text, and exit status 1, or 2 for a wrong command, which rootd never sees.
 func TestTaintReviewRefused(t *testing.T) {
 	stderrTo(t)

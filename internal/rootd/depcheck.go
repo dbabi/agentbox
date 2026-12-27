@@ -77,13 +77,13 @@ func (s *server) depcheckUnit(control string) func(ctx context.Context, a accoun
 			log.Printf("depcheck of %s said %q", id, masked(string(said.b)))
 		}
 		switch {
+		case out.over: // which also ends the unit, with an error
+			return nil, "size"
 		case err != nil && took >= depTime: // RuntimeMaxSec= ended it, or it didn't even end then
 			return nil, "timeout"
 		case err != nil:
 			log.Printf("depcheck of %s: %v", id, err)
 			return nil, "exit"
-		case out.over:
-			return nil, "size"
 		}
 		return out.b, ""
 	}
