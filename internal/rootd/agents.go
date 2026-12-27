@@ -108,17 +108,16 @@ func (s *server) agentOp(r request) reply {
 			oerr = fmt.Errorf("%v; the agent is retired, so agent remove can't retry the teardown: systemctl start %s, any later agent add or remove, or a reboot redoes it",
 				oerr, accounts.Unit)
 		}
-		// the repos move and the tasks' rows go once the OS half has killed the agent's tasks. cleanupLoop does what fails here
-		err = errors.Join(lerr, oerr, s.cleanup(a, "git"), s.cleanup(a, "gate"))
+		// the repos move, the facts go and the spend moves once nothing of it runs any more, on other agents too. cleanupLoop
+		// stops, moves and deletes what this can't
+		if err = s.stopRemoved(a); err == nil {
+			err = errors.Join(s.cleanup(a, "git"), s.cleanup(a, "gate"))
+			s.keysRetire(a)
+		}
+		err = errors.Join(lerr, oerr, err)
 		select {
 		case s.removed <- struct{}{}:
 		default:
-		}
-		// and the spend moves once what they sent to other agents has ended too, so none of it reserves after it
-		if serr := s.stopRemoved(a); serr != nil {
-			err = errors.Join(err, serr)
-		} else {
-			s.keysRetire(a)
 		}
 	}
 	if a.N != 0 { // also when a step after the row failed
@@ -200,8 +199,7 @@ func retireRows(name string) func(*sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM delegations WHERE executor=? AND NOT EXISTS(SELECT 1 FROM task_registry t WHERE t.task=delegations.task)`, name); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO agent_cleanup(n, name, svc, since) SELECT n, name, column1, retired_at FROM (VALUES('git'),('gate')),
-			(SELECT n, name, retired_at FROM ids WHERE kind='agent' AND name=? ORDER BY n DESC LIMIT 1)`, name); err != nil {
+		if _, err := tx.Exec(queueCleanup, name); err != nil {
 			return err
 		}
 		return settle(tx, final{state: "denied", reason: ops.TaskEnded.String()}, `agent=:agent AND state IN ('pending','approved')`, sql.Named("agent", name))
@@ -253,7 +251,7 @@ func (s *server) gitRetire(a accounts.Agent) error {
 	to := "git/" + git.RetiredName(a.Name, a.N)
 	rep, err := s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
 	if err != nil {
-		return fmt.Errorf("git/%s was not moved to %s: %v; rootd tries again within a day, and so does the next agent add %s, which is refused while it can't", a.Name, to, err, a.Name)
+		return fmt.Errorf("git/%s was not moved to %s: %v; rootd keeps trying, and so does the next agent add %s, which is refused while it can't", a.Name, to, err, a.Name)
 	}
 	if rep["moved"] == true {
 		log.Printf("agent %s (n %d): agentbox-git moved git/%s to %s", a.Name, a.N, a.Name, to)
@@ -272,7 +270,7 @@ func (s *server) gateRetire(a accounts.Agent) error {
 		err = fmt.Errorf("%v", rep["error"])
 	}
 	if err != nil {
-		return fmt.Errorf("agentboxd did not end the tasks of %s#%d and delete its facts: %v; rootd asks again within a day, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
+		return fmt.Errorf("agentboxd did not end the tasks of %s#%d and delete its facts: %v; rootd keeps trying, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
 	}
 	return nil
 }
@@ -304,6 +302,10 @@ func (s *server) leftovers(name string) error {
 		return fmt.Errorf("%s: %v; agent add %s runs again once it syncs", s.cfg.EgressDir, err, name)
 	}
 	s.keysRetire(old)
+	// also for an agent whose rows are gone: something can have come under its name since, and rootd asks again if this fails
+	if _, err := s.db.Exec(queueCleanup, name); err != nil {
+		return err
+	}
 	return errors.Join(s.cleanup(old, "git"), s.cleanup(old, "gate"))
 }
 
@@ -333,7 +335,7 @@ func (s *server) stopRemoved(a accounts.Agent) error {
 			}
 			err = fmt.Errorf("task %s: %v", task, rep["reason"])
 		}
-		return fmt.Errorf("work of %s#%d still runs: %v; the next agent add %s stops it first, and is refused while it can't", a.Name, a.N, err, a.Name)
+		return fmt.Errorf("work of %s#%d still runs: %v; rootd keeps trying to stop it, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
 	}
 }
 

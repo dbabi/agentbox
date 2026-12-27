@@ -512,7 +512,7 @@ func TestStatusReply(t *testing.T) {
 	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"]) != "map[claude:unknown: auditd doesn't answer]" || rep["decide"] == nil || rep["cleanup"] != nil {
 		t.Errorf("status with an agent and no auditd: %v", rep)
 	}
-	if _, err := db.Exec(`INSERT INTO agent_cleanup VALUES(1, 'claude', 'git', 0)`); err != nil {
+	if _, err := accounts.Retire(db, "claude", time.UnixMilli(0), func(tx *sql.Tx) error { _, err := tx.Exec(queueCleanup, "claude"); return err }); err != nil {
 		t.Fatal(err)
 	}
 	if rep := s.admin(request{Op: "status"}, peer{}); !strings.Contains(fmt.Sprint(rep["cleanup"]), "claude#1:removed 1970-01-01T00:00:00Z, but the git service") {
