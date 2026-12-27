@@ -406,7 +406,7 @@ var healthBox = struct {
 // for its memory, disk and unit checks. A disk that turned read-only restarts the box (#936).
 func osHealth() error {
 	b := healthBox
-	if checkReadOnly() { // first, since the other checks write
+	if _, restart := checkReadOnly(); restart { // first, since the other checks write
 		return b.fallBack() // of a trial too
 	}
 	checkMemory() // also on a run that the lock skips

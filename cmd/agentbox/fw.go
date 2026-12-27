@@ -49,15 +49,20 @@ func cmdFW(args []string) error {
 // expect (#297). Until the first boot is done, --repair leaves ntfy's unit, which reconcile sets up, to ntfy's own
 // ExecStartPre=+ fwcheck, and starts no unit but the firewall: firstboot starts them once reconcile has run (#532).
 // A repair leaves fwRepaired, and no trial commits in a boot that needed one (#741). Before all that, --repair restarts
-// a box whose disk turned read-only (#936): there a repair would wait 3 min for rootd, which can't start.
+// a box whose disk turned read-only (#936). While that waits, it repairs only a firewall that it finds altered: rootd.db may
+// be unreadable there, and a repair stops rootd and ntfy, which can't start again.
 func cmdFWCheck(args []string) error {
 	fs := flag.NewFlagSet("fwcheck", flag.ContinueOnError)
 	repair := fs.Bool("repair", false, "on a mismatch or a failed agentbox-firewall.service: alert, restart it, start the units that need it, check again; alert on a resolve hook the box does not expect")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	if *repair && checkReadOnly() {
-		return healthBox.fallBack()
+	readOnly := false
+	if *repair {
+		var restart bool
+		if readOnly, restart = checkReadOnly(); restart {
+			return healthBox.fallBack()
+		}
 	}
 	booted := !*repair || firstbootOver()
 	bad, err := fwCheck(booted)
@@ -74,10 +79,11 @@ func cmdFWCheck(args []string) error {
 		}
 		return nil
 	}
+	altered := len(bad)
 	if err != nil {
 		bad = append(bad, err.Error())
 	}
-	if !*repair {
+	if !*repair || readOnly && altered == 0 {
 		return errors.New("fwcheck: " + strings.Join(bad, "; "))
 	}
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: firewall altered: %s; restarting agentbox-firewall.service\n", strings.Join(bad, "; "))
@@ -207,10 +213,6 @@ var alertDir = "/run/agentbox-alerts"
 // topic, and alertDB the rootd.db whose outbox takes an alert ntfy doesn't; tests point them at a stand-in.
 var alertSock, alertToken, alertTopic, alertDB = ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, fw.RootdDB
 
-// readOnly is whether the disk takes no write (checkReadOnly). ntfy sends a message on before it stores it, and answers an
-// error when it can't. So there an alert asks it to store nothing, or each run would send it again.
-var readOnly bool
-
 // alert sends an ALERT on to the human through ntfy, as rootd does, with fixed text: the caller printed the details
 // for the journal. A keyed alert names a condition the 50 s health timer sees at each run: it goes out once, and again
 // only after alertClear(key). An alert ntfy doesn't take goes in rootd.db's outbox, which rootd sends until ntfy takes
@@ -222,7 +224,7 @@ func alert(key, title, msg string) {
 			return
 		}
 	}
-	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg, "", !readOnly); err == nil {
+	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg, ""); err == nil {
 		fmt.Fprintln(os.Stderr, "agentbox: alert sent:", msg)
 	} else if qerr := queueAlert(title, msg); qerr == nil {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; queued for rootd to send: %s\n", err, msg)
@@ -255,6 +257,17 @@ func auditRecord(rec map[string]any) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: the audit log misses the ALERT %v: %v\n", rec["reason"], err)
 	}
+}
+
+// reportOnce has rootd append rec, an ALERT, to the audit log and send its alert, once for key whatever restarts meanwhile.
+// first is whether this call did.
+func reportOnce(key, title, msg string, rec map[string]any) (first bool, err error) {
+	db, err := rootd.OpenDB(alertDB)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	return rootd.QueueOnce(db, key, title, msg, rec)
 }
 
 // queueAlert puts one alert in rootd.db's outbox (ARCHITECTURE.md §11).

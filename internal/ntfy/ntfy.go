@@ -484,22 +484,34 @@ func checkStatusUID(status, uid string) error {
 
 // Alert publishes one box alert (§4.2's token-scan hit, and later alerts) on the topic in topicPath (TopicPath), with
 // click as its Click URL if ClickOK takes it ("" for none).
-func Alert(sock, tokenPath, topicPath, title, msg, click string, keep bool) error {
+func Alert(sock, tokenPath, topicPath, title, msg, click string) error {
 	topic, err := ReadTopic(topicPath)
 	if err != nil {
 		return err
 	}
-	return Publish(sock, tokenPath, topic, title, msg, click, keep)
+	return Publish(sock, tokenPath, topic, title, msg, click)
 }
 
 // Publish posts one message to topic on ntfy's Unix socket with NotifyUser's token. The caller must reach the socket
 // (root, or the agentbox-notify group). A click goes out as ntfy's Click header only for the box's own page under its
-// current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now. A message that ntfy isn't to
-// keep reaches only the phones that listen now.
-func Publish(sock, tokenPath, topic, title, msg, click string, keep bool) error {
+// current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now.
+//
+// ntfy sends a message on to the phones before it stores it, and answers 500 when it can't store it, as on a disk that is
+// full or takes no write. A caller that tried again until ntfy took it would reach the phones each time. So Publish then
+// sends it once more, for the phones that listen now alone (Cache: no), which ntfy does take (#936).
+func Publish(sock, tokenPath, topic, title, msg, click string) error {
+	code, err := publish(sock, tokenPath, topic, title, msg, click, "")
+	if code == http.StatusInternalServerError {
+		_, err = publish(sock, tokenPath, topic, title, msg, click, "no")
+	}
+	return err
+}
+
+// publish is one try of Publish, with the Cache header cache, and ntfy's status, or 0 if it gave none.
+func publish(sock, tokenPath, topic, title, msg, click, cache string) (int, error) {
 	tok, err := os.ReadFile(tokenPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	// no keep-alive: this Transport is dropped after one request, and an idle connection in it would never close
 	// (rootd's outbox retries every 10 s)
@@ -509,13 +521,13 @@ func Publish(sock, tokenPath, topic, title, msg, click string, keep bool) error 
 		}}}
 	req, err := http.NewRequest(http.MethodPost, "http://ntfy/"+topic, strings.NewReader(msg))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	req.Header.Set("Title", title)
 	req.Header.Set("Priority", "high")
-	if !keep {
-		req.Header.Set("Cache", "no")
+	if cache != "" {
+		req.Header.Set("Cache", cache)
 	}
 	if p, err := ReadPhone(PhonePath); click != "" && err == nil && ClickOK(p.Box, click) {
 		req.Header.Set("Click", click)
@@ -528,12 +540,12 @@ func Publish(sock, tokenPath, topic, title, msg, click string, keep bool) error 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("ntfy publish: %w", err)
+		return 0, fmt.Errorf("ntfy publish: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("ntfy publish: %s: %s", resp.Status, bytes.TrimSpace(b))
+		return resp.StatusCode, fmt.Errorf("ntfy publish: %s: %s", resp.Status, bytes.TrimSpace(b))
 	}
-	return nil
+	return resp.StatusCode, nil
 }

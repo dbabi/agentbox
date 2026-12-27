@@ -98,12 +98,21 @@ func (t *tasks) alertOnce(key, title, msg string, rec map[string]any) {
 }
 
 func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first bool, err error) {
-	tx, err := t.db.Begin()
+	return queueOnce(t.db, key, title, msg, rec, t.now(), t.alert != nil)
+}
+
+// QueueOnce is alertOnce for a command outside rootd (#936): it queues both, and rootd sends them.
+func QueueOnce(db *sql.DB, key, title, msg string, rec map[string]any) (first bool, err error) {
+	return queueOnce(db, key, title, msg, rec, time.Now().UnixMilli(), true)
+}
+
+func queueOnce(db *sql.DB, key, title, msg string, rec map[string]any, now int64, phone bool) (first bool, err error) {
+	tx, err := db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, key, rec["reason"], t.now())
+	res, err := tx.Exec(`INSERT OR IGNORE INTO task_alerts VALUES(?,?,?,0)`, key, rec["reason"], now)
 	if err != nil {
 		return false, err
 	}
@@ -114,7 +123,7 @@ func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first boo
 	if err := queueAudit(tx, rec); err != nil {
 		return false, err
 	}
-	if t.alert != nil {
+	if phone {
 		if err := queuePhone(tx, title, msg); err != nil {
 			return false, err
 		}
@@ -366,7 +375,8 @@ func (t *tasks) endAlert(tx *sql.Tx, id, agent, how string, limit, now int64) {
 type outbox struct {
 	db   *sql.DB
 	send func(title, msg, click string) error
-	kick chan struct{} // cap 1: a queued alert asks run for a drain now
+	kick chan struct{}  // cap 1: a queued alert asks run for a drain now
+	sent map[int64]bool // rows that went out but stay, since rootd.db takes no write, as on a read-only disk (#936)
 }
 
 // queue is Config.Alert once Run started the outbox: the alert goes in rootd.db, and run sends it right away.
@@ -390,7 +400,7 @@ func (o *outbox) wake() {
 }
 
 // drain sends each queued alert, oldest first, and deletes it once ntfy took it. One that fails stays for the next
-// drain and doesn't hold back the others. It returns the first error.
+// drain and doesn't hold back the others. One that went out is not sent again if its row stays. It returns the first error.
 func (o *outbox) drain() error {
 	type alert struct {
 		id                int64
@@ -412,10 +422,20 @@ func (o *outbox) drain() error {
 	rows.Close() // before the sends: rootd.db has one connection (OpenDB), and each delete needs it
 	first := rows.Err()
 	for _, a := range q {
-		err := o.send(a.title, a.msg, a.click)
+		var err error
+		if !o.sent[a.id] {
+			if err = o.send(a.title, a.msg, a.click); err == nil {
+				log.Printf("alert sent: %s", a.msg)
+				if o.sent == nil {
+					o.sent = map[int64]bool{}
+				}
+				o.sent[a.id] = true
+			}
+		}
 		if err == nil {
-			log.Printf("alert sent: %s", a.msg)
-			_, err = o.db.Exec(`DELETE FROM alert_outbox WHERE id=?`, a.id)
+			if _, err = o.db.Exec(`DELETE FROM alert_outbox WHERE id=?`, a.id); err == nil {
+				delete(o.sent, a.id)
+			}
 		}
 		if first == nil {
 			first = err

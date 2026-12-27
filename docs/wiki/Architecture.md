@@ -1604,7 +1604,7 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | The processor is too slow for decide's local model | decide is off, and the policies alone decide what asks. The box sends one alert each time rootd starts, and `agentbox status` shows why and how long a question takes. | Built (milestone 7) |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
-| The disk turns read-only. Linux does this once a write to its file system fails. | The box restarts by itself within a minute, and the disk takes writes again. What ran is lost, as after a power cut. The box sends one alert. If it happens again within an hour, the box stays up, and nothing runs until you restart it ([what to do](#a-disk-that-turned-read-only)). | Built |
+| The disk turns read-only. Linux does this once a write to its file system fails. | The box restarts itself, most often within a minute. The disk then takes writes again, unless it is broken. What ran is lost, as after a power cut. The box sends one alert. If it happens again within an hour, nothing runs until the hour is over, and the box then restarts again ([what to do](#a-disk-that-turned-read-only)). | Built |
 | The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. | Built (milestone 7) |
 | The kernel falls behind Ubuntu's newest signed one | The box sends one alert after 7 days. Past 14 days, `task new` and `attach` are refused. Tasks that run go on. | Built (milestone 7) |
 | The box boots a kernel older than the release allows, for example after a fallback | It comes up with its agents stopped, and sends one alert. Everything else runs, so an admin can change the OS. | Built (milestone 7) |
@@ -1618,17 +1618,20 @@ The alert says that the box's disk turned read-only. To see why, run this on the
 journalctl -u agentbox-health.service --since -1day | grep -A 40 "turned read-only"
 ```
 
-It prints what Linux said just before the restart. Look for one of these:
+It prints what Linux said just before the restart. These lines are clues, not proof:
 
-- `Killed process <number> UID:<uid>`: a process reached its memory limit while it wrote to the disk. `getent passwd <uid>` prints whose it was: `ag-<name>` is an agent. Give that agent smaller jobs, or stop it.
-- `I/O error`: the disk itself fails. Back up what you need and replace it.
+- `Killed process <number> UID:<uid>`: a process reached its memory limit shortly before. `getent passwd <uid>` prints whose it was: `ag-<name>` is an agent. If the same agent shows up each time, give it smaller jobs or stop it.
+- `I/O error, dev <disk>`: a disk could not read or write. If that is the box's own disk, back up what you need and replace it.
 
-If the alert says that the box stays up, the disk turned read-only again within an hour.
-Nothing runs until you restart the box. Run `dmesg` first, since a restart loses what Linux said. Then restart it:
+If the alert says that it happened again within an hour, nothing runs until the hour is over.
+The box then restarts itself. You can restart it sooner, but run `dmesg` first, since a restart loses what Linux said:
 
 ```sh
+sudo dmesg
 sudo systemctl reboot --force
 ```
+
+To keep the box as it is while you look at it, run `sudo systemctl stop agentbox-health.timer`.
 
 ### A damaged database of agentboxd
 

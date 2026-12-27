@@ -85,6 +85,36 @@ func TestAlertOutbox(t *testing.T) {
 	}
 }
 
+// #936: where rootd.db takes no write, an alert that went out stays queued. It goes out once all the same, and its row goes
+// once it can. The next alert, which gets the same id, goes out too.
+func TestAlertOutboxKept(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sent []string
+	o := &outbox{db: db, send: func(_, msg, _ string) error { sent = append(sent, msg); return nil }}
+	_, err = db.Exec(`CREATE TRIGGER ro BEFORE DELETE ON alert_outbox BEGIN SELECT RAISE(ABORT, 'attempt to write a readonly database'); END`)
+	if err := errors.Join(err, QueueAlert(db, "agentbox: t", "a")); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := o.drain(); err == nil || len(queued(t, db)) != 1 {
+			t.Fatalf("no write: drain %v, queued %q", err, queued(t, db))
+		}
+	}
+	if _, err := db.Exec(`DROP TRIGGER ro`); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.drain(); err != nil || !slices.Equal(sent, []string{"a"}) || len(queued(t, db)) != 0 {
+		t.Fatalf("drain %v, sent %q, queued %q", err, sent, queued(t, db))
+	}
+	if err := errors.Join(QueueAlert(db, "agentbox: t", "b"), o.drain()); err != nil || !slices.Equal(sent, []string{"a", "b"}) || len(queued(t, db)) != 0 {
+		t.Errorf("the next alert: %v, sent %q, queued %q", err, sent, queued(t, db))
+	}
+}
+
 // #220: run sends a queued alert at once, and one ntfy refused at the next retry.
 func TestAlertOutboxRun(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))

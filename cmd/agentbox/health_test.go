@@ -3,8 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -391,8 +389,8 @@ func TestOSHealthDisk(t *testing.T) {
 }
 
 // #936: a disk that turned read-only restarts the box, on each run until it goes down, and leaves the boot's ID and the
-// kernel's words on /bootpart. The next boot alerts and audits once, and forgets it after an hour. Within that hour, or when
-// /bootpart takes no write, the box stays up.
+// kernel's words on /bootpart. The next boots report it once, as an alert and an audit record, and forget it after an hour.
+// Within that hour the box doesn't restart itself again. Nor does it when /bootpart takes no write.
 func TestOSHealthReadOnly(t *testing.T) {
 	healthStandIn(t)
 	saved, marks, sock, tok, db, psi, mark := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure, roMark
@@ -401,50 +399,62 @@ func TestOSHealthReadOnly(t *testing.T) {
 	}()
 	dir := t.TempDir()
 	// ntfy is not there, so rootd.db's outbox takes each alert
-	alertSock, alertToken, alertDB = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token"), filepath.Join(dir, "rootd.db")
+	alertSock, alertToken = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token")
 	memPressure = filepath.Join(dir, "memory")
+	os.WriteFile(memPressure, []byte("full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"), 0o600)
 	healthBox.lock = func(bool) (func(), error) { return nil, gens.ErrLocked }
 	reboots := 0
 	healthBox.fallBack = func() error { reboots++; return nil }
-	kernel := "[1.0] usb 1-1: new device\n" + strings.Repeat("[2.0] BTRFS warning: old\n", 40) + "[3.0] oom-kill:task=hog\n" +
-		"[3.0] Memory cgroup out of memory: Killed process 7 (hog, UID:0 ) total-vm:9kB, UID:70001 pgtables:9kB\n[3.1] BTRFS warning: checksum error (path: secret)\n" +
-		"[3.2] I/O error, dev vda, sector 9\n[3.3] BTRFS info (device vda2 state EA): forced readonly\n[3.4] audit: noise\n"
-	const words = "[3.0] Memory cgroup out of memory: Killed process 7 UID:70001\n[3.2] I/O error, dev vda, sector 9\n[3.3] BTRFS info (device vda2 state EA): forced readonly\n"
+	kernel := "[    1.0] usb 1-1: new device\n" + strings.Repeat("[    2.0] BTRFS warning (device vda2): old\n", 40) + "[    3.0] oom-kill:task=hog\n" +
+		"[    3.0] BTRFS error (dev invoked oom-killer: order=0\n[    3.0] Tasks state: I/O error, dev\n[    3.0] BTRFS: device fsid 9 scanned by mount (423)\n" +
+		"[    3.0] Memory cgroup out of memory: Killed process 7 (hog, UID:0 ) total-vm:9kB, UID:70001 pgtables:9kB\n" +
+		"[    3.1] BTRFS warning (device vda2): checksum error at logical 9 on dev /dev/vda2 (path: secret)\n" +
+		"[    3.2] I/O error, dev vda, sector 9 op 0x1:(WRITE)\n[    3.2] critical medium error, dev vda, sector 9\n[    3.2] Buffer I/O error on dev vda2, logical block 9\n" +
+		"[    3.3] BTRFS: error (device vda2 state A) in btrfs_sync_log:9: errno=-5 IO failure\n[12345.3] BTRFS info (device vda2 state EA): forced readonly\n[    3.4] audit: noise\n"
+	const words = "[    3.0] Memory cgroup out of memory: Killed process 7 UID:70001\n" +
+		"[    3.2] I/O error, dev vda, sector 9 op 0x1:(WRITE)\n[    3.2] critical medium error, dev vda, sector 9\n[    3.2] Buffer I/O error on dev vda2, logical block 9\n" +
+		"[    3.3] BTRFS: error (device vda2 state A) in btrfs_sync_log:9: errno=-5 IO failure\n[12345.3] BTRFS info (device vda2 state EA): forced readonly\n"
 	healthReads.kernelLog = func() ([]byte, error) { return []byte(kernel), nil }
-	bootpart := filepath.Join(dir, "bootpart")
+	bootpart, rootdDB := filepath.Join(dir, "bootpart"), filepath.Join(dir, "rootd.db")
 	os.Mkdir(bootpart, 0o755)
 	const min = time.Minute
+	ok, gone, junk := filepath.Join(bootpart, "readonly-boot"), filepath.Join(dir, "gone", "readonly-boot"), filepath.Join(bootpart, "junk")
+	os.Mkdir(junk, 0o755) // can't be read, and nothing can take its place
 	for i, s := range []struct {
 		boot   string
 		up     time.Duration
 		ro     bool
 		err    error
-		gone   bool   // /bootpart takes no write
+		at     string // roMark
+		noDB   bool   // rootd.db can't be opened
 		mark   string // the boot that roMark names then
 		boots  int    // restarts so far
 		alerts int    // alerts so far
 		audits int    // ALERT disk_readonly records so far
 	}{
-		{"A", 5 * min, false, nil, false, "", 0, 0, 0},
-		{"A", 6 * min, true, errors.New("statfs"), false, "", 0, 0, 0},
-		{"A", 7 * min, true, nil, false, "A", 1, 0, 0},
-		{"A", 8 * min, true, nil, false, "A", 2, 0, 0},
-		{"B", 1 * min, false, nil, false, "A", 2, 1, 1},
-		{"B", 2 * min, false, nil, false, "A", 2, 1, 1},
-		{"B", 59 * min, true, nil, false, "A", 2, 2, 1},
-		{"B", 59 * min, true, nil, false, "A", 2, 2, 1},
-		{"C", 1 * min, false, nil, false, "A", 2, 3, 2},
-		{"C", 60 * min, false, nil, false, "", 2, 3, 2},
-		{"C", 61 * min, true, nil, true, "", 2, 4, 2},
-		{"D", 1 * min, false, nil, false, "", 2, 4, 2},
-		{"D", 2 * min, true, nil, false, "D", 3, 4, 2},
-		{"E", 1 * min, false, nil, false, "D", 3, 5, 3},
-		{"E", 60 * min, true, nil, false, "E", 4, 5, 3},
+		{"A", 5 * min, false, nil, ok, false, "", 0, 0, 0},
+		{"A", 6 * min, true, errors.New("mountinfo"), ok, false, "", 0, 0, 0},
+		{"A", 7 * min, true, nil, ok, false, "A", 1, 0, 0},
+		{"A", 8 * min, true, nil, ok, false, "A", 2, 0, 0},
+		{"B", 1 * min, false, nil, ok, true, "A", 2, 0, 0}, // the next run tries again
+		{"B", 61 * min, false, nil, ok, true, "A", 2, 0, 0},
+		{"C", 1 * min, false, nil, ok, false, "A", 2, 1, 1},
+		{"C", 2 * min, false, nil, ok, false, "A", 2, 1, 1},
+		{"D", 1 * min, false, nil, ok, false, "A", 2, 1, 1}, // a person restarted it once more
+		{"D", 58 * min, true, nil, ok, false, "A", 2, 2, 1},
+		{"D", 59 * min, true, nil, ok, false, "A", 2, 2, 1},
+		{"D", 60 * min, true, nil, ok, false, "D", 3, 2, 1}, // the hour is over
+		{"E", 1 * min, false, nil, ok, false, "D", 3, 3, 2},
+		{"E", 60 * min, false, nil, ok, false, "", 3, 3, 2},
+		{"E", 61 * min, true, nil, gone, false, "", 3, 4, 2},
+		{"F", 1 * min, false, nil, gone, false, "", 3, 4, 2},
+		{"F", 2 * min, true, nil, junk, false, "", 3, 5, 2}, // no one knows if the box restarted within the hour
+		{"F", 60 * min, true, nil, junk, false, "", 3, 6, 2},
+		{"G", 2 * min, true, nil, ok, false, "G", 4, 6, 2},
 	} {
-		alertDir = filepath.Join(dir, "alerts"+s.boot) // on tmpfs
-		roMark = filepath.Join(bootpart, "readonly-boot")
-		if s.gone {
-			roMark = filepath.Join(dir, "gone", "readonly-boot")
+		alertDir, alertDB, roMark = filepath.Join(dir, "alerts"+s.boot), rootdDB, s.at // alertDir is on tmpfs
+		if s.noDB {
+			alertDB = filepath.Join(memPressure, "rootd.db") // under a file
 		}
 		healthReads.root = func() (bool, string, time.Duration, error) { return s.ro, s.boot, s.up, s.err }
 		if err := osHealth(); err != nil {
@@ -452,10 +462,10 @@ func TestOSHealthReadOnly(t *testing.T) {
 		}
 		b, _ := os.ReadFile(roMark)
 		boot, said, _ := strings.Cut(string(b), "\n")
-		if want := strings.Repeat("[2.0] BTRFS warning: old\n", 37) + words; boot != s.mark || boot != "" && said != want {
+		if want := strings.Repeat("[    2.0] BTRFS warning (device vda2): old\n", 34) + words; boot != s.mark || boot != "" && said != want {
 			t.Errorf("run %d: roMark is %q, want boot %q and %q", i, b, s.mark, want)
 		}
-		d, err := rootd.OpenDB(alertDB)
+		d, err := rootd.OpenDB(rootdDB)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,56 +476,6 @@ func TestOSHealthReadOnly(t *testing.T) {
 		if err != nil || reboots != s.boots || alerts != s.alerts || audits != s.audits {
 			t.Errorf("run %d: %d restarts, %d alerts, %d records (%v); want %d, %d, %d", i, reboots, alerts, audits, err, s.boots, s.alerts, s.audits)
 		}
-	}
-}
-
-// #936: ntfy sends a message on to the phones before it stores it, so on a disk that takes no write it has sent the one that it
-// then answers with an error. The alert that such a box stays up asks it to store nothing, and goes out once.
-func TestAlertReadOnly(t *testing.T) {
-	healthStandIn(t)
-	marks, sock, tok, topic, db, mark := alertDir, alertSock, alertToken, alertTopic, alertDB, roMark
-	defer func() {
-		alertDir, alertSock, alertToken, alertTopic, alertDB, roMark, readOnly = marks, sock, tok, topic, db, mark, false
-	}()
-	dir, err := os.MkdirTemp("/tmp", "ab") // short: a socket path holds 104 bytes on macOS
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	alertDir, alertSock, alertToken = filepath.Join(dir, "alerts"), filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token")
-	alertTopic, alertDB, roMark = filepath.Join(dir, "topic"), filepath.Join(dir, "none", "rootd.db"), filepath.Join(dir, "readonly-boot")
-	for f, s := range map[string]string{alertToken: "tk_test", alertTopic: "agentbox-alerts-ABCDEFGHIJKLMNOPQRSTUVWXYZ\n", roMark: "A\n"} {
-		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	l, err := net.Listen("unix", alertSock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ro := true
-	sent := make(chan string, 9)
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cache := r.Header.Get("Cache")
-		sent <- cache
-		if ro && cache != "no" {
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	})}
-	go srv.Serve(l)
-	defer srv.Close()
-	healthReads.root = func() (bool, string, time.Duration, error) { return ro, "B", time.Minute, nil }
-	for range 3 {
-		if checkReadOnly() {
-			t.Fatal("it restarts again within the hour")
-		}
-	}
-	if len(sent) != 1 || <-sent != "no" {
-		t.Errorf("read-only: %d more messages, or one that ntfy was to store", len(sent))
-	}
-	ro = false
-	if checkReadOnly() || len(sent) != 1 || <-sent != "" {
-		t.Errorf("writable again: %d more messages, or one that ntfy wasn't to store", len(sent))
 	}
 }
 

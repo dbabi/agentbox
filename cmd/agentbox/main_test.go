@@ -921,13 +921,18 @@ func TestFWCheckRepair(t *testing.T) {
 	}
 }
 
-// #936: on a disk that turned read-only, fwcheck --repair restarts the box and neither checks nor repairs the firewall: a
-// repair waits 3 min for rootd there. As a unit's ExecStartPre=, without --repair, it only checks.
+// #936: on a disk that turned read-only, fwcheck --repair restarts the box and neither checks nor repairs the firewall. While
+// the box stays up it repairs an altered firewall, but none that it only couldn't check: a repair stops rootd and ntfy, which
+// can't start again there. As a unit's ExecStartPre=, without --repair, it only checks.
 func TestFWCheckReadOnly(t *testing.T) {
 	healthStandIn(t)
-	check, ctl, mark := fwCheck, systemctl, roMark
-	defer func() { fwCheck, systemctl, roMark, readOnly = check, ctl, mark, false }()
-	roMark = filepath.Join(t.TempDir(), "readonly-boot")
+	check, ctl, mark, hooks, marks, db, repaired := fwCheck, systemctl, roMark, resolveHookDir, alertDir, alertDB, fwRepaired
+	defer func() {
+		fwCheck, systemctl, roMark, resolveHookDir, alertDir, alertDB, fwRepaired = check, ctl, mark, hooks, marks, db, repaired
+	}()
+	dir := t.TempDir()
+	roMark, resolveHookDir, alertDir = filepath.Join(dir, "readonly-boot"), filepath.Join(dir, "hooks"), filepath.Join(dir, "alerts")
+	alertDB, fwRepaired = filepath.Join(dir, "rootd.db"), filepath.Join(dir, "repaired")
 	healthReads.root = func() (bool, string, time.Duration, error) { return true, "B", time.Minute, nil }
 	healthReads.kernelLog = func() ([]byte, error) { return nil, nil }
 	checks, calls := 0, []string(nil)
@@ -938,6 +943,39 @@ func TestFWCheckReadOnly(t *testing.T) {
 	}
 	if err := cmdFWCheck([]string{"--repair"}); err != nil || checks != 1 || !slices.Equal(calls, []string{"reboot", "--force"}) {
 		t.Errorf("--repair: %v, %d checks, systemctl %q; want only a restart", err, checks-1, calls)
+	}
+	if err := os.WriteFile(roMark, []byte("A\n"), 0o600); err != nil { // the box restarted itself within the hour
+		t.Fatal(err)
+	}
+	systemctl = func(args ...string) ([]byte, error) {
+		if args[0] == "is-failed" {
+			return nil, errors.New("exit status 1")
+		}
+		calls = append(calls, args...)
+		return nil, nil
+	}
+	for _, c := range []struct {
+		name   string
+		bad    []string
+		err    error
+		repair bool
+	}{
+		{"as it should be", nil, nil, false},
+		{"not checked", nil, errors.New("attempt to write a readonly database"), false},
+		{"altered", []string{"a rule is gone"}, nil, true},
+		{"altered, the rest not checked", []string{"a rule is gone"}, errors.New("attempt to write a readonly database"), true},
+	} {
+		calls, checks = nil, 0
+		fwCheck = func(bool) ([]string, error) {
+			if checks++; checks > 1 { // after the repair
+				return nil, nil
+			}
+			return c.bad, c.err
+		}
+		err := cmdFWCheck([]string{"--repair"})
+		if got := slices.Contains(calls, "restart"); got != c.repair || slices.Contains(calls, "reboot") || (err != nil) != (c.err != nil && !c.repair) {
+			t.Errorf("%s: %v, systemctl %q; want a repair: %v", c.name, err, calls, c.repair)
+		}
 	}
 }
 

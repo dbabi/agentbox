@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A mapped and locked page stays cached when the kernel is asked to drop it, and the file's other pages go. A direct write
-// drops it all the same, as a thaw of the disk does, and another mlock holds it again (#936).
-func TestMapPage(t *testing.T) {
+// A locked page stays cached when the kernel is asked to drop it, and the file's other pages go. A direct write drops it all
+// the same, as a thaw of the disk does. Another lock holds it again, also once the first one is gone (#936).
+func TestLockPage(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "disk")
 	f, err := os.Create(file)
 	if err != nil {
@@ -49,21 +49,22 @@ func TestMapPage(t *testing.T) {
 	if n, _ := kept(); n != 0 {
 		t.Skipf("%s keeps %d pages that nothing holds", file, n)
 	}
-	m, err := mapPage(file, superOff)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Munmap(m)
-	lock := func() {
+	lock := func() []byte {
 		t.Helper()
-		if err := unix.Mlock(m); err != nil {
+		m, err := lockPage(file, superOff)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return m
+	}
+	held := func() {
+		t.Helper()
 		if n, held := kept(); !held || n > len(all)/pageLen/2 {
 			t.Fatalf("%d pages stay cached, the locked one: %v", n, held)
 		}
 	}
-	lock()
+	first := lock()
+	held()
 	page, err := unix.Mmap(-1, 0, pageLen, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
 	if err != nil {
 		t.Fatal(err)
@@ -81,8 +82,14 @@ func TestMapPage(t *testing.T) {
 	if n, held := kept(); held {
 		t.Fatalf("%d pages stay cached after a direct write, also the one it wrote", n)
 	}
-	lock()
+	m := lock()
+	unix.Munmap(first)
+	held()
 	if string(m[:3]) != "new" {
 		t.Errorf("the held page is %q, want what the disk has", m[:3])
+	}
+	unix.Munmap(m)
+	if n, held := kept(); held {
+		t.Errorf("%d pages stay cached with no lock, also the one that had it", n)
 	}
 }

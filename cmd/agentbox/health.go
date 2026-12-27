@@ -231,7 +231,8 @@ func deadlineOn(entry string) (bool, error) {
 	return env["saved_entry"] == entry || c == entry, nil
 }
 
-// fallBack reboots into the committed generation as the boot deadline does: the trial's one-time boot is used up.
+// fallBack reboots into the committed generation as the boot deadline does: the trial's one-time boot is used up. --force
+// waits for no unit's own stop. On a disk that takes no write, some never end theirs, and nothing they still did is recorded.
 func fallBack() error {
 	if out, err := systemctl("reboot", "--force"); err != nil {
 		return fmt.Errorf("systemctl reboot --force: %v: %s", err, strings.TrimSpace(string(out)))
@@ -262,46 +263,54 @@ func checkDisk() {
 // of it, which the journal on that disk can't keep. /bootpart is a filesystem of its own, so it still takes a write.
 var roMark = "/bootpart/agentbox/readonly-boot"
 
-// checkReadOnly reports whether the box has to restart because its disk turned read-only (#936, §4.1): btrfs does that once
-// a transaction fails, and takes no write before the next boot. That boot alerts. If its disk turns read-only too, within an
-// hour, the box stays up: a broken disk must not keep it restarting, and a person can look at it.
-func checkReadOnly() bool {
+// checkReadOnly reports whether the disk is read-only, and whether the box has to restart for that now (#936, §4.1): btrfs
+// turns it read-only once a transaction fails, and takes no write before the next boot. That boot alerts. The box restarts
+// itself once an hour at most: a disk that is broken leaves a person time to look at it.
+func checkReadOnly() (ro, restart bool) {
 	const title = "agentbox: disk"
 	ro, boot, up, err := healthReads.root()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: not checked if the disk is read-only: %v\n", err)
-		return false
+		return false, false
 	}
-	readOnly = ro
-	mark, _ := os.ReadFile(roMark)
-	last, said, _ := strings.Cut(string(mark), "\n")
+	b, err := os.ReadFile(roMark)
+	last, said, _ := strings.Cut(string(b), "\n")
 	restarted := last != "" && last != boot // else this boot's own restart is still to come
 	switch {
-	case ro && restarted && up < time.Hour:
-		fmt.Fprintln(os.Stderr, "agentbox: ALERT: the disk turned read-only again within an hour, so the box stays up")
-		alert("disk-readonly-again", title, "the box's disk turned read-only again within an hour, so nothing can run. The box stays up as it is: run dmesg on it to see why, then restart it")
+	case ro && up < time.Hour && (restarted || err != nil && !errors.Is(err, os.ErrNotExist)):
+		fmt.Fprintln(os.Stderr, "agentbox: ALERT: the disk turned read-only again within an hour of a restart: the box restarts when the hour is over")
+		alert("disk-readonly-again", title, "the box's disk turned read-only again within an hour of a restart, so nothing can run. The box restarts itself when the hour is over. To see why before that, run dmesg on it")
 	case ro:
 		if err := gens.WriteAtomic(roMark, []byte(boot+"\n"+lastWords()), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "agentbox: ALERT: the disk turned read-only, and the box stays up, since nothing could tell the next boot: %v\n", err)
-			alert("disk-readonly-again", title, "the box's disk turned read-only, and its boot partition takes no write either, so nothing can run. The box stays up as it is: run dmesg on it to see why, then restart it")
-			return false
+			alert("disk-readonly-stays", title, "the box's disk turned read-only, and its boot partition takes no write either, so nothing can run. The box stays up as it is: run dmesg on it to see why, then restart it")
+			return true, false
 		}
 		fmt.Fprintln(os.Stderr, "agentbox: ALERT: the disk turned read-only: the box restarts")
-		return true
-	case restarted && up < time.Hour:
-		if _, err := os.Stat(filepath.Join(alertDir, "disk-readonly")); err != nil {
-			fmt.Fprintf(os.Stderr, "agentbox: ALERT: the disk turned read-only in boot %s, and the box was restarted. The kernel said:\n%s", last, said)
-			auditRecord(map[string]any{"type": "ALERT", "reason": "disk_readonly"})
-		}
-		alert("disk-readonly", title, "the box's disk turned read-only, and the box was restarted. What ran then is lost. journalctl -u agentbox-health.service has what the kernel said")
+		return true, true
 	case restarted:
-		os.Remove(roMark)
+		first, err := reportOnce("disk-readonly "+last, title, "the box's disk turned read-only, and the box was restarted. What ran then is lost. journalctl -u agentbox-health.service has what the kernel said",
+			map[string]any{"type": "ALERT", "reason": "disk_readonly"})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentbox: the disk turned read-only in boot %s, and no alert says so yet: %v\n", last, err)
+			break // the next run tries again
+		}
+		if first {
+			fmt.Fprintf(os.Stderr, "agentbox: ALERT: the disk turned read-only in boot %s, and the box was restarted. The kernel said:\n%s", last, said)
+		}
+		if up >= time.Hour {
+			os.Remove(roMark)
+		}
 	}
-	return false
+	return ro, false
 }
 
 // ended is the kernel's line of a process that it ended for its memory, up to the process's name, and its user's ID.
 var ended = regexp.MustCompile(`^(.* Killed process \d+) \(.*( UID:\d+) `)
+
+// diskSaid is a line that starts as only the kernel's words on a mounted btrfs or on a failed disk request do. A process
+// can choose its name, which starts other lines, but none this long.
+var diskSaid = regexp.MustCompile(`^(\[ *[\d.]+\] )?(BTRFS:? \w+ \(device |[\w/ ]+ error, dev \S+, sector |Buffer I/O error on dev )`)
 
 // lastWords is what the kernel last said of btrfs, of failed disk requests and of processes that it ended for their memory,
 // 40 lines at most. /bootpart is never encrypted, so no line names a process or a file.
@@ -314,7 +323,7 @@ func lastWords() string {
 	for l := range strings.Lines(string(b)) {
 		if m := ended.FindStringSubmatch(l); m != nil {
 			said = append(said, m[1]+m[2]+"\n")
-		} else if strings.Contains(l, "BTRFS") && !strings.Contains(l, "(path: ") || strings.Contains(l, "I/O error") {
+		} else if diskSaid.MatchString(l) && !strings.Contains(l, "(path: ") {
 			said = append(said, l)
 		}
 	}
@@ -343,7 +352,8 @@ func readRoot() (turned bool, boot string, up time.Duration, err error) {
 }
 
 // turnedReadOnly is whether /'s filesystem is read-only while its mount is not. That is the kernel's doing: a person who
-// remounts / read-only, to repair it say, changes both.
+// remounts / read-only, to repair it say, changes both. Through another mount of the disk the kernel refuses that while a
+// file on it is open for writing, as auditd's always is.
 func turnedReadOnly(mountinfo string) (turned bool, err error) {
 	err = errors.New("/proc/self/mountinfo has no /")
 	for l := range strings.Lines(mountinfo) {
