@@ -44,7 +44,8 @@ var errPurgeFailed = errors.New("CACHE_PURGE_FAILED")
 // cachePurge is the admin op cache.purge{agent}: INTENT, the purge, RESULT. It needs no approver signature: it only
 // deletes cached public files. It holds agentMu from its lookup to its RESULT (#402): a purge with the proxy stopped
 // makes the agent's stores again (EnsureStore), so it runs before or after an agent.add, agent.remove or budget.set,
-// never between their steps.
+// never between their steps. Only while a removal stops the last work of its agent, whose stores are gone by then, may the
+// purge of another agent run (stopRemoved).
 func (s *server) cachePurge(r request) reply {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()

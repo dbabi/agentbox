@@ -644,7 +644,7 @@ func TestBudget(t *testing.T) {
 
 // #1013: the first agent in a task's chain pays for its model requests, so what ga sends to gb, and gb then to gc, leaves
 // the shares of those two alone. With ga's share used up such a task gets KEYS_BUDGET{agent} as a task of ga's would, and
-// gb's own go on. After ga's removal its work costs no new agent of the name.
+// gb's own go on.
 func TestSenderPays(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
 	shares := map[string]int64{"ga": Cents(5000), "gb": Cents(5000), "gc": Cents(5000)}

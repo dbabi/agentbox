@@ -52,6 +52,8 @@ func (s *server) agentOp(r request) reply {
 		}
 		limit = v
 	}
+	s.agentOpMu.Lock()
+	defer s.agentOpMu.Unlock()
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
 	// a removal purges through the proxy and has agentbox-git move the repos, and an add of a removed agent's name has
@@ -108,15 +110,14 @@ func (s *server) agentOp(r request) reply {
 		}
 		// the repos move and the tasks' rows go once the OS half has killed the agent's tasks
 		err = errors.Join(lerr, oerr, s.gitRetire(a), s.gateRetire(a))
-		// and so does the spend, once what they sent to other agents has ended too: none of it reserves after it. Last, as
-		// the lock is free meanwhile
-		if old, serr := s.stopRemoved(name); serr != nil {
+		// and the spend moves once what they sent to other agents has ended too, so none of it reserves after it
+		if serr := s.stopRemoved(a); serr != nil {
 			err = errors.Join(err, serr)
-		} else if old.N != 0 { // else a new agent has the name, whose add did this
-			s.keysRetire(old)
+		} else {
+			s.keysRetire(a)
 		}
 	}
-	if err == nil {
+	if a.N != 0 { // also when a step after the row failed
 		s.refreshShares() // §6.3: the day shares are recomputed at agent.add and agent.remove
 	}
 	if err == nil && r.Op == "agent.add" && s.tasks != nil {
@@ -272,8 +273,11 @@ func (s *server) gateRetire(a accounts.Agent) error {
 // stopped; then agentbox-keys, agentbox-git and agentboxd retire its spend, move its repos and end its tasks if its removal
 // could not. An active agent of the name is a rerun that repairs it, so nothing of its own goes.
 func (s *server) leftovers(name string) error {
-	old, err := s.stopRemoved(name) // first: the lock is free meanwhile
+	old, err := s.removedOf(name)
 	if err != nil || old.N == 0 {
+		return err
+	}
+	if err := s.stopRemoved(old); err != nil {
 		return err
 	}
 	for _, f := range listFiles(name) {
@@ -294,21 +298,20 @@ func (s *server) leftovers(name string) error {
 	return errors.Join(s.gitRetire(old), s.gateRetire(old))
 }
 
-// stopRemoved is removedOf once nothing of that agent runs any more: its own tasks, whose units the OS half has ended, then
-// the work that they sent to other agents, which would go on under its name, with the day share and the allowlist of the next
-// agent that takes it (#1013). The caller holds agentMu. It is free during each stop, as the start that a stop waits for may
-// wait for it (podmanReset), so the name may have a new agent afterwards.
-func (s *server) stopRemoved(name string) (accounts.Agent, error) {
+// stopRemoved ends what still runs of removed agent a: its own tasks, whose units the OS half has ended, then the work that
+// they sent to other agents, which would go on under its name, with the day share and the allowlist of the next agent that
+// takes it (#1013). The caller holds agentOpMu, so no agent takes the name meanwhile, and agentMu, which is free during each
+// stop: the start that a stop waits for may wait for it (podmanReset).
+func (s *server) stopRemoved(a accounts.Agent) error {
+	if s.tasks == nil {
+		return nil
+	}
 	for {
-		old, err := s.removedOf(name)
-		if err != nil || old.N == 0 || s.tasks == nil {
-			return old, err
-		}
 		var task, reason string
-		err = s.db.QueryRow(`SELECT task, iif(agent=?1, 'failed', 'parent_stopped') FROM task_registry WHERE ended_at IS NULL
-			AND (agent=?1 OR EXISTS(SELECT 1 FROM json_each(chain) WHERE value='agent:'||?1)) ORDER BY agent<>?1 LIMIT 1`, name).Scan(&task, &reason)
+		err := s.db.QueryRow(`SELECT task, iif(agent=?1, 'failed', 'parent_stopped') FROM task_registry WHERE ended_at IS NULL
+			AND (agent=?1 OR EXISTS(SELECT 1 FROM json_each(chain) WHERE value='agent:'||?1)) ORDER BY agent<>?1 LIMIT 1`, a.Name).Scan(&task, &reason)
 		if errors.Is(err, sql.ErrNoRows) {
-			return old, nil
+			return nil
 		}
 		if err == nil {
 			s.agentMu.Unlock()
@@ -319,7 +322,7 @@ func (s *server) stopRemoved(name string) (accounts.Agent, error) {
 			}
 			err = fmt.Errorf("task %s: %v", task, rep["reason"])
 		}
-		return accounts.Agent{}, fmt.Errorf("work of %s#%d still runs: %v; the next agent add %s stops it first, and is refused while it can't", name, old.N, err, name)
+		return fmt.Errorf("work of %s#%d still runs: %v; the next agent add %s stops it first, and is refused while it can't", a.Name, a.N, err, a.Name)
 	}
 }
 
