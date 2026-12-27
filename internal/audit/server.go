@@ -996,6 +996,11 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 		if len(moved) > 0 {
 			return Reply{Code: CodeStale, Detail: "taint_moved", Moved: moved}, nil, nil
 		}
+		if why, err := boundIntent(tx, r); err != nil {
+			return Reply{}, nil, err
+		} else if why != "" {
+			return bad(why)
+		}
 		var target, content string
 		switch r.Name {
 		case "taint.clear":

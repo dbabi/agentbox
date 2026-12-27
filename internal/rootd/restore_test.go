@@ -261,7 +261,7 @@ func (u *undoRig) block() string {
 }
 
 // taintOf is subject's taint and epoch in auditd, through a view that holds it.
-func (u *undoRig) taintOf(t *testing.T, subject string) taintSubject {
+func (u *undoRig) taintOf(t *testing.T, subject string) ops.TaintRow {
 	t.Helper()
 	const holder = "task:task_00000000000000000000VIEW00"
 	if err := u.s.audit(map[string]any{"type": "SUBJECT_ADD", "task": holder, "subject": subject}); err != nil {
@@ -276,7 +276,7 @@ func (u *undoRig) taintOf(t *testing.T, subject string) taintSubject {
 		}
 	}
 	t.Fatalf("taint.get: %v", err)
-	return taintSubject{}
+	return ops.TaintRow{}
 }
 
 // digest is the tree digest of the workspace now.

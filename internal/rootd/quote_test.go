@@ -138,11 +138,12 @@ func TestQuoteItems(t *testing.T) {
 	if rows != 0 || denials != 0 || len(g.calls) != calls || strings.Contains(g.acts(), `"INTENT"`) || strings.Contains(g.chain(), `"type":"DENY"`) {
 		t.Fatalf("quotes made %d rows and %d task_denials, called agentbox-git %d times, or wrote an INTENT or DENY: %s", rows, denials, len(g.calls)-calls, g.chain())
 	}
-	// tainted: every ask is tainted, with the taint view; a Run stays one
+	// tainted, and with it the workspace that the task writes: every ask is tainted, with the taint view; a Run stays one
+	g.s.audit(map[string]any{"type": "WRITER_ADD", "holder": "task:" + g.task, "workspace": undoWS})
 	g.s.audit(map[string]any{"type": "TAINT", "subject": "task:" + g.task, "source": "test"})
 	r := g.quoted(t, g.task, []any{it("gh.pr.comment", map[string]any{"remote": "origin", "number": 7, "body": "b"}), it("repo.create", map[string]any{"name": "lib"}),
 		it("file.write", map[string]any{"path": "/srv/claude/x", "content": "c"})})
-	if r.Items[0].Reason != "tainted" || r.Items[1] != (ops.QuoteItem{Cost: "run", Exact: true}) || !r.Taint.Tainted || r.Taint.WorkspaceBound {
+	if r.Items[0].Reason != "tainted" || r.Items[1] != (ops.QuoteItem{Cost: "run", Exact: true}) || r.Taint != (ops.Taint{Tainted: true, WorkspaceBound: true}) {
 		t.Fatalf("tainted: %+v", r)
 	}
 	// file.write's own executor: its quote reads no /srv file, so its price is a creation's, CLI only, and not exact (#28)

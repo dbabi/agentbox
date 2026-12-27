@@ -76,7 +76,7 @@ func (s *server) batch(row taskRow, args map[string]any, cedar cedarOutcome, dig
 	if set := s.policy.Load(); set == nil || digest != set.Digest() {
 		return deny(floor(ops.Busy, "", name), "floor.policy_digest") // the members too: one set decided them (#348)
 	}
-	tainted, epochs, err := s.effectiveTaint(row.task)
+	taint, epochs, err := s.taintView(row)
 	if err != nil {
 		log.Printf("ask.batch task %s: taint.get: %v", row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", name), "audit.no_taint")
@@ -84,9 +84,9 @@ func (s *server) batch(row taskRow, args map[string]any, cedar cedarOutcome, dig
 	if !sameEpochs(epochs, cedar.epochs) {
 		return deny(floor(ops.Busy, "", name), "floor.taint_moved") // the members too: they read agentboxd's taint (#639)
 	}
-	adm, rep := s.admit(row, args, cedar, members, tainted)
+	adm, rep := s.admit(row, args, cedar, members, taint.Tainted)
 	if rep == nil {
-		rep = s.batchAsk(row, adm, tainted, epochs, digest)
+		rep = s.batchAsk(row, adm, taint, epochs, digest)
 	}
 	d, _ := rep["denial"].(ops.Denial)
 	if d.Code == ops.NeedsSignature.String() {
@@ -242,7 +242,7 @@ type batchMember struct {
 // expired, each member's match key again (an open row is batch_member_open, a human's denial ASK_DENIED) and the caps of
 // one ask of len(members) reviewed ops, the task's 1 open batch among them (askCaps). The batch uses 1 of the task's
 // budget and sends one ntfy alert. A budgets.toml that doesn't parse is BUSY; with no audit head there is no row.
-func (s *server) batchAsk(row taskRow, adm admission, tainted bool, epochs map[string]int64, policy string) reply {
+func (s *server) batchAsk(row taskRow, adm admission, taint ops.Taint, epochs map[string]int64, policy string) reply {
 	const name = "ask.batch"
 	o, _ := ops.Lookup(name)
 	bud, err := budgets.Read(s.budgetsPath())
@@ -300,10 +300,10 @@ func (s *server) batchAsk(row taskRow, adm admission, tainted bool, epochs map[s
 		return deny(floor(ops.EffectFailed, "", name), "floor.db")
 	}
 	log.Printf("pending %s: %s %s of %d members %v by task %s (agent %s), tainted %v, expires %s", b.id, name, adm.shape, len(b.ids), b.ids, row.task,
-		row.agent, tainted, time.UnixMilli(b.own.expiresAt).UTC().Format(time.RFC3339))
+		row.agent, taint.Tainted, time.UnixMilli(b.own.expiresAt).UTC().Format(time.RFC3339))
 	// a fixed template from P only, as a single's (§5.4 phone flow step 1)
 	notified := s.notify(b.id, "agentbox: ask from "+row.agent, name+" by task "+row.task+" waits for a human: agentbox approve "+b.id)
-	return needsSig(name, b.id, tainted, b.own.expiresAt, notified, left, "")
+	return needsSig(name, b.id, taint, b.own.expiresAt, notified, left, "")
 }
 
 // batchRows is one batch as insertBatch stores it: the batch row's id and kind (ask, or free for a re-pend, §5.4),

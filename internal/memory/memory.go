@@ -164,12 +164,13 @@ func (s *Store) Close() error {
 }
 
 // Used is what the limits on a write count: the facts that its task has stored, those of its author and the first agent of
-// its chain, with the bytes of their titles and bodies, and the bytes of the file in use. A fact counts in every state.
-type Used struct{ Task, Rows, Bytes, File int64 }
+// its chain, with the bytes of their titles and bodies, and the bytes of the file in use. A fact counts in every state. Bound
+// is the facts with the binding that the write would have (§8): the active ones, also if they have expired, and the forgotten.
+type Used struct{ Task, Rows, Bytes, File, Bound int64 }
 
 // Limits are those that count for more than the task. Rows and Bytes hold for the pair of author and first agent, so work
-// that another agent sent uses up a count of its own.
-type Limits struct{ Rows, Bytes, File int64 }
+// that another agent sent uses up a count of its own. Bound holds for one epoch of a workspace, whoever writes.
+type Limits struct{ Rows, Bytes, File, Bound int64 }
 
 // Cap is a limit that one more fact would pass: a what of CAP_REACHED, and its number.
 type Cap struct {
@@ -194,24 +195,34 @@ func (u Used) Cap(size int, l *Limits) *Cap {
 	return nil
 }
 
-// Used counts for a write by task, one of author with the first agent first in its chain.
-func (s *Store) Used(author, first, task string) (Used, error) {
+// ofEpoch is the condition of a fact that counts for the epoch :epoch of a workspace.
+const ofEpoch = `ws_subject = :ws AND ws_epoch = :epoch AND state <> 'quarantined'`
+
+// Used counts for a write by task, one of author with the first agent first in its chain, that would be bound to workspace at
+// epoch, or to nothing.
+func (s *Store) Used(author, first, task, workspace string, epoch int64) (Used, error) {
 	db, done, err := s.use()
 	if err != nil {
 		return Used{}, err
 	}
 	defer done()
-	return used(db.Read(), author, first, task)
+	return used(db.Read(), author, first, task, workspace, epoch)
 }
 
-func used(q bus.Row, author, first, task string) (u Used, err error) {
+func used(q bus.Row, author, first, task, workspace string, epoch int64) (u Used, err error) {
 	if u.File, err = bus.InUse(q); err != nil {
+		return u, err
+	}
+	if err = q.QueryRow(`SELECT count(*) FROM facts WHERE `+ofEpoch, sql.Named("ws", workspace), sql.Named("epoch", epoch)).Scan(&u.Bound); err != nil {
 		return u, err
 	}
 	err = q.QueryRow(`SELECT count(*), coalesce(sum(octet_length(title) + octet_length(body)), 0), coalesce(sum(json_extract(meta, '$.task') = ?), 0)
 		FROM facts WHERE author = ? AND first = ?`, task, author, first).Scan(&u.Rows, &u.Bytes, &u.Task)
 	return u, err
 }
+
+// ErrNoPlace is Put's answer for a fact whose binding l.Bound others have already.
+var ErrNoPlace = errors.New("the epoch has no place for one more bound fact")
 
 // Put stores f as the newest fact, unless it would pass a limit: then it stores nothing and returns that. It counts again,
 // because two tasks of one agent can write at once.
@@ -227,12 +238,15 @@ func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
 	}
 	var full *Cap
 	err = db.Write(context.Background(), func(tx *sql.Tx) error {
-		u, err := used(tx, f.Author, f.First, f.Meta.Task)
+		u, err := used(tx, f.Author, f.First, f.Meta.Task, f.BoundTo, f.BoundEpoch)
 		if err != nil {
 			return err
 		}
 		if full = u.Cap(len(f.Title)+len(f.Body), &l); full != nil {
 			return nil
+		}
+		if f.Bound() && u.Bound >= l.Bound {
+			return ErrNoPlace
 		}
 		_, err = tx.Exec(`INSERT INTO facts(id, scope, state, taint, author, first, approved_by, expires_at, title, body, meta, created_at, changed_at,
 			ws_subject, ws_epoch) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,0),?,?,?,?,?,nullif(?,''),?)`,
@@ -277,19 +291,71 @@ func (s *Store) Holds(op string) (held bool, err error) {
 	return held, err
 }
 
-// Sweep deletes each fact that was quarantined or forgotten, or that expired, more than ops.KeepFactDays before now. It
-// leaves those with a binding. bus.DB.Sweep says when a sweep deletes nothing. The log is emptied all the same: an earlier
-// clean-up may have found a read in its way.
-func (s *Store) Sweep(now time.Time) error {
+// Workspaces are those that a fact is bound to, or with active those that an active fact is. With an id only that fact counts.
+func (s *Store) Workspaces(active bool, id string) (all []string, err error) {
+	db, done, err := s.use()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	rows, err := db.Read().Query(`SELECT DISTINCT ws_subject FROM facts WHERE ws_epoch IS NOT NULL AND (state = 'active' OR NOT :active)
+		AND :id IN ('', id) ORDER BY ws_subject`, sql.Named("active", active), sql.Named("id", id))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var w string
+		if err := rows.Scan(&w); err != nil {
+			return nil, err
+		}
+		all = append(all, w)
+	}
+	return all, rows.Err()
+}
+
+// over is the condition of an active fact whose epoch ended before :epoch, the one that its workspace has now. A fact of a later
+// epoch isn't over: the caller's epoch is old then.
+const over = `state = 'active' AND ws_subject = :ws AND ws_epoch < :epoch`
+
+// End puts each fact that is bound to an epoch of workspace before epoch, and still active, into quarantine at now (§8). It keeps
+// its binding. Most of the time there is none, and then End writes nothing.
+func (s *Store) End(workspace string, epoch int64, now time.Time) error {
+	db, done, err := s.use()
+	if err != nil {
+		return err
+	}
+	defer done()
+	args := []any{sql.Named("ws", workspace), sql.Named("epoch", epoch)}
+	var some bool
+	if err := db.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE `+over+`)`, args...).Scan(&some); err != nil || !some {
+		return err
+	}
+	return db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE facts SET state = 'quarantined', changed_at = :now_ms WHERE `+over, append(args, sql.Named("now_ms", now.UnixMilli()))...)
+		return err
+	})
+}
+
+// Sweep deletes each fact that was quarantined or forgotten, or that expired, more than ops.KeepFactDays before now. One with a
+// binding goes only once its epoch has ended, by the present ones of the workspaces in epochs, and its expiry doesn't count:
+// what a task has left for others of its workspace stays there for a person to see. bus.DB.Sweep says when a sweep deletes
+// nothing. The log is emptied all the same: an earlier clean-up may have found a read in its way.
+func (s *Store) Sweep(now time.Time, epochs map[string]int64) error {
 	db, done, err := s.use()
 	if err != nil {
 		return err
 	}
 	defer done()
 	defer empty(db)
+	present, err := json.Marshal(epochs)
+	if err != nil {
+		return err
+	}
 	return drop(func(f func(*sql.Tx) error) error { return db.Sweep(now, f) },
-		`ws_epoch IS NULL AND (expires_at < :old OR state <> 'active' AND changed_at < :old)`,
-		sql.Named("old", now.Add(-ops.KeepFactDays*24*time.Hour).UnixMilli()))
+		`(ws_epoch IS NULL AND expires_at < :old OR state <> 'active' AND changed_at < :old
+			AND (ws_epoch IS NULL OR ws_epoch < (SELECT value FROM json_each(:epochs) WHERE key = ws_subject)))`,
+		sql.Named("old", now.Add(-ops.KeepFactDays*24*time.Hour).UnixMilli()), sql.Named("epochs", string(present)))
 }
 
 // Retire deletes the facts in the scope of a removed agent: its own, and those that others sent to its name. executor is

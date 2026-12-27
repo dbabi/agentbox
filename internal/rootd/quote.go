@@ -37,7 +37,7 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 	case cedar.v == verdictAsk:
 		return deny(floor(ops.FloorNever, "never_available", name), "floor.cedar_read_ask") // a Read never asks
 	}
-	tainted, epochs, err := s.effectiveTaint(row.task)
+	taint, epochs, err := s.taintView(row)
 	if err != nil {
 		log.Printf("ask.quote task %s: taint.get: %v", row.task, err)
 		return deny(floor(ops.AuditUnavailable, "", name), "audit.no_taint")
@@ -48,7 +48,7 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 	// a clean task's workspace at epoch 0 was never tainted, cleared or restored, so every snapshot of it is clean, and
 	// its restore asks on the phone too (#30)
 	e, held := epochs[accounts.WorkspaceSubject(row.agent, row.uid)]
-	fresh := !tainted && held && e == 0
+	fresh := !taint.Tainted && held && e == 0
 	ms, _ := args["ops"].([]any)
 	now := s.clock().UnixMilli()
 	ps := make([]priced, len(ms))
@@ -56,14 +56,14 @@ func (s *server) quote(row taskRow, args map[string]any, cedar cedarOutcome, dig
 		mm, _ := m.(map[string]any)
 		n, _ := mm["name"].(string)
 		a, _ := mm["args"].(map[string]any)
-		ps[i] = s.quoteItem(row, n, a, items[i], tainted, fresh, now)
+		ps[i] = s.quoteItem(row, n, a, items[i], taint.Tainted, fresh, now)
 	}
 	asks, _, err := shownAsks(s.db, row.task, now)
 	if err != nil {
 		log.Printf("ask.quote task %s: its asks: %v", row.task, err)
 		return deny(floor(ops.EffectFailed, "", name), "floor.db")
 	}
-	res := ops.QuoteReply{Items: make([]ops.QuoteItem, len(ps)), Asks: asks, Taint: *taintView(tainted, nil)}
+	res := ops.QuoteReply{Items: make([]ops.QuoteItem, len(ps)), Asks: asks, Taint: taint}
 	if len(ms) >= 2 {
 		res.Batch = batchView(asks, ms, ps)
 	}

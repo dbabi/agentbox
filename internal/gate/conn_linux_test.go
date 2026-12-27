@@ -19,6 +19,7 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/broker"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/proxy"
 	"golang.org/x/sys/unix"
@@ -239,6 +240,44 @@ func TestAcceptRetry(t *testing.T) {
 	l.Close()
 	if err := <-errc; !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("ServeControl returned %v, want the listener closed", err)
+	}
+}
+
+// #958, #961: rootd hangs up when it gives up on a decision and when it dies, and a decision that had no turn by then doesn't take
+// place. It does for a rootd that only has no more to send.
+func TestFactHungUp(t *testing.T) {
+	r := newMemRig(t)
+	l, p := listen(t)
+	for _, c := range []struct {
+		name string
+		then func(*net.UnixConn) error
+		want string
+	}{
+		{"waits", func(*net.UnixConn) error { return nil }, memory.Active},
+		{"half-closes", (*net.UnixConn).CloseWrite, memory.Active},
+		{"hangs up", (*net.UnixConn).Close, memory.Quarantined},
+	} {
+		f, rootd := r.put(t), dial(t, p).(*net.UnixConn)
+		line, err := json.Marshal(with(decision(f), "call", "memory.release"))
+		if err == nil {
+			_, err = rootd.Write(append(line, '\n'))
+		}
+		conn, aerr := l.Accept()
+		if err = errors.Join(err, aerr, c.then(rootd)); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); defer conn.Close(); r.s.fromRootd(conn.(*net.UnixConn)) }()
+		if c.want == memory.Active {
+			if rep, err := bufio.NewReader(rootd).ReadString('\n'); rep != `{"ok":true,"state":"active"}`+"\n" {
+				t.Errorf("rootd asks for a release and %s: the answer %q, %v", c.name, rep, err)
+			}
+			rootd.Close()
+		}
+		<-done
+		if got := r.row(t, f.ID)["state"]; got != c.want {
+			t.Errorf("rootd asks for a release and %s: the fact is %v, want %s", c.name, got, c.want)
+		}
 	}
 }
 

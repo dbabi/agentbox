@@ -673,6 +673,13 @@ func TestPrepareText(t *testing.T) {
 	}
 }
 
+// §4.2 (#961): a session gets no socket of agentboxd's, so it stores no fact, and the token scan after it has none to read.
+func TestAttachSockets(t *testing.T) {
+	if want := []string{"proxy", "keys"}; !slices.Equal(Svcs, want) {
+		t.Errorf("a session gets the sockets of %q, not only %q: with a gate socket it can write facts, so first make the scan after an attach read them", Svcs, want)
+	}
+}
+
 // The session container gets a task's hardening (§4.2), its OOMPolicy=kill included (#218 R222), and session-home in
 // place of the tmpfs HOME, as ag-<agent>.
 func TestPodmanArgv(t *testing.T) {

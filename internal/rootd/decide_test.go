@@ -247,7 +247,7 @@ func TestLabelClause(t *testing.T) {
 			g.alerts = nil
 			g.mu.Unlock()
 			id := ids.New(ids.Pending)
-			rep := g.s.submit(o, row, id, binding{args: raw(p.Args), bound: raw(p.Bound)}, false, map[string]int64{"task:" + task: 0}, "always",
+			rep := g.s.submit(o, row, id, binding{args: raw(p.Args), bound: raw(p.Bound)}, ops.Taint{}, map[string]int64{"task:" + task: 0}, "always",
 				g.s.policyDigest(), l)
 			d, ok := rep["denial"].(ops.Denial)
 			if !ok || d.Code != "NEEDS_SIGNATURE" || d.ID != id {

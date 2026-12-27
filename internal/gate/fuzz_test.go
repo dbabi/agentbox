@@ -44,10 +44,11 @@ func quietLog(f *testing.F) {
 // (#292), three with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
 // a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches the handler of a
 // write. The row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld. The ops on memory run on a
-// real memory.db (#34), and the reply line says how auditd answers: c, the task is clean; t, it is tainted; n, it is clean, but
-// no record is ACKed; and anything else, there is no auditd. The one fact that a write or a forget changes is what the task
-// was told. A read gives only active facts of its scope, and a tainted one only to a task that is tainted by then; one without
-// a query gives all of them.
+// real memory.db (#34), and the reply line says how auditd answers: c, the task is clean; t, it is tainted; b, so is its
+// workspace, which binds its facts (#961); n, it is clean, but no record is ACKed; and anything else, there is no auditd. The one
+// fact that a write or a forget changes is what the task was told, and an answer with bound: true has a row with this binding. A
+// read gives only active facts of its scope, a tainted one only to a task that is tainted by then, and a bound one only to a task
+// in that workspace; one without a query gives all of them.
 func FuzzCall(f *testing.F) {
 	quietLog(f)
 	var fwd map[string]any
@@ -73,7 +74,12 @@ func FuzzCall(f *testing.F) {
 	f.Cleanup(func() { facts.Close() })
 	auditd := func() byte { return append(bytes.Clone(reply), 0)[0] }
 	marked := false // T1 is, by its own reads
+	home := accounts.WorkspaceSubject("claude", int(tk.uid))
 	s.TaintGet = func(holder string) ([]byte, error) {
+		if auditd() == 'b' {
+			return fmt.Appendf(nil, `{"ok":true,"view":{"holder":%q,"subjects":[{"subject":%[1]q,"tainted":false,"epoch":1},{"subject":%q,"tainted":true,"epoch":7,"since":%d}],"writers":[{"holder":%[1]q,"kind":"task","workspace":%[2]q}]}}`,
+				holder, home, time.Now().UnixMilli()), nil
+		}
 		if !strings.ContainsRune("ctn", rune(auditd())) {
 			return nil, audit.ErrNotSent
 		}
@@ -84,13 +90,13 @@ func FuzzCall(f *testing.F) {
 		if rec["type"] == "PAD_OVERRUN" { // it leaves on its own, on a slow host while the next case runs
 			return nil
 		}
-		if auditd() != 'c' && auditd() != 't' {
+		if !strings.ContainsRune("ctb", rune(auditd())) {
 			return audit.ErrNotSent
 		}
 		marked = marked || rec["type"] == "READ_INTENT"
 		return nil
 	}
-	const mine, site, waits = "fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002", "fact_01JF0000000000000000000003"
+	const mine, site, waits, note = "fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002", "fact_01JF0000000000000000000003", "fact_01JF0000000000000000000004"
 	me := executor("claude", tk.uid)
 	tk.canary = canary.Prefix + strings.Repeat("a", canary.Len-len(canary.Prefix)-2) + "AA"
 	defer func(d time.Duration) { canaryWait = d }(canaryWait)
@@ -124,9 +130,9 @@ func FuzzCall(f *testing.F) {
 		}, handle(func(c *ownCall) (any, *ops.Denial) { res, d := forward(c); return res, d })},
 		"memory.write": {lookups["memory.write"], handle(own["memory.write"])}, "memory.read": {lookups["memory.read"], handle(own["memory.read"])},
 		"memory.forget": {lookups["memory.forget"], handle(own["memory.forget"])}})
-	// stored is each fact, as id: state, taint and scope
+	// stored is each fact, as id: state, taint, scope and what it is bound to
 	stored := func(t testing.TB) map[string]string {
-		rows, err := facts.Read().Query(`SELECT id, state || ' ' || taint || ' ' || scope FROM facts`)
+		rows, err := facts.Read().Query(`SELECT id, state || ' ' || taint || ' ' || scope || coalesce(' ' || ws_subject || ' ' || ws_epoch, '') FROM facts`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,23 +147,25 @@ func FuzzCall(f *testing.F) {
 		}
 		return out
 	}
-	begin := map[string]string{mine: "active 0 agent/" + me, site: "active 1 project/site", waits: "quarantined 1 agent/" + me}
+	tied := " 1 agent/" + me + " " + home + " 7" // a bound fact, behind its state
+	begin := map[string]string{mine: "active 0 agent/" + me, site: "active 1 project/site", waits: "quarantined 1 agent/" + me, note: "active" + tied}
 	run := func(t testing.TB, line, rep []byte) []byte {
 		if stops != nil { // the last line ended the row
 			exec(t, s, `UPDATE tasks SET state = 'working', ended_at = NULL, result = NULL, result_taint = 0 WHERE id = 'T1'`)
 		}
 		if !maps.Equal(stored(t), begin) { // the last line changed one
 			if err := facts.Write(context.Background(), func(tx *sql.Tx) error {
-				_, err := tx.Exec(`DELETE FROM facts; INSERT INTO facts(id, scope, state, taint, author, first, approved_by, title, body, meta, created_at, changed_at) VALUES
-					(?1, 'agent/' || ?4, 'active', 0, ?4, 'claude', NULL, 'mine', 'a kestrel', '{}', 1800000000000, 1800000000000),
-					(?2, 'project/site', 'active', 1, 'codex#2', 'codex', 'boxadmin:ssh', 'site', 'a kestrel', '{}', 1800000000000, 1800000000000),
-					(?3, 'agent/' || ?4, 'quarantined', 1, ?4, 'claude', NULL, 'waits', 'a kestrel', '{}', 1800000000000, 1800000000000)`, mine, site, waits, me)
+				_, err := tx.Exec(`DELETE FROM facts; INSERT INTO facts(id, scope, state, taint, author, first, approved_by, title, body, meta, created_at, changed_at, ws_subject, ws_epoch) VALUES
+					(?1, 'agent/' || ?4, 'active', 0, ?4, 'claude', NULL, 'mine', 'a kestrel', '{}', 1800000000000, 1800000000000, NULL, NULL),
+					(?2, 'project/site', 'active', 1, 'codex#2', 'codex', 'boxadmin:ssh', 'site', 'a kestrel', '{}', 1800000000000, 1800000000000, NULL, NULL),
+					(?3, 'agent/' || ?4, 'quarantined', 1, ?4, 'claude', NULL, 'waits', 'a kestrel', '{}', 1800000000000, 1800000000000, NULL, NULL),
+					(?5, 'agent/' || ?4, 'active', 1, ?4, 'claude', NULL, 'note', 'a kestrel', '{}', 1800000000000, 1800000000000, ?6, 7)`, mine, site, waits, me, note, home)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		fwd, stops, reply, tk.probed, ran, marked = nil, nil, rep, false, false, len(rep) > 0 && rep[0] == 't'
+		fwd, stops, reply, tk.probed, ran, marked = nil, nil, rep, false, false, len(rep) > 0 && (rep[0] == 't' || rep[0] == 'b')
 		tk.struck.Store(false) // the last line can have held the canary
 		return s.call(tk, line)
 	}
@@ -242,11 +250,23 @@ func FuzzCall(f *testing.F) {
 		{"memory.forget", `{"factId":"` + mine + `"}`, "t", "DENIED_POLICY cedar"},
 		{"memory.forget", `{"factId":"` + waits + `"}`, "c", "NOT_FOUND_OR_NOT_OWNED gate"},
 		{"ask.quote", `{"ops":[{"name":"memory.write","args":{}},{"name":"memory.forget","args":{"factId":"` + site + `"}},{"name":"memory.forget","args":{"factId":"` + mine + `"}}]}`, "c", ""},
+		// #961: the same in a tainted workspace
+		{"memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`, "b", "ok"},
+		{"memory.write", `{"scope":"project/site","title":"t","body":"b"}`, "b", "MEMORY_QUARANTINED gate"},
+		{"memory.read", `{"scope":"agent/claude"}`, "b", "ok"},
+		{"memory.forget", `{"factId":"` + note + `"}`, "b", "ok"},
+		{"memory.forget", `{"factId":"` + note + `"}`, "t", "NOT_FOUND_OR_NOT_OWNED gate"},
+		{"memory.forget", `{"factId":"` + mine + `"}`, "b", "DENIED_POLICY cedar"},
+		{"ask.quote", `{"ops":[{"name":"memory.write","args":{}},{"name":"memory.forget","args":{"factId":"` + note + `"}}]}`, "b", ""},
 	} {
 		line := []byte(req(c.op, c.params))
 		var r rpcRep
-		if err := json.Unmarshal(run(f, line, []byte(c.rep)), &r); err != nil || c.want != "" && said(r) != c.want {
+		out := run(f, line, []byte(c.rep))
+		if err := json.Unmarshal(out, &r); err != nil || c.want != "" && said(r) != c.want {
 			f.Fatalf("the seed %s: %s (%v), want %s", line, said(r), err, c.want)
+		}
+		if c.op == "memory.write" && c.want == "ok" && bytes.Contains(out, []byte(`"bound":true`)) != (c.rep == "b") {
+			f.Fatalf("the seed %s with %s: %s", line, c.rep, out)
 		}
 		f.Add(line, []byte(c.rep))
 	}
@@ -295,23 +315,28 @@ func FuzzCall(f *testing.F) {
 				changed += v + " is gone; "
 			}
 		}
-		wrote := map[string]string{"memory.write": " -> active 0 agent/" + me + "; ", "memory.forget": "active 0 agent/" + me + " -> forgotten 0 agent/" + me + "; "}[q.Method]
+		var got struct {
+			Result struct {
+				Bound bool
+				Facts []struct {
+					ID             string
+					Tainted, Bound bool
+				}
+			}
+		}
+		json.Unmarshal(r.Result, &got)
+		as := " 0 agent/" + me
+		if auditd() == 'b' {
+			as = tied
+		}
+		wrote := map[string]string{"memory.write": " -> active" + as + "; ", "memory.forget": "active" + as + " -> forgotten" + as + "; "}[q.Method]
 		switch {
-		case r.Result != nil && wrote != "" && changed == wrote, changed == "" && code != "MEMORY_QUARANTINED" && (r.Result == nil || wrote == ""):
-		case q.Method == "memory.write" && code == "MEMORY_QUARANTINED" && strings.HasPrefix(changed, " -> quarantined ") && strings.Count(changed, ";") == 1:
+		case r.Result != nil && wrote != "" && changed == wrote && got.Result.Bound == (q.Method == "memory.write" && as == tied), changed == "" && code != "MEMORY_QUARANTINED" && (r.Result == nil || wrote == ""):
+		case q.Method == "memory.write" && code == "MEMORY_QUARANTINED" && strings.HasPrefix(changed, " -> quarantined ") && strings.Count(changed, ";") == 1 && !strings.Contains(changed, home):
 		default:
 			t.Fatalf("%s with %s: the task got %s, and the facts changed: %s", line, rep, out, changed)
 		}
 		if r.Result != nil && q.Method == "memory.read" {
-			var got struct {
-				Result struct {
-					Facts []struct {
-						ID      string
-						Tainted bool
-					}
-				}
-			}
-			json.Unmarshal(r.Result, &got)
 			o, _ := ops.Lookup("memory.read")
 			sent, _ := o.ValidateArgs(q.Params)
 			scope := sent["scope"].(string)
@@ -319,14 +344,14 @@ func FuzzCall(f *testing.F) {
 				scope = "agent/" + me
 			}
 			raise, _ := sent["raise"].(bool)
-			due := map[string]bool{}  // what the read may give, and whether it is tainted
-			taints := auditd() == 't' // whether the task is tainted after it
+			due := map[string]bool{}                     // what the read may give, and whether it is tainted
+			taints := auditd() == 't' || auditd() == 'b' // whether the task is tainted after it
 			for id, v := range is {
-				if v == "active 0 "+scope || (raise || auditd() == 't') && v == "active 1 "+scope {
-					due[id] = v == "active 1 "+scope
-					taints = taints || due[id]
+				if v == "active 0 "+scope || (raise || taints) && v == "active 1 "+scope || auditd() == 'b' && scope == "agent/"+me && v == "active"+tied {
+					due[id] = v != "active 0 "+scope
 				}
 			}
+			taints = taints || slices.Contains(slices.Collect(maps.Values(due)), true)
 			query, _ := sent["query"].(string)
 			match, _ := memory.Match(query)
 			all := match == "" || slices.Contains(strings.Split(match, " OR "), `"kestrel"`) // each fact has that word
@@ -334,7 +359,7 @@ func FuzzCall(f *testing.F) {
 				t.Fatalf("%s with %s gives %s, want %v, and the task is tainted: %v, want %v", line, rep, out, due, marked, taints)
 			}
 			for _, g := range got.Result.Facts {
-				if tainted, ok := due[g.ID]; !ok || g.Tainted != tainted {
+				if tainted, ok := due[g.ID]; !ok || g.Tainted != tainted || g.Bound != (is[g.ID] == "active"+tied) {
 					t.Fatalf("%s with %s gives %s, which is %q, with the reader tainted: %v", line, rep, g.ID, is[g.ID], marked)
 				}
 			}

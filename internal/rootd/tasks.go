@@ -207,17 +207,15 @@ type tasks struct {
 }
 
 type auditReply struct {
-	OK   bool `json:"ok"`
-	View *struct {
-		Subjects []taintSubject `json:"subjects"`
-	} `json:"view"`
-	Subject *taintSubject `json:"subject"` // taint.subject
+	OK      bool          `json:"ok"`
+	View    *auditView    `json:"view"`
+	Subject *ops.TaintRow `json:"subject"` // taint.subject
 }
 
-type taintSubject struct {
-	Subject string `json:"subject"`
-	Tainted bool   `json:"tainted"`
-	Epoch   int64  `json:"epoch"`
+// auditView is auditd's answer to a taint.get: the subjects of the holder's set, and the workspaces that it writes.
+type auditView struct {
+	Subjects []ops.TaintRow `json:"subjects"`
+	Writers  []ops.Writer   `json:"writers"`
 }
 
 var errSnapshot = errors.New("task-start snapshot")
@@ -665,22 +663,37 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 // auditd's taint.get. tainted is whether any subject of its set is tainted, and epochs is the {subject: epoch} map an
 // INTENT binds. It serves the task start, every floor check and the claim; on an error the caller fails closed.
 func (t *tasks) effectiveTaint(holder string) (tainted bool, epochs map[string]int64, err error) {
-	if t.query == nil {
-		return true, nil, errors.New("no auditd query")
-	}
-	rep, err := t.query(map[string]any{"type": "taint.get", "holder": holder})
+	v, err := t.taintGet(holder)
 	if err != nil {
 		return true, nil, err
 	}
-	if !rep.OK || rep.View == nil {
-		return true, nil, errors.New("auditd refused taint.get")
+	tainted, epochs = v.effective()
+	return tainted, epochs, nil
+}
+
+// taintGet is auditd's answer to a taint.get for holder.
+func (t *tasks) taintGet(holder string) (*auditView, error) {
+	if t.query == nil {
+		return nil, errors.New("no auditd query")
 	}
+	rep, err := t.query(map[string]any{"type": "taint.get", "holder": holder})
+	if err != nil {
+		return nil, err
+	}
+	if !rep.OK || rep.View == nil {
+		return nil, errors.New("auditd refused taint.get")
+	}
+	return rep.View, nil
+}
+
+// effective is effectiveTaint's answer by v.
+func (v *auditView) effective() (tainted bool, epochs map[string]int64) {
 	epochs = map[string]int64{}
-	for _, x := range rep.View.Subjects {
+	for _, x := range v.Subjects {
 		tainted = tainted || x.Tainted
 		epochs[x.Subject] = x.Epoch
 	}
-	return tainted, epochs, nil
+	return tainted, epochs
 }
 
 // maxDepth bounds the parent walk: a chain is at most 4 hops below its root (§7 Limits), so a longer walk is a broken

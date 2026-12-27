@@ -68,11 +68,14 @@ var signerRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:ssh$`)
 var badCall = map[string]any{"ok": false, "error": "bad request"}
 
 // factCall answers each of rootd's calls about facts.
-func (s *Server) factCall(call, agent string, r factReq) map[string]any {
+func (s *Server) factCall(call, agent string, r factReq, gone func() bool) map[string]any {
 	switch now := time.Now(); call {
 	case "memory.list":
 		if agent != "" && !agentRe.MatchString(agent) || r.After != "" && !ids.Is(ids.Fact, r.After) {
 			return badCall
+		}
+		if err := s.endForPerson("", now); err != nil {
+			return factRefusal(call, r.After, err)
 		}
 		rep, err := s.listFacts(agent, r, now)
 		if err != nil {
@@ -86,8 +89,22 @@ func (s *Server) factCall(call, agent string, r factReq) map[string]any {
 		}
 		return map[string]any{"ok": true, "authors": authors}
 	default:
-		return s.oneFact(call, r, now)
+		return s.oneFact(call, r, now, gone)
 	}
+}
+
+// endForPerson runs endBindings before a person sees facts, or with an id sees or decides about that one, so a fact whose epoch has
+// ended is one that waits. Without auditd the call goes on with the facts as they are. An error says that a purge has the store, or
+// that it doesn't open.
+func (s *Server) endForPerson(id string, now time.Time) error {
+	_, err := s.endBindings(true, id, now)
+	if errors.Is(err, memory.ErrNoUse) {
+		return err
+	}
+	if err != nil {
+		log.Print(err)
+	}
+	return nil
 }
 
 // listFacts is memory.list: as many facts as fit in maxList, the oldest first, and whether there are more.
@@ -113,8 +130,9 @@ func (s *Server) listFacts(agent string, r factReq, now time.Time) (map[string]a
 }
 
 // oneFact answers a call about one fact. It waits until nothing else changes facts, and memory.get does too: when a call of
-// rootd's gets no answer, what rootd then reads is how that one ended.
-func (s *Server) oneFact(call string, r factReq, now time.Time) map[string]any {
+// rootd's gets no answer, what rootd then reads is how that one ended. rootd has hung up by then. So a call that had no turn yet
+// does nothing any more: it would come after what rootd has read.
+func (s *Server) oneFact(call string, r factReq, now time.Time, gone func() bool) map[string]any {
 	var do func(context.Context) (map[string]any, error)
 	hash, wait := ops.KindDigest.Valid(r.BodyHash), factWait
 	switch {
@@ -144,6 +162,10 @@ func (s *Server) oneFact(call string, r factReq, now time.Time) map[string]any {
 	if do == nil {
 		return badCall
 	}
+	// before the lock: it may wait for auditd. A purge waits longer for the store, and deletes the fact in any state.
+	if err := s.endForPerson(r.FactID, now); err != nil && call != "memory.purge" {
+		return factRefusal(call, r.FactID, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	unlock, err := s.lockFacts(ctx)
@@ -151,6 +173,9 @@ func (s *Server) oneFact(call string, r factReq, now time.Time) map[string]any {
 		return factRefusal(call, r.FactID, err)
 	}
 	defer unlock()
+	if gone() {
+		return factRefusal(call, r.FactID, errors.New("rootd hung up before its turn came"))
+	}
 	rep, err := do(ctx)
 	if err != nil {
 		return factRefusal(call, r.FactID, err)
