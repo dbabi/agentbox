@@ -218,6 +218,9 @@ func TestCovers(t *testing.T) {
 		"go's own list in a package": {func(_ *Report, fs *[]File) {
 			*fs = append(*fs, File{Path: "vendor/x/modules.txt", Verb: "add", Of: &Package{Eco: "go", Name: "x", Dir: "vendor/x"}})
 		}, false},
+		"a file of the npm package vendor that is called as go's list": {func(_ *Report, fs *[]File) {
+			*fs = append(*fs, File{Path: "node_modules/vendor/modules.txt", Verb: "add", Of: &Package{Eco: "npm", Name: "vendor", Dir: "node_modules/vendor"}})
+		}, false},
 		"two files that print alike": {func(_ *Report, fs *[]File) {
 			*fs = append(*fs, File{Path: "node_modules/a\\u{000A}", Verb: "delete", Of: npm}, File{Path: "node_modules/ghp_" + strings.Repeat("aB3dE6gH9k", 3) + "mN0pQr", Verb: "delete", Of: npm},
 				File{Path: "node_modules/ghp_" + strings.Repeat("xB3dE6gH9k", 3) + "mN0pQr", Verb: "delete", Of: npm})

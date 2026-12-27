@@ -143,9 +143,14 @@ func Same(l *wsfs.Limit, root string, a, b *Node) (bool, error) {
 		return false, err
 	}
 	defer y.Close()
+	return Equal(l, root, b.Rel, x, y)
+}
+
+// Equal is whether x and y give the same bytes. It ends with l's error, about the path at below root, once that must end.
+func Equal(l *wsfs.Limit, root, at string, x, y io.Reader) (bool, error) {
 	var bufs [2][64 << 10]byte
 	for {
-		if err := l.Err(root, b.Rel); err != nil {
+		if err := l.Err(root, at); err != nil {
 			return false, err
 		}
 		n, errX := io.ReadFull(x, bufs[0][:])

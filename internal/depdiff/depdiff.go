@@ -1,0 +1,320 @@
+// Package depdiff compares the installed packages and the lockfiles of two trees, and sorts what changed into the classes of the
+// dependency report (ARCHITECTURE.md §7 "Dependency report", #35). "agentbox depcheck" is it, in a sandbox, because a task wrote
+// every byte that it reads. So the report is only a claim: rootd checks it against its own list of the changed files.
+//
+// Two rules hold wherever a task could have made two files disagree. A package whose files changed counts as one whose version is the
+// same if any list of the snapshot still gives it a version that a list of the base gives it: so a second lockfile, nearer to the
+// package, hides nothing. And what no list names goes by its directory.
+package depdiff
+
+import (
+	"context"
+	"io/fs"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"agentbox/internal/controlpaths"
+	"agentbox/internal/depcheck"
+	"agentbox/internal/depreport"
+	"agentbox/internal/gitdir"
+	"agentbox/internal/treediff"
+	"agentbox/internal/wsfs"
+)
+
+// id is one package: npm's by its folder, go's by the directory of the vendor/ or go.mod and the module, python's by the environment
+// and the name, or by its directory if no list has it. An environment itself has no name. file is for a file that is no package's:
+// its item is its own, and dir its path.
+type id struct {
+	eco, dir, name string
+	file           bool
+}
+
+// verb is how a file changed.
+type verb int
+
+const (
+	added verb = iota
+	changed
+	deleted
+)
+
+// change is a changed file of a package.
+type change struct {
+	path     string
+	verb     verb
+	was, now fs.FileMode // in the base and in S, 0 for none
+	zip      zipState
+}
+
+// pkg is a package with changed files. dirs are itself, and the packages that their directories say.
+type pkg struct {
+	id
+	files []change
+	dirs  map[id]bool
+}
+
+// diff is one comparison. Index 0 is the base and 1 is S.
+type diff struct {
+	l     *wsfs.Limit
+	trees [2]string
+	roots [2]controlpaths.Roots
+	venvs depreport.Venvs
+	zips  zips
+	lists
+
+	pkgs   map[id]*pkg
+	code   [2]map[id]bool  // the packages that have a file
+	left   map[string]bool // the directories of S below a vendor/ that have one
+	locks  map[string]bool // the lockfiles that changed
+	tools  []change        // the lists of npm and go that did
+	above  map[string]bool // the directories above each other changed file of a tree
+	direct map[id]bool     // the modules that the project's own Go files import
+	source int64           // of these files, the bytes still to read
+
+	high, routine []depreport.Item
+	said          map[id]bool        // the packages with an item, or with an entry that they are gone
+	moved         map[string]bool    // the directories where a pin of go's changed
+	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
+}
+
+// maxSource is what one run reads of the project's Go files, and maxImports what it reads of each.
+const (
+	maxSource  = 1 << 30
+	maxImports = 64 << 10
+)
+
+// Report compares the tree at the directory snapshot with the one at base. cache holds the Go modules that the proxy keeps for the
+// agent, in blobs/. The report's own names of the two trees are empty.
+func Report(base, snapshot, cache string) (*depreport.Report, error) {
+	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
+		zips: zips{dir: path.Join(cache, "blobs")}, pkgs: map[id]*pkg{}, code: [2]map[id]bool{{}, {}}, left: map[string]bool{}, locks: map[string]bool{},
+		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}}
+	for t, dir := range d.trees {
+		roots, err := controlpaths.FindRootsIn(d.l, dir, func(string, int) error { return nil })
+		if err != nil {
+			return nil, err
+		}
+		d.roots[t] = roots
+		for _, v := range roots.Venvs {
+			d.venvs[v] = true
+		}
+	}
+	if err := d.readLists(); err != nil {
+		return nil, err
+	}
+	if _, err := treediff.InStep(treediff.Nodes(d.l, base, d.see(0)), treediff.Nodes(d.l, snapshot, d.see(1)), d.differs); err != nil {
+		return nil, err
+	}
+	if err := d.packages(); err != nil {
+		return nil, err
+	}
+	d.pinsAlone()
+	d.requests()
+	d.replaces()
+	d.lockfiles()
+	r := depreport.New("", "", d.high)
+	r.By = "depcheck"
+	slices.SortFunc(r.High, depreport.Order)
+	slices.SortFunc(d.routine, depreport.Order)
+	for _, i := range d.routine {
+		if i.Direct {
+			r.Routine.Direct = append(r.Routine.Direct, i)
+		} else {
+			r.Routine.Rest = append(r.Routine.Rest, i)
+		}
+	}
+	r.Routine.Count = int64(len(r.Routine.Rest))
+	return r, nil
+}
+
+func isLink(n *treediff.Node) bool { return n != nil && n.E.Mode&fs.ModeSymlink != 0 }
+
+// see notes each file of tree t: the package that it is of, and what the project's own Go files import.
+func (d *diff) see(t int) func(wsfs.Entry) error {
+	return func(e wsfs.Entry) error {
+		if e.IsDir() {
+			return nil
+		}
+		link, to := e.Mode&fs.ModeSymlink != 0, ""
+		if link {
+			var err error
+			if to, err = e.Readlink(); err != nil {
+				return err
+			}
+		}
+		p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, link)
+		if in {
+			i, _ := d.owner(t, p, tree, e.Rel, link, to)
+			if d.code[t][i] = true; t == 1 && i.eco == "go" {
+				d.left[path.Dir(e.Rel)] = true
+			}
+		}
+		if t == 1 && (!in || p.Loose) && e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".go") {
+			return d.imports(e)
+		}
+		return nil
+	}
+}
+
+// imports marks the modules that the Go file e of the project imports. Past the limit, or for a file that no reader takes, a module
+// only stands further down in the report.
+func (d *diff) imports(e wsfs.Entry) error {
+	if d.source < min(e.Size, maxImports) {
+		return nil
+	}
+	f, err := e.Open()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b := make([]byte, min(e.Size, maxImports))
+	n, err := f.ReadAt(b, 0)
+	if n < len(b) {
+		return err
+	}
+	d.source -= int64(n)
+	pins, _ := depcheck.GoImports(b)
+	for _, p := range pins {
+		for dir := range parents(e.Rel) {
+			for m := p.Name; d.modules[dir] != nil && m != "."; m = path.Dir(m) {
+				if d.modules[dir][m] {
+					d.direct[id{eco: "go", dir: dir, name: m}] = true
+					break
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// owner is the package that has the file at rel in tree t, by the lists of t, and by its directory if they don't name it, which is dir.
+// The file is in the dependency tree at the directory tree, and p is what depreport says of it. to is where a link leads.
+func (d *diff) owner(t int, p depreport.Package, tree, rel string, link bool, to string) (i, dir id) {
+	if at, rest := d.roots[t].InGit(rel); gitdir.IsGits(rest) {
+		rel, link = path.Join(at, "HEAD"), false // where git's own files go, as depreport.Of says
+	}
+	dir = byDir(p, tree, rel)
+	if i, ok := d.listed(t, p.Eco, tree, rel); ok {
+		return i, dir
+	}
+	switch {
+	case p.Eco == "npm" && link && !path.IsAbs(to): // what a tool made, such as .bin/tsc, is part of what it leads to
+		at := path.Join(path.Dir(rel), to)
+		if !fs.ValidPath(at) {
+			break
+		}
+		if p, tree, in := d.venvs.Of(d.roots[t], at, false, true); in && p.Eco == "npm" {
+			if i, ok := d.listed(t, p.Eco, tree, at); ok {
+				return i, dir
+			}
+			if p.Dir != tree {
+				return byDir(p, tree, at), dir
+			}
+		}
+	case p.Eco == "python" && strings.HasSuffix(rel, ".pyc"):
+		at, name := path.Split(rel)
+		name, _, _ = strings.Cut(name, ".")
+		at = path.Join(strings.TrimSuffix(at, "__pycache__/"), name+".py")
+		if p, tree, in := d.venvs.Of(d.roots[t], at, false, false); in && p.Eco == "python" {
+			if i, ok := d.listed(t, p.Eco, tree, at); ok {
+				return i, dir
+			}
+			return byDir(p, tree, at), dir
+		}
+	}
+	return dir, dir
+}
+
+// byDir is the package that the file at rel is of by its directory. A file of the tree itself is its own item, but for an environment's,
+// and so is a .git/ right in the tree.
+func byDir(p depreport.Package, tree, rel string) id {
+	switch {
+	case p.Eco == "python" || p.Eco == "npm" && p.Dir != tree:
+		return id{eco: p.Eco, dir: p.Dir}
+	case p.Dir != tree:
+		return id{eco: "go", dir: path.Dir(tree), name: p.Name}
+	}
+	if git := strings.Index(rel, "/.git/"); git > 0 {
+		rel = rel[:git+len("/.git")]
+	}
+	return id{eco: p.Eco, dir: rel, file: true}
+}
+
+// differs takes a path that isn't the same in the two trees (treediff.InStep). A directory is no package's file.
+func (d *diff) differs(a, b *treediff.Node) error {
+	n, t, c := b, 1, change{verb: changed}
+	switch {
+	case a == nil:
+		c.verb = added
+	case b == nil:
+		n, t, c.verb = a, 0, deleted
+	}
+	if n.Dir {
+		return nil
+	}
+	if c.path = n.Rel; a != nil {
+		c.was = a.E.Mode
+	}
+	if b != nil {
+		c.now = b.E.Mode
+	}
+	if c.verb == changed {
+		differ, unknown, err := treediff.Changed(a, b)
+		if unknown && err == nil {
+			differ, err = treediff.Same(d.l, d.trees[1], a, b)
+			differ = !differ
+		}
+		if err != nil || !differ {
+			return err
+		}
+	}
+	link := isLink(a) || isLink(b)
+	p, tree, in := d.venvs.Of(d.roots[t], n.Rel, false, link)
+	if d.isLock(t, n.Rel, in && !p.Loose) {
+		d.locks[n.Rel] = true
+	}
+	switch {
+	case !in:
+		return nil
+	case p.IsList(n.Rel):
+		d.tools = append(d.tools, c)
+		return nil
+	}
+	for dir := range parents(n.Rel) {
+		d.above[dir] = true
+	}
+	to, _ := n.Target()
+	i, dir := d.owner(t, p, tree, n.Rel, isLink(n), to)
+	g := d.pkgs[i]
+	if g == nil {
+		g = &pkg{id: i, dirs: map[id]bool{i: true}}
+		d.pkgs[i] = g
+	}
+	g.files, g.dirs[dir] = append(g.files, c), true
+	return nil
+}
+
+// parents are the directories above the path rel, the nearest first and "." last.
+func parents(rel string) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for rel != "." {
+			if rel = path.Dir(rel); !yield(rel) {
+				return
+			}
+		}
+	}
+}
+
+// below is rel as a path from dir, which is above it.
+func below(dir, rel string) string {
+	rest, _ := controlpaths.Under(rel, dir)
+	return rest
+}
+
+// reURL is a URL's user and password.
+var reURL = regexp.MustCompile(`://[^/?#\\\s]*@`)
+
+// shown is a version as the report has it.
+func shown(v string) string { return depreport.Shown(reURL.ReplaceAllLiteralString(v, "://***@")) }

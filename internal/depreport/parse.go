@@ -199,7 +199,7 @@ func isPath(s string) bool {
 
 // Covers finds each of files, rootd's own list of what changed, in r: in is the index of its item in r.High, or -1 for one that is in
 // none. It is an error if a file is in two items, or an item has one that isn't in the list. What is in none must be a deleted file or
-// one below a vendor/, and be counted by the routine entries. Only three kinds may be in neither: a list of npm's or go's own (isList),
+// one below a vendor/, and be counted by the routine entries. Only three kinds may be in neither: a list of npm's or go's own (Package.IsList),
 // and a file that rootd had no room left to compare.
 func (r *Report) Covers(files []File) (in []int, err error) {
 	at := make(map[string]int, len(files))
@@ -227,7 +227,7 @@ func (r *Report) Covers(files []File) (in []int, err error) {
 	}
 	var least, most [len(verbs)]int64 // that the routine entries have to count
 	for i, f := range files {
-		if in[i] >= 0 || f.isList() {
+		if in[i] >= 0 || f.Of.IsList(f.Path) {
 			continue
 		}
 		v := slices.Index(verbs[:], f.Verb)
@@ -256,13 +256,14 @@ func (r *Report) Covers(files []File) (in []int, err error) {
 	return in, nil
 }
 
-// isList is whether f is the list that npm keeps in a node_modules/, or go in a vendor/. It changes with what it lists.
-func (f *File) isList() bool {
-	switch f.Of.Name { // of the tree itself: no package has one of these names
-	case "node_modules":
-		return f.Path == f.Of.Dir+"/.package-lock.json"
-	case "vendor":
-		return f.Path == f.Of.Dir+"/modules.txt"
+// IsList is whether the file at rel, in p, is the list that npm keeps in a node_modules/, or go in a vendor/. It changes with what it
+// lists.
+func (p Package) IsList(rel string) bool {
+	switch p.Eco + " " + p.Name { // of the tree itself. An npm package can be called vendor, but no Go one
+	case "npm node_modules":
+		return rel == p.Dir+"/.package-lock.json"
+	case "go vendor":
+		return rel == p.Dir+"/modules.txt"
 	}
 	return false
 }

@@ -1,0 +1,495 @@
+package depdiff
+
+import (
+	"bytes"
+	"path"
+	"slices"
+	"strings"
+
+	"agentbox/internal/depcheck"
+	"agentbox/internal/depreport"
+)
+
+// equal is whether the pin y of S is the pin x of the base. The hash decides if both have one. A hash that only the base lacks is no
+// change.
+func equal(x, y pin) bool {
+	if x.hash != "" && x.hash == y.hash {
+		return true
+	}
+	return x.name == y.name && x.version == y.version && (x.hash == "" || y.unsure)
+}
+
+// fault is what is odd about y, a pin of S that none of base is, those of the same package in the base; "" for nothing. x is the one
+// that y was before, or nil. files is whether files of the package changed: then its go.sum needs the hash of these.
+func fault(base []pin, y pin, files bool) (why string, x *pin) {
+	version, source := depcheck.Split(y.version)
+	for i := range base {
+		if v, _ := depcheck.Split(base[i].version); x == nil || v == version && base[i].name == y.name {
+			x = &base[i]
+		}
+	}
+	if x != nil {
+		v, s := depcheck.Split(x.version)
+		switch {
+		case x.name == y.name && v == version && x.hash != "" && y.hash != "":
+			return depreport.OtherHash, x
+		case x.name != y.name || s != source:
+			return depreport.OtherSource, x
+		}
+	}
+	if y.hash == "" && !y.unsure && (files || !y.noZip) && depcheck.NeedsHash(depcheck.Pin{Eco: y.eco, Version: y.version}) {
+		return depreport.NoHash, x
+	}
+	if x != nil && y.eco != "python" { // whose versions have no order here
+		switch order, ok := depcheck.Compare(y.eco, x.version, y.version); {
+		case !ok:
+			return depreport.NoOrder, x
+		case order > 0:
+			return depreport.Downgrade, x
+		}
+	}
+	return "", x
+}
+
+// packages puts each package with changed files into the first class that fits.
+func (d *diff) packages() error {
+	for _, c := range d.tools {
+		if d.above[path.Dir(c.path)] {
+			continue // what it lists changed too
+		}
+		class, why, eco := depreport.Drift, depreport.NoLockfile, "npm"
+		if c.verb == added {
+			class, why = depreport.NewCode, depreport.Installed
+		}
+		if path.Base(c.path) == "modules.txt" {
+			eco = "go"
+		}
+		d.item(class, why, id{eco: eco, dir: c.path, file: true}, nil, nil, []change{c})
+	}
+	for _, g := range d.pkgs {
+		if err := d.pack(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *diff) pack(g *pkg) error {
+	base, now := d.pins[0][g.id], d.pins[1][g.id]
+	var x, y *pin // of the base and of S
+	same := false
+	for i := range now {
+		for j := range base {
+			if !same && equal(base[j], now[i]) {
+				x, y, same = &base[j], &now[i], true
+			}
+		}
+	}
+	switch {
+	case same:
+	case len(now) > 0:
+		y = &now[0]
+	case len(base) > 0: // S has no pin of it, so it is still the one that the base has
+		x, y, same = &base[0], &base[0], true
+	}
+	had, less := false, true // the base has code of it, and nothing of it is new
+	for i := range g.dirs {
+		had = had || d.code[0][i]
+	}
+	for _, c := range g.files {
+		had, less = had || c.verb != added, less && c.verb == deleted
+	}
+	zip := false
+	if g.eco == "go" && !g.file && !less && y != nil && y.hash != "" {
+		var err error
+		if zip, err = d.compare(g, path.Join(g.dir, "vendor", g.name), *y); err != nil {
+			return err
+		}
+	}
+
+	// what is routine: a file that a cached zip vouches for, of a module that a human has seen in this version, and what went whole
+	verified := zip && same && had && len(now) > 0 && y.at == "" && x.version == y.version && x.hash == y.hash
+	gone := less && !d.code[1][g.id]
+	var files, ok []change
+	for _, c := range g.files {
+		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && !g.file && same && !d.left[path.Dir(c.path)]) {
+			ok = append(ok, c)
+		} else {
+			files = append(files, c)
+		}
+	}
+	if len(ok) > 0 {
+		why := depreport.Removed
+		if slices.ContainsFunc(ok, func(c change) bool { return c.verb != deleted }) {
+			why = depreport.SameZip
+		}
+		d.item("", why, g.id, x, y, ok)
+		d.said[g.id] = d.said[g.id] || gone
+	}
+	if len(files) == 0 {
+		return nil
+	}
+
+	other := slices.ContainsFunc(files, func(c change) bool { return c.zip == otherZip })
+	class, why := depreport.NewCode, depreport.Installed
+	if zip && !slices.ContainsFunc(files, func(c change) bool { return c.zip != sameZip }) {
+		why = depreport.InstalledZip
+	}
+	switch {
+	case y == nil && had:
+		class, why = depreport.Drift, depreport.NoLockfile
+	case y == nil:
+	case same && had:
+		class, why = depreport.Drift, depreport.SameVersion
+		switch {
+		case g.eco != "go" || less || y.hash == "":
+		case x.hash == "":
+			why = depreport.NewHash
+		case !zip:
+			why = depreport.NoZip
+		case other:
+			why = depreport.ZipDiffers
+		}
+	case same:
+		if other {
+			class, why = depreport.Drift, depreport.ZipDiffers
+		}
+	default:
+		if had {
+			class, why = depreport.NewPin, depreport.Upgraded
+		}
+		for i := range now {
+			f, was := fault(base, now[i], true)
+			if x == nil {
+				x = was
+			}
+			if f != "" {
+				class, why, x, y = depreport.Anomaly, f, was, &now[i]
+				break
+			}
+		}
+	}
+	d.item(class, why, g.id, x, y, files)
+	d.said[g.id] = true
+	if g.eco == "go" && (!same || why == depreport.NewHash) {
+		d.moved[g.dir] = true
+	}
+	return nil
+}
+
+// item adds an item, or a routine entry if class is "", with the pin x of the base and y of S, each of which can be nil.
+func (d *diff) item(class, why string, i id, x, y *pin, files []change) {
+	name, dir := i.name, i.dir
+	switch {
+	case i.eco == "go" && !i.file:
+		dir = path.Join(dir, "vendor", name)
+	case i.eco == "npm" && !i.file && name == "":
+		_, name = folder(dir)
+	case name == "":
+		name = path.Base(dir)
+	}
+	it := depreport.Item{Class: class, Why: why, Eco: i.eco, Direct: d.isDirect(i)}
+	if y == nil {
+		y = x
+	}
+	if y != nil {
+		if i.eco == "npm" { // the folder of an alias has another name
+			name = y.name
+		}
+		it.Version = shown(y.version)
+		if x != nil && x.version != y.version {
+			it.From = shown(x.version)
+		}
+		if len(files) == 0 {
+			dir = y.at
+		}
+		if i.eco == "go" && why == depreport.OtherHash {
+			d.hashes[[2]string{i.dir, module(*y)}] = true
+		}
+	}
+	it.Name, it.Dir = depreport.Shown(name), depreport.Shown(dir)
+	var n [3]int64
+	for _, c := range files {
+		if n[c.verb]++; class != "" {
+			it.Paths = append(it.Paths, depreport.Shown(c.path))
+		}
+	}
+	slices.Sort(it.Paths)
+	it.Added, it.Changed, it.Deleted, it.Files = n[added], n[changed], n[deleted], int64(len(files))
+	if class == "" {
+		d.routine = append(d.routine, it)
+	} else {
+		d.high = append(d.high, it)
+	}
+}
+
+// folder splits the folder of an npm package into the directory with its node_modules and its name there, "" if it is in none.
+func folder(at string) (dir, name string) {
+	i := strings.LastIndex("/"+at, "/node_modules/")
+	if i < 0 {
+		return at, ""
+	}
+	return path.Clean(at[:max(i-1, 0)]), at[i+len("node_modules/"):]
+}
+
+// isDirect is whether the project itself names i: a module that its Go files import, or a name in the package.json beside a lockfile.
+func (d *diff) isDirect(i id) bool {
+	switch {
+	case i.file:
+		return false
+	case i.eco == "npm" && i.name != "":
+		return d.names[i.dir][i.name]
+	case i.eco == "npm":
+		dir, name := folder(i.dir)
+		return d.names[dir][name]
+	}
+	return d.direct[i]
+}
+
+// alone adds the entry of a new or changed pin y with no changed file. base are those of the same package in the base.
+func (d *diff) alone(i id, base []pin, y pin) {
+	class := depreport.Anomaly
+	why, x := fault(base, y, false)
+	if _, source := depcheck.Split(y.version); why == "" && source == "bundled" {
+		class, why = depreport.NewPin, depreport.Bundled // that it comes with another package is only the lockfile's word (#993)
+	} else if why == "" {
+		class, why = "", depreport.NoCode
+	}
+	d.item(class, why, i, x, &y, nil)
+	if i.eco == "go" {
+		d.moved[i.dir] = true
+	}
+}
+
+// pinsAlone adds an entry for each pin of a lockfile that is new, changed or gone, of the packages that have no item.
+func (d *diff) pinsAlone() {
+	for i, now := range d.pins[1] {
+		seen := map[pin]bool{} // two lockfiles can have one pin
+		for _, y := range now {
+			key := y
+			key.at = ""
+			if y.at == "" || d.said[i] || seen[key] || slices.ContainsFunc(d.pins[0][i], func(x pin) bool { return equal(x, y) }) {
+				continue
+			}
+			seen[key] = true
+			d.alone(i, d.pins[0][i], y)
+		}
+	}
+	for i, base := range d.pins[0] {
+		at := slices.IndexFunc(base, func(p pin) bool { return p.at != "" })
+		if at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] || d.said[i] || d.isBroken(base[at]) {
+			continue // a package that keeps its code keeps its pin
+		}
+		d.item("", depreport.Removed, i, &base[at], nil, nil)
+		if i.eco == "go" {
+			d.moved[i.dir] = true
+		}
+	}
+}
+
+// isBroken is whether S has a lockfile that can't be read in the place of that of p, a pin of the base: then nobody knows what it pins.
+func (d *diff) isBroken(p pin) bool {
+	f := d.files[1][p.at]
+	if p.eco == "npm" {
+		f = d.npmLock(1, path.Dir(p.at))
+	}
+	return f != nil && f.why != ""
+}
+
+// requests adds an entry for each pin of npm that goes with no folder and is new, changed or gone: what a package asks for by a source of
+// its own. If nobody asks for a package from there any more, npm can take the registry's in place of the one that the lockfile still
+// has, which is odd (#993).
+func (d *diff) requests() {
+	source := func(p pin) string {
+		_, s := depcheck.Split(p.version)
+		s, _, _ = strings.Cut(s, " for ")
+		return s
+	}
+	asked := map[[3]string]bool{} // in the lockfile of a directory, for a name, from a source: by any package of S
+	for a, now := range d.asks[1] {
+		for _, y := range now {
+			asked[[3]string{a.dir, a.name, source(y)}] = true
+			if !slices.ContainsFunc(d.asks[0][a], func(x pin) bool { return equal(x, y) }) {
+				d.alone(id{eco: "npm", dir: a.dir, name: a.name}, d.asks[0][a], y)
+			}
+		}
+	}
+	for a, base := range d.asks[0] {
+		if len(d.asks[1][a]) > 0 || d.npmLock(1, a.dir) == nil || d.isBroken(base[0]) {
+			continue
+		}
+		for _, x := range base {
+			class, why, y := "", depreport.Removed, (*pin)(nil)
+			if strings.HasPrefix(x.version, "=> ") && !asked[[3]string{a.dir, a.name, source(x)}] {
+				if y = d.answer(a); y != nil {
+					class, why = depreport.Anomaly, depreport.OtherSource
+				}
+			}
+			d.item(class, why, id{eco: "npm", dir: a.dir, name: a.name}, &x, y, nil)
+		}
+	}
+}
+
+// answer is the pin of the package that npm takes for a in S, or nil if the base has another one there. npm looks in the node_modules of
+// the package that asks, then in those above it.
+func (d *diff) answer(a ask) *pin {
+	for at := path.Clean(a.by); ; at = path.Dir(at) {
+		i := id{eco: "npm", dir: path.Join(a.dir, at, "node_modules", a.name)}
+		if now := d.pins[1][i]; len(now) > 0 {
+			if slices.ContainsFunc(d.pins[0][i], func(x pin) bool { return equal(x, now[0]) }) {
+				return &now[0]
+			}
+			return nil
+		}
+		if at == "." || at == "/" {
+			return nil
+		}
+	}
+}
+
+// replaces adds an entry for each replace of go's that is new or gone and that no require of its file has in its version. The module can
+// be one that another one requires, so its code comes from elsewhere now.
+func (d *diff) replaces() {
+	for a, now := range d.swaps[1] {
+		for _, y := range now {
+			if y.used || slices.ContainsFunc(d.swaps[0][a], func(x pin) bool { return equal(x, y) }) {
+				continue
+			}
+			d.item(depreport.Anomaly, depreport.OtherSource, id{eco: "go", dir: a.dir, name: a.name}, nil, &y, nil)
+			d.moved[a.dir] = true
+		}
+	}
+	for a, base := range d.swaps[0] {
+		for _, x := range base {
+			if x.used || d.isBroken(x) || slices.ContainsFunc(d.swaps[1][a], func(y pin) bool { return equal(x, y) }) {
+				continue
+			}
+			d.item("", depreport.Removed, id{eco: "go", dir: a.dir, name: a.name}, &x, nil, nil)
+			d.moved[a.dir] = true
+		}
+	}
+}
+
+// lockfiles adds what a changed lockfile says beside the pins that have an entry: that it can't be read, that it has no reader, another
+// hash of go's, another text of npm's, or that its pins are the same.
+func (d *diff) lockfiles() {
+	var goFiles []string
+	for p := range d.locks {
+		f, i := d.files[1][p], id{eco: "go", dir: p, file: true}
+		isNPM := slices.Contains(npmLocks, path.Base(p))
+		if isNPM {
+			i.eco = "npm"
+		}
+		switch dir := path.Dir(p); {
+		case d.unread(p) != "":
+			i.eco = d.unread(p)
+			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)
+		case f == nil: // it is gone, and the packages keep their pins
+		case f.why != "":
+			d.item(depreport.Anomaly, f.why, i, nil, nil, nil)
+		case isNPM && f != d.npmLock(1, dir): // npm goes by the one beside it
+			d.item("", depreport.SamePins, i, nil, nil, nil)
+		case isNPM:
+			if d.otherText(dir, d.npmLock(0, dir), f) {
+				d.item(depreport.NewPin, depreport.OtherText, i, nil, nil, nil)
+			}
+		default:
+			goFiles = append(goFiles, p)
+			d.otherHashes(dir, f)
+		}
+	}
+	for _, p := range goFiles {
+		if !d.moved[path.Dir(p)] {
+			d.item("", depreport.SamePins, id{eco: "go", dir: p, file: true}, nil, nil, nil)
+		}
+	}
+}
+
+// otherHashes adds each version in the go.sum f of S that has another hash than in the base, whether something requires it or not, unless
+// the item of the package says it already.
+func (d *diff) otherHashes(dir string, f *file) {
+	for line := range f.hashes {
+		m := strings.TrimSuffix(line, "/go.mod")
+		if old, _ := d.goHash(0, dir, line); old == "" || slices.Contains(strings.Fields(old), f.hashes[line]) || d.hashes[[2]string{dir, m}] {
+			continue
+		}
+		name, version, _ := strings.Cut(m, " ")
+		d.item(depreport.Anomaly, depreport.OtherHash, id{eco: "go", dir: dir, name: name}, nil, &pin{name: name, version: version, at: f.path}, nil)
+		d.moved[dir] = true
+	}
+}
+
+// otherText is whether the npm lockfile now of S says something that was, that of the same directory in the base, doesn't, and that no
+// entry of a pin tells (#993): npm goes by more of it than its pins (depcheck.NPMRest).
+func (d *diff) otherText(dir string, was, now *file) bool {
+	if was == nil || was.why != "" || bytes.Equal(was.text, now.text) {
+		return false // each pin of it is a new one, or it is as it was
+	}
+	folders, names := map[string]bool{}, map[string]bool{} // of the pins that have an entry
+	var links []string
+	tell := func(p depcheck.Pin) {
+		if p.File == "" {
+			names[p.Name] = true
+			return
+		}
+		at := path.Clean(p.File)
+		_, name := folder(at)
+		folders[at], names[name] = true, true
+		if _, source := depcheck.Split(p.Version); strings.HasPrefix(source, "file:") {
+			links = append(links, strings.TrimPrefix(source, "file:"))
+		}
+	}
+	type key struct{ file, name, version string }
+	of := func(p depcheck.Pin) key {
+		if p.File != "" {
+			return key{file: p.File}
+		}
+		return key{"", p.Name, p.Version}
+	}
+	old := make(map[key]depcheck.Pin, len(was.pins))
+	for _, p := range was.pins {
+		old[of(p)] = p
+	}
+	for _, p := range now.pins {
+		x, ok := old[of(p)]
+		if delete(old, of(p)); ok && x == p {
+			continue
+		}
+		if ok && equal(pin{name: x.Name, version: x.Version, hash: x.Hash}, pin{name: p.Name, version: p.Version, hash: p.Hash}) {
+			return true // such as another address with the same hash
+		}
+		tell(p)
+	}
+	for _, p := range old {
+		if i := (id{eco: "npm", dir: path.Join(dir, p.File)}); p.File != "" && d.code[1][i] && !d.said[i] {
+			return true // it has no pin any more, and its code is still there
+		}
+		tell(p)
+	}
+
+	var rest [2]map[[2]string]string
+	var has [2]map[string]bool // the folders with an entry
+	for t, f := range []*file{was, now} {
+		var err error
+		if rest[t], err = depcheck.NPMRest(f.text); err != nil {
+			return true
+		}
+		has[t] = map[string]bool{}
+		for at := range rest[t] {
+			has[t][at[0]] = true
+		}
+	}
+	for _, to := range links { // the entry of a workspace comes and goes with the link to it
+		if to = path.Clean(to); !has[0][to] || !has[1][to] {
+			folders[to] = true
+		}
+	}
+	for _, r := range rest {
+		for at := range r {
+			if rest[0][at] != rest[1][at] && !folders[at[0]] && !names[at[1]] {
+				return true
+			}
+		}
+	}
+	return len(names) == 0
+}
