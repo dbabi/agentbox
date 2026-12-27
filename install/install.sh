@@ -59,15 +59,12 @@ fi
 # system, like the units: systemd-sysusers and systemd-tmpfiles read them at every boot.
 install -m 0644 "$R/$VER/sysusers.d/agentbox.conf" "$L/sysusers.d/agentbox.conf"
 systemd-sysusers "$L/sysusers.d/agentbox.conf"
-# agentbox-disk.conf limits the data that waits for the disk (§9, #878).
-install -m 0644 "$R/$VER"/tmpfiles.d/* "$L/tmpfiles.d/"
-systemd-tmpfiles --create "$L"/tmpfiles.d/agentbox*.conf
-# The system log (§9): at most 2 GiB, in files of 16 MiB. journald writes each line to tables all over its file, and with
-# that limit on unwritten data the tables of a file of 128 MiB, its default, held the log up. A new file has the new size.
+install -m 0644 "$R/$VER/tmpfiles.d/agentbox.conf" "$L/tmpfiles.d/agentbox.conf"
+systemd-tmpfiles --create "$L/tmpfiles.d/agentbox.conf"
+# The system log takes at most 2 GiB (§9). journald reads this when it starts.
 mkdir -p "$L/systemd/journald.conf.d"
-printf '%s\n' '# written by agentbox install.sh (#878)' '[Journal]' SystemMaxUse=2G SystemMaxFileSize=16M SystemMaxFiles=128 > "$L/systemd/journald.conf.d/agentbox.conf"
+printf '%s\n' '# written by agentbox install.sh' '[Journal]' SystemMaxUse=2G > "$L/systemd/journald.conf.d/agentbox.conf"
 systemctl restart systemd-journald.service
-journalctl --rotate
 # The brokers' credentials (#108): rootd encrypts each secret.set value with systemd-creds, using this host key in
 # none mode (the TPM2 in the tpm2 modes); setup makes the key once and leaves an existing one as it is.
 systemd-creds setup >/dev/null || die "systemd-creds setup failed"
