@@ -350,18 +350,19 @@ func TestBusRefusals(t *testing.T) {
 
 // #957: a cancel that comes while rootd starts the task leaves nothing of it. rootd lists no such task, the gate has no
 // socket for it, and each launch has a podman rm after it. Before rootd's registry row the stop finds no task, which ends
-// the tries: the start goes on, and ends at the register, which the gate refuses.
+// the tries, and it ends the task's delegation: the start gets no row then, and comes to no later step (#1031).
 func TestCancelDuringStart(t *testing.T) {
 	for _, c := range []struct {
 		step     string
 		stop     string // rootd's answer to the cancel's stop
-		register string // and the gate's to the start's register
+		register string // and the gate's to the start's register, if it comes to that
+		start    string // and rootd's to the start
 		launched bool
 	}{
-		{"space", "no_task", "the task has ended (canceled)", false},
-		{"dir", "ok", "the task has ended (canceled)", false},
-		{"launch", "ok", "ok", true},
-		{"started", "ok", "ok", true},
+		{"space", "no_task", "", "no_delegation", false},
+		{"dir", "ok", "the task has ended (canceled)", "launch_failed", false},
+		{"launch", "ok", "ok", "ok", true},
+		{"started", "ok", "ok", "ok", true},
 	} {
 		t.Run(c.step, func(t *testing.T) {
 			x := newCancelRig(t)
@@ -379,17 +380,17 @@ func TestCancelDuringStart(t *testing.T) {
 			})
 			id := x.sent(t, p, to("codex"))
 			x.until(t, id, "stop T canceled: "+c.stop)
-			if x.until(t, id, "register T: "+c.register); c.launched {
-				x.until(t, id, "start T: ok")
-			} else {
-				x.until(t, id, "start T: launch_failed")
+			if c.register != "" {
+				x.until(t, id, "register T: "+c.register)
 			}
+			x.until(t, id, "start T: "+c.start)
 			saw := x.log(id)
-			if up, rm := slices.Index(saw, "launch T"), slices.Index(saw, "podman rm T"); (up >= 0) != c.launched || rm < up || rm < 0 {
+			if c.register == "" {
+				if want := []string{"stop T canceled", "stop T canceled: " + c.stop, "start T: " + c.start}; !slices.Equal(saw, want) {
+					t.Errorf("a start without a delegation: %q, want %q", saw, want)
+				}
+			} else if up, rm := slices.Index(saw, "launch T"), slices.Index(saw, "podman rm T"); (up >= 0) != c.launched || rm < up || rm < 0 {
 				t.Errorf("launched %v, and a podman rm after it: %q", c.launched, saw)
-			}
-			if c.step == "space" && slices.Index(saw, "stop T canceled: no_task") > slices.Index(saw, "register T: "+c.register) {
-				t.Errorf("the stop came after the register: %q", saw)
 			}
 			live, err := x.s.tasks.live()
 			if err != nil || slices.ContainsFunc(live, func(r liveRow) bool { return r.Task == id }) {
@@ -398,7 +399,8 @@ func TestCancelDuringStart(t *testing.T) {
 			if _, err := os.Lstat(x.sock(id)); !errors.Is(err, fs.ErrNotExist) || x.agentboxd.Live(id) {
 				t.Errorf("the gate still has a socket for the task (%v): %q", err, saw)
 			}
-			if got := x.ended(id); !strings.HasPrefix(got, "canceled/") || got == "canceled/live" {
+			// without a row in rootd's registry it reads as live there, and rootd lists no such task
+			if got := x.ended(id); !strings.HasPrefix(got, "canceled/") || (got == "canceled/live") != (c.register == "") {
 				t.Errorf("the task ended %s", got)
 			}
 			if got := x.ended(p); got != "working/live" {
