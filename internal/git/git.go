@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -63,19 +64,23 @@ func Namespace(agent string) string { return "refs/heads/agent/" + agent + "/" }
 
 var reRefTail = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$`)
 
-// InNamespace reports whether ref is a branch under agent's namespace with a name git and the denial grammar both
-// accept: no "..", "//", "@{", trailing "/", ".lock" or ".".
+// refTail reports whether git and the denial grammar both accept t as the end of a branch's name: no "..", no "." at its end, and
+// between its slashes no part that is empty, starts with "." or ends in ".lock" (git check-ref-format).
+func refTail(t string) bool {
+	return reRefTail.MatchString(t) && !strings.Contains(t, "..") && !strings.HasSuffix(t, ".") &&
+		!slices.ContainsFunc(strings.Split(t, "/"), func(p string) bool { return p == "" || p[0] == '.' || strings.HasSuffix(p, ".lock") })
+}
+
+// InNamespace reports whether ref is a branch under agent's namespace.
 func InNamespace(agent, ref string) bool {
 	tail, ok := strings.CutPrefix(ref, Namespace(agent))
-	return ok && reRefTail.MatchString(tail) && !strings.Contains(tail, "..") && !strings.Contains(tail, "//") &&
-		!strings.Contains(tail, "@{") && !strings.HasSuffix(tail, "/") && !strings.HasSuffix(tail, ".lock") && !strings.HasSuffix(tail, ".")
+	return ok && refTail(tail)
 }
 
 // Branch is a base branch name for a pull request: main, or any branch name with the same grammar.
 func Branch(b string) (string, bool) {
 	b = strings.TrimPrefix(b, "refs/heads/")
-	return b, reRefTail.MatchString(b) && !strings.Contains(b, "..") && !strings.Contains(b, "//") && !strings.Contains(b, "@{") &&
-		!strings.HasSuffix(b, "/") && !strings.HasSuffix(b, ".lock") && !strings.HasSuffix(b, ".")
+	return b, refTail(b)
 }
 
 // ParseRemoteURL checks a remote URL and returns its owner and repo: https on github.com only, with no user info,
