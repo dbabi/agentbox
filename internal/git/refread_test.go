@@ -704,6 +704,11 @@ func TestRefBlob(t *testing.T) {
 			}
 		}
 	}
+	id := put([]byte("real")) // a fetch gives this one, whatever a replace ref shows in its place
+	gitIn(t, Repo(s.Root, "claude", "app"), "replace", id, put([]byte("another")))
+	if r := call(map[string]any{"call": "ref.blob", "agent": "claude", "project": "app", "oid": id}); !r.OK || r.Data == nil || string(*r.Data) != "real" {
+		t.Errorf("a blob with a replace ref: %+v", r)
+	}
 }
 
 // The calls of one connection share a git, until one is about another repo. None gets what an earlier one left: a new git follows on
@@ -847,6 +852,16 @@ func TestRefRefused(t *testing.T) {
 	part["to"] = other
 	if r := call(part); r.OK || !strings.Contains(r.Error, lost+" is missing") || len(r.Files) != 0 {
 		t.Errorf("ref.files with a lost tree: %+v", r)
+	}
+
+	// a history with one id too many: each commit counts, and each parent
+	next := fastImport(t, repo, "commit refs/heads/next\nmark :1\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\nfrom "+tip+"\n")[":1"]
+	defer func(n int) { refWalk = n }(refWalk)
+	for n, want := range map[int]refReply{2: {Error: "git rev-list: the branch's history is too long"}, 3: {OK: true, OID: next}} {
+		refWalk = n
+		if r := call(map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/next"}); r.OK != want.OK || r.OID != want.OID || r.Error != want.Error {
+			t.Errorf("a history of 3 ids, of at most %d: %+v", n, r)
+		}
 	}
 
 	// a git that hangs

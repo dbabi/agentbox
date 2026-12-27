@@ -29,12 +29,14 @@ const (
 	refPage    = 1<<20 - 1<<10 // a list in one reply line, of which rootd reads 1 MiB
 	refCommits = 1000          // the most commits in one ref.log
 	refName    = 4 << 10       // the most of a path
-	refWalk    = 4 << 20       // the ids of commits and parents that ref.open reads: the Linux kernel's history has 2.7 million
 	refBlob    = 1 << 20       // the largest blob that ref.blob sends
 )
 
-// refTime is what one git of theirs may take. A var: tests shorten it.
-var refTime = 2 * time.Minute
+// vars: tests shorten and lower them
+var (
+	refTime = 2 * time.Minute // what one git of theirs may take
+	refWalk = 4 << 20         // the ids of commits and parents that ref.open reads: the Linux kernel's history has 2.7 million
+)
 
 // refRead answers one of them.
 func (s *Server) refRead(r ctlReq, o *objects) map[string]any {

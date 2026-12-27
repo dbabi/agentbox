@@ -600,10 +600,10 @@ func (r *refReading) show(cs []*pathChange) error {
 }
 
 // inFiles is whether c, a change that a commit made, is one of the files of the branch too, both sides of it. Then the page has it
-// already, and says so. Those are in the order of their bytes; of a path that is cut nobody knows the rest.
+// already, and says so. Those are in the order of their bytes.
 func (r *refReading) inFiles(c *pathChange) bool {
 	i, found := slices.BinarySearchFunc(r.files, c.rel, func(f *pathChange, rel string) int { return strings.Compare(f.rel, rel) })
-	return found && !c.ref.path.cut() && r.files[i].ref.refPath == c.ref.refPath
+	return found && r.files[i].ref.refPath == c.ref.refPath
 }
 
 // look reads the two sides of c. The new side of a file or a link shows whole, or as what it changed. The id of a submodule is a
