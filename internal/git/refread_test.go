@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,9 +68,20 @@ type refLogged struct {
 	Tainted     bool
 }
 
-// refDial serves s on a real svc-git.sock, and gives what sends one call on it. Each reply has to fit rootd's 1 MiB, or 2 MiB for
-// a blob.
+// refDial serves s on a real svc-git.sock, and gives what sends one call on it, each on a connection of its own.
 func refDial(t *testing.T, s *Server) func(m map[string]any) refReply {
+	t.Helper()
+	conn := refConns(t, s)
+	return func(m map[string]any) refReply {
+		t.Helper()
+		c := conn()
+		defer c.Close()
+		return refAsk(t, c, m)
+	}
+}
+
+// refConns serves s on a real svc-git.sock, and gives what connects to it.
+func refConns(t *testing.T, s *Server) func() net.Conn {
 	t.Helper()
 	p := filepath.Join(shortDir(t), "svc.sock")
 	l, err := net.Listen("unix", p)
@@ -78,32 +91,37 @@ func refDial(t *testing.T, s *Server) func(m map[string]any) refReply {
 	t.Cleanup(func() { l.Close() })
 	s.Peer = func(net.Conn) (uint32, error) { return 0, nil }
 	go s.ServeControl(l)
-	return func(m map[string]any) refReply {
+	return func() net.Conn {
 		t.Helper()
 		c, err := net.Dial("unix", p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
-		b, _ := json.Marshal(m)
-		c.Write(append(b, '\n'))
-		line, err := bufio.NewReader(c).ReadBytes('\n')
-		if err != nil {
-			t.Fatalf("%s: %v", b, err)
-		}
-		most := 1 << 20
-		if m["call"] == "ref.blob" {
-			most = 2 << 20
-		}
-		if len(line) > most {
-			t.Errorf("%s: a reply of %d bytes", b, len(line))
-		}
-		var r refReply
-		if err := json.Unmarshal(line, &r); err != nil {
-			t.Fatalf("%s: %v", b, err)
-		}
-		return r
+		return c
 	}
+}
+
+// refAsk is the reply to one call on c, which has to fit rootd's 1 MiB, or 2 MiB for a blob.
+func refAsk(t *testing.T, c net.Conn, m map[string]any) refReply {
+	t.Helper()
+	b, _ := json.Marshal(m)
+	c.Write(append(b, '\n'))
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	most := 1 << 20
+	if m["call"] == "ref.blob" {
+		most = 2 << 20
+	}
+	if len(line) > most {
+		t.Errorf("%s: a reply of %d bytes", b, len(line))
+	}
+	var r refReply
+	if err := json.Unmarshal(line, &r); err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	return r
 }
 
 // refAll is every entry of a list, page after page.
@@ -675,15 +693,99 @@ func TestRefBlob(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	defer func(n int64) { refSum = n }(refSum)
-	refSum = 2 << 20
 	big := bytes.Repeat([]byte("\xff\x00<"), 1<<20)
-	for _, n := range []int{0, 1, 1 << 20, 1<<20 + 1, 2 << 20, 2<<20 + 1} {
-		r := call(map[string]any{"call": "ref.blob", "agent": "claude", "project": "app", "oid": put(big[:n])})
-		sum := sha256.Sum256(big[:n])
-		want := map[bool]string{true: hex.EncodeToString(sum[:])}[n > 1<<20 && n <= 2<<20]
-		if !r.OK || r.Size != int64(n) || (r.Data != nil) != (n <= 1<<20) || r.Data != nil && !bytes.Equal(*r.Data, big[:n]) || r.SHA256 != want {
-			t.Errorf("a blob of %d bytes: ok %v %s, size %d, sum %q, want %q", n, r.OK, r.Error, r.Size, r.SHA256, want)
+	for _, n := range []int{0, 1, 1 << 20, 1<<20 + 1, 3 << 20} {
+		id, digest := put(big[:n]), sha256.Sum256(big[:n])
+		for _, sum := range []bool{false, true} {
+			r := call(map[string]any{"call": "ref.blob", "agent": "claude", "project": "app", "oid": id, "sum": sum})
+			want := map[bool]string{true: hex.EncodeToString(digest[:])}[sum && n > 1<<20]
+			if !r.OK || r.Size != int64(n) || (r.Data != nil) != (n <= 1<<20) || r.Data != nil && !bytes.Equal(*r.Data, big[:n]) || r.SHA256 != want {
+				t.Errorf("a blob of %d bytes, sum %v: ok %v %s, size %d, sum %q, want %q", n, sum, r.OK, r.Error, r.Size, r.SHA256, want)
+			}
+		}
+	}
+}
+
+// The calls of one connection share a git, until one is about another repo. None gets what an earlier one left: a new git follows on
+// a blob that wasn't read to its end, a call that failed and one that took too long. The last one ends with the connection.
+func TestRefSharedGit(t *testing.T) {
+	s := &Server{Root: t.TempDir()}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.store.Close() })
+	large := strings.Repeat("a", 3<<20)
+	marks := map[string]map[string]string{}
+	for _, p := range []string{"app", "lib"} {
+		testRepo(t, s.Root, "claude", p)
+		marks[p] = fastImport(t, Repo(s.Root, "claude", p), fmt.Sprintf("blob\nmark :1\ndata 3\n%s\nblob\nmark :2\ndata %d\n%s\n"+
+			"commit refs/heads/main\nmark :3\ncommitter a <a@b> 1700000000 +0000\ndata 3\n%s\nM 100644 :1 %s.txt\n", p, len(large), large, p, p))
+	}
+	defer func(d time.Duration, p string) { refTime = d; os.Setenv("PATH", p) }(refTime, os.Getenv("PATH"))
+	bin := t.TempDir()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\ncase \"$*\" in *cat-file*) echo $$ >>'"+bin+"/pids';; esac\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	pids := func() (l []int) {
+		b, _ := os.ReadFile(filepath.Join(bin, "pids"))
+		for _, w := range strings.Fields(string(b)) {
+			n, _ := strconv.Atoi(w)
+			l = append(l, n)
+		}
+		return l
+	}
+	c := refConns(t, s)()
+	defer c.Close()
+	small := func(p string) func(r refReply) bool {
+		return func(r refReply) bool { return r.OK && r.Size == 3 && r.Data != nil && string(*r.Data) == p }
+	}
+	for i, x := range []struct {
+		project, call, mark string
+		first               func()
+		is                  func(r refReply) bool
+		gits                int
+	}{
+		{"app", "ref.files", ":3", nil, func(r refReply) bool { return r.OK && len(r.Files) == 1 && r.Files[0].Path == "app.txt" }, 1},
+		{"app", "ref.blob", ":1", nil, small("app"), 1},
+		{"app", "ref.log", ":3", nil, func(r refReply) bool { l := refCommitsOf(t)(r); return len(l) == 1 && l[0].Message == "app" }, 1},
+		{"lib", "ref.blob", ":1", nil, small("lib"), 2},
+		{"app", "ref.blob", ":1", nil, small("app"), 3},
+		{"app", "ref.blob", ":2", nil, func(r refReply) bool { return r.OK && r.Size == 3<<20 && r.Data == nil && r.SHA256 == "" }, 3},
+		{"app", "ref.blob", ":1", nil, small("app"), 4},
+		{"app", "ref.blob", "missing", nil, func(r refReply) bool { return strings.HasSuffix(r.Error, " is missing") }, 4},
+		{"app", "ref.blob", ":1", nil, small("app"), 5},
+		{"app", "ref.blob", ":1", func() { refTime = 100 * time.Millisecond }, small("app"), 5},
+		{"app", "ref.blob", ":1", func() { time.Sleep(2 * refTime) }, small("app"), 5}, // the time of a call ends with it
+		{"app", "ref.blob", ":1", func() { l := pids(); syscall.Kill(l[len(l)-1], syscall.SIGSTOP) }, func(r refReply) bool { return strings.HasSuffix(r.Error, " took over 100ms") }, 5},
+		{"app", "ref.blob", ":1", func() { refTime = time.Minute }, small("app"), 6},
+	} {
+		if x.first != nil {
+			x.first()
+		}
+		id := marks[x.project][x.mark]
+		if id == "" {
+			id = strings.Repeat("e", 40)
+		}
+		m := map[string]any{"call": x.call, "agent": "claude", "project": x.project, "oid": id}
+		if x.call == "ref.files" {
+			delete(m, "oid")
+			m["to"] = id
+		}
+		if r := refAsk(t, c, m); !x.is(r) || len(pids()) != x.gits {
+			t.Errorf("%d: %v: ok %v %q, size %d, commits %s; %d gits, want %d", i, m, r.OK, r.Error, r.Size, r.Commits, len(pids()), x.gits)
+		}
+	}
+	c.Close()
+	for _, pid := range pids() {
+		for end := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("git %d of %v still runs", pid, pids())
+			}
 		}
 	}
 }

@@ -165,6 +165,7 @@ type ctlReq struct {
 	To      string          `json:"to"`     // ref.files: the newer one
 	After   int             `json:"after"`  // ref.*: how many entries of a list rootd has
 	Limit   int             `json:"limit"`  // ref.log: how many commits it wants
+	Sum     bool            `json:"sum"`    // ref.blob: the SHA-256 too, of one that is too large to send
 }
 
 func ok(kv ...any) map[string]any {
@@ -193,6 +194,13 @@ func refused(err error) map[string]any {
 
 // Control answers one line from rootd.
 func (s *Server) Control(line []byte) map[string]any {
+	var o objects
+	defer o.close()
+	return s.control(line, &o)
+}
+
+// control is Control for one of the lines of a connection, which share o.
+func (s *Server) control(line []byte, o *objects) map[string]any {
 	var r ctlReq
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -250,7 +258,7 @@ func (s *Server) Control(line []byte) map[string]any {
 	case "gh.read":
 		return s.read(r)
 	case "ref.list", "ref.open", "ref.log", "ref.files", "ref.blob":
-		return s.refRead(r)
+		return s.refRead(r, o)
 	}
 	return bad(errors.New("unknown call"))
 }
@@ -458,6 +466,8 @@ func (s *Server) ServeControl(l net.Listener) error {
 				return
 			}
 			br := bufio.NewReaderSize(c, 64<<10)
+			var o objects
+			defer o.close()
 			for {
 				c.SetReadDeadline(time.Now().Add(10 * time.Minute))
 				line, err := br.ReadBytes('\n')
@@ -465,7 +475,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 					return
 				}
 				if len(bytes.TrimSpace(line)) > 0 {
-					b := replyLine(s.Control(line))
+					b := replyLine(s.control(line, &o))
 					c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 					if _, werr := c.Write(b); werr != nil {
 						return

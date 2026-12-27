@@ -68,7 +68,7 @@ var ReviewRefusals = map[string]string{
 	"too_many_paths":     "there is too much to review; have a task delete what you don't need, then review again",
 	"nested_subvolume":   "the workspace holds a nested subvolume",
 	"audit_unavailable":  "auditd doesn't answer; try again",
-	"git_unavailable":    "agentbox-git doesn't answer; try again",
+	"git_unavailable":    "agentbox-git can't say what the branch holds; try again",
 	"quota_fence":        "qgroups are inconsistent: writing ops wait for the rescan", // as every op that the fence stops says
 	"review_ended":       "the review ended; a newer one began, or 2 hours passed",
 }

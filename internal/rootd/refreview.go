@@ -1,0 +1,847 @@
+package rootd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"iter"
+	"log"
+	"net"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"agentbox/internal/controlpaths"
+	"agentbox/internal/escape"
+	"agentbox/internal/git"
+	"agentbox/internal/gitdir"
+	"agentbox/internal/linediff"
+	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/wsfs"
+)
+
+// The review of a branch (#956; ARCHITECTURE.md §7 step 1): all that its commits hold since it was last clean, which agentbox-git
+// says (internal/git/refread.go). The page has the files of the branch against those of the base, and then each commit against its
+// first parent: a text that one commit adds and the next one removes is still in the history, where a later task can read it.
+//
+// rootd reads by the ids of two commits, so it takes no lock, and a push meanwhile changes nothing here. For the same reason the
+// answer needs no digest of the control paths: the approval names a commit, and its files steer no task before they are in a
+// workspace, whose review asks for one.
+
+// refsWait is for the tainted branches of an agent, in the review of its workspace. A var: tests shorten it.
+var refsWait = 30 * time.Second
+
+const (
+	maxBranches = 1 << 14 // that the review of a workspace asks auditd about
+	maxTarget   = 4095    // bytes of a link's target that shows: the kernel makes no longer one
+	maxSummed   = 1 << 30 // bytes of a blob whose SHA-256 shows: agentbox-git has 2 minutes for one
+)
+
+// branch is a branch of an agent's local repo.
+type branch struct{ subject, agent, project, ref string }
+
+// branchOf is the branch that the taint subject names: main, or one that the agent's tasks may push to. Nothing in a subject that
+// passes means anything to a shell, so a command with it is safe to paste.
+func branchOf(subject string) (branch, bool) {
+	rest, ok := strings.CutPrefix(subject, "ref:")
+	repo, ref, _ := strings.Cut(rest, ":")
+	agent, project, _ := strings.Cut(repo, "/")
+	if !ok || !accounts.ValidName(agent) || !git.ValidProject(project) || ref != "refs/heads/main" && !git.InNamespace(agent, ref) {
+		return branch{}, false
+	}
+	return branch{subject, agent, project, ref}, true
+}
+
+// TaintedBranch is a branch that taints whoever fetches it or pushes to its repo.
+type TaintedBranch struct {
+	Subject string `json:"subject"`
+	OID     string `json:"oid"`
+}
+
+// taintedBranches are the branches of agent that a tainted push or merge updated and that auditd still has as tainted. unknown is
+// whether one can be missing.
+func (s *server) taintedBranches(ctx context.Context, agent string) (tainted []TaintedBranch, unknown bool) {
+	ctx, cancel := context.WithTimeout(ctx, refsWait)
+	defer cancel()
+	var found []TaintedBranch
+	g, err := openGit(ctx)
+	if err == nil {
+		defer g.close()
+		err = g.list(map[string]any{"call": "ref.list", "agent": agent}, "refs", func(m map[string]any) error {
+			project, _ := m["project"].(string)
+			ref, _ := m["ref"].(string)
+			oid, _ := m["oid"].(string)
+			b, ok := branchOf(git.RefSubject(agent, project, ref))
+			switch {
+			case !ok || !git.ValidOID(oid):
+				unknown = true
+			case len(found) == maxBranches:
+				return fmt.Errorf("there are more than %d", maxBranches)
+			default:
+				found = append(found, TaintedBranch{b.subject, oid})
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		log.Printf("taint.review: the tainted branches of %s: %s", agent, escaped(masked(err.Error())))
+		unknown = true
+	}
+	for some := range slices.Chunk(found, 1000) { // one taintOf has 3 seconds for all that it asks
+		if ctx.Err() != nil {
+			return tainted, true
+		}
+		subjects := make([]string, len(some))
+		for i, b := range some {
+			subjects[i] = b.Subject
+		}
+		known := s.taintOf(subjects)
+		for _, b := range some {
+			if k := known[b.Subject]; k == nil {
+				unknown = true
+			} else if k.Tainted {
+				tainted = append(tainted, b)
+			}
+		}
+	}
+	return tainted, unknown
+}
+
+// branchLines name each of bs with the command that reviews it.
+func branchLines(bs []TaintedBranch, unknown bool) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, b := range bs {
+			if !yield(b.Subject + " at " + b.OID + ": agentbox taint review " + b.Subject + "\n") {
+				return
+			}
+		}
+		if len(bs) > 0 && !yield("review these first: the next fetch of one taints the workspace again\n") {
+			return
+		}
+		if unknown {
+			yield("agentbox-git or auditd didn't answer for all of them, so one can be missing here\n")
+		}
+	}
+}
+
+// gitReader asks agentbox-git for what one review reads, on one connection, which closes once the review has to end. An answer has
+// what tasks wrote. One that isn't as it should be is an error: a review never leaves out in silence what it can't read.
+type gitReader struct {
+	c    net.Conn
+	stop func() bool
+}
+
+func openGit(ctx context.Context) (*gitReader, error) {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	c, err := d.DialContext(ctx, "unix", svcDir+"/svc-git.sock")
+	if err != nil {
+		return nil, err
+	}
+	return &gitReader{c, context.AfterFunc(ctx, func() { c.Close() })}, nil
+}
+
+func (g *gitReader) close() {
+	g.stop()
+	g.c.Close()
+}
+
+// ask is the answer to one call, a line of at most most bytes.
+func (g *gitReader) ask(req map[string]any, most int) (map[string]any, error) {
+	if _, err := g.c.Write(svcLine(req)); err != nil {
+		return nil, err
+	}
+	line, err := readReplyIn(g.c, most)
+	if err != nil {
+		return nil, err
+	}
+	var rep map[string]any
+	if err := json.Unmarshal(line, &rep); err != nil {
+		return nil, err
+	}
+	if rep["ok"] != true {
+		return nil, fmt.Errorf("%v", rep["error"])
+	}
+	return rep, nil
+}
+
+// list asks for a list page by page, and gives each its entries. It is name in the answers.
+func (g *gitReader) list(req map[string]any, name string, each func(m map[string]any) error) error {
+	for n := 0; ; {
+		req["after"] = n
+		rep, err := g.ask(req, maxReply)
+		if err != nil {
+			return err
+		}
+		page, ok := rep[name].([]any)
+		if !ok || len(page) == 0 && rep["more"] == true {
+			return notRight(name)
+		}
+		for _, e := range page {
+			m, _ := e.(map[string]any)
+			if err := each(m); err != nil {
+				return err
+			}
+		}
+		if n += len(page); rep["more"] != true {
+			return nil
+		}
+	}
+}
+
+func notRight(what string) error { return fmt.Errorf("its answer has no right %s", what) }
+
+// number is the count or the size name of m.
+func number(m map[string]any, name string) (int64, error) {
+	f, ok := m[name].(float64)
+	if n := int64(f); ok && f >= 0 && f < 1<<53 && float64(n) == f {
+		return n, nil
+	}
+	return 0, notRight(name)
+}
+
+// gitText is a text of a task's, or its start. size is how many bytes all of it has.
+type gitText struct {
+	text string
+	size int64
+}
+
+func (t gitText) cut() bool { return t.size > int64(len(t.text)) }
+
+// textIn is the text name of m: base64 in name+"B64" if it isn't UTF-8, and with its size in name+"Size" if it is cut.
+func textIn(m map[string]any, name string) (gitText, error) {
+	text, ok := m[name].(string)
+	if m[name+"B64"] != nil {
+		b64, coded := m[name+"B64"].(string)
+		b, err := base64.StdEncoding.DecodeString(b64)
+		text, ok = string(b), coded && err == nil && m[name] == nil
+	}
+	t := gitText{text, int64(len(text))}
+	if ok && m[name+"Size"] != nil {
+		n, err := number(m, name+"Size")
+		t.size, ok = n, err == nil && n > t.size
+	}
+	if !ok {
+		return gitText{}, notRight(name)
+	}
+	return t, nil
+}
+
+// refPath is a path that two commits don't have alike. The side of one that lacks it has no mode and no id.
+type refPath struct {
+	path gitText
+	mode [2]uint32
+	id   [2]string
+}
+
+// listCost is what the line of a path counts before anything else is known of it.
+func (p *refPath) listCost() int { return len(p.path.text) + lineCost }
+
+// refChange is a refPath on the page.
+type refChange struct {
+	refPath
+	bytes int64 // of its new side, once that is read
+	again bool  // a commit's: the files have it too
+}
+
+// pathIn is an entry of ref.files.
+func pathIn(m map[string]any) (*refChange, error) {
+	path, err := textIn(m, "path")
+	if err != nil || path.text == "" {
+		return nil, notRight("path")
+	}
+	p := &refChange{refPath: refPath{path: path}}
+	for t, side := range []string{"old", "new"} {
+		if m[side+"Mode"] == nil && m[side+"Oid"] == nil {
+			continue
+		}
+		mode, _ := m[side+"Mode"].(string)
+		id, _ := m[side+"Oid"].(string)
+		n, err := strconv.ParseUint(mode, 8, 32)
+		if err != nil || !git.ValidOID(id) {
+			return nil, notRight(side + " side of a path")
+		}
+		p.mode[t], p.id[t] = uint32(n), id
+	}
+	if p.id == [2]string{} {
+		return nil, notRight("side of a path")
+	}
+	return p, nil
+}
+
+// refMode is a mode of a git tree as the page takes one: of a file, a directory, a link, or else a submodule.
+func refMode(m uint32) fs.FileMode {
+	mode := fs.FileMode(m & 0o777)
+	for i, b := range []fs.FileMode{fs.ModeSticky, fs.ModeSetgid, fs.ModeSetuid} {
+		if m&(0o1000<<i) != 0 {
+			mode |= b
+		}
+	}
+	switch m & gitdir.ModeType {
+	case gitdir.ModeFile:
+		return mode
+	case gitdir.ModeDir:
+		return mode | fs.ModeDir
+	case gitdir.ModeLink:
+		return mode | fs.ModeSymlink
+	}
+	return fs.ModeIrregular
+}
+
+// refCommit is a commit on the page.
+type refCommit struct {
+	oid, line string
+	own       *pathChange // what it says of itself: a text that can have to go, as the diff of a file
+	ownBytes  int64
+	cut       bool // agentbox-git sent only the start of some of that
+	above     string
+	patch     []*pathChange
+}
+
+const (
+	ownText = "its author, headers and message" // what a line calls all that a commit says of itself
+	asAbove = "as in the files above"           // and a change of it that the page has already
+)
+
+// commitTime is a time as git writes it: seconds since 1970, and a time zone.
+var commitTime = regexp.MustCompile(`^(-?[0-9]{1,20}) ([+-][0-9]{4})$`)
+
+// commitIn is an entry of ref.log, and the id of the commit's first parent, "" for none.
+func commitIn(m map[string]any) (c *refCommit, parent string, err error) {
+	c = &refCommit{}
+	c.oid, _ = m["oid"].(string)
+	tainted, isBool := m["tainted"].(bool)
+	parents, isList := m["parents"].([]any)
+	right := isBool && isList && git.ValidOID(c.oid)
+	for i, p := range parents {
+		id, _ := p.(string)
+		if right = right && git.ValidOID(id); i == 0 {
+			parent = id
+		}
+	}
+	n := int64(len(parents))
+	if m["parentsSize"] != nil { // there are more
+		all, err := number(m, "parentsSize")
+		right, n = right && err == nil && all > n, all
+	}
+	if !right {
+		return nil, "", notRight("commit")
+	}
+	if c.line = "commit " + c.oid + ", which no tainted push brought in\n"; tainted {
+		c.line = "commit " + c.oid + ", which a tainted push brought in\n"
+	}
+	switch n {
+	case 0:
+		c.above = "patch against the empty tree"
+	case 1:
+		c.above = "patch against its parent " + parent
+	default:
+		c.above = fmt.Sprintf("patch against the first of its %d parents, %s", n, parent)
+	}
+	return c, parent, c.says(m)
+}
+
+// says takes what the commit m says of itself. All of that is a task's, so each text is indented, below a line of the page's.
+func (c *refCommit) says(m map[string]any) error {
+	when, ok := m["authorTime"].(string)
+	parts := commitTime.FindStringSubmatch(when)
+	if !ok || when != "" && parts == nil {
+		return notRight("authorTime")
+	}
+	author := "author, with no time as git writes it"
+	if parts != nil {
+		at := parts[1] + " seconds after 1970 began"
+		if sec, err := strconv.ParseInt(parts[1], 10, 64); err == nil && sec >= 0 && sec < 253402300800 { // the year 10000
+			at = time.Unix(sec, 0).UTC().Format(time.RFC3339)
+		}
+		author = "author, at " + at + ", time zone " + parts[2]
+	}
+	var b strings.Builder
+	for _, t := range []struct {
+		name, title string
+		must        bool
+	}{{"author", author, true}, {"committer", "committer", false}, {"headers", "other header lines", false}, {"message", "message", true}} {
+		if !t.must && m[t.name] == nil && m[t.name+"B64"] == nil {
+			continue
+		}
+		text, err := textIn(m, t.name)
+		if err != nil {
+			return err
+		}
+		c.ownBytes += text.size
+		switch {
+		case text.cut():
+			c.cut = true
+			fmt.Fprintf(&b, "%s, the first %d of %d bytes:\n", t.title, len(text.text), text.size)
+		case text.size == 0:
+			b.WriteString(t.title + ": none\n")
+		default:
+			b.WriteString(t.title + ":\n")
+		}
+		for line := range strings.Lines(text.text) {
+			b.WriteString("    " + escape.Text(strings.TrimSuffix(line, "\n")) + "\n")
+		}
+	}
+	c.own = &pathChange{text: b.String(), file: &sides{words: ownText, size: [2]int64{-1, c.ownBytes}}}
+	return nil
+}
+
+// refReading is the review of a branch while it reads.
+type refReading struct {
+	branch
+	g         *gitReader
+	oid, base string
+	commits   int64 // that oid reaches and base doesn't
+
+	entries, lines int   // left of reviewEntries and reviewLines
+	content        int64 // left of reviewContent, for the sums of large blobs
+	texts          heaviest
+
+	files, control, others  []*pathChange // of the branch against the base: all of them, and the two kinds
+	log                     []*refCommit
+	hidden                  []string // lines
+	items                   int64    // that don't show in full
+	added, changed, deleted int64
+	diff                    diffLines // the paths alone, for the approval
+}
+
+// showBranch shows what the commits of b hold since it was last clean.
+func (s *server) showBranch(v *openReview, b branch, human string) (*answered, error) {
+	if t := s.tasks; t.fenced != nil && t.fenced() {
+		return nil, &reviewRefusal{word: "quota_fence"}
+	}
+	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
+	defer cancel()
+	why := func(err error) error { // what the review ends with because of err
+		var no *reviewRefusal
+		switch {
+		case err == nil || errors.As(err, &no):
+			return err
+		case v.ctx.Err() != nil:
+			return context.Cause(v.ctx)
+		case ctx.Err() != nil:
+			return tooMuch(wsfs.TooSlow)
+		}
+		return &reviewRefusal{"git_unavailable", escaped(masked(err.Error()))}
+	}
+	// auditd first, so the commit is no older than the taint that the clear binds. The other way round, a push in between could taint a
+	// clean branch, and the page would show what it held before.
+	taint := s.taintOf([]string{b.subject})[b.subject]
+	g, err := openGit(ctx)
+	if err != nil {
+		return nil, why(err)
+	}
+	defer g.close()
+	r := &refReading{branch: b, g: g, entries: reviewEntries, lines: reviewLines, content: reviewContent, texts: heaviest{left: reviewText}}
+	if err := why(r.open()); err != nil {
+		return nil, err
+	}
+	if taint == nil {
+		return nil, &reviewRefusal{word: "audit_unavailable"}
+	}
+	if !taint.Tainted {
+		return &answered{clean: reply{"ok": true, "clean": true, "subject": b.subject, "commits": r.commits}}, nil
+	}
+	if err := s.endEarlier(v, human); err != nil {
+		return nil, err
+	}
+	log.Printf("taint.review: commit %s of %s, epoch %d", r.oid, b.subject, taint.Epoch)
+	if err := why(r.read()); err != nil {
+		return nil, err
+	}
+	head := ReviewHead{Subject: b.subject, OID: r.oid, Base: r.base, Epoch: taint.Epoch, Since: taint.Since, Source: taintSource(taint.Source),
+		Added: r.added, Changed: r.changed, Deleted: r.deleted, NotShown: r.items, ControlPaths: int64(len(r.control)), Commits: &r.commits,
+		HighRisk: r.items, Branches: []TaintedBranch{}}
+	return &answered{head: head, bound: head.bound("", "", r.diff.text())}, v.show(head, r.page)
+}
+
+// tooMuch is the refusal of a branch that is too large to review.
+func tooMuch(why string) error {
+	return &reviewRefusal{"too_many_paths", "the branch " + why + ". Another commit doesn't make it smaller: if nobody needs the branch, have a task delete it"}
+}
+
+// call is a call about the branch's repo.
+func (r *refReading) call(name string, args ...any) map[string]any {
+	m := map[string]any{"call": name, "agent": r.agent, "project": r.project}
+	for i := 0; i < len(args); i += 2 {
+		m[args[i].(string)] = args[i+1]
+	}
+	return m
+}
+
+// open finds the commit of the branch, and the one at which it was last clean.
+func (r *refReading) open() error {
+	m, err := r.g.ask(r.call("ref.open", "ref", r.ref), maxReply)
+	if err != nil {
+		if err.Error() == "no_ref" {
+			return &reviewRefusal{word: "bad_subject"}
+		}
+		return err
+	}
+	r.oid, _ = m["oid"].(string)
+	r.base, _ = m["base"].(string)
+	if !git.ValidOID(r.oid) || m["base"] != nil && !git.ValidOID(r.base) {
+		return notRight("commit")
+	}
+	r.commits, err = number(m, "commits")
+	return err
+}
+
+// read reads all that the page shows. The texts of control paths have room first. The other files and the commits share what is
+// left, and the longest texts of both have to go first, so many large files can't push out a small commit.
+func (r *refReading) read() (err error) {
+	if r.files, err = r.between(r.base, r.oid); err != nil {
+		return err
+	}
+	if err := r.sort(); err != nil {
+		return err
+	}
+	if err := r.show(r.control); err != nil {
+		return err
+	}
+	r.texts.kept()
+	if err := r.show(r.others); err != nil {
+		return err
+	}
+	if err := r.readLog(); err != nil {
+		return err
+	}
+	return r.finish()
+}
+
+// paths gives each the paths that the commits from and to don't have alike, or all of to's if from is "".
+func (r *refReading) paths(from, to string, each func(p *refChange) error) error {
+	return r.g.list(r.call("ref.files", "from", from, "to", to), "files", func(m map[string]any) error {
+		if r.entries--; r.entries < 0 {
+			return tooMuch("has too many files (agentbox reads at most 2,000,000 names in all its commits)")
+		}
+		p, err := pathIn(m)
+		if err != nil {
+			return err
+		}
+		return each(p)
+	})
+}
+
+// between lists what the commit to has changed since from.
+func (r *refReading) between(from, to string) (cs []*pathChange, err error) {
+	err = r.paths(from, to, func(p *refChange) error {
+		cs = append(cs, &pathChange{rel: p.path.text, class: project, ref: p})
+		return r.take(p.listCost())
+	})
+	return cs, err
+}
+
+// take takes n of what the lines can count.
+func (r *refReading) take(n int) error {
+	if r.lines -= n; r.lines < 0 {
+		return tooMuch(wsfs.TooLong)
+	}
+	return nil
+}
+
+// sort finds the control paths among the files. In a venv or a bare repo it depends on what else is there, so this reads the names of
+// all the files that the branch has, beside those that it deleted.
+func (r *refReading) sort() error {
+	enough := errors.New("enough")
+	var failed error
+	roots, err := controlpaths.RootsOf(func(yield func(string) bool) {
+		see := func(p *refChange) error {
+			if !p.path.cut() && !yield(p.path.text) {
+				return enough
+			}
+			return nil
+		}
+		for _, c := range r.files {
+			if failed = see(c.ref); failed != nil {
+				return
+			}
+		}
+		if r.base != "" { // else these are all
+			failed = r.paths("", r.oid, see)
+		}
+	})
+	switch {
+	case failed != nil && failed != enough:
+		return failed
+	case err != nil:
+		return tooMuch(err.Error())
+	}
+	for _, c := range r.files {
+		if c.ref.path.cut() || !roots.Is(c.rel) {
+			r.others = append(r.others, c)
+		} else {
+			c.class = control
+			r.control = append(r.control, c)
+		}
+	}
+	return nil
+}
+
+// show takes cs into the page, with what it finds out about each.
+func (r *refReading) show(cs []*pathChange) error {
+	for _, c := range cs {
+		if err := r.look(c); err != nil {
+			return err
+		}
+		r.texts.take(c, func(_ *pathChange, n int) { r.lines -= n })
+		if err := r.take(c.cost() - c.ref.listCost()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inFiles is whether c, a change that a commit made, is one of the files of the branch too, both sides of it. Then the page has it
+// already, and says so. Those are in the order of their bytes; of a path that is cut nobody knows the rest.
+func (r *refReading) inFiles(c *pathChange) bool {
+	i, found := slices.BinarySearchFunc(r.files, c.rel, func(f *pathChange, rel string) int { return strings.Compare(f.rel, rel) })
+	return found && !c.ref.path.cut() && r.files[i].ref.refPath == c.ref.refPath
+}
+
+// look reads the two sides of c. The new side of a file or a link shows whole, or as what it changed. The id of a submodule is a
+// commit's in some other repo: nothing here knows what that holds.
+func (r *refReading) look(c *pathChange) error {
+	p := c.ref
+	var ms [2]*meta
+	for t, id := range p.id {
+		if id != "" {
+			ms[t] = &meta{mode: refMode(p.mode[t])}
+			c.dir = ms[t].mode.IsDir() // the new side's comes last
+		}
+	}
+	switch c.verb = "change"; {
+	case ms[0] == nil:
+		c.verb = "add"
+	case ms[1] == nil:
+		c.verb = "delete"
+	}
+	if p.path.cut() {
+		c.words, c.hidden = fmt.Sprintf("the start of a path of %d bytes, %s", p.path.size, notShown), true
+		return nil
+	}
+	if ms[1] == nil {
+		return nil
+	}
+	if p.again {
+		c.verb, c.words = c.verb+",", asAbove
+		return nil
+	}
+	for t, m := range ms {
+		switch {
+		case m == nil:
+		case m.mode.Type() == fs.ModeIrregular:
+			m.target = p.id[t]
+		case m.mode.Type() == fs.ModeSymlink:
+			b, err := r.blob(p.id[t])
+			if err != nil {
+				return err
+			}
+			if b.size > 0 && b.size <= maxTarget {
+				m.target = b.text
+			} else if t == 1 { // no link can have it
+				p.bytes, c.hidden = b.size, true
+				c.file = &sides{size: [2]int64{-1, b.size}, sum: [2]string{1: b.sum}}
+			}
+		}
+	}
+	words, more, moved := said(ms[0], ms[1], [2]uint32{})
+	if c.words, c.more = words, more; !moved && ms[1].target != "" {
+		c.more = linkTo(ms[1].target) // only its mode is another one, which means nothing
+	}
+	switch mode := ms[1].mode; {
+	case mode.Type() == fs.ModeIrregular:
+		c.words, c.hidden = comma(words, notShown), true
+		return nil
+	case !mode.IsRegular():
+		if c.file != nil {
+			c.file.words = words
+		}
+		return nil
+	case ms[0] != nil && ms[0].mode.IsRegular() && p.id[0] == p.id[1]:
+		c.words = comma(words, "same bytes")
+		return nil
+	}
+	c.file = &sides{words: words, size: [2]int64{-1, -1}}
+	var text [2]string
+	for t, m := range ms {
+		if m == nil || !m.mode.IsRegular() {
+			continue
+		}
+		b, err := r.blob(p.id[t])
+		if err != nil {
+			return err
+		}
+		c.file.size[t], c.file.sum[t], text[t] = b.size, b.sum, b.text
+		c.hidden = c.hidden || b.size > reviewFile || !utf8.ValidString(b.text)
+	}
+	if p.bytes = c.file.size[1]; !c.hidden {
+		c.text = indented(linediff.Diff(text[0], text[1]), false)
+	}
+	return nil
+}
+
+// gitBlob is a blob. One of over 1 MiB has no text here, and no sum either if that would take too long.
+type gitBlob struct {
+	size      int64
+	sum, text string
+}
+
+func (r *refReading) blob(id string) (b gitBlob, err error) {
+	m, err := r.g.ask(r.call("ref.blob", "oid", id), 2*maxReply)
+	if err != nil {
+		return b, err
+	}
+	if b.size, err = number(m, "size"); err != nil {
+		return b, err
+	}
+	if b64, sent := m["data"].(string); sent || b.size <= maxReply {
+		data, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || !sent || int64(len(data)) != b.size {
+			return b, notRight("data")
+		}
+		sum := sha256.Sum256(data)
+		b.sum, b.text = string(sum[:]), string(data)
+		return b, nil
+	}
+	if b.size > min(maxSummed, r.content) {
+		return b, nil
+	}
+	r.content -= b.size
+	if m, err = r.g.ask(r.call("ref.blob", "oid", id, "sum", true), maxReply); err != nil {
+		return b, err
+	}
+	digits, _ := m["sha256"].(string)
+	sum, err := hex.DecodeString(digits)
+	if err != nil || len(sum) != sha256.Size {
+		return b, notRight("sha256")
+	}
+	b.sum = string(sum)
+	return b, nil
+}
+
+// readLog reads the commits, and the patch of each.
+func (r *refReading) readLog() error {
+	wrong := notRight("list of commits")
+	seen := map[string]bool{}
+	last := ""
+	err := r.g.list(r.call("ref.log", "base", r.base, "oid", r.oid, "limit", 1000), "commits", func(m map[string]any) error {
+		c, parent, err := commitIn(m)
+		if err != nil {
+			return err
+		}
+		if last = c.oid; seen[last] {
+			return wrong
+		}
+		seen[last] = true
+		r.log = append(r.log, c)
+		r.texts.take(c.own, func(_ *pathChange, n int) { r.lines -= n })
+		if r.commits == 1 && parent == r.base { // it is all that the branch changed
+			c.above += ": " + asAbove + "\n"
+			return r.take(cost(c.line+c.above) + c.own.cost())
+		}
+		if c.patch, err = r.between(parent, c.oid); err != nil {
+			return err
+		}
+		if c.above += ":"; len(c.patch) == 0 {
+			c.above += " no file changed"
+		}
+		c.above += "\n"
+		if err := r.take(cost(c.line+c.above) + c.own.cost()); err != nil {
+			return err
+		}
+		for _, p := range c.patch {
+			p.ref.again = r.inFiles(p)
+		}
+		return r.show(c.patch)
+	})
+	if err == nil && (int64(len(r.log)) != r.commits || r.commits > 0 && last != r.oid) {
+		return wrong
+	}
+	return err
+}
+
+// finish counts what is on the page, and names what isn't, now that no text has to go any more.
+func (r *refReading) finish() error {
+	for _, c := range r.files {
+		verb := c.verb
+		switch verb {
+		case "add":
+			r.added++
+		case "delete":
+			r.deleted++
+		default:
+			r.changed++
+		}
+		if p := c.ref.path; p.cut() {
+			verb = fmt.Sprintf("%s, the start of a path of %d bytes:", verb, p.size)
+		}
+		r.diff.add(c.class == control, verb+" "+c.path())
+	}
+	r.hidden, r.items = hiddenLines(slices.Values(r.files))
+	for _, c := range r.log {
+		var lacks []string
+		var files, bytes int64
+		for _, f := range c.patch {
+			if f.hidden {
+				files, bytes = files+1, bytes+f.ref.bytes
+			}
+		}
+		if files > 0 {
+			lacks = append(lacks, many(files, "file"))
+		}
+		if c.cut || c.own.hidden {
+			lacks, bytes = append(lacks, ownText), bytes+c.ownBytes
+		}
+		if len(lacks) == 0 {
+			continue
+		}
+		line := "commit " + c.oid + ", not shown in full: " + strings.Join(lacks, " and ")
+		if bytes > 0 {
+			line += ", " + many(bytes, "byte")
+		}
+		r.hidden = append(r.hidden, line+"\n")
+		r.items++
+	}
+	for _, line := range r.hidden {
+		if err := r.take(cost(line)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *refReading) page(out func(part, text string) error) error {
+	return inParts(out,
+		part{notShown, ": " + many(r.items, "high-risk item"), slices.Values(r.hidden)},
+		part{ControlPart, fmt.Sprintf(": %d", len(r.control)), changeLines(r.control, "")},
+		part{"files", "", changeLines(r.others, "")},
+		part{"commits", fmt.Sprintf(": %d", r.commits), r.commitLines})
+}
+
+func (r *refReading) commitLines(yield func(string) bool) {
+	if len(r.log) == 0 {
+		yield("no new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n")
+	}
+	for _, c := range r.log {
+		own := c.own.text
+		if c.own.hidden {
+			own = c.own.words + "\n"
+		}
+		if !yield(c.line + own + c.above) {
+			return
+		}
+		for s := range changeLines(c.patch, "") {
+			if !yield(s) {
+				return
+			}
+		}
+	}
+}

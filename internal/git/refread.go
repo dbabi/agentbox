@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -32,14 +33,11 @@ const (
 	refBlob    = 1 << 20       // the largest blob that ref.blob sends
 )
 
-// Vars, for the tests.
-var (
-	refTime       = 2 * time.Minute // what one git of theirs may take
-	refSum  int64 = 8 << 30         // the largest blob whose sum ref.blob takes: a push of a few MB can hold one of many GB
-)
+// refTime is what one git of theirs may take. A var: tests shorten it.
+var refTime = 2 * time.Minute
 
 // refRead answers one of them.
-func (s *Server) refRead(r ctlReq) map[string]any {
+func (s *Server) refRead(r ctlReq, o *objects) map[string]any {
 	if r.After < 0 {
 		return bad(errors.New("bad after"))
 	}
@@ -62,11 +60,11 @@ func (s *Server) refRead(r ctlReq) map[string]any {
 	}
 	switch r.Call {
 	case "ref.log":
-		return s.refLog(repo, name, other, id, r.After, r.Limit)
+		return s.refLog(o, repo, name, other, id, r.After, r.Limit)
 	case "ref.files":
-		return refFiles(repo, other, id, r.After)
+		return refFiles(o, repo, other, id, r.After)
 	}
-	return refBlobOf(repo, id)
+	return refBlobOf(o, repo, id, r.Sum)
 }
 
 // errNoRef is ref.open's answer for a repo or a branch that isn't there.
@@ -75,26 +73,110 @@ var errNoRef = errors.New("no_ref")
 // errEnough ends what reads from a git that has more to say.
 var errEnough = errors.New("enough")
 
-// refGit gives read what a git that only reads repo prints, and its stdin. Unless read ends with errEnough, git has to end well.
-func refGit(repo string, read func(ctx context.Context, in io.Writer, out io.Reader) error, args ...string) error {
+// refGit is a git that only reads repo, until ctx ends. It hasn't started yet.
+func refGit(ctx context.Context, repo string, args ...string) (c *exec.Cmd, out io.Reader, stderr *bytes.Buffer, err error) {
+	c, stderr = exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...), &bytes.Buffer{}
+	// a replace ref would show another object than a fetch gives
+	c.Env, c.Stderr = Env(append(configEnv(fsyncConfig), "GIT_NO_REPLACE_OBJECTS=1")...), stderr
+	out, err = c.StdoutPipe()
+	return c, out, stderr, err
+}
+
+// objects is the git cat-file --batch that the ref.* calls of one connection share, from the first of them on: a review can ask for
+// 100,000 objects, and a git for each would take minutes.
+type objects struct {
+	*gitdir.Objects
+	repo string
+	kill context.CancelFunc
+	wait func() (stderr string)
+}
+
+// read has get read objects of repo, for refTime at most. If get fails, the git ends too: get can have left an answer half read.
+func (o *objects) read(repo string, get func(ctx context.Context) error) error {
+	if o.repo != repo {
+		o.close()
+		if err := o.start(repo); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), refTime)
 	defer cancel()
-	var stderr bytes.Buffer
-	c := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	// a replace ref would show another object than a fetch gives
-	c.Env, c.Stderr = Env(append(configEnv(fsyncConfig), "GIT_NO_REPLACE_OBJECTS=1")...), &stderr
-	in, err := c.StdinPipe()
+	stop := context.AfterFunc(ctx, o.kill)
+	err := get(ctx)
+	inTime := stop()
+	if err == nil && inTime {
+		return nil
+	}
+	switch stderr := o.close(); {
+	case err == nil || errors.Is(err, errEnough):
+		return nil
+	case !inTime:
+		return fmt.Errorf("git cat-file took over %v", refTime)
+	default:
+		return gitFailed("cat-file", err, stderr)
+	}
+}
+
+// gitFailed is why a git command failed, with what it said on its standard error.
+func gitFailed(command string, err error, stderr string) error {
+	if stderr != "" {
+		stderr = ": " + stderr
+	}
+	return fmt.Errorf("git %s: %w%s", command, err, stderr)
+}
+
+func (o *objects) start(repo string) error {
+	ctx, kill := context.WithCancel(context.Background())
+	c, out, stderr, err := refGit(ctx, repo, "cat-file", "--batch")
+	in, inErr := c.StdinPipe()
+	if err = cmp.Or(err, inErr); err == nil {
+		err = c.Start()
+	}
+	if err != nil {
+		kill()
+		return err
+	}
+	*o = objects{gitdir.NewObjects(in, out), repo, kill, func() string { c.Wait(); return string(bytes.TrimSpace(stderr.Bytes())) }}
+	return nil
+}
+
+// close ends the git, if there is one, and gives what it said on its standard error.
+func (o *objects) close() (stderr string) {
+	if o.repo != "" {
+		o.kill()
+		stderr = o.wait()
+	}
+	*o = objects{}
+	return stderr
+}
+
+// revs gives each every id that git rev-list prints for args, a commit after its parents. last is whether the id ends its line:
+// with --parents, the ids of a commit's parents follow its own.
+func revs(repo string, each func(id string, last bool) error, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), refTime)
+	defer cancel()
+	c, out, stderr, err := refGit(ctx, repo, append([]string{"rev-list", "--topo-order", "--reverse"}, args...)...)
+	if err == nil {
+		err = c.Start()
+	}
 	if err != nil {
 		return err
 	}
-	out, err := c.StdoutPipe()
-	if err != nil {
-		return err
+	sc := bufio.NewScanner(out)
+	sc.Split(func(b []byte, _ bool) (int, []byte, error) { // by id, not by line: a commit can have a million parents
+		i := bytes.IndexAny(b, " \n")
+		if i < 0 {
+			return 0, nil, nil
+		}
+		return i + 1, b[:i+1], nil
+	})
+	for err == nil && sc.Scan() {
+		w := sc.Text()
+		err = each(w[:len(w)-1], w[len(w)-1] == '\n')
 	}
-	if err := c.Start(); err != nil {
-		return err
+	if err == nil {
+		err = sc.Err()
 	}
-	err = read(ctx, in, out)
 	late := ctx.Err() != nil
 	if err != nil {
 		cancel() // it may still be printing
@@ -104,46 +186,14 @@ func refGit(repo string, read func(ctx context.Context, in io.Writer, out io.Rea
 	case errors.Is(err, errEnough):
 		return nil
 	case late:
-		return fmt.Errorf("git %s took over %v", args[0], refTime)
+		return fmt.Errorf("git rev-list took over %v", refTime)
 	case err == nil:
 		err = ended
 	}
 	if err != nil {
-		return fmt.Errorf("git %s: %w: %s", args[0], err, bytes.TrimSpace(stderr.Bytes()))
+		return gitFailed("rev-list", err, string(bytes.TrimSpace(stderr.Bytes())))
 	}
 	return nil
-}
-
-// refObjects gives read the objects of repo, until ctx ends.
-func refObjects(repo string, read func(ctx context.Context, o *gitdir.Objects) error) error {
-	return refGit(repo, func(ctx context.Context, in io.Writer, out io.Reader) error {
-		if err := read(ctx, gitdir.NewObjects(in, out)); err != nil {
-			return err
-		}
-		return errEnough
-	}, "cat-file", "--batch")
-}
-
-// revs gives each every id that git rev-list prints for args, a commit after its parents. last is whether the id ends its line:
-// with --parents, the ids of a commit's parents follow its own.
-func revs(repo string, each func(id string, last bool) error, args ...string) error {
-	return refGit(repo, func(_ context.Context, _ io.Writer, out io.Reader) error {
-		sc := bufio.NewScanner(out)
-		sc.Split(func(b []byte, _ bool) (int, []byte, error) { // by id, not by line: a commit can have a million parents
-			i := bytes.IndexAny(b, " \n")
-			if i < 0 {
-				return 0, nil, nil
-			}
-			return i + 1, b[:i+1], nil
-		})
-		for sc.Scan() {
-			w := sc.Text()
-			if err := each(w[:len(w)-1], w[len(w)-1] == '\n'); err != nil {
-				return err
-			}
-		}
-		return sc.Err()
-	}, append([]string{"rev-list", "--topo-order", "--reverse"}, args...)...)
 }
 
 // refOpen answers ref.open: the commit of the branch ref, its base, and how many commits it reaches that the base doesn't.
@@ -234,7 +284,7 @@ func (s *Server) refBase(repo, name, oid string) (string, error) {
 }
 
 // refLog answers ref.log: the commits that oid reaches and base doesn't, parents first, without the first after ones.
-func (s *Server) refLog(repo, name, base, oid string, after, limit int) map[string]any {
+func (s *Server) refLog(o *objects, repo, name, base, oid string, after, limit int) map[string]any {
 	limit = min(max(limit, 1), refCommits)
 	var ids []string
 	n := 0
@@ -254,7 +304,7 @@ func (s *Server) refLog(repo, name, base, oid string, after, limit int) map[stri
 		return bad(err)
 	}
 	var p entries
-	err = refObjects(repo, func(_ context.Context, o *gitdir.Objects) error {
+	err = o.read(repo, func(context.Context) error {
 		for _, id := range ids[:min(len(ids), limit)] {
 			c, err := o.Commit(id)
 			if err != nil {
@@ -292,10 +342,10 @@ func refCommit(id string, c gitdir.Commit, tainted bool) map[string]any {
 }
 
 // refFiles answers ref.files: the paths that the commits from and to don't have alike, or all of to's without a from.
-func refFiles(repo, from, to string, after int) map[string]any {
+func refFiles(o *objects, repo, from, to string, after int) map[string]any {
 	var p entries
 	n, more := 0, false
-	err := refObjects(repo, func(ctx context.Context, o *gitdir.Objects) error {
+	err := o.read(repo, func(ctx context.Context) error {
 		var trees [2]string
 		for i, id := range [2]string{from, to} {
 			if id == "" {
@@ -335,11 +385,11 @@ func refFile(c gitdir.Change) map[string]any {
 	return m
 }
 
-// refBlobOf answers ref.blob: a blob, or the size and the SHA-256 of one that is too large to send. One that is too large to
-// read for that has its size alone.
-func refBlobOf(repo, oid string) map[string]any {
+// refBlobOf answers ref.blob: a blob, or the size of one that is too large to send, with its SHA-256 if sum asks for that. A push
+// of a few MB can hold a blob of many GB, so the caller sees the size first.
+func refBlobOf(o *objects, repo, oid string, sum bool) map[string]any {
 	out := ok()
-	if err := refObjects(repo, func(_ context.Context, o *gitdir.Objects) error {
+	if err := o.read(repo, func(context.Context) error {
 		size, r, err := o.Blob(oid)
 		if err != nil {
 			return err
@@ -348,10 +398,12 @@ func refBlobOf(repo, oid string) map[string]any {
 		switch {
 		case size <= refBlob:
 			out["data"], err = io.ReadAll(r) // JSON has it as base64
-		case size <= refSum:
-			sum := sha256.New()
-			_, err = io.Copy(sum, r)
-			out["sha256"] = hex.EncodeToString(sum.Sum(nil))
+		case sum:
+			h := sha256.New()
+			_, err = io.Copy(h, r)
+			out["sha256"] = hex.EncodeToString(h.Sum(nil))
+		default:
+			err = errEnough // another git is quicker than to read on to the end of this one's answer
 		}
 		return err
 	}); err != nil {

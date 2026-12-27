@@ -1273,13 +1273,14 @@ var svcDir = "/run/agentbox-rootd"
 // rootd's memory (#222).
 const maxReply = 1 << 20
 
-var errReplyOver = errors.New("reply over 1 MiB")
-
 // readReply reads one reply line from c, at most maxReply bytes of it.
-func readReply(c net.Conn) ([]byte, error) {
-	line, err := bufio.NewReader(io.LimitReader(c, maxReply)).ReadBytes('\n')
-	if err == io.EOF && len(line) == maxReply {
-		return nil, errReplyOver
+func readReply(c net.Conn) ([]byte, error) { return readReplyIn(c, maxReply) }
+
+// readReplyIn is readReply for a reply of at most most bytes.
+func readReplyIn(c net.Conn, most int) ([]byte, error) {
+	line, err := bufio.NewReader(io.LimitReader(c, int64(most))).ReadBytes('\n')
+	if err == io.EOF && len(line) == most {
+		return nil, fmt.Errorf("reply over %d MiB", most>>20)
 	}
 	return line, err
 }
