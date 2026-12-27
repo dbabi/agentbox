@@ -423,6 +423,6 @@ EOF
 *) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, big, ids)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
-echo 'journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :
+echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :
 ! failed || die "clear gate failed; see $OUT and $LOG"
 log "clear gate: all checks passed"
