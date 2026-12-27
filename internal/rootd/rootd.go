@@ -585,7 +585,10 @@ type server struct {
 
 	asideMu sync.Mutex // one sweepAside at a time
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
-	store   func(accounts.Agent, uint64) error
+	// agentOpMu is taken before agentMu: one agent.add or agent.remove at a time also while stopRemoved lets go of agentMu
+	agentOpMu sync.Mutex
+
+	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
 	storeApp func(accounts.App, uint64) error
 	nested   func(subvol string) ([]string, error)
