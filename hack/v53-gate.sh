@@ -2,8 +2,8 @@
 # The cross-cutting ask gates (PLAN.md rows 9-10 and 11-12; ARCHITECTURE.md §4.2, §5.2-§5.6, §9, §10; issues #26, #32) on
 # the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, apps and decide, on the
 # merged head and with no other VM up: what a task sees of its asks, of another agent and of its own denials.
-#   hack/v53-gate.sh [install|release|setup|asks|isolation|oracle|latency|decode|apps|applatency|decide|deploy ...]
-#   default: install setup asks isolation oracle latency decode apps applatency decide deploy
+#   hack/v53-gate.sh [install|release|setup|asks|isolation|oracle|latency|slowwriter|decode|apps|applatency|decide|deploy ...]
+#   default: install setup asks isolation oracle latency slowwriter decode apps applatency decide deploy
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #            that install made.
@@ -56,6 +56,9 @@
 #            at p > 0.01 fail an honest run about 9% of the time), and a SCHED_IDLE loop on each VM CPU keeps it from
 #            idling: an idle VM CPU on a Mac host wakes late, by up to 15 ms, which would put the host's timing in every
 #            floor.
+# slowwriter #623: each commit to rootd.db takes 50 ms more, as on a slow disk (AGENTBOX_TEST_COMMIT_DELAY). The latency
+#            stage's 10,000 probes of each op keep their bounds, with 0 PAD_OVERRUN, though a commit for each miss would
+#            take the one writer over four times as long as the misses take to come.
 # decode     X-G2: each outcome X-G2 names reaches a task through agentbox mcp as isError: true with its own code (the
 #            ask budget, the 3 open asks, the agent's asks and ops in 24 h, the task's and the trace's quote items, the
 #            batch refusals, the strike list's ASK_DENIED and the daemon pool's BUSY), an aborted batch member shows
@@ -80,7 +83,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install setup asks isolation oracle latency decode apps applatency decide deploy
+[ $# -gt 0 ] || set -- install setup asks isolation oracle latency slowwriter decode apps applatency decide deploy
 OUT="$VM/v53-gate.txt" LOG="$VM/v53-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0})) SSH_PORT=$((2222 + ${AGENTBOX_VM_ID:-0}))
 A=/var/lib/agentbox/current/bin/agentbox
@@ -194,16 +197,16 @@ setup)
   WPID=$!
   guest /run/v53/checks.sh setup
   ! grep -q '^[0-9:]* FAIL' "$OUT" || die "the box setup failed; see $OUT" ;;
-asks|isolation|oracle|latency|decode|apps|applatency|decide|deploy)
+asks|isolation|oracle|latency|slowwriter|decode|apps|applatency|decide|deploy)
   [ -n "${WPID:-}" ] || die "$s needs setup earlier in the same run"
   [ "$s" != decide ] || { model_cache && model_stage || die "stage decide's pinned model on the VM"; }
   guest /run/v53/checks.sh "$s"
   # every sample so far
-  case $s in latency|applatency|decide)
+  case $s in latency|slowwriter|applatency|decide)
     echo 'cd /run/v53 && tar -cz lat-*.all pad-*.log refills-* na-*.ms took-* 2>/dev/null' | root > "$VM/v53-gate-latency.tgz" || : ;; esac
   echo "journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-git -o short-precise --no-pager | tail -800; cat /run/v53/check.log" |
     root > "$VM/v53-gate-$s-journal.txt" 2>&1 || : ;;
-*) die "unknown stage $s (install, release, setup, asks, isolation, oracle, latency, decode, apps, applatency, decide, deploy)" ;;
+*) die "unknown stage $s (install, release, setup, asks, isolation, oracle, latency, slowwriter, decode, apps, applatency, decide, deploy)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 pkill -P "${WPID:-0}" 2>/dev/null || :; kill "${WPID:-0}" 2>/dev/null || :
