@@ -4,7 +4,6 @@
 package depreport
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -164,7 +163,7 @@ func Shown(s string) string { return escape.Name(secrets.Clean(s)) }
 
 // Item is what p has in a report that reads no lockfile, with that many files and links added, changed and deleted.
 func (p Package) Item(added, changed, deleted int64) Item {
-	return Item{Class: "tree", Eco: p.Eco, Name: Shown(p.Name), Dir: Shown(p.Dir), Files: added + changed + deleted,
+	return Item{Class: Tree, Eco: p.Eco, Name: Shown(p.Name), Dir: Shown(p.Dir), Files: added + changed + deleted,
 		Added: added, Changed: changed, Deleted: deleted, Why: "changed since the last review; no lockfile was read"}
 }
 
@@ -182,21 +181,25 @@ type File struct {
 	Unsure bool // rootd had no room left to compare it: it can be as it was
 }
 
-// Count is New for the packages of files.
+// Count is New for the packages of files, each of which is one item, wherever in it a file is.
 func Count(base, snapshot string, files []File) *Report {
-	ns := map[Package]*[len(verbs)]int64{}
+	type count struct {
+		of *Package
+		n  [len(verbs)]int64
+	}
+	in := map[string]*count{} // by directory: what a venv has outside its site-packages/ is Loose, and still its own
 	for _, f := range files {
-		n := ns[*f.Of]
-		if n == nil {
-			n = new([len(verbs)]int64)
-			ns[*f.Of] = n
+		c := in[f.Of.Dir]
+		if c == nil {
+			c = &count{of: f.Of}
+			in[f.Of.Dir] = c
 		}
-		n[slices.Index(verbs[:], f.Verb)]++
+		c.n[slices.Index(verbs[:], f.Verb)]++
 	}
 	var high []Item
-	for _, p := range slices.SortedFunc(maps.Keys(ns), func(a, b Package) int { return cmp.Compare(a.Dir, b.Dir) }) {
-		n := ns[p]
-		high = append(high, p.Item(n[0], n[1], n[2]))
+	for _, dir := range slices.Sorted(maps.Keys(in)) {
+		c := in[dir]
+		high = append(high, c.of.Item(c.n[0], c.n[1], c.n[2]))
 	}
 	return New(base, snapshot, high)
 }

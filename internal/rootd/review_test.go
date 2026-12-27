@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/depdiff"
 	"agentbox/internal/escape"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -70,6 +71,15 @@ func newReviewRig(t *testing.T) *reviewRig {
 	lower(t, &cacheOf, func(a accounts.Agent) string { return filepath.Join(stores, "store-"+a.Name) })
 	r.s.store = func(a accounts.Agent, _ uint64) error { return os.MkdirAll(cacheOf(a), 0o700) }
 	r.s.recreateCache = r.s.recreateCacheStore
+	empty := t.TempDir()
+	r.s.depcheck = func(_ context.Context, a accounts.Agent, id, base, snapshot string) ([]byte, string) { // what the unit runs, without one
+		rep, err := depdiff.Report(cmp.Or(base, empty), snapshot, cacheOf(a))
+		if err != nil {
+			t.Errorf("depcheck of %s: %v", id, err)
+		}
+		b, _ := json.Marshal(rep)
+		return b, ""
+	}
 	r.taint(t)
 	return r
 }
@@ -283,7 +293,7 @@ func (r *reviewRig) did(do func()) (calls, records []string) {
 
 // noPackages is what a page says of the packages when none changed, for the ids of the base and of S. The report is written by hand.
 func noPackages(base, snap string) (part, report string) {
-	report = sumHex(`{"base":"` + base + `","by":"count","high":[],"routine":{"count":0,"direct":[]},"snapshot":"` + snap + `","v":"agentbox-depreport/v1"}`)
+	report = sumHex(`{"base":"` + base + `","by":"depcheck","high":[],"routine":{"count":0,"direct":[]},"snapshot":"` + snap + `","v":"agentbox-depreport/v1"}`)
 	return "== dependency packages: 0 ==\nreport " + report + "\n", report
 }
 
@@ -736,7 +746,7 @@ func TestReviewTimeRunsOut(t *testing.T) {
 	for n := 0; ; n++ {
 		l, c := reviewLimit(t), &countdown{Context: t.Context(), left: n}
 		l.Ctx = c
-		p, from, err := readSnapshots(l, acct, snap, []baseline{{base, 1}}, nil)
+		p, from, err := readSnapshots(l, acct, snap, []baseline{{base, 1}}, nil, counted)
 		if !c.over {
 			if err != nil || from.id != base || p.deleted != 1 {
 				t.Errorf("with time enough: base %q, %+v (%v)", from.id, p, err)
@@ -1407,7 +1417,7 @@ func TestReviewClearOfMany(t *testing.T) {
 		rd.changes = append(rd.changes, &pathChange{rel: fmt.Sprintf(`"\"%06d`, i), verb: verb, class: project})
 	}
 	rd.changes = append(rd.changes, &pathChange{rel: "z/CLAUDE.md", verb: "change", class: control})
-	must(t, rd.finish(strings.Repeat("a", 64)), rd.readPackages())
+	must(t, rd.finish(strings.Repeat("a", 64)), rd.readPackages(counted))
 	p := &rd.page
 	if p.added != many/4 || p.changed != many/2+1 || p.deleted != many/4 || len(p.diff) > 1<<20 || len(p.diff) < 1<<20-100 {
 		t.Errorf("%d added, %d changed, %d deleted, %d bytes of paths", p.added, p.changed, p.deleted, len(p.diff))

@@ -26,7 +26,7 @@ import (
 // What one review reads and shows of the content of files (vars: tests lower them).
 var (
 	reviewText    = 64 << 20       // of all diffs, as they are escaped
-	reviewContent = int64(8) << 30 // of what is compared or hashed, both sides of it
+	reviewContent = int64(8) << 30 // of what is compared or hashed, both sides of it. The list of the packages' changed files may take as much again
 	reviewFile    = int64(1) << 20 // a side of a file whose diff shows
 )
 
@@ -46,6 +46,7 @@ type job struct {
 	class   class
 	big     bool   // over reviewFile on a side
 	turned  turned // for a file of both trees
+	inGroup        // for a dependency
 }
 
 // reading is one review while it reads the two trees. Index 0 is the base, whose root is "" if there is none, and 1 is S.
@@ -71,14 +72,14 @@ type reading struct {
 }
 
 // readReview compares S, at the path snap, with the base, or with the empty tree if base is "". trees are their control paths, and
-// commits what a human has read of the agent's branches. All that it reads is within l.
-func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, commits map[string]readCommit) (*reviewed, error) {
+// commits what a human has read of the agent's branches. All that it reads is within l. check makes the report of the packages.
+func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, commits map[string]readCommit, check depCheck) (*reviewed, error) {
 	r := &reading{l: l, roots: [2]string{base, snap}, trees: trees, git: [2]map[string]*gitdir.Dir{{}, {}}, differs: map[string]bool{}, parts: map[string]*gitPart{}, buf: make([]byte, 64<<10)}
 	r.packages = packages{venvs: venvsOf(trees), groups: map[string]*group{}, lines: l.Lines}
 	r.readBefore = readBefore{commits: commits, done: func() {}}
 	defer func() { r.done() }()
 	digest, err := r.walk(r.see)
-	for _, next := range []func() error{r.inCommits, r.turnedPaths, r.readJobs, func() error { return r.finish(digest) }, r.readPackages} {
+	for _, next := range []func() error{r.inCommits, r.turnedPaths, r.readJobs, func() error { return r.finish(digest) }, func() error { return r.readPackages(check) }} {
 		if err == nil {
 			err = next()
 		}
@@ -138,8 +139,8 @@ func (r *reading) turned(rel string) turned {
 	return asBefore
 }
 
-// differ takes a path whose metadata differs between the two trees (treediff.InStep). A regular file of S is read later, and what only the
-// packages' part of the page shows is for the second walk.
+// differ takes a path whose metadata differs between the two trees (treediff.InStep). In the first round a regular file of S is read
+// later, and what only the packages' parts of the page show is left to the rounds after it.
 func (r *reading) differ(a, b *treediff.Node) error {
 	n, t := b, 1
 	if b == nil {
@@ -151,16 +152,27 @@ func (r *reading) differ(a, b *treediff.Node) error {
 	_, is := r.named(1, n.Rel)
 	dir, rest := r.trees[t].Roots.InGit(n.Rel)
 	size, big := toRead(a, b)
-	if p, in := r.packageOf(c); in && !p.Loose && !was && !is && !gitdir.IsGits(rest) {
-		if c.class = dependency; !r.second {
-			r.found = true
-			if !big {
-				r.small += size
-			}
+	p, _, in := r.venvs.Of(r.trees[t].Roots, n.Rel, n.Dir, c.link)
+	if in && !p.Loose && !was && !is && !gitdir.IsGits(rest) {
+		c.class = dependency
+	}
+	switch {
+	case r.round == roundList:
+		if !in {
 			return nil
 		}
-	} else if r.second {
+		return r.list(a, b, c, p)
+	case r.round != roundOwn:
+		if c.class != dependency || !r.takes(c, p) {
+			return nil
+		}
+	case c.class == dependency:
+		if r.found = true; !big {
+			r.small += size
+		}
 		return nil
+	default:
+		r.found = r.found || in
 	}
 	if was || is {
 		c.class, r.differs[n.Rel] = control, true
@@ -197,11 +209,11 @@ func (r *reading) differ(a, b *treediff.Node) error {
 		turned = r.turned(b.Rel)
 	}
 	if b.E.Mode.IsRegular() {
-		j := job{rel: b.Rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}, big: big}
-		if !r.second {
+		j := job{rel: b.Rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}, big: big, inGroup: c.inGroup}
+		if r.round == roundOwn {
 			return r.later(b, j)
 		}
-		if !big {
+		if !big && !c.unsure { // as list counted it
 			r.small -= size
 		}
 		return r.read(&j)
@@ -255,7 +267,6 @@ func (r *reading) gitsOwn(a, b *treediff.Node, dir, rest string, objects int64) 
 	switch {
 	case b == nil && !a.Dir:
 		g.changed(rest, false)
-		return r.gitsIn(dir, "delete")
 	case b == nil || b.Dir && a != nil:
 		g.changed(rest, b != nil)
 	case b.Dir: // a new one says nothing that what is in it doesn't
@@ -269,7 +280,6 @@ func (r *reading) gitsOwn(a, b *treediff.Node, dir, rest string, objects int64) 
 		return r.later(b, job{rel: b.Rel, class: gitLog, in: [2]bool{1: true}})
 	default:
 		g.new(rest, objects)
-		return r.gitsIn(dir, "add")
 	}
 	return nil
 }
@@ -376,12 +386,14 @@ func (r *reading) read(j *job) error {
 			return err
 		}
 	}
-	c := &pathChange{rel: j.rel, class: j.class, link: j.old != nil && j.old.target != ""}
+	c := &pathChange{rel: j.rel, class: j.class, link: j.old != nil && j.old.target != "", inGroup: j.inGroup}
 	show := aDiff
 	switch {
 	case j.class == gitLog:
 		show = newLines
-	case j.class == gitOwn, j.class == dependency && r.shared(c):
+	case j.unsure:
+		show = sizes
+	case j.class == gitOwn, j.shared():
 		show = nothing
 	case j.turned == nowControl:
 		show = allOfIt // nobody has read it as a control path
@@ -396,14 +408,6 @@ func (r *reading) read(j *job) error {
 		dir, rest := r.trees[1].Roots.InGit(j.rel)
 		if moved {
 			r.part(dir).changed(rest, true)
-		}
-		if verb := "change"; moved || !got.same {
-			if metas[0] == nil {
-				verb = "add"
-			}
-			if err := r.gitsIn(dir, verb); err != nil {
-				return err
-			}
 		}
 		if got.same {
 			return nil
@@ -443,7 +447,8 @@ const (
 	aDiff    showing = iota // of the old side to the new one
 	allOfIt                 // the new side whole, whatever the old one is
 	newLines                // the lines that a log gained, whatever bytes are in them
-	nothing
+	nothing                 // but the sums
+	sizes                   // alone: neither side is read
 )
 
 // compared is what a review found of the two sides of a file.
@@ -467,11 +472,7 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 			short = short && !(read[t] && b.size > reviewFile)
 		}
 	}
-	left := reviewContent - r.content
-	if r.second && big {
-		left -= r.small
-	}
-	if total < 0 || total > left { // holes can add up to more than an int64 holds
+	if show == sizes || !r.fits(total, big) {
 		got.hidden = true
 		return got, nil
 	}
@@ -502,6 +503,15 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 		got.text = indented(linediff.Diff(text[0], text[1]), show == newLines)
 	}
 	return got, nil
+}
+
+// fits is whether the review may still read n bytes of content. A big file of a package gets only what the small ones leave.
+func (r *reading) fits(n int64, big bool) bool {
+	left := reviewContent - r.content
+	if big && r.round != roundOwn {
+		left -= r.small
+	}
+	return 0 <= n && n <= left // holes can add up to more than an int64 holds
 }
 
 // stopping reads until stop gives an error.
@@ -536,9 +546,11 @@ func indented(diff string, added bool) string {
 
 // show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
 func (r *reading) show(c *pathChange) error {
-	if r.inItem(c); c.of != nil && c.of.sum != nil {
-		c.share()
-		return r.room()
+	if c.of != nil {
+		if r.tally(c); c.shared() {
+			c.share()
+			return r.room()
+		}
 	}
 	r.changes = append(r.changes, c)
 	r.texts.take(c, r.charge)
@@ -565,6 +577,9 @@ func (c *pathChange) cost() int {
 	if c.of != nil {
 		n += fileCost
 	}
+	if c.open && c.hidden { // the first part has a line for it too
+		n *= 2
+	}
 	return n
 }
 
@@ -582,9 +597,9 @@ func (r *reading) room() error {
 	}
 	return r.l.Line(r.roots[1], 0, func() string {
 		weights := map[string]int{}
-		for dir, g := range r.groups {
-			if g.added+g.changed > 0 {
-				weights["/"+dir] += g.itemCost()
+		for _, g := range r.all() {
+			if g.here {
+				weights["/"+g.at] += g.count
 			}
 		}
 		for _, c := range r.changes {

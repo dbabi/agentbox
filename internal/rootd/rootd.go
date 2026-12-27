@@ -422,6 +422,7 @@ func Run(cfg Config) error {
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
 	s.recreateCache = s.recreateCacheStore
+	s.depcheck = s.depcheckUnit(task.ControlDir)
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
 	if err := s.cas.Init(); err != nil {
@@ -475,6 +476,7 @@ func Run(cfg Config) error {
 	noLeases()             // before recovery's unlink of a write's temp: no app can hold it up (#28)
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
 	s.cleanAll()           // then what clears of an earlier rootd left (#910)
+	s.sweepDepchecks()     // and a dependency check that it left running (#35)
 	s.reconcileApps()      // every live app's units from its row as recovery left it, before any user manager starts
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
@@ -643,6 +645,9 @@ type server struct {
 	// checks is agent -> one control-path check at a time (controls, #920)
 	checks  keyLocks
 	reviews reviews // the open taint.review calls (review.go, #165)
+	// depcheck compares the installed packages of two trees in a unit (depcheckUnit), and deps has one run at a time on the box (#35)
+	depcheck func(ctx context.Context, a accounts.Agent, id, base, snapshot string) (out []byte, failed string)
+	deps     keyLocks // one key, ""
 
 	// the qgroup fence (checkQuota); fenceMu also guards alerted
 	fenced       atomic.Bool

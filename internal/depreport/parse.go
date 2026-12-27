@@ -30,7 +30,8 @@ const (
 	Anomaly = "anomaly"
 	NewCode = "new"
 	NewPin  = "changed"
-	noClass = "" // a routine entry's
+	noClass = ""     // a routine entry's
+	Tree    = "tree" // of each item of a count
 )
 
 // Why an item is one. The texts are fixed, so nothing that a task wrote can stand in their place.

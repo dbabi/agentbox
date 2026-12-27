@@ -38,7 +38,7 @@ func treeOf(t *testing.T, files map[string]string) string {
 
 // itemsOf is the items of a review, each with the kind of its tree before its line.
 func itemsOf(p *reviewed) (out []string) {
-	for i, it := range p.items {
+	for i, it := range p.deps.High {
 		out = append(out, it.Eco+" "+strings.TrimSuffix(p.packages[i], "\n"))
 	}
 	return out
@@ -223,7 +223,7 @@ func TestReviewEachFileOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := map[string][3]int64{}
-		for _, i := range p.items {
+		for _, i := range p.deps.High {
 			if _, twice := got[i.Dir]; twice || i.Files != i.Added+i.Changed+i.Deleted {
 				t.Errorf("the item %+v", i)
 			}
@@ -514,10 +514,10 @@ func TestReviewTooLongNamesWhatIsThere(t *testing.T) {
 func TestReviewPackageCost(t *testing.T) {
 	for _, name := range []string{"a", strings.Repeat("a", 255), strings.Repeat(" ", 255), strings.Repeat("\n", 255), strings.Repeat(strings.Repeat(" ", 255)+"/", 2) + "a"} {
 		p, _ := depreport.Venvs{}.Package("vendor/"+name+"/x.go", false)
-		g := &group{Package: p, added: math.MaxInt64 / 3, changed: math.MaxInt64 / 3, deleted: math.MaxInt64 / 3, files: math.MaxInt64, dirs: math.MaxInt64, bytes: math.MaxInt64, unread: math.MaxInt64, sum: sha256.New()}
-		i := g.Item(g.added, g.changed, g.deleted)
-		if held := len(g.line(i)) + len(i.Name) + len(i.Dir); g.itemCost() < held {
-			t.Errorf("%q counts %d bytes, and its line and its names have %d", name, g.itemCost(), held)
+		g := &group{files: math.MaxInt64, dirs: math.MaxInt64, bytes: math.MaxInt64, unread: math.MaxInt64, sum: sha256.New()}
+		i := p.Item(math.MaxInt64/3, math.MaxInt64/3, math.MaxInt64/3)
+		if held := len(itemLine(i, g)) + len(i.Name) + len(i.Dir); countOf(i) < held {
+			t.Errorf("%q counts %d bytes, and its line and its names have %d", name, countOf(i), held)
 		}
 	}
 }
@@ -569,7 +569,7 @@ func TestReviewPackagesWithoutRoom(t *testing.T) {
 			folded = 0
 		}
 		if err != nil || !strings.HasSuffix(page, "== files of dependency packages ==\n"+c.listed) || strings.Count(page, " not shown, ") != 1+min(1, c.b)+folded || p.notShown != int64(12+c.b+folded) {
-			t.Errorf("%s: %v, %d not shown, items %+v\n%s", c.name, err, p.notShown, p.items, page[max(0, strings.Index(page, "== files of")):])
+			t.Errorf("%s: %v, %d not shown, items %+v\n%s", c.name, err, p.notShown, p.deps.High, page[max(0, strings.Index(page, "== files of")):])
 		}
 	}
 }
@@ -678,19 +678,21 @@ func TestReviewHolesAddUp(t *testing.T) {
 	if got, err := r.compare("a", &blob{hole, unread}, &blob{hole, unread}, aDiff); err != nil || !got.hidden || got.size != [2]int64{hole, hole} || r.content != 0 {
 		t.Errorf("two sides of 4 EiB: %+v, %v, and %d bytes counted as read", got, err, r.content)
 	}
-	for i := range 3 {
-		r.inItem(&pathChange{rel: fmt.Sprint("node_modules/a/", i), verb: "add", class: dependency, file: &sides{size: [2]int64{-1, hole}}})
+	p, _ := depreport.Venvs{}.Package("node_modules/a/0", false)
+	g := r.group(p)
+	g.fold = true
+	for range 3 {
+		r.tally(&pathChange{file: &sides{size: [2]int64{-1, hole}}, inGroup: inGroup{of: g}})
 	}
-	g := r.groups["node_modules/a"]
 	want := "3 added, 3 files not shown, 9223372036854775807 bytes, 3 files not read, sha256 " + sumHex("") + ": a, node_modules/a\n"
-	if got := g.line(g.Item(g.added, g.changed, g.deleted)); got != want {
+	if got := itemLine(p.Item(3, 0, 0), g); got != want {
 		t.Errorf("three files of 4 EiB: %q\nwant %q", got, want)
 	}
 }
 
 // #955: whatever the limits are, a page leaves nothing of a package out in silence: each file and directory has a line, or the line of
 // its package counts it. The items stay the same, and what is left of the lines is what the page doesn't take. A review ends for its
-// number of lines only if the project's own, the packages and their directories take more than there are.
+// number of lines only if the project's own, the packages and the directories of a tree with no changed file take more than there are.
 func TestReviewLeavesNothingOut(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(955, 2))
 	seen := map[string]int{}
@@ -728,29 +730,26 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 			if took := taken(all); took != used {
 				t.Fatalf("the page takes %d of the lines, and the review counted %d\n%.3000s", took, used, whole)
 			}
-			enough, least := used, used // without the lines of the packages' files, and without those of their directories too
+			least := used // without the lines of each package that has a file there
 			for _, c := range all.inPackages {
-				if !c.dir {
-					enough -= c.cost()
-				}
 				if c.of.files > 0 {
 					least -= c.cost()
 				}
 			}
 			l = reviewLimit(t)
-			lines := least - 300 + rnd.IntN(300+[]int{used, enough, least + 300}[rnd.IntN(3)]-least+1)
+			lines := least - 300 + rnd.IntN(300+[]int{used, least + 300}[rnd.IntN(2)]-least+1)
 			l.Lines = lines
 			got, page, err := reviewOf(t, l, trees[0], trees[1])
 			if te := new(wsfs.TreeError); errors.As(err, &te) {
-				if seen["refused"]++; te.Why != wsfs.TooLong || lines >= enough {
-					t.Fatalf("%v with %d lines, and %d are enough", err, lines, enough)
+				if seen["refused"]++; te.Why != wsfs.TooLong || lines >= least {
+					t.Fatalf("%v with %d lines, and %d are enough", err, lines, least)
 				}
 				continue
 			}
 			if lines < least {
 				t.Fatalf("%d lines were enough, and the page needs %d\n%.3000s", lines, least, page)
 			}
-			if err != nil || !reflect.DeepEqual(got.items, all.items) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
+			if err != nil || !reflect.DeepEqual(got.deps, all.deps) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
 				t.Fatalf("with %d of %d lines: %v\n%.3000s\nwant\n%.3000s", lines, used, err, page, whole)
 			}
 			if took := taken(got); took != lines-l.Lines {
@@ -777,24 +776,24 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 			for _, c := range got.inPackages {
 				listed[shownPath(c.of.Dir)] = true
 			}
-			for i, item := range got.items {
+			for i, item := range got.deps.High {
 				files, _ := notShownOf(got.packages[i])
 				unseen += files
 				switch {
 				case files == 0:
 					seen["a line for each file"]++
-				case listed[item.Dir]: // it was the first one without room, or came after it
-					seen["a line for its files, but not for all directories"]++
+				case listed[item.Dir]:
+					t.Fatalf("%s has its line, and lines for some of what is in it\n%.3000s", item.Dir, page)
 				default:
 					seen["a line for the whole package"]++
 				}
 			}
-			if got.notShown != own+unseen || got.highRisk != own+int64(len(got.items)) {
-				t.Fatalf("%d not shown, of which %d are the project's, and %d high-risk items\n%.3000s", own+unseen, own, len(got.items), page)
+			if got.notShown != own+unseen || got.highRisk != own+int64(len(got.deps.High)) {
+				t.Fatalf("%d not shown, of which %d are the project's, and %d high-risk items\n%.3000s", own+unseen, own, len(got.deps.High), page)
 			}
 		}
 	}
-	for _, kind := range []string{"refused", "a line for each file", "a line for the whole package", "a line for its files, but not for all directories"} {
+	for _, kind := range []string{"refused", "a line for each file", "a line for the whole package"} {
 		if seen[kind] < 20 {
 			t.Errorf("%q came up %d times", kind, seen[kind])
 		}
@@ -804,7 +803,7 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 
 // taken is what the lines of p count.
 func taken(p *reviewed) (n int) {
-	for _, i := range p.items {
+	for _, i := range p.deps.High {
 		n += 1024 + 2*(len(i.Name)+len(i.Dir))
 	}
 	for _, cs := range [][]*pathChange{p.control, p.files, p.logs, p.inPackages} {
@@ -843,7 +842,7 @@ func entriesOf(p *reviewed) map[string][2]int64 {
 		}
 		in[shownPath(c.of.Dir)] = n
 	}
-	for i, item := range p.items {
+	for i, item := range p.deps.High {
 		files, dirs := notShownOf(p.packages[i])
 		if n := in[item.Dir]; files+dirs > 0 {
 			in[item.Dir] = [2]int64{n[0] + files, n[1] + dirs}
@@ -904,14 +903,23 @@ func TestReviewApprovalCutsPackages(t *testing.T) {
 	}
 }
 
-// asks is what the approval of pending row id asks for.
+// asks is what the approval of pending row id asks for: a yes, or the number of high-risk items and then that of those that don't match.
 func (r *reviewRig) asks(t *testing.T, id string) string {
 	t.Helper()
-	d := r.shownFor(t, id)
-	if len(d.Prompts) != 1 {
-		t.Fatalf("the approval asks for %+v", d.Prompts)
+	var all []string
+	for _, p := range r.shownFor(t, id).Prompts {
+		all = append(all, p.Label+": "+p.Want)
 	}
-	return d.Prompts[0].Label + ": " + d.Prompts[0].Want
+	return strings.Join(all, "; ")
+}
+
+// numbers is what an approval asks for if the review has high high-risk items, and mismatch of them don't match.
+func numbers(high, mismatch int) string {
+	s := fmt.Sprint("Type the number of high-risk items to sign: ", high)
+	if mismatch > 0 {
+		s += fmt.Sprint("; Type the number of items that don't match what they should be: ", mismatch)
+	}
+	return s
 }
 
 // #955: an install that writes the same bytes again adds no item, and the approval asks for yes. With one byte more it is one item.
@@ -931,7 +939,7 @@ func TestReviewSamePackages(t *testing.T) {
 	treediff.Stamp = was // the rig's compares the content, as the clear of a copied tree needs it, and would hide all of what follows
 	for _, c := range []struct{ content, list, asks string }{
 		{"a\n", "", "Type yes to approve: yes"},
-		{"a\n\n", "1 changed: a, node_modules/a\n", "Type the number of high-risk items to sign: 1"},
+		{"a\n\n", "drift, 1 changed (files changed, in no lockfile): a, node_modules/a\n", numbers(1, 1)},
 	} {
 		files["node_modules/a/index.js"] = c.content
 		install()
@@ -947,7 +955,7 @@ func TestReviewSamePackages(t *testing.T) {
 			}
 		}
 		n := min(1, len(c.list))
-		heading := []string{"== dependency packages: 0 ==\n", "== dependency packages: 1, all high-risk ==\n"}[n]
+		heading := []string{"== dependency packages: 0 ==\n", "== dependency packages: 1 high-risk, 1 of them doesn't match its lockfile; 0 routine ==\n"}[n]
 		if v.head.Base != base || v.head.HighRisk != int64(n) || v.head.Changed != int64(n) || v.head.Added+v.head.Deleted != 0 || !strings.HasPrefix(v.page, heading+"report ") ||
 			!strings.Contains(v.page, "\n"+c.list) || r.asks(t, id) != c.asks {
 			t.Errorf("with %q: %+v, the approval asks %q, want %q\n%s", c.content, v.head, r.asks(t, id), c.asks, v.page)
@@ -955,8 +963,9 @@ func TestReviewSamePackages(t *testing.T) {
 	}
 }
 
-// #955: a clear binds the SHA-256 of the report, which the review prints, and as the high-risk items those of the report and the
-// project's file that doesn't show. The two reports are written by hand here. One more file of a package makes the second.
+// #955, #35: a clear binds the SHA-256 of the report, which the review prints, how many of its items don't match their lockfile, and as
+// the high-risk items those of the report and the project's file that doesn't show. The two reports are written by hand here. One more
+// file of a package makes the second.
 func TestReviewBindsPackages(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "node_modules/old/index.js", "old\n")
@@ -967,24 +976,29 @@ func TestReviewBindsPackages(t *testing.T) {
 	r.put(t, "web/node_modules/@scope/tool/a b.js", "1\n")
 	r.put(t, "node_modules/logo/logo.png", "\xff") // no item of its own: its package is one
 	r.put(t, "logo.png", "\xff")
-	item := func(eco, name, dir string, added, changed, deleted int) string {
-		return fmt.Sprintf(`{"added":%d,"changed":%d,"class":"tree","deleted":%d,"dir":"%s","eco":"%s","files":%d,"name":"%s","why":"changed since the last review; no lockfile was read"}`,
-			added, changed, deleted, dir, eco, added+changed+deleted, name)
+	item := func(class, why, eco, name, dir string, added, changed int, files ...string) string {
+		return fmt.Sprintf(`{"added":%d,"changed":%d,"class":"%s","deleted":0,"dir":"%s","eco":"%s","files":%d,"name":"%s","paths":["%s/%s"],"why":"%s"}`,
+			added, changed, class, dir, eco, added+changed, name, dir, strings.Join(files, `","`+dir+"/"), why)
 	}
+	const drift, isNew = "files changed, in no lockfile", "new code"
+	logo := []string{"logo.png"}
 	for more := range 2 {
 		if more == 1 { // one more file, and the report written by hand has another number
 			r.put(t, "node_modules/logo/more.js", "1\n")
+			logo = append(logo, "more.js")
 		}
 		v := r.review(t)
-		report := sumHex(`{"base":"` + base + `","by":"count","high":[` + item("npm", "logo", "node_modules/logo", 1+more, 0, 0) + "," + item("npm", "old", "node_modules/old", 0, 0, 1) + "," +
-			item("go", "github.com/x/y", "vendor/github.com/x/y", 0, 1, 0) + "," + item("npm", "@scope/tool", "web/node_modules/@scope/tool", 1, 0, 0) +
-			`],"routine":{"count":0,"direct":[]},"snapshot":"` + v.head.Snapshot + `","v":"agentbox-depreport/v1"}`)
-		list := fmt.Sprintf("== dependency packages: 4, all high-risk ==\nreport %s\n%d added: logo, node_modules/logo\n1 deleted: old, node_modules/old\n1 changed: github.com/x/y, vendor/github.com/x/y\n1 added: @scope/tool, web/node_modules/@scope/tool\n", report, 1+more)
+		report := sumHex(`{"base":"` + base + `","by":"depcheck","high":[` + item("drift", drift, "go", "github.com/x/y", "vendor/github.com/x/y", 0, 1, "y.go") + "," +
+			item("new", isNew, "npm", "logo", "node_modules/logo", 1+more, 0, logo...) + "," + item("new", isNew, "npm", "@scope/tool", "web/node_modules/@scope/tool", 1, 0, "a b.js") +
+			`],"routine":{"count":1,"direct":[],"rest":[{"added":0,"changed":0,"deleted":1,"dir":"node_modules/old","eco":"npm","files":1,"name":"old","why":"removed"}]},"snapshot":"` +
+			v.head.Snapshot + `","v":"agentbox-depreport/v1"}`)
+		list := fmt.Sprintf("== dependency packages: 3 high-risk, 1 of them doesn't match its lockfile; 1 routine ==\nreport %s\ndrift, 1 changed (%s): github.com/x/y, vendor/github.com/x/y\nnew, %d added (%s): logo, node_modules/logo\nnew, 1 added (%[4]s): @scope/tool, web/node_modules/@scope/tool\n",
+			report, drift, 1+more, isNew)
 		id := pendingID(t, v.pend(""))
 		p := r.loaded(t, id)
 		bound := func(k string) string { return fmt.Sprint(p.P.Bound[k]) }
-		if v.head.Base != base || !strings.Contains(v.page, list) || bound("report") != report || v.head.HighRisk != 5 || bound("highRisk") != "5" || v.head.NotShown != 2 || bound("notShown") != "2" ||
-			bound("mismatch") != "0" || r.asks(t, id) != "Type the number of high-risk items to sign: 5" {
+		if v.head.Base != base || !strings.Contains(v.page, list) || bound("report") != report || v.head.HighRisk != 4 || bound("highRisk") != "4" || v.head.NotShown != 2 || bound("notShown") != "2" ||
+			v.head.Mismatch != 1 || bound("mismatch") != "1" || r.asks(t, id) != numbers(4, 1) {
 			t.Errorf("%+v\nbound %v\n%s\nwant\n%s", v.head, p.P.Bound, v.page, list)
 		}
 	}
@@ -1004,7 +1018,7 @@ func TestReviewChangedPackagesPend(t *testing.T) {
 		r.put(t, f, "two\n")
 		v := r.review(t)
 		id := pendingID(t, v.pend(""))
-		if want := []string{id + " pending"}; v.head.HighRisk != 1 || !slices.Equal(r.clears(t)[len(r.clears(t))-1:], want) || r.asks(t, id) != "Type the number of high-risk items to sign: 1" {
+		if want := []string{id + " pending"}; v.head.HighRisk != 1 || !slices.Equal(r.clears(t)[len(r.clears(t))-1:], want) || r.asks(t, id) != numbers(1, 1) {
 			t.Errorf("%s: %+v, clears %q\n%s", f, v.head, r.clears(t), v.page)
 		}
 		r.put(t, f, "one\n")

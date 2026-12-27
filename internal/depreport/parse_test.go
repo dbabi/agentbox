@@ -265,6 +265,26 @@ func TestFail(t *testing.T) {
 	}
 }
 
+// #955: a venv is one package, although only a part of its files is Loose.
+func TestCountOfVenv(t *testing.T) {
+	v := Venvs{".venv": true}
+	var files []File
+	for _, p := range []string{".venv/bin/x", ".venv/lib/site-packages/y.py", ".venv/lib/site-packages/a/z.py"} {
+		of, in := v.Package(p, false)
+		if !in {
+			t.Fatal(p)
+		}
+		files = append(files, File{Path: p, Verb: "add", Of: &of})
+	}
+	if files[0].Of.Loose == files[1].Of.Loose {
+		t.Fatal("both files are the same kind")
+	}
+	got := Count("", "snap_1", files).High
+	if len(got) != 2 || got[0].Dir != ".venv" || got[0].Added != 2 || got[1].Name != "a" || got[1].Added != 1 {
+		t.Errorf("%+v", got)
+	}
+}
+
 // FuzzReport: whatever depcheck prints, rootd refuses it or gets a report that keeps every rule (#35). The rules are told here again.
 func FuzzReport(f *testing.F) {
 	r, files := good()

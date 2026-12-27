@@ -45,19 +45,19 @@ const (
 
 // pathChange is one path that a review shows: what became of it, and what shows of that.
 type pathChange struct {
-	rel    string // in the workspace, as a task wrote it
-	verb   string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
-	class  class
-	dir    bool
-	link   bool       // in one of the two trees
-	hidden bool       // the content doesn't show
-	words  string     // what its line says before the path
-	more   string     // lines below that: a link's target, attributes
-	text   string     // and then the diff of its content
-	file   *sides     // of a file, until all of its class are read
-	of     *group     // the package that shows it, for a dependency
-	same   *sameTree  // it is a file as a human has read it already, and shows as a count alone
-	ref    *refChange // what git has of it, in the review of a branch
+	rel     string // in the workspace, as a task wrote it
+	verb    string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
+	class   class
+	dir     bool
+	link    bool       // in one of the two trees
+	hidden  bool       // the content doesn't show
+	words   string     // what its line says before the path
+	more    string     // lines below that: a link's target, attributes
+	text    string     // and then the diff of its content
+	file    *sides     // of a file, until all of its class are read
+	same    *sameTree  // it is a file as a human has read it already, and shows as a count alone
+	ref     *refChange // what git has of it, in the review of a branch
+	inGroup            // for a dependency
 }
 
 func (c *pathChange) path() string {
@@ -339,16 +339,19 @@ type reviewed struct {
 	digest                  string // S's tree digest
 	added, changed, deleted int64
 	notShown                int64 // files whose content doesn't show
-	highRisk                int64 // the packages, and of notShown those that are in no package's part
+	highRisk                int64 // the items of the dependency report, and of notShown those that no line of an item or of a routine entry answers for
+	mismatch                int64 // of these items, the signs of an attack
 	moves, objects          int64
-	controlDigest           string           // "" if no control path changed
-	diff                    string           // the paths alone, for the approval
-	report                  string           // the SHA-256 of the dependency report
-	items                   []depreport.Item // of it
-	hidden, git, packages   []string         // lines
-	same                    []string         // and those of the files that a human has read already
+	controlDigest           string // "" if no control path changed
+	diff                    string // the paths alone, for the approval
+	deps                    *depreport.Report
+	report                  string   // its SHA-256
+	hidden, git             []string // lines
+	packages, routine       []string // those of the report's items, and of its routine entries
+	others                  string   // the one of what neither names, if it stands for more than itself
+	same                    []string // and those of the files that a human has read already
 	control, files, logs    []*pathChange
-	inPackages              []*pathChange
+	inPackages              []*pathChange // in the order of the items, and then what is in none
 	branches                []TaintedBranch
 	unknown                 bool  // one of them can be missing
 	since                   *part // what changed since the human read the last review, before all else (sinceRead); nil: nothing to say
@@ -586,25 +589,21 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	for _, c := range p.logs {
 		n += strings.Count(c.text, "\n")
 	}
-	found, packages := ": 0", []string{"report " + p.report + "\n"}
-	if len(p.packages) > 0 {
-		found = fmt.Sprintf(": %d, all high-risk", len(p.packages))
-		packages = slices.Concat(packages, p.packages, []string{"no lockfile was read, so a planted file and an upgrade look the same here\n"})
-	}
+	packages, last := p.packageParts()
 	branches := part{name: "tainted branches", count: fmt.Sprintf(": %d", len(p.branches)), lines: branchLines(p.branches, p.unknown)}
 	if p.unknown {
 		branches.count = ": unknown"
 	}
 	parts := []part{
-		{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
+		{notShown, ": " + many(p.highRisk-int64(len(p.packages)), "high-risk item"), slices.Values(p.hidden)},
 		{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
 		branches,
-		{"dependency packages", found, slices.Values(packages)},
+		packages,
 		{"files", "", joined(slices.Values(p.same), changeLines(p.files, ""))},
 		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
-		{"files of dependency packages", "", changeLines(p.inPackages, "")},
 	}
+	parts = append(parts, last...)
 	if p.since != nil {
 		parts = slices.Insert(parts, 0, *p.since)
 	}

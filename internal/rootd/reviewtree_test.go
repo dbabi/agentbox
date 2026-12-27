@@ -47,9 +47,9 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 	return pageOf(l, base, snap, trees)
 }
 
-// pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
+// pageOf asks no depcheck. It leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
 func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
-	p, err := readReview(l, base, snap, trees, nil)
+	p, err := readReview(l, base, snap, trees, nil, counted)
 	if err != nil {
 		return nil, "", err
 	}
