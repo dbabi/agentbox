@@ -392,6 +392,10 @@ func TestPurges(t *testing.T) {
 	if left == 0 || kept != others || len(purged) < 5000 || count(t, s, "purges") != len(purged) {
 		t.Fatalf("before: text of %d of %d purged facts and of %d of %d others, and %d purges have begun", left, len(purged), kept, others, count(t, s, "purges"))
 	}
+	// from here on only the purge's own checkpoint: SQLite's, after each 1,000 pages, would hide one that comes before the VACUUM
+	if err := s.db.Write(t.Context(), func(tx *sql.Tx) error { _, err := tx.Exec(`PRAGMA wal_autocheckpoint = 0`); return err }); err != nil {
+		t.Fatal(err)
+	}
 	if ids, err := s.EndPurges(t.Context()); err != nil || len(ids) != len(purged) || count(t, s, "purges") != 0 {
 		t.Fatalf("%d purges ended: %v, and %d are left", len(ids), err, count(t, s, "purges"))
 	}
