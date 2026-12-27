@@ -44,7 +44,7 @@ func gitService(t *testing.T, auditd string) (repos string, marks *sql.DB) {
 	must(t, s.Open())
 	l, err := net.Listen("unix", filepath.Join(dir, "svc-git.sock"))
 	must(t, err)
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() { l.Close(); s.Close() })
 	go s.ServeControl(l)
 	marks, err = git.OpenStore(repos)
 	must(t, err)
