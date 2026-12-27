@@ -395,7 +395,7 @@ func TestRootsOf(t *testing.T) {
 		}
 		roots += len(want.Venvs) + len(want.GitDirs)
 	}
-	if roots < 300 {
+	if roots < 200 { // 3,000 seeds gave 270 to 414
 		t.Errorf("only %d roots in 300 trees", roots)
 	}
 }
