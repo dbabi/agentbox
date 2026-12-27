@@ -18,7 +18,6 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
-	"agentbox/internal/wsfs"
 )
 
 // The clear of a workspace (#910; ARCHITECTURE.md §7 Clearing taint, steps 3 to 6). A review (review.go) made S, a read-only
@@ -104,7 +103,7 @@ func (s *server) holdAgent(c clearP) (acct Account, unlock func(), err error) {
 	return acct, s.agentMu.Unlock, nil
 }
 
-// notHeld refuses row id, which is c, for the err that agentOf, holdAgent or a step in the lock gave.
+// notHeld refuses row id, which is c, for the err that agentOf, holdAgent or a step after them gave.
 func (s *server) notHeld(id string, c clearP, step string, err error) reply {
 	switch {
 	case errors.Is(err, errAccounts):
@@ -156,13 +155,12 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	// the review read S within these limits, so a tree past them is another one or on a slow disk: none holds the block for hours
 	ctx, cancel := context.WithTimeout(context.Background(), reviewTime)
 	defer cancel()
-	l := &wsfs.Limit{Ctx: ctx, Entries: reviewEntries}
-	live, err := treeDigestIn(l, acct.Workspace)
+	live, err := reviewedDigest(ctx, acct, acct.Workspace)
 	if err != nil {
-		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "the live tree: "+wayOut(err, c.agent, again))
+		return s.notHeld(id, c, "the live tree", err)
 	}
 	if live != c.tree {
-		if live, err = s.onDisk(l, c); err != nil {
+		if live, err = s.onDisk(ctx, c); err != nil {
 			return s.notHeld(id, c, "a snapshot of the live tree", err)
 		}
 	}
@@ -181,7 +179,7 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 // copy, which goes again at once. The live tree may never have S's digest: a write that a full quota or disk refused changes the
 // file's ctime in memory alone, and no snapshot gets it. What did change the file reaches the disk before the snapshot is made. No
 // account step runs meanwhile: agent.remove would take the snapshot with it, into the archive.
-func (s *server) onDisk(l *wsfs.Limit, c clearP) (string, error) {
+func (s *server) onDisk(ctx context.Context, c clearP) (string, error) {
 	acct, unlock, err := s.holdAgent(c)
 	if err != nil {
 		return "", err
@@ -193,7 +191,7 @@ func (s *server) onDisk(l *wsfs.Limit, c clearP) (string, error) {
 	}); err != nil {
 		return "", err // cleanSnapshots deletes what there is of it
 	}
-	d, err := treeDigestIn(l, p)
+	d, err := reviewedDigest(ctx, acct, p)
 	return d, cmp.Or(err, s.overQuota(func() error { return b.Delete(p) }))
 }
 
@@ -369,7 +367,7 @@ const readTime = 24 * time.Hour
 // clock can step back: those older than the S of the newest executed clear, and the S of each clear that ended without effect, once a
 // newer review was read, which left a row of its own, or once it is as old as ?2. Never one that an open clear names.
 const staleClears = `WITH clears AS (SELECT rowid AS n, state, created_at, json_extract(op, '$.args.contentId') AS snap FROM pending
-	WHERE json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?1)
+	WHERE task = '' AND json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?1)
 	SELECT id FROM workspace_snapshots s WHERE workspace = ?1 AND kind = 'clean-baseline'
 	AND NOT EXISTS (SELECT 1 FROM clears WHERE snap = s.id AND state IN ('pending', 'approved', 'executing'))
 	AND (s.rowid < (SELECT b.rowid FROM workspace_snapshots b JOIN clears c ON c.snap = b.id WHERE c.state = 'executed' ORDER BY c.n DESC LIMIT 1)

@@ -630,7 +630,7 @@ func TestPendingIndexes(t *testing.T) {
 		var plan string
 		must(t, rows.Scan(&id, &parent, &unused, &plan))
 		if strings.Contains(plan, " pending") {
-			if looks++; plan != "SEARCH pending USING INDEX pending_clears (<expr>=?)" {
+			if looks++; !strings.HasPrefix(plan, "SEARCH pending USING INDEX ") || !strings.Contains(plan, " (task=?") { // '', a human's
 				t.Errorf("the clean-up: %q", plan)
 			}
 		}

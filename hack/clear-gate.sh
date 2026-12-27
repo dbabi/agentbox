@@ -214,7 +214,7 @@ EOF
 part; part | grep -qE '^== no file changed since the review that you read at [0-9TZ:-]+ ==$' && [ "$(grep -c '^== ' $RV)" = 1 ] && ! grep -qE ': (old|late|dir/|dir/inside)$' $RV
 EOF
   vcheck "  ... and the command that it names for the whole page lists all four again" <<'EOF'
-c=$(sed -n 's/^to see the whole page again, .*: sudo \(agentbox taint review cs\)$/\1/p' $RV) && [ -n "$c" ] && $c </dev/null > $G/whole && cat $G/whole && [ "$(grep -cE '^add .*: (old|late|dir/|dir/inside)$' $G/whole)" = 4 ]
+c=$(sed -n 's/^to see the whole page again, .*: sudo \(agentbox taint review cs\)$/\1/p' $RV) && [ -n "$c" ] && $c </dev/null > $G/whole && cat $G/whole && [ "$(sed -n 's/^add .*: //p' $G/whole | LC_ALL=C sort | tr '\n' ' ')" = "dir/ dir/inside late old " ]
 EOF
   review cs
   S3=$(box reviewed) I=$(box 'sub $WS/cs "Subvolume ID"') || :

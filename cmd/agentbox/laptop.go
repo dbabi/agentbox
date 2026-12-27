@@ -233,7 +233,7 @@ var clearPolls, clearWait = []time.Duration{time.Second, 2 * time.Second, 4 * ti
 
 // clearReasons say why a clear ended with no effect, and what the human does then.
 var clearReasons = map[string]string{
-	"BUSY":                        "a task, a session, a restore or another clear has the agent, or the box runs an account step or a quota rescan: end the task or session, or wait, then review again",
+	"BUSY":                        "a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again",
 	"STALE:taint_moved":           "the workspace was tainted again after the review: review again",
 	"STALE:cas_changed":           "a file changed after the review: review again",
 	"NESTED_SUBVOLUME":            "the workspace holds a btrfs subvolume: delete it, then review again",

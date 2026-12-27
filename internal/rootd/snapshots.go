@@ -336,7 +336,7 @@ func (t *tasks) sweepSnapshots() {
 // unclaimed is the snapshots that reviews of ws made and that no taint.clear names, whatever became of it.
 func (t *tasks) unclaimed(ws string) (ids []string) {
 	rows, err := t.db.Query(`SELECT id FROM workspace_snapshots s WHERE workspace=? AND kind='clean-baseline' AND NOT EXISTS(SELECT 1 FROM pending p
-		WHERE json_extract(p.op, '$.name') = 'taint.clear' AND json_extract(p.op, '$.args.contentId') = s.id)`, ws)
+		WHERE p.task = '' AND json_extract(p.op, '$.name') = 'taint.clear' AND json_extract(p.op, '$.args.contentId') = s.id)`, ws)
 	if err != nil {
 		log.Printf("snapshot sweep %s: the snapshots of its reviews: %v", ws, err)
 		return nil

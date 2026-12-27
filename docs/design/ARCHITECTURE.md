@@ -2566,12 +2566,11 @@ CREATE TABLE pending(id TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NUL
                      CHECK(expires_at > created_at), CHECK((batch IS NULL) = (batch_idx IS NULL))) STRICT;
 -- triggers: a row starts pending (kind ask or free) or executing (kind run), and moves only pending → approved, denied or expired;
 -- approved → executing, denied, expired or refused; executing → executed, failed, refused or indeterminate; indeterminate → executed or failed
-CREATE INDEX pending_task ON pending(task, state);
+CREATE INDEX pending_task ON pending(task, state);  -- a human's rows have task '': the clean-up of a cleared workspace's snapshots, every minute, reads only those (§7, #910)
 CREATE INDEX pending_match ON pending(task, match_key);
 CREATE INDEX pending_batch ON pending(batch, batch_idx) WHERE batch IS NOT NULL;
 CREATE INDEX pending_state ON pending(state, expires_at);  -- expiry runs at every CAS binding, and final rows are never deleted (#28)
 CREATE INDEX pending_asks ON pending(agent, created_at) WHERE kind = 'ask';  -- the per-agent ask caps (§5.4)
-CREATE INDEX pending_clears ON pending(json_extract(op, '$.args.subject')) WHERE json_extract(op, '$.name') = 'taint.clear';  -- the clean-up of the snapshots of a cleared workspace, every minute (§7, #910)
 CREATE TABLE task_denials(task TEXT NOT NULL, id TEXT NOT NULL, code TEXT NOT NULL, by TEXT NOT NULL, created_at INTEGER NOT NULL,
                           PRIMARY KEY(task, id)) STRICT;  -- floor denials rootd minted and Cedar denials agentboxd sent; deleted after the task's witness check
 CREATE TABLE used_nonces(nonce TEXT PRIMARY KEY, used_at INTEGER NOT NULL) STRICT;

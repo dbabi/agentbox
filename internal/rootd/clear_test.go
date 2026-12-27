@@ -501,7 +501,9 @@ func TestClearRefusedWrite(t *testing.T) {
 			}
 			var rep reply
 			got := r.steps(t, id, snap, func() { rep = r.approve(t, id) })
-			if e := fmt.Sprint(rep["error"]); strings.Contains(e, "\x1b") || strings.Contains(e, "ghp_") {
+			if e := fmt.Sprint(rep["error"]); strings.Contains(e, "\x1b") || strings.Contains(e, "ghp_") ||
+				c.name == "the snapshot has more files than a review reads" && // what somebody has to delete is in the workspace: the snapshot is gone
+					(!strings.HasSuffix(e, ", then run agentbox taint review claude again") || !strings.Contains(e, r.ws+"'") || strings.Contains(e, ".undo-")) {
 				t.Errorf("the answer %q", e)
 			}
 			want := []string{"journal: holds the task block of claude and the lock of workspace:claude#1"}
@@ -595,6 +597,7 @@ func (r *clearRig) edit(t *testing.T, id, old, new string) {
 // one thing from the last one, which runs. None of the others gets as far as the proxy or btrfs.
 func TestClearWho(t *testing.T) {
 	r := newClearRig(t)
+	task := r.run(t, nil)
 	purged := false
 	r.proxy = func() (map[string]any, error) { purged = true; return map[string]any{"ok": true}, nil }
 	subject := func(s string) func(string) reply {
@@ -624,6 +627,16 @@ func TestClearWho(t *testing.T) {
 		{"an older agent's of the name", subject("workspace:claude#7"), "ask refused NOT_FOUND_OR_NOT_OWNED -"},
 		{"two epochs", func(id string) reply {
 			r.edit(t, id, `"taintEpochs":{"workspace:claude#1":1}`, `"taintEpochs":{"workspace:claude#1":2}`)
+			return r.approve(t, id)
+		}, "ask refused EFFECT_FAILED -"},
+		{"the taint of another workspace too", func(id string) reply {
+			r.edit(t, id, `"taintEpochs":{"workspace:claude#1":1}`, `"taintEpochs":{"workspace:claude#1":1,"workspace:codex#2":0}`)
+			return r.approve(t, id)
+		}, "ask refused EFFECT_FAILED -"},
+		{"one that a task asked for", func(id string) reply {
+			r.edit(t, id, `"task":""`, `"task":"`+task+`"`)
+			r.edit(t, id, `"trace":""`, `"trace":"`+ids.New(ids.Trace)+`"`)
+			r.edit(t, id, `"],"expiresAt"`, `","agent:claude"],"expiresAt"`) // its chain ends with the agent
 			return r.approve(t, id)
 		}, "ask refused EFFECT_FAILED -"},
 		{"a content id that is no snapshot's", func(id string) reply {
@@ -752,6 +765,15 @@ func TestClearRechecks(t *testing.T) {
 			lower(t, &cacheOf, func(accounts.Agent) string { return filepath.Join(r.ws, "a.txt", "store") }) // not a directory
 			r.s.store = func(accounts.Agent, uint64) error { return nil }
 		}},
+		{"no ACK of the purge's RESULT", "AUDIT_UNAVAILABLE", 11, func(t *testing.T, r *clearRig, _ string) {
+			ack := r.s.audit
+			r.s.audit = func(m map[string]any) error {
+				if m["type"] == "RESULT" {
+					return errors.New("no answer")
+				}
+				return ack(m)
+			}
+		}},
 	}
 	for i, f := range facts {
 		for _, all := range []bool{false, true} { // one of each rank with all that come later wrong too
@@ -780,6 +802,12 @@ func TestClearRechecks(t *testing.T) {
 				}
 				if r.intents(id) != 0 || r.swaps() != 0 || digestErr == nil && now != digest || exists(filepath.Join(r.snaps, snap)) != had || r.fb.count("snapshot "+snap) != 0 {
 					t.Errorf("%d INTENTs, %d swaps, the same files: %v, the snapshot is there: %v, btrfs %q", r.intents(id), r.swaps(), now == digest, exists(filepath.Join(r.snaps, snap)), r.fb.calls)
+				}
+				if looks := r.fb.count("snapshot claude claude.undo-"); looks > 0 != (f.reason == "STALE:cas_changed") {
+					t.Errorf("%d more snapshots of the live tree", looks)
+				}
+				if f.reason == "EFFECT_FAILED" && f.rank == 7 && !strings.HasSuffix(says, ", then run agentbox taint review claude again") {
+					t.Errorf("no way out: %s", says)
 				}
 				if strings.HasPrefix(r.block(), "undo:") || r.s.undoing("claude") == "undo:"+id {
 					t.Errorf("it left the block %q", r.block())
@@ -1027,19 +1055,22 @@ func TestClearRecovery(t *testing.T) {
 // that become accepted are those of the snapshot, whatever the workspace has by then.
 func TestClearLostAnswer(t *testing.T) {
 	for _, c := range []struct {
-		name          string
-		took, tainted bool // auditd gets the RESULT, and a download's TAINT before it
-		row, stands   string
-		asks          string // the control paths that the next attach asks about
+		name                 string
+		took, tainted, again bool // auditd gets the RESULT, and a download's TAINT before it or after it
+		row, stands          string
+		asks                 string // the control paths that the next attach asks about
 	}{
-		{"auditd took it", true, false, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`, `[]string{"\"AGENTS.md\""}`},
-		{"auditd took it and cleared nothing", true, true, "ask failed EFFECT_FAILED -", `tainted at epoch 2, block "", 0 copies, 0 modules`,
+		{"auditd took it", true, false, false, "ask executed  -", `clean at epoch 2, block "", 0 copies, 0 modules`, `[]string{"\"AGENTS.md\""}`},
+		{"auditd took it, and the workspace got tainted again", true, false, true, "ask executed  -", `tainted at epoch 3, block "", 0 copies, 0 modules`,
+			`[]string{"\"AGENTS.md\""}`},
+		{"auditd took it and cleared nothing", true, true, false, "ask failed EFFECT_FAILED -", `tainted at epoch 2, block "", 0 copies, 0 modules`,
 			`[]string{"\"AGENTS.md\"", "\"CLAUDE.md\""}`},
-		{"auditd never got it", false, false, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`,
+		{"auditd never got it", false, false, false, "ask failed EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 0 modules`,
 			`[]string{"\"AGENTS.md\"", "\"CLAUDE.md\""}`},
 	} {
 		r := newClearRig(t)
 		r.put(t, "CLAUDE.md", "be brief\n")
+		r.ledger(t, `UPDATE taint SET content_id=? WHERE subject=?`, ids.New(ids.Snap), undoWS) // what an earlier clear left
 		id, snap := r.waits(t)
 		auditd, sock := r.s.cfg.AuditSocket, auditSock(t)
 		l, err := net.Listen("unix", sock)
@@ -1097,6 +1128,9 @@ func TestClearLostAnswer(t *testing.T) {
 			t.Errorf("%s: a task starts before rootd knows: %v", c.name, rep)
 		}
 		r.put(t, "AGENTS.md", "be loud\n")
+		if c.again {
+			r.taint(t)
+		}
 		if c.took {
 			deaf.Store(true)
 			r.s.sweep()
@@ -1699,6 +1733,7 @@ func TestCleanSnapshots(t *testing.T) {
 		{"an old one that no clear names", []string{"open", "executed 1h"}, 1, []int{1}},
 		{"a clear that is open while a newer one ran", []string{"approved 2h", "executed 1h"}, 1, []int{0, 1}},
 		{"the base, and what came after it", []string{"executed 9h", "refused 8h", "refused 7h"}, 0, []int{0, 2}},
+		{"a base that auditd doesn't name, and what came after it", []string{"executed 9h", "refused 8h"}, -1, []int{0, 1}},
 		{"snapshots of other kinds and of an older agent", []string{"agent", "task-start", "pre-restore", "elsewhere", "executed 1h"}, 4, []int{0, 1, 2, 3, 4}},
 	} {
 		for by, clean := range map[string]func(*server){"a clear": func(s *server) { s.clearOver("claude") }, "a sweep": (*server).cleanAll} {
@@ -1962,6 +1997,28 @@ func TestReviewCleansUp(t *testing.T) {
 	_, snap := r.waits(t)
 	if rows, dirs := r.kept(t); !slices.Equal(rows, []string{snap}) || !slices.Equal(dirs, rows) {
 		t.Errorf("the snapshots %q and %q stay, want %s", rows, dirs, snap)
+	}
+}
+
+// #910: with no changed control path a review has no digest of their list, which would have the tree's in it. A file that changed then
+// moves none of the page's numbers, and yet no page says that nothing did.
+func TestReviewReadBeforePlain(t *testing.T) {
+	r := newClearRig(t)
+	id, _ := r.waits(t)
+	was := r.loaded(t, id).bound
+	moveTo(t, r.s.db, id, "refused")
+	r.put(t, "a.txt", "two\n")
+	v := r.review(t)
+	if _, since, ok := strings.Cut(v.page, " ==\n"); !ok || !strings.HasPrefix(v.page, "== changed since the review that you read at ") || !strings.HasPrefix(since, "change: a.txt\n") {
+		t.Errorf("the page:\n%s", v.page)
+	}
+	is := r.loaded(t, pendingID(t, v.pend(""))).bound
+	for _, k := range []string{"treeDigest", "report", "diff"} { // the tree's, what names the snapshot, and the text of the page
+		delete(was, k)
+		delete(is, k)
+	}
+	if !reflect.DeepEqual(is, was) || v.head.ControlPaths != 0 {
+		t.Errorf("the numbers %v, before %v", is, was)
 	}
 }
 

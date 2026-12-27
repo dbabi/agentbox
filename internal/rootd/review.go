@@ -492,7 +492,7 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 		return nil
 	}
 	now := s.clock().UnixMilli()
-	read, err := s.column(`SELECT id FROM (SELECT * FROM pending WHERE json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?
+	read, err := s.column(`SELECT id FROM (SELECT * FROM pending WHERE task = '' AND json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?
 		ORDER BY rowid DESC LIMIT 1) WHERE human = ? AND state IN ('denied', 'expired', 'refused', 'failed') AND created_at > ? AND created_at <= ?`,
 		ws, human, now-readTime.Milliseconds(), now)
 	if err != nil || len(read) == 0 {
