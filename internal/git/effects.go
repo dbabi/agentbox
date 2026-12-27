@@ -192,7 +192,7 @@ func (s *Server) merge(ctx context.Context, task, agent string, b Bound, id stri
 		return "", false, err
 	}
 	defer release()
-	s.clearLocks(repo)
+	s.clearStale(repo)
 	main, err := Tip(repo, "refs/heads/main")
 	if err != nil {
 		return "", false, err
