@@ -25,6 +25,7 @@ const (
 	MaxMetadataDepth = 4         // levels of one metadata object, itself the first
 	MaxBusTask       = 512 << 10 // bytes of a bus task's messages and artifacts as a reply encodes them, so it stays under MaxResult
 	MaxMessages      = 512       // messages in one bus.inbox.read
+	MaxInbox         = 64 << 10  // bytes of their list as the reply encodes it, unless it has a single one
 	MaxAgents        = 999       // agents in one bus.agents.list: a box has no more
 	MaxChain         = 6         // names in a bus task's chain: a human and 5 agents
 	MaxAsks          = 10        // asks a bus.task.send may give its task

@@ -347,7 +347,9 @@ type reviewed struct {
 	control, files, logs    []*pathChange
 	inPackages              []*pathChange
 	branches                []TaintedBranch
-	unknown                 bool // one of them can be missing
+	unknown                 bool  // one of them can be missing
+	since                   *part // what changed since the human read the last review, before all else (sinceRead); nil: nothing to say
+	short                   bool  // since and the branches are the whole page
 }
 
 // finish makes the parts of the page of what the first walk found: all but the packages. digest is S's tree digest.
@@ -528,6 +530,31 @@ func changeLines(cs []*pathChange, last string) iter.Seq[string] {
 	}
 }
 
+// differences is all that p found as one list, for the part since of another page. It has none of the headings, digests and counts
+// that say what a human accepts, since those are that page's own.
+func (p *reviewed) differences() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		some := false
+		packages := func(yield func(string) bool) {
+			for _, l := range p.packages {
+				if !yield("package, " + l) {
+					return
+				}
+			}
+		}
+		for _, lines := range []iter.Seq[string]{changeLines(p.control, ""), slices.Values(p.git), packages, changeLines(p.files, ""), changeLines(p.logs, ""), changeLines(p.inPackages, "")} {
+			for l := range lines {
+				if some = true; !yield(l) {
+					return
+				}
+			}
+		}
+		if !some {
+			yield("nothing that a review lists: a file has another time or inode, say, or git made an empty folder\n")
+		}
+	}
+}
+
 func (p *reviewed) page(out func(part, text string) error) error {
 	n := 0 // lines of logs
 	for _, c := range p.logs {
@@ -542,15 +569,23 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	if p.unknown {
 		branches.count = ": unknown"
 	}
-	return inParts(out,
-		part{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
-		part{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
-		part{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
+	parts := []part{
+		{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
+		{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
+		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
 		branches,
-		part{"dependency packages", found, slices.Values(packages)},
-		part{"files", "", changeLines(p.files, "")},
-		part{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
-		part{"files of dependency packages", "", changeLines(p.inPackages, "")})
+		{"dependency packages", found, slices.Values(packages)},
+		{"files", "", changeLines(p.files, "")},
+		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
+		{"files of dependency packages", "", changeLines(p.inPackages, "")},
+	}
+	if p.since != nil {
+		parts = slices.Insert(parts, 0, *p.since)
+	}
+	if p.short { // a branch is no file of the workspace, so the page still names those that are tainted
+		parts = []part{*p.since, branches}
+	}
+	return inParts(out, parts...)
 }
 
 // order is before as a comparison.

@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7 is in progress: agents can deploy apps and change the OS's packages, and the box can update itself at night. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. The rest of the agent runtime on this page is designed, not built.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -27,7 +27,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
-| Agent bus and shared memory | Built in part: one agent sends work to another, an agent keeps notes, and you decide about the ones in quarantine; the rest is designed | 8 |
+| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, you decide about the ones in quarantine, and you review and clear a tainted workspace; the rest is designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
 ## The big picture
@@ -72,7 +72,7 @@ the task gate in `agentboxd`, built in milestone 3;
 the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
 the proxy, the keys broker and the git service, built in milestone 5;
 and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
-Of the [agent bus](#the-agent-bus), one agent can send work to another, and of [shared memory](#shared-memory), an agent can keep notes, and you decide which of them other tasks may read (milestone 8). Messages between running tasks don't exist yet. Of decide, only its risk check is built (milestone 7).
+Of the [agent bus](#the-agent-bus), one agent can send work to another, and the two can send each other messages about it. Of [shared memory](#shared-memory), an agent can keep notes, and you decide which of them other tasks may read (milestone 8). Of decide, only its risk check is built (milestone 7).
 
 ## Principles
 
@@ -288,7 +288,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | Service | Runs as | Job | Status |
 |---|---|---|---|
 | `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built, the tasks that one agent sends to another, and the store of the agents' notes with your decisions about them (milestone 8). The rest of the agent bus and of memory is designed (milestone 8). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built, the tasks that one agent sends to another, the messages about them, and the store of the agents' notes with your decisions about them (milestone 8). The rest of the agent bus and of memory is designed (milestone 8). |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
@@ -360,11 +360,11 @@ Each service runs as its own Linux user, with only the access it needs.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
   The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
-- The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) couldn't be deleted.
+- The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) and [messages](#messages-between-agents) couldn't be deleted.
   The box then keeps trying on its own: first after a minute, then less and less often.
-  Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts, or both.
+  Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts and messages, or both.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
-  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts deleted.
+  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts and messages deleted.
 
 ### One container per task
 
@@ -898,7 +898,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are built in part. All their operations are in the registry, with their argument checks and approval templates. Of these, the ones that [send work to another agent](#the-agent-bus) run so far, `memory.write`, `memory.read` and `memory.forget`. So do `memory.review` and `memory.purge`, with which you [release or delete a fact](Approvals.md#review-the-facts-in-shared-memory), and `procedural.set`, which sets your [standing instructions](#standing-instructions). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are built in part. All their operations are in the registry, with their argument checks and approval templates. Of these, the ones that [send work to another agent](#the-agent-bus) or a message about it run so far, `memory.write`, `memory.read` and `memory.forget`. So do `memory.review` and `memory.purge`, with which you [release or delete a fact](Approvals.md#review-the-facts-in-shared-memory), and `procedural.set`, which sets your [standing instructions](#standing-instructions). [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -1150,7 +1150,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   The proxy taints the task too, before the first cache byte.
 - The proxy stores a file only if it matches Go's signed checksum database, and `go` checks it again.
   The proxy reads that database at `sum.golang.org` itself, because `proxy.golang.org` doesn't serve it.
-- Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and removing an agent deletes it.
+- Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and so does the [clear of its workspace](Approvals.md#what-the-clear-does). Removing an agent deletes it.
   `agentbox goprivate set --agent <name> --patterns '<globs>'` keeps an agent's private module paths out of it, and `--patterns ''` clears them.
 - Fills stop at per-task, per-day and disk-reserve limits, which `agentbox budget set` changes. `go` then downloads through the tunnel.
 - Each agentbox service that does not run as root refuses the btrfs call that creates a subvolume, so none can make one in the cache.
@@ -1314,7 +1314,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the [review of a tainted workspace](Approvals.md#review-a-tainted-workspace) (milestone 8). The rest is designed (milestones 7 and 8): no command clears a taint yet.
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the [review and the clear of a tainted workspace](Approvals.md#review-a-tainted-workspace) (milestone 8). The rest is designed (milestones 7 and 8), such as the clear of a tainted branch.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1341,6 +1341,7 @@ It decides when a task's actions need a human signature.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
   It takes an SSH key on your laptop, never your phone.
   The review before it shows what changed since your last clear ([Approvals](Approvals.md#review-a-tainted-workspace)).
+  The clear puts exactly the reviewed snapshot in the place of the workspace, and empties the agent's Go module cache.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/config`.
   A branch in an agent's repo on the box has a taint of its own, and a review of its own ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)).
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
@@ -1361,9 +1362,9 @@ The source is what tainted the workspace first, such as a host or a task of anot
 
 ## The agent bus
 
-**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it.
+**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it. While it runs, the two agents can send each other messages.
 Only Go tests have run this so far. No box and no agent CLI has ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
-[Planned](#planned-for-the-bus) are messages between running tasks, a claim board and leases.
+[Planned](#planned-for-the-bus) are a claim board and leases.
 
 Agents hand work to each other over a bus inside the box.
 Its objects follow the A2A v1 shapes: Task, Message and Artifact.
@@ -1385,7 +1386,7 @@ What a task needs to know:
 - **The other agent sees only the message**, never the sender's files or git repos.
   For a review of its own code, an agent sends the work to itself. That task works in the same workspace, and can run another agent CLI for a second opinion.
 - An update holds at most 64 KiB, so a long answer goes out in several. A new message takes the place of the last one, and artifacts add up. A task can hold 512 KiB of both.
-- `TASK_STATE_INPUT_REQUIRED` asks the sender a question. The sender can read it, but it has no way to answer yet.
+- `TASK_STATE_INPUT_REQUIRED` says that the task needs something from the sender. The sender answers with a [message](#messages-between-agents).
 
 For a longer wait, the sender runs this in a shell of its own container, with the task's ID:
 
@@ -1402,6 +1403,25 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 | 75 | isn't done after `--max`, 10 minutes by default |
 | 1 | can't be read: the command prints the refusal |
 | 2 | was not looked up: the command line is wrong |
+
+### Messages between agents
+
+While a task runs, the agent that sent it and the agent that runs it can write to each other. So the task can ask for what it is missing, and work on with the answer.
+
+1. `bus.message.send` sends a text to the other agent.
+2. `bus.inbox.read` shows what came, the oldest message first. It can wait up to 25 s for the next one.
+3. `bus.inbox.ack` takes a message out of the inbox. Until then, each read shows it again.
+
+What a task needs to know:
+
+- **All tasks of an agent share one inbox.** So each message names the task that it is about. The sender can say which one. Otherwise it is the newest task between the two agents.
+  An agent that sends work to itself finds its own messages there too. `role` tells them apart: `ROLE_AGENT` is from the task that does the work, and `ROLE_USER` from any other task of the agent.
+- **Two agents can write to each other only from the send of such a task to its end.** Without one, the refusal is the same as for an agent that doesn't exist.
+- **A task that another agent sent sees only the messages of its own trace.** A trace is a first task and everything started below it.
+  A task that a person started sees every message to its agent.
+- **A full page hides newer messages.** One read shows at most 512 messages, and at most 64 KiB of them unless the first one alone is bigger.
+  To see the next ones, the task acknowledges the ones it has read.
+- **Messages don't stay for good.** They are deleted with the task that they are about. When an agent is removed, its tasks end first. Then everything that it sent and got is deleted.
 
 ### Canceling a task
 
@@ -1423,7 +1443,9 @@ A task that cancels itself, or one above it, may be gone before it gets the answ
 - Reading the text of a tainted task taints the reader, before it gets any of the text.
 - So an untainted reader first gets the task's state, times and origin only, as if the task had said nothing.
   With `raise: true` it gets the text too, and is tainted. In the shell that is `agentbox bus wait <task id> --raise`.
-- With the audit service down, no task reads another one.
+- A message is tainted if the task that wrote it was tainted at that moment.
+  An untainted reader doesn't see it, and nothing in the reply says that one is there. `bus.inbox.read` with `raise: true` shows it, and taints the reader first.
+- With the audit service down, no task reads another one, and none reads its inbox.
 
 ### Rights and origin
 
@@ -1433,7 +1455,6 @@ A task that cancels itself, or one above it, may be gone before it gets the answ
 - rootd records each task's origin and chain. What a reply says about them comes from there.
   agentboxd strips any `agentbox.dev/*` metadata that an agent supplies, so an agent can't forge them.
 - A task that works for another agent sees and cancels only tasks of the same trace, never what its own agent does for others.
-  A trace is a first task and everything started below it.
 
 ### Limits of the bus
 
@@ -1454,11 +1475,12 @@ agentboxd limits what agents write. You can change these three in the box's `bud
 
 | Setting | Default | What it limits |
 |---|---|---|
-| `bus.messages_day` | 500 | The sends and updates of an agent in a UTC day |
-| `bus.artifact_bytes` | 64 MiB | The text that an agent has stored on the bus |
-| `bus.keep_days` | 7 | The days that the prompt and the answer of any task stay after its end |
+| `bus.messages_day` | 500 | The sends, updates and messages of an agent in a UTC day |
+| `bus.artifact_bytes` | 64 MiB | The text that an agent has stored on the bus, with its messages |
+| `bus.keep_days` | 7 | The days that the prompt and the answer of any task stay after its end, and the messages about it |
 
 The first two count separately for each agent at the start of a chain.
+For a message that is the chain of the task that it is about.
 [What the models cost](#the-keys-broker) counts for that first agent alone.
 So what others send to an agent uses up nothing of its own.
 
@@ -1470,7 +1492,6 @@ So what others send to an agent uses up nothing of its own.
 
 ### Planned for the bus
 
-- Messages between running tasks (issue #960). Then a sender can answer a question.
 - A claim board (issue #971): a task posts work for a skill, and exactly one agent with that skill claims it.
 - Leases (issue #972) give agents mutual exclusion.
   In v1 they cover only `repo:<p>:main`.
@@ -1639,6 +1660,8 @@ Its actions and those of the other agents then wait or are refused.
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. The box deletes the agent's facts on its own once the file works again. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
+| rootd stops, or the power is cut, while it clears a tainted workspace | The workspace stays tainted unless the audit log has the finished clear. No file in it is lost or changed. Run the review again: it says that the workspace is clean, or you read the page and sign once more. | Built (milestone 8) |
+| The proxy hangs while rootd clears a tainted workspace | The clear is refused after 30 seconds, and the workspace stays tainted. If the proxy isn't running, rootd empties the agent's Go module cache itself, and the clear goes on. | Built (milestone 8) |
 | auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
 | The disk is too slow for the audit log | Every action waits for its record, and rootd refuses one that waits 5 seconds. The box sends one alert after each boot ([A slow disk](#a-slow-disk)). | Built (milestone 7) |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
@@ -1652,7 +1675,7 @@ Its actions and those of the other agents then wait or are refused.
 | The processor is too slow for decide's local model | decide is off, and the policies alone decide what asks. The box sends one alert each time rootd starts, and `agentbox status` shows why and how long a question takes. | Built (milestone 7) |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk turns read-only. Linux does this once a write to its file system fails. | The box restarts itself, most often within a minute. The disk then takes writes again, unless it is broken. What ran is lost, as after a power cut. The box sends one alert. If it happens again within an hour, nothing runs until the hour is over, and the box then restarts again ([what to do](#a-disk-that-turned-read-only)). | Built |
-| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. | Built (milestone 7) |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. You can still review and clear a tainted workspace, also when its agent has used up its own disk limit. | Built (milestones 7 and 8) |
 | The kernel falls behind Ubuntu's newest signed one | The box sends one alert after 7 days. Past 14 days, `task new` and `attach` are refused. Tasks that run go on. | Built (milestone 7) |
 | The box boots a kernel older than the release allows, for example after a fallback | It comes up with its agents stopped, and sends one alert. Everything else runs, so an admin can change the OS. | Built (milestone 7) |
 | Ubuntu's package lists can't be fetched for over 7 days | The box sends one alert, since it can't tell how old its kernel is. Tasks still start. | Built (milestone 7) |
@@ -1751,7 +1774,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/ntfy` | ntfy's config, ACLs, unit drop-in and fwcheck's ntfy check | Built (milestone 2) |
 | `internal/ops`, `gen/` | The operation registry, the denial codes table, and the files generated from them: the Cedar schema, the JSON schemas and the MCP tool list | Built (milestone 3) |
 | `internal/gate`, `internal/ids` | agentboxd's task gate and the `<kind>_<ULID>` ids | Built (milestone 3) |
-| `internal/bus` | agentboxd's databases: how they open, the table with each task's prompt, state and answer, and the A2A objects of a task between agents | Built (milestone 8) |
+| `internal/bus` | agentboxd's databases: how they open, the table with each task's prompt, state and answer, the agents' inboxes, and the A2A objects of a task between agents | Built (milestone 8) |
 | `internal/memory` | The facts of shared memory: their table, the limits, what a reader may get, the search, and a person's release, reject and purge | Built (milestone 8) |
 | `internal/sockets` | The socket inventory, the generated tmpfiles.d and `.socket` units, and `agentbox sockets check` | Built (milestone 3) |
 | `internal/rootd/accounts`, `internal/task`, `internal/seccomp`, `internal/rootd/attach`, `internal/controlpaths` | Agent and app accounts, the task container and its seccomp profile, interactive sessions, and the workspace control-file list | Built (milestones 4 and 7) |

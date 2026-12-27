@@ -16,8 +16,8 @@ import (
 )
 
 // subjectsWait is the one deadline of a taintOf call, for its connection and all its questions: an auditd that hangs costs
-// agentbox status this once, not once for each agent, and the CLI gives up after 10 s.
-const subjectsWait = 3 * time.Second
+// agentbox status this once, not once for each agent, and the CLI gives up after 10 s. A var: a test shortens it.
+var subjectsWait = 3 * time.Second
 
 // taintOf is what auditd has about each of subjects, which are workspaces, branches, snapshots or facts (taint.subject, #951).
 // A subject that the map lacks is unknown, never clean: auditd was away or too slow, refused, or spoke of another subject.

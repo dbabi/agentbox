@@ -130,8 +130,8 @@ func taintReview(subject, ack string, in, out *os.File) error {
 	rows, cols, noOut := render.TermSize(out)
 	ask := h.ControlPaths > 0 && ack != h.ControlDigest && noIn == nil && noOut == nil
 	doc := reviewDoc(h, parts)
-	if ask {
-		doc.Pages = []render.Doc{{Header: []string{"the changed control paths again:"}, Fields: controlLines(parts)}} // no q skips a field
+	if again := controlLines(parts); ask && len(again) > 0 { // none on the page of a tree that the human has read already (#910)
+		doc.Pages = []render.Doc{{Header: []string{"the changed control paths again:"}, Fields: again}} // no q skips a field
 	}
 	if err := render.Pager(out, in, doc, rows, cols); err == io.EOF {
 		fmt.Fprintln(out, "nothing is pending: the input ended before the review did")

@@ -86,19 +86,32 @@ ask.status row ask.batch failed REMOTE_REJECTED{other}
 ask.status row gh.pr.create pending
 bus.agents.list DENIED_POLICY cedar
 bus.agents.list ok
+bus.inbox.ack BROKER_UNAVAILABLE{gate} forwarder
+bus.inbox.ack DENIED_POLICY cedar
+bus.inbox.ack INVALID_ARGS gate
 bus.inbox.ack NOT_FOUND_OR_NOT_OWNED gate
-bus.inbox.ack UNKNOWN_OP gate
+bus.inbox.ack TASK_ENDED gate
+bus.inbox.ack ok
+bus.inbox.read AUDIT_UNAVAILABLE gate
+bus.inbox.read BROKER_UNAVAILABLE{gate} forwarder
+bus.inbox.read DENIED_POLICY cedar
+bus.inbox.read INVALID_ARGS gate
 bus.inbox.read TASK_ENDED gate
-bus.inbox.read UNKNOWN_OP gate
 bus.inbox.read ok
+bus.inbox.read ok result{messages}
 bus.lease.acquire UNKNOWN_OP gate
 bus.lease.heartbeat UNKNOWN_OP gate
 bus.lease.release UNKNOWN_OP gate
 bus.message.send AUDIT_UNAVAILABLE gate
 bus.message.send BROKER_UNAVAILABLE{gate} forwarder
+bus.message.send CAP_REACHED{artifacts} gate
+bus.message.send CAP_REACHED{bus_messages} gate
+bus.message.send DENIED_POLICY cedar
 bus.message.send EXFIL_CANARY gate
+bus.message.send INVALID_ARGS gate
+bus.message.send NOT_FOUND_OR_NOT_OWNED cedar
+bus.message.send NOT_FOUND_OR_NOT_OWNED gate
 bus.message.send TASK_ENDED gate
-bus.message.send UNKNOWN_OP gate
 bus.message.send ok
 bus.message.send ok result{messageId}
 bus.task.cancel BROKER_UNAVAILABLE{gate} forwarder

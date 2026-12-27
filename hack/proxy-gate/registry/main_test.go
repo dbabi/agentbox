@@ -1,6 +1,10 @@
 package main
 
 import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -9,18 +13,22 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The packages npm and pip check: gate-app names its 24 dependencies, every tarball matches its sha512 integrity
-// line, the wheel matches the sha256 in its index link, and the log, read on the ctl name with the token only, names the
-// package requests and the server name but none of its own connections or requests.
+// The packages npm and pip check: gate-app names its 24 dependencies and gate-app-50 its 50 (#910), every tarball matches
+// its sha512 integrity line, the wheel matches the sha256 in its index link, and the log, read on the ctl name with the
+// token only, names the package requests and the server name but none of its own connections or requests.
 func TestRegistry(t *testing.T) {
 	const tok = "0123456789abcdef0123"
 	r, caPEM, err := New("reg.gate.test", tok, io.Discard)
@@ -54,24 +62,34 @@ func TestRegistry(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return b, resp.StatusCode
 	}
-	var doc struct {
-		Versions map[string]struct {
-			Dependencies map[string]string
-			Dist         struct{ Tarball, Integrity, Shasum string }
+	// version is what npm reads of n: its packument, and its tarball, whose hash it checks
+	version := func(n string) (map[string]string, []byte) {
+		t.Helper()
+		var doc struct {
+			Versions map[string]struct {
+				Dependencies map[string]string
+				Dist         struct{ Tarball, Integrity string }
+			}
 		}
-	}
-	b, _ := get(c, "/npm/gate-app")
-	if json.Unmarshal(b, &doc) != nil || len(doc.Versions["1.0.0"].Dependencies) != Deps {
-		t.Fatalf("gate-app packument: %s", b)
-	}
-	for _, n := range []string{"gate-app", "gate-dep-01", "gate-dep-24"} {
 		b, _ := get(c, "/npm/"+n)
-		json.Unmarshal(b, &doc)
-		d := doc.Versions["1.0.0"].Dist
-		tb, st := get(c, strings.TrimPrefix(d.Tarball, "https://reg.gate.test"))
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatalf("the packument of %s: %v: %s", n, err, b)
+		}
+		v := doc.Versions["1.0.0"]
+		tb, st := get(c, strings.TrimPrefix(v.Dist.Tarball, "https://reg.gate.test"))
 		s := sha512.Sum512(tb)
-		if st != 200 || d.Integrity != "sha512-"+base64.StdEncoding.EncodeToString(s[:]) {
-			t.Fatalf("%s: tarball %d, integrity %s", n, st, d.Integrity)
+		if st != 200 || v.Dist.Integrity != "sha512-"+base64.StdEncoding.EncodeToString(s[:]) {
+			t.Fatalf("%s: tarball %d, integrity %s", n, st, v.Dist.Integrity)
+		}
+		return v.Dependencies, tb
+	}
+	for n, want := range map[string]int{"gate-app": Deps, "gate-app-50": 50, "gate-script": 0} {
+		deps, _ := version(n)
+		if len(deps) != want {
+			t.Fatalf("%s has %d dependencies, want %d", n, len(deps), want)
+		}
+		for d := range deps {
+			version(d)
 		}
 	}
 	idx, _ := get(c, "/simple/gatepkg/")
@@ -127,5 +145,102 @@ func TestDelay(t *testing.T) {
 		if took := time.Since(start); resp.StatusCode != 200 || path != "/hello" && took < delay {
 			t.Fatalf("%s: %d after %v", path, resp.StatusCode, took)
 		}
+	}
+}
+
+// npm installs a package whose script is missing too, so this takes gate-script's from its tarball, by the name that its
+// package.json gives, and runs it under node against a gate that answers one line at a time (#910). Its cwd is the
+// package's directory, as npm's is. CI installs Ubuntu's nodejs.
+func TestPostinstall(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI needs node (Ubuntu's nodejs)")
+		}
+		t.Skip("node not installed")
+	}
+	r, _, err := New("reg.gate.test", "0123456789abcdef0123", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(r.files["/npm/gate-script/-/gate-script-1.0.0.tgz"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		b, rerr := io.ReadAll(tr)
+		if err != nil || rerr != nil {
+			t.Fatal(err, rerr)
+		}
+		files[h.Name] = string(b)
+	}
+	var pkg struct{ Scripts map[string]string }
+	if err := json.Unmarshal([]byte(files["package/package.json"]), &pkg); err != nil {
+		t.Fatal(err)
+	}
+	script, ok := strings.CutPrefix(pkg.Scripts["postinstall"], "node ")
+	src := files["package/"+script]
+	const sock = "/run/agentbox/gate/gate.sock"
+	if !ok || strings.Count(src, sock) != 1 {
+		t.Fatalf("scripts %v, and %q is %q", pkg.Scripts, script, src)
+	}
+	dir, err := os.MkdirTemp("", "reg") // short: a socket's path has at most 104 bytes on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	calls := []string{`{"id":1}`, `{"id":2,"text":"a 'quote' and \\n"}`, `{"id":3}`}
+	run := func(answers int) (replies string, err error) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			done <- func() error {
+				c, err := l.Accept()
+				if err != nil {
+					return err
+				}
+				defer c.Close()
+				br := bufio.NewReader(c)
+				for i := range answers {
+					line, err := br.ReadString('\n')
+					if err != nil || line != calls[i]+"\n" || br.Buffered() > 0 {
+						return fmt.Errorf("call %d is %q with %d bytes more: %v", i, line, br.Buffered(), err)
+					}
+					fmt.Fprintf(c, "{\"answer\":%d}\n", i)
+				}
+				if rest, err := br.ReadString('\n'); answers == len(calls) && (rest != "" || err != io.EOF) {
+					return fmt.Errorf("after the last answer: %q, %v", rest, err)
+				}
+				return nil
+			}()
+		}()
+		start, home := t.TempDir(), t.TempDir()
+		os.WriteFile(filepath.Join(start, "gate-calls.jsonl"), []byte(strings.Join(calls, "\n")+"\n"), 0o644)
+		os.WriteFile(filepath.Join(home, script), []byte(strings.Replace(src, sock, l.Addr().String(), 1)), 0o644)
+		c := exec.Command(node, script)
+		c.Dir, c.Env = home, append(os.Environ(), "INIT_CWD="+start)
+		out, err := c.CombinedOutput()
+		if derr := <-done; derr != nil {
+			t.Fatalf("%v; the script: %v %s", derr, err, out)
+		}
+		b, _ := os.ReadFile(filepath.Join(start, "gate-replies.jsonl"))
+		return string(b), err
+	}
+	const two = "{\"answer\":0}\n{\"answer\":1}\n"
+	if got, err := run(3); err != nil || got != two+"{\"answer\":2}\n" {
+		t.Errorf("three answers: %v, gate-replies.jsonl is %q", err, got)
+	}
+	if got, err := run(2); err == nil || got != two {
+		t.Errorf("a gate that hangs up before its third answer: %v, gate-replies.jsonl is %q", err, got)
 	}
 }

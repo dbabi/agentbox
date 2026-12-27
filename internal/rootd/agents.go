@@ -96,7 +96,7 @@ func (s *server) agentOp(r request) reply {
 		s.reviews.end(&reviewRefusal{word: "no_agent"}, func(v *openReview) bool { return v.ws == accounts.WorkspaceSubject(a.Name, a.UID()) })
 		s.stopBenches(name) // a build holds files in the store that the OS half deletes (#758)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
-		if _, perr := s.proxyPurge(name); perr != nil {
+		if _, perr := s.proxyPurge(name, svcWait(nil)); perr != nil {
 			log.Printf("agent.remove %s: %v; its cache is deleted anyway", name, perr)
 		}
 		lerr := s.archiveLists(a)
@@ -260,7 +260,7 @@ func (s *server) gitRetire(a accounts.Agent) error {
 }
 
 // gateRetire has agentboxd end removed agent a's open tasks in its own databases (agent.retire, #950), so none of them
-// waits for an agent that is gone, and delete its facts (#34).
+// waits for an agent that is gone, and delete its facts (#34) and messages (#960).
 func (s *server) gateRetire(a accounts.Agent) error {
 	if s.tasks == nil || s.tasks.cfg.Svc == nil {
 		return nil
@@ -270,7 +270,7 @@ func (s *server) gateRetire(a accounts.Agent) error {
 		err = fmt.Errorf("%v", rep["error"])
 	}
 	if err != nil {
-		return fmt.Errorf("agentboxd did not end the tasks of %s#%d and delete its facts: %v; rootd keeps trying, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
+		return fmt.Errorf("agentboxd did not end the tasks of %s#%d and delete its facts and messages: %v; rootd keeps trying, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
 	}
 	return nil
 }

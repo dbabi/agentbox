@@ -1,6 +1,6 @@
 Short answers to common questions. For an overview, start at [Home](README.md).
 
-agentbox is early alpha. The agent bus and shared memory are built in part: a task can send work to another agent, an agent can keep notes for its later tasks, and you decide about the notes in quarantine. Of all that, the box tests cover only the storing of a note so far. The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built.
+agentbox is early alpha. The agent bus and shared memory are built in part: a task can send work to another agent, the two can send each other messages about it, an agent can keep notes for its later tasks, and you decide about the notes in quarantine. Of all that, the box tests cover only the storing of a note so far. The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built.
 
 ## The basics
 
@@ -13,6 +13,7 @@ At the time of writing:
 - Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (a firewall, an audit daemon and a root daemon), the request checks, agent accounts and task containers.
 - Milestone 5, the brokers, is built and its VM tests passed against stand-ins. Its 24-hour fuzz run passed. It waits for runs with a real API key, a real GitHub token and the real Go module proxy (issues #336 and #309).
 - Milestone 6, policy and signed approvals, is built and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key.
+- Milestone 7, apps and OS updates by agents, is built and all its VM tests but one (issue #878) passed against stand-ins. Its parsers passed their 24-hour fuzz run. It waits for an app on a real tailnet and a new boot loader on a real PC (issue #1039).
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
@@ -119,7 +120,7 @@ agentbox does not count on a model to spot a bad action. Its limits hold even wh
 | | Auto mode's defaults, read on 2026-12-23 | agentbox |
 |---|---|---|
 | Who checks an action | Your own permission rules, if you set any. Then a model | Fixed rules and your own policies. A small local model can add a question for you, but never remove one |
-| Pushing code | Allowed to most branches of the repo it works in, the default branch included | A push to GitHub waits for your signature. You can sign a [push policy](Git-and-GitHub.md#standing-push-policy) for a private repo. The agent can then push its own branches there without asking, until it has read an issue or downloaded anything, even a package |
+| Pushing code | Allowed to most branches of the repo it works in, the default branch included | A push to GitHub waits for your signature. You can sign a [push policy](Git-and-GitHub.md#standing-push-policy) for a private repo. The agent can then push its own branches there without asking, until it has read an issue or downloaded anything, even a package. Once you have [reviewed and cleared its workspace](Approvals.md#review-a-tainted-workspace), it can again |
 | Keys | It may read `.env` and send a key to the API that the key belongs to | The box's API keys and GitHub token stay outside the task. Before an agent's first task, a scan looks for known kinds of keys in the workspace. A hit blocks the agent until you remove or accept it |
 | Web requests | Read-only requests are allowed | A task has no network. A proxy reaches only the hosts you allow |
 

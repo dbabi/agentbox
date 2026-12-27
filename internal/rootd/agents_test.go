@@ -105,7 +105,7 @@ func TestAgentCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		gitRow, gateRow = "the git service has not confirmed that its repos are moved away", "agentboxd has not confirmed that its facts are deleted"
+		gitRow, gateRow = "the git service has not confirmed that its repos are moved away", "agentboxd has not confirmed that its facts and messages are deleted"
 		again           = "; rootd keeps trying"
 	)
 	status("map[claude#1:removed @, but " + gitRow + ", and " + gateRow + again + "]")

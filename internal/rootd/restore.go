@@ -139,12 +139,17 @@ func (t *tasks) undoView(holder, ws, snap string) ([2]taintSubject, error) {
 // errView is a taint view of auditd's that a restore could not read: AUDIT_UNAVAILABLE.
 var errView = errors.New("auditd")
 
+// undoBusy is why nothing more takes agent's task block as undo:<id>: one that did still runs.
+func undoBusy(agent string) error {
+	return errors.New("an undo, a restore or a taint clear of " + agent + " is running")
+}
+
 // hold takes agent's task block as h (attach.Begin): it refuses while another undo of the agent runs in this process,
 // or a task, attach or leftover of the agent stands. The mark goes before the block and outlives it, so attach rescan
 // never takes the hold for a crashed attach's (#222).
 func (t *tasks) hold(agent, h string) (release func(), err error) {
 	if _, busy := t.undos.LoadOrStore(agent, h); busy {
-		return nil, errors.New("another undo of " + agent + " is running")
+		return nil, undoBusy(agent)
 	}
 	if err := attach.Begin(t.db, agent, h, t.cfg.Now()); err != nil {
 		t.undos.CompareAndDelete(agent, h)
@@ -159,20 +164,20 @@ func (t *tasks) hold(agent, h string) (release func(), err error) {
 	}, nil
 }
 
-// restoreHold takes agent's task block for restore execution id before the re-checks (takeBlock): BUSY, the row
-// refused, while it can't.
-func (s *server) restoreHold(id, agent string) (release func(), rep reply) {
+// restoreHold takes the agent's task block for id, the execution of a restore or a clear, before the re-checks (takeBlock): BUSY,
+// the row refused, while it can't.
+func (s *server) restoreHold(id string, p pendingP) (release func(), rep reply) {
 	if s.tasks == nil {
-		return nil, s.refusal(id, floor(ops.EffectFailed, "", "workspace.restore"), "this rootd runs no tasks, so it restores no workspace")
+		return nil, s.refusal(id, floor(ops.EffectFailed, "", p.Name), "this rootd runs no tasks, so it restores no workspace")
 	}
-	release, err := s.takeBlock(id, agent)
+	release, err := s.takeBlock(id, p.Agent)
 	if err != nil {
-		return nil, s.refusal(id, floor(ops.Busy, "", "workspace.restore"), err.Error())
+		return nil, s.refusal(id, floor(ops.Busy, "", p.Name), err.Error())
 	}
 	return release, nil
 }
 
-// takeBlock takes agent's task block for restore execution id, as undo:<id> (attach.Begin): an error while a task, an
+// takeBlock takes agent's task block for id, the execution of a restore or a clear, as undo:<id> (attach.Begin): an error while a task, an
 // attach or a leftover of the agent stands, or another undo or restore of it runs here. release lifts it once the row
 // is final; a row left executing keeps it until its reconcile settles the row (releaseUndo). A block this execution
 // took already, before its claim (an agent's restore, #30), is its own: release is then a no-op, and the first
@@ -183,7 +188,7 @@ func (s *server) takeBlock(id, agent string) (release func(), err error) {
 		if v == h {
 			return func() {}, nil
 		}
-		return nil, errors.New("another undo of " + agent + " is running")
+		return nil, undoBusy(agent)
 	}
 	if err := attach.Begin(s.db, agent, h, s.clock()); err != nil {
 		s.tasks.undos.CompareAndDelete(agent, h)
@@ -230,7 +235,7 @@ func (s *server) taskEnded(task string) {
 	}
 }
 
-// wsHold takes the lock of the workspace an approved snapshot or restore names, for its execution id, before its
+// wsHold takes the lock of the workspace an approved snapshot, restore or clear names, for its execution id, before its
 // re-checks (#30): BUSY past restoreWait, the row refused with no INTENT. A P whose workspace this can't name takes
 // none, and its Recheck refuses it.
 func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
@@ -240,6 +245,9 @@ func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
 	case p.Name == "workspace.restore":
 		r, _ := restoreOf(p)
 		ws = r.ws
+	case p.Name == clearOp:
+		c, _ := clearOf(p)
+		ws = c.ws
 	case s.tasks.cfg.Accounts != nil:
 		if acct, err := s.tasks.cfg.Accounts.Lookup(p.Agent); err == nil {
 			ws = accounts.WorkspaceSubject(acct.Name, int(acct.UID))
@@ -258,22 +266,27 @@ func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
 // executing: its reconcile lifts it once it settles the row.
 func (s *server) releaseUndo(agent, id string) {
 	h := "undo:" + id
-	if _, err := s.db.Exec(`DELETE FROM task_block WHERE agent=? AND session=? AND NOT EXISTS(SELECT 1 FROM pending WHERE id=? AND state='executing')`,
-		agent, h, id); err != nil {
+	res, err := s.db.Exec(`DELETE FROM task_block WHERE agent=? AND session=? AND NOT EXISTS(SELECT 1 FROM pending WHERE id=? AND state='executing')`,
+		agent, h, id)
+	if err != nil {
 		log.Printf("pending %s: the task block of %s stays: %v", id, agent, err)
 		return
 	}
-	var n int
-	if err := s.db.QueryRow(`SELECT count(*) FROM task_block WHERE agent=? AND session=?`, agent, h).Scan(&n); err == nil && n == 0 && s.tasks != nil {
+	if n, _ := res.RowsAffected(); n == 0 { // it was lifted before, or the row still executes
+		if err := s.db.QueryRow(`SELECT count(*) FROM task_block WHERE agent=? AND session=?`, agent, h).Scan(&n); err != nil || n > 0 {
+			return
+		}
+	}
+	if s.tasks != nil {
 		s.tasks.undos.CompareAndDelete(agent, h)
 	}
 }
 
-// undoSettled lifts the task block of row id once recovery settled it from auditd's record alone, if it is an undo's
-// workspace.restore: no Reconcile ran, so none lifted it (#360).
+// undoSettled lifts the task block of row id once recovery settled it from auditd's record alone, if it is a workspace.restore or
+// a taint.clear: no Reconcile ran, so none lifted it (#360, #910).
 func (s *server) undoSettled(id string) {
 	var agent string
-	if s.db.QueryRow(`SELECT agent FROM pending WHERE id=? AND json_extract(op, '$.name') = 'workspace.restore'`, id).Scan(&agent) == nil {
+	if s.db.QueryRow(`SELECT agent FROM pending WHERE id=? AND json_extract(op, '$.name') IN ('workspace.restore', 'taint.clear')`, id).Scan(&agent) == nil {
 		s.releaseUndo(agent, id)
 	}
 }
@@ -440,7 +453,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	}
 	// a rootd that died mid-restore left it: before the swap a copy of the snapshot, after it the tree the pre-restore
 	// snapshot holds, so neither is lost
-	if next := acct.Workspace + ".undo-" + r.snap; exists(next) {
+	if next := undoCopy(acct, r.snap); exists(next) {
 		if err := t.cfg.Btrfs.Delete(next); err != nil {
 			return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "a leftover "+next+" from an earlier restore: "+err.Error())
 		}
@@ -470,7 +483,7 @@ func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) e
 	if err != nil {
 		return effectOf(p.Name, nil, err)
 	}
-	next := acct.Workspace + ".undo-" + r.snap
+	next := undoCopy(acct, r.snap)
 	if err := t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, r.snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false); err != nil {
 		return effectOf(p.Name, nil, err) // a partial copy is a leftover the next restore deletes
 	}
@@ -510,7 +523,7 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	if err != nil {
 		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the live tree: " + wayOut(err, r.agent, "wait: rootd tries again by itself")}
 	}
-	if next := acct.Workspace + ".undo-" + r.snap; exists(next) && s.tasks.cfg.Btrfs != nil {
+	if next := undoCopy(acct, r.snap); exists(next) && s.tasks.cfg.Btrfs != nil {
 		if err := s.tasks.cfg.Btrfs.Delete(next); err != nil {
 			log.Printf("pending %s: a leftover %s: %v", row.ID, next, err)
 		}
