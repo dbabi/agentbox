@@ -413,8 +413,8 @@ func (r *clearRig) replaced(t *testing.T, after func(Accounts) Accounts) {
 	})
 }
 
-// hostileName is what a task can put into a name that an error of btrfs or of a walk shows: a terminal control and a credential.
-const hostileName = "\x1b[2J ghp_0123456789abcdefghijABCDEFGHIJ012345"
+// hostileNames are what a task can put into a path that an error of btrfs or of a walk shows: a terminal control, and a credential.
+const hostileNames = "\x1b[2J/ghp_0123456789abcdefghijABCDEFGHIJ012345"
 
 // refusedWrite gives the live a.txt, and no copy of it, the time of a write that a full quota or disk refused.
 func (r *clearRig) refusedWrite(t *testing.T) {
@@ -489,7 +489,7 @@ func TestClearRefusedWrite(t *testing.T) {
 					locked(call)
 				}
 				if c.fails != "" && strings.HasPrefix(call, c.fails) && r.fb.count(c.fails) == 1 {
-					return errors.New("btrfs: " + call + "/" + hostileName)
+					return errors.New("btrfs: " + call + "/" + hostileNames)
 				}
 				return nil
 			}
@@ -516,6 +516,12 @@ func TestClearRefusedWrite(t *testing.T) {
 			}
 			if s := r.stands(t); r.rowKind(id) != c.row || s != c.stands || r.intents(id) != map[bool]int{true: 1}[c.row == "ask executed  -"] {
 				t.Errorf("the row %q, want %q; %s, want %s; %d INTENTs", r.rowKind(id), c.row, s, c.stands, r.intents(id))
+			}
+			r.wait()
+			if held := !r.s.agentMu.TryLock(); held != (c.name == "an account step goes on") {
+				t.Errorf("the lock of the account steps is held after the clear: %v", held)
+			} else if !held {
+				r.s.agentMu.Unlock()
 			}
 		})
 	}
@@ -684,10 +690,10 @@ func TestClearRechecks(t *testing.T) {
 		{"an agent that is gone", "NOT_FOUND_OR_NOT_OWNED", 2, func(t *testing.T, r *clearRig, _ string) { r.s.tasks.cfg.Accounts = noAccounts{} }},
 		{"a new agent of the name", "NOT_FOUND_OR_NOT_OWNED", 2, func(t *testing.T, r *clearRig, _ string) { r.s.tasks.cfg.Accounts = newUID{r.s.tasks.cfg.Accounts} }},
 		{"a nested subvolume", "NESTED_SUBVOLUME", 3, func(t *testing.T, r *clearRig, _ string) {
-			r.s.tasks.nested = func(string) ([]string, error) { return []string{"/w/" + hostileName}, nil }
+			r.s.tasks.nested = func(string) ([]string, error) { return []string{"/w/" + hostileNames}, nil }
 		}},
 		{"a list of subvolumes that fails", "EFFECT_FAILED", 3, func(t *testing.T, r *clearRig, _ string) {
-			r.s.tasks.nested = func(string) ([]string, error) { return nil, errors.New("btrfs: /w/" + hostileName) }
+			r.s.tasks.nested = func(string) ([]string, error) { return nil, errors.New("btrfs: /w/" + hostileNames) }
 		}},
 		{"the quota fence", "BUSY", 4, func(t *testing.T, r *clearRig, _ string) { r.s.tasks.fenced = func() bool { return true } }},
 		{"an epoch that moved", "STALE:taint_moved", 5, func(t *testing.T, r *clearRig, _ string) {
@@ -1783,7 +1789,6 @@ func TestCleanAllHungAuditd(t *testing.T) {
 		acct, err := r.s.tasks.cfg.Accounts.Lookup(a)
 		must(t, err)
 		copies = append(copies, undoCopy(acct, ids.New(ids.Snap)))
-		must(t, os.MkdirAll(copies[len(copies)-1], 0o700))
 	}
 	lower(t, &ownerOf, func(p string) (uint32, error) { return 70001 + uint32(slices.Index(copies, p)), nil })
 	var logs strings.Builder
@@ -1811,6 +1816,7 @@ func TestCleanAllHungAuditd(t *testing.T) {
 		{"answers", answers, 0, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			must(t, os.MkdirAll(copies[0], 0o700), os.MkdirAll(copies[1], 0o700))
 			if logs.Reset(); c.socket == hangs {
 				lower(t, &subjectsWait, 100*time.Millisecond)
 			}
