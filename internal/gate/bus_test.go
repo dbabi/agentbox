@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -46,7 +47,8 @@ type busRig struct {
 
 	mu      sync.Mutex
 	known   map[string]reg  // rootd's registry
-	started map[string]bool // its answers to task.start
+	started map[string]bool // the tasks that it was asked to start; true: with its answer
+	over    bool            // it starts nothing more
 	uids    map[string]int  // an agent's N
 }
 
@@ -57,15 +59,17 @@ func newBusRig(t *testing.T, set ...func(*busRig)) *busRig {
 		f(b)
 	}
 	b.s, _ = newServer(t, b.rootd, b.l.serve, b.serve)
-	t.Cleanup(func() { // a send has its answer before its child starts, so the last start may still run
+	t.Cleanup(func() { // a send has its answer before its child starts, so the last start may still run. A child that has ended may get none
 		eventually(t, "the last start", func() bool {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			for id := range b.known {
-				if _, err := bus.Head(b.s.state.Read(), id); err == nil && !b.started[id] {
+				answered, asked := b.started[id]
+				if row, err := bus.Head(b.s.state.Read(), id); asked && !answered || !asked && err == nil && row.Ended == 0 {
 					return false
 				}
 			}
+			b.over = true
 			return true
 		})
 	})
@@ -81,7 +85,7 @@ func (b *busRig) serve(s *Server) {
 		if n := b.uids[agent]; n > 0 {
 			return uint32(accounts.UIDBase + n), uint32(os.Getgid()), nil
 		}
-		return 0, 0, errors.New("no such user")
+		return 0, 0, user.UnknownUserError("ag-" + agent) // as os/user says it (uidOf)
 	}
 }
 
@@ -91,6 +95,9 @@ func (b *busRig) rootd(r map[string]any) ([]byte, error) {
 	answer := func(s string, err error) ([]byte, error) { return []byte(s), err }
 	switch r["op"] {
 	case "task.op":
+		args := r["args"].(map[string]any)
+		to := args["to"].(string)
+		uid, _, _ := b.s.AgentIDs(to) // as rootd allows the send, so before onSend
 		if b.onSend != nil {
 			if rep := b.onSend(r); rep != nil {
 				return rep, nil
@@ -98,24 +105,28 @@ func (b *busRig) rootd(r map[string]any) ([]byte, error) {
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		args := r["args"].(map[string]any)
-		parent, to, child := b.known[id], args["to"].(string), ids.New(ids.Task)
+		parent, child := b.known[id], ids.New(ids.Task)
 		deadline := parent.Deadline
 		if asked, ok := args["deadline"].(json.Number); ok {
 			n, _ := asked.Int64()
 			deadline = min(deadline, n)
 		}
 		b.known[child] = reg{Task: child, Agent: to, Chain: append(slices.Clone(parent.Chain), "agent:"+to), Trace: parent.Trace, Deadline: deadline}
-		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d}}`, ids.New(ids.Op), child, deadline), nil)
+		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d},"n":%d}`, ids.New(ids.Op), child, deadline, int(uid)-accounts.UIDBase), nil)
 	case "task.start":
+		agent := r["agent"].(string)
+		parent, isChild := strings.CutPrefix(r["origin"].(string), "parent:")
+		b.mu.Lock()
+		if b.over {
+			b.mu.Unlock()
+			return nil, errors.New("connect: connection refused")
+		}
+		b.started[id] = false
 		defer func() {
 			b.mu.Lock()
 			b.started[id] = true
 			b.mu.Unlock()
 		}()
-		agent := r["agent"].(string)
-		parent, isChild := strings.CutPrefix(r["origin"].(string), "parent:")
-		b.mu.Lock()
 		if !isChild {
 			b.known[id] = reg{Task: id, Agent: agent, Chain: []string{"human:boxadmin", "agent:" + agent}, Trace: ids.New(ids.Trace),
 				Deadline: time.Now().Add(time.Hour).UnixMilli()}
@@ -155,7 +166,7 @@ func (b *busRig) register(id string) map[string]any {
 	r := b.known[id]
 	b.mu.Unlock()
 	line, _ := json.Marshal(map[string]any{"call": "register", "task": id, "agent": r.Agent, "chain": r.Chain, "trace": r.Trace, "deadline": r.Deadline})
-	b.Cleanup(func() { b.s.revoke(id) })
+	defer b.Cleanup(func() { b.s.revoke(id) }) // only then, or it finds nothing yet when the test ends in between
 	return b.s.Control(line)
 }
 
@@ -519,7 +530,8 @@ func TestBusSendRefused(t *testing.T) {
 	}
 	const unavailable = "BROKER_UNAVAILABLE{gate} forwarder"
 	for name, rep := range map[string]string{"no JSON": "bye", "no denial": `{"ok":false}`, "no task": `{"ok":true,"opId":"","result":{}}`,
-		"no deadline": `{"ok":true,"opId":"","result":{"taskId":"` + busItem + `"}}`, "another kind of id": `{"ok":true,"opId":"","result":{"taskId":"` + fact + `","deadline":1800000000000}}`} {
+		"no deadline": `{"ok":true,"opId":"","result":{"taskId":"` + busItem + `"},"n":2}`, "another kind of id": `{"ok":true,"opId":"","result":{"taskId":"` + fact + `","deadline":1800000000000},"n":2}`,
+		"no number of its agent": `{"ok":true,"opId":"","result":{"taskId":"` + busItem + `","deadline":1800000000000}}`} {
 		answer = []byte(rep)
 		check(name, line(""), unavailable, true)
 	}
@@ -589,15 +601,16 @@ func masked(b []byte) string {
 	return regexp.MustCompile(`20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:.]{12}Z|[0-9]{13}`).ReplaceAllString(string(b), "T")
 }
 
-// #33 (ROW13-3): a forged provenance key, at any depth of a send or an update, reaches no reader, no row and not rootd, and
-// changes no answer. A plain key beside it stays, and the Task shows the real provenance. Each write that had forged keys
-// leaves one BUS_STRIP with their number.
+// #33 (ROW13-3): a forged provenance key, at any depth of a send, an update or a message (#960), reaches no reader, no row and
+// not rootd, and changes no answer. A plain key beside it stays, and the Task shows the real provenance. Each write that had
+// forged keys leaves one BUS_STRIP with their number.
 func TestBusForged(t *testing.T) {
 	b := newBusRig(t)
 	// run is the same calls with top and deep at the start of an object in each metadata. It returns all that anyone got to see.
 	run := func(top, deep string) (seen []byte, lines []string) {
 		meta := `{` + top + `"lang":"en","deep":[{` + deep + `"k":1}]}`
-		parts := `"parts":[{"text":"hi","metadata":` + meta + `}],"metadata":` + meta
+		line := `"parts":[{"text":"hi","metadata":` + meta + `}]`
+		parts := line + `,"metadata":` + meta
 		update := `,"message":{` + parts + `},"artifacts":[{"name":"n",` + parts + `},{` + parts + `}]`
 		a := b.human("claude")
 		ask := func(tk *task, line string) {
@@ -625,6 +638,14 @@ func TestBusForged(t *testing.T) {
 		child, read := b.live(id), req("bus.task.get", `{"taskId":"`+id+`"}`)
 		ask(child, req("bus.task.update", `{"taskId":"`+id+`","state":"TASK_STATE_WORKING"`+update+`}`))
 		ask(a, read)
+		ask(child, req("bus.message.send", `{"to":"claude",`+line+`}`))
+		ask(a, req("bus.inbox.read", `{}`))
+		var msg, mail string
+		if err := b.s.state.Read().QueryRow(`SELECT id, a2a FROM messages WHERE task_id = ?`, id).Scan(&msg, &mail); err != nil {
+			t.Fatal(err)
+		}
+		seen = append(append(seen, mail...), '\n')
+		ask(a, req("bus.inbox.ack", `{"messageId":"`+msg+`"}`)) // the next run has the same agents
 		ask(child, req("bus.task.update", `{"taskId":"`+id+`","state":"TASK_STATE_COMPLETED"`+update+`}`))
 		ask(a, read)
 		if _, task := b.get(a, id, raise); !reflect.DeepEqual(of(task), bus.Provenance{Chain: []string{"human", "claude", "codex"}, Executor: "codex", Deadline: b.known[id].Deadline}) ||
@@ -650,8 +671,8 @@ func TestBusForged(t *testing.T) {
 	for _, l := range lines {
 		want = append(want, fmt.Sprint(regexp.MustCompile(`bus[a-z.]*`).FindString(l), strings.Count(l, `gentbox.dev/`)))
 	}
-	if len(want) != 3 {
-		t.Fatalf("%d writes had a metadata, want 3", len(want))
+	if len(want) != 4 {
+		t.Fatalf("%d writes had a metadata, want 4", len(want))
 	}
 	eventually(t, "the BUS_STRIPs", func() bool { return len(b.l.chain(t, "BUS_STRIP")) >= len(want) })
 	time.Sleep(10 * time.Millisecond)
@@ -954,20 +975,26 @@ func TestBusWho(t *testing.T) {
 			t.Errorf("two misses of %s differ:\n%s\n%s", op, reps[0], reps[len(reps)-1])
 		}
 	}
-	pads, err := os.ReadFile(b.s.PadLog)
-	if n := bytes.Count(pads, []byte(" NOT_FOUND_OR_NOT_OWNED ")); err != nil || n != 25 {
-		t.Errorf("%d misses were held to their floor (%v)", n, err)
+	held(t, b.s, 25)
+	for _, id := range []string{x.id, y.id, a.id} {
+		if r := row(t, b.s, id); r.State != bus.Working || r.Said.Message != nil {
+			t.Errorf("the row of %s is %+v", id, r)
+		}
+	}
+}
+
+// held checks that s answered n misses, none of them before its floor.
+func held(t *testing.T, s *Server, n int) {
+	t.Helper()
+	pads, err := os.ReadFile(s.PadLog)
+	if got := bytes.Count(pads, []byte(" NOT_FOUND_OR_NOT_OWNED ")); err != nil || got != n {
+		t.Errorf("%d misses were held to their floor, want %d (%v)", got, n, err)
 	}
 	for l := range strings.Lines(string(pads)) {
 		var op, code string
 		var ms float64
-		if fmt.Sscan(l, &op, &code, &ms); ms < 200 {
+		if fmt.Sscan(l, &op, &code, &ms); ms < float64(missFloor.Milliseconds()) {
 			t.Errorf("a miss left too soon: %s", l)
-		}
-	}
-	for _, id := range []string{x.id, y.id, a.id} {
-		if r := row(t, b.s, id); r.State != bus.Working || r.Said.Message != nil {
-			t.Errorf("the row of %s is %+v", id, r)
 		}
 	}
 }
@@ -1553,7 +1580,7 @@ func (c *queries) QueryRow(q string, args ...any) *sql.Row { c.n++; return c.Row
 
 // #33: bus.messages_day. The last write that it allows runs, and the next one is refused. A refused one doesn't count, a
 // restart keeps the count, and the work that another agent sends has a count of its own. A task can repeat a refused write as
-// often as it likes, so that costs one look at the count, and not one at each row of the pair.
+// often as it likes, so that costs one look at the count and one at the file's size, and not one at each row of the pair.
 func TestBusMessagesDay(t *testing.T) {
 	if left := time.Until(time.UnixMilli(utcDay(time.Now()) + dayMs)); left < 30*time.Second {
 		time.Sleep(left) // at midnight the count starts again
@@ -1586,7 +1613,7 @@ func TestBusMessagesDay(t *testing.T) {
 		}
 	}
 	refused("after 3 writes")
-	if q := (&queries{Row: b.s.state.Read()}); b.s.busLimits(q, x, 1, utcDay(time.Now())) == nil || q.n != 1 {
+	if q := (&queries{Row: b.s.state.Read()}); b.s.busLimits(q, x, x.chain, 1, utcDay(time.Now())) == nil || q.n != 2 {
 		t.Errorf("a refusal took %d queries", q.n)
 	}
 	if got := row(t, b.s, x.id); got.State != bus.Working || b.writes("codex#2", "claude") != 3 {
@@ -1869,6 +1896,10 @@ func TestBusArgs(t *testing.T) {
 		"bus.task.update": {`"taskId":"` + x.id + `"`, `"taskId":"` + x.id + `","state":"TASK_STATE_WORKING","artifacts":[{"parts":[{"data":{}}]}]`,
 			`"taskId":"` + x.id + `","state":"TASK_STATE_WORKING","reason":"timeout"`},
 		"bus.task.get": {`"taskId":"x"`, `"taskId":"` + x.id + `","waitMs":25001`, `"taskId":"` + x.id + `","raise":"true"`},
+		"bus.message.send": {`"to":"claude"`, `"to":"claude","parts":[]`, `"to":"claude","parts":[{"text":"a"}],"role":"ROLE_USER"`, `"to":"claude","parts":[{"data":{}}]`,
+			`"to":"claude#1","parts":[{"text":"a"}]`, `"to":"claude","taskId":"","parts":[{"text":"a"}]`},
+		"bus.inbox.read": {`"waitMs":25001`, `"waitMs":-1`, `"raise":1`, `"agent":"codex"`},
+		"bus.inbox.ack":  {``, `"messageId":"` + x.id + `"`, `"messageId":"%"`},
 	} {
 		for _, more := range args {
 			if r := call(t, b.s, x, req(op, `{`+more+`}`)); said(r) != "INVALID_ARGS gate" {
@@ -1950,7 +1981,7 @@ func TestBusTaskResult(t *testing.T) {
 	}
 }
 
-// #33, #957: the outcomes that the tests must see for the bus's four ops. agent-outcomes.golden lists what they did see, each
+// #33, #957, #960: the outcomes that the tests must see for the bus's ops. agent-outcomes.golden lists what they did see, each
 // of which passed the in-task check, so one that no test makes any more would go from it without a word.
 func TestBusOutcomes(t *testing.T) {
 	if *update {
@@ -1968,6 +1999,10 @@ func TestBusOutcomes(t *testing.T) {
 		"bus.task.update": {"ok result{state}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
 		"bus.task.cancel": {"ok result{state}", "NOT_FOUND_OR_NOT_OWNED cedar", "BUS_REFUSED{not_cancelable} gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder"},
+		"bus.message.send": {"ok result{messageId}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
+			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
+		"bus.inbox.read": {"ok result{messages}", "INVALID_ARGS gate", "AUDIT_UNAVAILABLE gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder"},
+		"bus.inbox.ack":  {"ok", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder"},
 	} {
 		for _, o := range outcomes {
 			if !bytes.Contains(golden, []byte("\n"+op+" "+o+"\n")) {

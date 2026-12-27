@@ -148,6 +148,9 @@ type Server struct {
 	ends  map[string]bus.Ending // the end that a revoke or a failed start named, until the task's row has it
 
 	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
+	// retired has each agent (executor) that agent.retire came for since the start: a send that waited for rootd meanwhile stores no
+	// row for it. rootd never gives its number again.
+	retired sync.Map
 
 	// state holds agentboxd's tasks (UseState, store.go); nil on a broker that reuses the task sockets, which keeps none
 	state  *bus.DB
@@ -208,10 +211,11 @@ type task struct {
 	// ctx ends with the task: a handler that waits (own.go) stops then
 	ctx    context.Context
 	cancel context.CancelFunc
-	// unwait ends the task's one open wait on the bus (bus.go), and seen is what its last read of each bus task showed it;
-	// mu guards both
+	// unwait ends the task's one open wait on the bus (bus.go), seen is what its last read of each bus task showed it, and mail
+	// has the messages of its last read of its inbox (inbox.go); mu guards the three
 	unwait context.CancelFunc
 	seen   map[string]shown
+	mail   map[string]bool
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,
@@ -624,6 +628,7 @@ type rootdReply struct {
 	OpID   string          `json:"opId"`
 	Result json.RawMessage `json:"result"`
 	Denial json.RawMessage `json:"denial"`
+	N      int             `json:"n"` // of the agent that a bus.task.send went to; no task gets to see it
 }
 
 // taskOp is the task.op that rootd gets for task t's op o with args, decided under set: the caller puts Cedar's outcome in
