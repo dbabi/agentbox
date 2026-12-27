@@ -107,7 +107,7 @@ const usage = `usage:
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
   agentbox procedural set --file F | show   (admin: procedural.set, F becomes the standing text that every task and session starts with; --file /dev/null: no text; show prints the text)
-  agentbox taint review AGENT|SUBJECT [--ack-control-changes=DIGEST]   (admin: what changed in an agent's workspace since its last clear, control paths first; then one pending clear, an approver runs agentbox approve on the laptop)
+  agentbox taint review AGENT|SUBJECT [--ack-control-changes=DIGEST]   (admin: what changed in an agent's workspace since its last clear, control paths first, or what its branch ref:AGENT/PROJECT:refs/heads/BRANCH holds, commit by commit; then one pending clear, an approver runs agentbox approve on the laptop)
   agentbox memory review [--agent A] [--all]   (admin: the notes in shared memory that wait for a human; --agent: what that agent wrote; --all: every note, in every state)
   agentbox memory review --id FACT [--release | --reject] | purge --id FACT   (admin: one note with its text; let agents read it, or take it from them for good; or delete it. A release and a purge wait for an approver's agentbox approve on the laptop)
   agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID [--strike K,... | --all]   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H; a batch's deny strikes its pages K, from 1, or all)

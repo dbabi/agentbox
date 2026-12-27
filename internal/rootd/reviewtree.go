@@ -335,10 +335,7 @@ func (r *reading) readJobs() error {
 				}
 			}
 		}
-		for _, c := range r.texts.changes {
-			c.file = nil
-		}
-		r.texts.changes = nil
+		r.texts.kept()
 	}
 	r.jobs = nil
 	return nil
@@ -450,9 +447,8 @@ type compared struct {
 	hidden bool // there is no text, though it should be there
 }
 
-// compare reads the two sides of the file at rel, nil for one that isn't there. It takes no tree, so the two can be of a commit
-// too (#956). Text of at most reviewFile a side shows; of anything else there are the sizes and sums, and past reviewContent the
-// sizes alone.
+// compare reads the two sides of the file at rel, nil for one that isn't there. Text of at most reviewFile a side shows; of anything
+// else there are the sizes and sums, and past reviewContent the sizes alone.
 func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, error) {
 	got := &compared{sides: &sides{size: [2]int64{-1, -1}}}
 	both := [2]*blob{old, new}
@@ -538,22 +534,7 @@ func (r *reading) show(c *pathChange) error {
 		return r.room()
 	}
 	r.changes = append(r.changes, c)
-	switch {
-	case c.file == nil:
-	case c.hidden:
-		c.hide()
-	default:
-		if c.words = c.file.words; c.verb == "add" {
-			c.words = comma(c.words, many(c.file.size[1], "byte"))
-		}
-		for heap.Push(&r.texts, c); r.texts.left < 0; {
-			x := heap.Pop(&r.texts).(*pathChange)
-			n := x.cost()
-			if x.hide(); x != c {
-				r.charge(x, x.cost()-n)
-			}
-		}
-	}
+	r.texts.take(c, r.charge)
 	r.charge(c, c.cost())
 	return r.room()
 }
@@ -620,6 +601,35 @@ func (r *reading) room() error {
 type heaviest struct {
 	left    int // of reviewText
 	changes []*pathChange
+}
+
+// take makes room for the text of c, if it has one: the longest ones go, which can be its own. charge gets how much more the lines of
+// another change count then.
+func (h *heaviest) take(c *pathChange, charge func(c *pathChange, n int)) {
+	switch {
+	case c.file == nil:
+	case c.hidden:
+		c.hide()
+	default:
+		if c.words = c.file.words; c.verb == "add" {
+			c.words = comma(c.words, many(c.file.size[1], "byte"))
+		}
+		for heap.Push(h, c); h.left < 0; {
+			x := heap.Pop(h).(*pathChange)
+			n := x.cost()
+			if x.hide(); x != c {
+				charge(x, x.cost()-n)
+			}
+		}
+	}
+}
+
+// kept ends the group: its texts stay.
+func (h *heaviest) kept() {
+	for _, c := range h.changes {
+		c.file = nil
+	}
+	h.changes = nil
 }
 
 func (h *heaviest) Len() int      { return len(h.changes) }

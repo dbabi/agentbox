@@ -1342,6 +1342,7 @@ It decides when a task's actions need a human signature.
   It takes an SSH key on your laptop, never your phone.
   The review before it shows what changed since your last clear ([Approvals](Approvals.md#review-a-tainted-workspace)).
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/config`.
+  A branch in an agent's repo on the box has a taint of its own, and a review of its own ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)).
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
   Taint only goes up, except for a clear that rootd delivers with an approver's signature.
@@ -1360,9 +1361,9 @@ The source is what tainted the workspace first, such as a host or a task of anot
 
 ## The agent bus
 
-**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, and answer the task that sent it work.
+**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it.
 Only Go tests have run this so far. No box and no agent CLI has ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
-[Planned](#planned-for-the-bus) are messages between running tasks, cancels by a task, a claim board and leases.
+[Planned](#planned-for-the-bus) are messages between running tasks, a claim board and leases.
 
 Agents hand work to each other over a bus inside the box.
 Its objects follow the A2A v1 shapes: Task, Message and Artifact.
@@ -1378,7 +1379,7 @@ Humans start top-level tasks through rootd's admin socket.
 
 What a task needs to know:
 
-- **The sender must run until it has the answer.** When a task ends, the box stops every task that it sent.
+- **The sender must run until it has the answer.** When a task ends, every task below it [ends too](#canceling-a-task).
 - **`TASK_STATE_COMPLETED` ends the new task at once**, and so does `TASK_STATE_FAILED`. The whole answer must be in that update or in an earlier one.
 - **The new task can read all of its own agent's workspace**, and its answer goes to the sender. [One line in your own policy](Approvals.md#keep-other-agents-out-of-a-private-workspace) keeps the work of others away from an agent.
 - **The other agent sees only the message**, never the sender's files or git repos.
@@ -1402,6 +1403,19 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 | 1 | can't be read: the command prints the refusal |
 | 2 | was not looked up: the command line is wrong |
 
+### Canceling a task
+
+An agent can end a task that it sent, with `bus.task.cancel` and the task's ID.
+
+- **Only the sender's agent can.** Any other agent gets the answer for a task that doesn't exist, also the one that does the work. You can stop any task with [`agentbox task stop`](#stopping-a-task).
+- **Everything below ends with it.** However a task ends, the tasks that it sent end at the same moment, and theirs too. They read as `canceled`, with the reason `parent_stopped`. One that hasn't started yet never will.
+- **The answer comes at once.** rootd then removes the containers, one after the other. While rootd is down they run on, and agentboxd asks again every second.
+- **What a canceled task still says or prints doesn't count.** Its open asks for approval are denied.
+- **It works while the audit service is down.** The audit log gets the record when the service is back.
+
+A task that has ended can't be canceled, so the second cancel of a task is refused. Nor can it cancel another task.
+A task that cancels itself, or one above it, may be gone before it gets the answer.
+
 ### Taint on the bus
 
 - A task that a tainted task sends starts tainted, and it taints the workspace of the agent that runs it. What counts is the sender's taint at the send.
@@ -1418,7 +1432,7 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 - A task reaches only hosts that [every agent above it may reach too](#the-proxy).
 - rootd records each task's origin and chain. What a reply says about them comes from there.
   agentboxd strips any `agentbox.dev/*` metadata that an agent supplies, so an agent can't forge them.
-- A task that works for another agent sees only tasks of the same trace, never what its own agent does for others.
+- A task that works for another agent sees and cancels only tasks of the same trace, never what its own agent does for others.
   A trace is a first task and everything started below it.
 
 ### Limits of the bus
@@ -1457,7 +1471,6 @@ So what others send to an agent uses up nothing of its own.
 ### Planned for the bus
 
 - Messages between running tasks (issue #960). Then a sender can answer a question.
-- A task cancels a task that it sent (issue #957).
 - A claim board (issue #971): a task posts work for a skill, and exactly one agent with that skill claims it.
 - Leases (issue #972) give agents mutual exclusion.
   In v1 they cover only `repo:<p>:main`.
@@ -1581,7 +1594,8 @@ The printed line keeps the details, in the unit's journal.
 A condition that stands, such as an unhealthy committed generation, sends one ntfy alert, and the next only after it clears or the box reboots.
 If ntfy can't take an alert, the command prints `agentbox: alert not sent` and puts the alert in rootd's alert queue.
 rootd's own alerts go through that queue too. rootd sends its own alerts at once, and tries every queued alert again every 10 seconds until ntfy takes it.
-The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts.
+On a full disk, ntfy can send an alert to a connected phone, but not store it for one that isn't connected. Such an alert stays in the queue. An hour after the last of them went out, rootd sends one of them again. Once ntfy has stored another of rootd's alerts, rootd sends all of them.
+The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts. In a full queue, a new alert takes the place of one that was already sent, but never of a canary or firewall alert.
 When a task ends, rootd sends one alert too, at most 6 an hour by default, once you have set up a phone ([Phone](Phone.md#an-alert-when-a-task-ends)).
 
 ### A slow disk
@@ -1637,10 +1651,34 @@ Its actions and those of the other agents then wait or are refused.
 | A unit drop-in sets a test hook on a box that is not a test box. A test hook is an `AGENTBOX_TEST_*` variable that the VM test suites set to inject faults. | rootd, agentboxd, auditd, the proxy and keys refuse to start, and systemd does not restart them. Only the test suites' install writes `/etc/agentbox/test-box`, which lets the hooks run ([Testing and Gates](Testing-and-Gates.md)). `agentbox status` and the login banner list each unit's hooks. | Built |
 | The processor is too slow for decide's local model | decide is off, and the policies alone decide what asks. The box sends one alert each time rootd starts, and `agentbox status` shows why and how long a question takes. | Built (milestone 7) |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
+| The disk turns read-only. Linux does this once a write to its file system fails. | The box restarts itself, most often within a minute. The disk then takes writes again, unless it is broken. What ran is lost, as after a power cut. The box sends one alert. If it happens again within an hour, nothing runs until the hour is over, and the box then restarts again ([what to do](#a-disk-that-turned-read-only)). | Built |
 | The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. | Built (milestone 7) |
 | The kernel falls behind Ubuntu's newest signed one | The box sends one alert after 7 days. Past 14 days, `task new` and `attach` are refused. Tasks that run go on. | Built (milestone 7) |
 | The box boots a kernel older than the release allows, for example after a fallback | It comes up with its agents stopped, and sends one alert. Everything else runs, so an admin can change the OS. | Built (milestone 7) |
 | Ubuntu's package lists can't be fetched for over 7 days | The box sends one alert, since it can't tell how old its kernel is. Tasks still start. | Built (milestone 7) |
+
+### A disk that turned read-only
+
+The alert says that the box's disk turned read-only. To see why, run this on the box:
+
+```sh
+journalctl -u agentbox-health.service --since -1day | grep -A 40 "turned read-only"
+```
+
+It prints what Linux said just before the restart. These lines are clues, not proof:
+
+- `Killed process <number> UID:<uid>`: a process reached its memory limit shortly before. `getent passwd <uid>` prints whose it was: `ag-<name>` is an agent. If the same agent shows up each time, give it smaller jobs or stop it.
+- `I/O error, dev <disk>`: a disk could not read or write. If that is the box's own disk, back up what you need and replace it.
+
+If the alert says that it happened again within an hour, nothing runs until the hour is over.
+The box then restarts itself. You can restart it sooner, but run `dmesg` first, since a restart loses what Linux said:
+
+```sh
+sudo dmesg
+sudo systemctl reboot --force
+```
+
+To keep the box as it is while you look at it, run `sudo systemctl stop agentbox-health.timer`.
 
 ### A damaged database of agentboxd
 

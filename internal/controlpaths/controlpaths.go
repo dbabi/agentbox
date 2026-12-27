@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"path"
 	"slices"
@@ -313,6 +314,66 @@ func FindRootsIn(l *wsfs.Limit, ws string, spend Spend) (Roots, error) {
 	})
 	return r, nil
 }
+
+// RootsOf are the venvs and the bare repos of a tree that nobody checked out, such as a commit's (#956): names gives the path of
+// each file, link and submodule in it. There is only the name to go by, so whatever is called HEAD, objects, refs, commondir or
+// pyvenv.cfg counts as one, and nothing is followed: a link or a gitdir: line leads somewhere only in a checkout, where FindRoots
+// has it. A task picks the names, so RootsOf fails once the dirs that it keeps pass maxGitDirs.
+func RootsOf(names iter.Seq[string]) (Roots, error) {
+	const (
+		head = 1 << iota
+		objects
+		refs
+		common
+		venv
+	)
+	is := map[string]int{"HEAD": head, "objects": objects, "refs": refs, "commondir": common, "pyvenv.cfg": venv}
+	has := map[string]int{} // which of them a dir holds
+	before, kept := "", 0
+	for p := range names {
+		at := 0 // the dirs that p shares with the path before it had their look then: one path can have a thousand
+		for i := 0; i < min(len(p), len(before)) && p[i] == before[i]; i++ {
+			if p[i] == '/' {
+				at = i + 1
+			}
+		}
+		for before = p; at < len(p); {
+			name, _, isDir := strings.Cut(p[at:], "/")
+			what := is[name]
+			if isDir && what != objects && what != refs {
+				what = 0
+			}
+			dir := "."
+			if at > 0 {
+				dir = p[:at-1]
+			}
+			at += len(name) + 1
+			if has[dir]&what == what {
+				continue
+			}
+			if has[dir] == 0 {
+				dir = strings.Clone(dir) // the map would keep all of p
+				if kept += len(dir) + DocCost; kept > maxGitDirs {
+					return Roots{}, errManyDirs
+				}
+			}
+			has[dir] |= what
+		}
+	}
+	r := Roots{venvs: map[string]bool{}, gitDirs: map[string]bool{}}
+	for dir, h := range has {
+		if h&venv != 0 {
+			r.venvs[dir] = true
+		}
+		if h&head != 0 && (h&objects != 0 && h&refs != 0 || h&common != 0) && path.Base(dir) != ".git" {
+			r.gitDirs[dir] = true
+		}
+	}
+	r.Venvs, r.GitDirs = slices.Sorted(maps.Keys(r.venvs)), slices.Sorted(maps.Keys(r.gitDirs))
+	return r, nil
+}
+
+var errManyDirs = errors.New("has too many directories that could be a venv or a git dir (agentbox holds at most 16 MiB of their paths)")
 
 // add records the git dir that g, a path the git file file in the workspace dir dir names, leads to in a session.
 func (r *Roots) add(trees []Tree, spend Spend, g, file, dir string) error {
