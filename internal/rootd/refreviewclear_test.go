@@ -79,7 +79,7 @@ func TestRefReviewClear(t *testing.T) {
 	}
 	var tk, human, agent string
 	must(t, r.s.db.QueryRow(`SELECT task, human, agent FROM pending WHERE id=?`, id).Scan(&tk, &human, &agent))
-	me, _ := user.Current()
+	me, _ := user.LookupId(fmt.Sprint(r.reader))
 	if tk != "" || human != me.Username || agent != "claude" || p.Task != "" || !slices.Equal(p.Chain, []string{"human:" + me.Username}) || !maps.Equal(p.TaintEpochs, map[string]int64{sub: 11}) {
 		t.Errorf("the row: task %q, human %q, agent %q, %+v", tk, human, agent, p.P)
 	}

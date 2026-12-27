@@ -256,7 +256,7 @@ func TestTaintReviewReadBefore(t *testing.T) {
 	got := reviewBox(t, `{}`, []render.Part{{Name: part, Text: "== " + part + " ==\n" + again}})
 	out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview("claude", "", tty, tty) }, "2\n")
 	want := "\n== " + part + " ==\n" + again + "----------------------------------------\nworkspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" +
-		"changed control paths: 2; high-risk items: 1; content not shown: 1\nType the number of changed control paths to accept them: 2\npending " + reviewPending + ", expires"
+		"changed control paths: 2; high-risk items: 1; content not shown: 1\ntainted branches: 0\nType the number of changed control paths to accept them: 2\npending " + reviewPending + ", expires"
 	if err != nil || !strings.Contains(out, want) {
 		t.Errorf("%v\n%s\nwant in it\n%s", err, out, want)
 	}

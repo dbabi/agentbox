@@ -1355,7 +1355,7 @@ func TestReviewClear(t *testing.T) {
 	var tk, human, agent string
 	var size int
 	must(t, r.s.db.QueryRow(`SELECT task, human, agent, length(op) FROM pending WHERE id=?`, id).Scan(&tk, &human, &agent, &size))
-	me, _ := user.Current()
+	me, _ := user.LookupId(fmt.Sprint(r.reader))
 	if tk != "" || human != me.Username || agent != "claude" || p.Task != "" || !slices.Equal(p.Chain, []string{"human:" + me.Username}) || !maps.Equal(p.TaintEpochs, map[string]int64{undoWS: 11}) || size > 512<<10 {
 		t.Errorf("the row: task %q, human %q, agent %q, %d bytes, %+v", tk, human, agent, size, p.P)
 	}

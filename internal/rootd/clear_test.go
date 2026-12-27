@@ -2035,7 +2035,9 @@ func TestReviewReadBeforeBranches(t *testing.T) {
 	moveTo(t, r.s.db, id, "refused")
 	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}})
 	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
-	pendingID(t, r.reviewOfRef(t, sub, ids).pend(""))
+	if rep := r.approve(t, pendingID(t, r.reviewOfRef(t, sub, ids).pend(""))); rep["ok"] == true {
+		t.Fatalf("the branch's clear: %v", rep)
+	}
 	for _, want := range []string{
 		"1 ==\n" + sub + " at " + ids["bad"] + ": agentbox taint review " + sub + "\nreview these first: the next fetch of one taints the workspace again\n",
 		"unknown ==\nagentbox-git or auditd didn't answer for all of them, so one can be missing here\n",
