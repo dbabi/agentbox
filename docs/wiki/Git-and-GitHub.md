@@ -205,7 +205,7 @@ A push runs with no ask only when all of these hold:
 - The policy is for this remote, and the remote still has the URL and GitHub id it had when you signed.
 - The remote is private on the box, and GitHub says it is private when the task pushes.
 - The approver who signed the policy is still an approver.
-- No commit the push sends was brought in by a tainted task's push, unless `main` of the local repo already holds it.
+- No commit the push sends was brought in by a tainted task's push. Two kinds of commit are fine all the same: one in a branch that you have [cleared](Clearing-Taint.md), and one that `main` of the local repo already holds.
   A commit reaches `main` only through a merge you approved.
 
 Otherwise the push asks, as it would with no policy.
@@ -322,25 +322,28 @@ Root may do this because root can change the box anyway.
   A tainted task chose that branch's name. Fetching only clean branches, by name, doesn't taint.
   A clean task can point a branch at a commit a tainted task pushed, if it knows the commit's id. A fetch of that branch taints the task too.
   A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
+  If you have cleared all of those, it still taints the task while the repo has a commit of a tainted push that you haven't reviewed.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
-- The clear of a workspace clears no branch. A task can delete a tainted branch before you review the workspace. Its name stays marked, so a branch that a task pushes under it later is tainted from the start. Use a new name. You can [review a branch](#review-a-tainted-branch) itself, but not clear it yet (issue #959).
+- The clear of a workspace clears no branch, and the clear of a branch no workspace. [Clearing taint](Clearing-Taint.md) says how to clear both, and in which order.
+  A branch that a task deletes keeps its taint. One that a task pushes under the same name later is tainted from the start.
 - Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.
   After that, every write the task asks for needs your approval, as for any tainted task, and an ask it made while still clean is refused at approval with `STALE`.
   The box then asks you again for the same write, with the task's taint as it is now, at no cost to the task's ask budget.
   It doesn't when a policy forbids the write for a tainted task, or when the task ended other than normally.
 - `repo.merge` carries taint into `main`: merging a tainted branch, or a commit a tainted task pushed, taints `main` before `main` moves.
-  Approving the merge doesn't clear that taint.
+  Approving the merge doesn't clear that taint. If you clear the branch first, its merge leaves `main` clean. The approval of a merge says whether it taints `main`.
   Merges into one repo run one at a time. A merge whose `main` moved since it was asked fails with `STALE` and taints nothing.
 
 ### Review a tainted branch
 
-**Status:** Built in part (milestone 8, [Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). You can review a branch. The clear that a review asks for isn't built yet (issue #959): a signed one ends `refused`, and the branch stays tainted.
+**Status:** Built (milestone 8). Tests have run the review and the clear on an installed box in a VM ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
 
 A tainted branch taints each task that fetches it, and each task that pushes to its repo.
 So a workspace doesn't stay clean while its agent has such a branch.
 The [review of the workspace](Approvals.md#review-a-tainted-workspace) names those branches, each with the command that reviews it.
+`agentbox taint review claude` shows all of them and then the workspace ([Clearing taint](Clearing-Taint.md)).
 
-On the box, with your own agent, project and branch in place of `claude`, `app` and `agent/claude/fix`:
+To review one alone, run this on the box, with your own agent, project and branch in place of `claude`, `app` and `agent/claude/fix`:
 
 ```sh
 agentbox taint review ref:claude/app:refs/heads/agent/claude/fix
@@ -417,6 +420,9 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 - A review can't show a commit that no branch names. One is a commit that a push dropped from its branch. Another is the commit of a push that lost a race: two tasks pushed the same new branch at once, and git refused one. The box's repo can still hold both.
 
 How to read a page, and how to leave one, is the same as for a [workspace](Approvals.md#how-to-read-it).
+
+**After your signature,** the box checks that the branch is still at the commit that you read. A push to the repo that is on its way ends first, and a later one waits until the clear is done.
+Then the branch is clean, and its commit and every commit before it count as reviewed. If a push of a tainted task moved the branch meanwhile, it stays tainted, and `agentbox approve` says `STALE:ref_moved`. Review it again.
 
 ## The canary
 

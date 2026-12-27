@@ -413,7 +413,7 @@ Then run the gate that covers what you changed:
 | `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
-| `clear.go`, `cache.go` or `review*.go` in `internal/rootd/`, `internal/gitdir/`, `internal/depreport/`, `cmd/agentbox/taint.go` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
+| `clear.go`, `cache.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/depreport/`, `cmd/agentbox/taint.go` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
 | `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |

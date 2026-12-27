@@ -11,6 +11,6 @@ gh.pr.comment {"agent":"claude","args":{"body":"A comment.\n<!-- agentbox-op:pnd
 gh.issue.comment {"call":"remote.lookup","url":"https://github.com/acme/app"}
 gh.issue.comment {"agent":"claude","args":{"body":"An issue comment.\n<!-- agentbox-op:pnd_7 -->","number":8,"remote":"origin"},"bound":{"remote":"origin","remoteUrl":"https://github.com/acme/app","ghNodeId":"R_1","visibility":"private","project":"app","number":8,"marker":"pnd_7","bodySha256":"f3718f3f2feb67261d5488e04d3102882b0e4156a3cc9e7591dc3ff794f91dac"},"call":"exec","id":"pnd_7","name":"gh.issue.comment","task":"task_8"}
 repo.merge {"agent":"claude","call":"repo.check","project":"app"}
-repo.merge {"agent":"claude","call":"repo.check","oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","project":"app","ref":"refs/heads/main"}
+repo.merge {"agent":"claude","call":"repo.check","merge":true,"oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","project":"app","ref":"refs/heads/main"}
 repo.merge {"agent":"claude","call":"repo.check","project":"app","ref":"refs/heads/main"}
 repo.merge {"agent":"claude","args":{"dstOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","p":"app","srcOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"bound":{"project":"app","srcOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","dstOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"call":"exec","id":"pnd_9","name":"repo.merge","task":"task_10"}

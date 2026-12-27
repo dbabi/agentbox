@@ -47,6 +47,9 @@ type Auditor struct{ Sock string }
 // Send writes rec and returns nil only on auditd's ACK.
 func (a Auditor) Send(rec map[string]any) error { return audit.Send(a.Sock, rec) }
 
+// Ask is Send, with what the ACK says.
+func (a Auditor) Ask(rec map[string]any) (audit.Reply, error) { return audit.Ask(a.Sock, rec) }
+
 // Deny sends d's DENY record (§9) itself: the push hook's way for a refusal that the service did not take (#863). detail
 // is for humans only: auditd never returns it to an agent.
 func (a Auditor) Deny(d ops.Denial, task, agent, detail string) error {

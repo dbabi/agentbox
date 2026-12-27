@@ -954,6 +954,7 @@ type request struct {
 // peer is a connection's SO_PEERCRED uid and SO_PEERGROUPS groups, and hungUp of the connection (nil in a test: it stays).
 type peer struct {
 	uid    uint32
+	pid    int32
 	groups []uint32
 	gone   func(done <-chan struct{}) bool
 }
@@ -1133,6 +1134,11 @@ func (s *server) admin(r request, p peer) reply {
 			rep["cleanup"] = c
 		}
 		return rep
+	case "taint.left": // the branches that agentbox taint review AGENT shows before the workspace (#959)
+		if s.tasks == nil {
+			return fail("bad_request")
+		}
+		return s.leftIn(reply{"ok": true}, r.Agent)
 	case "unit.failed":
 		return s.unitFailed(r, p)
 	case "onfailure.set":
