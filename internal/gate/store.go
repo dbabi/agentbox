@@ -325,8 +325,12 @@ func (s *Server) sweep(now time.Time) {
 }
 
 // retire is rootd's agent.retire{agent, n}, sent when it removes the agent: each store lets go of what it holds for it. The
-// sockets of its tasks close before, so an op that waits for auditd stores nothing afterwards (effect).
+// sockets of its tasks close before, so an op that waits for auditd stores nothing afterwards (effect). A call that waits for a
+// store runs before a later one is answered: rootd sends that one once it gave up on the first, and then a new agent may take
+// the name (#1014).
 func (s *Server) retire(agent string, n int) error {
+	s.retireMu.Lock()
+	defer s.retireMu.Unlock()
 	var open []string
 	s.mu.Lock()
 	for id, t := range s.tasks {

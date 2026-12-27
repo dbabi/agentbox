@@ -163,6 +163,7 @@ type Server struct {
 	ownOps    map[string]int // what each op of own_ops that isn't settled waits for (own.go)
 	facts     chan struct{}  // room for one: who changes facts now (lockFacts)
 	resultsMu sync.Mutex     // one round of sendResults
+	retireMu  sync.Mutex     // one agent.retire (store.go)
 	hitsMu    sync.Mutex
 	hits      map[bus.Hit]chan struct{} // the canary reports that rootd doesn't have yet (canary.go)
 	owedHits  []bus.Hit                 // those from before a restart

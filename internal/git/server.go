@@ -59,11 +59,14 @@ type Server struct {
 	Deny    func(r ops.DenyRecord) string
 	Revoked func(task string)
 
-	store  *sql.DB
-	adm    *broker.Server // the task sockets' admission (#115): peer uid, connections, head caps
-	mu     sync.Mutex
-	tasks  map[string]*task
-	spools map[string]chan struct{} // AgentSpools per agent
+	store *sql.DB
+	adm   *broker.Server // the task sockets' admission (#115): peer uid, connections, head caps
+	mu    sync.Mutex
+	tasks map[string]*task
+	// retireMu has a call of agent.retire that waits for the store run before a later one is answered. rootd sends that one
+	// once it gave up on the first, and then a new agent may take the name (#1014)
+	retireMu sync.Mutex
+	spools   map[string]chan struct{} // AgentSpools per agent
 
 	opMu    sync.Mutex
 	running map[string]bool        // the effect ops exec runs now
@@ -305,11 +308,13 @@ func RetiredName(agent string, n int) string { return ".retired/" + agent + "#" 
 // retire answers agent.retire{agent, n} from rootd's agent.remove (§4.1 Removal): git/<agent> moves to RetiredName with
 // its push_days, tainted_refs and tainted_commits rows, so a new agent of the same name starts with none of them. The
 // move is synced before the rows commit: after a crash the rows still name the repos or follow them, so no repo is left
-// without its taint rows, and a second call finishes the move. moved says whether git/<agent> was there.
+// without its taint rows, and a second call finishes the move, its sync too. moved says whether git/<agent> was there.
 func (s *Server) retire(agent string, n int) (moved bool, err error) {
 	if !reAgent.MatchString(agent) || n < 1 || n > 999 {
 		return false, errors.New("bad agent or n")
 	}
+	s.retireMu.Lock()
+	defer s.retireMu.Unlock()
 	to := RetiredName(agent, n)
 	tx, err := s.store.Begin()
 	if err != nil {
@@ -325,19 +330,16 @@ func (s *Server) retire(agent string, n int) (moved bool, err error) {
 		}
 	}
 	src, dst := filepath.Join(s.Root, agent), filepath.Join(s.Root, to)
-	if _, err := os.Lstat(src); err == nil {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return false, err
-		}
-		if err := os.Rename(src, dst); err != nil {
-			return false, err
-		}
-		if err := errors.Join(syncDir(s.Root), syncDir(filepath.Dir(dst))); err != nil {
-			return false, err
-		}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return false, err
+	}
+	if err := os.Rename(src, dst); err == nil {
 		moved = true
 		log.Printf("agent %s (n %d) retired: git/%s moved to git/%s", agent, n, agent, to)
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err := errors.Join(syncDir(s.Root), syncDir(filepath.Dir(dst))); err != nil {
 		return false, err
 	}
 	return moved, tx.Commit()
