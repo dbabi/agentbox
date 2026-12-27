@@ -418,10 +418,7 @@ func (s *Server) register(r reg, probed bool) error {
 	if s.state != nil {
 		row := bus.Task{ID: id, Executor: executor(agent, uid), Chain: chain, Trace: r.Trace, Deadline: r.Deadline}
 		if err := s.state.Write(context.Background(), func(tx *sql.Tx) error {
-			s.mu.Lock()
-			_, ended := s.ends[id]
-			s.mu.Unlock()
-			if ended { // rootd may come to a start only after agentboxd gave it up
+			if s.isNamed(id) { // rootd may come to a start only after agentboxd gave it up
 				return bus.ErrEnded
 			}
 			return bus.Register(tx, row)

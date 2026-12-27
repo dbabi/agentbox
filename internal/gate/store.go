@@ -141,6 +141,14 @@ func (s *Server) named(task string, e bus.Ending) {
 	}
 }
 
+// isNamed reports whether task counts as ended though its row doesn't say so yet.
+func (s *Server) isNamed(task string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.ends[task]
+	return ok
+}
+
 // end ends task's row in tx, each open row below it (bus.End), and each store's part of those tasks. Every end of a task goes
 // through here. The first end wins, so one that was named and isn't in its row yet goes in instead. Only a task below whose
 // start rootd hasn't answered ends with task all the same: whether that start failed isn't known yet, and a final row never

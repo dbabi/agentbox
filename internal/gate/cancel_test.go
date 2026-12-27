@@ -304,21 +304,25 @@ func TestCancelNamed(t *testing.T) {
 }
 
 // #957: a task that has ended cancels nothing any more: one whose row is final and that rootd hasn't stopped yet, one whose row
-// ends while its cancel waits for the database's one writer, and one that a revoke has reached, also before its row has that end.
-// The task that they name was sent by another task of their agent, so it isn't below them.
+// ends while its cancel waits for the database's one writer, and two whose row is still open, because a revoke has only named its
+// end, or the removal of its agent has only closed its socket. The task that they name was sent by another task of their agent,
+// so it isn't below them.
 func TestCancelByEnded(t *testing.T) {
 	b := newBusRig(t, func(b *busRig) {
-		b.onStop = func(*busRig, map[string]any) (string, bool) { return `{"ok":false,"reason":"stopping"}`, true } // it still runs
+		b.onStop = func(*busRig, map[string]any) (string, bool) { return okReply, true } // and yet the task still runs
 	})
 	a := b.human("claude")
-	done, late, revoked, y := b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", "")
+	done, late, named, closed := b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", "")
+	y := b.child(a, "codex", "")
 	c := b.child(y, "gemini", "")
 	b.update(done, done.id, "COMPLETED", "")
 	view := b.s.TaintGet
 	b.s.TaintGet = func(holder string) ([]byte, error) { // the call is past the check that its task is live
 		switch holder {
-		case "task:" + revoked.id:
-			b.s.revoke(revoked.id)
+		case "task:" + named.id:
+			b.s.named(named.id, bus.Ending{State: bus.Canceled})
+		case "task:" + closed.id:
+			b.s.revoke(closed.id)
 		case "task:" + late.id:
 			held := make(chan struct{})
 			go b.s.write(func(tx *sql.Tx) error {
@@ -332,13 +336,16 @@ func TestCancelByEnded(t *testing.T) {
 		return view(holder)
 	}
 	before := row(t, b.s, c.id)
-	for name, by := range map[string]*task{"a completed one": done, "one that completes": late, "a revoked one": revoked} {
+	for name, by := range map[string]*task{"a completed one": done, "one that completes": late, "one with a named end": named, "one without a socket": closed} {
 		if r := b.cancel(by, c.id); said(r) != "TASK_ENDED gate" {
 			t.Errorf("the cancel by %s: %s", name, said(r))
 		}
 	}
-	if r := row(t, b.s, c.id); !reflect.DeepEqual(r, before) || len(b.sent.stops(c.id)) != 0 || row(t, b.s, revoked.id).Ended != 0 {
+	if r := row(t, b.s, c.id); !reflect.DeepEqual(r, before) || len(b.sent.stops(c.id)) != 0 {
 		t.Errorf("the task is %+v, and it was %+v; rootd got the stops %v", r, before, b.sent.stops(c.id))
+	}
+	if row(t, b.s, named.id).Ended != 0 || row(t, b.s, closed.id).Ended != 0 {
+		t.Error("a row ended that this test wants open")
 	}
 	if r := b.cancel(y, c.id); said(r) != "ok" {
 		t.Errorf("the cancel by the task that sent it: %s", said(r))
@@ -359,7 +366,7 @@ func TestCancelBesideSend(t *testing.T) {
 				}
 			}
 			b := newBusRig(t, func(b *busRig) {
-				b.onStop = func(*busRig, map[string]any) (string, bool) { return `{"ok":false,"reason":"stopping"}`, true } // the sender still runs
+				b.onStop = func(*busRig, map[string]any) (string, bool) { return okReply, true } // and yet the sender still runs
 				b.onSend = func(r map[string]any) []byte {
 					if x := sender.Load(); x != nil && r["task"] == x.id && first == "the cancel" {
 						cancel(b)
@@ -559,18 +566,22 @@ func TestCancelStopRestart(t *testing.T) {
 func TestCancelOwnRecords(t *testing.T) {
 	b := newBusRig(t)
 	a := b.human("claude")
-	late := bus.OwnOp{ID: ids.New(ids.Op), Name: "bus.task.update", Task: a.id, Done: true}
+	x := b.child(a, "codex", "")
+	late := bus.OwnOp{ID: ids.New(ids.Op), Name: "bus.task.update", Task: a.id, Done: true} // a round sends the oldest first
 	if err := b.s.write(func(tx *sql.Tx) error { return bus.PutOp(tx, late) }); err != nil {
 		t.Fatal(err)
 	}
-	for range 3 {
-		x := b.child(a, "codex", "")
-		op, _ := b.cancel(a, x.id).Result["opId"].(string)
-		eventually(t, "both records of a cancel", func() bool { return b.l.record(t, op) == "1 [executed]" })
-	}
-	eventually(t, "the rows of the cancels go", func() bool { return len(opRows(t, b.s)) < 2 })
-	if rows := opRows(t, b.s); !slices.Equal(rows, []string{late.ID}) {
-		t.Errorf("after three cancels the rows are %v, want that of the other op, %s", rows, late.ID)
+	var tries atomic.Int32
+	b.l.set(func(rec map[string]any, send func() error) error {
+		if rec["opId"] == late.ID {
+			tries.Add(1)
+		}
+		return send()
+	})
+	op, _ := b.cancel(a, x.id).Result["opId"].(string)
+	eventually(t, "both records of the cancel, and its row goes", func() bool { return b.l.record(t, op) == "1 [executed]" && len(opRows(t, b.s)) == 1 })
+	if n := tries.Load(); n != 0 {
+		t.Errorf("the cancel sent the RESULT of another op %d times", n)
 	}
 }
 

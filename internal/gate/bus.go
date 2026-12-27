@@ -422,7 +422,8 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 // what runs below it: a child that hasn't started has only its row, and what a task says after its cancel no longer counts. A
 // cancel only takes rights away, so it waits for nobody. rootd gets the stop until it has it (stopTask). The INTENT is
 // written with the rows and goes out until auditd has it (sendResults), with no taint epochs: they would be old by then. A
-// caller that has ended since, or that a revoke has reached, cancels nothing: it may run until rootd has stopped it.
+// caller that has ended cancels nothing, though it may run until rootd has stopped it: its row is final, or a revoke has named
+// its end, or its agent is being removed, which ends its context first (retire).
 func busCancel(c *ownCall) (any, *ops.Denial) {
 	s, t := c.s, c.t
 	row, _ := c.item.(*bus.Task)
@@ -440,7 +441,7 @@ func busCancel(c *ownCall) (any, *ops.Denial) {
 		if err != nil {
 			return err
 		}
-		if c.ctx.Err() != nil || me.Ended != 0 {
+		if me.Ended != 0 || s.isNamed(t.id) || c.ctx.Err() != nil {
 			return bus.ErrEnded
 		}
 		if ended, err = s.end(tx, row.ID, bus.Canceled, ""); err != nil {
