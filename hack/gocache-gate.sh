@@ -68,8 +68,9 @@
 #          refused CACHE_PURGE_FAILED, after 30 s and before 60 s, with no INTENT and the taint as it was, and the next
 #          task's push asks for a signature; once the proxy goes on, a new review and clear runs, and a push asks for none.
 #          A-G16.4: rootd killed between the purge and the INTENT leaves an empty store and a tainted workspace, and a new
-#          review and clear runs. Full quota (ARCHITECTURE.md §11): an agent over its own 64 MiB can write nothing, and the
-#          proxy says that it can't empty the store; the clear runs all the same, with a new store and the same proxy.
+#          review and clear runs. Full quota (ARCHITECTURE.md §11): an agent over its own 64 MiB can write nothing, a write that
+#          the quota refused gave its file a change time that no snapshot gets, and the proxy says that it can't empty the
+#          store; the clear runs all the same, with a new store and the same proxy.
 # Test builds: A-G6's proxy that writes no taint record and A-G8's hostile proxy are hack/gocache-gate/standin (the
 # real cache behind each task's proxy.sock, its own CONNECT to the fake upstream through the allow_private4 tuple),
 # run under a unit of its own while the release's proxy and its socket unit are stopped.
@@ -987,7 +988,10 @@ EOF
 stuck kq
 EOF
   review kq
-  hcheck "full quota: a review and a clear run" cleans "$W"
+  vcheck "full quota: a write that the quota refused gave the live tree a change time that the reviewed snapshot doesn't have" <<'EOF'
+tree $WS/kq > $G/live && tree "$AG/kq/snapshots/$(reviewed)" > $G/reviewed && ! diff $G/live $G/reviewed
+EOF
+  hcheck "full quota: a review and a clear run all the same" cleans "$W"
   vcheck "  ... the proxy said that it can't empty the store, and is still the same process; rootd made the store again, a new subvolume with nothing in it" <<EOF
 n=\$(subvol kq) && echo "before: $I, $U; now: \$n, \$(proxied)" && logged 'cache.purge kq: the proxy could not empty the store: ' && case "$U" in *ActiveState=active\ *) ;; *) exit 1 ;; esac && [ "\$(proxied)" = "$U" ] &&
   [ -n "$I" ] && [ "\${n%% *}" != "${I%% *}" ] && [ "\${n#* }" = "${I#* }" ] && [ "\$(store kq)" = "0 0 0" ]

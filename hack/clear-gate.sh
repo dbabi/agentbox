@@ -25,10 +25,10 @@
 #            and the task and the session go on. The lock (B-G3.4): while a snapshot is held in the workspace's lock, after the
 #            end of its task, a signed clear has the agent's task block and no INTENT, and task new is refused attach_blocked;
 #            the snapshot's RESULT comes before the clear's INTENT, and the clear runs.
-# crash      rootd killed after the INTENT, and in a second round after the new tree is in place: each time the clear ends
-#            failed, the workspace is as tainted as it was, with no copy and no task block left, a task starts, and a new
-#            review and clear runs. rootd restarted while the approval waits: the reviewed snapshot stays and the clear runs,
-#            while a review that was open then has lost its own.
+# crash      rootd killed after the INTENT, in a second round while the tree that the clear replaced is still beside the new
+#            one, and in a third once it is gone: each time the clear ends failed, the workspace is as tainted as it was, with
+#            no copy and no task block left, a task starts, and a new review and clear runs. rootd restarted while the approval
+#            waits: the reviewed snapshot stays and the clear runs, while a review that was open then has lost its own.
 # restore    A tainted task's snapshot holds the file that it injected and deleted. After a clear, and a push with no
 #            signature, a clean task asks for that snapshot back: only the laptop can approve it, and once it ran the file is
 #            back and the workspace is tainted at a new epoch.
@@ -267,7 +267,7 @@ EOF
   stop ch ;;
 crash)
   begin cx cy
-  for p in pending.intent pending.effect; do
+  for p in pending.intent taint.clear.swapped pending.effect; do
     vcheck "crash: a task taints the workspace, writes $p and ends; rootd starts again, to be killed at $p" <<EOF
 dirty cx $p one && crash $p
 EOF
@@ -276,6 +276,9 @@ EOF
     sign "$P"; submit "$P" >>"$LOG"
     vcheck "crash: rootd is killed at $p, after the clear's INTENT; the clear ends failed, and $W is tainted at the same epoch, with $p in it, no task block and no copy beside it" <<EOF
 crashed $p && waits $P failed 90 && [ "\$(ended $P)" = "failed EFFECT_FAILED 1" ] && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ] && [ "\$(cat \$WS/cx/$p)" = one ] && within 30 tidy cx
+EOF
+    [ $p != taint.clear.swapped ] || vcheck "  ... and it was rootd that deleted the replaced tree, after its start" <<EOF
+logged "snapshot clean-up $W: deleted \$WS/cx.undo-\$(reviewed), which nothing used"
 EOF
     vcheck "  ... and a task starts and ends" <<'EOF'
 crash && t=$(tnew cx) && [ -n "$t" ] && tdone cx $t
