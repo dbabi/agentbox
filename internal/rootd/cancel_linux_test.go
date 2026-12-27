@@ -329,8 +329,12 @@ func TestBusRefusals(t *testing.T) {
 		{"a cancel of one that has ended", line[0], "bus.task.cancel", cancel, "BUS_REFUSED{not_cancelable} gate"},
 	} {
 		before := x.left()
-		if _, got, _ := x.call(t, c.task, c.op, c.args); got != c.want {
+		out, got, _ := x.call(t, c.task, c.op, c.args)
+		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.what, got, c.want)
+		}
+		if child := str(out, "taskId"); child != "" {
+			x.until(t, child, "start T: ok") // it starts after the answer, and needs the rig until then
 		}
 		if after := x.left(); (after != before) != (c.want == "" && c.op == "bus.task.send") {
 			t.Errorf("%s: rootd had %+v, and now %+v", c.what, before, after)
