@@ -1577,8 +1577,8 @@ The printed line keeps the details, in the unit's journal.
 A condition that stands, such as an unhealthy committed generation, sends one ntfy alert, and the next only after it clears or the box reboots.
 If ntfy can't take an alert, the command prints `agentbox: alert not sent` and puts the alert in rootd's alert queue.
 rootd's own alerts go through that queue too. rootd sends its own alerts at once, and tries every queued alert again every 10 seconds until ntfy takes it.
-On a full disk, ntfy can send an alert to a connected phone, but not store it for one that isn't connected. Such an alert stays in the queue. rootd sends one of them each hour, until ntfy can store alerts again.
-The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts.
+On a full disk, ntfy can send an alert to a connected phone, but not store it for one that isn't connected. Such an alert stays in the queue. An hour after the last of them went out, rootd sends one of them again. Once ntfy has stored another of rootd's alerts, rootd sends all of them.
+The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts. In a full queue, a new alert takes the place of one that was already sent, but never of a canary or firewall alert.
 When a task ends, rootd sends one alert too, at most 6 an hour by default, once you have set up a phone ([Phone](Phone.md#an-alert-when-a-task-ends)).
 
 ## When things fail

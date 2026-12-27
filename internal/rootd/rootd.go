@@ -175,7 +175,7 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, // #344
+	for _, c := range [][3]string{{"alert_outbox", "click", "TEXT NOT NULL DEFAULT ''"}, {"alert_outbox", "unstored", "INTEGER NOT NULL DEFAULT 0"}, // #344, #936
 		{"pending", "kind", "TEXT NOT NULL DEFAULT 'ask' CHECK(kind IN ('ask','free','run'))"}, {"pending", "ask_reason", "TEXT"}, {"pending", "next", "TEXT"}, // #23
 		{"pending", "plaintext", pendingPlaintext}, {"pending", "human", "TEXT"}, // #347
 		{"pending", "notified", pendingNotified},                                                                                           // #349

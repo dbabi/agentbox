@@ -500,20 +500,21 @@ var ErrNotStored = errors.New("only a phone that was connected got it, since ntf
 // current name in PhonePath (ClickOK): a renamed box's old name may be another device's by now.
 //
 // ntfy sends a message on to the phones before it stores it, and answers 500 when it can't store it, as on a disk that is
-// full or takes no write. Publish then sends it once more, for the phones that are connected alone (Cache: no). If ntfy takes
-// that, the error is ErrNotStored: a caller that tried again at once would reach the same phones once more (#936).
+// full or takes no write. Publish then sends it once more, for the phones that are connected alone (Cache: no), and without
+// word to ntfy.sh, which takes 250 a day (UnifiedPush: 1). If ntfy takes that, the error is ErrNotStored: a caller that tried
+// again at once would reach the same phones once more (#936).
 func Publish(sock, tokenPath, topic, title, msg, click string) error {
-	code, err := publish(sock, tokenPath, topic, title, msg, click, "")
+	code, err := publish(sock, tokenPath, topic, title, msg, click, true)
 	if code == http.StatusInternalServerError {
-		if _, err = publish(sock, tokenPath, topic, title, msg, click, "no"); err == nil {
+		if _, err = publish(sock, tokenPath, topic, title, msg, click, false); err == nil {
 			err = ErrNotStored
 		}
 	}
 	return err
 }
 
-// publish is one try of Publish, with the Cache header cache, and ntfy's status, or 0 if it gave none.
-func publish(sock, tokenPath, topic, title, msg, click, cache string) (int, error) {
+// publish is one try of Publish, which has ntfy store the message or not, and ntfy's status, or 0 if it gave none.
+func publish(sock, tokenPath, topic, title, msg, click string, store bool) (int, error) {
 	tok, err := os.ReadFile(tokenPath)
 	if err != nil {
 		return 0, err
@@ -531,8 +532,9 @@ func publish(sock, tokenPath, topic, title, msg, click, cache string) (int, erro
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	req.Header.Set("Title", title)
 	req.Header.Set("Priority", "high")
-	if cache != "" {
-		req.Header.Set("Cache", cache)
+	if !store {
+		req.Header.Set("Cache", "no")
+		req.Header.Set("UnifiedPush", "1")
 	}
 	if p, err := ReadPhone(PhonePath); click != "" && err == nil && ClickOK(p.Box, click) {
 		req.Header.Set("Click", click)

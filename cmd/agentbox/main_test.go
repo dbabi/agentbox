@@ -745,7 +745,8 @@ func TestPrintable(t *testing.T) {
 // #213: fwcheck --repair, os health and os apply send their ALERTs to ntfy's alert topic with fixed text. A keyed
 // condition goes out once, and again after alertClear. #220: one ntfy doesn't take goes in rootd.db's outbox for
 // rootd to send, which counts as sent; one that can't be queued either leaves it to the next run. #936: ntfy sends an alert
-// that it can't store to the connected phones. It is queued too, and counts as sent also where it can't be queued.
+// that it can't store to the connected phones. It is queued too, as one that went out, and counts as sent also where it
+// can't be queued.
 func TestAlert(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "alert") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
@@ -783,7 +784,7 @@ func TestAlert(t *testing.T) {
 		}
 		defer d.Close()
 		var q []string
-		rows, err := d.Query(`SELECT title || ': ' || msg FROM alert_outbox ORDER BY id`)
+		rows, err := d.Query(`SELECT iif(unstored = 0, '', 'went out: ') || title || ': ' || msg FROM alert_outbox ORDER BY id`)
 		for err == nil && rows.Next() {
 			var a string
 			err = rows.Scan(&a)
@@ -832,7 +833,7 @@ func TestAlert(t *testing.T) {
 	full.Store(true)
 	alertClear("firewall")
 	alert("firewall", "agentbox: firewall", "altered")
-	outbox("agentbox: firewall: down", "agentbox: firewall: altered")
+	outbox("agentbox: firewall: down", "went out: agentbox: firewall: altered")
 	alertDB = filepath.Join(alertToken, "rootd.db")
 	alertClear("firewall")
 	alert("firewall", "agentbox: firewall", "altered")

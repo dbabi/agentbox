@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -226,10 +227,14 @@ func alert(key, title, msg string) {
 	}
 	if err := ntfy.Alert(alertSock, alertToken, alertTopic, title, msg, ""); err == nil {
 		fmt.Fprintln(os.Stderr, "agentbox: alert sent:", msg)
-	} else if qerr := queueAlert(title, msg); qerr == nil {
+	} else if errors.Is(err, ntfy.ErrNotStored) { // on a full or read-only disk, say (#936)
+		queued := "queued for one that wasn't"
+		if err := queueAlert(rootd.QueueUnstored, title, msg); err != nil { // the next run could do no more
+			queued = fmt.Sprintf("not queued: %v", err)
+		}
+		fmt.Fprintf(os.Stderr, "agentbox: alert sent: %s; %v; %s\n", msg, err, queued)
+	} else if qerr := queueAlert(rootd.QueueAlert, title, msg); qerr == nil {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; queued for rootd to send: %s\n", err, msg)
-	} else if errors.Is(err, ntfy.ErrNotStored) { // on a read-only disk, say: the next run could do no more (#936)
-		fmt.Fprintf(os.Stderr, "agentbox: alert sent: %s; %v; not queued: %v\n", msg, err, qerr)
 	} else {
 		fmt.Fprintf(os.Stderr, "agentbox: alert not sent: %v; not queued: %v\n", err, qerr)
 		return
@@ -272,12 +277,12 @@ func reportOnce(key, title, msg string, rec map[string]any) (first bool, err err
 	return rootd.QueueOnce(db, key, title, msg, rec)
 }
 
-// queueAlert puts one alert in rootd.db's outbox (ARCHITECTURE.md §11).
-func queueAlert(title, msg string) error {
+// queueAlert puts one alert in rootd.db's outbox (ARCHITECTURE.md §11), with queue.
+func queueAlert(queue func(db *sql.DB, title, msg string) error, title, msg string) error {
 	db, err := rootd.OpenDB(alertDB)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	return rootd.QueueAlert(db, title, msg)
+	return queue(db, title, msg)
 }

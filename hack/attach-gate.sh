@@ -801,7 +801,8 @@ systemctl stop agentbox-health.timer agentbox-health.service
 EOF
   { cat "$VM/readonly.sh"; cat <<'EOF'
 check "#936 a thaw of the disk drops the super block's page, and rootd holds it again within 5 minutes" '
-  held && for i in 1 2 3; do thaw; held || break; done; ! held && for i in $(seq 62); do sleep 5; held && break; done; held'
+  held || exit 1; for i in 1 2 3; do thaw; held || break; [ $i != 3 ] || exit 1; done
+  for i in $(seq 62); do sleep 5; held && break; done; held'
 check "#936 ten processes in turn sync a file at their memory limit while the super block's page is dropped all the time: the kernel kills each, and the page stays" '
   hogs 10; [ $n -gt 0 ] && [ $k = $n ] && [ $r = 0 ] && ! dmesg | grep "get super block page"'
 systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
