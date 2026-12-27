@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,16 @@ func pushRaw(t *testing.T, b *httpBox, pack string, tips map[string]string, cut 
 	if err != nil || r.StatusCode != 200 {
 		t.Fatalf("the push: %d %v %s", r.StatusCode, err, out)
 	}
-	return string(out)
+	// each packet of the reply has its length and its band before its text, and can end inside a word
+	text := ""
+	for rest := string(out); len(rest) > 4; {
+		n, err := strconv.ParseUint(rest[:4], 16, 16)
+		if err != nil || n < 5 || int(n) > len(rest) {
+			t.Fatalf("the push's reply: %q", out)
+		}
+		text, rest = text+rest[5:n], rest[n:]
+	}
+	return text
 }
 
 // A push can hold objects that none of its branches show. Git would keep them and serve each by its id, so the hook
