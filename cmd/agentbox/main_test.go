@@ -26,6 +26,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"agentbox/internal/canary"
 	"agentbox/internal/gate"
@@ -824,6 +825,7 @@ func TestAlert(t *testing.T) {
 // the firewall: no alert and no restart for a first boot whose reconcile fails or runs long. #741: a repair, and nothing
 // else, leaves its mark before it restarts anything.
 func TestFWCheckRepair(t *testing.T) {
+	healthStandIn(t)
 	dir := t.TempDir()
 	check, ctl, marks, sock, tok, db, done, mark := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired
 	defer func() {
@@ -919,9 +921,30 @@ func TestFWCheckRepair(t *testing.T) {
 	}
 }
 
+// #936: on a disk that turned read-only, fwcheck --repair restarts the box and neither checks nor repairs the firewall: a
+// repair waits 3 min for rootd there. As a unit's ExecStartPre=, without --repair, it only checks.
+func TestFWCheckReadOnly(t *testing.T) {
+	healthStandIn(t)
+	check, ctl, mark := fwCheck, systemctl, roMark
+	defer func() { fwCheck, systemctl, roMark, readOnly = check, ctl, mark, false }()
+	roMark = filepath.Join(t.TempDir(), "readonly-boot")
+	healthReads.root = func() (bool, string, time.Duration, error) { return true, "B", time.Minute, nil }
+	healthReads.kernelLog = func() ([]byte, error) { return nil, nil }
+	checks, calls := 0, []string(nil)
+	fwCheck = func(bool) ([]string, error) { checks++; return nil, nil }
+	systemctl = func(args ...string) ([]byte, error) { calls = append(calls, args...); return nil, nil }
+	if err := cmdFWCheck(nil); err != nil || checks != 1 || calls != nil {
+		t.Errorf("without --repair: %v, %d checks, systemctl %q", err, checks, calls)
+	}
+	if err := cmdFWCheck([]string{"--repair"}); err != nil || checks != 1 || !slices.Equal(calls, []string{"reboot", "--force"}) {
+		t.Errorf("--repair: %v, %d checks, systemctl %q; want only a restart", err, checks-1, calls)
+	}
+}
+
 // #297: fwcheck --repair alerts on a resolve hook that is not systemd's own: once while it stays, none once it is gone,
 // and again for a new one. A hook never fails fwcheck or restarts the firewall, and fwcheck without --repair skips them.
 func TestFWCheckResolveHooks(t *testing.T) {
+	healthStandIn(t)
 	dir, err := os.MkdirTemp("/tmp", "hooks") // sun_path is 104 bytes on macOS: t.TempDir is too long
 	if err != nil {
 		t.Fatal(err)

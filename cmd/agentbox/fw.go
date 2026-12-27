@@ -48,12 +48,16 @@ func cmdFW(args []string) error {
 // then starts the units that an earlier failed load stopped. --repair also alerts on a resolve hook the box does not
 // expect (#297). Until the first boot is done, --repair leaves ntfy's unit, which reconcile sets up, to ntfy's own
 // ExecStartPre=+ fwcheck, and starts no unit but the firewall: firstboot starts them once reconcile has run (#532).
-// A repair leaves fwRepaired, and no trial commits in a boot that needed one (#741).
+// A repair leaves fwRepaired, and no trial commits in a boot that needed one (#741). Before all that, --repair restarts
+// a box whose disk turned read-only (#936): there a repair would wait 3 min for rootd, which can't start.
 func cmdFWCheck(args []string) error {
 	fs := flag.NewFlagSet("fwcheck", flag.ContinueOnError)
 	repair := fs.Bool("repair", false, "on a mismatch or a failed agentbox-firewall.service: alert, restart it, start the units that need it, check again; alert on a resolve hook the box does not expect")
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	if *repair && checkReadOnly() {
+		return healthBox.fallBack()
 	}
 	booted := !*repair || firstbootOver()
 	bad, err := fwCheck(booted)

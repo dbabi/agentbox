@@ -79,9 +79,9 @@
 # readonly A process at its memory limit that writes can turn the disk read-only in two ways (#936). While something drops
 #          the page of btrfs's first super block all the time, ten in turn sync a file until the kernel kills them: the
 #          page stays, so none does it the first way. With rootd stopped nothing holds the page, and they do. Then health
-#          restarts the box, rootd still stopped. The next boot takes writes, and says why with one alert, one audit
-#          record and the kernel's words in health's journal. Once more, within the hour, the box stays up read-only, and
-#          is back after a restart by hand.
+#          restarts the box at once, though rootd is still stopped. The next boot takes writes, and says why with one
+#          alert, one audit record and the kernel's words in health's journal. Once more, within the hour, the box stays up
+#          read-only and sends one alert, and is back after a restart by hand.
 # PASS/FAIL lines go to .vm/attach-gate.txt, command output to .vm/attach-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -791,7 +791,7 @@ hogs() {
   while [ $n -lt $1 ] && rw; do n=$((n+1)); systemd-run --quiet --wait --collect -p MemoryMax=64M -p MemorySwapMax=0 -p RuntimeMaxSec=60 python3 /run/gate-hog.py /var/tmp/gate-hog; done
   kill $d; wait $d; r=$?; k=$(( $(kills) - k )); cat /run/gate-drop; echo "$n ran, the kernel killed $k"; dmesg | grep BTRFS | tail -8
 }
-H="journalctl -b -o cat -u agentbox-health.service"
+A=/var/lib/agentbox/current/bin/agentbox H="journalctl -b -o cat -u agentbox-health.service"
 # health runs when this script says so
 systemctl stop agentbox-health.timer agentbox-health.service
 EOF
@@ -807,7 +807,8 @@ EOF
   B=$(bootid)
   guest <"$VM/readonly-1.sh"
   T=$(date +%s)
-  if wait_boot "$B" 300; then log "PASS #936 health restarts the box: SSH answers again after $(( $(date +%s) - T )) s"
+  # a repair of the firewall before the restart would wait 3 min for rootd
+  if wait_boot "$B" 150; then log "PASS #936 health restarts the box: SSH answers again after $(( $(date +%s) - T )) s"
   else log "FAIL #936 health restarts the box"; die "the box is still up, or down for good (see $LOG)"; fi
   up
   { echo "B=$B"; cat "$VM/readonly.sh"; cat <<'EOF'
@@ -816,12 +817,12 @@ check "#936 the disk takes writes again, and one alert, one audit record and the
   $H; rw && [ "$($H | grep -c "^agentbox: alert sent: the box.s disk turned read-only, and the box was restarted")" = 1 ] &&
   $H | grep -q "^agentbox: ALERT: the disk turned read-only in boot $B" && $H | grep "BTRFS.*forced readonly" && $H | grep "Killed process [0-9]* UID:0$" && ! $H | grep "Killed process.*(" &&
   for i in $(seq 30); do [ "$(cat /var/lib/agentbox/audit/seg-*.jsonl | grep -c "\"reason\":\"disk_readonly\"")" = 1 ] && break; sleep 1; done && [ $i -lt 30 ] &&
-  /var/lib/agentbox/current/bin/agentbox audit verify'
+  $A audit verify'
 # u is the kernel's own turn of each file system, as after a failed btrfs transaction. rootd stays up, and ntfy with it
 echo u >/proc/sysrq-trigger
 check "#936 read-only once more within the hour, the box stays up and sends one alert in two runs, though ntfy can store nothing" '
   for i in $(seq 30); do rw || break; sleep 1; done; ! rw && [ "$(head -1 /bootpart/agentbox/readonly-boot)" = $B ] && systemctl is-active ntfy.service &&
-  for i in 1 2; do /var/lib/agentbox/current/bin/agentbox os health; done >/run/gate-health; cat /run/gate-health; findmnt -n -o VFS-OPTIONS,FS-OPTIONS /
+  for i in 1 2; do $A fwcheck --repair; $A os health; done >/run/gate-health; cat /run/gate-health; findmnt -n -o VFS-OPTIONS,FS-OPTIONS /
   [ "$(grep -c "^agentbox: alert sent: the box.s disk turned read-only again" /run/gate-health)" = 1 ] && sleep 20 && [ "$(systemctl is-system-running)" != stopping ]'
 echo "fails=$fails"
 EOF
