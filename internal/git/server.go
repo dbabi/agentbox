@@ -678,6 +678,10 @@ func (s *Server) handler(t *task) http.Handler {
 				s.readTimedOut(w, t)
 				return
 			}
+			if errors.Is(err, errPushCert) {
+				http.Error(w, "agentbox-git: "+err.Error(), http.StatusBadRequest)
+				return
+			}
 			if err != nil {
 				http.Error(w, "agentbox-git: the request body could not be read", http.StatusInternalServerError)
 				return
@@ -939,12 +943,15 @@ type headCap struct {
 
 func (c *headCap) Error() string { return c.detail }
 
+// errPushCert is a push with a certificate. Git writes the certificate into the repo before the hook runs, so its text
+// would stay there whatever the hook says. No git client sends one here: the service never advertises push-cert.
+var errPushCert = errors.New("signed pushes are not taken here")
+
 // readHead reads a push body's head from r: its pkt-lines up to the first flush, delim or response-end packet, all of
 // which receive-pack reads into memory before the pack, and before the hook can count them (#439). It returns the ref
 // each update line names, and a *headCap once more than maxRefUpdates update lines, or more than maxHeadBytes bytes,
-// came. A shallow line is no update line, and a push certificate's lines are, as no git client sends one here: the
-// service never advertises push-cert. A line git can't frame, or a body that ends, ends the head with no error: git
-// refuses that push, having read no more of it.
+// came. A shallow line is no update line. A certificate is errPushCert. A line git can't frame, or a body that ends,
+// ends the head with no error: git refuses that push, having read no more of it.
 func readHead(r io.Reader) ([]string, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	buf := make([]byte, 0xffff)
@@ -971,6 +978,9 @@ func readHead(r io.Reader) ([]string, error) {
 		if !(len(line) > 8 && string(line[:8]) == "shallow ") {
 			lines++
 			cmd, _, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), "\x00") // the first line's capabilities follow a NUL
+			if cmd == "push-cert" {
+				return nil, errPushCert
+			}
 			if f := strings.SplitN(cmd, " ", 3); len(f) == 3 && ValidOID(f[0]) && ValidOID(f[1]) {
 				refs = append(refs, f[2])
 			}
