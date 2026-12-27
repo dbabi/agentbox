@@ -85,6 +85,7 @@ const usage = `usage:
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
   agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
+  agentbox depcheck --base DIR --snapshot DIR [--cache DIR]   (rootd's comparison of the installed packages of two snapshots, in its no-network unit: a JSON report on stdout)
   agentbox devcontainer parse   (a devcontainer.json on stdin, in rootd's no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
@@ -257,6 +258,8 @@ func run(args []string) error {
 		return cmdTask(args[1:])
 	case "secretscan":
 		return cmdSecretscan(args[1:])
+	case "depcheck":
+		return cmdDepcheck(args[1:])
 	case "devcontainer":
 		return cmdDevcontainer(args[1:])
 	case "taskrun":

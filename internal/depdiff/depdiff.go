@@ -89,8 +89,11 @@ const (
 // agent, in blobs/. The report's own names of the two trees are empty.
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
-		zips: zips{dir: path.Join(cache, "blobs")}, pkgs: map[id]*pkg{}, code: [2]map[id]bool{{}, {}}, left: map[string]bool{}, locks: map[string]bool{},
+		pkgs: map[id]*pkg{}, code: [2]map[id]bool{{}, {}}, left: map[string]bool{}, locks: map[string]bool{},
 		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}}
+	if cache != "" {
+		d.zips.dir = path.Join(cache, "blobs")
+	}
 	for t, dir := range d.trees {
 		roots, err := controlpaths.FindRootsIn(d.l, dir, func(string, int) error { return nil })
 		if err != nil {
