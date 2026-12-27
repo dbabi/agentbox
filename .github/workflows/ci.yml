@@ -34,8 +34,9 @@ jobs:
       - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs # podman: the amd64 seccomp compat test; libslirp: TestVMNetLoopback; nodejs, with no npm: TestPageUnderNode (#354)
       # a skip fails the step unless hack/testdata/ci-skips.txt lists it, so a tool missing from the runner shows up;
       # -count=1, so no result replays from the test cache, which setup-go restores. go test runs four packages at a time,
-      # each once, in the order named: the two that take minutes go first (#937)
-      - run: go vet ./... && go test -count=1 -json ./internal/rootd ./hack/release ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
+      # each once, in the order named: the two that take minutes go first (#937). -timeout only ends a hang: internal/rootd
+      # took up to 507 s of the 600 s that go test gives a package by default (#1025).
+      - run: go vet ./... && go test -count=1 -timeout 20m -json ./internal/rootd ./hack/release ./... | go run ./hack/ciskips hack/testdata/ci-skips.txt
         if: matrix.tests == 'plain'
         shell: bash # bash, not the default bash -e: -o pipefail, so a failing go test fails the step
       # the unprivileged run skips the chattr tests; root has CAP_LINUX_IMMUTABLE, so here a skip is a failure
