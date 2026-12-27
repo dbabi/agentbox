@@ -605,10 +605,11 @@ func (r *reading) room() error {
 			}
 		}
 		for dir, g := range r.parts {
+			if g.gone {
+				continue
+			}
 			for _, m := range g.moves {
-				if r.git[1][dir] != nil {
-					weights["/"+dir] += len(m) + lineCost
-				}
+				weights["/"+dir] += len(m) + lineCost
 			}
 		}
 		return cmp.Or(strings.TrimPrefix(attach.Most(weights), "/"), ".")

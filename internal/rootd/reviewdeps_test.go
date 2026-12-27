@@ -485,6 +485,27 @@ func TestReviewTooLongNamesWhatIsThere(t *testing.T) {
 	if named["note.txt"] < 1024/25 {
 		t.Errorf("named %v times: too few for one that comes after the line of the package that is gone", named)
 	}
+
+	// a git dir that is there counts with its refs that moved, while the review lists them and after that
+	refs := "# pack-refs with: peeled fully-peeled sorted \n"
+	for i := range 100 {
+		refs += fmt.Sprintf("%040x refs/heads/b%02d\n", i+1, i)
+	}
+	snap = treeOf(t, map[string]string{"app/.git/HEAD": "ref: refs/heads/main\n", "app/.git/packed-refs": refs, "app/logo.png": "\xff"})
+	l := reviewLimit(t)
+	if _, _, err := reviewOf(t, l, "", snap); err != nil {
+		t.Fatal(err)
+	}
+	all := wsfs.MaxLines - l.Lines
+	for _, lines := range []int{all / 2, all - 1} {
+		l := reviewLimit(t)
+		l.Lines = lines
+		_, _, err := reviewOf(t, l, "", snap)
+		var te *wsfs.TreeError
+		if !errors.As(err, &te) || *te != (wsfs.TreeError{Root: snap, Path: "app/.git", Why: wsfs.TooLong}) {
+			t.Errorf("%d of the %d bytes that a git dir with 100 new branches takes: %v", lines, all, err)
+		}
+	}
 }
 
 // #955: a package counts no less than its line and the two names in its item, also when the line has eight bytes for one of a name.
