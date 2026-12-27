@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"strings"
 	"time"
 
@@ -143,13 +142,18 @@ func (s *Server) named(task string, e bus.Ending) {
 }
 
 // end ends task's row in tx, each open row below it (bus.End), and each store's part of those tasks. Every end of a task goes
-// through here. The first end wins, so one that was named and isn't in its row yet goes in instead. It returns how many
-// tasks ended, and 0 if task had ended already, by its row or by such a name.
+// through here. The first end wins, so one that was named and isn't in its row yet goes in instead. Only a task below whose
+// start rootd hasn't answered ends with task all the same: whether that start failed isn't known yet, and a final row never
+// changes. It returns how many tasks ended, and 0 if task had ended already, by its row or by such a name.
 func (s *Server) end(tx *sql.Tx, task, state, reason string) (int, error) {
 	ends := map[string]bus.Ending{task: {State: state, Reason: reason}}
 	s.mu.Lock()
 	_, named := s.ends[task]
-	maps.Copy(ends, s.ends)
+	for id, e := range s.ends {
+		if _, starting := s.starts.Load(id); id == task || !starting {
+			ends[id] = e
+		}
+	}
 	s.mu.Unlock()
 	ended, err := bus.End(tx, task, ends)
 	for _, id := range ended {

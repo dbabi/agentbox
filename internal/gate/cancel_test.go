@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,13 @@ func TestCancelEnded(t *testing.T) {
 			}
 		}
 	}
+	held, free := make(chan struct{}), make(chan struct{})
+	go b.s.state.Write(t.Context(), func(*sql.Tx) error { close(held); <-free; return nil })
+	<-held
+	if r := b.cancel(a, open.id); said(r) != "BUS_REFUSED{not_cancelable} gate" {
+		t.Errorf("a cancel of one that has ended waits for the database's one writer: %s", said(r))
+	}
+	close(free)
 	if rows := opRows(t, b.s); len(rows) != 0 || len(b.l.chain(t, "INTENT")) != 2 { // the cancel's and the update's
 		t.Errorf("a refused cancel leaves the rows %v, and auditd has %d INTENTs", rows, len(b.l.chain(t, "INTENT")))
 	}
@@ -361,6 +369,42 @@ func TestCancelBesideSend(t *testing.T) {
 	}
 }
 
+// #957: a child whose start rootd refuses while its sender ends. rootd has named an end for the child, but not said yet that it
+// never ran. The child ends with its sender then, and its row doesn't change once it is final.
+func TestEndBesideStart(t *testing.T) {
+	var sender atomic.Pointer[task]
+	var final atomic.Pointer[bus.Task]
+	b := newBusRig(t, func(b *busRig) {
+		b.onStart = func(b *busRig, id string) string {
+			x := sender.Load()
+			if x == nil {
+				b.register(id)
+				return okReply
+			}
+			b.revoke(id, "")
+			call(b.T, b.s, x, post(`{"exit":0,"output":"","outputLen":0}`))
+			r := row(b.T, b.s, id)
+			final.Store(&r)
+			return `{"ok":false,"reason":"launch_failed"}`
+		}
+	})
+	x := b.human("claude")
+	sender.Store(x)
+	r := call(t, b.s, x, req("bus.task.send", `{"to":"gemini","message":{"parts":[{"text":"do it"}]}}`))
+	res, _ := r.Result["result"].(map[string]any)
+	id, _ := res["taskId"].(string)
+	if said(r) != "ok" || id == "" {
+		t.Fatalf("the send: %s", said(r))
+	}
+	eventually(t, "the refused start of the child", func() bool {
+		_, starting := b.s.starts.Load(id)
+		return final.Load() != nil && !starting
+	})
+	if was, is := *final.Load(), row(t, b.s, id); end(was) != "canceled parent_stopped" || !reflect.DeepEqual(is, was) {
+		t.Errorf("after the end of its sender the child was %+v, and after rootd's answer it is %+v", was, is)
+	}
+}
+
 // #957: a task that has ended gets no task.start.
 func TestStartEnded(t *testing.T) {
 	b := newBusRig(t)
@@ -528,10 +572,13 @@ func TestCancelNoAudit(t *testing.T) {
 
 					t0 := time.Now()
 					r := (&busRig{T: t, s: b.s}).cancel(a, x.id)
-					took := time.Since(t0)
+					took, policy := time.Since(t0), time.Duration(0)
+					if broken != nil {
+						policy = 2 * time.Second // the view, which every operation asks for first
+					}
 					synctest.Wait()
-					if stops := b.sent.stops(x.id); said(r) != "ok" || took > 3*time.Second || end(row(t, b.s, x.id)) != "canceled " || len(stops) != 1 || stops[0]["reason"] != "canceled" {
-						t.Errorf("the cancel: %s after %v, the row is %q, and rootd got %v", said(r), took, end(row(t, b.s, x.id)), stops)
+					if stops := b.sent.stops(x.id); said(r) != "ok" || took != policy || end(row(t, b.s, x.id)) != "canceled " || len(stops) != 1 || stops[0]["reason"] != "canceled" {
+						t.Errorf("the cancel: %s after %v, want %v, the row is %q, and rootd got %v", said(r), took, policy, end(row(t, b.s, x.id)), stops)
 					}
 					op, _ := r.Result["opId"].(string)
 					has := func() string { return fmt.Sprint(l.record(t, op), len(opRows(t, b.s))) }

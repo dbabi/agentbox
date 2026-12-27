@@ -428,6 +428,9 @@ func busCancel(c *ownCall) (any, *ops.Denial) {
 	if row == nil {
 		return nil, c.deny(ops.NotFoundOrNotOwned)
 	}
+	if row.Ended != 0 { // for good, so this needs no write, however often the task asks
+		return nil, c.busRefused("not_cancelable")
+	}
 	op := bus.OwnOp{ID: ids.New(ids.Op), Name: c.o.Name, Task: t.id, Done: true}
 	op.Intent, _ = json.Marshal(c.intent(op.ID, c.args, map[string]int64{}))
 	var ended int

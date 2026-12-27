@@ -442,6 +442,9 @@ func TestPostAfterCancel(t *testing.T) {
 		if got := x.ended(id); got != want {
 			t.Errorf("it ended %s, want %s", got, want)
 		}
+		if row, err := bus.Get(x.state.Read(), id); err != nil || row.Result != nil {
+			t.Errorf("%s: its row has the result %s (%v)", want, row.Result, err)
+		}
 		if state, reason := x.busRig.gitRig.state(asks[id]); state != "denied" || reason != "TASK_ENDED" {
 			t.Errorf("%s: its ask is %s %s", want, state, reason)
 		}
