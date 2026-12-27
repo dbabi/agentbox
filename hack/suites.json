@@ -21,7 +21,7 @@
   {"name": "m7-workspace", "run": "hack/workspace-gate.sh install hold restore phone"},
   {"name": "os-apply-cycles-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup cycles"},
   {"name": "m7-v53", "run": "hack/v53-gate.sh install setup asks isolation oracle decode apps deploy"},
-  {"name": "m7-v53-times", "run": "hack/v53-gate.sh install setup latency applatency decide", "fails": "time bounds"},
+  {"name": "m7-v53-times", "run": "hack/v53-gate.sh install setup latency slowwriter applatency decide", "fails": "time bounds"},
   {"name": "m6-sign", "run": "hack/sign-gate.sh install checks sshsig laptop heads"},
   {"name": "m7-app-deploy", "run": "hack/app-gate.sh install deploy"},
   {"name": "m7-osfloor", "run": "hack/osfloor-gate.sh install floor"},
