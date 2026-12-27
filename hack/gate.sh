@@ -403,9 +403,9 @@ limits() {
 vm_check "$1: the system log takes at most 2 GiB" <<'EOF'
 journalctl --sync; journalctl -b -o cat -t systemd-journald | grep '^System Journal' | tail -n 1 | tee /run/logcap && grep -q 'max 2G,' /run/logcap
 EOF
-vm_check "$1: at most 64 MiB of unwritten data waits for the disk, in requests of at most 128 KiB" <<'EOF'
-set -- /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes "/sys/block/$(lsblk -snlo NAME,TYPE "$(findmnt -n -v -o SOURCE /)" | awk '$2 == "disk" {print $1}')/queue/max_sectors_kb"
-grep . "$@"; [ "$(cat "$@" | tr '\n' ' ')" = "67108864 33554432 128 " ]
+vm_check "$1: at most 32 MiB of unwritten data waits for the disk, in requests of at most 128 KiB, and the kernel looks at it every 0.5 s" <<'EOF'
+set -- /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes /proc/sys/vm/dirty_writeback_centisecs "/sys/block/$(lsblk -snlo NAME,TYPE "$(findmnt -n -v -o SOURCE /)" | awk '$2 == "disk" {print $1}')/queue/max_sectors_kb"
+grep . "$@"; [ "$(cat "$@" | tr '\n' ' ')" = "33554432 16777216 50 128 " ]
 EOF
 }
 limits "firstboot's boot"

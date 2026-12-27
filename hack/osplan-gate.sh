@@ -35,9 +35,8 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 2.5 s, half of what rootd waits (#878). At
-#           most 64 MiB of unwritten data waits for the disk, and an ACK waits for that twice, so run this with no other
-#           load on the host's disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. At most 32 MiB of unwritten data
+#           waits for the disk (#878), and an ACK waits for that twice, so run this on an SSD and with no other load on the host's disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's
 #           writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no
 #           real disk's cache holds that much. Small programs still finish: in a slice of 400 MiB that cached files fill,
 #           as an agent's is after a build, SQLite commits 100 times within 30 s, alone and beside another slice's writer.
@@ -460,7 +459,7 @@ echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
 touch $G/filled; wait $CP
 cat $G/clears.out
-check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 2.5 s" 'awk "{ok = \$2 > 100 && \$4 < 2.5 && \$6 == 0} END {exit !ok}" $G/clears.out'
+check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
 # #878: with the limit of one filesystem (strict_limit) a small program in a full slice got no room, and a commit took minutes
 cat > $G/small.py <<'P'
 import os, sqlite3, time
@@ -483,6 +482,24 @@ check "  ... in a slice of 400 MiB full of cached files, SQLite commits 100 time
 systemd-run --quiet --collect --unit=gatewriter -p MemoryMax=700M sh -c "while :; do head -c 512M /dev/urandom > /var/tmp/osplan-writer; done"
 check "  ... and so it does beside another slice's writer" 'full python3 $G/small.py && systemctl is-active gatewriter'
 systemctl stop gatewriter gatefull.slice; rm -f /var/tmp/osplan-writer /var/tmp/osplan-small.db*
+# a program that waits at the limit starts the writing of its own cgroup's data only, and a file's data belongs to the cgroup
+# that made the file, here one that is gone: with Linux's own period of 5 s (dirty_writeback_centisecs) one write waits for that
+cat > $G/later.py <<'P'
+import os, sys, time
+f = os.open("/var/tmp/osplan-later", os.O_WRONLY)
+start, worst = time.monotonic(), 0
+for i in range(1024):
+    b = os.urandom(65536)
+    t = time.monotonic()
+    os.write(f, b)
+    worst = max(worst, time.monotonic() - t)
+print("64 MiB in %.2f s, the slowest write in %.2f" % (time.monotonic() - start, worst))
+sys.exit(worst >= 2)
+P
+systemd-run --quiet --collect --wait --slice=gateearlier.slice sh -c 'head -c 64M /dev/urandom > /var/tmp/osplan-later'
+systemctl stop gateearlier.slice; sync
+check "  ... a program that overwrites a file which an earlier, ended one made waits less than 2 s for each write" 'systemd-run --quiet --collect --pipe --wait --slice=gatelater.slice python3 $G/later.py'
+rm -f /var/tmp/osplan-later
 rm -rf $W && rm -f $F
 # the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
 # (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one
