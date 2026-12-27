@@ -601,15 +601,27 @@ type fakeDelete struct{ Btrfs }
 
 func (fakeDelete) Delete(string) error { return nil }
 
-// #79: a subvolume delete (a snapshot prune, an undo) is followed by a qgroup check.
+// #79: a subvolume delete (a snapshot prune, an undo) is followed by a qgroup check, once the kernel has dropped the subvolume. That
+// wait works too when the directory of the subvolume goes right after it, as an export's does (#117).
 func TestCheckedDeleteChecks(t *testing.T) {
-	done := make(chan struct{})
-	d := checkedBtrfs{fakeDelete{}, func() { close(done) }}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "btrfs"), []byte("#!/bin/sh\nsleep 0.2; echo \"$*\" > \"$0.asked\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	asked := make(chan string, 1)
+	d := checkedBtrfs{fakeDelete{}, func() {
+		b, _ := os.ReadFile(filepath.Join(bin, "btrfs.asked"))
+		asked <- string(b)
+	}}
 	if err := d.Delete(filepath.Join(t.TempDir(), "snap")); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-done:
+	case got := <-asked:
+		if got != "subvolume sync /var/lib/agentbox\n" {
+			t.Errorf("the check came after btrfs %q", got)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no check after the delete")
 	}
