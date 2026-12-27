@@ -673,7 +673,15 @@ func TestNPMRest(t *testing.T) {
       "dependencies": {"c": {"version": "2.0.0", "bundled": true, "optional": true, "requires": {"d": "1"}}}}
   }
 }`
-	for _, c := range []struct{ name, text, old, new, want string }{
+	type edit struct{ name, text, old, new, want string }
+	var keys []edit // of an entry: those that say nothing here, and those with names
+	for _, key := range []string{`"name": "x"`, `"resolved": "https://registry.npmjs.org/b/-/b-1.0.0.tgz"`, `"link": false`, `"devOptional": true`, `"extraneous": true`, `"funding": {"url": "https://a.test"}`, `"deprecated": "old"`} {
+		keys = append(keys, edit{key, packages, `"dev": true`, `"dev": true, ` + key, ""})
+	}
+	for _, key := range []string{`"devDependencies": {"z": "1"}`, `"optionalDependencies": {"z": "1"}`, `"peerDependencies": {"z": "1"}`, `"peerDependenciesMeta": {"z": {"optional": true}}`} {
+		keys = append(keys, edit{key, packages, `"dev": true`, `"dev": true, ` + key, "node_modules/b/z"})
+	}
+	for _, c := range append(keys, []edit{
 		{"nothing", packages, "", "", ""},
 		{"spaces, and names in another order", packages, `"a": "^1.0.0", "b": "1"`, `"b":"1","a":"^1.0.0"`, ""},
 		{"the project's version", packages, `"name": "r", "version": "1.0.0", "bundle`, `"name": "r", "version": "2.0.0", "bundle`, ""},
@@ -696,7 +704,7 @@ func TestNPMRest(t *testing.T) {
 		{"a nested one", nested, `"d": "1"`, `"d": "2"`, "node_modules/a/node_modules/c/d"},
 		{"a bundled package", nested, `"bundled": true`, `"bundled": false`, "node_modules/a/node_modules/c/"},
 		{"who needs a nested package", nested, `"optional": true`, `"optional": false`, ""},
-	} {
+	}...) {
 		if c.old != "" && strings.Count(c.text, c.old) != 1 {
 			t.Fatalf("%s: the text has %q %d times", c.name, c.old, strings.Count(c.text, c.old))
 		}
@@ -722,6 +730,29 @@ func TestNPMRest(t *testing.T) {
 		slices.Sort(got)
 		if got := strings.Join(slices.Compact(got), " "); got != c.want {
 			t.Errorf("%s: %q changed, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// #35: the longest path of a nested package that NPMLock takes is read here as well.
+func TestNPMRestLongPath(t *testing.T) {
+	for n, ok := range map[int]bool{maxText - 1: true, maxText: false} {
+		var text strings.Builder
+		text.WriteString(`{"lockfileVersion": 1`)
+		left, depth := n, 0
+		for ; left > 0; depth++ {
+			name := min(left-len("node_modules/"), 200) // npm's longest is 214
+			if rest := left - len("node_modules/") - name - 1; rest > 0 && rest <= len("node_modules/") {
+				name -= len("node_modules/")
+			}
+			fmt.Fprintf(&text, `, "dependencies": {"%s": {"version": "1.0.0"`, strings.Repeat("a", name))
+			left -= len("node_modules/") + name + 1
+		}
+		text.WriteString(strings.Repeat("}}", depth) + "}")
+		b := []byte(text.String())
+		_, lock := NPMLock(b)
+		if _, rest := NPMRest(b); (lock == nil) != ok || (rest == nil) != ok {
+			t.Errorf("%d bytes: NPMLock %v, NPMRest %v", n, lock, rest)
 		}
 	}
 }

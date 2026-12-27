@@ -208,8 +208,7 @@ func (r npmRest) entry(folder string, e npmEntry) error {
 		names := npmEntry{}
 		switch key {
 		case "name", "version", "resolved", "integrity", "link", "dev", "optional", "devOptional", "peer", "extraneous",
-			"license", "funding", "deprecated", "engines":
-			continue
+			"license", "funding", "deprecated", "engines": // in the pin, or for people
 		case "dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "requires":
 			if e[key].Kind() == '{' {
 				if err := unmarshal(e[key], &names); err != nil {
@@ -241,7 +240,7 @@ func (r npmRest) nested(folder string, deps jsontext.Value) error {
 	}
 	for name, e := range entries {
 		at := path.Join(folder, "node_modules", name)
-		if len(at) > maxText {
+		if len(at) >= maxText {
 			return &Error{Reason: syntax} // NPMLock takes such a one only below a link
 		}
 		if err := r.nested(at, e.take("dependencies")); err != nil {

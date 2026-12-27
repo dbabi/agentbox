@@ -154,7 +154,7 @@ func Parse(b []byte) (*Report, error) {
 func (i *Item) check() error {
 	at := slices.IndexFunc(kinds, func(k kind) bool { return k.class == i.Class && k.why == i.Why })
 	switch {
-	case at < 0 || i.Why == CheckFailed:
+	case at < 0: // so is CheckFailed: only rootd says that
 		return errors.New("its class and its why don't go together")
 	case !slices.Contains(ecos, i.Eco):
 		return errors.New("its eco is unknown")
@@ -183,8 +183,8 @@ func raw(s string) string {
 	}
 	return escaped.ReplaceAllStringFunc(body, func(e string) string {
 		n, _ := strconv.ParseUint(e[len(`\u{`):len(e)-1], 16, 32)
-		if n >= 0x80 && n <= 0xFF && escape.Passes(rune(n)) {
-			return string([]byte{byte(n)}) // no rune is escaped so, but a byte that is no UTF-8 is
+		if escape.Passes(rune(n)) {
+			return string([]byte{byte(n)}) // such a rune is never escaped, but a byte that is no UTF-8 is
 		}
 		return string(rune(n))
 	})

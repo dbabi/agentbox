@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,18 +29,30 @@ type depRig struct {
 	dir, control string
 	mu           sync.Mutex
 	asked        []string
-	stopped      func(unit string) // what a stop does to the script
+	stopped      func(unit string) error // what a stop does to the script
+}
+
+// journal is what the code logs while the test runs, without the times.
+func journal(t *testing.T) *bytes.Buffer {
+	says, flags := &bytes.Buffer{}, log.Flags()
+	log.SetOutput(says)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(os.Stderr)
+		log.SetFlags(flags)
+	})
+	return says
 }
 
 func newDepRig(t *testing.T, sh string) *depRig {
 	t.Helper()
-	r := &depRig{dir: t.TempDir(), control: t.TempDir(), stopped: func(string) {}}
+	r := &depRig{dir: t.TempDir(), control: t.TempDir(), stopped: func(string) error { return nil }}
 	r.server = &server{cfg: Config{Systemctl: func(args ...string) ([]byte, error) {
-		r.stopped(args[len(args)-1])
+		err := r.stopped(args[len(args)-1])
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.asked = append(r.asked, strings.Join(args, " "))
-		return nil, nil
+		return nil, err
 	}}}
 	r.depcheck = r.depcheckUnit(r.control)
 	r.runs(t, sh)
@@ -77,9 +91,7 @@ func TestDepcheckArgv(t *testing.T) {
 // #35: what the unit writes comes back as it is, up to 16 MiB. Else one word says why there is no report, and the journal what the unit
 // said, with nothing in it that a terminal acts on. A unit that is still there once its time is up is stopped by its name.
 func TestDepcheckUnit(t *testing.T) {
-	var says bytes.Buffer
-	log.SetOutput(&says)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	says := journal(t)
 	r := newDepRig(t, "")
 	stop := "stop agentbox-depcheck@snap_2.service"
 	for _, c := range []struct {
@@ -89,12 +101,13 @@ func TestDepcheckUnit(t *testing.T) {
 		failed, log string
 		asked       []string
 	}{
+		{"a report that took all the time", `printf '{}'`, 0, time.Hour, 2, "", "", nil},
 		{"a report", `printf '{}'`, time.Hour, time.Hour, 2, "", "", nil},
 		{"one of 16 MiB", "head -c 16777216 /dev/zero", time.Hour, time.Hour, 16 << 20, "", "", nil},
 		{"a byte more", "head -c 16777217 /dev/zero", time.Hour, time.Hour, 0, "size", "", nil},
-		{"an error", `printf 'no \033[2J\n' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "no \x1b[2J\n"`, nil},
-		{"one with a credential", `printf 'ghp_0123456789abcdefghijABCDEFGHIJ012345' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "(a name holding a github-pat)"`, nil},
-		{"a report, and then an error", `printf '{}'; exit 1`, time.Hour, time.Hour, 0, "exit", "depcheck of snap_2: exit status 1", nil},
+		{"an error", `printf 'no \033[2J\n' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "no \x1b[2J\n"` + "\ndepcheck of snap_2: exit status 1\n", nil},
+		{"one with a credential", `printf 'ghp_0123456789abcdefghijABCDEFGHIJ012345' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "(a name holding a github-pat)"` + "\ndepcheck of snap_2: exit status 1\n", nil},
+		{"a report, and then an error", `printf '{}'; exit 1`, time.Hour, time.Hour, 0, "exit", "depcheck of snap_2: exit status 1\n", nil},
 		{"a unit that its limit ended", "exit 1", 0, time.Hour, 0, "timeout", "", nil},
 		{"one that nothing ends", "exec sleep 1000", 0, time.Millisecond, 0, "timeout", "", []string{stop, stop}},
 	} {
@@ -104,7 +117,7 @@ func TestDepcheckUnit(t *testing.T) {
 		says.Reset()
 		r.asked = nil
 		out, failed := r.depcheck(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", "/s/snap_1", "/s/snap_2")
-		if len(out) != c.size || failed != c.failed || !strings.Contains(says.String(), c.log) || strings.Contains(says.String(), "\x1b") {
+		if len(out) != c.size || failed != c.failed || says.String() != c.log {
 			t.Errorf("%s: %d bytes, %q, and the journal has %q", c.name, len(out), failed, says.String())
 		}
 		if !slices.Equal(r.asked, c.asked) && !(len(c.asked) == 2 && slices.Equal(r.asked, c.asked[:1])) { // the second one is for a unit that starts late, or not at all
@@ -119,6 +132,55 @@ func TestDepcheckUnit(t *testing.T) {
 	}
 	if es, err := os.ReadDir(filepath.Join(r.control, "depcheck-root")); err != nil || len(es) != 9 {
 		t.Errorf("the unit's root: %v %v", es, err)
+	}
+}
+
+// #35: the unit goes on without systemd-run, and holds its output. So once the caller goes away, rootd stops it by its name at once, and
+// again when systemd-run is gone: a unit that systemd was about to start wasn't there the first time. If nothing stops it, rootd waits
+// depMore and no longer. The unit here is what the script leaves behind. It says that it runs in a FIFO, which waits for the test.
+func TestDepcheckStopped(t *testing.T) {
+	says := journal(t)
+	r := newDepRig(t, `sleep 1000 &
+echo $! > "$DIR/started"
+wait`)
+	must(t, unix.Mkfifo(filepath.Join(r.dir, "started"), 0o600))
+	lower(t, &depTime, time.Hour)
+	const stop = "stop agentbox-depcheck@snap_2.service"
+	for _, c := range []struct {
+		name   string
+		more   time.Duration
+		refuse error // of a stop
+		log    string
+	}{
+		{"a stop that works", time.Hour, nil, "depcheck of snap_2: signal: killed\n"},
+		{"one that doesn't", time.Millisecond, errors.New("busy"), strings.Repeat("depcheck of snap_2: stopping its unit: busy\n", 2) + "depcheck of snap_2: signal: killed\n"},
+	} {
+		lower(t, &depMore, c.more)
+		says.Reset()
+		r.asked = nil
+		ctx, hangUp := context.WithCancel(t.Context())
+		unit := make(chan int, 1)
+		kill := sync.OnceFunc(func() { unix.Kill(<-unit, unix.SIGKILL) })
+		r.stopped = func(string) error {
+			if c.refuse == nil {
+				kill()
+			}
+			return c.refuse
+		}
+		go func() {
+			b, err := os.ReadFile(filepath.Join(r.dir, "started"))
+			pid, err2 := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil || err2 != nil {
+				t.Errorf("%s: the unit is %q: %v", c.name, b, err)
+			}
+			unit <- pid
+			hangUp()
+		}()
+		out, failed := r.depcheck(ctx, accounts.Agent{Name: "claude"}, "snap_2", "", "/s/snap_2")
+		kill()
+		if out != nil || failed != "exit" || !slices.Equal(r.asked, []string{stop, stop}) || says.String() != c.log {
+			t.Errorf("%s: %q, %q, systemctl got %q, and the journal has %q", c.name, out, failed, r.asked, says.String())
+		}
 	}
 }
 
@@ -150,6 +212,7 @@ func TestDepReport(t *testing.T) {
 	}
 	good := *depGood()
 	good.Base, good.Snapshot = "snap_1", "snap_2"
+	says := journal(t)
 	of := func(change func(*depreport.Report)) string {
 		r := depGood()
 		change(r)
@@ -179,9 +242,20 @@ func TestDepReport(t *testing.T) {
 			}
 			return []byte(c.out), c.failed
 		}}
+		says.Reset()
 		got, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", c.base, dir+"snap_2", depFiles)
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %v\n got %+v\nwant %+v", c.name, err, got, c.want)
+		}
+		line := `depcheck of snap_2: 2 high-risk items, 1 of them don't match their lockfile, 1 routine changes, in \d+ ms`
+		if got.Failed != "" {
+			line = "depcheck of snap_2 failed: " + got.Failed + `\. Every package with a changed file is a high-risk item`
+		}
+		if got.Failed == "schema" {
+			line = "depcheck of snap_2: its report is refused: .+\n" + line
+		}
+		if !regexp.MustCompile("^" + line + "\n$").MatchString(says.String()) {
+			t.Errorf("%s: the journal has %q, want %q", c.name, says.String(), line)
 		}
 		if m := got.Mismatch(); m != 1 {
 			t.Errorf("%s: %d signs of an attack", c.name, m)
@@ -200,7 +274,7 @@ read end < "$DIR/end"
 rmdir "$DIR/runs"
 printf '{}'`)
 	must(t, unix.Mkfifo(filepath.Join(r.dir, "started"), 0o600), unix.Mkfifo(filepath.Join(r.dir, "end"), 0o600))
-	r.stopped = func(string) { os.Remove(filepath.Join(r.dir, "runs")) }
+	r.stopped = func(string) error { return os.Remove(filepath.Join(r.dir, "runs")) }
 	started := func(want string) {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join(r.dir, "started"))
@@ -269,10 +343,16 @@ printf '{}'`)
 	}
 
 	// a rootd that starts stops what an earlier one left, whatever its name is
-	r.asked = nil
-	r.sweepDepchecks()
-	if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) {
-		t.Errorf("systemctl got %q at the start, want %q", r.asked, want)
+	says := journal(t)
+	for _, err := range []error{nil, errors.New("busy")} {
+		r.asked, r.stopped = nil, func(string) error { return err }
+		r.sweepDepchecks()
+		if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) || err == nil && says.Len() > 0 {
+			t.Errorf("systemctl got %q at the start, want %q, and the journal has %q", r.asked, want, says)
+		}
+	}
+	if want := "depcheck: stopping an earlier rootd's run: busy\n"; says.String() != want {
+		t.Errorf("the journal has %q, want %q", says, want)
 	}
 }
 
@@ -280,10 +360,14 @@ printf '{}'`)
 func TestDepcheckNoRoot(t *testing.T) {
 	r := newDepRig(t, "touch $DIR/ran")
 	must(t, os.WriteFile(filepath.Join(r.control, "depcheck-root"), nil, 0o600))
+	says := journal(t)
 	if out, failed := r.depcheck(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", "", "/s/snap_2"); out != nil || failed != "exit" {
 		t.Errorf("%q, %q", out, failed)
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "ran")); err == nil {
 		t.Error("it ran all the same")
+	}
+	if !strings.HasPrefix(says.String(), "depcheck of snap_2: mkdir ") {
+		t.Errorf("the journal has %q", says)
 	}
 }

@@ -212,6 +212,7 @@ func TestOf(t *testing.T) {
 		".git/HEAD", ".git/refs/heads/node_modules/x", ".git/hooks/node_modules/a/index.js",
 		"node_modules/a/index.js", "node_modules/a/repo/HEAD", "node_modules/a/repo/objects/x", "node_modules/a/repo/refs/heads/node_modules/x",
 		"env/pyvenv.cfg", "env/lib/site-packages/p/x.py",
+		"site/node_modules/HEAD", "site/node_modules/objects/x", "site/node_modules/refs/heads/x",
 	} {
 		if err := os.MkdirAll(filepath.Join(ws, path.Dir(f)), 0o755); err != nil {
 			t.Fatal(err)
@@ -254,6 +255,7 @@ func TestOf(t *testing.T) {
 		{"node_modules/a/repo/refs/heads/node_modules/x", "node_modules/a in node_modules"},
 		{"node_modules/a/repo/refs/heads/node_modules/", "node_modules/a in node_modules"},
 		{"node_modules/a/repo/HEAD@", "node_modules/a in node_modules"},
+		{"site/node_modules/refs/heads/x", "site/node_modules in site/node_modules"}, // a git dir in a tree's place
 	} {
 		rel, dir := strings.CutSuffix(c.path, "/")
 		rel, link := strings.CutSuffix(rel, "@")

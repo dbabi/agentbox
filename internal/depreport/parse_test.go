@@ -14,14 +14,15 @@ import (
 	"unicode/utf8"
 )
 
+func item(class, why, eco, name, version, from, dir string, added, changed, deleted int64, direct bool, paths ...string) Item {
+	return Item{Class: class, Eco: eco, Name: name, Version: version, From: from, Dir: dir, Files: added + changed + deleted, Added: added, Changed: changed, Deleted: deleted,
+		Why: why, Direct: direct, Paths: paths}
+}
+
 // good is a report of depcheck's with an item of each class and a routine entry of each kind, and the files that it is about. A name in
 // it holds a line end, a token and a byte that is no UTF-8.
 func good() (*Report, []File) {
 	odd := "node_modules/a\nb/ghp_" + strings.Repeat("aB3dE6gH9k", 3) + "mN0pQr/\xff.js"
-	item := func(class, why, eco, name, version, from, dir string, added, changed, deleted int64, direct bool, paths ...string) Item {
-		return Item{Class: class, Eco: eco, Name: name, Version: version, From: from, Dir: dir, Files: added + changed + deleted, Added: added, Changed: changed, Deleted: deleted,
-			Why: why, Direct: direct, Paths: paths}
-	}
 	r := &Report{V: "agentbox-depreport/v1", By: "depcheck", High: []Item{
 		item("drift", "same version, the cached zip differs", "go", "example.com/m", "v1.1.0", "", "vendor/example.com/m", 1, 1, 0, true, "vendor/example.com/m/evil.go", "vendor/example.com/m/m.go"),
 		item("drift", "files changed, same version", "python", "requests", "2.32.0", "", ".venv", 0, 1, 1, false, ".venv/bin/r", ".venv/lib/python3/site-packages/requests/api.py"),
@@ -120,11 +121,38 @@ func TestParse(t *testing.T) {
 		"removed, and added":               func(r *Report) { r.Routine.Rest[1].Added++; r.Routine.Rest[1].Files++ },
 		"no code changed, and a file":      func(r *Report) { r.Routine.Rest[2].Deleted++; r.Routine.Rest[2].Files++ },
 		"numbers that no int64 holds":      func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt64, math.MaxInt64 },
+		"one file more than there can be":  func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt32+1, math.MaxInt32+1 },
+		"the directory above as a path":    func(r *Report) { r.High[0].Paths[0] = ".." },
+		"a changed package without a file": func(r *Report) { r.High[1].Changed, r.High[1].Deleted, r.High[1].Files, r.High[1].Paths = 0, 0, 0, nil },
+		"a vendored one without a file":    func(r *Report) { r.High[0].Added, r.High[0].Changed, r.High[0].Files, r.High[0].Paths = 0, 0, 0, nil },
+		"the same zip, and only deleted": func(r *Report) {
+			r.Routine.Direct[0].Added, r.Routine.Direct[0].Changed, r.Routine.Direct[0].Files = 0, 0, 1
+		},
+		"removed, one added, one changed": func(r *Report) { r.Routine.Rest[1].Added, r.Routine.Rest[1].Changed, r.Routine.Rest[1].Files = 1, 1, 4 },
+		"a routine entry's wrong sum":     func(r *Report) { r.Routine.Rest[1].Files++ },
 	} {
 		r, _ := good()
 		change(r)
 		if got, err := Parse(written(t, r)); err == nil {
 			t.Errorf("%s: taken\n%+v", name, got)
+		}
+	}
+	for name, change := range map[string]func(r *Report){
+		"one added file, the same as in the zip": func(r *Report) {
+			r.Routine.Direct[0] = item("", SameZip, "go", "a.test/m", "v1.0.0", "", "vendor/a.test/m", 1, 0, 0, true)
+		},
+		"one added and one changed file": func(r *Report) {
+			r.Routine.Direct[0] = item("", SameZip, "go", "a.test/m", "v1.0.0", "", "vendor/a.test/m", 1, 1, 0, true)
+		},
+		"as many files as there can be":          func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt32, math.MaxInt32 },
+		"a venv that is the workspace":           func(r *Report) { r.High[1].Dir = "." },
+		"names that start with an escape's sign": func(r *Report) { r.High[4].Name, r.High[4].Dir, r.High[4].Paths[0] = "!a", "!a", "!../a" },
+		"two entries that are alike":             func(r *Report) { r.Routine.Rest = append(r.Routine.Rest, r.Routine.Rest[2]); r.Routine.Count++ },
+	} {
+		r, _ := good()
+		change(r)
+		if got, err := Parse(written(t, r)); err != nil || !reflect.DeepEqual(got, r) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	for name, change := range map[string]func(string) string{
@@ -195,6 +223,10 @@ func TestCovers(t *testing.T) {
 		"a path in two items": {func(r *Report, _ *[]File) {
 			i := &r.High[1]
 			i.Paths, i.Added, i.Files = append(i.Paths, "node_modules/lodash/a.js"), 1, 3
+		}, false},
+		"a file of the first item in another": {func(r *Report, _ *[]File) {
+			i := &r.High[1]
+			i.Paths, i.Added, i.Files = append(i.Paths, "vendor/example.com/m/evil.go"), 1, 3
 		}, false},
 		"a file that didn't change": {func(r *Report, _ *[]File) { r.High[1].Paths[0] = ".venv/bin/other" }, false},
 		"another verb":              {func(r *Report, _ *[]File) { r.High[1].Added, r.High[1].Deleted = 1, 0 }, false},

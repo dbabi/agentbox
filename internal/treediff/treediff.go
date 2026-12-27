@@ -160,11 +160,11 @@ func Equal(l *wsfs.Limit, root, at string, x, y io.Reader) (bool, error) {
 				return false, err
 			}
 		}
-		if n != m || !bytes.Equal(bufs[0][:n], bufs[1][:m]) {
+		if !bytes.Equal(bufs[0][:n], bufs[1][:m]) {
 			return false, nil
 		}
-		if errX != nil || errY != nil {
-			return errX != nil && errY != nil, nil
+		if errX != nil { // so is errY: both gave as many bytes
+			return true, nil
 		}
 	}
 }

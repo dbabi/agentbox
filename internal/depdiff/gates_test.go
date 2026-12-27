@@ -122,6 +122,11 @@ func TestVendoredMetadata(t *testing.T) {
 		{"a second link", func(p string) error { return os.Link(p, filepath.Join(t.TempDir(), "x")) }, drift},
 		{"an attribute", func(p string) error { return unix.Setxattr(p, "user.a", []byte("v"), 0) }, drift},
 		{"setuid", func(p string) error { return os.Chmod(p, 0o644|os.ModeSetuid) }, drift},
+		{"setgid", func(p string) error { return os.Chmod(p, 0o644|os.ModeSetgid) }, drift},
+		{"its owner can run it", func(p string) error { return os.Chmod(p, 0o744) }, drift},
+		{"its group can run it", func(p string) error { return os.Chmod(p, 0o654) }, drift},
+		{"all others can run it", func(p string) error { return os.Chmod(p, 0o645) }, drift},
+		{"all can write it", func(p string) error { return os.Chmod(p, 0o666) }, routine},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.name == "an attribute" && runtime.GOOS != "linux" {
@@ -288,6 +293,52 @@ func TestLimits(t *testing.T) {
 			"anomaly (over 16 MiB): npm package-lock.json, too/package-lock.json\n"
 		if got := trees(t, t.TempDir(), files{}, now); got != want {
 			t.Errorf("got\n%s\nwant\n%s", got, want)
+		}
+	})
+	t.Run("a file that is the same in both trees is read once", func(t *testing.T) {
+		asInSnapshots(t)
+		was := files{"m/go.sum": goSum(1)}
+		for i := range maxFiles - 2 {
+			was[fmt.Sprintf("l%04d/go.sum", i)] = goSum(i)
+		}
+		now := was.with(files{"m/go.sum": strings.Replace(goSum(1), digest(1, 32), digest(2, 32), 1)})
+		if got, want := trees(t, t.TempDir(), was, now), "anomaly (same version, other hash): go example.com/m1 v1.0.0, m/go.sum\n"; got != want {
+			t.Errorf("got\n%s\nwant\n%s", got, want)
+		}
+	})
+	t.Run("the pins", func(t *testing.T) {
+		defer func(n int) { maxPins = n }(maxPins)
+		maxPins = 2
+		now := files{"a/package-lock.json": npm("node_modules/a 1.0.0 1", "node_modules/b 1.0.0 2"), "b/package-lock.json": npm("node_modules/a 1.0.0 1"),
+			"package-lock.json": npm("node_modules/c 1.0.0 1")}
+		want := "anomaly (over the limit of one run): npm package-lock.json, b/package-lock.json\n" +
+			"routine (no code changed): npm a 1.0.0, a/package-lock.json\n" +
+			"routine (no code changed): npm b 1.0.0, a/package-lock.json\n" +
+			"routine (no code changed): npm c 1.0.0, package-lock.json\n"
+		if got := trees(t, t.TempDir(), files{}, now); got != want {
+			t.Errorf("got\n%s\nwant\n%s", got, want)
+		}
+	})
+	t.Run("the project's Go files", func(t *testing.T) {
+		defer func(n int64) { maxSource = n }(maxSource)
+		text := func(m string) string { return "package x\n\nimport _ \"example.com/" + m + "\"\n" }
+		maxSource = int64(2*len(text("a")) + maxImports)
+		now := files{"go.mod": gomod("require example.com/a v1.0.0", "require example.com/b v1.0.0", "require example.com/c v1.0.0", "require example.com/d v1.0.0"), "go.sum": goSum(1),
+			"1.go": text("a"), "2.go": text("b") + strings.Repeat("//\n", maxImports), "3.go": text("c"), "4.go": text("d")}
+		base, snap := t.TempDir(), t.TempDir()
+		now.put(t, snap)
+		if err := os.Truncate(filepath.Join(snap, "2.go"), 1<<40); err != nil { // of which 64 KiB are read
+			t.Fatal(err)
+		}
+		r := report(t, base, snap, t.TempDir(), files{}, now)
+		var direct []string
+		for _, i := range r.High {
+			if i.Direct {
+				direct = append(direct, i.Name)
+			}
+		}
+		if want := []string{"example.com/a", "example.com/b", "example.com/c"}; !slices.Equal(direct, want) {
+			t.Errorf("direct are %q, want %q", direct, want)
 		}
 	})
 	t.Run("a file with no room for both of its versions", func(t *testing.T) {

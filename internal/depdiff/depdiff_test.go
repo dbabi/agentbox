@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/depreport"
 	"agentbox/internal/proxy/gocache/goproxytest"
+	"agentbox/internal/treediff"
+	"agentbox/internal/wsfs"
 )
 
 // files are those of a tree by their path. A text can also be one of these.
@@ -187,16 +190,37 @@ type row struct {
 	want       string
 }
 
+// check compares the two trees twice: each file written anew, and those with the same text one file in both, as in two snapshots.
 func (r row) check(t *testing.T, cache string) {
 	t.Run(r.name, func(t *testing.T) {
 		base, snap := t.TempDir(), t.TempDir()
 		now := r.base.with(r.then)
 		r.base.put(t, base)
 		now.put(t, snap)
-		if got := show(report(t, base, snap, cache, r.base, now)); got != r.want {
-			t.Errorf("got\n%s\nwant\n%s", got, r.want)
+		for _, how := range []string{"written anew", "as in snapshots"} {
+			if got := show(report(t, base, snap, cache, r.base, now)); got != r.want {
+				t.Errorf("%s: got\n%s\nwant\n%s", how, got, r.want)
+			}
+			asInSnapshots(t)
 		}
 	})
+}
+
+// asInSnapshots makes a file the same one in both trees if its text is, for the rest of the test: a snapshot keeps the inode number and the
+// ctime of what didn't change.
+func asInSnapshots(t testing.TB) {
+	was := treediff.Stamp
+	t.Cleanup(func() { treediff.Stamp = was })
+	treediff.Stamp = func(e wsfs.Entry) (string, error) {
+		f, err := e.Open()
+		if err != nil {
+			return e.Mode.Type().String(), nil
+		}
+		defer f.Close()
+		h := sha256.New()
+		_, err = io.Copy(h, io.NewSectionReader(f, 0, e.Size))
+		return fmt.Sprintf("%x", h.Sum(nil)), err
+	}
 }
 
 // report compares two trees, and sees that rootd takes the answer: it reads the report and finds each changed file in it.
@@ -323,9 +347,28 @@ func TestNPM(t *testing.T) {
 		{"another package in a folder", base, files{a: "new"}.with(lock(`"node_modules/a": {"name": "real", "version": "1.3.0", "integrity": "sha512-`+digest(3, 64)+`"}`, keepB)),
 			"anomaly, 1 changed (other source): npm real 1.2.0 to 1.3.0, node_modules/a: node_modules/a/index.js\n"},
 
+		{"another package of the same version, where there was no hash", files{a: "a"}.with(lock("node_modules/a 1.2.0 0")),
+			files{a: "new"}.with(lock(`"node_modules/a": {"name": "real", "version": "1.2.0", "integrity": "sha512-` + digest(3, 64) + `"}`)),
+			"anomaly, 1 changed (other source): npm real 1.2.0, node_modules/a: node_modules/a/index.js\n"},
+		{"another build of a version", base, files{a: "new"}.with(lock("node_modules/a 1.2.0+2 3", keepB)),
+			"changed, 1 changed (new version, changed code): npm a 1.2.0 to 1.2.0+2, node_modules/a: node_modules/a/index.js\n"},
+
 		{"a package in no lockfile", base, files{"node_modules/@s/c/index.js": "c"}, "new, 1 added (new code): npm @s/c, node_modules/@s/c: node_modules/@s/c/index.js\n"},
 		{"a changed package in no lockfile", files{"node_modules/@s/c/index.js": "c"}, files{"node_modules/@s/c/index.js": "d"},
 			"drift, 1 changed (files changed, in no lockfile): npm @s/c, node_modules/@s/c: node_modules/@s/c/index.js\n"},
+		{"a package that no pin names, in one that a pin does", base.with(files{"node_modules/a/node_modules/c/x.js": "c"}), files{"node_modules/a/node_modules/c/x.js": "planted"},
+			"drift, 1 changed (files changed, same version): npm a 1.2.0, node_modules/a: node_modules/a/node_modules/c/x.js\n"},
+		{"a file in the place of a package's link", files{"node_modules/c": link + "../lib/c"}, files{"node_modules/c": "c"},
+			"drift, 1 changed (files changed, in no lockfile): npm c, node_modules/c: node_modules/c\n"},
+		{"a link in the place of a file of the tree", files{"node_modules/c": "c"}, files{"node_modules/c": link + "../lib/c"},
+			"drift, 1 changed (files changed, in no lockfile): npm c, node_modules/c: node_modules/c\n"},
+		{"packages that the project names", base.with(files{"package.json": `{"dependencies": {"b": "1", "x.js": "1"}}`}), files{a: "planted", b: "planted", "node_modules/x.js": "x"},
+			"drift, direct, 1 changed (files changed, same version): npm b 1.0.0, node_modules/b: node_modules/b/index.js\n" +
+				"drift, 1 changed (files changed, same version): npm a 1.2.0, node_modules/a: node_modules/a/index.js\n" +
+				"new, direct, 1 added (new code): npm x.js, node_modules/x.js: node_modules/x.js\n"},
+		{"one that a project further down names, whose lockfile is gone", files{"web/package.json": `{"dependencies": {"a": "1"}}`, "web/package-lock.json": npm("node_modules/a 1.2.0 1"), "web/node_modules/a/x.js": "a"},
+			files{"web/package-lock.json": gone, "web/node_modules/a/x.js": "planted"},
+			"drift, direct, 1 changed (files changed, same version): npm a 1.2.0, web/node_modules/a: web/node_modules/a/x.js\n"},
 		{"files of no package", files{"node_modules/x.js": "x", "node_modules/z.js": "z"}, files{"node_modules/x.js": "planted", "node_modules/y.js": "y", "node_modules/z.js": gone},
 			"drift, 1 changed (files changed, in no lockfile): npm x.js, node_modules/x.js: node_modules/x.js\n" +
 				"new, 1 added (new code): npm y.js, node_modules/y.js: node_modules/y.js\n" +
@@ -340,6 +383,13 @@ func TestNPM(t *testing.T) {
 				"drift, 1 changed (files changed, same version): npm d 2.0.0, app/node_modules/d: app/node_modules/d/x.js\n"},
 		{"npm-shrinkwrap.json goes before the file beside it", base.with(files{"npm-shrinkwrap.json": npm("node_modules/a 5.0.0 7")}), files{a: "planted"},
 			"drift, 1 changed (files changed, same version): npm a 5.0.0, node_modules/a: node_modules/a/index.js\n"},
+		{"two lockfiles of the base, the farther one with the version of now", files{"app/package-lock.json": npm("node_modules/c 2.0.0 3"), "app/node_modules/c/x.js": "x"}.with(lock("app/node_modules/c 1.1.0 4")),
+			files{"app/package-lock.json": npm("node_modules/c 1.1.0 5"), "app/node_modules/c/x.js": "y"}.with(lock()),
+			"anomaly, 1 changed (same version, other hash): npm c 1.1.0, app/node_modules/c: app/node_modules/c/x.js\n"},
+		{"but it is another package", files{"app/package-lock.json": npm("node_modules/c 2.0.0 3"), "app/node_modules/c/x.js": "x"}.with(
+			lock(`"app/node_modules/c": {"name": "real", "version": "1.1.0", "integrity": "sha512-` + digest(4, 64) + `"}`)),
+			files{"app/package-lock.json": npm("node_modules/c 1.1.0 5"), "app/node_modules/c/x.js": "y"}.with(lock()),
+			"anomaly, 1 changed (downgrade): npm c 2.0.0 to 1.1.0, app/node_modules/c: app/node_modules/c/x.js\n"},
 		{"a nearer lockfile that a task planted", files{"app/node_modules/c/x.js": "x"}.with(lock("app/node_modules/c 1.0.0 3")),
 			files{"app/node_modules/c/x.js": "y", "app/package-lock.json": npm("node_modules/c 1.1.0 4")},
 			"drift, 1 changed (files changed, same version): npm c 1.0.0, app/node_modules/c: app/node_modules/c/x.js\n"},
@@ -348,8 +398,11 @@ func TestNPM(t *testing.T) {
 			"changed, 1 added, 1 changed (new version, changed code): npm a 1.2.0 to 1.3.0, node_modules/a: node_modules/.bin/a node_modules/a/index.js\n"},
 		{"a link of a tool to a package in no lockfile", files{}, files{"node_modules/.bin/c": link + "../c/index.js", "node_modules/c/index.js": "c"},
 			"new, 2 added (new code): npm c, node_modules/c: node_modules/.bin/c node_modules/c/index.js\n"},
-		{"a link out of the tree", files{}, files{"node_modules/.bin/c": link + "../../x", "node_modules/.bin/d": link + "/bin/sh", "node_modules/.bin/e": link + "../../../x"},
-			"new, 3 added (new code): npm .bin, node_modules/.bin: node_modules/.bin/c node_modules/.bin/d node_modules/.bin/e\n"},
+		{"a link to a package's folder", base, files{"node_modules/.bin/c": link + "../c", "node_modules/c/index.js": "c"},
+			"new, 2 added (new code): npm c, node_modules/c: node_modules/.bin/c node_modules/c/index.js\n"},
+		{"a link out of the tree", files{}, files{"node_modules/.bin/c": link + "../../x", "node_modules/.bin/d": link + "/bin/sh", "node_modules/.bin/e": link + "../../../x",
+			"node_modules/.bin/f": link + "/../c/x.js", "node_modules/.bin/g": link + "../../../node_modules/c/x.js", "node_modules/.bin/h": link + "../../vendor/example.com/m/m.go"},
+			"new, 6 added (new code): npm .bin, node_modules/.bin: node_modules/.bin/c node_modules/.bin/d node_modules/.bin/e node_modules/.bin/f node_modules/.bin/g node_modules/.bin/h\n"},
 		{"npm's own list, and what it lists", base.with(files{"node_modules/.package-lock.json": "{}"}), files{"node_modules/.package-lock.json": "{ }", a: "new"}.with(lock("node_modules/a 1.3.0 3", keepB)),
 			"changed, 1 changed (new version, changed code): npm a 1.2.0 to 1.3.0, node_modules/a: node_modules/a/index.js\n"},
 		{"npm's own list alone", base.with(files{"node_modules/.package-lock.json": "{}"}), files{"node_modules/.package-lock.json": "{ }"},
@@ -370,6 +423,14 @@ func TestNPMPins(t *testing.T) {
 	const text = "changed (same pins, other text): npm package-lock.json, package-lock.json\n"
 	const git = `"c": "git+ssh://me:secret@e.example/c.git#0123456789012345678901234567890123456789"`
 	const shown = "=> git+ssh://***@e.example/c.git#0123456789012345678901234567890123456789"
+	const other, others = `"c": "git+ssh://me:secret@f.example/c.git#0123456789012345678901234567890123456789"`, "=> git+ssh://***@f.example/c.git#0123456789012345678901234567890123456789"
+
+	// a lockfile whose nested packages are 1,024 bytes deep below the target of a link, which is more below the link
+	deep := func(version string) string {
+		name := strings.Repeat("a", 200)
+		return `{"lockfileVersion": 1, "dependencies": {"l": {"version": "file:lib", ` + strings.Repeat(`"dependencies": {"`+name+`": {"version": "1.0.0", `, 4) +
+			`"dependencies": {"` + name[:150] + `": {"version": "1.0.0"}}` + strings.Repeat("}}", 4) + `}, "z": {"version": "` + version + `", "integrity": "sha512-` + digest(version[2], 64) + `"}}}`
+	}
 
 	for _, r := range []row{
 		{"new", lock(a), lock(a, b), "routine (no code changed): npm b 1.0.0, package-lock.json\n"},
@@ -390,6 +451,8 @@ func TestNPMPins(t *testing.T) {
 			"routine (no code changed): npm c => file:lib/c, package-lock.json\n"},
 		{"a new bundled package", lock(a), lock(a, `"node_modules/a/node_modules/c": {"version": "3.0.0", "inBundle": true}`),
 			"changed (bundled, no code changed): npm c 3.0.0 => bundled, package-lock.json\n"},
+		{"an older bundled package", lock(a, `"node_modules/a/node_modules/c": {"version": "3.0.0", "inBundle": true}`), lock(a, `"node_modules/a/node_modules/c": {"version": "2.0.0", "inBundle": true}`),
+			"anomaly (downgrade): npm c 3.0.0 => bundled to 2.0.0 => bundled, package-lock.json\n"},
 		{"the same in two lockfiles", files{"app/x": "x"}, lock("app/node_modules/c 1.0.0 3").with(files{"app/package-lock.json": npm("node_modules/c 1.0.0 3")}),
 			"routine (no code changed): npm c 1.0.0, app/package-lock.json\n"},
 		{"another one in a second lockfile", lock("app/node_modules/c 1.0.0 3"), files{"app/package-lock.json": npm("node_modules/c 0.9.0 4")},
@@ -397,6 +460,14 @@ func TestNPMPins(t *testing.T) {
 
 		{"a new request for a source", lock(project(""), asks("node_modules/a", "1.2.0", 1, "")), lock(project(""), asks("node_modules/a", "1.2.0", 1, git)),
 			"anomaly (no hash): npm c " + shown + " for node_modules/a, package-lock.json\n"},
+		{"a new request of the project itself", lock(project("")).with(files{"package.json": `{"dependencies": {` + git + `}}`}), lock(project(git)),
+			"anomaly, direct (no hash): npm c " + shown + ", package-lock.json\n"},
+		{"a request for another source", lock(project(""), asks("node_modules/a", "1.2.0", 1, git)), lock(project(""), asks("node_modules/a", "1.2.0", 1, other)),
+			"anomaly (other source): npm c " + shown + " for node_modules/a to " + others + " for node_modules/a, package-lock.json\n"},
+		{"a request in a lockfile that is gone", lock(project(""), asks("node_modules/a", "1.2.0", 1, git)), files{"package-lock.json": gone},
+			"routine (removed): npm a 1.2.0, package-lock.json\n"},
+		{"a request in a lockfile that nobody can read any more", lock(project(""), asks("node_modules/a", "1.2.0", 1, git)), files{"package-lock.json": "{"},
+			"anomaly (doesn't parse): npm package-lock.json, package-lock.json\n"},
 		{"a request that is gone with what asked", lock(project(""), asks("node_modules/a", "1.2.0", 1, git), "node_modules/c 1.0.0 3"), lock(project("")),
 			"routine (removed): npm a 1.2.0, package-lock.json\n" +
 				"routine (removed): npm c 1.0.0, package-lock.json\n" +
@@ -418,6 +489,15 @@ func TestNPMPins(t *testing.T) {
 			"routine (no code changed): npm a 1.2.0 to 2.0.0, package-lock.json\n"},
 		{"another range that none explains", lock(project(`"a": "1", "b": "1"`), a, b), lock(project(`"a": "2", "b": "2"`), "node_modules/a 2.0.0 3", b),
 			text + "routine (no code changed): npm a 1.2.0 to 2.0.0, package-lock.json\n"},
+		{"a bundleDependencies beside a new request", lock(project("")), lock(`"": {"name": "app", "dependencies": {` + git + `}, "bundleDependencies": ["z"]}`),
+			"anomaly (no hash): npm c " + shown + ", package-lock.json\n" + text},
+		{"what a new local folder says", lock(a), lock(a, `"node_modules/c": {"resolved": "lib/c", "link": true}`, `"lib/c": {"version": "0.1.0", "bin": {"c": "x.js"}}`),
+			"routine (no code changed): npm c => file:lib/c, package-lock.json\n"},
+		{"what a local folder says that was there, beside a new link to it", lock(a, `"node_modules/c": {"resolved": "lib/c", "link": true}`, `"lib/c": {"bin": {"c": "x.js"}}`),
+			lock(a, `"node_modules/c": {"resolved": "lib/c", "link": true}`, `"node_modules/d": {"resolved": "lib/c", "link": true}`, `"lib/c": {"bin": {"c": "y.js"}}`),
+			text + "routine (no code changed): npm d => file:lib/c, package-lock.json\n"},
+		{"a path that NPMRest can't take", files{"package-lock.json": deep("1.0.0")}, files{"package-lock.json": deep("1.1.0")},
+			text + "routine (no code changed): npm z 1.0.0 to 1.1.0, package-lock.json\n"},
 		{"only spaces", lock(a), files{"package-lock.json": npm(a) + "\n"}, text},
 	} {
 		r.check(t, t.TempDir())
@@ -441,6 +521,8 @@ func TestGo(t *testing.T) {
 	next := files{"go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0"), m: vendored(m2, "")[m]}.with(req("require example.com/m v1.1.0"), list("example.com/m v1.1.0: example.com/m"))
 	both := list("example.com/m v1.0.0: example.com/m example.com/m/sub")
 	noSum := files{"go.sum": gone}
+	goMod := func(sum string) string { return strings.SplitAfter(sum, "\n")[1] } // the second line of a module
+	const imports = "package x\n\nimport _ \"example.com/m/sub\"\n"
 
 	for _, r := range []row{
 		{"nothing changed", base, files{}, ""},
@@ -455,6 +537,15 @@ func TestGo(t *testing.T) {
 				"routine, 1 added (same as the cached zip): " + isM + "\n"},
 		{"a file that could run before", base.with(files{m: run + "old"}), files{m: run + m1.Files["m.go"]}, "routine, 1 changed (same as the cached zip): " + isM + "\n"},
 		{"a file that is as in the zip again", base.with(files{m: "package m // planted"}), files{m: m1.Files["m.go"]}, "routine, 1 changed (same as the cached zip): " + isM + "\n"},
+		{"a changed file, and a deleted one after it", base.with(vendored(m1, "sub"), both), files{m: "package m // planted", sub: gone},
+			"drift, 1 changed, 1 deleted (same version, the cached zip differs): " + isM + ": " + m + " " + sub + "\n"},
+		{"a module that only modules.txt names", base.with(files{m: "package m // planted"}, req()), files{m: m1.Files["m.go"]}, "routine, 1 changed (same as the cached zip): " + isM + "\n"},
+		{"a module that nothing names any more, as in the zip", base.with(files{m: "package m // planted"}), files{m: m1.Files["m.go"]}.with(req(), list()),
+			"drift, 1 changed (files changed, same version): " + isM + ": " + m + "\n"},
+		{"another version with the hash that the base had for this one", base.with(files{m: "package m // planted", "go.sum": strings.ReplaceAll(sum("example.com/m v1.1.0"), "v1.1.0", "v1.0.0")}), next.with(files{"go.sum": sum("example.com/m v1.1.0")}),
+			"drift, 1 changed (files changed, same version): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + "\n" +
+				"routine (same pins): go go.mod, go.mod\n" +
+				"routine (same pins): go go.sum, go.sum\n"},
 		{"a link", base, vendored(m1, "sub").with(both, files{sub: link + "more.go"}),
 			"drift, 1 added (same version, the cached zip differs): " + isM + ": " + sub + "\n" +
 				"routine, 1 added (same as the cached zip): " + isM + "\n"},
@@ -476,6 +567,13 @@ func TestGo(t *testing.T) {
 		{"a new module", base, vendored(n, "").with(files{"go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}, req("require example.com/m v1.0.0", "require example.com/n v1.0.0"),
 			list("example.com/m v1.0.0: example.com/m", "example.com/n v1.0.0: example.com/n")),
 			"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
+
+		{"a new module, one file not as in the zip", base, vendored(n, "", "sub").with(files{"go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0"), "vendor/example.com/n/n.go": "package n // planted"},
+			req("require example.com/m v1.0.0", "require example.com/n v1.0.0"), list("example.com/m v1.0.0: example.com/m", "example.com/n v1.0.0: example.com/n example.com/n/sub")),
+			"new, 3 added (new code): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go vendor/example.com/n/sub/more.go vendor/example.com/n/sub/sub.go\n"},
+		{"a new module with the hash of its go.mod alone", base, vendored(n, "").with(files{"go.sum": sum("example.com/m v1.0.0") + goMod(sum("example.com/n v1.0.0"))},
+			req("require example.com/m v1.0.0", "require example.com/n v1.0.0"), list("example.com/m v1.0.0: example.com/m", "example.com/n v1.0.0: example.com/n")),
+			"anomaly, 1 added (no hash): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 
 		{"an upgrade", base, next, "changed, 1 changed (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + "\n"},
 		{"files of the base's version after an upgrade", base, next.with(vendored(m1, "sub")),
@@ -499,6 +597,18 @@ func TestGo(t *testing.T) {
 		{"a deleted directory of a module that changed its version", base.with(vendored(m1, "sub"), both), next.with(files{sub: gone, "vendor/example.com/m/sub/more.go": gone}),
 			"changed, 1 changed, 2 deleted (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
 
+		{"a changed file, and a go.sum with the same pins", base, files{m: "package m // planted", "go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0")},
+			"drift, 1 changed (same version, the cached zip differs): " + isM + ": " + m + "\n" +
+				"routine (same pins): go go.sum, go.sum\n"},
+		{"a changed file of no module, and such a go.sum", base.with(files{"vendor/example.com/q/q.go": "package q"}), files{"vendor/example.com/q/q.go": "package q // planted", "go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0")},
+			"drift, 1 changed (files changed, in no lockfile): go example.com/q, vendor/example.com/q: vendor/example.com/q/q.go\n" +
+				"routine (same pins): go go.sum, go.sum\n"},
+		{"a changed file, and another hash of the module's go.mod", base, files{m: "package m // planted", "go.sum": strings.Replace(sum("example.com/m v1.0.0"), goMod(sum("example.com/m v1.0.0")), "example.com/m v1.0.0/go.mod h1:"+digest(1, 32)+"\n", 1)},
+			"drift, 1 changed (same version, the cached zip differs): " + isM + ": " + m + "\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, go.sum\n"},
+		{"a link to a package of npm's", files{"x": "x"}, files{"vendor/l": link + "../node_modules/a/x.js", "node_modules/a/x.js": "a"},
+			"new, 1 added (new code): npm a, node_modules/a: node_modules/a/x.js\n" +
+				"new, 1 added (new code): go l, vendor/l: vendor/l\n"},
 		{"files of no module", base.with(files{"vendor/x.go": "package x"}), files{"vendor/x.go": "package y", "vendor/example.com/q/q.go": "package q"},
 			"drift, 1 changed (files changed, in no lockfile): go x.go, vendor/x.go: vendor/x.go\n" +
 				"new, 1 added (new code): go example.com/q, vendor/example.com/q: vendor/example.com/q/q.go\n"},
@@ -510,6 +620,9 @@ func TestGo(t *testing.T) {
 		{"a new modules.txt alone", files{"x": "x"}, both, "new, 1 added (new code): go modules.txt, vendor/modules.txt: vendor/modules.txt\n"},
 		{"a module that the project imports", base, vendored(m1, "sub").with(both, files{"main.go": "package main\n\nimport _ \"example.com/m/sub\"\n"}),
 			"routine, direct, 2 added (same as the cached zip): " + isM + "\n"},
+		{"one that the project imported, and that other files name", base.with(files{"main.go": imports}), vendored(m1, "sub").with(both, files{"main.go": "package main\n", "notes.txt": imports, "vendor/example.com/q/q.go": imports}),
+			"new, 1 added (new code): go example.com/q, vendor/example.com/q: vendor/example.com/q/q.go\n" +
+				"routine, 2 added (same as the cached zip): " + isM + "\n"},
 	} {
 		r.check(t, cache)
 	}
@@ -534,6 +647,12 @@ func TestGoPins(t *testing.T) {
 		{"a direct one", files{"main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/m/sub/sub\"\n)\n"}.with(req()), sums(m1, sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "require "+n+" v1.0.0")),
 			"routine, direct (no code changed): go example.com/m v1.0.0, go.mod\n" +
 				"routine (no code changed): go example.com/n v1.0.0, go.mod\n"},
+		{"a direct one below another one", files{"main.go": "package main\n\nimport _ \"example.com/m/sub/x\"\n"}.with(req()), sums(m1, sum(m+"/sub v1.0.0", 3)).with(req("require "+m+" v1.0.0", "require "+m+"/sub v1.0.0")),
+			"routine, direct (no code changed): go example.com/m/sub v1.0.0, go.mod\n" +
+				"routine (no code changed): go example.com/m v1.0.0, go.mod\n"},
+		{"a direct one of a project that is a venv", files{"pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n", "main.go": "package main\n\nimport _ \"example.com/m\"\n"}.with(req()), base,
+			"drift, 1 added, 1 changed (files changed, same version): python . 3.14.2 => /usr/bin, .: go.mod go.sum\n" +
+				"routine, direct (no code changed): go example.com/m v1.0.0, go.mod\n"},
 		{"a downgrade", sums(m1, m2).with(req("require " + m + " v1.1.0")), req("require " + m + " v1.0.0"), "anomaly (downgrade): go example.com/m v1.1.0 to v1.0.0, go.mod\n"},
 		{"another hash", base, sums(sum(m+" v1.0.0", 9)), "anomaly (same version, other hash): go example.com/m v1.0.0, go.mod\n"},
 		{"no hash", base, req("require " + m + " v1.1.0"), "anomaly (no hash): go example.com/m v1.0.0 to v1.1.0, go.mod\n"},
@@ -542,16 +661,23 @@ func TestGoPins(t *testing.T) {
 		{"the hash is gone", base, sums(), "anomaly (no hash): go example.com/m v1.0.0, go.mod\n"},
 		{"another source", base, sums(m1, sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "replace "+m+" => "+n+" v1.0.0")),
 			"anomaly (other source): go example.com/m v1.0.0 to v1.0.0 => example.com/n v1.0.0, go.mod\n"},
+		{"the source is gone", sums(m1, sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "replace "+m+" => "+n+" v1.0.0")), base,
+			"anomaly (other source): go example.com/m v1.0.0 => example.com/n v1.0.0 to v1.0.0, go.mod\n"},
 		{"a source for another version of it", base, req("require "+m+" v1.0.0", "replace "+m+" v1.1.0 => ./m"),
 			"anomaly (other source): go example.com/m v1.1.0 => ./m, go.mod\n"},
 		{"a source for a module that another one requires", base, req("require "+m+" v1.0.0", "replace "+n+" => ./n"),
 			"anomaly (other source): go example.com/n => ./n, go.mod\n"},
 		{"that source is gone", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("require " + m + " v1.0.0"),
 			"routine (removed): go example.com/n => ./n, go.mod\n"},
+		{"that source is there, and another line isn't", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("require "+m+" v1.0.0", "replace "+n+" => ./n", "// a comment"), sameMod},
+		{"that source, in a go.mod that nobody can read any more", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("!"), "anomaly (doesn't parse): go go.mod, go.mod\n"},
 		{"the source for a version goes before the one for all", sums(sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => "+n+" v1.0.0")),
 			req("require "+m+" v1.0.0", "replace "+m+" => ./m", "replace "+m+" v1.0.0 => "+n+" v1.0.0"),
 			"anomaly (other source): go example.com/m => ./m, go.mod\n"},
 
+		{"a go.sum that nobody can read, and a new module", base, files{"go.sum": "!"}.with(req("require "+m+" v1.0.0", "require "+n+" v1.0.0")),
+			"anomaly (doesn't parse): go go.sum, go.sum\n" +
+				"routine (no code changed): go example.com/n v1.0.0, go.mod\n"},
 		{"a go.sum that gained another version", base, sums(m1, m2), sameSum},
 		{"a go.sum that lost one", base.with(sums(m1, m2)), sums(m1), sameSum},
 		{"a go.sum that gained the hash of a required version", base.with(sums()), sums(m1), sameSum},
@@ -566,6 +692,18 @@ func TestGoPins(t *testing.T) {
 				"routine (same pins): go go.work.sum, go.work.sum\n"},
 		{"the vendor/ of a workspace", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1}.with(code), files{"vendor/example.com/m/m.go": "package m // planted"},
 			"drift, 1 changed (same version, no cached zip): go example.com/m v1.0.0, vendor/example.com/m: vendor/example.com/m/m.go\n"},
+		{"the vendor/ of a workspace whose go.work.sum has the hash", files{"go.work": "go 1.26\n\nuse ./app\n", "go.work.sum": m1, "app/go.mod": gomod("require " + m + " v1.0.0")}.with(code), files{"vendor/example.com/m/m.go": "package m // planted"},
+			"drift, 1 changed (same version, no cached zip): go example.com/m v1.0.0, vendor/example.com/m: vendor/example.com/m/m.go\n"},
+		{"the same hash in two files of a workspace, and none in a third", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1}.with(code),
+			files{"vendor/example.com/m/m.go": "package m // planted", "x/go.sum": m1, "y/go.sum": sum(n+" v1.0.0", 3)},
+			"drift, 1 changed (same version, no cached zip): go example.com/m v1.0.0, vendor/example.com/m: vendor/example.com/m/m.go\n" +
+				"routine (same pins): go go.sum, x/go.sum\n" +
+				"routine (same pins): go go.sum, y/go.sum\n"},
+		{"two hashes in a workspace, each in the other file now", files{"go.work": "go 1.26\n\nuse ./app\n", "x/go.sum": m1, "y/go.sum": sum(m+" v1.0.0", 9)}.with(code),
+			files{"vendor/example.com/m/m.go": "package m // planted", "x/go.sum": sum(m+" v1.0.0", 9), "y/go.sum": m1},
+			"drift, 1 changed (same version, no cached zip): go example.com/m v1.0.0, vendor/example.com/m: vendor/example.com/m/m.go\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, x/go.sum\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, y/go.sum\n"},
 		{"two hashes in a workspace, one of them planted", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1}, files{"app/go.sum": sum(m+" v1.0.0", 9), "x/go.sum": m1},
 			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n" +
 				"routine (same pins): go go.sum, x/go.sum\n"},
@@ -616,13 +754,16 @@ func TestPython(t *testing.T) {
 		{"a RECORD that doesn't parse", base, files{a: "planted", site + "a-1.0.dist-info/RECORD": "a/x.py\n"},
 			"drift, 1 changed (files changed, in no lockfile): python a, " + site + "a: " + a + "\n" +
 				"drift, 1 changed (files changed, in no lockfile): python a-1.0.dist-info, " + site + "a-1.0.dist-info: " + site + "a-1.0.dist-info/RECORD\n"},
-		{"files of no package", base, files{site + "c/x.py": "x", site + "d.py": "d"},
-			"drift, 1 added (files changed, same version): python .venv 3.14.2 => /usr/bin, .venv: " + site + "d.py\n" +
+		{"files of no package", base, files{site + "c/x.py": "x", site + "d.py": "d", site + "b.txt": "b"},
+			"drift, 2 added (files changed, same version): python .venv 3.14.2 => /usr/bin, .venv: " + site + "b.txt " + site + "d.py\n" +
 				"new, 1 added (new code): python c, " + site + "c: " + site + "c/x.py\n"},
 		{"the venv's own files", base, files{".venv/bin/python": link + "/tmp/python", ".venv/lib64": link + "lib"},
 			"drift, 1 added, 1 changed (files changed, same version): python .venv 3.14.2 => /usr/bin, .venv: .venv/bin/python .venv/lib64\n"},
 		{"another Python", base, files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.3\n"},
 			"changed, 1 changed (new version, changed code): python .venv 3.14.2 => /usr/bin to 3.14.3 => /usr/bin, .venv: .venv/pyvenv.cfg\n"},
+		{"another Python, and a package with a pyvenv.cfg of the one before", base, files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.3\n", site + "c/pyvenv.cfg": venv[".venv/pyvenv.cfg"]},
+			"new, 1 added (new code): python c, " + site + "c: " + site + "c/pyvenv.cfg\n" +
+				"changed, 1 changed (new version, changed code): python .venv 3.14.2 => /usr/bin to 3.14.3 => /usr/bin, .venv: .venv/pyvenv.cfg\n"},
 		{"a pyvenv.cfg that is gone", base, files{".venv/pyvenv.cfg": gone, a: "planted"},
 			"drift, 1 deleted (files changed, same version): python .venv 3.14.2 => /usr/bin, .venv: .venv/pyvenv.cfg\n" +
 				"drift, 1 changed (files changed, same version): python a 1.0, .venv: " + a + "\n"},
@@ -657,11 +798,21 @@ func TestLockfiles(t *testing.T) {
 				"changed (no reader for it yet): python requirements.txt, requirements.txt\n" +
 				"changed (no reader for it yet): python uv.lock, uv.lock\n" +
 				"changed (no reader for it yet): npm yarn.lock, yarn.lock\n"},
+		{"a yarn.lock beside a file of npm's that is new", files{"app/x": "x"}, files{"yarn.lock": "x", "package-lock.json": npm(a)},
+			"changed (no reader for it yet): npm yarn.lock, yarn.lock\n" +
+				"routine (no code changed): npm a 1.2.0, package-lock.json\n"},
+		{"a yarn.lock beside one that is gone", base, files{"yarn.lock": "x", "package-lock.json": gone},
+			"changed (no reader for it yet): npm yarn.lock, yarn.lock\n" +
+				"routine (removed): npm a 1.2.0, package-lock.json\n"},
 		{"one that is gone", base.with(files{"uv.lock": "x"}), files{"uv.lock": gone}, "changed (no reader for it yet): python uv.lock, uv.lock\n"},
-		{"kinds that nothing here reads", base, files{"y/yarn.lock": "x", "pnpm-lock.yaml": "x", "poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x"}, ""},
+		{"kinds that nothing here reads", base, files{"y/yarn.lock": "x", "pnpm-lock.yaml": "x", "poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x", "requirements.in": "x", "notes.txt": "x"}, ""},
+		{"a project that is a venv", base.with(files{"pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n"}), files{"package-lock.json": "{", "uv.lock": "x"},
+			"drift, 1 added, 1 changed (files changed, same version): python . 3.14.2 => /usr/bin, .: package-lock.json uv.lock\n" +
+				"anomaly (doesn't parse): npm package-lock.json, package-lock.json\n" +
+				"changed (no reader for it yet): python uv.lock, uv.lock\n"},
 		{"files in a tree and in a git dir with such a name", files{"node_modules/a/x": "x", ".git/HEAD": "ref: refs/heads/main\n", ".git/objects/x": "x", ".git/refs/heads/go.sum": "x"},
-			files{"node_modules/a/go.sum": "x", ".git/refs/heads/go.sum": "y", ".git/refs/heads/uv.lock": "y"},
-			"drift, 1 added (files changed, in no lockfile): npm a, node_modules/a: node_modules/a/go.sum\n"},
+			files{"node_modules/a/go.sum": "x", "node_modules/a/package-lock.json": npm("node_modules/b 1.0.0 1"), "node_modules/a/uv.lock": "x", ".git/refs/heads/go.sum": "y", ".git/refs/heads/uv.lock": "y"},
+			"drift, 3 added (files changed, in no lockfile): npm a, node_modules/a: node_modules/a/go.sum node_modules/a/package-lock.json node_modules/a/uv.lock\n"},
 	} {
 		r.check(t, t.TempDir())
 	}

@@ -33,6 +33,7 @@ func TestDepcheck(t *testing.T) {
 		{"on the host", []string{"--base", base, "--snapshot", snap}, []net.Interface{lo, {Name: "eth0"}}, "it sees network interface eth0"},
 		{"with no such tree", []string{"--base", base, "--snapshot", filepath.Join(snap, "none")}, []net.Interface{lo}, "no such file"},
 		{"with no base", []string{"--snapshot", snap}, []net.Interface{lo}, "--base and --snapshot are required"},
+		{"with no snapshot", []string{"--base", base}, []net.Interface{lo}, "--base and --snapshot are required"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			defer func(f func() ([]net.Interface, error)) { netInterfaces = f }(netInterfaces)

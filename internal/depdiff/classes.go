@@ -32,7 +32,7 @@ func fault(base []pin, y pin, files bool) (why string, x *pin) {
 		switch v, s := depcheck.Split(x.version); {
 		case x.name != y.name || s != source:
 			return depreport.OtherSource, x
-		case v == version && x.hash != "" && y.hash != "":
+		case v == version && y.hash != "": // so has x, or y would be x
 			return depreport.OtherHash, x
 		}
 	}
@@ -103,7 +103,7 @@ func (d *diff) pack(g *pkg) error {
 		had, less = had || c.verb != added, less && c.verb == deleted
 	}
 	zip := false
-	if g.eco == "go" && !g.file && !less && y != nil && y.hash != "" {
+	if g.eco == "go" && !less && y != nil && y.hash != "" {
 		var err error
 		if zip, err = d.compare(g, path.Join(g.dir, "vendor", g.name), *y); err != nil {
 			return err
@@ -111,11 +111,11 @@ func (d *diff) pack(g *pkg) error {
 	}
 
 	// what is routine: a file that a cached zip vouches for, of a module that a human has seen in this version, and what went whole
-	verified := zip && same && had && len(now) > 0 && y.at == "" && x.version == y.version && x.hash == y.hash
-	gone := less && !d.code[1][g.id]
+	verified := same && had && len(now) > 0 && y.at == "" && x.version == y.version && x.hash == y.hash
+	gone := !d.code[1][g.id]
 	var files, ok []change
 	for _, c := range g.files {
-		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && !g.file && same && !d.left[path.Dir(c.path)]) {
+		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && same && !d.left[path.Dir(c.path)]) {
 			ok = append(ok, c)
 		} else {
 			files = append(files, c)
@@ -127,7 +127,7 @@ func (d *diff) pack(g *pkg) error {
 			why = depreport.SameZip
 		}
 		d.item("", why, g.id, x, y, ok)
-		d.said[g.id] = d.said[g.id] || gone
+		d.said[g.id] = gone
 	}
 	if len(files) == 0 {
 		return nil
@@ -135,13 +135,12 @@ func (d *diff) pack(g *pkg) error {
 
 	other := slices.ContainsFunc(files, func(c change) bool { return c.zip == otherZip })
 	class, why := depreport.NewCode, depreport.Installed
-	if zip && !slices.ContainsFunc(files, func(c change) bool { return c.zip != sameZip }) {
+	if !slices.ContainsFunc(files, func(c change) bool { return c.zip != sameZip }) {
 		why = depreport.InstalledZip
 	}
 	switch {
 	case y == nil && had:
 		class, why = depreport.Drift, depreport.NoLockfile
-	case y == nil:
 	case same && had:
 		class, why = depreport.Drift, depreport.SameVersion
 		switch {
@@ -203,7 +202,7 @@ func (d *diff) item(class, why string, i id, x, y *pin, files []change) {
 		if len(files) == 0 {
 			dir = y.at
 		}
-		if i.eco == "go" && why == depreport.OtherHash {
+		if why == depreport.OtherHash {
 			d.hashes[[2]string{i.dir, module(*y)}] = true
 		}
 	}
@@ -235,8 +234,6 @@ func folder(at string) (dir, name string) {
 // isDirect is whether the project itself names i: a module that its Go files import, or a name in the package.json beside a lockfile.
 func (d *diff) isDirect(i id) bool {
 	switch {
-	case i.file:
-		return false
 	case i.eco == "npm" && i.name != "":
 		return d.names[i.dir][i.name]
 	case i.eco == "npm":
@@ -320,7 +317,7 @@ func (d *diff) requests() {
 		}
 		for _, x := range base {
 			class, why, y := "", depreport.Removed, (*pin)(nil)
-			if strings.HasPrefix(x.version, "=> ") && !asked[[3]string{a.dir, a.name, source(x)}] {
+			if !asked[[3]string{a.dir, a.name, source(x)}] {
 				if y = d.answer(a); y != nil {
 					class, why = depreport.Anomaly, depreport.OtherSource
 				}
@@ -341,7 +338,7 @@ func (d *diff) answer(a ask) *pin {
 			}
 			return nil
 		}
-		if at == "." || at == "/" {
+		if at == "." { // each folder of a lockfile is a path from it
 			return nil
 		}
 	}
@@ -451,17 +448,17 @@ func (d *diff) otherText(dir string, was, now *file) bool {
 		old[of(p)] = p
 	}
 	for _, p := range now.pins {
-		x, ok := old[of(p)]
-		if delete(old, of(p)); ok && x == p {
+		x := old[of(p)]
+		if delete(old, of(p)); x == p {
 			continue
 		}
-		if ok && equal(pin{name: x.Name, version: x.Version, hash: x.Hash}, pin{name: p.Name, version: p.Version, hash: p.Hash}) {
+		if equal(pin{name: x.Name, version: x.Version, hash: x.Hash}, pin{name: p.Name, version: p.Version, hash: p.Hash}) {
 			return true // such as another address with the same hash
 		}
 		tell(p)
 	}
 	for _, p := range old {
-		if i := (id{eco: "npm", dir: path.Join(dir, p.File)}); p.File != "" && d.code[1][i] && !d.said[i] {
+		if i := (id{eco: "npm", dir: path.Join(dir, p.File)}); d.code[1][i] && !d.said[i] {
 			return true // it has no pin any more, and its code is still there
 		}
 		tell(p)

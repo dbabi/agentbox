@@ -80,11 +80,11 @@ type diff struct {
 	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
 }
 
-// maxSource is what one run reads of the project's Go files, and maxImports what it reads of each.
-const (
-	maxSource  = 1 << 30
-	maxImports = 64 << 10
-)
+// maxImports is what one run reads of each Go file of the project.
+const maxImports = 64 << 10
+
+// maxSource is what it reads of all of them together. A var: a test lowers it.
+var maxSource int64 = 1 << 30
 
 // Report compares the tree at the directory snapshot with the one at base. cache holds the Go modules that the proxy keeps for the
 // agent, in blobs/. The report's own names of the two trees are empty.
@@ -179,7 +179,7 @@ func (d *diff) imports(e wsfs.Entry) {
 	pins, _ := depcheck.GoImports(b[:n])
 	for _, p := range pins {
 		for dir := range parents(e.Rel) {
-			for m := p.Name; d.modules[dir] != nil && m != "."; m = path.Dir(m) {
+			for m := p.Name; m != "."; m = path.Dir(m) {
 				if d.modules[dir][m] {
 					d.direct[id{eco: "go", dir: dir, name: m}] = true
 					break
@@ -300,7 +300,7 @@ func (d *diff) differs(a, b *treediff.Node) error {
 // zip.
 func (d *diff) compare(g *pkg, dir string, p pin) (found bool, err error) {
 	z, err := d.zips.find(module(p), p.hash)
-	if z == nil || err != nil {
+	if z == nil {
 		return false, err
 	}
 	defer z.Close()
@@ -335,7 +335,7 @@ func (d *diff) sameAs(e *zip.File, c *change) (zipState, error) {
 		return 0, err
 	}
 	defer r.Close()
-	if same, err := treediff.Equal(d.l, d.trees[1], c.path, f, r); err != nil || !same {
+	if same, err := treediff.Equal(d.l, d.trees[1], c.path, f, r); !same {
 		return otherZip, err
 	}
 	state := sameZip

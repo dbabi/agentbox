@@ -30,8 +30,10 @@ const (
 const (
 	maxFiles = 2000
 	maxBytes = 64 << 20
-	maxPins  = 1_000_000 // which would take some 500 MB
 )
+
+// maxPins is the most pins of each kind, which would take some 500 MB. A var: a test lowers it.
+var maxPins = 1_000_000
 
 // file is one of them, in one tree. why is why it can't be read, "" if it was.
 type file struct {
@@ -150,14 +152,12 @@ func (d *diff) find(t int, e wsfs.Entry) error {
 		if f.read = depcheck.Reader(e.Rel); f.read == nil {
 			return nil
 		}
-	case name == "package.json" && t == 1 && (!in || p.Loose):
+	case name == "package.json" && t == 1:
 		dir := path.Dir(e.Rel)
 		if d.npmLock(1, dir) == nil && d.npmLock(0, dir) == nil { // a walk comes to both of them before
 			return nil
 		}
 		f.kind, f.read = project, depcheck.PackageJSON
-	case !in:
-		return nil
 	case p.IsList(e.Rel) && p.Eco == "go":
 		f.kind, f.read = installed, depcheck.ModulesTxt
 	case p.Eco == "python" && name == "RECORD" && strings.HasSuffix(path.Dir(e.Rel), ".dist-info"):
@@ -275,7 +275,7 @@ func (d *diff) sortedFiles(t int, names ...string) []*file {
 func (d *diff) npmPins(t int) {
 	for _, f := range d.sortedFiles(t, npmLocks...) {
 		dir := path.Dir(f.path)
-		if f != d.npmLock(t, dir) || f.why != "" {
+		if f != d.npmLock(t, dir) {
 			continue
 		}
 		d.owners[t][id{eco: "npm", dir: dir}] = depcheck.Owners(f.pins)
@@ -307,9 +307,6 @@ func (d *diff) goPins(t int) {
 	}
 	for _, f := range d.sortedFiles(t, "modules.txt") {
 		dir := path.Dir(path.Dir(f.path))
-		if f.kind != installed || f.why != "" {
-			continue
-		}
 		d.owners[t][id{eco: "go", dir: dir}] = depcheck.Owners(f.pins)
 		for _, p := range f.pins {
 			if p.File != "" {
@@ -318,9 +315,6 @@ func (d *diff) goPins(t int) {
 		}
 	}
 	for _, f := range d.sortedFiles(t, "go.mod", "go.work") {
-		if f.why != "" {
-			continue
-		}
 		dir, replaces := path.Dir(f.path), map[string]string{}
 		for _, p := range f.pins {
 			if version, source := depcheck.Split(p.Version); source != "" {
@@ -399,7 +393,7 @@ func (d *diff) sumFiles(t int, dir string) []*file {
 	}
 	var fs []*file
 	add := func(p string) {
-		if f := d.files[t][p]; f != nil && !slices.Contains(fs, f) {
+		if f := d.files[t][p]; f != nil {
 			fs = append(fs, f)
 		}
 	}
@@ -426,7 +420,7 @@ func (d *diff) sumFiles(t int, dir string) []*file {
 func (d *diff) pythonPins(t int) {
 	all := map[string][]depcheck.Pin{}
 	for _, f := range d.sortedFiles(t, "RECORD", "pyvenv.cfg") {
-		if f.kind != installed || len(f.pins) == 0 {
+		if len(f.pins) == 0 {
 			continue
 		}
 		_, tree, _ := d.venvs.Of(d.roots[t], f.path, false, false)
