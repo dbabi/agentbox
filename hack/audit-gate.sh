@@ -71,6 +71,8 @@ verify() { $A audit verify | tee /run/audit-verify.txt | grep -q "^audit verify:
 denid() { grep -h "\"type\":\"DENY\"" $D/seg-*.jsonl | grep -F "\"producer\":\"rootd\"" | grep -F "\"host\":\"denial.gate.test\",\"port\":443" |
   grep -o "\"id\":\"dn_[0-9A-Z]\{26\}\"" | cut -d\" -f4 | head -n 1 | grep .; }
 mainpid() { systemctl show -P MainPID agentbox-auditd.service; }
+# while the disk is busy, journald can be a second behind: this first waits until it has all that was logged (#878)
+journalctl() { command journalctl --sync; command journalctl "$@"; }
 # headok: audit.head on rootd.sock names the last record of the newest segment (its number, seq and line SHA-256) and
 # writes nothing. A record another service sends meanwhile moves the segment on: then it asks again, up to 3 times.
 headok() { for _t in 1 2 3; do _s=$(newest) && _c=$(wc -c < $D/$_s) && _h=$(send "{\"type\":\"audit.head\"}") || return 1
