@@ -53,7 +53,7 @@ func findLink(s *Server, t *task, args map[string]any, _ taintView) (policy.Reso
 		if err != nil {
 			return r, nil, nil, err
 		}
-		if row != nil {
+		if row != nil && row.Ended == 0 { // it may have ended since Links, and an end that its row has isn't named any more
 			r.Attrs["peers"] = []policy.Ref{{Type: "Agent", ID: t.agent}}
 			return r, nil, row, nil
 		}

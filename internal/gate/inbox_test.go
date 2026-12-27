@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -875,8 +876,11 @@ func TestInboxLinkEnds(t *testing.T) {
 			}()
 		}
 	}
-	again := func(end func(*busRig, string)) func(*busRig, string) { // the writer's taint moves too, so auditd wants one more look
+	var intents int // that auditd takes
+	// again has the writer's taint move at the same time, so auditd refuses the INTENT, and the send starts once more
+	again := func(end func(*busRig, string)) func(*busRig, string) {
 		return func(b *busRig, id string) {
+			intents = 0
 			end(b, id)
 			b.l.rootd(t, `{"type":"TAINT","subject":"`+ws+`","source":"x"}`)
 		}
@@ -910,6 +914,7 @@ func TestInboxLinkEnds(t *testing.T) {
 			more = about(x)
 		}
 		plain, _ := b.say(a, "codex", "hi", `,"taskId":"`+other+`"`) // any other task
+		intents = 1
 		b.l.set(func(rec map[string]any, send func() error) error {
 			if rec["type"] == "INTENT" {
 				c.end(b, c.who(a, x).id)
@@ -928,7 +933,7 @@ func TestInboxLinkEnds(t *testing.T) {
 		}
 		code, _, _ := strings.Cut(c.want, " ")
 		results := b.l.chain(t, "RESULT")
-		if len(results) != len(b.l.chain(t, "INTENT")) || len(opRows(t, b.s)) != 0 ||
+		if len(b.l.chain(t, "INTENT")) != intents || len(results) != intents || len(opRows(t, b.s)) != 0 ||
 			slices.ContainsFunc(results, func(r map[string]any) bool { return r["status"] != "failed" || r["errorCode"] != code }) {
 			t.Errorf("%s: auditd has the RESULTs %v, and the rows %v are left", c.name, results, opRows(t, b.s))
 		}
@@ -961,6 +966,35 @@ func TestInboxLinkEnds(t *testing.T) {
 			t.Errorf("the acknowledgement: %s, and it counts: %v, %v", r, acked, err)
 		}
 	})
+}
+
+// #960: an end has a name until the row says so. A lookup that reads the open rows before that, and asks for the name after
+// it, sees neither. So it looks at the row once more, and takes the older link.
+func TestInboxLinkSettles(t *testing.T) {
+	b := newBusRig(t)
+	a := b.human("claude")
+	older, x := b.child(a, "codex", ""), b.child(a, "codex", "")
+	uids := b.s.AgentIDs
+	b.s.AgentIDs = func(agent string) (uint32, uint32, error) { // what the lookup asks before it reads the rows
+		b.s.mu.Lock() // so it can't ask for a name
+		go func() {
+			defer b.s.mu.Unlock()
+			eventually(t, "the question for the name", func() bool {
+				stacks := make([]byte, 1<<20)
+				stacks = stacks[:runtime.Stack(stacks, true)]
+				return slices.ContainsFunc(strings.Split(string(stacks), "\n\n"), func(s string) bool {
+					return strings.Contains(s, ".findLink(") && strings.Contains(s, ".isNamed(")
+				})
+			})
+			exec(t, b.s, `UPDATE tasks SET state = 'canceled', ended_at = 1 WHERE id = ?`, x.id)
+		}()
+		return uids(agent)
+	}
+	r, id := b.say(a, "codex", "hi", "")
+	b.s.AgentIDs = uids
+	if mail := b.has(older, "", "hi"); len(mail) != 1 || mail[0].TaskID != older.id || mail[0].Message.MessageID != id {
+		t.Errorf("the send: %s, and the older task reads %+v", said(r), mail)
+	}
 }
 
 // #960: a store or a lookup that fails is no miss and no empty inbox. A send that fails stores and counts nothing.
