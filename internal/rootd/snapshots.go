@@ -31,19 +31,20 @@ CREATE INDEX IF NOT EXISTS workspace_snapshots_ws ON workspace_snapshots(workspa
 
 // KeepTaskStart and KeepAgent are how many task-start and agent snapshots each workspace keeps (#103, #30). The
 // task-start snapshots of tasks that another task started have a KeepTaskStart of their own, so the work that tasks send
-// takes no one's undo point (#953). Only those two kinds are pruned: pre-restore snapshots stay until a human removes them,
-// and so do clean-baseline ones that a clear took; a review deletes its own unless a clear binds it (#165).
+// takes no one's undo point (#953). Only those two kinds are pruned: pre-restore snapshots stay until a human removes them.
+// A clean-baseline one is a review's: it goes with the review unless a clear binds it (#165), and then once it is over
+// (cleanSnapshots, #910).
 const (
 	KeepTaskStart = 5
 	KeepAgent     = 10
 )
 
-// The workspace lock (§5.3 Snapshots carry taint, #30): workspace.snapshot, workspace.restore and milestone 8's
-// taint.clear run one at a time per workspace subject. A snapshot holds it from before its INTENT through its RESULT,
-// a restore from before its re-checks through its RESULT, its pre-restore snapshot inside; the agent's task block comes
+// The workspace lock (§5.3 Snapshots carry taint, #30): workspace.snapshot, workspace.restore and taint.clear run one at a
+// time per workspace subject. A snapshot holds it from before its INTENT through its RESULT, a restore and a clear from
+// before their re-checks through their RESULT, a restore's pre-restore snapshot inside; the agent's task block comes
 // first. No lock is held across a human's wait. Each waits at most its wait, and past it is BUSY and runs nothing: an
 // agent's snapshot while agentboxd still waits for its reply, a task's start snapshot while agentboxd still waits for
-// task.start, an approved restore a minute. Vars, so tests shorten them.
+// task.start, an approved restore or clear a minute. Vars, so tests shorten them.
 var (
 	snapWait    = ops.OpWait("workspace.snapshot") - 15*time.Second
 	startWait   = 30 * time.Second
@@ -54,7 +55,7 @@ var (
 var errBusy = errors.New("another snapshot, restore or clear of the workspace held its lock past this op's wait")
 
 // wsLock takes workspace subject ws's lock, waiting at most d, or nothing (nil) past it. Every workspace op takes the
-// lock here, and so does milestone 8's taint.clear.
+// lock here.
 func (t *tasks) wsLock(ws string, d time.Duration) (unlock func()) { return t.ws.lockWithin(ws, d) }
 
 // Btrfs is the subvolume calls snapshots make; tests replace it.
@@ -63,8 +64,11 @@ type Btrfs interface {
 	Snapshot(src, dst, q string, readOnly bool) error
 	// Delete deletes subvolume subvol, durably once it returns; a missing subvol is an os.ErrNotExist error.
 	Delete(subvol string) error
-	// Exchange swaps two paths in one step (renameat2 RENAME_EXCHANGE).
+	// Exchange swaps two paths in one step (renameat2 RENAME_EXCHANGE). btrfs keeps it over a power cut once it commits, which a
+	// Delete after it waits for.
 	Exchange(a, b string) error
+	// Sync commits the file system of p.
+	Sync(p string) error
 }
 
 type btrfsCmd struct{}
@@ -89,6 +93,11 @@ func (btrfsCmd) Delete(p string) error {
 }
 
 func (btrfsCmd) Exchange(a, b string) error { return gens.Exchange(a, b) }
+
+func (btrfsCmd) Sync(p string) error {
+	_, err := quota.Run("btrfs", "filesystem", "sync", p)
+	return err
+}
 
 // wsTaint is the workspace's row in auditd's view of holder, which must hold it (as a writer or a subject), or its row as it is
 // if holder is "": no task may hold a workspace that a review snapshots (#165).
@@ -183,10 +192,18 @@ var errNoACK = errors.New("audit")
 func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool, err error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	HoldWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
-	if err = os.MkdirAll(acct.Snaps, 0o700); err == nil {
-		err = t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
-		snapped = err == nil
+	snap := func() error {
+		if err := os.MkdirAll(acct.Snaps, 0o700); err != nil {
+			return err
+		}
+		return t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
 	}
+	if kind == reviewKind { // a human must be able to review a workspace that fills its agent's quota (#910)
+		err = t.overQuota(snap)
+	} else {
+		err = snap()
+	}
+	snapped = err == nil
 	var after taintSubject
 	if err == nil {
 		after, err = t.wsTaint(holder, ws)
@@ -214,7 +231,7 @@ func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool,
 // that fails, its row, if written, stays so that prune, or for a review's the next review or start, deletes the subvolume
 // later, and names no task, so no restore finds it (#222).
 func (t *tasks) dropSnapshot(acct Account, id string) {
-	if derr := t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)); derr != nil && !errors.Is(derr, os.ErrNotExist) {
+	if derr := t.overQuota(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) }); derr != nil && !errors.Is(derr, os.ErrNotExist) {
 		log.Printf("snapshot %s: its subvolume is not deleted: %v; its row, if any, stays, so it goes later", id, derr)
 		if _, derr := t.db.Exec(`UPDATE workspace_snapshots SET task=NULL WHERE id=?`, id); derr != nil {
 			log.Printf("snapshot %s: its row still names its task: %v", id, derr)
@@ -307,7 +324,7 @@ func (t *tasks) sweepSnapshots() {
 				}
 				continue
 			}
-			if err := t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)); err != nil {
+			if err := t.overQuota(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) }); err != nil {
 				log.Printf("snapshot sweep %s: %s, which no row names: %v", a.Name, id, err)
 				continue
 			}
@@ -319,7 +336,7 @@ func (t *tasks) sweepSnapshots() {
 // unclaimed is the snapshots that reviews of ws made and that no taint.clear names, whatever became of it.
 func (t *tasks) unclaimed(ws string) (ids []string) {
 	rows, err := t.db.Query(`SELECT id FROM workspace_snapshots s WHERE workspace=? AND kind='clean-baseline' AND NOT EXISTS(SELECT 1 FROM pending p
-		WHERE json_extract(p.op, '$.name') = 'taint.clear' AND json_extract(p.op, '$.args.contentId') = s.id)`, ws)
+		WHERE p.task = '' AND json_extract(p.op, '$.name') = 'taint.clear' AND json_extract(p.op, '$.args.contentId') = s.id)`, ws)
 	if err != nil {
 		log.Printf("snapshot sweep %s: the snapshots of its reviews: %v", ws, err)
 		return nil

@@ -531,16 +531,22 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 	defer s.appHold(p)()                  // an app op: its app's lock, from its Recheck through RESULT (#748, #752)
 	defer s.benchHold(p)()                // a workbench build: its agent's, the same way (#758)
 	defer s.factHold(p)()                 // a decision about a fact: the one lock of all of them, the same way (#958)
-	// workspace.restore: the agent's task block, from before the re-checks through RESULT (#360)
-	if p.Name == "workspace.restore" {
-		release, rep := s.restoreHold(id, p.Agent)
+	if p.Name == clearOp {
+		if rep := s.clearable(id, row, p); rep != nil {
+			return rep
+		}
+		defer s.clearOver(p.Agent) // once the two below let go
+	}
+	// a restore and a clear: the agent's task block, from before the re-checks through RESULT (#360, #910)
+	if p.Name == "workspace.restore" || p.Name == clearOp {
+		release, rep := s.restoreHold(id, p)
 		if rep != nil {
 			return rep
 		}
 		defer release()
 	}
 	// then a workspace op's lock, from before the re-checks through RESULT (#30)
-	if p.Name == "workspace.restore" || p.Name == "workspace.snapshot" {
+	if p.Name == "workspace.restore" || p.Name == "workspace.snapshot" || p.Name == clearOp {
 		unlock, rep := s.wsHold(id, p)
 		if rep != nil {
 			return rep
@@ -587,6 +593,9 @@ func (s *server) executeRow(id string, in *inBatch) reply {
 		}
 		return s.refusal(id, floor(ops.AuditUnavailable, "", p.Name), "INTENT not ACKed: "+err.Error())
 	}
+	if p.Name == clearOp {
+		log.Printf("pending %s: auditd took the INTENT", id)
+	}
 	s.crash("pending.intent") // an INTENT and no effect: recovery finds nothing, and the row ends indeterminate
 	// the effect, once; an outcome not known is reconciled, now and after any restart, and never run again
 	out := ex.Effect(s, id, p, row.Bound)
@@ -631,8 +640,8 @@ func taintMoved(bound, now map[string]int64) bool {
 // snapSubject reports a snapshot's taint subject, which rootd's epoch compares skip (#30): a restore's binder adds
 // snap:<id> to the view of the task that made the snapshot, which can be the caller, so the caller's set gains it
 // between agentboxd's read and rootd's. A snapshot's taint is set by its RESULT, before any restore can name it, and
-// moves again only by a clear, which milestone 8's taint.clear refuses while a holder runs. A restore's executor
-// checks the snapshot's epoch itself, and auditd every bound epoch at the INTENT.
+// moves again only by the clear that swaps it in, which holds the agent's task block, so no task or session of the agent
+// runs then (#910). A restore's executor checks the snapshot's epoch itself, and auditd every bound epoch at the INTENT.
 func snapSubject(sub string) bool { return strings.HasPrefix(sub, "snap:") }
 
 // sameEpochs is maps.Equal over two taint epoch sets, but for snap: subjects (snapSubject).
@@ -647,7 +656,9 @@ func sameEpochs(a, b map[string]int64) bool {
 // git's text) goes to the DENY record and the admin, never to the task (§6.3).
 func (s *server) ended(id string, p pendingP, out effectOut) reply {
 	if out.d.Code != "" {
-		s.denyRecord(out.d, p.Task, p.Agent, out.detail)
+		if p.Name != clearOp { // no task asked for it, and in disk-full mode auditd takes no DENY (#910)
+			s.denyRecord(out.d, p.Task, p.Agent, out.detail)
+		}
 		return s.result(id, p, "failed", out.d, nil, out.detail, out.word)
 	}
 	return s.result(id, p, "executed", ops.Denial{}, out.out, "")
@@ -709,6 +720,9 @@ func (s *server) result(id string, p pendingP, status string, d ops.Denial, out 
 		reason, out = word[0], map[string]any{"error": detail}
 	}
 	s.keep(id, reason, out)
+	if p.Name == clearOp && status == "executed" {
+		return s.cleared(id, p, rec) // auditd's answer says whether it cleared the taint (#910)
+	}
 	if err := s.audit(rec); err != nil {
 		log.Printf("pending %s: the effect ended %s, but RESULT was not ACKed: %v; the sweep writes it", id, status, err)
 		return reply{"ok": false, "id": id, "state": "executing", "error": "the effect ended " + status + ", but auditd did not ACK its RESULT"}

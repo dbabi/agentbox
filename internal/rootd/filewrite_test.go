@@ -620,4 +620,22 @@ func TestPendingIndexes(t *testing.T) {
 			t.Errorf("%s: %q, %v", q, plan, err)
 		}
 	}
+	// #910: so does the clean-up of the snapshots of each cleared workspace, which runs every minute
+	rows, err := g.s.db.Query(`EXPLAIN QUERY PLAN `+staleClears, "workspace:a#1", 0)
+	must(t, err)
+	defer rows.Close()
+	looks := 0
+	for rows.Next() {
+		var id, parent, unused int
+		var plan string
+		must(t, rows.Scan(&id, &parent, &unused, &plan))
+		if strings.Contains(plan, " pending") {
+			if looks++; !strings.HasPrefix(plan, "SEARCH pending USING INDEX ") || !strings.Contains(plan, " (task=?") { // '', a human's
+				t.Errorf("the clean-up: %q", plan)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil || looks == 0 {
+		t.Errorf("the clean-up looks %d times at the pending table: %v", looks, err)
+	}
 }

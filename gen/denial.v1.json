@@ -229,7 +229,8 @@
               "refs/heads/agent/\u003cname\u003e/*",
               "an OID pushed through :8082",
               "use :8081",
-              "use CONNECT"
+              "use CONNECT",
+              "a commit that holds all that the push brings"
             ],
             "type": "string"
           },
@@ -1018,7 +1019,8 @@
     "INVALID_ARGS": {
       "by": [
         "gate",
-        "floor"
+        "floor",
+        "git"
       ],
       "http": 400,
       "msg": "{op} has an invalid argument: fix the field named in remedy.",

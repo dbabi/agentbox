@@ -201,7 +201,7 @@ Once you have signed, `agentbox remote list` shows `"push_policy":"allow"` for t
 
 A push runs with no ask only when all of these hold:
 
-- The task is clean.
+- The task is clean. In a tainted workspace no task is, until you [review and clear that workspace](Approvals.md#review-a-tainted-workspace).
 - The policy is for this remote, and the remote still has the URL and GitHub id it had when you signed.
 - The remote is private on the box, and GitHub says it is private when the task pushes.
 - The approver who signed the policy is still an approver.
@@ -291,6 +291,9 @@ Root may do this because root can change the box anyway.
 
 - **Before a push lands** (the local repos' hook): the branch is under `agent/<name>/`, the push fits the agent's daily cap, and no pushed file, commit or branch name holds the task's canary (below).
   A refusal prints two lines that git shows as `remote:` lines: a sentence, then the details as JSON.
+  The hook also refuses a push that brings anything new outside the commits of its branches, because a [review of a branch](#review-a-tainted-branch) couldn't show it. That refusal is `INVALID_ARGS`, and the audit log's `DENY` names what it was. Git clients don't send that by themselves.
+  A branch at an annotated tag is refused too. Push the commit of the tag instead, which git calls `v1^{commit}` for a tag `v1`.
+  Signed pushes (`git push --signed`) aren't taken either.
 - **A push is on disk before git says it landed.** If the box can't write it to disk, git shows `HTTP 500`. The push may still be in the repo, so a push again can find it there.
 - **Push size:** at most 512 MiB in one push, and 4 GiB per agent per day (UTC). A push over the daily cap is refused before git stores any of it.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
@@ -320,6 +323,7 @@ Root may do this because root can change the box anyway.
   A clean task can point a branch at a commit a tainted task pushed, if it knows the commit's id. A fetch of that branch taints the task too.
   A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
+- The clear of a workspace clears no branch. A task can delete a tainted branch before you review the workspace. Its name stays marked, so a branch that a task pushes under it later is tainted from the start. Use a new name. You can [review a branch](#review-a-tainted-branch) itself, but not clear it yet (issue #959).
 - Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.
   After that, every write the task asks for needs your approval, as for any tainted task, and an ask it made while still clean is refused at approval with `STALE`.
   The box then asks you again for the same write, with the task's taint as it is now, at no cost to the task's ask budget.
@@ -330,7 +334,7 @@ Root may do this because root can change the box anyway.
 
 ### Review a tainted branch
 
-**Status:** Built in part (milestone 8). You can review a branch. The clear that a review asks for isn't built yet: a signed one ends `refused`, and the branch stays tainted. Tests have run the review on real repos, but not on an installed box ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+**Status:** Built in part (milestone 8, [Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). You can review a branch. The clear that a review asks for isn't built yet (issue #959): a signed one ends `refused`, and the branch stays tainted.
 
 A tainted branch taints each task that fetches it, and each task that pushes to its repo.
 So a workspace doesn't stay clean while its agent has such a branch.
@@ -410,7 +414,7 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 - Some things show here but can read otherwise elsewhere, so they are high-risk items too. One is a `.gitattributes` that recodes files at checkout (`working-tree-encoding`). Another is a commit whose text is in an encoding other than UTF-8.
 - Some branches are too large for a review, and the refusal says so. A new commit makes no branch smaller, so delete the branch if nobody needs it. No task can delete `main`: have one push what you need of it to a new repo.
 - A branch without taint prints that it is clean. If it holds commits of a tainted push all the same, a second line says that a push of it still asks for a signature.
-- A review can't show a commit that a push dropped from the branch. The box's repo can still hold it, but no branch names it any more.
+- A review can't show a commit that no branch names. One is a commit that a push dropped from its branch. Another is the commit of a push that lost a race: two tasks pushed the same new branch at once, and git refused one. The box's repo can still hold both.
 
 How to read a page, and how to leave one, is the same as for a [workspace](Approvals.md#how-to-read-it).
 

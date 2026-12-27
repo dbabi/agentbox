@@ -67,7 +67,7 @@ Built:
 - Apps (milestone 7). An agent deploys an app from its workspace once you sign. The box builds it offline and runs it in a pod of its own with no network. It reaches only the hosts that its approved deploy lists. [Architecture](Architecture.md#apps) explains it.
 - OS changes by agents, and nightly updates (milestone 7). An agent asks for packages, for a unit to be enabled or disabled, or for a rollback, and you sign. With a policy that you sign once, the box updates itself at night. [Generations and Updates](Generations-and-Updates.md) explains both.
 - Local models (milestone 7). A small model on the box answers tasks through the keys broker. A second instance of it, decide, can turn a risky request into one that needs your signature.
-- Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. [Approvals](Approvals.md) explains it.
+- Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also [review a tainted workspace](Approvals.md#review-a-tainted-workspace) and clear it with a signature (milestone 8). [Approvals](Approvals.md) explains it.
 
 Not built yet:
 

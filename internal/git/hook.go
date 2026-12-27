@@ -3,6 +3,8 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -112,10 +114,13 @@ func DirSize(dir string) (int64, error) {
 	return n, err
 }
 
-// pushScan is what a push brings in: its new commits, whether any object holds the canary, the gitleaks rules that
-// matched a new file, and each match shaped like a canary (#420).
+// pushScan is what a push brings in: its new commits, all that its branches show, a branch's tip that is no commit
+// (its kind and its id), whether any object holds the canary, the gitleaks rules that matched a new file, and each
+// match shaped like a canary (#420).
 type pushScan struct {
 	Commits []string
+	Shown   []string
+	Odd     string
 	Canary  bool
 	Secrets []string
 	Shaped  []Shaped
@@ -181,7 +186,10 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 		in.Close()
 	}()
 	br := bufio.NewReaderSize(stdout, 64<<10)
-	found, shaped := map[string]bool{}, map[Shaped]bool{}
+	tips, found, shaped := map[string]bool{}, map[string]bool{}, map[Shaped]bool{}
+	for _, n := range news {
+		tips[n] = true
+	}
 	buf := make([]byte, 1<<20)
 	var serr error
 	for range objs {
@@ -202,6 +210,9 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 		}
 		if f[1] == "commit" {
 			res.Commits = append(res.Commits, f[0])
+		}
+		if f[1] != "commit" && tips[f[0]] {
+			res.Odd = f[1] + " " + f[0]
 		}
 		var keep []byte // a blob's first secrets.FileCap bytes, for the gitleaks rules
 		for left := size; left > 0; {
@@ -244,10 +255,63 @@ func scanPush(repo string, env, news []string, c string, extra []byte) (pushScan
 	if werr != nil {
 		return res, werr
 	}
+	res.Shown = objs
 	res.Secrets = slices.Sorted(maps.Keys(found))
 	res.Shaped = slices.SortedFunc(maps.Keys(shaped), func(a, b Shaped) int { return strings.Compare(a.SHA256+a.Rule, b.SHA256+b.Rule) })
 	res.Canary = sc.Hit()
 	return res, nil
+}
+
+// hidden returns an object that a push would add to the repo although no commit of its branches holds it, or "". Git
+// keeps such an object and serves it by its id, but no branch shows it, so no review does, and no record of a tainted
+// commit covers it. A git client sends none. shown is all that the push's branches show, which hidden sorts: any other
+// object of the quarantine must be in the repo already, as the bases of a thin pack are. A push that only deletes
+// branches has no quarantine. A pack can hold millions of objects, so git's two lists are read as they come.
+func hidden(repo, quarantine string, env, shown []string) (string, error) {
+	if quarantine == "" {
+		return "", nil
+	}
+	slices.Sort(shown)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	catFile := func(store string, args ...string) *exec.Cmd {
+		c := exec.CommandContext(ctx, "git", append([]string{"-C", repo, "cat-file", "--batch-check=%(objectname)"}, args...)...)
+		c.Env = append(slices.Clip(env), "GIT_OBJECT_DIRECTORY="+store, "GIT_ALTERNATE_OBJECT_DIRECTORIES=")
+		return c
+	}
+	pushed, known := catFile(quarantine, "--batch-all-objects"), catFile(filepath.Join(repo, "objects"))
+	ids, err := pushed.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	ask, err := known.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	answers, err := known.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmp.Or(pushed.Start(), known.Start()); err != nil {
+		return "", err
+	}
+	asked := make(chan error, 1)
+	go func() {
+		w, sc := bufio.NewWriter(ask), bufio.NewScanner(ids)
+		for sc.Scan() {
+			if _, ok := slices.BinarySearch(shown, sc.Text()); !ok {
+				w.WriteString(sc.Text() + "\n")
+			}
+		}
+		asked <- cmp.Or(sc.Err(), w.Flush(), ask.Close())
+	}()
+	sc := bufio.NewScanner(answers)
+	for sc.Scan() {
+		if id, ok := strings.CutSuffix(sc.Text(), " missing"); ok {
+			return id, nil
+		}
+	}
+	return "", cmp.Or(sc.Err(), <-asked, pushed.Wait(), known.Wait())
 }
 
 // capDenial is the daily cap's CAP_REACHED{push_bytes_day}: the cap, and when it resets (the next 00:00 UTC).
@@ -262,7 +326,8 @@ func capDenial(limit int64, now time.Time) ops.Denial {
 // quarantine before git stores a byte (CAP_REACHED{push_bytes_day}). Then rootd says whether the task is tainted: if
 // so, it has tainted the refs, and the hook records them and the new commits as tainted. A refusal goes to the service
 // first, for its DENY record (#863). Then the hook prints the two §5.6 lines under the record's id, which git shows as
-// remote: lines, and exits 1, so git keeps none of the push. Anything the hook can't check refuses too.
+// remote: lines, and exits 1, so git keeps none of the push. Anything the hook can't check refuses too, and so does an
+// object that no branch would show (hidden).
 func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, now time.Time) int {
 	fail := func(msg string) int {
 		fmt.Fprintln(stderr, "agentbox: pre-receive: "+msg)
@@ -318,7 +383,23 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 				Expect: "refs/heads/agent/<name>/*"}), "")
 		}
 	}
-	size, err := DirSize(getenv("GIT_QUARANTINE_PATH"))
+	unseen := func(msg string) int { // the denial has no room for the object's id
+		fmt.Fprintln(stderr, "agentbox: pre-receive: "+msg)
+		return refuse(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: "repo.push", By: "git", Subject: ops.Subject{Pointer: "/ref"},
+			Expect: "a commit that holds all that the push brings"}), msg)
+	}
+	if scan.Odd != "" { // git refuses that branch too, but only after the hook, and then keeps what the push brought
+		return unseen("the push has a branch at the " + scan.Odd + ", not at a commit")
+	}
+	quarantine := getenv("GIT_QUARANTINE_PATH")
+	id, err := hidden(repo, quarantine, os.Environ(), scan.Shown)
+	if err != nil {
+		return fail("the pushed objects can't be listed: " + err.Error())
+	}
+	if id != "" {
+		return unseen("the push holds " + id + ", which is in no commit of its branches")
+	}
+	size, err := DirSize(quarantine)
 	if err != nil {
 		return fail("the push can't be sized")
 	}

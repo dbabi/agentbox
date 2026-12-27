@@ -739,14 +739,7 @@ func (w *work) walk(t int, which func(rel string, d wsfs.Entry) sel) (map[string
 
 // ControlChanges is the control paths added, changed or removed since agent's baseline, sorted.
 func ControlChanges(db *sql.DB, agent string, cur map[string]string) ([]string, error) {
-	base := map[string]string{}
-	var s string
-	err := db.QueryRow(`SELECT manifest FROM attach_baseline WHERE agent=?`, agent).Scan(&s)
-	if err == nil {
-		err = json.Unmarshal([]byte(s), &base)
-	} else if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
+	base, err := baseline(db, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -763,6 +756,20 @@ func ControlChanges(db *sql.DB, agent string, cur map[string]string) ([]string, 
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// baseline is agent's accepted control-path state, empty before its first.
+func baseline(db *sql.DB, agent string) (map[string]string, error) {
+	base := map[string]string{}
+	var s string
+	err := db.QueryRow(`SELECT manifest FROM attach_baseline WHERE agent=?`, agent).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return base, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(s), &base)
+	}
+	return base, err
 }
 
 // Digest names a list of control-path changes with the state each path is in now. agent.attach prints it with the
@@ -785,6 +792,18 @@ func SaveBaseline(db *sql.DB, agent string, cur map[string]string) error {
 	b, _ := json.Marshal(cur)
 	_, err := db.Exec(`INSERT INTO attach_baseline(agent, manifest) VALUES(?,?) ON CONFLICT(agent) DO UPDATE SET manifest=excluded.manifest`, agent, string(b))
 	return err
+}
+
+// SaveWorkspace makes cur, the control paths of a workspace alone (Manifest), the workspace's part of agent's accepted state. The part
+// of session-home, whose paths are absolute, stays as it is. No attach of the agent runs meanwhile: the caller holds its task block.
+func SaveWorkspace(db *sql.DB, agent string, cur map[string]string) error {
+	next, err := baseline(db, agent)
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(next, func(p, _ string) bool { return !path.IsAbs(p) })
+	maps.Copy(next, cur)
+	return SaveBaseline(db, agent, next)
 }
 
 // ForgetBaseline drops a removed agent's baseline: a new agent of the same name starts from the empty workspace.

@@ -5,7 +5,7 @@ Every code an agent can see, from `internal/ops/codes.go` (ARCHITECTURE.md §5.6
 
 | Code | next | By | HTTP | Message | what (next) | Remedy | Notes |
 |---|---|---|---|---|---|---|---|
-| `INVALID_ARGS` | fix | gate, floor | 400 | {op} has an invalid argument: fix the field named in remedy. |  | fix | `field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:` |
+| `INVALID_ARGS` | fix | gate, floor, git | 400 | {op} has an invalid argument: fix the field named in remedy. |  | fix | `field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:`; git: a push with a branch at no commit, or with an object that no commit of its branches holds |
 | `UNKNOWN_OP` | stop | gate | 400 | This op does not exist or no agent may call it. |  | none | also any op no agent may call |
 | `TASK_ENDED` | stop | gate, cedar, floor, proxy, keys, git, forwarder | 409 | This task has ended. |  | none |  |
 | `NOT_FOUND_OR_NOT_OWNED` | stop | gate, cedar, floor, git | 404 | {op}: no such item among yours. |  | none | one path (§5.2); at receipt + 200 ms |

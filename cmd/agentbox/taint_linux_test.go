@@ -247,6 +247,24 @@ func TestTaintReviewListsAll(t *testing.T) {
 	}
 }
 
+// #910: the page of a tree that the human has read already names no control path, so the terminal has none to list again. It still asks
+// for their number, which is on the page, and the right one sends the digest as ever.
+func TestTaintReviewReadBefore(t *testing.T) {
+	stderrTo(t)
+	const part = "no file changed since the review that you read at 2026-12-24T08:30:00Z"
+	const again = "to see the whole page again, with all that you skipped: sudo agentbox taint review claude\n"
+	got := reviewBox(t, `{}`, []render.Part{{Name: part, Text: "== " + part + " ==\n" + again}})
+	out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview("claude", "", tty, tty) }, "2\n")
+	want := "\n== " + part + " ==\n" + again + "----------------------------------------\nworkspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" +
+		"changed control paths: 2; high-risk items: 1; content not shown: 1\ntainted branches: 0\nType the number of changed control paths to accept them: 2\npending " + reviewPending + ", expires"
+	if err != nil || !strings.Contains(out, want) {
+		t.Errorf("%v\n%s\nwant in it\n%s", err, out, want)
+	}
+	if want := []string{`{"op":"taint.review","subject":"claude"}`, `{"ackControlChanges":"` + reviewDigest + `","pend":true}`}; !slices.Equal(got(), want) {
+		t.Errorf("rootd got %q", got())
+	}
+}
+
 // #165: with a terminal on one side alone nobody can answer: the review stops nowhere, asks nothing, and ends as in a script.
 func TestTaintReviewHalfTerminal(t *testing.T) {
 	stderrTo(t)

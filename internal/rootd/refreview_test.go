@@ -550,6 +550,8 @@ add mode 0644, 4 bytes: %s/00000
 		}
 	}
 	v.hangUp()
+	mu.Lock() // the go-between still notes that the connection ended
+	defer mu.Unlock()
 	for call, limits := range map[string][2]int{"ref.blob": {1 << 20, 2 << 20}, "ref.files": {900 << 10, 1 << 20}, "ref.log": {900 << 10, 1 << 20}, "ref.open": {40, 1 << 20}} {
 		if n := most[call]; n <= limits[0] || n >= limits[1] {
 			t.Errorf("%s: the longest line has %d bytes, want %d to %d", call, n, limits[0], limits[1])

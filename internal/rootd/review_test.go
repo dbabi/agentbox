@@ -3,6 +3,7 @@ package rootd
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -37,17 +38,18 @@ import (
 )
 
 // reviewRig is an undoRig whose rootd asks the rig's own auditd about a taint on a socket, as on a box. A download has tainted
-// claude's workspace.
+// claude's workspace. Each agent's Go store is a dir of its own, which rootd empties itself: no proxy runs.
 type reviewRig struct {
 	*undoRig
-	full  atomic.Bool // the audit disk is
-	repos string      // agentbox-git's, none at the start (refreview_test.go)
-	marks *sql.DB     // and what it has of tainted pushes
+	full   atomic.Bool // the audit disk is
+	repos  string      // agentbox-git's, none at the start (refreview_test.go)
+	marks  *sql.DB     // and what it has of tainted pushes
+	reader uint32      // the uid of the person who reviews: not root's, which is no one person's (sinceRead)
 }
 
 func newReviewRig(t *testing.T) *reviewRig {
 	t.Helper()
-	r := &reviewRig{undoRig: newUndoRig(t)}
+	r := &reviewRig{undoRig: newUndoRig(t), reader: uint32(cmp.Or(os.Getuid(), 1))}
 	r.a.Avail = func() (uint64, error) {
 		if r.full.Load() {
 			return 1000, nil
@@ -62,8 +64,18 @@ func newReviewRig(t *testing.T) *reviewRig {
 	t.Cleanup(func() { l.Close() })
 	go r.a.Serve(l, audit.Producer{Name: "rootd", UID: uint32(os.Getuid())})
 	r.repos, r.marks = gitService(t, r.s.cfg.AuditSocket)
-	must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": undoWS, "source": "proxy:registry.npmjs.org:443"}))
+	stores := t.TempDir()
+	lower(t, &cacheOf, func(a accounts.Agent) string { return filepath.Join(stores, "store-"+a.Name) })
+	r.s.store = func(a accounts.Agent, _ uint64) error { return os.MkdirAll(cacheOf(a), 0o700) }
+	r.s.recreateCache = r.s.recreateCacheStore
+	r.taint(t)
 	return r
+}
+
+// taint is a download that taints claude's workspace.
+func (r *reviewRig) taint(t *testing.T) {
+	t.Helper()
+	must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": undoWS, "source": "proxy:registry.npmjs.org:443"}))
 }
 
 // reviewer is the client's end of one taint.review.
@@ -86,7 +98,7 @@ func (r *reviewRig) start(t *testing.T, subject string) *reviewer {
 	go func() {
 		defer close(v.ended)
 		defer srv.Close()
-		r.s.review(srv, peer{uid: uint32(os.Getuid()), gone: func(done <-chan struct{}) bool {
+		r.s.review(srv, peer{uid: r.reader, gone: func(done <-chan struct{}) bool {
 			select {
 			case <-v.gone:
 				return true
@@ -515,9 +527,14 @@ func TestReviewSubjects(t *testing.T) {
 	r.put(t, "a.txt", "one\n")
 	for subject, word := range map[string]string{"": "bad_subject", "Claude": "bad_subject", "claude ": "bad_subject", "workspace:claude": "bad_subject",
 		"workspace:claude#01": "bad_subject", "workspace:claude#0": "bad_subject", "ref:claude/app:refs/heads/main": "bad_subject", "snap:" + ids.New(ids.Snap): "bad_subject",
+		"session:" + ids.New(ids.Session): "bad_subject", "fact:claude/build": "bad_subject", "task:" + ids.New(ids.Task): "bad_subject",
 		"workspace:claude#1\n": "bad_subject", "workspace:claude#2": "no_agent"} {
 		var got string
-		if calls, records := r.did(func() { got = r.refused(t, subject) }); got != refusal(word, "") || calls != nil || records != nil {
+		detail := ""
+		if strings.HasPrefix(subject, "task:") { // #910: a model that read the text can't forget it
+			detail = "a task is never cleared, since its model still holds what it read. End it, then review the workspace of its agent"
+		}
+		if calls, records := r.did(func() { got = r.refused(t, subject) }); got != refusal(word, detail) || calls != nil || records != nil {
 			t.Errorf("%q: %s, btrfs %q, records %q", subject, got, calls, records)
 		}
 	}
@@ -1163,7 +1180,7 @@ func TestReviewTurn(t *testing.T) {
 }
 
 // #165: an earlier clear that rootd can't deny can still be signed, so no new review shows anything beside it, and its snapshot
-// stays.
+// stays. It stays too once the clear is denied, until the new review was read, which says what changed since then (#910).
 func TestReviewEarlierClear(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "a.txt", "one\n")
@@ -1178,8 +1195,8 @@ func TestReviewEarlierClear(t *testing.T) {
 	_, err = r.s.db.Exec(`DROP TRIGGER held`)
 	must(t, err)
 	r.review(t).hangUp()
-	if got := r.clears(t); !slices.Equal(got, []string{id + " denied"}) || r.left(t) != nothingLeft {
-		t.Errorf("once it can: clears %q, left %s", got, r.left(t))
+	if got := r.clears(t); !slices.Equal(got, []string{id + " denied"}) || r.left(t) != `1 rows, 1 subvolumes, block "", 0 reviews` || !slices.Equal(r.rowsOf(reviewKind), []string{v.head.Snapshot}) {
+		t.Errorf("once it can: clears %q, left %s, rows %q", got, r.left(t), r.rowsOf(reviewKind))
 	}
 
 	// nor does one that can't ask auditd which of the earlier snapshots was cleared
@@ -1283,7 +1300,7 @@ func TestReviewWhileClearRuns(t *testing.T) {
 }
 
 // #165: the clear that waits binds what the head says, and the laptop's renderer takes it. Its 15 minutes start at the answer.
-// The signed clear ends refused until #910 runs it, and auditd's ledger stays as it was.
+// Signed, it runs, and auditd's ledger changes in the workspace and its snapshot alone (#910).
 func TestReviewClear(t *testing.T) {
 	r := newReviewRig(t)
 	acct, _ := r.s.tasks.cfg.Accounts.Lookup("claude")
@@ -1338,7 +1355,7 @@ func TestReviewClear(t *testing.T) {
 	var tk, human, agent string
 	var size int
 	must(t, r.s.db.QueryRow(`SELECT task, human, agent, length(op) FROM pending WHERE id=?`, id).Scan(&tk, &human, &agent, &size))
-	me, _ := user.Current()
+	me, _ := user.LookupId(fmt.Sprint(r.reader))
 	if tk != "" || human != me.Username || agent != "claude" || p.Task != "" || !slices.Equal(p.Chain, []string{"human:" + me.Username}) || !maps.Equal(p.TaintEpochs, map[string]int64{undoWS: 11}) || size > 512<<10 {
 		t.Errorf("the row: task %q, human %q, agent %q, %d bytes, %+v", tk, human, agent, size, p.P)
 	}
@@ -1367,13 +1384,13 @@ delete old-name-000000
 		t.Errorf("the approval asks for %+v", d.Prompts)
 	}
 
-	if rep := r.approve(t, id); rep["ok"] == true {
+	if rep := r.approve(t, id); rep["state"] != "executed" {
 		t.Errorf("a signed clear: %v", rep)
 	}
-	var state, reason string
-	must(t, r.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&state, &reason))
-	if state != "refused" || reason != "EFFECT_FAILED" || r.taints(t) != before {
-		t.Errorf("a signed clear ended %s, %s; the ledger\n%s\nwas\n%s", state, reason, r.taints(t), before)
+	want11 := regexp.MustCompile(`(?m)^(`+undoWS+`|snap:`+h.Snapshot+`) 1 (11|1) .*$`).ReplaceAllStringFunc(before, func(l string) string { return strings.Fields(l)[0] + " cleared" })
+	after := regexp.MustCompile(`(?m)^(`+undoWS+`|snap:`+h.Snapshot+`) 0 (12|2) .*$`).ReplaceAllStringFunc(r.taints(t), func(l string) string { return strings.Fields(l)[0] + " cleared" })
+	if after != want11 || strings.Count(after, " cleared") != 2 {
+		t.Errorf("the ledger after the clear:\n%s\nwas\n%s", r.taints(t), before)
 	}
 }
 
@@ -1410,13 +1427,23 @@ func TestReviewClearOfMany(t *testing.T) {
 	r.shownFor(t, id)
 }
 
-// baseline makes the snapshot of a review of the workspace as it is now the base of the next one, as a clear of it does.
+// baseline makes the snapshot of a review of the workspace as it is now the base of the next one, by a clear of it. Then a download
+// taints the workspace again.
 func (r *reviewRig) baseline(t *testing.T) string {
 	t.Helper()
 	v := r.review(t)
-	pendingID(t, v.pend(v.head.ControlDigest))
-	r.ledger(t, `UPDATE taint SET tainted=0, cleared_at=1 WHERE subject=?`, "snap:"+v.head.Snapshot)
+	if rep := r.approve(t, pendingID(t, v.pend(v.head.ControlDigest))); rep["state"] != "executed" {
+		t.Fatalf("the clear: %v", rep)
+	}
+	r.taint(t)
 	return v.head.Snapshot
+}
+
+// forget makes each clear so far another human's: the next page has no part on what changed since its reader read the last one (#910).
+func (r *reviewRig) forget(t *testing.T) {
+	t.Helper()
+	_, err := r.s.db.Exec(`UPDATE pending SET human='another'`)
+	must(t, err)
 }
 
 // #165: nothing that a review can't show gets a plain yes: one small change that its page leaves out makes one high-risk item,
@@ -1446,6 +1473,7 @@ func TestReviewUnseen(t *testing.T) {
 	} {
 		for want, content := range []string{c.shown, c.hidden} {
 			r.put(t, c.rel, content)
+			r.forget(t)
 			v := r.review(t)
 			id := pendingID(t, v.pend(v.head.ControlDigest))
 			asks := []render.Prompt{{Label: "Type yes to approve", Want: "yes"}}
@@ -1537,6 +1565,7 @@ func TestReviewHostileText(t *testing.T) {
 	at := r.s.now()
 	r.s.now = func() time.Time { return at } // the approval's text has its last moment
 	plainPaths, want := look(harmless)
+	r.forget(t)
 	paths, got := look(same)
 
 	for name, s := range map[string]string{"the page": got.page, "the refusal": got.refusal, "the approval": strings.Join(got.doc.Text, "\n")} {

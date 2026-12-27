@@ -167,7 +167,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox os update-policy --policy delta` | A policy for nightly updates, which then need no signature of their own ([Generations and Updates](Generations-and-Updates.md#at-night)) |
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
 | `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
-| `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)). The clear itself isn't built yet |
+| `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)) |
 | `agentbox taint review ref:A/PROJECT:refs/heads/BRANCH` | The clear of the taint of one branch in an agent's repo on the box, as the review showed its commits ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). The clear itself isn't built yet |
 | `agentbox memory review --id FACT --release` | The release of a fact in shared memory from quarantine, so that agents can read it ([below](#review-the-facts-in-shared-memory)) |
 | `agentbox memory purge --id FACT` | The deletion of a fact's text from the box's databases, for good ([below](#purge-a-fact)) |
@@ -178,11 +178,16 @@ Other admin commands, such as `agentbox policy set`, `agentbox secret set` and `
 
 ## Review a tainted workspace
 
-**Status:** Built in part (milestone 8). You can review a workspace. The clear that a review asks for isn't built yet: a signed one ends `refused`, and the workspace stays tainted. Tests have run the review on btrfs snapshots, but not on an installed box ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+**Status:** Built (milestone 8) for workspaces ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). A tainted branch can't be cleared yet (issue #959).
 
-Untrusted content, such as a package that a task fetched, taints the agent's workspace ([Architecture](Architecture.md#taint)). `agentbox taint review` shows what changed in the workspace since your last clear, so you can decide whether to trust it again.
+Untrusted content, such as a package that a task fetched, taints the agent's workspace ([Architecture](Architecture.md#taint)). After that, almost everything that the agent's tasks ask for needs your signature. Two commands end that:
 
-The first review compares the workspace with an empty one, so it lists every file. What git keeps for itself in a repo is shorter: one line for its objects and its index, and a line for each branch, tag and log entry. Review early, while the workspace is small.
+- `agentbox taint review` on the box shows what changed in the workspace since your last clear, so you can decide whether to trust it again.
+- `agentbox approve` on your laptop signs the clear. The agent's next task then starts untainted.
+
+You need: SSH to the box as its admin, and an approver key on your laptop.
+
+The first review compares the workspace with an empty one, so it lists every file. What git keeps for itself in a repo is shorter: one line for its objects and its index, and a line for each branch, tag and log entry. Review early, while the workspace is small. Pick a time when no task of the agent is due, because a task that runs refuses the clear.
 
 On the box, with the agent's name in place of `claude`:
 
@@ -194,10 +199,34 @@ agentbox taint review claude
 2. The command shows what differs, a page at a time. Press Enter for the next page. Type `q` and press Enter for the next part. Do that again at the next stop to go to the end.
 3. If control paths changed, the command lists them again and asks for their number. You can't skip this list. Control paths are the files an agent CLI, an IDE or git reads as instructions or config, such as `CLAUDE.md` or a repo's `.git/config` ([Architecture](Architecture.md#interactive-sessions) lists them). Any other answer makes nothing pending.
 4. The command prints a pending id, which expires after 15 minutes. An approver signs it on the laptop with `agentbox approve`. The approval lists the changed paths, but not their content.
+5. The box clears the workspace ([below](#what-the-clear-does)). `agentbox approve` waits for it, 3 minutes at most, and prints `done: workspace:claude#3 is clean`, or why it isn't and what to do.
 
 A workspace without taint prints `workspace:claude#3 is clean: nothing to clear`. While a task or session of the agent runs, or an approved restore waits to run, the command refuses and names it.
 
 To leave without asking for a clear, press Ctrl+C, or Ctrl+D at the end of a page. The box then deletes the snapshot. It also does so if you don't answer within 2 hours. A new review of the same workspace ends an open one, and denies a clear that still waits.
+
+### What the clear does
+
+Right after your signature, the box checks that nothing changed since the review. Then it puts exactly the snapshot that you reviewed in the place of the workspace, and empties the agent's [Go module cache](Architecture.md#the-go-module-cache).
+
+**What refuses it.** The workspace then stays as it is, and tainted:
+
+- A task, an open session, a restore or an undo has the agent. The clear doesn't wait for its end, and doesn't stop it. End it yourself.
+- A file changed after the review, also if it was changed back.
+- Another clear or a restore of the workspace ran in between.
+- The egress proxy runs, but doesn't confirm that the Go module cache is empty. Check `systemctl status agentbox-proxy` on the box.
+
+Then run the review again. If you read the last one less than 24 hours ago, the new page starts with what changed since then. If no file changed, it says only that, and names the agent's tainted branches. You still type the number of changed control paths, if there are any, but their list isn't shown. To see the whole page again, for example a part that you skipped with `q`, run `sudo agentbox taint review claude`.
+
+**How long it lasts.** Until the workspace gets untrusted content again. A task that downloads a package or reads an issue taints it, and so does each session that you open with `agentbox attach`. The next review then shows only what changed since this clear.
+
+**Disk space.** The box keeps the snapshot of your last clear, to compare the next review with. So a file that a task deletes still takes its disk space until your next clear.
+
+**Three limits:**
+
+- A task can run between your review and your signature, and read untrusted content. If it changes no file, the clear runs and ends that taint too. None of that content is left then: the workspace is the one that you reviewed, and the Go module cache is empty.
+- A branch stays tainted, and the review names each one. A task that pushes to a repo with a branch of a tainted task gets tainted again, and its workspace with it. So have a task delete such a branch before the review. The name stays marked too: push the next work under a new one (issue #959).
+- The review says that a repo's list of staged files changed, but not what is on it. So have the first task after a clear run `git reset` before it commits (issue #964).
 
 ### How to read it
 
@@ -244,7 +273,9 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 
 A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. The text `\u{` itself shows as `\u{005C}u{`. A `!` before a path means that it has one of these. In the text of a file, a tab shows as `→`.
 
-The parts come in this order. One with nothing in it is left out, but the list of packages is always there. First come the parts to read closely:
+If you read a review of this workspace less than 24 hours ago and its clear didn't run, the page starts with what changed since then. The whole review follows it. The box knows you by your login on it, so people who share a login count as one. To get the whole review with nothing left out, run the command with `sudo`.
+
+The other parts come in this order. One with nothing in it is left out, but the list of packages is always there. First come the parts to read closely:
 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many high-risk items there are.
 2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same. A file that is `too large to compare` is listed in each review.
@@ -429,5 +460,5 @@ A phone passkey can approve only an agent's ask for an operation whose data chan
 
 ## Not built yet
 
-- The clear of a tainted workspace or branch (milestone 8). It will need a signature from your laptop.
+- The clear of a tainted branch (milestone 8, issue #959). It will need a signature from your laptop.
 - A run with a real tailnet, phones running Safari and Chrome, and a hardware security key as the approver key. They need the owner (issue #661).
