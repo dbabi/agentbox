@@ -63,15 +63,6 @@ func (w files) with(more ...files) files {
 	return w
 }
 
-// in is w with its files below dir.
-func (w files) in(dir string) files {
-	below := files{}
-	for rel, text := range w {
-		below[dir+"/"+rel] = text
-	}
-	return below
-}
-
 // digest is n bytes in base64, each of them c.
 func digest(c byte, n int) string {
 	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{c}, n))
