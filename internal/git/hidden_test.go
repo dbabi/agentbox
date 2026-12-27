@@ -119,7 +119,7 @@ func TestHookHiddenObjects(t *testing.T) {
 			if !strings.Contains(out, "ng refs/heads/agent/claude/x pre-receive hook declined") || !strings.Contains(out, "agentbox: pre-receive: the push holds "+hidden+", which is in no commit of its branches") {
 				t.Errorf("the push with it: %q", out)
 			}
-			if rec := denies(t, b, 1)[0]; !strings.Contains(out, "agentbox INVALID_ARGS: ") || rec["code"] != "INVALID_ARGS" || !strings.Contains(fmt.Sprint(rec["detail"]), hidden) {
+			if rec := denies(t, b, 1)[0]; !strings.Contains(out, "agentbox INVALID_ARGS: ") || rec["code"] != "INVALID_ARGS" || rec["by"] != "git" || !strings.Contains(fmt.Sprint(rec["detail"]), hidden) {
 				t.Errorf("its denial: %q, and the record %v", out, rec)
 			}
 			kept(t, repo, before, append([]string{hidden}, pack...)...)

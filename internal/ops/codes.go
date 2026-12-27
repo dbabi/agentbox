@@ -102,7 +102,6 @@ func cat(l ...[]What) []What {
 }
 
 var (
-	gateFloor = []string{"gate", "floor"}
 	floorOnly = []string{"floor"}
 	resolveBy = []string{"proxy", "keys", "git"} // rootd refuses names for each broker, and its DENY names the one (§9)
 	anyBy     = enforcers
