@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
-	"strings"
 
 	jsonv2 "github.com/go-json-experiment/json"
 )
@@ -71,20 +69,19 @@ type Manifest struct {
 	// Agents are the box's, by number, removed ones too: their numbers stand in the copies, and no later agent may get one.
 	Agents  []Agent  `json:"agents"`
 	Remotes []Remote `json:"remotes"`
-	// Audit is the audit chain's last record in the copies, and so its head.
-	Audit AuditHead `json:"audit"`
-	Parts []Part    `json:"parts"`
+	// Audit are the audit chains in the copies: the box's own, then that of the box it was imported from, and so on back.
+	Audit []Chain `json:"audit"`
+	Parts []Part  `json:"parts"`
 }
 
 // Agent is one agent of the box.
 type Agent struct {
-	N         int      `json:"n"`
-	Name      string   `json:"name"`
-	Active    bool     `json:"active"`
-	CreatedAt int64    `json:"createdAt"`
-	RetiredAt int64    `json:"retiredAt,omitempty"`
-	Disk      uint64   `json:"disk,omitempty"` // the limit that agent add was given, in bytes
-	Skills    []string `json:"skills,omitempty"`
+	N         int    `json:"n"`
+	Name      string `json:"name"`
+	Active    bool   `json:"active"`
+	CreatedAt int64  `json:"createdAt"`
+	RetiredAt int64  `json:"retiredAt,omitempty"`
+	Disk      uint64 `json:"disk,omitempty"` // the limit that agent add was given, in bytes
 }
 
 // Remote is one row of the box's remotes.
@@ -97,10 +94,11 @@ type Remote struct {
 	Visibility string `json:"visibility"`
 }
 
-// AuditHead names a record of an audit chain by its number and its hash.
-type AuditHead struct {
-	Seq  uint64 `json:"seq"`
-	Hash string `json:"hash"`
+// Chain is an audit chain: the number and the hash of its last record, and how many segments it has. They count from 1.
+type Chain struct {
+	Seq      uint64 `json:"seq"`
+	Hash     string `json:"hash"`
+	Segments int    `json:"segments"`
 }
 
 // Part is one stream of bytes in the file: a btrfs send of a workspace, of git/, state/ or memory/, or one audit segment.
@@ -110,10 +108,10 @@ type Part struct {
 	Pieces []string `json:"pieces"` // the SHA-256 of each 8 MiB, the last piece being what is left
 }
 
-// Workspace, Segment, Git, State and Memory are the parts' names.
+// Workspace, Segment, Git, State and Memory are the parts' names. A segment's has the place of its chain in Manifest.Audit.
 func Workspace(agent string) string { return "workspace/" + agent }
 
-func Segment(n uint64) string { return "audit/" + strconv.FormatUint(n, 10) }
+func Segment(chain, n int) string { return fmt.Sprintf("audit/%d/%d", chain, n) }
 
 const (
 	Git    = "git"
@@ -134,13 +132,6 @@ func (m *Manifest) Bytes() (n int64) {
 	return n
 }
 
-// Segment is the audit segment that p is, or false.
-func (p Part) Segment() (n uint64, ok bool) {
-	s, ok := strings.CutPrefix(p.Name, "audit/")
-	n, err := strconv.ParseUint(s, 10, 64)
-	return n, ok && err == nil && n > 0 && p.Name == Segment(n)
-}
-
 // Encode is m as the file has it, or an error if Parse wouldn't take it.
 func (m *Manifest) Encode() ([]byte, error) {
 	b, err := jsonv2.Marshal(m)
@@ -155,7 +146,7 @@ func (m *Manifest) Encode() ([]byte, error) {
 }
 
 // Parse reads a manifest and checks that it fits together: the parts are one workspace for each active agent, by number, then git,
-// state and memory, then the audit segments, each number after the one before. The names in it are the caller's to check.
+// state and memory, then the segments of each audit chain, all in order. The names in it are the caller's to check.
 func Parse(b []byte) (*Manifest, error) {
 	var m Manifest
 	if err := jsonv2.Unmarshal(b, &m, jsonv2.RejectUnknownMembers(true)); err != nil {
@@ -189,21 +180,22 @@ func Parse(b []byte) (*Manifest, error) {
 		ids[r.ID] = true
 	}
 	names = append(names, Git, State, Memory)
-	if len(m.Parts) <= len(names) {
-		return bad("%d parts, and there must be more than %d", len(m.Parts), len(names))
+	heads := map[string]bool{}
+	for i, c := range m.Audit {
+		if !isDigest(c.Hash) || heads[c.Hash] || c.Segments < 1 || c.Segments > len(m.Parts)-len(names) {
+			return bad("audit chain %d ends with %q and has %d segments", i, c.Hash, c.Segments)
+		}
+		heads[c.Hash] = true
+		for n := range c.Segments {
+			names = append(names, Segment(i, n+1))
+		}
 	}
-	seg := uint64(0)
+	if len(m.Audit) == 0 || len(m.Parts) != len(names) {
+		return bad("%d audit chains and %d parts, and there must be %d", len(m.Audit), len(m.Parts), len(names))
+	}
 	for i, p := range m.Parts {
-		if i < len(names) {
-			if p.Name != names[i] {
-				return bad("part %d is %q, not %q", i+1, p.Name, names[i])
-			}
-		} else {
-			n, ok := p.Segment()
-			if !ok || seg != 0 && n != seg+1 {
-				return bad("part %d is %q, not the next audit segment", i+1, p.Name)
-			}
-			seg = n
+		if p.Name != names[i] {
+			return bad("part %d is %q, not %q", i+1, p.Name, names[i])
 		}
 		if p.Bytes < 0 || int64(len(p.Pieces)) != (p.Bytes+piece-1)/piece {
 			return bad("part %s has %d bytes and %d pieces", p.Name, p.Bytes, len(p.Pieces))
@@ -213,9 +205,6 @@ func Parse(b []byte) (*Manifest, error) {
 				return bad("part %s has a piece %q", p.Name, h)
 			}
 		}
-	}
-	if !isDigest(m.Audit.Hash) {
-		return bad("the audit head has the hash %q", m.Audit.Hash)
 	}
 	return &m, nil
 }

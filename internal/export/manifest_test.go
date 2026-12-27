@@ -13,15 +13,16 @@ func part(name string, size int) Part {
 	return p
 }
 
-// whole is a manifest that Parse takes: two active agents, a removed one between them, a remote and two audit segments.
+// whole is a manifest that Parse takes: two active agents, a removed one between them, a remote, and the audit chains of this box and
+// of the one before it.
 func whole() Manifest {
 	return Manifest{V: 1, Release: "0.2.0", At: 1_800_000_000_000,
-		Agents: []Agent{{N: 1, Name: "claude", Active: true, CreatedAt: 1, Disk: 20 << 30, Skills: []string{"go"}},
+		Agents: []Agent{{N: 1, Name: "claude", Active: true, CreatedAt: 1, Disk: 20 << 30},
 			{N: 2, Name: "codex", CreatedAt: 2, RetiredAt: 3}, {N: 4, Name: "codex", Active: true, CreatedAt: 4}},
 		Remotes: []Remote{{ID: "origin", Project: "app", Agent: "codex", URL: "https://github.com/acme/app", NodeID: "R_1", Visibility: "private"}},
-		Audit:   AuditHead{Seq: 9, Hash: digest(nil)},
+		Audit:   []Chain{{Seq: 9, Hash: digest(nil), Segments: 2}, {Seq: 30, Hash: digest([]byte("older")), Segments: 1}},
 		Parts: []Part{part("workspace/claude", 10), part("workspace/codex", piece+1), part("git", 3), part("state", 0), part("memory", 1),
-			part("audit/7", 5), part("audit/8", 6)}}
+			part("audit/0/1", 5), part("audit/0/2", 6), part("audit/1/1", 7)}}
 }
 
 func TestManifest(t *testing.T) {
@@ -40,7 +41,7 @@ func TestManifest(t *testing.T) {
 	if a := got.Active(); len(a) != 2 || a[0].N != 1 || a[1].N != 4 || len(got.Agents) != 3 {
 		t.Errorf("active: %+v", a)
 	}
-	if n := got.Bytes(); n != 10+piece+1+3+0+1+5+6 {
+	if n := got.Bytes(); n != 10+piece+1+3+0+1+5+6+7 {
 		t.Errorf("bytes: %d", n)
 	}
 	for what, change := range map[string]func(*Manifest){
@@ -54,19 +55,23 @@ func TestManifest(t *testing.T) {
 		"no workspace":                func(m *Manifest) { m.Parts = m.Parts[1:] },
 		"workspaces the other way":    func(m *Manifest) { m.Parts[0], m.Parts[1] = m.Parts[1], m.Parts[0] },
 		"a part that nobody knows":    func(m *Manifest) { m.Parts[3].Name = "secrets" },
-		"no audit segment":            func(m *Manifest) { m.Parts = m.Parts[:5] },
-		"a segment left out":          func(m *Manifest) { m.Parts[6].Name = "audit/9" },
-		"a segment twice":             func(m *Manifest) { m.Parts[6].Name = "audit/7" },
-		"segment 0":                   func(m *Manifest) { m.Parts[5].Name, m.Parts[6].Name = "audit/0", "audit/1" },
-		"a segment's other spelling":  func(m *Manifest) { m.Parts[5].Name = "audit/07" },
-		"no segment number":           func(m *Manifest) { m.Parts[5].Name = "audit/" },
+		"no audit chain":              func(m *Manifest) { m.Audit, m.Parts = nil, m.Parts[:5] },
+		"a chain without segments":    func(m *Manifest) { m.Audit[1].Segments, m.Parts = 0, m.Parts[:7] },
+		"a chain twice":               func(m *Manifest) { m.Audit[1].Hash = m.Audit[0].Hash },
+		"a segment left out":          func(m *Manifest) { m.Parts[6].Name = "audit/0/3" },
+		"a segment twice":             func(m *Manifest) { m.Parts[6].Name = "audit/0/1" },
+		"a segment's other spelling":  func(m *Manifest) { m.Parts[5].Name = "audit/0/01" },
+		"a segment too few":           func(m *Manifest) { m.Parts = m.Parts[:7] },
+		"a segment too many":          func(m *Manifest) { m.Parts = append(m.Parts, part("audit/1/2", 1)) },
+		"segments below 0":            func(m *Manifest) { m.Audit[0].Segments = -1 },
+		"more segments than parts":    func(m *Manifest) { m.Audit[1].Segments = 1 << 62 },
 		"a piece too few":             func(m *Manifest) { m.Parts[1].Pieces = m.Parts[1].Pieces[:1] },
 		"a piece too many":            func(m *Manifest) { m.Parts[0].Bytes = 0 },
 		"a size below 0":              func(m *Manifest) { m.Parts[3].Bytes = -1 },
 		"the largest size":            func(m *Manifest) { m.Parts[0].Bytes = 1<<63 - 1 },
 		"a piece that is no hash":     func(m *Manifest) { m.Parts[0].Pieces[0] = strings.Repeat("G", 64) },
 		"a hash in capitals":          func(m *Manifest) { m.Parts[0].Pieces[0] = strings.ToUpper(m.Parts[0].Pieces[0]) },
-		"an audit head with no hash":  func(m *Manifest) { m.Audit.Hash = "" },
+		"an audit head with no hash":  func(m *Manifest) { m.Audit[0].Hash = "" },
 	} {
 		m := whole()
 		change(&m)
