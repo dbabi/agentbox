@@ -133,6 +133,7 @@ func TestTaintReview(t *testing.T) {
 reviewed snapshot snap_01KFMRX0000000000000000000, base snap_01KF4DS000000000000
   | 0000000 (cleared 2026-12-17T09:12:44Z)
 changed: 3 added, 2 changed, 1 deleted; content not shown: 1
+tainted branches: 0
 `
 	for _, p := range examplePage {
 		page += p.Text
@@ -140,6 +141,7 @@ changed: 3 added, 2 changed, 1 deleted; content not shown: 1
 	page += `----------------------------------------
 workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7
 changed control paths: 2; high-risk items: 1; content not shown: 1
+tainted branches: 0
 `
 	pending := `pending ` + reviewPending + `, expires 2026-12-24T10:15:00Z
 ` + reviewPending + ` waits for an approver's signature: on the laptop, run agentbox approve ` + reviewPending + "\n"
@@ -178,6 +180,58 @@ changed control paths: 2; high-risk items: 1; content not shown: 1
 		if err != nil || !strings.HasSuffix(string(out), pending) || !strings.Contains(string(out), "\nreviewed snapshot snap_01KFMRX0000000000000000000, base: the empty tree\n") {
 			t.Errorf("%q: %v\n%s", args, err, out)
 		}
+	}
+}
+
+// #956: the page of a branch names its commit where a workspace's has the snapshot, and how to look for that in one's own clone. The
+// one of a workspace says how many tainted branches its agent has, at both ends. No question is asked about a branch's control paths.
+func TestTaintReviewBranch(t *testing.T) {
+	errs := stderrTo(t)
+	const subject = "ref:claude/app:refs/heads/agent/claude/x"
+	oid, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	branch := `{"subject":"` + subject + `","snapshot":null,"oid":"` + oid + `","base":"` + base + `","baseClearedAt":null,"controlDigest":null,"gitMoves":null,"newObjects":null,"commits":4}`
+	parts := []render.Part{{Name: "commits", Text: "== commits: 1 ==\ncommit x\n"}}
+	const changed, counts = "changed: 3 added, 2 changed, 1 deleted; content not shown: 1", "changed control paths: 2; high-risk items: 1; content not shown: 1"
+	const snap = "reviewed snapshot snap_01KFMRX0000000000000000000, base snap_01KF4DS0000000000000000000 (cleared 2026-12-17T09:12:44Z)\n"
+	of, at := "branch "+subject+" at "+oid, subject+", commit "+oid+", epoch 7\n"+counts+"\n"
+	command := "\ngit branch -a --contains " + oid + "\n" // whole: no terminal of 80 columns breaks it
+	clone := "if your own clone has this commit on a branch that you trust, this branch holds nothing else:" + command
+	for fields, want := range map[string]struct{ head, foot string }{
+		branch: {of + ", base " + base + "\n" + changed + "\n" + clone, at},
+		strings.Replace(branch, `"base":"`+base+`"`, `"base":null`, 1): {of + ", base: the empty tree\n" + changed + "\n" + clone, at},
+		`{"branches":[{"subject":"` + subject + `","oid":"` + oid + `"}]}`: {snap + changed + "\ntainted branches: 1\n",
+			"workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + counts + "\ntainted branches: 1\n"},
+		`{"branches":null}`: {snap + changed + "\ntainted branches: unknown\n",
+			"workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + counts + "\ntainted branches: unknown\n"},
+	} {
+		got := reviewBox(t, fields, parts)
+		args := []string{"taint", "review", subject}
+		if want.foot != at {
+			args = []string{"taint", "review", "claude", "--ack-control-changes=" + reviewDigest}
+		}
+		out, err := stdout(t, func() error { return run(args) })
+		head, foot, _ := strings.Cut(strings.ReplaceAll(string(out), "\n  | ", ""), parts[0].Text)
+		if err != nil || strings.Contains(string(out), command) != (want.foot == at) || !strings.HasSuffix(head, "epoch 7\n"+want.head) || !strings.HasPrefix(foot, strings.Repeat("-", 40)+"\n"+want.foot+"pending "+reviewPending) {
+			t.Errorf("%s: %v\n%s\nwant\n%s...\n%s", fields, err, out, want.head, want.foot)
+		}
+		if sent := got(); len(sent) != 2 || sent[0] != `{"op":"taint.review","subject":"`+args[2]+`"}` {
+			t.Errorf("%s: rootd got %q", fields, sent)
+		}
+	}
+	if b, _ := os.ReadFile(errs); strings.Count(string(b), "agentbox: rootd is reading the branch, which can take minutes\n") != 2 {
+		t.Errorf("standard error:\n%s", b)
+	}
+
+	const clean, unread = subject + " is clean: nothing to clear\n", "it holds commits of a tainted push that nobody reviewed, so a push of it still asks for a signature: merge it into main, then review main\n"
+	for commits, want := range map[string]string{"0": clean, "3": clean + unread} {
+		fakeAdmin(t, `{"ok":true,"clean":true,"commits":`+commits+`,"subject":"`+subject+`"}`)
+		if out, err := stdout(t, func() error { return run([]string{"taint", "review", subject}) }); err != nil || string(out) != want {
+			t.Errorf("a clean branch with %s commits: %v, %s", commits, err, out)
+		}
+	}
+	got := fakeAdmin(t, `{"ok":true}`)
+	if err := run([]string{"taint", "review", subject, "--ack-control-changes=" + reviewDigest}); !errors.Is(err, errUsage) || len(got()) != 0 {
+		t.Errorf("a digest for a branch: %v, rootd got %q", err, got())
 	}
 }
 

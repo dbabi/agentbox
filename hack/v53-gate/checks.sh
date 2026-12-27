@@ -244,7 +244,7 @@ printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=o
 python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["Self"]["Tags"] = ["tag:agentbox"]; json.dump(m, open(sys.argv[1], "w"))' $TS/status.json
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 check "rootd with no launch, the pad log and the claim hold, and its own file.write; agentboxd with sh and the app other missing for Cedar; decide off" '
-  systemctl is-active -q agentbox-rootd.service agentboxd.service && ! systemctl show -P Environment agentbox-rootd.service | grep -q GATE_EFFECT && nomodel && norelay &&
+  systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service && ! systemctl show -P Environment agentbox-rootd.service | grep -q GATE_EFFECT && nomodel && norelay &&
   systemctl stop ntfy.service'
 chmod 0755 $G && chmod 0644 $G/probe.py $G/ks.py
 check "the agents: va (A), vb (B), vc for the asks, vi for the isolation runs, vu clean and vt tainted for the taint shape, vd for the decoded outcomes" '

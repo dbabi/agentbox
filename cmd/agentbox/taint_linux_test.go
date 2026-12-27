@@ -69,7 +69,7 @@ func TestTaintReviewAsks(t *testing.T) {
 	t.Setenv("PATH", "")
 	stderrTo(t)
 	const (
-		question = "changed control paths: 2; high-risk items: 1; content not shown: 1\nthe changed control paths again:\n" +
+		question = "changed control paths: 2; high-risk items: 1; content not shown: 1\ntainted branches: 0\nthe changed control paths again:\n" +
 			"add directory, mode 0755: .vscode/\nadd mode 0644, 20 bytes: .vscode/tasks.json\nType the number of changed control paths to accept them: "
 		pending = "pending " + reviewPending + ", expires 2026-12-24T10:15:00Z\n" + reviewPending +
 			" waits for an approver's signature: on the laptop, run agentbox approve " + reviewPending + "\n"
@@ -89,9 +89,10 @@ func TestTaintReviewAsks(t *testing.T) {
 		{"an empty answer", `{}`, "", "\n", question + "\n" + nothing, "", false},
 		{"the end of the input", `{}`, "", "\x04", question + nothing, "", false},
 		{"a closed terminal", `{}`, "", hangUp, question, "", false},
-		{"the digest", `{}`, reviewDigest, hangUp, "content not shown: 1\n" + pending, accepted, true},
-		{"no changed control path", `{"controlPaths":0,"controlDigest":""}`, "", hangUp, "content not shown: 1\n" + pending, `{"pend":true}`, true},
-		{"a digest for none", `{"controlPaths":0,"controlDigest":""}`, reviewDigest, hangUp, "content not shown: 1\n" + pending, accepted, true},
+		{"the digest", `{}`, reviewDigest, hangUp, "content not shown: 1\ntainted branches: 0\n" + pending, accepted, true},
+		{"no changed control path", `{"controlPaths":0,"controlDigest":""}`, "", hangUp, "content not shown: 1\ntainted branches: 0\n" + pending, `{"pend":true}`, true},
+		{"a branch", `{"oid":"` + strings.Repeat("a", 40) + `","controlDigest":null}`, "", hangUp, "content not shown: 1\n" + pending, `{"pend":true}`, true},
+		{"a digest for none", `{"controlPaths":0,"controlDigest":""}`, reviewDigest, hangUp, "content not shown: 1\ntainted branches: 0\n" + pending, accepted, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := reviewBox(t, c.fields, examplePage)
@@ -127,7 +128,7 @@ func TestTaintReviewPages(t *testing.T) {
 		{Name: "git logs", Text: "== git logs: 31 new lines ==\nlog: .git/logs/HEAD\n" + strings.Repeat("    a line\n", 30) + "    the last line\n"},
 	}
 	footer := "----------------------------------------\nworkspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" +
-		"changed control paths: 2; high-risk items: 1; content not shown: 1\n"
+		"changed control paths: 2; high-risk items: 1; content not shown: 1\ntainted branches: 0\n"
 	const next, end, page = "-- Enter: the next page. q, then Enter: the next part -- ", "-- Enter: the next page. q, then Enter: the end -- ", "-- Enter: the next page -- "
 	last := []string{"f219.txt", "the last line"}
 	for _, c := range []struct {
@@ -274,7 +275,7 @@ func TestTaintReviewHalfTerminal(t *testing.T) {
 			b, _ := os.ReadFile(file.Name())
 			shown = string(b)
 		}
-		if exitStatus(err) != 1 || strings.Contains(shown, " -- ") || !strings.HasSuffix(shown, "content not shown: 1\nnothing is pending: "+reviewAcks+"\n") {
+		if exitStatus(err) != 1 || strings.Contains(shown, " -- ") || !strings.HasSuffix(shown, "content not shown: 1\ntainted branches: 0\nnothing is pending: "+reviewAcks+"\n") {
 			t.Errorf("%s: %v\n%s", name, err, shown)
 		}
 		for _, p := range examplePage {

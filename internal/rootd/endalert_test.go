@@ -45,11 +45,11 @@ func (r *onfRig) live(t *testing.T, parent, boot any) string {
 // ends ends id's row with reason, as its stop does, and returns the alerts that queued, as "title: message".
 func (r *onfRig) ends(t *testing.T, id, reason string) []string {
 	t.Helper()
-	was := len(queued(t, r.s.db))
+	was := queued(t, r.s.db)
 	if n, err := r.s.tasks.end(id, "claude", reason, false); n != 1 || err != nil {
 		t.Fatalf("end %s: %d %v", reason, n, err)
 	}
-	return queued(t, r.s.db)[was:]
+	return slices.DeleteFunc(queued(t, r.s.db), func(a string) bool { return slices.Contains(was, a) })
 }
 
 // #136: the stop that ends a task with no parent queues one alert, in fixed words: the task's id and agent, how it
@@ -191,7 +191,8 @@ func TestEndAlertAcrossRestarts(t *testing.T) {
 // #136: a loop of short tasks can't flood the phone. At most alerts.task_ends_hour end alerts, 6 unless set, go out in
 // any hour. The one that reaches the limit says so, and the next one after it counts the ends that sent none, also those in
 // the same millisecond and one a full outbox had no room for. While ntfy is down, no more of them wait for it than go out
-// in an hour. A child's end is none of them.
+// in an hour. Those that went out, and that ntfy couldn't store (#936), keep none out: they give their place to it, the one
+// that went out longest ago first. A child's end is none of them.
 func TestEndAlertCap(t *testing.T) {
 	r := newEndRig(t)
 	const last = " No more of these alerts for now: at most %d go out in an hour, and agentbox task list shows every task."
@@ -230,7 +231,10 @@ func TestEndAlertCap(t *testing.T) {
 	check("a limit of 2", "", fmt.Sprintf(last, 2), "-")
 	os.WriteFile(r.budgets, []byte("alerts.task_ends_hour = 10\n"), 0o600)
 	check("a limit of 10 within that hour", fmt.Sprintf(none, 1), "")
-	for QueueAlert(r.s.db, "agentbox: ask from claude", "x") == nil {
+	for n := 0; QueueAlert(r.s.db, "agentbox: ask from claude", "x") == nil; n++ {
+		if n == alertMax {
+			t.Fatal("an outbox that never fills up")
+		}
 	}
 	check("a full outbox", "-")
 	if a := r.ends(t, r.live(t, r.live(t, nil, nil), nil), "completed"); len(a) != 0 {
@@ -243,8 +247,24 @@ func TestEndAlertCap(t *testing.T) {
 	check("ntfy down", "", fmt.Sprintf(last, 2), "-")
 	r.advance(5 * time.Hour)
 	check("ntfy down for hours", "-", "-")
+	r.s.db.Exec(`UPDATE alert_outbox SET unstored=1; INSERT INTO alert_outbox(title, msg, queued_at, unstored) VALUES('agentbox: t', 'x', 1, 1)`)
+	check("ntfy back, and it can't store them", fmt.Sprintf(none, 3), fmt.Sprintf(last, 2), "-")
+	if q := queued(t, r.s.db); len(q) != 3 || q[0] != "agentbox: t: x" || !strings.HasSuffix(q[2], fmt.Sprintf(last, 2)) {
+		t.Fatalf("queued %q, want the other alert and the last 2 ends", q)
+	}
+	os.WriteFile(r.budgets, []byte("alerts.task_ends_hour = 3\n"), 0o600)
+	r.s.db.Exec(`DELETE FROM alert_outbox WHERE unstored = 1; UPDATE alert_outbox SET unstored = 1000-id;
+		INSERT INTO alert_outbox(title, msg, queued_at, unstored) SELECT title, 'the oldest'||substr(msg, 31), 1, 1 FROM alert_outbox LIMIT 1`)
+	r.advance(2 * time.Hour)
+	q := queued(t, r.s.db)
+	check("three went out", fmt.Sprintf(none, 1))
+	if got := queued(t, r.s.db); len(q) != 3 || !strings.Contains(q[2], "the oldest") || len(got) != 3 || !slices.Equal(got[:2], q[:2]) {
+		t.Fatalf("queued %q, then %q, want the new one in place of the oldest", q, got)
+	}
+	os.WriteFile(r.budgets, []byte("alerts.task_ends_hour = 2\n"), 0o600)
 	r.s.db.Exec(`DELETE FROM alert_outbox`)
-	check("ntfy back", fmt.Sprintf(none, 3), fmt.Sprintf(last, 2))
+	r.advance(5 * time.Hour)
+	check("ntfy stores again", "", fmt.Sprintf(last, 2))
 	r.s.db.Exec(`DELETE FROM alert_outbox`)
 	r.advance(-24 * time.Hour)
 	check("the clock set back a day", "")

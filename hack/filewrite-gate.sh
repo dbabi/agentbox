@@ -81,7 +81,7 @@ mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=fw/web,ft/web,fz/site,fp1/web,fp2/web,fp3/web AGENTBOX_TEST_PAD_LOG=/var/lib/agentbox/.fw-pad.log\n' > $RS/agentbox-rootd.service.d/50-filewrite.conf &&
   printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-filewrite.conf &&
   ! systemctl show -P Environment agentbox-rootd.service | grep -q AGENTBOX_TEST_GATE_EFFECT &&
-  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service agentboxd.service &&
+  systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service &&
   for a in fw ft fz fp1 fp2 fp3; do $B agent list | grep -q "\"name\":\"$a\"" || $B agent add --name $a >/dev/null || exit 1; done &&
   for a in fw:web ft:web fz:site fp1:web fp2:web fp3:web; do m=$(app ${a%:*} ${a#*:}) && [ -n "$m" ] && [ -d /srv/app-$m ] && id app-$m >/dev/null || exit 1; done &&
   budget ask.agent_24h=100000 ask.agent_ops_24h=100000 &&

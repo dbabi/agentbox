@@ -205,12 +205,36 @@ func Say(tx *sql.Tx, task, executor string, said Said, tainted bool) (bool, erro
 		WHERE id = ? AND executor = ? AND state = ?`, said.encode(), tainted, time.Now().UnixMilli(), task, executor, Working))
 }
 
-// End ends task's row in state, one of the final ones, with reason (empty: none). The first end wins: false says that the
-// row was final already, or that there is none.
-func End(tx *sql.Tx, task, state, reason string) (bool, error) {
+// Ending is how a task ended: a final state of its row, and why (empty: no reason).
+type Ending struct{ State, Reason string }
+
+// openTree is ?1 and each task below it whose row is open, ?1 first, and nothing if ?1's own row isn't. It goes on below a row
+// that is final: an agentboxd from before #957 ended the rows one at a time, and may have left an open one there.
+const openTree = `WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id = ?1 AND ended_at IS NULL
+		UNION SELECT tasks.id FROM tree JOIN tasks ON parent_id = tree.id)
+	SELECT id FROM tree JOIN tasks USING(id) WHERE ended_at IS NULL ORDER BY id <> ?1`
+
+// End ends task's row, and in the same transaction every open row below it, at any depth: what ends a task ends the work that
+// it gave to others. Each row ends as ends says, and one that ends doesn't name as canceled, with reason parent_stopped. It
+// returns the tasks that it ended, task first. The first end wins: none says that task's row was final already, or that there
+// is none.
+func End(tx *sql.Tx, task string, ends map[string]Ending) ([]string, error) {
+	open, err := column(tx, openTree, task)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UnixMilli()
-	return one(tx.Exec(`UPDATE tasks SET state = ?, reason = nullif(?,''), updated_at = `+later("?")+`, ended_at = ? WHERE id = ? AND ended_at IS NULL`,
-		state, reason, now, now, task))
+	for _, id := range open {
+		e, ok := ends[id]
+		if !ok {
+			e = Ending{Canceled, "parent_stopped"}
+		}
+		if _, err := tx.Exec(`UPDATE tasks SET state = ?, reason = nullif(?,''), updated_at = `+later("?")+`, ended_at = ? WHERE id = ?`,
+			e.State, e.Reason, now, now, id); err != nil {
+			return nil, err
+		}
+	}
+	return open, nil
 }
 
 // Answered stores the result of the task that this transaction ended, and raises the row's taint if the task was tainted
@@ -239,9 +263,14 @@ func Stopped(tx *sql.Tx, task string) error {
 // Stops are the tasks with a result whose task.stop rootd hasn't answered.
 func Stops(db *sql.DB) ([]string, error) { return column(db, `SELECT task FROM stops`) }
 
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
 // column is the one column of query's rows.
-func column(db *sql.DB, query string) ([]string, error) {
-	rows, err := db.Query(query)
+func column(q querier, query string, args ...any) ([]string, error) {
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -275,9 +304,7 @@ func Children(db *sql.DB, task string) ([]Task, error) {
 }
 
 // states is the id, state and executor of each row that where finds.
-func states(q interface {
-	Query(string, ...any) (*sql.Rows, error)
-}, where string, args ...any) ([]Task, error) {
+func states(q querier, where string, args ...any) ([]Task, error) {
 	rows, err := q.Query(`SELECT id, state, coalesce(executor,'') FROM tasks WHERE `+where, args...)
 	if err != nil {
 		return nil, err

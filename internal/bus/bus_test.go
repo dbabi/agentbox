@@ -269,7 +269,7 @@ func TestStopsAndDrop(t *testing.T) {
 		write(func(tx *sql.Tx) error {
 			err := Insert(tx, Task{ID: id, Executor: "gt#1", OriginatorKind: "human", OriginatorID: "me", State: Working})
 			if err == nil && id != "open" {
-				if _, err = End(tx, id, Completed, ""); err == nil {
+				if _, err = End(tx, id, map[string]Ending{id: {State: Completed}}); err == nil {
 					err = Answered(tx, id, Result{Output: id}, false)
 				}
 			}

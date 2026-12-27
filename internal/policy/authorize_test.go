@@ -471,13 +471,16 @@ func TestSyntheticTask(t *testing.T) {
 	}
 }
 
-// TestCapability: a bus task's claim, update and cancel need the delegation capability for that task and its
-// executor, except a claim from the skills board; without one they miss. Other ops ignore a Delegation.
+// TestCapability: a bus task's claim and update need the delegation capability for that task and its executor, except a
+// claim from the skills board; without one they miss. Other ops ignore a Delegation. A cancel is one of them: it belongs to
+// the agent that sent the task, and misses for everybody else (#957).
 func TestCapability(t *testing.T) {
 	s := mustLoad(t, "")
 	c := cleanCtx(t, chain3)
 	own := task("task_own", map[string]any{"executor": agent("a"), "originatorAgent": agent("p")})
 	sent := task("task_sent", map[string]any{"executor": agent("o"), "originatorAgent": agent("a")})
+	others := task("task_others", map[string]any{"executor": agent("o"), "originatorAgent": agent("p")})
+	human := task("task_human", map[string]any{"executor": agent("a"), "originatorHuman": Ref{Type: "Human", ID: "boxadmin"}})
 	board := task("task_board", map[string]any{"skill": "go"})
 	cap := func(id, ex string) *Delegation { return &Delegation{Task: id, Executor: ex} }
 	for _, x := range []struct {
@@ -493,13 +496,16 @@ func TestCapability(t *testing.T) {
 		{"claim with another executor's", "bus.task.claim", own, cap("task_own", "o"), nil, Deny},
 		{"update", "bus.task.update", own, cap("task_own", "a"), nil, Run},
 		{"update with none", "bus.task.update", own, nil, nil, Deny},
-		{"cancel by the originator", "bus.task.cancel", sent, cap("task_sent", "o"), nil, Run},
-		{"cancel with none", "bus.task.cancel", sent, nil, nil, Deny},
-		{"cancel with the canceler as executor", "bus.task.cancel", sent, cap("task_sent", "a"), nil, Deny},
+		{"cancel by the originator", "bus.task.cancel", sent, nil, nil, Run},
+		{"cancel ignores one", "bus.task.cancel", sent, cap("task_x", "a"), nil, Run},
+		{"cancel by the executor", "bus.task.cancel", own, cap("task_own", "a"), nil, Deny},
+		{"cancel of another agent's task", "bus.task.cancel", others, nil, nil, Deny},
+		{"cancel of the agent's task that a person started", "bus.task.cancel", human, nil, nil, Deny},
+		{"cancel of a task that isn't there", "bus.task.cancel", task("task_none", nil), nil, nil, Deny},
 		{"a board claim", "bus.task.claim", board, nil, []string{"go"}, Run},
 		{"a board claim without the skill", "bus.task.claim", board, nil, []string{"rust"}, Deny},
 		{"a board update", "bus.task.update", board, nil, []string{"go"}, Deny},
-		{"a board cancel", "bus.task.cancel", board, cap("task_board", "a"), []string{"go"}, Deny},
+		{"a board cancel", "bus.task.cancel", board, nil, []string{"go"}, Deny},
 		{"get needs none", "bus.task.get", own, nil, nil, Run},
 		{"get ignores one", "bus.task.get", own, cap("task_x", "o"), nil, Run},
 	} {
