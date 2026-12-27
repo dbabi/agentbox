@@ -1788,9 +1788,9 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/image`, `internal/image/{build,pull}`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the offline builds of the task image and of an agent's own, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff that a file write's approval and a workspace review show | Built (milestones 7 and 8) |
 | `internal/gitdir` | The branches, `HEAD` and stash of a repo in a workspace, read without running git, for a workspace review | Built (milestone 8) |
-| `internal/depreport` | Which installed package each changed file belongs to, and the report of the changed packages that a workspace review shows, with rootd's strict reader of it | Built (milestone 8) |
-| `internal/depcheck`, `internal/depdiff` | The readers of the lockfiles of npm and Go and of what Python installers leave behind, and the comparison of the installed packages of two snapshots, which runs in a unit of its own | Built (milestone 8) |
-| `internal/treediff` | What changed between two trees, for the restore of a snapshot, a workspace review and the check of its packages | Built (milestones 7 and 8) |
+| `internal/depreport` | Which installed package each changed file belongs to, and the report of the changed packages that a workspace review shows, with the strict reader of it | Built (milestone 8) |
+| `internal/depcheck`, `internal/depdiff` | The readers of the lockfiles of npm and Go and of what Python installers leave behind, and `agentbox depcheck`, which compares the installed packages of two snapshots | Built (milestone 8) |
+| `internal/treediff` | What changed between two trees of files | Built (milestones 7 and 8) |
 | `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
