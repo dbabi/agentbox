@@ -816,9 +816,10 @@ func TestAskStatusReceipt(t *testing.T) {
 	}
 }
 
-// #26 (C-G7): a miss's reads, its live row, the remote or pending row it names and the live check of its DENY
+// #26 (C-G7): a miss's reads, its live row, its task's canary, the item it names and the live check of its DENY
 // record, come from rootd.db's read pool. A miss then waits on the one writer once, for its task_denials row, and not
-// behind every other request's commit for each read.
+// behind every other request's commit for each read. A git op's canary once came from the writer, which made one
+// repo.push miss in seven late on a slow disk (#623).
 func TestMissReadsUnlocked(t *testing.T) {
 	g := newGitRig(t)
 	tx, err := g.s.db.Begin()
@@ -835,16 +836,21 @@ func TestMissReadsUnlocked(t *testing.T) {
 		if !g.s.liveOf(g.task, "claude") {
 			bad = append(bad, "liveOf")
 		}
-		row, rep := g.s.liveTask(g.task, "claude", "repo.push")
-		if rep != nil || row.agent != "claude" {
-			bad = append(bad, "liveTask")
-		}
 		if _, ok := g.s.remote("origin", "claude"); !ok {
 			bad = append(bad, "remote")
 		}
-		for name, args := range map[string]map[string]any{"ask.status": {"id": ids.New(ids.Pending)}, "repo.push": {"remote": "nosuch"}} {
-			if d, _ := g.s.resolve(&bindCtx{row: row}, name, args)["denial"].(ops.Denial); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
-				bad = append(bad, name+" miss")
+		for name, args := range map[string]map[string]any{
+			"ask.status":        {"id": ids.New(ids.Pending)},
+			"repo.push":         {"remote": "nosuch", "ref": "refs/heads/agent/claude/x", "oid": strings.Repeat("a", 40)},
+			"gh.pr.comment":     {"remote": "nosuch", "number": 1, "body": "a"},
+			"app.restart":       {"app": "nosuch"},
+			"workspace.restore": {"id": ids.New(ids.Snap)},
+		} {
+			b, _ := json.Marshal(args)
+			r := runOp(g.s, request{Op: "task.op", Name: name, Task: g.task, Agent: "claude", Args: b})
+			cedar, digest, _ := parseCedar(name, r.Args, r.Cedar)
+			if d, _ := g.s.floorOp(r, time.Now(), cedar, digest, nil, nil)["denial"].(ops.Denial); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
+				bad = append(bad, name+": "+string(d.JSON()))
 			}
 		}
 		done <- bad

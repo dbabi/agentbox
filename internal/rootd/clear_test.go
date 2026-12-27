@@ -423,7 +423,10 @@ const hostileNames = "\x1b[2J/ghp_0123456789abcdefghijABCDEFGHIJ012345"
 // refusedWrite gives the live a.txt, and no copy of it, the time of a write that a full quota or disk refused.
 func (r *clearRig) refusedWrite(t *testing.T) {
 	t.Helper()
-	fi, err := os.Stat(filepath.Join(r.ws, "a.txt"))
+	f, err := os.Open(filepath.Join(r.ws, "a.txt")) // it stays open: a clear deletes it, and a copy would get its inode number
+	must(t, err)
+	t.Cleanup(func() { f.Close() })
+	fi, err := f.Stat()
 	must(t, err)
 	ino, was := fi.Sys().(*syscall.Stat_t).Ino, treediff.Stamp
 	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {

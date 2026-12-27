@@ -47,7 +47,7 @@ import (
 	"agentbox/internal/task"
 	"agentbox/internal/taskrun"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // Config is rootd's command line (agentbox rootd).
@@ -77,6 +77,7 @@ type Config struct {
 	AppHold        string        // AGENTBOX_TEST_APP_HOLD: while this file exists, an app op waits once it has its app's lock (test VMs only)
 	OSProtected    bool          // AGENTBOX_TEST_OS_PROTECTED: an OS change that root makes or a human plans may touch protected packages (osPlan; test VMs only)
 	PadLog         string        // AGENTBOX_TEST_PAD_LOG: each padded reply's op, code and receipt-to-send ms are appended here (test VMs only)
+	CommitDelay    time.Duration // AGENTBOX_TEST_COMMIT_DELAY: each commit to rootd.db takes this much longer, as on a slow disk (#623; test VMs only)
 	SweepInterval  time.Duration // the cache stores' nested-subvolume sweep and the CAS sweep (§4.1, §5.2: hourly); 0: an hour
 	Budgets        string        // budgets.toml; "" is budgets.Path
 	Shares         string        // the day shares rootd writes for keys; "" is budgets.SharesPath
@@ -217,6 +218,19 @@ func addColumn(db *sql.DB, table, col, decl string) error {
 	return tx.Commit()
 }
 
+// slowCommits makes each commit on db's one connection take d longer (Config.CommitDelay).
+func slowCommits(db *sql.DB, d time.Duration) error {
+	c, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Raw(func(dc any) error {
+		dc.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 { time.Sleep(d); return 0 })
+		return nil
+	})
+}
+
 // OpenReader opens a pool that only reads rootd.db, which OpenDB made. In WAL mode its reads don't wait for db's one
 // writer, so a read before a task op's receipt (budget.left, Cedar's context) or on a miss's way to its reply (the
 // live row, the item it names) doesn't queue behind another request's commit (#26, C-G7).
@@ -342,6 +356,11 @@ func Run(cfg Config) error {
 		return err
 	}
 	defer db.Close()
+	if cfg.CommitDelay > 0 {
+		if err := slowCommits(db, cfg.CommitDelay); err != nil {
+			return err
+		}
+	}
 	rdb, err := OpenReader(cfg.DB)
 	if err != nil {
 		return err

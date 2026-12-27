@@ -873,7 +873,12 @@ func (s *server) canaryScan(task string, o ops.Op, args map[string]any) reply {
 	for _, k := range o.FreeText {
 		out = append(out, str(args, k))
 	}
-	if c := s.canaryOf(task); canary.Scan([]byte(strings.Join(out, "\n")), c) {
+	c, err := s.canaryOf(task)
+	if err != nil {
+		log.Printf("%s task %s: its canary: %v", o.Name, task, err)
+		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
+	}
+	if canary.Scan([]byte(strings.Join(out, "\n")), c) {
 		name := o.Name
 		s.canaryHit(task, name)
 		return deny(ops.Deny(ops.ExfilCanary, "", ops.Slots{Op: name, By: "floor"}), "floor.canary")
