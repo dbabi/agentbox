@@ -160,6 +160,11 @@ type ctlReq struct {
 	NodeID  string          `json:"nodeId"` // gh.read: the remotes row's node id
 	N       int             `json:"n"`      // agent.retire: the removed agent's N
 	Reach   bool            `json:"reach"`  // repo.check: also reachesTainted for oid (§5.3)
+	Base    string          `json:"base"`   // ref.log: without what this commit reaches
+	From    string          `json:"from"`   // ref.files: the older commit, or none
+	To      string          `json:"to"`     // ref.files: the newer one
+	After   int             `json:"after"`  // ref.*: how many entries of a list rootd has
+	Limit   int             `json:"limit"`  // ref.log: how many commits it wants
 }
 
 func ok(kv ...any) map[string]any {
@@ -244,6 +249,8 @@ func (s *Server) Control(line []byte) map[string]any {
 		return s.reconcile(r)
 	case "gh.read":
 		return s.read(r)
+	case "ref.list", "ref.open", "ref.log", "ref.files", "ref.blob":
+		return s.refRead(r)
 	}
 	return bad(errors.New("unknown call"))
 }

@@ -1,0 +1,390 @@
+package gitdir
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Objects reads the commits, trees and blobs of a repo for a review, from a `git cat-file --batch` that its caller started: an
+// id goes in, and what the object holds comes out (#956). A task wrote those objects. One that isn't just as git writes it is an
+// error, never a shorter list, so a review can't leave out what it can't read.
+type Objects struct {
+	in   io.Writer
+	out  *bufio.Reader
+	left int64 // what the last answer still has to come, with the LF after the object
+	lost error // what git sent that is no answer: whatever follows could be any object's
+}
+
+// NewObjects reads from the git that reads ids from in and answers on out.
+func NewObjects(in io.Writer, out io.Reader) *Objects {
+	return &Objects{in: in, out: bufio.NewReaderSize(out, 64<<10)}
+}
+
+// open asks for the object id, which has to be of that kind, and is its size. The object itself is next on o.out.
+func (o *Objects) open(id, kind string) (int64, error) {
+	if !isID(id) {
+		return 0, fmt.Errorf("%q is no object's id", id)
+	}
+	if o.lost != nil {
+		return 0, o.lost
+	}
+	lose := func(err error) (int64, error) {
+		o.lost = fmt.Errorf("asked for %s: %w", id, err)
+		return 0, o.lost
+	}
+	if _, err := io.CopyN(io.Discard, o.out, o.left); err != nil {
+		return lose(err)
+	}
+	o.left = 0
+	if _, err := io.WriteString(o.in, id+"\n"); err != nil {
+		return lose(err)
+	}
+	line, err := o.out.ReadSlice('\n')
+	if err != nil {
+		return lose(err)
+	}
+	f := strings.Split(strings.TrimSuffix(string(line), "\n"), " ")
+	if len(f) == 2 && f[0] == id && f[1] == "missing" {
+		return 0, fmt.Errorf("%s is missing", id)
+	}
+	size := int64(-1)
+	if len(f) == 3 && f[0] == id {
+		if n, err := strconv.ParseInt(f[2], 10, 62); err == nil {
+			size = n
+		}
+	}
+	if size < 0 {
+		return lose(fmt.Errorf("git answered %q", line))
+	}
+	if o.left = size + 1; f[1] != kind {
+		return 0, fmt.Errorf("%s is a %q, not a %s", id, f[1], kind)
+	}
+	return size, nil
+}
+
+// body reads the object that was asked for last.
+type body struct{ o *Objects }
+
+func (b body) Read(p []byte) (int, error) {
+	if b.o.left <= 1 { // the LF
+		return 0, io.EOF
+	}
+	n, err := b.o.out.Read(p[:min(int64(len(p)), b.o.left-1)])
+	b.o.left -= int64(n)
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// Blob is the size of the blob id, and what reads it until the next object is asked for.
+func (o *Objects) Blob(id string) (int64, io.Reader, error) {
+	size, err := o.open(id, "blob")
+	return size, body{o}, err
+}
+
+// The most that a Commit holds of its texts, and of its parents. What is more is only counted.
+const (
+	MaxIdent   = 4 << 10
+	MaxMessage = 64 << 10
+	MaxParents = 1000
+)
+
+// Text is a text of a commit, or the start of one that is too long. Size is how many bytes all of it has.
+type Text struct {
+	Text string
+	Size int64
+}
+
+// Cut reports whether t lacks its end.
+func (t Text) Cut() bool { return t.Size > int64(len(t.Text)) }
+
+// Commit is what a commit object holds. Author and Committer are the whole lines after these words, with the time. Headers is
+// every other line above the message, each with its LF: git log shows none of them.
+type Commit struct {
+	Tree              string
+	Parents           []string // MaxParents of them at most
+	AllParents        int      // how many it has
+	Author, Committer Text
+	Headers, Message  Text
+}
+
+// Commit reads the commit id.
+func (o *Objects) Commit(id string) (Commit, error) {
+	var c Commit
+	if _, err := o.open(id, "commit"); err != nil {
+		return c, err
+	}
+	if err := o.commit(&c); err != nil {
+		return Commit{}, fmt.Errorf("commit %s: %w", id, err)
+	}
+	return c, nil
+}
+
+// header is the next line above a commit's message: its start, and the size of all of it. It is empty for the blank line that
+// ends the header, and at the end of an object that has no message.
+func (o *Objects) header() (string, int64, error) {
+	var line []byte
+	for size := int64(0); ; {
+		b, err := o.out.ReadSlice('\n')
+		if o.left -= int64(len(b)); o.left < 0 || err != nil && err != bufio.ErrBufferFull { // git's answer has another size than it says
+			o.lost = io.ErrUnexpectedEOF
+			return "", 0, o.lost
+		}
+		if err == nil {
+			b = b[:len(b)-1]
+		}
+		size += int64(len(b))
+		line = append(line, b[:min(len(b), MaxMessage-len(line))]...)
+		if err == nil {
+			if o.left == 0 && size > 0 { // its LF was the one after the object
+				return "", 0, errors.New("its header ends in the middle of a line")
+			}
+			return string(line), size, nil
+		}
+	}
+}
+
+func (o *Objects) commit(c *Commit) error {
+	line, size, err := o.header()
+	if err != nil {
+		return err
+	}
+	id, ok := strings.CutPrefix(line, "tree ")
+	if !ok || !isID(id) {
+		return errors.New("it doesn't start with its tree")
+	}
+	for c.Tree = id; ; c.AllParents++ {
+		if line, size, err = o.header(); err != nil {
+			return err
+		}
+		if id, ok = strings.CutPrefix(line, "parent "); !ok {
+			break
+		}
+		if !isID(id) {
+			return errors.New("a parent of it has no id")
+		}
+		if c.AllParents < MaxParents {
+			c.Parents = append(c.Parents, id)
+		}
+	}
+	for _, who := range []struct {
+		word string
+		to   *Text
+	}{{"author ", &c.Author}, {"committer ", &c.Committer}} {
+		text, ok := strings.CutPrefix(line, who.word)
+		if !ok {
+			return fmt.Errorf("it has no %swhere git puts one", who.word)
+		}
+		*who.to = Text{text[:min(len(text), MaxIdent)], size - int64(len(who.word))}
+		if line, size, err = o.header(); err != nil {
+			return err
+		}
+	}
+	var more []byte
+	for size > 0 {
+		c.Headers.Size += size + 1
+		more = append(more, line...)
+		more = append(more, '\n')
+		more = more[:min(len(more), MaxMessage)]
+		if line, size, err = o.header(); err != nil {
+			return err
+		}
+	}
+	c.Headers.Text = string(more)
+	if o.left == 0 { // the header is all of it
+		return nil
+	}
+	c.Message.Size = o.left - 1
+	b := make([]byte, min(c.Message.Size, MaxMessage))
+	if _, err := io.ReadFull(body{o}, b); err != nil {
+		return err
+	}
+	c.Message.Text = string(b)
+	return nil
+}
+
+var identTime = regexp.MustCompile(`^(.*>) (-?[0-9]{1,20} [+-][0-9]{4})$`)
+
+// Ident splits an author's or a committer's line into who it was and when, in seconds since 1970 and with the time zone. when is
+// empty for a line that git doesn't write so.
+func Ident(line string) (who, when string) {
+	if m := identTime.FindStringSubmatch(line); m != nil {
+		return m[1], m[2]
+	}
+	return line, ""
+}
+
+// The types of a tree's entries.
+const (
+	ModeType = 0o170000
+	ModeDir  = 0o040000
+	ModeFile = 0o100000
+	ModeLink = 0o120000
+	ModeRepo = 0o160000 // a submodule: the id is a commit's in another repo
+)
+
+// treeEntry is an entry of a tree. The zero one stands for none.
+type treeEntry struct {
+	mode     uint32
+	name, id string
+}
+
+func (e treeEntry) isDir() bool { return e.mode&ModeType == ModeDir }
+
+// key is what git sorts the entries of a tree by.
+func (e treeEntry) key() string {
+	if e.isDir() {
+		return e.name + "/"
+	}
+	return e.name
+}
+
+// tree is a tree object that is read entry by entry.
+type tree struct {
+	b    []byte // what is left of it
+	n    int    // an id's length in it
+	last string // the key of the entry before
+}
+
+// next is the next entry, or the zero one at the end.
+func (t *tree) next() (e treeEntry, err error) {
+	if len(t.b) == 0 {
+		return e, nil
+	}
+	bad := func(why string) (treeEntry, error) {
+		return treeEntry{}, fmt.Errorf("its entry after %q %s", t.last, why)
+	}
+	sp := bytes.IndexByte(t.b[:min(len(t.b), 7)], ' ')
+	mode, err := strconv.ParseUint(string(t.b[:max(sp, 0)]), 8, 32)
+	if err != nil || sp < 5 || t.b[0] == '0' {
+		return bad("has no mode that git writes")
+	}
+	e.mode = uint32(mode)
+	switch e.mode & ModeType {
+	case ModeDir, ModeFile, ModeLink, ModeRepo:
+	default:
+		return bad(fmt.Sprintf("has the mode %o, which git doesn't write", e.mode))
+	}
+	name, rest, nul := bytes.Cut(t.b[sp+1:], []byte{0})
+	if !nul || len(rest) < t.n {
+		return bad("is cut")
+	}
+	e.name, e.id, t.b = string(name), hex.EncodeToString(rest[:t.n]), rest[t.n:]
+	if e.name == "" || e.name == "." || e.name == ".." || strings.Contains(e.name, "/") {
+		return bad(fmt.Sprintf("has the name %q", e.name))
+	}
+	k := e.key()
+	if k <= t.last {
+		return bad(fmt.Sprintf("is %q: git sorts them, and has each once", k))
+	}
+	t.last = k
+	return e, nil
+}
+
+// Change is a path that two trees don't have alike: a file, a link or a submodule, or a directory whose name no other path
+// shows. A tree that lacks it has the mode 0 and no id.
+type Change struct {
+	Path             string
+	OldMode, NewMode uint32
+	OldID, NewID     string
+}
+
+const (
+	maxTrees = 64 << 20 // what a comparison holds of trees at once
+	maxDepth = 2048     // git's own bound on directories in each other (core.maxTreeDepth)
+)
+
+// Changes gives visit each path that the trees old and new don't have alike, sorted by path. An empty id is no tree, so all of
+// the other one's paths are new or gone. It reads a directory only if it differs, and a renamed file is one gone and one new.
+// An error of visit's ends it.
+func (o *Objects) Changes(old, new string, visit func(Change) error) error {
+	return o.changes("", [2]treeEntry{{mode: ModeDir, id: old}, {mode: ModeDir, id: new}}, 0, maxTrees, visit)
+}
+
+// changes compares one directory. dir is its path with a "/" after it, and depth is how many it is in.
+func (o *Objects) changes(dir string, dirs [2]treeEntry, depth, room int, visit func(Change) error) error {
+	old, new := dirs[0], dirs[1]
+	if depth > maxDepth {
+		return fmt.Errorf("directories are more than %d deep in each other", maxDepth)
+	}
+	var trees [2]tree
+	if old.id != new.id {
+		for i, d := range dirs {
+			if d.id == "" {
+				continue
+			}
+			size, err := o.open(d.id, "tree")
+			if err != nil {
+				return err
+			}
+			if size > int64(room) {
+				return fmt.Errorf("the trees of its directories take over %d MiB", maxTrees>>20)
+			}
+			room -= int(size)
+			trees[i] = tree{b: make([]byte, size), n: len(d.id) / 2}
+			if _, err := io.ReadFull(body{o}, trees[i].b); err != nil {
+				return fmt.Errorf("tree %s: %w", d.id, err)
+			}
+		}
+	}
+	own := old.mode != new.mode
+	if one := old.id == "" || new.id == ""; one { // the paths in it have its name, if there are any
+		own = old.mode|new.mode != ModeDir || len(trees[0].b)+len(trees[1].b) == 0
+	}
+	if own && depth > 0 {
+		if err := visit(Change{strings.TrimSuffix(dir, "/"), old.mode, new.mode, old.id, new.id}); err != nil {
+			return err
+		}
+	}
+	var at [2]treeEntry
+	step := func(i int) (err error) {
+		if at[i], err = trees[i].next(); err != nil {
+			err = fmt.Errorf("tree %s: %w", dirs[i].id, err)
+		}
+		return err
+	}
+	if err := errors.Join(step(0), step(1)); err != nil {
+		return err
+	}
+	for at[0].name != "" || at[1].name != "" {
+		pair := at // the entries of one name and kind
+		switch k := [2]string{at[0].key(), at[1].key()}; {
+		case at[1].name == "" || at[0].name != "" && k[0] < k[1]:
+			pair[1] = treeEntry{}
+		case at[0].name == "" || k[1] < k[0]:
+			pair[0] = treeEntry{}
+		}
+		for i, e := range pair {
+			if e.name != "" {
+				if err := step(i); err != nil {
+					return err
+				}
+			}
+		}
+		if pair[0] == pair[1] {
+			continue
+		}
+		p := dir + pair[0].name
+		if pair[0].name == "" {
+			p = dir + pair[1].name
+		}
+		var err error
+		if pair[0].isDir() || pair[1].isDir() {
+			err = o.changes(p+"/", pair, depth+1, room, visit)
+		} else {
+			err = visit(Change{p, pair[0].mode, pair[1].mode, pair[0].id, pair[1].id})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
