@@ -610,7 +610,10 @@ func TestClearRechecks(t *testing.T) {
 		}},
 	}
 	for i, f := range facts {
-		for _, all := range []bool{false, true} {
+		for _, all := range []bool{false, true} { // one of each rank with all that come later wrong too
+			if all && i > 0 && facts[i-1].rank == f.rank {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%v", f.name, all), func(t *testing.T) {
 				r := newClearRig(t)
 				id, snap := r.waits(t)
@@ -1682,6 +1685,7 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 		r.put(t, p, fake)
 	}
 	must(t, os.Symlink(name, filepath.Join(r.ws, "link")))
+	r.put(t, ".git/FETCH_HEAD", strings.Repeat("a", 40)+"\t\t"+strings.ReplaceAll(name, "\n", " ")+"\n")
 	v := r.review(t)
 	pendingID(t, v.pend(v.head.ControlDigest))
 	heading, rest, _ := strings.Cut(v.page, "\n")
@@ -1704,7 +1708,7 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 			t.Errorf("a line that the page doesn't have: %q", l)
 		}
 	}
-	if n < 20 || !strings.Contains(since, "\npackage, ") {
+	if n < 20 || !strings.Contains(since, "\npackage, ") || !strings.Contains(since, "\nlog: .git/FETCH_HEAD\n") {
 		t.Errorf("%d lines:\n%s", n, since)
 	}
 
