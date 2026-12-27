@@ -96,7 +96,7 @@ func TestTaintReviewAsks(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := reviewBox(t, c.fields, examplePage)
-			out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, c.ack, tty, tty) }, c.number)
+			out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, 0, c.ack, tty, tty) }, c.number)
 			if !strings.HasSuffix(out, c.end) || (err == nil) != c.ok || err != nil && exitStatus(err) != 1 {
 				t.Errorf("%v\n%s\nwant the end\n%s", err, out, c.end)
 			}
@@ -145,7 +145,7 @@ func TestTaintReviewPages(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reviewBox(t, `{}`, parts)
-			out, err := onTerminal(t, 24, cols, func(tty *os.File) error { return taintReview([]string{"claude"}, "", tty, tty) }, "2\n", c.pages...)
+			out, err := onTerminal(t, 24, cols, func(tty *os.File) error { return taintReview([]string{"claude"}, 0, "", tty, tty) }, "2\n", c.pages...)
 			again := footer + c.left + "the changed control paths again:\nadd directory, mode 0755: .vscode/\nadd mode 0644, 20 bytes: .vscode/FAKE"
 			if out := strings.NewReplacer(end+"\n", "", end+"q\n", "", page+"\n", "", page+"q\n", "").Replace(out); err != nil || !strings.Contains(out, again) {
 				t.Errorf("%v\n%s", err, out)
@@ -196,7 +196,7 @@ func TestTaintReviewInputEnds(t *testing.T) {
 		{"without a part", 4, nil, []string{ctrlD}},
 	} {
 		got := reviewBox(t, `{}`, c.parts)
-		out, err := onTerminal(t, c.rows, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, reviewDigest, tty, tty) }, "", c.pages...)
+		out, err := onTerminal(t, c.rows, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, 0, reviewDigest, tty, tty) }, "", c.pages...)
 		if exitStatus(err) != 1 || !strings.HasSuffix(out, "\nnothing is pending: the input ended before the review did\n") || !slices.Equal(got(), []string{`{"op":"taint.review","subject":"claude"}`}) {
 			t.Errorf("%s: %v, rootd got %q\n%s", c.name, err, got(), out)
 		}
@@ -224,7 +224,7 @@ func TestTaintReviewAllOnTerminal(t *testing.T) {
 			append(slices.Clone(reviews), `{"ackControlChanges":"`+reviewDigest+`","pend":true}`, `{"pend":true}`)},
 	} {
 		got := allBox(t, nil, nil)
-		out, err := onTerminal(t, 10, 100, func(tty *os.File) error { return taintReview([]string{x, "claude"}, "", tty, tty) }, c.number, c.pages...)
+		out, err := onTerminal(t, 10, 100, func(tty *os.File) error { return taintReview([]string{x, "claude"}, 0, "", tty, tty) }, c.number, c.pages...)
 		if (err == nil) != (len(c.sent) == 4) || err != nil && exitStatus(err) != 1 || !strings.HasSuffix(out, c.end) || !slices.Equal(got(), c.sent) {
 			t.Errorf("%s: %v, rootd got %q\n%s", c.name, err, got(), out)
 		}
@@ -271,7 +271,7 @@ func TestTaintReviewListsAll(t *testing.T) {
 		list += fmt.Sprintf("add mode 0644, 5 bytes: .vscode/%02d.json\n", i)
 	}
 	reviewBox(t, `{"controlPaths":60}`, []render.Part{{Name: "changed control paths", Text: "== changed control paths: 60 ==\n" + list + "digest: " + reviewDigest + "\n"}})
-	out, err := onTerminal(t, 24, 80, func(tty *os.File) error { return taintReview([]string{"claude"}, "", tty, tty) }, "60\n", slices.Repeat([]string{"q\n"}, 9)...)
+	out, err := onTerminal(t, 24, 80, func(tty *os.File) error { return taintReview([]string{"claude"}, 0, "", tty, tty) }, "60\n", slices.Repeat([]string{"q\n"}, 9)...)
 	_, again, _ := strings.Cut(out, "the changed control paths again:\n")
 	if got := strings.ReplaceAll(again, "-- Enter: the next page -- q\n", ""); err != nil || !strings.HasPrefix(got, list+"Type the number of changed control paths to accept them: 60\n") {
 		t.Errorf("%v\n%s", err, out)
@@ -285,7 +285,7 @@ func TestTaintReviewReadBefore(t *testing.T) {
 	const part = "no file changed since the review that you read at 2026-12-24T08:30:00Z"
 	const again = "to see the whole page again, with all that you skipped: sudo agentbox taint review claude\n"
 	got := reviewBox(t, `{}`, []render.Part{{Name: part, Text: "== " + part + " ==\n" + again}})
-	out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, "", tty, tty) }, "2\n")
+	out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, 0, "", tty, tty) }, "2\n")
 	want := "\n== " + part + " ==\n" + again + "----------------------------------------\nworkspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" +
 		"changed control paths: 2; high-risk items: 1; content not shown: 1\ntainted branches: 0\nType the number of changed control paths to accept them: 2\npending " + reviewPending + ", expires"
 	if err != nil || !strings.Contains(out, want) {
@@ -318,7 +318,7 @@ func TestTaintReviewHalfTerminal(t *testing.T) {
 		shown, err := onTerminal(t, 10, 100, func(tty *os.File) error {
 			in, out := sides(tty)
 			toFile = out == file
-			return taintReview([]string{"claude"}, "", in, out)
+			return taintReview([]string{"claude"}, 0, "", in, out)
 		}, hangUp)
 		if toFile {
 			b, _ := os.ReadFile(file.Name())
