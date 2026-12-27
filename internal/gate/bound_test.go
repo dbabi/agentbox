@@ -566,45 +566,57 @@ func TestBoundSlow(t *testing.T) {
 }
 
 // #958, #961: a purge has the store for itself, here for 15 s. A list or a call about another fact gives up after 10 s, as it does
-// where there are no bound facts, and doesn't go on with a note that it couldn't put into quarantine. A second purge waits for its turn.
+// where there are no bound facts, and doesn't go on with a note that it couldn't put into quarantine. A second purge waits for its
+// turn. The purge begins before the calls, or while they wait for auditd.
 func TestBoundBusy(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newMemRig(t)
-		first, notes := r.put(t), map[string]memory.Fact{}
-		for _, call := range []string{"memory.list", "memory.get", "memory.release", "memory.reject", "memory.purge"} {
-			notes[call] = r.put(t, bound, func(f *memory.Fact) { f.State = memory.Active })
-		}
-		r.s.TaintSubject = func(subject string) ([]byte, error) {
-			return fmt.Appendf(nil, `{"ok":true,"subject":{"subject":%q,"tainted":false,"epoch":%d}}`, subject, notes["memory.get"].BoundEpoch+1), nil
-		}
-		in := make(chan struct{})
-		r.s.memory.Hold = sync.OnceFunc(func() { close(in); time.Sleep(15 * time.Second) })
-		purged := make(chan string, 1)
-		go func() { purged <- refused(r.human(t, "memory.purge", decision(first))) }()
-		<-in
-		var calls sync.WaitGroup
-		for call, note := range notes {
-			args, want, start := decision(note), "gate_unavailable: agentboxd doesn't answer; try again after 10s", time.Now()
-			switch call {
-			case "memory.list":
-				args = nil
-			case "memory.purge":
-				want = "ok after 15s"
-			}
-			calls.Go(func() {
-				if got := fmt.Sprint(refused(r.human(t, call, args)), " after ", time.Since(start)); got != want {
-					t.Errorf("%s: %s, want %s", call, got, want)
+	for _, first := range []string{"the purge", "the calls"} {
+		t.Run(first+" first", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newMemRig(t)
+				other, notes := r.put(t), map[string]memory.Fact{}
+				for _, call := range []string{"memory.list", "memory.get", "memory.release", "memory.reject", "memory.purge"} {
+					notes[call] = r.put(t, bound, func(f *memory.Fact) { f.State = memory.Active })
+				}
+				in, purged := make(chan struct{}), make(chan string, 1)
+				r.s.TaintSubject = func(subject string) ([]byte, error) {
+					<-in
+					return fmt.Appendf(nil, `{"ok":true,"subject":{"subject":%q,"tainted":false,"epoch":%d}}`, subject, notes["memory.get"].BoundEpoch+1), nil
+				}
+				r.s.memory.Hold = sync.OnceFunc(func() { close(in); time.Sleep(15 * time.Second) })
+				purge := func() { purged <- refused(r.human(t, "memory.purge", decision(other))) }
+				if first == "the purge" {
+					go purge()
+					<-in
+				}
+				var calls sync.WaitGroup
+				for call, note := range notes {
+					args, want, start := decision(note), "gate_unavailable: agentboxd doesn't answer; try again after 10s", time.Now()
+					switch call {
+					case "memory.list":
+						args = nil
+					case "memory.purge":
+						want = "ok after 15s"
+					}
+					calls.Go(func() {
+						if got := fmt.Sprint(refused(r.human(t, call, args)), " after ", time.Since(start)); got != want {
+							t.Errorf("%s: %s, want %s", call, got, want)
+						}
+					})
+				}
+				if first == "the calls" {
+					synctest.Wait()
+					go purge()
+				}
+				calls.Wait()
+				if got := <-purged; got != "ok" {
+					t.Errorf("the first purge: %s", got)
+				}
+				if page, _ := r.human(t, "memory.get", decision(notes["memory.get"]))["fact"].(map[string]any); page["state"] != memory.Quarantined {
+					t.Errorf("a look at the note once the store is free: %v", page)
 				}
 			})
-		}
-		calls.Wait()
-		if got := <-purged; got != "ok" {
-			t.Errorf("the first purge: %s", got)
-		}
-		if page, _ := r.human(t, "memory.get", decision(notes["memory.get"]))["fact"].(map[string]any); page["state"] != memory.Quarantined {
-			t.Errorf("a look at the note once the store is free: %v", page)
-		}
-	})
+		})
+	}
 }
 
 // #958, #961: rootd gets no answer to a decision when agentboxd takes over a minute, or when rootd itself starts anew. It has hung up

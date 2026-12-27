@@ -128,7 +128,7 @@ func (s *Server) endBindings(active bool, id string, now time.Time) (epochs map[
 	start := time.Now()
 	for _, w := range workspaces {
 		if active && time.Since(start) > factWait {
-			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: auditd took over %v for those before", w, factWait)
+			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: those before took over %v", w, factWait)
 		}
 		var line []byte
 		if err = errors.New("no way to ask"); s.TaintSubject != nil {
