@@ -260,7 +260,7 @@ for v in proxy keys git; do
 done
 systemctl daemon-reload
 check "agentboxd with AGENTBOX_TEST_CLI=sh, and the three broker stand-ins" 'systemctl restart agentboxd.service && systemctl start agentbox-proxy-stub agentbox-keys-stub agentbox-git-stub &&
-  systemctl is-active -q agentboxd agentbox-proxy-stub agentbox-keys-stub agentbox-git-stub'
+  systemctl is-active -q agentboxd && systemctl is-active -q agentbox-proxy-stub && systemctl is-active -q agentbox-keys-stub && systemctl is-active -q agentbox-git-stub'
 
 # --- a first task: the container's shape ---
 echo 'id -u > /workspace/t1.uid; ls /sys/class/net > /workspace/t1.net

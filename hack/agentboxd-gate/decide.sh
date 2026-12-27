@@ -291,7 +291,7 @@ reboot)
 LOOPS=$(cd /etc/systemd/system/multi-user.target.wants && echo gate-busy@*.service)
 n=$(alerts decide_slow)
 check "after a reboot both loops run, from before agentboxd's start, and no CPU idles" '
-  systemctl is-active $LOOPS $U && [ "$(echo $LOOPS | wc -w)" = 2 ] && i=$(idling 5) && echo "idle $i%" && [ "$i" -le 1 ] && for l in $LOOPS; do
+  [ "$(systemctl is-active $LOOPS $U | sort -u)" = active ] && [ "$(echo $LOOPS | wc -w)" = 2 ] && i=$(idling 5) && echo "idle $i%" && [ "$i" -le 1 ] && for l in $LOOPS; do
   [ "$(systemctl show -P ActiveEnterTimestampMonotonic $l)" -lt "$(systemctl show -P ExecMainStartTimestampMonotonic $U)" ] || exit 1; done'
 check "  ... and 200 s on decide is on, with no ALERT" 'sleep 200; still'
 note "^  (state|speed): "

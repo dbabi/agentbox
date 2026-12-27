@@ -8,6 +8,8 @@ CM=/var/lib/agentbox/.app-gate-crashed # the crash hook's marker, CM-<point>: ro
 # the planted base system.info lists: no build runs before #748, so its archive is never read
 BASE=registry.gate.test/app/base@sha256:$(printf gatebase | sha256sum | cut -c1-64) CFG=sha256:$(printf gatecfg | sha256sum | cut -c1-64)
 mkdir -p $G
+# while the disk is busy, journald can be a second behind: this first waits until it has all that was logged (#878)
+journalctl() { command journalctl --sync; command journalctl "$@"; }
 # sq SQL ARGS...: the first column of the first row of rootd.db, read-only
 sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None or r[0] is None else r[0])' $DB "$@"; }
 # bnd ID KEY: the bound KEY of row ID's P, as JSON

@@ -498,7 +498,7 @@ printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_GATE_EFFE
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-phone.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
 check "#25 rootd runs the test file.write effect, starts tasks with no launch and holds its runner on request, on the stand-in's ready phone path" '
-  systemctl is-active -q agentbox-rootd agentboxd && [ "$(state)" = "ready " ]'
+  systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd && [ "$(state)" = "ready " ]'
 # GP, a throwaway approver whose SSH signatures the stage makes on the box, as the laptop would
 ssh-keygen -q -t ed25519 -N "" -C phone-gate-gp -f $G/gp < /dev/null
 check "#25 root adds approver $GP with a throwaway key" '$A approver add --name $GP --pub "$(cat $G/gp.pub)" | grep -qF "\"ok\":true"'
@@ -658,7 +658,7 @@ mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n' > $RS/agentbox-rootd.service.d/50-undo.conf
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-undo.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
-check "#360 rootd starts tasks with no launch, on the stand-in's ready phone path" 'systemctl is-active -q agentbox-rootd agentboxd && [ "$(state)" = "ready " ]'
+check "#360 rootd starts tasks with no launch, on the stand-in's ready phone path" 'systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd && [ "$(state)" = "ready " ]'
 ssh-keygen -q -t ed25519 -N "" -C phone-gate-gu -f $G/gu < /dev/null
 check "#360 root adds approver $GU with a throwaway key" '$A approver add --name $GU --pub "$(cat $G/gu.pub)" | grep -qF "\"ok\":true"'
 # sshsig ID: GU's SSHSIG over row ID's H, as ssh-keygen -Y sign makes it on the laptop, through pending approve's stdin.
