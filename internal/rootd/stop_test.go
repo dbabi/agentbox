@@ -435,6 +435,194 @@ func TestResumeStopsOrphans(t *testing.T) {
 	}
 }
 
+// #1031: a stop is ok only once each task below has stopped too. Here the end of the middle one of three fails, or the read of
+// what runs below it. Asked again, the stop goes on with what is left and stops no ended task again. So does rootd's next
+// start, which tries until nothing is left.
+func TestStopBelow(t *testing.T) {
+	old := againEvery
+	againEvery = 10 * time.Millisecond
+	t.Cleanup(func() { againEvery = old })
+	exec := func(t *testing.T, r *rig, q string) {
+		t.Helper()
+		if _, err := r.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name       string
+		fail       func(t *testing.T, r *rig, mid string)
+		heal       string
+		below, why string // what the first answer says, with MID for the middle task, and how the three have ended by then
+	}{
+		{"the end of the middle one", func(t *testing.T, r *rig, mid string) {
+			exec(t, r, `CREATE TRIGGER no BEFORE UPDATE OF ended_at ON task_registry WHEN NEW.task='`+mid+`' BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+		}, `DROP TRIGGER no`, "MID: registry", "canceled  parent_stopped"},
+		{"the read of what runs below it", func(t *testing.T, r *rig, mid string) {
+			r.t.ended = func(id string) {
+				if id == mid {
+					exec(t, r, `ALTER TABLE task_registry RENAME COLUMN parent TO was`)
+				}
+			}
+		}, `ALTER TABLE task_registry RENAME COLUMN was TO parent`, "all below MID: registry", "canceled parent_stopped "},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %v", c.name, restart), func(t *testing.T) {
+				r := newRig(t)
+				s := &server{db: r.db, tasks: r.t}
+				top := ids.New(ids.Task)
+				if rep := r.t.start(top, "claude", "daemon"); rep["ok"] != true {
+					t.Fatal(rep)
+				}
+				mid := r.startBelow(t, top)
+				low := r.startBelow(t, mid)
+				ends := func() string {
+					var out []string
+					for _, id := range []string{top, mid, low} {
+						var why sql.NullString
+						if err := r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, id).Scan(&why); err != nil {
+							t.Error(err)
+						}
+						out = append(out, why.String)
+					}
+					return strings.Join(out, " ")
+				}
+				c.fail(t, r, mid)
+				stop := func() reply {
+					return s.handle(sockGate, peer{}, request{Op: "task.stop", Task: top, Reason: "canceled"})
+				}
+				rep, below := stop(), []string{strings.ReplaceAll(c.below, "MID", mid)}
+				if got, _ := rep["below"].([]string); rep["ok"] != false || rep["reason"] != "child_runs" || rep["stopped"] != true || !slices.Equal(got, below) || ends() != c.why {
+					t.Fatalf("the stop: %v, and the tasks ended as %q", rep, ends())
+				}
+				const done = "canceled parent_stopped parent_stopped"
+				if restart {
+					(&tasks{cfg: r.t.cfg, db: r.db, audit: r.t.audit, query: r.t.query, noWatch: true}).resume()
+					time.Sleep(20 * againEvery) // it has tried, and failed
+					if ends() != c.why {
+						t.Fatalf("after a restart, with the fault still there, the tasks ended as %q", ends())
+					}
+					exec(t, r, c.heal)
+					for i := 0; i < 500 && ends() != done; i++ {
+						time.Sleep(10 * time.Millisecond)
+					}
+				} else {
+					exec(t, r, c.heal)
+					r.mu.Lock()
+					r.calls = nil
+					r.mu.Unlock()
+					if rep := stop(); rep["ok"] != true || rep["stopped"] != false || rep["below"] != nil {
+						t.Fatalf("the stop again: %v", rep)
+					}
+					r.mu.Lock()
+					n := 0
+					for _, c := range r.calls {
+						if c == "podman rm" {
+							n++
+						}
+					}
+					r.mu.Unlock()
+					if n != 1 {
+						t.Errorf("the second stop removed %d containers, want the one that was left", n)
+					}
+				}
+				if ends() != done {
+					t.Fatalf("the tasks ended as %q, want %q", ends(), done)
+				}
+			})
+		}
+	}
+}
+
+// startBelow starts a task of the agent below parent.
+func (r *rig) startBelow(t *testing.T, parent string) string {
+	t.Helper()
+	id := ids.New(ids.Task)
+	if _, err := r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,'claude','[]',?,1)`, id, parent, int64(1_900_000_000_000)); err != nil {
+		t.Fatal(err)
+	}
+	if rep := r.t.start(id, "claude", "parent:"+parent); rep["ok"] != true {
+		t.Fatalf("a task below %s: %v", parent, rep)
+	}
+	return id
+}
+
+// A task whose own row can't end is stopped all the same, and so is what runs below it (#1031).
+func TestStopBelowUnended(t *testing.T) {
+	r := newRig(t)
+	top := ids.New(ids.Task)
+	if rep := r.t.start(top, "claude", "daemon"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	kid := r.startBelow(t, top)
+	if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE UPDATE OF ended_at ON task_registry WHEN NEW.task='` + top + `' BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if rep := r.t.stop(top, "failed"); rep["ok"] != false || rep["reason"] != "registry" || rep["below"] != nil {
+		t.Fatalf("the stop: %v", rep)
+	}
+	var why sql.NullString
+	if err := r.db.QueryRow(`SELECT end_reason FROM task_registry WHERE task=?`, kid).Scan(&why); err != nil || why.String != "parent_stopped" {
+		t.Fatalf("the task below ended as %q (%v)", why.String, err)
+	}
+}
+
+// #1031: a start can get its row in just before the stop of its task ends the delegation. The stop looks again and finds it.
+func TestStopMeetsStart(t *testing.T) {
+	r := newRig(t)
+	top, id := ids.New(ids.Task), ids.New(ids.Task)
+	if rep := r.t.start(top, "claude", "daemon"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	if _, err := r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,'claude','[]',?,1)`, id, top, int64(1_900_000_000_000)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec(`CREATE TRIGGER start BEFORE UPDATE ON delegations BEGIN
+		INSERT INTO task_registry(task, parent, agent, uid, chain, origin, trace, deadline, asks_budget)
+			SELECT NEW.task, task, agent, uid, chain, origin, trace, deadline, 0 FROM task_registry WHERE task=NEW.parent; END`); err != nil {
+		t.Fatal(err)
+	}
+	if rep := r.t.stop(id, "canceled"); rep["ok"] != true || rep["stopped"] != true {
+		t.Fatalf("the stop of a task that is just starting: %v", rep)
+	}
+}
+
+// #1031: nobody asks rootd again for a stop of its own, when the task's unit has ended. So it tries again itself.
+func TestStopOwnAgain(t *testing.T) {
+	old := againEvery
+	againEvery = 10 * time.Millisecond
+	t.Cleanup(func() { againEvery = old })
+	r := newRig(t)
+	id := ids.New(ids.Task)
+	if rep := r.t.start(id, "claude", "daemon"); rep["ok"] != true {
+		t.Fatal(rep)
+	}
+	kid := r.startBelow(t, id)
+	if _, err := r.db.Exec(`CREATE TRIGGER no BEFORE UPDATE OF ended_at ON task_registry BEGIN SELECT RAISE(ABORT, 'no room'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r.t.noWatch = false
+	r.t.watchTask(id, 70001, r.t.now()+3_600_000) // its unit's cgroup is gone
+	live := func() (n int) {
+		if err := r.db.QueryRow(`SELECT count(*) FROM task_registry WHERE task IN (?,?) AND ended_at IS NULL`, id, kid).Scan(&n); err != nil {
+			t.Error(err)
+		}
+		return n
+	}
+	time.Sleep(20 * againEvery)
+	if n := live(); n != 2 {
+		t.Fatalf("%d of the 2 tasks run on while rootd.db takes no end", n)
+	}
+	if _, err := r.db.Exec(`DROP TRIGGER no`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 500 && live() > 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := live(); n != 0 {
+		t.Fatalf("%d tasks still run", n)
+	}
+}
+
 // #222 R184: task.stop's records wait in rootd.db until auditd ACKs them. With auditd down at the stop none is lost: a
 // restarted rootd sends them in order once auditd is back, each once. A record auditd refuses for now (disk-full mode)
 // stays and doesn't hold back the ones after it; one it refuses for good is dropped.
