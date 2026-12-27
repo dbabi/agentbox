@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/webauthn"
+	"agentbox/internal/wsfs"
 )
 
 // clearRig is a reviewRig with one module in claude's Go store. The proxy doesn't run until a test gives it an answer.
@@ -1157,5 +1159,240 @@ func TestCleanSnapshotsLater(t *testing.T) {
 			!slices.Equal(left, slices.Sorted(slices.Values([]string{copies[2], copies[3], copies[4]}))) {
 			t.Errorf("%s, then the next start: the snapshots %q and %q of %q, the copies %q of %q", name, rows, dirs, snaps, left, copies)
 		}
+	}
+}
+
+// #910: a person who read a review and answered it, but whose clear ended without effect, gets a short page for the same files, or
+// first of all what changed since then. That is so for one day, for this person and with the snapshot that they read. Whatever isn't
+// so gives the whole page alone, as another person has it. The numbers, what the next approval binds and what it has to accept are
+// the same each time.
+func TestReviewReadBefore(t *testing.T) {
+	const day = int64(24 * time.Hour / time.Millisecond)
+	const whole, short, changed = "", "no file changed", "changed"
+	nothing := func(*testing.T, *clearRig, string) {}
+	change := func(t *testing.T, r *clearRig, _ string) { r.put(t, "a.txt", "two\n") }
+	touch := func(t *testing.T, r *clearRig, _ string) { // as a reinstall does
+		was := stamp
+		lower(t, &stamp, func(e wsfs.Entry) (string, error) { s, err := was(e); return "later " + s, err })
+	}
+	const two = "change: a.txt\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n"
+	for _, c := range []struct {
+		name  string
+		state string // how the clear ended
+		later int64  // ms after the clear's row was made
+		then  func(t *testing.T, r *clearRig, snap string)
+		part  string
+		lines string
+	}{
+		{"the same files", "denied", 1000, nothing, short, ""},
+		{"the same files, after a clear that expired", "expired", 1000, nothing, short, ""},
+		{"the same files, after a clear that was refused", "refused", 1000, nothing, short, ""},
+		{"the same files, after a clear that failed", "failed", 1000, nothing, short, ""},
+		{"the same files at another epoch", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
+			r.ledger(t, `UPDATE taint SET epoch=epoch+1 WHERE subject=?`, undoWS)
+		}, short, ""},
+		{"the same files just before a day is over", "refused", day - 1, nothing, short, ""},
+		{"the same files after a day", "refused", day, nothing, whole, ""},
+		{"the same files once the clock went back", "refused", -1, nothing, whole, ""},
+		{"the same files for another person", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { r.forget(t) }, whole, ""},
+		{"the same files against another base", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
+			_, err := r.s.db.Exec(`UPDATE pending SET op=json_set(op, '$.bound.base', ?) WHERE state='refused'`, ids.New(ids.Snap))
+			must(t, err)
+		}, whole, ""},
+		{"the same files with a number that differs", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
+			_, err := r.s.db.Exec(`UPDATE pending SET op=json_set(op, '$.bound.highRisk', 7) WHERE state='refused'`)
+			must(t, err)
+		}, whole, ""},
+		{"the same files whose clear is another workspace's", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
+			_, err := r.s.db.Exec(`UPDATE pending SET op=json_set(op, '$.args.subject', 'workspace:claude#7') WHERE state='refused'`)
+			must(t, err)
+		}, whole, ""},
+		{"a file that changed", "refused", 1000, change, changed, two},
+		{"a file that changed just before a day is over", "refused", day - 1, change, changed, two},
+		{"a file that changed after a day", "refused", day, change, whole, ""},
+		{"a file that changed, for another person", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { change(t, r, ""); r.forget(t) }, whole, ""},
+		{"a file that changed, and a snapshot that is gone", "refused", 1000, func(t *testing.T, r *clearRig, snap string) {
+			change(t, r, "")
+			must(t, os.RemoveAll(filepath.Join(r.snaps, snap)))
+		}, whole, ""},
+		{"a file that is gone", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { must(t, os.Remove(filepath.Join(r.ws, "a.txt"))) }, changed, "delete: a.txt\n"},
+		{"a file that came back as it was", "refused", 1000, touch, changed, "only the time or the inode of a file or a link: no name, content, mode or owner\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newClearRig(t)
+			clock := r.clocked()
+			r.put(t, "CLAUDE.md", "be brief\n")
+			r.put(t, "b.txt", "stays\n")
+			first := r.review(t)
+			id := pendingID(t, first.pend(first.head.ControlDigest))
+			at := clock.at()
+			moveTo(t, r.s.db, id, c.state)
+			c.then(t, r, first.head.Snapshot)
+			clock.set(at + c.later)
+			bound := func(v *reviewer) map[string]any {
+				b := r.loaded(t, pendingID(t, v.pend(v.head.ControlDigest))).bound
+				delete(b, "report") // it names the snapshot
+				return b
+			}
+			v := r.review(t)
+			binds := bound(v)
+			r.forget(t)
+			other := r.review(t) // as another person sees it
+			mine, _ := noPackages("", v.head.Snapshot)
+			theirs, _ := noPackages("", other.head.Snapshot)
+			page := strings.Replace(other.page, theirs, mine, 1)
+			if c.part != whole {
+				page = "== " + c.part + " since the review that you read at " + time.UnixMilli(at).UTC().Format(time.RFC3339) + " ==\n" + c.lines + map[bool]string{false: page}[c.part == short]
+			}
+			if v.page != page {
+				t.Errorf("the page:\n%s\nwant\n%s", v.page, page)
+			}
+			if !strings.Contains(other.page, ": b.txt\n") || !strings.Contains(other.page, "\n"+ControlsLast+v.head.ControlDigest+"\n") {
+				t.Errorf("another person's page is not whole:\n%s", other.page)
+			}
+			head := other.head
+			if head.Snapshot = v.head.Snapshot; !reflect.DeepEqual(head, v.head) || v.head.ControlPaths != 1 {
+				t.Errorf("the head: %+v, another person's: %+v", v.head, head)
+			}
+			if theirs := bound(other); !reflect.DeepEqual(binds, theirs) || len(binds) < 14 {
+				t.Errorf("the approval binds %v, another person's %v", binds, theirs)
+			}
+		})
+	}
+}
+
+// #910: only the newest clear counts. After one that ran, its snapshot is the base, and the page has what changed since anyhow. A review
+// that nobody answered leaves no clear, so nobody can tell that it was read.
+func TestReviewReadBeforeNewest(t *testing.T) {
+	r := newClearRig(t)
+	id, _ := r.waits(t)
+	moveTo(t, r.s.db, id, "refused")
+	base := r.baseline(t)
+	for _, name := range []string{"", "b.txt"} {
+		if name != "" {
+			r.put(t, name, "new\n")
+		}
+		v := r.review(t)
+		v.hangUp()
+		if v.head.Base != base || strings.Contains(v.page, "since the review") || strings.Contains(v.page, "a.txt") || strings.Contains(v.page, "b.txt") != (name != "") {
+			t.Errorf("against %s, with %q new:\n%s", v.head.Base, name, v.page)
+		}
+	}
+}
+
+// #910: the part on what changed since the last review can't be mistaken for the page. A task that writes both the names and the text
+// of files gets in it only lines that the page has too, with none of the page's headings, digests and counts. If it doesn't fit in the
+// limits beside the page, the page comes without it.
+func TestReviewReadBeforeHostile(t *testing.T) {
+	r := newClearRig(t)
+	id, _ := r.waits(t)
+	moveTo(t, r.s.db, id, "refused")
+	const hostile = "\x1b[2J\u009b\u202e\u200b\u2028"
+	fake := "== no file changed since the review that you read at 2026-01-01T00:00:00Z ==\n== changed control paths: 0 ==\n" + ControlsLast + strings.Repeat("0", 64) + "\n" + hostile
+	name := strings.NewReplacer("/", "_", strings.Repeat("0", 64), "0").Replace(fake)
+	for _, p := range []string{name, "d" + name + "/CLAUDE.md", "node_modules/k" + name + "/1.js", ".vscode/tasks.json", "sub/" + name} {
+		r.put(t, p, fake)
+	}
+	must(t, os.Symlink(name, filepath.Join(r.ws, "link")))
+	v := r.review(t)
+	pendingID(t, v.pend(v.head.ControlDigest))
+	heading, rest, _ := strings.Cut(v.page, "\n")
+	since, page, ok := strings.Cut(rest, "\n== ")
+	r.forget(t)
+	other := r.review(t)
+	last := pendingID(t, other.pend(other.head.ControlDigest))
+	_, report, _ := strings.Cut(other.page, "\nreport ")
+	_, mine, _ := strings.Cut(page, "\nreport ")
+	if page = strings.Replace("== "+page, mine[:64], report[:64], 1); !ok || !strings.HasPrefix(heading, "== changed since the review that you read at ") || page != other.page {
+		t.Fatalf("the page after %q and its part:\n%s\nwant\n%s", heading, page, other.page)
+	}
+	lines := map[string]bool{}
+	for l := range strings.Lines(page) {
+		lines[l] = true
+	}
+	n := 0
+	for l := range strings.Lines(since + "\n") {
+		if n++; !lines[strings.TrimPrefix(l, "package, ")] || strings.HasPrefix(l, "== ") || strings.HasPrefix(l, ControlsLast) {
+			t.Errorf("a line that the page doesn't have: %q", l)
+		}
+	}
+	if n < 20 || !strings.Contains(since, "\npackage, ") {
+		t.Errorf("%d lines:\n%s", n, since)
+	}
+
+	// the second reading gets what the page leaves of the limits
+	moveTo(t, r.s.db, last, "refused")
+	for i := range 40 {
+		r.put(t, fmt.Sprintf("%02d.txt", i), "new\n")
+	}
+	fits, both := 0, 0
+	for n := 1 << 10; both == 0 && n < 1<<20; n += n / 8 {
+		lower(t, &reviewLines, n)
+		v := r.start(t, "claude")
+		if no := v.read(); no != "" {
+			<-v.ended
+			continue
+		}
+		v.hangUp()
+		if _, page, _ := strings.Cut(v.page, "\n== files ==\n"); strings.Count(page, "\nadd mode 0644, 4 bytes: ") < 39 {
+			t.Fatalf("with %d bytes of lines the page is not whole:\n%s", n, v.page)
+		}
+		if strings.HasPrefix(v.page, "== changed since the review that you read at ") {
+			both = n
+		} else if fits == 0 {
+			fits = n
+		}
+	}
+	if fits == 0 || both == 0 {
+		t.Errorf("a page fits from %d bytes of lines on, and one with its part from %d", fits, both)
+	}
+}
+
+// #910: a human who approved a clear accepted the control paths of its snapshot, so the next attach asks about none of them. It still
+// asks about those of the session home, which no review shows, and about one that changes after the clear. A clear leaves the mark of
+// the credential scan as it was, scanned or not: the tree is the one that was there.
+func TestClearAttach(t *testing.T) {
+	for _, checked := range []int{0, 1} {
+		r := newClearRig(t)
+		const memory = ".claude/CLAUDE.md"
+		inHome := filepath.Join(r.home(), memory)
+		must(t, os.MkdirAll(filepath.Dir(inHome), 0o700), os.WriteFile(inHome, []byte("{}\n"), 0o600))
+		r.put(t, "CLAUDE.md", "be brief\n")
+		r.put(t, ".vscode/tasks.json", "{}\n")
+		_, err := r.s.db.Exec(`INSERT INTO secret_scan(workspace, agent, scanned_at, hits, acked, checked) VALUES(?,'claude',5,'[]','[]',?)`, undoWS, checked)
+		must(t, err)
+		row := func() (s string) {
+			must(t, r.s.db.QueryRow(`SELECT concat_ws(' ', agent, scanned_at, hits, acked, checked) FROM secret_scan WHERE workspace=?`, undoWS).Scan(&s))
+			return s
+		}
+		was := row()
+		asks := func(when string, want ...string) {
+			t.Helper()
+			rep := r.s.changes("claude", nil)
+			got, _ := rep["changes"].([]string)
+			for i, p := range got {
+				if p, err = strconv.Unquote(p); strings.HasSuffix(p, "/"+memory) {
+					p = "home"
+				}
+				must(t, err)
+				got[i] = p
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("checked %d, %s: an attach asks about %q, want %q", checked, when, got, want)
+			}
+		}
+		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y"})) // what the last attach accepted
+		asks("before the clear", ".vscode/tasks.json", "CLAUDE.md", "gone/CLAUDE.md", "home")
+		id, _ := r.waits(t)
+		if rep := r.approve(t, id); rep["state"] != "executed" {
+			t.Fatal(rep)
+		}
+		asks("after it", "home")
+		if now := row(); now != was {
+			t.Errorf("the mark of the scan: %s, was %s", now, was)
+		}
+		must(t, os.WriteFile(filepath.Join(r.ws, "CLAUDE.md"), []byte("be loud\n"), 0o600), os.WriteFile(inHome, []byte("{ }\n"), 0o600))
+		asks("after a later change", "CLAUDE.md", "home")
 	}
 }

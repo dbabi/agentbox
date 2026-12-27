@@ -70,7 +70,8 @@ func (x *cacheFix) types() string {
 }
 
 // cache.purge (§5.3, A-G12): INTENT, then the running proxy's purge, or with the proxy stopped rootd re-makes the
-// store; a proxy that doesn't confirm is CACHE_PURGE_FAILED, and nothing is re-made behind its back.
+// store, and also when the proxy answers that its purge failed: it has canceled the agent's fills by then (#910). A proxy
+// that gives no answer is CACHE_PURGE_FAILED, and nothing is re-made behind its back.
 func TestCachePurge(t *testing.T) {
 	x := newCacheFix(t)
 	if rep := x.s.cachePurge(request{Agent: "gz"}); rep["ok"] != false || len(x.recs) != 0 {
@@ -92,6 +93,13 @@ func TestCachePurge(t *testing.T) {
 	}
 	if last := x.recs[len(x.recs)-1]; last["status"] != "failed" {
 		t.Fatalf("the failed purge's RESULT: %v", last)
+	}
+	x.svcRep, x.svcErr = map[string]any{"ok": false, "error": "disk quota exceeded"}, nil
+	if rep := x.s.cachePurge(request{Agent: "gb"}); rep["ok"] != true || strings.Join(x.remade, ",") != "ga,gb" {
+		t.Fatalf("a proxy whose purge failed: %v, re-made %v", rep, x.remade)
+	}
+	if last := x.recs[len(x.recs)-1]; last["status"] != "executed" {
+		t.Fatalf("that purge's RESULT: %v", last)
 	}
 }
 
