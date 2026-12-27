@@ -98,6 +98,34 @@ var clearSeed = []string{
 	`{"type":"taint.subject","subject":"workspace:claude#3"}`,
 }
 
+// boundSeed is a task's writer row, a TAINT of its workspace, and the INTENT of a write that is bound to it (#961): from rootd, the
+// proxy and agentboxd.
+var boundSeed = []string{
+	`{"type":"WRITER_ADD","holder":"task:T1","workspace":"workspace:claude#1"}`,
+	`{"type":"TAINT","subject":"workspace:claude#1","source":"proxy:h.example:443"}`,
+	boundRec(1, "memory.write", "T1", "workspace:claude#1", 1),
+}
+
+// boundRows counts the rows of s's taint.db that say what line says: its one workspace is tainted at this epoch, with its task as
+// a writer. ok is false for a line that isn't the INTENT of a bound fact.
+func boundRows(tb testing.TB, s *Server, line []byte) (n int, ok bool) {
+	var r request
+	json.Unmarshal(line, &r)
+	if r.Type != "INTENT" || r.Name != "memory.write" && r.Name != "memory.forget" || len(r.TaintEpochs) != 1 {
+		return 0, false
+	}
+	for ws, e := range r.TaintEpochs {
+		if ok = strings.HasPrefix(ws, "workspace:"); !ok {
+			return 0, false
+		}
+		if err := s.db.QueryRow("SELECT count(*) FROM taint t JOIN writers w ON w.workspace=t.subject WHERE t.subject=? AND t.tainted=1 AND t.epoch=? AND w.holder=?",
+			ws, e, "task:"+r.Task).Scan(&n); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	return n, ok
+}
+
 // tainted are the subjects that s has tainted.
 func tainted(tb testing.TB, s *Server) map[string]bool {
 	m := map[string]bool{}
@@ -128,7 +156,8 @@ func TestHandleSeeds(t *testing.T) {
 // FuzzHandle sends a short history of request lines (one per input line; sel[i] picks line i's producer) to a fresh
 // auditd, so a crasher holds every line that built the state it needs (writers, subjects, ops, rotation) and replays
 // the same way under go test. After every line the chain must still verify, and no subject may be clean that was tainted
-// before it, unless it is rootd's RESULT and its reply says applied (#951).
+// before it, unless it is rootd's RESULT and its reply says applied (#951). The INTENT of a bound fact is ACKed only if taint.db
+// has its workspace tainted at its epoch, with its task as a writer (#961).
 func FuzzHandle(f *testing.F) {
 	producers := []string{rootdProducer, "agentboxd", "proxy", "taskrun", "keys"}
 	seeds := []string{
@@ -191,6 +220,17 @@ func FuzzHandle(f *testing.F) {
 		}
 	}
 	f.Add([]byte{0}, []byte(strings.Join(clearSeed, "\n")))
+	c = fakeServer(f, f.TempDir(), 4096)
+	for i, l := range boundSeed {
+		rep := c.Handle([]string{rootdProducer, "proxy", "agentboxd"}[i], 0, 42, []byte(l))
+		if n, ok := boundRows(f, c, []byte(l)); !rep.OK || i == 2 && (!ok || n != 1) {
+			f.Fatalf("no input binds a fact, so the rule about one says nothing: %s: %+v", l, rep)
+		}
+	}
+	f.Add([]byte{0, 2, 1}, []byte(strings.Join(boundSeed, "\n")))
+	f.Add([]byte{0, 2, 1}, []byte(strings.Join(boundSeed[:2], "\n")+"\n"+boundRec(2, "memory.forget", "T1", "workspace:claude#1", 1)))
+	f.Add([]byte{0, 2, 1}, []byte(strings.Join(boundSeed[:2], "\n")+"\n"+boundRec(3, "memory.write", "T2", "workspace:claude#1", 1)))
+	f.Add([]byte{1}, []byte(boundRec(4, "memory.write", "T1", "workspace:claude#1", 0)))
 	clean, taint := seeds[len(seeds)-3], seeds[len(seeds)-2]
 	f.Add([]byte{4, 2, 4}, []byte(clean+"\n"+taint+"\n"+clean)) // a clean LLM record, its task's TAINT, then the same record, which contradicts it
 	f.Fuzz(func(t *testing.T, sel, lines []byte) {
@@ -209,6 +249,9 @@ func FuzzHandle(f *testing.F) {
 			rep := s.Handle(p, uid, 42, line)
 			if rep.OK == (rep.Code != "") {
 				t.Fatalf("line %d: reply %+v", i, rep)
+			}
+			if n, ok := boundRows(t, s, line); ok && rep.OK && n != 1 {
+				t.Fatalf("line %d %q from %s: ACKed as a bound fact, and taint.db has %d rows for it", i, line, p, n)
 			}
 			var rec struct{ Type string }
 			json.Unmarshal(line, &rec)

@@ -11,6 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 )
 
@@ -272,6 +273,36 @@ func epochsMatch(tx *sql.Tx, want map[string]int64) (map[string]int64, error) {
 		}
 	}
 	return moved, nil
+}
+
+// boundIntent says why INTENT r, a write or a forget of a fact that is bound to a tainted workspace (§8, #961), is refused: ""
+// if it isn't, or if r is another INTENT. A bound one names its workspace alone, where any other view has the task's own subject
+// too. The workspace must be tainted, at the epoch that epochsMatch has compared, and r's task must be a writer of it. It is no
+// violation: a task can end between the view and the INTENT.
+func boundIntent(tx *sql.Tx, r *request) (why string, err error) {
+	if o, _ := ops.Lookup(r.Name); !o.WorkspaceBindable || len(r.TaintEpochs) != 1 {
+		return "", nil
+	}
+	for ws := range r.TaintEpochs {
+		if !strings.HasPrefix(ws, "workspace:") {
+			return "", nil
+		}
+		w, err := get(tx, ws)
+		if err != nil {
+			return "", err
+		}
+		if !w.Tainted {
+			return "a bound fact: its workspace is not tainted", nil
+		}
+		var n int
+		if err := tx.QueryRow("SELECT count(*) FROM writers WHERE holder=? AND workspace=?", "task:"+r.Task, ws).Scan(&n); err != nil {
+			return "", err
+		}
+		if n != 1 {
+			return "a bound fact: its task is not a writer of its workspace", nil
+		}
+	}
+	return "", nil
 }
 
 type writer struct {
