@@ -1,9 +1,11 @@
 package rootd
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path"
@@ -98,7 +100,7 @@ func TestReviewPackages(t *testing.T) {
 			files{"node_modules/pyvenv.cfg": "1", "node_modules/a/1.js": "1", "node_modules/b/1.js": "1", "node_modules/@s/pyvenv.cfg": "1", "node_modules/@s/c/1.js": "1", "node_modules/@s/d/1.js": "1",
 				"vendor/github.com/pyvenv.cfg": "1", "vendor/github.com/x/a/a.go": "1", "vendor/github.com/x/b/b.go": "1",
 				"env/lib/python3/site-packages/pyvenv.cfg": "1", "env/lib/python3/site-packages/p/x.py": "1", "env/lib/python3/site-packages/q/x.py": "1"},
-			[]string{"python 1 added: env, env", "python 1 added: p, env/lib/python3/site-packages/p", "python 1 added: q, env/lib/python3/site-packages/q",
+			[]string{"python 1 added: site-packages, env/lib/python3/site-packages", "python 1 added: p, env/lib/python3/site-packages/p", "python 1 added: q, env/lib/python3/site-packages/q",
 				"npm 2 added: node_modules, node_modules", "npm 1 added: @s/c, node_modules/@s/c", "npm 1 added: @s/d, node_modules/@s/d", "npm 1 added: a, node_modules/a", "npm 1 added: b, node_modules/b",
 				"go 1 added: github.com, vendor/github.com", "go 1 added: github.com/x/a, vendor/github.com/x/a", "go 1 added: github.com/x/b, vendor/github.com/x/b"}},
 		{"a planted pyvenv.cfg above two venvs", files{"tools/a/.venv/pyvenv.cfg": "1", "tools/b/.venv/pyvenv.cfg": "1"}, nil,
@@ -458,21 +460,42 @@ add mode 0644, 2 bytes: node_modules/small/1.js
 	}
 }
 
-// #955: a review with too many lines names what takes the most of them in S, for someone to delete: not what is gone already.
+// #955: a review with too many lines names what takes the most of them in S, for someone to delete: nothing that is gone already, be
+// it files, git dirs or packages. Until it has seen something that is there it names the workspace.
 func TestReviewTooLongNamesWhatIsThere(t *testing.T) {
-	gone := map[string]string{"node_modules/a/x.js": "old\n"}
+	gone := map[string]string{"node_modules/a/x.js": "old\n", "old/a/.git/HEAD": "ref: refs/heads/main\n", "old/b/.git/HEAD": "ref: refs/heads/main\n"}
 	for i := range 10 {
 		gone[fmt.Sprintf("data/%d.txt", i)] = "old\n"
 	}
 	base, snap := treeOf(t, gone), treeOf(t, map[string]string{"note.txt": "new\n"})
-	l := reviewLimit(t)
-	if _, _, err := reviewOf(t, l, base, snap); err != nil {
-		t.Fatal(err)
+	named := map[string]int{}
+	for lines := 0; ; lines += 25 {
+		l := reviewLimit(t)
+		l.Lines = lines
+		_, page, err := reviewOf(t, l, base, snap)
+		if err == nil {
+			break
+		}
+		var te *wsfs.TreeError
+		if !errors.As(err, &te) || te.Root != snap || te.Path != "." && te.Path != "note.txt" || te.Why != wsfs.TooLong {
+			t.Fatalf("%d bytes of lines: %v\n%s", lines, err, page)
+		}
+		named[te.Path]++
 	}
-	l.Lines = (wsfs.MaxLines - l.Lines) / 2 // enough for all but the package
-	var te *wsfs.TreeError
-	if _, page, err := reviewOf(t, l, base, snap); !errors.As(err, &te) || *te != (wsfs.TreeError{Root: snap, Path: "note.txt", Why: wsfs.TooLong}) {
-		t.Errorf("%v\n%s", err, page)
+	if named["note.txt"] < 1024/25 {
+		t.Errorf("named %v times: too few for one that comes after the line of the package that is gone", named)
+	}
+}
+
+// #955: a package counts no less than its line and the two names in its item, also when the line has eight bytes for one of a name.
+func TestPackageCost(t *testing.T) {
+	for _, name := range []string{"a", strings.Repeat("a", 255), strings.Repeat(" ", 255), strings.Repeat("\n", 255), strings.Repeat(strings.Repeat(" ", 255)+"/", 2) + "a"} {
+		p, _ := depreport.Venvs{}.Package("vendor/"+name+"/x.go", false)
+		g := &group{Package: p, added: math.MaxInt64 / 3, changed: math.MaxInt64 / 3, deleted: math.MaxInt64 / 3, files: math.MaxInt64, dirs: math.MaxInt64, bytes: math.MaxInt64, unread: math.MaxInt64, sum: sha256.New()}
+		i := g.Item(g.added, g.changed, g.deleted)
+		if held := len(g.line(i)) + len(i.Name) + len(i.Dir); g.itemCost() < held {
+			t.Errorf("%q counts %d bytes, and its line and its names have %d", name, g.itemCost(), held)
+		}
 	}
 }
 

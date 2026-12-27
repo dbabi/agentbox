@@ -13,7 +13,7 @@ import (
 // #955: which package a path belongs to, by its names, by whether a link is there, and by which directories are venvs.
 func TestPackage(t *testing.T) {
 	venvs := Venvs{"env-a": true, "node_modules": true, "node_modules/@scope": true, "node_modules/x/env": true, "vendor/github.com": true,
-		"env-a/lib/python3/site-packages": true, "env-a/lib/python3/site-packages/p": true, "env-a/env-c": true, "env-a/vendor/env": true, "app/.git": true}
+		"env-a/lib/python3/site-packages/p": true, "env-a/env-c": true, "env-a/vendor/env": true, "env-d": true, "env-d/lib/site-packages": true, "app/.git": true}
 	const loose = true
 	for _, c := range []struct {
 		path string // ends in "@" for a link
@@ -82,10 +82,12 @@ func TestPackage(t *testing.T) {
 		{"node_modules/x/env/lib/python3/site-packages/p/x.py", Package{Eco: "npm", Name: "x", Dir: "node_modules/x"}},
 		{"vendor/github.com/pyvenv.cfg", Package{Eco: "go", Name: "github.com", Dir: "vendor/github.com"}},
 		{"env-a/vendor/env/lib/python3/site-packages/p/x.py", Package{Eco: "go", Name: "env/lib/python3", Dir: "env-a/vendor/env/lib/python3"}},
-		{"env-a/lib/python3/site-packages/pyvenv.cfg", Package{Eco: "python", Name: "env-a", Dir: "env-a"}},
 		{"env-a/env-c/lib/python3/site-packages/six.py", Package{Eco: "python", Name: "env-c", Dir: "env-a/env-c"}},
 		{"env-a/env-c/lib/python3/site-packages/p/x.py", Package{Eco: "python", Name: "p", Dir: "env-a/env-c/lib/python3/site-packages/p"}},
 		{"env-a/env-c/bin/python@", Package{"python", "env-c", "env-a/env-c", loose}},
+		{"env-d/lib/site-packages/pyvenv.cfg", Package{Eco: "python", Name: "site-packages", Dir: "env-d/lib/site-packages"}},
+		{"env-d/lib/site-packages/p/x.py", Package{Eco: "python", Name: "p", Dir: "env-d/lib/site-packages/p"}},
+		{"env-d/bin/python@", Package{"python", "env-d", "env-d", loose}},
 
 		// .git/ is no tree and holds none, and it is part of what it is in
 		{".git/refs/heads/vendor/x", Package{}},
@@ -132,13 +134,22 @@ func TestPlantedVenv(t *testing.T) {
 		}
 		return path.Join(names...)
 	}
+	above := func(p string) (dirs []string) { // the root last
+		for p != "." {
+			p = path.Dir(p)
+			dirs = append(dirs, p)
+		}
+		return dirs
+	}
 	two := 0
 	for range 200_000 {
-		top := random(4) // the two have much in common, or else most of them are in no tree, or in two places
+		top := random(4)
 		one, other := path.Join(top, random(5), "x"), path.Join(top, random(5), "x")
 		v := Venvs{}
-		for range rnd.IntN(4) {
-			v[path.Join(top, random(3))] = true
+		for _, dir := range slices.Concat(above(one), above(other)) {
+			if rnd.IntN(4) == 0 {
+				v[dir] = true
+			}
 		}
 		dirs := func() [2]string {
 			a, _ := v.Package(one, false)
@@ -146,17 +157,19 @@ func TestPlantedVenv(t *testing.T) {
 			return [2]string{a.Dir, b.Dir}
 		}
 		was := dirs()
-		planted := path.Dir(one)
-		for range rnd.IntN(6) {
-			planted = path.Dir(planted)
-		}
-		if v[planted] || slices.Contains(was[:], "") || was[0] == was[1] {
+		if slices.Contains(was[:], "") || was[0] == was[1] {
 			continue
 		}
 		two++
-		v[planted] = true
-		if is := dirs(); is[0] == is[1] && path.Base(path.Dir(is[0])) != "site-packages" {
-			t.Fatalf("%s and %s were in %q, and are in %s with %s/pyvenv.cfg", one, other, was, is[0], planted)
+		for _, planted := range above(one) {
+			if v[planted] {
+				continue
+			}
+			v[planted] = true
+			is := dirs()
+			if delete(v, planted); is[0] == is[1] && path.Base(path.Dir(is[0])) != "site-packages" {
+				t.Fatalf("with venvs %v, %s and %s were in %q; with %s/pyvenv.cfg both are in %s", v, one, other, was, planted, is[0])
+			}
 		}
 	}
 	if t.Logf("%d times the two were in two items", two); two < 10_000 {

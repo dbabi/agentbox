@@ -57,7 +57,7 @@ const (
 
 func (g *group) itemCost() int {
 	i := g.Item(0, 0, 0)
-	return itemCost + 2*(len(i.Name)+len(i.Dir))
+	return itemCost + len(i.Name) + len(oneWord(i.Name)) + 2*len(i.Dir)
 }
 
 // venvsOf are the venvs of both trees.

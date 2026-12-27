@@ -51,19 +51,19 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 			break
 		}
 		end += 1 + len(name)
-		installed := eco != "" && (eco != "python" || site > 0)
 		switch {
 		case name == "node_modules":
 			eco, at = "npm", i+1
-		case installed:
+		case eco == "npm" || eco == "go" || site > 0:
 		case name == "vendor":
 			eco, at = "go", i+1
-		case eco == "python" && name == "site-packages":
-			if i < file { // a link in its place is the venv's own
+		default:
+			if eco == "python" && name == "site-packages" && i < file { // a link in its place is the venv's own
 				site = i + 1
 			}
-		case v[rel[:end]]:
-			eco, at = "python", i+1
+			if v[rel[:end]] {
+				eco, at = "python", i+1
+			}
 		}
 	}
 	from, n := at, 0 // the names of the package: none for the tree itself
