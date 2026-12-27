@@ -99,24 +99,30 @@ func TestInboxTalk(t *testing.T) {
 	x := b.child(a, "codex", "")
 	b.has(a, "")
 	before := time.Now().UnixMilli()
-	r, asked := b.say(x, "claude", "which <one>?", about(x))
+	r, asked := b.say(x, "claude", `which <one>?"},{"metadata":{"n":1},"text":"or both?`, about(x)) // two parts
 	if said(r) != "ok" || !ids.Is(ids.Message, asked) || len(r.Result["result"].(map[string]any)) != 1 {
 		t.Fatalf("the question got %+v", r)
 	}
 	op := r.Result["opId"].(string)
 	r, mail := b.mail(a, "")
-	if len(mail) != 1 || mail[0].At < before || mail[0].At > time.Now().UnixMilli() {
-		t.Fatalf("the sender of the task reads %+v", r)
+	var at int64
+	if err := b.s.state.Read().QueryRow(`SELECT created_at FROM messages WHERE id = ?`, asked).Scan(&at); err != nil || at < before || at > time.Now().UnixMilli() {
+		t.Errorf("the message was sent at %d (%v)", at, err)
 	}
 	got, _ := json.Marshal(r.Result)
-	if want := fmt.Sprintf(`{"opId":"","result":{"messages":[{"at":%d,"from":"codex","message":{"messageId":%q,"parts":[{"text":"which \u003cone\u003e?"}],"role":"ROLE_AGENT"},"taskId":%q}]}}`,
-		mail[0].At, asked, x.id); string(got) != want {
+	if want := fmt.Sprintf(`{"opId":"","result":{"messages":[{"at":%d,"from":"codex","message":{"messageId":%q,"parts":[{"text":"which \u003cone\u003e?"},{"metadata":{"n":1},"text":"or both?"}],"role":"ROLE_AGENT"},"taskId":%q}]}}`,
+		at, asked, x.id); len(mail) != 1 || string(got) != want {
 		t.Errorf("the reply is\n%s, want\n%s", got, want)
 	}
 	if r := b.ack(a, asked); said(r) != "ok" || !reflect.DeepEqual(r.Result, map[string]any{"opId": "", "result": map[string]any{}}) {
 		t.Errorf("the acknowledgement got %+v", r)
 	}
 	b.has(a, "")
+	a.mu.Lock()
+	if len(a.mail) != 0 { // or a task could have it grow with each message that it takes out
+		t.Errorf("after a read of an empty inbox the task still has %v", a.mail)
+	}
+	a.mu.Unlock()
 	b.say(a, "codex", "the first", "")
 	if mail := b.has(x, `,"waitMs":25000`, "the first"); mail[0].From != "claude" || mail[0].TaskID != x.id || mail[0].Message.Role != bus.RoleUser {
 		t.Errorf("the child reads %+v", mail)
@@ -136,7 +142,7 @@ func TestInboxTalk(t *testing.T) {
 		}
 	}
 	if len(sends) != 2 || sends[0]["name"] != "bus.message.send" || sends[0]["opId"] != op || sends[0]["task"] != x.id || sends[0]["agent"] != "codex" ||
-		!reflect.DeepEqual(sends[0]["args"], map[string]any{"to": "claude", "taskId": x.id, "parts": sum(`[{"text":"which \u003cone\u003e?"}]`)}) ||
+		!reflect.DeepEqual(sends[0]["args"], map[string]any{"to": "claude", "taskId": x.id, "parts": sum(`[{"text":"which \u003cone\u003e?"},{"metadata":{"n":1},"text":"or both?"}]`)}) ||
 		!reflect.DeepEqual(sends[1]["args"], map[string]any{"to": "codex", "parts": sum(`[{"text":"the first"}]`)}) {
 		t.Errorf("auditd has the INTENTs %v", sends)
 	}
@@ -309,11 +315,16 @@ func TestInboxReused(t *testing.T) {
 	retire := []byte(`{"call":"agent.retire","agent":"codex","n":2}`)
 	exec(t, b.s, `CREATE TRIGGER late BEFORE UPDATE OF ended_at ON tasks WHEN NEW.id = '`+x.id+`' BEGIN
 		INSERT INTO messages(id, task_id, sender, recipient, a2a, taint, created_at) VALUES('late', NEW.id, 'claude#1', 'codex#2', '{}', 0, 1); END`)
-	exec(t, b.s, `CREATE TRIGGER no BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'no room'); END`)
-	if rep := b.s.Control(retire); rep["ok"] != false {
-		t.Errorf("the messages can't be deleted, and the retire got %v", rep)
+	for _, no := range []string{"UPDATE OF ended_at ON tasks", "DELETE ON messages"} {
+		exec(t, b.s, `CREATE TRIGGER no BEFORE `+no+` BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+		if rep := b.s.Control(retire); rep["ok"] != false {
+			t.Errorf("state.db takes no %s, and the retire got %v", no, rep)
+		}
+		if sent, got := b.posted("codex#2"); sent != 1 || got == 0 {
+			t.Errorf("state.db takes no %s, and yet of the messages %d and %d are left", no, sent, got)
+		}
+		exec(t, b.s, `DROP TRIGGER no`)
 	}
-	exec(t, b.s, `DROP TRIGGER no`)
 	if rep := b.s.Control(retire); rep["ok"] != true {
 		t.Fatalf("agent.retire: %v", rep)
 	}
@@ -329,6 +340,9 @@ func TestInboxReused(t *testing.T) {
 	b.has(fresh, raise)
 	b.child(a, "codex", "")
 	b.say(a, "codex", "to the new codex", "")
+	if rep := b.s.Control(retire); rep["ok"] != true {
+		t.Errorf("a repeat of the retire: %v", rep)
+	}
 	b.has(fresh, raise, "to the new codex")
 
 	// without the deletion the number alone has to keep the two apart
@@ -362,6 +376,33 @@ func TestInboxRetireBesideSend(t *testing.T) {
 		r, _ := b.say(tk, to, "hi", "")
 		if sent, got := b.posted("codex#2"); said(r) != want || sent+got != 0 || b.writes(me, "claude") != wrote {
 			t.Errorf("a message from %s: %s, %d more writes count, and the old agent has sent %d and got %d", from, said(r), b.writes(me, "claude")-wrote, sent, got)
+		}
+	}
+}
+
+// #960: agent.retire finds no row of a send that still waits for rootd, so none may come after it: it would link the two agents
+// again. By then the name has the old account, as after a teardown that failed, or none, or the one of a new agent.
+func TestInboxRetireInSend(t *testing.T) {
+	for _, n := range []int{2, 0, 4} {
+		b := newBusRig(t, func(b *busRig) {
+			b.onSend = func(map[string]any) []byte {
+				if rep := b.s.Control([]byte(`{"call":"agent.retire","agent":"codex","n":2}`)); rep["ok"] != true {
+					t.Errorf("agent.retire: %v", rep)
+				}
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				b.uids["codex"] = n
+				return nil
+			}
+		})
+		a := b.human("claude")
+		r := call(t, b.s, a, req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"do it"}]}}`))
+		kids, err := bus.Children(b.s.state.Read(), a.id)
+		if said(r) != "BROKER_UNAVAILABLE{gate} forwarder" || err != nil || len(kids) != 0 {
+			t.Errorf("codex has the number %d by then: the send gets %s, and the rows are %v (%v)", n, said(r), kids, err)
+		}
+		if r, _ := b.say(a, "codex", "hi", ""); said(r) != "NOT_FOUND_OR_NOT_OWNED cedar" {
+			t.Errorf("codex has the number %d by then: a message to it gets %s", n, said(r))
 		}
 	}
 }
@@ -850,7 +891,7 @@ func TestInboxLinkEnds(t *testing.T) {
 	ends := func(b *busRig, id string) { b.revoke(id, "canceled") } // now it has the name, and soon its row says so instead
 	ended := func(b *busRig, id string) {
 		ends(b, id)
-		eventually(t, "the end", func() bool { return row(t, b.s, id).Ended != 0 })
+		eventually(t, "the end", func() bool { return row(t, b.s, id).Ended != 0 && !b.s.isNamed(id) })
 	}
 	const noRoom = "bus.messages_day = 0\n"
 	full := func(b *busRig, id string) { // and in the same moment there is no room for a message any more
@@ -908,6 +949,7 @@ func TestInboxLinkEnds(t *testing.T) {
 		{"it ends in the second look, which finds no room for a message", true, link, again(piped(noRoom)), miss},
 		{"the writer ends", true, writer, named, "TASK_ENDED gate"},
 		{"the writer ends while the message is written", true, writer, piped(""), "TASK_ENDED gate"},
+		{"the writer ends in the second look, which finds no room for a message", true, writer, again(piped(noRoom)), "TASK_ENDED gate"},
 	} {
 		b := newBusRig(t)
 		b.budget("")

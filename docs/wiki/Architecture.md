@@ -1415,7 +1415,7 @@ While a task runs, the agent that sent it and the agent that runs it can write t
 What a task needs to know:
 
 - **All tasks of an agent share one inbox.** So each message names the task that it is about. The sender can say which one. Otherwise it is the newest task between the two agents.
-  An agent that sends work to itself finds its own messages there too. `role` tells them apart: `ROLE_AGENT` is from the task that does the work, and `ROLE_USER` from the one that sent it.
+  An agent that sends work to itself finds its own messages there too. `role` tells them apart: `ROLE_AGENT` is from the task that does the work, and `ROLE_USER` from any other task of the agent.
 - **Two agents can write to each other only from the send of such a task to its end.** Without one, the refusal is the same as for an agent that doesn't exist.
 - **A task that another agent sent sees only the messages of its own trace.** A trace is a first task and everything started below it.
   A task that a person started sees every message to its agent.

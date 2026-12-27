@@ -358,10 +358,12 @@ func (s *Server) sweep(now time.Time) {
 func (s *Server) retire(agent string, n int) error {
 	s.retireMu.Lock()
 	defer s.retireMu.Unlock()
+	gone := executor(agent, uint32(accounts.UIDBase+n))
+	s.retired.Store(gone, true) // before a store looks for its rows (busSend)
 	var open []string
 	s.mu.Lock()
 	for id, t := range s.tasks {
-		if executor(t.agent, t.uid) == executor(agent, uint32(accounts.UIDBase+n)) {
+		if executor(t.agent, t.uid) == gone {
 			open = append(open, id)
 		}
 	}

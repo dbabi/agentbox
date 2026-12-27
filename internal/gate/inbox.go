@@ -96,6 +96,9 @@ func busMessage(c *ownCall) (any, *ops.Denial) {
 	if err == nil && !ops.KindTime.Valid(now.UnixMilli()) { // else each read that finds the message would fail its check
 		err = fmt.Errorf("the clock says %v", now)
 	}
+	// a write that a limit refuses leaves no INTENT, however often the task repeats it. But an end of the task or of its link by
+	// then counts first, as below
+	d := s.busLimits(s.state.Read(), t, link.Chain, int64(len(a2a)), utcDay(now))
 	if err == nil {
 		err = c.over(s.state.Read())
 	}
@@ -105,10 +108,7 @@ func busMessage(c *ownCall) (any, *ops.Denial) {
 	if err != nil {
 		return nil, c.noStore("", err)
 	}
-	mail := bus.Mail{ID: id, Task: link.ID, Sender: me, Recipient: to, A2A: a2a, Tainted: c.view.tainted, Created: now.UnixMilli()}
-	// a write that a limit refuses leaves no INTENT, however often the task repeats it. If the link has ended by now, that is the
-	// miss all the same
-	if d := s.busLimits(s.state.Read(), t, link.Chain, int64(len(a2a)), utcDay(now)); d != nil {
+	if d != nil {
 		_, _, open, err := findLink(s, t, c.args, c.view)
 		if err != nil {
 			return nil, c.noStore("", err)
@@ -116,6 +116,7 @@ func busMessage(c *ownCall) (any, *ops.Denial) {
 		c.gone = open == nil
 		return nil, d
 	}
+	mail := bus.Mail{ID: id, Task: link.ID, Sender: me, Recipient: to, A2A: a2a, Tainted: c.view.tainted, Created: now.UnixMilli()}
 	out, d := effect(c, args.(map[string]any), func(opID string, _ bool) (map[string]any, *ops.Denial, error) {
 		var d *ops.Denial
 		err := s.write(func(tx *sql.Tx) error {

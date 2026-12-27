@@ -164,7 +164,7 @@ func (b *busRig) register(id string) map[string]any {
 	r := b.known[id]
 	b.mu.Unlock()
 	line, _ := json.Marshal(map[string]any{"call": "register", "task": id, "agent": r.Agent, "chain": r.Chain, "trace": r.Trace, "deadline": r.Deadline})
-	b.Cleanup(func() { b.s.revoke(id) })
+	defer b.Cleanup(func() { b.s.revoke(id) }) // only then, or it finds nothing yet when the test ends in between
 	return b.s.Control(line)
 }
 

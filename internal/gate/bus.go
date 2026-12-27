@@ -203,6 +203,7 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	if t.struck.Load() && !c.view.marked[holder(t.id)] { // rootd gives the child the taint that auditd has of t
 		return nil, c.noACK("no send", errors.New("auditd doesn't have the taint of its canary yet"))
 	}
+	uid, _, uerr := s.AgentIDs(send.To) // before rootd looks: a new agent may have the name by the time that it answers
 	raw, d := forward(c)
 	if d != nil {
 		return nil, d
@@ -214,9 +215,8 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 	if err := json.Unmarshal(raw, &child); err != nil || !ids.Is(ids.Task, child.TaskID) || child.Deadline <= 0 {
 		return nil, c.noStore(c.opID, fmt.Errorf("rootd's answer is no task: %.200s", raw))
 	}
-	uid, _, err := s.AgentIDs(send.To)
-	if err != nil {
-		return nil, c.noStore(c.opID, fmt.Errorf("agent %s: %w", send.To, err))
+	if uerr != nil {
+		return nil, c.noStore(c.opID, fmt.Errorf("agent %s: %w", send.To, uerr))
 	}
 	row := bus.Task{ID: child.TaskID, Trace: me.Trace, Chain: append(slices.Clone(me.Chain), "agent:"+send.To), Parent: t.id, Hop: me.Hop + 1,
 		Executor: executor(send.To, uid), OriginatorKind: "agent", OriginatorID: executor(t.agent, t.uid), CLI: send.CLI, Prompt: prompt(child.TaskID),
@@ -225,6 +225,9 @@ func busSend(c *ownCall) (any, *ops.Denial) {
 		now, err := bus.Head(tx, t.id) // the end of a task ends the rows below it, so none may come after it
 		if err != nil {
 			return err
+		}
+		if _, gone := s.retired.Load(row.Executor); gone { // and so does the removal of the agent that would run it
+			return fmt.Errorf("agent %s is removed", row.Executor)
 		}
 		if now.Ended != 0 {
 			d = c.busRefused("parent_ended")
