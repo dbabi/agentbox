@@ -772,6 +772,7 @@ var executors = map[string]executor{
 	"os.unit.enable": osUnitOp{"enable"}, "os.unit.disable": osUnitOp{"disable"}, "os.rollback": osRollback{},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},
+	clearOp:         clearExec{},                                // a review's row, never an agent's ask (#910)
 	"file.write":    fileWrite{},                                // an agent's own app's file, and agentbox file revert's human-started P (#28)
 	"memory.review": releaseExec{}, "memory.purge": purgeExec{}, // human-started P of a fact (#958)
 }

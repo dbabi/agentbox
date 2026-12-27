@@ -190,6 +190,7 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":10,"method":"memory.review","params":{"factId":"` + fact + `","decision":"release","bodyHash":"` + strings.Repeat("a", 64) + `"}}`, "UNKNOWN_OP", ""},
 		{`{"jsonrpc":"2.0","id":11,"method":"memory.purge","params":{"factId":"` + fact + `"}}`, "UNKNOWN_OP", ""}, // nor releases or purges a note (#958)
 		{`{"jsonrpc":"2.0","id":8,"method":"bus.inbox.read","params":{}}`, "UNKNOWN_OP", ""},
+		{`{"jsonrpc":"2.0","id":10,"method":"taint.clear","params":{"subject":"workspace:gate#1","contentId":"snap_01ARZ3NDEKTSV4RRFFQ69G5FAV"}}`, "UNKNOWN_OP", ""}, // only a review asks for one (#910)
 	} {
 		r := call(t, s, tk, c.req)
 		if r.Error == nil || r.Error.Code != ops.RPCDenial || r.Error.Message != c.code {

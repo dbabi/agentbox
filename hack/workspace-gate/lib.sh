@@ -151,6 +151,25 @@ for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
 print(n)
 PY
 }
+# idforms KIND...: each task, pending and snapshot id in rootd.db and each denial id in the audit log is <kind>_<ULID>, as
+# internal/ids mints it (C-G1), and there is at least one id of each KIND named (task, pnd, snap, dn). The denial of an ask that
+# waits for a signature has its pending op's id, not one of its own
+idforms() { recs "$DB" "$@" <<'PY'
+import glob, json, re, sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[2] + "?mode=ro", uri=True)
+ids = {k: [r[0] for r in db.execute(q)] for k, q in (("task", "select task from task_registry"),
+    ("pnd", "select id from pending"), ("snap", "select id from workspace_snapshots"))}
+recs = [json.loads(l) for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")) for l in open(f, encoding="utf-8")]
+denies = [r["body"] for r in recs if r["type"] == "DENY"]
+ids["dn"] = [b.get("id") for b in denies if b.get("code") != "NEEDS_SIGNATURE"]
+ids["pnd"] += [b.get("id") for b in denies if b.get("code") == "NEEDS_SIGNATURE"]
+print(", ".join("%s: %d" % (k, len(v)) for k, v in ids.items()))
+bad = ["not a %s id: %r" % (k, i) for k, v in ids.items() for i in v if not re.fullmatch(k + "_[0-7][0-9A-HJKMNP-TV-Z]{25}", str(i))]
+bad += ["no %s id" % k for k in sys.argv[3:] if not ids.get(k)]
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+}
 # block AGENT: the session that holds AGENT's task block, "" with none
 block() { sq 'select session from task_block where agent=?' "$1"; }
 # bg NAME CMD: CMD, after these helpers, as root in the transient unit wg-NAME, apart from the caller's SSH session;

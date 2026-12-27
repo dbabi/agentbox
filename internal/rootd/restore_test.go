@@ -31,20 +31,27 @@ type copyBtrfs struct {
 	mu     sync.Mutex
 	calls  []string
 	before func(call string)
+	fail   func(call string) error // what btrfs says instead of doing it
 }
 
-func (c *copyBtrfs) log(call string) {
+func (c *copyBtrfs) log(call string) error {
 	c.mu.Lock()
 	c.calls = append(c.calls, call)
-	hook := c.before
+	hook, fail := c.before, c.fail
 	c.mu.Unlock()
 	if hook != nil {
 		hook(call)
 	}
+	if fail != nil {
+		return fail(call)
+	}
+	return nil
 }
 
 func (c *copyBtrfs) Snapshot(src, dst, q string, ro bool) error {
-	c.log(fmt.Sprintf("snapshot %s %s ro=%v", filepath.Base(src), filepath.Base(dst), ro))
+	if err := c.log(fmt.Sprintf("snapshot %s %s ro=%v", filepath.Base(src), filepath.Base(dst), ro)); err != nil {
+		return err
+	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -79,7 +86,9 @@ func (c *copyBtrfs) Snapshot(src, dst, q string, ro bool) error {
 }
 
 func (c *copyBtrfs) Delete(p string) error {
-	c.log("delete " + filepath.Base(p))
+	if err := c.log("delete " + filepath.Base(p)); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(p); err != nil {
 		return err
 	}
@@ -87,7 +96,9 @@ func (c *copyBtrfs) Delete(p string) error {
 }
 
 func (c *copyBtrfs) Exchange(a, b string) error {
-	c.log("exchange " + filepath.Base(a) + " " + filepath.Base(b))
+	if err := c.log("exchange " + filepath.Base(a) + " " + filepath.Base(b)); err != nil {
+		return err
+	}
 	tmp := a + ".x"
 	if err := os.Rename(a, tmp); err != nil {
 		return err
@@ -96,6 +107,10 @@ func (c *copyBtrfs) Exchange(a, b string) error {
 		return err
 	}
 	return os.Rename(tmp, b)
+}
+
+func (c *copyBtrfs) Sync(p string) error {
+	return c.log("sync " + filepath.Base(p))
 }
 
 // count is how many calls start with prefix.
@@ -144,7 +159,8 @@ func newUndoRig(t *testing.T) *undoRig {
 	t.Helper()
 	x := newPhoneRig(t)
 	dir := t.TempDir()
-	u := &undoRig{phoneRig: x, ws: filepath.Join(dir, "workspaces", "claude"), snaps: filepath.Join(dir, "snapshots"), fb: &copyBtrfs{}}
+	x.s.cfg.AttachRoot = dir
+	u := &undoRig{phoneRig: x, ws: attach.AgentPaths(dir, "claude", "").Workspace, snaps: filepath.Join(dir, "snapshots"), fb: &copyBtrfs{}}
 	if err := os.MkdirAll(u.ws, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +354,7 @@ func TestUndoPends(t *testing.T) {
 	refused("an attach of the agent", u.undo(task), "an attach is live")
 	attach.End(u.s.db, "claude", ses, nil)
 	u.s.tasks.undos.Store("claude", "undo:x")
-	if rep := u.undo(task); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "another undo of claude is running") || rows() != n {
+	if rep := u.undo(task); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), undoBusy("claude").Error()) || rows() != n {
 		t.Errorf("another undo of the agent: %v", rep)
 	}
 	u.s.tasks.undos.Delete("claude")
@@ -646,7 +662,7 @@ func TestRestoreBlock(t *testing.T) {
 	}
 	u.fb.before = nil
 	if len(during) != 5 || during[0] != "attach_blocked" || during[1] != attach.ErrLive.Error() || !strings.Contains(during[2], "true a task undo of this agent is running") ||
-		!strings.Contains(during[3], "another undo of claude is running") || during[4] != "undo:"+id {
+		!strings.Contains(during[3], undoBusy("claude").Error()) || during[4] != "undo:"+id {
 		t.Errorf("mid-swap: %q", during)
 	}
 	if u.block() != "" || u.s.undoing("claude") != "" {
