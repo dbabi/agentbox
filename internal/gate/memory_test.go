@@ -360,7 +360,7 @@ func TestMemoryWrite(t *testing.T) {
 				return send()
 			})
 			if c.intent == "auditd down" {
-				r.l.away.Store(true)
+				r.l.setGone(true)
 			}
 			t0 := time.Now().UnixMilli()
 			reply := r.line(tk, "memory.write", map[string]any{"scope": c.scope, "title": title, "body": body})
@@ -1009,7 +1009,7 @@ func TestMemoryNoAudit(t *testing.T) {
 		}
 	}
 	works("before")
-	r.l.away.Store(true)
+	r.l.setGone(true)
 	all("AUDIT_UNAVAILABLE gate")
 	kept, err := policy.Load([]byte(`@id("kept") forbid(principal, action == Agentbox::Action::"memory.forget", resource == Agentbox::MemoryScope::"agent/claude");`))
 	if err != nil {
@@ -1021,16 +1021,11 @@ func TestMemoryNoAudit(t *testing.T) {
 	if rep := r.do(t, tk, "memory.read", map[string]any{"scope": "agent/codex"}); said(rep) != "NOT_FOUND_OR_NOT_OWNED cedar" {
 		t.Errorf("another agent's scope: %s", said(rep))
 	}
-	r.l.away.Store(false)
+	r.l.setGone(false)
 	works("after")
 
-	disk := func(avail func() (uint64, error)) (was func() (uint64, error)) { // a record that nothing waits for may be on its way
-		r.l.down.Lock()
-		defer r.l.down.Unlock()
-		was, r.l.Avail = r.l.Avail, avail
-		return was
-	}
-	avail := disk(func() (uint64, error) { return 0, nil })
+	avail := r.l.Avail
+	r.l.Avail = func() (uint64, error) { return 0, nil }
 	works("with a full disk")
 	if rep := r.do(t, tk, "memory.read", map[string]any{"scope": "project/site", "raise": true}); said(rep) != "AUDIT_UNAVAILABLE gate" {
 		t.Errorf("a read that taints, with a full disk: %s", said(rep))
@@ -1041,7 +1036,7 @@ func TestMemoryNoAudit(t *testing.T) {
 	if rep := r.write(t, tk, "agent/claude", "full", "b"); said(rep) != "MEMORY_QUARANTINED gate" {
 		t.Errorf("a write with a full disk: %s", said(rep))
 	}
-	disk(avail)
+	r.l.Avail = avail
 	if got := titles(t, r.do(t, tk, "memory.read", map[string]any{"scope": "project/site", "raise": true})); !slices.Equal(got, []string{"tainted"}) {
 		t.Errorf("a read that taints gives %v", got)
 	}
@@ -1499,12 +1494,12 @@ func TestMemoryLeaks(t *testing.T) {
 		}
 	}
 	mine = r.newest(t).ID
-	r.l.away.Store(true)
+	r.l.setGone(true)
 	do(tk, "memory.write", text)
 	do(tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "pelican"})
 	do(tk, "memory.forget", map[string]any{"factId": mine})
+	r.l.setGone(false)
 	r.sql(t, `DROP TABLE facts`)
-	r.l.away.Store(false)
 	for op, args := range map[string]map[string]any{"memory.write": text, "memory.read": {"scope": "agent/claude", "query": "pelican"}, "memory.forget": {"factId": mine}} {
 		do(tk, op, args)
 	}

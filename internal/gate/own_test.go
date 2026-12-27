@@ -132,11 +132,11 @@ type ledger struct {
 	dir   string
 	mu    sync.Mutex
 	hook  func(rec map[string]any, send func() error) error // what becomes of a record of the gate; nil: auditd gets it
+	gone  bool                                              // auditd doesn't answer the gate
 	asked []string                                          // the holders whose views the gate got
 
 	down   sync.RWMutex
 	closed bool
-	away   atomic.Bool // the gate reaches auditd neither for a view nor for a record
 }
 
 func newLedger(t testing.TB) *ledger {
@@ -166,13 +166,11 @@ func (l *ledger) Handle(p string, uid uint32, pid int32, line []byte) audit.Repl
 	return l.Server.Handle(p, uid, pid, line)
 }
 
-// serve has s keep its records in l and take its taint views from it.
+// serve has s keep its records in l and take its taint views from it. A denial that left late sends its record after the
+// reply, so a test changes what l does with one, not s.
 func (l *ledger) serve(s *Server) {
 	uid := uint32(os.Getuid())
 	s.Audit = func(rec map[string]any) error { // audit.Send without the socket
-		if l.away.Load() {
-			return fmt.Errorf("%w: connection refused", audit.ErrNotSent)
-		}
 		send := func() error {
 			b, err := json.Marshal(rec)
 			if rep := l.Handle("agentboxd", uid, 1, b); err != nil || !rep.OK {
@@ -181,20 +179,24 @@ func (l *ledger) serve(s *Server) {
 			return nil
 		}
 		l.mu.Lock()
-		hook := l.hook
+		hook, gone := l.hook, l.gone
 		l.mu.Unlock()
+		if gone {
+			return fmt.Errorf("%w: connection refused", audit.ErrNotSent)
+		}
 		if hook != nil {
 			return hook(rec, send)
 		}
 		return send()
 	}
 	s.TaintGet = func(holder string) ([]byte, error) {
-		if l.away.Load() {
-			return nil, errors.New("connect: connection refused")
-		}
 		l.mu.Lock()
 		l.asked = append(l.asked, holder)
+		gone := l.gone
 		l.mu.Unlock()
+		if gone {
+			return nil, errors.New("connect: connection refused")
+		}
 		b, _ := json.Marshal(map[string]any{"type": "taint.get", "holder": holder})
 		return json.Marshal(l.Handle("agentboxd", uid, 1, b))
 	}
@@ -205,6 +207,13 @@ func (l *ledger) set(hook func(rec map[string]any, send func() error) error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.hook = hook
+}
+
+// setGone has auditd answer the gate no more, or again.
+func (l *ledger) setGone(gone bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.gone = gone
 }
 
 // rootd has auditd take records of rootd's.
