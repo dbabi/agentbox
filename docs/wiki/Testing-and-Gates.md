@@ -51,7 +51,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Pending ops gate (milestone 6) | `hack/pending-gate.sh [install\|release\|checks\|recover ...]` | Apple Silicon Mac | not timed separately |
 | Workspace gate (milestone 7) | `hack/workspace-gate.sh [install\|release\|hold\|restore\|phone ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
 | Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|npm\|npm-push\|branches\|big\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 25 min, with the `none` install |
-| Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about @@TIME@@ min, with the `none` install |
+| Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 18 min, with the `none` install |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB | about 14 min, with the `none` install |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
 | Witness gate (milestone 6) | `hack/denials-gate.sh [install\|release\|honest\|fake\|records ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
@@ -1365,7 +1365,10 @@ These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEF
 - `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL, in the same run.
 - `m7-workspace`: 50 PASS, 0 FAIL, at `4d13afc` (run 52110652494).
 
-@@RESULT@@
+`m8-bus` passed on the same day at `0db3426`:
+
+- On amd64, as above: 130 PASS, 0 FAIL (`gates` run 52168794318). `m6-asks`, `m6-floor`, `m6-pending`, `m7-workspace` and `m8-clear`, whose scripts changed with it, passed in the same run.
+- On arm64, in the Mac's VM: 0 FAIL, in two runs on one box. The first one had 70 PASS up to the end of `inbox`. It stopped in `limits`, because a stand-in server of an earlier run still held its port on the Mac. The second one had 72 PASS for `limits` and the five stages after it. It ran one commit later: the setup can now make the agents again that the first run had removed.
 
 Five gates of older milestones check other parts on a box:
 
