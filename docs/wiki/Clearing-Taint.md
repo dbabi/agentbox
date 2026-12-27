@@ -74,6 +74,16 @@ So the page of the workspace only counts the files that are the same as in a bra
 - **What it counts.** All files of that commit, also those that the branch had before its changes. The page of the branch doesn't show these: a clean push brought them, or you cleared them earlier.
 - **What still shows in full.** A file with other bytes or another mode, and each control path, such as `CLAUDE.md`. A file whose content the page of the branch left out shows until you clear the branch.
 
+## Which package changes need a look
+
+After a download, most of what changed is installed packages. The page of the workspace sorts them for you:
+
+- **The suspicious ones come first.** They are marked `drift` or `anomaly`: a package that changed without a new version, or an odd change of a lockfile. Read each one. On a normal day there is none, and the laptop asks for their number on its own.
+- **New and updated packages come next.** They are marked `new` or `changed`. Check their names and versions. The box can't tell if their authors are honest.
+- **Everything `routine` needs no look.** It brings no code that you haven't accepted before.
+
+[Approvals](Approvals.md#installed-packages) shows such a list, and says what to do about each kind.
+
 ## Clear one branch or one workspace
 
 Name it as the box does, to see and clear it alone:
@@ -135,10 +145,12 @@ With the modules in the repo, a build needs no download. Have a task run this in
 go mod vendor
 ```
 
-Your next review lists those modules as packages. After its clear, the agent's Go tasks stay clean.
+Your next review lists those modules as `new` packages. After its clear, the agent's Go tasks stay clean.
+When a task runs `go mod vendor` again later, more files of the same versions are `routine`.
 
 ## See also
 
 - [Approvals](Approvals.md#review-a-tainted-workspace): the review and the clear of a workspace, step by step
+- [Approvals](Approvals.md#installed-packages): how to read the list of installed packages
 - [Git and GitHub](Git-and-GitHub.md#taint-and-git): what taints a branch, and what its review shows
 - [Architecture](Architecture.md#taint): the taint model
