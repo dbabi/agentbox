@@ -42,6 +42,8 @@ import (
 type reviewRig struct {
 	*undoRig
 	full   atomic.Bool // the audit disk is
+	repos  string      // agentbox-git's, none at the start (refreview_test.go)
+	marks  *sql.DB     // and what it has of tainted pushes
 	reader uint32      // the uid of the person who reviews: not root's, which is no one person's (sinceRead)
 }
 
@@ -61,6 +63,7 @@ func newReviewRig(t *testing.T) *reviewRig {
 	}
 	t.Cleanup(func() { l.Close() })
 	go r.a.Serve(l, audit.Producer{Name: "rootd", UID: uint32(os.Getuid())})
+	r.repos, r.marks = gitService(t, r.s.cfg.AuditSocket)
 	stores := t.TempDir()
 	lower(t, &cacheOf, func(a accounts.Agent) string { return filepath.Join(stores, "store-"+a.Name) })
 	r.s.store = func(a accounts.Agent, _ uint64) error { return os.MkdirAll(cacheOf(a), 0o700) }
@@ -1122,7 +1125,7 @@ func TestReviewCut(t *testing.T) {
 		v := &openReview{c: c}
 		v.ctx, v.stop = context.WithCancelCause(t.Context())
 		go func() {
-			v.sendPage(page)
+			v.sendPage(page.page)
 			v.last(reply{"last": true})
 			c.Close()
 		}()
@@ -1336,7 +1339,7 @@ func TestReviewClear(t *testing.T) {
 	v := r.review(t)
 	h := v.head
 	want := ReviewHead{Subject: undoWS, Snapshot: h.Snapshot, Base: base, BaseClearedAt: 77, Epoch: 11, Since: h.Since, Source: "registry.npmjs.org:443",
-		Added: 8, Changed: 3, Deleted: many, NotShown: 2, ControlPaths: 4, ControlDigest: h.ControlDigest, GitMoves: 5, NewObjects: 7, HighRisk: 2, Branches: []any{}}
+		Added: 8, Changed: 3, Deleted: many, NotShown: 2, ControlPaths: 4, ControlDigest: h.ControlDigest, GitMoves: new(int64(5)), NewObjects: new(int64(7)), HighRisk: 2, Branches: []TaintedBranch{}}
 	if !reflect.DeepEqual(h, want) || len(h.ControlDigest) != 64 || h.Since < now.Add(-10*time.Minute).UnixMilli() || h.Since > now.UnixMilli() {
 		t.Errorf("the head: %+v\nwant %+v", h, want)
 	}

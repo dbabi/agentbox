@@ -48,13 +48,14 @@ type pathChange struct {
 	verb   string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
 	class  class
 	dir    bool
-	link   bool   // in one of the two trees
-	hidden bool   // the content doesn't show
-	words  string // what its line says before the path
-	more   string // lines below that: a link's target, attributes
-	text   string // and then the diff of its content
-	file   *sides // of a file, until all of its class are read
-	of     *group // the package that shows it, for a dependency
+	link   bool       // in one of the two trees
+	hidden bool       // the content doesn't show
+	words  string     // what its line says before the path
+	more   string     // lines below that: a link's target, attributes
+	text   string     // and then the diff of its content
+	file   *sides     // of a file, until all of its class are read
+	of     *group     // the package that shows it, for a dependency
+	ref    *refChange // what git has of it, in the review of a branch
 }
 
 func (c *pathChange) path() string {
@@ -110,7 +111,7 @@ type meta struct {
 	mode     fs.FileMode // with the type and the setuid, setgid and sticky bits
 	uid, gid uint32
 	links    uint64 // how many names a control path's file has, 0 for anything else
-	target   string // of a link
+	target   string // of a link, or the commit of a submodule
 	attrs    []attribute
 	held     int // bytes of attrs
 }
@@ -154,7 +155,7 @@ func said(old, new *meta, owner [2]uint32) (words, more string, moved bool) {
 	}
 	moved = old == nil || other
 	switch {
-	case kind == "link": // the mode of a link means nothing
+	case kind == "link", kind == "submodule": // whose mode means nothing
 	case moved:
 		say("mode %s", octal(new.mode))
 	case old.mode != new.mode:
@@ -231,6 +232,8 @@ func kindOf(m fs.FileMode) string {
 		return "FIFO"
 	case fs.ModeSocket:
 		return "socket"
+	case fs.ModeIrregular: // of a branch (refMode): a file system has none
+		return "submodule"
 	}
 	return "device"
 }
@@ -343,14 +346,10 @@ type reviewed struct {
 	hidden, git, packages   []string         // lines
 	control, files, logs    []*pathChange
 	inPackages              []*pathChange
+	branches                []TaintedBranch
+	unknown                 bool  // one of them can be missing
 	since                   *part // what changed since the human read the last review, before all else (sinceRead); nil: nothing to say
-	short                   bool  // since is the whole page
-}
-
-// part is one part of the page: its name, what its heading says after that, and its lines.
-type part struct {
-	name, count string
-	lines       iter.Seq[string]
+	short                   bool  // since and the branches are the whole page
 }
 
 // finish makes the parts of the page of what the first walk found: all but the packages. digest is S's tree digest.
@@ -393,26 +392,14 @@ func (r *reading) finish(digest string) error {
 		}
 		r.changes[i] = c
 	}
-	in := map[string]int64{} // how many files of a directory have no content that shows
-	for _, c := range r.changes {
-		if c.hidden {
-			in[path.Dir(c.rel)]++
-			p.notShown++
+	p.hidden, p.notShown = hiddenLines(slices.Values(r.changes))
+	for _, line := range p.hidden {
+		if err := r.count(cost(line)); err != nil {
+			return err
 		}
 	}
 	h := sha256.New()
 	for _, c := range r.changes {
-		if dir := path.Dir(c.rel); c.hidden && in[dir] > 0 {
-			line := c.line(strings.TrimSuffix(c.words, ", "+notShown))
-			if in[dir] > dirNamed {
-				line = many(in[dir], "file") + " of one directory: " + shownPath(dir) + "/\n"
-				in[dir] = 0
-			}
-			if err := r.count(cost(line)); err != nil {
-				return err
-			}
-			p.hidden = append(p.hidden, line)
-		}
 		ctl := c.class == control
 		switch {
 		case c.class == gitLog:
@@ -443,6 +430,44 @@ func (r *reading) finish(digest string) error {
 	return nil
 }
 
+// hiddenLines are the lines of those of cs whose content doesn't show, and how many these are. One line stands for all of a directory
+// with more than dirNamed of them for one reason.
+func hiddenLines(cs iter.Seq[*pathChange]) (lines []string, n int64) {
+	type group struct {
+		dir, item string
+		start     *pathChange // the start of a long path is alone: its directory isn't known
+	}
+	of := func(c *pathChange) group {
+		g := group{dir: path.Dir(c.rel)}
+		if c.ref != nil {
+			if g.item = c.ref.item; c.ref.path.cut() {
+				g.start = c
+			}
+		}
+		return g
+	}
+	in := map[group]int64{} // how many of them each has
+	for c := range cs {
+		if c.hidden {
+			in[of(c)]++
+			n++
+		}
+	}
+	for c := range cs {
+		g := of(c)
+		if !c.hidden || in[g] == 0 {
+			continue
+		}
+		line := c.line(strings.TrimSuffix(c.words, ", "+notShown))
+		if in[g] > dirNamed {
+			line = comma(many(in[g], "file")+" of one directory", g.item) + ": " + shownPath(g.dir) + "/\n"
+			in[g] = 0
+		}
+		lines = append(lines, line)
+	}
+	return lines, n
+}
+
 // entry counts c, and adds its path to diff, of the approval.
 func (r *reading) entry(diff *folded, c *pathChange) {
 	ctl := c.class == control
@@ -468,7 +493,30 @@ const (
 	ControlsLast = "digest: " // with the 64 digits it fits in 80 columns, so no pager breaks it for a script
 )
 
-// changeLines is the lines of cs, and then last, if there are any.
+// paged gives the text of each part of a page to out, whole lines at a time.
+type paged func(out func(part, text string) error) error
+
+// part is a part of a page: its name, what its heading says after that, and its lines.
+type part struct {
+	name, count string
+	lines       iter.Seq[string]
+}
+
+// inParts gives the parts to out. One with nothing in it is left out.
+func inParts(out func(part, text string) error, parts ...part) error {
+	for _, p := range parts {
+		heading := "== " + p.name + p.count + " ==\n"
+		for s := range p.lines {
+			if err := out(p.name, heading+s); err != nil {
+				return err
+			}
+			heading = ""
+		}
+	}
+	return nil
+}
+
+// changeLines are the lines of cs with their texts, and last after them if there are any.
 func changeLines(cs []*pathChange, last string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for _, c := range cs {
@@ -507,7 +555,6 @@ func (p *reviewed) differences() iter.Seq[string] {
 	}
 }
 
-// page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out, but since never is.
 func (p *reviewed) page(out func(part, text string) error) error {
 	n := 0 // lines of logs
 	for _, c := range p.logs {
@@ -518,30 +565,27 @@ func (p *reviewed) page(out func(part, text string) error) error {
 		found = fmt.Sprintf(": %d, all high-risk", len(p.packages))
 		packages = slices.Concat(packages, p.packages, []string{"no lockfile was read, so a planted file and an upgrade look the same here\n"})
 	}
+	branches := part{name: "tainted branches", count: fmt.Sprintf(": %d", len(p.branches)), lines: branchLines(p.branches, p.unknown)}
+	if p.unknown {
+		branches.count = ": unknown"
+	}
 	parts := []part{
 		{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
 		{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
+		branches,
 		{"dependency packages", found, slices.Values(packages)},
 		{"files", "", changeLines(p.files, "")},
 		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
 		{"files of dependency packages", "", changeLines(p.inPackages, "")},
 	}
 	if p.since != nil {
-		if parts = slices.Insert(parts, 0, *p.since); p.short {
-			parts = parts[:1]
-		}
+		parts = slices.Insert(parts, 0, *p.since)
 	}
-	for _, part := range parts {
-		heading := "== " + part.name + part.count + " ==\n"
-		for s := range part.lines {
-			if err := out(part.name, heading+s); err != nil {
-				return err
-			}
-			heading = ""
-		}
+	if p.short { // a branch is no file of the workspace, so the page still names those that are tainted
+		parts = []part{*p.since, branches}
 	}
-	return nil
+	return inParts(out, parts...)
 }
 
 // order is before as a comparison.

@@ -2,6 +2,9 @@ package controlpaths
 
 import (
 	"errors"
+	"fmt"
+	"iter"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"agentbox/internal/wsfs"
 )
@@ -328,6 +332,114 @@ func TestRootsHeld(t *testing.T) {
 			}
 		}
 	})
+}
+
+// #956: RootsOf has only the names of a tree's files, and finds the venvs and bare repos that FindRoots finds in a checkout of them.
+func TestRootsOf(t *testing.T) {
+	of := func(names ...string) Roots {
+		t.Helper()
+		r, err := RootsOf(slices.Values(names))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := of("a.txt", "z/venv/bin/activate", "z/venv/lib/x.pth", "z/venv/lib/x.py", "z/venv/pyvenv.cfg", "z/repo/HEAD", "z/repo/config", "z/repo/objects/aa/bb", "z/repo/refs/heads/x",
+		"wt/HEAD", "wt/commondir", "wt/hooks/x", "no/HEAD", "no/objects/x", "no/config", "no2/objects/x", "no2/refs/x", "no2/config", "no3/HEAD/x", "no3/objects/x", "no3/refs/x",
+		"no4/pyvenv.cfg/x", "links/HEAD", "links/objects", "links/refs", "links/config", "nest/.git/HEAD", "nest/.git/objects/x", "nest/.git/refs/x")
+	if got := strings.Join(slices.Concat(r.Venvs, []string{"|"}, r.GitDirs), " "); got != "z/venv | links wt z/repo" {
+		t.Errorf("roots: %s", got)
+	}
+	for p, want := range map[string]bool{"a.txt": false, "z/venv/bin/activate": true, "z/venv/lib/x.pth": true, "z/venv/lib/x.py": false, "z/venv/pyvenv.cfg": true, "z/repo/config": true,
+		"z/repo/objects/aa/bb": true, "wt/hooks/x": true, "no/config": false, "no2/config": false, "no3/HEAD/x": false, "no4/pyvenv.cfg/x": false, "links/config": true, "z/CLAUDE.md": true} {
+		if r.Is(p) != want {
+			t.Errorf("Is(%q) = %v", p, !want)
+		}
+	}
+	if r := of("pyvenv.cfg", "bin/x", "HEAD", "objects/x", "refs/x"); !r.Is("bin/x") || !r.Is("anything") || r.GitDirs[0] != "." {
+		t.Errorf("the root: %+v", r)
+	}
+	if r := of(); r.Is("bin/x") || len(r.Venvs)+len(r.GitDirs) != 0 {
+		t.Errorf("no files: %+v", r)
+	}
+
+	segs := []string{"HEAD", "HEAD", "objects", "objects", "refs", "refs", "commondir", "pyvenv.cfg", "bin", "x", "a", "b"}
+	seed := rand.Uint64()
+	t.Logf("seed %d", seed)
+	rnd, roots := rand.New(rand.NewPCG(seed, 0)), 0
+	for i := range 300 {
+		ws, names := t.TempDir(), []string{}
+		for range 4 + rnd.IntN(20) {
+			var p []string
+			for range 1 + rnd.IntN(4) {
+				p = append(p, segs[rnd.IntN(len(segs))])
+			}
+			if last := p[len(p)-1]; last == "objects" || last == "refs" { // a checkout has them as dirs
+				p = append(p, "f")
+			}
+			name := strings.Join(p, "/")
+			os.MkdirAll(filepath.Join(ws, filepath.Dir(name)), 0o755)
+			if os.WriteFile(filepath.Join(ws, name), []byte("/usr/x"), 0o644) == nil { // a commondir that leads out of the workspace adds no git dir
+				names = append(names, name)
+			}
+		}
+		want, err := FindRoots(ws, free)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 0 {
+			slices.Sort(names) // as git lists them; no other order may change what it finds
+		}
+		if got := of(names...); !slices.Equal(got.Venvs, want.Venvs) || !slices.Equal(got.GitDirs, want.GitDirs) {
+			t.Fatalf("%q:\nvenvs %q, git dirs %q\nwant  %q, git dirs %q", names, got.Venvs, got.GitDirs, want.Venvs, want.GitDirs)
+		}
+		roots += len(want.Venvs) + len(want.GitDirs)
+	}
+	if roots < 300 {
+		t.Errorf("only %d roots in 300 trees", roots)
+	}
+}
+
+// One path can have a thousand dirs called objects, and a push of a few KB can name such a dir a million times. RootsOf looks at
+// each dir once, keeps nothing else of a path, and has a bound on what it keeps.
+func TestRootsOfMany(t *testing.T) {
+	deep := strings.Repeat("objects/", 500)
+	n := 0
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	r, err := RootsOf(func(yield func(string) bool) {
+		for n = range 200_000 {
+			if !yield(deep + strconv.Itoa(n)) {
+				return
+			}
+		}
+	})
+	runtime.ReadMemStats(&after)
+	if took := time.Since(start); err != nil || len(r.GitDirs) != 0 || took > 20*time.Second {
+		t.Errorf("%d paths of 4 KB in %v: %v", n+1, took, err)
+	}
+	if kept := int64(after.HeapInuse) - int64(before.HeapInuse); kept > 64<<20 {
+		t.Errorf("it keeps %d MiB", kept>>20)
+	}
+
+	defer func(n int) { maxGitDirs = n }(maxGitDirs)
+	maxGitDirs = 100 * (4 + DocCost)
+	names := func(n int) iter.Seq[string] {
+		return func(yield func(string) bool) {
+			for i := range n {
+				if !yield(fmt.Sprintf("d%03d/refs/", i)+strings.Repeat("x", 4000)) || !yield(fmt.Sprintf("d%03d/objects/x", i)) { // a dir counts once
+					return
+				}
+			}
+		}
+	}
+	if _, err := RootsOf(names(100)); err != nil {
+		t.Errorf("at the bound: %v", err)
+	}
+	if _, err := RootsOf(names(101)); !errors.Is(err, errManyDirs) {
+		t.Errorf("past the bound: %v", err)
+	}
 }
 
 // A git dir planted in another one's objects, or reached through /proc, can't hide: the innermost git dir decides what

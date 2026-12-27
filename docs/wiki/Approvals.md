@@ -168,6 +168,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
 | `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 | `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)) |
+| `agentbox taint review ref:A/PROJECT:refs/heads/BRANCH` | The clear of the taint of one branch in an agent's repo on the box, as the review showed its commits ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). The clear itself isn't built yet |
 | `agentbox memory review --id FACT --release` | The release of a fact in shared memory from quarantine, so that agents can read it ([below](#review-the-facts-in-shared-memory)) |
 | `agentbox memory purge --id FACT` | The deletion of a fact's text from the box's databases, for good ([below](#purge-a-fact)) |
 
@@ -215,7 +216,7 @@ Right after your signature, the box checks that nothing changed since the review
 - Another clear or a restore of the workspace ran in between.
 - The egress proxy runs, but doesn't confirm that the Go module cache is empty. Check `systemctl status agentbox-proxy` on the box.
 
-Then run the review again. If you read the last one less than 24 hours ago, the new page starts with what changed since then. If nothing changed, it says only that. You still type the number of changed control paths, if there are any, but their list isn't shown. To see the whole page again, for example a part that you skipped with `q`, run `sudo agentbox taint review claude`.
+Then run the review again. If you read the last one less than 24 hours ago, the new page starts with what changed since then. If no file changed, it says only that, and names the agent's tainted branches. You still type the number of changed control paths, if there are any, but their list isn't shown. To see the whole page again, for example a part that you skipped with `q`, run `sudo agentbox taint review claude`.
 
 **How long it lasts.** Until the workspace gets untrusted content again. A task that downloads a package or reads an issue taints it, and so does each session that you open with `agentbox attach`. The next review then shows only what changed since this clear.
 
@@ -224,7 +225,7 @@ Then run the review again. If you read the last one less than 24 hours ago, the 
 **Three limits:**
 
 - A task can run between your review and your signature, and read untrusted content. If it changes no file, the clear runs and ends that taint too. None of that content is left then: the workspace is the one that you reviewed, and the Go module cache is empty.
-- A branch stays tainted. A task that pushes to a repo with a branch of a tainted task gets tainted again, and its workspace with it. So have a task delete such a branch before the review. The name stays marked too: push the next work under a new one (issue #959).
+- A branch stays tainted, and the review names each one. A task that pushes to a repo with a branch of a tainted task gets tainted again, and its workspace with it. So have a task delete such a branch before the review. The name stays marked too: push the next work under a new one (issue #959).
 - The review says that a repo's list of staged files changed, but not what is on it. So have the first task after a clear run `git reset` before it commits (issue #964).
 
 ### How to read it
@@ -235,6 +236,7 @@ A first review of a small workspace, with its ids and hashes cut short:
 workspace:claude#3 is tainted since 2026-12-24T08:00:00Z (source: registry.npmjs.org:443), epoch 7
 reviewed snapshot snap_01KD..., base: the empty tree
 changed: 5 added, 0 changed, 0 deleted; content not shown: 1
+tainted branches: 0
 == content not shown: 1 high-risk item ==
 add mode 0644, 48213 bytes, sha256 cf57...: app/logo.png
 == changed control paths: 2 ==
@@ -258,6 +260,7 @@ add mode 0644, 42 bytes: app/main.go
 ----------------------------------------
 workspace:claude#3, snapshot snap_01KD..., epoch 7
 changed control paths: 2; high-risk items: 1; content not shown: 1
+tainted branches: 0
 the changed control paths again:
 add directory, mode 0755: app/.vscode/
 add mode 0644, 20 bytes: app/.vscode/tasks.json
@@ -277,7 +280,8 @@ The other parts come in this order. One with nothing in it is left out, but the 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many high-risk items there are.
 2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same. A file that is `too large to compare` is listed in each review.
 3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. For the index and git's other data files, it says only that their content, mode or owner changed. The review doesn't show yet what those commits hold, or which files are staged.
-4. **Dependency packages.** One line for each installed package that changed ([below](#installed-packages)). Each one is a high-risk item too.
+4. **Tainted branches.** Each tainted branch in the agent's repos on the box, with the command that reviews it ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). Review those first: the next fetch of one taints the workspace again. If the box can't tell for each branch, their number is `unknown`.
+5. **Dependency packages.** One line for each installed package that changed ([below](#installed-packages)). Each one is a high-risk item too.
 
 Then come the files themselves:
 

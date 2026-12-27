@@ -2023,6 +2023,32 @@ func TestReviewReadBeforePlain(t *testing.T) {
 	}
 }
 
+// #910, #956: a branch is no file of the workspace, so the page that says that no file changed still names each tainted one, and says so
+// if one can be missing. The review and the clear of such a branch, which the page asks for first, are none of the workspace: that page
+// stays short, and the snapshot that the human read stays.
+func TestReviewReadBeforeBranches(t *testing.T) {
+	r := newClearRig(t)
+	clock := r.clocked() // a wall clock that steps back between the two reviews gives the whole page
+	id, snap := r.waits(t)
+	short := "== no file changed since the review that you read at " + time.UnixMilli(clock.at()).UTC().Format(time.RFC3339) + " ==\n" +
+		"to see the whole page again, with all that you skipped: sudo agentbox taint review claude\n"
+	moveTo(t, r.s.db, id, "refused")
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}})
+	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
+	pendingID(t, r.reviewOfRef(t, sub, ids).pend(""))
+	for _, want := range []string{
+		"1 ==\n" + sub + " at " + ids["bad"] + ": agentbox taint review " + sub + "\nreview these first: the next fetch of one taints the workspace again\n",
+		"unknown ==\nagentbox-git or auditd didn't answer for all of them, so one can be missing here\n",
+	} {
+		v := r.review(t)
+		v.hangUp()
+		if want := short + "== tainted branches: " + want; v.page != want || !exists(filepath.Join(r.snaps, snap)) {
+			t.Errorf("the page:\n%s\nwant\n%s\nthe snapshot of the review before is there: %v", v.page, want, exists(filepath.Join(r.snaps, snap)))
+		}
+		lower(t, &svcDir, sockDir(t)) // agentbox-git is stopped
+	}
+}
+
 // #910: only the newest clear counts. After one that ran, its snapshot is the base, and the page has what changed since anyhow. A review
 // that nobody answered leaves no clear, so nobody can tell that it was read.
 func TestReviewReadBeforeNewest(t *testing.T) {

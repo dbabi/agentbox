@@ -36,10 +36,12 @@
 # disk-full  The disk is full: auditd refuses the proxy's TAINT DISK_FULL, and btrfs lets the data of all agents hold 1 byte. A
 #            review and its clear run, the limit is still 1 byte then, and no quota override is on.
 # npm        Under a push policy a push runs with no signature. A task installs gate-app and its 24 dependencies, and its push
-#            asks. A later task deletes that branch. The review lists as many packages as node_modules has names, 26, npm's own
-#            file among them; the laptop signs nothing for 25, and 26 clears. The next task loads gate-app, stays clean and
-#            pushes a new branch with no signature, and nothing was fetched again. Then gate-script, whose install script
-#            calls the task's gate, taints the workspace again.
+#            asks. The review of the workspace names the branch of that push, with the command that reviews it. That review shows
+#            the push's commit, and its signed clear is refused (#959 builds it). A later task deletes the branch. The review of
+#            the workspace lists as many packages as node_modules has names, 26, npm's own file among them; the laptop signs
+#            nothing for 25, and 26 clears. The next task loads gate-app, stays clean and pushes a new branch with no signature,
+#            and nothing was fetched again. Then gate-script, whose install script calls the task's gate, taints the workspace
+#            again.
 # big        300,000 files in 300 packages. After a review and a clear the next task starts: the clear keeps the mark that the
 #            workspace was scanned for credentials. With that mark gone, task new ends secret_scan_failed. The stage prints how
 #            long the review and the clear's own digest took.
@@ -363,14 +365,27 @@ mkdir /workspace/app && cd /workspace/app && printf '{"name":"fx","version":"1.0
   npm install --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-app && push two
 S
 EOF
+  review cn
+  R2=ref:cn/app:refs/heads/agent/cn/two
+  vcheck "npm 2, the branch: the review of the workspace names the branch of that push, with its commit and the command that reviews it" <<EOF
+o=\$(git --git-dir=\$GIT/cn/app.git rev-parse refs/heads/agent/cn/two) && [ "\$(grep -cx 'tainted branches: 1' \$RV)" = 2 ] && grep -qx "$R2 at \$o: agentbox taint review $R2" \$RV
+EOF
+  review "$R2"
+  vcheck "  ... whose review shows the one commit of that push, and its file two" <<EOF
+o=\$(git --git-dir=\$GIT/cn/app.git rev-parse refs/heads/agent/cn/two) && grep -qE "^branch $R2 at \$o, base [0-9a-f]{40}\$" \$RV && grep -qx '== commits: 1 ==' \$RV && grep -q '^add .*: two\$' \$RV
+EOF
+  hcheck "npm 2, the branch: its clear, signed on the laptop, is refused" refuses "refused: FLOOR_NEVER:never_available: this release clears workspaces only"
+  vcheck "  ... so says its row, which has no INTENT, and the branch and $W stay tainted" <<EOF
+[ "\$(ended $P)" = "refused FLOOR_NEVER:never_available 0" ] && [ "\$(taint $R2) \$(taint $W)" = "1 1" ]
+EOF
   vcheck "npm 3: a task deletes the branch of that push, and leaves node_modules" <<'EOF'
 run cn three <<'S' && ! git --git-dir=$GIT/cn/app.git rev-parse -q --verify refs/heads/agent/cn/two && [ -d $WS/cn/app/node_modules/gate-app ]
 cd /tmp && git init -q w && cd w && git push -q http://127.0.0.1:8082/app :refs/heads/agent/cn/two
 S
 EOF
   review cn
-  vcheck "npm 4: the review lists as many packages as node_modules has names: 26, npm's own file among them" <<EOF
-n=\$(ls -A \$WS/cn/app/node_modules | wc -l) && echo "\$n names, $N high-risk items" && [ "\$n $N" = "26 26" ] && grep -qx '== dependency packages: 26, all high-risk ==' \$RV && grep -qx '1 added: node_modules, app/node_modules' \$RV && ls \$WS/cn/app/node_modules/.package-lock.json
+  vcheck "npm 4: the review names no tainted branch any more, and as many packages as node_modules has names: 26, npm's own file among them" <<EOF
+n=\$(ls -A \$WS/cn/app/node_modules | wc -l) && echo "\$n names, $N high-risk items" && [ "\$n $N" = "26 26" ] && [ "\$(grep -cx 'tainted branches: 0' \$RV)" = 2 ] && grep -qx '== dependency packages: 26, all high-risk ==' \$RV && grep -qx '1 added: node_modules, app/node_modules' \$RV && ls \$WS/cn/app/node_modules/.package-lock.json
 EOF
   hcheck "npm 4: the laptop signs nothing for 25" wrong 25
   vcheck "  ... and the clear still waits, with no signature" <<EOF

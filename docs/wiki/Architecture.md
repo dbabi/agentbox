@@ -1343,6 +1343,7 @@ It decides when a task's actions need a human signature.
   The review before it shows what changed since your last clear ([Approvals](Approvals.md#review-a-tainted-workspace)).
   The clear puts exactly the reviewed snapshot in the place of the workspace, and empties the agent's Go module cache.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/config`.
+  A branch in an agent's repo on the box has a taint of its own, and a review of its own ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)).
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
 - auditd keeps taint in its own ledger.
   Taint only goes up, except for a clear that rootd delivers with an approver's signature.
