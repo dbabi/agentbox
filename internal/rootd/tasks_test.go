@@ -81,12 +81,7 @@ func newRigIn(t *testing.T, dir string) *rig {
 			if m["type"] == "audit.head" { // a drain's own goroutine asks this, so it reads nothing that a test sets
 				return auditAnswers(m)
 			}
-			rep := &auditReply{OK: true}
-			rep.View = &struct {
-				Subjects []taintSubject `json:"subjects"`
-			}{}
-			rep.View.Subjects = append(rep.View.Subjects, taintSubject{"workspace:claude#1", r.wsTaint, r.wsEpoch})
-			return rep, nil
+			return &auditReply{OK: true, View: &auditView{Subjects: []ops.TaintRow{{Subject: "workspace:claude#1", Tainted: r.wsTaint, Epoch: r.wsEpoch}}}}, nil
 		}}
 	return r
 }

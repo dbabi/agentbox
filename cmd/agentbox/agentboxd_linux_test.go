@@ -214,6 +214,9 @@ func startChild(t *testing.T, at, fd string, args []string, up func(out func() s
 // #958: agentboxd is killed between the two steps of a purge. The fact is gone then, and the files still have its text. The
 // next start says READY=1 while a slow disk, here a test hook, holds up the second step. It ends the purge once it can, and
 // then no file has the text. The first agentboxd is the gate alone, because only root may call svc-gate.sock.
+//
+// #961: the same sweep asks auditd for the epoch of the workspace that a fact is bound to. There is no auditd here, so agentboxd
+// says that it can't ask, and the fact stays as it is.
 func TestPurgeAfterCrash(t *testing.T) {
 	if path := os.Getenv("AGENTBOX_PURGE_CHILD"); path != "" {
 		m, err := memory.Open(path)
@@ -247,8 +250,10 @@ func TestPurgeAfterCrash(t *testing.T) {
 	gone := memory.Fact{ID: ids.New(ids.Fact), Scope: "project/site", State: memory.Quarantined, Author: "claude#1", First: "claude", Title: "t", Body: text, Created: now, Changed: now}
 	stays := gone
 	stays.ID, stays.Body = ids.New(ids.Fact), "stays"
-	for _, f := range []memory.Fact{gone, stays} {
-		if full, err := m.Put(f, memory.Limits{Rows: 9, Bytes: 999, File: 1 << 30}); full != nil || err != nil {
+	note := stays
+	note.ID, note.Scope, note.State, note.Tainted, note.BoundTo, note.BoundEpoch = ids.New(ids.Fact), "agent/claude#1", memory.Active, true, "workspace:claude#1", 7
+	for _, f := range []memory.Fact{gone, stays, note} {
+		if _, full, err := m.Put(f, memory.Limits{Rows: 9, Bytes: 999, File: 1 << 30, Bound: 1}); full != nil || err != nil {
 			t.Fatal(full, err)
 		}
 	}
@@ -279,6 +284,9 @@ func TestPurgeAfterCrash(t *testing.T) {
 		defer m.Close()
 		if _, err := m.Get(stays.ID); err != nil {
 			t.Errorf("the other fact: %v", err)
+		}
+		if f, err := m.Get(note.ID); err != nil || f.State != memory.Active {
+			t.Errorf("the bound fact is %+v (%v)", f, err)
 		}
 		_, err := m.Get(gone.ID)
 		return err
@@ -344,6 +352,7 @@ func TestPurgeAfterCrash(t *testing.T) {
 		}
 		os.Remove(hold)
 		wait("the purges that had begun are done: " + gone.ID)
+		wait("sweep: the facts bound to workspace:claude#1 and to those after it stay as they are: taint.subject: dial unix " + auditAgentboxdSock)
 	}, "AGENTBOX_START_TEST_BOX="+box, "AGENTBOX_TEST_PURGE_HOLD="+hold)
 	if err := begun(); status != ready || has() != nil || !errors.Is(err, memory.ErrNoFact) {
 		t.Errorf("the second agentboxd: status %d, the text is in %v, and the fact is %v; it printed\n%s", status, has(), err, printed)

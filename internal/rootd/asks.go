@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
 )
 
 // The ask budget and its caps (ARCHITECTURE.md §4.2, §5.4, App. E, #349). An ask uses 1 of its task's budget when its
@@ -44,11 +46,22 @@ func effState(state, reason string, expiresAt, approvedAt, now int64) (string, s
 	return state, reason
 }
 
-// taintView is rootd's one taint view, {tainted, workspaceBound} (§5.4 Budget view, X-G1): NEEDS_SIGNATURE, ask.status
-// and ask.quote show it. A taint read that failed is tainted. workspaceBound is §8's, for a memory op, which agentboxd
-// sets; no op rootd answers binds a workspace, so rootd's view is never bound.
-// shortcut: B-G11's view of a task whose taint is its workspace's ({true, true}) comes with memory (milestone 8, #34).
-func taintView(tainted bool, err error) *ops.Taint { return &ops.Taint{Tainted: tainted || err != nil} }
+// taintView is the effective taint of row's task (effectiveTaint), as rootd shows it to the task in NEEDS_SIGNATURE, ask.status and
+// ask.quote: {tainted, workspaceBound}, rootd's one taint view (§5.4 Budget view, X-G1). workspaceBound is whether the facts that
+// the task writes are bound to its workspace, by the rule that agentboxd goes by (ops.BoundTo, §8). It leaves out the number of
+// facts and the age of the taint, and nothing rootd decides reads it. A read that failed is tainted, and not bound.
+func (s *server) taintView(row taskRow) (ops.Taint, map[string]int64, error) {
+	if s.tasks == nil {
+		return ops.Taint{Tainted: true}, nil, errors.New("no task registry")
+	}
+	v, err := s.tasks.taintGet("task:" + row.task)
+	if err != nil {
+		return ops.Taint{Tainted: true}, nil, err
+	}
+	tainted, epochs := v.effective()
+	_, bound := ops.BoundTo(row.task, accounts.WorkspaceSubject(row.agent, row.uid), v.Subjects, v.Writers)
+	return ops.Taint{Tainted: tainted, WorkspaceBound: bound}, epochs, nil
+}
 
 // rowQuerier is a *sql.DB or a *sql.Tx: rootd.db has one connection, so a read inside a transaction must use the
 // transaction.
@@ -416,8 +429,7 @@ wait:
 		log.Printf("ask.status task %s: %v", row.task, err)
 		return deny(floor(ops.EffectFailed, "", "ask.status"), "floor.db")
 	}
-	tainted, _, terr := s.effectiveTaint(row.task)
-	view.Taint = *taintView(tainted, terr) // auditd down: tainted, as every taint view (§11)
+	view.Taint, _, _ = s.taintView(row) // auditd down: tainted, as every taint view (§11)
 	return reply{"ok": true, "result": view}
 }
 

@@ -110,8 +110,8 @@ func taint01(tainted bool) int64 {
 
 // undoView is the taint of ws and of snap:<snap> in holder's view, which SUBJECT_ADD gives both first: auditd answers
 // taint.get per task or session, not per subject (#347).
-func (t *tasks) undoView(holder, ws, snap string) ([2]taintSubject, error) {
-	var v [2]taintSubject
+func (t *tasks) undoView(holder, ws, snap string) ([2]ops.TaintRow, error) {
+	var v [2]ops.TaintRow
 	for _, sub := range []string{ws, "snap:" + snap} {
 		if err := t.audit(map[string]any{"type": "SUBJECT_ADD", "task": holder, "subject": sub}); err != nil {
 			return v, fmt.Errorf("%w SUBJECT_ADD: %v", errView, err)

@@ -36,9 +36,9 @@ import (
 // Cedar's outcome, which rootd checked against its own: P binds it, so a policy.set since leaves a P that execute's
 // policy check refuses (#348). label is decide's (#31): the row keeps it in pending.label, outside P and H, unless the
 // task is tainted, whose ask has none; nothing else here reads it.
-func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted bool, epochs map[string]int64, why, policy string, label *ops.Label) reply {
+func (s *server) submit(o ops.Op, row taskRow, id string, b binding, taint ops.Taint, epochs map[string]int64, why, policy string, label *ops.Label) reply {
 	agent, task := row.agent, row.task
-	if tainted {
+	if taint.Tainted {
 		label = nil
 	}
 	key, err := matchKey(o, b)
@@ -85,7 +85,7 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	case err != nil:
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	case open != nil:
-		return needsSig(o.Name, open.id, tainted, open.expiresAt, open.notified, asksLeft(tx, task, now), askChannel(o.Name, b.bound))
+		return needsSig(o.Name, open.id, taint, open.expiresAt, open.notified, asksLeft(tx, task, now), askChannel(o.Name, b.bound))
 	case rep != nil:
 		return rep
 	}
@@ -111,10 +111,10 @@ func (s *server) submit(o ops.Op, row taskRow, id string, b binding, tainted boo
 	if err := tx.Commit(); err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, tainted, time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
+	log.Printf("pending %s: %s by task %s (agent %s), tainted %v, expires %s", id, o.Name, task, agent, taint.Tainted, time.UnixMilli(in.expiresAt).UTC().Format(time.RFC3339))
 	// a fixed template from P only (§5.4 phone flow step 1): op name, agent, ids
 	notified := s.notify(id, "agentbox: ask from "+agent, o.Name+" by task "+task+" waits for a human: agentbox approve "+id)
-	return needsSig(o.Name, id, tainted, in.expiresAt, notified, left, askChannel(o.Name, b.bound))
+	return needsSig(o.Name, id, taint, in.expiresAt, notified, left, askChannel(o.Name, b.bound))
 }
 
 // humanP stores a human-started P (§5.4, #347): an admin op that a human asked for on rootd-admin.sock and that an
@@ -666,12 +666,12 @@ func scrubLegacy(op string) string {
 
 // needsSig is the NEEDS_SIGNATURE for pending row id (§5.6 Asks): its reason and taint from the floor's one taint
 // read, the row's channel and expiry, whether its ntfy alert went out (pending.notified), and the task's asks left.
-func needsSig(op, id string, tainted bool, exp int64, notified bool, left int64, channel string) reply {
+func needsSig(op, id string, taint ops.Taint, exp int64, notified bool, left int64, channel string) reply {
 	reason := "signed"
-	if tainted {
+	if taint.Tainted {
 		reason = "tainted"
 	}
-	return deny(ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: op, By: "floor", Reason: reason, Taint: taintView(tainted, nil), Pending: id,
+	return deny(ops.Deny(ops.NeedsSignature, "", ops.Slots{Op: op, By: "floor", Reason: reason, Taint: &taint, Pending: id,
 		ExpiresAt: &exp, Notified: &notified, AsksLeft: &left, Channel: channel}), "floor.ask")
 }
 

@@ -66,13 +66,11 @@ func newPropRig(t *testing.T) *propRig {
 		g.mu.Lock()
 		ws := g.wsTaint
 		g.mu.Unlock()
-		subs := []taintSubject{{Subject: h, Tainted: tainted, Epoch: epoch(tainted)}, {Subject: undoWS, Tainted: ws, Epoch: epoch(ws)}}
+		subs := []ops.TaintRow{{Subject: h, Tainted: tainted, Epoch: epoch(tainted)}, {Subject: undoWS, Tainted: ws, Epoch: epoch(ws)}}
 		if h == "task:"+maker {
-			subs = append(subs, taintSubject{Subject: "snap:" + propSnap, Tainted: ws, Epoch: epoch(ws)})
+			subs = append(subs, ops.TaintRow{Subject: "snap:" + propSnap, Tainted: ws, Epoch: epoch(ws)})
 		}
-		return &auditReply{OK: true, View: &struct {
-			Subjects []taintSubject `json:"subjects"`
-		}{Subjects: subs}}, nil
+		return &auditReply{OK: true, View: &auditView{Subjects: subs}}, nil
 	}
 	// workspace snapshots, and propSnap, which the cases' restores name, of a kind no prune deletes
 	d := g.withSnapshots(t)

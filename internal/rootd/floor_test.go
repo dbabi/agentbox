@@ -191,7 +191,7 @@ func TestFloorGolden(t *testing.T) {
 		case verdictRun:
 			return "run"
 		case verdictAsk:
-			n, _ := needsSig(o.Name, ids.New(ids.Pending), tainted, exp, true, 2, "")["denial"].(ops.Denial)
+			n, _ := needsSig(o.Name, ids.New(ids.Pending), ops.Taint{Tainted: tainted}, exp, true, 2, "")["denial"].(ops.Denial)
 			return fmt.Sprintf("ask (%s): %s {reason %s, channel %s}", why, n.Code, n.Reason, n.Channel)
 		}
 		return "deny " + d.Code

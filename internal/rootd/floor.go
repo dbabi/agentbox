@@ -161,13 +161,13 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 	}
 	ex, read, eff, c, b := bo.ex, bo.read, bo.eff, bo.c, bo.b
 	// the outcome, from one taint read
-	tainted, epochs, err := s.effectiveTaint(row.task)
+	taint, epochs, err := s.taintView(row)
 	if err != nil {
 		if o.Class != ops.Read {
 			log.Printf("%s task %s: taint.get: %v", o.Name, row.task, err)
 			return deny(floor(ops.AuditUnavailable, "", o.Name), "audit.no_taint")
 		}
-		tainted, epochs = true, map[string]int64{} // a read still runs, as a tainted task's, if agentboxd's read failed too
+		epochs = map[string]int64{} // a read still runs, as a tainted task's, if agentboxd's read failed too
 	}
 	if !sameEpochs(epochs, cedar.epochs) {
 		// a taint moved between agentboxd's taint.get and this one, so Cedar's outcome read another taint and decides
@@ -182,12 +182,12 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 		}
 		epochs[sub] = e
 	}
-	v, why, d := floorOutcome(o, row, tainted, b, cedar, s.pushView(c, o, b, tainted))
+	v, why, d := floorOutcome(o, row, taint.Tainted, b, cedar, s.pushView(c, o, b, taint.Tainted))
 	switch v {
 	case verdictDeny:
 		return deny(d, "floor.outcome")
 	case verdictAsk:
-		return s.submit(o, row, c.id, b, tainted, epochs, why, digest, label)
+		return s.submit(o, row, c.id, b, taint, epochs, why, digest, label)
 	}
 	var moved bool
 	if read {
@@ -228,7 +228,7 @@ func (s *server) floorOp(r request, receipt time.Time, cedar cedarOutcome, diges
 			rep, moved, ask = s.runEffect(o, row, ids.New(ids.Pending), rb, epochs, ex, digest, due)
 		}
 		if ask != "" {
-			return s.submit(o, row, c.id, rb, tainted, epochs, ask, digest, label)
+			return s.submit(o, row, c.id, rb, taint, epochs, ask, digest, label)
 		}
 	}
 	if moved {
