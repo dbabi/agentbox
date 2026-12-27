@@ -55,7 +55,7 @@ func ConnectReply(d Denial) []byte {
 
 // KeysHeaders sets keys' denial headers (§5.6 Surfaces, §6.3): Agentbox-Denial, the JSON content type,
 // x-should-retry (true only when next is retry, so a CLI stops within its own retry limits otherwise), and
-// retry-after only for the caller's own day share, and only when it resets within the hour.
+// retry-after only for the day share that pays, and only when it resets within the hour.
 func KeysHeaders(h http.Header, d Denial, now time.Time) {
 	h.Set(DenialHeaderName, DenialHeader(d))
 	h.Set("Content-Type", "application/json")

@@ -352,6 +352,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A few million files, or many large ones, can also take the credential scan before a task longer than its 45 seconds.
   Then the agent's tasks are refused, and the refusal says how to find what takes the most.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
+  The agent's tasks end, and so does the work that they sent to other agents.
   The agent's copy of the task image is no data of its own: it goes, and frees its 2.3 GB.
   An image that you [added packages to](#adding-packages-to-an-agents-image) goes too.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
@@ -360,7 +361,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
-  It is refused while the git service can't move a removed agent's repos aside.
+  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended.
 
 ### One container per task
 
@@ -1197,8 +1198,11 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   So keys allows code execution only beside one of those.
 - It strips the client's auth and adds the real key. Only an interactive session on [your own Claude login](#your-own-claude-login) sends its own, and gets no key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
-- Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
-  The daily cap is split among the agents, and each agent is refused only past its own share.
+- Before it forwards a request, it reserves the worst-case cost against a daily share and the task's trace budget.
+  The daily cap is split among the agents, so each agent has a share of its own.
+  A task uses the share of the first agent in its chain.
+  So that agent pays for all the work in the chain, also for what another agent sends on.
+  The agents that do this work keep their own shares.
   Adding or removing an agent, or changing the day cap or a share, splits the cap again.
   A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.
@@ -1438,6 +1442,7 @@ agentboxd limits what agents write. You can change these three in the box's `bud
 | `bus.keep_days` | 7 | The days that the prompt and the answer of any task stay after its end |
 
 The first two count separately for each agent at the start of a chain.
+[What the models cost](#the-keys-broker) counts for that first agent alone.
 So what others send to an agent uses up nothing of its own.
 
 ### What you see of it

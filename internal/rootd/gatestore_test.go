@@ -203,6 +203,9 @@ func TestAgentRetireGate(t *testing.T) {
 		if svc != "gate" {
 			return nil, ErrNoSvc
 		}
+		if req["call"] == "revoke" {
+			return map[string]any{"ok": true}, nil // the removal stops the agent's task
+		}
 		calls = append(calls, fmt.Sprint(req["call"], " ", req["agent"], "#", req["n"]))
 		return map[string]any{"ok": refusal == "", "error": refusal}, fail
 	}
