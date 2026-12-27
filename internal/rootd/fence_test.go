@@ -320,9 +320,7 @@ func TestQuotaFence(t *testing.T) {
 	var alerts atomic.Int32
 	var gitCalls []any
 	clean := func(map[string]any) (*auditReply, error) {
-		return &auditReply{OK: true, View: &struct {
-			Subjects []taintSubject `json:"subjects"`
-		}{}}, nil
+		return &auditReply{OK: true, View: &auditView{}}, nil
 	}
 	cfg := box.config()
 	cfg.Alert = func(_, _ string) error { alerts.Add(1); return nil }

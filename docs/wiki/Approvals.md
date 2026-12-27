@@ -151,6 +151,19 @@ forbid(principal is Agentbox::Agent, action == Agentbox::Action::"bus.task.send"
 
 `codex` can still send work to itself and to other agents.
 
+### Look at each note of a tainted task first
+
+A tainted task can leave [notes for the later tasks of its own agent](Architecture.md#notes-of-a-tainted-task), without asking you. A web page that tricked the task could so reach those tasks too, until you clear the workspace.
+To see each of these notes before any task reads it, put this in `my.cedar`:
+
+```text
+@id("no-bound-notes")
+forbid(principal, action == Agentbox::Action::"memory.write", resource) when { context.workspaceBound && !context.approved };
+```
+
+Each note of a tainted task then waits in quarantine until you [release it](#release-a-fact). Keep the part `!context.approved`: without it such a note is refused, and nothing stores it.
+`memory.bound_max_per_epoch = 0` in the box's `budgets.toml` does the same.
+
 ## Changes that you start
 
 Some changes come from you, not from an agent. On the box each of these prints a pending id, and an approver signs it on the laptop with `agentbox approve`:
@@ -212,7 +225,7 @@ To leave without asking for a clear, press Ctrl+C, or Ctrl+D at the end of a pag
 
 ### What the clear does
 
-Right after your signature, the box checks that nothing changed since the review. Then it puts exactly the snapshot that you reviewed in the place of the workspace, and empties the agent's [Go module cache](Architecture.md#the-go-module-cache).
+Right after your signature, the box checks that nothing changed since the review. Then it puts exactly the snapshot that you reviewed in the place of the workspace, and empties the agent's [Go module cache](Architecture.md#the-go-module-cache). From then on no task can read the [notes that its tainted tasks left](Architecture.md#notes-of-a-tainted-task).
 
 **What refuses it.** The workspace then stays as it is, and tainted:
 
@@ -352,7 +365,7 @@ cd / && sudo -u ag-claude find /var/lib/agentbox/data/workspaces/claude -path '*
 **Status:** Built (milestone 8). Go tests cover it, and it ran once by hand on a box. No box test covers it yet ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
 
 Agents keep notes for later tasks in [shared memory](Architecture.md#shared-memory). Each note is called a fact.
-A fact that could mislead other tasks waits in quarantine, where no task can read it. Examples are one from a tainted task, one for a project and one for another agent ([Architecture](Architecture.md#storing-a-fact) has the rules).
+A fact that could mislead other tasks waits in quarantine, where no task can read it. Examples are one for a project and one for another agent ([Architecture](Architecture.md#storing-a-fact) has the rules).
 You decide about each of them:
 
 | Decision | Command on the box | What it does |
@@ -362,6 +375,8 @@ You decide about each of them:
 | Purge | `agentbox memory purge --id FACT` | Deletes the fact's text from the box's databases, once an approver has signed that. This is final. |
 
 If you do nothing, the box deletes a fact 30 days after it went into quarantine.
+
+The [notes of a tainted task](Architecture.md#notes-of-a-tainted-task) for its own agent don't wait for you, and you can't release one while tasks can read it. They go into quarantine once you clear or restore the workspace. They need nothing from you then, so the list only counts them. You can still release such a note until it expires or the box deletes it.
 
 ### Look at a fact
 
@@ -432,6 +447,7 @@ agentbox memory review --id fact_<id> --reject
 
 It also works on a fact that agents can read now. So it is the quick way to stop a note that misleads your agents.
 A task that has read the fact already keeps what it read. The box deletes the text about 30 days later.
+It keeps a [note of a tainted task](Architecture.md#notes-of-a-tainted-task) at least until you have cleared or restored the workspace. A [purge](#purge-a-fact) deletes it before that.
 
 ### Purge a fact
 

@@ -418,10 +418,10 @@ X2=$(new vt)
 rpc "$X2" task.taint_self '{"source":"cache:go"}' > /dev/null
 rpc "$X2" ask.quote "$QUOTE" > $G/x2q; rpc "$X2" ask.status '{}' > $G/x2s
 rpc "$X2" gh.pr.comment '{"remote":"vt-origin","number":7,"body":"tainted"}' > $G/x2c
-check "X-G1: ask.quote, ask.status and NEEDS_SIGNATURE carry one taint object: {false, false} clean, {true, false} tainted" '
+check "X-G1: ask.quote, ask.status and NEEDS_SIGNATURE carry one taint object: {false, false} clean, {true, true} in a tainted workspace" '
   [ "$(jx result.taint < $G/x1q)" = "{\"tainted\":false,\"workspaceBound\":false}" ] && [ "$(jx result.taint < $G/x1s)" = "$(jx result.taint < $G/x1q)" ] &&
   [ "$(jx error.data.taint < $G/x1c)" = "$(jx result.taint < $G/x1q)" ] &&
-  [ "$(jx result.taint < $G/x2q)" = "{\"tainted\":true,\"workspaceBound\":false}" ] && [ "$(jx result.taint < $G/x2s)" = "$(jx result.taint < $G/x2q)" ] &&
+  [ "$(jx result.taint < $G/x2q)" = "{\"tainted\":true,\"workspaceBound\":true}" ] && [ "$(jx result.taint < $G/x2s)" = "$(jx result.taint < $G/x2q)" ] &&
   [ "$(jx error.data.taint < $G/x2c)" = "$(jx result.taint < $G/x2q)" ]'
 check "X-G1: with auditd down, ask.status says {true, false}" '
   systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && [ ! -e /run/agentbox-audit/rootd.sock ] &&

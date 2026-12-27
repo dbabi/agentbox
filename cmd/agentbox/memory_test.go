@@ -66,7 +66,7 @@ func factBox(t *testing.T, decide func(req map[string]any) map[string]any, facts
 	}
 	s.UseMemory(m)
 	for _, f := range facts {
-		if full, err := m.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30}); full != nil || err != nil {
+		if full, err := m.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30, Bound: 1 << 20}); full != nil || err != nil {
 			t.Fatal(full, err)
 		}
 	}

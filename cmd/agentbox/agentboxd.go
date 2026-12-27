@@ -98,6 +98,10 @@ func cmdAgentboxd(args []string) error {
 		BudgetLeft: func(task string) ([]byte, error) {
 			return lineCall(*rootdSock, map[string]any{"op": "budget.left", "task": task}, cedarWait)
 		},
+		// and the present epoch of a workspace, which ends the facts that are bound to an older one (§8)
+		TaintSubject: func(subject string) ([]byte, error) {
+			return lineCall(auditAgentboxdSock, map[string]any{"type": "taint.subject", "subject": subject}, cedarWait)
+		},
 		// decide's instance (§5.5, #31): with no model there is no socket, and decide is off
 		Risk: decider.Risk, Speed: decider.Speed}
 	s.Policy.Store(set)
