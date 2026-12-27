@@ -598,7 +598,7 @@ func TestRefReviewAttributes(t *testing.T) {
 	const word, large = "*.txt working-tree-encoding=UTF-16LE\n", 1<<20 + 1
 	recodes, long, size := "a.txt text\n"+word, strings.Repeat("#", large-len(word)), many(int64(len(word)), "byte")
 	ids := commitsIn(t, repo,
-		made{name: "old", files: map[string]string{"100644 .gitattributes": "* text\n", "100644 same/.gitattributes": recodes, "100644 copy/.GitAttributes": recodes, "100644 large/.gitattributes": long + word, "100644 large/again/.gitattributes": long + word,
+		made{name: "old", files: map[string]string{"100644 .gitattributes": "* text\n", "100644 same/.gitattributes": recodes, "100644 copy/.GitAttributes": recodes, "100644 large/.gitattributes": long + word, "100644 large/again/.gitattributes": long + word, "100644 big/.gitattributes": long + "\n" + word,
 			"100644 plain/.gitattributes": "* text\n", "120000 link/.gitattributes": word, "100644 same/gitattributes": word, "160000 sub/.gitattributes": strings.Repeat("5", 40), "100644 gone/.gitattributes": recodes, "100644 gone/attributes": recodes, "100644 mode.txt": "mode\n"}},
 		made{name: "main", parents: []string{"old"}, files: map[string]string{"D gone/.gitattributes": "", "D gone/attributes": ""}},
 		made{name: "adds", parents: []string{"main"}, files: map[string]string{"100644 .gitattributes": recodes, "120000 b/.gitattributes": word, "100644 c/.GITATTRIBUTES": word, "100644 d/x.gitattributes": word,
@@ -606,7 +606,7 @@ func TestRefReviewAttributes(t *testing.T) {
 		made{name: "removes", parents: []string{"adds"}, files: map[string]string{"100644 .gitattributes": "* text\n", "D b/.gitattributes": "", "D c/.GITATTRIBUTES": "", "D d/x.gitattributes": "", "D e/.gitattributes": ""}},
 		made{name: "text", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "楨"}}, // a checkout of it has the encoding of main
 		made{name: "changes", parents: []string{"text"}, files: map[string]string{"100755 same/.gitattributes": recodes, "D copy/.GitAttributes": "", "D plain/.gitattributes": "", "100644 link/.gitattributes": "* text\n",
-			"D same/gitattributes": "", "100755 mode.txt": "mode\n"}},
+			"D same/gitattributes": "", "100755 mode.txt": "mode\n", "100755 big/.gitattributes": long + "\n" + word}},
 		made{name: "once", parents: []string{"main"}, files: map[string]string{"D copy/.GitAttributes": ""}},
 		made{name: "side", parents: []string{"old"}, files: map[string]string{"100644 a.txt": "楨"}}, // and one of it that of old
 		made{name: "side2", parents: []string{"old"}, files: map[string]string{"100644 b.txt": "楨"}},
@@ -631,23 +631,26 @@ func TestRefReviewAttributes(t *testing.T) {
 		}
 		return answer
 	})
-	const before = `unchanged, can recode files at checkout: copy/.GitAttributes
+	const before = `unchanged, can recode files at checkout: big/.gitattributes
+unchanged, can recode files at checkout: copy/.GitAttributes
 unchanged, can recode files at checkout: large/.gitattributes
 unchanged, can recode files at checkout: large/again/.gitattributes
 unchanged, can recode files at checkout: link/.gitattributes
 unchanged, can recode files at checkout: same/.gitattributes
 `
 	for _, c := range []struct{ tip, page string }{
-		{"adds", `== content not shown: 8 high-risk items ==
+		{"adds", `== content not shown: 9 high-risk items ==
 change can recode files at checkout: .gitattributes
 add link, can recode files at checkout: b/.gitattributes
 add mode 0644, can recode files at checkout, ` + size + `: c/.GITATTRIBUTES
 ` + before + `== files ==
 change can recode files at checkout: .gitattributes
 `},
-		{"removes", "== content not shown: 6 high-risk items ==\n" + before + "commit <adds>, not shown in full: 3 files, " + many(int64(len(recodes+word)), "byte") + "\n== files ==\nadd mode 0644, 3 bytes: a.txt\n"},
-		{"changes", `== content not shown: 6 high-risk items ==
+		{"removes", "== content not shown: 7 high-risk items ==\n" + before + "commit <adds>, not shown in full: 3 files, " + many(int64(len(recodes+word)), "byte") + "\n== files ==\nadd mode 0644, 3 bytes: a.txt\n"},
+		{"changes", `== content not shown: 8 high-risk items ==
+change mode 0755, was 0644, same bytes, can recode files at checkout: big/.gitattributes
 change mode 0755, was 0644, same bytes, can recode files at checkout: same/.gitattributes
+old version, can recode files at checkout of an earlier commit: big/.gitattributes
 old version, can recode files at checkout of an earlier commit: copy/.GitAttributes
 old version, can recode files at checkout of an earlier commit: link/.gitattributes
 old version, can recode files at checkout of an earlier commit: same/.gitattributes
@@ -655,8 +658,8 @@ unchanged, can recode files at checkout: large/.gitattributes
 unchanged, can recode files at checkout: large/again/.gitattributes
 == files ==
 `},
-		{"once", strings.Replace(before, "unchanged, can recode files at checkout: copy/.GitAttributes\n", "== content not shown: 4 high-risk items ==\n", 1) + "== files ==\ndelete: copy/.GitAttributes\n"},
-		{"merges", "== content not shown: 6 high-risk items ==\n" + before + "unchanged since commit <old>, can recode files at checkout: gone/.gitattributes\n== files ==\n"},
+		{"once", "== content not shown: 5 high-risk items ==\n" + strings.Replace(before, "unchanged, can recode files at checkout: copy/.GitAttributes\n", "", 1) + "== files ==\ndelete: copy/.GitAttributes\n"},
+		{"merges", "== content not shown: 7 high-risk items ==\n" + before + "unchanged since commit <old>, can recode files at checkout: gone/.gitattributes\n== files ==\n"},
 	} {
 		clear(reads)
 		v := r.reviewOfRef(t, r.push(t, "app", claudeRef+c.tip, ids[c.tip], brought...), ids)
