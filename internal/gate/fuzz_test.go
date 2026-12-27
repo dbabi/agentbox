@@ -40,8 +40,8 @@ func quietLog(f *testing.F) {
 // line past its cap only for those ops, with outcome run (#615), each with the line's length. Only an ask.quote carries
 // itemsCedar, one outcome for each item it prices (#356), and only an ask.batch membersCedar, one for each member (#357).
 // Each line finds T1's row open (#950). Only a task.result ends it: with a result that is valid JSON and at most 20
-// denials of five fields, and one task.stop of the task itself. The three bus ops that write for another task run in agentboxd
-// (#292), two with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
+// denials of five fields, and one task.stop of the task itself. The four bus ops that write for another task run in agentboxd
+// (#292), three with a handler whose result is the reply line, and bus.task.send with rootd's part: whatever the reply is,
 // a result that leaves is the one that the in-task check gives. No text with the task's canary in it reaches the handler of a
 // write. The row keeps the output as the task sent it, or, if the canary is in it, none of it and withheld. The ops on memory run on a
 // real memory.db (#34), and the reply line says how auditd answers: c, the task is clean; t, it is tainted; n, it is clean, but
@@ -117,7 +117,8 @@ func FuzzCall(f *testing.F) {
 		}
 	}
 	echo := handle(func(*ownCall) (any, *ops.Denial) { return json.RawMessage(reply), nil })
-	serveOps(f, map[string]entry{"bus.message.send": {inbox, echo}, "bus.task.update": {executedBy(map[string]string{busItem: "claude", other: "codex"}), echo},
+	tasks := executedBy(map[string]string{busItem: "claude", other: "codex"})
+	serveOps(f, map[string]entry{"bus.message.send": {inbox, echo}, "bus.task.update": {tasks, echo}, "bus.task.cancel": {tasks, echo},
 		"bus.task.send": {func(_ *Server, _ *task, args map[string]any, _ taintView) (policy.Resource, *policy.Delegation, any, error) {
 			return policy.Resource{Type: "Agent", ID: args["to"].(string), Attrs: map[string]any{"skills": []string{}}}, nil, nil, nil
 		}, handle(func(c *ownCall) (any, *ops.Denial) { res, d := forward(c); return res, d })},
@@ -200,6 +201,9 @@ func FuzzCall(f *testing.F) {
 		{req("bus.task.update", `{"taskId":"`+busItem+`","state":"TASK_STATE_COMPLETED","artifacts":[{"parts":[{"text":"t"}],"name":"n","description":"d"}]}`), `{"state":"done"}`},
 		{req("bus.task.update", `{"taskId":"`+busItem+`","state":"TASK_STATE_FAILED","message":{"parts":[{"text":"t"}],"metadata":{"`+tk.canary+`":1}}}`), `{}`},
 		{req("bus.task.update", `{"taskId":"`+other+`","state":"TASK_STATE_FAILED"}`), `{}`},
+		{req("bus.task.cancel", `{"taskId":"`+busItem+`"}`), `{"state":"TASK_STATE_CANCELED"}`},
+		{req("bus.task.cancel", `{"taskId":"`+busItem+`"}`), `{"state":"done","state":"TASK_STATE_CANCELED"}`},
+		{req("bus.task.cancel", `{"taskId":"`+other+`"}`), `{"state":"TASK_STATE_CANCELED"}`},
 		{req("memory.write", `{"scope":"agent/claude","title":"t","body":"\u0073`+tk.canary[1:]+`"}`), `c`},
 		{req("bus.task.send", `{"to":"codex","message":{"parts":[{"text":"<b>"}],"role":"user"}}`),
 			`{"ok":true,"opId":"op_01M7YTS6V13PDAY7ZA2V14TKFS","result":{"taskId":"` + other + `","deadline":1800000000000}}`},
