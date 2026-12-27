@@ -50,6 +50,11 @@ func (f *fakeBtrfs) Exchange(a, b string) error {
 	return os.Rename(tmp, b)
 }
 
+func (f *fakeBtrfs) Sync(p string) error {
+	f.calls = append(f.calls, "sync "+filepath.Base(p))
+	return nil
+}
+
 type dirAccounts struct{ ws, snaps string }
 
 func (d dirAccounts) Lookup(a string) (Account, error) {

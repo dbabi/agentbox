@@ -159,20 +159,20 @@ func (t *tasks) hold(agent, h string) (release func(), err error) {
 	}, nil
 }
 
-// restoreHold takes agent's task block for restore execution id before the re-checks (takeBlock): BUSY, the row
-// refused, while it can't.
-func (s *server) restoreHold(id, agent string) (release func(), rep reply) {
+// restoreHold takes the agent's task block for id, the execution of a restore or a clear, before the re-checks (takeBlock): BUSY,
+// the row refused, while it can't.
+func (s *server) restoreHold(id string, p pendingP) (release func(), rep reply) {
 	if s.tasks == nil {
-		return nil, s.refusal(id, floor(ops.EffectFailed, "", "workspace.restore"), "this rootd runs no tasks, so it restores no workspace")
+		return nil, s.refusal(id, floor(ops.EffectFailed, "", p.Name), "this rootd runs no tasks, so it restores no workspace")
 	}
-	release, err := s.takeBlock(id, agent)
+	release, err := s.takeBlock(id, p.Agent)
 	if err != nil {
-		return nil, s.refusal(id, floor(ops.Busy, "", "workspace.restore"), err.Error())
+		return nil, s.refusal(id, floor(ops.Busy, "", p.Name), err.Error())
 	}
 	return release, nil
 }
 
-// takeBlock takes agent's task block for restore execution id, as undo:<id> (attach.Begin): an error while a task, an
+// takeBlock takes agent's task block for id, the execution of a restore or a clear, as undo:<id> (attach.Begin): an error while a task, an
 // attach or a leftover of the agent stands, or another undo or restore of it runs here. release lifts it once the row
 // is final; a row left executing keeps it until its reconcile settles the row (releaseUndo). A block this execution
 // took already, before its claim (an agent's restore, #30), is its own: release is then a no-op, and the first
@@ -230,7 +230,7 @@ func (s *server) taskEnded(task string) {
 	}
 }
 
-// wsHold takes the lock of the workspace an approved snapshot or restore names, for its execution id, before its
+// wsHold takes the lock of the workspace an approved snapshot, restore or clear names, for its execution id, before its
 // re-checks (#30): BUSY past restoreWait, the row refused with no INTENT. A P whose workspace this can't name takes
 // none, and its Recheck refuses it.
 func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
@@ -240,6 +240,9 @@ func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
 	case p.Name == "workspace.restore":
 		r, _ := restoreOf(p)
 		ws = r.ws
+	case p.Name == clearOp:
+		c, _ := clearOf(p)
+		ws = c.ws
 	case s.tasks.cfg.Accounts != nil:
 		if acct, err := s.tasks.cfg.Accounts.Lookup(p.Agent); err == nil {
 			ws = accounts.WorkspaceSubject(acct.Name, int(acct.UID))
@@ -269,11 +272,11 @@ func (s *server) releaseUndo(agent, id string) {
 	}
 }
 
-// undoSettled lifts the task block of row id once recovery settled it from auditd's record alone, if it is an undo's
-// workspace.restore: no Reconcile ran, so none lifted it (#360).
+// undoSettled lifts the task block of row id once recovery settled it from auditd's record alone, if it is a workspace.restore or
+// a taint.clear: no Reconcile ran, so none lifted it (#360, #910).
 func (s *server) undoSettled(id string) {
 	var agent string
-	if s.db.QueryRow(`SELECT agent FROM pending WHERE id=? AND json_extract(op, '$.name') = 'workspace.restore'`, id).Scan(&agent) == nil {
+	if s.db.QueryRow(`SELECT agent FROM pending WHERE id=? AND json_extract(op, '$.name') IN ('workspace.restore', 'taint.clear')`, id).Scan(&agent) == nil {
 		s.releaseUndo(agent, id)
 	}
 }

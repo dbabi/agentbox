@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,7 +35,7 @@ import (
 // The laptop CLI (ARCHITECTURE.md §5.4 CLI, #352): agentbox approve and agentbox passkey confirm run where the
 // approver key is. Each fetches P from the box over ssh, checks it and H itself, shows P only through internal/render,
 // has the human type its critical values, signs H with ssh-keygen, saves the audit head and only then sends the
-// signature. It runs no program but ssh and ssh-keygen.
+// signature. It runs no program but ssh and ssh-keygen. For a clear it also waits for the end (cleared, #910).
 
 const (
 	boxCLI   = "/var/lib/agentbox/current/bin/agentbox"
@@ -218,9 +219,58 @@ func (l laptop) approve(id string, mine func(p *approval.P, h string) error) err
 	if !r.OK {
 		return boxRefusal(r.Reason, r.Error)
 	}
+	if c.p != nil && c.p.Name == "taint.clear" {
+		return l.cleared(id, c)
+	}
 	st, _ := escape.String(r.State)
 	_, err = fmt.Fprintf(l.out, "%s: %s; ssh %s %s pending get --id %s shows how it ends\n", id, st, l.box, boxCLI, id)
 	return err
+}
+
+// clearPolls are the waits before each question for how a clear ended, the last of them for all the others too, and clearWait
+// is how long agentbox approve asks (#910). Vars: tests shorten them.
+var clearPolls, clearWait = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}, 3 * time.Minute
+
+// clearReasons say why a clear ended with no effect, and what the human does then.
+var clearReasons = map[string]string{
+	"BUSY":                        "a task, a session or another clear or restore has the agent: end the agent's task or session, or wait, then review again",
+	"STALE:taint_moved":           "the workspace was tainted again after the review: review again",
+	"STALE:cas_changed":           "a file changed after the review: review again",
+	"NESTED_SUBVOLUME":            "the workspace holds a btrfs subvolume: delete it, then review again",
+	"CACHE_PURGE_FAILED":          "the agent's Go cache wasn't emptied: check agentbox-proxy, then review again",
+	"NOT_FOUND_OR_NOT_OWNED":      "the agent or the reviewed snapshot is gone: review again",
+	"AUDIT_UNAVAILABLE":           "auditd didn't answer: check agentbox-auditd, then review again",
+	"EFFECT_FAILED":               "the workspace is still tainted: read rootd's journal, then review again",
+	"FLOOR_NEVER:never_available": "this release clears workspaces only",
+}
+
+// cleared waits for the end of clear id, which the box has just approved, and says it in one line: the agent's next task is a clean
+// one only if the clear ran. A box that doesn't answer is asked again.
+func (l laptop) cleared(id string, c checked) error {
+	subject, _ := escape.String(fmt.Sprint(c.p.Args["subject"]))
+	fmt.Fprintf(l.errw, "agentbox: approved; the box is clearing %s\n", subject)
+	end := time.Now().Add(clearWait)
+	for i := 0; ; i++ {
+		d := clearPolls[min(i, len(clearPolls)-1)]
+		if time.Until(end) <= d {
+			break
+		}
+		time.Sleep(d)
+		var rep getReply
+		out, err := l.callWithin(min(deadline, time.Until(end)), nil, "pending", "get", "--json", "--id", id)
+		if err != nil || decodeLine(out, &rep, true) != nil || !rep.OK || rep.ID != id || rep.H != c.rep.H || slices.Contains([]string{"pending", "approved", "executing"}, rep.State) {
+			continue
+		}
+		if rep.State == "executed" {
+			_, err := fmt.Fprintf(l.out, "done: %s is clean\n", subject)
+			return err
+		}
+		how, _ := escape.String(strings.TrimSuffix(rep.State+": "+rep.Reason, ": "))
+		fmt.Fprintf(l.out, "%s: %s\n", how, cmp.Or(clearReasons[rep.Reason], "review again"))
+		return exitCode(1)
+	}
+	fmt.Fprintf(l.out, "no answer in time; ssh %s %s pending get --id %s shows how it ends\n", l.box, boxCLI, id)
+	return exitCode(1)
 }
 
 // getReply is pending.get's reply (#347) as the box CLI's pending get --json writes it.
@@ -448,11 +498,16 @@ func typed(w io.Writer, in io.Reader, ps []render.Prompt) error {
 	return nil
 }
 
-// call is one box call: ssh with the pinned options, [-F config], DEST and the box CLI's fixed words, with in on its
-// standard input (nil: none), for at most deadline. It returns ssh's standard output, of which it keeps maxReply+1
-// bytes; ssh's standard error prints through escape.String.
+// call is callWithin deadline.
 func (l laptop) call(in []byte, words ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	return l.callWithin(deadline, in, words...)
+}
+
+// callWithin is one box call: ssh with the pinned options, [-F config], DEST and the box CLI's fixed words, with in on its
+// standard input (nil: none), for at most d. It returns ssh's standard output, of which it keeps maxReply+1
+// bytes; ssh's standard error prints through escape.String.
+func (l laptop) callWithin(d time.Duration, in []byte, words ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	cmd := l.ssh(ctx, words...)
 	if in != nil {
@@ -464,7 +519,7 @@ func (l laptop) call(in []byte, words ...string) ([]byte, error) {
 	errw.flush()
 	switch {
 	case ctx.Err() != nil:
-		return nil, fmt.Errorf("ssh %s: no answer within %v", l.box, deadline)
+		return nil, fmt.Errorf("ssh %s: no answer within %v", l.box, d)
 	case err != nil && out.Len() == 0:
 		return nil, fmt.Errorf("ssh %s: %v (this needs OpenSSH 8.7 or later)", l.box, err)
 	}

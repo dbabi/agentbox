@@ -98,6 +98,11 @@ func (c *copyBtrfs) Exchange(a, b string) error {
 	return os.Rename(tmp, b)
 }
 
+func (c *copyBtrfs) Sync(p string) error {
+	c.log("sync " + filepath.Base(p))
+	return nil
+}
+
 // count is how many calls start with prefix.
 func (c *copyBtrfs) count(prefix string) int {
 	c.mu.Lock()

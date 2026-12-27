@@ -225,12 +225,17 @@ func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
 // reviewSubject is a subject that a review takes: an agent, or the workspace of one with its number.
 var reviewSubject = regexp.MustCompile(`^(?:[a-z][a-z0-9-]{0,31}|workspace:([a-z][a-z0-9-]{0,31})#[1-9][0-9]{0,2})$`)
 
-// runReview runs v up to its last message, or the reason for one. drop then deletes S, unless a pending clear binds it.
+// runReview runs v up to its last message, or the reason for one. drop then deletes S, or once a pending clear binds it what
+// the reviews before this one left.
 func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (rep reply, drop func(), err error) {
 	drop = func() {}
 	m := reviewSubject.FindStringSubmatch(subject)
 	if m == nil {
-		return nil, drop, &reviewRefusal{word: "bad_subject"}
+		no := &reviewRefusal{word: "bad_subject"}
+		if strings.HasPrefix(subject, "task:") {
+			no.detail = "a task is never cleared, since its model still holds what it read. End it, then review the workspace of its agent"
+		}
+		return nil, drop, no
 	}
 	agent, ws := cmp.Or(m[1], subject), ""
 	if m[1] != "" {
@@ -303,7 +308,7 @@ func (s *server) runReview(v *openReview, p peer, subject string, rest []byte) (
 	}
 	log.Printf("pending %s: taint.clear of %s by human %s waits for an approver's signature, expires %s", id, ws, human.Username,
 		time.UnixMilli(exp).UTC().Format(time.RFC3339))
-	return reply{"ok": true, "pending": id, "h": st.h, "expiresAt": exp}, drop, nil
+	return reply{"ok": true, "pending": id, "h": st.h, "expiresAt": exp}, func() { s.cleanSnapshots(agent) }, nil
 }
 
 // reviewSnapshot makes snap, the S of v, unless the workspace is clean, and gives the taint that it has (§5.3 Snapshots carry
@@ -379,8 +384,9 @@ type baseline struct {
 }
 
 // supersede ends what earlier reviews of ws left, now that v has its snapshot: a review that is still open, each clear that waits
-// for a signature or to run, as pending.deny does, and the snapshots that were never cleared. It gives the ones that were, the
-// newest first by their rows: ids and created_at come from the wall clock, which can step back (#222).
+// for a signature or to run, as pending.deny does, and a snapshot that no clear names, which its review could not delete. That of a
+// clear that ended stays until this review was read too (cleanSnapshots). It gives the snapshots that were cleared, the newest first by
+// their rows: ids and created_at come from the wall clock, which can step back (#222).
 func (s *server) supersede(v *openReview, acct Account, ws, snap, human string) ([]baseline, error) {
 	s.reviews.end(errReviewEnded, func(o *openReview) bool { return o != v && o.ws == ws })
 	waiting := func() ([]string, error) {
@@ -401,33 +407,18 @@ func (s *server) supersede(v *openReview, acct Account, ws, snap, human string) 
 	} else if len(open) > 0 {
 		return nil, &reviewRefusal{"audit_unavailable", fmt.Sprintf("%s of an earlier review is still open: %v", open[0], why)}
 	}
-	rows, err := s.db.Query(`SELECT id, EXISTS (SELECT 1 FROM pending WHERE state='executing' AND json_extract(op, '$.name') = 'taint.clear'
-		AND json_extract(op, '$.args.contentId') = s.id) FROM workspace_snapshots s WHERE workspace=? AND kind=? AND id != ? ORDER BY rowid DESC`, ws, reviewKind, snap)
-	if err != nil {
+	subs, err := s.column(`SELECT 'snap:' || id FROM workspace_snapshots WHERE workspace=? AND kind=? AND id != ? ORDER BY rowid DESC`, ws, reviewKind, snap)
+	if err != nil || len(subs) == 0 {
 		return nil, err
 	}
-	defer rows.Close()
-	var subs []string
-	running := map[string]bool{} // what a clear that runs binds
-	for rows.Next() {
-		var id string
-		var runs bool
-		if err := rows.Scan(&id, &runs); err != nil {
-			return nil, err
-		}
-		subs, running["snap:"+id] = append(subs, "snap:"+id), runs
-	}
-	if err := cmp.Or(rows.Err(), rows.Close()); err != nil || len(subs) == 0 {
-		return nil, err
-	}
-	known := s.taintOf(subs)
+	known, unclaimed := s.taintOf(subs), s.tasks.unclaimed(ws)
 	var bases []baseline
 	for _, sub := range subs {
 		id := strings.TrimPrefix(sub, "snap:")
 		switch k := known[sub]; {
 		case k == nil:
 			return nil, &reviewRefusal{word: "audit_unavailable"}
-		case k.ClearedAt == 0 && !running[sub]:
+		case k.ClearedAt == 0 && slices.Contains(unclaimed, id):
 			s.tasks.dropSnapshot(acct, id)
 		case k.ClearedAt > 0 && !k.Tainted:
 			bases = append(bases, baseline{id, k.ClearedAt})
@@ -452,7 +443,8 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
 	defer cancel()
-	page, base, err := readSnapshots(&wsfs.Limit{Ctx: ctx, Entries: reviewEntries, Lines: reviewLines}, acct, snap, bases)
+	l := &wsfs.Limit{Ctx: ctx, Entries: reviewEntries, Lines: reviewLines}
+	page, base, err := readSnapshots(l, acct, snap, bases)
 	if err := cmp.Or(context.Cause(v.ctx), err); err != nil {
 		return nil, err
 	}
@@ -463,6 +455,12 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
 		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: page.moves, NewObjects: page.objects,
 		HighRisk: page.highRisk, Branches: []any{}}
+	bound := map[string]any{"epoch": head.Epoch, "base": head.Base, "treeDigest": page.digest, "controlPaths": head.ControlPaths,
+		"controlDigest": head.ControlDigest, "added": head.Added, "changed": head.Changed, "deleted": head.Deleted, "notShown": head.NotShown,
+		"gitMoves": head.GitMoves, "commits": int64(0), "report": page.report, "highRisk": head.HighRisk, "mismatch": head.Mismatch, "diff": page.diff}
+	if err := s.sinceRead(l, acct, ws, snap, human, page, bound); err != nil && v.ctx.Err() == nil {
+		log.Printf("taint.review: the page of %s doesn't say what changed since %s read the last one: %s", snap, human, escaped(masked(err.Error())))
+	}
 	if err := v.within(v.c.SetWriteDeadline, reviewSend); err != nil {
 		return nil, err
 	}
@@ -472,14 +470,59 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	if err := v.sendPage(page); err != nil {
 		return nil, err
 	}
-	a := &answered{paths: len(page.control), digest: page.controlDigest, bound: map[string]any{"epoch": head.Epoch, "base": head.Base,
-		"treeDigest": page.digest, "controlPaths": head.ControlPaths, "controlDigest": head.ControlDigest, "added": head.Added,
-		"changed": head.Changed, "deleted": head.Deleted, "notShown": head.NotShown, "gitMoves": head.GitMoves, "commits": int64(0),
-		"report": page.report, "highRisk": head.HighRisk, "mismatch": head.Mismatch, "diff": page.diff}}
+	a := &answered{paths: len(page.control), digest: page.controlDigest, bound: bound}
 	for _, c := range page.control[:min(pathsNamed, len(page.control))] {
 		a.names = append(a.names, oneWord(c.path()))
 	}
 	return a, v.send(reply{"end": true})
+}
+
+// sinceRead gives page the part that goes before all others (since) if human read a review of ws already: its clear, the newest of ws,
+// ended without effect less than readTime ago (#910). A person who has to read the same text twice reads nothing the second time. If
+// that clear bound the same tree and the same numbers, its page was this one, so the part is all of it. Else it is what changed from
+// that S to snap, and the page follows whole, as it also does alone with an error.
+func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, page *reviewed, bound map[string]any) error {
+	now := s.clock().UnixMilli()
+	read, err := s.column(`SELECT id FROM (SELECT * FROM pending WHERE json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?
+		ORDER BY rowid DESC LIMIT 1) WHERE human = ? AND state IN ('denied', 'expired', 'refused', 'failed') AND created_at > ? AND created_at <= ?`,
+		ws, human, now-readTime.Milliseconds(), now)
+	if err != nil || len(read) == 0 {
+		return err
+	}
+	row, p, err := s.loadRow(read[0])
+	if err != nil {
+		return err
+	}
+	c, _ := clearOf(p)
+	at := " since the review that you read at " + time.UnixMilli(row.CreatedAt).UTC().Format(time.RFC3339)
+	same := true
+	for k, v := range bound {
+		switch k {
+		case "epoch", "report", "diff": // the first moves with no change of a file, the next names S, and the row has a hash of the last
+		default:
+			same = same && fmt.Sprint(p.bound[k]) == fmt.Sprint(v)
+		}
+	}
+	if same {
+		page.since, page.short = &part{name: "no file changed" + at}, true
+		return nil
+	}
+	if c.tree == page.digest { // another base, say: what this page lists is not what that one did
+		return nil
+	}
+	old, new := filepath.Join(acct.Snaps, c.snap), filepath.Join(acct.Snaps, snap)
+	var trees [2]attach.Tree
+	for t, root := range []string{old, new} {
+		if trees[t], err = attach.ReviewTree(l, root); err != nil {
+			return err
+		}
+	}
+	d, err := readReview(l, old, new, trees)
+	if err != nil {
+		return err
+	}
+	page.since = &part{name: "changed" + at, lines: d.differences()}
+	return nil
 }
 
 // readSnapshots reads what changed in snap since the newest of bases that can be read, which it returns. One whose subvolume is

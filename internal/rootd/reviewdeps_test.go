@@ -917,7 +917,6 @@ func (r *reviewRig) asks(t *testing.T, id string) string {
 func TestReviewSamePackages(t *testing.T) {
 	was := stamp
 	r := newReviewRig(t)
-	stamp = was // the rig's compares the content, and would hide all of it
 	files := map[string]string{"node_modules/a/index.js": "a\n", "node_modules/a/lib/b.js": "b\n", "node_modules/@s/c/index.js": "c\n", "main.js": "main\n"}
 	install := func() {
 		must(t, os.RemoveAll(filepath.Join(r.ws, "node_modules")))
@@ -927,12 +926,14 @@ func TestReviewSamePackages(t *testing.T) {
 	}
 	install()
 	base := r.baseline(t)
+	stamp = was // the rig's compares the content, as the clear of a copied tree needs it, and would hide all of what follows
 	for _, c := range []struct{ content, list, asks string }{
 		{"a\n", "", "Type yes to approve: yes"},
 		{"a\n\n", "1 changed: a, node_modules/a\n", "Type the number of high-risk items to sign: 1"},
 	} {
 		files["node_modules/a/index.js"] = c.content
 		install()
+		r.forget(t)
 		v := r.review(t)
 		id := pendingID(t, v.pend(""))
 		for rel := range files {

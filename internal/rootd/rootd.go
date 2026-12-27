@@ -392,7 +392,7 @@ func Run(cfg Config) error {
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
 		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
-		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
+		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.recreateCache = s.recreateCacheStore
@@ -419,6 +419,7 @@ func Run(cfg Config) error {
 	if ob != nil {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
+	s.tasks.over = s.overQuota
 	if cfg.Tasks.Image == "" {
 		s.tasks.images = s.newTaskImages()
 	}
@@ -426,6 +427,7 @@ func Run(cfg Config) error {
 	s.tasks.reopenWitnesses()
 	s.tasks.resume()                       // sends the audit outbox's records at start
 	go s.tasks.resendLoop(ctx, auditRetry) // and every 10 s: WITNESS and GATE_MISMATCH auditd hasn't ACKed (#355)
+	s.endOverride()                        // before the first step of this one
 	s.tasks.sweepSnapshots()
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
@@ -446,6 +448,7 @@ func Run(cfg Config) error {
 	}
 	noLeases()             // before recovery's unlink of a write's temp: no app can hold it up (#28)
 	s.reconcileStart()     // §5.2 recovery, before rootd listens: the pending rows auditd alone settles
+	s.cleanAll()           // then what clears of an earlier rootd left (#910)
 	s.reconcileApps()      // every live app's units from its row as recovery left it, before any user manager starts
 	s.expirePasskeys(true) // no registration window outlives a rootd (§5.4)
 	s.sweepCAS()           // after recovery's final moves, before any binding: nothing live holds the store yet (#738)
@@ -628,6 +631,9 @@ type server struct {
 	proxyActive   func() bool
 	recreateCache func(accounts.Agent) error
 	limitCache    func(path string, max uint64) error
+	// overMu has one step of overQuota at a time, and past runs it past the quota limits (quota.Past); nil: as it is (tests)
+	overMu sync.Mutex
+	past   func(step func() error) error
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner

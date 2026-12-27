@@ -44,8 +44,9 @@ func (s *server) opState(id string) (intent bool, status string, err error) {
 // (upgradeRows), then every pending or approved row past its window expires, every executing row with no INTENT is
 // refused BUSY (nothing ran; a batch member BATCH_ABORTED), and one with a RESULT takes its state, an indeterminate one
 // with its re-offer (toIndeterminate). A row with an INTENT and no RESULT needs agentbox-git, which starts after rootd:
-// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360), a file.write's by its
-// file's hash (#28), an app.rollback's by its app's row (#752), and a workbench build's by its own (#758). Then nothing
+// the sweep settles it; a workspace.restore's is settled here by the live tree's digest (#360), a taint.clear's ends failed
+// (#910), a file.write's is settled by its file's hash (#28), an app.rollback's by its app's row (#752), and a workbench build's by
+// its own (#758). Then nothing
 // in a batch runs again (§5.2 Batches): each batch row left approved or executing ends with its members (settleBatch),
 // or once the sweep has settled a member still executing. Then each task block an undo held goes, but an executing
 // row's. Each row claimed after it is this process's own execution (#528).
@@ -62,9 +63,13 @@ func (s *server) reconcileStart() {
 		case !intent:
 			s.finish(id, "refused", s.noIntent(id), nil) // rootd stopped between the claim and the INTENT: nothing ran
 			log.Printf("pending %s: no INTENT: refused", id)
+		case status != "" && s.isClear(id):
+			log.Printf("pending %s: a clear with a RESULT %s: %v", id, status, s.clearEnded(id, status)) // what auditd did with it counts (#910)
 		case status != "":
 			s.took(id, status)
 			log.Printf("pending %s: RESULT %s found", id, status)
+		case s.isClear(id):
+			log.Printf("pending %s: a clear with an INTENT alone: %v", id, s.reconcileRow(id)) // failed, whichever tree is there (#910)
 		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='workspace.restore'`, id)) == 1:
 			log.Printf("pending %s: a restore with an INTENT alone: %v", id, s.reconcileRow(id)) // its task block keeps the tree as it was
 		case len(s.pendingIDs(`id=? AND json_extract(op, '$.name')='file.write'`, id)) == 1:
@@ -143,47 +148,65 @@ func (s *server) crash(point string) {
 // Vars, so tests can shorten them.
 var sweepEvery, gitWait, gitPoll, reconcileGap = time.Minute, 10 * time.Minute, 5 * time.Second, 30 * time.Second
 
-// sweepLoop is recovery's second pass (§5.2), from READY=1 until ctx ends: the first sweep once agentbox-git answers,
-// which starts after rootd, or after gitWait, then one every sweepEvery.
+// sweepLoop is recovery's second pass (§5.2), from READY=1 until ctx ends: a sweep at once and every sweepEvery. agentbox-git
+// starts after rootd, and can't while 2/0 is full, so until it answers, or gitWait is over, each sweep leaves the rows that need
+// it (gitRows), and only those: a clear must not wait for a service that it doesn't use (#910).
 func (s *server) sweepLoop(ctx context.Context) {
+	wait := func(d time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(d):
+			return true
+		}
+	}
+	var next time.Time
 	for end := time.Now().Add(gitWait); time.Now().Before(end); {
+		if !time.Now().Before(next) {
+			s.sweepRows(`NOT (` + gitRows + `)`)
+			next = time.Now().Add(sweepEvery)
+		}
 		if _, err := s.git(map[string]any{"call": "list"}, gitPoll); err == nil {
 			break
 		}
-		select {
-		case <-ctx.Done():
+		if !wait(gitPoll) {
 			return
-		case <-time.After(gitPoll):
 		}
 	}
 	for {
 		s.sweep()
-		select {
-		case <-ctx.Done():
+		if !wait(sweepEvery) {
 			return
-		case <-time.After(sweepEvery):
 		}
 	}
 }
 
-// sweep is one pass of recovery's sweep: each approved row inside its window, not a batch row or member, goes to the
-// runner, the one path that runs a row a crash left approved (#350); then each executing row this process isn't
-// running goes through its executor's Reconcile, once, each batch row after its members. A row whose look fails, a
-// broker down, stays executing for the next sweep, and holds up no other (F3.16). Last, the daily alert of a trial that
-// waits for its reboot with no row (armedAlert).
-func (s *server) sweep() {
+// gitRows are the rows whose re-check, effect or reconcile asks agentbox-git, and a batch with its members, which can be such rows.
+const gitRows = `batch IS NOT NULL OR coalesce(json_extract(op, '$.name'), '') IN ('', 'ask.batch', 'repo.create', 'repo.push', 'repo.merge',
+	'gh.pr.create', 'gh.pr.comment', 'gh.issue.comment', 'push.policy.set')`
+
+// sweep is one pass over all the rows.
+func (s *server) sweep() { s.sweepRows(`1`) }
+
+// sweepRows is one pass of recovery's sweep, over the rows that match of: each approved row inside its window, not a batch
+// row or member, goes to the runner, the one path that runs a row a crash left approved (#350); then each executing row
+// this process isn't running goes through its executor's Reconcile, once, each batch row after its members. A row whose
+// look fails, a broker down, stays executing for the next sweep, and holds up no other (F3.16). Then what clears left
+// goes (cleanAll), and last comes the daily alert of a trial that waits for its reboot with no row (armedAlert).
+func (s *server) sweepRows(of string) {
 	now := s.clock().UnixMilli()
-	for _, id := range s.pendingIDs(`state='approved' AND approved_at > ? AND batch IS NULL AND json_extract(op, '$.name') != 'ask.batch'`,
+	for _, id := range s.pendingIDs(`state='approved' AND approved_at > ? AND batch IS NULL AND json_extract(op, '$.name') != 'ask.batch' AND `+of,
 		now-approvalTTL.Milliseconds()) {
 		s.executeLater(id)
 	}
 	for _, where := range []string{`coalesce(json_extract(op, '$.name'), '') != 'ask.batch'`, `json_extract(op, '$.name') = 'ask.batch'`} {
-		for _, id := range s.pendingIDs(`state='executing' AND ` + where) {
+		for _, id := range s.pendingIDs(`state='executing' AND ` + where + ` AND ` + of) {
 			if rep := s.reconcileRow(id); rep["retry"] == true {
 				log.Printf("pending %s: left executing for the next sweep: %v", id, rep["error"])
 			}
 		}
 	}
+	s.cleanAll()
 	s.armedAlert()
 }
 
@@ -212,7 +235,7 @@ const reconciling = "reconciling"
 
 // inspect settles one executing row, which the caller holds in flight: a RESULT already in the chain gives its state;
 // else the op's executor looks for the effect (Reconcile). It never runs the effect. A batch row has no INTENT of its
-// own: its executor settles it from its members (batchOp). A restore it settles from auditd's record alone, with no
+// own: its executor settles it from its members (batchOp). A restore or a clear it settles from auditd's record alone, with no
 // INTENT or with a RESULT, lifts its task block here, since no Reconcile runs (undoSettled). due is when a reply waits
 // on the verdict, a run push's (#605), and the executor's looks end by then; zero when none waits.
 func (s *server) inspect(id string, due time.Time) reply {
@@ -227,6 +250,9 @@ func (s *server) inspect(id string, due time.Time) reply {
 		s.finish(id, "refused", s.noIntent(id), nil)
 		s.undoSettled(id)
 		return reply{"ok": false, "id": id, "state": "refused"}
+	}
+	if status != "" && s.isClear(id) {
+		return s.clearEnded(id, status)
 	}
 	if status != "" {
 		s.took(id, status)

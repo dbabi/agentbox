@@ -343,6 +343,14 @@ type reviewed struct {
 	hidden, git, packages   []string         // lines
 	control, files, logs    []*pathChange
 	inPackages              []*pathChange
+	since                   *part // what changed since the human read the last review, before all else (sinceRead); nil: nothing to say
+	short                   bool  // since is the whole page
+}
+
+// part is one part of the page: its name, what its heading says after that, and its lines.
+type part struct {
+	name, count string
+	lines       iter.Seq[string]
 }
 
 // finish makes the parts of the page of what the first walk found: all but the packages. digest is S's tree digest.
@@ -460,20 +468,47 @@ const (
 	ControlsLast = "digest: " // with the 64 digits it fits in 80 columns, so no pager breaks it for a script
 )
 
-// page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out.
-func (p *reviewed) page(out func(part, text string) error) error {
-	list := func(cs []*pathChange, last string) iter.Seq[string] {
-		return func(yield func(string) bool) {
-			for _, c := range cs {
-				if !yield(c.line(c.words)+c.more) || !yield(c.text) {
+// changeLines is the lines of cs, and then last, if there are any.
+func changeLines(cs []*pathChange, last string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, c := range cs {
+			if !yield(c.line(c.words)+c.more) || !yield(c.text) {
+				return
+			}
+		}
+		if len(cs) > 0 {
+			yield(last)
+		}
+	}
+}
+
+// differences is all that p found as one list, for the part since of another page. It has none of the headings, digests and counts
+// that say what a human accepts, since those are that page's own.
+func (p *reviewed) differences() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		some := false
+		packages := func(yield func(string) bool) {
+			for _, l := range p.packages {
+				if !yield("package, " + l) {
 					return
 				}
 			}
-			if len(cs) > 0 {
-				yield(last)
+		}
+		for _, lines := range []iter.Seq[string]{changeLines(p.control, ""), slices.Values(p.git), packages, changeLines(p.files, ""), changeLines(p.logs, ""), changeLines(p.inPackages, "")} {
+			for l := range lines {
+				if some = true; !yield(l) {
+					return
+				}
 			}
 		}
+		if !some {
+			yield("only the time or the inode of a file or a link: no name, content, mode or owner\n")
+		}
 	}
+}
+
+// page gives the text of each part to out, whole lines at a time. A part with nothing in it is left out, but since never is.
+func (p *reviewed) page(out func(part, text string) error) error {
 	n := 0 // lines of logs
 	for _, c := range p.logs {
 		n += strings.Count(c.text, "\n")
@@ -483,18 +518,21 @@ func (p *reviewed) page(out func(part, text string) error) error {
 		found = fmt.Sprintf(": %d, all high-risk", len(p.packages))
 		packages = slices.Concat(packages, p.packages, []string{"no lockfile was read, so a planted file and an upgrade look the same here\n"})
 	}
-	for _, part := range []struct {
-		name, count string
-		lines       iter.Seq[string]
-	}{
+	parts := []part{
 		{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
-		{ControlPart, fmt.Sprintf(": %d", len(p.control)), list(p.control, ControlsLast+p.controlDigest+"\n")},
+		{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
 		{"dependency packages", found, slices.Values(packages)},
-		{"files", "", list(p.files, "")},
-		{"git logs", ": " + many(int64(n), "new line"), list(p.logs, "")},
-		{"files of dependency packages", "", list(p.inPackages, "")},
-	} {
+		{"files", "", changeLines(p.files, "")},
+		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
+		{"files of dependency packages", "", changeLines(p.inPackages, "")},
+	}
+	if p.since != nil {
+		if parts = slices.Insert(parts, 0, *p.since); p.short {
+			parts, parts[0].lines = parts[:1], slices.Values([]string{""})
+		}
+	}
+	for _, part := range parts {
 		heading := "== " + part.name + part.count + " ==\n"
 		for s := range part.lines {
 			if err := out(part.name, heading+s); err != nil {
