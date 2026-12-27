@@ -25,6 +25,8 @@
 # AGENTBOX_ISO_DIR (default .vm) holds the stock ISOs, so worktrees can share one copy. Every install checks its stock
 # ISO against hack/SHA256SUMS, with or without DIRECT_KERNEL.
 # AGENTBOX_VM_MEM (default 4096) is the VM's RAM in MiB.
+# AGENTBOX_VM_CACHE is the disk's cache mode in QEMU, and QEMU's own default is writeback. With none, nothing of the VM's
+# writes waits in this host's memory, so the disk is as a real one is: a flush doesn't pay for gigabytes there (#878).
 # AGENTBOX_BLKLOG=<file>: QEMU logs every guest disk write and flush to <file>, dm-log-writes format (hack/powercut.sh).
 # A TPM is attached in both phases whenever the seed is encrypted. Logs go to .vm/<phase>*.log (serial console).
 # The network is hack/vmnet: QEMU's user network with the host loopback cut off. The guest reaches the internet, and the
@@ -114,7 +116,7 @@ run_qemu() {
       virtio) set -- -drive "if=none,id=d1,format=qcow2,file=$(qopt "$VM/disk2.qcow2")" -device "virtio-blk-pci,drive=d1,serial=$SERIAL" "$@" ;;
     esac
   fi
-  disk="format=qcow2,file=$(qopt "$DISK")"
+  disk="format=qcow2,file=$(qopt "$DISK")${AGENTBOX_VM_CACHE:+,cache=$AGENTBOX_VM_CACHE}"
   [ -z "${AGENTBOX_BLKLOG:-}" ] ||
     disk="driver=blklogwrites,file.driver=qcow2,file.file.filename=$(qopt "$DISK"),log.driver=file,log.filename=$(qopt "$AGENTBOX_BLKLOG")"
   firmware

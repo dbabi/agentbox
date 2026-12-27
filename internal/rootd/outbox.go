@@ -71,30 +71,32 @@ func queueClick(db querier, title, msg, click string) error {
 
 // alertWhile sends rec, an ALERT, once for as long as on holds for key (alertOnce): once it no longer does, the row that
 // says so goes, and the next time alerts again.
-func (t *tasks) alertWhile(on bool, key, title, msg string, rec map[string]any) {
+func (t *tasks) alertWhile(on bool, key, title, msg string, rec map[string]any) error {
 	if _, err := t.db.Exec(`DELETE FROM task_alerts WHERE reason=? AND NOT (? AND task=?)`, rec["reason"], on, key); err != nil {
 		log.Printf("ALERT %v: %v", rec["reason"], err)
 	}
-	if on {
-		t.alertOnce(key, title, msg, rec)
+	if !on {
+		return nil
 	}
+	return t.alertOnce(key, title, msg, rec)
 }
 
 // alertOnce sends rec, an ALERT, to auditd's outbox and an ntfy alert to its own, unless key's was sent before: its
 // task_alerts row, written with them in one transaction, says so whatever restarts meanwhile. An error leaves none of
 // them, so the next call tries again.
-func (t *tasks) alertOnce(key, title, msg string, rec map[string]any) {
+func (t *tasks) alertOnce(key, title, msg string, rec map[string]any) error {
 	first, err := t.queueOnce(key, title, msg, rec)
 	if err != nil {
 		log.Printf("ALERT %v not queued: %v", rec["reason"], err)
 	}
 	if err != nil || !first {
-		return
+		return err
 	}
 	if t.wake != nil {
 		t.wake()
 	}
 	t.drainAudit()
+	return nil
 }
 
 func (t *tasks) queueOnce(key, title, msg string, rec map[string]any) (first bool, err error) {
