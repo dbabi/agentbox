@@ -70,6 +70,16 @@ func (s *server) clearable(id string, row pendingRow, p pendingP) reply {
 	return nil
 }
 
+// agentOf is the account whose workspace c names: accounts.ErrNotFound once that agent is gone, also if a later one has its name. Only
+// while the caller holds agentMu does it stay so.
+func (s *server) agentOf(c clearP) (Account, error) {
+	acct, err := s.tasks.cfg.Accounts.Lookup(c.agent)
+	if err == nil && accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != c.ws {
+		err = accounts.ErrNotFound
+	}
+	return acct, err
+}
+
 // Recheck runs with the agent's task block and the workspace's lock held, so nothing writes the workspace any more. The first of
 // its checks that fails ends the row: the workspace holds no nested subvolume, the quota fence is down, the epoch is the
 // signed one, S is there with the signed digest, and the live tree has that digest too. Last it empties the agent's Go cache, with
@@ -79,8 +89,8 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	t := s.tasks
 	log.Printf("pending %s: holds the task block of %s and the lock of %s", id, c.agent, c.ws)
 	again := "run agentbox taint review " + c.agent + " again"
-	acct, err := t.cfg.Accounts.Lookup(c.agent)
-	if errors.Is(err, accounts.ErrNotFound) || err == nil && accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != c.ws {
+	acct, err := s.agentOf(c)
+	if errors.Is(err, accounts.ErrNotFound) {
 		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), "agent "+c.agent+" is gone or was replaced")
 	} else if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "agent "+c.agent+": "+err.Error())
@@ -121,7 +131,7 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 		return s.refusal(id, ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: clearOp, By: "floor"}), "a file changed after the review: "+again)
 	}
 	log.Printf("pending %s: %s is as reviewed: epoch %d, tree digest %s", id, c.ws, c.epoch, c.tree)
-	if rep := s.clearPurge(id, c.agent); rep != nil {
+	if rep := s.clearPurge(id, c); rep != nil {
 		return rep
 	}
 	s.crash("taint.clear.purged") // the cache is empty, and no INTENT: recovery refuses the row, and the workspace stays tainted
@@ -156,13 +166,17 @@ func (s *server) lockAgents(wait time.Duration) bool {
 	return true
 }
 
-// clearPurge is the cache.purge of clear id (purge).
-func (s *server) clearPurge(id, agent string) reply {
+// clearPurge is the cache.purge of clear id, which is c (purge).
+func (s *server) clearPurge(id string, c clearP) reply {
 	if !s.lockAgents(purgeWait) {
 		return s.refusal(id, floor(ops.Busy, "", clearOp), "an account step, such as agent.add or budget.set, still runs after "+purgeWait.String())
 	}
 	defer s.agentMu.Unlock()
-	switch err := s.purge(agent, purgeWait); {
+	_, err := s.agentOf(c)
+	if err == nil {
+		err = s.purge(c.agent, purgeWait)
+	}
+	switch {
 	case errors.Is(err, accounts.ErrNotFound):
 		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), err.Error())
 	case errors.Is(err, errNoACK):
@@ -173,7 +187,7 @@ func (s *server) clearPurge(id, agent string) reply {
 		log.Printf("pending %s: refused %s: %v", id, reason, err)
 		return reply{"ok": false, "id": id, "state": "refused", "reason": reason, "error": err.Error()}
 	}
-	log.Printf("pending %s: the Go cache of %s is empty", id, agent)
+	log.Printf("pending %s: the Go cache of %s is empty", id, c.agent)
 	return nil
 }
 
@@ -197,10 +211,7 @@ func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		return failed("the agent "+c.agent, errors.New("an account step still runs after "+purgeWait.String()))
 	}
 	defer s.agentMu.Unlock()
-	acct, err := t.cfg.Accounts.Lookup(c.agent)
-	if err == nil && accounts.WorkspaceSubject(acct.Name, int(acct.UID)) != c.ws {
-		err = errors.New("the agent was replaced")
-	}
+	acct, err := s.agentOf(c)
 	if err != nil {
 		return failed("agent "+c.agent, err)
 	}
@@ -254,7 +265,7 @@ func (s *server) cleared(id string, p pendingP, rec map[string]any) reply {
 }
 
 // clearSettled ends row id once auditd said whether its clear holds. First the control paths of S become accepted: a crash after
-// that settles the row again, and one before it can't lose them.
+// that settles the row again, and one before it can't lose them. They are kept by the agent's name, so no account step runs meanwhile.
 func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply {
 	if !clean {
 		reason := ops.EffectFailed.String()
@@ -262,13 +273,17 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 		log.Printf("pending %s: failed %s: %s", id, reason, why)
 		return reply{"ok": false, "id": id, "state": "failed", "reason": reason, "error": why}
 	}
-	acct, err := s.tasks.cfg.Accounts.Lookup(c.agent)
+	err := errors.New("an account step still runs after " + purgeWait.String())
 	var paths map[string]string
-	if err == nil {
-		paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap))
-	}
-	if err == nil {
-		err = attach.SaveWorkspace(s.db, c.agent, paths)
+	if s.lockAgents(purgeWait) {
+		defer s.agentMu.Unlock()
+		var acct Account
+		if acct, err = s.agentOf(c); err == nil {
+			paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap))
+		}
+		if err == nil {
+			err = attach.SaveWorkspace(s.db, c.agent, paths)
+		}
 	}
 	if err != nil {
 		log.Printf("pending %s: the control paths of %s are not accepted: %s; the next attach asks about them", id, c.snap, escaped(masked(err.Error())))
@@ -344,12 +359,14 @@ const staleClears = `WITH clears AS (SELECT rowid AS n, state, created_at, json_
 
 // cleanSnapshots deletes what clears of agent's workspace left and nothing needs any more: the baselines that are over
 // (staleClears), but never the one that auditd names, whatever rootd's rows say, and each copy beside the workspace that no running
-// clear or restore uses, unless it is of an older agent of the name: that one's archive gets it. It works in the workspace's lock, and
-// leaves a busy workspace to the next sweep. Without an answer from auditd it deletes nothing.
+// clear or restore uses, unless it is of an older agent of the name: that one's archive gets it. It works in the workspace's lock and
+// beside no account step, since agent.remove moves all of this away, and leaves a busy workspace to the next sweep. Without an answer
+// from auditd it deletes nothing.
 func (s *server) cleanSnapshots(agent string) {
-	if !s.snapshots() {
+	if !s.snapshots() || !s.agentMu.TryLock() {
 		return
 	}
+	defer s.agentMu.Unlock()
 	t := s.tasks
 	acct, err := t.cfg.Accounts.Lookup(agent)
 	if err != nil {
@@ -411,17 +428,17 @@ var ownerOf = func(p string) (uint32, error) {
 const cleanWait = 100 * time.Millisecond
 
 // cleanAll is cleanSnapshots for each active agent, and remakeCaches. First each task block goes that a clear, a restore or an undo kept
-// though it is over: its release failed, as it does on a full disk.
+// though its row is over: its release failed, as it does on a full disk. A row that is approved has its block too, just before its claim.
 func (s *server) cleanAll() {
-	for _, id := range s.pendingIDs(`id IN (SELECT substr(session, 6) FROM task_block WHERE session LIKE 'undo:%')`) {
-		s.undoSettled(id) // not that of one that still executes
+	for _, id := range s.pendingIDs(`state NOT IN ('pending', 'approved', 'executing') AND id IN (SELECT substr(session, 6) FROM task_block WHERE session LIKE 'undo:%')`) {
+		s.undoSettled(id)
 	}
+	s.remakeCaches()
 	all, err := accounts.List(s.db)
 	if err != nil {
 		log.Printf("snapshot clean-up: agents: %v", err)
 		return
 	}
-	s.remakeCaches(all)
 	for _, a := range all {
 		if a.Active {
 			s.cleanSnapshots(a.Name)

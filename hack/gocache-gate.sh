@@ -988,8 +988,9 @@ EOF
 stuck kq
 EOF
   review kq
-  vcheck "full quota: a write that the quota refused gave the live tree a change time that the reviewed snapshot doesn't have" <<'EOF'
-tree $WS/kq > $G/live && tree "$AG/kq/snapshots/$(reviewed)" > $G/reviewed && ! diff $G/live $G/reviewed
+  vcheck "full quota: a write that the quota refused gave the live tree a change time that the reviewed snapshot doesn't have, and nothing else differs" <<'EOF'
+tree $WS/kq > $G/live && tree "$AG/kq/snapshots/$(reviewed)" > $G/reviewed && { diff $G/live $G/reviewed; [ $? = 1 ]; } &&
+  for t in live reviewed; do awk '{ $6 = "" } 1' $G/$t > $G/$t-timeless || exit 1; done && [ -s $G/live-timeless ] && cmp $G/live-timeless $G/reviewed-timeless
 EOF
   hcheck "full quota: a review and a clear run all the same" cleans "$W"
   vcheck "  ... the proxy said that it can't empty the store, and is still the same process; rootd made the store again, a new subvolume with nothing in it" <<EOF

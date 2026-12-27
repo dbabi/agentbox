@@ -485,8 +485,12 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 // sinceRead gives page the part that goes before all others (since) if human read a review of ws already: its clear, the newest of ws,
 // ended without effect less than readTime ago (#910). A person who has to read the same text twice reads nothing the second time. If
 // that clear bound the same tree and the same numbers, its page was this one, so the part is all of it. Else it is what changed from
-// that S to snap, and the page follows whole, as it also does alone with an error.
+// that S to snap, and the page follows whole, as it also does alone with an error. root is whoever used sudo, so what root read counts for
+// nobody.
 func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, page *reviewed, bound map[string]any) error {
+	if human == "root" {
+		return nil
+	}
 	now := s.clock().UnixMilli()
 	read, err := s.column(`SELECT id FROM (SELECT * FROM pending WHERE json_extract(op, '$.name') = 'taint.clear' AND json_extract(op, '$.args.subject') = ?
 		ORDER BY rowid DESC LIMIT 1) WHERE human = ? AND state IN ('denied', 'expired', 'refused', 'failed') AND created_at > ? AND created_at <= ?`,
@@ -498,7 +502,10 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 	if err != nil {
 		return err
 	}
-	c, _ := clearOf(p)
+	c, ok := clearOf(p)
+	if !ok {
+		return errors.New("the P of " + row.ID + " is not a review's clear of a workspace")
+	}
 	at := " since the review that you read at " + time.UnixMilli(row.CreatedAt).UTC().Format(time.RFC3339)
 	same := true
 	for k, v := range bound {

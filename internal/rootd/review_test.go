@@ -3,6 +3,7 @@ package rootd
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -40,12 +41,13 @@ import (
 // claude's workspace. Each agent's Go store is a dir of its own, which rootd empties itself: no proxy runs.
 type reviewRig struct {
 	*undoRig
-	full atomic.Bool // the audit disk is
+	full   atomic.Bool // the audit disk is
+	reader uint32      // the uid of the person who reviews: not root's, which is no one person's (sinceRead)
 }
 
 func newReviewRig(t *testing.T) *reviewRig {
 	t.Helper()
-	r := &reviewRig{undoRig: newUndoRig(t)}
+	r := &reviewRig{undoRig: newUndoRig(t), reader: uint32(cmp.Or(os.Getuid(), 1))}
 	r.a.Avail = func() (uint64, error) {
 		if r.full.Load() {
 			return 1000, nil
@@ -93,7 +95,7 @@ func (r *reviewRig) start(t *testing.T, subject string) *reviewer {
 	go func() {
 		defer close(v.ended)
 		defer srv.Close()
-		r.s.review(srv, peer{uid: uint32(os.Getuid()), gone: func(done <-chan struct{}) bool {
+		r.s.review(srv, peer{uid: r.reader, gone: func(done <-chan struct{}) bool {
 			select {
 			case <-v.gone:
 				return true

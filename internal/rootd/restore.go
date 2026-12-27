@@ -266,13 +266,18 @@ func (s *server) wsHold(id string, p pendingP) (unlock func(), rep reply) {
 // executing: its reconcile lifts it once it settles the row.
 func (s *server) releaseUndo(agent, id string) {
 	h := "undo:" + id
-	if _, err := s.db.Exec(`DELETE FROM task_block WHERE agent=? AND session=? AND NOT EXISTS(SELECT 1 FROM pending WHERE id=? AND state='executing')`,
-		agent, h, id); err != nil {
+	res, err := s.db.Exec(`DELETE FROM task_block WHERE agent=? AND session=? AND NOT EXISTS(SELECT 1 FROM pending WHERE id=? AND state='executing')`,
+		agent, h, id)
+	if err != nil {
 		log.Printf("pending %s: the task block of %s stays: %v", id, agent, err)
 		return
 	}
-	var n int
-	if err := s.db.QueryRow(`SELECT count(*) FROM task_block WHERE agent=? AND session=?`, agent, h).Scan(&n); err == nil && n == 0 && s.tasks != nil {
+	if n, _ := res.RowsAffected(); n == 0 { // it was lifted before, or the row still executes
+		if err := s.db.QueryRow(`SELECT count(*) FROM task_block WHERE agent=? AND session=?`, agent, h).Scan(&n); err != nil || n > 0 {
+			return
+		}
+	}
+	if s.tasks != nil {
 		s.tasks.undos.CompareAndDelete(agent, h)
 	}
 }

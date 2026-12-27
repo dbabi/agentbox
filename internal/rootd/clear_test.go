@@ -25,7 +25,9 @@ import (
 	"time"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/audit"
 	"agentbox/internal/ids"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/webauthn"
@@ -337,6 +339,89 @@ func TestClearAccountStep(t *testing.T) {
 	}
 }
 
+// #910: agent.remove and agent.add of the same name run after the clear looked the agent up, while it reads the tree. The purge looks again
+// in the lock of the account steps, so the new agent keeps its cache.
+func TestClearPurgeOfAnother(t *testing.T) {
+	for name, after := range map[string]func(Accounts) Accounts{
+		"agent.remove":               func(Accounts) Accounts { return noAccounts{} },
+		"agent.remove and agent.add": func(a Accounts) Accounts { return newUID{a} },
+	} {
+		r := newClearRig(t)
+		id, snap := r.waits(t)
+		was := stamp
+		lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+			if r.block() != "" { // so the clear has looked, and reads the live tree
+				r.s.tasks.cfg.Accounts = after(dirAccounts{r.ws, r.snaps})
+			}
+			return was(e)
+		})
+		got := r.steps(t, id, snap, func() { r.approve(t, id) })
+		if s := r.stands(t); r.rowKind(id) != "ask refused NOT_FOUND_OR_NOT_OWNED -" || s != `tainted at epoch 1, block "", 0 copies, 1 module` || slices.Contains(got, "record: INTENT cache.purge") {
+			t.Errorf("%s: the row %q, %s, the steps:\n%s", name, r.rowKind(id), s, strings.Join(got, "\n"))
+		}
+	}
+}
+
+// #910: the control paths that an attach accepts are kept by the agent's name. If an account step replaces the agent once auditd took the
+// RESULT, or still runs then, the clear is executed all the same, but accepts nothing for that name: the next attach asks.
+func TestClearAcceptsForNoOther(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		then func(t *testing.T, r *clearRig)
+		want string
+	}{
+		{"nothing else runs", func(*testing.T, *clearRig) {}, "CLAUDE.md"},
+		{"agent.remove", func(_ *testing.T, r *clearRig) { r.s.tasks.cfg.Accounts = noAccounts{} }, ""},
+		{"agent.remove and agent.add", func(_ *testing.T, r *clearRig) { r.s.tasks.cfg.Accounts = newUID{r.s.tasks.cfg.Accounts} }, ""},
+		{"an account step that goes on", func(t *testing.T, r *clearRig) {
+			lower(t, &purgeWait, 20*time.Millisecond)
+			r.s.agentMu.Lock()
+			t.Cleanup(r.s.agentMu.Unlock)
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newClearRig(t)
+			r.put(t, "CLAUDE.md", "be brief\n")
+			id, _ := r.waits(t)
+			q := r.s.auditQ
+			r.s.auditQ = func(m map[string]any) (map[string]any, error) {
+				rep, err := q(m)
+				if m["type"] == "RESULT" && m["opId"] == id {
+					c.then(t, r)
+				}
+				return rep, err
+			}
+			r.approve(t, id)
+			var paths []string
+			rows, err := r.s.column(`SELECT manifest FROM attach_baseline`)
+			must(t, err)
+			for _, m := range rows {
+				var v map[string]string
+				must(t, json.Unmarshal([]byte(m), &v))
+				paths = slices.AppendSeq(paths, maps.Keys(v))
+			}
+			if got := strings.Join(paths, " "); got != c.want || r.rowKind(id) != "ask executed  -" {
+				t.Errorf("accepted for claude: %q, want %q; the row %q", got, c.want, r.rowKind(id))
+			}
+		})
+	}
+}
+
+// refusedWrite gives the live a.txt, and no copy of it, the time of a write that a full quota or disk refused.
+func (r *clearRig) refusedWrite(t *testing.T) {
+	t.Helper()
+	fi, err := os.Stat(filepath.Join(r.ws, "a.txt"))
+	must(t, err)
+	ino, was := fi.Sys().(*syscall.Stat_t).Ino, stamp
+	lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+		s, err := was(e)
+		if e.Ino == ino {
+			s = "later " + s
+		}
+		return s, err
+	})
+}
+
 // #910: a write that a full quota or disk refused changes the file's ctime in memory, where it stays, and no snapshot gets it: neither the S
 // of the review, which came after that write, nor any later one. So a clear whose live tree differs from S compares one more
 // snapshot, and then runs if no file changed. That snapshot goes again at once. One that can't be made, or can't be deleted, ends the clear
@@ -357,16 +442,7 @@ func TestClearRefusedWrite(t *testing.T) {
 	} {
 		r := newClearRig(t)
 		r.put(t, "b.txt", "one\n")
-		fi, err := os.Stat(filepath.Join(r.ws, "a.txt"))
-		must(t, err)
-		ino, was := fi.Sys().(*syscall.Stat_t).Ino, stamp
-		lower(t, &stamp, func(e wsfs.Entry) (string, error) { // only the live file has the time of the refused write
-			s, err := was(e)
-			if e.Ino == ino {
-				s = "later " + s
-			}
-			return s, err
-		})
+		r.refusedWrite(t)
 		id, snap := r.waits(t)
 		if live, err := treeDigest(r.ws); err != nil || live == str(r.loaded(t, id).bound, "treeDigest") {
 			t.Fatalf("the live tree has the digest of S: %v", err)
@@ -939,8 +1015,8 @@ func TestClearLostAnswer(t *testing.T) {
 			t.Errorf("%s: %v, %d answers are lost", c.name, rep, lost.Load())
 		}
 		open := func(when string) {
-			if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || !exists(filepath.Join(r.snaps, snap)) {
-				t.Errorf("%s: %s the row is %s, the block %q", c.name, when, state, r.block())
+			if state, _ := r.state(id); state != "executing" || r.block() != "undo:"+id || r.s.undoing("claude") != "undo:"+id || !exists(filepath.Join(r.snaps, snap)) {
+				t.Errorf("%s: %s the row is %s, the block %q, the mark %q", c.name, when, state, r.block(), r.s.undoing("claude"))
 			}
 		}
 		open("before the sweep")
@@ -1023,7 +1099,15 @@ func TestClearDeleteFails(t *testing.T) {
 			}
 			return nil
 		}
+		denials := 0
+		r.s.denyHour = &audit.Coalescer{Now: func() time.Time { denials++; return time.Now() }}
 		got := r.steps(t, id, snap, func() { r.approve(t, id) })
+		if denials > 0 {
+			t.Errorf("%s: a DENY record, though no task asked, and auditd refuses it while its disk is full", c.name)
+		}
+		if r.s.denyRecord(floor(ops.Busy, "", clearOp), "", "claude", ""); denials == 0 {
+			t.Fatal("this test sees no DENY record")
+		}
 		at := slices.Index(got, c.after[0])
 		if at < 0 || len(got) < at+len(c.after) || !slices.Equal(got[at:at+len(c.after)], c.after) {
 			t.Errorf("%s: the steps:\n%s\nwant at the end\n%s", c.name, strings.Join(got, "\n"), strings.Join(c.after, "\n"))
@@ -1107,6 +1191,32 @@ func TestClearSweepsWithoutGit(t *testing.T) {
 	}
 }
 
+// #910: agentbox attach rescan lifts no task block of an undo or a review that runs, and none while it can't read whether a row that has
+// one is over: without its block a task could start on a workspace that is just being exchanged.
+func TestRescanKeepsUndo(t *testing.T) {
+	r := newClearRig(t)
+	h := "undo:" + ids.New(ids.Snap)
+	release, err := r.s.tasks.hold("claude", h)
+	must(t, err)
+	if rep := r.s.rescan("claude", true); rep["error"] != "a task undo of this agent is running: rescan after it ends" || r.block() != h {
+		t.Errorf("during an undo: %v, the block %q", rep, r.block())
+	}
+	release()
+
+	h = "undo:" + ids.New(ids.Pending) // of a row, after a restart: with no mark
+	must(t, attach.Begin(r.s.db, "claude", h, time.Now()))
+	_, err = r.s.db.Exec(`ALTER TABLE pending RENAME TO away`)
+	must(t, err)
+	if rep := r.s.rescan("claude", true); rep["blocked"] != true || !strings.HasPrefix(fmt.Sprint(rep["error"]), "the pending table: ") || r.block() != h {
+		t.Errorf("with no pending table: %v, the block %q", rep, r.block())
+	}
+	_, err = r.s.db.Exec(`ALTER TABLE away RENAME TO pending`)
+	must(t, err)
+	if rep := r.s.rescan("claude", true); rep["blocked"] != false || r.block() != "" {
+		t.Errorf("of a row that is over: %v, the block %q", rep, r.block())
+	}
+}
+
 // #910: only the end of a clear asks auditd whether it cleared anything. A row that can't be read while auditd has a RESULT executed of it waits
 // for the next sweep: taken for another op's it would end executed, though auditd cleared nothing.
 func TestClearRowUnread(t *testing.T) {
@@ -1147,7 +1257,14 @@ func TestClearRowUnread(t *testing.T) {
 		}
 		return rep, err
 	}
-	for name, pass := range map[string]func(){"rootd's start": r.s.reconcileStart, "a sweep": func() {
+	for name, pass := range map[string]func(){"rootd's start": func() {
+		was, says := log.Writer(), &strings.Builder{}
+		log.SetOutput(says)
+		r.s.reconcileStart()
+		if log.SetOutput(was); !strings.Contains(says.String(), ": left executing for the sweep") {
+			t.Errorf("the start says %s", says)
+		}
+	}, "a sweep": func() {
 		if rep := r.s.inspect(id, time.Time{}); rep["retry"] != true {
 			t.Errorf("the sweep says %v", rep)
 		}
@@ -1185,8 +1302,22 @@ func TestClearBlockStays(t *testing.T) {
 	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || r.s.undoing("claude") != "" {
 		t.Errorf("after the sweep: %s, the mark %q", got, r.s.undoing("claude"))
 	}
-	if _, rep := r.startTaskOf(t); rep["ok"] != true {
+	task, rep := r.startTaskOf(t)
+	if rep["ok"] != true {
 		t.Errorf("the next task: %v", rep)
+	}
+	r.end(t, task)
+
+	// an approved restore of an agent takes its block just before its claim: no sweep in between may lift it
+	id = r.row(t, "workspace.restore", map[string]any{"id": ids.New(ids.Snap)}, "approved", r.s.clock())
+	_, err = r.s.takeBlock(id, "claude")
+	must(t, err)
+	if r.s.cleanAll(); r.block() != "undo:"+id || r.s.undoing("claude") != "undo:"+id {
+		t.Errorf("the block %q and the mark %q of a restore that is about to run", r.block(), r.s.undoing("claude"))
+	}
+	moveTo(t, r.s.db, id, "refused")
+	if r.s.cleanAll(); r.block() != "" || r.s.undoing("claude") != "" {
+		t.Errorf("once it is over: the block %q, the mark %q", r.block(), r.s.undoing("claude"))
 	}
 }
 
@@ -1215,6 +1346,11 @@ func TestRemakeCaches(t *testing.T) {
 	must(t, os.MkdirAll(storeOf("goose"), 0o700))
 	var made []string
 	r.s.store = func(a accounts.Agent, _ uint64) error { made = append(made, a.Name); return nil }
+	r.s.agentMu.Lock() // an account step, which may retire one of them
+	r.s.cleanAll()
+	if r.s.agentMu.Unlock(); len(made) > 0 {
+		t.Errorf("beside an account step rootd made the stores of %q", made)
+	}
 	r.s.cleanAll()
 	if slices.Sort(made); !slices.Equal(made, []string{"codex", "gemini"}) {
 		t.Errorf("rootd made the stores of %q again", made)
@@ -1261,6 +1397,10 @@ func TestClearFullQuota(t *testing.T) {
 	var steps, again int
 	tried := map[string]bool{}
 	set := func(to bool) {
+		if r.s.overMu.TryLock() {
+			r.s.overMu.Unlock()
+			t.Error("a step runs without the lock of the override, so the end of another one can stop it")
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if on == to {
@@ -1308,11 +1448,14 @@ func TestClearFullQuota(t *testing.T) {
 		return made(a, n)
 	}
 
+	r.refusedWrite(t)
 	id, snap := r.waits(t)
 	if rep := r.approve(t, id); rep["state"] != "executed" || !limits() {
 		t.Errorf("a clear: %v; the limits hold after it: %v", rep, limits())
 	}
-	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || again != 6 { // S, the old store, the new one, the copy, the exchange, the old tree
+	// S, one more snapshot of the live tree, its delete, the old store, the new one, the copy and the exchange; the old tree's delete has the
+	// same words as that of the snapshot
+	if got := r.stands(t); got != `clean at epoch 2, block "", 0 copies, 0 modules` || again != 7 || r.fb.count("delete claude.undo-") != 3 {
 		t.Errorf("after it: %s, %d steps ran again: %v", got, again, slices.Sorted(maps.Keys(tried)))
 	}
 
@@ -1351,6 +1494,16 @@ func TestClearFullQuota(t *testing.T) {
 	if r.wait(); !limits() || r.s.taintOf([]string{codexWS})[codexWS].Tainted {
 		t.Errorf("after two at once: the limits hold: %v", limits())
 	}
+
+	r.fb.fail = func(call string) error { // an agent's own snapshot stays in the limits: a task can ask for as many as it likes
+		if !limits() {
+			t.Errorf("%s: past the limits", call)
+		}
+		return nil
+	}
+	acct, _ := r.s.tasks.cfg.Accounts.Lookup("claude")
+	must(t, r.s.tasks.snapshotAt(acct, "", "", "agent", ids.New(ids.Snap), "admin", r.s.taintOf([]string{undoWS})[undoWS].Epoch))
+	r.fb.fail = full
 
 	mu.Lock()
 	was := steps
@@ -1481,6 +1634,7 @@ func TestCleanSnapshots(t *testing.T) {
 func TestCleanSnapshotsLater(t *testing.T) {
 	for name, c := range map[string]func(t *testing.T, r *clearRig) (heals func()){
 		"a busy workspace": func(t *testing.T, r *clearRig) func() { return r.s.tasks.wsLock(undoWS, time.Minute) },
+		"an account step":  func(t *testing.T, r *clearRig) func() { r.s.agentMu.Lock(); return r.s.agentMu.Unlock }, // agent.remove archives them
 		"no answer from auditd": func(t *testing.T, r *clearRig) func() {
 			sock := r.s.cfg.AuditSocket
 			r.s.cfg.AuditSocket += ".gone"
@@ -1584,9 +1738,15 @@ func TestReviewReadBefore(t *testing.T) {
 		{"the same files after a day", "refused", day, nothing, whole, ""},
 		{"the same files once the clock went back", "refused", -1, nothing, whole, ""},
 		{"the same files for another person", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { r.forget(t) }, whole, ""},
+		{"the same files for root, whom sudo makes of anybody", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
+			_, err := r.s.db.Exec(`UPDATE pending SET human='root'`)
+			must(t, err)
+			r.reader = 0
+		}, whole, ""},
 		{"the same files against another base", "refused", 1000, says(`"base":""`, `"base":"`+ids.New(ids.Snap)+`"`), whole, ""},
 		{"the same files with a number that differs", "refused", 1000, says(`"highRisk":0`, `"highRisk":7`), whole, ""},
 		{"the same files whose clear is another workspace's", "refused", 1000, says(undoWS, "workspace:claude#7"), whole, ""},
+		{"the same files whose clear is none of a review", "refused", 1000, says(`"epoch":1`, `"epoch":2`), whole, ""},
 		{"a file that changed", "refused", 1000, change, changed, two},
 		{"a file that changed just before a day is over", "refused", day - 1, change, changed, two},
 		{"a file that changed after a day", "refused", day, change, whole, ""},
@@ -1698,18 +1858,25 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 	if page = strings.Replace("== "+page, mine[:64], report[:64], 1); !ok || !strings.HasPrefix(heading, "== changed since the review that you read at ") || page != other.page {
 		t.Fatalf("the page after %q and its part:\n%s\nwant\n%s", heading, page, other.page)
 	}
-	lines := map[string]bool{}
+	onPage, inPart := map[string]int{}, map[string]int{}
 	for l := range strings.Lines(page) {
-		lines[l] = true
+		onPage[l]++
 	}
-	n := 0
 	for l := range strings.Lines(since + "\n") {
-		if n++; !lines[strings.TrimPrefix(l, "package, ")] || strings.HasPrefix(l, "== ") || strings.HasPrefix(l, ControlsLast) {
+		l = strings.TrimPrefix(l, "package, ")
+		if inPart[l]++; inPart[l] > onPage[l] || strings.HasPrefix(l, "== ") || strings.HasPrefix(l, ControlsLast) {
 			t.Errorf("a line that the page doesn't have: %q", l)
 		}
 	}
-	if n < 20 || !strings.Contains(since, "\npackage, ") || !strings.Contains(since, "\nlog: .git/FETCH_HEAD\n") {
-		t.Errorf("%d lines:\n%s", n, since)
+	var only []string // what the page has besides: its headings and what it counts, and the file that the last review had too
+	for l := range strings.Lines(page) {
+		if inPart[l]--; inPart[l] < 0 {
+			only = append(only, l)
+		}
+	}
+	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1, all high-risk ==\n", "report ", "no lockfile was read, ", "== files ==\n",
+		"add mode 0644, 4 bytes: a.txt\n", "    @@ -0,0 +1,1 @@\n", "    +one\n", "== git logs: 1 new line ==\n", "== files of dependency packages ==\n"}; !slices.EqualFunc(only, want, strings.HasPrefix) {
+		t.Errorf("the page has besides the part %q", only)
 	}
 
 	// the second reading gets what the page leaves of the limits
