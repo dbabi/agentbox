@@ -6,9 +6,10 @@
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
 # budget   tasks that rootd starts with no launch (AGENTBOX_TEST_NO_LAUNCH), each op sent on the task's gate socket as
-#          the agent's uid, daemon and child starts from a fake agentboxd (a line client on rootd.sock as uid
-#          agentbox), and remotes written into rootd.db (asks need no GitHub). ntfy is stopped, so every alert waits in
-#          rootd.db's outbox, where "no ntfy" counts. Box half: hack/asks-gate/checks.sh. Covers:
+#          the agent's uid, daemon starts from a fake agentboxd (a line client on rootd.sock as uid agentbox), children
+#          that a task sends to another agent (bus.task.send), and remotes written into rootd.db (asks need no GitHub).
+#          ntfy is stopped, so every alert waits in rootd.db's outbox, where "no ntfy" counts. Box half:
+#          hack/asks-gate/checks.sh. Covers:
 #          PLAN-G9: with --asks 4, the 4th open ask is ASK_CAP{task_open} listing the 3 open ids, with no row, no
 #          alert and a DENY record. ask.status: the task's budget view, rootd's taint view ({false, false} when clean)
 #          and its open ids; a row's view; another task's id and a missing one are one NOT_FOUND_OR_NOT_OWNED, 200 ms
