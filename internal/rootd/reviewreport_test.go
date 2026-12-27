@@ -341,7 +341,7 @@ func someTrees(rnd *rand.Rand, sums string) (trees [2]map[string]string) {
 		}
 		gomod, list := "module app\n\ngo 1.26\n", ""
 		for _, m := range []goproxytest.Module{two, modules[1+rnd.IntN(2)]} {
-			switch some("module "+m.Path, "no", "pin", "code", "code", "edited") {
+			switch some("module "+m.Path, "no", "pin", "code", "code", "code", "code", "edited") {
 			case "no":
 				continue
 			case "code":
@@ -608,12 +608,13 @@ func TestReviewFailedCheck(t *testing.T) {
 	}
 }
 
-// A-G17 (a): a task edits a vendored file and no pin. That is the first item, before a downgrade and a new package, and its changed line comes
-// before the project's own files. Nothing that the clear before accepted is there. The approval asks for both numbers.
+// A-G17 (a): a task edits a vendored file and no pin. That is the first item, before a downgrade and a new package. Its changed line and
+// that of the downgrade come before the project's own files. Nothing that the clear before accepted is there. The approval asks for
+// both numbers.
 func TestReviewEditedVendoredFile(t *testing.T) {
 	r := newReviewRig(t)
 	accepted := map[string]string{"go.mod": "module app\n\ngo 1.26\n\nrequire example.com/two v1.0.0\n", "go.sum": goCache(t, two), "vendor/modules.txt": "# example.com/two v1.0.0\n## explicit; go 1.26\nexample.com/two/one\n",
-		"vendor/example.com/two/one/one.go": "package one\n", "package-lock.json": npmLock("node_modules/left-pad 1.3.0"), "node_modules/earlier/index.js": "1\n", "earlier.txt": "1\n"}
+		"vendor/example.com/two/one/one.go": "package one\n", "package-lock.json": npmLock("node_modules/left-pad 1.3.0"), "node_modules/left-pad/index.js": "1\n", "node_modules/earlier/index.js": "1\n", "earlier.txt": "1\n"}
 	for rel, content := range accepted {
 		r.put(t, rel, content)
 	}
@@ -621,14 +622,17 @@ func TestReviewEditedVendoredFile(t *testing.T) {
 	goCache(t, two) // the clear made a new one
 	r.put(t, "vendor/example.com/two/one/one.go", "package one\n\nfunc init() { planted() }\n")
 	r.put(t, "package-lock.json", npmLock("node_modules/fresh 1.0.0", "node_modules/left-pad 1.2.0"))
+	r.put(t, "node_modules/left-pad/index.js", "2\n")
 	r.put(t, "node_modules/fresh/index.js", "2\n")
 	r.put(t, "main.go", "package main\n")
 	v := r.review(t)
 	const head = "== dependency packages: 3 high-risk, 2 of them don't match their lockfile; 0 routine ==\nreport "
 	const drift = "drift, 1 changed (same version, the cached zip differs): example.com/two v1.0.0, vendor/example.com/two\n"
-	const diff = drift + "change: vendor/example.com/two/one/one.go\n    @@ -1,1 +1,3 @@\n     package one\n    +\n    +func init() { planted() }\n== files ==\n"
+	const downgrade = "anomaly, 1 changed (downgrade): left-pad 1.3.0 to 1.2.0, node_modules/left-pad\n"
+	const diff = drift + "change: vendor/example.com/two/one/one.go\n    @@ -1,1 +1,3 @@\n     package one\n    +\n    +func init() { planted() }\n" +
+		downgrade + "change: node_modules/left-pad/index.js\n    @@ -1,1 +1,1 @@\n    -1\n    +2\n== files ==\n"
 	list, ok := strings.CutPrefix(v.page, head)
-	if _, list, _ = strings.Cut(list, "\n"); !ok || !strings.HasPrefix(list, drift+"anomaly (downgrade): left-pad 1.3.0 to 1.2.0, package-lock.json\nnew, 1 added (new code): fresh 1.0.0, node_modules/fresh\n"+diff) || strings.Contains(v.page, "earlier") {
+	if _, list, _ = strings.Cut(list, "\n"); !ok || !strings.HasPrefix(list, drift+downgrade+"new, 1 added (new code): fresh 1.0.0, node_modules/fresh\n"+diff) || strings.Contains(v.page, "earlier") {
 		t.Errorf("the page:\n%s", v.page)
 	}
 	if id := pendingID(t, v.pend("")); v.head.HighRisk != 3 || v.head.Mismatch != 2 || r.asks(t, id) != numbers(3, 2) {
@@ -845,6 +849,39 @@ func TestReviewOddTextStays(t *testing.T) {
 	_, page, err := reportOf(t, reviewLimit(t), base, snap)
 	if err != nil || !strings.Contains(page, "\nchange: node_modules/odd/x.js\n"+text+strings.Repeat("planted ", 20)+"\n") || !strings.Contains(page, ", content not shown: node_modules/fresh/x.js\n") {
 		t.Errorf("%v\n%s", err, page)
+	}
+}
+
+// #35: so do the lines of its files when the lines of the review run out, though it has the most of them. Of the other items the one with the
+// most gives up its own, and no other one does if that is enough.
+func TestReviewOddLinesStay(t *testing.T) {
+	was := map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0")}
+	now := map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0", "node_modules/quiet 1.0.0"), "node_modules/fresh/x.js": "new\n"}
+	for i := range 9 {
+		odd := fmt.Sprintf("node_modules/odd/%d.js", i)
+		if was[odd], now[odd] = "1\n", "planted\n"; i < 6 {
+			now[fmt.Sprintf("node_modules/large/%d.js", i)] = "new\n"
+		}
+	}
+	base, snap := treeOf(t, was), treeOf(t, now)
+	l := reviewLimit(t)
+	all, page, err := reportOf(t, l, base, snap)
+	must(t, err)
+	want := linesFor(page)
+	maps.DeleteFunc(want, func(path string, _ []string) bool {
+		return strings.HasPrefix(path, "node_modules/large/") && strings.HasSuffix(path, ".js")
+	})
+	few := wsfs.MaxLines - l.Lines - 1 // what all of it takes but for a byte, and but for the directories, which come last
+	for _, c := range all.inPackages {
+		if c.dir {
+			few -= c.cost()
+		}
+	}
+	l = reviewLimit(t)
+	l.Lines = few
+	_, page, err = reportOf(t, l, base, snap)
+	if got := linesFor(page); err != nil || len(want) != 9+4 || !reflect.DeepEqual(got, want) || !strings.Contains(page, "\nnew, 6 added, 6 files not shown, 24 bytes, sha256 ") || !strings.Contains(page, "\nroutine: 1 more, listed at the end\n") {
+		t.Errorf("%v\n%s\nwant these paths: %v", err, page, want)
 	}
 }
 

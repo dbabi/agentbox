@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -278,6 +279,28 @@ func TestBrokenInSubdirectory(t *testing.T) {
 		}
 		if strings.Join(others, "") != whole || strings.Count(got, "\n") != strings.Count(whole, "\n")+1 {
 			t.Errorf("with %.40q...: got\n%s\nwant one more line than\n%s", text, got, whole)
+		}
+	}
+}
+
+// #35: a file that can't be read ends the run: nobody knows then whether it changed, or whether it is as in the zip of its module.
+func TestCantRead(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	cache, sum := cached(t, two)
+	was := files{"go.mod": gomod("require example.com/two v1.0.0"), "go.sum": sum("example.com/two v1.0.0"), "vendor/modules.txt": modules("example.com/two v1.0.0: example.com/two/one"), "node_modules/a/x.js": "a\n"}
+	for rel, now := range map[string]files{"node_modules/a/x.js": was, "vendor/example.com/two/one/one.go": was.with(vendored(two, "one"))} {
+		base, snap := t.TempDir(), t.TempDir()
+		was.put(t, base)
+		now.put(t, snap)
+		for _, dir := range []string{base, snap} {
+			if err := os.Chmod(filepath.Join(dir, rel), 0); err != nil && !(dir == base && errors.Is(err, fs.ErrNotExist)) {
+				t.Fatal(err)
+			}
+		}
+		if r, err := Report(base, snap, cache); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s: %v and the report %+v", rel, err, r)
 		}
 	}
 }
