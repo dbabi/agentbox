@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -943,9 +944,18 @@ func TestSecureDelete(t *testing.T) {
 // racing says that the race detector is on (race_test.go).
 var racing bool
 
-// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms. A busy host
-// can only make it slower, so one of ten searches has to be that fast. The race detector makes each several times slower,
-// so with it the test only logs the time.
+// cpu is the CPU time this process has used. What else the host does moves it far less than a clock (#1037).
+func cpu(t *testing.T) time.Duration {
+	var u syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+}
+
+// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms of CPU time.
+// A busy host can only add to it, so one of ten searches has to be that fast. The race detector makes each several times
+// slower, so with it the test only logs the time.
 func TestSearchTime(t *testing.T) {
 	s := open(t)
 	if err := s.db.Write(context.Background(), func(tx *sql.Tx) error {
@@ -982,14 +992,14 @@ func TestSearchTime(t *testing.T) {
 		tries = 1
 	}
 	for ; tries > 0 && best > limit; tries-- {
-		start := time.Now()
+		start := cpu(t)
 		if p := read(t, s, own, Reader{Now: clock(t0)}, strings.Join(words, " ")); len(p.Facts) != maxEach || !p.More {
 			t.Fatalf("%d facts, more %v", len(p.Facts), p.More)
 		}
-		best = min(best, time.Since(start))
+		best = min(best, cpu(t)-start)
 	}
-	t.Logf("%v for %d facts with %d bytes", best, u.Rows, u.Bytes)
+	t.Logf("%v of CPU time for %d facts with %d bytes", best, u.Rows, u.Bytes)
 	if best > limit && !racing {
-		t.Errorf("a search takes %v", best)
+		t.Errorf("a search takes %v of CPU time", best)
 	}
 }
