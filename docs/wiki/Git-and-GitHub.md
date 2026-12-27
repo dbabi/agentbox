@@ -291,7 +291,7 @@ Root may do this because root can change the box anyway.
 
 - **Before a push lands** (the local repos' hook): the branch is under `agent/<name>/`, the push fits the agent's daily cap, and no pushed file, commit or branch name holds the task's canary (below).
   A refusal prints two lines that git shows as `remote:` lines: a sentence, then the details as JSON.
-  The hook also refuses a push that brings anything new outside the commits of its branches, because a [review of a branch](#review-a-tainted-branch) couldn't show it. This refusal is one line, without JSON. Git clients don't send that by themselves.
+  The hook also refuses a push that brings anything new outside the commits of its branches, because a [review of a branch](#review-a-tainted-branch) couldn't show it. That refusal is `INVALID_ARGS`, and the audit log's `DENY` names what it was. Git clients don't send that by themselves.
   A branch at an annotated tag is refused too. Push the commit of the tag instead, which git calls `v1^{commit}` for a tag `v1`.
   Signed pushes (`git push --signed`) aren't taken either.
 - **A push is on disk before git says it landed.** If the box can't write it to disk, git shows `HTTP 500`. The push may still be in the repo, so a push again can find it there.

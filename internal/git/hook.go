@@ -383,8 +383,13 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 				Expect: "refs/heads/agent/<name>/*"}), "")
 		}
 	}
+	unseen := func(msg string) int { // the denial has no room for the object's id
+		fmt.Fprintln(stderr, "agentbox: pre-receive: "+msg)
+		return refuse(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: "repo.push", By: "git", Subject: ops.Subject{Pointer: "/ref"},
+			Expect: "a commit that holds all that the push brings"}), msg)
+	}
 	if scan.Odd != "" { // git refuses that branch too, but only after the hook, and then keeps what the push brought
-		return fail("the push has a branch at the " + scan.Odd + ", not at a commit")
+		return unseen("the push has a branch at the " + scan.Odd + ", not at a commit")
 	}
 	quarantine := getenv("GIT_QUARANTINE_PATH")
 	id, err := hidden(repo, quarantine, os.Environ(), scan.Shown)
@@ -392,7 +397,7 @@ func Hook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string,
 		return fail("the pushed objects can't be listed: " + err.Error())
 	}
 	if id != "" {
-		return fail("the push holds " + id + ", which is in no commit of its branches")
+		return unseen("the push holds " + id + ", which is in no commit of its branches")
 	}
 	size, err := DirSize(quarantine)
 	if err != nil {

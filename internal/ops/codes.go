@@ -116,8 +116,9 @@ var (
 // CodeTable is the v1 table: 36 codes plus EXFIL_CANARY (#105), in golden order. Milestones 7 and 8 append whats only
 // (#736, #949).
 var CodeTable = []CodeDef{
-	{Name: "INVALID_ARGS", Next: Fix, By: gateFloor, HTTP: 400, Msg: "{op} has an invalid argument: fix the field named in remedy.",
-		Slots: []string{slotExpect}, Remedy: rfix, Note: "`field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:`"},
+	{Name: "INVALID_ARGS", Next: Fix, By: []string{"gate", "floor", "git"}, HTTP: 400, Msg: "{op} has an invalid argument: fix the field named in remedy.",
+		Slots: []string{slotExpect}, Remedy: rfix, Note: "`field` (JSON pointer) and `expect`; never the value; also a body that contains `agentbox-op:`; " +
+			"git: a push with a branch at no commit, or with an object that no commit of its branches holds"},
 	{Name: "UNKNOWN_OP", Next: Stop, By: []string{"gate"}, HTTP: 400, Msg: "This op does not exist or no agent may call it.", Remedy: rnone,
 		Note: "also any op no agent may call"},
 	{Name: "TASK_ENDED", Next: Stop, By: anyBy, HTTP: 409, Msg: "This task has ended.", Remedy: rnone},

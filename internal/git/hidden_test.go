@@ -3,6 +3,7 @@ package git
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -118,6 +119,9 @@ func TestHookHiddenObjects(t *testing.T) {
 			if !strings.Contains(out, "ng refs/heads/agent/claude/x pre-receive hook declined") || !strings.Contains(out, "agentbox: pre-receive: the push holds "+hidden+", which is in no commit of its branches") {
 				t.Errorf("the push with it: %q", out)
 			}
+			if rec := denies(t, b, 1)[0]; !strings.Contains(out, "agentbox INVALID_ARGS: ") || rec["code"] != "INVALID_ARGS" || !strings.Contains(fmt.Sprint(rec["detail"]), hidden) {
+				t.Errorf("its denial: %q, and the record %v", out, rec)
+			}
 			kept(t, repo, before, append([]string{hidden}, pack...)...)
 			if out := pushRaw(t, b, packed(t, w, pack), tips); !strings.Contains(out, "ok refs/heads/agent/claude/x") {
 				t.Errorf("the push without it: %q", out)
@@ -165,7 +169,7 @@ func TestHookOddTips(t *testing.T) {
 	} {
 		before := gitIn(t, repo, "count-objects", "-v")
 		out := pushRaw(t, b, packed(t, w, c.pack), c.tips, c.cut...)
-		if odd := c.odd != ""; odd != strings.Contains(out, "agentbox: pre-receive: the push has a branch at the "+c.odd+", not at a commit") {
+		if odd := c.odd != ""; odd != strings.Contains(out, "agentbox: pre-receive: the push has a branch at the "+c.odd+", not at a commit") || odd != strings.Contains(out, "agentbox INVALID_ARGS: ") {
 			t.Errorf("%s: %q", c.label, out)
 		}
 		for name, why := range c.says {
@@ -266,7 +270,7 @@ func TestHookListFails(t *testing.T) {
 			func(k string) string {
 				return map[string]string{HookEnv: b.req, "GIT_QUARANTINE_PATH": c.quarantine}[k]
 			}, time.Now())
-		if (code == 0) != (c.want == "") || stderr.String() != c.want || stdout.String() != "" {
+		if (code == 0) != (c.want == "") || stderr.String() != c.want || strings.HasPrefix(stdout.String(), "agentbox INVALID_ARGS: ") != (c.label == "one hidden file") {
 			t.Errorf("%s: %d %q %q", c.label, code, stdout.String(), stderr.String())
 		}
 	}
