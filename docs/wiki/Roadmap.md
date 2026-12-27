@@ -155,7 +155,7 @@ Every milestone 6 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 
 ## Milestone 7: what passed
 
-The tests for milestones 1-7 ran at one commit. @@GH@@ suites of VM gates ran on amd64 UEFI with Secure Boot on, on GitHub's runners. @@MAC@@ of them also ran on arm64 UEFI, on a Mac. The gates use stand-ins for Tailscale, GitHub and the LLM vendors. [Testing and Gates](Testing-and-Gates.md#milestone-7) lists each result and the commit it ran at.
+The tests for milestones 1-7 ran at one commit. 75 suites of VM gates ran on amd64 UEFI with Secure Boot on, on GitHub's runners. 56 of them also ran on arm64 UEFI, on a Mac. The gates use stand-ins for Tailscale, GitHub and the LLM vendors. [Testing and Gates](Testing-and-Gates.md#milestone-7) lists each result and the commit it ran at.
 
 - An agent deploys an app from its workspace once you sign. The build has no network. The app runs in a pod of its own, and reaches only the hosts that its approved deploy lists. Your tailnet sees it only if you signed for that. To every other agent, it looks like an app that doesn't exist.
 - The box takes new apps until its memory has no room for one more. It refuses that one and changes nothing.
