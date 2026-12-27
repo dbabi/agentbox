@@ -263,11 +263,12 @@ func (s *server) remoteList(agent string) reply {
 	return reply{"ok": true, "remotes": out}
 }
 
-// canaryOf is task's canary, or "" if it has none (#105).
-func (s *server) canaryOf(task string) string {
-	var c string
-	s.db.QueryRow(`SELECT canary FROM task_canaries WHERE task=?`, task).Scan(&c)
-	return c
+// canaryOf is task's canary, or "" if it has none (#105), from the read pool: a miss of a git op reads it too (#623).
+func (s *server) canaryOf(task string) (c string, err error) {
+	if err = s.reader().QueryRow(`SELECT canary FROM task_canaries WHERE task=?`, task).Scan(&c); errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return c, err
 }
 
 // taskAgent is the task_registry row of task: its agent, and whether it is live (ended_at IS NULL) or ended
