@@ -552,6 +552,9 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 			if got.notShown != unseen || got.highRisk != high {
 				t.Fatalf("%d not shown, want %d, and %d high-risk items, want %d\n%s", got.notShown, unseen, got.highRisk, high, page)
 			}
+			if first := slices.Contains(got.hidden, got.others); first != (got.others != "" && open > 0) {
+				t.Fatalf("%d of the files in one line count as high-risk items, and the line is among those of the first part: %v\n%s", open, first, page)
+			}
 		}
 	}
 	for kind, n := range seen {
@@ -752,8 +755,9 @@ func TestReviewUnreadLockfiles(t *testing.T) {
 func TestReviewListLimit(t *testing.T) {
 	files, size := map[string]string{}, 0
 	for i := range 20 {
-		for _, rel := range []string{fmt.Sprintf("node_modules/a/%02d.js", i), fmt.Sprintf("node_modules/b/%02d.js", i), fmt.Sprintf("node_modules/b/more/\x01%02d.js", i)} {
-			files[rel], size = "1\n", size+len(depreport.Shown(rel))+listCost
+		for _, rel := range []string{fmt.Sprintf("node_modules/a/%02d.js", i), fmt.Sprintf("node_modules/b/%02d.js", i), fmt.Sprintf("node_modules/b/more/\x01%02d.js", i), // longer on the page, and shorter:
+			fmt.Sprintf("node_modules/b/%02d/ghp_0123456789abcdefghijABCDEFGHIJ012345", i)} {
+			files[rel], size = "1\n", size+max(len(rel), len(depreport.Shown(rel)))+listCost
 		}
 	}
 	snap := treeOf(t, files)

@@ -681,12 +681,16 @@ func TestReviewHolesAddUp(t *testing.T) {
 	p, _ := depreport.Venvs{}.Package("node_modules/a/0", false)
 	g := r.group(p)
 	g.fold = true
-	for range 3 {
+	for i, want := range []string{
+		"1 added, 1 file not shown, 4611686018427387904 bytes, 1 file not read",
+		"2 added, 2 files not shown, 9223372036854775807 bytes, 2 files not read",
+		"3 added, 3 files not shown, 9223372036854775807 bytes, 3 files not read",
+	} {
 		r.tally(&pathChange{file: &sides{size: [2]int64{-1, hole}}, inGroup: inGroup{of: g}})
-	}
-	want := "3 added, 3 files not shown, 9223372036854775807 bytes, 3 files not read, sha256 " + sumHex("") + ": a, node_modules/a\n"
-	if got := itemLine(p.Item(3, 0, 0), g); got != want {
-		t.Errorf("three files of 4 EiB: %q\nwant %q", got, want)
+		want += ", sha256 " + sumHex("") + ": a, node_modules/a\n"
+		if got := itemLine(p.Item(int64(i+1), 0, 0), g); got != want {
+			t.Errorf("%d files of 4 EiB: %q\nwant %q", i+1, got, want)
+		}
 	}
 }
 

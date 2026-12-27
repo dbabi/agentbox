@@ -88,7 +88,7 @@ func (d *diff) pack(g *pkg) error {
 	case len(now) > 0:
 		y = &now[0]
 	case len(base) > 0: // S has no pin of it, so it is still the one that the base has, unless its files are another package's now
-		x, y, same = &base[0], &base[0], !d.given[g.id]
+		x, y, same = &base[0], &base[0], d.given[g.id] == 0
 	}
 	if g.eco == "go" && (moved || same && x.hash != y.hash) {
 		d.moved[g.dir] = true
@@ -112,13 +112,13 @@ func (d *diff) pack(g *pkg) error {
 		}
 	}
 
-	// what is routine: a file that a cached zip vouches for, of a module that both trees have in this version by their own modules.txt, so that
-	// a human has seen it, and what went whole: S's lists alone can't say that, because a task can take a package off them
-	verified := same && d.code[0][g.id] > 0 && len(now) > 0 && x.at == "" && y.at == "" && x.version == y.version && x.hash == y.hash
+	// what is routine: a file that a cached zip vouches for, of a module that the modules.txt of both trees has in this version and no other,
+	// so that a human has seen it, and what went whole: S's lists alone can't say that, because a task can take a package off them
+	verified := d.code[0][g.id] > 0 && sole(base) && sole(now) && base[0].version == now[0].version && base[0].hash == now[0].hash
 	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
-		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && same && !d.left[path.Dir(c.path)]) {
+		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && same && d.dropped(g, c.path)) {
 			ok = append(ok, c)
 		} else {
 			files = append(files, c)
@@ -177,6 +177,23 @@ func (d *diff) pack(g *pkg) error {
 	d.item(class, why, g.id, x, y, files)
 	d.said[g.id] = true
 	return nil
+}
+
+// sole is whether these pins of a package have one from the list of its dependency tree, and only one. Those come first.
+func sole(pins []pin) bool {
+	return len(pins) > 0 && pins[0].at == "" && (len(pins) == 1 || pins[1].at != "")
+}
+
+// dropped is whether the Go package that the file at p was part of, one of the module g, is gone from S. A package can embed what lies
+// below its directory, so that is the nearest one in which the base has a Go file.
+func (d *diff) dropped(g *pkg, p string) bool {
+	module := path.Join(g.dir, "vendor", g.name)
+	for dir := range parents(p) {
+		if d.goDirs[0][dir] || dir == module {
+			return !d.goDirs[1][dir]
+		}
+	}
+	return false
 }
 
 // item adds an item, or a routine entry if class is "", with the pin x of the base and y of S, each of which can be nil.

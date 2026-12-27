@@ -202,7 +202,7 @@ func (r *reading) list(a, b *treediff.Node, c *pathChange, p depreport.Package) 
 			return err
 		}
 	}
-	if r.listed += len(depreport.Shown(f.Path)) + listCost; r.listed > reviewListed { // Covers has them all as a page does, up to 8 times as long
+	if r.listed += max(len(f.Path), len(depreport.Shown(f.Path))) + listCost; r.listed > reviewListed { // Covers has them all as a page does, up to 8 times as long
 		files := map[string]int{}
 		for _, f := range r.files {
 			files["/"+f.Of.Dir]++

@@ -207,6 +207,7 @@ var hostiles = []struct {
 	{"package-lock.json beside its pins", "many packages that ask for one", numbered(lock3, `"%d":{"dependencies":{"a":"1"}},`, `"":{}}}`, 399_000), "0 pins"},
 	{"package-lock.json beside its pins", "names that nobody reads", numbered(other+"{", `"%x":0,`, `"z":0}}`, all), "0 pins"},
 	{"package-lock.json beside its pins", "packages below 60 packages", nested(60, "a", `"%d":{"bundled":true},`, 70_000), "0 pins"},
+	{"package-lock.json beside its pins", "a long list below 67 packages", nested(67, "a", `"%d":{"x":[`+strings.Repeat("0,", 8_380_000)+`0]},`, 1), "0 pins"},
 
 	{"package.json", "all its pins", filled(`{"dependencies":{`, `"%0*d":"",`, `"z":""}}`, 199_999), "200000 pins"},
 	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%x":0,`, `"z":0}}`, all), "too_many"},

@@ -5,6 +5,7 @@ import (
 	"log"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"agentbox/internal/depreport"
@@ -16,13 +17,12 @@ import (
 // what changed. If it doesn't, or if the unit fails, each package with a changed file is one that a human has to look at.
 
 // A run's limit, which the unit has too, and what systemd gets beside it to start and to end one (vars: tests shorten them). depStop is
-// for a systemctl that stops a unit: more than the 90 s after which systemd kills what still runs in it.
+// what stopping a unit may take: more than the 90 s after which systemd kills what still runs in it.
 var (
 	depTime = 300 * time.Second
 	depMore = 10 * time.Second
+	depStop = 2 * time.Minute
 )
-
-const depStop = 2 * time.Minute
 
 // depUnit is the name of a run's unit.
 func depUnit(id string) string { return "agentbox-depcheck@" + id + ".service" }
@@ -53,8 +53,9 @@ func (s *server) depcheckUnit(control string) func(ctx context.Context, a accoun
 			log.Printf("depcheck of %s: %v", id, err)
 			return nil, "exit"
 		}
+		end := sync.OnceValue(func() time.Time { return time.Now().Add(depStop) }) // for both stops
 		stop := func() {
-			ctx, cancel := context.WithTimeout(context.Background(), depStop)
+			ctx, cancel := context.WithDeadline(context.Background(), end())
 			defer cancel()
 			if _, err := s.systemctlIn(ctx, "stop", depUnit(id)); err != nil {
 				log.Printf("depcheck of %s: stopping its unit: %v", id, err)

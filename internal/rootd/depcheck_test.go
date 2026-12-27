@@ -137,24 +137,34 @@ func TestDepcheckUnit(t *testing.T) {
 
 // #35: the unit goes on without systemd-run, and holds its output. So once the caller goes away, rootd stops it by its name at once, and
 // again when systemd-run is gone: a unit that systemd was about to start wasn't there the first time. If nothing stops it, rootd waits
-// depMore and no longer. The unit here is what the script leaves behind. It says that it runs in a FIFO, which waits for the test.
+// depMore and no longer, and a systemctl that hangs gets depStop once, not for each stop. The unit here is what the script leaves behind.
+// It says that it runs in a FIFO, which waits for the test.
 func TestDepcheckStopped(t *testing.T) {
 	says := journal(t)
 	r := newDepRig(t, `sleep 1000 &
 echo $! > "$DIR/started"
 wait`)
 	must(t, unix.Mkfifo(filepath.Join(r.dir, "started"), 0o600))
+	must(t, os.WriteFile(filepath.Join(r.dir, "systemctl"), []byte("#!/bin/sh\nexec sleep 1000\n"), 0o755))
 	lower(t, &depTime, time.Hour)
-	const stop = "stop agentbox-depcheck@snap_2.service"
+	const stop, killed = "stop agentbox-depcheck@snap_2.service", "depcheck of snap_2: signal: killed\n"
+	fake := r.cfg.Systemctl
 	for _, c := range []struct {
-		name   string
-		more   time.Duration
-		refuse error // of a stop
-		log    string
+		name      string
+		systemctl func(...string) ([]byte, error)
+		more      time.Duration
+		refuse    error // of a stop
+		asked     []string
+		log       string
 	}{
-		{"a stop that works", time.Hour, nil, "depcheck of snap_2: signal: killed\n"},
-		{"one that doesn't", time.Millisecond, errors.New("busy"), strings.Repeat("depcheck of snap_2: stopping its unit: busy\n", 2) + "depcheck of snap_2: signal: killed\n"},
+		{"a stop that works", fake, time.Hour, nil, []string{stop, stop}, killed},
+		{"one that doesn't", fake, time.Millisecond, errors.New("busy"), []string{stop, stop}, strings.Repeat("depcheck of snap_2: stopping its unit: busy\n", 2) + killed},
+		{"one that hangs", nil, time.Millisecond, nil, nil, strings.Repeat("depcheck of snap_2: stopping its unit: systemctl "+stop+": context deadline exceeded: \n", 2) + killed},
 	} {
+		r.cfg.Systemctl = c.systemctl
+		if c.systemctl == nil {
+			lower(t, &depStop, 100*time.Millisecond)
+		}
 		lower(t, &depMore, c.more)
 		says.Reset()
 		r.asked = nil
@@ -178,7 +188,8 @@ wait`)
 		}()
 		out, failed := r.depcheck(ctx, accounts.Agent{Name: "claude"}, "snap_2", "", "/s/snap_2")
 		kill()
-		if out != nil || failed != "exit" || !slices.Equal(r.asked, []string{stop, stop}) || says.String() != c.log {
+		said := strings.Replace(says.String(), "signal: killed: ", "context deadline exceeded: ", 1) // the first one that hangs is killed, if it got to run at all
+		if out != nil || failed != "exit" || !slices.Equal(r.asked, c.asked) || said != c.log {
 			t.Errorf("%s: %q, %q, systemctl got %q, and the journal has %q", c.name, out, failed, r.asked, says.String())
 		}
 	}

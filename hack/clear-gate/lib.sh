@@ -223,6 +223,7 @@ while time.monotonic() < end:
             os.kill(int(d), signal.SIGSTOP)
             print(d)
             sys.exit(0)
+    time.sleep(0.01)  # it takes over a second
 sys.exit("no depcheck ran")
 PY
   w=$!
@@ -250,7 +251,7 @@ print("empty", *sorted(empty))
 mounts = {"disks": set(), "closed": set(), "writable": set()}
 for l in open(p + "/mountinfo"):
     f = l.split()
-    at = f[4]
+    at = os.fsdecode(f[4].encode().decode("unicode_escape").encode("latin-1"))  # a space in it is \040
     if f[f.index("-") + 2].startswith("/dev/"):
         mounts["disks"].add(at)
     try:

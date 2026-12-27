@@ -521,7 +521,7 @@ func TestGo(t *testing.T) {
 	m1, m2, n := module("example.com/m", "v1.0.0"), module("example.com/m", "v1.1.0"), module("example.com/n", "v1.0.0")
 	inM := goproxytest.Module{Path: "example.com/m/sub", Version: "v1.0.0", Files: map[string]string{"go.mod": "module example.com/m/sub\n", "sub.go": "package sub // of its own\n", "more.go": m1.Files["sub/more.go"]}}
 	cache, sum := cached(t, m1, m2, n, inM)
-	const m, sub = "vendor/example.com/m/m.go", "vendor/example.com/m/sub/sub.go"
+	const m, sub, data = "vendor/example.com/m/m.go", "vendor/example.com/m/sub/sub.go", "vendor/example.com/m/data/x"
 	const isM = "go example.com/m v1.0.0, vendor/example.com/m"
 	req := func(lines ...string) files { return files{"go.mod": gomod(lines...)} }
 	list := func(lines ...string) files { return files{"vendor/modules.txt": modules(lines...)} }
@@ -574,6 +574,12 @@ func TestGo(t *testing.T) {
 			"new, 1 added (new code, same as the cached zip): " + isM + ": " + m + "\n"},
 		{"the first code of a package that modules.txt had, as in the zip", base.with(files{m: gone}), vendored(m1, ""),
 			"new, 1 added (new code, same as the cached zip): " + isM + ": " + m + "\n"},
+		{"an upgrade to a version that the base's modules.txt had too, as in the zip", base.with(files{"go.sum": next["go.sum"]}, list("example.com/m v1.0.0: example.com/m", "example.com/m v1.1.0: example.com/m/sub")), next,
+			"drift, 1 changed (files changed, same version): go example.com/m v1.1.0, vendor/example.com/m: " + m + "\n" +
+				"routine (same pins): go go.mod, go.mod\n"},
+		{"a file as in the zip of one of the two versions that modules.txt has now", base.with(files{m: "package m // planted"}), files{m: m1.Files["m.go"], "go.sum": next["go.sum"]}.with(list("example.com/m v1.0.0: example.com/m", "example.com/m v1.1.0: example.com/m/sub")),
+			"drift, 1 changed (files changed, same version): " + isM + ": " + m + "\n" +
+				"routine (same pins): go go.sum, go.sum\n"},
 		{"code that no modules.txt named, and that is as in the zip now", base.with(files{m: "package m // planted", "vendor/modules.txt": gone}), files{m: m1.Files["m.go"]}.with(list("example.com/m v1.0.0: example.com/m")),
 			"drift, 1 changed (files changed, same version): " + isM + ": " + m + "\n"},
 		{"the first code of a module, not as in the zip", base.with(files{m: gone, "vendor/modules.txt": gone}), files{m: "package m // planted"}.with(list("example.com/m v1.0.0: example.com/m")),
@@ -612,6 +618,14 @@ func TestGo(t *testing.T) {
 			"drift, 1 deleted (files changed, same version): " + isM + ": " + sub + "\n"},
 		{"a deleted directory", base.with(vendored(m1, "sub"), both), files{sub: gone, "vendor/example.com/m/sub/more.go": gone}.with(list("example.com/m v1.0.0: example.com/m")),
 			"routine, 2 deleted (removed): " + isM + "\n"},
+		{"a deleted directory whose package can embed it", base.with(files{data: "x"}), files{data: gone}, "drift, 1 deleted (files changed, same version): " + isM + ": " + data + "\n"},
+		{"such a directory, deleted with its package", base.with(vendored(m1, "sub"), both, files{"vendor/example.com/m/sub/data/x": "x"}),
+			files{sub: gone, "vendor/example.com/m/sub/more.go": gone, "vendor/example.com/m/sub/data/x": gone}.with(list("example.com/m v1.0.0: example.com/m")), "routine, 3 deleted (removed): " + isM + "\n"},
+		{"a deleted package that leaves the license of its module", base.with(vendored(m1, "sub"), both, files{"vendor/example.com/m/LICENSE": "free"}), files{m: gone}.with(list("example.com/m v1.0.0: example.com/m/sub")),
+			"routine, 1 deleted (removed): " + isM + "\n"},
+		{"a deleted package of a module, whose other one is another module's now", ofM.with(vendored(m1, ""), both), files{m: gone}.with(req("require example.com/m v1.0.0", "require example.com/m/sub v1.0.0"), list("example.com/m v1.0.0", "example.com/m/sub v1.0.0: example.com/m/sub")),
+			"routine (no code changed): go example.com/m/sub v1.0.0, go.mod\n" +
+				"routine, 1 deleted (removed): " + isM + "\n"},
 		{"a deleted module", base, files{m: gone, "go.sum": gone}.with(req(), list()), "routine, 1 deleted (removed): " + isM + "\n"},
 		{"a deleted file of a module, whose others are another module's now", ofM, ofSub.with(files{"vendor/example.com/m/sub/more.go": gone}),
 			"changed, 1 deleted (new version, changed code): " + isM + ": vendor/example.com/m/sub/more.go\n" +
@@ -619,6 +633,9 @@ func TestGo(t *testing.T) {
 		{"a module that is another one's now, and as in its zip", ofM.with(req("require example.com/m v1.0.0", "require example.com/m/sub v1.0.0")), ofSub.with(files{sub: inM.Files["sub.go"]}),
 			"drift, 1 changed (files changed, same version): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: " + sub + "\n" +
 				"routine (removed): go example.com/m v1.0.0, go.mod\n"},
+		{"a changed file of a module that nothing names any more, and a new module below its directory", base.with(files{"go.sum": ofM["go.sum"]}), vendored(inM, "").with(ofSub, files{m: "package m // planted"}),
+			"drift, 1 changed (same version, the cached zip differs): " + isM + ": " + m + "\n" +
+				"new, 2 added (new code, same as the cached zip): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"a deleted module, and a new one below its directory", base.with(files{"go.sum": ofM["go.sum"]}), vendored(inM, "").with(ofSub, files{m: gone}),
 			"new, 2 added (new code, same as the cached zip): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: vendor/example.com/m/sub/more.go " + sub + "\n" +
 				"routine, 1 deleted (removed): " + isM + "\n"},
