@@ -336,7 +336,8 @@ patch against its parent <main>: as in the files above
 }
 
 // relay puts a go-between before the unix socket at, and gives its address. change gets what each line asks, with nth for which one of
-// its connection that is, and the answer to it. It gives what the asker gets: nil closes the connection.
+// its connection that is and hangUp to close it at any time, and the answer to it. It gives what the asker gets: nil closes the connection.
+// Once the asker hangs up, change gets {"closed": what it asked last}.
 func relay(t *testing.T, at string, change func(asked map[string]any, answer []byte) []byte) string {
 	t.Helper()
 	own := filepath.Join(sockDir(t), filepath.Base(at))
@@ -351,14 +352,16 @@ func relay(t *testing.T, at string, change func(asked map[string]any, answer []b
 		}
 		defer to.Close()
 		asks, answers := bufio.NewReader(c), bufio.NewReader(to)
+		var asked map[string]any
 		for nth := 1; ; nth++ {
 			line, err := asks.ReadBytes('\n')
 			if err != nil {
+				change(map[string]any{"closed": asked}, nil)
 				return
 			}
-			var asked map[string]any
+			asked = map[string]any{}
 			json.Unmarshal(line, &asked)
-			asked["nth"] = nth
+			asked["nth"], asked["hangUp"] = nth, func() { c.Close() }
 			to.Write(line)
 			if line, err = answers.ReadBytes('\n'); err != nil {
 				return
@@ -724,7 +727,7 @@ func TestReviewTaintedBranches(t *testing.T) {
 		text, _, _ = strings.Cut(text, "== dependency packages")
 		return v.head.Branches, text
 	}
-	both := []TaintedBranch{{bad, ids["new"]}, {main, ids["new"]}}
+	both := []TaintedBranch{{Subject: bad, OID: ids["new"]}, {Subject: main, OID: ids["new"]}}
 	branches, text := part()
 	if want := "2 ==\n" + bad + at + bad + "\n" + main + at + main + "\n" + first; text != want || !slices.Equal(branches, both) {
 		t.Errorf("%+v\n%s\nwant\n%s", branches, text, want)
@@ -797,6 +800,59 @@ func TestReviewTaintedBranches(t *testing.T) {
 	if branches, _ := part(); !slices.Equal(branches, both) {
 		t.Errorf("with both of them back: %+v", branches)
 	}
+}
+
+// #959: agentbox taint review AGENT shows the branches and then the workspace, whose page says which of them the person has just read:
+// at the commit where the branch still is, from a review that is open, whose page came whole, and of the same command.
+func TestReviewBranchesRead(t *testing.T) {
+	r := newReviewRig(t)
+	repo := r.repo(t, "app")
+	ids := commitsIn(t, repo, made{name: "main"}, made{name: "one", parents: []string{"main"}}, made{name: "two", parents: []string{"one"}})
+	x, y := r.push(t, "app", claudeRef+"x", ids["one"], ids["one"]), r.push(t, "app", claudeRef+"y", ids["one"])
+	const again = ": the next fetch of one taints the workspace again\n"
+	at := func(sub, id string, read bool) (TaintedBranch, string) {
+		if read {
+			return TaintedBranch{sub, id, true}, sub + " at " + id + ": you just reviewed it\n"
+		}
+		return TaintedBranch{sub, id, false}, sub + " at " + id + ": agentbox taint review " + sub + "\n"
+	}
+	check := func(when, first string, xAt string, xRead, yRead bool) {
+		t.Helper()
+		v := r.review(t)
+		defer v.hangUp()
+		_, text, _ := strings.Cut(v.page, "== tainted branches: 2 ==\n")
+		text, _, _ = strings.Cut(text, "== dependency packages")
+		bx, lx := at(x, xAt, xRead)
+		by, ly := at(y, ids["one"], yRead)
+		if want := lx + ly + first + again; text != want || !slices.Equal(v.head.Branches, []TaintedBranch{bx, by}) {
+			t.Errorf("%s: %+v\n%s\nwant\n%s", when, v.head.Branches, text, want)
+		}
+	}
+	const these, others, sign = "review these first", "review the others first, and sign all the clears", "sign their clears too"
+	r.pid = 7
+	check("before any", these, ids["one"], false, false)
+	vx := r.reviewOfRef(t, x, nil)
+	check("x is read", others, ids["one"], true, false)
+	r.pid = 8
+	check("by another command", these, ids["one"], false, false)
+	vy := r.reviewOfRef(t, y, nil)
+	check("which read y", others, ids["one"], false, true)
+	r.pid = 7
+	vy.hangUp()
+	vy = r.reviewOfRef(t, y, nil)
+	check("both are read", sign, ids["one"], true, true)
+	r.push(t, "app", claudeRef+"x", ids["two"], ids["two"])
+	check("a push to x since", others, ids["two"], false, true)
+	vx.hangUp()
+	vx = r.reviewOfRef(t, x, nil)
+	check("x is read again", sign, ids["two"], true, true)
+	vx.hangUp()
+	check("the review of x is over", others, ids["two"], false, true)
+	vy.hangUp()
+	r.pid = 0
+	vx = r.reviewOfRef(t, x, nil)
+	defer vx.hangUp()
+	check("a client that no process is known of", these, ids["two"], false, false)
 }
 
 // #956: 4,096 tainted branches with the longest names that a push can give them all show. auditd gets 1,000 questions at a time, as one

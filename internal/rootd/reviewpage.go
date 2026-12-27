@@ -55,6 +55,7 @@ type pathChange struct {
 	text   string     // and then the diff of its content
 	file   *sides     // of a file, until all of its class are read
 	of     *group     // the package that shows it, for a dependency
+	same   *sameTree  // it is a file as a human has read it already, and shows as a count alone
 	ref    *refChange // what git has of it, in the review of a branch
 }
 
@@ -344,6 +345,7 @@ type reviewed struct {
 	report                  string           // the SHA-256 of the dependency report
 	items                   []depreport.Item // of it
 	hidden, git, packages   []string         // lines
+	same                    []string         // and those of the files that a human has read already
 	control, files, logs    []*pathChange
 	inPackages              []*pathChange
 	branches                []TaintedBranch
@@ -409,10 +411,22 @@ func (r *reading) finish(digest string) error {
 			p.control = append(p.control, c)
 			v, ok := r.named(1, c.rel)
 			attach.WriteState(h, c.rel, v, ok)
+		case c.same != nil:
+			c.same.files++
 		default:
 			p.files = append(p.files, c)
 		}
 		r.entry(diff, c)
+	}
+	for _, t := range r.sameTrees {
+		if t.files == 0 {
+			continue
+		}
+		line := many(t.files, "file") + ", the same as at " + t.at + ": " + shownPath(t.dir) + "/\n"
+		if err := r.count(cost(line)); err != nil {
+			return err
+		}
+		p.same = append(p.same, line)
 	}
 	if len(p.control) > 0 {
 		for _, dir := range gits {
@@ -530,6 +544,19 @@ func changeLines(cs []*pathChange, last string) iter.Seq[string] {
 	}
 }
 
+// joined is each of seqs after the other.
+func joined(seqs ...iter.Seq[string]) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, lines := range seqs {
+			for l := range lines {
+				if !yield(l) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // differences is all that p found as one list, for the part since of another page. It has none of the headings, digests and counts
 // that say what a human accepts, since those are that page's own.
 func (p *reviewed) differences() iter.Seq[string] {
@@ -542,11 +569,9 @@ func (p *reviewed) differences() iter.Seq[string] {
 				}
 			}
 		}
-		for _, lines := range []iter.Seq[string]{changeLines(p.control, ""), slices.Values(p.git), packages, changeLines(p.files, ""), changeLines(p.logs, ""), changeLines(p.inPackages, "")} {
-			for l := range lines {
-				if some = true; !yield(l) {
-					return
-				}
+		for l := range joined(changeLines(p.control, ""), slices.Values(p.git), packages, slices.Values(p.same), changeLines(p.files, ""), changeLines(p.logs, ""), changeLines(p.inPackages, "")) {
+			if some = true; !yield(l) {
+				return
 			}
 		}
 		if !some {
@@ -575,7 +600,7 @@ func (p *reviewed) page(out func(part, text string) error) error {
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
 		branches,
 		{"dependency packages", found, slices.Values(packages)},
-		{"files", "", changeLines(p.files, "")},
+		{"files", "", joined(slices.Values(p.same), changeLines(p.files, ""))},
 		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
 		{"files of dependency packages", "", changeLines(p.inPackages, "")},
 	}

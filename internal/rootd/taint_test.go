@@ -226,7 +226,7 @@ func TestTaintHungAuditd(t *testing.T) {
 
 // #951: agentbox status has a line for each active agent: since when its workspace is tainted, from what in a person's words,
 // and the command of the review. A source can hold any text, so nothing in it reaches the terminal as a control or starts a
-// line of its own. A box with no agent has no such section.
+// line of its own. A box with no agent has no such section. #959: once that was over 7 days ago, a second line asks for a clear.
 func TestTaintStatus(t *testing.T) {
 	const task, msg = "task_01JD000000000000000000000Z", "msg_01JD000000000000000000000Z"
 	answers := map[string]string{"clean": `"tainted":false,"epoch":2`, "down": ""}
@@ -249,6 +249,10 @@ func TestTaintStatus(t *testing.T) {
 		answers[n] = `"tainted":true,"epoch":7,"source":` + string(src) + `,"since":1798099200000`
 		want[n] = "tainted since 2026-12-24T08:00:00Z, source " + x[1] + "; review: agentbox taint review " + n
 	}
+	names = append(names, "week")
+	answers["week"] = `"tainted":true,"epoch":7,"source":"proxy:x:443","since":1798099080000` // 2 minutes before the others
+	want["week"] = "tainted since 2026-12-24T07:58:00Z, source x:443; review: agentbox taint review week\n" +
+		"    clear once a week: agentbox taint review week; the next Go task then starts with an empty cache"
 	sock, asked := fakeAuditd(t, func(sub string) string {
 		name, _, _ := strings.Cut(strings.TrimPrefix(sub, "workspace:"), "#")
 		if answers[name] == "" {
@@ -260,6 +264,7 @@ func TestTaintStatus(t *testing.T) {
 	if _, err := accounts.Retire(s.db, "gone", time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
+	s.now = func() time.Time { return time.Date(2026, 12, 31, 7, 59, 0, 0, time.UTC) }
 	got := s.taintStatus()
 	for n, w := range want {
 		if got[n] != w {

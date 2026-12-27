@@ -575,8 +575,9 @@ type Reply struct {
 	View    *taintView       `json:"view,omitempty"`
 	Subject *SubjectView     `json:"subject,omitempty"` // taint.subject
 	Op      *opView          `json:"op,omitempty"`
-	Head    *approval.Head   `json:"head,omitempty"`   // audit.head
-	SlowMs  int64            `json:"slowMs,omitempty"` // an ACK: the longest that the disk took for a record so far, from slowMs on (#878)
+	Head    *approval.Head   `json:"head,omitempty"`    // audit.head
+	Tainted bool             `json:"tainted,omitempty"` // READ_INTENT: the source is tainted, and so is its reader now
+	SlowMs  int64            `json:"slowMs,omitempty"`  // an ACK: the longest that the disk took for a record so far, from slowMs on (#878)
 }
 
 // NACK codes.
@@ -836,7 +837,7 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		// no taint moves, and the chain has this reader's record for this source, whose taint has not moved since, or the
 		// record that tainted this ref: another would only let a task that lists a repo (#843) or pushes (#770) in a loop
 		// grow the log
-		return Reply{OK: true}
+		return Reply{OK: true, Tainted: rep.Tainted}
 	}
 	k, count := sent{r.Type, p, uid, pid, string(body)}, int64(1)
 	w := s.repeats[k]
@@ -1077,6 +1078,7 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 			return bad(err.Error())
 		}
 		var rep Reply
+		status := r.Status
 		if name == "taint.clear" && r.Status == "executed" {
 			var ep map[string]int64
 			json.Unmarshal([]byte(epochs), &ep)
@@ -1097,10 +1099,11 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 			rep.Applied = &ok
 			if !ok {
 				rep.Detail = "taint_moved: the subject's epoch moved after the INTENT; it stays tainted"
+				status = "failed" // so op.get says what this reply does, if rootd never gets it (#959)
 			}
 		}
 		return rep, func(seq int64) error {
-			_, err := tx.Exec("UPDATE ops SET result_seq=?, status=? WHERE op_id=?", seq, r.Status, r.OpID)
+			_, err := tx.Exec("UPDATE ops SET result_seq=?, status=? WHERE op_id=?", seq, status, r.OpID)
 			return err
 		}, nil
 	case "TAINT":
@@ -1130,7 +1133,7 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 				return Reply{}, nil, err
 			}
 		}
-		return Reply{}, nil, raise(tx, r.Reader, "read:"+r.Source, now)
+		return Reply{Tainted: true}, nil, raise(tx, r.Reader, "read:"+r.Source, now)
 	case "WRITER_ADD":
 		if !(strings.HasPrefix(r.Holder, "task:") || strings.HasPrefix(r.Holder, "session:")) || !validSubject(r.Holder) ||
 			!strings.HasPrefix(r.Workspace, "workspace:") || !validSubject(r.Workspace) {

@@ -45,6 +45,7 @@ type reviewRig struct {
 	repos  string      // agentbox-git's, none at the start (refreview_test.go)
 	marks  *sql.DB     // and what it has of tainted pushes
 	reader uint32      // the uid of the person who reviews: not root's, which is no one person's (sinceRead)
+	pid    int32       // the process of that command
 }
 
 func newReviewRig(t *testing.T) *reviewRig {
@@ -98,7 +99,7 @@ func (r *reviewRig) start(t *testing.T, subject string) *reviewer {
 	go func() {
 		defer close(v.ended)
 		defer srv.Close()
-		r.s.review(srv, peer{uid: r.reader, gone: func(done <-chan struct{}) bool {
+		r.s.review(srv, peer{uid: r.reader, pid: r.pid, gone: func(done <-chan struct{}) bool {
 			select {
 			case <-v.gone:
 				return true
@@ -734,7 +735,7 @@ func TestReviewTimeRunsOut(t *testing.T) {
 	for n := 0; ; n++ {
 		l, c := reviewLimit(t), &countdown{Context: t.Context(), left: n}
 		l.Ctx = c
-		p, from, err := readSnapshots(l, acct, snap, []baseline{{base, 1}})
+		p, from, err := readSnapshots(l, acct, snap, []baseline{{base, 1}}, nil)
 		if !c.over {
 			if err != nil || from.id != base || p.deleted != 1 {
 				t.Errorf("with time enough: base %q, %+v (%v)", from.id, p, err)

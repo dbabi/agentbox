@@ -130,7 +130,7 @@ var templates = map[string]template{
 	"gh.pr.comment":    ghComment,
 	"gh.issue.comment": ghComment,
 	"repo.merge": {
-		// dstOid is "" while main doesn't exist; taintsMain is for the reader alone, and "" until rootd fills it (#959)
+		// dstOid is "" while main doesn't exist; taintsMain is for the reader alone, and "" when agentbox-git didn't say (#959)
 		fields: []RenderField{av("p", KindIdent), av("srcOid", KindOID), av("dstOid", KindOID), bv("project", KindIdent), bv("srcOid", KindOID),
 			bv("dstOid", KindOID).opt(), bv("taintsMain", KindBool).opt()},
 		critical: []string{"project", "srcOid", "dstOid", "taintsMain"}, target: []string{"p"},
