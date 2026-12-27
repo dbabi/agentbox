@@ -59,8 +59,9 @@ fi
 # system, like the units: systemd-sysusers and systemd-tmpfiles read them at every boot.
 install -m 0644 "$R/$VER/sysusers.d/agentbox.conf" "$L/sysusers.d/agentbox.conf"
 systemd-sysusers "$L/sysusers.d/agentbox.conf"
-install -m 0644 "$R/$VER/tmpfiles.d/agentbox.conf" "$L/tmpfiles.d/agentbox.conf"
-systemd-tmpfiles --create "$L/tmpfiles.d/agentbox.conf"
+# agentbox-disk.conf limits the data that waits for the disk (§9, #878).
+install -m 0644 "$R/$VER"/tmpfiles.d/* "$L/tmpfiles.d/"
+systemd-tmpfiles --create "$L"/tmpfiles.d/agentbox*.conf
 # The system log takes at most 2 GiB (§9). journald reads this when it starts.
 mkdir -p "$L/systemd/journald.conf.d"
 printf '%s\n' '# written by agentbox install.sh' '[Journal]' SystemMaxUse=2G > "$L/systemd/journald.conf.d/agentbox.conf"
