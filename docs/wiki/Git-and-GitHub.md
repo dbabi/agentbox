@@ -291,6 +291,7 @@ Root may do this because root can change the box anyway.
 
 - **Before a push lands** (the local repos' hook): the branch is under `agent/<name>/`, the push fits the agent's daily cap, and no pushed file, commit or branch name holds the task's canary (below).
   A refusal prints two lines that git shows as `remote:` lines: a sentence, then the details as JSON.
+  The hook also refuses a push that holds anything outside the commits of its branches, because a [review of a branch](#review-a-tainted-branch) couldn't show it. An ordinary git client never sends that. Signed pushes (`git push --signed`) aren't taken either.
 - **A push is on disk before git says it landed.** If the box can't write it to disk, git shows `HTTP 500`. The push may still be in the repo, so a push again can find it there.
 - **Push size:** at most 512 MiB in one push, and 4 GiB per agent per day (UTC). A push over the daily cap is refused before git stores any of it.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
