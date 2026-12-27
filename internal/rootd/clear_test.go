@@ -542,7 +542,8 @@ func dies(killed *atomic.Bool) {
 // #910: rootd dies at each step of a clear. Its next start ends the row before it listens: executed only if auditd cleared the
 // workspace with this snapshot, whatever tree is in place. The swap doesn't run again. No copy and no block is left, the agent has a
 // Go store, and the snapshot that the human read stays. Another sweep and another start change nothing, and the agent gets a task and
-// the next clear.
+// the next clear. A module request to a store that rootd made again is a miss, and without one it is a 404 (TestStoreRemade in
+// internal/proxy/gocache).
 func TestClearRecovery(t *testing.T) {
 	at := func(point string) func(*clearRig, *atomic.Bool, string) {
 		return func(r *clearRig, killed *atomic.Bool, _ string) {
