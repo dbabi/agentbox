@@ -212,6 +212,41 @@ func TestClearOrder(t *testing.T) {
 	}
 }
 
+// #910: while a clear has the agent nothing of it starts: a task.start is refused attach_blocked, and so are an attach and an undo, and
+// attach rescan, which keeps the block, says that a clear runs. After the RESULT a task starts, and so does an attach.
+func TestClearBlock(t *testing.T) {
+	r := newClearRig(t)
+	task := r.run(t, func() { r.put(t, "b.txt", "two\n") })
+	r.taint(t)
+	id, _ := r.waits(t)
+	var during []string
+	r.fb.before = func(call string) {
+		if !strings.HasPrefix(call, "exchange") {
+			return
+		}
+		_, rep := r.startTaskOf(t)
+		err := attach.Begin(r.s.db, "claude", ids.New(ids.Session), time.Now())
+		res := r.s.rescan("claude", true)
+		during = append(during, fmt.Sprint(rep["reason"]), fmt.Sprint(err), fmt.Sprint(res["blocked"], " ", res["error"]), fmt.Sprint(r.undo(task)["error"]), r.block())
+	}
+	if rep := r.approve(t, id); rep["state"] != "executed" {
+		t.Fatalf("the clear: %v", rep)
+	}
+	r.fb.before = nil
+	if want := []string{"attach_blocked", attach.ErrLive.Error(), "true a taint clear of this agent is running: rescan after it ends", "undo: " + undoBusy("claude").Error(),
+		"undo:" + id}; !slices.Equal(during, want) {
+		t.Errorf("in the middle of it:\n%q\nwant\n%q", during, want)
+	}
+	live, rep := r.startTaskOf(t)
+	if rep["ok"] != true {
+		t.Errorf("a task.start after the RESULT: %v", rep)
+	}
+	r.end(t, live)
+	if err := attach.Begin(r.s.db, "claude", ids.New(ids.Session), time.Now()); err != nil {
+		t.Errorf("an attach after the RESULT: %v", err)
+	}
+}
+
 // #910: auditd has the last word. It refuses the INTENT of a clear whose epoch moved after rootd looked, and it doesn't apply one when
 // a download comes after its INTENT. Neither clear is made again, as an agent's op would be.
 func TestClearAuditdRefuses(t *testing.T) {

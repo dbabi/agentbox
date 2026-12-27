@@ -522,9 +522,14 @@ func TestReviewSubjects(t *testing.T) {
 	r.put(t, "a.txt", "one\n")
 	for subject, word := range map[string]string{"": "bad_subject", "Claude": "bad_subject", "claude ": "bad_subject", "workspace:claude": "bad_subject",
 		"workspace:claude#01": "bad_subject", "workspace:claude#0": "bad_subject", "ref:claude/app:refs/heads/main": "bad_subject", "snap:" + ids.New(ids.Snap): "bad_subject",
+		"session:" + ids.New(ids.Session): "bad_subject", "fact:claude/build": "bad_subject", "task:" + ids.New(ids.Task): "bad_subject",
 		"workspace:claude#1\n": "bad_subject", "workspace:claude#2": "no_agent"} {
 		var got string
-		if calls, records := r.did(func() { got = r.refused(t, subject) }); got != refusal(word, "") || calls != nil || records != nil {
+		detail := ""
+		if strings.HasPrefix(subject, "task:") { // #910: a model that read the text can't forget it
+			detail = "a task is never cleared, since its model still holds what it read. End it, then review the workspace of its agent"
+		}
+		if calls, records := r.did(func() { got = r.refused(t, subject) }); got != refusal(word, detail) || calls != nil || records != nil {
 			t.Errorf("%q: %s, btrfs %q, records %q", subject, got, calls, records)
 		}
 	}

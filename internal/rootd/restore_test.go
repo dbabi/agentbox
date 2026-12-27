@@ -354,7 +354,7 @@ func TestUndoPends(t *testing.T) {
 	refused("an attach of the agent", u.undo(task), "an attach is live")
 	attach.End(u.s.db, "claude", ses, nil)
 	u.s.tasks.undos.Store("claude", "undo:x")
-	if rep := u.undo(task); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "another undo of claude is running") || rows() != n {
+	if rep := u.undo(task); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), undoBusy("claude").Error()) || rows() != n {
 		t.Errorf("another undo of the agent: %v", rep)
 	}
 	u.s.tasks.undos.Delete("claude")
@@ -662,7 +662,7 @@ func TestRestoreBlock(t *testing.T) {
 	}
 	u.fb.before = nil
 	if len(during) != 5 || during[0] != "attach_blocked" || during[1] != attach.ErrLive.Error() || !strings.Contains(during[2], "true a task undo of this agent is running") ||
-		!strings.Contains(during[3], "another undo of claude is running") || during[4] != "undo:"+id {
+		!strings.Contains(during[3], undoBusy("claude").Error()) || during[4] != "undo:"+id {
 		t.Errorf("mid-swap: %q", during)
 	}
 	if u.block() != "" || u.s.undoing("claude") != "" {

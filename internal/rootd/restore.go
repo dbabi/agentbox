@@ -139,12 +139,17 @@ func (t *tasks) undoView(holder, ws, snap string) ([2]taintSubject, error) {
 // errView is a taint view of auditd's that a restore could not read: AUDIT_UNAVAILABLE.
 var errView = errors.New("auditd")
 
+// undoBusy is why nothing more takes agent's task block as undo:<id>: one that did still runs.
+func undoBusy(agent string) error {
+	return errors.New("an undo, a restore or a taint clear of " + agent + " is running")
+}
+
 // hold takes agent's task block as h (attach.Begin): it refuses while another undo of the agent runs in this process,
 // or a task, attach or leftover of the agent stands. The mark goes before the block and outlives it, so attach rescan
 // never takes the hold for a crashed attach's (#222).
 func (t *tasks) hold(agent, h string) (release func(), err error) {
 	if _, busy := t.undos.LoadOrStore(agent, h); busy {
-		return nil, errors.New("another undo of " + agent + " is running")
+		return nil, undoBusy(agent)
 	}
 	if err := attach.Begin(t.db, agent, h, t.cfg.Now()); err != nil {
 		t.undos.CompareAndDelete(agent, h)
@@ -183,7 +188,7 @@ func (s *server) takeBlock(id, agent string) (release func(), err error) {
 		if v == h {
 			return func() {}, nil
 		}
-		return nil, errors.New("another undo of " + agent + " is running")
+		return nil, undoBusy(agent)
 	}
 	if err := attach.Begin(s.db, agent, h, s.clock()); err != nil {
 		s.tasks.undos.CompareAndDelete(agent, h)
@@ -443,7 +448,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	}
 	// a rootd that died mid-restore left it: before the swap a copy of the snapshot, after it the tree the pre-restore
 	// snapshot holds, so neither is lost
-	if next := acct.Workspace + ".undo-" + r.snap; exists(next) {
+	if next := undoCopy(acct, r.snap); exists(next) {
 		if err := t.cfg.Btrfs.Delete(next); err != nil {
 			return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "a leftover "+next+" from an earlier restore: "+err.Error())
 		}
@@ -473,7 +478,7 @@ func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) e
 	if err != nil {
 		return effectOf(p.Name, nil, err)
 	}
-	next := acct.Workspace + ".undo-" + r.snap
+	next := undoCopy(acct, r.snap)
 	if err := t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, r.snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false); err != nil {
 		return effectOf(p.Name, nil, err) // a partial copy is a leftover the next restore deletes
 	}
@@ -513,7 +518,7 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	if err != nil {
 		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the live tree: " + wayOut(err, r.agent, "wait: rootd tries again by itself")}
 	}
-	if next := acct.Workspace + ".undo-" + r.snap; exists(next) && s.tasks.cfg.Btrfs != nil {
+	if next := undoCopy(acct, r.snap); exists(next) && s.tasks.cfg.Btrfs != nil {
 		if err := s.tasks.cfg.Btrfs.Delete(next); err != nil {
 			log.Printf("pending %s: a leftover %s: %v", row.ID, next, err)
 		}
