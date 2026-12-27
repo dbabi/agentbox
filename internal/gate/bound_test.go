@@ -497,6 +497,36 @@ func TestBoundAsks(t *testing.T) {
 	}
 }
 
+// #961: rootd waits a minute for a person's call, and then says how the call ended. So an auditd that needs nearly 2 s for each
+// answer doesn't hold the call up for longer than that, however many workspaces have notes: a release would else take place after
+// rootd has said that it didn't. Nobody waits for the sweep, so it asks about each of them.
+func TestBoundSlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newMemRig(t)
+		const agents = 40
+		for i := range agents {
+			r.put(t, bound, released, func(f *memory.Fact) { f.BoundTo = fmt.Sprintf("workspace:a%d#%d", i, i+1) })
+		}
+		waits := r.put(t)
+		asked := 0
+		r.s.TaintSubject = func(subject string) ([]byte, error) {
+			asked++
+			time.Sleep(1900 * time.Millisecond)
+			return []byte(`{"ok":true,"subject":{"subject":"` + subject + `","tainted":true,"epoch":7}}`), nil
+		}
+		for call, args := range map[string]map[string]any{"memory.list": nil, "memory.get": {"factId": waits.ID}, "memory.release": decision(waits)} {
+			start := time.Now()
+			if rep := r.human(t, call, args); rep["ok"] != true || time.Since(start) > 30*time.Second {
+				t.Errorf("%s takes %v and gives %v", call, time.Since(start), rep)
+			}
+		}
+		asked = 0
+		if r.s.sweep(time.Now()); asked != agents {
+			t.Errorf("the sweep asks about %d workspaces, want %d", asked, agents)
+		}
+	})
+}
+
 // #961 (§8): how long bound facts stay. While the epoch lasts, the sweep deletes none: not one that was forgotten more than 30
 // days ago, and not one that expired. Afterwards a fact goes 30 days after its last change, which for an active one is the end
 // of its epoch. The sweep finds that end by itself, so also for an agent that does nothing any more.

@@ -117,7 +117,8 @@ func (s *Server) endBinding(t *task, v taintView) {
 }
 
 // endBindings does the same for each workspace that an active fact is bound to, or with active false any fact. It asks auditd for
-// the epoch of each, which it returns. The first answer that fails ends it, and so the wait for an auditd that is down.
+// the epoch of each, which it returns. The first answer that fails ends it, and so the wait for an auditd that is down. For a person
+// (active) it also ends once it has taken factWait: rootd waits a minute, and what it gives up then must not happen later.
 func (s *Server) endBindings(active bool, now time.Time) (epochs map[string]int64, err error) {
 	workspaces, err := s.memory.Workspaces(active)
 	if err != nil {
@@ -125,6 +126,9 @@ func (s *Server) endBindings(active bool, now time.Time) (epochs map[string]int6
 	}
 	epochs = map[string]int64{}
 	for _, w := range workspaces {
+		if active && time.Since(now) > factWait {
+			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: auditd took over %v for those before", w, factWait)
+		}
 		var line []byte
 		if err = errors.New("no way to ask"); s.TaintSubject != nil {
 			line, err = s.TaintSubject(w)
