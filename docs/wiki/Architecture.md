@@ -352,6 +352,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A few million files, or many large ones, can also take the credential scan before a task longer than its 45 seconds.
   Then the agent's tasks are refused, and the refusal says how to find what takes the most.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
+  The agent's tasks end, and so does the work that they sent to other agents.
   The agent's copy of the task image is no data of its own: it goes, and frees its 2.3 GB.
   An image that you [added packages to](#adding-packages-to-an-agents-image) goes too.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
@@ -359,8 +360,11 @@ Each service runs as its own Linux user, with only the access it needs.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
   The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
+- The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) couldn't be deleted.
+  The box then keeps trying on its own: first after a minute, then less and less often.
+  Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts, or both.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
-  It is refused while the git service can't move a removed agent's repos aside.
+  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts deleted.
 
 ### One container per task
 
@@ -1197,8 +1201,11 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   So keys allows code execution only beside one of those.
 - It strips the client's auth and adds the real key. Only an interactive session on [your own Claude login](#your-own-claude-login) sends its own, and gets no key.
   It records the request with auditd, and waits for the record to be stored, before it forwards anything.
-- Before it forwards a request, it reserves the worst-case cost against the agent's daily share and the task's trace budget.
-  The daily cap is split among the agents, and each agent is refused only past its own share.
+- Before it forwards a request, it reserves the worst-case cost against a daily share and the task's trace budget.
+  The daily cap is split among the agents, so each agent has a share of its own.
+  A task uses the share of the first agent in its chain.
+  So that agent pays for all the work in the chain, also for what another agent sends on.
+  The agents that do this work keep their own shares.
   Adding or removing an agent, or changing the day cap or a share, splits the cap again.
   A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.
@@ -1438,6 +1445,7 @@ agentboxd limits what agents write. You can change these three in the box's `bud
 | `bus.keep_days` | 7 | The days that the prompt and the answer of any task stay after its end |
 
 The first two count separately for each agent at the start of a chain.
+[What the models cost](#the-keys-broker) counts for that first agent alone.
 So what others send to an agent uses up nothing of its own.
 
 ### What you see of it
@@ -1498,7 +1506,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   It deletes nothing in its first day. It also waits a day if its clock went back, or if more than two days passed since the last cleanup.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
   A new agent with the same name starts with an empty scope.
-  If agentboxd can't delete them at that moment, they stay until you add an agent with that name (issue #1014).
+  If agentboxd can't delete them at that moment, the box keeps trying on its own.
 
 ### Where the facts are
 
@@ -1588,6 +1596,8 @@ By default Linux lets one program put hundreds of megabytes there, and a record 
   systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
 - An agent that writes alone on the box keeps the disk's speed.
   But no large write ends before the disk has most of it, since memory no longer hides the disk's speed.
+- A line can reach the system log up to about 2.5 seconds late while a program writes as fast as it can.
+  `sudo journalctl --sync` waits until every line is there. No audit record goes through the system log.
 - When a record takes 2 seconds or more, the box sends an alert called `agentbox: slow disk`, once after each boot, and the audit log gets an `ALERT` with the reason `slow_disk`.
   An action whose record takes 5 seconds is refused.
 
@@ -1617,7 +1627,7 @@ Stopping a task never waits for the log.
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives once agentboxd is back: the task sends it again until a minute before its deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
-| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
+| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. The box deletes the agent's facts on its own once the file works again. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
 | The disk is too slow for the audit log | Every action waits for its record, and rootd refuses one that waits 5 seconds. The box sends one alert after each boot ([A slow disk](#a-slow-disk)). | Built (milestone 7) |
@@ -1715,6 +1725,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/image`, `internal/image/{build,pull}`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the offline builds of the task image and of an agent's own, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff that a file write's approval and a workspace review show | Built (milestones 7 and 8) |
 | `internal/gitdir` | The branches, `HEAD` and stash of a repo in a workspace, read without running git, for a workspace review | Built (milestone 8) |
+| `internal/depreport` | Which installed package each changed file belongs to, and the report of the changed packages that a workspace review makes | Built (milestone 8) |
 | `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |

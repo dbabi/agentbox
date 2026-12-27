@@ -57,6 +57,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": `echo "systemctl $*" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
 		"systemd-sysusers": `echo "sysusers $*" >> "$TRACE"`, "systemd-tmpfiles": `echo "tmpfiles $*" >> "$TRACE"`,
 		"systemd-creds": `echo "creds $*" >> "$TRACE"`,
+		"journalctl":    `echo "journalctl $*" >> "$TRACE"`,
 		"getent":        ":", "apt-get": "exit 1", "dpkg-query": "echo 8681+dfsg-1",
 		// GNU mv -T renames onto the link itself; dropping the link first does the same with BSD mv
 		"mv": `echo "mv $*" >> "$TRACE"; [ "$1" != -T ] || { shift; rm -f "$2"; }; exec "` + mv + `" "$@"`}
@@ -99,6 +100,14 @@ func TestSyncBeforeRename(t *testing.T) {
 	}
 	if !slices.IsSorted(at) {
 		t.Errorf("want sysusers, tmpfiles --create and fw load -c before daemon-reload and enable; got:\n%s", b)
+	}
+	// #878: journald takes its new sizes when it starts, and has them in the next file that it makes
+	if i := slices.Index(got, "systemctl restart systemd-journald.service"); i < 0 || got[i+1] != "journalctl --rotate" {
+		t.Errorf("want journald restarted, then its files rotated; got:\n%s", b)
+	}
+	if c, err := os.ReadFile(filepath.Join(box, "usr/lib/systemd/journald.conf.d/agentbox.conf")); err != nil ||
+		!strings.HasSuffix(string(c), "\n[Journal]\nSystemMaxUse=2G\nSystemMaxFileSize=16M\nSystemMaxFiles=128\n") {
+		t.Errorf("journald's drop-in: %q %v", c, err)
 	}
 	if !slices.Contains(got, "creds setup") { // #108: the host key rootd encrypts the brokers' credentials with in none mode
 		t.Errorf("want systemd-creds setup; got:\n%s", b)

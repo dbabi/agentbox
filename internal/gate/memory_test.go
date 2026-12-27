@@ -271,12 +271,6 @@ func sum(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// noAudit has the gate reach auditd neither for a view nor for a record.
-func noAudit(s *Server) {
-	s.TaintGet = func(string) ([]byte, error) { return nil, errors.New("connect: connection refused") }
-	s.Audit = func(map[string]any) error { return fmt.Errorf("%w: connection refused", audit.ErrNotSent) }
-}
-
 // #34: a write is active only if its task is clean, the scope is the writer's own, Cedar says Run after the risk step, and
 // auditd took the INTENT at the epochs of the view. All else that is stored waits in quarantine. That costs no ask, and the
 // reply is the same bytes for every reason: also for an agent that doesn't exist. ROW13-5 and C-G8.1: the one new row has the
@@ -339,7 +333,7 @@ func TestMemoryWrite(t *testing.T) {
 				return send()
 			})
 			if c.intent == "auditd down" {
-				noAudit(r.s)
+				r.l.setGone(true)
 			}
 			t0 := time.Now().UnixMilli()
 			reply := r.line(tk, "memory.write", map[string]any{"scope": c.scope, "title": title, "body": body})
@@ -989,7 +983,7 @@ func TestMemoryNoAudit(t *testing.T) {
 		}
 	}
 	works("before")
-	noAudit(r.s)
+	r.l.setGone(true)
 	all("AUDIT_UNAVAILABLE gate")
 	kept, err := policy.Load([]byte(`@id("kept") forbid(principal, action == Agentbox::Action::"memory.forget", resource == Agentbox::MemoryScope::"agent/claude");`))
 	if err != nil {
@@ -1001,7 +995,7 @@ func TestMemoryNoAudit(t *testing.T) {
 	if rep := r.do(t, tk, "memory.read", map[string]any{"scope": "agent/codex"}); said(rep) != "NOT_FOUND_OR_NOT_OWNED cedar" {
 		t.Errorf("another agent's scope: %s", said(rep))
 	}
-	r.l.serve(r.s)
+	r.l.setGone(false)
 	works("after")
 
 	avail := r.l.Avail
@@ -1446,13 +1440,13 @@ func TestMemoryLeaks(t *testing.T) {
 	do(tk, "memory.forget", map[string]any{"factId": fact})
 	do(tk, "memory.forget", map[string]any{"factId": mine})
 	do(tk, "memory.read", map[string]any{"scope": "project/site", "query": "pelican", "raise": true})
-	noAudit(r.s)
+	r.l.setGone(true)
 	do(tk, "memory.write", text)
 	do(tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "pelican"})
 	do(tk, "memory.forget", map[string]any{"factId": mine})
+	r.l.setGone(false)
 	r.sql(t, `DROP TABLE facts`)
 	for op, args := range map[string]map[string]any{"memory.write": text, "memory.read": {"scope": "agent/claude", "query": "pelican"}, "memory.forget": {"factId": mine}} {
-		r.l.serve(r.s)
 		do(tk, op, args)
 	}
 	segs, err := filepath.Glob(filepath.Join(r.l.dir, "*"))

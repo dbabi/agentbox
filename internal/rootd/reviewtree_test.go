@@ -46,19 +46,23 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 	return pageOf(l, base, snap, trees)
 }
 
+// pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
 func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
 	p, err := readReview(l, base, snap, trees)
 	if err != nil {
 		return nil, "", err
 	}
+	p.report = "REPORT"
 	var b strings.Builder
 	p.page(func(_, text string) error { b.WriteString(text); return nil })
-	return p, b.String(), nil
+	return p, strings.Replace(b.String(), "== dependency packages: 0 ==\nreport REPORT\n", "", 1), nil
 }
 
+// gitIn runs git in dir, without the maintenance that a commit leaves running in the background: that one keeps
+// objects/maintenance.lock for a moment, one more file in the tree.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=agent", "-c", "user.email=agent@box", "-c", "commit.gpgsign=false"}, args...)...)
+	c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=agent", "-c", "user.email=agent@box", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"}, args...)...)
 	c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TEMPLATE_DIR="+t.TempDir(),
 		"GIT_AUTHOR_DATE=1798099000 +0000", "GIT_COMMITTER_DATE=1798099000 +0000")
 	b, err := c.CombinedOutput()

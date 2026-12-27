@@ -169,7 +169,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema, cleanupSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -386,7 +386,7 @@ func Run(cfg Config) error {
 	}
 	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
 		rdb:      rdb,
-		denyHour: da, denyTask: dt,
+		denyHour: da, denyTask: dt, removed: make(chan struct{}, 1),
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
@@ -474,6 +474,7 @@ func Run(cfg Config) error {
 	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket and speed: ALERT model_missing, decide_off, decide_slow (#287, #31, #983)
 	go s.sweepAside()              // the trees whose removal an earlier rootd did not finish, however large
+	go s.cleanupLoop(ctx)          // what agentbox-git and agentboxd still have of a removed agent (#1014)
 	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -582,7 +583,11 @@ type server struct {
 
 	asideMu sync.Mutex // one sweepAside at a time
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
-	store   func(accounts.Agent, uint64) error
+	// agentOpMu is taken before agentMu: one agent.add or agent.remove at a time also while stopRemoved lets go of agentMu
+	agentOpMu sync.Mutex
+	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
+
+	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
 	storeApp func(accounts.App, uint64) error
 	nested   func(subvol string) ([]string, error)
@@ -1075,11 +1080,15 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), decide's socket (#31), and each agent's taint (#951)
+		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951), and the removed agents
+		// that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 		if t := s.taintStatus(); t != nil {
 			rep["taint"] = t
+		}
+		if c := s.cleanupStatus(); c != nil {
+			rep["cleanup"] = c
 		}
 		return rep
 	case "unit.failed":

@@ -718,7 +718,13 @@ func TestRetire(t *testing.T) {
 			t.Errorf("%s: %v", bad, rep)
 		}
 	}
-	s.parts = append(s.parts, storePart{}, storePart{retire: func(string, int) error { return errors.New("no room") }})
+	s.parts = append(s.parts, storePart{}, storePart{retire: func(string, int) error {
+		if s.retireMu.TryLock() { // #1014
+			s.retireMu.Unlock()
+			t.Error("a later agent.retire can run before one that waits for a store")
+		}
+		return errors.New("no room")
+	}})
 	if rep := s.Control([]byte(`{"call":"agent.retire","agent":"gt","n":2}`)); rep["ok"] != false || rep["error"] != "no room" {
 		t.Errorf("a store that fails: %v", rep)
 	}

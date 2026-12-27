@@ -404,6 +404,9 @@ set -- /sys/class/bdi/btrfs-* && grep . "$1/strict_limit" "$1/max_bytes" /proc/s
   [ "$(cat "$1/strict_limit")" = 1 ] && [ "$(cat "$1/max_bytes")" -gt $((8 << 20)) ] && [ "$(cat "$1/max_bytes")" -le $((40 << 20)) ] &&
   [ "$(cat /proc/sys/vm/dirty_ratio /proc/sys/vm/dirty_background_ratio | tr '\n' ' ')" = "20 1 " ]
 EOF
+vm_check "$1: the system log goes to a file of at most 16 MiB: its table has under 30,000 places, and one of 128 MiB has 233,016" <<'EOF'
+n=$(journalctl --header --file "/var/log/journal/$(cat /etc/machine-id)/system.journal" | sed -n 's/^Data hash table size: //p') && echo "places: $n" && [ "$n" -gt 0 ] && [ "$n" -lt 30000 ]
+EOF
 }
 limit "firstboot's boot"
 if [ -z "$RTAG" ]; then

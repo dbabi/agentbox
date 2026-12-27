@@ -245,7 +245,7 @@ var CodeTable = []CodeDef{
 		WhatMsg:    map[string]string{"login": "A Claude login works only in an attach session of the agent it was saved for, and Anthropic requests from that session take no other credential."},
 		WhatRemedy: map[string][]RemedyKind{"max_tokens": rfix, "server_tool": rfix, "dropped_field": rfix}, Admin: "agentbox task show"},
 	{Name: "KEYS_BUDGET", Next: Human, By: []string{"keys"}, HTTP: 429, Msg: "Your LLM budget is spent.", Whats: ws(Human, "agent", "trace"),
-		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "own day share or trace only"},
+		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "`agent`: the day share that pays for the task, its chain's first agent's (#1013); names no agent"},
 	{Name: "KEYS_UPSTREAM", Next: Retry, By: []string{"keys"}, HTTP: 502, Msg: "The LLM vendor could not be reached.",
 		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect", "login")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
 		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman, "login": rhuman}, Admin: "agentbox secret set",
