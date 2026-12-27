@@ -13,7 +13,7 @@ At the time of writing:
 - Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (a firewall, an audit daemon and a root daemon), the request checks, agent accounts and task containers.
 - Milestone 5, the brokers, is built and its VM tests passed against stand-ins. Its 24-hour fuzz run passed. It waits for runs with a real API key, a real GitHub token and the real Go module proxy (issues #336 and #309).
 - Milestone 6, policy and signed approvals, is built and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key.
-- Milestone 7, apps and OS updates by agents, is built and its VM tests passed against stand-ins. Its parsers passed their 24-hour fuzz run. It waits for an app on a real tailnet and a new boot loader on a real PC (issue #1039).
+- Milestone 7, apps and OS updates by agents, is built and all its VM tests but one (issue #878) passed against stand-ins. Its parsers passed their 24-hour fuzz run. It waits for an app on a real tailnet and a new boot loader on a real PC (issue #1039).
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
