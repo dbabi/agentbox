@@ -158,7 +158,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(10000)&_txlock=immediate")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=secure_delete(ON)&_pragma=busy_timeout(10000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -237,19 +237,23 @@ func (s *server) reader() *sql.DB {
 	return s.db
 }
 
-// walFull is App. E's mode for rootd.db: WAL with synchronous=FULL. A store in another mode is set up wrong, so a
-// restart would refuse again: ErrRefused.
+// walFull is App. E's mode for rootd.db: WAL with synchronous=FULL, and secure_delete, which overwrites the text of a row
+// that ends: a purge of a fact counts on it (#958), and TestFactRowLeavesNoRest says why it is enough. A store in another
+// mode is set up wrong, so a restart would refuse again: ErrRefused.
 func walFull(db *sql.DB) error {
 	var mode string
-	var syncv int
+	var syncv, secure int
 	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
 		return err
 	}
 	if err := db.QueryRow(`PRAGMA synchronous`).Scan(&syncv); err != nil {
 		return err
 	}
-	if mode != "wal" || syncv != 2 {
-		return fmt.Errorf("rootd.db: journal_mode=%s synchronous=%d, need wal and FULL (2): %w", mode, syncv, ErrRefused)
+	if err := db.QueryRow(`PRAGMA secure_delete`).Scan(&secure); err != nil {
+		return err
+	}
+	if mode != "wal" || syncv != 2 || secure != 1 {
+		return fmt.Errorf("rootd.db: journal_mode=%s synchronous=%d secure_delete=%d, need wal, FULL (2) and ON (1): %w", mode, syncv, secure, ErrRefused)
 	}
 	return nil
 }
@@ -687,6 +691,7 @@ type server struct {
 	// app builds (build.go, #748): one lock per app, a deploy's from its Recheck through its RESULT and a reconcile's;
 	// podman runs podman as an app and stopBuilds stops an app's build units (nil: systemd-run and systemctl; tests fake them)
 	appLocks   keyLocks
+	facts      keyLocks // one lock for all decisions about facts (memory.go, #958)
 	podman     podmanRun
 	stopBuilds func(a accounts.App, start bool) error
 	// the app runtime (apprun.go): each app's start and stop count (appGen), the agentbox-admin members' uids and the
@@ -887,6 +892,12 @@ type request struct {
 	Policy *string `json:"policy,omitempty"`
 	// procedural.set (§8): the whole standing text
 	Body *string `json:"body,omitempty"`
+	// rootd-admin.sock memory.* (§8, #958): the fact, what to do with it and the SHA-256 of the body that the person read; after is
+	// the last fact of memory.list's page before, which takes agent and all too
+	FactID   string `json:"factId,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	BodyHash string `json:"bodyHash,omitempty"`
+	After    string `json:"after,omitempty"`
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
 	// matched its files, the matches shaped like a canary, by SHA-256 (#420), and how many new commits it has (#136)
 	Repo    string       `json:"repo,omitempty"`
@@ -1095,7 +1106,11 @@ func (s *server) admin(r request, p peer) reply {
 		return s.unitFailed(r, p)
 	case "onfailure.set":
 		return s.onfailureSet(r)
-	case "file.revert", "apps.remove", "workbench.plan", "workbench.import", "workbench.setup":
+	case "memory.list":
+		return s.factList(r)
+	case "memory.get":
+		return s.factGet(r)
+	case "file.revert", "apps.remove", "workbench.plan", "workbench.import", "workbench.setup", "memory.review", "memory.purge":
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil { // the name goes into the op's P (#222)
 			return reply{"ok": false, "error": fmt.Sprintf("uid %d names no user on this box, so the audit can't name the human: %v", p.uid, err)}
@@ -1109,6 +1124,10 @@ func (s *server) admin(r request, p peer) reply {
 			return s.benchImport(r, u.Username)
 		case "workbench.setup":
 			return s.benchSetup(r, u.Username)
+		case "memory.review":
+			return s.factReview(r, u.Username)
+		case "memory.purge":
+			return s.factPurge(r, u.Username)
 		}
 		return s.fileRevert(r.ID, u.Username)
 	case "workbench.rollback":

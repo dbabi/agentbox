@@ -772,7 +772,8 @@ var executors = map[string]executor{
 	"os.unit.enable": osUnitOp{"enable"}, "os.unit.disable": osUnitOp{"disable"}, "os.rollback": osRollback{},
 	// an agent's own, Safe and unsigned, and its ask; agentbox task undo makes a human-started P of a restore (#30, #360)
 	"workspace.snapshot": snapshotExec{}, "workspace.restore": restoreExec{},
-	"file.write": fileWrite{}, // an agent's own app's file, and agentbox file revert's human-started P (#28)
+	"file.write":    fileWrite{},                                // an agent's own app's file, and agentbox file revert's human-started P (#28)
+	"memory.review": releaseExec{}, "memory.purge": purgeExec{}, // human-started P of a fact (#958)
 }
 
 func (s *server) executor(name string) executor {
@@ -831,7 +832,8 @@ type effectOut struct {
 	d       ops.Denial
 	detail  string
 	unknown bool
-	err     error // for the journal only
+	err     error  // for the journal only
+	word    string // the row's reason, in place of d's, where a person reads a word that is no code: a fact's (#958)
 }
 
 // effectOf is a Go effect's end: an *effectDenial keeps its own code and detail, any other error is EFFECT_FAILED (failWhat).

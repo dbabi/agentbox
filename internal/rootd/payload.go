@@ -139,7 +139,11 @@ func (s *server) humanPUntil(o ops.Op, user, agent string, args, bound map[strin
 func (s *server) humanPRow(id string, t *cas.Ticket, o ops.Op, user, agent string, args, bound map[string]any, epochs map[string]int64, until int64) reply {
 	st, exp, err := s.humanRow(id, "ask", "pending", runner{}, t, o, user, agent, args, bound, epochs, until)
 	if err != nil {
-		return reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		rep := reply{"ok": false, "error": o.Name + ": nothing waits for a signature: " + err.Error()}
+		if errors.Is(err, errNoHead) {
+			rep["reason"] = "audit_unavailable"
+		}
+		return rep
 	}
 	log.Printf("pending %s: %s by human %s waits for an approver's signature, expires %s", id, o.Name, user, time.UnixMilli(exp).UTC().Format(time.RFC3339))
 	return reply{"ok": true, "pending": id, "h": st.h}
@@ -505,15 +509,16 @@ func legacyP(op []byte) (pendingP, bool) {
 // registryDigest, related, reason, next, label, tainted}. p is P's own bytes as a JSON string, which every decoder and
 // encoder on the way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open,
 // and is {} once it is final, or past its window (effState); registryDigest is the registry the laptop must share;
+// error is why a decision about a fact did nothing, or why a purge isn't done;
 // related is whether a human denied a related ask of the task (#349); label and tainted are what the renderers show
 // after the footer (summaryOf, #31). A batch row adds members[{idx, id, h, p, plaintext, related}]. A malformed id, a
 // missing row and a row that isn't a valid P are one not_found.
 func (s *server) pendingGet(id string) reply {
 	var op, h, state, task string
-	var plaintext, reason, next sql.NullString
+	var plaintext, reason, next, result sql.NullString
 	var exp, approved int64
-	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT op, h, state, plaintext, reason, next, task, expires_at, coalesce(approved_at, 0) FROM pending WHERE id=?`, id).
-		Scan(&op, &h, &state, &plaintext, &reason, &next, &task, &exp, &approved) != nil {
+	if !ids.Is(ids.Pending, id) || s.db.QueryRow(`SELECT op, h, state, plaintext, reason, next, task, expires_at, coalesce(approved_at, 0), result FROM pending WHERE id=?`, id).
+		Scan(&op, &h, &state, &plaintext, &reason, &next, &task, &exp, &approved, &result) != nil {
 		return fail("not_found")
 	}
 	shown, why := effState(state, reason.String, exp, approved, s.clock().UnixMilli())
@@ -529,6 +534,12 @@ func (s *server) pendingGet(id string) reply {
 			rep["plaintext"] = p.plain
 		}
 		rep["related"] = s.related(id, task, p.Name)
+		if p.Name == "memory.review" || p.Name == "memory.purge" { // the only sentence about its end that a person gets (#958)
+			var why struct{ Error string }
+			if json.Unmarshal([]byte(result.String), &why) == nil && why.Error != "" {
+				rep["error"] = why.Error
+			}
+		}
 		return rep
 	}
 	// a batch row: its own BatchP, then each member's row, which must be the P whose H the BatchP lists at its place
