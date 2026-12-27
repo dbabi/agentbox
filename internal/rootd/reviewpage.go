@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"agentbox/internal/depreport"
 	"agentbox/internal/escape"
 	"agentbox/internal/gitdir"
 	"agentbox/internal/rootd/attach"
@@ -29,10 +30,11 @@ import (
 type class uint8
 
 const (
-	control class = iota // a control path
-	project              // any other file
-	gitLog               // a log of git's: its new lines
-	gitOwn               // any other file of git's own: only that it changed
+	control    class = iota // a control path
+	project                 // any other file
+	gitLog                  // a log of git's: its new lines
+	gitOwn                  // any other file of git's own: only that it changed
+	dependency              // a file of an installed package that is none of these (reviewdeps.go)
 )
 
 const (
@@ -46,11 +48,13 @@ type pathChange struct {
 	verb   string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
 	class  class
 	dir    bool
+	link   bool   // in one of the two trees
 	hidden bool   // the content doesn't show
 	words  string // what its line says before the path
 	more   string // lines below that: a link's target, attributes
 	text   string // and then the diff of its content
 	file   *sides // of a file, until all of its class are read
+	of     *group // the package that shows it, for a dependency
 }
 
 func (c *pathChange) path() string {
@@ -94,6 +98,9 @@ func comma(words ...string) string {
 func many(n int64, thing string) string {
 	if n == 1 {
 		return "1 " + thing
+	}
+	if s, y := strings.CutSuffix(thing, "y"); y {
+		thing = s + "ie"
 	}
 	return fmt.Sprintf("%d %ss", n, thing)
 }
@@ -326,18 +333,22 @@ func (g *gitPart) lines(dir string) string {
 type reviewed struct {
 	digest                  string // S's tree digest
 	added, changed, deleted int64
-	notShown                int64
+	notShown                int64 // files whose content doesn't show
+	highRisk                int64 // the packages, and of notShown those that are in no package's part
 	moves, objects          int64
-	controlDigest           string   // "" if no control path changed
-	diff                    string   // the paths alone, for the approval
-	hidden, git             []string // lines
+	controlDigest           string           // "" if no control path changed
+	diff                    string           // the paths alone, for the approval
+	report                  string           // the SHA-256 of the dependency report
+	items                   []depreport.Item // of it
+	hidden, git, packages   []string         // lines
 	control, files, logs    []*pathChange
+	inPackages              []*pathChange
 }
 
-// finish makes the parts of the page of what the review found. digest is S's tree digest.
-func (r *reading) finish(digest string) (*reviewed, error) {
-	p := &reviewed{digest: digest}
-	var diff folded
+// finish makes the parts of the page of what the first walk found: all but the packages. digest is S's tree digest.
+func (r *reading) finish(digest string) error {
+	p, diff := &r.page, &r.paths[0]
+	p.digest = digest
 	dirs := map[string]bool{}
 	for t := range r.git {
 		for dir := range r.git[t] {
@@ -356,8 +367,8 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 			continue
 		}
 		lines := g.lines(dir)
-		if err := cmp.Or(r.l.Err(r.roots[1], dir), r.count(dir, cost(lines))); err != nil {
-			return nil, err
+		if err := cmp.Or(r.l.Err(r.roots[1], dir), r.count(cost(lines))); err != nil {
+			return err
 		}
 		p.git, p.moves, p.objects = append(p.git, lines), p.moves+g.moved(), p.objects+g.objects
 		diff.line(false, g.line(dir))
@@ -389,8 +400,8 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 				line = many(in[dir], "file") + " of one directory: " + shownPath(dir) + "/\n"
 				in[dir] = 0
 			}
-			if err := r.count(c.rel, cost(line)); err != nil {
-				return nil, err
+			if err := r.count(cost(line)); err != nil {
+				return err
 			}
 			p.hidden = append(p.hidden, line)
 		}
@@ -406,21 +417,8 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 		default:
 			p.files = append(p.files, c)
 		}
-		switch c.verb {
-		case "add":
-			p.added++
-			diff.one(c.verb, c.rel, c.dir, ctl)
-		case "delete":
-			p.deleted++
-			diff.one(c.verb, c.rel, c.dir, ctl)
-		case "change":
-			p.changed++
-			diff.line(ctl, diffLine(c.verb, c.rel, 1, 0, false))
-		default:
-			diff.line(ctl, diffLine(cmp.Or(r.turned(c.rel).String(), notCompared)+":", c.rel, 1, 0, false))
-		}
+		r.entry(diff, c)
 	}
-	p.diff = diff.text()
 	if len(p.control) > 0 {
 		for _, dir := range gits {
 			g := r.part(dir)
@@ -434,7 +432,25 @@ func (r *reading) finish(digest string) (*reviewed, error) {
 		io.WriteString(h, digest)
 		p.controlDigest = hex.EncodeToString(h.Sum(nil))
 	}
-	return p, nil
+	return nil
+}
+
+// entry counts c, and adds its path to diff, of the approval.
+func (r *reading) entry(diff *folded, c *pathChange) {
+	ctl := c.class == control
+	switch c.verb {
+	case "add":
+		r.page.added++
+		diff.one(c.verb, c.rel, c.dir, ctl)
+	case "delete":
+		r.page.deleted++
+		diff.one(c.verb, c.rel, c.dir, ctl)
+	case "change":
+		r.page.changed++
+		diff.line(ctl, diffLine(c.verb, c.rel, 1, 0, false))
+	default:
+		diff.line(ctl, diffLine(cmp.Or(r.turned(c.rel).String(), notCompared)+":", c.rel, 1, 0, false))
+	}
 }
 
 // The CLI lists the changed control paths again before it asks: the part that has them, and the start of its last line, which
@@ -462,15 +478,22 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	for _, c := range p.logs {
 		n += strings.Count(c.text, "\n")
 	}
+	found, packages := ": 0", []string{"report " + p.report + "\n"}
+	if len(p.packages) > 0 {
+		found = fmt.Sprintf(": %d, all high-risk", len(p.packages))
+		packages = slices.Concat(packages, p.packages, []string{"no lockfile was read, so a planted file and an upgrade look the same here\n"})
+	}
 	for _, part := range []struct {
 		name, count string
 		lines       iter.Seq[string]
 	}{
-		{notShown, ": " + many(p.notShown, "high-risk item"), slices.Values(p.hidden)},
+		{notShown, ": " + many(p.highRisk-int64(len(p.items)), "high-risk item"), slices.Values(p.hidden)},
 		{ControlPart, fmt.Sprintf(": %d", len(p.control)), list(p.control, ControlsLast+p.controlDigest+"\n")},
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
+		{"dependency packages", found, slices.Values(packages)},
 		{"files", "", list(p.files, "")},
 		{"git logs", ": " + many(int64(n), "new line"), list(p.logs, "")},
+		{"files of dependency packages", "", list(p.inPackages, "")},
 	} {
 		heading := "== " + part.name + part.count + " ==\n"
 		for s := range part.lines {

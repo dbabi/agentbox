@@ -46,14 +46,16 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 	return pageOf(l, base, snap, trees)
 }
 
+// pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
 func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
 	p, err := readReview(l, base, snap, trees)
 	if err != nil {
 		return nil, "", err
 	}
+	p.report = "REPORT"
 	var b strings.Builder
 	p.page(func(_, text string) error { b.WriteString(text); return nil })
-	return p, b.String(), nil
+	return p, strings.Replace(b.String(), "== dependency packages: 0 ==\nreport REPORT\n", "", 1), nil
 }
 
 // gitIn runs git in dir, without the maintenance that a commit leaves running in the background: that one keeps

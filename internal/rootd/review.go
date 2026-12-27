@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/depreport"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -466,7 +467,7 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	head := ReviewHead{Subject: ws, Snapshot: snap, Base: base.id, BaseClearedAt: base.cleared, Epoch: taint.Epoch, Since: taint.Since,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
 		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: page.moves, NewObjects: page.objects,
-		HighRisk: page.notShown, Branches: []any{}}
+		HighRisk: page.highRisk, Branches: []any{}}
 	if err := v.within(v.c.SetWriteDeadline, reviewSend); err != nil {
 		return nil, err
 	}
@@ -479,7 +480,7 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	a := &answered{paths: len(page.control), digest: page.controlDigest, bound: map[string]any{"epoch": head.Epoch, "base": head.Base,
 		"treeDigest": page.digest, "controlPaths": head.ControlPaths, "controlDigest": head.ControlDigest, "added": head.Added,
 		"changed": head.Changed, "deleted": head.Deleted, "notShown": head.NotShown, "gitMoves": head.GitMoves, "commits": int64(0),
-		"report": "", "highRisk": head.HighRisk, "mismatch": head.Mismatch, "diff": page.diff}}
+		"report": page.report, "highRisk": head.HighRisk, "mismatch": head.Mismatch, "diff": page.diff}}
 	for _, c := range page.control[:min(pathsNamed, len(page.control))] {
 		a.names = append(a.names, oneWord(c.path()))
 	}
@@ -511,7 +512,8 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline) (
 	if err != nil {
 		return nil, baseline{}, unread(err, acct, at(snap), "")
 	}
-	return page, base, nil
+	page.report, err = depreport.New(base.id, snap, page.items).Digest()
+	return page, base, err
 }
 
 // inError is a path in an error, as %q writes it, or else a word up to a colon: a *fs.PathError has its path there.
