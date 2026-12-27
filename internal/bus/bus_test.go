@@ -333,6 +333,57 @@ func TestInUse(t *testing.T) {
 	}
 }
 
+// #958: a call that another connection keeps from the database says that with ErrBusy: an empty log while one reads, and any
+// change while one writes. Once that has ended each works, and a Vacuum gives back the free pages.
+func TestBusy(t *testing.T) {
+	d := open(t)
+	if _, err := d.w.Exec(`PRAGMA busy_timeout = 20`); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, d, `CREATE TABLE x(y)`)
+	exec(t, d, `INSERT INTO x VALUES(randomblob(1 << 20))`)
+	other, err := sql.Open("sqlite", "file:"+d.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	write := func() error {
+		return d.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(`DELETE FROM x`); return err })
+	}
+	for _, c := range []struct {
+		name string
+		does string
+		stop []func() error
+	}{
+		{"a read", `SELECT count(*) FROM x`, []func() error{d.Truncate}},
+		{"a write", `INSERT INTO x VALUES(1)`, []func() error{d.Truncate, d.Vacuum, write}},
+	} {
+		tx, err := other.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(c.does); err != nil {
+			t.Fatal(err)
+		}
+		for i, f := range c.stop {
+			if err := f(); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), d.path) {
+				t.Errorf("%s: call %d: %v, want ErrBusy with the file's name", c.name, i, err)
+			}
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, f := range []func() error{write, d.Vacuum, d.Truncate} {
+		if err := f(); err != nil {
+			t.Errorf("call %d after them: %v", i, err)
+		}
+	}
+	if fi, err := os.Stat(d.path); err != nil || fi.Size() > 1<<20 {
+		t.Errorf("the file after a Vacuum: %d bytes, %v", fi.Size(), err)
+	}
+}
+
 // Sweep's guard against a wrong clock: at the first sweep, at one before the last one's time and at one more than 48 hours
 // after it, a day starts in which no sweep deletes. Each sweep counts from the time that the one before it stored.
 func TestSweepGuard(t *testing.T) {

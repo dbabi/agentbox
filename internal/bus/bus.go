@@ -28,6 +28,9 @@ const maxGap, settled = 48 * time.Hour, 24 * time.Hour
 // ErrSetting marks a database that reads one of its settings back as another value. The next start would find the same.
 var ErrSetting = errors.New("a database setting reads back wrong")
 
+// ErrBusy marks a call that another connection kept from the database for all of busy_timeout.
+var ErrBusy = errors.New("another connection still uses it")
+
 // DB is one database: a connection that writes, and a pool that only reads.
 type DB struct {
 	path string
@@ -110,8 +113,10 @@ func explain(path string, err error) error {
 	if e := (*sqlite.Error)(nil); errors.As(err, &e) {
 		code = e.Code() & 0xff // the primary code of an extended one
 	}
-	const readOnly, corrupt, cantOpen, notADB = 8, 11, 14, 26 // sqlite.org/rescode.html
+	const busy, readOnly, corrupt, cantOpen, notADB = 5, 8, 11, 14, 26 // sqlite.org/rescode.html
 	switch {
+	case code == busy:
+		return fmt.Errorf("%s: %w: %w", path, ErrBusy, err)
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission), code == readOnly, code == cantOpen:
 		return fmt.Errorf("%s: %w: run agentbox reconcile, which makes its directory and gives it to agentbox; chown a file in it that isn't agentbox's", path, err)
 	case code == corrupt, code == notADB:
@@ -154,13 +159,26 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 
 // Truncate brings what the write-ahead log holds into the file, and empties the log. Until then both can hold the text of a
 // row that a write has deleted, whatever secure_delete says. It waits for the reads that run, up to busy_timeout.
-func (d *DB) Truncate() error {
+func (d *DB) Truncate() error { return Truncate(d.path, d.w) }
+
+// Truncate is DB's for the database at path that db writes: rootd.db.
+func Truncate(path string, db *sql.DB) error {
 	var busy, frames, done int
-	if err := d.w.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
-		return explain(d.path, err)
+	if err := db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		return explain(path, err)
 	}
 	if busy != 0 {
-		return fmt.Errorf("%s-wal isn't emptied: a read still needs it", d.path)
+		return fmt.Errorf("%s-wal isn't emptied: %w", path, ErrBusy)
+	}
+	return nil
+}
+
+// Vacuum writes the file anew, and that goes through the write-ahead log, which Truncate empties. secure_delete overwrites
+// what a delete frees, but SQLite moves rows between pages and leaves some bytes of them behind. A new file has none. It
+// needs memory for about twice what is in use.
+func (d *DB) Vacuum() error {
+	if _, err := d.w.Exec(`VACUUM`); err != nil {
+		return explain(d.path, err)
 	}
 	return nil
 }

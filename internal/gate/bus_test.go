@@ -74,7 +74,7 @@ func newBusRig(t *testing.T, set ...func(*busRig)) *busRig {
 
 // serve is what the rig sets on each Server on its files.
 func (b *busRig) serve(s *Server) {
-	s.CLIs, s.stopEvery, s.endEvery = []string{"claude", "codex"}, 5*time.Millisecond, 5*time.Millisecond
+	s.CLIs, s.stopEvery = []string{"claude", "codex"}, 5*time.Millisecond
 	s.AgentIDs = func(agent string) (uint32, uint32, error) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -343,7 +343,8 @@ func (l *rootdLog) of(op, task string) (out []map[string]any) {
 	return out
 }
 
-// journal is what agentboxd logs while a test runs.
+// journal is what agentboxd logs while a test runs. It needs the lock: a server of an earlier test can still log, since it tries a
+// write that failed again later.
 type journal struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -355,11 +356,13 @@ func (j *journal) Write(p []byte) (int, error) {
 	return j.b.Write(p)
 }
 
-func (j *journal) has(words string) bool {
+func (j *journal) String() string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return bytes.Contains(j.b.Bytes(), []byte(words))
+	return j.b.String()
 }
+
+func (j *journal) has(words string) bool { return strings.Contains(j.String(), words) }
 
 // #33: what a start leaves in the child's row. The sender has its answer before rootd has started the child, and the fake
 // rootd calls agentboxd back from inside the start, so a lock or a transaction that is held meanwhile would hang here. Why

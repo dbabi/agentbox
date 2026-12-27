@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -54,7 +53,7 @@ func TestTriage(t *testing.T) {
 	}
 	// spaced and with its members in another order: the prompt holds the struct's JCS only
 	spaced := json.RawMessage(`{ "unit": "agentbox-proxy.service", "timestamps": {"restarts": 2, "inactiveEnter": 0, "activeEnter": 0}, "signal": 0, "exit_code": 0, "result": "restart" }`)
-	var lb bytes.Buffer
+	var lb journal
 	log.SetOutput(&lb)
 	defer log.SetOutput(os.Stderr)
 	if !run(string(claim("agentbox-proxy.service", "claude", spaced)), `{"ok":true,"tainted":true}`) || len(sent) != 2 {
