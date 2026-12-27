@@ -529,7 +529,7 @@ func TestLaptopPrompts(t *testing.T) {
 		}
 		r.set("get", getLine(t, c.p, c.plain, nil))
 		if r.after(); c.p.Name == "taint.clear" {
-			r.after(ended(t, c.p, "executed", ""))
+			r.after(endedRow(t, c.p, "executed", ""))
 		}
 		heads := r.heads()
 		out, _, calls, err := r.run(c.typed, laptopArgv...)
@@ -564,8 +564,8 @@ func TestLaptopPrompts(t *testing.T) {
 	}
 }
 
-// ended is what pending get says of the row of p that ended in state for reason: its texts are gone.
-func ended(t testing.TB, p approval.P, state, reason string) string {
+// endedRow is what pending get says of the row of p that ended in state for reason: its texts are gone.
+func endedRow(t testing.TB, p approval.P, state, reason string) string {
 	return getLine(t, p, map[string]string{}, func(m map[string]any) { m["state"], m["reason"] = state, reason })
 }
 
@@ -578,7 +578,7 @@ func TestLaptopCleared(t *testing.T) {
 	r.set("get", getLine(t, p, plain, nil))
 	other, _ := clearP("3", "0")
 	done := "done: workspace:claude#2 is clean\n"
-	runs := []string{ended(t, p, "approved", ""), ended(t, p, "executing", "")}
+	runs := []string{endedRow(t, p, "approved", ""), endedRow(t, p, "executing", "")}
 	ask := "ssh " + strings.Join(sshPinned, " ") + " -F test.conf box " + boxCLI + " pending get --json --id " + pendingID
 	for _, c := range []struct {
 		name    string
@@ -586,19 +586,19 @@ func TestLaptopCleared(t *testing.T) {
 		line    string
 		asked   int
 	}{
-		{"at once", []string{ended(t, p, "executed", "")}, done, 1},
-		{"after a while", append(slices.Clone(runs), ended(t, p, "executed", "")), done, 3},
-		{"once the box answers again", []string{"", "nonsense\n", runs[1] + runs[1], `{"ok":false,"reason":"not_found"}` + "\n", ended(t, p, "executed", "")}, done, 5},
-		{"another row, and another clear under the same id", []string{strings.Replace(ended(t, p, "executed", ""), pendingID, "pnd_01M90Q8680Y1Y2C05BDH67YDC9", 1), ended(t, other, "executed", ""),
-			ended(t, p, "failed", "EFFECT_FAILED")}, "failed: EFFECT_FAILED: the workspace is still tainted: read rootd's journal, then review again\n", 3},
-		{"an answer that isn't ok, and one that says less than the one before", []string{strings.Replace(ended(t, p, "executed", ""), `"ok":true`, `"ok":false`, 1), runs[1],
-			`{"state":"executed"}` + "\n", ended(t, p, "refused", "STALE:cas_changed")}, "refused: STALE:cas_changed: a file changed after the review: review again\n", 4},
-		{"BUSY", append(slices.Clone(runs), ended(t, p, "refused", "BUSY")),
+		{"at once", []string{endedRow(t, p, "executed", "")}, done, 1},
+		{"after a while", append(slices.Clone(runs), endedRow(t, p, "executed", "")), done, 3},
+		{"once the box answers again", []string{"", "nonsense\n", runs[1] + runs[1], `{"ok":false,"reason":"not_found"}` + "\n", endedRow(t, p, "executed", "")}, done, 5},
+		{"another row, and another clear under the same id", []string{strings.Replace(endedRow(t, p, "executed", ""), pendingID, "pnd_01M90Q8680Y1Y2C05BDH67YDC9", 1), endedRow(t, other, "executed", ""),
+			endedRow(t, p, "failed", "EFFECT_FAILED")}, "failed: EFFECT_FAILED: the workspace is still tainted: read rootd's journal, then review again\n", 3},
+		{"an answer that isn't ok, and one that says less than the one before", []string{strings.Replace(endedRow(t, p, "executed", ""), `"ok":true`, `"ok":false`, 1), runs[1],
+			`{"state":"executed"}` + "\n", endedRow(t, p, "refused", "STALE:cas_changed")}, "refused: STALE:cas_changed: a file changed after the review: review again\n", 4},
+		{"BUSY", append(slices.Clone(runs), endedRow(t, p, "refused", "BUSY")),
 			"refused: BUSY: a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again\n", 3},
-		{"an approver that was removed", []string{ended(t, p, "denied", "STALE:signer_revoked")}, "denied: STALE:signer_revoked: review again\n", 1},
-		{"an approval that expired", []string{ended(t, p, "expired", "ASK_EXPIRED")}, "expired: ASK_EXPIRED: review again\n", 1},
-		{"an end with no reason", []string{ended(t, p, "refused", "")}, "refused: review again\n", 1},
-		{"a reason that is no word", []string{ended(t, p, "refused", "\x1b[2Jdone: \u202e")}, "refused: \\u{001B}[2Jdone: \\u{202E}: review again\n", 1},
+		{"an approver that was removed", []string{endedRow(t, p, "denied", "STALE:signer_revoked")}, "denied: STALE:signer_revoked: review again\n", 1},
+		{"an approval that expired", []string{endedRow(t, p, "expired", "ASK_EXPIRED")}, "expired: ASK_EXPIRED: review again\n", 1},
+		{"an end with no reason", []string{endedRow(t, p, "refused", "")}, "refused: review again\n", 1},
+		{"a reason that is no word", []string{endedRow(t, p, "refused", "\x1b[2Jdone: \u202e")}, "refused: \\u{001B}[2Jdone: \\u{202E}: review again\n", 1},
 	} {
 		r.after(c.answers...)
 		out, stderr, calls, err := r.run("yes\n", laptopArgv...)
