@@ -702,7 +702,6 @@ before=$(overruns)
 busy
 check "decide: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
 twice "C-G7: NEEDS_SIGNATURE from @ against a missing permit, on the real instance" pairs dec decide
-idle
 rm -f $G/why-* $G/label-* $G/cause-* $G/m-cause-*
 cause permit file.write "{\"path\":\"/srv/other/x\",\"content\":\"$(text permit 1)\"}"; cause decide file.write "{\"path\":\"/srv/vc/x\",\"content\":\"$(text decide 1)\"}"
 cause floor gh.pr.comment "{\"remote\":\"vc-origin\",\"number\":7,\"body\":\"$(text permit 1)\"}"; cause decide gh.pr.comment "{\"remote\":\"vc-origin\",\"number\":7,\"body\":\"$(text decide 1)\"}"
@@ -710,6 +709,8 @@ for op in file.write gh.pr.comment; do
   check "C-G5: $op on the real instance: the ask from decide and the one from $([ $op = file.write ] && echo "a missing permit" || echo "the floor's own rule") are the same bytes but the id and expiry, 2 s or more after their request; decide's label is in the row alone ($(tr "\n" "," < $G/label-$op))" '
     alike $op 2 && risky "$(pnd $G/cause-$op-decide)" && for f in $G/cause-$op-*; do [ $f = $G/cause-$op-decide ] || ! risky "$(pnd $f)" || exit 1; done'
 done
+# the loops run until here: the host wakes the CPU of an idle VM some ms late, which rootd would record as a late reply
+idle
 check "C-G7: 0 PAD_OVERRUN records in the decide stage" '[ "$(overruns)" = "$before" ]'
 nomodel
 else
