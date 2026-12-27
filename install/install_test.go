@@ -44,7 +44,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 		"L=/usr/lib\n", "L="+box+"/usr/lib\n", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
 	for name, body := range map[string]string{"install.sh": s, "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
-		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
+		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n",
 		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n",
 		"image/linux-arm64/task.oci.tar": "oci\n", "image/task/Containerfile": "FROM x\n", "SHA256SUMS": "x  image/linux-arm64/task.oci.tar\n", "apt/apt.conf": "//\n",
 		"apt/preferences": "#\n", "apt/sources.list.arm64": "#\n", "apt/sources.list.amd64": "#\n", "apt/trusted.gpg.d/a.gpg": "k\n"} {
@@ -57,7 +57,6 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": `echo "systemctl $*" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
 		"systemd-sysusers": `echo "sysusers $*" >> "$TRACE"`, "systemd-tmpfiles": `echo "tmpfiles $*" >> "$TRACE"`,
 		"systemd-creds": `echo "creds $*" >> "$TRACE"`,
-		"journalctl":    `echo "journalctl $*" >> "$TRACE"`,
 		"getent":        ":", "apt-get": "exit 1", "dpkg-query": "echo 8681+dfsg-1",
 		// GNU mv -T renames onto the link itself; dropping the link first does the same with BSD mv
 		"mv": `echo "mv $*" >> "$TRACE"; [ "$1" != -T ] || { shift; rm -f "$2"; }; exec "` + mv + `" "$@"`}
@@ -90,7 +89,7 @@ func TestSyncBeforeRename(t *testing.T) {
 	// the users and dirs the units name exist, and the ruleset that names them passes nft -c, before the units are
 	// loaded and enabled; sysusers and tmpfiles run on the installed copies
 	var at []int
-	for _, w := range []string{"sysusers " + box + "/usr/lib/sysusers.d/agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox-disk.conf " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
+	for _, w := range []string{"sysusers " + box + "/usr/lib/sysusers.d/agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
 		"agentbox fw load -c", "systemctl daemon-reload", "systemctl enable agentbox-x.service"} {
 		if i := slices.Index(got, w); i < 0 {
 			t.Errorf("want %q; got:\n%s", w, b)
@@ -101,12 +100,11 @@ func TestSyncBeforeRename(t *testing.T) {
 	if !slices.IsSorted(at) {
 		t.Errorf("want sysusers, tmpfiles --create and fw load -c before daemon-reload and enable; got:\n%s", b)
 	}
-	// #878: journald takes its new sizes when it starts, and has them in the next file that it makes
-	if i := slices.Index(got, "systemctl restart systemd-journald.service"); i < 0 || got[i+1] != "journalctl --rotate" {
-		t.Errorf("want journald restarted, then its files rotated; got:\n%s", b)
+	if !slices.Contains(got, "systemctl restart systemd-journald.service") { // it reads its cap when it starts
+		t.Errorf("want journald restarted; got:\n%s", b)
 	}
 	if c, err := os.ReadFile(filepath.Join(box, "usr/lib/systemd/journald.conf.d/agentbox.conf")); err != nil ||
-		!strings.HasSuffix(string(c), "\n[Journal]\nSystemMaxUse=2G\nSystemMaxFileSize=16M\nSystemMaxFiles=128\n") {
+		!strings.HasSuffix(string(c), "\n[Journal]\nSystemMaxUse=2G\n") {
 		t.Errorf("journald's drop-in: %q %v", c, err)
 	}
 	if !slices.Contains(got, "creds setup") { // #108: the host key rootd encrypts the brokers' credentials with in none mode

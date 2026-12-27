@@ -35,10 +35,10 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s (#878). The box's filesystem takes
-#           about 32 MiB of unwritten data. An ACK waits for the disk to flush its cache, so run this with no other load on
-#           the host's disk; the log says how much of the slowest ACK that took. The VM's writes go past this host's memory
-#           (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no real disk's cache holds that much.
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. A slow disk can't do that (#878). An ACK
+#           waits for the disk to flush its cache, so run this with no other load on the host's disk; the log says how much
+#           of the slowest ACK that took. The VM's writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush
+#           would wait for gigabytes there, and no real disk's cache holds that much.
 #           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
 #           ask.status doesn't say since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
