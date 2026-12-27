@@ -231,6 +231,11 @@ type task struct {
 // policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed); memory.list,
 // memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts (review.go).
 func (s *Server) Control(line []byte) map[string]any {
+	return s.control(line, func() bool { return false })
+}
+
+// control is Control for a caller of whom gone says whether it has hung up. Only a call about one fact asks that (oneFact).
+func (s *Server) control(line []byte, gone func() bool) map[string]any {
 	var r struct {
 		Call, Task, Agent string
 		Chain             []string
@@ -339,7 +344,7 @@ func (s *Server) Control(line []byte) map[string]any {
 		if s.memory == nil {
 			break
 		}
-		return s.factCall(r.Call, r.Agent, r.factReq)
+		return s.factCall(r.Call, r.Agent, r.factReq, gone)
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -542,6 +542,11 @@ func TestBoundSlow(t *testing.T) {
 			most int // questions
 		}{{"memory.list", nil, 6}, {"memory.get", decision(last), 1}, {"memory.release", decision(last), 1}} {
 			r.sql(t, `UPDATE facts SET state = 'active'`)
+			unlock, err := r.s.lockFacts(t.Context()) // for 11 s: a call has 10 s for its turn, and auditd's time doesn't count
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.AfterFunc(11*time.Second, unlock)
 			asked = 0
 			start := time.Now()
 			rep := r.human(t, c.call, c.args)
@@ -559,39 +564,44 @@ func TestBoundSlow(t *testing.T) {
 	})
 }
 
-// #958, #961: when rootd gets no answer to a decision, because agentboxd takes over a minute or rootd itself has started anew, it
-// asks memory.get and records what that says. So memory.get never overtakes the decision, also not while that waits for auditd's
-// epoch: it says what the decision did, or that agentboxd has no answer yet, and then rootd asks again later.
+// #958, #961: rootd gets no answer to a decision when agentboxd takes over a minute, or when rootd itself starts anew. It has hung up
+// then, asks memory.get and records what that says. So a decision that still waits for auditd's epoch or for its turn doesn't take
+// place any more.
 func TestBoundLate(t *testing.T) {
-	for call, state := range map[string]any{"memory.release": memory.Active, "memory.reject": memory.Forgotten, "memory.purge": nil} {
-		for _, stall := range []time.Duration{1900 * time.Millisecond, 90 * time.Second} { // auditd takes 2 s at most, and the disk may take longer
-			t.Run(fmt.Sprint(call, " ", stall), func(t *testing.T) {
+	for _, call := range []string{"memory.release", "memory.reject", "memory.purge"} {
+		for _, waits := range []string{"for auditd", "for its turn"} {
+			t.Run(call+" waits "+waits, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					r := newMemRig(t)
-					note := r.put(t, bound, func(f *memory.Fact) { f.State = memory.Active })
+					note, let := r.put(t, bound, func(f *memory.Fact) { f.State = memory.Active }), make(chan struct{})
 					var asked atomic.Int32
 					r.s.TaintSubject = func(subject string) ([]byte, error) {
-						if asked.Add(1) == 1 {
-							time.Sleep(stall)
+						if asked.Add(1) == 1 && waits == "for auditd" {
+							<-let
 						}
 						return fmt.Appendf(nil, `{"ok":true,"subject":{"subject":%q,"tainted":false,"epoch":%d}}`, subject, note.BoundEpoch+1), nil
 					}
-					ended := make(chan string, 1)
-					go func() { ended <- refused(r.human(t, call, decision(note))) }()
-					time.Sleep(time.Second)
-					says := r.human(t, "memory.get", decision(note))
-					for says["reason"] == "gate_unavailable" {
-						says = r.human(t, "memory.get", decision(note))
+					if waits == "for its turn" {
+						unlock, err := r.s.lockFacts(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						go func() { <-let; unlock() }()
 					}
-					after, want := r.facts(t), state
-					got := <-ended
-					if done := stall < factWait; done != (got == "ok") {
-						t.Errorf("the decision: %s", got)
-					} else if !done {
-						want = memory.Quarantined
+					var gone atomic.Bool
+					ended, says := make(chan string, 1), make(chan map[string]any, 1)
+					go func() { ended <- refused(r.rootd(t, call, decision(note), gone.Load)) }()
+					synctest.Wait()
+					gone.Store(true)
+					go func() { says <- r.human(t, "memory.get", decision(note)) }()
+					synctest.Wait()
+					close(let)
+					got, rep := <-ended, <-says
+					if page, _ := rep["fact"].(map[string]any); got != "EFFECT_FAILED: nothing changed; agentboxd's journal says why" || page["state"] != memory.Quarantined {
+						t.Errorf("the decision: %s, and memory.get: %v", got, rep)
 					}
-					if page, _ := says["fact"].(map[string]any); page["state"] != want || (page["approvedBy"] != nil) != (want == memory.Active) || !reflect.DeepEqual(r.facts(t), after) {
-						t.Errorf("memory.get says %v, want the state %v, and after that the facts %+v become %+v", says, want, after, r.facts(t))
+					if left := r.facts(t); len(left) != 1 || left[0].State != memory.Quarantined || left[0].ApprovedBy != "" {
+						t.Errorf("the facts after both: %+v", left)
 					}
 				})
 			})

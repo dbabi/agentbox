@@ -254,13 +254,19 @@ func (r *memRig) release(t testing.TB, f memory.Fact) {
 }
 
 // human has agentboxd answer call as rootd asks it for a person, on svc-gate.sock.
-func (r *memRig) human(t testing.TB, call string, args map[string]any) (rep map[string]any) {
+func (r *memRig) human(t testing.TB, call string, args map[string]any) map[string]any {
+	t.Helper()
+	return r.rootd(t, call, args, func() bool { return false })
+}
+
+// rootd is human for a rootd that may hang up before it has the answer.
+func (r *memRig) rootd(t testing.TB, call string, args map[string]any, gone func() bool) (rep map[string]any) {
 	t.Helper()
 	req := map[string]any{"call": call}
 	maps.Copy(req, args)
 	line, err := json.Marshal(req)
 	if err == nil {
-		line, err = json.Marshal(r.s.Control(line))
+		line, err = json.Marshal(r.s.control(line, gone))
 	}
 	if err == nil {
 		err = json.Unmarshal(line, &rep)

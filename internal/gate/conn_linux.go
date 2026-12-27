@@ -237,7 +237,30 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-gate.sock: refused peer uid %d: %v", uid, err)
 				return
 			}
-			s.lines(nil, c, time.Minute, MaxRequest, func(l []byte) ([]byte, func(bool)) { b, _ := json.Marshal(s.Control(l)); return b, nil })
+			s.fromRootd(c)
 		}(c.(*net.UnixConn))
 	}
+}
+
+// fromRootd answers each line that rootd sends on c.
+func (s *Server) fromRootd(c *net.UnixConn) {
+	s.lines(nil, c, time.Minute, MaxRequest, func(l []byte) ([]byte, func(bool)) {
+		b, _ := json.Marshal(s.control(l, func() bool { return hungUp(c) }))
+		return b, nil
+	})
+}
+
+// hungUp reports whether c's peer has closed its end, or can't be asked. poll tells it with POLLHUP, which a half-close doesn't raise.
+func hungUp(c *net.UnixConn) bool {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return true
+	}
+	n, perr := 0, error(unix.EINTR) // the runtime's own signals end a poll too
+	err = raw.Control(func(fd uintptr) {
+		for perr == unix.EINTR {
+			n, perr = unix.Poll([]unix.PollFd{{Fd: int32(fd)}}, 0) // no events: poll reports POLLHUP and POLLERR all the same
+		}
+	})
+	return err != nil || perr != nil || n > 0
 }

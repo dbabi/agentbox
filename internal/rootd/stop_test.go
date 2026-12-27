@@ -740,6 +740,7 @@ func TestSvcWait(t *testing.T) {
 
 // #222 R187: rootd reads at most 1 MiB of a reply line, its newline included, from a service and from auditd. A longer
 // one fails the call at once with "reply over 1 MiB": it is never read whole, and the call doesn't wait for its deadline.
+// #961: a call has hung up once it returns, however it ended. agentboxd goes by that to leave a late decision about a fact undone.
 func TestReplyCap(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "rd") // short: a socket path holds 104 bytes on macOS
 	if err != nil {
@@ -756,6 +757,7 @@ func TestReplyCap(t *testing.T) {
 	}
 	t.Cleanup(func() { l.Close() })
 	var size atomic.Int64 // the next reply line's length, its newline not included
+	hungUp := make(chan bool, 1)
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -770,6 +772,8 @@ func TestReplyCap(t *testing.T) {
 				head, tail := `{"ok":true,"pad":"`, `"}`
 				c.Write([]byte(head + strings.Repeat("a", int(size.Load())-len(head)-len(tail)) + tail + "\n"))
 				io.Copy(io.Discard, c) // the connection stays open: only the cap ends the read
+				_, err := c.Write([]byte("late\n"))
+				hungUp <- err != nil
 			}()
 		}
 	}()
@@ -781,12 +785,12 @@ func TestReplyCap(t *testing.T) {
 	}
 	for name, call := range calls {
 		size.Store(1<<20 - 1)
-		if err := call(); err != nil {
+		if err := call(); err != nil || !<-hungUp {
 			t.Errorf("%s: a reply line of 1 MiB - 1: %v", name, err)
 		}
 		size.Store(1<<20 + 1)
 		t0 := time.Now()
-		if err := call(); err == nil || !strings.Contains(err.Error(), "reply over 1 MiB") || time.Since(t0) > 2*time.Second {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "reply over 1 MiB") || time.Since(t0) > 2*time.Second || !<-hungUp {
 			t.Errorf("%s: a reply line of 1 MiB + 1: %v after %v", name, err, time.Since(t0))
 		}
 	}
