@@ -208,10 +208,11 @@ type task struct {
 	// ctx ends with the task: a handler that waits (own.go) stops then
 	ctx    context.Context
 	cancel context.CancelFunc
-	// unwait ends the task's one open wait on the bus (bus.go), and seen is what its last read of each bus task showed it;
-	// mu guards both
+	// unwait ends the task's one open wait on the bus (bus.go), seen is what its last read of each bus task showed it, and mail
+	// has the messages of its last read of its inbox (inbox.go); mu guards the three
 	unwait context.CancelFunc
 	seen   map[string]shown
+	mail   map[string]bool
 }
 
 // Control is one request from rootd on svc-gate.sock (the caller checked SO_PEERCRED uid 0): register{task, agent,

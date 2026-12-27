@@ -36,13 +36,19 @@ func (s *Server) UseState(db *bus.DB) error {
 	s.replyWait, s.facts = 5*time.Second, make(chan struct{}, 1)
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
-			return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
-				if t.Executor != executor(agent, uint32(accounts.UIDBase+n)) {
+			gone := executor(agent, uint32(accounts.UIDBase+n))
+			err := s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
+				if t.Executor != gone {
 					return nil
 				}
 				_, err := s.end(tx, t.ID, bus.Failed, "")
 				return err
 			})
+			if err != nil {
+				return err
+			}
+			// only now: with its tasks ended, nobody can send it one more message, nor it anybody
+			return s.state.Write(context.Background(), func(tx *sql.Tx) error { return bus.DropMail(tx, gone) })
 		},
 		sweep: func(now time.Time) error { // bus.keep_days is how long a row stays after its end, with the prompt and the answer
 			b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))

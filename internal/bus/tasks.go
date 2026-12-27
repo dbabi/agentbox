@@ -16,7 +16,7 @@ import (
 // are Unix ms. An index on ended_at finds the open rows and the old ones without reading past every prompt, and three more
 // find a task's children and what an agent wrote. stops has the tasks whose result rootd may not have yet. own_ops and
 // canary_hits have what auditd and rootd may not have yet (own.go). bus_days counts the writes of a Pair on a UTC day, which
-// is the Unix ms of its start.
+// is the Unix ms of its start. messages is the inbox of every agent (messages.go).
 const Schema = `
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, trace_id TEXT, chain TEXT NOT NULL CHECK(json_valid(chain)), parent_id TEXT, hop INTEGER NOT NULL,
@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS bus_days(agent TEXT, first TEXT, day INTEGER, n INTEG
 CREATE TABLE IF NOT EXISTS stops(task TEXT PRIMARY KEY) STRICT;
 CREATE TABLE IF NOT EXISTS own_ops(op_id TEXT PRIMARY KEY, name TEXT, task TEXT, at INTEGER, done INTEGER CHECK(done IN (0,1)), intent TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS canary_hits(task TEXT, name TEXT, at INTEGER, PRIMARY KEY(task, name)) STRICT;
+CREATE TABLE IF NOT EXISTS messages(
+  n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL,
+  sender TEXT NOT NULL, recipient TEXT NOT NULL, a2a TEXT NOT NULL CHECK(json_valid(a2a)),
+  taint INTEGER NOT NULL CHECK(taint IN (0,1)), created_at INTEGER NOT NULL, acked_at INTEGER) STRICT;
+CREATE INDEX IF NOT EXISTS messages_inbox ON messages(recipient, acked_at, n);
+CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender);
 `
 
 // The states that agentboxd sets. The last three are final: a row in one of them never changes again.
@@ -321,11 +327,14 @@ func states(q querier, where string, args ...any) ([]Task, error) {
 	return out, rows.Err()
 }
 
-// Drop deletes the rows of tasks that ended before the time before, in Unix ms.
+// Drop deletes the rows of tasks that ended before the time before, in Unix ms, and the messages about them.
 func Drop(tx *sql.Tx, before int64) error {
 	_, err := tx.Exec(`DELETE FROM tasks WHERE ended_at < ?`, before)
 	if err == nil {
 		_, err = tx.Exec(`DELETE FROM stops WHERE task NOT IN (SELECT id FROM tasks)`)
+	}
+	if err == nil {
+		_, err = tx.Exec(`DELETE FROM messages WHERE task_id NOT IN (SELECT id FROM tasks)`)
 	}
 	return err
 }
@@ -345,12 +354,14 @@ func PairOf(agent string, chain []string) Pair {
 	return p
 }
 
-// Bytes is what the pair has stored: the prompts that it sent, and what its tasks said, for which {}, of 2 bytes, is nothing.
-// It reads no text, only its length: octet_length of a column alone takes that from the row's header.
+// Bytes is what the pair has stored: the prompts that it sent, what its tasks said, for which {}, of 2 bytes, is nothing, and
+// the messages that it sent, each in the work that its task belongs to. It reads no text, only its length: octet_length of a
+// column alone takes that from the row's header.
 func (p Pair) Bytes(q Row) (n int64, err error) {
 	const first = `(SELECT value FROM json_each(tasks.chain) WHERE value LIKE 'agent:%' ORDER BY key LIMIT 1) = 'agent:' || ?2`
 	err = q.QueryRow(`SELECT coalesce((SELECT sum(iif(octet_length(a2a) > 2, octet_length(a2a), 0)) FROM tasks WHERE executor = ?1 AND `+first+`), 0) +
-		coalesce((SELECT sum(octet_length(prompt)) FROM tasks WHERE originator_kind = 'agent' AND originator_id = ?1 AND `+first+`), 0)`,
+		coalesce((SELECT sum(octet_length(prompt)) FROM tasks WHERE originator_kind = 'agent' AND originator_id = ?1 AND `+first+`), 0) +
+		coalesce((SELECT sum(octet_length(messages.a2a)) FROM messages JOIN tasks ON tasks.id = task_id WHERE sender = ?1 AND `+first+`), 0)`,
 		p.Agent, p.First).Scan(&n)
 	return n, err
 }

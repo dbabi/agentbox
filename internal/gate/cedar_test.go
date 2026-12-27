@@ -24,7 +24,7 @@ import (
 // busValue is a value of each kind that an arg of a bus or memory op has (#949), where its type's alone doesn't pass.
 var busValue = map[ops.Kind]any{ops.KindTask: "task_01JF0000000000000000000000", ops.KindMessage: "msg_01JF0000000000000000000000",
 	ops.KindFact: "fact_01JF0000000000000000000000", ops.KindScope: "agent/claude", ops.KindCLI: "claude", ops.KindTime: 1_800_000_000_000,
-	ops.KindUpdateState: "TASK_STATE_WORKING", ops.KindParts: []any{map[string]any{"text": "hi"}},
+	ops.KindUpdateState: "TASK_STATE_WORKING", ops.KindWaitMs: 0, ops.KindParts: []any{map[string]any{"text": "hi"}},
 	ops.KindBusMessage: map[string]any{"parts": []any{map[string]any{"text": "hi"}}},
 	ops.KindArtifacts:  []any{map[string]any{"parts": []any{map[string]any{"text": "hi"}}}}}
 
