@@ -165,7 +165,7 @@ Most VM gates need an Apple Silicon Mac.
 4. [Release Pipeline](Release-Pipeline.md): how the box checks a release before it installs it.
 5. [Generations and Updates](Generations-and-Updates.md) and [Testing and Gates](Testing-and-Gates.md): how OS changes are built, and what the gates cover and do not cover.
 
-Part of the threat model covers parts that are not built yet, such as the clear of a tainted branch. The full design is in [`docs/design/`](../design/ARCHITECTURE.md).
+Part of the threat model covers parts that are not built yet, such as the rest of the agent bus and of shared memory. The full design is in [`docs/design/`](../design/ARCHITECTURE.md).
 Report vulnerabilities privately. [Security Model](Security-Model.md) says how.
 
 ## Words used in this wiki
