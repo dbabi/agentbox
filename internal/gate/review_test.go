@@ -417,7 +417,7 @@ func TestMemoryPurge(t *testing.T) {
 	defer func(n int64) { memory.VacuumMax = n }(memory.VacuumMax)
 	const open = "purge_incomplete: old bytes may remain, run it again"
 	for _, again := range []string{"the call", "the sweep"} {
-		var out bytes.Buffer
+		var out journal
 		log.SetOutput(&out)
 		r := newMemRig(t)
 		f, stays := r.put(t, says("t", "a kestrel in the harbour")), r.put(t)

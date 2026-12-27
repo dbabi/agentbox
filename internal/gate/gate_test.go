@@ -227,8 +227,6 @@ func TestHiddenOps(t *testing.T) {
 	}, func(s *Server) {
 		s.Decide = func(*policy.Set, policy.Input) policy.Decision { return policy.Decision{Outcome: policy.Run} }
 	})
-	var lb strings.Builder
-	log.SetOutput(&lb)
 	defer log.SetOutput(os.Stderr)
 	hidden := 0
 	for _, o := range ops.Registry {
@@ -243,7 +241,8 @@ func TestHiddenOps(t *testing.T) {
 		{"bus.task.claim", `{"taskId":"task_01JF0000000000000000000000"}`, "FLOOR_NEVER", ""},
 		{"bus.lease.steal", `{"resource":"repo:app:main"}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.unknown_op"},
 	} {
-		lb.Reset()
+		var lb journal
+		log.SetOutput(&lb)
 		r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"`+c.method+`","params":`+c.params+`}`)
 		if r.Error == nil || r.Error.Message != c.code || c.rule != "" && !strings.Contains(lb.String(), c.rule) {
 			t.Errorf("%s: %+v, log %q, want %s by %q", c.method, r.Error, lb.String(), c.code, c.rule)
@@ -586,7 +585,7 @@ func TestDispatchFetchResult(t *testing.T) {
 func TestResultLog(t *testing.T) {
 	var stop map[string]any
 	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { stop = r; return []byte(`{"ok":true}`), nil })
-	var lb strings.Builder
+	var lb journal
 	log.SetOutput(&lb)
 	defer log.SetOutput(os.Stderr)
 	p := `{"exit":0,"output":"o\u001b","outputLen":2,"probeMs":2,"denials":[{"v":1},{"v":1}]}`
@@ -689,7 +688,7 @@ func TestProbedRebind(t *testing.T) {
 func TestCLIBelowFloor(t *testing.T) {
 	var sent []map[string]any
 	s, tk := newServer(t, func(r map[string]any) ([]byte, error) { sent = append(sent, r); return []byte(`{"ok":true}`), nil })
-	var lb strings.Builder
+	var lb journal
 	log.SetOutput(&lb)
 	defer log.SetOutput(os.Stderr)
 	bad := []string{`{"cli":"aider","version":"1.2.3"}`, `{"cli":"claude","version":"FAKE-SECRET"}`, `{"cli":"claude","version":"2.1.316\n"}`,
