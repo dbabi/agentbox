@@ -2,6 +2,7 @@ package osfloor
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"agentbox/internal/rootd/gens"
@@ -21,9 +22,12 @@ type Base struct {
 	Pkgs map[string][]Package // the installed packages by name, one for each architecture
 }
 
+// oneLine are the fields that hold words, which dpkg takes on the field's own line only.
+var oneLine = []string{"Package", "Status", "Architecture", "Version", "Essential", "Protected", "Important"}
+
 // ParseStatus reads a dpkg status file. It takes only the packages dpkg lists as installed, and refuses a file it can't
-// read whole: a line that is no field, a field twice, a Status that is not dpkg's three words, an installed package
-// without a name, an architecture and a version, each one word, or one listed twice.
+// read whole: a line that is no field, a field twice, one of oneLine that goes on in the next line, a Status that is not
+// dpkg's three words, an installed package without a name, an architecture and a version, each one word, or one listed twice.
 func ParseStatus(b []byte) (*Base, error) {
 	base := &Base{Dpkg: gens.Hash(b), Pkgs: map[string][]Package{}}
 	for _, st := range strings.Split(string(b), "\n\n") {
@@ -34,7 +38,7 @@ func ParseStatus(b []byte) (*Base, error) {
 			}
 			k, v, ok := strings.Cut(l, ":")
 			if l[0] == ' ' || l[0] == '\t' {
-				k, v, ok = last, f[last]+"\n"+l, true
+				k, v, ok = last, f[last]+"\n"+l, !slices.Contains(oneLine, last)
 			} else if _, dup := f[k]; dup {
 				ok = false
 			}
