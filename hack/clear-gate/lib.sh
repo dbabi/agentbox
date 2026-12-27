@@ -9,7 +9,7 @@ cd / # runuser keeps the working dir, and no agent can enter the admin's home
 # within SECONDS CMD...: until CMD is true, at most SECONDS
 within() { left=$(($1 * 5)); shift; until "$@"; do left=$((left-1)); [ $left -gt 0 ] || return 1; sleep 0.2; done; }
 # renew NAME [OPTION...]: a new agent NAME, in place of one that an earlier run left
-renew() { { ! $B agent list | grep -q "\"name\":\"$1\"" || $B agent remove --name "$1" >/dev/null; } && $B agent add --name "$@" >/dev/null && [ "$(taint "$(wsub "$1")")" = 0 ]; }
+renew() { { ! $B agent list | grep -q "\"name\":\"$1\",\"active\":true" || $B agent remove --name "$1" >/dev/null; } && $B agent add --name "$@" >/dev/null && [ "$(taint "$(wsub "$1")")" = 0 ]; }
 # dirty AGENT NAME TEXT: a task of AGENT taints itself, and so the workspace, writes TEXT to the file NAME there, and ends
 dirty() { t=$(tnew "$1") && [ -n "$t" ] && taintself "$1" "$t" && put "$1" "$2" "$3" && tdone "$1" "$t" && [ "$(taint "$(wsub "$1")")" = 1 ]; }
 # live AGENT TASK: TASK of AGENT has not ended, and its gate answers; over TASK: it has ended
@@ -279,10 +279,10 @@ loads() {
   within 30 systemctl is-active -q "user@$(id -u "ag-$1").service" &&
     systemd-run --user -M "ag-$1@" --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $TAR </dev/null
 }
-# reaches NAME=ADDR=PORT...: NAME answers ADDR, which goes to the stand-in at 10.0.2.2:PORT for agentbox-proxy alone, admitted by its
-# allow_private4 tuple. The git gate's gate-dns starts again with these names more
+# reaches NAME=ADDR=PORT...: NAME answers ADDR, which goes to the stand-in at 10.0.2.2:PORT for the user FOR alone (agentbox-proxy),
+# admitted by its allow_private4 tuple. The git gate's gate-dns starts again with these names more
 reaches() {
-  PU=$(id -u agentbox-proxy) && systemctl stop gg-dns.service; systemctl reset-failed gg-dns.service 2>/dev/null
+  PU=$(id -u "${FOR:-agentbox-proxy}") && systemctl stop gg-dns.service; systemctl reset-failed gg-dns.service 2>/dev/null
   names=; for r; do names="$names -a ${r%=*}"; done
   # shellcheck disable=SC2086 # one -a flag per name
   systemd-run -q --unit=gg-dns $GG/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a github.com=192.88.96.20 -a api.github.com=192.88.96.21 $names || return 1

@@ -18,6 +18,7 @@
   {"name": "m7-app-limit", "run": "hack/app-gate.sh install limit"},
   {"name": "m7-os-exec", "run": "hack/osexec-gate.sh install refused stops fallback trial room"},
   {"name": "m8-clear", "run": "hack/clear-gate.sh install review ack stale holders crash restore disk-full deps npm npm-push branches big ids"},
+  {"name": "m8-bus", "run": "hack/bus-gate.sh install chain deputy provenance taint audit-down inbox limits cancel restart grants canary ids"},
   {"name": "m7-workspace", "run": "hack/workspace-gate.sh install hold restore phone"},
   {"name": "os-apply-cycles-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup cycles"},
   {"name": "m7-v53", "run": "hack/v53-gate.sh install setup asks isolation oracle decode apps deploy"},
