@@ -31,11 +31,12 @@
 #          approver root adds, whose SSH signatures the stage makes on the box, confirms a passkey of the software
 #          authenticator (hack/phone-gate/authn). Covers B-G3.3: a tainted snapshot's restore asks on channel cli, its
 #          ntfy message has no view link, approve.sock's pending.get is not_found, and a valid assertion over its H is
-#          refused, with an ALERT phone_ineligible, the row unchanged and no INTENT. Control: a clean snapshot's
-#          restore on the same box asks cli_or_phone, its ntfy message carries its view link, the authenticator
-#          approves it as approvald would, it waits while its task runs, and it runs once the task ends.
-# Not covered: B-G3's taint.clear clause (milestone 8); an attach session's end, which retries an approved restore as
-# a task's end does (rootd's sweep also retries it each minute).
+#          refused, with an ALERT phone_ineligible, the row unchanged and no INTENT. The same once a review and a signed clear
+#          made the workspace clean, and a clean task asks for that snapshot (#910): the snapshot keeps its own taint. Control: a
+#          clean snapshot's restore on the same box asks cli_or_phone, its ntfy message carries its view link, the
+#          authenticator approves it as approvald would, it waits while its task runs, and it runs once the task ends.
+# Not covered: that such a restore taints the workspace again (hack/clear-gate.sh restore); an attach session's end, which
+# retries an approved restore as a task's end does (rootd's sweep also retries it each minute).
 # PASS/FAIL lines go to .vm/workspace-gate.txt, command output to .vm/workspace-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -280,6 +281,8 @@ for t in $TO $TR $TN; do \$B task stop --task \$t >/dev/null; done; \$B audit ve
 EOF
   ;;
 phone)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  [ -n "${K:-}" ] || { K=$(mktemp -d /tmp/agentbox-workspace.XXXXXX); trap 'rm -rf "${K:?}"' EXIT; }
   up
   CHECKED=1
   copylib
@@ -310,6 +313,21 @@ GU=wu-$(date +%s) && echo $GU > $G/gu.name && rm -rf $KD $G/gu $G/gu.pub && inst
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
 
+  # laptop_only ID: the waiting restore ID of agent pt, which asked after TN and TM, can't be approved from the phone
+  laptop_only() {
+    pcheck "  ... its ntfy message has no view link" <<EOF
+for i in \$(seq 30); do ntfy_msgs $TN "agentbox: ask from pt" | grep -qF $1 && break; sleep 1; done; ntfy_msgs $TN "agentbox: ask from pt" | tee \$G/pt.ntfy
+  grep -F $1 \$G/pt.ntfy | grep -q '^- '
+EOF
+    pcheck "  ... approve.sock's pending.get of it is not_found, and a valid assertion over its H is refused, the row unchanged, with no INTENT" <<EOF
+printf '{"op":"pending.get","id":"%s"}\n' $1 > \$G/pg3 && [ "\$(approve \$G/pg3)" = '{"ok":false,"reason":"not_found"}' ] && b=\$(prow $1) && echo "row \$b" &&
+  [ "\$b" = "pending - - 0" ] && [ "\$(assert -key \$KD/u1 -h "\$(h $1)" -box \$BOX $1)" = '{"ok":false,"reason":"refused"}' ] && [ "\$(prow $1)" = "\$b" ] && [ "\$(intents $1)" = 0 ]
+EOF
+    pcheck "  ... with an ALERT phone_ineligible" <<EOF
+for i in \$(seq 40); do [ "\$(asum $TM phone_ineligible)" -ge 1 ] && break; sleep 5; done; [ "\$(asum $TM phone_ineligible)" -ge 1 ]
+EOF
+  }
+
   # --- B-G3.3: a phone approval of a tainted restore is refused ---
   P1=$(box "tnew pt") || :
   SP=$(box "taintself pt $P1 && put pt a one && snap pt $P1") || :
@@ -319,17 +337,22 @@ EOF
   pcheck "B-G3.3: a tainted task snapshots its workspace, recorded tainted; its restore asks on channel cli, snapshotTaint 1" <<EOF
 cat \$G/restore.out; [ -n "$SP" ] && [ "\$(taint snap:$SP)" = 1 ] && [ -n "$R3" ] && [ "\$(chan \$G/restore.out)" = cli ] && [ "\$(bnd $R3 snapshotTaint)" = 1 ]
 EOF
-  pcheck "  ... its ntfy message has no view link" <<EOF
-for i in \$(seq 30); do ntfy_msgs $TN "agentbox: ask from pt" | grep -qF $R3 && break; sleep 1; done; ntfy_msgs $TN "agentbox: ask from pt" | tee \$G/pt.ntfy
-  grep -F $R3 \$G/pt.ntfy | grep -q '^- '
+  laptop_only "$R3"
+
+  # --- the same after a clear (#910): only the snapshot is tainted now ---
+  WP=$(box "wsub pt") || :
+  R5=$(box "tdone pt $P1 && runuser -u boxadmin -- \$B taint review pt </dev/null | sed -n 's/^pending \(pnd_[0-9A-Z]*\), expires .*/\1/p'") || :
+  sign "$R5"
+  hcheck "a clear: the task ends, a review of pt makes a pending clear, and the Mac's signature approves it" approved "$(submit "$R5")"
+  vcheck "  ... and $WP is clean, while the snapshot is still tainted" <<EOF
+waits $R5 executed && [ "\$(taint $WP) \$(taint snap:$SP)" = "0 1" ]
 EOF
-  pcheck "  ... approve.sock's pending.get of it is not_found, and a valid assertion over its H is refused, the row unchanged, with no INTENT" <<EOF
-printf '{"op":"pending.get","id":"%s"}\n' $R3 > \$G/pg3 && [ "\$(approve \$G/pg3)" = '{"ok":false,"reason":"not_found"}' ] && b=\$(prow $R3) && echo "row \$b" &&
-  [ "\$b" = "pending - - 0" ] && [ "\$(assert -key \$KD/u1 -h "\$(h $R3)" -box \$BOX $R3)" = '{"ok":false,"reason":"refused"}' ] && [ "\$(prow $R3)" = "\$b" ] && [ "\$(intents $R3)" = 0 ]
+  P3=$(box "tnew pt") TM=$(box 'echo $(($(date +%s) * 1000))') TN=$(box 'date +%s') || :
+  R6=$(box "restore pt $P3 $SP") || :
+  pcheck "after a clear: a clean task's restore of that snapshot asks on channel cli, snapshotTaint 1" <<EOF
+cat \$G/restore.out; [ -n "$R6" ] && [ "\$(taint task:$P3) \$(taint $WP)" = "0 0" ] && [ "\$(chan \$G/restore.out)" = cli ] && [ "\$(bnd $R6 snapshotTaint)" = 1 ]
 EOF
-  pcheck "  ... with an ALERT phone_ineligible" <<EOF
-for i in \$(seq 40); do [ "\$(asum $TM phone_ineligible)" -ge 1 ] && break; sleep 5; done; [ "\$(asum $TM phone_ineligible)" -ge 1 ]
-EOF
+  laptop_only "$R6"
 
   # --- control: a clean snapshot's restore, approved through the phone stand-in on the same box, runs ---
   P2=$(box "tnew pc") || :
@@ -349,7 +372,7 @@ EOF
 tdone pc $P2 && waits $R4 executed 90 && [ ! -e \$WS/pc/b ] && [ "\$(intent $R4 signer)" = "\"\$(cat \$G/gu.name):pk:\$(credhash \$(cat \$G/r1))\"" ]
 EOF
   vcheck "phone: the tasks stop; the audit chain verifies; no unit failed" <<EOF
-\$B task stop --task $P1 >/dev/null; \$B audit verify && [ -z "\$(systemctl --failed --no-legend --plain)" ]
+\$B task stop --task $P3 >/dev/null; \$B audit verify && [ -z "\$(systemctl --failed --no-legend --plain)" ]
 EOF
   ;;
 *) die "unknown stage $s (install, release, hold, restore, phone)" ;;
