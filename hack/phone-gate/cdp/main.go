@@ -485,7 +485,7 @@ func (b *browser) end() error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("Chrome's processes did not end")
+	return errors.New("some of the browser's processes did not end")
 }
 
 // renderReply prints render.Single's lines for the P of a pending.get reply.
