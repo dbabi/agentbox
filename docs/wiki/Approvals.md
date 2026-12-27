@@ -334,7 +334,7 @@ to purge:   agentbox memory purge --id fact_01KD...
 ```
 
 What the agent wrote stands between the two `==` lines, indented and in quotes. Every line at the left edge is the box's own.
-A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`.
+A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. In the list, a `!` stands before a title that has one.
 
 Read the text as you would read a message from a stranger. After a release, agents find it whenever a search matches its words.
 
