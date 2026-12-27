@@ -504,7 +504,7 @@ EOF
 is none "\$(all cn $T4)" && [ "\$(taint task:$T4) \$(taint $W) \$(readintents $T4)" = "0 0 0" ] && finds cn $T4 > /dev/null && cp \$G/finds.out \$G/before
 EOF
   vcheck "  ... the person's list counts the three notes of ended epochs, and has none that waits" <<'EOF'
-$B memory review </dev/null > $G/list; is "no fact waits for a review
+$B memory review </dev/null | sed -e ':a' -e '$!N' -e 's/\n  | //' -e ta -e P -e D > $G/list; is "no fact waits for a review
 3 notes of ended epochs need nothing and go within 30 days: agentbox memory review --all shows them" "$(cat $G/list)"
 EOF
   P=$(box "release one") || :
