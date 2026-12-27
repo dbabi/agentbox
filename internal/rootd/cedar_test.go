@@ -597,7 +597,9 @@ func TestCedarBudgetLeft(t *testing.T) {
 	if got := left(ids.New(ids.Task)); got != `false "task_ended"` {
 		t.Errorf("no live row: %s", got)
 	}
+	mu.Lock()
 	asked = nil
+	mu.Unlock()
 	for _, c := range []struct{ chain, want, asks string }{
 		{`["human:ann","agent:claude","agent:codex","agent:helper"]`, "true 1992", "[claude " + trace + "]"},
 		{`["agent:codex","agent:claude"]`, "true 1992", "[codex " + trace + "]"},

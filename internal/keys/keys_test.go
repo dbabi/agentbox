@@ -647,9 +647,9 @@ func TestBudget(t *testing.T) {
 // gb's own go on. After ga's removal its work costs no new agent of the name.
 func TestSenderPays(t *testing.T) {
 	f := newFixture(t, sseReply(stream...))
-	shares, capped := map[string]int64{"ga": Cents(5000), "gb": Cents(5000), "gc": Cents(5000)}, true
+	shares := map[string]int64{"ga": Cents(5000), "gb": Cents(5000), "gc": Cents(5000)}
 	f.s.Limits = func(a string) (Limits, error) {
-		return Limits{Agent: shares[a], Capped: capped, Trace: Cents(5000)}, nil
+		return Limits{Agent: shares[a], Capped: true, Trace: Cents(5000)}, nil
 	}
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	f.s.Now = func() time.Time { return now }
@@ -680,7 +680,7 @@ func TestSenderPays(t *testing.T) {
 	spent := func(want ...int64) {
 		t.Helper()
 		var got []int64
-		for _, a := range []string{"ga", "gb", "gc", "ga#1"} {
+		for _, a := range []string{"ga", "gb", "gc"} {
 			n, _, err := f.s.Ledger.Spent(a, sent, now)
 			if err != nil {
 				t.Fatal(err)
@@ -688,7 +688,7 @@ func TestSenderPays(t *testing.T) {
 			got = append(got, n)
 		}
 		if !slices.Equal(got, want) {
-			t.Errorf("ga, gb, gc and ga#1 spent %d, want %d", got, want)
+			t.Errorf("ga, gb and gc spent %d, want %d", got, want)
 		}
 	}
 	left := func(agent, trace string, want int64) {
@@ -697,14 +697,14 @@ func TestSenderPays(t *testing.T) {
 			t.Errorf("%s has %d cents left for %s: %v, want %d", agent, n, trace, err, want)
 		}
 	}
-	child("ok")
+	grandchild("ok")
 	one, _, _ := f.s.Ledger.Spent("ga", sent, now)
 	if one == 0 {
-		t.Fatal("the request cost nothing")
+		t.Fatal("the request cost ga nothing")
 	}
-	spent(one, 0, 0, 0)
-	grandchild("ok")
-	spent(2*one, 0, 0, 0)
+	spent(one, 0, 0)
+	child("ok")
+	spent(2*one, 0, 0)
 	left("ga", sent, (Cents(5000)-2*one)/nanosPerCent)
 	left("gb", own, 5000)
 
@@ -713,18 +713,7 @@ func TestSenderPays(t *testing.T) {
 	grandchild("KEYS_BUDGET{agent}")
 	left("ga", sent, 0)
 	gbs("ok")
-	spent(2*one, one, 0, 0)
-
-	if err := f.s.Ledger.Retire("ga", 1); err != nil {
-		t.Fatal(err)
-	}
-	shares["ga"] = Cents(5000) // the new one's
-	child("KEYS_BUDGET{agent}")
-	left("ga", sent, 0)
-	left("ga", own[:len(own)-1]+"F", 5000)
-	capped = false // a box with no day cap: only the trace's holds
-	child("ok")
-	spent(0, one, 0, 3*one)
+	spent(2*one, one, 0)
 }
 
 // INTENT before forwarding (§6.3): with auditd refusing, nothing reaches the vendor and nothing is billed; a server

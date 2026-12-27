@@ -352,6 +352,7 @@ Each service runs as its own Linux user, with only the access it needs.
   A few million files, or many large ones, can also take the credential scan before a task longer than its 45 seconds.
   Then the agent's tasks are refused, and the refusal says how to find what takes the most.
 - `agentbox agent remove` deletes the account and moves its data to an archive. It refuses while the workspace holds a nested subvolume.
+  The agent's tasks end, and so does the work that they sent to other agents.
   The agent's copy of the task image is no data of its own: it goes, and frees its 2.3 GB.
   An image that you [added packages to](#adding-packages-to-an-agents-image) goes too.
   The archive also gets the agent's own allowlist and its private module paths (`agentbox goprivate set`), and the git service moves the agent's repos aside.
@@ -360,7 +361,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
-  It is refused while the git service can't move a removed agent's repos aside.
+  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended.
 
 ### One container per task
 
