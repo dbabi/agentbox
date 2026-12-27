@@ -1495,7 +1495,8 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 
 - A fact has a title, a body of at most 16 KiB, and a scope: `agent/<name>` or `project/<p>`.
 - A fact is active when an untainted task writes it to its own agent's scope, policy allows the write, and the audit service has recorded it.
-- Every other write that is stored goes into quarantine, where no task can read it: one by a tainted task, one to a project or to another agent, and one that policy would ask a human about.
+  A tainted task can leave [notes for its own agent](#notes-of-a-tainted-task) too, while its workspace is tainted.
+- Every other write that is stored goes into quarantine, where no task can read it: one to a project or to another agent, and one that policy would ask a human about.
   The task gets `MEMORY_QUARANTINED`, and no human gets a question. You [look at them](Approvals.md#look-at-a-fact) when you want to.
 - A write over a limit stores nothing, and neither does one that your policy forbids.
 - A fact expires after 180 days, unless the task gives another time, up to 10 years.
@@ -1504,21 +1505,33 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   A fact counts until the box deletes it, also one in quarantine.
   Facts from work that another agent sent count apart, for each agent that sends it.
 
+### Notes of a tainted task
+
+Almost everything that a tainted task asks for needs your signature. A note for its own agent doesn't, because only tasks that are tainted already can read it. The task gets `bound: true` with the note's id: the note is bound to the tainted workspace.
+
+- Only a task in the same workspace can read the note, or hide it. It needs no release, and it taints nobody anew.
+- A clear or a restore of the workspace ends that at once and for good. The note goes into quarantine.
+- At most 50 notes can be bound to a workspace at a time, also counting those that a task has hidden. A workspace that has been tainted for over 7 days takes no more.
+  Any further note goes into quarantine, as every other one does. You can change the two limits in the box's `budgets.toml`: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
+- A task whose own workspace is clean can't leave such a note, also if another agent's tainted task sent it.
+
+`ask.status` shows a task `workspaceBound: true` while its notes are bound. A planted note could mislead the agent's next tasks until you clear the workspace. If you want to see each note first, [one line in your policy](Approvals.md#look-at-each-note-of-a-tainted-task-first) does that.
+
 ### Finding a fact
 
 - With `memory.read` a task reads its own agent's scope or a project. Another agent's scope is refused.
 - A search finds whole words only. English endings don't matter: `restart` finds `restarted`.
   It finds no part of a word, and no other word that means the same, because there are no embeddings (planned for v2).
 - The best match comes first. With no search words, the newest facts come first.
-- A reply holds at most 20 facts and 64 KiB of text. It says when there are more.
+- A reply holds at most 20 facts, another 20 that are bound to the workspace, and 64 KiB of text in all. It says when there are more.
 - A tainted fact stays tainted after you release it. An untainted task gets it only if it asks for such facts. The task and its workspace are then tainted before the text arrives.
 
 ### Hiding and deleting a fact
 
-- `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope that it can read.
+- `memory.forget` hides a fact. An untainted task can hide the facts of its own agent's scope that it can read. A tainted one can hide only those that are bound to its workspace.
   A forget that policy forbids, or would ask a human about, is refused.
 - You can hide any fact with a [reject](Approvals.md#reject-a-fact), and delete its text at once with a [purge](Approvals.md#purge-a-fact).
-- Once a day, the box deletes the facts that were hidden, expired or went into quarantine more than 30 days ago.
+- Once a day, the box deletes the facts that were hidden, expired or went into quarantine more than 30 days ago. It keeps a bound one at least until its workspace is cleared or restored.
   It deletes nothing in its first day. It also waits a day if its clock went back, or if more than two days passed since the last cleanup.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
   A new agent with the same name starts with an empty scope.
@@ -1526,16 +1539,14 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 
 ### Where the facts are
 
-- `/var/lib/agentbox/memory/memory.db` is never mounted into a task or a session. Agents reach it only through `memory.write`, `memory.read` and `memory.forget`.
+- `/var/lib/agentbox/memory/memory.db` is never mounted into a task or a session. Tasks reach it only through `memory.write`, `memory.read` and `memory.forget`. An interactive session can't reach it at all.
 - `memory.db` has no encryption of its own. In the modes `tpm2` and `tpm2+tang` it lies on the encrypted disk. In the mode `none`, anyone who holds the disk can read it.
 - The audit log has only the length and the hash of a title and a body.
 - With the audit service down, no task reads or hides a fact, and each new one goes into quarantine. You can still look at the facts, but every decision about one fails.
 
 ### Planned
 
-- A tainted task can store notes for later tasks in the same tainted workspace (issue #961): at most 50, within 7 days of the taint.
-  Tasks can read them until the workspace's taint is cleared or the workspace is restored. Then they go into quarantine.
-- An interactive session can store notes too, always into quarantine (issue #961).
+- The review of a tainted workspace lists the notes that are bound to it, and the box tells you once a day about new ones (issue #963).
 
 ## Audit
 
