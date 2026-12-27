@@ -541,6 +541,14 @@ func TestRemoteURL(t *testing.T) {
 			t.Errorf("%s: in the namespace", r)
 		}
 	}
+	// a name in the namespace is one that git takes, or the branch would be refused only after the hook had recorded its commits
+	for _, tail := range []string{"a/.b", "a/b/.c/d", ".a", "a/.", "a/./b", "a.lock/b", "a/b.lock", "a.lock", "a./b", "a.", "a.locks/b", "a.b/c.d", "-a", "a/-b", "a--b", "_a/_b", "a.lock.b"} {
+		_, err := gitTry(".", nil, "check-ref-format", Namespace("claude")+tail)
+		b, base := Branch(tail)
+		if in := InNamespace("claude", Namespace("claude")+tail); in && err != nil || in != (err == nil && tail[0] != '-') || base != in || b != tail {
+			t.Errorf("%s: in the namespace %v, a base branch %v, and git says %v", tail, in, base, err)
+		}
+	}
 }
 
 func TestStore(t *testing.T) {
@@ -712,7 +720,7 @@ func TestMergeSwapFails(t *testing.T) {
 	next := commit(t, w, "b.txt", "b\n")
 	gitIn(t, w, "push", "-q", bare, "HEAD:refs/heads/agent/claude/x")
 	gitIn(t, bare, "update-ref", "refs/heads/main", src)
-	b.s.clearLocks(bare) // as an earlier push did: the first since the service's start clears an older lock (#829)
+	b.s.clearStale(bare) // as an earlier push did: the first since the service's start clears an older lock (#829)
 	lock := filepath.Join(bare, "refs", "heads", "main.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)

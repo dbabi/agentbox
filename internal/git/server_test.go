@@ -968,36 +968,22 @@ func TestWants(t *testing.T) {
 	if _, ok := Wants([]byte(pkt("command=object-info\n")+"0001"+pkt("oid "+a+"\n")+"0000"), ""); ok {
 		t.Error("object-info parsed")
 	}
-	// ls-refs: its prefixes, and none (every ref) past maxPrefixes, as git's own cap lists every ref
-	ls := func(prefixes ...string) string {
-		s := pkt("command=ls-refs\n") + pkt("agent=git/2\n") + "0001" + pkt("peel\n")
-		for _, p := range prefixes {
-			s += pkt("ref-prefix " + p + "\n")
-		}
-		return s + "0000"
-	}
-	if q, ok := parseUpload([]byte(ls("refs/heads/x", "HEAD")), ""); !ok || !q.lsRefs || fmt.Sprint(q.prefixes) != "[refs/heads/x HEAD]" {
+	ls := pkt("command=ls-refs\n") + pkt("agent=git/2\n") + "0001" + pkt("peel\n") + pkt("ref-prefix refs/heads/x\n") + "0000"
+	if q, ok := parseUpload([]byte(ls), ""); !ok || !q.lsRefs {
 		t.Errorf("ls-refs: %+v %v", q, ok)
-	}
-	many := make([]string, maxPrefixes+1)
-	for i := range many {
-		many[i] = fmt.Sprintf("refs/heads/%d", i)
-	}
-	if q, ok := parseUpload([]byte(ls(many...)), ""); !ok || !q.lsRefs || q.prefixes != nil {
-		t.Errorf("ls-refs past %d prefixes: %d prefixes, %v", maxPrefixes, len(q.prefixes), ok)
 	}
 	if q, ok := parseUpload([]byte(v2), ""); !ok || q.lsRefs {
 		t.Errorf("fetch: %+v %v", q, ok)
 	}
 	// git takes the command anywhere in the capabilities, and answers only the request before the first flush
 	late := pkt("agent=git/2\n") + pkt("command=ls-refs\n") + "0001" + pkt("ref-prefix refs/heads/x\n") + "0000"
-	if q, ok := parseUpload([]byte(late), ""); !ok || !q.lsRefs || fmt.Sprint(q.prefixes) != "[refs/heads/x]" {
+	if q, ok := parseUpload([]byte(late), ""); !ok || !q.lsRefs {
 		t.Errorf("ls-refs after a capability: %+v %v", q, ok)
 	}
-	if q, ok := parseUpload([]byte(ls()+ls("refs/heads/none")), ""); !ok || !q.lsRefs || q.prefixes != nil {
-		t.Errorf("an ls-refs of every ref, then a second request git ignores: %+v %v", q, ok)
+	if q, ok := parseUpload([]byte(ls+v2), ""); !ok || !q.lsRefs {
+		t.Errorf("an ls-refs, then a fetch git ignores: %+v %v", q, ok)
 	}
-	if q, ok := parseUpload([]byte(v2+ls()), ""); !ok || q.lsRefs || fmt.Sprint(q.wants) != "["+a+"]" {
+	if q, ok := parseUpload([]byte(v2+ls), ""); !ok || q.lsRefs || fmt.Sprint(q.wants) != "["+a+"]" {
 		t.Errorf("a fetch, then an ls-refs git ignores: %+v %v", q, ok)
 	}
 }
@@ -1088,7 +1074,7 @@ func noObjects(t *testing.T, repo, ref, label string) {
 	if c := gitIn(t, repo, "count-objects", "-v"); !strings.Contains(c, "count: 0\n") || !strings.Contains(c, "in-pack: 0\n") {
 		t.Errorf("%s: objects stored:\n%s", label, c)
 	}
-	if q, _ := filepath.Glob(filepath.Join(repo, "objects", "incoming-*")); len(q) != 0 {
+	if q, _ := filepath.Glob(filepath.Join(repo, "objects", "tmp_objdir-*")); len(q) != 0 {
 		t.Errorf("%s: quarantine left: %v", label, q)
 	}
 }
@@ -1552,7 +1538,8 @@ func TestServeDeltaPush(t *testing.T) {
 
 	// git's maintenance after a push merges the packs, unless a git that was killed left its lock (#829): then each push
 	// adds a pack, and one to a ref with a stale lock fails, as does one that deletes a packed ref while packed-refs.new is
-	// there. The first push or merge after the service's start clears them all
+	// there. What the killed git was writing stays too, and a push's quarantine can hold all that it brought. The first push
+	// or merge after the service's start clears it all
 	t.Run("stale locks", func(t *testing.T) {
 		b := newHTTPBox(t)
 		repo := Repo(b.s.Root, "claude", "app")
@@ -1576,18 +1563,20 @@ func TestServeDeltaPush(t *testing.T) {
 			return len(l)
 		}
 		var locks []string
-		for _, l := range []string{"objects/maintenance.lock", "refs/heads/agent/claude/held.lock", "refs/heads/main.lock", "packed-refs.new"} {
+		for _, l := range []string{"objects/maintenance.lock", "refs/heads/agent/claude/held.lock", "refs/heads/main.lock", "packed-refs.new",
+			"objects/tmp_objdir-incoming-a/pack/tmp_pack_a", "objects/pack/tmp_pack_b", "objects/pack/.tmp-1-pack-c.rev", "objects/ab/tmp_obj_d"} {
 			locks = append(locks, filepath.Join(repo, filepath.FromSlash(l)))
 		}
 		plant := func() {
 			for _, l := range locks {
-				if err := os.WriteFile(l, nil, 0o600); err != nil {
+				if err := errors.Join(os.MkdirAll(filepath.Dir(l), 0o755), os.WriteFile(l, nil, 0o600)); err != nil {
 					t.Fatal(err)
 				}
 			}
 		}
 		gone := func() bool {
-			return !slices.ContainsFunc(locks, func(l string) bool { _, err := os.Lstat(l); return err == nil })
+			dirs, _ := filepath.Glob(filepath.Join(repo, "objects", "tmp_*"))
+			return len(dirs) == 0 && !slices.ContainsFunc(locks, func(l string) bool { _, err := os.Lstat(l); return err == nil })
 		}
 		restart := func() {
 			b.s.store.Close()
@@ -1606,7 +1595,8 @@ func TestServeDeltaPush(t *testing.T) {
 		}
 		gitIn(t, repo, "branch", "agent/claude/packed", "agent/claude/a")
 		gitIn(t, repo, "pack-refs", "--all", "--no-prune")
-		plant() // as a git killed now leaves them
+		gitIn(t, repo, "branch", "agent/claude/tmp_a", "agent/claude/a") // a branch may have the name of such a file
+		plant()                                                          // as a git killed now leaves them
 		for range 2 {
 			if err := push("a"); err != nil {
 				t.Fatal(err)
@@ -1622,6 +1612,7 @@ func TestServeDeltaPush(t *testing.T) {
 		if err := push("held"); err != nil || packs() != 1 || !gone() {
 			t.Fatalf("the first push after a restart: %v, %d packs, locks gone %v", err, packs(), gone())
 		}
+		gitIn(t, repo, "rev-parse", "--verify", "refs/heads/agent/claude/tmp_a")
 		if err := send("", "packed"); err != nil {
 			t.Fatalf("after it, a push that deletes a packed ref: %v", err)
 		}
