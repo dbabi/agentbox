@@ -639,6 +639,10 @@ func TestGo(t *testing.T) {
 		{"a deleted module, and a new one below its directory", base.with(files{"go.sum": ofM["go.sum"]}), vendored(inM, "").with(ofSub, files{m: gone}),
 			"new, 2 added (new code, same as the cached zip): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: vendor/example.com/m/sub/more.go " + sub + "\n" +
 				"routine, 1 deleted (removed): " + isM + "\n"},
+		{"deleted files of a module that nothing names any more, and a new module in their directory", base.with(vendored(m1, "sub"), both, files{"go.sum": ofM["go.sum"]}),
+			ofSub.with(files{sub: gone, "vendor/example.com/m/sub/more.go": gone, "vendor/example.com/m/sub/new.go": "package sub"}),
+			"drift, 2 deleted (files changed, same version): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n" +
+				"new, 1 added (new code): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: vendor/example.com/m/sub/new.go\n"},
 		{"a deleted vendor/", base, files{m: gone, "vendor/modules.txt": gone}, "routine, 1 deleted (removed): " + isM + "\n"},
 		{"a deleted directory of a module that changed its version", base.with(vendored(m1, "sub"), both), next.with(files{sub: gone, "vendor/example.com/m/sub/more.go": gone}),
 			"changed, 1 changed, 2 deleted (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
