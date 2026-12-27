@@ -425,8 +425,9 @@ func (s *Server) settleFacts() error {
 }
 
 // sendResults sends the RESULT of each op that no longer runs and still has its row, the oldest first, and before it the
-// INTENT if the row holds one. Keep calls it at the start and every 10 s. A handler that leaves an INTENT in its row
-// (bus.task.cancel, #957) starts it once more when it has committed.
+// INTENT if the row holds one. Keep calls it at the start and every 10 s, and nothing else does: sendResult counts on that
+// time between two rounds. A handler that leaves an INTENT in its row (bus.task.cancel, #957) sends that row alone when it has
+// committed.
 func (s *Server) sendResults() {
 	s.resultsMu.Lock() // two rounds at a time would only send each record twice
 	defer s.resultsMu.Unlock()

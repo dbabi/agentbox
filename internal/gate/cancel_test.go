@@ -266,6 +266,7 @@ func TestEveryEnd(t *testing.T) {
 		list.Tasks = append(list.Tasks, b.known[tk.id])
 	}
 	line, _ := json.Marshal(list)
+	eventually(t, "the records of the cancel", func() bool { return len(opRows(t, b.s)) == 0 })
 	for _, tk := range []*task{a, beside, p, c} {
 		b.s.revoke(tk.id) // the old agentboxd is gone
 	}
@@ -299,6 +300,48 @@ func TestCancelNamed(t *testing.T) {
 	}
 	if r := b.cancel(a, p.id); said(r) != "ok" || end(row(t, b.s, p.id)) != "canceled " || end(row(t, b.s, c.id)) != "failed deadline" {
 		t.Errorf("the cancel of its parent: %s, the parent is %q and the child %q", said(r), end(row(t, b.s, p.id)), end(row(t, b.s, c.id)))
+	}
+}
+
+// #957: a task that has ended cancels nothing any more: one whose row is final and that rootd hasn't stopped yet, one whose row
+// ends while its cancel waits for the database's one writer, and one that a revoke has reached, also before its row has that end.
+// The task that they name was sent by another task of their agent, so it isn't below them.
+func TestCancelByEnded(t *testing.T) {
+	b := newBusRig(t, func(b *busRig) {
+		b.onStop = func(*busRig, map[string]any) (string, bool) { return `{"ok":false,"reason":"stopping"}`, true } // it still runs
+	})
+	a := b.human("claude")
+	done, late, revoked, y := b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", "")
+	c := b.child(y, "gemini", "")
+	b.update(done, done.id, "COMPLETED", "")
+	view := b.s.TaintGet
+	b.s.TaintGet = func(holder string) ([]byte, error) { // the call is past the check that its task is live
+		switch holder {
+		case "task:" + revoked.id:
+			b.s.revoke(revoked.id)
+		case "task:" + late.id:
+			held := make(chan struct{})
+			go b.s.write(func(tx *sql.Tx) error {
+				close(held)
+				time.Sleep(50 * time.Millisecond) // a cancel that reads the row before its turn to write finds it open
+				_, err := b.s.end(tx, late.id, bus.Completed, "")
+				return err
+			})
+			<-held
+		}
+		return view(holder)
+	}
+	before := row(t, b.s, c.id)
+	for name, by := range map[string]*task{"a completed one": done, "one that completes": late, "a revoked one": revoked} {
+		if r := b.cancel(by, c.id); said(r) != "TASK_ENDED gate" {
+			t.Errorf("the cancel by %s: %s", name, said(r))
+		}
+	}
+	if r := row(t, b.s, c.id); !reflect.DeepEqual(r, before) || len(b.sent.stops(c.id)) != 0 || row(t, b.s, revoked.id).Ended != 0 {
+		t.Errorf("the task is %+v, and it was %+v; rootd got the stops %v", r, before, b.sent.stops(c.id))
+	}
+	if r := b.cancel(y, c.id); said(r) != "ok" {
+		t.Errorf("the cancel by the task that sent it: %s", said(r))
 	}
 }
 
@@ -481,7 +524,7 @@ func TestCancelStopRestart(t *testing.T) {
 	if r := b.cancel(a, x.id); said(r) != "ok" {
 		t.Fatalf("the cancel: %s", said(r))
 	}
-	eventually(t, "the first stop", func() bool { return b.sent.count() > 0 && len(b.sent.stops(x.id)) == 1 })
+	eventually(t, "the first stop, and both records", func() bool { return len(b.sent.stops(x.id)) == 1 && len(opRows(t, b.s)) == 0 })
 	line, _ := json.Marshal(map[string]any{"ok": true, "tasks": []reg{b.known[a.id], b.known[x.id], b.known[c.id]}})
 	for _, tk := range []*task{a, x, c} {
 		b.s.revoke(tk.id) // the old agentboxd is gone
@@ -511,6 +554,26 @@ func TestCancelStopRestart(t *testing.T) {
 	}
 }
 
+// #957: a cancel sends its own two records at once, and no other op's. The row of an op goes once auditd has said in two rounds
+// that it has no INTENT of it, and these must stay 10 s apart: the INTENT may still wait on auditd's socket.
+func TestCancelOwnRecords(t *testing.T) {
+	b := newBusRig(t)
+	a := b.human("claude")
+	late := bus.OwnOp{ID: ids.New(ids.Op), Name: "bus.task.update", Task: a.id, Done: true}
+	if err := b.s.write(func(tx *sql.Tx) error { return bus.PutOp(tx, late) }); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		x := b.child(a, "codex", "")
+		op, _ := b.cancel(a, x.id).Result["opId"].(string)
+		eventually(t, "both records of a cancel", func() bool { return b.l.record(t, op) == "1 [executed]" })
+	}
+	eventually(t, "the rows of the cancels go", func() bool { return len(opRows(t, b.s)) < 2 })
+	if rows := opRows(t, b.s); !slices.Equal(rows, []string{late.ID}) {
+		t.Errorf("after three cancels the rows are %v, want that of the other op, %s", rows, late.ID)
+	}
+}
+
 // #957: a cancel waits for no auditd. Its INTENT and its RESULT wait in the row instead, also over a restart, and go out
 // within 10 s of auditd being back. A taint epoch that moved after the cancel's view doesn't hold them up at all.
 func TestCancelNoAudit(t *testing.T) {
@@ -519,7 +582,7 @@ func TestCancelNoAudit(t *testing.T) {
 		"it never answers": func(back chan struct{}) error {
 			select {
 			case <-back: // its connection ends
-			case <-time.After(5 * time.Second): // audit.Send waits 10, but a round that waits for the last one's lock stops the bubble's clock
+			case <-time.After(10 * time.Second): // as audit.Send
 			}
 			return errors.New("audit: no reply: i/o timeout")
 		},

@@ -1965,7 +1965,7 @@ func TestBusOutcomes(t *testing.T) {
 		"bus.task.get": {"ok result{task}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "AUDIT_UNAVAILABLE gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
 		"bus.task.update": {"ok result{state}", "INVALID_ARGS gate", "NOT_FOUND_OR_NOT_OWNED cedar", "TASK_ENDED gate", "EXFIL_CANARY gate", "CAP_REACHED{bus_messages} gate", "CAP_REACHED{artifacts} gate",
 			"AUDIT_UNAVAILABLE gate", "BROKER_UNAVAILABLE{gate} forwarder", "DENIED_POLICY cedar"},
-		"bus.task.cancel": {"ok result{state}", "NOT_FOUND_OR_NOT_OWNED cedar", "BUS_REFUSED{not_cancelable} gate", "BROKER_UNAVAILABLE{gate} forwarder"},
+		"bus.task.cancel": {"ok result{state}", "NOT_FOUND_OR_NOT_OWNED cedar", "BUS_REFUSED{not_cancelable} gate", "TASK_ENDED gate", "BROKER_UNAVAILABLE{gate} forwarder"},
 	} {
 		for _, o := range outcomes {
 			if !bytes.Contains(golden, []byte("\n"+op+" "+o+"\n")) {

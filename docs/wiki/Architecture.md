@@ -1412,7 +1412,7 @@ An agent can end a task that it sent, with `bus.task.cancel` and the task's ID.
 - **What a canceled task still says or prints doesn't count.** Its open asks for approval are denied.
 - **It works while the audit service is down.** The audit log gets the record when the service is back.
 
-A task that has ended can't be canceled, so the second cancel of a task is refused.
+A task that has ended can't be canceled, so the second cancel of a task is refused. Nor can it cancel another task.
 
 ### Taint on the bus
 

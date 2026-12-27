@@ -421,7 +421,8 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 // busCancel is bus.task.cancel. The task's row ends, and each open one below it, and only then does rootd stop the task and
 // what runs below it: a child that hasn't started has only its row, and what a task says after its cancel no longer counts. A
 // cancel only takes rights away, so it waits for nobody. rootd gets the stop until it has it (stopTask). The INTENT is
-// written with the rows and goes out until auditd has it (sendResults), with no taint epochs: they would be old by then.
+// written with the rows and goes out until auditd has it (sendResults), with no taint epochs: they would be old by then. A
+// caller that has ended since, or that a revoke has reached, cancels nothing: it may run until rootd has stopped it.
 func busCancel(c *ownCall) (any, *ops.Denial) {
 	s, t := c.s, c.t
 	row, _ := c.item.(*bus.Task)
@@ -434,7 +435,14 @@ func busCancel(c *ownCall) (any, *ops.Denial) {
 	op := bus.OwnOp{ID: ids.New(ids.Op), Name: c.o.Name, Task: t.id, Done: true}
 	op.Intent, _ = json.Marshal(c.intent(op.ID, c.args, map[string]int64{}))
 	var ended int
-	err := s.write(func(tx *sql.Tx) (err error) {
+	err := s.write(func(tx *sql.Tx) error {
+		me, err := bus.Head(tx, t.id)
+		if err != nil {
+			return err
+		}
+		if c.ctx.Err() != nil || me.Ended != 0 {
+			return bus.ErrEnded
+		}
 		if ended, err = s.end(tx, row.ID, bus.Canceled, ""); err != nil {
 			return err
 		}
@@ -443,16 +451,22 @@ func busCancel(c *ownCall) (any, *ops.Denial) {
 		}
 		return bus.PutOp(tx, op)
 	})
-	if errors.Is(err, errRefused) {
+	switch {
+	case errors.Is(err, bus.ErrEnded):
+		return nil, c.deny(ops.TaskEnded)
+	case errors.Is(err, errRefused):
 		return nil, c.busRefused("not_cancelable")
-	}
-	if err != nil {
+	case err != nil:
 		return nil, c.noStore(op.ID, err)
 	}
 	c.opID = op.ID
 	log.Printf("task %s canceled by task %s (agent %s), and %d below it: %s", row.ID, t.id, t.agent, ended-1, op.ID)
 	go s.stopTask(row.ID, bus.Canceled)
-	go s.sendResults()
+	go func() { // this row alone (sendResults)
+		if err := s.sendRow(op.ID); err != nil {
+			log.Printf("the records of op %s wait: %v", op.ID, err)
+		}
+	}()
 	return map[string]any{"state": "TASK_STATE_CANCELED"}, nil
 }
 
