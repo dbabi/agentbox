@@ -453,6 +453,7 @@ gh.pr.create INVALID_ARGS floor
 gh.pr.create NEEDS_SIGNATURE floor
 gh.pr.create NOT_FOUND_OR_NOT_OWNED cedar
 gh.pr.create NOT_FOUND_OR_NOT_OWNED floor
+gh.pr.create OID_NOT_IN_REMOTE_REPO floor
 gh.pr.create POLICY_ERROR cedar
 gh.pr.create REF_OUTSIDE_NAMESPACE floor
 gh.pr.create REMOTE_REJECTED{no_commits} floor

@@ -168,6 +168,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
 | `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 | `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)). The clear itself isn't built yet |
+| `agentbox taint review ref:A/PROJECT:refs/heads/BRANCH` | The clear of the taint of one branch in an agent's repo on the box, as the review showed its commits ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). The clear itself isn't built yet |
 | `agentbox memory review --id FACT --release` | The release of a fact in shared memory from quarantine, so that agents can read it ([below](#review-the-facts-in-shared-memory)) |
 | `agentbox memory purge --id FACT` | The deletion of a fact's text from the box's databases, for good ([below](#purge-a-fact)) |
 
@@ -206,6 +207,7 @@ A first review of a small workspace, with its ids and hashes cut short:
 workspace:claude#3 is tainted since 2026-12-24T08:00:00Z (source: registry.npmjs.org:443), epoch 7
 reviewed snapshot snap_01KD..., base: the empty tree
 changed: 5 added, 0 changed, 0 deleted; content not shown: 1
+tainted branches: 0
 == content not shown: 1 high-risk item ==
 add mode 0644, 48213 bytes, sha256 cf57...: app/logo.png
 == changed control paths: 2 ==
@@ -229,6 +231,7 @@ add mode 0644, 42 bytes: app/main.go
 ----------------------------------------
 workspace:claude#3, snapshot snap_01KD..., epoch 7
 changed control paths: 2; high-risk items: 1; content not shown: 1
+tainted branches: 0
 the changed control paths again:
 add directory, mode 0755: app/.vscode/
 add mode 0644, 20 bytes: app/.vscode/tasks.json
@@ -246,7 +249,8 @@ The parts come in this order. One with nothing in it is left out, but the list o
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many high-risk items there are.
 2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same. A file that is `too large to compare` is listed in each review.
 3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. For the index and git's other data files, it says only that their content, mode or owner changed. The review doesn't show yet what those commits hold, or which files are staged.
-4. **Dependency packages.** One line for each installed package that changed ([below](#installed-packages)). Each one is a high-risk item too.
+4. **Tainted branches.** Each tainted branch in the agent's repos on the box, with the command that reviews it ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). Review those first: the next fetch of one taints the workspace again. If the box can't tell for each branch, their number is `unknown`.
+5. **Dependency packages.** One line for each installed package that changed ([below](#installed-packages)). Each one is a high-risk item too.
 
 Then come the files themselves:
 

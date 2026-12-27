@@ -985,7 +985,7 @@ func TestFactBadAnswers(t *testing.T) {
 	}
 	answer("memory.get", func(rep map[string]any) error { delete(rep, "fact"); return nil })
 	refused("no fact at all", reads...)
-	answer("memory.get", func(map[string]any) error { return errReplyOver })
+	answer("memory.get", func(map[string]any) error { return errors.New("reply over 1 MiB") })
 	refused("an answer over 1 MiB", reads...)
 	answer("memory.get", func(rep map[string]any) error { clear(rep); return nil })
 	refused("an empty answer", reads...)

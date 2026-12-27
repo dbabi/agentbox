@@ -42,8 +42,8 @@ type Decision struct {
 
 // Input is one request: the op, rootd's chain for the task (human:<name> and agent:<name> members, at most 6, the
 // executor last), the context, the executor's skills from rootd's registry (the list ResourcesFor took; every
-// ancestor's are empty), one resource (ResourcesFor), and the actor's delegation capability, which a bus task's claim,
-// update and cancel need.
+// ancestor's are empty), one resource (ResourcesFor), and the actor's delegation capability, which a bus task's claim and
+// update need.
 type Input struct {
 	Op         string
 	Chain      []string
@@ -65,7 +65,8 @@ type Resource struct {
 type Ref struct{ Type, ID string }
 
 // Delegation is the actor's delegation capability for a bus task (§7): agentboxd's row of a task that another one sent, which
-// has the deadline of rootd's delegations row, and only while that is ahead. A claim, update or cancel without it misses.
+// has the deadline of rootd's delegations row, and only while that is ahead. A claim or update without it misses. A cancel
+// needs none: it belongs to the agent that sent the task, also after the deadline, and only takes rights away.
 type Delegation struct{ Task, Executor string }
 
 const (
@@ -84,8 +85,8 @@ func uid(typ, id string) types.EntityUID {
 // error is POLICY_ERROR. A Read, Safe or SideEffect op is authorized once for each chain member: an allow with
 // approved=false is Run, else an allow with approved=true is Ask, else Deny, and the strictest member wins. Authorize
 // sets approved itself, whatever in.Ctx holds: a caller's true would skip every ask policy. A Coordination op (the bus reads among them) is
-// authorized for the executor alone, and a bus task's claim, update or cancel also needs a Delegation for that task,
-// except a claim from the skills board, which records the first one. A Read or Coordination op never asks: its Ask is
+// authorized for the executor alone, and a bus task's claim or update also needs a Delegation for that task, except a
+// claim from the skills board, which records the first one. A Read or Coordination op never asks: its Ask is
 // DENIED_POLICY{cedar.custom}. Deny codes, the first that matches: POLICY_ERROR; no permit in the executor's pass, even
 // beside a forbid, is NOT_FOUND_OR_NOT_OWNED, so another agent's item and a missing one give one answer; hop-limit is
 // BUS_REFUSED{hop}; memory-procedural-never is DENIED_POLICY with that rule; any other forbid is cedar.custom; a block
@@ -430,12 +431,12 @@ func forbidList(f []string) string {
 	return " (beside forbid " + strings.Join(f, ", ") + ")"
 }
 
-// delegated reports whether op on r needs a delegation capability: a bus task's claim, update or cancel, but not a
-// claim from the skills board (a task with a skill and no executor).
+// delegated reports whether op on r needs a delegation capability: a bus task's claim or update, but not a claim from
+// the skills board (a task with a skill and no executor).
 func delegated(op string, r Resource) bool {
 	_, executor := r.Attrs["executor"]
 	_, skill := r.Attrs["skill"]
-	return op == "bus.task.update" || op == "bus.task.cancel" || op == "bus.task.claim" && (executor || !skill)
+	return op == "bus.task.update" || op == "bus.task.claim" && (executor || !skill)
 }
 
 // validDelegation reports whether d is the capability for task r: its id and its executor.
