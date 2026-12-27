@@ -18,9 +18,9 @@ import (
 	"agentbox/internal/rootd"
 )
 
-// cmdTaint is agentbox taint review AGENT|SUBJECT [--ack-control-changes=DIGEST] (§7, #165): what changed in a workspace since
-// its last clear, and then one pending clear for an approver to sign. The option may also come last, as in the command that a
-// refusal prints.
+// cmdTaint is agentbox taint review AGENT|SUBJECT [--ack-control-changes=DIGEST] (§7, #165, #956): what changed in a workspace
+// since its last clear, or what a branch holds, and then one pending clear for an approver to sign. The option may also come last,
+// as in the command that a refusal prints.
 func cmdTaint(args []string) error {
 	if len(args) == 0 || args[0] != "review" {
 		return usageError("taint: expected review")
@@ -40,10 +40,16 @@ func cmdTaint(args []string) error {
 		subjects = append(subjects, fs.Arg(0))
 	}
 	if len(subjects) != 1 {
-		return usageError("taint review: expected one agent, or one workspace such as workspace:claude#3")
+		return usageError("taint review: expected one agent, one workspace such as workspace:claude#3, or one branch such as ref:claude/app:refs/heads/main")
+	}
+	if *ack != "" && isBranch(subjects[0]) {
+		return usageError("taint review: --ack-control-changes is for a workspace: the clear of a branch names its commit")
 	}
 	return taintReview(subjects[0], *ack, os.Stdin, os.Stdout)
 }
+
+// isBranch is whether subject names a branch of an agent's local repo, and not an agent or its workspace.
+func isBranch(subject string) bool { return strings.HasPrefix(subject, "ref:") }
 
 // reviewMessage is a line of rootd's in a review.
 type reviewMessage struct {
@@ -52,6 +58,7 @@ type reviewMessage struct {
 	Error     string            `json:"error"`
 	Clean     bool              `json:"clean"`
 	Subject   string            `json:"subject"`
+	Commits   int64             `json:"commits"` // of a clean branch: those that a tainted push brought in, and what is on them
 	Head      *rootd.ReviewHead `json:"head"`
 	Part      string            `json:"part"`
 	Text      string            `json:"text"`
@@ -69,7 +76,11 @@ func taintReview(subject, ack string, in, out *os.File) error {
 		return err
 	}
 	defer c.Close()
-	fmt.Fprintln(os.Stderr, "agentbox: rootd is reading the workspace, which can take minutes")
+	what := "workspace"
+	if isBranch(subject) {
+		what = "branch"
+	}
+	fmt.Fprintf(os.Stderr, "agentbox: rootd is reading the %s, which can take minutes\n", what)
 	if _, err := c.Write(encodeLine(map[string]any{"op": "taint.review", "subject": subject})); err != nil {
 		return err
 	}
@@ -88,7 +99,11 @@ func taintReview(subject, ack string, in, out *os.File) error {
 		return err
 	}
 	if m.Clean {
-		_, err := fmt.Fprintf(out, "%s is clean: nothing to clear\n", printable(m.Subject))
+		text := printable(m.Subject) + " is clean: nothing to clear\n"
+		if m.Commits > 0 {
+			text += "it holds commits of a tainted push that nobody reviewed, so a push of it still asks for a signature: merge it into main, then review main\n"
+		}
+		_, err := io.WriteString(out, text)
 		return err
 	}
 	h := m.Head
@@ -169,20 +184,36 @@ func utc(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339)
 func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 	base := ": the empty tree"
 	if h.Base != "" {
-		base = fmt.Sprintf(" %s (cleared %s)", h.Base, utc(h.BaseClearedAt))
+		base = " " + h.Base
+	}
+	var of, reviewed string
+	var head, foot []string // the last lines of both ends
+	if h.OID != "" {
+		of, reviewed = "commit "+h.OID, "branch "+h.Subject+" at "+h.OID
+		head = []string{"if your own clone has this commit on a branch that you trust, this branch holds nothing else: git branch -a --contains " + h.OID}
+	} else {
+		of, reviewed = "snapshot "+h.Snapshot, "reviewed snapshot "+h.Snapshot
+		if h.Base != "" {
+			base += " (cleared " + utc(h.BaseClearedAt) + ")"
+		}
+		branches := "tainted branches: unknown"
+		if h.Branches != nil {
+			branches = fmt.Sprintf("tainted branches: %d", len(h.Branches))
+		}
+		head, foot = []string{branches}, []string{branches}
 	}
 	return render.Doc{
-		Header: []string{
+		Header: append([]string{
 			fmt.Sprintf("%s is tainted since %s (source: %s), epoch %d", h.Subject, utc(h.Since), h.Source, h.Epoch),
-			fmt.Sprintf("reviewed snapshot %s, base%s", h.Snapshot, base),
+			reviewed + ", base" + base,
 			fmt.Sprintf("changed: %d added, %d changed, %d deleted; content not shown: %d", h.Added, h.Changed, h.Deleted, h.NotShown),
-		},
+		}, head...),
 		Parts: parts,
-		Footer: []string{
+		Footer: append([]string{
 			strings.Repeat("-", 40),
-			fmt.Sprintf("%s, snapshot %s, epoch %d", h.Subject, h.Snapshot, h.Epoch),
+			fmt.Sprintf("%s, %s, epoch %d", h.Subject, of, h.Epoch),
 			fmt.Sprintf("changed control paths: %d; high-risk items: %d; content not shown: %d", h.ControlPaths, h.HighRisk, h.NotShown),
-		},
+		}, foot...),
 	}
 }
 
