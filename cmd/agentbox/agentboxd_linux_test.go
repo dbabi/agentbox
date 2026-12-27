@@ -253,7 +253,7 @@ func TestPurgeAfterCrash(t *testing.T) {
 	note := stays
 	note.ID, note.Scope, note.State, note.Tainted, note.BoundTo, note.BoundEpoch = ids.New(ids.Fact), "agent/claude#1", memory.Active, true, "workspace:claude#1", 7
 	for _, f := range []memory.Fact{gone, stays, note} {
-		if _, full, err := m.Put(f, memory.Limits{Rows: 9, Bytes: 999, File: 1 << 30, Bound: 1}); full != nil || err != nil {
+		if full, err := m.Put(f, memory.Limits{Rows: 9, Bytes: 999, File: 1 << 30, Bound: 1}); full != nil || err != nil {
 			t.Fatal(full, err)
 		}
 	}

@@ -63,8 +63,7 @@ func a(set ...func(*Fact)) Fact {
 
 func put(t testing.TB, s *Store, f Fact) Fact {
 	t.Helper()
-	f, full, err := s.Put(f, free)
-	if err != nil || full != nil {
+	if full, err := s.Put(f, free); err != nil || full != nil {
 		t.Fatalf("put: %v, %v", full, err)
 	}
 	return f
@@ -190,7 +189,7 @@ func TestOpenLater(t *testing.T) {
 		}
 		uses := map[string]func() error{
 			"Used":       func() error { _, err := s.Used("claude#1", "claude", "task_1", ws, 1); return err },
-			"Put":        func() error { _, _, err := s.Put(a(), free); return err },
+			"Put":        func() error { _, err := s.Put(a(), free); return err },
 			"Find":       func() error { _, err := s.Find("fact_1", own, Reader{Now: clock(t0)}); return err },
 			"Read":       func() error { _, err := s.Read(context.Background(), own, Reader{Now: clock(t0)}, ""); return err },
 			"Forget":     func() error { _, err := s.Forget(Fact{}, Reader{Now: clock(t0)}, "op_1"); return err },
@@ -295,17 +294,17 @@ func TestLimits(t *testing.T) {
 		{"the 24th", Limits{large, 23, large, 0}, &Cap{"memory_bytes", 23}},
 		{"a file that is full", Limits{large, large, u.File, 0}, &Cap{"memory_bytes", u.File}},
 	} {
-		_, full, err := s.Put(a(says("t", text), task("task_9")), c.l)
+		full, err := s.Put(a(says("t", text), task("task_9")), c.l)
 		if err != nil || (full == nil) != (c.want == nil) || full != nil && *full != *c.want {
 			t.Errorf("%s: %v, %v, want %v", c.name, full, err, c.want)
 		}
 	}
 	for i := range ops.MaxTaskFacts - 2 {
-		if _, full, err := s.Put(a(task("task_1")), free); full != nil || err != nil {
+		if full, err := s.Put(a(task("task_1")), free); full != nil || err != nil {
 			t.Fatalf("fact %d of its task: %v, %v", i+3, full, err)
 		}
 	}
-	if _, full, err := s.Put(a(task("task_1")), free); err != nil || full == nil || *full != (Cap{"memory_writes_task", ops.MaxTaskFacts}) {
+	if full, err := s.Put(a(task("task_1")), free); err != nil || full == nil || *full != (Cap{"memory_writes_task", ops.MaxTaskFacts}) {
 		t.Errorf("one more: %v, %v", full, err)
 	}
 	if u, err := s.Used("claude#1", "claude", "task_1", "", 0); err != nil || u.Task != ops.MaxTaskFacts || u.Rows != 5+ops.MaxTaskFacts-2 {
@@ -317,7 +316,7 @@ func TestLimits(t *testing.T) {
 	for i := range fulls {
 		wg.Go(func() {
 			var err error
-			if _, fulls[i], err = s.Put(a(other, task(fmt.Sprint("task_", i))), Limits{2, large, large, 0}); err != nil {
+			if fulls[i], err = s.Put(a(other, task(fmt.Sprint("task_", i))), Limits{2, large, large, 0}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -340,7 +339,7 @@ func TestPutBesideReads(t *testing.T) {
 		defer c.Close()
 	}
 	done := make(chan string, 1)
-	go func() { _, full, err := s.Put(a(), free); done <- fmt.Sprint(full, err) }()
+	go func() { full, err := s.Put(a(), free); done <- fmt.Sprint(full, err) }()
 	select {
 	case got := <-done:
 		if got != "<nil> <nil>" {

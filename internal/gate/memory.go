@@ -223,7 +223,7 @@ func (c *ownCall) fate(l *memory.Limits) fate {
 		return fate{"deny", code.String(), ops.Deny(code, what, s)}
 	}
 	full := func(f *memory.Cap) fate { return deny(ops.CapReached, f.What, ops.Slots{By: "gate", Limit: &f.Limit}) }
-	if c.cedar.Outcome == policy.Deny { // only in a quote: runOwn answers it before the handler
+	if c.cedar.Outcome == policy.Deny { // in a quote, or writeFact's second decision: runOwn answers the first before the handler
 		return deny(c.cedar.Code, c.cedar.What, ops.Slots{By: "cedar", Rule: c.cedar.Rule})
 	}
 	if c.o.Name == "memory.forget" {
@@ -260,7 +260,8 @@ func (c *ownCall) fate(l *memory.Limits) fate {
 // writeFact is memory.write. The fact is active only if its fate is run and auditd took the INTENT at the epochs of the
 // view. It counts as clean only if the view is and auditd took the INTENT: with no answer, a taint may have come between.
 // An active fact of a tainted task is bound to its workspace (§8). The INTENT of such a one names that workspace alone, and
-// auditd checks it once more. If another task has taken the last place for one since the lookup, the fact waits too.
+// auditd checks it once more. Without an ACK, or if another task has taken the last place for one since the lookup, the fact is
+// a tainted one without a binding. Cedar hasn't decided on that yet, so it does now, and at best the fact waits.
 func writeFact(c *ownCall) (any, *ops.Denial) {
 	b, err := budgets.Read(cmp.Or(c.s.Budgets, budgets.Path))
 	if err != nil {
@@ -282,15 +283,30 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 	}
 	c.nameBinding(f)
 	out, den := effect(c, c.args, func(opID string, acked bool) (map[string]any, *ops.Denial, error) {
-		fact := memory.Fact{ID: ids.New(ids.Fact), Scope: storedScope(c.t, c.args["scope"].(string)), State: memory.Quarantined, Tainted: c.view.tainted || !acked,
+		fact := memory.Fact{ID: ids.New(ids.Fact), Scope: storedScope(c.t, c.args["scope"].(string)),
 			Author: executor(c.t.agent, c.t.uid), First: firstAgent(c.t), Expires: expires, Title: c.args["title"].(string), Body: c.args["body"].(string),
 			Created: created, Changed: created, Meta: memory.Meta{Task: c.t.id, Trace: c.t.trace, Chain: c.t.chain, OpID: opID}}
-		if f.cost == "run" && acked {
-			if fact.State = memory.Active; c.bound {
-				fact.BoundTo, fact.BoundEpoch = c.view.bound.Subject, c.view.bound.Epoch
+		put := func() (*memory.Cap, error) { // the fact as c and f now have it
+			fact.State, fact.Tainted, fact.BoundTo, fact.BoundEpoch = memory.Quarantined, c.view.tainted, "", 0
+			if f.cost == "run" {
+				if fact.State = memory.Active; c.bound {
+					fact.BoundTo, fact.BoundEpoch = c.view.bound.Subject, c.view.bound.Epoch
+				}
 			}
+			return c.s.memory.Put(fact, limits)
 		}
-		fact, full, err := c.s.memory.Put(fact, limits)
+		var full *memory.Cap
+		err := memory.ErrNoPlace // without an ACK the fact has none either
+		if acked {
+			full, err = put()
+		}
+		if errors.Is(err, memory.ErrNoPlace) {
+			c.view.tainted, c.bound, c.cedar = true, false, c.unbound()
+			if f = c.fate(&limits); f.cost == "deny" {
+				return nil, &f.denial, nil
+			}
+			full, err = put()
+		}
 		if err != nil {
 			return nil, nil, err
 		}

@@ -487,7 +487,7 @@ func FuzzSmallGrammars(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Cleanup(func() { m.Close() })
-	if _, full, err := m.Put(memory.Fact{ID: fact, Scope: "agent/claude#1", State: memory.Active, Author: "claude#1", First: "claude", Title: "t", Body: "a kestrel"},
+	if full, err := m.Put(memory.Fact{ID: fact, Scope: "agent/claude#1", State: memory.Active, Author: "claude#1", First: "claude", Title: "t", Body: "a kestrel"},
 		memory.Limits{Rows: 1, Bytes: 100, File: fileMax}); full != nil || err != nil {
 		f.Fatal(full, err)
 	}
@@ -564,7 +564,7 @@ func FuzzControl(f *testing.F) {
 		if err := s.memory.Purge(context.Background(), id, sum("b"), time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if _, full, err := s.memory.Put(memory.Fact{ID: id, Scope: "project/site", State: memory.Quarantined, Author: "claude#1", First: "claude", Title: "t", Body: "b",
+		if full, err := s.memory.Put(memory.Fact{ID: id, Scope: "project/site", State: memory.Quarantined, Author: "claude#1", First: "claude", Title: "t", Body: "b",
 			Meta: memory.Meta{Task: id, Trace: trace, Chain: []string{"agent:claude"}}}, memory.Limits{Rows: 9, Bytes: 100, File: fileMax}); full != nil || err != nil {
 			t.Fatal(full, err)
 		}
