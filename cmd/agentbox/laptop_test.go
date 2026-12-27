@@ -592,7 +592,7 @@ func TestLaptopCleared(t *testing.T) {
 		{"another row, and another clear under the same id", []string{strings.Replace(ended(t, p, "executed", ""), pendingID, "pnd_01M90Q8680Y1Y2C05BDH67YDC9", 1), ended(t, other, "executed", ""),
 			ended(t, p, "failed", "EFFECT_FAILED")}, "failed: EFFECT_FAILED: the workspace is still tainted: read rootd's journal, then review again\n", 3},
 		{"BUSY", append(slices.Clone(runs), ended(t, p, "refused", "BUSY")),
-			"refused: BUSY: a task, a session or another clear or restore has the agent: end the agent's task or session, or wait, then review again\n", 3},
+			"refused: BUSY: a task, a session, a restore or another clear has the agent, or the box runs an account step or a quota rescan: end the task or session, or wait, then review again\n", 3},
 		{"an approver that was removed", []string{ended(t, p, "denied", "STALE:signer_revoked")}, "denied: STALE:signer_revoked: review again\n", 1},
 		{"an approval that expired", []string{ended(t, p, "expired", "ASK_EXPIRED")}, "expired: ASK_EXPIRED: review again\n", 1},
 		{"an end with no reason", []string{ended(t, p, "refused", "")}, "refused: review again\n", 1},

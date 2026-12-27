@@ -116,9 +116,12 @@ func feed(h hash.Hash, n node) {
 
 // treeDigest is the digest of the tree at root, as diffTrees takes each side's: the execution's re-check and
 // recovery read the live tree's.
-func treeDigest(root string) (string, error) {
+func treeDigest(root string) (string, error) { return treeDigestIn(nil, root) }
+
+// treeDigestIn is treeDigest within the limit l.
+func treeDigestIn(l *wsfs.Limit, root string) (string, error) {
 	h := sha256.New()
-	for n, err := range nodes(root) {
+	for n, err := range nodesIn(l, root, nil) {
 		if err != nil {
 			return "", err
 		}

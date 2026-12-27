@@ -25,8 +25,9 @@ import (
 // row is open; human is the user who started a human-started P (#347). A run row of a repo.push names the standing
 // push policy that let it run: its signer, and the pnd_ id of the P that set it, in policy_id (#303). label is
 // decide's {choice, p} for a clean task's ask (#31), outside P and H; only pending.get reads it. No row is ever deleted, and
-// each clean write to an app's file adds one (#28), so pending_state and pending_asks keep what runs under rootd.db's one
-// writer off those rows: expiry, at every CAS binding, and the agent's caps on asks in 24 h, at every ask.
+// each clean write to an app's file adds one (#28), so pending_state, pending_asks and pending_clears keep what runs under
+// rootd.db's one writer off those rows: expiry, at every CAS binding, the agent's caps on asks in 24 h, at every ask, and the
+// clean-up of the snapshots of each cleared workspace, every minute (#910).
 const gitSchema = `
 CREATE TABLE IF NOT EXISTS remotes(id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL, remote_url TEXT NOT NULL, gh_node_id TEXT NOT NULL,
                      visibility TEXT NOT NULL CHECK(visibility IN ('private','internal','public')), created_at INTEGER) STRICT;
@@ -45,6 +46,7 @@ CREATE INDEX IF NOT EXISTS pending_task ON pending(task, state);
 CREATE INDEX IF NOT EXISTS pending_match ON pending(task, match_key);
 CREATE INDEX IF NOT EXISTS pending_batch ON pending(batch, batch_idx) WHERE batch IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pending_state ON pending(state, expires_at);
+CREATE INDEX IF NOT EXISTS pending_clears ON pending(json_extract(op, '$.args.subject')) WHERE json_extract(op, '$.name') = 'taint.clear';
 CREATE TABLE IF NOT EXISTS used_nonces(nonce TEXT PRIMARY KEY, used_at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS task_canaries(task TEXT PRIMARY KEY, canary TEXT NOT NULL) STRICT;
 `

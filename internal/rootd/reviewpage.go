@@ -529,7 +529,7 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	}
 	if p.since != nil {
 		if parts = slices.Insert(parts, 0, *p.since); p.short {
-			parts, parts[0].lines = parts[:1], slices.Values([]string{""})
+			parts = parts[:1]
 		}
 	}
 	for _, part := range parts {

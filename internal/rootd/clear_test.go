@@ -433,9 +433,10 @@ func (r *clearRig) refusedWrite(t *testing.T) {
 
 // #910: a write that a full quota or disk refused changes the file's ctime in memory, where it stays, and no snapshot gets it: neither the S
 // of the review, which came after that write, nor any later one. So a clear whose live tree differs from S compares one more
-// snapshot, and then runs if no file changed. That snapshot goes again at once. One that can't be made, or can't be deleted, ends the clear
-// before its INTENT, and the clean-up deletes what is left. No account step runs from its start to its end, since agent.remove would archive
-// it: the clear waits for one that runs, and makes no snapshot if that goes on, or if the agent is gone or another one after it.
+// snapshot, and then runs if no file changed. That snapshot goes again at once. One that can't be made or deleted, or that is past a
+// review's limits, ends the clear before its INTENT, and the clean-up deletes what is left. No account step runs from its start to its
+// end, since agent.remove would archive it: the clear waits for one that runs, and makes no snapshot if that goes on, or if the agent
+// is gone or another one after it.
 func TestClearRefusedWrite(t *testing.T) {
 	const shot, gone = "snapshot claude claude.undo-", "delete claude.undo-"
 	for _, c := range []struct {
@@ -449,6 +450,8 @@ func TestClearRefusedWrite(t *testing.T) {
 		{"that file changed too", func(t *testing.T, r *clearRig) { r.put(t, "a.txt", "two\n") }, "", "ask refused STALE:cas_changed -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 		{"the snapshot can't be made", nil, shot, "ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 		{"the snapshot can't be deleted", nil, gone, "ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
+		{"the snapshot has more files than a review reads", func(t *testing.T, r *clearRig) { lower(t, &reviewEntries, 2) }, "",
+			"ask refused EFFECT_FAILED -", `tainted at epoch 1, block "", 0 copies, 1 module`},
 		{"an account step goes on", func(t *testing.T, r *clearRig) {
 			lower(t, &purgeWait, 20*time.Millisecond)
 			r.s.agentMu.Lock()
@@ -487,6 +490,9 @@ func TestClearRefusedWrite(t *testing.T) {
 			r.fb.fail = func(call string) error {
 				if strings.HasPrefix(call, shot) || strings.HasPrefix(call, gone) && r.fb.count(gone) == 1 {
 					locked(call)
+				}
+				if strings.HasPrefix(call, shot) && c.name == "the snapshot has more files than a review reads" { // the live tree had not
+					r.put(t, "c.txt", "")
 				}
 				if c.fails != "" && strings.HasPrefix(call, c.fails) && r.fb.count(c.fails) == 1 {
 					return errors.New("btrfs: " + call + "/" + hostileNames)
@@ -713,6 +719,11 @@ func TestClearRechecks(t *testing.T) {
 		{"a tree that no walk takes in", "EFFECT_FAILED", 7, func(t *testing.T, r *clearRig, _ string) {
 			must(t, os.MkdirAll(filepath.Join(r.ws, "deep", strings.Repeat("d/", 256)), 0o755))
 		}},
+		{"a tree that grew past what a review reads", "EFFECT_FAILED", 7, func(t *testing.T, r *clearRig, _ string) {
+			lower(t, &reviewEntries, 1) // as many as S has
+			r.put(t, "b.txt", "")
+		}},
+		{"a tree that takes longer to read than a review may", "EFFECT_FAILED", 7, func(t *testing.T, r *clearRig, _ string) { lower(t, &reviewTime, 0) }},
 		{"an account step that runs for too long", "BUSY", 8, func(t *testing.T, r *clearRig, _ string) {
 			lower(t, &purgeWait, 20*time.Millisecond)
 			r.s.agentMu.Lock()
@@ -1840,6 +1851,7 @@ func TestCleanAllHungAuditd(t *testing.T) {
 func TestReviewReadBefore(t *testing.T) {
 	const day = int64(24 * time.Hour / time.Millisecond)
 	const whole, short, changed = "", "no file changed", "changed"
+	const again = "to see the whole page again, with all that you skipped: sudo agentbox taint review claude\n"
 	nothing := func(*testing.T, *clearRig, string) {}
 	change := func(t *testing.T, r *clearRig, _ string) { r.put(t, "a.txt", "two\n") }
 	touch := func(t *testing.T, r *clearRig, _ string) { // as a reinstall does
@@ -1863,14 +1875,14 @@ func TestReviewReadBefore(t *testing.T) {
 		part  string
 		lines string
 	}{
-		{"the same files", "denied", 1000, nothing, short, ""},
-		{"the same files, after a clear that expired", "expired", 1000, nothing, short, ""},
-		{"the same files, after a clear that was refused", "refused", 1000, nothing, short, ""},
-		{"the same files, after a clear that failed", "failed", 1000, nothing, short, ""},
+		{"the same files", "denied", 1000, nothing, short, again},
+		{"the same files, after a clear that expired", "expired", 1000, nothing, short, again},
+		{"the same files, after a clear that was refused", "refused", 1000, nothing, short, again},
+		{"the same files, after a clear that failed", "failed", 1000, nothing, short, again},
 		{"the same files at another epoch", "refused", 1000, func(t *testing.T, r *clearRig, _ string) {
 			r.ledger(t, `UPDATE taint SET epoch=epoch+1 WHERE subject=?`, undoWS)
-		}, short, ""},
-		{"the same files just before a day is over", "refused", day - 1, nothing, short, ""},
+		}, short, again},
+		{"the same files just before a day is over", "refused", day - 1, nothing, short, again},
 		{"the same files after a day", "refused", day, nothing, whole, ""},
 		{"the same files once the clock went back", "refused", -1, nothing, whole, ""},
 		{"the same files for another person", "refused", 1000, func(t *testing.T, r *clearRig, _ string) { r.forget(t) }, whole, ""},

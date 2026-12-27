@@ -516,7 +516,8 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 		}
 	}
 	if same {
-		page.since, page.short = &part{name: "no file changed" + at}, true
+		again := "to see the whole page again, with all that you skipped: sudo agentbox taint review " + acct.Name + "\n"
+		page.since, page.short = &part{name: "no file changed" + at, lines: slices.Values([]string{again})}, true
 		return nil
 	}
 	if c.tree == page.digest { // another base, say: what this page lists is not what that one did

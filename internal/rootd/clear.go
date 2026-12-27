@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,14 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/wsfs"
 )
 
 // The clear of a workspace (#910; ARCHITECTURE.md §7 Clearing taint, steps 3 to 6). A review (review.go) made S, a read-only
 // snapshot, and one pending taint.clear that names it. Once an approver's SSH key signed that row, rootd puts exactly S in the
 // place of the workspace and empties the agent's Go module cache, and auditd clears the taint at the RESULT. The agent's task block
-// and the workspace's lock are held from before the re-checks until the row is final, and nothing is held while the approval waits.
+// is held from before the re-checks until the row is final, and with it the workspace's lock while the clear runs. Nothing is held
+// while the approval waits.
 //
 // Too much taint costs one more review, and too little lets a planted file reach a push. So whatever goes wrong ends the row
 // with the workspace as tainted as it was, no digest that a task's files can shape ever settles one, and a clear that ended
@@ -150,12 +153,16 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	if n != 1 || !exists(filepath.Join(acct.Snaps, c.snap)) {
 		return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", clearOp), "snapshot "+c.snap+" is gone, or is not the one that the review read")
 	}
-	live, err := treeDigest(acct.Workspace)
+	// the review read S within these limits, so a tree past them is another one or on a slow disk: none holds the block for hours
+	ctx, cancel := context.WithTimeout(context.Background(), reviewTime)
+	defer cancel()
+	l := &wsfs.Limit{Ctx: ctx, Entries: reviewEntries}
+	live, err := treeDigestIn(l, acct.Workspace)
 	if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), "the live tree: "+wayOut(err, c.agent, again))
 	}
 	if live != c.tree {
-		if live, err = s.onDisk(c); err != nil {
+		if live, err = s.onDisk(l, c); err != nil {
 			return s.notHeld(id, c, "a snapshot of the live tree", err)
 		}
 	}
@@ -174,7 +181,7 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 // copy, which goes again at once. The live tree may never have S's digest: a write that a full quota or disk refused changes the
 // file's ctime in memory alone, and no snapshot gets it. What did change the file reaches the disk before the snapshot is made. No
 // account step runs meanwhile: agent.remove would take the snapshot with it, into the archive.
-func (s *server) onDisk(c clearP) (string, error) {
+func (s *server) onDisk(l *wsfs.Limit, c clearP) (string, error) {
 	acct, unlock, err := s.holdAgent(c)
 	if err != nil {
 		return "", err
@@ -186,7 +193,7 @@ func (s *server) onDisk(c clearP) (string, error) {
 	}); err != nil {
 		return "", err // cleanSnapshots deletes what there is of it
 	}
-	d, err := treeDigest(p)
+	d, err := treeDigestIn(l, p)
 	return d, cmp.Or(err, s.overQuota(func() error { return b.Delete(p) }))
 }
 

@@ -19,8 +19,9 @@
 #            digest too, and a control path changed after that a new one.
 # stale      A file written after the review: the signed clear is refused STALE:cas_changed, with the file there and the epoch
 #            the same. The second review starts with what changed since the first, that file alone, and a third one says
-#            that nothing did. Then the clear runs: every file in the workspace has the type, size, inode, owner, mode and change
-#            time of the one in the reviewed snapshot, in a new subvolume made of that snapshot.
+#            that nothing did, with the command that lists all of it again. Then the clear runs: every file in the workspace has
+#            the type, size, inode, owner, mode and change time of the one in the reviewed snapshot, in a new subvolume made of
+#            that snapshot.
 # holders    A clear signed while a task runs that writes nothing, and one while an attach session is open, are refused BUSY,
 #            and the task and the session go on. The lock (B-G3.4): while a snapshot is held in the workspace's lock, after the
 #            end of its task, a signed clear has the agent's task block and no INTENT, and task new is refused attach_blocked;
@@ -212,6 +213,10 @@ EOF
   vcheck "stale, read before: a third review with no change in between says that no file changed, and lists none" <<'EOF'
 part; part | grep -qE '^== no file changed since the review that you read at [0-9TZ:-]+ ==$' && [ "$(grep -c '^== ' $RV)" = 1 ] && ! grep -qE ': (old|late|dir/|dir/inside)$' $RV
 EOF
+  vcheck "  ... and the command that it names for the whole page lists all four again" <<'EOF'
+c=$(sed -n 's/^to see the whole page again, .*: sudo \(agentbox taint review cs\)$/\1/p' $RV) && [ -n "$c" ] && $c </dev/null > $G/whole && cat $G/whole && [ "$(grep -cE '^add .*: (old|late|dir/|dir/inside)$' $G/whole)" = 4 ]
+EOF
+  review cs
   S3=$(box reviewed) I=$(box 'sub $WS/cs "Subvolume ID"') || :
   hcheck "stale: with no write after the review the clear runs" cleans "$W"
   vcheck "stale: each file in the workspace has the type, size, inode, owner, mode and change time of the one in the reviewed snapshot" <<EOF
