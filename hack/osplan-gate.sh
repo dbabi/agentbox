@@ -483,22 +483,21 @@ systemd-run --quiet --collect --unit=gatewriter -p MemoryMax=700M sh -c "while :
 check "  ... and so it does beside another slice's writer" 'full python3 $G/small.py && systemctl is-active gatewriter'
 systemctl stop gatewriter gatefull.slice; rm -f /var/tmp/osplan-writer /var/tmp/osplan-small.db*
 # a program that waits at the limit starts the writing of its own cgroup's data only, and a file's data belongs to the cgroup
-# that made the file, here one that is gone: with Linux's own period of 5 s (dirty_writeback_centisecs) one write waits for that
+# that made the file, here one that is gone: with Linux's own period of 5 s (dirty_writeback_centisecs) nothing is written for
+# that long, and each write waits for some milliseconds, so the whole time tells
 cat > $G/later.py <<'P'
 import os, sys, time
 f = os.open("/var/tmp/osplan-later", os.O_WRONLY)
-start, worst = time.monotonic(), 0
+start = time.monotonic()
 for i in range(1024):
-    b = os.urandom(65536)
-    t = time.monotonic()
-    os.write(f, b)
-    worst = max(worst, time.monotonic() - t)
-print("64 MiB in %.2f s, the slowest write in %.2f" % (time.monotonic() - start, worst))
-sys.exit(worst >= 2)
+    os.write(f, os.urandom(65536))
+took = time.monotonic() - start
+print("64 MiB in %.2f s" % took)
+sys.exit(took >= 3)
 P
 systemd-run --quiet --collect --wait --slice=gateearlier.slice sh -c 'head -c 64M /dev/urandom > /var/tmp/osplan-later'
 systemctl stop gateearlier.slice; sync
-check "  ... a program that overwrites a file which an earlier, ended one made waits less than 2 s for each write" 'systemd-run --quiet --collect --pipe --wait --slice=gatelater.slice python3 $G/later.py'
+check "  ... a program overwrites the 64 MiB file that an earlier, ended one made within 3 s" 'systemd-run --quiet --collect --pipe --wait --slice=gatelater.slice python3 $G/later.py'
 rm -f /var/tmp/osplan-later
 rm -rf $W && rm -f $F
 # the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
