@@ -8,6 +8,7 @@
 package depdiff
 
 import (
+	"archive/zip"
 	"context"
 	"io/fs"
 	"path"
@@ -293,6 +294,58 @@ func (d *diff) differs(a, b *treediff.Node) error {
 	}
 	g.files, g.dirs[dir] = append(g.files, c), true
 	return nil
+}
+
+// compare says of each file of g that S has, all below dir, what the zip of its module has at the same path. found is whether there is a
+// zip.
+func (d *diff) compare(g *pkg, dir string, p pin) (found bool, err error) {
+	z, err := d.zips.find(module(p), p.hash)
+	if z == nil || err != nil {
+		return false, err
+	}
+	defer z.Close()
+	entries := make(map[string]*zip.File, len(z.File))
+	for _, f := range z.File {
+		entries[f.Name] = f
+	}
+	for i := range g.files {
+		c := &g.files[i]
+		if c.verb == deleted {
+			continue
+		}
+		c.zip = otherZip
+		if e := entries[strings.Replace(module(p), " ", "@", 1)+"/"+below(dir, c.path)]; e != nil && c.now.IsRegular() {
+			if c.zip, err = d.sameAs(e, c); err != nil {
+				return true, err
+			}
+		}
+	}
+	return true, nil
+}
+
+// sameAs compares the file of S in c with the entry e of a zip.
+func (d *diff) sameAs(e *zip.File, c *change) (zipState, error) {
+	f, err := wsfs.Open(d.trees[1], c.path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	r, err := e.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer r.Close()
+	if same, err := treediff.Equal(d.l, d.trees[1], c.path, f, r); err != nil || !same {
+		return otherZip, err
+	}
+	state := sameZip
+	if f.Links != 1 || c.now&^c.was&(0o111|fs.ModeSetuid|fs.ModeSetgid) != 0 {
+		state = oddFile
+	}
+	return state, f.Attrs(d.trees[1], c.path, func(string, []byte) error {
+		state = oddFile
+		return nil
+	})
 }
 
 // parents are the directories above the path rel, the nearest first and "." last.
