@@ -76,7 +76,7 @@ type group struct {
 	cost   int       // of the lines that it has there
 	sum    hash.Hash // of what lines would say, once the group's own stands for all of its files; nil before
 	dirs   int64     // that it stands for too
-	open   bool      // so it does for an open file
+	open   int64     // of the files, those that are open
 }
 
 // inGroup is where a path of a package shows.
@@ -90,7 +90,7 @@ type inGroup struct {
 func (i inGroup) shared() bool { return i.of != nil && i.of.sum != nil }
 
 // What a review holds of an item beside its texts. And of each file with a line of its own beside what the line counts, until the page is
-// sent: its text can still have to go, and then its sizes and sums show. And of each file of the list beside its path.
+// sent: its text can still have to go, and then its sizes and sums show. And of each file of the list beside its path as a page has it.
 const (
 	itemCost = 1024
 	fileCost = 192
@@ -202,7 +202,7 @@ func (r *reading) list(a, b *treediff.Node, c *pathChange, p depreport.Package) 
 			return err
 		}
 	}
-	if r.listed += len(f.Path) + listCost; r.listed > reviewListed {
+	if r.listed += len(depreport.Shown(f.Path)) + listCost; r.listed > reviewListed { // Covers has them all as a page does, up to 8 times as long
 		files := map[string]int{}
 		for _, f := range r.files {
 			files["/"+f.Of.Dir]++
@@ -297,7 +297,9 @@ func (c *pathChange) share() {
 	if c.dir {
 		c.of.dirs++
 	}
-	c.of.open = c.of.open || c.open
+	if c.open {
+		c.of.open++
+	}
 	fmt.Fprintf(c.of.sum, "%q %s%s", c.rel, c.line(c.words), c.more)
 }
 
@@ -354,8 +356,8 @@ func (r *reading) readPackages(check depCheck) error {
 	open, n := hiddenLines(slices.Values(slices.DeleteFunc(slices.Clone(p.inPackages), func(c *pathChange) bool { return !c.open })))
 	if g := &r.others; g.sum != nil {
 		p.others = comma(g.shares()...) + ": the rest of the dependency trees\n"
-		if p.notShown += g.files; g.open {
-			open, n = append(open, p.others), n+1
+		if p.notShown += g.files; g.open > 0 {
+			open, n = append(open, p.others), n+g.open
 		}
 	}
 	p.hidden, p.highRisk = append(p.hidden, open...), p.highRisk+n

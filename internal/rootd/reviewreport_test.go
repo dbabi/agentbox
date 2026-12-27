@@ -512,7 +512,7 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 			if want, have := entriesOf(all), entriesOf(got); !maps.Equal(want, have) {
 				t.Fatalf("with %d of %d lines the items have these files and directories: %v\nwant %v\n%s", few, used, have, want, page)
 			}
-			unseen, high, open := int64(0), int64(len(got.deps.High)), false
+			unseen, high, open := int64(0), int64(len(got.deps.High)), int64(0)
 			for _, c := range slices.Concat(got.control, got.files, got.logs) {
 				if c.hidden {
 					unseen, high = unseen+1, high+1
@@ -541,10 +541,12 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 				t.Fatalf("not in the last part: %s\n%s", got.others, page)
 			}
 			for _, c := range all.inPackages {
-				open = open || c.open && c.of.item < 0
+				if c.open {
+					open++
+				}
 			}
-			if got.others != "" && open {
-				high++
+			if got.others != "" && open > 0 {
+				high += open
 				seen["one line for what is in none, and nobody says that all of it is as it should be"]++
 			}
 			if got.notShown != unseen || got.highRisk != high {
@@ -741,12 +743,13 @@ func TestReviewUnreadLockfiles(t *testing.T) {
 	}
 }
 
-// #35: rootd's list of changed files has a limit. Past it the review ends, and names the package with the most of them.
+// #35: rootd's list of changed files has a limit, which counts each path as long as a page has it. Past it the review ends, and names the
+// package with the most of them.
 func TestReviewListLimit(t *testing.T) {
 	files, size := map[string]string{}, 0
 	for i := range 20 {
-		for _, rel := range []string{fmt.Sprintf("node_modules/a/%02d.js", i), fmt.Sprintf("node_modules/b/%02d.js", i), fmt.Sprintf("node_modules/b/more/%02d.js", i)} {
-			files[rel], size = "1\n", size+len(rel)+listCost
+		for _, rel := range []string{fmt.Sprintf("node_modules/a/%02d.js", i), fmt.Sprintf("node_modules/b/%02d.js", i), fmt.Sprintf("node_modules/b/more/\x01%02d.js", i)} {
+			files[rel], size = "1\n", size+len(depreport.Shown(rel))+listCost
 		}
 	}
 	snap := treeOf(t, files)

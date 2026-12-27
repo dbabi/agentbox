@@ -78,7 +78,7 @@ So the page of the workspace only counts the files that are the same as in a bra
 
 After a download, most of what changed is installed packages. The page of the workspace sorts them for you:
 
-- **The suspicious ones come first.** They are marked `drift` or `anomaly`: a package that changed without a new version, or an odd change of a lockfile. Read each one. On a normal day there is none, and the laptop asks for their number on its own.
+- **The suspicious ones come first.** They are marked `drift` or `anomaly`: a package that changed without a new version, or an odd change of a lockfile. Read each one. On a normal day there is none. If there are some, the laptop asks for their number on its own.
 - **New and updated packages come next.** They are marked `new` or `changed`. Check their names and versions. The box can't tell if their authors are honest.
 - **Everything `routine` needs no look.** It brings no code that you haven't accepted before.
 
@@ -146,7 +146,7 @@ go mod vendor
 ```
 
 Your next review lists those modules as `new` packages. After its clear, the agent's Go tasks stay clean.
-When a task runs `go mod vendor` again later, more files of the same versions are `routine`.
+When a task runs `go mod vendor` again later, more files of the same versions are `routine`, if they are the same as in the module that the box fetched.
 
 ## See also
 

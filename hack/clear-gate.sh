@@ -502,14 +502,15 @@ EOF
 catches dp && depunit > $G/deps.unit
 EOF
   # systemd makes the empty directories of a root. In each new /proc it also mounts the kernel's list of interpreters, which root alone can write
-  vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own, and each mount but /proc is closed or read-only" <<'EOF'
+  vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own, the host's shared memory isn't there, and each mount but /proc is closed or read-only" <<'EOF'
 probe "$(cat $G/deps.pid)" > $G/unit; cat $G/unit; cmp - $G/unit <<'T'
 CapEff 4
 NoNewPrivs 1 Seccomp 2
 interfaces lo
 processes 1
+shared memory of its own
 root agentbox base cache dev proc snapshot var
-empty etc root run sys tmp usr
+empty etc root usr
 disks / /agentbox /base /cache /snapshot
 closed /dev/hugepages /dev/mqueue /dev/pts /dev/shm /run /sys /tmp /var/tmp
 writable /proc /proc/sys/fs/binfmt_misc
@@ -522,9 +523,9 @@ EOF
   vcheck "  ... it may take 2 GiB and 300 s, and can't call open_by_handle_at" <<'EOF'
 systemctl show -p MemoryMax -p RuntimeMaxUSec -p SystemCallFilter -p TasksMax "$(cat $G/deps.unit)" | LC_ALL=C sort | tee $G/limits; printf 'MemoryMax=2147483648\nRuntimeMaxUSec=5min\nSystemCallFilter=~open_by_handle_at\nTasksMax=256\n' | cmp - $G/limits
 EOF
-  vcheck "  ... and the same probe finds more at rootd's own process: capabilities, interfaces, processes, places to write, and dq's workspace" <<'EOF'
+  vcheck "  ... and the same probe finds more at rootd's own process: capabilities, interfaces, processes, the host's shared memory, places to write, and dq's workspace" <<'EOF'
 p=$(systemctl show -P MainPID agentbox-rootd.service) && probe $p > $G/own; cat $G/own; more() { [ "$(grep "^$1 " $G/own | wc -w)" -gt "$(grep "^$1 " $G/unit | wc -w)" ]; }
-! grep -qx 'CapEff 4' $G/own && more interfaces && more processes && more writable && [ -d /proc/$p/root$WS/dq ]
+! grep -qx 'CapEff 4' $G/own && grep -qx 'shared memory of the host' $G/own && more interfaces && more processes && more writable && [ -d /proc/$p/root$WS/dq ]
 EOF
   vcheck "A-G17 (g): a SIGKILL ends that depcheck, as the journal says, and the review comes to its end" <<'EOF'
 kill -KILL "$(cat $G/deps.pid)" && bgdone deps 300 && journalctl --sync && journalctl -b -u "$(cat $G/deps.unit)" -o cat --no-pager | grep 'status=9/KILL'

@@ -329,7 +329,7 @@ A line starts with the kind of the change. `direct` means that your project name
 
 **Two numbers.** On the laptop you type how many high-risk items there are. If some are `drift` or `anomaly`, you type their number too. One planted file among 50 normal installs only turns 50 into 51, but the second number is 0 on a normal day.
 
-**What the box can't tell.** It has no copy of what npm or PyPI published. So it doesn't know if the code of a new npm or Python package is what its author wrote. Each new or updated one is a high-risk item, also after a normal install.
+**What the box can't tell.** It has no copy of what npm or PyPI published. So it doesn't know if the code of a new npm or Python package is what its author wrote. Each new or updated one is a high-risk item, also after a normal install. Nor does it say yet if the new version of a Python package is an older one: compare the two on the line.
 
 **What the number accepts.** You trust the code of these packages with it. If you don't want to, don't sign:
 

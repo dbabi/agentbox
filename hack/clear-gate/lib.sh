@@ -212,7 +212,7 @@ catches() {
   rm -f $G/deps.rev
   python3 - > $G/deps.pid <<'PY' &
 import os, signal, sys, time
-end = time.monotonic() + 120
+end = time.monotonic() + 600 # what a review gets for its own walk of the trees, which comes before
 while time.monotonic() < end:
     for d in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -230,18 +230,22 @@ PY
   systemd-run -q --unit=wg-deps --collect sh -c ". /run/cg/lib.sh; review $1 > \$G/deps.rev" && wait $w && echo "depcheck is process $(cat $G/deps.pid), in $(depunit)"
 }
 depunit() { systemctl list-units 'agentbox-depcheck@*.service' --no-legend --plain | cut -d ' ' -f 1 | grep .; }
-# probe PID: what process PID may do and what it sees, a line for each. Of its mounts, disks are those of a block device, nobody may
-# enter the closed ones, and the writable ones take a write
+# probe PID: what process PID may do and what it sees, a line for each. Of its mounts, disks are those of a block device, the closed
+# ones have systemd's own directory for that on them, which CAP_DAC_READ_SEARCH can list, and the writable ones take a write
 probe() { python3 - "/proc/$1" <<'PY'
 import os, sys
 p, root = sys.argv[1], sys.argv[1] + "/root"
+shut = os.stat("/run/systemd/inaccessible/dir")
+closed = lambda at: os.path.samestat(os.lstat(root + at), shut)
 st = dict(l.split(":", 1) for l in open(p + "/status"))
 print("CapEff %x" % int(st["CapEff"], 16))
 print("NoNewPrivs", st["NoNewPrivs"].strip(), "Seccomp", st["Seccomp"].strip())
 print("interfaces", *sorted(l.split(":")[0].strip() for l in open(p + "/net/dev").readlines()[2:]))
 print("processes", *sorted(filter(str.isdigit, os.listdir(root + "/proc")), key=int))
-empty = {n for n in os.listdir(root) if os.path.isdir(root + "/" + n) and not os.listdir(root + "/" + n)}
-print("root", *sorted(set(os.listdir(root)) - empty))
+print("shared memory", "of the host" if os.readlink(p + "/ns/ipc") == os.readlink("/proc/1/ns/ipc") else "of its own")
+top = {n for n in os.listdir(root) if not closed("/" + n)}
+empty = {n for n in top if os.path.isdir(root + "/" + n) and not os.listdir(root + "/" + n)}
+print("root", *sorted(top - empty))
 print("empty", *sorted(empty))
 mounts = {"disks": set(), "closed": set(), "writable": set()}
 for l in open(p + "/mountinfo"):
@@ -250,7 +254,7 @@ for l in open(p + "/mountinfo"):
     if f[f.index("-") + 2].startswith("/dev/"):
         mounts["disks"].add(at)
     try:
-        if os.stat(root + at).st_mode & 0o777 == 0:
+        if closed(at):
             mounts["closed"].add(at)
         elif not os.statvfs(root + at).f_flag & os.ST_RDONLY:
             mounts["writable"].add(at)

@@ -72,7 +72,7 @@ func (r *depRig) runs(t *testing.T, sh string) {
 func TestDepcheckArgv(t *testing.T) {
 	want := []string{"systemd-run", "--unit=agentbox-depcheck@snap_2.service", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec",
 		"-p", "DynamicUser=yes", "-p", "PrivateNetwork=yes", "-p", "NoNewPrivileges=yes", "-p", "RootDirectory=/r", "-p", "MountAPIVFS=yes",
-		"-p", "BindReadOnlyPaths=/bin/agentbox:/agentbox", "-p", "RuntimeMaxSec=300", "-p", "PrivateDevices=yes", "-p", "PrivatePIDs=yes",
+		"-p", "BindReadOnlyPaths=/bin/agentbox:/agentbox", "-p", "RuntimeMaxSec=300", "-p", "PrivateDevices=yes", "-p", "PrivatePIDs=yes", "-p", "PrivateIPC=yes",
 		"-p", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "-p", "AmbientCapabilities=CAP_DAC_READ_SEARCH",
 		"-p", "SystemCallFilter=~open_by_handle_at", "-p", "SystemCallArchitectures=native",
 		"-p", "InaccessiblePaths=-+/tmp -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts", "-p", "MemoryMax=2G", "-p", "TasksMax=256",

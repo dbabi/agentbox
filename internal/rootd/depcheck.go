@@ -15,21 +15,24 @@ import (
 // wrote, so it runs in a unit that can read these trees and nothing else, and rootd takes its report only if that fits rootd's own list of
 // what changed. If it doesn't, or if the unit fails, each package with a changed file is one that a human has to look at.
 
-// A run's limit, which the unit has too, and what systemd gets beside it to start and to end one (vars: tests shorten them).
+// A run's limit, which the unit has too, and what systemd gets beside it to start and to end one (vars: tests shorten them). depStop is
+// for a systemctl that stops a unit: more than the 90 s after which systemd kills what still runs in it.
 var (
 	depTime = 300 * time.Second
 	depMore = 10 * time.Second
 )
 
+const depStop = 2 * time.Minute
+
 // depUnit is the name of a run's unit.
 func depUnit(id string) string { return "agentbox-depcheck@" + id + ".service" }
 
 // depcheckArgv is the transient unit that compares the trees at base, "" for none, and snapshot. It has the binary, these two and the
-// agent's Go modules, all of them read-only, no process but its own, and no place to write. CAP_DAC_READ_SEARCH opens each of these
-// files whoever owns it, and would open any other one of the disk by its handle, so the unit can't make that call. Each path that is closed
-// has its "+": without one systemd looks for it outside of RootDirectory=, and closes nothing in the unit.
+// agent's Go modules, all of them read-only, no process and no shared memory but its own, and no place to write. CAP_DAC_READ_SEARCH
+// opens each of these files whoever owns it, and would open any other one of the disk by its handle, so the unit can't make that call.
+// Each path that is closed has its "+": without one systemd looks for it outside of RootDirectory=, and closes nothing in the unit.
 func depcheckArgv(root, exe, id, base, snapshot, cache string) []string {
-	props := []string{"PrivateDevices=yes", "PrivatePIDs=yes", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "AmbientCapabilities=CAP_DAC_READ_SEARCH",
+	props := []string{"PrivateDevices=yes", "PrivatePIDs=yes", "PrivateIPC=yes", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "AmbientCapabilities=CAP_DAC_READ_SEARCH",
 		"SystemCallFilter=~open_by_handle_at", "SystemCallArchitectures=native",
 		"InaccessiblePaths=-+/tmp -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts", "MemoryMax=2G", "TasksMax=256",
 		"BindReadOnlyPaths=" + snapshot + ":/snapshot", "BindReadOnlyPaths=-" + cache + ":/cache"} // "-": an agent that never fetched a module can have none
@@ -51,7 +54,9 @@ func (s *server) depcheckUnit(control string) func(ctx context.Context, a accoun
 			return nil, "exit"
 		}
 		stop := func() {
-			if _, err := s.systemctl("stop", depUnit(id)); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), depStop)
+			defer cancel()
+			if _, err := s.systemctlIn(ctx, "stop", depUnit(id)); err != nil {
 				log.Printf("depcheck of %s: stopping its unit: %v", id, err)
 			}
 		}

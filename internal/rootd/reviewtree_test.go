@@ -512,6 +512,9 @@ func TestReviewGitLine(t *testing.T) {
 			"    -" + strings.TrimPrefix(shows(line("three")), "    ") + "    +make evil\n" +
 			"change: .git/logs/notes.txt\n    @@ -1,2 +1,1 @@\n     one\n    -two\n" +
 			"add mode 0644, 10 bytes: .git/logs/refs/heads/x\n    @@ -0,0 +1,1 @@\n    +#!/bin/sh\n"},
+		{"code where a branch can have that name", func(t *testing.T, _, git string) { putIn(t, git, "refs/heads/node_modules/evil/index.js", "evil()\n") },
+			"== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir: .git/\n    can't be read as git writes it, so it counts as moved: refs/heads/node_modules/evil/index.js\n" +
+				"== files ==\nadd mode 0644, 7 bytes: .git/refs/heads/node_modules/evil/index.js\n    @@ -0,0 +1,1 @@\n    +evil()\n"},
 		{"a file that git names for what it fetched", func(t *testing.T, _, git string) { putIn(t, git, "FETCH_HEAD", fetched) },
 			none + "git dir, changed *HEAD files: .git/\n== git logs: 1 new line ==\nlog: .git/FETCH_HEAD\n" + shows(fetched)},
 		{"a new log and a new object", func(t *testing.T, _, git string) {
