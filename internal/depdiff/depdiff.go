@@ -66,7 +66,8 @@ type diff struct {
 	lists
 
 	pkgs   map[id]*pkg
-	code   [2]map[id]bool  // the packages that have a file
+	code   [2]map[id]int   // how many files a package has
+	given  map[id]bool     // the packages of the base with a file that a list of S gives to another one
 	left   map[string]bool // the directories of S below a vendor/ that have one
 	locks  map[string]bool // the lockfiles that changed
 	tools  []change        // the lists of npm and go that did
@@ -90,7 +91,7 @@ var maxSource int64 = 1 << 30
 // agent, in blobs/. The report's own names of the two trees are empty.
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
-		pkgs: map[id]*pkg{}, code: [2]map[id]bool{{}, {}}, left: map[string]bool{}, locks: map[string]bool{},
+		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]bool{}, left: map[string]bool{}, locks: map[string]bool{},
 		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
@@ -151,8 +152,15 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 		p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, link)
 		if in {
 			i, _ := d.owner(t, p, tree, e.Rel, link, to)
-			if d.code[t][i] = true; t == 1 && i.eco == "go" {
-				d.left[path.Dir(e.Rel)] = true
+			if d.code[t][i]++; t == 1 {
+				if i.eco == "go" {
+					d.left[path.Dir(e.Rel)] = true
+				}
+				if was, _ := d.owner(0, p, tree, e.Rel, link, to); was != i {
+					if _, named := d.listed(1, p.Eco, tree, e.Rel); named {
+						d.given[was] = true
+					}
+				}
 			}
 		}
 		if t == 1 && (!in || p.Loose) && e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".go") {

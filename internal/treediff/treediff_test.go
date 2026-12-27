@@ -52,7 +52,7 @@ func TestChanged(t *testing.T) {
 		{"no bytes", file("", 0o644), file("", 0o644), nil, "bytes same"},
 		{"many bytes", file(big, 0o644), file(big, 0o644), nil, "bytes same"},
 		{"other bytes, as many", file("text", 0o644), file("next", 0o644), nil, "bytes changed"},
-		{"another last byte of many", file(big, 0o644), file(big[1:]+"!", 0o644), nil, "bytes changed"},
+		{"another last byte of many", file(big, 0o644), file(big[:len(big)-1]+"!", 0o644), nil, "bytes changed"},
 		{"one byte more", file("text", 0o644), file("text\n", 0o644), nil, "changed"},
 		{"an execute bit", file("text", 0o644), file("text", 0o755), nil, "changed"},
 		{"a setuid bit", file("text", 0o755), file("text", 0o755|os.ModeSetuid), nil, "changed"},

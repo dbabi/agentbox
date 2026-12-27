@@ -77,11 +77,9 @@ func (d *diff) pack(g *pkg) error {
 	base, now := d.pins[0][g.id], d.pins[1][g.id]
 	var x, y *pin // of the base and of S
 	same := false
-	for i := range now {
-		for j := range base {
-			if !same && equal(base[j], now[i]) {
-				x, y, same = &base[j], &now[i], true
-			}
+	for i := 0; i < len(now) && !same; i++ {
+		if j := slices.IndexFunc(base, func(x pin) bool { return equal(x, now[i]) }); j >= 0 {
+			x, y, same = &base[j], &now[i], true
 		}
 	}
 	moved := !same && len(base)+len(now) > 0
@@ -89,18 +87,22 @@ func (d *diff) pack(g *pkg) error {
 	case same:
 	case len(now) > 0:
 		y = &now[0]
-	case len(base) > 0: // S has no pin of it, so it is still the one that the base has
-		x, y, same = &base[0], &base[0], true
+	case len(base) > 0: // S has no pin of it, so it is still the one that the base has, unless its files are another package's now
+		x, y, same = &base[0], &base[0], !d.given[g.id]
 	}
 	if g.eco == "go" && (moved || same && x.hash != y.hash) {
 		d.moved[g.dir] = true
 	}
 	had, less := false, true // the base has code of it, and nothing of it is new
 	for i := range g.dirs {
-		had = had || d.code[0][i]
+		had = had || d.code[0][i] > 0
 	}
+	lost := 0
 	for _, c := range g.files {
 		had, less = had || c.verb != added, less && c.verb == deleted
+		if c.verb == deleted {
+			lost++
+		}
 	}
 	zip := false
 	if g.eco == "go" && !less && y != nil && y.hash != "" {
@@ -110,9 +112,10 @@ func (d *diff) pack(g *pkg) error {
 		}
 	}
 
-	// what is routine: a file that a cached zip vouches for, of a module that a human has seen in this version, and what went whole
-	verified := same && had && len(now) > 0 && y.at == "" && x.version == y.version && x.hash == y.hash
-	gone := !d.code[1][g.id]
+	// what is routine: a file that a cached zip vouches for, of a module that both trees have in this version by their own modules.txt, so that
+	// a human has seen it, and what went whole: S's lists alone can't say that, because a task can take a package off them
+	verified := same && d.code[0][g.id] > 0 && len(now) > 0 && x.at == "" && y.at == "" && x.version == y.version && x.hash == y.hash
+	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
 		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && same && !d.left[path.Dir(c.path)]) {
@@ -274,7 +277,7 @@ func (d *diff) pinsAlone() {
 	}
 	for i, base := range d.pins[0] {
 		at := slices.IndexFunc(base, func(p pin) bool { return p.at != "" })
-		if at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] || d.said[i] || d.isBroken(base[at]) {
+		if at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] > 0 || d.said[i] || d.isBroken(base[at]) {
 			continue // a package that keeps its code keeps its pin
 		}
 		d.item("", depreport.Removed, i, &base[at], nil, nil)
@@ -458,7 +461,7 @@ func (d *diff) otherText(dir string, was, now *file) bool {
 		tell(p)
 	}
 	for _, p := range old {
-		if i := (id{eco: "npm", dir: path.Join(dir, p.File)}); d.code[1][i] && !d.said[i] {
+		if i := (id{eco: "npm", dir: path.Join(dir, p.File)}); d.code[1][i] > 0 && !d.said[i] {
 			return true // it has no pin any more, and its code is still there
 		}
 		tell(p)

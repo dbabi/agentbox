@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"regexp"
@@ -194,16 +195,9 @@ func (e npmEntry) take(key string) jsontext.Value {
 	return v
 }
 
-func (r npmRest) put(folder, name, key string, v jsontext.Value) error {
-	if err := v.Canonicalize(); err != nil {
-		return &Error{Reason: syntax}
-	}
-	r[[2]string{folder, name}] += key + " " + string(v) + "\n"
-	return nil
-}
-
 // entry adds the entry of the package in a folder.
 func (r npmRest) entry(folder string, e npmEntry) error {
+	said := map[string][]byte{} // about each name: an entry can have a million keys, so none is added to a string
 	for _, key := range slices.Sorted(maps.Keys(e)) {
 		names := npmEntry{}
 		switch key {
@@ -221,10 +215,14 @@ func (r npmRest) entry(folder string, e npmEntry) error {
 			names[""] = e[key]
 		}
 		for name, v := range names {
-			if err := r.put(folder, name, key, v); err != nil {
-				return err
+			if err := v.Canonicalize(); err != nil {
+				return &Error{Reason: syntax}
 			}
+			said[name] = fmt.Appendf(said[name], "%s %s\n", key, v)
 		}
+	}
+	for name, text := range said {
+		r[[2]string{folder, name}] += string(text)
 	}
 	return nil
 }

@@ -21,6 +21,10 @@ var readers = map[string]func([]byte) ([]Pin, error){
 	"RECORD in a long folder": func(b []byte) ([]Pin, error) {
 		return Record("d/"+strings.Repeat("d", 988)+"/a-1.0.dist-info/RECORD", b)
 	},
+	"package-lock.json beside its pins": func(b []byte) ([]Pin, error) {
+		_, err := NPMRest(b)
+		return nil, err
+	},
 }
 
 // repeated is head, then unit as often as it fits in 16 MiB, then tail.
@@ -197,6 +201,12 @@ var hostiles = []struct {
 	{"package-lock.json", "one long source", repeated(lock3+`"node_modules/a":{"resolved":"https://e.co/`, "/.", `"}}}`), "syntax"},
 	{"package-lock.json", "one long integrity", numbered(lock3+`"node_modules/a":{"resolved":"https://e.co/","integrity":"`, "sha1-%027d= ", `"}}}`, all), "1 pins"},
 	{"package-lock.json", "one integrity of short words", repeated(lock3+`"node_modules/a":{"integrity":"`, "a ", `"}}}`), "1 pins"},
+
+	{"package-lock.json beside its pins", "one entry with many names that nobody reads", numbered(lock3+`"node_modules/a":{`, `"%x":0,`, `"z":0}}}`, all), "0 pins"},
+	{"package-lock.json beside its pins", "one package that asks for many", numbered(lock3+`"":{"dependencies":{`, `"%x":"1",`, `"z":"1"}}}}`, all), "0 pins"},
+	{"package-lock.json beside its pins", "many packages that ask for one", numbered(lock3, `"%d":{"dependencies":{"a":"1"}},`, `"":{}}}`, 399_000), "0 pins"},
+	{"package-lock.json beside its pins", "names that nobody reads", numbered(other+"{", `"%x":0,`, `"z":0}}`, all), "0 pins"},
+	{"package-lock.json beside its pins", "packages below 60 packages", nested(60, "a", `"%d":{"bundled":true},`, 70_000), "0 pins"},
 
 	{"package.json", "all its pins", filled(`{"dependencies":{`, `"%0*d":"",`, `"z":""}}`, 199_999), "200000 pins"},
 	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%x":0,`, `"z":0}}`, all), "too_many"},

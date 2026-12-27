@@ -512,7 +512,8 @@ func TestGo(t *testing.T) {
 			name + ".go": "package " + name + "\n\nconst Version = \"" + version + "\"\n", "sub/sub.go": "package sub\n\nconst Version = \"" + version + "\"\n", "sub/more.go": "package sub\n"}}
 	}
 	m1, m2, n := module("example.com/m", "v1.0.0"), module("example.com/m", "v1.1.0"), module("example.com/n", "v1.0.0")
-	cache, sum := cached(t, m1, m2, n)
+	inM := goproxytest.Module{Path: "example.com/m/sub", Version: "v1.0.0", Files: map[string]string{"go.mod": "module example.com/m/sub\n", "sub.go": "package sub // of its own\n", "more.go": m1.Files["sub/more.go"]}}
+	cache, sum := cached(t, m1, m2, n, inM)
 	const m, sub = "vendor/example.com/m/m.go", "vendor/example.com/m/sub/sub.go"
 	const isM = "go example.com/m v1.0.0, vendor/example.com/m"
 	req := func(lines ...string) files { return files{"go.mod": gomod(lines...)} }
@@ -521,6 +522,8 @@ func TestGo(t *testing.T) {
 	next := files{"go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0"), m: vendored(m2, "")[m]}.with(req("require example.com/m v1.1.0"), list("example.com/m v1.1.0: example.com/m"))
 	both := list("example.com/m v1.0.0: example.com/m example.com/m/sub")
 	noSum := files{"go.sum": gone}
+	ofM := files{"go.sum": sum("example.com/m v1.0.0", "example.com/m/sub v1.0.0")}.with(req("require example.com/m v1.0.0"), list("example.com/m v1.0.0: example.com/m/sub"), vendored(m1, "sub"))
+	ofSub := req("require example.com/m/sub v1.0.0").with(list("example.com/m/sub v1.0.0: example.com/m/sub"))
 	goMod := func(sum string) string { return strings.SplitAfter(sum, "\n")[1] } // the second line of a module
 	const imports = "package x\n\nimport _ \"example.com/m/sub\"\n"
 
@@ -593,6 +596,15 @@ func TestGo(t *testing.T) {
 		{"a deleted directory", base.with(vendored(m1, "sub"), both), files{sub: gone, "vendor/example.com/m/sub/more.go": gone}.with(list("example.com/m v1.0.0: example.com/m")),
 			"routine, 2 deleted (removed): " + isM + "\n"},
 		{"a deleted module", base, files{m: gone, "go.sum": gone}.with(req(), list()), "routine, 1 deleted (removed): " + isM + "\n"},
+		{"a deleted file of a module, whose others are another module's now", ofM, ofSub.with(files{"vendor/example.com/m/sub/more.go": gone}),
+			"changed, 1 deleted (new version, changed code): " + isM + ": vendor/example.com/m/sub/more.go\n" +
+				"routine (no code changed): go example.com/m/sub v1.0.0, go.mod\n"},
+		{"a module that is another one's now, and as in its zip", ofM.with(req("require example.com/m v1.0.0", "require example.com/m/sub v1.0.0")), ofSub.with(files{sub: inM.Files["sub.go"]}),
+			"drift, 1 changed (files changed, same version): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: " + sub + "\n" +
+				"routine (removed): go example.com/m v1.0.0, go.mod\n"},
+		{"a deleted module, and a new one below its directory", base.with(files{"go.sum": ofM["go.sum"]}), vendored(inM, "").with(ofSub, files{m: gone}),
+			"new, 2 added (new code, same as the cached zip): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: vendor/example.com/m/sub/more.go " + sub + "\n" +
+				"routine, 1 deleted (removed): " + isM + "\n"},
 		{"a deleted vendor/", base, files{m: gone, "vendor/modules.txt": gone}, "routine, 1 deleted (removed): " + isM + "\n"},
 		{"a deleted directory of a module that changed its version", base.with(vendored(m1, "sub"), both), next.with(files{sub: gone, "vendor/example.com/m/sub/more.go": gone}),
 			"changed, 1 changed, 2 deleted (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
@@ -746,6 +758,11 @@ func TestPython(t *testing.T) {
 			"drift, 1 added (files changed, same version): python a 1.0, .venv: " + site + "a-1.1.dist-info/RECORD\n" +
 				"drift, 1 changed (files changed, in no lockfile): python a, " + site + "a: " + a + "\n"},
 		{"a package that is gone", base, files{a: gone, ".venv/bin/a": gone, site + "a-1.0.dist-info/RECORD": gone}, "routine, 3 deleted (removed): python a 1.0, .venv\n"},
+		{"a package that lost its list and another file", base.with(dist("a", "1.0", "a/x.py", "a/y.py")), files{a[:len(a)-len("x.py")] + "y.py": gone, site + "a-1.0.dist-info/RECORD": gone},
+			"drift, 2 deleted (files changed, same version): python a 1.0, .venv: " + site + "a-1.0.dist-info/RECORD " + site + "a/y.py\n"},
+		{"a package whose files another one has now", base.with(dist("a", "1.0", "a/x.py", "a/y.py", "a/z.py")), dist("a_slim", "1.0", "a/x.py", "a/z.py").with(files{site + "a/y.py": gone, site + "a/z.py": "a 1.0", site + "a-1.0.dist-info/RECORD": gone}),
+			"changed, 2 deleted (new version, changed code): python a 1.0, .venv: " + site + "a-1.0.dist-info/RECORD " + site + "a/y.py\n" +
+				"changed, 1 added, 1 changed (new version, changed code): python a-slim 1.0, .venv: " + a + " " + site + "a_slim-1.0.dist-info/RECORD\n"},
 		{"a new package", base, dist("c", "3.0", "c/x.py"), "new, 2 added (new code): python c 3.0, .venv: " + site + "c-3.0.dist-info/RECORD " + site + "c/x.py\n"},
 		{"a new venv", files{}, base,
 			"new, 2 added (new code): python .venv 3.14.2 => /usr/bin, .venv: .venv/bin/python .venv/pyvenv.cfg\n" +
