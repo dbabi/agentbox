@@ -729,7 +729,7 @@ func (s *Server) handler(t *task) http.Handler {
 			{"uploadpack.allowRefInWant", "false"},
 		}
 		env = append(env, configEnv(append(kv, gitConfig...))...)
-		// http-backend speaks the protocol the read taint below is judged by: net/http/cgi maps a Git_Protocol header to
+		// http-backend speaks the protocol that Git-Protocol names: net/http/cgi maps a Git_Protocol header to
 		// HTTP_GIT_PROTOCOL as well, and the last value set wins
 		proto := strings.Join(r.Header.Values("Git-Protocol"), ", ")
 		env = append(env, "HTTP_GIT_PROTOCOL="+proto)
@@ -794,9 +794,13 @@ func (s *Server) handler(t *task) http.Handler {
 				return
 			}
 		}
-		auditDown := func(err error) { // no read taint, so none of the reply goes out
-			writeDenial(w, s.deny(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"}), t, "read taint: "+err.Error()))
+		auditDown := func(err error) ops.Denial {
+			return s.deny(ops.Deny(ops.AuditUnavailable, "", ops.Slots{By: "git"}), t, "read taint: "+err.Error())
 		}
+		// info/refs lists every ref, name and tip: a push's, and a v0 or v1 fetch's. Protocol v2's is its capability list
+		// only, and its refs come in an ls-refs POST
+		seen := map[string]bool{}
+		reply := judged{w: w, lines: true, judge: func(part []byte, last bool) error { return s.readListed(t, project, part, last, seen) }}
 		release := func() {}
 		switch {
 		case m[2] == "git-receive-pack":
@@ -806,7 +810,7 @@ func (s *Server) handler(t *task) http.Handler {
 				return // the task hung up
 			}
 			defer release()
-			s.clearLocks(Repo(s.Root, t.agent, project))
+			s.clearStale(Repo(s.Root, t.agent, project))
 			dir, err := os.MkdirTemp("", "agentbox-push-")
 			if err != nil {
 				http.Error(w, "agentbox-git: no temp dir", http.StatusInternalServerError)
@@ -837,35 +841,38 @@ func (s *Server) handler(t *task) http.Handler {
 			}
 			env = append(env, HookEnv+"="+p)
 		case m[2] == "git-upload-pack":
-			body, err := s.readTaint(t, project, r)
+			var err error
+			reply.judge, reply.lines, err = s.readTaint(t, project, r)
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				s.readTimedOut(w, t)
 				return
 			}
 			if err != nil {
-				auditDown(err)
-				return
-			}
-			r.Body = body
-		case m[2] == "info/refs" && (svc == "git-receive-pack" || proto != "version=2"):
-			// info/refs lists every ref, name and tip: a push's, and a v0 or v1 fetch's. Protocol v2's is its capability
-			// list only, and its refs come in an ls-refs POST, which readTaint judges
-			if err := s.readRefs(t, project, nil); err != nil {
-				auditDown(err)
+				http.Error(w, "agentbox-git: the request body could not be read", http.StatusInternalServerError)
 				return
 			}
 		}
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/" + project + ".git/" + m[2] // the name http-backend finds under GIT_PROJECT_ROOT
 		// and only the query checked above: http-backend reads a repeated service= as its last value, net/url as its
-		// first, so a raw query could run receive-pack's listing for a request judged as v2's capability list (#526)
+		// first, so a raw query could run receive-pack's listing for a request that asks for upload-pack's (#526)
 		r2.URL.RawQuery = ""
 		if m[2] == "info/refs" {
 			r2.URL.RawQuery = "service=" + svc
 		}
 		backend := &cgi.Handler{Path: s.Backend, Root: "/", Dir: s.Root, Env: env, Logger: log.New(io.Discard, "", 0)}
 		if !push {
-			backend.ServeHTTP(w, r2)
+			backend.ServeHTTP(&reply, r2)
+			if reply.err == nil && (!reply.out || reply.body.Len() > 0) {
+				reply.send(reply.body.Len(), true)
+			}
+			if reply.err != nil { // no read taint, so nothing more goes out
+				d := auditDown(reply.err)
+				if reply.out {
+					panic(http.ErrAbortHandler) // a listing cut short must not look like a whole one
+				}
+				writeDenial(w, d)
+			}
 			return
 		}
 		// git syncs each pushed ref's lock file, not its rename into place: the report waits for the push's dirs (#433)
@@ -884,27 +891,33 @@ func (s *Server) handler(t *task) http.Handler {
 	})
 }
 
-// clearLocks removes the lock files that a git left in repo when a SIGKILL or a power cut ended it, once, before the
-// first push or merge into repo since the service started (#829). To git a lock is held as long as its file is there:
+// clearStale removes what a git left in repo when a SIGKILL or a power cut ended it, once, before the first push or merge
+// into repo since the service started: its lock files (#829), and what it was writing below objects/, which no git reads.
+// That can be all that a push brought, or a new pack of the whole repo. To git a lock is held as long as its file is there:
 // with a stale objects/maintenance.lock every later maintenance of the repo skips, and says nothing, so each push adds a
 // pack that none removes; with a stale lock of a ref, every push to it fails. packed-refs.new counts as one: git writes the
 // next packed-refs there, never over a file that is there, so with a stale one every push that deletes a packed ref fails.
 // Each such file here is stale: only this service's pushes and merges write in a repo, systemd ends every process of the
 // service's last run, a detached maintenance too, before it starts this one, and no push or merge of this run goes on
 // before this has.
-// shortcut: a git that is killed alone, while the service runs on, leaves its lock until the next start. The OOM killer
+// shortcut: a git that is killed alone, while the service runs on, leaves them until the next start. The OOM killer
 // leaves none: systemd stops the service whose process it took, and starts it again.
-func (s *Server) clearLocks(repo string) {
+func (s *Server) clearStale(repo string) {
 	s.locks(repo).stale.Do(func() {
 		filepath.WalkDir(repo, func(p string, e fs.DirEntry, err error) error {
-			// git gives no other file the suffix .lock, and takes no ref with it in its name
-			if err == nil && e.Type().IsRegular() && (strings.HasSuffix(p, ".lock") || p == filepath.Join(repo, "packed-refs.new")) {
-				if err = os.Remove(p); err == nil {
-					log.Printf("removed %s: the git that held it was killed", p)
+			// git gives no other file the suffix .lock, and takes no ref with it in its name. Below objects/ only what it
+			// hasn't finished yet starts with tmp_ or .tmp-
+			if err == nil && (e.Type().IsRegular() && (strings.HasSuffix(p, ".lock") || p == filepath.Join(repo, "packed-refs.new")) ||
+				strings.HasPrefix(p, filepath.Join(repo, "objects")+"/") && (strings.HasPrefix(e.Name(), "tmp_") || strings.HasPrefix(e.Name(), ".tmp-"))) {
+				if err = os.RemoveAll(p); err == nil {
+					log.Printf("removed %s: the git that wrote it was killed", p)
+					if e.IsDir() {
+						return filepath.SkipDir
+					}
 				}
 			}
 			if err != nil {
-				log.Printf("stale locks: %v", err)
+				log.Printf("a killed git's files: %v", err)
 			}
 			return nil
 		})
@@ -934,6 +947,53 @@ func (h *held) WriteHeader(code int) {
 func (h *held) Write(b []byte) (int, error) {
 	h.WriteHeader(http.StatusOK)
 	return h.body.Write(b)
+}
+
+// listPart is how much of a ref listing goes out at a time, at least.
+const listPart = 64 << 10
+
+// judged is git's reply to a read, as net/http/cgi writes it, held back until judge has applied read taint for it. That
+// comes after git has read, not before, as a push may bring something tainted in between. git has found all that a fetch
+// wants before it sends the first byte, so its objects wait for one judgement only. A listing (lines) goes out in parts of
+// whole lines, each with its own: git still reads refs while it sends them.
+type judged struct {
+	held
+	w     http.ResponseWriter
+	judge func(part []byte, last bool) error
+	lines bool
+	out   bool  // the status and the headers went out
+	err   error // judge's
+}
+
+func (j *judged) Write(b []byte) (int, error) {
+	if j.out && !j.lines {
+		return j.w.Write(b)
+	}
+	j.held.Write(b)
+	n := j.body.Len()
+	if j.lines {
+		if n = bytes.LastIndexByte(j.body.Bytes(), '\n') + 1; n < listPart {
+			if j.body.Len() < 2*listPart {
+				return len(b), nil
+			}
+			n = j.body.Len() // git's lines have at most 65,520 bytes, so these are objects
+		}
+	}
+	return len(b), j.send(n, false)
+}
+
+// send passes on the first n bytes of what is held, once judge has seen them. last is whether they end the reply.
+func (j *judged) send(n int, last bool) error {
+	if j.err = j.judge(j.body.Bytes()[:n], last); j.err != nil {
+		return j.err
+	}
+	if !j.out {
+		maps.Copy(j.w.Header(), j.header)
+		j.w.WriteHeader(cmp.Or(j.code, http.StatusOK))
+		j.out = true
+	}
+	_, err := j.w.Write(j.body.Next(n))
+	return err
 }
 
 // syncPush syncs what a push changed in repo before receive-pack's report goes out (#433): git syncs each pack and ref
@@ -1097,50 +1157,60 @@ func ended(err error) error {
 	return err
 }
 
-// readTaint applies read taint before the first byte of an upload-pack reply (§6.3, §9). A protocol v2 ls-refs lists
-// refs, so each live tainted ref it lists gets a READ_INTENT (readRefs). A fetch may deliver objects of a tainted ref,
-// so auditd gets a READ_INTENT for each such ref and ACKs it first: a fetch whose wants are all tips of clean refs
-// needs none, and one whose wants are all tips of live refs needs one for each live tainted ref (F3.14). Protocol v2
+// readTaint reads a fetch's request and gives what applies read taint to git's reply before it goes out (judged): lines says
+// that it can be a ref listing, protocol v2's ls-refs. A request that doesn't parse, or is too long, may ask for anything.
+func (s *Server) readTaint(t *task, project string, r *http.Request) (judge func(part []byte, last bool) error, lines bool, err error) {
+	buf, err := io.ReadAll(io.LimitReader(r.Body, maxWantBody+1))
+	if err != nil {
+		return nil, false, err
+	}
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
+	q, ok := parseUpload(buf, r.Header.Get("Content-Encoding"))
+	if !ok || len(buf) > maxWantBody {
+		q, ok = upload{lsRefs: true}, false
+	}
+	objects := !ok || len(q.wants) > 0 // and not yet judged
+	seen := map[string]bool{}
+	return func(part []byte, last bool) error {
+		if objects {
+			if err := s.readWants(r.Context(), t, project, q.wants); err != nil {
+				return err
+			}
+			objects = false
+		}
+		if q.lsRefs {
+			return s.readListed(t, project, part, last, seen)
+		}
+		return nil
+	}, q.lsRefs, nil
+}
+
+// readWants applies read taint before the first byte of a fetch's objects (§6.3, §9). A fetch may deliver objects of a
+// tainted ref, so auditd gets a READ_INTENT for each such ref and ACKs it first: a fetch whose wants are all tips of clean
+// refs needs none, and one whose wants are all tips of live refs needs one for each live tainted ref (F3.14). Protocol v2
 // serves any object the repo holds, a deleted ref's too, so any other fetch needs one for each ref a tainted push ever
 // moved. A clean push can point a ref at any commit the repo holds, a tainted push's too (#450), so a clean ref's tip
 // counts as clean only if it reaches none of those commits (cleanReach). A person may have cleared each of those refs
 // and not have seen such a commit: a force push took it off the branch before, or the branch moved to it later. Then the
-// commit itself taints the task (#959). It reads the lists of both once the body has come, or a push meanwhile could bring what the body
-// wants. It returns the body to pass on.
-func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadCloser, error) {
-	buf, err := io.ReadAll(io.LimitReader(r.Body, maxWantBody+1))
-	if err != nil {
-		return nil, err
-	}
-	body := io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
+// commit itself taints the task (#959). Without wants it may be anything that the repo holds. git has found the wants by
+// now, and a tainted push is on both lists before git can find what it brought.
+func (s *Server) readWants(ctx context.Context, t *task, project string, wants []string) error {
 	name := RepoName(t.agent, project)
 	tainted, err := taintedRefs(s.store, name)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	some, err := unreviewedCommit(s.store, name)
-	if err != nil {
-		return nil, err
+	if err != nil || len(tainted) == 0 && some == "" {
+		return err
 	}
-	if len(tainted) == 0 && some == "" {
-		return body, nil
-	}
-	refs, wants, main := tainted, []string(nil), "" // no wants: it may be anything that the repo holds
-	q, ok := parseUpload(buf, r.Header.Get("Content-Encoding"))
-	if ok && len(buf) <= maxWantBody {
-		if q.lsRefs {
-			if err := s.readRefs(t, project, q.prefixes); err != nil {
-				return nil, err
-			}
-		}
-		if len(q.wants) == 0 { // no objects go out
-			return body, nil
-		}
+	refs, main := tainted, ""
+	if wants != nil {
 		tips, err := Tips(Repo(s.Root, t.agent, project))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		wants, main = q.wants, tips["refs/heads/main"]
+		main = tips["refs/heads/main"]
 		live, clean := map[string]bool{}, map[string]bool{}
 		for ref, oid := range tips {
 			live[oid] = true
@@ -1151,7 +1221,7 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 		allClean, allLive := true, true
 		var cleanWants []string
 		seen := map[string]bool{} // a body may want one tip many times
-		for _, w := range q.wants {
+		for _, w := range wants {
 			allClean, allLive = allClean && clean[w], allLive && live[w]
 			if clean[w] && !seen[w] {
 				seen[w] = true
@@ -1162,12 +1232,12 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 			reach, err := s.cleanReach(t.agent, project, cleanWants, tips, tainted)
 			switch {
 			case err != nil:
-				return nil, err
+				return err
 			case allClean && reach == reachNone:
-				return body, nil
+				return nil
 			case allClean && reach == reachMain:
 				_, err := s.readIntent(t, project, "refs/heads/main")
-				return body, err
+				return err
 			case reach != reachUncovered:
 				refs = slices.DeleteFunc(slices.Clone(tainted), func(ref string) bool { return tips[ref] == "" })
 			}
@@ -1177,18 +1247,18 @@ func (s *Server) readTaint(t *task, project string, r *http.Request) (io.ReadClo
 	for _, ref := range refs {
 		is, err := s.readIntent(t, project, ref)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		told = told || is
 	}
 	if told {
-		return body, nil
+		return nil
 	}
-	oid, err := s.unreviewed(r.Context(), t.agent, project, wants, main, some)
+	oid, err := s.unreviewed(ctx, t.agent, project, wants, main, some)
 	if err != nil || oid == "" {
-		return body, err
+		return err
 	}
-	return body, s.Audit.Send(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": "git:" + name + ":" + oid})
+	return s.Audit.Send(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": "git:" + name + ":" + oid})
 }
 
 // unreviewed is a commit that wants reach, and that main doesn't, of those that a tainted push brought and that nobody has
@@ -1315,34 +1385,49 @@ func (s *Server) reachesTaintedCommit(repo, name string, from, not []string) (st
 	return "", nil
 }
 
-// readRefs applies read taint before a ref listing (§6.3): its ref names and tips are the output of whoever pushed
-// them, so each live tainted ref it lists gets a READ_INTENT first. prefixes are an ls-refs request's: it lists the
-// refs under one of them, HEAD (main's symref) included, and every ref when there are none, as info/refs does.
-func (s *Server) readRefs(t *task, project string, prefixes []string) error {
-	tainted, err := taintedRefs(s.store, RepoName(t.agent, project))
-	if err != nil || len(tainted) == 0 {
-		return err
-	}
-	tips, err := Tips(Repo(s.Root, t.agent, project))
-	if err != nil {
-		return err
-	}
-	listed := func(ref string) bool {
-		for _, p := range prefixes {
-			if strings.HasPrefix(ref, p) || ref == "refs/heads/main" && strings.HasPrefix("HEAD", p) {
-				return true
-			}
+// readListed applies read taint before part of a ref listing goes out (§6.3): its ref names and tips are the output of
+// whoever pushed them, so each tainted ref in it gets a READ_INTENT first. It goes by the names that git sends, not by the
+// refs that are there now: one may have come since the request, and gone again. HEAD is main's symref. last is whether the
+// part ends the reply. seen holds the refs that an earlier part named: one READ_INTENT for each is enough.
+func (s *Server) readListed(t *task, project string, part []byte, last bool, seen map[string]bool) error {
+	var names []string
+	for l := range bytes.Lines(part) { // the length, a tip, a space and its ref, then a space or a NUL and more
+		_, name, _ := strings.Cut(string(l), " ")
+		if i := strings.IndexAny(name, " \x00\n"); i >= 0 {
+			name = name[:i]
 		}
-		return len(prefixes) == 0
-	}
-	for _, ref := range tainted {
-		if _, live := tips[ref]; live && listed(ref) {
-			if _, err := s.readIntent(t, project, ref); err != nil {
+		if name == "HEAD" {
+			name = "refs/heads/main"
+		}
+		if strings.HasPrefix(name, "refs/heads/") { // no push or merge updates any other ref
+			names = append(names, name)
+		}
+		if last && name != "" && !bytes.HasSuffix(l, []byte("\n")) { // git was killed in this line, so its name may be cut short
+			all, err := taintedRefs(s.store, RepoName(t.agent, project))
+			if err != nil {
 				return err
 			}
+			for _, ref := range all {
+				if strings.HasPrefix(ref, name) {
+					names = append(names, ref)
+				}
+			}
 		}
 	}
-	return nil
+	if len(names) == 0 {
+		return nil
+	}
+	tainted, err := taintedIn(s.store, RepoName(t.agent, project), names)
+	for _, ref := range tainted {
+		if seen[ref] {
+			continue
+		}
+		if _, err := s.readIntent(t, project, ref); err != nil {
+			return err
+		}
+		seen[ref] = true
+	}
+	return err
 }
 
 // readIntent has auditd raise the task by ref's taint (READ_INTENT), and returns once it ACKs. tainted says that ref is tainted, so
@@ -1352,21 +1437,15 @@ func (s *Server) readIntent(t *task, project, ref string) (tainted bool, err err
 	return rep.Tainted, err
 }
 
-// maxPrefixes is how many ls-refs prefixes the service matches: past it, it takes the request to list every ref, as
-// git's ls-refs does itself past 65536.
-const maxPrefixes = 1024
-
-// upload is what an upload-pack request asks for: the objects it wants, or, for protocol v2's ls-refs, a ref listing
-// under prefixes.
+// upload is what an upload-pack request asks for: the objects it wants, or, for protocol v2's ls-refs, a ref listing.
 type upload struct {
-	wants    []string
-	lsRefs   bool
-	prefixes []string // none: every ref
+	wants  []string
+	lsRefs bool
 }
 
 // parseUpload parses an upload-pack request body (protocol v0 or v2 pkt-lines, gzip if enc says so). git answers one
-// request per POST, the body up to its first flush, so the v2 command and its ls-refs prefixes come from there only;
-// wants come from the whole body. ok is false when the body doesn't parse, asks for a ref by name (want-ref), or
+// request per POST, the body up to its first flush, so the v2 command comes from there only; wants come from the whole
+// body. ok is false when the body doesn't parse, asks for a ref by name (want-ref), or
 // names a v2 command other than fetch and ls-refs: then a caller must assume it wants anything.
 func parseUpload(b []byte, enc string) (upload, bool) {
 	var q upload
@@ -1415,12 +1494,6 @@ func parseUpload(b []byte, enc string) (upload, bool) {
 			}
 			q.wants = append(q.wants, oid)
 		}
-		if p, found := strings.CutPrefix(line, "ref-prefix "); found && first && len(q.prefixes) <= maxPrefixes {
-			q.prefixes = append(q.prefixes, p)
-		}
-	}
-	if len(q.prefixes) > maxPrefixes {
-		q.prefixes = nil
 	}
 	return q, len(b) == 0
 }
