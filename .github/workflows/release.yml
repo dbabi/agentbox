@@ -26,7 +26,7 @@ jobs:
           cache: false
       # ci.yml's unit job's packages: GitHub sets CI=true, so a test whose tool is missing fails instead of skipping
       - run: hack/ci-apt.sh minisign xorriso python3-yaml qemu-utils podman libslirp-dev libglib2.0-dev pkgconf nodejs
-      - run: go vet ./... && go test ./...
+      - run: go vet ./... && go test -timeout 20m ./... # -timeout as in ci.yml: it only ends a hang (#1025)
       - name: build unsigned
         run: |
           v="${GITHUB_REF_NAME#v}"
