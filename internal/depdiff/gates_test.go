@@ -35,7 +35,7 @@ var two = goproxytest.Module{Path: "example.com/two", Version: "v1.0.0", Files: 
 // A-G17 (a): an edited vendored file is the first item, before a downgrade and a new package. And two clears in a row: the first accepts a
 // pin with no code, the second still shows the code when it comes. (c), a second package of a module that was there, is routine beside both.
 func TestVendoredEdit(t *testing.T) {
-	m := goproxytest.Module{Path: "example.com/m", Version: "v1.1.0", Files: map[string]string{"go.mod": "module example.com/m\n", "m.go": "package m\n"}}
+	m := goproxytest.Module{Path: "example.com/m", Version: "v1.1.0", Files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": "package m\n"}}
 	cache, sum := cached(t, two, m)
 	req := func(lines ...string) files { return files{"go.mod": gomod(lines...)} }
 	base := files{"go.sum": sum("example.com/two v1.0.0"), "vendor/modules.txt": modules("example.com/two v1.0.0: example.com/two/one"),
@@ -221,7 +221,7 @@ func TestInstall(t *testing.T) {
 // A-G17 (e): 5000 new pins are routine, and all of them are there. A new module that the project imports comes before one that it doesn't.
 func TestManyPins(t *testing.T) {
 	module := func(path string) goproxytest.Module {
-		return goproxytest.Module{Path: path, Version: "v1.0.0", Files: map[string]string{"go.mod": "module " + path + "\n", "x.go": "package x\n"}}
+		return goproxytest.Module{Path: path, Version: "v1.0.0", Files: map[string]string{"go.mod": "module " + path + "\n\ngo 1.26\n", "x.go": "package x\n"}}
 	}
 	early, late := module("example.com/a"), module("example.com/z")
 	cache, sum := cached(t, early, late)

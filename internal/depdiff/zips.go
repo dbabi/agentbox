@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"golang.org/x/mod/sumdb/dirhash"
+
+	"agentbox/internal/depcheck"
 )
 
 // zipState is what the zip of its module says of a vendored file.
@@ -50,6 +52,20 @@ func (z *zips) find(module, hash string) (*zip.ReadCloser, error) {
 		}
 	}
 	return nil, nil
+}
+
+// goVersion is the Go version of the module with the go.mod e in its zip, "" if that has none.
+func goVersion(e *zip.File) (string, error) {
+	if e == nil {
+		return "", nil
+	}
+	r, err := e.Open()
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	b, err := io.ReadAll(io.LimitReader(r, depcheck.MaxFile))
+	return depcheck.GoVersion(b), err
 }
 
 // scan finds the zips by the name of their first entry, which starts with "path@version/". The proxy has a database of them, but it is

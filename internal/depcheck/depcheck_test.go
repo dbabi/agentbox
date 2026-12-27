@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -264,6 +265,45 @@ l.m/n|=> ../n
 		{"a path of 1,017 bytes, 1,025 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1013) + " v1.0.0\ni.j/" + long(1013) + "\n",
 			"", "syntax at line 12"},
 	})
+}
+
+// TestGoPackages: go takes the last line of a package and the last Go version of a module's version, wherever they are (#35).
+func TestGoPackages(t *testing.T) {
+	got := GoPackages([]byte(`## workspace; go 1.1
+# a.b/c v1.0.0
+## explicit; go 1.26
+a.b/c
+a.b/c/d
+a.b/c/e
+
+# a.b/c/d v1.1.0
+## go 1.20.1
+a.b/c/d
+# a.b/c v0.9.0
+a.b/c/f
+# e.f/g v1.0.0 => ../g
+## explicit
+e.f/g
+# a.b/c v1.0.0
+## x;go 1.21; y
+# i.j/k => l.m/n v1.2.0
+## go 1.9
+i.j/k
+`))
+	var b strings.Builder
+	for _, p := range slices.Sorted(maps.Keys(got)) {
+		fmt.Fprintf(&b, "%s: %s %s, go %q\n", p, got[p].Name, got[p].Version, got[p].Go)
+	}
+	const want = `a.b/c: a.b/c v1.0.0, go "1.21"
+a.b/c/d: a.b/c/d v1.1.0, go "1.20.1"
+a.b/c/e: a.b/c v1.0.0, go "1.21"
+a.b/c/f: a.b/c v0.9.0, go ""
+e.f/g: e.f/g v1.0.0 => ../g, go ""
+i.j/k: i.j/k => l.m/n v1.2.0, go "1.9"
+`
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
 }
 
 // TestGoImports: a Go file names each path that it imports. After the imports only one word is read (#952).

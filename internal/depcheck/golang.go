@@ -74,6 +74,20 @@ func code(b []byte) ([]byte, error) {
 	return out, nil
 }
 
+// GoVersion is the Go version that a go.mod names, "" for none and for a file that go doesn't take. It is what "go mod vendor" writes
+// into a modules.txt for the module.
+func GoVersion(b []byte) string {
+	b, err := code(b)
+	if err != nil {
+		return ""
+	}
+	f, err := modfile.ParseLax("go.mod", b, nil)
+	if err != nil || f.Go == nil {
+		return ""
+	}
+	return f.Go.Version
+}
+
 // canonical refuses a version that go takes for another one in a go.mod. It looks up a branch, or one such as v1.2, in
 // the network, where modfile without a fixer takes v1.2 for v1.2.0 (x/mod v0.44.0). And it takes an old form of
 // gopkg.in's, such as v2.4.0-gopkgin-v2.2.1, for v2.2.1. A go.work has the same rule here, though go has no fixer there.
@@ -206,6 +220,34 @@ func (l *list) modulesTxt(b []byte) error {
 		}
 	}
 	return nil
+}
+
+// GoModule is a module in a modules.txt, with the Version of its Pin. Go is the Go version that go compiles its packages for.
+type GoModule struct{ Name, Version, Go string }
+
+// GoPackages reads from a modules.txt that ModulesTxt takes which module each package is of. As go does, it takes the last line of a package
+// and the last Go version of a module, wherever they are.
+func GoPackages(b []byte) map[string]*GoModule {
+	packages, modules := map[string]*GoModule{}, map[string]*GoModule{}
+	m := &GoModule{} // of the lines before the first module
+	for _, s := range lines(b) {
+		if line, ok := strings.CutPrefix(s, "# "); ok {
+			if m = modules[line]; m == nil {
+				old, target, _ := vendored(line)
+				m = &GoModule{Name: old.Path, Version: from(old.Version, target)}
+				modules[line] = m
+			}
+		} else if notes, ok := strings.CutPrefix(s, "## "); ok {
+			for note := range strings.SplitSeq(notes, ";") {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(note), "go "); ok {
+					m.Go = v
+				}
+			}
+		} else if s != "" {
+			packages[s] = m
+		}
+	}
+	return packages
 }
 
 // vendored reads a module's line: "path version", "path version => target" or "path => target". A target is a module

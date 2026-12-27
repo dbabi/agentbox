@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // The fuzz tests of the readers, one for each kind of input (#952). A task can write all of these files.
@@ -137,6 +138,13 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 			t.Fatalf("pins of a file that modfile refuses: %v", err)
 		}
 		requires, replaces = f.Require, f.Replace
+		version := ""
+		if f.Go != nil {
+			version = f.Go.Version
+		}
+		if got := GoVersion(b); got != version {
+			t.Fatalf("Go version %q, and modfile reads %q", got, version)
+		}
 	} else {
 		f, err := modfile.ParseWork(name, b, nil)
 		if err != nil {
@@ -208,8 +216,9 @@ func FuzzLockfile(f *testing.F) {
 }
 
 // FuzzGoSum reads a go.sum, a modules.txt or a Go file's imports. No line of a file that is read may be lost, and no
-// path and no version leaves its grammar. The imports are those that go/parser finds. The seeds hold a module inside
-// another one's path, a replaced module and a module in two versions, so there are paths to contest.
+// path and no version leaves its grammar. The imports are those that go/parser finds, and the module of each package is
+// the one that cmd/go takes (#35). The seeds hold a module inside another one's path, a replaced module and a module in
+// two versions, so there are paths to contest.
 func FuzzGoSum(f *testing.F) {
 	kinds := []kind{{"go.sum", "go", GoSum}, {"modules.txt", "go", ModulesTxt}, {"x.go", "go", GoImports}}
 	add(f, kinds, []seed{
@@ -217,6 +226,8 @@ func FuzzGoSum(f *testing.F) {
 		{"modules.txt", "## workspace\n# a.b/c v1.0.0 => ../c\n## explicit; go 1.26\na.b/c\na.b/c/x\n# a.b/c/d v1.1.0\na.b/c/d/y\n# e.f/g v1.0.0\n",
 			"a.b/c|v1.0.0 => ../c||vendor/a.b/c/\na.b/c/d|v1.1.0||vendor/a.b/c/d/\ne.f/g|v1.0.0\n"},
 		{"modules.txt", "# a.b/c v1.0.0\na.b/c\n# a.b/c v1.1.0\na.b/c\n# a.b v1.0.0\na.b\n", "a.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.1.0||vendor/a.b/c/\na.b|v1.0.0||vendor/a.b/\n"},
+		{"modules.txt", "# a.b/c v1.0.0\n## go 1.26\na.b/c\na.b/c/d\n# a.b/c/d v1.0.0\n## go 1.20;x\na.b/c/d\n# a.b/c v1.0.0\n## x; go 1.21 \n",
+			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0\n"},
 		{"x.go", "package p\n\nimport (\n\t\"fmt\"\n\tx \"a.b/c/d\"\n)\nimport \"C\"\nvar _ = 1\n", "fmt||||direct\na.b/c/d||||direct\n"},
 		{"x.go", "package p; import (`a`; . \"\\x62\"); import _ \"a\" // x\nfunc f() {}\n", "a||||direct\nb||||direct\na||||direct\n"},
 	})
@@ -250,7 +261,60 @@ func FuzzGoSum(f *testing.F) {
 		if lost := lostLine(k.name, b, ps); lost != "" {
 			t.Fatalf("%s: the line %q is lost", k.name, lost)
 		}
+		if k.name == "modules.txt" {
+			vendorList(t, b)
+		}
 	})
+}
+
+// vendorList checks GoPackages against what cmd/go reads in a modules.txt: this is its readVendorList (go 1.26.12) without what
+// isn't about a package.
+func vendorList(t *testing.T, b []byte) {
+	t.Helper()
+	var mod module.Version
+	of, versions := map[string]module.Version{}, map[module.Version]string{}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		f := strings.Fields(line)
+		if strings.HasPrefix(line, "# ") {
+			switch {
+			case len(f) < 3:
+			case semver.IsValid(f[2]):
+				mod = module.Version{Path: f[1], Version: f[2]}
+			case f[2] == "=>":
+				mod = module.Version{Path: f[1]}
+			default:
+				mod = module.Version{}
+			}
+			continue
+		}
+		if mod.Path == "" {
+			continue
+		}
+		if annotations, ok := strings.CutPrefix(line, "## "); ok {
+			for entry := range strings.SplitSeq(annotations, ";") {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(entry), "go "); ok {
+					versions[mod] = v
+				}
+			}
+			continue
+		}
+		if len(f) == 1 && module.CheckImportPath(f[0]) == nil {
+			of[f[0]] = mod
+		}
+	}
+	got := GoPackages(b)
+	if len(got) != len(of) {
+		t.Fatalf("%d packages, and go reads %d", len(got), len(of))
+	}
+	for p, m := range of {
+		g := got[p]
+		if g == nil {
+			t.Fatalf("%s is of no module, and go reads %v", p, m)
+		}
+		if v, _ := Split(g.Version); g.Name != m.Path || v != m.Version || g.Go != versions[m] {
+			t.Fatalf("%s is of %+v, and go reads %v for go %q", p, *g, m, versions[m])
+		}
+	}
 }
 
 // imports checks an answer of GoImports against go/parser. That takes every file with pins and finds the same imports in

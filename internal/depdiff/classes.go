@@ -2,12 +2,14 @@ package depdiff
 
 import (
 	"bytes"
+	goversion "go/version"
 	"path"
 	"slices"
 	"strings"
 
 	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
+	"agentbox/internal/wsfs"
 )
 
 // equal is whether the pin y of S is the pin x of the base. The hash decides if both have one. A hash that only the base lacks is no
@@ -50,12 +52,15 @@ func fault(base []pin, y pin, files bool) (why string, x *pin) {
 	return "", x
 }
 
-// packages puts each package with changed files into the first class that fits.
+// packages puts each package with changed files into the first class that fits, and then the lists of the tools: only one that says what
+// no item of a package does has its own.
 func (d *diff) packages() error {
-	for _, c := range d.tools {
-		if d.above[path.Dir(c.path)] {
-			continue // what it lists changed too
+	for _, g := range d.pkgs {
+		if err := d.pack(g); err != nil {
+			return err
 		}
+	}
+	for _, c := range d.tools {
 		class, why, eco := depreport.Drift, depreport.NoLockfile, "npm"
 		if c.verb == added {
 			class, why = depreport.NewCode, depreport.Installed
@@ -63,18 +68,92 @@ func (d *diff) packages() error {
 		if path.Base(c.path) == "modules.txt" {
 			eco = "go"
 		}
-		d.item(class, why, id{eco: eco, dir: c.path, file: true}, nil, nil, []change{c})
-	}
-	for _, g := range d.pkgs {
-		if err := d.pack(g); err != nil {
-			return err
+		if d.above[path.Dir(c.path)] { // what it lists changed too
+			if eco == "npm" {
+				continue
+			}
+			odd, upgraded, err := d.goVersions(c.path)
+			switch {
+			case err != nil:
+				return err
+			case odd:
+				class, why = depreport.Drift, depreport.NoLockfile
+			case upgraded:
+				class, why = depreport.NewPin, depreport.Upgraded
+			default:
+				continue
+			}
 		}
+		d.item(class, why, id{eco: eco, dir: c.path, file: true}, nil, nil, []change{c})
 	}
 	return nil
 }
 
+// goVersions compares the Go version that the modules.txt at p gives each package with that in the base: go compiles a package for the Go
+// version of its module. odd is whether it isn't the one that the base had for this version of the module, or that the module's zip has, or
+// whether the file can't be read, because go reads on where depcheck stops. upgraded is whether code has another one with another version
+// of its module, and no item.
+func (d *diff) goVersions(p string) (odd, upgraded bool, err error) {
+	was, now := d.files[0][p], d.files[1][p]
+	if now == nil {
+		return false, false, nil
+	}
+	if now.why != "" || was != nil && was.why != "" {
+		return true, false, nil
+	}
+	var packages [2]map[string]*depcheck.GoModule
+	for t, f := range []*file{was, now} {
+		if f == nil {
+			continue
+		}
+		b, err := wsfs.ReadFile(d.trees[t], p, depcheck.MaxFile)
+		if err != nil {
+			return false, false, err
+		}
+		packages[t] = depcheck.GoPackages(b)
+	}
+	old := map[[2]string]string{} // by the module and its version
+	for _, m := range packages[0] {
+		old[[2]string{m.Name, m.Version}] = m.Go
+	}
+	dir := path.Dir(path.Dir(p))
+	noted := true // "go mod vendor" writes Go versions only if the main module is for Go 1.17 or a later one
+	if main := d.files[1][path.Join(dir, "go.mod")]; main != nil && d.files[1][path.Join(dir, "go.work")] == nil {
+		noted = goversion.Compare("go"+depcheck.GoVersion(main.text), "go1.17") >= 0
+	}
+	for name, y := range packages[1] {
+		x := packages[0][name]
+		other := x != nil && x.Go != y.Go
+		if before, had := old[[2]string{y.Name, y.Version}]; had {
+			if other || y.Go != before {
+				return true, false, nil
+			}
+			continue
+		}
+		if inZip, known := d.goes[[2]string{dir, module(pin{name: y.Name, version: y.Version})}]; known && y.Go != inZip && (y.Go != "" || noted) {
+			return true, false, nil
+		}
+		upgraded = upgraded || other && !d.said[id{eco: "go", dir: dir, name: y.Name}]
+	}
+	return false, upgraded, nil
+}
+
 func (d *diff) pack(g *pkg) error {
 	base, now := d.pins[0][g.id], d.pins[1][g.id]
+	had, less, lost := false, true, 0 // the base has code of it, nothing of it is new, and how many files are gone
+	for i := range g.dirs {
+		if i.eco == "go" && !i.file {
+			had = had || d.goCode[i]
+		} else {
+			had = had || d.code[0][i] > 0
+		}
+	}
+	for _, c := range g.files {
+		had, less = had || c.verb != added, less && c.verb == deleted
+		if c.verb == deleted {
+			lost++
+		}
+	}
 	var x, y *pin // of the base and of S
 	same := false
 	for i := 0; i < len(now) && !same; i++ {
@@ -87,22 +166,11 @@ func (d *diff) pack(g *pkg) error {
 	case same:
 	case len(now) > 0:
 		y = &now[0]
-	case len(base) > 0: // S has no pin of it, so it is still the one that the base has, unless its files are another package's now
-		x, y, same = &base[0], &base[0], d.given[g.id] == 0
+	case len(base) > 0: // S has no pin of it, so it is still the one that the base has, unless what is left of it is another package's now
+		x, y, same = &base[0], &base[0], !less || d.given[g.id] == 0
 	}
 	if g.eco == "go" && (moved || same && x.hash != y.hash) {
 		d.moved[g.dir] = true
-	}
-	had, less := false, true // the base has code of it, and nothing of it is new
-	for i := range g.dirs {
-		had = had || d.code[0][i] > 0
-	}
-	lost := 0
-	for _, c := range g.files {
-		had, less = had || c.verb != added, less && c.verb == deleted
-		if c.verb == deleted {
-			lost++
-		}
 	}
 	zip := false
 	if g.eco == "go" && !less && y != nil && y.hash != "" {
@@ -112,9 +180,10 @@ func (d *diff) pack(g *pkg) error {
 		}
 	}
 
-	// what is routine: a file that a cached zip vouches for, of a module that the modules.txt of both trees has in this version and no other,
-	// so that a human has seen it, and what went whole: S's lists alone can't say that, because a task can take a package off them
-	verified := d.code[0][g.id] > 0 && sole(base) && sole(now) && base[0].version == now[0].version && base[0].hash == now[0].hash
+	// what is routine: a file that a cached zip vouches for, of a module that the modules.txt of both trees has in this version and no other
+	// and that the base has code of, so that a human has seen it, and what went whole: S's lists alone can't say that, because a task can
+	// take a package off them
+	verified := d.goCode[g.id] && sole(base) && sole(now) && base[0].version == now[0].version && base[0].hash == now[0].hash
 	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
@@ -188,6 +257,9 @@ func sole(pins []pin) bool {
 // below its directory, so that is the nearest one in which the base has a Go file.
 func (d *diff) dropped(g *pkg, p string) bool {
 	module := path.Join(g.dir, "vendor", g.name)
+	if p == module {
+		return false // a link in its place
+	}
 	for dir := range parents(p) {
 		if d.goDirs[0][dir] || dir == module {
 			return !d.goDirs[1][dir]
@@ -392,12 +464,15 @@ func (d *diff) replaces() {
 func (d *diff) lockfiles() {
 	var goFiles []string
 	for p := range d.locks {
-		f, i := d.files[1][p], id{eco: "go", dir: p, file: true}
+		f, i, dir := d.files[1][p], id{eco: "go", dir: p, file: true}, path.Dir(p)
 		isNPM := slices.Contains(npmLocks, path.Base(p))
 		if isNPM {
 			i.eco = "npm"
+			if next := d.npmLock(1, dir); f == nil && next != nil && !d.locks[next.path] && d.npmLock(0, dir) == d.files[0][p] {
+				f, i.dir = next, next.path // npm goes by this one now, and nobody has compared it yet
+			}
 		}
-		switch dir := path.Dir(p); {
+		switch {
 		case d.unread(p) != "":
 			i.eco = d.unread(p)
 			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)

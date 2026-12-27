@@ -69,6 +69,7 @@ type diff struct {
 	code   [2]map[id]int      // how many files a package has
 	given  map[id]int         // how many of a package of the base are still there, and are another one's by a list of S
 	goDirs [2]map[string]bool // the directories below a vendor/ with a Go file
+	goCode map[id]bool        // the modules of which the base has one
 	locks  map[string]bool    // the lockfiles that changed
 	tools  []change           // the lists of npm and go that did
 	above  map[string]bool    // the directories above each other changed file of a tree
@@ -79,6 +80,8 @@ type diff struct {
 	said          map[id]bool        // the packages with an item, or with an entry that they are gone
 	moved         map[string]bool    // the directories where a pin of go's changed
 	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
+
+	goes map[[2]string]string // the Go version in the zip of each module that was compared, by the directory and its "path version"
 }
 
 // maxImports is what one run reads of each Go file of the project.
@@ -91,8 +94,8 @@ var maxSource int64 = 1 << 30
 // agent, in blobs/. The report's own names of the two trees are empty.
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
-		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, locks: map[string]bool{},
-		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}}
+		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, goCode: map[id]bool{}, locks: map[string]bool{},
+		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}, goes: map[[2]string]string{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
 	}
@@ -154,6 +157,7 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 			i, _ := d.owner(t, p, tree, e.Rel, link, to)
 			if d.code[t][i]++; i.eco == "go" && strings.HasSuffix(e.Name, ".go") {
 				d.goDirs[t][path.Dir(e.Rel)] = true
+				d.goCode[i] = d.goCode[i] || t == 0 && e.Mode.IsRegular()
 			}
 			if t == 0 && d.passed(i, tree, e.Rel) {
 				d.given[i]++ // until differs finds that S doesn't have it
@@ -317,9 +321,12 @@ func (d *diff) compare(g *pkg, dir string, p pin) (found bool, err error) {
 		return false, err
 	}
 	defer z.Close()
-	entries := make(map[string]*zip.File, len(z.File))
+	entries, prefix := make(map[string]*zip.File, len(z.File)), strings.Replace(module(p), " ", "@", 1)+"/"
 	for _, f := range z.File {
 		entries[f.Name] = f
+	}
+	if d.goes[[2]string{g.dir, module(p)}], err = goVersion(entries[prefix+"go.mod"]); err != nil {
+		return true, err
 	}
 	for i := range g.files {
 		c := &g.files[i]
@@ -327,7 +334,7 @@ func (d *diff) compare(g *pkg, dir string, p pin) (found bool, err error) {
 			continue
 		}
 		c.zip = otherZip
-		if e := entries[strings.Replace(module(p), " ", "@", 1)+"/"+below(dir, c.path)]; e != nil && c.now.IsRegular() {
+		if e := entries[prefix+below(dir, c.path)]; e != nil && c.now.IsRegular() {
 			if c.zip, err = d.sameAs(e, c); err != nil {
 				return true, err
 			}
