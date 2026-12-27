@@ -346,7 +346,7 @@ cleanup)
   sed -i '/dial.test/d' /etc/hosts
   check "the uplink is the default route again" '[ "$(ip -o route show default | awk "{print \$5; exit}")" = "$(cat $D/uplink)" ]'
   check "agentboxd, agentbox-keys and agentbox-git run with no drop-in of the gate's, and agent dg is removed" '
-    ! systemctl cat agentboxd.service agentbox-keys.service agentbox-git.service | grep -q dial-gate && systemctl is-active -q agentboxd.service agentbox-keys.service &&
+    ! systemctl cat agentboxd.service agentbox-keys.service agentbox-git.service | grep -q dial-gate && systemctl is-active -q agentboxd.service && systemctl is-active -q agentbox-keys.service &&
     ! $A agent list | grep -q "\"name\":\"dg\",\"active\":true"'
   check "no failed units"                         '[ -z "$(systemctl --failed --no-legend --plain)" ]'
   ;;

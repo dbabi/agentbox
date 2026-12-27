@@ -87,6 +87,7 @@ copylib() { { echo 'mkdir -p /run/wg && cat > /run/wg/lib.sh <<"WGEOF"'; echo "U
 # failed: the stage's checks so far had a FAIL
 failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 
+trap '[ -z "${K:-}" ] || rm -rf "$K"; [ -z "${SPID:-}" ] || kill "$SPID" 2>/dev/null || :' EXIT # for every stage: a second trap replaces the first
 for s; do case $s in
 install)
   rm -f "$VM/workspace-gate.fwd" # gate.sh boots its VM with no forward
@@ -105,7 +106,6 @@ release)
 hold)
   [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
   [ -n "${K:-}" ] || K=$(mktemp -d /tmp/agentbox-workspace.XXXXXX)
-  trap 'rm -rf "${K:?}"; [ -z "${SPID:-}" ] || kill "$SPID" 2>/dev/null || :' EXIT
   S="$VM/workspace-stub"
   rm -rf "$S" && mkdir -p "$S/stub"
   go build -o "$S/stub-bin" ./hack/git-gate/stub || die "build the stub"
@@ -208,7 +208,6 @@ EOF
 restore)
   [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
   [ -n "${K:-}" ] || K=$(mktemp -d /tmp/agentbox-workspace.XXXXXX)
-  trap 'rm -rf "${K:?}"' EXIT
   up
   CHECKED=1
   copylib

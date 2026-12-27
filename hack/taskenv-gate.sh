@@ -177,7 +177,7 @@ systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket agentbox-keys.se
 for v in proxy keys; do python3 $G/svc.py $v $G </dev/null >>$G/broker.err 2>&1 & echo $! > $G/svc-$v.pid; done
 systemctl daemon-reload
 check "agentboxd with AGENTBOX_TEST_CLI=sh, rootd with the gate's task image, and the stub brokers' svc sockets" '
-  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd agentboxd &&
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd &&
   sleep 1 && [ -S /run/agentbox-rootd/svc-proxy.sock ] && [ -S /run/agentbox-rootd/svc-keys.sock ]'
 broker_up() { python3 $G/broker.py /run/agentbox-$1/t/$2/$1.sock $G/$1.log </dev/null >>$G/broker.err 2>&1 & echo $! > $G/$1-$2.pid
   for i in $(seq 50); do [ -S /run/agentbox-$1/t/$2/$1.sock ] && return 0; sleep 0.1; done; return 1; }
@@ -353,7 +353,7 @@ check "  ... and raises no alert: no GATE_MISMATCH record and no ALERT for that 
 # hack/taskimage-gate.sh checks the bundle in the image that the box builds
 rm -f $RS/agentbox-rootd.service.d/50-taskenv.conf; systemctl daemon-reload
 check "#522 rootd and agentboxd restarted without the gate's image: tasks run the stub image again" '
-  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd agentboxd &&
+  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd &&
   sleep 1 && [ -S /run/agentbox-rootd/svc-proxy.sock ] && [ -S /run/agentbox-rootd/svc-keys.sock ]'
 cat > $WS/ga/ca522.sh <<'SH'
 sha256sum /etc/ssl/certs/ca-certificates.crt

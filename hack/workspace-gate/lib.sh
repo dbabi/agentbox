@@ -220,5 +220,5 @@ setup() {
     printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_SNAPSHOT_HOLD=%s\n' $HOLD > $RS/agentbox-rootd.service.d/50-workspace.conf &&
     printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-workspace.conf &&
     rm -f $HOLD && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service &&
-    systemctl is-active -q agentbox-rootd.service agentboxd.service
+    systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service
 }
