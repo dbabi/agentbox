@@ -26,6 +26,7 @@ import (
 	"agentbox/internal/gitdir"
 	"agentbox/internal/linediff"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/secrets"
 	"agentbox/internal/wsfs"
 )
 
@@ -265,11 +266,12 @@ type refChange struct {
 const (
 	recodes = "can recode files at checkout"
 	oddMode = "in a form git never writes"
+	inName  = "a name that isn't shown in full"
 )
 
-// isAttributes is whether a checkout of p's new side can take it for a .gitattributes: a link too, and on some disks one in capitals.
-func isAttributes(p *refChange) bool {
-	kind := p.mode[1] & gitdir.ModeType
+// isAttributes is whether a checkout of the side t of p can take it for a .gitattributes: a link too, and on some disks one in capitals.
+func isAttributes(p *refChange, t int) bool {
+	kind := p.mode[t] & gitdir.ModeType
 	return (kind == gitdir.ModeFile || kind == gitdir.ModeLink) && strings.EqualFold(path.Base(p.path.text), ".gitattributes")
 }
 
@@ -443,7 +445,7 @@ type refReading struct {
 	texts          heaviest
 
 	files, control, others  []*pathChange // of the branch against the base: all of them, and the two kinds
-	attributes              []*refChange  // each .gitattributes that the branch has and didn't change
+	attributes              []inherited
 	log                     []*refCommit
 	hidden                  []string // lines
 	items                   int64    // that don't show in full
@@ -587,6 +589,15 @@ func (r *refReading) between(from, to string) (cs []*pathChange, err error) {
 	return cs, err
 }
 
+// inherited is a .gitattributes that commits of the branch have from before the branch, so none of their patches shows it.
+type inherited struct{ path, id, words string }
+
+// inherits notes one, the side t of p, with the words for a page that has to name it.
+func (r *refReading) inherits(p *refChange, t int, words string) error {
+	r.attributes = append(r.attributes, inherited{p.path.text, p.id[t], words})
+	return r.take(p.listCost())
+}
+
 // take takes n of what the lines can count.
 func (r *refReading) take(n int) error {
 	if r.lines -= n; r.lines < 0 {
@@ -610,8 +621,13 @@ func (r *refReading) sort() error {
 			return nil
 		}
 		for _, c := range r.files {
-			if isAttributes(c.ref) {
+			if isAttributes(c.ref, 1) {
 				changed[c.rel] = true
+			}
+			if isAttributes(c.ref, 0) && r.commits > 1 {
+				if failed = r.inherits(c.ref, 0, "old version, "+recodes+" of an earlier commit"); failed != nil {
+					return
+				}
 			}
 			if failed = see(c.ref); failed != nil {
 				return
@@ -619,9 +635,8 @@ func (r *refReading) sort() error {
 		}
 		if r.base != "" { // else these are all
 			failed = r.paths("", r.oid, func(p *refChange) error {
-				if isAttributes(p) && !changed[p.path.text] {
-					r.attributes = append(r.attributes, p)
-					if err := r.take(p.listCost()); err != nil {
+				if isAttributes(p, 1) && !changed[p.path.text] {
+					if err := r.inherits(p, 1, "unchanged, "+recodes); err != nil {
 						return err
 					}
 				}
@@ -703,7 +718,7 @@ func (r *refReading) look(c *pathChange) error {
 		p.item = oddMode
 	}
 	reads := func(new gitBlob) {
-		if isAttributes(p) && new.recodes() {
+		if isAttributes(p, 1) && new.recodes() {
 			p.item = comma(p.item, recodes)
 		}
 	}
@@ -728,6 +743,9 @@ func (r *refReading) look(c *pathChange) error {
 			}
 		}
 	}
+	if whole := func(name string) bool { return secrets.Clean(name) == name }; !whole(p.path.text) || !whole(ms[1].target) {
+		p.item = comma(p.item, inName)
+	}
 	words, more, moved := said(ms[0], ms[1], [2]uint32{})
 	if c.words, c.more = words, more; !moved && ms[1].target != "" {
 		c.more = linkTo(ms[1].target) // only its mode is another one, which means nothing
@@ -743,6 +761,13 @@ func (r *refReading) look(c *pathChange) error {
 		return nil
 	case ms[0] != nil && ms[0].mode.IsRegular() && p.id[0] == p.id[1]:
 		c.words = comma(words, "same bytes")
+		if isAttributes(p, 1) {
+			b, err := r.blob(p.id[1], false)
+			if err != nil {
+				return err
+			}
+			reads(b)
+		}
 		return nil
 	}
 	c.file = &sides{words: words, size: [2]int64{-1, -1}}
@@ -816,7 +841,7 @@ func (r *refReading) blob(id string, sum bool) (b gitBlob, err error) {
 // readLog reads the commits, and the patch of each.
 func (r *refReading) readLog() error {
 	wrong := notRight("list of commits")
-	seen := map[string]bool{}
+	seen, older := map[string]bool{}, map[string]bool{"": true, r.base: true}
 	last := ""
 	err := r.g.list(r.call("ref.log", "base", r.base, "oid", r.oid, "limit", 1000), "commits", func(m map[string]any) error {
 		c, parent, err := commitIn(m)
@@ -832,6 +857,17 @@ func (r *refReading) readLog() error {
 		if r.commits == 1 && parent == r.base && len(r.files) > 0 { // it is all that the branch changed
 			c.above += ": " + asAbove + "\n"
 			return r.take(cost(c.line+c.above) + c.own.cost())
+		}
+		if !seen[parent] && !older[parent] { // it starts from a commit that the base has too
+			older[parent] = true
+			if err := r.paths(r.base, parent, func(p *refChange) error {
+				if !isAttributes(p, 1) {
+					return nil
+				}
+				return r.inherits(p, 1, "unchanged since commit "+parent+", "+recodes)
+			}); err != nil {
+				return err
+			}
 		}
 		if c.patch, err = r.between(parent, c.oid); err != nil {
 			return err
@@ -873,18 +909,18 @@ func (r *refReading) finish() error {
 	}
 	r.hidden, r.items = hiddenLines(slices.Values(r.files))
 	recode := map[string]bool{} // by the id of a blob
-	for _, p := range r.attributes {
-		does, read := recode[p.id[1]]
+	for _, a := range r.attributes {
+		does, read := recode[a.id]
 		if !read {
-			b, err := r.blob(p.id[1], false)
+			b, err := r.blob(a.id, false)
 			if err != nil {
 				return err
 			}
 			does = b.recodes()
-			recode[p.id[1]] = does
+			recode[a.id] = does
 		}
 		if does {
-			r.hidden = append(r.hidden, (&pathChange{rel: p.path.text}).line("unchanged, "+recodes))
+			r.hidden = append(r.hidden, (&pathChange{rel: a.path}).line(a.words))
 			r.items++
 		}
 	}

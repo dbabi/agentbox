@@ -357,7 +357,7 @@ A project that a tainted task cloned has no such commit, so its first review sho
 
 The parts come in this order:
 
-1. **Content not shown.** Images, submodules and other files that you can't read here, and each commit that doesn't show whole. Each one is a high-risk item. On the laptop you type how many there are.
+1. **Content not shown.** Images, submodules and other files that you can't read here, names that look like a key, and each commit that doesn't show whole. Each one is a high-risk item. On the laptop you type how many there are.
 2. **Changed control paths**, such as `CLAUDE.md`. The box asks no question about them here, because they steer a task only from a workspace. The review of the workspace asks.
 3. **Files.** Every other file that differs between the base and the branch.
 4. **Commits.** Each commit since the base, after its parents: who wrote it, its message, and what it changed. A merge is compared with its first parent.

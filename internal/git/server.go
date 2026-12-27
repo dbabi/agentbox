@@ -74,8 +74,7 @@ type Server struct {
 	merges  map[string]*sync.Mutex // each repo's repo.merge, from its check of main to its swap
 	cleared map[string]*sync.Once  // each repo's clearLocks, before its first push or merge since Open
 
-	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB, and it goes on when its
-	// review has ended
+	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB
 	refMu sync.Mutex
 }
 
@@ -207,11 +206,11 @@ func refused(err error) map[string]any {
 func (s *Server) Control(line []byte) map[string]any {
 	var o objects
 	defer o.close()
-	return s.control(line, &o)
+	return s.control(context.Background(), line, &o)
 }
 
-// control is Control for one of the lines of a connection, which share o.
-func (s *Server) control(line []byte, o *objects) map[string]any {
+// control is Control for one of the lines of a connection, which share o. ctx ends with the connection.
+func (s *Server) control(ctx context.Context, line []byte, o *objects) map[string]any {
 	var r ctlReq
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -269,7 +268,7 @@ func (s *Server) control(line []byte, o *objects) map[string]any {
 	case "gh.read":
 		return s.read(r)
 	case "ref.list", "ref.open", "ref.log", "ref.files", "ref.blob":
-		return s.refRead(r, o)
+		return s.refRead(ctx, r, o)
 	}
 	return bad(errors.New("unknown call"))
 }
@@ -476,28 +475,53 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-git.sock: refused a peer that is not root")
 				return
 			}
-			br := bufio.NewReaderSize(c, 64<<10)
 			var o objects
 			defer o.close()
-			for {
-				c.SetReadDeadline(time.Now().Add(10 * time.Minute))
-				line, err := br.ReadBytes('\n')
-				if len(line) > 1<<20 {
+			c.SetReadDeadline(time.Now().Add(ctlIdle))
+			ctx, lines, hangUp := ctlLines(c)
+			defer hangUp()
+			for line := range lines {
+				c.SetReadDeadline(time.Time{}) // a call may take longer
+				b := replyLine(s.control(ctx, line, &o))
+				c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if _, err := c.Write(b); err != nil {
 					return
 				}
-				if len(bytes.TrimSpace(line)) > 0 {
-					b := replyLine(s.control(line, &o))
-					c.SetWriteDeadline(time.Now().Add(30 * time.Second))
-					if _, werr := c.Write(b); werr != nil {
-						return
-					}
-				}
-				if err != nil {
-					return
-				}
+				c.SetReadDeadline(time.Now().Add(ctlIdle))
 			}
 		}()
 	}
+}
+
+// ctlIdle is how long a connection of svc-git.sock may wait for its next call.
+var ctlIdle = 10 * time.Minute
+
+// ctlLines gives the lines that come on c. It reads ahead, so ctx ends as soon as the client hangs up, in the middle of a call too.
+func ctlLines(c net.Conn) (ctx context.Context, lines <-chan []byte, hangUp func()) {
+	ctx, hangUp = context.WithCancel(context.Background())
+	in := make(chan []byte)
+	go func() {
+		defer close(in)
+		defer hangUp()
+		br := bufio.NewReaderSize(c, 64<<10)
+		for {
+			line, err := br.ReadBytes('\n')
+			if len(line) > 1<<20 {
+				return
+			}
+			if len(bytes.TrimSpace(line)) > 0 {
+				select {
+				case in <- line:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ctx, in, hangUp
 }
 
 // replyLine is v as one svc-git.sock reply line: JSON with no HTML escaping. json.Marshal writes each <, > and & as

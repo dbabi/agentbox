@@ -14,8 +14,8 @@ import (
 )
 
 // Objects reads the commits, trees and blobs of a repo for a review, from a `git cat-file --batch` that its caller started: an
-// id goes in, and what the object holds comes out (#956). A task wrote those objects. One that isn't just as git writes it is an
-// error, never a shorter list, so a review can't leave out what it can't read.
+// id goes in, and what the object holds comes out (#956). A task wrote those objects. What isn't as git writes it has a mark, and what can't be
+// read at all is an error, never a shorter list, so a review can't leave it out.
 type Objects struct {
 	in   io.Writer
 	out  *bufio.Reader
@@ -108,8 +108,8 @@ type Text struct {
 func (t Text) Cut() bool { return t.Size > int64(len(t.Text)) }
 
 // Commit is what a commit object holds. Author and Committer are the whole lines after these words, with the time. Headers is
-// every other line above the message, each with its LF. git log shows none of them, but it reads the whole commit in the encoding
-// that one can name.
+// every other line above the message, each with its LF. git log shows next to none of them, but it reads the whole commit in the
+// encoding that one can name.
 type Commit struct {
 	Tree              string
 	Parents           []string // MaxParents of them at most

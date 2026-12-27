@@ -37,10 +37,13 @@ var (
 	refWalk = 4 << 20         // the ids of commits and parents that ref.open reads: the Linux kernel's history has 2.7 million
 )
 
-// refRead answers one of them.
-func (s *Server) refRead(r ctlReq, o *objects) map[string]any {
+// refRead answers one of them. ctx ends with its connection.
+func (s *Server) refRead(ctx context.Context, r ctlReq, o *objects) map[string]any {
 	s.refMu.Lock()
 	defer s.refMu.Unlock()
+	if err := ctx.Err(); err != nil { // nobody waits for the answer any more, and other reviews wait for their turn
+		return bad(err)
+	}
 	if r.After < 0 {
 		return bad(errors.New("bad after"))
 	}
@@ -54,7 +57,7 @@ func (s *Server) refRead(r ctlReq, o *objects) map[string]any {
 	}
 	repo, name := Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project)
 	if r.Call == "ref.open" {
-		return s.refOpen(repo, name, r.Ref)
+		return s.refOpen(ctx, repo, name, r.Ref)
 	}
 	id, other := r.OID, r.Base
 	if r.Call == "ref.files" {
@@ -65,11 +68,11 @@ func (s *Server) refRead(r ctlReq, o *objects) map[string]any {
 	}
 	switch r.Call {
 	case "ref.log":
-		return s.refLog(o, repo, name, other, id, r.After, r.Limit)
+		return s.refLog(ctx, o, repo, name, other, id, r.After, r.Limit)
 	case "ref.files":
-		return refFiles(o, repo, other, id, r.After)
+		return refFiles(ctx, o, repo, other, id, r.After)
 	}
-	return refBlobOf(o, repo, id, r.Sum)
+	return refBlobOf(ctx, o, repo, id, r.Sum)
 }
 
 // errNoRef is ref.open's answer for a repo or a branch that isn't there.
@@ -96,15 +99,20 @@ type objects struct {
 	wait func() (stderr string)
 }
 
+// tooSlow is the error of what one git can't read in refTime. Another try takes as long, so it is one of too much.
+func tooSlow() error {
+	return gitdir.TooMuch(fmt.Sprintf("takes too long to read (agentbox stops a git after %v)", refTime))
+}
+
 // read has get read objects of repo, for refTime at most. If get fails, the git ends too: get can have left an answer half read.
-func (o *objects) read(repo string, get func(ctx context.Context) error) error {
+func (o *objects) read(ctx context.Context, repo string, get func(ctx context.Context) error) error {
 	if o.repo != repo {
 		o.close()
 		if err := o.start(repo); err != nil {
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), refTime)
+	ctx, cancel := context.WithTimeout(ctx, refTime)
 	defer cancel()
 	stop := context.AfterFunc(ctx, o.kill)
 	err := get(ctx)
@@ -116,7 +124,7 @@ func (o *objects) read(repo string, get func(ctx context.Context) error) error {
 	case err == nil || errors.Is(err, errEnough):
 		return nil
 	case !inTime:
-		return fmt.Errorf("git cat-file took over %v", refTime)
+		return tooSlow()
 	default:
 		return gitFailed("cat-file", err, stderr)
 	}
@@ -157,8 +165,8 @@ func (o *objects) close() (stderr string) {
 
 // revs gives each every id that git rev-list prints for args, a commit after its parents. last is whether the id ends its line:
 // with --parents, the ids of a commit's parents follow its own.
-func revs(repo string, each func(id string, last bool) error, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), refTime)
+func revs(ctx context.Context, repo string, each func(id string, last bool) error, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, refTime)
 	defer cancel()
 	c, out, stderr, err := refGit(ctx, repo, append([]string{"rev-list", "--topo-order", "--reverse"}, args...)...)
 	if err == nil {
@@ -191,7 +199,7 @@ func revs(repo string, each func(id string, last bool) error, args ...string) er
 	case errors.Is(err, errEnough):
 		return nil
 	case late:
-		return fmt.Errorf("git rev-list took over %v", refTime)
+		return tooSlow()
 	case err == nil:
 		err = ended
 	}
@@ -202,7 +210,7 @@ func revs(repo string, each func(id string, last bool) error, args ...string) er
 }
 
 // refOpen answers ref.open: the commit of the branch ref, its base, and how many commits it reaches that the base doesn't.
-func (s *Server) refOpen(repo, name, ref string) map[string]any {
+func (s *Server) refOpen(ctx context.Context, repo, name, ref string) map[string]any {
 	oid, err := Tip(repo, ref)
 	if err == nil && oid == "" {
 		err = errNoRef
@@ -210,12 +218,12 @@ func (s *Server) refOpen(repo, name, ref string) map[string]any {
 	if err != nil {
 		return bad(err)
 	}
-	base, err := s.refBase(repo, name, oid)
+	base, err := s.refBase(ctx, repo, name, oid)
 	if err != nil {
 		return bad(err)
 	}
 	n := 0
-	if err := revs(repo, func(string, bool) error { n++; return nil }, since(base, oid)...); err != nil {
+	if err := revs(ctx, repo, func(string, bool) error { n++; return nil }, since(base, oid)...); err != nil {
 		return bad(err)
 	}
 	return ok("oid", oid, "base", base, "commits", n)
@@ -231,7 +239,7 @@ func since(base, oid string) []string {
 
 // refBase is the newest commit on oid's own line, its first parents, that reaches no commit which a tainted push brought into the
 // repo name, or "" if each one does. A commit reaches one if it is one, or if a parent of it does.
-func (s *Server) refBase(repo, name, oid string) (string, error) {
+func (s *Server) refBase(ctx context.Context, repo, name, oid string) (string, error) {
 	reaches := map[string]string{} // the commits that do, and the first parent of each
 	var batch [][]string           // commits that aren't looked up yet, each with its parents
 	look := func() error {
@@ -259,7 +267,7 @@ func (s *Server) refBase(repo, name, oid string) (string, error) {
 	var line []string
 	seen := map[string]bool{}
 	n := 0
-	err := revs(repo, func(id string, last bool) error {
+	err := revs(ctx, repo, func(id string, last bool) error {
 		if n++; n > refWalk {
 			return gitdir.TooMuch(fmt.Sprintf("has a history of over %d commits and parents", refWalk))
 		}
@@ -290,11 +298,11 @@ func (s *Server) refBase(repo, name, oid string) (string, error) {
 }
 
 // refLog answers ref.log: the commits that oid reaches and base doesn't, parents first, without the first after ones.
-func (s *Server) refLog(o *objects, repo, name, base, oid string, after, limit int) map[string]any {
+func (s *Server) refLog(ctx context.Context, o *objects, repo, name, base, oid string, after, limit int) map[string]any {
 	limit = min(max(limit, 1), refCommits)
 	var ids []string
 	n := 0
-	if err := revs(repo, func(id string, _ bool) error {
+	if err := revs(ctx, repo, func(id string, _ bool) error {
 		if n++; n > after {
 			ids = append(ids, id)
 		}
@@ -310,7 +318,7 @@ func (s *Server) refLog(o *objects, repo, name, base, oid string, after, limit i
 		return bad(err)
 	}
 	var p entries
-	err = o.read(repo, func(context.Context) error {
+	err = o.read(ctx, repo, func(context.Context) error {
 		for _, id := range ids[:min(len(ids), limit)] {
 			c, err := o.Commit(id)
 			if err != nil {
@@ -348,10 +356,10 @@ func refCommit(id string, c gitdir.Commit, tainted bool) map[string]any {
 }
 
 // refFiles answers ref.files: the paths that the commits from and to don't have alike, or all of to's without a from.
-func refFiles(o *objects, repo, from, to string, after int) map[string]any {
+func refFiles(ctx context.Context, o *objects, repo, from, to string, after int) map[string]any {
 	var p entries
 	n, more := 0, false
-	err := o.read(repo, func(ctx context.Context) error {
+	err := o.read(ctx, repo, func(ctx context.Context) error {
 		var trees [2]string
 		for i, id := range [2]string{from, to} {
 			if id == "" {
@@ -393,9 +401,9 @@ func refFile(c gitdir.Change) map[string]any {
 
 // refBlobOf answers ref.blob: a blob, or the size of one that is too large to send, with its SHA-256 if sum asks for that. A push
 // of a few MB can hold a blob of many GB, so the caller sees the size first.
-func refBlobOf(o *objects, repo, oid string, sum bool) map[string]any {
+func refBlobOf(ctx context.Context, o *objects, repo, oid string, sum bool) map[string]any {
 	out := ok()
-	if err := o.read(repo, func(context.Context) error {
+	if err := o.read(ctx, repo, func(context.Context) error {
 		size, r, err := o.Blob(oid)
 		if err != nil {
 			return err

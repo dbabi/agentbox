@@ -429,24 +429,37 @@ func (r *reading) finish(digest string) error {
 }
 
 // hiddenLines are the lines of those of cs whose content doesn't show, and how many these are. One line stands for all of a directory
-// with more than dirNamed of them.
+// with more than dirNamed of them for one reason.
 func hiddenLines(cs iter.Seq[*pathChange]) (lines []string, n int64) {
-	in := map[string]int64{} // how many of them a directory has
+	type group struct {
+		dir, item string
+		start     *pathChange // the start of a long path is alone: its directory isn't known
+	}
+	of := func(c *pathChange) group {
+		g := group{dir: path.Dir(c.rel)}
+		if c.ref != nil {
+			if g.item = c.ref.item; c.ref.path.cut() {
+				g.start = c
+			}
+		}
+		return g
+	}
+	in := map[group]int64{} // how many of them each has
 	for c := range cs {
 		if c.hidden {
-			in[path.Dir(c.rel)]++
+			in[of(c)]++
 			n++
 		}
 	}
 	for c := range cs {
-		dir := path.Dir(c.rel)
-		if !c.hidden || in[dir] == 0 {
+		g := of(c)
+		if !c.hidden || in[g] == 0 {
 			continue
 		}
 		line := c.line(strings.TrimSuffix(c.words, ", "+notShown))
-		if in[dir] > dirNamed {
-			line = many(in[dir], "file") + " of one directory: " + shownPath(dir) + "/\n"
-			in[dir] = 0
+		if in[g] > dirNamed {
+			line = comma(many(in[g], "file")+" of one directory", g.item) + ": " + shownPath(g.dir) + "/\n"
+			in[g] = 0
 		}
 		lines = append(lines, line)
 	}

@@ -428,7 +428,9 @@ func TestRefReviewHostileText(t *testing.T) {
 			return t
 		}
 		in := hostile + "\n== files ==\n\xff"
-		gone, changed, file, link, dir, secret := name("d", in), name("e", in), name("p", in), name("l", in), name("c", in), name("s-", token)
+		gone, changed, file, link, dir := name("d", in), name("e", in), name("p", in), name("l", in), name("c", in)
+		secret := "s-" + token // in both: a name that isn't shown is a high-risk item
+		s.names = append(s.names, secret)
 		who := text(to(hostile+" == files ==") + " <agent@box>")
 		by := text(to("pending pnd_0"+hostile) + " <agent@box> 1798099001 +0100")
 		repo := r.repo(t, project)

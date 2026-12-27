@@ -23,9 +23,9 @@ func Env(extra ...string) []string {
 	return append(env, extra...)
 }
 
-// gitConfig is set for every git the service runs. Objects and refs are on disk before git reports them written
-// (git's default syncs packs only), so a power cut can't leave a ref or object file that git wrote empty. None uses a
-// commit-graph, which git's maintenance writes after some pushes: a commit that a task dates past 2106 gives the next
+// gitConfig is set for every git the service runs, but for those that talk to GitHub (Pusher.env). Objects and refs are on
+// disk before git reports them written (git's default syncs packs only), so a power cut can't leave a ref or object file
+// that git wrote empty. None uses a commit-graph, which git's maintenance writes after some pushes: a commit that a task dates past 2106 gives the next
 // one a wrong number there, and git then goes through a history in a wrong order (#956).
 var gitConfig = [][2]string{{"core.fsync", "committed,reference"}, {"core.fsyncMethod", "fsync"}, {"core.commitGraph", "false"}}
 

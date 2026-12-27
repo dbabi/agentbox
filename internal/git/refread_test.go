@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"net"
@@ -812,9 +813,9 @@ func TestRefSharedGit(t *testing.T) {
 		{"app", "ref.blob", ":1", nil, small("app"), 4},
 		{"app", "ref.blob", "missing", nil, func(r refReply) bool { return strings.HasSuffix(r.Error, " is missing") }, 4},
 		{"app", "ref.blob", ":1", nil, small("app"), 5},
-		{"app", "ref.blob", ":1", func() { refTime = 100 * time.Millisecond }, small("app"), 5},
+		{"app", "ref.blob", ":1", func() { refTime = time.Second }, small("app"), 5},
 		{"app", "ref.blob", ":1", func() { time.Sleep(2 * refTime) }, small("app"), 5}, // the time of a call ends with it
-		{"app", "ref.blob", ":1", func() { l := pids(); syscall.Kill(l[len(l)-1], syscall.SIGSTOP) }, func(r refReply) bool { return strings.HasSuffix(r.Error, " took over 100ms") }, 5},
+		{"app", "ref.blob", ":1", func() { l := pids(); syscall.Kill(l[len(l)-1], syscall.SIGSTOP) }, func(r refReply) bool { return !r.OK && r.TooMuch == slowGit() }, 5},
 		{"app", "ref.blob", ":1", func() { refTime = time.Minute }, small("app"), 6},
 	} {
 		if x.first != nil {
@@ -961,12 +962,14 @@ func TestRefRefused(t *testing.T) {
 		}
 	}
 	as("*rev-list*|*cat-file*) exec sleep 60;;")
-	refTime = 100 * time.Millisecond
 	os.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	open := map[string]any{"call": "ref.open", "ref": "refs/heads/agent/claude/x/y"}
 	for _, m := range []map[string]any{open, {"call": "ref.log", "oid": tip}, {"call": "ref.files", "to": tip}, {"call": "ref.blob", "oid": blob}} {
 		m["agent"], m["project"] = "claude", "app"
-		if r := call(m); r.OK || !strings.Contains(r.Error, " took over 100ms") {
+		if refTime = 100 * time.Millisecond; m["call"] == "ref.open" {
+			refTime = 3 * time.Second // its git for-each-ref has to end in time
+		}
+		if r := call(m); r.OK || r.TooMuch != slowGit() {
 			t.Errorf("%v with a git that hangs: %+v", m, r)
 		}
 	}
@@ -982,7 +985,106 @@ func TestRefRefused(t *testing.T) {
 	}
 }
 
-// Two calls never have a git at a time, on whatever connections: one can take 1 GiB of memory, and it goes on after its review.
+// slowGit is what a call says of a git that took over refTime, as rootd tells it to the person who asks for the review.
+func slowGit() string {
+	return "takes too long to read (agentbox stops a git after " + refTime.String() + ")"
+}
+
+// A client that hangs up ends the git of its call, and its call that waits starts none: the review that somebody ended with Ctrl-C and
+// began again would have to wait for both.
+func TestRefHungUp(t *testing.T) {
+	s := &Server{Root: t.TempDir()}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.store.Close() })
+	var blob string
+	for _, p := range []string{"app", "lib"} {
+		testRepo(t, s.Root, "claude", p)
+		blob = fastImport(t, Repo(s.Root, "claude", p), "blob\nmark :1\ndata 2\na\n\ncommit refs/heads/main\nmark :2\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\n")[":1"]
+	}
+	defer func(d time.Duration) { refTime = d }(refTime)
+	refTime = 15 * time.Second
+	conn := refConns(t, s)
+	for word, m := range map[string]map[string]any{
+		"rev-list": {"call": "ref.open", "ref": "refs/heads/main"},
+		"cat-file": {"call": "ref.blob", "oid": blob},
+	} {
+		pids := slowGitAt(t, "*app.git*"+word+"*) echo $$ >>\"$0.pids\"; exec sleep 60;;")
+		m["agent"], m["project"] = "claude", "app"
+		b, _ := json.Marshal(m)
+		runs, waits := conn(), conn()
+		runs.Write(append(b, '\n'))
+		for end := time.Now().Add(10 * time.Second); len(pids()) == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(word, ": no git started")
+			}
+		}
+		waits.Write(append(b, '\n'))
+		waits.Close()
+		start := time.Now()
+		runs.Close()
+		c := conn()
+		r := refAsk(t, c, map[string]any{"call": "ref.open", "agent": "claude", "project": "lib", "ref": "refs/heads/main"})
+		c.Close()
+		if took, l := time.Since(start), pids(); !r.OK || len(l) != 1 || took > 10*time.Second {
+			t.Errorf("%s: the next review: ok %v %s after %v, and %d gits had started", word, r.OK, r.Error, took, len(l))
+		}
+		if syscall.Kill(pids()[0], 0) == nil {
+			t.Errorf("%s: the git of the call whose client hung up still runs", word)
+		}
+	}
+}
+
+// A connection of svc-git.sock ends when its client asks nothing for ctlIdle, and not while a call takes longer than that.
+func TestControlIdle(t *testing.T) {
+	s := &Server{Root: t.TempDir()}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.store.Close() })
+	testRepo(t, s.Root, "claude", "app")
+	fastImport(t, Repo(s.Root, "claude", "app"), "commit refs/heads/main\nmark :1\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\n")
+	slowGitAt(t, "*rev-list*) sleep 1;;")
+	defer func(d time.Duration) { ctlIdle = d }(ctlIdle)
+	ctlIdle = 500 * time.Millisecond
+	c := refConns(t, s)()
+	defer c.Close()
+	for i := range 2 {
+		if r := refAsk(t, c, map[string]any{"call": "ref.open", "agent": "claude", "project": "app", "ref": "refs/heads/main"}); !r.OK {
+			t.Errorf("call %d, which takes 2 s: %+v", i, r)
+		}
+	}
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if n, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("an idle connection: %d bytes, %v, want its end", n, err)
+	}
+}
+
+// slowGitAt puts a git first in PATH that does what sh says, a branch of a shell's case, for some words, and then is the real one. pids
+// are what the branch wrote to $0.pids.
+func slowGitAt(t *testing.T, sh string) (pids func() []int) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\ncase \"$*\" in "+sh+" esac\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(git)+":"+os.Getenv("PATH"))
+	return func() (l []int) {
+		b, _ := os.ReadFile(git + ".pids")
+		for _, w := range strings.Fields(string(b)) {
+			n, _ := strconv.Atoi(w)
+			l = append(l, n)
+		}
+		return l
+	}
+}
+
+// Two calls never have a git at a time, on whatever connections: one can take 1 GiB of memory.
 func TestRefOneAtATime(t *testing.T) {
 	s := &Server{Root: t.TempDir()}
 	if err := s.Open(); err != nil {
