@@ -556,6 +556,12 @@ func TestGitCommentMarkerAndCanary(t *testing.T) {
 	for i := 0; i < 50 && strings.Count(g.chain(), `"reason":"exfil_canary"`) < 7; i++ {
 		time.Sleep(20 * time.Millisecond) // the ALERT records go out on their own goroutines
 	}
+	// a canary that can't be read refuses the op: it may be in there (#623)
+	g.s.rdb.Close()
+	o, _ := ops.Lookup("gh.pr.comment")
+	if d, _ := g.s.canaryScan(g.task, o, ok)["denial"].(ops.Denial); d.Code != "EFFECT_FAILED" {
+		t.Errorf("a comment with no canary to compare with: %s, want EFFECT_FAILED", d.JSON())
+	}
 }
 
 // §5.2 recovery: an effect whose INTENT has no RESULT is found again through agentbox-git and gets its RESULT, with
