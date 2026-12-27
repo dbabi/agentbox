@@ -1,12 +1,14 @@
 // Package depreport is the report of the installed packages that changed in a workspace since the last review of it
 // (ARCHITECTURE.md §7 "Dependency report", #955), and says which package a file belongs to. It goes by the file's path, which a
-// task wrote: it walks nothing and reads no file.
+// task wrote: it walks nothing and reads no file. depcheck writes the report in a sandbox and rootd reads it (parse.go, #35).
 package depreport
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -96,46 +98,101 @@ func (v Venvs) Package(rel string, link bool) (Package, bool) {
 	return p, true
 }
 
-// Report is the dependency report of one review. Its zero values are left in, so that one report has one form.
+// Report is the dependency report of one review. A field that only depcheck fills in is left out if it is empty, so the count of #955
+// has the form that it had without them.
 type Report struct {
 	V        string  `json:"v"`
 	Base     string  `json:"base"` // the snapshot of the last clear, "" for the empty tree
 	Snapshot string  `json:"snapshot"`
-	By       string  `json:"by"`
-	High     []Item  `json:"high"` // what the human has to count
+	By       string  `json:"by"`               // depcheck, or count
+	Failed   string  `json:"failed,omitempty"` // why the count stands for depcheck's report: exit, timeout, size or schema
+	High     []Item  `json:"high"`             // what the human has to count
 	Routine  Routine `json:"routine"`
 }
 
-// Routine is the changes that are no high-risk ones: none, until #35 reads lockfiles.
+// Routine is the changes that are no high-risk ones, an Item without a class each: of the packages that the project names itself, and of
+// all others, Count of them.
 type Routine struct {
 	Direct []Item `json:"direct"`
+	Rest   []Item `json:"rest,omitempty"`
 	Count  int64  `json:"count"`
 }
 
-// Item is one package that changed. Name and Dir are in the form that a review prints: credentials masked, then escaped.
+// Item is one package or lockfile that changed. Its texts are in the form that a review prints (Shown).
 type Item struct {
-	Class   string `json:"class"`
-	Eco     string `json:"eco"`
-	Name    string `json:"name"`
-	Dir     string `json:"dir"`
-	Files   int64  `json:"files"` // the next three together
-	Added   int64  `json:"added"`
-	Changed int64  `json:"changed"`
-	Deleted int64  `json:"deleted"`
-	Why     string `json:"why"`
+	Class   string   `json:"class,omitempty"`
+	Eco     string   `json:"eco"`
+	Name    string   `json:"name"`
+	Version string   `json:"version,omitempty"` // in S, with its source, as internal/depcheck gives it
+	From    string   `json:"from,omitempty"`    // the one of the base, if it is another
+	Dir     string   `json:"dir"`               // of the package, the venv of a Python one, or the lockfile if no file of it changed
+	Files   int64    `json:"files"`             // the next three together
+	Added   int64    `json:"added"`
+	Changed int64    `json:"changed"`
+	Deleted int64    `json:"deleted"`
+	Why     string   `json:"why"`
+	Direct  bool     `json:"direct,omitempty"`
+	Paths   []string `json:"paths,omitempty"` // of these files, sorted
 }
+
+// Shown is a text that a task wrote as a report has it and a review prints it: credentials masked, then escaped.
+func Shown(s string) string { return escape.Name(secrets.Clean(s)) }
 
 // Item is what p has in a report that reads no lockfile, with that many files and links added, changed and deleted.
 func (p Package) Item(added, changed, deleted int64) Item {
-	shown := func(s string) string { return escape.Name(secrets.Clean(s)) }
-	return Item{Class: "tree", Eco: p.Eco, Name: shown(p.Name), Dir: shown(p.Dir), Files: added + changed + deleted,
+	return Item{Class: "tree", Eco: p.Eco, Name: Shown(p.Name), Dir: Shown(p.Dir), Files: added + changed + deleted,
 		Added: added, Changed: changed, Deleted: deleted, Why: "changed since the last review; no lockfile was read"}
 }
 
 // New is the report of a review that reads no lockfile, of the snapshot against the one at base. high is in byte order of the
 // packages' directories.
 func New(base, snapshot string, high []Item) *Report {
-	return &Report{V: "agentbox-depreport/v1", Base: base, Snapshot: snapshot, By: "count", High: append([]Item{}, high...), Routine: Routine{Direct: []Item{}}}
+	return &Report{V: version, Base: base, Snapshot: snapshot, By: "count", High: append([]Item{}, high...), Routine: Routine{Direct: []Item{}}}
+}
+
+// File is a file or a link of a dependency tree that changed, in rootd's own list of them.
+type File struct {
+	Path   string // in the workspace, as a task wrote it
+	Verb   string // add, change or delete
+	Of     *Package
+	Unsure bool // rootd had no room left to compare it: it can be as it was
+}
+
+// Count is New for the packages of files.
+func Count(base, snapshot string, files []File) *Report {
+	ns := map[Package]*[len(verbs)]int64{}
+	for _, f := range files {
+		n := ns[*f.Of]
+		if n == nil {
+			n = new([len(verbs)]int64)
+			ns[*f.Of] = n
+		}
+		n[slices.Index(verbs[:], f.Verb)]++
+	}
+	var high []Item
+	for _, p := range slices.SortedFunc(maps.Keys(ns), func(a, b Package) int { return cmp.Compare(a.Dir, b.Dir) }) {
+		n := ns[p]
+		high = append(high, p.Item(n[0], n[1], n[2]))
+	}
+	return New(base, snapshot, high)
+}
+
+// Fail makes r, a count, the report of a check that failed: why goes into it, and one more item stands for the failure, so the number
+// to type is never 0. That item is the same for every why: an attach is accepted by the report's digest, and the next try can fail in
+// another way.
+func (r *Report) Fail(why string) {
+	r.Failed = why
+	r.High = slices.Insert(r.High, 0, Item{Class: Anomaly, Name: "depcheck", Why: CheckFailed})
+}
+
+// Mismatch is how many items of r are the signs of an attack: files that don't fit their lockfile, and odd pins.
+func (r *Report) Mismatch() (n int64) {
+	for _, i := range r.High {
+		if i.Class == Drift || i.Class == Anomaly {
+			n++
+		}
+	}
+	return n
 }
 
 // Digest is the SHA-256 of r's RFC 8785 form, in hex: a clear binds it as report.
