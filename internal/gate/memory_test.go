@@ -1445,7 +1445,7 @@ func TestMemoryKeeps(t *testing.T) {
 // nowhere else: no denial, no record and no line of the log has it. The audit log has its SHA-256.
 func TestMemoryLeaks(t *testing.T) {
 	r := newMemRig(t)
-	var out bytes.Buffer // what others than the reader see
+	var out journal // what others than the reader see
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	note := func(v any) { b, _ := json.Marshal(v); out.Write(append(b, '\n')) }
@@ -1457,7 +1457,7 @@ func TestMemoryLeaks(t *testing.T) {
 	do := func(tk *task, op string, args map[string]any) {
 		line := r.line(tk, op, args)
 		if shown.WriteString(line + "\n"); strings.Contains(line, `"error"`) || op == "ask.quote" {
-			out.WriteString(line + "\n")
+			out.Write([]byte(line + "\n"))
 		}
 	}
 	text := map[string]any{"scope": "agent/claude", "title": "pelican", "body": "a pelican in the harbour"}

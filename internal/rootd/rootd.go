@@ -355,10 +355,10 @@ func Run(cfg Config) error {
 		go ob.run(ctx, alertRetry)
 		cfg.Alert, cfg.AlertClick = ob.queue, ob.queueClick
 	}
-	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) })
+	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, nil) })
 	go da.Run(ctx)
 	// the floor's DENY records of live tasks (§9, #349): one group per task, with no period, which task.stop flushes
-	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) }}
+	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, nil) }}
 	go dt.Run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
@@ -390,7 +390,6 @@ func Run(cfg Config) error {
 	}
 	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
 		rdb:      rdb,
-		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
 		denyHour: da, denyTask: dt, removed: make(chan struct{}, 1),
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
@@ -399,6 +398,7 @@ func Run(cfg Config) error {
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
+	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
 	s.recreateCache = s.recreateCacheStore
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
@@ -568,7 +568,8 @@ type server struct {
 	svc      *resolve.Service
 	seal     audit.Sealer
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
-	audit func(map[string]any) error
+	audit    func(map[string]any) error
+	slowTold atomic.Bool // slowDisk's alert is queued, or on its way there
 	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups
 	// hourly; denyTask holds one group per live task until task.stop flushes it (#349). nil: no records (tests).
 	denyHour, denyTask *audit.Coalescer
@@ -763,8 +764,10 @@ func auditQuery(sock string, rec map[string]any) (*auditReply, error) {
 	return &rep, json.Unmarshal(line, &rep)
 }
 
-// auditSend writes one record on auditd's rootd producer socket and waits for the reply: nil only on an ACK.
-func auditSend(sock string, rec map[string]any) error {
+// auditSend writes one record on auditd's rootd producer socket and waits for the reply: nil only on an ACK. slow, unless
+// it is nil, gets the time the disk took for the record if auditd says that was long: on a goroutine of its own, since
+// the alert it raises is a record too.
+func auditSend(sock string, rec map[string]any, slow func(ms int64)) error {
 	c, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
 		return err
@@ -782,6 +785,9 @@ func auditSend(sock string, rec map[string]any) error {
 	}
 	if !rep.OK {
 		return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
+	}
+	if rep.SlowMs > 0 && slow != nil {
+		go slow(rep.SlowMs)
 	}
 	return nil
 }
