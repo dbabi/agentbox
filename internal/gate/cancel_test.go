@@ -146,10 +146,12 @@ func TestCancelTree(t *testing.T) {
 		}
 
 		const wait = `,"waitMs":25000`
-		answers := make(chan string)
+		answers, readers := make(chan string), map[string]*task{}
 		for id := range want {
-			tk := b.task(ids.New(ids.Task), "claude", "", bus.Working, "human:boxadmin")
-			b.read(tk, id, "") // a question is news to a first read
+			readers[id] = b.task(ids.New(ids.Task), "claude", "", bus.Working, "human:boxadmin")
+			b.read(readers[id], id, "") // a question is news to a first read
+		}
+		for id, tk := range readers {
 			go func() {
 				took, _, task := b.read(tk, id, wait)
 				answers <- fmt.Sprint(id, " ", took, " ", task.Status.State)
