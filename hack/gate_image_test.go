@@ -11,7 +11,7 @@ import (
 
 // The older suites' task image (hack/gate-image) takes only pinned inputs (ARCHITECTURE.md §10 Supply chain; #283, #223):
 // the release's own base; apt from image/task's snapshot, with the archive's signature checked, as apt's --snapshot
-// skips a source it can't map; every curl download bounded in time and checked; and Go alone from image/task's
+// skips a source it can't map; every curl download bounded in time and checked; and Go and uv alone from image/task's
 // mise.lock, under locked = true. internal/image/build's TestImagePins checks image/task's own files.
 func TestGateImagePins(t *testing.T) {
 	read := func(name string) string {
@@ -43,8 +43,8 @@ func TestGateImagePins(t *testing.T) {
 	if len(curls) != 1 || !strings.Contains(cf, "| sha256sum -c -") {
 		t.Errorf("%d curl commands, want mise's alone, its SHA-256 checked", len(curls))
 	}
-	if !strings.Contains(cf, "\nCOPY mise.lock /etc/mise/mise.lock\n") || !strings.Contains(cf, "\nRUN mise install --yes go && ") ||
+	if !strings.Contains(cf, "\nCOPY mise.lock /etc/mise/mise.lock\n") || !strings.Contains(cf, "\nRUN mise install --yes go uv && ") ||
 		!strings.Contains(read("image/task/mise.toml"), "\nlocked = true\n") {
-		t.Error("mise doesn't install Go alone from the lock, or mise.toml does not set locked = true")
+		t.Error("mise doesn't install Go and uv alone from the lock, or mise.toml does not set locked = true")
 	}
 }

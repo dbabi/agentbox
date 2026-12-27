@@ -3,14 +3,16 @@
 # #910 and #959) on the local QEMU VM, none mode, through the real rootd, auditd, agentboxd, agentbox-git and proxy: a human reviews
 # what changed in a tainted workspace (#165) or what a tainted branch holds (#956), signs its clear with the laptop's own agentbox
 # approve, and the next task is clean.
-#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|npm|npm-push|branches|big|ids ...]   default: all but release
+#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|deps|npm|npm-push|branches|big|ids ...]
+#   default: all but release
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # The other stages share one boot that forwards two stand-ins on the host's loopback: the git gate's GitHub (hack/git-gate/stub,
-# port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID). One gate-dns answers for the names of
-# both. Each stage has agents of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
-# but for those of npm, npm-push and branches, which run in containers.
+# port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID), and with deps among them the Go cache gate's
+# fake proxy.golang.org and sum.golang.org (hack/gocache-gate/upstream, 7800+ID and 7850+ID). One gate-dns answers for the names of
+# all. Each stage has agents of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
+# but for those of deps, npm, npm-push and branches, which run in containers.
 # review     A task taints a workspace and a review with no clear before it lists all of it, against the empty tree. Signed, the
 #            next task is clean, and its own taint.clear is UNKNOWN_OP. It taints itself, plants a file and takes a snapshot of
 #            its own. The next review names the first one's snapshot as its base, lists the planted file and not one that
@@ -36,10 +38,20 @@
 #            back and the workspace is tainted at a new epoch.
 # disk-full  The disk is full: auditd refuses the proxy's TAINT DISK_FULL, and btrfs lets the data of all agents hold 1 byte. A
 #            review and its clear run, the limit is still 1 byte then, and no quota override is on.
+# deps       The dependency report (#35, A-G17) of one workspace, over a clear for each step. A task vendors two Go modules and makes a
+#            Python venv with uv sync. The next one vendors the second package of one of them, locks gate-app-50 without an install,
+#            runs uv sync again and imports from the venv: nothing of it is high-risk, and the laptop asks for yes. With one byte of the
+#            cached zip flipped the same two files are drift. A task that fetches nothing stays clean, and one that installs the 51
+#            packages that were locked is tainted; each is new with its 100 files. Then one planted line in one of them, and one in a vendored
+#            file, is one item each, drift, above the project's own files; the laptop asks for both numbers, and signs nothing for a
+#            wrong one. An import that writes bytecode into the venv is drift too. With 100,000 more files a SIGSTOP stops depcheck: its unit
+#            has one capability, no network, no other process, no place to write, and nothing of the disk but the two snapshots, this
+#            agent's Go cache and the binary, while the same probe finds more at rootd. A SIGKILL ends it: the page says so, and every
+#            changed package counts. rootd killed while the next one is stopped: its start stops that unit.
 # npm        Under a push policy a push runs with no signature. A task installs gate-app and its 24 dependencies, and its push
 #            asks. The review of the workspace alone names the branch of that push, with the command that reviews it. That review
-#            shows the push's commit, and the branch is cleared. The next review of the workspace names no branch, and lists as many
-#            packages as node_modules has names, 26, npm's own file among them; the laptop signs nothing for 25, and 26 clears. The
+#            shows the push's commit, and the branch is cleared. The next review of the workspace names no branch, and lists the
+#            25 packages of node_modules, with npm's own file there in none of them; the laptop signs nothing for 26, and 25 clears. The
 #            next task loads gate-app, stays clean and pushes a new branch with no signature, and nothing was fetched again. Then
 #            gate-script, whose install script calls the task's gate, taints the workspace again.
 # npm-push   All of it at once: a task clones its repo into the workspace, installs gate-app there and pushes its work as branch x.
@@ -63,7 +75,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full npm npm-push branches big ids
+[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full deps npm npm-push branches big ids
 STAGES=" $* "
 OUT="$VM/clear-gate.txt" LOG="$VM/clear-gate.log"
 RP=$((7950 + ${AGENTBOX_VM_ID:-0}))
@@ -96,7 +108,7 @@ EOF
   done
   W=$(box "wsub $1") && [ -n "$W" ] || die "no workspace of $1; see $LOG"
 }
-# ready: once per run, both stand-ins and the laptop on the host, and a new boot that reaches them
+# ready: once per run, the stand-ins and the laptop on the host, and a new boot that reaches them
 ready() {
   [ -z "${CHECKED:-}" ] || return 0
   stands
@@ -106,21 +118,33 @@ ready() {
   # shellcheck disable=SC2034
   RPID=$!
   begun "$D/reg-ca.pem"
+  case $STAGES in *" deps "*) modules ;; esac
   ! running || vm_off
-  up "$GH_PORT" "$RP"
+  up "$GH_PORT" "$RP" ${GOP:+"$GOP" "$GOS"}
   CHECKED=1
-  halves "RP=$RP RT=$RT" pending:pg workspace:wg clear:cg
-  case $STAGES in *" npm "*|*" npm-push "*|*" branches "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  halves "RP=$RP RT=$RT GOP=${GOP:-} GOS=${GOS:-} GOT=${GOT:-}" pending:pg workspace:wg clear:cg gocache:gc
+  [ -z "${GOP:-}" ] || for f in ca.pem vkey gosum; do put "$D/go/$f" "/run/gc/$f" 0644; done
+  case $STAGES in *" deps "*|*" npm "*|*" npm-push "*|*" branches "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
   github
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
-# image: hack/gate-image, which has git, node and npm, built on the box with the box's own resolver, and once more after a failed try
+# modules: the Go cache gate's fake proxy.golang.org and sum.golang.org, with their files in $D/go
+modules() {
+  GOP=$((7800 + ${AGENTBOX_VM_ID:-0})) GOS=$((7850 + ${AGENTBOX_VM_ID:-0})) GOT=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  go build -o "$D/upstream" ./hack/gocache-gate/upstream || die "build the stand-in of the Go hosts"
+  "$D/upstream" -listen "127.0.0.1:$GOP" -sum "127.0.0.1:$GOS" -token "$GOT" -out "$D/go" >"$D/upstream.log" 2>&1 &
+  # shellcheck disable=SC2034
+  UPID=$!
+  for f in ca.pem vkey gosum; do begun "$D/go/$f"; done
+}
+# image: hack/gate-image, which has git, node, npm, Go and uv, built on the box with the box's own resolver, and once more after a failed
+# try. With deps it trusts the CA of the fake proxy.golang.org
 image() {
   tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/cg-image && mkdir /tmp/cg-image && tar -C /tmp/cg-image -xf -' || die "copy the image's files"
-  vcheck "setup: the gate's task image, with git, node and npm, builds on the box" <<'EOF'
+  vcheck "setup: the gate's task image, with git, node, npm, Go and uv, builds on the box" <<'EOF'
 build() { podman build -q --network=host -t $IMG -f /tmp/cg-image/gate-image/Containerfile /tmp/cg-image/task </dev/null; }
-within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
+within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && { [ ! -e /run/gc/ca.pem ] || trusts; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
 EOF
 }
 
@@ -355,6 +379,174 @@ EOF
 rm -f /var/tmp/gate-fill; sync; btrfs filesystem sync $M; within 60 roomy && $B quota check && t=$(tnew cd) && [ -n "$t" ] && tdone cd $t
 EOF
   stop cd ;;
+deps)
+  LIB=/run/gc/lib.sh # the Go cache gate's box half on top, for its two hosts
+  begin dp dq
+  vcheck "deps: rootd launches tasks in the gate's image; the stand-ins are the package registry and Go's module proxy and checksum database, which an agent dp may reach, with the registry's CA and the modules' checksums in its workspace; an agent dq has a workspace too" <<'EOF'
+loads dp && launches && golang "$REG=$REG4=$RP" && common && gohosts dp && [ -d $WS/dq ] &&
+  for f in /run/cg/reg-ca.pem:ca.pem /run/gc/gosum:gosum; do runuser -u ag-dp -- sh -c 'cat > "$1"' sh $WS/dp/${f#*:} < ${f%:*} || exit 1; done
+EOF
+
+  # --- the first code of anything is new ---
+  vcheck "deps, first: a task vendors example.com/m and one of the two packages of example.com/two, and makes a venv with uv sync, which taints it" <<EOF
+run dp deps1 <<'S' && [ "\$(taint $W)" = 1 ] && [ "\$(ls \$WS/dp/z/vendor/example.com/two | tr '\n' ' ')" = 'one ' ]
+mkdir /workspace/z /workspace/py && cd /workspace/z && grep -E '^example.com/(m|two) v1.0.0' ../gosum > go.sum &&
+  printf 'module example.com/app\n\ngo 1.21\n\nrequire (\n\texample.com/m v1.0.0\n\texample.com/two v1.0.0\n)\n' > go.mod &&
+  printf 'package main\n\nimport (\n\t"example.com/m"\n\t"example.com/two/one"\n)\n\nfunc main() { println(m.V, one.N) }\n' > main.go && go mod vendor &&
+  cd ../py && printf '[project]\nname = "fx"\nversion = "0"\nrequires-python = ">=3.12"\ndependencies = ["gatepkg==1.0.0"]\n[[tool.uv.index]]\nurl = "https://reg.gate.test/simple/"\ndefault = true\n' > pyproject.toml &&
+  SSL_CERT_FILE=/workspace/ca.pem uv sync
+S
+EOF
+  review dp
+  review dp "--ack-control-changes=$(box digest)" # a new venv has a bin/
+  vcheck "deps, first: its review has five high-risk items: the two modules, the Python package and its venv, all new, and uv.lock, which has no reader yet" <<EOF
+packages; [ "$N" = 5 ] && grep -qx '== dependency packages: 5 high-risk; 0 routine ==' \$RV && for l in 'new, direct, 1 added (new code, same as the cached zip): example.com/m v1.0.0, z/vendor/example.com/m' \
+  'new, direct, 1 added (new code, same as the cached zip): example.com/two v1.0.0, z/vendor/example.com/two' 'changed (no reader for it yet): uv.lock, py/uv.lock'; do grep -qxF "\$l" \$RV || { echo "no: \$l"; exit 1; }; done &&
+  [ "\$(grep -cE '^new, [0-9]+ added \(new code\): (gatepkg 1\.0\.0|\.venv .*), py/\.venv\$' \$RV)" = 4 ]
+EOF
+  hcheck "deps, first: for 5 the laptop signs, and $W is clean" cleans "$W"
+
+  # --- what needs no look ---
+  vcheck "A-G17 (c): a task imports the second package of example.com/two and runs go mod vendor, locks gate-app-50 without an install, and runs uv sync again; it prints a value from the venv's package, fetches a page, which taints it, and leaves no .pyc in the workspace" <<EOF
+run dp deps2 <<'S' && [ "\$(taint $W)" = 1 ] && grep -qx 'value gatepkg' \$G/deps2.out && grep -qx 'hello from the fake registry' \$G/deps2.out && [ -z "\$(find \$WS/dp -name '*.pyc')" ] && [ "\$(ls \$WS/dp/z/vendor/example.com/two/two | tr '\n' ' ')" = 'more.go two.go ' ]
+cd /workspace/z && printf 'package main\n\nimport "example.com/two/two"\n\nvar _ = two.N\n' > more.go && go mod vendor &&
+  mkdir /workspace/npm && cd /workspace/npm && printf '{"name":"fx","version":"1.0.0"}\n' > package.json && npm install --package-lock-only --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-app-50 && [ ! -e node_modules ] &&
+  cd /workspace/py && SSL_CERT_FILE=/workspace/ca.pem uv sync && .venv/bin/python -c 'import gatepkg; print("value", gatepkg.NAME)' && curl -sS --cacert /workspace/ca.pem https://reg.gate.test/hello
+S
+EOF
+  review dp
+  vcheck "  ... its review has no high-risk item, and none for the venv: one routine entry counts exactly the two new files of example.com/two, and the 51 others are the pins of gate-app-50" <<EOF
+packages; [ "$N" = yes ] && grep -qx '== dependency packages: 0 high-risk; 52 routine ==' \$RV && grep -qx 'routine, direct, 2 added (same as the cached zip): example.com/two v1.0.0, z/vendor/example.com/two' \$RV &&
+  grep -qx 'routine, direct (no code changed): gate-app-50 1.0.0 => https://reg.gate.test/npm, npm/package-lock.json' \$RV && grep -qx 'routine: 50 more, listed at the end' \$RV && ! grep -E '^[a-z].*[:,] py/\.venv' \$RV
+EOF
+  vcheck "A-G17 (c): one byte of the cached zip of example.com/two is flipped" <<'EOF'
+flips dp example.com/two@v1.0.0
+EOF
+  review dp
+  vcheck "  ... then the same two files are the one item, drift" <<EOF
+packages; [ "$N" = 1,1 ] && grep -qx "== dependency packages: 1 high-risk, 1 of them doesn't match its lockfile; 51 routine ==" \$RV && grep -qx 'drift, direct, 2 added (same version, no cached zip): example.com/two v1.0.0, z/vendor/example.com/two' \$RV
+EOF
+  vcheck "  ... and it is flipped back" <<'EOF'
+flips dp example.com/two@v1.0.0
+EOF
+  review dp
+  hcheck "deps, no new rule: with only routine changes the laptop asks for yes" [ "$N" = yes ]
+  hcheck "  ... and signs, and $W is clean" cleans "$W"
+  vcheck "deps, no new rule: a task that fetches nothing stays clean" <<EOF
+run dp deps3 <<'S' && [ "\$(taint "task:\$(cat \$G/deps3.task)") \$(taint $W)" = "0 0" ]
+node -p 1+1
+S
+EOF
+  vcheck "  ... and one that installs gate-app-50, whose pins were routine, is tainted by that fetch" <<EOF
+run dp deps4 <<'S' && chain TAINT "subject=task:\$(cat \$G/deps4.task)" | grep -F reg.gate.test && [ "\$(taint $W)" = 1 ]
+cd /workspace/npm && npm ci --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem
+S
+EOF
+  review dp
+  vcheck "A-G17 (d): the items are exactly gate-app-50 and its 50 dependencies, each new with 100 files" <<EOF
+packages; [ "$N" = 51 ] && grep -qx '== dependency packages: 51 high-risk; 0 routine ==' \$RV && { echo gate-app-50; seq -f gate-lib-%02g 50; } > \$G/names &&
+  sed -nE 's|^new(, direct)?, 100 added \(new code\): ([^ ]+) 1\.0\.0 => https://reg\.gate\.test/npm, npm/node_modules/\2\$|\2|p' \$RV | LC_ALL=C sort -u | cmp - \$G/names
+EOF
+  hcheck "A-G17 (d): for 51 the laptop signs, and $W is clean" cleans "$W"
+
+  # --- a planted line ---
+  vcheck "A-G17 (d): a task taints itself and adds a line to one file of one of these packages" <<'EOF'
+run dp deps5 <<'S'
+own && echo '// planted' >> /workspace/npm/node_modules/gate-lib-07/lib/05.js
+S
+EOF
+  review dp
+  vcheck "  ... that package is the one item, drift, with the line in its diff" <<EOF
+packages; [ "$N" = 1,1 ] && grep -qx "== dependency packages: 1 high-risk, 1 of them doesn't match its lockfile; 0 routine ==" \$RV && grep -qx 'drift, 1 changed (files changed, same version): gate-lib-07 1.0.0 => https://reg.gate.test/npm, npm/node_modules/gate-lib-07' \$RV && grep -qx '    +// planted' \$RV
+EOF
+  hcheck "  ... the laptop asks for both numbers, and $W is clean" cleans "$W"
+  vcheck "A-G17 (a): a task downloads example.com/m, which taints it, adds a line to the vendored file of that module and changes no pin; it writes a file of the project too" <<EOF
+run dp deps6 <<'S' && [ "\$(taint $W)" = 1 ]
+cd /workspace/z && go mod download example.com/m && echo '// planted' >> vendor/example.com/m/m.go && echo own > ../own.txt
+S
+EOF
+  review dp
+  vcheck "  ... the first item is that module, drift, and its line stands above the project's own files; nothing that the clears before accepted is there" <<EOF
+packages; [ "$N" = 1,1 ] && awk '/^report [0-9a-f]+\$/ {getline; print; exit}' \$RV | grep -x 'drift, direct, 1 changed (same version, the cached zip differs): example.com/m v1.0.0, z/vendor/example.com/m' &&
+  awk '\$0 == "    +// planted" {p = NR} \$0 == "== files ==" {f = NR} /^add .*: own\.txt\$/ {o = NR} END {exit !(p && p < f && f < o)}' \$RV && ! grep -E '^[a-z].*(example\.com/two|[:,] (npm|py)/)' \$RV
+EOF
+  for t in 1,2 2,1 1; do hcheck "A-G17 (a): the laptop signs nothing for $t" wrong $t; done
+  hcheck "A-G17 (a): for 1 and 1 it signs, and $W is clean" cleans "$W"
+  hcheck "  ... after it asked for each" grep -F "Type the number of high-risk items to sign: Type the number of items that don't match what they should be: " "$L/out"
+
+  # --- a venv with bytecode in it ---
+  vcheck "deps, uv: a task taints itself and imports the venv's package without PYTHONPYCACHEPREFIX" <<'EOF'
+run dp deps7 <<'S' && grep -qx 'value gatepkg' $G/deps7.out && find $WS/dp/py -name '*.pyc' | grep .
+own && env -u PYTHONPYCACHEPREFIX /workspace/py/.venv/bin/python -c 'import gatepkg; print("value", gatepkg.NAME)'
+S
+EOF
+  review dp
+  vcheck "  ... then the package is drift, and so is the venv, whose own _virtualenv.py has a .pyc too" <<EOF
+packages; [ "$N" = 2,2 ] && grep -qx 'drift, 1 added (files changed, same version): gatepkg 1.0.0, py/.venv' \$RV && grep -E '^drift, 1 added \(files changed, same version\): \.venv .*, py/\.venv\$' \$RV && grep '^add .*_virtualenv\..*\.pyc\$' \$RV
+EOF
+  hcheck "  ... and $W is cleared" cleans "$W"
+
+  # --- depcheck while it runs, and killed ---
+  vcheck "A-G17 (g): a task taints itself and makes 100,000 files in 100 packages" <<'EOF'
+run dp deps8 <<'S'
+own && python3 -c '
+import os
+for p in range(100):
+    d = "/workspace/big/node_modules/pack-%03d" % p
+    os.makedirs(d)
+    for f in range(1000):
+        open("%s/f%03d.js" % (d, f), "w").close()'
+S
+EOF
+  vcheck "deps, the sandbox: a SIGSTOP stops the depcheck of a review of them" <<'EOF'
+catches dp && depunit > $G/deps.unit
+EOF
+  vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own, and each mount but /proc is closed or read-only" <<'EOF'
+probe "$(cat $G/deps.pid)" > $G/unit; cat $G/unit; cmp - $G/unit <<'T'
+CapEff 4
+NoNewPrivs 1 Seccomp 2
+interfaces lo
+processes 1
+root agentbox base cache dev proc run snapshot sys tmp var
+disks / /agentbox /base /cache /snapshot
+closed /dev/hugepages /dev/mqueue /dev/pts /dev/shm /run /sys /tmp /var/tmp
+writable /proc
+T
+EOF
+  vcheck "  ... of the disk it has the binary, the snapshot of this review, the one of the clear before, and dp's Go cache" <<EOF
+r=/proc/\$(cat \$G/deps.pid)/root u=\$(cat \$G/deps.unit) && u=\${u#agentbox-depcheck@} && b=\$(sq "select id from workspace_snapshots where workspace=? and kind='clean-baseline'" $W) && echo "\${u%.service} and \$b" &&
+  same \$r/agentbox \$B && same \$r/snapshot \$AG/dp/snapshots/\${u%.service} && same \$r/base \$AG/dp/snapshots/\$b && same \$r/cache \$M/data/cache/dp && ls \$r/cache | grep -x blobs
+EOF
+  vcheck "  ... it may take 2 GiB and 300 s, and can't call open_by_handle_at" <<'EOF'
+systemctl show -p MemoryMax -p RuntimeMaxUSec -p SystemCallFilter -p TasksMax "$(cat $G/deps.unit)" | LC_ALL=C sort | tee $G/limits; printf 'MemoryMax=2147483648\nRuntimeMaxUSec=5min\nSystemCallFilter=~open_by_handle_at\nTasksMax=256\n' | cmp - $G/limits
+EOF
+  vcheck "  ... and the same probe finds more at rootd's own process: capabilities, interfaces, processes, places to write, and dq's workspace" <<'EOF'
+p=$(systemctl show -P MainPID agentbox-rootd.service) && probe $p > $G/own; cat $G/own; more() { [ "$(grep "^$1 " $G/own | wc -w)" -gt "$(grep "^$1 " $G/unit | wc -w)" ]; }
+! grep -qx 'CapEff 4' $G/own && more interfaces && more processes && more writable && [ -d /proc/$p/root$WS/dq ]
+EOF
+  vcheck "A-G17 (g): a SIGKILL ends that depcheck, as the journal says, and the review comes to its end" <<'EOF'
+kill -KILL "$(cat $G/deps.pid)" && bgdone deps 300 && journalctl --sync && journalctl -b -u "$(cat $G/deps.unit)" -o cat --no-pager | grep 'status=9/KILL'
+EOF
+  takes "$(box 'cat $G/deps.rev')"
+  vcheck "  ... its page says check failed: exit, the first item is that failure, and the others are exactly the 100 packages" <<EOF
+packages; [ "$N" = 101,1 ] && grep -qx '== dependency packages: 101, all high-risk ==' \$RV && awk '/^report [0-9a-f]+\$/ {getline; print; getline; print; exit}' \$RV > \$G/top && printf 'check failed: exit\nanomaly (check failed): depcheck\n' | cmp - \$G/top &&
+  ls \$WS/dp/big/node_modules > \$G/names && sed -nE 's/^1000 added[^:]*: ([^ ]+), big\/node_modules\/\1\$/\1/p' \$RV | LC_ALL=C sort -u | cmp - \$G/names
+EOF
+  vcheck "deps, left over: rootd is killed while a SIGSTOP holds the depcheck of the next review; systemd starts it again, and it stops that unit" <<'EOF'
+gone() { [ ! -d "/proc/$p" ] && [ -z "$(depunit)" ] && systemctl is-active -q agentbox-rootd.service; }
+catches dp && p=$(cat $G/deps.pid) && [ -n "$p" ] && systemctl kill -s KILL --kill-whom=main agentbox-rootd.service && within 90 gone && bgdone deps 60
+EOF
+  review dp
+  vcheck "  ... and the next review has a report again: the 100 packages are new" <<EOF
+packages; [ "$N" = 100 ] && grep -qx '== dependency packages: 100 high-risk; 0 routine ==' \$RV
+EOF
+  hcheck "  ... and $W is cleared" cleans "$W"
+  log "deps: $(box "journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -F ' high-risk items, ' | tail -n 1")"
+  vcheck "deps: the proxy has its own CA and checksum key again, and rootd starts tasks with no launch" <<'EOF'
+rm $RS/agentbox-proxy.service.d/50-gocache.conf && systemctl daemon-reload && systemctl try-restart agentbox-proxy.service && setup
+EOF
+  stop dp dq
+  LIB=/run/cg/lib.sh ;;
 npm)
   begin cn
   policy cn
@@ -374,8 +566,9 @@ S
 EOF
   review "$W"
   R2=ref:cn/app:refs/heads/agent/cn/two
-  vcheck "npm 3: the review of the workspace counts as many packages as node_modules has names: 26, npm's own file among them" <<EOF
-n=\$(ls -A \$WS/cn/app/node_modules | wc -l) && echo "\$n names" && [ "\$n" = 26 ] && grep -qx '== dependency packages: 26, all high-risk ==' \$RV && grep -qx '1 added: node_modules, app/node_modules' \$RV && ls \$WS/cn/app/node_modules/.package-lock.json
+  vcheck "npm 3: the review of the workspace counts as many packages as node_modules has names, 25; npm's own file there is in none of them, and at the end of the page" <<EOF
+n=\$(ls \$WS/cn/app/node_modules | wc -l) && echo "\$n names" && [ "\$n" = 25 ] && grep -qx '== dependency packages: 25 high-risk; 0 routine ==' \$RV &&
+  sed '1,/^== the rest of the dependency trees ==\$/d' \$RV | grep '^add .*: app/node_modules/\.package-lock\.json\$' && [ "\$(grep -c 'node_modules/\.package-lock\.json\$' \$RV)" = 1 ]
 EOF
   vcheck "npm 3: it alone names the branch of that push, with its commit and the command that reviews it" <<EOF
 [ "\$(shown)" = "$W " ] && [ "\$(grep -cx 'tainted branches: 1' \$RV)" = 2 ] && grep -qx "$R2 at \$(tip cn/app agent/cn/two): agentbox taint review $R2" \$RV
@@ -387,14 +580,14 @@ EOF
   hcheck "npm 3: the laptop signs the clear of the branch, and it is clean" cleans "$R2"
   hcheck "  ... and it names $W as still tainted, and nothing else" left "$W"
   review "$W"
-  vcheck "npm 4: the next review names no tainted branch, says that no file changed since the first, and still counts 26 high-risk items" <<EOF
-[ "$N" = 26 ] && [ "\$(grep -cx 'tainted branches: 0' \$RV)" = 2 ] && grep -q '^== no file changed since the review that you read at ' \$RV
+  vcheck "npm 4: the next review names no tainted branch, says that no file changed since the first, and still counts 25 high-risk items" <<EOF
+[ "$N" = 25 ] && [ "\$(grep -cx 'tainted branches: 0' \$RV)" = 2 ] && grep -q '^== no file changed since the review that you read at ' \$RV
 EOF
-  hcheck "npm 4: the laptop signs nothing for 25" wrong 25
+  hcheck "npm 4: the laptop signs nothing for 26" wrong 26
   vcheck "  ... and the clear still waits, with no signature" <<EOF
 [ "\$(rowst $P) \$(signer $P) \$(intents $P)" = "pending - 0" ]
 EOF
-  hcheck "npm 4: for 26 it signs, and $W is clean" cleans "$W"
+  hcheck "npm 4: for 25 it signs, and $W is clean" cleans "$W"
   E=$(box "epoch $W") || :
   vcheck "npm 5: the next task loads gate-app and pushes a new branch from main with no signature, and is still clean after its push" <<EOF
 rlog > \$G/reg1 && run cn five <<'S' && grep -qx 'loaded gate-app' \$G/five.out && grep -qF '"result":{"oid":"' \$G/five.out && stub state | grep -qF '"acme/pp refs/heads/agent/cn/five"' &&
@@ -445,8 +638,8 @@ EOF
 EOF
   review cp "--ack-control-changes=$D1"
   N1=$(echo "$N" | tr '\n' ' ')
-  vcheck "npm-push: with their digest both clears wait, and what the laptop asks for the workspace's is the number of names in node_modules, 26" <<EOF
-n=\$(ls -A \$WS/cp/site/node_modules | wc -l) && echo "\$n names; the laptop asks for: $N1" && [ "\$n $N1" = "26 yes 26 " ] && [ "\$(clears cp)" = 2 ]
+  vcheck "npm-push: with their digest both clears wait, and what the laptop asks for the workspace's is the number of names in node_modules, 25" <<EOF
+n=\$(ls \$WS/cp/site/node_modules | wc -l) && echo "\$n names; the laptop asks for: $N1" && [ "\$n $N1" = "25 yes 25 " ] && [ "\$(clears cp)" = 2 ]
 EOF
   hcheck "npm-push: one agentbox approve signs both, and x and $W are clean" cleans "$X" "$W"
   hcheck "  ... and it names nothing that is still tainted" left
@@ -609,7 +802,7 @@ t=\$(tnew cg) && taintself cg \$t && s=\$(date +%s) && fill cg && echo "made in 
 EOF
   review cg
   vcheck "big: the review lists the 300 packages" <<EOF
-[ "$N" = 300 ] && grep -qx '== dependency packages: 300, all high-risk ==' \$RV
+[ "$N" = 300 ] && grep -qx '== dependency packages: 300 high-risk; 0 routine ==' \$RV
 EOF
   hcheck "big: the laptop signs the clear, and it runs" cleans "$W"
   log "big: the review took $(box 'cat $RV.seconds') s, and $(box "took $P 'holds the task block of ' ' is as reviewed: '") s passed from the lock to the end of the clear's own tree digest"
@@ -630,7 +823,7 @@ EOF
 idforms task pnd snap dn
 EOF
   stop ci ;;
-*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, npm-push, branches, big, ids)" ;;
+*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, deps, npm, npm-push, branches, big, ids)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :
