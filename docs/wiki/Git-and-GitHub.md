@@ -291,6 +291,9 @@ Root may do this because root can change the box anyway.
 
 - **Before a push lands** (the local repos' hook): the branch is under `agent/<name>/`, the push fits the agent's daily cap, and no pushed file, commit or branch name holds the task's canary (below).
   A refusal prints two lines that git shows as `remote:` lines: a sentence, then the details as JSON.
+  The hook also refuses a push that brings anything new outside the commits of its branches, because a [review of a branch](#review-a-tainted-branch) couldn't show it. That refusal is `INVALID_ARGS`, and the audit log's `DENY` names what it was. Git clients don't send that by themselves.
+  A branch at an annotated tag is refused too. Push the commit of the tag instead, which git calls `v1^{commit}` for a tag `v1`.
+  Signed pushes (`git push --signed`) aren't taken either.
 - **A push is on disk before git says it landed.** If the box can't write it to disk, git shows `HTTP 500`. The push may still be in the repo, so a push again can find it there.
 - **Push size:** at most 512 MiB in one push, and 4 GiB per agent per day (UTC). A push over the daily cap is refused before git stores any of it.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
@@ -414,7 +417,7 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 - Some things show here but can read otherwise elsewhere, so they are high-risk items too. One is a `.gitattributes` that recodes files at checkout (`working-tree-encoding`). Another is a commit whose text is in an encoding other than UTF-8.
 - Some branches are too large for a review, and the refusal says so. A new commit makes no branch smaller, so delete the branch if nobody needs it. No task can delete `main`: have one push what you need of it to a new repo.
 - A branch without taint prints that it is clean. If it holds commits of a tainted push all the same, a second line says that a push of it still asks for a signature.
-- A review can't show a commit that a push dropped from the branch. The box's repo can still hold it, but no branch names it any more.
+- A review can't show a commit that no branch names. One is a commit that a push dropped from its branch. Another is the commit of a push that lost a race: two tasks pushed the same new branch at once, and git refused one. The box's repo can still hold both.
 
 How to read a page, and how to leave one, is the same as for a [workspace](Approvals.md#how-to-read-it).
 
