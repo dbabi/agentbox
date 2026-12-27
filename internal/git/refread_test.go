@@ -1040,7 +1040,7 @@ func TestRefHungUp(t *testing.T) {
 
 // A connection of svc-git.sock ends when its client asks nothing for ctlIdle, and not while a call takes longer than that.
 func TestControlIdle(t *testing.T) {
-	s := &Server{Root: t.TempDir()}
+	s := &Server{Root: t.TempDir(), ctlIdle: 500 * time.Millisecond}
 	if err := s.Open(); err != nil {
 		t.Fatal(err)
 	}
@@ -1048,8 +1048,6 @@ func TestControlIdle(t *testing.T) {
 	testRepo(t, s.Root, "claude", "app")
 	fastImport(t, Repo(s.Root, "claude", "app"), "commit refs/heads/main\nmark :1\ncommitter a <a@b> 1700000000 +0000\ndata 0\n\n")
 	slowGitAt(t, "*rev-list*) sleep 1;;")
-	defer func(d time.Duration) { ctlIdle = d }(ctlIdle)
-	ctlIdle = 500 * time.Millisecond
 	c := refConns(t, s)()
 	defer c.Close()
 	for i := range 2 {

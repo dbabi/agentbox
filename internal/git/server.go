@@ -76,6 +76,8 @@ type Server struct {
 
 	// refMu has one call of a review read at a time: a git that lists two million commits takes 1 GiB
 	refMu sync.Mutex
+
+	ctlIdle time.Duration // how long a connection of svc-git.sock may wait for its next call; 0 is 10 min
 }
 
 // AgentSpools is how many chunked request bodies one agent's tasks spool into git/ at once; another waits. With the
@@ -115,6 +117,7 @@ func (s *Server) Open() error {
 	if s.MaxPush <= 0 {
 		s.MaxPush = MaxPushBytes
 	}
+	s.ctlIdle = cmp.Or(s.ctlIdle, 10*time.Minute)
 	db, err := OpenStore(s.Root)
 	if err != nil {
 		return err
@@ -477,7 +480,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 			}
 			var o objects
 			defer o.close()
-			c.SetReadDeadline(time.Now().Add(ctlIdle))
+			c.SetReadDeadline(time.Now().Add(s.ctlIdle))
 			ctx, lines, hangUp := ctlLines(c)
 			defer hangUp()
 			for line := range lines {
@@ -487,14 +490,11 @@ func (s *Server) ServeControl(l net.Listener) error {
 				if _, err := c.Write(b); err != nil {
 					return
 				}
-				c.SetReadDeadline(time.Now().Add(ctlIdle))
+				c.SetReadDeadline(time.Now().Add(s.ctlIdle))
 			}
 		}()
 	}
 }
-
-// ctlIdle is how long a connection of svc-git.sock may wait for its next call.
-var ctlIdle = 10 * time.Minute
 
 // ctlLines gives the lines that come on c. It reads ahead, so ctx ends as soon as the client hangs up, in the middle of a call too.
 func ctlLines(c net.Conn) (ctx context.Context, lines <-chan []byte, hangUp func()) {
