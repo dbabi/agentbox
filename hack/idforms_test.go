@@ -15,21 +15,27 @@ func TestIdforms(t *testing.T) {
 			t.Skip(tool + " not installed")
 		}
 	}
-	const db = `import json, sqlite3, sys
+	const db = `import json, os, sqlite3, sys
 u = "_01JZ9ABCDEFGHJKMNPQRSTVWXY"
+os.mkdir(sys.argv[1] + "/state")
+s = sqlite3.connect(sys.argv[1] + "/state/state.db")
+s.executescript("create table tasks(id); create table messages(id); insert into tasks values('task%s'); insert into messages values('msg%s');" % (u, u))
 c = sqlite3.connect(sys.argv[1] + "/rootd.db")
 c.executescript("""create table task_registry(task); create table pending(id); create table workspace_snapshots(id);
 insert into task_registry values('task%s'); insert into pending values('pnd%s'); insert into workspace_snapshots values('snap%s');""" % (u, u, u))
 deny, asks = "dn" + u, "pnd" + u
 exec(sys.argv[2])
 c.commit()
+s.commit()
 recs = [{"type": "INTENT", "body": {"opId": "op" + u}}]
 recs += [{"type": "DENY", "body": {"code": code, "id": i}} for code, i in (("CAP_REACHED", deny), ("NEEDS_SIGNATURE", asks)) if i]
 with open(sys.argv[1] + "/seg-1.jsonl", "w") as f:
     f.writelines(json.dumps(r) + "\n" for r in recs)`
 	for _, c := range []struct{ name, edit, kinds, want string }{
-		{"every id has its form", "", "task pnd snap dn", ""},
+		{"every id has its form", "", "task msg pnd snap dn", ""},
 		{"a task's id in lower case", `c.execute("update task_registry set task = lower(task)")`, "task", "not a task id: 'task_01jz9"},
+		{"a bus task's id with a dash", `s.execute("update tasks set id = replace(id, '_', '-')")`, "task", "not a task id: 'task-01JZ9"},
+		{"a message with a task's id", `s.execute("update messages set id = 'task' || ?", (u,))`, "msg", "not a msg id: 'task_01JZ9"},
 		{"a pending id of another kind", `c.execute("insert into pending values('op' || ?)", (u,))`, "pnd", "not a pnd id: 'op_01JZ9"},
 		{"a snapshot id with one character more", `c.execute("update workspace_snapshots set id = id || 'X'")`, "snap", "not a snap id: 'snap_01JZ9"},
 		{"a denial id that is no ULID", `deny = "dn_8" + u[2:]`, "dn", "not a dn id: 'dn_81JZ9"},
@@ -39,7 +45,8 @@ with open(sys.argv[1] + "/seg-1.jsonl", "w") as f:
 		{"no pending id at all", `asks = c.execute("delete from pending") and ""`, "task pnd snap dn", "no pnd id"},
 		{"no pending id, and none asked for", `asks = c.execute("delete from pending") and ""`, "task snap dn", ""},
 		{"no denial", `deny = ""`, "dn", "no dn id"},
-		{"a kind that nothing reads yet", "", "msg", "no msg id"},
+		{"no message", `s.execute("delete from messages")`, "msg", "no msg id"},
+		{"a kind that nothing reads yet", "", "fact", "no fact id"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -47,8 +54,8 @@ with open(sys.argv[1] + "/seg-1.jsonl", "w") as f:
 				t.Fatalf("%v: %s", err, out)
 			}
 			out, err := exec.Command("dash", "-euc", `sed -n '/^recs() /p;/^idforms() {/,/^}/p' workspace-gate/lib.sh > "$0/idforms.sh"
-				AU=$0 DB=$0/rootd.db; . "$0/idforms.sh"; idforms `+c.kinds, dir).CombinedOutput()
-			if (err == nil) != (c.want == "") || !strings.Contains(string(out), c.want) || !strings.Contains(string(out), "task: 1") {
+				AU=$0 M=$0 DB=$0/rootd.db; . "$0/idforms.sh"; idforms `+c.kinds, dir).CombinedOutput()
+			if (err == nil) != (c.want == "") || !strings.Contains(string(out), c.want) || !strings.Contains(string(out), "task: 2, msg: ") {
 				t.Errorf("idforms %s: %v, want %q in:\n%s", c.kinds, err, c.want, out)
 			}
 		})

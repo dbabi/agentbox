@@ -106,8 +106,8 @@ pnd() { grep -q '"code":"NEEDS_SIGNATURE"' "$1" && grep -o '"id":"pnd_[0-9A-Z]*"
 push() { rpc "$1" "$2" repo.push "{\"remote\":\"$1-origin\",\"ref\":\"$3\",\"oid\":\"$4\"}" > $G/push.out && pnd $G/push.out; }
 # comment TASK BODY: TASK's gh.pr.comment on pull request 1 of gg-origin; its pending id
 comment() { rpc gg "$1" gh.pr.comment "{\"remote\":\"gg-origin\",\"number\":1,\"body\":\"$2\"}" > $G/comment.out && pnd $G/comment.out; }
-# gcommit AGENT NAME: a new commit in AGENT's local repo app, made by git's plumbing (no hook), on refs/heads/agent/AGENT/NAME
-gcommit() { r=$GIT/$1/app.git && o=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$r commit-tree "$(git --git-dir=$r mktree </dev/null)" -m "$2") &&
+# gcommit AGENT NAME [PARENT]: a new commit in AGENT's local repo app, made by git's plumbing (no hook), on refs/heads/agent/AGENT/NAME
+gcommit() { r=$GIT/$1/app.git && o=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir=$r commit-tree "$(git --git-dir=$r mktree </dev/null)" ${3:+-p "$3"} -m "$2") &&
   git --git-dir=$r update-ref "refs/heads/agent/$1/$2" "$o" && chown -R agentbox-git:agentbox-git $r && echo "$o"; }
 # fresh NAME: a new commit on m0 in pa's repo app, on refs/heads/agent/pa/NAME, for a merge; its OID
 fresh() { w=$G/w && git -C $w checkout -q -B "$1" "$(cat $G/m0)" && echo "$1" > "$w/$1" && git -C $w add "$1" && git -C $w commit -qm "$1" &&
