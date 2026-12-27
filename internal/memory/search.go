@@ -51,8 +51,8 @@ func scan(row *sql.Row) (f Fact, err error) {
 }
 
 // Find is the fact id if r may read it in the scope own or in a project, also where r is Clean and the fact would taint
-// it. It has its ID and Scope alone: policy may still hide it, so no error about the rest of its row may show that it is
-// there. nil: there is none.
+// it. It has its ID, its Scope and its binding alone: policy may still hide it, so no error about the rest of its row may show
+// that it is there. nil: there is none.
 func (s *Store) Find(id, own string, r Reader) (*Fact, error) {
 	db, done, err := s.use()
 	if err != nil {
@@ -60,8 +60,9 @@ func (s *Store) Find(id, own string, r Reader) (*Fact, error) {
 	}
 	defer done()
 	var f Fact
-	err = db.Read().QueryRow(`SELECT id, scope FROM facts WHERE id = :id AND (scope = :own OR scope LIKE 'project/%') AND `+readable,
-		r.args(sql.Named("id", id), sql.Named("own", own))...).Scan(&f.ID, &f.Scope)
+	err = db.Read().QueryRow(`SELECT id, scope, coalesce(ws_subject, ''), coalesce(ws_epoch, 0) FROM facts
+		WHERE id = :id AND (scope = :own OR scope LIKE 'project/%') AND `+readable,
+		r.args(sql.Named("id", id), sql.Named("own", own))...).Scan(&f.ID, &f.Scope, &f.BoundTo, &f.BoundEpoch)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
