@@ -92,7 +92,7 @@ func TestCancelTree(t *testing.T) {
 				id := ids.New(ids.Task)
 				insert(t, b.s, id, func(r *bus.Task) {
 					r.Parent, r.OriginatorKind, r.OriginatorID, r.Chain, r.Trace = parent, "agent", "claude#1", []string{"human:boxadmin", "agent:claude"}, trace
-					r.Deadline = 1_800_000_000_000
+					r.Deadline = 1_800_000_000_000 // the bubble's clock starts in 2000
 				})
 				exec(t, b.s, `UPDATE tasks SET state = ?1, ended_at = iif(?1 IN ('completed', 'failed', 'canceled'), 5, NULL) WHERE id = ?2`, state, id)
 				if state == bus.Working {

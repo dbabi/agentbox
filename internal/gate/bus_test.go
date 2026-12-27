@@ -850,6 +850,7 @@ func TestBusWho(t *testing.T) {
 	later := b.human("claude")         // a later task of A's agent
 	k1, k2, k3 := b.child(a, "codex", ""), b.child(a, "codex", ""), b.child(a, "codex", "")
 	k4, k5 := b.child(c, "codex", ""), b.child(c, "codex", "")
+	self := b.child(a, "claude", "")
 	exec(t, b.s, `UPDATE tasks SET state = 'submitted' WHERE id = ?`, k2.id)
 	b.mu.Lock()
 	b.uids["claude"] = 4 // the agent was removed, and there is a new one of its name
@@ -915,6 +916,7 @@ func TestBusWho(t *testing.T) {
 		{"a later task of its sender cancels", later, "cancel", k3.id, "ok"},
 		{"work for another agent cancels what it sent", c, "cancel", k4.id, "ok"},
 		{"its agent's own task cancels what the agent sent for another", later, "cancel", k5.id, "ok"},
+		{"a task that its own agent sent cancels itself", self, "cancel", self.id, "ok"},
 	} {
 		wg.Go(func() {
 			args := `{"taskId":"` + c.id + `"}`
