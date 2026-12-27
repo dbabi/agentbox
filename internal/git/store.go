@@ -108,7 +108,12 @@ func markTainted(db *sql.DB, repo, task string, refs, commits []string, now int6
 
 // taintedRefs lists repo's refs that a tainted push or merge updated.
 func taintedRefs(db *sql.DB, repo string) ([]string, error) {
-	rows, err := db.Query(`SELECT ref FROM tainted_refs WHERE repo=? ORDER BY ref`, repo)
+	return column(db, `SELECT ref FROM tainted_refs WHERE repo=? ORDER BY ref`, repo)
+}
+
+// column is the texts that a query for one column gives.
+func column(db *sql.DB, query string, args ...any) ([]string, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +138,25 @@ func anyTaintedCommit(db *sql.DB, repo string, oids []string) (bool, error) {
 	var t bool
 	err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tainted_commits WHERE repo=? AND oid IN (SELECT value FROM json_each(?)))`, repo, string(b)).Scan(&t)
 	return t, err
+}
+
+// taintedOf is which of oids are commits that a tainted push brought into repo.
+func taintedOf(db *sql.DB, repo string, oids []string) (map[string]bool, error) {
+	b, err := json.Marshal(oids)
+	if err != nil {
+		return nil, err
+	}
+	l, err := column(db, `SELECT oid FROM tainted_commits WHERE repo=? AND oid IN (SELECT value FROM json_each(?))`, repo, string(b))
+	m := make(map[string]bool, len(l))
+	for _, o := range l {
+		m[o] = true
+	}
+	return m, err
+}
+
+// taintedRepos lists agent's projects that a tainted push or merge updated.
+func taintedRepos(db *sql.DB, agent string) ([]string, error) {
+	return column(db, `SELECT DISTINCT substr(repo, ?) FROM tainted_refs WHERE substr(repo, 1, ?)=? ORDER BY 1`, len(agent)+2, len(agent)+1, agent+"/")
 }
 
 // errOpSeen is an op id the service already started: rootd's capability is one-shot.
