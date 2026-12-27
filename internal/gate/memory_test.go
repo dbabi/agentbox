@@ -1580,6 +1580,11 @@ func TestMemoryRestart(t *testing.T) {
 			r.s.sweep(now)
 			r.s.sweep(now.Add(25 * time.Hour))
 		},
+		"a purge": func() {
+			if got := refused(r.human(t, "memory.purge", decision(r.newest(t)))); got != "ok" {
+				t.Errorf("the purge: %s", got)
+			}
+		},
 	} {
 		cut()
 		r.write(t, r.task(t, "claude"), "agent/claude", "t", "b")

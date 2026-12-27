@@ -542,7 +542,7 @@ func (s *server) dropReviews(purge, fact string) *reviewRefusal {
 	case errors.Is(err, bus.ErrBusy):
 		return &reviewRefusal{ops.Busy.String(), "nothing was deleted: another process uses rootd.db; try again"}
 	case err != nil:
-		return factFailed(err)
+		return &reviewRefusal{ops.EffectFailed.String(), "nothing was deleted: " + err.Error()}
 	case len(runs) > 0:
 		return &reviewRefusal{ops.Busy.String(), "nothing was deleted: the review " + runs[0] + " of this fact isn't over; try again in a minute"}
 	}
@@ -577,6 +577,8 @@ func (releaseExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 }
 
 // Reconcile of a purge asks for the fact too: it is gone, it is gone and the purge isn't done, or it is there.
+// shortcut: gone counts as purged, also if rootd stopped before its call and the daily sweep took the fact since. That can leave a few
+// bytes until the next purge of any fact. Send the purge again here if that ever matters; on a slow disk it must not go on for ever.
 func (purgeExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	_, no := s.fact(str(p.args, "factId"))
 	switch {

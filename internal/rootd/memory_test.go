@@ -926,7 +926,7 @@ func TestFactBadAnswers(t *testing.T) {
 	// what agentboxd says of a decision: with a word it doesn't have, or a text of its own, nobody knows what it did
 	for what, bad := range map[string]map[string]any{"no state": {"ok": true}, "another state": {"ok": true, "state": "active"}, "no word": {"ok": false, "error": forged},
 		"a word it hasn't": {"ok": false, "reason": forged, "error": "x"}, "a state it hasn't": {"ok": false, "reason": "not_quarantined", "error": "the state of the fact doesn't allow this: " + forged},
-		"a sentence of its own": {"ok": false, "reason": "not_quarantined", "error": forged}} {
+		"a sentence of its own": {"ok": false, "reason": "not_quarantined", "error": forged}, "a reason it hasn't": {"ok": false, "reason": "purge_incomplete", "error": "x", "detail": forged}} {
 		answer("memory.reject", func(rep map[string]any) error { clear(rep); maps.Copy(rep, bad); return nil })
 		twin := x.put(t)
 		if rep := x.human(reject(twin)); rep["reason"] != "gate_unavailable" || strings.Contains(jsonOf(rep), "released") || x.records(x.opOf(twin.ID), "") != "INTENT RESULT:indeterminate" {

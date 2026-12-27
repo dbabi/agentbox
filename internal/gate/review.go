@@ -267,11 +267,6 @@ func (s *Server) priceRelease(f memory.Fact, scope string) policy.Decision {
 func (s *Server) endPurges() error {
 	ctx, cancel := context.WithTimeout(context.Background(), purgeWait)
 	defer cancel()
-	unlock, err := s.lockFacts(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	begun, err := s.memory.EndPurges(ctx)
 	if len(begun) == 0 {
 		return err

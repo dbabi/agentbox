@@ -562,13 +562,53 @@ func TestMemoryGetWaits(t *testing.T) {
 	})
 }
 
-// #958: a memory.read that waits for auditd doesn't hold up a purge: it has read by then. The purge ends, the fact is gone from
-// the file, and the task gets what it had read once auditd has its taint.
+// #958: a decision waits at most 10 s for its turn, and a purge a minute: an approver has signed it, and would have to sign again.
+func TestMemoryTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)))
+		r := newMemRig(t)
+		f, twin := r.put(t), r.put(t)
+		unlock, err := r.s.lockFacts(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		purged, began := make(chan string, 1), time.Now()
+		go func() { purged <- refused(r.human(t, "memory.purge", decision(f))) }()
+		if got := refused(r.human(t, "memory.reject", decision(twin))); got != "gate_unavailable: agentboxd doesn't answer; try again" || time.Since(began) != 10*time.Second {
+			t.Errorf("a reject that gets no turn, after %v: %s", time.Since(began), got)
+		}
+		time.Sleep(49 * time.Second)
+		unlock()
+		if got := <-purged; got != "ok" {
+			t.Errorf("a purge whose turn comes after 59 s: %s", got)
+		}
+	})
+}
+
+// #958: a memory.read that waits for auditd doesn't hold up a purge: it has read by then. The purge ends, no file of agentboxd's
+// has the text that a task wrote, and the reader gets what it had read once auditd has its taint.
 func TestMemoryPurgeBesideRead(t *testing.T) {
 	r := newMemRig(t)
-	tk := r.task(t, "claude")
-	f := r.put(t, tainted, says("poison", "a kestrel in the harbour"))
+	writer, tk := r.task(t, "codex"), r.task(t, "claude")
+	r.taint(t, "task:"+writer.id)
+	r.write(t, writer, "project/site", "poison", "a kestrel in the harbour")
+	f := r.newest(t)
 	r.release(t, f)
+	files := func() (in []string) {
+		all, err := os.ReadDir(r.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range all {
+			if b, _ := os.ReadFile(filepath.Join(r.dir, e.Name())); bytes.Contains(b, []byte("harbour")) {
+				in = append(in, e.Name())
+			}
+		}
+		return in
+	}
+	if in := files(); len(in) == 0 {
+		t.Error("before the purge no file has the text")
+	}
 	held, let := make(chan struct{}), make(chan struct{})
 	r.l.set(func(rec map[string]any, send func() error) error {
 		err := send()
@@ -588,10 +628,8 @@ func TestMemoryPurgeBesideRead(t *testing.T) {
 	if got := refused(r.human(t, "memory.purge", decision(f))); got != "ok" {
 		t.Errorf("a purge while a read waits for auditd: %s", got)
 	}
-	for _, name := range []string{"memory.db", "memory.db-wal"} {
-		if b, err := os.ReadFile(filepath.Join(r.dir, name)); err != nil || bytes.Contains(b, []byte("harbour")) {
-			t.Errorf("%s has the text after the purge (%v)", name, err)
-		}
+	if in := files(); in != nil {
+		t.Errorf("after the purge %v have the text", in)
 	}
 	select {
 	case rep := <-read:
@@ -636,8 +674,8 @@ func TestMemoryHumanErrors(t *testing.T) {
 			t.Errorf("%s with no table: %s", call, got)
 		}
 	}
-	r.s.memory = nil
-	if rep := r.s.Control([]byte(`{"call":"memory.list"}`)); rep["ok"] != false {
-		t.Errorf("a box with no shared memory: %v", rep)
+	r.s.memory = nil // as in the services that have no facts
+	if rep := r.s.Control([]byte(`{"call":"memory.list"}`)); rep["error"] != "unknown call" {
+		t.Errorf("a service with no shared memory: %v", rep)
 	}
 }

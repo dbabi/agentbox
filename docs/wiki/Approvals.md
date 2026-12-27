@@ -378,7 +378,7 @@ A purge doesn't reach:
 
 - what a task has read already, or wrote elsewhere: its answer, a message, and files in the workspace and its snapshots;
 - another fact with the same text;
-- a fact that the daily cleanup has deleted already. That cleanup overwrites nearly all of a text, and the next purge of any fact removes the rest;
+- a fact that is deleted already, by the daily cleanup or with its agent. Such a deletion overwrites nearly all of a text, and the next purge of any fact removes the rest;
 - your backups, and old blocks of the disk. Disk encryption covers those blocks. In `none` mode, someone who holds the disk can read them;
 - the audit log. It never holds the text, but it keeps the SHA-256 and the length of the title and the body. Someone who has the log can test whether a guess is right.
 

@@ -483,7 +483,7 @@ func TestPurgeWaits(t *testing.T) {
 	for _, c := range []struct {
 		ends bool // the purge's time, while it waits
 		want error
-	}{{true, context.Canceled}, {false, nil}} {
+	}{{true, ErrNoUse}, {false, nil}} {
 		_, done, err := s.use()
 		if err != nil {
 			t.Fatal(err)
