@@ -70,8 +70,8 @@ func TestCancelEnded(t *testing.T) {
 }
 
 // #957: a cancel ends each open task below the canceled one, at any depth, and a wait on any of them answers at once. One that
-// has ended keeps its end, and no other task changes. If the last row can't be written, none is, and rootd gets no stop. The
-// canceled task is the only one that it gets a stop of.
+// has ended keeps its end, and no other task changes. If the last row can't be written, or the INTENT that goes with them, none
+// is, and rootd gets no stop. The canceled task is the only one that it gets a stop of.
 func TestCancelTree(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBare(t)
@@ -128,16 +128,20 @@ func TestCancelTree(t *testing.T) {
 		}
 
 		cancel := func() rpcRep { return (&busRig{T: t, s: b.s}).cancel(a, x) }
-		exec(t, b.s, fmt.Sprintf(`CREATE TRIGGER no BEFORE UPDATE ON tasks WHEN (SELECT count(*) FROM tasks WHERE ended_at IS NULL) = %d
-			BEGIN SELECT RAISE(ABORT, 'no room'); END`, open-len(want)+1))
-		if r := cancel(); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" {
-			t.Errorf("a cancel whose last row can't be written: %s", said(r))
+		for last, write := range map[string]string{
+			"task":   fmt.Sprintf(`UPDATE ON tasks WHEN (SELECT count(*) FROM tasks WHERE ended_at IS NULL) = %d`, open-len(want)+1),
+			"INTENT": `INSERT ON own_ops`,
+		} {
+			exec(t, b.s, `CREATE TRIGGER no BEFORE `+write+` BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+			if r := cancel(); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" {
+				t.Errorf("a cancel whose last %s can't be written: %s", last, said(r))
+			}
+			synctest.Wait()
+			if after := all(); !reflect.DeepEqual(after, before) || b.sent.count() != 0 || len(opRows(t, b.s)) != 0 {
+				t.Errorf("a cancel whose last %s can't be written changed the rows from %+v to %+v, rootd got %v, and the records of %v wait", last, before, after, b.sent.reqs, opRows(t, b.s))
+			}
+			exec(t, b.s, `DROP TRIGGER no`)
 		}
-		synctest.Wait()
-		if after := all(); !reflect.DeepEqual(after, before) || b.sent.count() != 0 || len(opRows(t, b.s)) != 0 {
-			t.Errorf("a cancel whose last row can't be written changed the rows from %+v to %+v, rootd got %v, and the records of %v wait", before, after, b.sent.reqs, opRows(t, b.s))
-		}
-		exec(t, b.s, `DROP TRIGGER no`)
 
 		const wait = `,"waitMs":25000`
 		answers := make(chan string)

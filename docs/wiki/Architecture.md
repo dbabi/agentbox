@@ -1360,9 +1360,9 @@ The source is what tainted the workspace first, such as a host or a task of anot
 
 ## The agent bus
 
-**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, and answer the task that sent it work.
+**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it.
 Only Go tests have run this so far. No box and no agent CLI has ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
-[Planned](#planned-for-the-bus) are messages between running tasks, cancels by a task, a claim board and leases.
+[Planned](#planned-for-the-bus) are messages between running tasks, a claim board and leases.
 
 Agents hand work to each other over a bus inside the box.
 Its objects follow the A2A v1 shapes: Task, Message and Artifact.
@@ -1378,7 +1378,7 @@ Humans start top-level tasks through rootd's admin socket.
 
 What a task needs to know:
 
-- **The sender must run until it has the answer.** When a task ends, the box stops every task that it sent.
+- **The sender must run until it has the answer.** When a task ends, every task below it [ends too](#canceling-a-task).
 - **`TASK_STATE_COMPLETED` ends the new task at once**, and so does `TASK_STATE_FAILED`. The whole answer must be in that update or in an earlier one.
 - **The new task can read all of its own agent's workspace**, and its answer goes to the sender. [One line in your own policy](Approvals.md#keep-other-agents-out-of-a-private-workspace) keeps the work of others away from an agent.
 - **The other agent sees only the message**, never the sender's files or git repos.
@@ -1402,6 +1402,18 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 | 1 | can't be read: the command prints the refusal |
 | 2 | was not looked up: the command line is wrong |
 
+### Canceling a task
+
+An agent can end a task that it sent, with `bus.task.cancel` and the task's ID.
+
+- **Only the sender's agent can.** The agent that does the work gets the answer for a task that doesn't exist, and so does any other. You can stop any task with [`agentbox task stop`](#stopping-a-task).
+- **Everything below ends with it.** However a task ends, the tasks that it sent end at the same moment, and theirs too. They read as `canceled`, with the reason `parent_stopped`. One that hasn't started yet never will.
+- **The answer comes at once.** rootd then removes the containers, one after the other. While rootd is down they run on, and agentboxd asks again every second.
+- **What a canceled task still says or prints doesn't count.** Its open asks for approval are denied.
+- **It works while the audit service is down.** The audit log gets the record when the service is back.
+
+A task that has ended can't be canceled, so the second cancel of a task is refused.
+
 ### Taint on the bus
 
 - A task that a tainted task sends starts tainted, and it taints the workspace of the agent that runs it. What counts is the sender's taint at the send.
@@ -1418,7 +1430,7 @@ It prints the task as `bus.task.get` shows it. Its exit code says how the wait e
 - A task reaches only hosts that [every agent above it may reach too](#the-proxy).
 - rootd records each task's origin and chain. What a reply says about them comes from there.
   agentboxd strips any `agentbox.dev/*` metadata that an agent supplies, so an agent can't forge them.
-- A task that works for another agent sees only tasks of the same trace, never what its own agent does for others.
+- A task that works for another agent sees and cancels only tasks of the same trace, never what its own agent does for others.
   A trace is a first task and everything started below it.
 
 ### Limits of the bus
@@ -1457,7 +1469,6 @@ So what others send to an agent uses up nothing of its own.
 ### Planned for the bus
 
 - Messages between running tasks (issue #960). Then a sender can answer a question.
-- A task cancels a task that it sent (issue #957).
 - A claim board (issue #971): a task posts work for a skill, and exactly one agent with that skill claims it.
 - Leases (issue #972) give agents mutual exclusion.
   In v1 they cover only `repo:<p>:main`.

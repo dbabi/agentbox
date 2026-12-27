@@ -424,8 +424,8 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 // written with the rows and goes out until auditd has it (sendResults), with no taint epochs: they would be old by then.
 func busCancel(c *ownCall) (any, *ops.Denial) {
 	s, t := c.s, c.t
-	row, ok := c.item.(*bus.Task)
-	if !ok {
+	row, _ := c.item.(*bus.Task)
+	if row == nil {
 		return nil, c.deny(ops.NotFoundOrNotOwned)
 	}
 	op := bus.OwnOp{ID: ids.New(ids.Op), Name: c.o.Name, Task: t.id, Done: true}
