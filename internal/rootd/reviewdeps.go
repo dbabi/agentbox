@@ -171,7 +171,7 @@ func (r *reading) list(a, b *treediff.Node, c *pathChange, p depreport.Package) 
 		f.Verb = "delete"
 	case !c.dir:
 		changed, unknown, err := treediff.Changed(a, b)
-		if unknown && err == nil {
+		if unknown {
 			if f.Unsure = !r.fits(size, big); !f.Unsure {
 				r.content += size
 				changed, err = treediff.Same(r.l, r.roots[1], a, b)
@@ -351,13 +351,7 @@ func (r *reading) readPackages(check depCheck) error {
 			p.notShown++
 		}
 	}
-	open, n := hiddenLines(func(yield func(*pathChange) bool) {
-		for _, c := range p.inPackages {
-			if c.open && !yield(c) {
-				return
-			}
-		}
-	})
+	open, n := hiddenLines(slices.Values(slices.DeleteFunc(slices.Clone(p.inPackages), func(c *pathChange) bool { return !c.open })))
 	if g := &r.others; g.sum != nil {
 		p.others = comma(g.shares()...) + ": the rest of the dependency trees\n"
 		if p.notShown += g.files; g.open {

@@ -105,6 +105,24 @@ func flip(t *testing.T, blob, name string) {
 	t.Fatalf("the zip has no %s", name)
 }
 
+// The proxy can drop a module while the check runs, after its zip was hashed for another vendor/. Then no zip vouches for its files.
+func TestZipGone(t *testing.T) {
+	cache, sum := cached(t, two)
+	z := zips{dir: filepath.Join(cache, "blobs")}
+	hash := strings.Fields(sum("example.com/two v1.0.0"))[2]
+	f, err := z.find("example.com/two v1.0.0", hash)
+	if f == nil || err != nil {
+		t.Fatalf("got %v, %v, want the zip", f, err)
+	}
+	f.Close()
+	if err := os.RemoveAll(z.dir); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := z.find("example.com/two v1.0.0", hash); f != nil || err != nil {
+		t.Errorf("without its file: got %v, %v, want none", f, err)
+	}
+}
+
 // #35: a vendored file with the right bytes has nothing else from its zip: not a second link, which makes another file change with it,
 // and no attribute.
 func TestVendoredMetadata(t *testing.T) {

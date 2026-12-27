@@ -147,12 +147,12 @@ func (r *reading) differ(a, b *treediff.Node) error {
 		n, t = a, 0
 	}
 	link := func(n *treediff.Node) bool { return n != nil && n.E.Mode&fs.ModeSymlink != 0 }
-	c := &pathChange{rel: n.Rel, class: project, dir: n.Dir, link: link(a) || link(b)}
+	c := &pathChange{rel: n.Rel, class: project, dir: n.Dir}
 	_, was := r.named(0, n.Rel)
 	_, is := r.named(1, n.Rel)
 	dir, rest := r.trees[t].Roots.InGit(n.Rel)
 	size, big := toRead(a, b)
-	p, _, in := r.venvs.Of(r.trees[t].Roots, n.Rel, n.Dir, c.link)
+	p, _, in := r.venvs.Of(r.trees[t].Roots, n.Rel, n.Dir, link(a) || link(b))
 	if in && !p.Loose && !was && !is && !gitdir.IsGits(rest) {
 		c.class = dependency
 	}
@@ -265,8 +265,6 @@ func (r *reading) own(t int, n *treediff.Node, dir, rest string) (own bool, obje
 func (r *reading) gitsOwn(a, b *treediff.Node, dir, rest string, objects int64) error {
 	g, log := r.part(dir), gitdir.IsLog(rest)
 	switch {
-	case b == nil && !a.Dir:
-		g.changed(rest, false)
 	case b == nil || b.Dir && a != nil:
 		g.changed(rest, b != nil)
 	case b.Dir: // a new one says nothing that what is in it doesn't
@@ -386,7 +384,7 @@ func (r *reading) read(j *job) error {
 			return err
 		}
 	}
-	c := &pathChange{rel: j.rel, class: j.class, link: j.old != nil && j.old.target != "", inGroup: j.inGroup}
+	c := &pathChange{rel: j.rel, class: j.class, inGroup: j.inGroup}
 	show := aDiff
 	switch {
 	case j.class == gitLog:

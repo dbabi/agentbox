@@ -49,7 +49,6 @@ type pathChange struct {
 	verb    string // add, change or delete; "" for a log, and for a path that only became a control path, is none any more or is notCompared
 	class   class
 	dir     bool
-	link    bool       // in one of the two trees
 	hidden  bool       // the content doesn't show
 	words   string     // what its line says before the path
 	more    string     // lines below that: a link's target, attributes

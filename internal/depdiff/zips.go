@@ -26,8 +26,9 @@ const (
 // zips are the module zips that the proxy keeps for the agent. No task writes there, so this file opens them by name, and nothing in it
 // opens a file of a tree. Yet a zip counts only by its hash, which is go's.
 type zips struct {
-	dir string
-	at  map[string][]string // the files by the module and the version, as "path@version"; nil until the first is needed
+	dir    string
+	at     map[string][]string // the files by the module and the version, as "path@version"; nil until the first is needed
+	hashes map[string]string   // of the files that were read: many a vendor/ can have one module, and the hash of a large one takes seconds
 }
 
 // find is the zip of a module, "path version", with the hash that a go.sum has for it, or nil if there is none that is whole.
@@ -38,8 +39,14 @@ func (z *zips) find(module, hash string) (*zip.ReadCloser, error) {
 		}
 	}
 	for _, name := range z.at[strings.Replace(module, " ", "@", 1)] {
-		if h, err := dirhash.HashZip(path.Join(z.dir, name), dirhash.Hash1); err == nil && h == hash {
-			return zip.OpenReader(path.Join(z.dir, name))
+		at := path.Join(z.dir, name)
+		if _, ok := z.hashes[name]; !ok {
+			z.hashes[name], _ = dirhash.HashZip(at, dirhash.Hash1) // "" for a broken one
+		}
+		if z.hashes[name] == hash {
+			if f, err := zip.OpenReader(at); err == nil { // else the proxy has dropped it since
+				return f, nil
+			}
 		}
 	}
 	return nil, nil
@@ -48,7 +55,7 @@ func (z *zips) find(module, hash string) (*zip.ReadCloser, error) {
 // scan finds the zips by the name of their first entry, which starts with "path@version/". The proxy has a database of them, but it is
 // open in the running proxy.
 func (z *zips) scan() error {
-	z.at = map[string][]string{}
+	z.at, z.hashes = map[string][]string{}, map[string]string{}
 	files, err := os.ReadDir(z.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

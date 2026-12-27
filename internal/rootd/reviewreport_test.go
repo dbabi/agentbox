@@ -110,8 +110,8 @@ func eachClass(t *testing.T) (base, snap string) {
 	return treeOf(t, was), treeOf(t, now)
 }
 
-// changedPaths is each path that isn't the same in the two trees, as a page has it, by the test's own look at them.
-func changedPaths(t *testing.T, base, snap string) (paths []string) {
+// changedPaths is each path that isn't the same in the two trees, as a page has it, and how it changed, by the test's own look at them.
+func changedPaths(t *testing.T, base, snap string) map[string]string {
 	t.Helper()
 	var trees [2]map[string]string
 	for i, root := range []string{base, snap} {
@@ -134,30 +134,34 @@ func changedPaths(t *testing.T, base, snap string) (paths []string) {
 			return err
 		}))
 	}
+	paths := map[string]string{}
 	for p, was := range trees[0] {
-		if is, ok := trees[1][p]; !ok || is != was {
-			paths = append(paths, p)
+		if is, ok := trees[1][p]; !ok {
+			paths[p] = "delete"
+		} else if is != was {
+			paths[p] = "change"
 		}
 	}
 	for p := range trees[1] {
 		if _, ok := trees[0][p]; !ok {
-			paths = append(paths, p)
+			paths[p] = "add"
 		}
 	}
-	slices.Sort(paths)
 	return paths
 }
 
-// linesFor is how many lines of a page are about each path. The part at its start that names again what doesn't show isn't counted.
-func linesFor(page string) map[string]int {
-	n := map[string]int{}
+// linesFor are the verbs of the lines of a page about each path. The part at its start that names again what doesn't show isn't counted.
+func linesFor(page string) map[string][]string {
+	n := map[string][]string{}
 	if strings.HasPrefix(page, "== "+notShown) {
 		_, page, _ = strings.Cut(page, "\n== ")
 	}
 	for line := range strings.Lines(page) {
-		if verb, _, _ := strings.Cut(line, " "); slices.Contains([]string{"add", "change", "change:", "delete:", "now", "no"}, verb) {
+		verb, _, _ := strings.Cut(line, " ")
+		if verb = strings.TrimSuffix(verb, ":"); slices.Contains([]string{"add", "change", "delete", "now", "no"}, verb) {
 			_, path, _ := strings.Cut(line, ": ")
-			n[strings.TrimSuffix(path, "\n")]++
+			path = strings.TrimSuffix(path, "\n")
+			n[path] = append(n[path], verb)
 		}
 	}
 	return n
@@ -260,9 +264,22 @@ change: vendor/modules.txt
 	if len(paths) != 20 || len(lines) != 19 {
 		t.Errorf("%d paths changed and %d have a line", len(paths), len(lines))
 	}
-	for _, path := range paths {
-		if n := lines[path]; n != 1 && path != "node_modules/fresh/.git/HEAD" { // which is what git has of a ref
-			t.Errorf("%d lines for %s", n, path)
+	for path, verb := range paths {
+		if got := lines[path]; !slices.Equal(got, []string{verb}) && path != "node_modules/fresh/.git/HEAD" { // which is what git has of a ref
+			t.Errorf("%s: the lines %q, want %s", path, got, verb)
+		}
+	}
+	// a client can go away at any line of it
+	gone := errors.New("the client is gone")
+	for n, err := 0, gone; err != nil; n++ {
+		left := n
+		if err = p.page(func(string, string) error {
+			if left--; left < 0 {
+				return gone
+			}
+			return nil
+		}); err != nil && err != gone {
+			t.Fatalf("after %d pieces: %v", n, err)
 		}
 	}
 	if p.highRisk != 5 || p.mismatch != 2 || p.notShown != 1 || p.added != 11 || p.changed != 6 || p.deleted != 2 {
@@ -389,13 +406,13 @@ func TestReviewReportFits(t *testing.T) {
 		p, page, err := reportOf(t, reviewLimit(t), base, snap)
 		must(t, err)
 		paths, lines, all, odd := changedPaths(t, base, snap), linesFor(page), int64(0), int64(0)
-		for _, path := range paths {
-			n := lines[path]
-			if git := strings.Contains("/"+path, "/.git/"); n != 1 && !(git && n == 0) {
-				t.Errorf("%d lines for %s", n, path)
+		for path, verb := range paths {
+			got := lines[path]
+			if git := strings.Contains("/"+path, "/.git/"); !slices.Equal(got, []string{verb}) && !(git && len(got) == 0) {
+				t.Errorf("%s: the lines %q, want %s", path, got, verb)
 			}
 			delete(lines, path)
-			all += int64(n)
+			all += int64(len(got))
 		}
 		if len(lines) > 0 {
 			t.Errorf("lines for what didn't change: %v", lines)
@@ -451,9 +468,9 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 				t.Fatalf("the page takes %d of the lines, and the review counted %d\n%s", took, used, whole)
 			}
 			lines := linesFor(whole)
-			for _, path := range paths {
-				if n := lines[path]; n != 1 && !(n == 0 && strings.Contains("/"+path, "/.git/")) {
-					t.Fatalf("%d lines for %s\n%s", n, path, whole)
+			for path, verb := range paths {
+				if got := lines[path]; !slices.Equal(got, []string{verb}) && !(len(got) == 0 && strings.Contains("/"+path, "/.git/")) {
+					t.Fatalf("%s: the lines %q, want %s\n%s", path, got, verb, whole)
 				}
 				delete(lines, path)
 			}
@@ -503,7 +520,7 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 			}
 			for _, c := range got.inPackages {
 				if c.hidden {
-					if unseen++; c.open {
+					if unseen++; c.open && c.of.item < 0 {
 						high++
 					}
 				}
@@ -513,6 +530,12 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 				if unseen += files; files > 0 {
 					seen["a line for all of an item"]++
 				}
+				if !strings.Contains(page, "\n"+line) {
+					t.Fatalf("not on the page: %s\n%s", line, page)
+				}
+			}
+			if _, last, _ := strings.Cut(page, "== the rest of the dependency trees ==\n"); !strings.Contains("\n"+last, "\n"+got.others) {
+				t.Fatalf("not in the last part: %s\n%s", got.others, page)
 			}
 			for _, c := range all.inPackages {
 				open = open || c.open && c.of.item < 0
@@ -735,6 +758,77 @@ func TestReviewListLimit(t *testing.T) {
 	var no *reviewRefusal
 	if !errors.As(unread(err, Account{Name: "claude", Workspace: "/w"}, snap, ""), &no) || no.word != "too_many_paths" {
 		t.Errorf("the review ends with %+v", no)
+	}
+}
+
+// #35: the list of what changed reads files too, as many as the project's own ones leave room for, and the small ones first. Nobody knows
+// whether a file changed that has no room there, so the page has a line for it, and it stays as it is: the rounds after that read it no
+// more, though they start over.
+func TestReviewListRoom(t *testing.T) {
+	small, large := strings.Repeat("s", 50), strings.Repeat("l", 300)
+	base := treeOf(t, map[string]string{"node_modules/a/0.bin": large, "node_modules/a/1.js": small, "node_modules/a/2.bin": large})
+	snap := copied(t, base) // so each file can be another one
+	lower(t, &reviewFile, 250)
+	page := func(names ...string) (want string) {
+		if len(names) == 0 {
+			return ""
+		}
+		want = fmt.Sprintf("== content not shown: %s ==\n", many(int64(len(names)), "high-risk item"))
+		for _, name := range names {
+			want += "change 300 bytes, was 300 bytes: node_modules/a/" + name + "\n"
+		}
+		want += "== the rest of the dependency trees ==\n"
+		for _, name := range names {
+			want += "change 300 bytes, was 300 bytes, content not shown: node_modules/a/" + name + "\n"
+		}
+		return want
+	}
+	for _, c := range []struct {
+		content int64
+		want    string
+	}{
+		{1300, page()},
+		{1299, page("2.bin")},
+		{700, page("2.bin")},
+		{699, page("0.bin", "2.bin")}, // though it has room for one of them until the small one comes
+	} {
+		lower(t, &reviewContent, c.content)
+		if _, got, err := reportOf(t, reviewLimit(t), base, snap); err != nil || got != c.want {
+			t.Errorf("room for %d bytes: %v\n%s\nwant\n%s", c.content, err, got, c.want)
+		}
+	}
+}
+
+// #35: a review that ends because its items take too many lines names the one that takes the most of those with a file in S. That one of
+// them which is only gone takes more helps nobody who looks for what to delete.
+func TestReviewTooManyItemsNamesWhatIsThere(t *testing.T) {
+	gone := "node_modules/z" + strings.Repeat("z", 200)
+	was := map[string]string{"node_modules/b/x.js": "1\n", gone + "/x.js": "1\n", gone + "/y.js": "1\n",
+		"package-lock.json": strings.Replace(npmLock("node_modules/b 1.0.0"), `"version"`, `"resolved": "https://e.example/`+strings.Repeat("b", 100)+`.tgz", "version"`, 1)}
+	for _, more := range []map[string]string{{"node_modules/b/new.js": "1\n"}, {"node_modules/b/new.js": "1\n", "node_modules/b/x.js": "2\n"}} {
+		now := maps.Clone(was)
+		delete(now, gone+"/x.js")
+		maps.Copy(now, more)
+		base, snap := treeOf(t, was), treeOf(t, now)
+		s, asked, named := &server{depcheck: depcheckHere(t)}, false, 0
+		for lines, err := 1000, error(new(wsfs.TreeError)); err != nil; lines += 20 {
+			l := reviewLimit(t)
+			l.Lines, asked = lines, false
+			_, _, err = reviewBy(t, l, base, snap, func(base, snap string, files []depreport.File) (*depreport.Report, error) {
+				asked = true
+				r, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, filepath.Base(snap), base, snap, files)
+				return &r, err
+			})
+			if te := new(wsfs.TreeError); err != nil && (!errors.As(err, &te) || te.Why != wsfs.TooLong || asked && te.Path != "node_modules/b") {
+				t.Fatalf("%d bytes of lines: %v", lines, err)
+			}
+			if err != nil && asked {
+				named++
+			}
+		}
+		if named == 0 {
+			t.Error("the items took no more than the packages did")
+		}
 	}
 }
 

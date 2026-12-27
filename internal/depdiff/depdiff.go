@@ -262,7 +262,7 @@ func (d *diff) differs(a, b *treediff.Node) error {
 	}
 	if c.verb == changed {
 		differ, unknown, err := treediff.Changed(a, b)
-		if unknown && err == nil {
+		if unknown {
 			differ, err = treediff.Same(d.l, d.trees[1], a, b)
 			differ = !differ
 		}
