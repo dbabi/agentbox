@@ -149,7 +149,8 @@ func newUndoRig(t *testing.T) *undoRig {
 	t.Helper()
 	x := newPhoneRig(t)
 	dir := t.TempDir()
-	u := &undoRig{phoneRig: x, ws: filepath.Join(dir, "workspaces", "claude"), snaps: filepath.Join(dir, "snapshots"), fb: &copyBtrfs{}}
+	x.s.cfg.AttachRoot = dir
+	u := &undoRig{phoneRig: x, ws: attach.AgentPaths(dir, "claude", "").Workspace, snaps: filepath.Join(dir, "snapshots"), fb: &copyBtrfs{}}
 	if err := os.MkdirAll(u.ws, 0o700); err != nil {
 		t.Fatal(err)
 	}

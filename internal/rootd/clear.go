@@ -127,12 +127,20 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 // account step can hold that lock for minutes, and the clear blocks the agent's tasks meanwhile. A var: tests shorten it.
 var purgeWait = 30 * time.Second
 
+// lockAgents takes the lock of the account steps, unless one of them still holds it once wait is over.
+func (s *server) lockAgents(wait time.Duration) bool {
+	for end := time.Now().Add(wait); !s.agentMu.TryLock(); time.Sleep(wait / 1000) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
+}
+
 // clearPurge is the cache.purge of clear id (purge).
 func (s *server) clearPurge(id, agent string) reply {
-	for end := time.Now().Add(purgeWait); !s.agentMu.TryLock(); time.Sleep(purgeWait / 1000) {
-		if time.Now().After(end) {
-			return s.refusal(id, floor(ops.Busy, "", clearOp), "an account step, such as agent.add or budget.set, still runs after "+purgeWait.String())
-		}
+	if !s.lockAgents(purgeWait) {
+		return s.refusal(id, floor(ops.Busy, "", clearOp), "an account step, such as agent.add or budget.set, still runs after "+purgeWait.String())
 	}
 	defer s.agentMu.Unlock()
 	switch err := s.purge(agent, purgeWait); {
@@ -179,11 +187,12 @@ func (clearExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) eff
 		return failed("the copy of "+c.snap, err) // cleanSnapshots deletes what there is of it
 	}
 	log.Printf("pending %s: copied %s to %s", id, c.snap, next)
-	mu := t.scanLock(c.ws)
-	mu.Lock()
-	err = s.overQuota(func() error { return t.cfg.Btrfs.Exchange(next, acct.Workspace) })
-	mu.Unlock()
-	if err != nil {
+	if err := func() error {
+		mu := t.scanLock(c.ws)
+		mu.Lock()
+		defer mu.Unlock()
+		return s.overQuota(func() error { return t.cfg.Btrfs.Exchange(next, acct.Workspace) })
+	}(); err != nil {
 		return failed("the exchange of the copy and the workspace", err)
 	}
 	log.Printf("pending %s: %s is the copy of %s now", id, acct.Workspace, c.snap)
