@@ -78,8 +78,9 @@ func TestAppHooks(t *testing.T) {
 }
 
 // #116: AGENTBOX_TEST_KERNEL_FLOOR is a kernel version, and AGENTBOX_TEST_KERNEL_INDEX a file that names an index and its
-// key. Another value refuses rootd's start, so a gate's typo never passes as a box with no hook.
-func TestKernelHooks(t *testing.T) {
+// key. #623: AGENTBOX_TEST_COMMIT_DELAY is a time of at most a second. Another value refuses rootd's start, so a gate's typo
+// never passes as a box with no hook.
+func TestRootdHooks(t *testing.T) {
 	saved := testBox
 	t.Cleanup(func() { testBox = saved })
 	dir := t.TempDir()
@@ -90,7 +91,8 @@ func TestKernelHooks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for hook, vs := range map[string][]string{"AGENTBOX_TEST_KERNEL_FLOOR": {"7.0.0-99", "7.0.0-99-generic", "7.0.0", "99", "7.0.0-99 "}, "AGENTBOX_TEST_KERNEL_INDEX": {index, index + ".none", testBox}} {
+	for hook, vs := range map[string][]string{"AGENTBOX_TEST_KERNEL_FLOOR": {"7.0.0-99", "7.0.0-99-generic", "7.0.0", "99", "7.0.0-99 "}, "AGENTBOX_TEST_KERNEL_INDEX": {index, index + ".none", testBox},
+		"AGENTBOX_TEST_COMMIT_DELAY": {"50ms", "50", "0", "-1ms", "2s", "50ms "}} {
 		for i, v := range vs {
 			t.Setenv(hook, v)
 			err := run([]string{"rootd", "--gen-dir", dir})

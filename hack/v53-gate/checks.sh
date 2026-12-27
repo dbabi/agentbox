@@ -600,6 +600,19 @@ twice "C-G7 latency: NEEDS_SIGNATURE from risk-ask against @" causes asks permit
 idle; norelay
 check "C-G7 latency: 0 PAD_OVERRUN records, the misses' and the asks'" '[ "$(overruns)" = "$before" ]'
 ;;
+slowwriter)
+# --- #623: rootd.db as on a slow disk: each commit takes 50 ms more, and the 50 tasks' misses are about 90 a second ---
+check "a live ask of B's, which A's probes name" 'rpc "$(new vb)" gh.pr.comment "{\"remote\":\"cnry-remote-vb\",\"number\":8,\"body\":\"a live ask of B\"}" > $G/lb && [ -n "$(pnd $G/lb)" ]'
+printf '[Service]\nEnvironment=AGENTBOX_TEST_COMMIT_DELAY=50ms\n' > $RS/agentbox-rootd.service.d/60-slow.conf
+check "#623: rootd starts with 50 ms more for each commit to rootd.db" 'systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl show -P Environment agentbox-rootd.service | grep -q COMMIT_DELAY=50ms && systemctl is-active -q agentbox-rootd.service'
+before=$(overruns)
+busy
+PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va" OPS="repo.push ask.status fetch"
+misses slow
+idle
+check "#623: 0 PAD_OVERRUN records with the slow writer" '[ "$(overruns)" = "$before" ]'
+rm $RS/agentbox-rootd.service.d/60-slow.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
+;;
 apps)
 # --- C-G7: every op that names an app or a snapshot gives A for B's the bytes it gives for a missing one ---
 # every NAME SNAP: what a new task of A's gets for each op that names an app, with NAME, and for a restore of SNAP: ten
