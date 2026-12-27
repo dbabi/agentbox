@@ -85,11 +85,12 @@ One kind of signature also covers later pushes. You can sign a push policy for o
 That agent can then push its own branches there without asking again.
 This ends once the agent has read an issue or downloaded anything, even a package.
 Opening your own session with the agent (`agentbox attach`) ends it too.
+Once you have reviewed the agent's workspace and cleared it, the policy works again.
 
 ## What agentbox does differently
 
 - **You sign the exact operation.** When a request needs your approval, you sign it on your laptop with an SSH key. The box then runs exactly what you signed. The key stays on the laptop, so no agent can sign for you. Root on the box can still add a key of its own, and you get an alert when it does. [Approvals](Approvals.md) explains it, and what a phone can approve.
-- **It marks work that has read untrusted content.** A web page, an issue or a package can try to trick an agent. Once a task has read an issue or downloaded anything, almost everything it asks for needs your signature. The mark stays on the agent's workspace, the folder it works in, so its later tasks start marked too. No command can clear the mark yet: that is planned for milestone 8. We found nothing like it in the other projects' docs.
+- **It marks work that has read untrusted content.** A web page, an issue or a package can try to trick an agent. Once a task has read an issue or downloaded anything, almost everything it asks for needs your signature. The mark stays on the agent's workspace, the folder it works in, so its later tasks start marked too. It goes once you have [reviewed what changed there](Approvals.md#review-a-tainted-workspace) and signed that you accept it. We found nothing like it in the other projects' docs.
 - **It covers the whole machine, and it has a way back.** The install, the disk encryption and OS changes that you can undo are part of it. t3os covers the whole machine too, but it does not encrypt the disk, and it has no rollback.
 
 ## What the others do better

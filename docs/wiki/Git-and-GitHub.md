@@ -201,7 +201,7 @@ Once you have signed, `agentbox remote list` shows `"push_policy":"allow"` for t
 
 A push runs with no ask only when all of these hold:
 
-- The task is clean.
+- The task is clean. In a tainted workspace no task is, until you [review and clear that workspace](Approvals.md#review-a-tainted-workspace).
 - The policy is for this remote, and the remote still has the URL and GitHub id it had when you signed.
 - The remote is private on the box, and GitHub says it is private when the task pushes.
 - The approver who signed the policy is still an approver.
@@ -320,6 +320,7 @@ Root may do this because root can change the box anyway.
   A clean task can point a branch at a commit a tainted task pushed, if it knows the commit's id. A fetch of that branch taints the task too.
   A deleted branch doesn't taint a fetch of live branches. A fetch of a commit by its id gets the taint of every branch a tainted task ever pushed, since git serves any commit the repo holds, a deleted branch's too.
 - A push sees every branch's name first, so pushing to a repo with a tainted branch taints the task too.
+- The clear of a workspace clears no branch. A task can delete a tainted branch before you review the workspace. Its name stays marked, so a branch that a task pushes under it later is tainted from the start. Use a new name. A review and a clear for a branch itself aren't built yet (issues #956 and #959).
 - Reading an issue or a pull request taints the task before the box asks GitHub for it, so a read that GitHub refuses taints it too.
   After that, every write the task asks for needs your approval, as for any tainted task, and an ask it made while still clean is refused at approval with `STALE`.
   The box then asks you again for the same write, with the task's taint as it is now, at no cost to the task's ask budget.
