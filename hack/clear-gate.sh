@@ -440,7 +440,118 @@ EOF
 idforms task pnd snap dn
 EOF
   stop ci ;;
-*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, big, ids)" ;;
+notes) # one run by hand for #961, not for main
+  begin cn co
+  { echo 'cat > /run/cg/notes.sh <<"NEOF"'; cat hack/clear-gate/notes.sh; echo NEOF; } | root || die "copy the box half of notes"
+  { echo 'cat > /run/cg/my.cedar <<"NEOF"'; awk '/^##/ {on = /^### Look at each note of a tainted task first/} on && /^```/ {code = !code; next} on && code' docs/wiki/Approvals.md; echo NEOF; } | root || die "copy the policy of the docs"
+  LIB=/run/cg/notes.sh
+  T1=$(box "tnew cn") X=$(box "tnew co") || :
+  vcheck "notes (B-G11.1): ask.status and ask.quote show a clean task {false, false}, and once it has tainted itself {true, true}; a note to its own agent costs run both times" <<EOF
+v=\$(view cn $T1); is "\$CLEAN" "\$v" && taintself cn $T1 && v=\$(view cn $T1) && is "\$BOUND" "\$v"
+EOF
+  E=$(box "epoch $W") || :
+  vcheck "notes (B-G4.1, C-G8.2): the task writes three notes, and each answer says active and bound, with no denial" <<EOF
+n=0; for i in one two three; do is "active True" "\$(note cn $T1 \$i)" || n=1; done; [ \$n = 0 ]
+EOF
+  vcheck "  ... three rows, each active, tainted and bound to $W at its epoch, and no row that waits for a signature" <<EOF
+is "one active 1 $W $E
+two active 1 $W $E
+three active 1 $W $E" "\$(facts $W)" && [ "\$(rowsof $T1)" = 0 ]
+EOF
+  vcheck "  ... (B-G4.2) the audit log has the INTENT of each, which names $W alone, and none of the texts" <<EOF
+n=0; for i in one two three; do is '{"$W": $E}' "\$(intent "\$(opsof \$i)" taintEpochs)" || n=1; done; ! grep -la kestrel \$AU/* && [ \$n = 0 ]
+EOF
+  T2=$(box "tdone cn $T1 && tnew cn") || :
+  vcheck "notes (B-G5.1): the next task of cn, which hasn't tainted itself, finds all three with and without words, and sends no READ_INTENT; a task of co finds none" <<EOF
+is "three* two* one*" "\$(all cn $T2)" && is none "\$(all co $X)" && [ "\$(readintents $T2) \$(taint task:$T2)" = "0 0" ]
+EOF
+  vcheck "notes: that task forgets one: its row stays, forgotten and bound, no read finds it, and a second time is a miss" <<EOF
+f=\$(factof two); rpc cn $T2 memory.forget "{\"factId\":\"\$f\"}" > \$G/forget; cat \$G/forget; grep -qF '"result":' \$G/forget && rowis two "forgotten 1 $W $E" && is "three* one*" "\$(all cn $T2)" || exit 1
+rpc cn $T2 memory.forget "{\"factId\":\"\$f\"}" > \$G/miss; cat \$G/miss; [ "\$(code \$G/miss)" = NOT_FOUND_OR_NOT_OWNED ]
+EOF
+  vcheck "notes: a person's list has no note that waits, and a release of one that tasks can read is refused" <<'EOF'
+$B memory review </dev/null > $G/list; cat $G/list; grep -qx 'no fact waits for a review' $G/list || exit 1
+! $B memory review --id "$(factof one)" --release > $G/rel 2>&1 && cat $G/rel && grep -qF not_quarantined $G/rel
+EOF
+  SP=$(box "snap cn $T2") || :
+  P=$(box "restore cn $T2 $SP") || :
+  vcheck "notes (X-G1): a restore of the workspace asks, and its NEEDS_SIGNATURE has the same taint object" <<'EOF'
+cat $G/restore.out; grep -qF '"taint":{"tainted":true,"workspaceBound":true}' $G/restore.out
+EOF
+  sign "$P"
+  hcheck "notes (B-G5.5): the restore is signed on the laptop" approved "$(submit "$P")"
+  vcheck "  ... and runs once the task has ended: $W stays tainted at the next epoch, and the notes' rows are as they were" <<EOF
+tdone cn $T2 && waits $P executed 90 && [ "\$(taint $W) \$(epoch $W)" = "1 $((${E:-0} + 1))" ] && rowis one "active 1 $W $E" && rowis three "active 1 $W $E"
+EOF
+  T3=$(box "tnew cn") || :
+  vcheck "  ... the next task finds none of them, also with raise; the two active ones are in quarantine then, with their binding, and the forgotten one isn't" <<EOF
+is none "\$(all cn $T3)" && rowis one "quarantined 1 $W $E" && rowis two "forgotten 1 $W $E" && rowis three "quarantined 1 $W $E"
+EOF
+  vcheck "  ... its own note is bound to the new epoch, and the only one that it finds" <<EOF
+is "active True" "\$(note cn $T3 four)" && rowis four "active 1 $W $((${E:-0} + 1))" && is "four*" "\$(all cn $T3)" && tdone cn $T3
+EOF
+  review cn
+  vcheck "notes (B-G6.4): agentboxd and its socket are stopped before the clear" <<'EOF'
+systemctl stop agentboxd.service agentboxd-svc-gate.socket; [ "$(systemctl is-active agentboxd.service agentboxd-svc-gate.socket | sort -u)" = inactive ]
+EOF
+  hcheck "  ... the laptop signs the clear, and prints that $W is clean" cleans "$W"
+  vcheck "  ... the last note's row is still active; agentboxd starts, and before any task or person asks for a fact its sweep has the epoch from auditd and puts the note into quarantine" <<EOF
+rowis four "active 1 $W $((${E:-0} + 1))" && systemctl start agentboxd-svc-gate.socket agentboxd.service || exit 1
+over4() { rowis four "quarantined 1 $W $((${E:-0} + 1))" > \$G/over4; }; within 60 over4; r=\$?; cat \$G/over4; journalctl -b -u agentboxd.service -o cat --no-pager | tail -n 5; [ \$r = 0 ]
+EOF
+  T4=$(box "tnew cn") || :
+  vcheck "notes (B-G6.3): a clean task finds none of them, also with raise, and it and $W stay clean" <<EOF
+is none "\$(all cn $T4)" && [ "\$(taint task:$T4) \$(taint $W) \$(readintents $T4)" = "0 0 0" ] && finds cn $T4 > /dev/null && cp \$G/finds.out \$G/before
+EOF
+  vcheck "  ... the person's list counts the three notes of ended epochs, and has none that waits" <<'EOF'
+$B memory review </dev/null > $G/list; is "no fact waits for a review
+3 notes of ended epochs need nothing and go within 30 days: agentbox memory review --all shows them" "$(cat $G/list)"
+EOF
+  P=$(box "release one") || :
+  sign "$P"
+  hcheck "notes (B-G6.6): a release of one of them is signed on the laptop" approved "$(submit "$P")"
+  vcheck "  ... it is active, tainted and bound to nothing; a clean task's read gives the same bytes as before the release" <<EOF
+waits $P executed && rowis one "active 1 - -" && is none "\$(finds cn $T4)" && cmp \$G/before \$G/finds.out && [ "\$(taint task:$T4)" = 0 ]
+EOF
+  vcheck "  ... with raise the read gives it, and taints its reader and $W, with one READ_INTENT" <<EOF
+is one "\$(finds cn $T4 '"raise":true')" && [ "\$(taint task:$T4) \$(taint $W) \$(readintents $T4)" = "1 1 1" ]
+EOF
+  vcheck "notes (B-G6.5): $W is tainted at a later epoch then, and of the bound notes the task finds only its new one" <<EOF
+[ "\$(epoch $W)" = $((${E:-0} + 3)) ] && is "active True" "\$(note cn $T4 five)" && is "\$(sorted "five* one")" "\$(sorted "\$(all cn $T4)")"
+EOF
+  vcheck "notes (B-G10.1): with memory.bound_max_per_epoch = 1 the next note waits, bound to nothing, and with the default one is bound again" <<EOF
+printf 'memory.bound_max_per_epoch = 1\n' | \$B budget set && is MEMORY_QUARANTINED "\$(note cn $T4 six)" && rowis six "quarantined 1 - -"; r=\$?
+printf '' | \$B budget set && is "active True" "\$(note cn $T4 seven)" && [ \$r = 0 ]
+EOF
+  vcheck "notes (B-G10.2): with memory.bound_stale_ms = 60000 a note waits once $W has been tainted for longer" <<EOF
+old() { [ "\$(since $W)" -gt 61000 ]; }; within 120 old && printf 'memory.bound_stale_ms = 60000\n' | \$B budget set && is MEMORY_QUARANTINED "\$(note cn $T4 eight)" && rowis eight "quarantined 1 - -"; r=\$?
+printf '' | \$B budget set && [ \$r = 0 ]
+EOF
+  vcheck "notes: with the policy that the wiki's page Approvals gives, a note waits, bound to nothing" <<EOF
+cat /run/cg/my.cedar; \$B policy check --file /run/cg/my.cedar && \$B policy set --file /run/cg/my.cedar && is MEMORY_QUARANTINED "\$(note cn $T4 nine)" && rowis nine "quarantined 1 - -"
+EOF
+  P=$(box "release nine") || :
+  sign "$P"
+  hcheck "  ... a person's release of it is signed on the laptop" approved "$(submit "$P")"
+  vcheck "  ... and runs; without the policy a note is bound again" <<EOF
+waits $P executed && rowis nine "active 1 - -"; r=\$?; \$B policy set --file /dev/null && is "active True" "\$(note cn $T4 ten)" && [ \$r = 0 ]
+EOF
+  vcheck "notes (B-G11.1): with auditd stopped ask.status says {true, false}, and a note waits, bound to nothing; once auditd is back one is bound again" <<EOF
+systemctl stop agentbox-auditd.service \$AS && [ ! -e /run/agentbox-audit/agentboxd.sock ]; r=\$?; s=\$(rpc cn $T4 ask.status '{}' | grep -o '"taint":{[^}]*}'); a=\$(note cn $T4 eleven)
+systemctl start \$AS agentbox-auditd.service || exit 1
+is '"taint":{"tainted":true,"workspaceBound":false}' "\$s" && is MEMORY_QUARANTINED "\$a" && rowis eleven "quarantined 1 - -" && is "active True" "\$(note cn $T4 twelve)" && [ \$r = 0 ]
+EOF
+  vcheck "  ... the tasks end; auditd has a RESULT for each INTENT of an operation on a note" <<EOF
+tdone cn $T4 && tdone co $X || exit 1
+settled() { python3 -c 'import sqlite3, sys; r = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True).execute("select name, status, count(*) from ops where name like \"memory.%\" group by 1, 2").fetchall(); print(r); sys.exit(any(x[1] is None for x in r) or not r)' \$TDB > \$G/settled; }
+within 60 settled; r=\$?; cat \$G/settled; for i in \$(mq "select title from facts order by n"); do echo "\$i: \$(intent "\$(opsof \$i)" taintEpochs)"; done; [ \$r = 0 ]
+EOF
+  stop cn co
+  vcheck "notes: the facts of cn went with it" <<EOF
+gone() { [ -z "\$(facts $W)" ]; }; within 60 gone
+EOF
+  ;;
+*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, big, ids, notes)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :

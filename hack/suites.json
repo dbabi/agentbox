@@ -1,4 +1,5 @@
 [
+  {"name": "m8-notes", "run": "hack/clear-gate.sh install notes"},
   {"name": "m7-service-state", "run": "hack/service-state-gate.sh none install fallback cuts commit phone"},
   {"name": "m7-update", "run": "hack/update-gate.sh install policy agent busy nightly floor held window"},
   {"name": "m7-taskimage", "run": "hack/taskimage-gate.sh install build checks fetch clis"},
