@@ -488,7 +488,7 @@ func TestReviewTooLongNamesWhatIsThere(t *testing.T) {
 }
 
 // #955: a package counts no less than its line and the two names in its item, also when the line has eight bytes for one of a name.
-func TestPackageCost(t *testing.T) {
+func TestReviewPackageCost(t *testing.T) {
 	for _, name := range []string{"a", strings.Repeat("a", 255), strings.Repeat(" ", 255), strings.Repeat("\n", 255), strings.Repeat(strings.Repeat(" ", 255)+"/", 2) + "a"} {
 		p, _ := depreport.Venvs{}.Package("vendor/"+name+"/x.go", false)
 		g := &group{Package: p, added: math.MaxInt64 / 3, changed: math.MaxInt64 / 3, deleted: math.MaxInt64 / 3, files: math.MaxInt64, dirs: math.MaxInt64, bytes: math.MaxInt64, unread: math.MaxInt64, sum: sha256.New()}

@@ -65,6 +65,7 @@ func TestPackage(t *testing.T) {
 		{"vendor/github.com/a/b/node_modules/c/index.js", Package{Eco: "npm", Name: "c", Dir: "vendor/github.com/a/b/node_modules/c"}},
 		{"env-a/lib/python3/site-packages/p/node_modules/c/index.js", Package{Eco: "npm", Name: "c", Dir: "env-a/lib/python3/site-packages/p/node_modules/c"}},
 		{"env-a/vendor/github.com/a/b/b.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "env-a/vendor/github.com/a/b"}},
+		{"env-b/lib/python3/site-packages/p/vendor/x/x.go", Package{Eco: "go", Name: "x", Dir: "env-b/lib/python3/site-packages/p/vendor/x"}},
 
 		// but a vendor/ in an installed package is that package's
 		{"vendor/github.com/a/b/vendor/github.com/c/d/d.go", Package{Eco: "go", Name: "github.com/a/b", Dir: "vendor/github.com/a/b"}},
