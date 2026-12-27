@@ -129,8 +129,8 @@ func TestHookHiddenObjects(t *testing.T) {
 	}
 }
 
-// Git itself refuses a branch at anything but a commit, and one whose history the pusher cut. It refuses the first only
-// after the hook, and runs the hook without the second if another branch is fine: the push's objects would stay.
+// Git itself refuses a branch at anything but a commit, but only after the hook: the push's objects would stay. One whose
+// history the pusher cut never gets past the hook's own list of commits, which misses the parent.
 func TestHookOddTips(t *testing.T) {
 	b, w, repo, base := basedBox(t)
 	next := commit(t, w, "b.txt", "b\n")
@@ -149,21 +149,25 @@ func TestHookOddTips(t *testing.T) {
 		tips  map[string]string
 		cut   []string
 		says  map[string]string
+		odd   string
 	}{
-		{"a branch at a tag", append(slices.Clone(objs), tag), map[string]string{"x": tag}, nil, map[string]string{"x": declined}},
-		{"a branch at a tag of a tag", append(slices.Clone(objs), tag, outer), map[string]string{"x": outer}, nil, map[string]string{"x": declined}},
-		{"a branch at a file", []string{blob}, map[string]string{"x": blob}, nil, map[string]string{"x": declined}},
-		{"a branch at a directory", []string{tree, blob}, map[string]string{"x": tree}, nil, map[string]string{"x": declined}},
+		{"a branch at a tag", append(slices.Clone(objs), tag), map[string]string{"x": tag}, nil, map[string]string{"x": declined}, "tag " + tag},
+		{"a branch at a tag of a tag", append(slices.Clone(objs), tag, outer), map[string]string{"x": outer}, nil, map[string]string{"x": declined}, "tag " + outer},
+		{"a branch at a file", []string{blob}, map[string]string{"x": blob}, nil, map[string]string{"x": declined}, "blob " + blob},
+		{"a branch at a directory", []string{tree, blob}, map[string]string{"x": tree}, nil, map[string]string{"x": declined}, "tree " + tree},
 		{"a branch at a file, beside one at a commit", append(slices.Clone(objs), blob), map[string]string{"x": next, "y": blob}, nil,
-			map[string]string{"x": declined, "y": declined}},
+			map[string]string{"x": declined, "y": declined}, "blob " + blob},
 		{"a second branch that lacks a file", append(slices.Clone(objs), other, tree), map[string]string{"x": next, "y": other}, nil,
-			map[string]string{"x": unpacker, "y": unpacker}},
-		{"a branch with a cut history", []string{cut}, map[string]string{"x": cut}, []string{cut}, map[string]string{"x": shallow}},
+			map[string]string{"x": unpacker, "y": unpacker}, ""},
+		{"a branch with a cut history", []string{cut}, map[string]string{"x": cut}, []string{cut}, map[string]string{"x": shallow}, ""},
 		{"a second branch with a cut history", append(slices.Clone(objs), cut), map[string]string{"x": next, "y": cut}, []string{cut},
-			map[string]string{"x": declined, "y": shallow}},
+			map[string]string{"x": declined, "y": shallow}, ""},
 	} {
 		before := gitIn(t, repo, "count-objects", "-v")
 		out := pushRaw(t, b, packed(t, w, c.pack), c.tips, c.cut...)
+		if odd := c.odd != ""; odd != strings.Contains(out, "agentbox: pre-receive: the push has a branch at the "+c.odd+", not at a commit") {
+			t.Errorf("%s: %q", c.label, out)
+		}
 		for name, why := range c.says {
 			if !strings.Contains(out, "ng refs/heads/agent/claude/"+name+" "+why) {
 				t.Errorf("%s: %q", c.label, out)
@@ -204,20 +208,66 @@ func TestHookKnownObjects(t *testing.T) {
 	}
 }
 
-// A push whose objects can't be listed is refused.
+// The hook asks the repo about each object that no branch shows, not only about the first one: here the repo has that one.
+func TestHookHiddenAfterKnown(t *testing.T) {
+	b, w, repo, base := basedBox(t)
+	next := commit(t, w, "b.txt", "b\n")
+	objs, known, hidden := newObjects(t, w, next, base), gitIn(t, w, "rev-parse", base+":a.txt"), ""
+	for i := 1; hidden <= known; i++ { // git lists a pack's objects by their ids
+		hidden = object(t, w, "blob", strings.Repeat("a note\n", i))
+	}
+	before := gitIn(t, repo, "count-objects", "-v")
+	out := pushRaw(t, b, packed(t, w, append([]string{known, hidden}, objs...)), map[string]string{"x": next})
+	if !strings.Contains(out, "agentbox: pre-receive: the push holds "+hidden+", which is in no commit of its branches") {
+		t.Errorf("%q", out)
+	}
+	kept(t, repo, before, append(objs, hidden)...)
+}
+
+// A push whose objects can't be listed is refused, and so is one for which the git that knows the repo's own objects dies.
 func TestHookListFails(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
 	b := newPushBox(t, 1<<20, "")
 	w := work(t, "a.txt", "a\n")
 	if out, err := b.push(w, "refs/heads/agent/claude/x"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	update := strings.Repeat("0", 40) + " " + gitIn(t, w, "rev-parse", "HEAD") + " refs/heads/agent/claude/y\n"
+	q := t.TempDir() // a quarantine with one file, which no commit holds
+	c := exec.Command("git", "-C", w, "hash-object", "-w", "--stdin")
+	c.Env, c.Stdin = append(Env(), "GIT_OBJECT_DIRECTORY="+q), strings.NewReader("a note\n")
+	id, err := c.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(b.bare)
-	for quarantine, want := range map[string]string{"": "", filepath.Join(t.TempDir(), "gone"): "agentbox: pre-receive: the pushed objects can't be listed: exit status 128\n"} {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	const unlisted = "agentbox: pre-receive: the pushed objects can't be listed: "
+	for _, c := range []struct{ label, quarantine, does, want string }{
+		{"no quarantine", "", "", ""},
+		{"a quarantine that is gone", filepath.Join(q, "gone"), "", unlisted + "exit status 128\n"},
+		{"one hidden file", q, "", "agentbox: pre-receive: the push holds " + strings.TrimSpace(string(id)) + ", which is in no commit of its branches\n"},
+		{"the second git reads the ids and dies", q, "cat >/dev/null; exit 3", unlisted + "exit status 3\n"},
+		{"the second git is killed", q, "cat >/dev/null; kill -9 $$", unlisted + "signal: killed\n"},
+	} {
+		sh := "#!/bin/sh\ncase \"$*\" in *--batch-all-objects*) ;; *--batch-check=*) " + c.does + ";; esac\nexec '" + git + "' \"$@\"\n"
+		if c.does == "" {
+			sh = "#!/bin/sh\nexec '" + git + "' \"$@\"\n"
+		}
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(sh), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		var stdout, stderr strings.Builder
-		code := Hook(strings.NewReader(strings.Repeat("0", 40)+" "+gitIn(t, w, "rev-parse", "HEAD")+" refs/heads/agent/claude/y\n"), &stdout, &stderr,
-			func(k string) string { return map[string]string{HookEnv: b.req, "GIT_QUARANTINE_PATH": quarantine}[k] }, time.Now())
-		if (code == 0) != (want == "") || stderr.String() != want || stdout.String() != "" {
-			t.Errorf("quarantine %q: %d %q %q", quarantine, code, stdout.String(), stderr.String())
+		code := Hook(strings.NewReader(update), &stdout, &stderr,
+			func(k string) string {
+				return map[string]string{HookEnv: b.req, "GIT_QUARANTINE_PATH": c.quarantine}[k]
+			}, time.Now())
+		if (code == 0) != (c.want == "") || stderr.String() != c.want || stdout.String() != "" {
+			t.Errorf("%s: %d %q %q", c.label, code, stdout.String(), stderr.String())
 		}
 	}
 }
