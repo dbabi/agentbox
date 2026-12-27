@@ -331,7 +331,7 @@ Root may do this because root can change the box anyway.
 
 ### Review a tainted branch
 
-**Status:** Built in part (milestone 8). You can review a branch. The clear that a review asks for isn't built yet: a signed one ends `refused`, and the branch stays tainted. Tests have run the review on real repos, but not on an installed box ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+**Status:** Built in part (milestone 8, [Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). You can review a branch. The clear that a review asks for isn't built yet (issue #959): a signed one ends `refused`, and the branch stays tainted.
 
 A tainted branch taints each task that fetches it, and each task that pushes to its repo.
 So a workspace doesn't stay clean while its agent has such a branch.
