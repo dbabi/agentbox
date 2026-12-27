@@ -345,9 +345,9 @@ func someTrees(rnd *rand.Rand, sums string) (trees [2]map[string]string) {
 			case "no":
 				continue
 			case "code":
-				for name, content := range m.Files {
+				for _, name := range slices.Sorted(maps.Keys(m.Files)) { // in one order, so that each run has the same trees
 					if name != "go.mod" && (path.Dir(name) == "." || some("package "+name, "no", "yes") == "yes") {
-						files["vendor/"+m.Path+"/"+name] = content
+						files["vendor/"+m.Path+"/"+name] = m.Files[name]
 					}
 				}
 			case "edited":

@@ -670,7 +670,8 @@ func TestNPMRest(t *testing.T) {
   "lockfileVersion": 1,
   "dependencies": {
     "a": {"version": "1.0.0", "integrity": "{sha512}", "requires": {"c": "^2.0.0"},
-      "dependencies": {"c": {"version": "2.0.0", "bundled": true, "optional": true, "requires": {"d": "1"}}}}
+      "dependencies": {"c": {"version": "2.0.0", "bundled": true, "optional": true, "requires": {"d": "1"}}}},
+    "e": {"version": "1.0.0", "integrity": "{sha512}", "requires": {"f": "1"}}
   }
 }`
 	type edit struct{ name, text, old, new, want string }
@@ -702,6 +703,7 @@ func TestNPMRest(t *testing.T) {
 		{"the file's form", packages, `"lockfileVersion": 3`, `"lockfileVersion": 2`, "/"},
 		{"a requires", nested, `"^2.0.0"`, `"*"`, "node_modules/a/c"},
 		{"a nested one", nested, `"d": "1"`, `"d": "2"`, "node_modules/a/node_modules/c/d"},
+		{"one beside it", nested, `"f": "1"`, `"f": "2"`, "node_modules/e/f"},
 		{"a bundled package", nested, `"bundled": true`, `"bundled": false`, "node_modules/a/node_modules/c/"},
 		{"who needs a nested package", nested, `"optional": true`, `"optional": false`, ""},
 	}...) {
