@@ -64,7 +64,7 @@ Built:
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
 - The git service (milestone 5). It hosts each agent's git repos on the box and holds the GitHub token. Each write to GitHub waits for your signature. [Git and GitHub](Git-and-GitHub.md) explains it.
-- Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. [Approvals](Approvals.md) explains it.
+- Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also [review a tainted workspace](Approvals.md#review-a-tainted-workspace) and clear it with a signature (milestone 8). [Approvals](Approvals.md) explains it.
 
 Not built yet:
 

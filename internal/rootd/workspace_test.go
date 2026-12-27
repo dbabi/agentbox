@@ -330,17 +330,18 @@ func TestSnapshotHold(t *testing.T) {
 }
 
 // #30 TestWorkspaceLock (issues-68, v53-28): while the hook holds an agent snapshot, a task-start snapshot of the same
-// workspace and a signed restore of it each write their INTENT only after its RESULT, and so does a stand-in for
-// milestone 8's taint.clear, through the same lock entry; a waiter past its wait gets BUSY with no INTENT.
+// workspace, a signed restore of it and a signed clear of it (#910) each write their INTENT only after its RESULT; a
+// waiter past its wait gets BUSY with no INTENT.
 func TestWorkspaceLock(t *testing.T) {
-	u := newUndoRig(t)
+	c := newClearRig(t)
+	u := c.undoRig
 	u.budgets(t, "")
 	u.put(t, "a.txt", "one")
 	undone := u.run(t, func() { u.put(t, "b.txt", "two") })
 	undo := u.undone(t, undone) // bound with no task live
 	acct, _ := u.s.tasks.cfg.Accounts.Lookup("claude")
 
-	// a task-start snapshot, and the clear's stand-in, wait for the held agent snapshot
+	// a task-start snapshot waits for the held agent snapshot
 	release := u.hookOn(t)
 	t1, t2 := u.live(t), u.live(t)
 	done := make(chan reply, 1)
@@ -349,57 +350,57 @@ func TestWorkspaceLock(t *testing.T) {
 	start := ids.New(ids.Snap)
 	errc := make(chan error, 1)
 	go func() { errc <- u.s.tasks.snapshot(acct, "task:"+t2, t2, "task-start", start, time.Minute) }()
-	cleared := make(chan int, 1)
-	go func() {
-		unlock := u.s.tasks.wsLock(undoWS, time.Minute)
-		cleared <- len(strings.Split(u.chain(), "\n"))
-		unlock()
-	}()
 	if u.s.tasks.wsLock(undoWS, 50*time.Millisecond) != nil {
 		t.Fatal("the workspace's lock was free while a snapshot held it")
 	}
-	time.Sleep(200 * time.Millisecond) // the waiters would write now if they took no lock
-	if u.intents(start) != 0 || len(cleared) != 0 {
-		t.Fatalf("a waiter ran while the snapshot held the lock: start INTENTs %d, clear %d", u.intents(start), len(cleared))
+	time.Sleep(200 * time.Millisecond) // the waiter would write now if it took no lock
+	if u.intents(start) != 0 {
+		t.Fatalf("the start snapshot wrote %d INTENTs while the held one had the lock", u.intents(start))
 	}
-	release() // and the waiters' own snapshots find no hold file
+	release() // and the waiter's own snapshot finds no hold file
 	if rep := <-done; rep["ok"] != true {
 		t.Fatal(rep, u.record("RESULT", op))
 	}
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
-	if r, s, c := u.at("RESULT", op), u.at("INTENT", start), <-cleared; r < 0 || s < r || c <= r {
-		t.Errorf("the held snapshot's RESULT at line %d, the start snapshot's INTENT at %d, the clear at %d", r, s, c)
+	if r, s := u.at("RESULT", op), u.at("INTENT", start); r < 0 || s < r {
+		t.Errorf("the held snapshot's RESULT at line %d, the start snapshot's INTENT at %d", r, s)
 	}
 	u.end(t, t1)
 	u.end(t, t2)
 
-	// a signed restore: approved while the hook holds a snapshot of a task that ended mid-hold, it takes the task
-	// block, then waits for the lock, and its INTENT comes after the snapshot's RESULT
-	release = u.hookOn(t)
-	t3 := u.live(t)
-	go func() { rep, _ := u.snapOf(t3); done <- rep }()
-	op = u.held(t)
-	u.end(t, t3)
-	ran := make(chan reply, 1)
-	go func() { ran <- u.approve(t, undo) }()
-	for i := 0; u.block() != "undo:"+undo; i++ {
-		if i == 1000 {
-			t.Fatal("the restore never took the task block")
+	// a signed restore, then a signed clear: each is approved while the hook holds a snapshot of a task that ended
+	// mid-hold, takes the task block, then waits for the lock, and its INTENT comes after the snapshot's RESULT
+	for _, name := range []string{"restore", "clear"} {
+		signed := undo
+		if name == "clear" {
+			signed, _ = c.waits(t)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(200 * time.Millisecond)
-	if u.intents(undo) != 0 {
-		t.Fatal("the restore wrote its INTENT while a snapshot held the lock")
-	}
-	release()
-	if rep := <-done; rep["ok"] != true {
-		t.Fatal(rep)
-	}
-	if rep := <-ran; rep["state"] != "executed" || u.at("INTENT", undo) < u.at("RESULT", op) {
-		t.Errorf("the restore: %v, its INTENT at line %d, the snapshot's RESULT at %d", rep, u.at("INTENT", undo), u.at("RESULT", op))
+		release = u.hookOn(t)
+		t3 := u.live(t)
+		go func() { rep, _ := u.snapOf(t3); done <- rep }()
+		op = u.held(t)
+		u.end(t, t3)
+		ran := make(chan reply, 1)
+		go func() { ran <- u.approve(t, signed) }()
+		for i := 0; u.block() != "undo:"+signed; i++ {
+			if i == 1000 {
+				t.Fatalf("the %s never took the task block", name)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if u.intents(signed) != 0 || c.asked.Load() != 0 || c.modules() != "1 module" {
+			t.Fatalf("the %s went on while a snapshot held the lock: %d INTENTs, %s", name, u.intents(signed), c.modules())
+		}
+		release()
+		if rep := <-done; rep["ok"] != true {
+			t.Fatal(rep)
+		}
+		if rep := <-ran; rep["state"] != "executed" || u.at("INTENT", signed) < u.at("RESULT", op) {
+			t.Errorf("the %s: %v, its INTENT at line %d, the snapshot's RESULT at %d", name, rep, u.at("INTENT", signed), u.at("RESULT", op))
+		}
 	}
 
 	// past their waits: an agent snapshot BUSY with no run row or INTENT, a task-start snapshot errBusy with no INTENT,

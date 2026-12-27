@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"os"
@@ -38,49 +39,56 @@ const ProxyUnit = "agentbox-proxy.service"
 // GitUnit is the git service, which writes git/ inside 2/0: the quota fence freezes it with the proxy (§4.1, #311).
 const GitUnit = "agentbox-git.service"
 
-// errPurgeFailed is CACHE_PURGE_FAILED, a human CLI reply (§5.6): a running proxy didn't confirm the purge.
+// errPurgeFailed is CACHE_PURGE_FAILED, a human CLI reply (§5.6): a running proxy gave no answer to the purge.
 var errPurgeFailed = errors.New("CACHE_PURGE_FAILED")
 
-// cachePurge is the admin op cache.purge{agent}: INTENT, the purge, RESULT. It needs no approver signature: it only
-// deletes cached public files. It holds agentMu from its lookup to its RESULT (#402): a purge with the proxy stopped
-// makes the agent's stores again (EnsureStore), so it runs before or after an agent.add, agent.remove or budget.set,
-// never between their steps. Only while an agent.remove or agent.add stops the work of a removed agent, whose stores are
-// gone by then, may the purge of another agent run (stopRemoved).
+// cachePurge is the admin op cache.purge{agent}. It needs no approver signature: it only deletes cached public files. It holds
+// agentMu from its lookup to its RESULT (#402): a purge with the proxy stopped makes the agent's stores again
+// (EnsureStore), so it runs before or after an agent.add, agent.remove or budget.set, never between their steps. Only while an
+// agent.remove or agent.add stops the work of a removed agent, whose stores are gone by then, may the purge of another
+// agent run (stopRemoved).
 func (s *server) cachePurge(r request) reply {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
-	a, err := accounts.Lookup(s.db, r.Agent)
-	if err != nil {
-		return reply{"ok": false, "error": "cache.purge: " + err.Error()}
-	}
-	id := newDenyID()
-	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "cache.purge", "origin": "admin",
-		"args": map[string]string{"agent": a.Name}}); err != nil {
-		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
-	}
-	err = s.purgeCache(a)
-	status, detail := "executed", ""
-	if err != nil {
-		status, detail = "failed", err.Error()
-	}
-	aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail})
-	if err != nil {
+	if err := s.purge(r.Agent, svcWait(nil)); err != nil {
 		rep := reply{"ok": false, "error": err.Error()}
 		if errors.Is(err, errPurgeFailed) {
 			rep["code"] = errPurgeFailed.Error()
 		}
 		return rep
 	}
-	if aerr != nil {
-		return reply{"ok": false, "error": "the cache was purged, but the audit RESULT was not ACKed: " + aerr.Error()}
-	}
 	return reply{"ok": true}
 }
 
-// purgeCache empties a's store: a running proxy does it (cancelling the agent's fills first) and must confirm; with
-// the proxy stopped, rootd deletes the subvolume and makes it again, empty.
-func (s *server) purgeCache(a accounts.Agent) error {
-	if done, err := s.proxyPurge(a.Name); done || err != nil {
+// purge is cache.purge{agent} with its records: INTENT, the purge, RESULT. The caller, which holds agentMu, is cachePurge or a
+// clear (#910). wait is for a running proxy's answer.
+func (s *server) purge(agent string, wait time.Duration) error {
+	a, err := accounts.Lookup(s.db, agent)
+	if err != nil {
+		return fmt.Errorf("cache.purge: %w", err)
+	}
+	id := newDenyID()
+	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "cache.purge", "origin": "admin",
+		"args": map[string]string{"agent": a.Name}}); err != nil {
+		return fmt.Errorf("%w: the INTENT was not ACKed, nothing changed: %v", errNoACK, err)
+	}
+	err = s.purgeCache(a, wait)
+	status, detail := "executed", ""
+	if err != nil {
+		status, detail = "failed", err.Error()
+	}
+	aerr := s.audit(map[string]any{"type": "RESULT", "opId": id, "status": status, "detail": detail})
+	if err == nil && aerr != nil {
+		err = fmt.Errorf("the cache was purged, but the %w RESULT was not ACKed: %v", errNoACK, aerr)
+	}
+	return err
+}
+
+// purgeCache empties a's store: a running proxy does it, cancelling the agent's fills first. With the proxy stopped, or one that
+// says that it failed, as at a full quota or with a damaged index (#910), rootd deletes the subvolume and makes it again,
+// empty: the proxy has cancelled the fills by then, and opens the new store at the agent's next request.
+func (s *server) purgeCache(a accounts.Agent, wait time.Duration) error {
+	if done, err := s.proxyPurge(a.Name, wait); done || err != nil {
 		return err
 	}
 	if s.recreateCache == nil {
@@ -89,31 +97,71 @@ func (s *server) purgeCache(a accounts.Agent) error {
 	return s.recreateCache(a)
 }
 
-// proxyPurge sends cache.purge{agent} on svc-proxy.sock when the proxy runs. It reports whether the proxy confirmed;
-// a running proxy that doesn't is errPurgeFailed.
-func (s *server) proxyPurge(agent string) (bool, error) {
-	if s.proxyActive == nil || !s.proxyActive() || s.tasks == nil {
+// proxyPurge sends cache.purge{agent} on svc-proxy.sock when the proxy runs, and reports whether it emptied the store. A
+// running proxy that gives no answer within wait is errPurgeFailed: it may still fill the store. So is a systemd that doesn't
+// say whether one runs.
+func (s *server) proxyPurge(agent string, wait time.Duration) (bool, error) {
+	if s.proxyActive == nil || s.tasks == nil {
 		return false, nil
 	}
-	rep, err := s.tasks.cfg.Svc("proxy", map[string]any{"call": "cache.purge", "agent": agent})
+	if active, err := s.proxyActive(); err != nil {
+		return false, fmt.Errorf("%w: systemd doesn't say whether the proxy runs: %v", errPurgeFailed, err)
+	} else if !active {
+		return false, nil
+	}
+	rep, err := s.tasks.svcWithin("proxy", map[string]any{"call": "cache.purge", "agent": agent}, wait)
 	switch {
-	case err == nil && rep["ok"] == true:
-		return true, nil
 	case errors.Is(err, ErrNoSvc):
 		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("%w: the proxy did not confirm the purge of %s: %v", errPurgeFailed, agent, err)
+	case rep["ok"] != true:
+		log.Printf("cache.purge %s: the proxy could not empty the store: %v", agent, rep["error"])
+		return false, nil
 	}
-	return false, fmt.Errorf("%w: the proxy did not confirm the purge of %s: %v %v", errPurgeFailed, agent, err, rep["error"])
+	return true, nil
 }
 
-// recreateCacheStore is purgeCache with the proxy stopped: the store's subvolume goes, by name in the root-owned
-// data/cache, and EnsureStore makes it again in 1/N, owned by the proxy, with its limit.
+// recreateCacheStore is purgeCache without the proxy: the store's subvolume goes, by name in the root-owned data/cache, and
+// EnsureStore makes it again in 1/N, owned by the proxy, with its limit. A rootd that ends in between leaves none (remakeCaches).
 func (s *server) recreateCacheStore(a accounts.Agent) error {
-	if _, err := os.Lstat(a.Cache()); err == nil {
-		if err := s.deleteSubvol(a.Cache()); err != nil {
+	if _, err := os.Lstat(cacheOf(a)); err == nil {
+		if err := s.overQuota(func() error { return s.deleteSubvol(cacheOf(a)) }); err != nil {
 			return err
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) { // what can't be seen can't be called empty
+		return err
 	}
-	return s.store(a, 0)
+	return s.overQuota(func() error { return s.store(a, 0) })
+}
+
+// cacheOf is an agent's Go store. A var: tests have theirs elsewhere.
+var cacheOf = accounts.Agent.Cache
+
+// remakeCaches makes the Go store of each active agent that has none, or one that root still owns, at rootd's start and in the sweep
+// (#910): a rootd that ended in recreateCacheStore left that, and the agent's module requests fail until the proxy has a store. An
+// account step that runs right now makes its agent's itself, and an agent that it retires gets none.
+func (s *server) remakeCaches() {
+	if s.store == nil || !s.agentMu.TryLock() {
+		return
+	}
+	defer s.agentMu.Unlock()
+	all, err := accounts.List(s.db)
+	if err != nil {
+		log.Printf("the Go caches: agents: %v", err)
+		return
+	}
+	for _, a := range all {
+		uid, err := ownerOf(cacheOf(a))
+		if made := err == nil && uid != 0; made || !a.Active || err != nil && !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := s.overQuota(func() error { return s.store(a, 0) }); err != nil {
+			log.Printf("the Go cache of %s is gone or half made, and can't be made again: %v", a.Name, err)
+			continue
+		}
+		log.Printf("the Go cache of %s was gone or half made, and is made again, empty", a.Name)
+	}
 }
 
 // deleteSubvol deletes a subvolume rootd made and runs the qgroup check after it (#79).
