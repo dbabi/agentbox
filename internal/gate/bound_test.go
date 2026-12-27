@@ -429,8 +429,11 @@ func TestBoundAsks(t *testing.T) {
 	r.sql(t, `UPDATE facts SET ws_epoch = 0`) // so each has ended
 	answer := r.s.TaintSubject
 	for name, fail := range map[string]func([]byte) ([]byte, error){
-		"no answer":  func([]byte) ([]byte, error) { return nil, errors.New("i/o timeout") },
-		"a refusal":  func([]byte) ([]byte, error) { return []byte(`{"ok":false,"code":"BAD_RECORD"}`), nil },
+		"no answer": func([]byte) ([]byte, error) { return nil, errors.New("i/o timeout") },
+		"a refusal": func([]byte) ([]byte, error) { return []byte(`{"ok":false,"code":"BAD_RECORD"}`), nil },
+		"a refusal with an epoch": func(b []byte) ([]byte, error) {
+			return []byte(strings.Replace(string(b), `"ok":true`, `"ok":false`, 1)), nil
+		},
 		"no JSON":    func([]byte) ([]byte, error) { return []byte(`{"ok":true,"subject":{`), nil },
 		"no subject": func([]byte) ([]byte, error) { return []byte(`{"ok":true}`), nil },
 		"another's answer": func(b []byte) ([]byte, error) {
@@ -596,6 +599,12 @@ func TestBoundCap(t *testing.T) {
 			(fs[3].State == memory.Active) != fs[3].Bound() {
 			t.Errorf("two writes at once for the last place: %q, and the facts %+v", all, fs)
 		}
+		for _, res := range r.l.chain(t, "RESULT") {
+			out := res["outputs"].(map[string]any)
+			if f := r.fact(t, out["id"].(string)); !reflect.DeepEqual(out, map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}) {
+				t.Errorf("auditd has the RESULT %v of %+v", out, f)
+			}
+		}
 		budget("memory.bound_max_per_epoch = 4\n")
 		r.notes(t, a, "four")
 		budget("memory.bound_max_per_epoch = 0\n")
@@ -642,8 +651,15 @@ func TestBoundCap(t *testing.T) {
 }
 
 // #961: what a tainted task writes and what isn't bound waits for a person, without a binding, and the task learns that it
-// waits. Each case differs in one thing from a write that binds: that one runs before it and after it.
+// waits. Each case differs in one thing from a write that binds: that one runs before it and after it. The INTENT that auditd has of
+// a write that waits names the task too, not the workspace alone, unless the write was to be bound and auditd's answer was lost. The
+// gate holds a tainted write that isn't bound also where Cedar would let it run.
 func TestBoundNot(t *testing.T) {
+	write, _ := ops.Lookup("memory.write")
+	c := ownCall{t: &task{agent: "claude"}, o: write, args: map[string]any{"scope": "agent/claude"}, view: taintView{tainted: true}, cedar: policy.Decision{Outcome: policy.Run}}
+	if f := c.fate(nil); f.cost != "quarantine" || f.reason != "tainted" {
+		t.Errorf("a tainted write that isn't bound and that Cedar lets run: %+v", f)
+	}
 	custom := `@id("no-bound-notes") forbid(principal, action == Agentbox::Action::"memory.write", resource)
 		when { context.workspaceBound && !context.approved };`
 	intent := func(err error, sent bool) func(*testing.T, *memRig, *task) func() {
@@ -763,6 +779,12 @@ func TestBoundNot(t *testing.T) {
 			}
 			if f := r.newest(t); f.Title != "waits" || f.State != memory.Quarantined || f.Bound() || !f.Tainted {
 				t.Errorf("the fact is %+v", f)
+			}
+			for _, in := range r.l.chain(t, "INTENT") {
+				epochs, _ := in["taintEpochs"].(map[string]any)
+				if in["opId"] == r.newest(t).Meta.OpID && (len(epochs) == 1) != (c.name == "auditd's answer is lost") {
+					t.Errorf("its INTENT names %v", epochs)
+				}
 			}
 			r.notes(t, tk, "after")
 		})

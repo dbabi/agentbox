@@ -110,7 +110,7 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 		d := price(slices.Contains(s.RiskOps, o.Name))
 		// rootd has no part in it, so no resolveOnly goes out first, and no label. A forget isn't asked about: nobody can
 		// answer the Ask that a high risk makes of its Run. Nor is a write that the task's own limits refuse
-		if o.Name == "memory.write" && s.decides(o, sn, d) && (&ownCall{t: t, o: o, args: args, item: item, view: sn.view, bound: bound, cedar: d}).fate(nil).cost != "deny" &&
+		if o.Name == "memory.write" && s.decides(o, sn, d) && (&ownCall{t: t, o: o, args: args, item: item, view: sn.view, cedar: d}).fate(nil).cost != "deny" &&
 			s.risk(t, o, args, receipt).Risk >= decide.Escalate {
 			d = policy.Strictest(d, price(true))
 		}

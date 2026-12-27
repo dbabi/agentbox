@@ -830,6 +830,9 @@ func TestTaintViewBound(t *testing.T) {
 	one := writes()
 	shows("a task in a tainted workspace", one, bound)
 	shows("a task in a tainted workspace with a tainted parent", writes(parents), bound)
+	elsewhere := g.startTaskID(t)
+	record("WRITER_ADD", "holder", "task:"+elsewhere, "workspace", parents)
+	shows("a task that writes in another agent's tainted workspace, by auditd's answer", elsewhere, tainted)
 
 	// no session can ask, so here a task gets the answer that auditd has for a session of the same workspace
 	session, sent, query := "session:"+ids.New(ids.Session), writes(), g.s.tasks.query
