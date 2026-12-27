@@ -308,7 +308,9 @@ func RetiredName(agent string, n int) string { return ".retired/" + agent + "#" 
 // retire answers agent.retire{agent, n} from rootd's agent.remove (§4.1 Removal): git/<agent> moves to RetiredName with
 // its push_days, tainted_refs and tainted_commits rows, so a new agent of the same name starts with none of them. The
 // move is synced before the rows commit: after a crash the rows still name the repos or follow them, so no repo is left
-// without its taint rows, and a second call finishes the move, its sync too. moved says whether git/<agent> was there.
+// without its taint rows, and a second call finishes the move, its sync too. What a push that still ran brought under the
+// name since then goes there as well: its rows join those that are there, and its repos get a name of their own beside the
+// others, #<n>.2 (#1023). moved says whether git/<agent> was there.
 func (s *Server) retire(agent string, n int) (moved bool, err error) {
 	if !reAgent.MatchString(agent) || n < 1 || n > 999 {
 		return false, errors.New("bad agent or n")
@@ -321,21 +323,32 @@ func (s *Server) retire(agent string, n int) (moved bool, err error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE push_days SET agent=? WHERE agent=?`, to, agent); err != nil {
-		return false, err
-	}
-	for _, t := range []string{"tainted_refs", "tainted_commits"} { // repo is RepoName: <agent>/<project>
-		if _, err := tx.Exec(`UPDATE `+t+` SET repo=?||substr(repo, ?) WHERE substr(repo, 1, ?)=?`, to, len(agent)+1, len(agent)+1, agent+"/"); err != nil {
-			return false, err
+	run := func(query string, args ...any) {
+		if err == nil {
+			_, err = tx.Exec(query, args...)
 		}
+	}
+	run(`INSERT INTO push_days SELECT day_start, ?, bytes FROM push_days WHERE agent=? ON CONFLICT DO UPDATE SET bytes=bytes+excluded.bytes`, to, agent)
+	run(`DELETE FROM push_days WHERE agent=?`, agent)
+	for _, t := range []string{"tainted_refs", "tainted_commits"} { // repo is RepoName: <agent>/<project>
+		run(`UPDATE OR IGNORE `+t+` SET repo=?||substr(repo, ?) WHERE substr(repo, 1, ?)=?`, to, len(agent)+1, len(agent)+1, agent+"/")
+		run(`DELETE FROM `+t+` WHERE substr(repo, 1, ?)=?`, len(agent)+1, agent+"/")
+	}
+	if err != nil {
+		return false, err
 	}
 	src, dst := filepath.Join(s.Root, agent), filepath.Join(s.Root, to)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return false, err
 	}
-	if err := os.Rename(src, dst); err == nil {
+	err = os.Rename(src, dst)
+	for i := 2; errors.Is(err, fs.ErrExist); i++ {
+		dst = filepath.Join(s.Root, to+"."+strconv.Itoa(i))
+		err = os.Rename(src, dst)
+	}
+	if err == nil {
 		moved = true
-		log.Printf("agent %s (n %d) retired: git/%s moved to git/%s", agent, n, agent, to)
+		log.Printf("agent %s (n %d) retired: git/%s moved to git/.retired/%s", agent, n, agent, filepath.Base(dst))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
