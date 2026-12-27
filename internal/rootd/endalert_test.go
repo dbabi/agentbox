@@ -231,7 +231,10 @@ func TestEndAlertCap(t *testing.T) {
 	check("a limit of 2", "", fmt.Sprintf(last, 2), "-")
 	os.WriteFile(r.budgets, []byte("alerts.task_ends_hour = 10\n"), 0o600)
 	check("a limit of 10 within that hour", fmt.Sprintf(none, 1), "")
-	for QueueAlert(r.s.db, "agentbox: ask from claude", "x") == nil {
+	for n := 0; QueueAlert(r.s.db, "agentbox: ask from claude", "x") == nil; n++ {
+		if n == alertMax {
+			t.Fatal("an outbox that never fills up")
+		}
 	}
 	check("a full outbox", "-")
 	if a := r.ends(t, r.live(t, r.live(t, nil, nil), nil), "completed"); len(a) != 0 {
