@@ -520,9 +520,12 @@ func TestReviewReportLeavesNothingOut(t *testing.T) {
 			}
 			for _, c := range got.inPackages {
 				if c.hidden {
-					if unseen++; c.open && c.of.item < 0 {
+					if unseen++; c.open {
 						high++
 					}
+				}
+				if want := c.of.item < 0 && (c.unsure || strings.HasSuffix("/"+c.rel, "/node_modules/.package-lock.json") || strings.HasSuffix("/"+c.rel, "/vendor/modules.txt")); !c.dir && c.open != want {
+					t.Fatalf("%s is as it should be: %v, want %v\n%s", c.rel, !c.open, !want, page)
 				}
 			}
 			for _, line := range append(slices.Clone(got.packages), got.others) {
@@ -785,17 +788,60 @@ func TestReviewListRoom(t *testing.T) {
 	}
 	for _, c := range []struct {
 		content int64
-		want    string
+		unread  []string
 	}{
-		{1300, page()},
-		{1299, page("2.bin")},
-		{700, page("2.bin")},
-		{699, page("0.bin", "2.bin")}, // though it has room for one of them until the small one comes
+		{1300, nil},
+		{1299, []string{"2.bin"}},
+		{700, []string{"2.bin"}},
+		{699, []string{"0.bin", "2.bin"}}, // though it has room for one of them until the small one comes
 	} {
 		lower(t, &reviewContent, c.content)
-		if _, got, err := reportOf(t, reviewLimit(t), base, snap); err != nil || got != c.want {
-			t.Errorf("room for %d bytes: %v\n%s\nwant\n%s", c.content, err, got, c.want)
+		l := reviewLimit(t)
+		_, got, err := reportOf(t, l, base, snap)
+		if want := page(c.unread...); err != nil || got != want {
+			t.Errorf("room for %d bytes: %v\n%s\nwant\n%s", c.content, err, got, want)
 		}
+		// each of them has a line in both parts, and counts as much
+		if used, want := wsfs.MaxLines-l.Lines, len(c.unread)*2*(len("change 300 bytes, was 300 bytes, content not shown: node_modules/a/0.bin\n")+lineCost+fileCost); used != want {
+			t.Errorf("room for %d bytes: the lines count %d, want %d", c.content, used, want)
+		}
+	}
+
+	// a small file that is read no more leaves its room to a large one
+	base = treeOf(t, map[string]string{"node_modules/a/1.js": small + small, "node_modules/a/2.js": small + small})
+	snap = copied(t, base)
+	putIn(t, snap, "node_modules/a/3.bin", large)
+	lower(t, &reviewContent, 300) // the first small file takes 200 of them in the list
+	_, got, err := reportOf(t, reviewLimit(t), base, snap)
+	want := "add mode 0644, 300 bytes, sha256 " + sumHex(large) + ", content not shown: node_modules/a/3.bin\n"
+	if err != nil || !strings.Contains(got, want) || !strings.Contains(got, "change 100 bytes, was 100 bytes, content not shown: node_modules/a/2.js\n") || strings.Contains(got, "1.js") {
+		t.Errorf("%v\n%s\nwant in it\n%s", err, got, want)
+	}
+}
+
+// #35: a file that can't be read ends the review: nobody knows then whether it changed.
+func TestReviewListCantRead(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	base := treeOf(t, map[string]string{"node_modules/a/x.js": "1\n"})
+	snap := copied(t, base)
+	must(t, os.Chmod(base+"/node_modules/a/x.js", 0), os.Chmod(snap+"/node_modules/a/x.js", 0))
+	if _, page, err := reviewOf(t, reviewLimit(t), base, snap); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("got %v\n%s", err, page)
+	}
+}
+
+// #35: the text of an item that is a sign of an attack stays when the texts run out: that of new and changed packages goes, though it is
+// shorter.
+func TestReviewOddTextStays(t *testing.T) {
+	base := treeOf(t, map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0"), "node_modules/odd/x.js": "1\n"})
+	snap := treeOf(t, map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0"), "node_modules/odd/x.js": strings.Repeat("planted ", 20) + "\n", "node_modules/fresh/x.js": "new\n"})
+	const text = "    @@ -1,1 +1,1 @@\n    -1\n    +"
+	lower(t, &reviewText, len(text)+161)
+	_, page, err := reportOf(t, reviewLimit(t), base, snap)
+	if err != nil || !strings.Contains(page, "\nchange: node_modules/odd/x.js\n"+text+strings.Repeat("planted ", 20)+"\n") || !strings.Contains(page, ", content not shown: node_modules/fresh/x.js\n") {
+		t.Errorf("%v\n%s", err, page)
 	}
 }
 
@@ -838,10 +884,14 @@ func TestReviewWaitsForDepcheck(t *testing.T) {
 	r := newReviewRig(t)
 	r.put(t, "node_modules/a/x.js", "1\n")
 	check, runs := r.s.depcheck, 0
+	acct, err := r.s.tasks.cfg.Accounts.Lookup("claude")
+	must(t, err)
 	for d := time.Second; ; d *= 2 {
 		short(t, &reviewTime, d)
 		r.s.depcheck = func(ctx context.Context, a accounts.Agent, id, base, snapshot string) ([]byte, string) {
-			runs++
+			if runs++; a.Name != "claude" || a.UID() != int(acct.UID) {
+				t.Errorf("the check is of %+v", a)
+			}
 			time.Sleep(d)
 			return check(ctx, a, id, base, snapshot)
 		}
