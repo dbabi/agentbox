@@ -257,6 +257,49 @@ func TestHoldEndsClear(t *testing.T) {
 	}
 }
 
+// #959: without a hold the count of the commits goes on when rootd gives up, or a long history would be read anew at each of its questions.
+func TestClearedGoesOn(t *testing.T) {
+	h := newHoldBox(t)
+	next := commit(t, h.w, "b.txt", "b\n")
+	h.taintedPush = true
+	if err := within(t, h.push(t, "app", "x"), "a push"); err != nil {
+		t.Fatal(err)
+	}
+	turn := &h.s.refTurn
+	end, err := turn.take(t.Context(), true) // another review reads
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually := func(what string, is func() bool) {
+		t.Helper()
+		for range 200 {
+			if is() {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Error(what)
+	}
+	waits := func() bool {
+		turn.mu.Lock()
+		defer turn.mu.Unlock()
+		return turn.waiting == 1
+	}
+	c := h.conn()
+	h.ask(c, map[string]any{"call": "ref.cleared", "agent": "claude", "project": "app", "oid": next})
+	eventually("ref.cleared doesn't wait for its turn", waits)
+	c.Close()
+	time.Sleep(300 * time.Millisecond)
+	if !waits() {
+		t.Error("ref.cleared ended with its connection")
+	}
+	end()
+	eventually("the commit still counts as tainted", func() bool {
+		l, err := taintedOf(h.s.store, RepoName("claude", "app"), []string{next})
+		return err == nil && len(l) == 0
+	})
+}
+
 // #959: while a branch is held, a push and a merge of its repo wait, and one of another repo doesn't. They go on once the connection
 // closes, and once its time is over if rootd hangs. No call of rootd lengthens that time.
 func TestHoldKeepsOut(t *testing.T) {
