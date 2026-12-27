@@ -1,7 +1,7 @@
 How agentbox is tested, what each test proves, and what it does not. For an overview, start at [Home](README.md).
 
 agentbox is early alpha. Every gate on this page runs in a QEMU virtual machine. No real hardware has run agentbox yet.
-The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and so far milestone 7's content store, app accounts, failure triage and an agent's own workspace snapshots and restores. Of milestone 8's agent bus they cover the tasks that one agent sends to another. Shared memory is not built, so no test covers it yet.
+The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and milestone 7's apps, OS changes and updates, task images, local models and workspace snapshots. Of milestone 8 they cover the tasks that one agent sends to another, and the notes that an agent keeps in shared memory.
 
 ## Two kinds of tests
 
@@ -9,7 +9,7 @@ The tests cover the installer, the OS layer, the milestone 2 host services (the 
 - **Fuzz tests** are Go fuzz tests. Each one feeds random inputs to one parser for as long as you let it run. They need no VM.
 - **Gates** are shell scripts in `hack/`. A gate installs Ubuntu into a QEMU VM, boots it, and checks the result. Each check prints one `PASS` or `FAIL` line. A gate passes only if every check passes.
 
-The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-6, and for the parts of milestone 7 built so far.
+The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-7. Milestone 8 has no script of its own yet.
 
 ## At a glance
 
@@ -69,7 +69,7 @@ The times come from one Apple Silicon Mac. The milestone 2 and 3 times come from
 
 No real machine has run agentbox yet.
 
-- **Architectures.** Every part ran on amd64 UEFI with Secure Boot on, in QEMU on GitHub's runners. Each suite of VM gates passed there, except the two that the weekly `gates` run leaves out: `m7-osplan-fill` and `m7-v53-times`. The `gates` workflow runs the others there each week. The parts also ran on arm64 UEFI with Secure Boot on, but not each in its newest form: package changes through rootd have run there only in an earlier version of `m7-os-exec`, and `m7-service-state`, `m7-service-update`, `m7-update` and `m7-devcontainer` have not run there. The install, OS changes, the host services, the request checks, the brokers' shared connection code, and an app's build, egress and reboots also ran on amd64 legacy BIOS. So did the task, agent CLI, keys broker and task image gates, on a test branch with the amd64 CLIs.
+- **Architectures.** Every part ran on amd64 UEFI with Secure Boot on, in QEMU on GitHub's runners. Each suite of VM gates passed there, except the two that the weekly `gates` run leaves out: `m7-osplan-fill` and `m7-v53-times`. The `gates` workflow runs the others there each week. The parts also ran on arm64 UEFI with Secure Boot on, but not each in its newest form: package changes through rootd have run there only in an earlier version of `m7-os-exec`, and `m7-service-state`, `m7-service-update` and `m7-update` have not run there. The install, OS changes, the host services, the request checks, the brokers' shared connection code, and an app's build, egress and reboots also ran on amd64 legacy BIOS. So did the task, agent CLI, keys broker and task image gates, on a test branch with the amd64 CLIs.
 - **Encryption.** The install and OS changes ran in all three modes. Of the parts built after them, only the keys broker and rollbacks also ran on an encrypted (`tpm2`) install. Everything else ran on unencrypted installs.
 - **Stand-ins.** The keys broker ran only against a stand-in for the model vendors, and the git service only against a stand-in for GitHub. Approvals ran with a stand-in for Tailscale, software SSH keys and a software passkey in headless Chrome.
 - **Real services.** The egress proxy fetched packages from the real npm and PyPI registries on a test box. A test box fetched the pinned local model from Hugging Face, and the keys broker's local path ran against it. The Go module cache ran against the real Go module proxy only from a CI runner, not on a box.
@@ -1318,8 +1318,8 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 - The local model ran on the CPU of virtual machines only: arm64 on a Mac, and amd64 on GitHub's runners. No GPU build ran it. Many of those runners are too slow for decide. There, the gates check only that it is off.
 - `m7-taskimage` ran in `none` mode only: on arm64 UEFI, and on amd64 with BIOS and with UEFI on GitHub runners. No model answered an agent CLI in the image. An upgrade to a release with another image, a rollback, and the wait for a boot's network are covered by unit tests only.
 - `m7-workbench` ran in `none` mode only: on arm64 UEFI, and on amd64 with BIOS and with UEFI on GitHub runners. The new task image comes from a smaller build context that the gate writes into the installed release, not from an upgrade. The packages it adds are small ones. A build with no room left in the agent's disk limit is covered by unit tests only.
-- `m7-app-limit` ran in `none` mode only: on amd64 with BIOS and with UEFI on GitHub runners, and on arm64 UEFI before podman's settings had their last change. QEMU slows the disk, so no real SD card took part. Its apps are a small probe, built from the release's own base. An app that holds more, or one from a larger base, can need more memory than the gate shows.
-- `m7-devcontainer` ran in `none` mode only, on amd64 UEFI on a GitHub runner. Its files are ones the gate writes, not a real repo's, and its packages are small. The images and features that a file names are never fetched, so the gate shows nothing about them.
+- `m7-app-limit` ran in `none` mode only: on amd64 with BIOS and with UEFI on GitHub runners, and on arm64 UEFI. QEMU slows the disk, so no real SD card took part. Its apps are a small probe, built from the release's own base. An app that holds more, or one from a larger base, can need more memory than the gate shows.
+- `m7-devcontainer` ran in `none` mode only, on amd64 UEFI on a GitHub runner and on arm64 UEFI. Its files are ones the gate writes, not a real repo's, and its packages are small. The images and features that a file names are never fetched, so the gate shows nothing about them.
 - `m7-cli-floor` ran in `none` mode only: on arm64 UEFI, and on amd64 UEFI on a GitHub runner. Its tasks run the stub image. Its Claude Code below the floor is a script that prints a version, so no old release of any CLI ran. No box upgraded to a release whose floor is above its image's CLI.
 
 ## Milestone 8 gates
@@ -1523,7 +1523,7 @@ The `unit` job runs as an unprivileged user, so the `internal/audit` tests that 
 
 ## Results at the time of writing
 
-2026-12-24. The "Tested at" column names the commit on `main` each result comes from. Most milestone 1 results come from `e2e53af`, after the review fixes. A later rerun of six suites at `61acfc7`, which changes only `hack/vm.sh`'s install timeout, also passed. The milestone 2 results come from `fb89de4`, the last milestone 2 code commit. The milestone 3 results come from `ac68bc8`, the last milestone 3 code commit, and from the registry gate fix that merged as `8c9a5fc`. The milestone 4 results come from the regression after the milestone 4 review fixes, at `deb0ef9`, `7394cd9` (which adds the task env gate) and `8b2a87c` (the `rootd.db` fix). The milestone 4 follow-up results come from each pull request's branch before it merged. The results after the code review of `d7a5e8d` come from the regressions after its fixes, at `befd781`, `6998ef4` and `de7dbd6`. One `m4-tasks` rerun is at `7f96516`. A full regression ran at `0c6bc1b`, with one `m4-accounts` rerun at `0431ff1`. The milestone 5 results come from each pull request's branch before it merged, from the regression at `05f6077`, after the fixes of two reviews, and from the final regression at `eb421b5` and `fd9cab4`, after the fixes of two more. `fd9cab4` is tagged `m5-rc1`. The milestone 5 rows at `2d6c841`, tagged `m5-rc2`, at `c801c88`, tagged `m5-rc3`, and at `0f195db`, tagged `m5-rc4`, come from the `release/m5` branch, not `main`. `m5-rc2` is `m5-rc1` with the fixes of two fuzz tests, `m5-rc3` is `m5-rc2` with seven more fixes, and `m5-rc4` is `m5-rc3` with the backports of 36 pull requests on `main`. The milestone 6 results come from the regression at `ad9cbbf`, tagged `m6-rc1`, after the fixes of the milestone 6 reviews and the pull requests that closed out the milestone, and from the final regression at `ce61777`, tagged `m6-rc2`, and its parent `f77d8c4`. A later commit can change a result, so rerun a gate before you rely on it.
+2026-12-27. The "Tested at" column names the commit on `main` each result comes from. Most milestone 1 results come from `e2e53af`, after the review fixes. A later rerun of six suites at `61acfc7`, which changes only `hack/vm.sh`'s install timeout, also passed. The milestone 2 results come from `fb89de4`, the last milestone 2 code commit. The milestone 3 results come from `ac68bc8`, the last milestone 3 code commit, and from the registry gate fix that merged as `8c9a5fc`. The milestone 4 results come from the regression after the milestone 4 review fixes, at `deb0ef9`, `7394cd9` (which adds the task env gate) and `8b2a87c` (the `rootd.db` fix). The milestone 4 follow-up results come from each pull request's branch before it merged. The results after the code review of `d7a5e8d` come from the regressions after its fixes, at `befd781`, `6998ef4` and `de7dbd6`. One `m4-tasks` rerun is at `7f96516`. A full regression ran at `0c6bc1b`, with one `m4-accounts` rerun at `0431ff1`. The milestone 5 results come from each pull request's branch before it merged, from the regression at `05f6077`, after the fixes of two reviews, and from the final regression at `eb421b5` and `fd9cab4`, after the fixes of two more. `fd9cab4` is tagged `m5-rc1`. The milestone 5 rows at `2d6c841`, tagged `m5-rc2`, at `c801c88`, tagged `m5-rc3`, and at `0f195db`, tagged `m5-rc4`, come from the `release/m5` branch, not `main`. `m5-rc2` is `m5-rc1` with the fixes of two fuzz tests, `m5-rc3` is `m5-rc2` with seven more fixes, and `m5-rc4` is `m5-rc3` with the backports of 36 pull requests on `main`. The milestone 6 results come from the regression at `ad9cbbf`, tagged `m6-rc1`, after the fixes of the milestone 6 reviews and the pull requests that closed out the milestone, and from the final regression at `ce61777`, tagged `m6-rc2`, and its parent `f77d8c4`. The milestone 7 results come from the final run at `4695724f`, tagged `m7-rc1`. A later commit can change a result, so rerun a gate before you rely on it.
 
 The raw logs stay in the maintainer's local evidence store, not in the repo.
 
@@ -1735,6 +1735,118 @@ The regression after the review fixes. Every VM gate ran on a fresh `none`-mode 
 | opencode in a task: `m6-mcp`, `m5-keys`, `m7-taskimage` and `m4-tasks` (issue #164) | Passed on 2026-12-24, each on a fresh `none`-mode install, with 0 FAIL. On arm64 UEFI, Secure Boot on: `m6-mcp` 57 PASS, `m5-keys` without its `apply` step 106, and `m7-taskimage` 58, with 36 of the agent CLI gate on the image the box built. On amd64 legacy BIOS, under KVM on GitHub runners, with the amd64 CLIs: `m6-mcp` 57, `m5-keys` 121, `m7-taskimage` 58, with 36, and `m4-tasks` 126. Outside a task, opencode ran each planted plugin, MCP server and formatter, gave the model the planted skills and asked the network for the URL instructions. In a task none of it ran or reached the model, each model request held the repo's `AGENTS.md`, and opencode opened no tunnel, also with no inotify instance left for its user. With its file watcher on, it hung in that run, for both vendors. Its 25 s `ask.status` wait through `agentbox mcp` ended with no tool timeout, and the keys broker refused none of its requests. The replay corpus was recorded again: 42 requests, 8 of them opencode's, for both vendors. The install step's checks are not in these counts. | pull request #933, before it merged |
 | `m4-attach` for the imports that Claude Code takes, and for the work of one control-path check (issues #921, #920) | On a fresh `none`-mode install, amd64 legacy BIOS, under KVM on a GitHub runner, whose install step passed 58: 95 PASS, 0 FAIL. Eight checks are new. An attach named each of eight files behind an import that rootd once missed. Edits to those files alone refused the next attach. 10,000 instruction files of 64 MiB that are all hole were listed in under a second. An attach was refused after a second for 10,000 names of one text of 64 MiB, and after 2 s for 20,000 links that each lead through 40 more. rootd's memory peaked at 207 MiB. An admin gave up on that last check after 0.3 s. It then took 0.5 s of CPU time, and the whole check takes 3.5 s. | the pull request for issues #920 and #921, before it merged |
 | The standing instructions: `m6-mcp` (issue #954) | Passed on 2026-12-25, on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner, whose install step passed 61: 65 PASS, 0 FAIL. Eight checks are new. A line that `agentbox procedural set` stored was in every model request: one of a Claude Code task, one of a Codex task, three of an opencode task, and one each of a `claude` and a `codex` typed in a bash session. The audit log had the line's length and SHA-256, and not the line. After `--file /dev/null`, the next Claude Code task and the next Codex task sent one request each, without it. | the pull request for issue #954, before it merged |
+
+### Milestone 7
+
+Everything here ran at one commit, `4695724f`, which is the tag `m7-rc1` (issue #759).
+
+A number is how many checks of the suite passed. No check failed in any of these runs. The checks of the install step are not counted.
+
+- **amd64:** UEFI with Secure Boot on, on GitHub's runners, on 2026-12-26 ([run 51926916231](https://github.com/dbabi/agentbox/actions/runs/51926916231)).
+- **arm64:** UEFI with Secure Boot on, on a Mac, from 2026-12-26 to 2026-12-27.
+- **`-`:** not run there. Suites that need `pkgs.tailscale.com` ran on amd64 only, because a network may block that host on purpose.
+
+| Suite | amd64 | arm64 |
+|---|---|---|
+| `m7-app-accounts` | 49 | 49 |
+| `m7-app-build` | 49 | 49 |
+| `m7-app-deploy` [1] | 13 | 13 |
+| `m7-app-egress` | 38 | 38 |
+| `m7-app-exposure` | 46 | 46 |
+| `m7-app-lifecycle` | 56 | 56 |
+| `m7-app-limit` | 45 | 47 |
+| `m7-app-reboot` | 14 | - |
+| `m7-app-runtime` | 39 | 39 |
+| `m7-cas` | 39 | 39 |
+| `m7-cli-floor` | 19 | 19 |
+| `m7-decide` | 31 | 36 |
+| `m7-devcontainer` | 27 | 27 |
+| `m7-filewrite` | 35 | 35 |
+| `m7-image` | 47 | 47 |
+| `m7-image-hub` | 5 | 5 |
+| `m7-kernel` | 30 | 30 |
+| `m7-kernel-index` | 4 | - |
+| `m7-llm` | 24 | 24 |
+| `m7-onfailure` | 25 | 25 |
+| `m7-os-exec` | 58 | - |
+| `m7-os-rollback-none` | 47 | 44 |
+| `m7-os-rollback-tpm2` | 24 | 24 |
+| `m7-os-units` | 36 | 36 |
+| `m7-osfloor` | 32 | - |
+| `m7-osplan` | 43 | - |
+| `m7-osplan-fill` [2] | - | - |
+| `m7-service-state` | 266 | - |
+| `m7-service-update` | 13 | - |
+| `m7-taskimage` [4] | 101 | 58 |
+| `m7-update` | 101 | - |
+| `m7-v53` | 96 | 96 |
+| `m7-v53-times` [3] | - | 63 |
+| `m7-workbench` | 39 | 39 |
+| `m7-workspace` | 44 | 44 |
+| `m6-asks` | 68 | 68 |
+| `m6-batch` | 60 | 60 |
+| `m6-cedar` | 80 | 80 |
+| `m6-denials` | 36 | 36 |
+| `m6-egress` | 38 | 38 |
+| `m6-floor` | 26 | 26 |
+| `m6-mcp` | 65 | 65 |
+| `m6-pending` | 66 | 66 |
+| `m6-phone` | 225 | 225 |
+| `m6-policy` | 29 | 29 |
+| `m6-sign` | 99 | 99 |
+| `m5-dial` | 94 | 94 |
+| `m5-git` | 119 | 119 |
+| `m5-gocache` | 93 | 93 |
+| `m5-keys` | 135 | 120 |
+| `m5-keys-tpm2` | 140 | 121 |
+| `m5-proxy` | 102 | 102 |
+| `m4-accounts` | 96 | 96 |
+| `m4-attach` | 103 | 103 |
+| `m4-taskenv` | 49 | 49 |
+| `m4-tasks` | 142 | 142 |
+| `w4-registry` | 21 | 21 |
+| `w4-sockets` | 57 | 57 |
+| `w3-auditd` | 146 | 146 |
+| `w3-firewall` | 98 | 98 |
+| `w3-quota-ntfy` | 92 | 92 |
+| `w3-rootd` | 120 | 120 |
+| `os-apply-bootchain-tpm2` | 128 | - |
+| `os-apply-breaks-none` | 146 | - |
+| `os-apply-breaks-tpm2` | 156 | - |
+| `os-apply-breaks-tpm2-tang` | 161 | - |
+| `os-apply-cycles-tpm2` | 115 | - |
+| `os-apply-cycles-tpm2-tang` | 120 | - |
+| `os-apply-health-none` | 167 | - |
+| `os-apply-powercuts-tpm2` | 143 | - |
+| `os-apply-proposed-tpm2` | 97 | - |
+| `os-apply-proposed-tpm2-tang` | 104 | - |
+| `os-apply-signed-none` | 82 | - |
+| `archive` | 6 | 6 |
+| `dup-serial-abort` | 3 | 3 |
+| `gates-tpm2-tang` | 76 | 76 |
+| `secureboot-off-direct-kernel-none` | 61 | 61 |
+| `gates-none` | - | 61 |
+| `uutils-target` | - | 61 |
+| `powercut-fidelity` [5] | - | 61 |
+
+Notes:
+
+1. `m7-app-deploy` failed at first: its VM had too little memory for the four apps of its test. With 6 GiB it passed on amd64 ([run 51997472446](https://github.com/dbabi/agentbox/actions/runs/51997472446), pull request #1012), and on arm64. The change is in the gate only.
+2. `m7-osplan-fill` can't pass at `4695724f`: an agent's big writes hold the audit log up for more than a second (issue #878). The issue is open.
+3. `m7-v53-times` measures times of a few milliseconds, so it needs a host that does nothing else. It ran on the Mac only. Its last stage let the VM's processors sleep before the last requests, and the Mac wakes them some ms late, so earlier runs failed. The change is in the gate only.
+4. `m7-taskimage` on amd64 includes the 43 checks of the agent CLI gate on the same box.
+5. `powercut-fidelity` on amd64 ran in legacy BIOS, with the other power cuts below.
+
+What else ran at `4695724f`:
+
+| What | Result |
+|---|---|
+| The unit tests, also with `-race` and on macOS, and the Rust Cedar validator | Passed, 12 jobs of 12 ([run 51926880661](https://github.com/dbabi/agentbox/actions/runs/51926880661)). |
+| Five tests over and over, on amd64 Linux | Every run passed: `TestLocal` 100 times, `TestAlertOutboxRun` 200, `TestBodySlotsPerAgent` 30, `TestAdmission` 50 on busy processors, `TestVMInstallSleep` 20. |
+| Power cuts on amd64 legacy BIOS | Passed ([run 51926919275](https://github.com/dbabi/agentbox/actions/runs/51926919275)). The boot chain in `none` mode with a boot at every flush: 102 checks. `os apply` in `tpm2` mode with a cut at each step: 142. The check of the power cut tool itself passed too. |
+| A write of the boot loader on amd64 UEFI, `tpm2` mode, with a boot at every flush | 128 checks passed ([run 51926930830](https://github.com/dbabi/agentbox/actions/runs/51926930830)). |
+| The release | The box's tarball has 21,573,376 of the 67,108,864 bytes it may have, and no model file. |
+| The 24 h fuzz of milestone 7's parsers | Each of its 71 fuzz tests ran for 86,583 to 109,529 CPU seconds (24 CPU-hours is 86,400), with no crash. 52 ran on a Linux machine with 64 processors, and 18 in two filtered `fuzz` runs ([1](https://github.com/dbabi/agentbox/actions/runs/51997681726), [2](https://github.com/dbabi/agentbox/actions/runs/51997773503)). `FuzzAdmission` failed once, when that machine stalled for longer than the test allowed. With the corrected test (pull request #1012) it ran its 24 hours at `92166584`. |
 
 ## Troubleshooting
 
